@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { RpcError } from "../api/rpcError";
 import { SliceCreatePage } from "./SliceCreatePage";
 import { SliceSettingsPage } from "./SliceSettingsPage";
 import {
@@ -234,5 +235,62 @@ describe("slice creation and settings route pages", () => {
     renderSliceRoute(<SliceCreatePage />);
     await flushAsync();
     expectHealthy(consoleError);
+  });
+
+  it("marks non-existent included paths as New dir and creates the slice directly", async () => {
+    selectionMock.current = {
+      ...selectionMock.current,
+      accounts: ["nic", "gitslice"],
+      memberships: [
+        ...selectionMock.current.memberships,
+        { account: "gitslice", kind: "organization", role: "owner" }
+      ]
+    };
+    routerMock.search = { account: "gitslice" };
+    const api = makeSlicePagesApi();
+    api.resolvePath = vi.fn().mockImplementation(async ({ path }: { path: string }) => {
+      if (path === "/gitslice/existing") {
+        return { entry: { kind: "ENTRY_KIND_DIRECTORY", path } };
+      }
+      throw new RpcError(404, { code: "not_found", message: "path not found" });
+    });
+    api.createSlice = vi.fn().mockResolvedValue({
+      id: "slice_glassbox",
+      ref: { account: "gitslice", slice: "glassbox" }
+    });
+    apiMock.current = api;
+
+    renderSliceRoute(<SliceCreatePage />);
+
+    fireEvent.change(screen.getByLabelText(/Slice name/), { target: { value: "glassbox" } });
+
+    const addInput = screen.getByLabelText(/Add path/);
+    fireEvent.change(addInput, { target: { value: "/gitslice/glassbox" } });
+    // Even before clicking Add path, the draft indicates it's a new directory.
+    expect(await screen.findByText(/does not exist yet and will be created as a new directory/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add path" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("New directory will be created: /gitslice/glassbox");
+    expect(screen.getByText("New dir")).toBeInTheDocument();
+
+    // Adding an existing path distinguishes it from the new directory.
+    fireEvent.change(addInput, { target: { value: "/gitslice/existing" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add path" }));
+    expect(await screen.findByText("Existing dir")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create slice" }));
+    await waitFor(() =>
+      expect(api.createSlice).toHaveBeenCalledWith({
+        includedPaths: ["/gitslice/glassbox", "/gitslice/existing"],
+        ref: { account: "gitslice", slice: "glassbox" },
+        visibility: "private"
+      })
+    );
+    await waitFor(() =>
+      expect(routerMock.navigate).toHaveBeenCalledWith({
+        params: { account: "gitslice", slice: "glassbox" },
+        to: "/slices/$account/$slice"
+      })
+    );
   });
 });

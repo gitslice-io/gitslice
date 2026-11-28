@@ -17,8 +17,13 @@ export const sliceFilesKey = (slice: SliceRef, commitId: string, includedPathsKe
 export const changesetFileVersionKey = (treeId: string, path: string, slice?: SliceRef) =>
   ["changesetFileVersion", treeId, path, slice?.account, slice?.slice] as const;
 
+export const pathSuggestKeyPrefix = ["pathSuggest"] as const;
 export const pathSuggestKey = (commitId: string, dirPath: string) =>
-  ["pathSuggest", commitId, dirPath] as const;
+  [...pathSuggestKeyPrefix, commitId, dirPath] as const;
+
+export const pathExistsKeyPrefix = ["pathExists"] as const;
+export const pathExistsKey = (commitId: string, path: string) =>
+  [...pathExistsKeyPrefix, commitId, path] as const;
 
 // nestedReadmeQueryKey caches findNestedReadme's answer for a folder whose
 // only entry is the folder at onlyPath; the page's server render fills it.

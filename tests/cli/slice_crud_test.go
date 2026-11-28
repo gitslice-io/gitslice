@@ -25,9 +25,11 @@ func TestCLISliceCRUD(t *testing.T) {
 	runCLI(t, home, workspace, "cs", "create", "--title", "slice crud seed")
 	runCLI(t, home, workspace, "cs", "submit")
 
-	_, stderr := runCLIFails(t, home, workspace, "slice", "create", "acme/missing", "--include", "/acme/payment/missing")
-	if !strings.Contains(stderr, "included path does not exist: /acme/payment/missing") {
-		t.Fatalf("missing include stderr = %q, want path existence error", stderr)
+	newDirCreated := runCLI(t, home, workspace, "slice", "create", "acme/newdir", "--include", "/acme/payment/newdir")
+	for _, want := range []string{"created slice acme:newdir", "/acme/payment/newdir"} {
+		if !strings.Contains(newDirCreated, want) {
+			t.Fatalf("new-dir slice create output missing %q:\n%s", want, newDirCreated)
+		}
 	}
 
 	created := runCLI(t, home, workspace, "slice", "create", "acme/docs", "--include", "/acme/payment/docs", "--visibility", "private")
@@ -89,7 +91,7 @@ func TestCLISliceCRUD(t *testing.T) {
 		}
 	}
 
-	_, stderr = runCLIFails(t, home, workspace, "slice", "delete", "acme/docs")
+	_, stderr := runCLIFails(t, home, workspace, "slice", "delete", "acme/docs")
 	if !strings.Contains(stderr, "requires --yes") {
 		t.Fatalf("slice delete without --yes stderr missing confirmation requirement:\n%s", stderr)
 	}

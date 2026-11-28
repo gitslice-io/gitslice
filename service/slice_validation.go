@@ -31,24 +31,37 @@ func addedIncludedPaths(current *corev1.SliceDefinition, requested []string) []s
 	return added
 }
 
-func (s *SliceService) validateIncludedPathsExist(ctx context.Context, ref *corev1.SliceRef, includedPaths []string) error {
+func (s *SliceService) missingIncludedPaths(ctx context.Context, ref *corev1.SliceRef, includedPaths []string) ([]string, error) {
 	if s.Repository == nil {
-		return status.Error(codes.Internal, "repository store is not configured")
+		return nil, status.Error(codes.Internal, "repository store is not configured")
 	}
 	target, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
 	if err != nil {
-		return grpcError(err)
+		return nil, grpcError(err)
 	}
+	var missing []string
 	for _, p := range includedPaths {
 		if ref != nil && ref.Slice == "home" && p == "/"+ref.Account {
 			continue
 		}
 		if _, err := s.Repository.GetEntry(ctx, target.CommitId, p); err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				return status.Errorf(codes.FailedPrecondition, "included path does not exist: %s", p)
+				missing = append(missing, p)
+				continue
 			}
-			return grpcError(err)
+			return nil, grpcError(err)
 		}
+	}
+	return missing, nil
+}
+
+func (s *SliceService) validateIncludedPathsExist(ctx context.Context, ref *corev1.SliceRef, includedPaths []string) error {
+	missing, err := s.missingIncludedPaths(ctx, ref, includedPaths)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return status.Errorf(codes.FailedPrecondition, "included path does not exist: %s", missing[0])
 	}
 	return nil
 }

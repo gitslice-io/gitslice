@@ -18,13 +18,42 @@ func TestSliceServiceUsesInMemoryRepositoryValidation(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 
-	_, err := handlers.Slice.CreateSlice(ctx, &corev1.CreateSliceRequest{
-		Ref:           &corev1.SliceRef{Account: "acme", Slice: "missing"},
-		IncludedPaths: []string{"/acme/missing"},
+	// Creating a slice with a new directory creates the directory directly.
+	createdNew, err := handlers.Slice.CreateSlice(ctx, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "acme", Slice: "glassbox"},
+		IncludedPaths: []string{"/acme/apps/glassbox"},
 		Visibility:    "private",
 	})
-	if err == nil || !strings.Contains(err.Error(), "included path does not exist") {
-		t.Fatalf("CreateSlice missing path error = %v", err)
+	if err != nil {
+		t.Fatalf("CreateSlice with new dir failed: %v", err)
+	}
+	if createdNew.Ref.Account != "acme" || createdNew.Ref.Slice != "glassbox" {
+		t.Fatalf("unexpected slice: %#v", createdNew)
+	}
+	ref, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := mem.Repository.GetEntry(ctx, ref.CommitId, "/acme/apps/glassbox")
+	if err != nil || entry.Kind != "directory" {
+		t.Fatalf("expected /acme/apps/glassbox directory to be created, got entry=%#v err=%v", entry, err)
+	}
+
+	// Duplicate slice creation must fail without creating orphaned directories.
+	_, err = handlers.Slice.CreateSlice(ctx, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "acme", Slice: "glassbox"},
+		IncludedPaths: []string{"/acme/orphan-dir"},
+		Visibility:    "private",
+	})
+	if status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("duplicate CreateSlice code = %v, want AlreadyExists (err=%v)", status.Code(err), err)
+	}
+	refAfterDup, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Repository.GetEntry(ctx, refAfterDup.CommitId, "/acme/orphan-dir"); err == nil {
+		t.Fatalf("duplicate CreateSlice should not have created /acme/orphan-dir")
 	}
 
 	data := []byte("package payment\n")
@@ -38,6 +67,16 @@ func TestSliceServiceUsesInMemoryRepositoryValidation(t *testing.T) {
 		Size:        int64(len(data)),
 	}}, []string{"/acme/payment/main.go"})
 
+	// Creating a slice whose new path descends through a file must be rejected.
+	_, err = handlers.Slice.CreateSlice(ctx, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "acme", Slice: "under-file"},
+		IncludedPaths: []string{"/acme/payment/main.go/sub"},
+		Visibility:    "private",
+	})
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "is not a directory") {
+		t.Fatalf("CreateSlice under file error = %v, want InvalidArgument not-a-directory", err)
+	}
+
 	slice, err := handlers.Slice.CreateSlice(ctx, &corev1.CreateSliceRequest{
 		Ref:           &corev1.SliceRef{Account: "acme", Slice: "payment"},
 		IncludedPaths: []string{"/acme/payment"},
@@ -48,6 +87,19 @@ func TestSliceServiceUsesInMemoryRepositoryValidation(t *testing.T) {
 	}
 	if slice.Ref.Account != "acme" || slice.Ref.Slice != "payment" {
 		t.Fatalf("unexpected slice: %#v", slice)
+	}
+
+	// Updating a slice to a non-existent path is still rejected.
+	_, err = handlers.Slice.UpdateSliceDefinition(ctx, &corev1.UpdateSliceDefinitionRequest{
+		SliceId:                slice.Id,
+		ExpectedDefinitionHash: slice.DefinitionHash,
+		Definition: &corev1.SliceDefinition{
+			IncludedPaths: []string{"/acme/missing-update"},
+			Visibility:    "private",
+		},
+	})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "included path does not exist") {
+		t.Fatalf("UpdateSliceDefinition missing path error = %v, want FailedPrecondition", err)
 	}
 }
 

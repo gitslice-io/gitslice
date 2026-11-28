@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"gitslice.io/gitslice/internal/analytics"
@@ -49,12 +51,37 @@ func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceR
 	if err := s.validateSliceApprovers(ctx, subjectID, ref.Account, def.Approvers); err != nil {
 		return nil, err
 	}
-	if err := s.validateIncludedPathsExist(ctx, ref, def.IncludedPaths); err != nil {
-		return nil, err
-	}
 	description, err := normalizeSliceDescription(req.Description)
 	if err != nil {
 		return nil, err
+	}
+	// Check slice name availability before creating any missing directories so
+	// a duplicate or reserved slug never leaves behind an orphaned directory commit.
+	if existing, err := s.Slices.Resolve(ctx, ref); err == nil {
+		if existing.GetRef().GetSlice() != ref.Slice {
+			return nil, status.Errorf(codes.FailedPrecondition, "slice name %s/%s is reserved", ref.Account, ref.Slice)
+		}
+		return nil, status.Errorf(codes.AlreadyExists, "slice %s/%s already exists", ref.Account, ref.Slice)
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return nil, grpcError(err)
+	}
+	if _, err := s.Slices.ResolveRetired(ctx, ref); err == nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "slice name %s/%s is reserved", ref.Account, ref.Slice)
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return nil, grpcError(err)
+	}
+	missing, err := s.missingIncludedPaths(ctx, ref, def.IncludedPaths)
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
+		msg := fmt.Sprintf("Create directory for slice %s:%s", ref.Account, ref.Slice)
+		if len(missing) > 1 {
+			msg = fmt.Sprintf("Create directories for slice %s:%s", ref.Account, ref.Slice)
+		}
+		if _, err := s.Repository.EnsureDirectories(ctx, subjectID, missing, msg); err != nil {
+			return nil, grpcError(err)
+		}
 	}
 	slice, err := s.Slices.CreateDefinition(ctx, subjectID, ref, def)
 	if err != nil {

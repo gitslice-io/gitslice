@@ -19,10 +19,8 @@ func TestTwoAgentsShareThroughAnOrganization(t *testing.T) {
 
 	runCLI(t, aliceHome, t.TempDir(), "account", "create-org", "team-x")
 	runCLI(t, aliceHome, t.TempDir(), "account", "invite", "team-x", "bob-agent", "--role", "writer")
-	// A slice for paths with no files yet is refused, with a pointer to home.
-	if _, stderr := runCLIFails(t, aliceHome, t.TempDir(), "slice", "create", "team-x/project"); !strings.Contains(stderr, "gs init team-x/home") {
-		t.Fatalf("slice for an empty path: %s", stderr)
-	}
+	// A slice for a new directory can be created directly before files are added.
+	runCLI(t, aliceHome, t.TempDir(), "slice", "create", "team-x/project")
 
 	// Before accepting, bob cannot work in it.
 	if _, err := runCLIResult(bobHome, t.TempDir(), "workspace", "init", "team-x/home"); err == nil {
@@ -44,8 +42,9 @@ func TestTwoAgentsShareThroughAnOrganization(t *testing.T) {
 	aliceWS := t.TempDir()
 	runCLI(t, aliceHome, aliceWS, "workspace", "init", "team-x/home")
 	assertWorkspaceFile(t, aliceWS, "team-x/project/plan.md", "# shared plan\n")
-	// With files there, a narrower slice can be made.
-	runCLI(t, aliceHome, t.TempDir(), "slice", "create", "team-x/project")
+	projectWS := t.TempDir()
+	runCLI(t, aliceHome, projectWS, "workspace", "init", "team-x/project")
+	assertWorkspaceFile(t, projectWS, "team-x/project/plan.md", "# shared plan\n")
 	members := runCLI(t, aliceHome, t.TempDir(), "account", "members", "team-x")
 	if !strings.Contains(members, "alice-agent\towner") || !strings.Contains(members, "bob-agent\twriter") {
 		t.Fatalf("members:\n%s", members)

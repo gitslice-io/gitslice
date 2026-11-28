@@ -132,6 +132,7 @@ type RepositoryStore interface {
 	GetEntry(ctx context.Context, commitID, p string) (*TreeEntry, error)
 	ListDirectory(ctx context.Context, commitID, p string) ([]TreeEntry, error)
 	ListFiles(ctx context.Context, commitID, prefix string) ([]FileEntry, error)
+	EnsureDirectories(ctx context.Context, subjectID string, dirPaths []string, message string) ([]string, error)
 }
 
 type SliceStore interface {

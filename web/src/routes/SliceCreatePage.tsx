@@ -19,7 +19,8 @@ import { useAppAuth } from "../auth/AppAuthProvider";
 import { canAdmin, kindLabel } from "../lib/accounts";
 import { toSliceRouteParams } from "../lib/sliceRoutes";
 import { accountSlicesKeyPrefix } from "../queries/accounts";
-import { slicesKeyPrefix } from "../queries/slices";
+import { pathExistsKeyPrefix, pathSuggestKeyPrefix } from "../queries/repository";
+import { globalRefKey, slicesKeyPrefix } from "../queries/slices";
 import { useSelection } from "../state/selection";
 
 export function SliceCreatePage() {
@@ -85,7 +86,10 @@ export function SliceCreatePage() {
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: slicesKeyPrefix }),
-        queryClient.invalidateQueries({ queryKey: accountSlicesKeyPrefix })
+        queryClient.invalidateQueries({ queryKey: accountSlicesKeyPrefix }),
+        queryClient.invalidateQueries({ queryKey: globalRefKey }),
+        queryClient.invalidateQueries({ queryKey: pathExistsKeyPrefix }),
+        queryClient.invalidateQueries({ queryKey: pathSuggestKeyPrefix })
       ]);
       void navigate({
         params: routeParams,
@@ -199,6 +203,7 @@ export function SliceCreatePage() {
 
         <SliceDefinitionForm
           account={account}
+          allowNewDirs
           disabled={isBusy}
           includedPaths={includedPaths}
           onIncludedPathsChange={setIncludedPaths}

@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -500,4 +502,78 @@ func (s *RepositoryStore) CommitAncestry(ctx context.Context, startCommitID stri
 // FileChanges: the memory store keeps no history index, so blame reads trees.
 func (s *RepositoryStore) FileChanges(ctx context.Context, refName string, commitIDs []string) ([]storage.FileChange, error) {
 	return nil, nil
+}
+
+func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID string, dirPaths []string, message string) ([]string, error) {
+	candidates := storage.DirectoryHierarchy(dirPaths)
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+
+	ref := s.b.refs[storage.DefaultTargetRef]
+	if ref == nil {
+		return nil, storage.ErrNotFound
+	}
+	files := s.b.commitFiles[ref.CommitId]
+	dirs := s.b.commitDirs[ref.CommitId]
+
+	missing := make([]string, 0, len(candidates))
+	for _, p := range candidates {
+		entry, err := treeEntryFromMemorySnapshot(files, dirs, p)
+		if errors.Is(err, storage.ErrNotFound) {
+			missing = append(missing, p)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if entry.Kind != "directory" {
+			return nil, fmt.Errorf("%w: %s is not a directory", storage.ErrInvalid, p)
+		}
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+
+	nextFiles := cloneFileMap(files)
+	nextDirs := cloneDirSet(dirs)
+	for _, p := range missing {
+		nextDirs[p] = struct{}{}
+	}
+	message = strings.TrimSpace(message)
+	if message == "" {
+		message = "Create directories"
+	}
+	commitID := s.b.nextIDLocked("commit")
+	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
+	commit := &corev1.Commit{
+		Id:           commitID,
+		ParentIds:    []string{ref.CommitId},
+		RootTreeId:   "mem_tree_" + commitID,
+		Author:       subjectID,
+		Message:      message,
+		CreatedAt:    createdAt,
+		ChangedPaths: append([]string(nil), missing...),
+	}
+	s.b.commits[commitID] = cloneCommit(commit)
+	s.b.commitFiles[commitID] = nextFiles
+	s.b.commitDirs[commitID] = nextDirs
+	s.b.refs[storage.DefaultTargetRef] = &corev1.Ref{
+		Name:      storage.DefaultTargetRef,
+		CommitId:  commitID,
+		UpdatedAt: createdAt,
+		UpdatedBy: subjectID,
+	}
+	for _, p := range missing {
+		accountSlug := strings.Split(strings.TrimPrefix(p, "/"), "/")[0]
+		s.b.entitiesByPath[p] = storage.CurrentPathEntity{
+			Path:      p,
+			AccountID: accountSlug,
+			EntityID:  s.b.nextIDLocked("ent"),
+			Kind:      "directory",
+		}
+	}
+	return missing, nil
 }

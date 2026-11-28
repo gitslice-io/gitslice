@@ -25,12 +25,27 @@ func TestSliceServiceCustomSliceValidation(t *testing.T) {
 	submitDirectFile(t, ctx, clients, "/acme/payment/rpc-multi-a/seed.txt", "rpc multi a\n", "rpc multi a seed")
 	submitDirectFile(t, ctx, clients, "/acme/payment/rpc-multi-b/seed.txt", "rpc multi b\n", "rpc multi b seed")
 
-	_, err := slices.CreateSlice(ctx, &corev1.CreateSliceRequest{
-		Ref:           &corev1.SliceRef{Account: "acme", Slice: "rpc-missing"},
-		IncludedPaths: []string{"/acme/payment/rpc-missing"},
+	createdNewDir, err := slices.CreateSlice(ctx, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "acme", Slice: "rpc-new-dir"},
+		IncludedPaths: []string{"/acme/payment/rpc-new-dir"},
+		Visibility:    "private",
 	})
-	if grpcstatus.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "included path does not exist: /acme/payment/rpc-missing") {
-		t.Fatalf("missing include CreateSlice err = %v, want FailedPrecondition existence error", err)
+	if err != nil {
+		t.Fatalf("new dir CreateSlice err = %v", err)
+	}
+	if got := createdNewDir.Definition.IncludedPaths; len(got) != 1 || got[0] != "/acme/payment/rpc-new-dir" {
+		t.Fatalf("new dir included paths = %#v, want [/acme/payment/rpc-new-dir]", got)
+	}
+	latestRef, err := clients.repository.GetRef(ctx, &corev1.GetRefRequest{RefName: "refs/global/main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedDir, err := clients.repository.ResolvePath(ctx, &corev1.ResolvePathRequest{
+		CommitId: latestRef.CommitId,
+		Path:     "/acme/payment/rpc-new-dir",
+	})
+	if err != nil || resolvedDir.GetEntry().GetKind() != corev1.EntryKind_ENTRY_KIND_DIRECTORY {
+		t.Fatalf("expected /acme/payment/rpc-new-dir directory to exist, got entry=%#v err=%v", resolvedDir.GetEntry(), err)
 	}
 
 	_, err = slices.CreateSlice(ctx, &corev1.CreateSliceRequest{
