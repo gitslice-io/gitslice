@@ -562,3 +562,145 @@ func createStandaloneChangesetWithPatchsetForSlice(t *testing.T, ctx context.Con
 	}
 	return cs, ps
 }
+
+func TestUpdateChangesetStripsNoOpEditsAndRejectsEmptySubmit(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "noop-check"}
+	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/noop-check"}, "private", 0, nil)
+
+	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobA, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{Data: []byte("same\n"), Slice: sliceRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedCS, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "seed file and empty dir",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPS, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  seedCS.Id,
+		BaseCommitId: ref.CommitId,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/acme/payment/noop-check/a.txt", BlobId: blobA.BlobId, ContentHash: blobA.ContentHash, Mode: 0o100644},
+			{Op: "mkdir", Path: "/acme/payment/noop-check/empty"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               seedCS.Id,
+		ExpectedCurrentPatchsetId: seedPS.Id,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	ref, err = handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. All-no-op upsert + existing mkdir is rejected.
+	noopCS, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "noop upload",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  noopCS.Id,
+		BaseCommitId: ref.CommitId,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/acme/payment/noop-check/a.txt", BlobId: blobA.BlobId, ContentHash: blobA.ContentHash, Mode: 0o100644},
+			{Op: "mkdir", Path: "/acme/payment/noop-check/empty"},
+		},
+	}); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "no effective changes") {
+		t.Fatalf("all-noop UpdateChangeset error = %v, want FailedPrecondition no effective changes", err)
+	}
+
+	// 2. Mixed edits strip unchanged paths and keep only effective edits.
+	blobB, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{Data: []byte("new\n"), Slice: sliceRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedPS, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  noopCS.Id,
+		BaseCommitId: ref.CommitId,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/acme/payment/noop-check/a.txt", BlobId: blobA.BlobId, ContentHash: blobA.ContentHash, Mode: 0o100644},
+			{Op: "mkdir", Path: "/acme/payment/noop-check/empty"},
+			{Op: "upsert", Path: "/acme/payment/noop-check/b.txt", BlobId: blobB.BlobId, ContentHash: blobB.ContentHash, Mode: 0o100644},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mixed UpdateChangeset failed: %v", err)
+	}
+	if len(mixedPS.ChangedPaths) != 1 || mixedPS.ChangedPaths[0] != "/acme/payment/noop-check/b.txt" {
+		t.Fatalf("mixed ChangedPaths = %v, want [/acme/payment/noop-check/b.txt]", mixedPS.ChangedPaths)
+	}
+	if len(mixedPS.FileEdits) != 1 || mixedPS.FileEdits[0].Path != "/acme/payment/noop-check/b.txt" {
+		t.Fatalf("mixed FileEdits = %#v, want only b.txt", mixedPS.FileEdits)
+	}
+
+	// 3. Mode-only change with identical content hash is preserved.
+	modeCS, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "chmod +x",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modePS, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  modeCS.Id,
+		BaseCommitId: ref.CommitId,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/acme/payment/noop-check/a.txt", BlobId: blobA.BlobId, ContentHash: blobA.ContentHash, Mode: 0o100755},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mode-only UpdateChangeset failed: %v", err)
+	}
+	if len(modePS.ChangedPaths) != 1 || modePS.ChangedPaths[0] != "/acme/payment/noop-check/a.txt" {
+		t.Fatalf("mode-only ChangedPaths = %v, want [/acme/payment/noop-check/a.txt]", modePS.ChangedPaths)
+	}
+
+	// 4. Empty patchset with no conflicts cannot be submitted.
+	emptyCS, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "empty patchset",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyPS, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  emptyCS.Id,
+		BaseCommitId: ref.CommitId,
+	})
+	if err != nil {
+		t.Fatalf("empty UpdateChangeset failed: %v", err)
+	}
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               emptyCS.Id,
+		ExpectedCurrentPatchsetId: emptyPS.Id,
+	}); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "no changes to submit") {
+		t.Fatalf("SubmitChangeset on empty patchset error = %v, want FailedPrecondition no changes to submit", err)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"gitslice.io/gitslice/internal/analytics"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/authz"
+	"gitslice.io/gitslice/internal/paths"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -51,14 +52,24 @@ func (s *ChangesetService) UpdateChangeset(ctx context.Context, req *corev1.Upda
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateOwnersConfigEdits(ctx, baseTreeID, req.FileEdits); err != nil {
+	effectiveEdits := filterNoOpEdits(req.FileEdits, validation.PathBases)
+	if len(req.FileEdits) > 0 && len(effectiveEdits) == 0 {
+		return nil, status.Error(codes.FailedPrecondition, "no effective changes: all edits match the base tree")
+	}
+	if len(effectiveEdits) < len(req.FileEdits) {
+		validation, err = s.validator.validateFileEdits(ctx, slice, baseCommitID, baseTreeID, effectiveEdits, true)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := s.validateOwnersConfigEdits(ctx, baseTreeID, effectiveEdits); err != nil {
 		return nil, err
 	}
 	patchset := &corev1.Patchset{
 		BaseCommitId:          baseCommitID,
 		Author:                subjectID,
 		ChangedPaths:          validation.AffectedPaths,
-		FileEdits:             req.FileEdits,
+		FileEdits:             effectiveEdits,
 		Coverage:              validation.Coverage,
 		SubmitRequirements:    validation.SubmitRequirements,
 		PathBases:             validation.PathBases,
@@ -113,6 +124,82 @@ func (s *ChangesetService) UpdateChangeset(ctx context.Context, req *corev1.Upda
 		})
 	}
 	return patchset, nil
+}
+
+// filterNoOpEdits drops normalized edits that are strict no-ops against the
+// resolved base tree: single-touch file upserts whose content hash and mode
+// already match the base file, and single-touch mkdirs for an already-existing
+// base directory. Edits on paths touched multiple times or under a deleted or
+// renamed ancestor are kept intact so multi-step sequences preserve semantics.
+func filterNoOpEdits(edits []*corev1.FileEdit, pathBases []*corev1.PathBase) []*corev1.FileEdit {
+	if len(edits) == 0 {
+		return edits
+	}
+	baseByPath := make(map[string]*corev1.PathBase, len(pathBases))
+	for _, base := range pathBases {
+		if base != nil {
+			baseByPath[base.Path] = base
+		}
+	}
+	touchCount := make(map[string]int, len(edits))
+	var structuralPaths []string
+	for _, edit := range edits {
+		if edit == nil {
+			continue
+		}
+		if edit.Path != "" {
+			touchCount[edit.Path]++
+		}
+		if edit.OldPath != "" {
+			touchCount[edit.OldPath]++
+		}
+		if edit.Op == "delete" || edit.Op == "rename" {
+			if edit.Path != "" {
+				structuralPaths = append(structuralPaths, edit.Path)
+			}
+			if edit.OldPath != "" {
+				structuralPaths = append(structuralPaths, edit.OldPath)
+			}
+		}
+	}
+	hasMutatedAncestor := func(p string) bool {
+		for _, anc := range structuralPaths {
+			if paths.Contains(anc, p) {
+				return true
+			}
+		}
+		return false
+	}
+	out := make([]*corev1.FileEdit, 0, len(edits))
+	for _, edit := range edits {
+		if edit == nil {
+			continue
+		}
+		if touchCount[edit.Path] == 1 && !hasMutatedAncestor(edit.Path) {
+			base := baseByPath[edit.Path]
+			if base != nil && base.Exists {
+				switch edit.Op {
+				case "upsert":
+					if base.EntryKind == "file" && edit.ContentHash != "" && base.ContentHash == edit.ContentHash && effectiveEditFileMode(base.Mode) == effectiveEditFileMode(edit.Mode) {
+						continue
+					}
+				case "mkdir":
+					if base.EntryKind == "directory" {
+						continue
+					}
+				}
+			}
+		}
+		out = append(out, edit)
+	}
+	return out
+}
+
+func effectiveEditFileMode(mode uint32) uint32 {
+	if mode == 0 {
+		return 0o100644
+	}
+	return mode
 }
 
 // requireEditBlobsAccessible rejects edits that reference content hashes the

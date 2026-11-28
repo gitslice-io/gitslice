@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/internal/model"
+	"gitslice.io/gitslice/internal/objectid"
 	"gitslice.io/gitslice/internal/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -25,13 +26,29 @@ type fileMutationOutput struct {
 	ChangesetID    string   `json:"changeset_id"`
 	ChangesetURL   string   `json:"changeset_url,omitempty"`
 	Submitted      bool     `json:"submitted"`
+	UpToDate       bool     `json:"up_to_date,omitempty"`
 	CommitID       string   `json:"commit_id,omitempty"`
 	NewRefCommitID string   `json:"new_ref_commit_id,omitempty"`
 	ChangedPaths   []string `json:"changed_paths"`
 }
 
 func (r Runner) runFileMkdir(ctx context.Context, opts commandOptions, p string, noSubmit bool) error {
-	return r.runHomeFileMutation(ctx, opts, "mkdir", []*corev1.FileEdit{{Op: "mkdir", Path: p}}, noSubmit)
+	cfg, conn, mutator, err := r.homeFileMutator(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	cleaned, err := normalizeMutationPath(mutator.slice, p)
+	if err != nil {
+		return err
+	}
+	callCtx := authContext(ctx, cfg)
+	if exists, err := remoteDirExists(callCtx, corev1.NewRepositoryServiceClient(conn), cleaned); err != nil {
+		return err
+	} else if exists {
+		return mutator.writeUpToDate(opts, "mkdir")
+	}
+	return mutator.apply(ctx, opts, "mkdir", []*corev1.FileEdit{{Op: "mkdir", Path: cleaned}}, noSubmit)
 }
 
 func (r Runner) runFileWrite(ctx context.Context, opts commandOptions, p string, data []byte, noSubmit bool) error {
@@ -44,7 +61,13 @@ func (r Runner) runFileWrite(ctx context.Context, opts commandOptions, p string,
 	if err != nil {
 		return err
 	}
-	edit, err := r.uploadFileEdit(authContext(ctx, cfg), conn, mutator.slice.Ref, cleaned, data)
+	callCtx := authContext(ctx, cfg)
+	if upToDate, err := remoteFileMatches(callCtx, corev1.NewRepositoryServiceClient(conn), cleaned, objectid.RawContentHash(data), 0o100644); err != nil {
+		return err
+	} else if upToDate {
+		return mutator.writeUpToDate(opts, "write")
+	}
+	edit, err := r.uploadFileEdit(callCtx, conn, mutator.slice.Ref, cleaned, data)
 	if err != nil {
 		return err
 	}
@@ -245,6 +268,62 @@ func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, oper
 		fmt.Fprintf(stdout, "landed as commit %s (a commit id, not a changeset id; share the view link)\n", refCommitID)
 	}
 	return nil
+}
+
+func (m *remoteFileMutator) writeUpToDate(opts commandOptions, operation string) error {
+	output := fileMutationOutput{
+		Operation:    operation,
+		Slice:        m.slice.Ref.Account + ":" + m.slice.Ref.Slice,
+		UpToDate:     true,
+		ChangedPaths: []string{},
+	}
+	m.last = output
+	if opts.JSONOutput() {
+		return m.runner.writeJSONOutput(opts, output)
+	}
+	if !opts.Quiet {
+		fmt.Fprintf(m.runner.stdout(), "already up to date in %s (no changes to %s)\n", output.Slice, operation)
+	}
+	return nil
+}
+
+func remoteFileMatches(ctx context.Context, repo corev1.RepositoryServiceClient, remotePath, contentHash string, mode uint32) (bool, error) {
+	ref, err := repo.GetRef(ctx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+	if err != nil {
+		return false, err
+	}
+	if ref.CommitId == "" {
+		return false, nil
+	}
+	resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: ref.CommitId, Path: remotePath})
+	if grpcstatus.Code(err) == codes.NotFound {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if resolved.Entry == nil || resolved.Entry.Kind != corev1.EntryKind_ENTRY_KIND_FILE {
+		return false, nil
+	}
+	return resolved.Entry.ContentHash == contentHash && normalizedSnapshotMode(resolved.Entry.Mode) == normalizedSnapshotMode(mode), nil
+}
+
+func remoteDirExists(ctx context.Context, repo corev1.RepositoryServiceClient, remotePath string) (bool, error) {
+	ref, err := repo.GetRef(ctx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+	if err != nil {
+		return false, err
+	}
+	if ref.CommitId == "" {
+		return false, nil
+	}
+	resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: ref.CommitId, Path: remotePath})
+	if grpcstatus.Code(err) == codes.NotFound {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return resolved.Entry != nil && resolved.Entry.Kind == corev1.EntryKind_ENTRY_KIND_DIRECTORY, nil
 }
 
 func mutationPublishTimeout(editCount int) time.Duration {

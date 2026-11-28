@@ -245,6 +245,35 @@ func TestCLIUploadLargeDirectory(t *testing.T) {
 		t.Fatalf("single uploaded file content = %q", got)
 	}
 
+	refBeforeRepeat, err := repo.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeatDir := runCLI(t, home, dir, "fs", "upload", sourceRoot, "/upload-user/bulk", "--recursive", "--concurrency", "8")
+	if !strings.Contains(repeatDir, "already up to date in upload-user:home") {
+		t.Fatalf("repeat directory upload output = %q, want already up to date", repeatDir)
+	}
+	repeatSingle := runCLI(t, home, dir, "fs", "upload", singleFile, "/upload-user/single.txt")
+	if !strings.Contains(repeatSingle, "already up to date in upload-user:home") {
+		t.Fatalf("repeat single upload output = %q, want already up to date", repeatSingle)
+	}
+	refAfterRepeat, err := repo.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refAfterRepeat.CommitId != refBeforeRepeat.CommitId {
+		t.Fatalf("repeat uploads advanced ref from %s to %s", refBeforeRepeat.CommitId, refAfterRepeat.CommitId)
+	}
+
+	changedLocal := filepath.Join(sourceRoot, fmt.Sprintf("dir-%02d", lastDir), fmt.Sprintf("sub-%02d", lastSubdir), fmt.Sprintf("file-%02d.txt", lastFile))
+	if err := os.WriteFile(changedLocal, []byte("updated once\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	partialOutput := runCLI(t, home, dir, "fs", "upload", sourceRoot, "/upload-user/bulk", "--recursive", "--concurrency", "8")
+	if !strings.Contains(partialOutput, "uploaded "+lastRemotePath+" in upload-user:home") {
+		t.Fatalf("partial directory upload should upload only %s, got:\n%s", lastRemotePath, partialOutput)
+	}
+
 	_, stderr = runCLIFails(t, home, dir, "fs", "upload", singleFile, "/alice/hack.txt")
 	if !strings.Contains(stderr, "outside the home slice") {
 		t.Fatalf("expected outside-home upload error, got:\n%s", stderr)
