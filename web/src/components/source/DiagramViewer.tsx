@@ -51,7 +51,7 @@ export function DiagramViewer({ path, source }: { path: string; source: string }
           Fit to width
         </label>
       </div>
-      <div className="overflow-auto bg-white p-4">
+      <div className="overflow-auto bg-white p-4 dark:bg-zinc-950">
         {state.status === "loading" ? (
           <p className="text-sm text-slate-500" role="status">
             Rendering…

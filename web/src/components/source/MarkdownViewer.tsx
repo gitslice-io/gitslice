@@ -179,11 +179,17 @@ export function MarkdownViewer({ source = "", html: serverHtml, links }: Markdow
           }
           const image = document.createElement("img");
           image.alt = "Mermaid diagram";
-          image.className = "h-auto max-w-full bg-white p-2";
+          image.className = "h-auto max-w-full rounded-md bg-white p-2 dark:bg-zinc-950";
           // Sized to the diagram, not to the page (see DiagramViewer).
           image.addEventListener("load", () => {
             if (image.naturalWidth > 0) {
               image.style.width = `${image.naturalWidth}px`;
+            }
+          });
+          // Never leave a broken image icon if a browser rejects the SVG data URL.
+          image.addEventListener("error", () => {
+            if (active && image.isConnected) {
+              image.replaceWith(pre);
             }
           });
           image.src = svgDataUrl(svg);

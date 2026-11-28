@@ -67,6 +67,11 @@ function useEnhancedArticle(
           figure.className = "blog-diagram not-prose";
           const image = document.createElement("img");
           image.alt = "Diagram";
+          image.addEventListener("error", () => {
+            if (active && figure.isConnected) {
+              figure.replaceWith(pre);
+            }
+          });
           image.src = svgDataUrl(svg);
           figure.append(image);
           pre.replaceWith(figure);

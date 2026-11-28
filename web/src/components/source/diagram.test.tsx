@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const renderMermaid = vi.fn();
@@ -11,6 +11,7 @@ vi.mock("../../lib/diagram", async () => {
   return { ...actual, renderDot: (...args: unknown[]) => renderDot(...args), renderMermaid: (...args: unknown[]) => renderMermaid(...args) };
 });
 
+import { prepareStandaloneSvg, svgDataUrl } from "../../lib/diagram";
 import { DiagramViewer, diagramKindFromPath } from "./DiagramViewer";
 import { MarkdownViewer } from "./MarkdownViewer";
 
@@ -75,5 +76,43 @@ describe("Markdown with Mermaid blocks", () => {
     await waitFor(() => expect(renderMermaid).toHaveBeenCalled());
     expect(screen.getByText("not a diagram")).toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  it("restores the source block if the diagram image fails to load", async () => {
+    renderMermaid.mockResolvedValue(SVG);
+    render(<MarkdownViewer source={"```mermaid\ngraph TD; A-->B\n```\n"} />);
+
+    const image = await screen.findByRole("img", { name: "Mermaid diagram" });
+    fireEvent.error(image);
+    expect(screen.getByText("graph TD; A-->B")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Mermaid diagram" })).not.toBeInTheDocument();
+  });
+});
+
+describe("prepareStandaloneSvg", () => {
+  it("produces valid XML from Mermaid SVGs with unclosed <br> tags, &nbsp;, and percentage widths", () => {
+    const htmlSerializedMermaid =
+      '<svg id="diagram-1" width="100%" viewBox="0 0 420.4 180.2">' +
+      '<style>#diagram-1 .node > rect { fill: #fff; }</style>' +
+      '<g><foreignObject width="120" height="40"><div><p>Line 1<br>Line&nbsp;2</p></div></foreignObject></g>' +
+      "</svg>";
+
+    const standalone = prepareStandaloneSvg(htmlSerializedMermaid);
+    expect(standalone).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(standalone).toContain('width="421"');
+    expect(standalone).toContain('height="181"');
+    expect(standalone).not.toMatch(/<br(?!\s*\/>)>/i);
+    expect(standalone).not.toContain("&nbsp;");
+
+    // Verify strict XML parsing succeeds with zero parsererror nodes.
+    const parsed = new DOMParser().parseFromString(standalone, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(svgDataUrl(htmlSerializedMermaid)).toMatch(/^data:image\/svg\+xml;base64,/);
+
+    // Also verify when Mermaid already included xmlns="http://www.w3.org/2000/svg".
+    const withXmlns = prepareStandaloneSvg(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 200 100"><g><foreignObject><p>A<br>B</p></foreignObject></g></svg>'
+    );
+    expect(new DOMParser().parseFromString(withXmlns, "image/svg+xml").querySelector("parsererror")).toBeNull();
   });
 });
