@@ -2,25 +2,30 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	"gitslice.io/gitslice/internal/model"
 	"gitslice.io/gitslice/internal/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	grpcstatus "google.golang.org/grpc/status"
 )
 
 type fsUploadOptions struct {
 	Recursive   bool
 	Concurrency int
 	NoSubmit    bool
+	Exclude     []string
+	Message     string
+	DryRun      bool
+	Delete      bool
+	Force       bool
 }
 
 type localUploadPlan struct {
@@ -39,6 +44,15 @@ type localUploadFile struct {
 	BlobID      string
 }
 
+type fsSyncDiff struct {
+	ToUpload       []localUploadFile
+	EmptyDirs      []string
+	AddedPaths     []string
+	ModifiedPaths  []string
+	DeletedPaths   []string
+	UnchangedCount int
+}
+
 func (r Runner) runFSUpload(ctx context.Context, opts commandOptions, localPath, remotePath string, uploadOpts fsUploadOptions) error {
 	if uploadOpts.Concurrency <= 0 {
 		return userError("invalid_args", "upload concurrency must be positive", "Pass --concurrency 1 or higher.")
@@ -49,11 +63,14 @@ func (r Runner) runFSUpload(ctx context.Context, opts commandOptions, localPath,
 	}
 	defer conn.Close()
 	source := localUploadSourcePath(r.cwd(), localPath)
-	plan, err := buildLocalUploadPlan(mutator.slice, source, remotePath, uploadOpts.Recursive)
+	plan, err := buildLocalUploadPlan(mutator.slice, source, remotePath, uploadOpts.Recursive, uploadOpts.Exclude)
 	if err != nil {
 		return err
 	}
-	if len(plan.Files) == 0 && len(plan.EmptyRemoteDirs) == 0 {
+	if uploadOpts.Delete && !plan.IsDir {
+		return userError("invalid_args", "--delete can only be used when uploading a directory with --recursive", "Pass --recursive with a local directory source.")
+	}
+	if len(plan.Files) == 0 && len(plan.EmptyRemoteDirs) == 0 && !uploadOpts.Delete {
 		return userError("empty_upload", "no files or directories to upload", "Choose a non-empty source or a destination below the home root.")
 	}
 	if len(plan.Files) > 0 {
@@ -61,28 +78,144 @@ func (r Runner) runFSUpload(ctx context.Context, opts commandOptions, localPath,
 			return err
 		}
 	}
-	callCtx := authContext(ctx, cfg)
-	plan, err = filterUnchangedUploadPlan(callCtx, corev1.NewRepositoryServiceClient(conn), mutator.slice.Ref, plan)
-	if err != nil {
-		return err
+
+	var remoteEntries map[string]*corev1.TreeEntry
+	if !uploadOpts.Force || uploadOpts.Delete || uploadOpts.DryRun {
+		callCtx := authContext(ctx, cfg)
+		repo := corev1.NewRepositoryServiceClient(conn)
+		ref, err := repo.GetRef(callCtx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+		if err != nil {
+			return err
+		}
+		remoteEntries, _, err = listRemoteEntriesMap(callCtx, repo, ref.CommitId, plan.RemoteRoot)
+		if err != nil {
+			return err
+		}
 	}
-	if len(plan.Files) == 0 && len(plan.EmptyRemoteDirs) == 0 {
-		return mutator.writeUpToDate(opts, "upload")
+
+	diff := computeFSUploadDiff(plan, remoteEntries, uploadOpts.Force, uploadOpts.Delete)
+
+	allChanged := make([]string, 0, len(diff.AddedPaths)+len(diff.ModifiedPaths)+len(diff.DeletedPaths))
+	allChanged = append(allChanged, diff.AddedPaths...)
+	allChanged = append(allChanged, diff.ModifiedPaths...)
+	allChanged = append(allChanged, diff.DeletedPaths...)
+	sort.Strings(allChanged)
+
+	sliceName := mutator.slice.Ref.Account + ":" + mutator.slice.Ref.Slice
+	if uploadOpts.DryRun {
+		out := fileMutationOutput{
+			Operation:     "upload",
+			Slice:         sliceName,
+			Submitted:     false,
+			UpToDate:      len(allChanged) == 0,
+			ChangedPaths:  allChanged,
+			SkippedPaths:  diff.UnchangedCount,
+			DryRun:        true,
+			AddedPaths:    diff.AddedPaths,
+			ModifiedPaths: diff.ModifiedPaths,
+			DeletedPaths:  diff.DeletedPaths,
+		}
+		if opts.JSONOutput() {
+			return r.writeJSONOutput(opts, out)
+		}
+		if opts.Quiet {
+			return nil
+		}
+		color := r.colorEnabled(opts)
+		for _, p := range diff.AddedPaths {
+			fmt.Fprintf(r.stdout(), "%s  %s\n", colorize(color, ansiGreen, "A"), p)
+		}
+		for _, p := range diff.ModifiedPaths {
+			fmt.Fprintf(r.stdout(), "%s  %s\n", colorize(color, ansiYellow, "M"), p)
+		}
+		for _, p := range diff.DeletedPaths {
+			fmt.Fprintf(r.stdout(), "%s  %s\n", colorize(color, ansiRed, "D"), p)
+		}
+		fmt.Fprintf(r.stdout(), "dry-run for %s: %d to add, %d to modify, %d to delete, %d unchanged\n",
+			sliceName, len(diff.AddedPaths), len(diff.ModifiedPaths), len(diff.DeletedPaths), diff.UnchangedCount)
+		return nil
 	}
-	edits := make([]*corev1.FileEdit, 0, len(plan.Files)+len(plan.EmptyRemoteDirs))
-	if len(plan.Files) > 0 {
-		fileEdits, err := r.uploadHashedLocalFiles(ctx, cfg, conn, mutator.slice.Ref, plan.Files, uploadOpts.Concurrency)
+
+	if len(diff.ToUpload) == 0 && len(diff.EmptyDirs) == 0 && len(diff.DeletedPaths) == 0 {
+		return mutator.writeUpToDateWithSkipped(opts, "upload", diff.UnchangedCount)
+	}
+
+	edits := make([]*corev1.FileEdit, 0, len(diff.ToUpload)+len(diff.EmptyDirs)+len(diff.DeletedPaths))
+	if len(diff.ToUpload) > 0 {
+		fileEdits, err := r.uploadHashedLocalFiles(ctx, cfg, conn, mutator.slice.Ref, diff.ToUpload, uploadOpts.Concurrency)
 		if err != nil {
 			return err
 		}
 		edits = append(edits, fileEdits...)
 	}
-	for _, dir := range plan.EmptyRemoteDirs {
+	for _, dir := range diff.EmptyDirs {
 		edits = append(edits, &corev1.FileEdit{Op: "mkdir", Path: dir})
 	}
-	return mutator.apply(ctx, opts, "upload", edits, uploadOpts.NoSubmit)
+	for _, delPath := range diff.DeletedPaths {
+		edits = append(edits, &corev1.FileEdit{Op: "delete", Path: delPath})
+	}
+	return mutator.applyWithOptions(ctx, opts, "upload", edits, fileMutationApplyOptions{
+		NoSubmit:     uploadOpts.NoSubmit,
+		Title:        uploadOpts.Message,
+		SkippedPaths: diff.UnchangedCount,
+	})
 }
 
+func computeFSUploadDiff(plan localUploadPlan, remoteEntries map[string]*corev1.TreeEntry, force, includeDeletes bool) fsSyncDiff {
+	diff := fsSyncDiff{}
+	localFileSet := make(map[string]struct{}, len(plan.Files))
+	for _, file := range plan.Files {
+		localFileSet[file.RemotePath] = struct{}{}
+		existing, exists := remoteEntries[file.RemotePath]
+		if exists && existing.Kind == corev1.EntryKind_ENTRY_KIND_FILE {
+			if !force && remoteFileMatchesLocal(existing, file) {
+				diff.UnchangedCount++
+				continue
+			}
+			diff.ToUpload = append(diff.ToUpload, file)
+			diff.ModifiedPaths = append(diff.ModifiedPaths, file.RemotePath)
+		} else {
+			diff.ToUpload = append(diff.ToUpload, file)
+			diff.AddedPaths = append(diff.AddedPaths, file.RemotePath)
+		}
+	}
+	for _, dir := range plan.EmptyRemoteDirs {
+		existing, exists := remoteEntries[dir]
+		if !force && exists && existing.Kind == corev1.EntryKind_ENTRY_KIND_DIRECTORY {
+			continue
+		}
+		diff.EmptyDirs = append(diff.EmptyDirs, dir)
+		diff.AddedPaths = append(diff.AddedPaths, dir)
+	}
+	if includeDeletes && plan.IsDir && len(remoteEntries) > 0 {
+		prefix := strings.TrimRight(plan.RemoteRoot, "/") + "/"
+		for remotePath, entry := range remoteEntries {
+			if entry == nil || entry.Kind != corev1.EntryKind_ENTRY_KIND_FILE {
+				continue
+			}
+			if !strings.HasPrefix(remotePath, prefix) {
+				continue
+			}
+			if _, ok := localFileSet[remotePath]; !ok {
+				diff.DeletedPaths = append(diff.DeletedPaths, remotePath)
+			}
+		}
+	}
+	sort.Strings(diff.AddedPaths)
+	sort.Strings(diff.ModifiedPaths)
+	sort.Strings(diff.DeletedPaths)
+	return diff
+}
+
+func remoteFileMatchesLocal(remote *corev1.TreeEntry, local localUploadFile) bool {
+	if remote == nil || remote.ContentHash == "" || local.ContentHash == "" {
+		return false
+	}
+	if remote.ContentHash != local.ContentHash {
+		return false
+	}
+	return normalizedSnapshotMode(remote.Mode) == normalizedSnapshotMode(local.Mode)
+}
 func localUploadSourcePath(cwd, value string) string {
 	if filepath.IsAbs(value) {
 		return filepath.Clean(value)
@@ -90,7 +223,7 @@ func localUploadSourcePath(cwd, value string) string {
 	return filepath.Clean(filepath.Join(cwd, value))
 }
 
-func buildLocalUploadPlan(slice *corev1.Slice, source, remotePath string, recursive bool) (localUploadPlan, error) {
+func buildLocalUploadPlan(slice *corev1.Slice, source, remotePath string, recursive bool, excludes []string) (localUploadPlan, error) {
 	info, err := os.Lstat(source)
 	if err != nil {
 		return localUploadPlan{}, err
@@ -106,15 +239,16 @@ func buildLocalUploadPlan(slice *corev1.Slice, source, remotePath string, recurs
 		if err != nil {
 			return localUploadPlan{}, err
 		}
-		return localUploadPlan{
-			RemoteRoot: p,
-			Files: []localUploadFile{{
+		plan := localUploadPlan{RemoteRoot: p, IsDir: false}
+		if !matchesUploadExclude(filepath.Base(source), false, excludes) {
+			plan.Files = []localUploadFile{{
 				LocalPath:  source,
 				RemotePath: p,
 				Mode:       uploadFileMode(info.Mode()),
 				Size:       info.Size(),
-			}},
-		}, nil
+			}}
+		}
+		return plan, nil
 	}
 	if !recursive {
 		return localUploadPlan{}, userError("recursive_required", "local source is a directory: "+source, "Pass --recursive to upload directories.")
@@ -146,13 +280,19 @@ func buildLocalUploadPlan(slice *corev1.Slice, source, remotePath string, recurs
 		if rel == "." {
 			return nil
 		}
+		if matchesUploadExclude(rel, entry.IsDir(), excludes) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		parent := path.Dir(rel)
 		if parent == "." {
 			parent = ""
 		}
 		nonEmptyDirs[parent] = struct{}{}
 		if entry.Type()&fs.ModeSymlink != 0 {
-			return userError("unsupported_local_file", "local source contains a symlink: "+p, "Upload regular files or directories.")
+			return userError("unsupported_local_file", "local source contains a symlink: "+p, "Upload regular files or directories, or skip it with --exclude.")
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -163,7 +303,7 @@ func buildLocalUploadPlan(slice *corev1.Slice, source, remotePath string, recurs
 			return nil
 		}
 		if !info.Mode().IsRegular() {
-			return userError("unsupported_local_file", "local source contains a non-regular file: "+p, "Upload regular files or directories.")
+			return userError("unsupported_local_file", "local source contains a non-regular file: "+p, "Upload regular files or directories, or skip it with --exclude.")
 		}
 		remoteFile, err := normalizeMutationPath(slice, joinRemoteUploadPath(remoteRoot, rel))
 		if err != nil {
@@ -212,6 +352,79 @@ func buildLocalUploadPlan(slice *corev1.Slice, source, remotePath string, recurs
 	return plan, nil
 }
 
+// matchesUploadExclude checks whether a slash-separated relative path matches
+// any user-supplied --exclude pattern. Patterns without a slash match either
+// the full relative path or any path segment (basename); patterns containing a
+// slash match the relative path (including ** wildcards).
+func matchesUploadExclude(rel string, isDir bool, patterns []string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	rel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
+	base := path.Base(rel)
+	segments := strings.Split(rel, "/")
+	for _, raw := range patterns {
+		pat := strings.TrimSpace(filepath.ToSlash(raw))
+		if pat == "" {
+			continue
+		}
+		dirOnly := strings.HasSuffix(pat, "/")
+		pat = strings.TrimSuffix(pat, "/")
+		pat = strings.TrimPrefix(pat, "./")
+		if dirOnly && !isDir {
+			// A dir-only pattern like "dist/" still excludes descendants if WalkDir didn't skip it.
+			if strings.HasPrefix(rel, pat+"/") {
+				return true
+			}
+			continue
+		}
+		if !strings.Contains(pat, "/") {
+			if ok, _ := path.Match(pat, base); ok {
+				return true
+			}
+			for _, seg := range segments {
+				if ok, _ := path.Match(pat, seg); ok {
+					return true
+				}
+			}
+			continue
+		}
+		if matchGlobPath(pat, rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchGlobPath matches a slash-separated glob pattern supporting "*" within a
+// segment and "**" across zero or more path segments.
+func matchGlobPath(pattern, target string) bool {
+	return matchGlobSegments(strings.Split(pattern, "/"), strings.Split(target, "/"))
+}
+
+func matchGlobSegments(pat, seg []string) bool {
+	if len(pat) == 0 {
+		return len(seg) == 0
+	}
+	if pat[0] == "**" {
+		if matchGlobSegments(pat[1:], seg) {
+			return true
+		}
+		if len(seg) > 0 {
+			return matchGlobSegments(pat, seg[1:])
+		}
+		return false
+	}
+	if len(seg) == 0 {
+		return false
+	}
+	ok, err := path.Match(pat[0], seg[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchGlobSegments(pat[1:], seg[1:])
+}
+
 func joinRemoteUploadPath(root, rel string) string {
 	if rel == "" || rel == "." {
 		return root
@@ -226,113 +439,12 @@ func uploadFileMode(mode fs.FileMode) uint32 {
 	return 0o100644
 }
 
-func filterUnchangedUploadPlan(ctx context.Context, repo corev1.RepositoryServiceClient, sliceRef *corev1.SliceRef, plan localUploadPlan) (localUploadPlan, error) {
-	ref, err := repo.GetRef(ctx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
-	if err != nil {
-		return localUploadPlan{}, err
+func (r Runner) uploadLocalFiles(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, sliceRef *corev1.SliceRef, files []localUploadFile, concurrency int) ([]*corev1.FileEdit, error) {
+	files = append([]localUploadFile(nil), files...)
+	if err := hashLocalUploadFiles(ctx, files, boundedUploadConcurrency(concurrency, len(files))); err != nil {
+		return nil, err
 	}
-	if ref.CommitId == "" {
-		return plan, nil
-	}
-	if !plan.IsDir {
-		if len(plan.Files) != 1 {
-			return plan, nil
-		}
-		resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: ref.CommitId, Path: plan.Files[0].RemotePath})
-		if grpcstatus.Code(err) == codes.NotFound {
-			return plan, nil
-		}
-		if err != nil {
-			return localUploadPlan{}, err
-		}
-		if resolved.Entry != nil &&
-			resolved.Entry.Kind == corev1.EntryKind_ENTRY_KIND_FILE &&
-			resolved.Entry.ContentHash == plan.Files[0].ContentHash &&
-			normalizedSnapshotMode(resolved.Entry.Mode) == normalizedSnapshotMode(plan.Files[0].Mode) {
-			plan.Files = nil
-		}
-		return plan, nil
-	}
-	resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: ref.CommitId, Path: plan.RemoteRoot})
-	if grpcstatus.Code(err) == codes.NotFound {
-		return plan, nil
-	}
-	if err != nil {
-		return localUploadPlan{}, err
-	}
-	if resolved.Entry == nil || resolved.Entry.Kind != corev1.EntryKind_ENTRY_KIND_DIRECTORY {
-		return plan, nil
-	}
-	remoteFiles := make(map[string]*corev1.TreeEntry)
-	remoteDirs := map[string]struct{}{
-		plan.RemoteRoot: {},
-	}
-	entries, recursive, err := listDirectoryPages(ctx, repo, &corev1.ListDirectoryRequest{
-		CommitId:  ref.CommitId,
-		Path:      plan.RemoteRoot,
-		PageSize:  10000,
-		Slice:     sliceRef,
-		Recursive: true,
-	})
-	if err != nil && grpcstatus.Code(err) != codes.NotFound {
-		return localUploadPlan{}, err
-	}
-	if err == nil {
-		queue := make([]string, 0)
-		recordEntries := func(list []*corev1.TreeEntry) {
-			for _, entry := range list {
-				if entry == nil {
-					continue
-				}
-				switch entry.Kind {
-				case corev1.EntryKind_ENTRY_KIND_FILE:
-					remoteFiles[entry.Path] = entry
-				case corev1.EntryKind_ENTRY_KIND_DIRECTORY:
-					remoteDirs[entry.Path] = struct{}{}
-					if !recursive {
-						queue = append(queue, entry.Path)
-					}
-				}
-			}
-		}
-		recordEntries(entries)
-		for len(queue) > 0 {
-			dirPath := queue[0]
-			queue = queue[1:]
-			subEntries, subErr := listDirectoryAll(ctx, repo, &corev1.ListDirectoryRequest{
-				CommitId: ref.CommitId,
-				Path:     dirPath,
-				PageSize: 1000,
-				Slice:    sliceRef,
-			})
-			if grpcstatus.Code(subErr) == codes.NotFound {
-				continue
-			}
-			if subErr != nil {
-				return localUploadPlan{}, subErr
-			}
-			recordEntries(subEntries)
-		}
-	}
-	filteredFiles := make([]localUploadFile, 0, len(plan.Files))
-	for _, file := range plan.Files {
-		if remote, ok := remoteFiles[file.RemotePath]; ok &&
-			remote.ContentHash == file.ContentHash &&
-			normalizedSnapshotMode(remote.Mode) == normalizedSnapshotMode(file.Mode) {
-			continue
-		}
-		filteredFiles = append(filteredFiles, file)
-	}
-	filteredDirs := make([]string, 0, len(plan.EmptyRemoteDirs))
-	for _, dir := range plan.EmptyRemoteDirs {
-		if _, ok := remoteDirs[dir]; ok {
-			continue
-		}
-		filteredDirs = append(filteredDirs, dir)
-	}
-	plan.Files = filteredFiles
-	plan.EmptyRemoteDirs = filteredDirs
-	return plan, nil
+	return r.uploadHashedLocalFiles(ctx, cfg, conn, sliceRef, files, concurrency)
 }
 
 func (r Runner) uploadHashedLocalFiles(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, sliceRef *corev1.SliceRef, files []localUploadFile, concurrency int) ([]*corev1.FileEdit, error) {

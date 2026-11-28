@@ -9962,3 +9962,18 @@ All checks passed with zero formatting diffs, zero `go vet` diagnostics, zero `g
   - Pruned all 16 pure pass-through wrappers, 4 type aliases, and `statCacheClockSlack` (including dead `hasReservedGsSegment`) from `internal/cli/workspace_bridge.go`, leaving only `translateWorkspaceError` and the 6 error-translating adapters; migrated callers directly to `internal/workspace`.
   - Pruned duplicate `renderCommandOutput`, dead `defaultDiffContext`, 20 low-fanout pure pass-through wrappers, and 4 single-use type aliases from `internal/cli/clibase_bridge.go`; migrated callers directly to `internal/cli/clibase`.
 - **Strengthened CLI boundary enforcement**: Updated `internal/cli/boundary_test.go` to forbid `cmd/gs` from linking server-only runtime packages (`internal/agenthub`, `internal/pubsub`, `internal/doorbell`, `internal/activity`) and extended `TestNoDirectWriteJSONInCLICommands` to catch direct `clibase.WriteJSON` calls as well as bare `writeJSON`.
+
+## 2026-11-28 — CLI DX Improvements (Grouped Help, Flag Hints, `gs fs ls -R/-l`, `gs fs diff`, Enhanced `gs fs upload`)
+
+- **Goal**: Address real-world CLI friction discovered while using `gs` to inspect slices and upload local projects: flat 55-command help output, unguided unknown-flag errors, missing `gs fs upload` filtering/dry-run/incremental sync, and missing single-RPC recursive inspection/diff for home slice paths.
+- **Key changes**:
+  - **Workflow-grouped root help (`internal/cli/cli.go`)**: Organized top-level commands into 5 Cobra groups (`Quick File Ops (Home Slice)`, `Workspaces & History`, `Changesets & Stacking`, `Accounts, Slices & Automations`, `Configuration & Diagnostics`).
+  - **Actionable unknown-flag hints (`internal/cli/flag_hints.go`) & `-n` shorthand on `gs cs list` (`internal/cli/commands_changeset.go`)**: Wrapped Cobra unknown-flag errors as structured `invalid_flag` user errors with closest-flag suggestions (Levenshtein distance ≤ 2 + common Unix/Git shorthand mappings such as `-r/-R` → `--recursive`, `-n` → `--limit`).
+  - **`gs fs ls -R/--recursive` & `-l/--long` (`internal/cli/fs.go`, `internal/cli/commands_fs.go`)**: Uses single-RPC recursive `ListDirectory` (with BFS fallback for older servers) and prints aligned mode/size/12-char hash columns with relative paths under `-R`.
+  - **Incremental, filterable `gs fs upload` (`internal/cli/fs_upload.go`, `internal/cli/fs_mutate.go`, `internal/cli/commands_fs.go`)**: Added `--exclude` (repeatable globs including `**` and dir pruning before symlink checks), `-m/--message` custom changeset title, `--dry-run`, `--delete`, and `--force`. By default compares local SHA-256 + mode against a single recursive remote listing to skip unchanged files and exit cleanly without creating no-op changesets when already in sync.
+  - **`gs fs diff <local-path> <absolute-remote-path>` (`internal/cli/fs_diff.go`, `internal/cli/commands_fs.go`)**: Fast single-RPC local-vs-remote comparison with `--exclude` and `withSchemaOutput[fsDiffOutput]` JSON contract.
+- **Verification**:
+  - `gofmt -w` on edited Go files
+  - `go vet ./...`
+  - `env -u GITSLICE_TEST_DATABASE_URL go test ./...`
+  - `go build ./cmd/...` and cross-compile checks for `darwin/arm64` and `windows/arm64`

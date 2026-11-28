@@ -30,6 +30,17 @@ type fileMutationOutput struct {
 	CommitID       string   `json:"commit_id,omitempty"`
 	NewRefCommitID string   `json:"new_ref_commit_id,omitempty"`
 	ChangedPaths   []string `json:"changed_paths"`
+	SkippedPaths   int      `json:"skipped_paths,omitempty"`
+	DryRun         bool     `json:"dry_run,omitempty"`
+	AddedPaths     []string `json:"added_paths,omitempty"`
+	ModifiedPaths  []string `json:"modified_paths,omitempty"`
+	DeletedPaths   []string `json:"deleted_paths,omitempty"`
+}
+
+type fileMutationApplyOptions struct {
+	NoSubmit     bool
+	Title        string
+	SkippedPaths int
 }
 
 func (r Runner) runFileMkdir(ctx context.Context, opts commandOptions, p string, noSubmit bool) error {
@@ -165,6 +176,10 @@ type remoteFileMutator struct {
 }
 
 func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, operation string, edits []*corev1.FileEdit, noSubmit bool) error {
+	return m.applyWithOptions(ctx, opts, operation, edits, fileMutationApplyOptions{NoSubmit: noSubmit})
+}
+
+func (m *remoteFileMutator) applyWithOptions(ctx context.Context, opts commandOptions, operation string, edits []*corev1.FileEdit, applyOpts fileMutationApplyOptions) error {
 	if len(edits) == 0 {
 		return userError("empty_mutation", "no file edits to apply", "Pass at least one file path.")
 	}
@@ -179,7 +194,10 @@ func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, oper
 		return err
 	}
 	changesetClient := corev1.NewChangesetServiceClient(m.conn)
-	title := mutationTitle(operation, changed)
+	title := strings.TrimSpace(applyOpts.Title)
+	if title == "" {
+		title = mutationTitle(operation, changed)
+	}
 	if len(title) > 180 {
 		title = title[:180]
 	}
@@ -201,7 +219,11 @@ func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, oper
 		return err
 	}
 	handle := firstNonEmpty(displayChangesetID(cs), cs.Id)
-	if noSubmit {
+	skippedSuffix := ""
+	if applyOpts.SkippedPaths > 0 {
+		skippedSuffix = fmt.Sprintf(" (%d unchanged skipped)", applyOpts.SkippedPaths)
+	}
+	if applyOpts.NoSubmit {
 		output := fileMutationOutput{
 			Operation:    operation,
 			Slice:        m.slice.Ref.Account + ":" + m.slice.Ref.Slice,
@@ -209,6 +231,7 @@ func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, oper
 			ChangesetID:  cs.Id,
 			ChangesetURL: webResourceURL("/cs/" + handle),
 			ChangedPaths: changed,
+			SkippedPaths: applyOpts.SkippedPaths,
 		}
 		m.last = output
 		if opts.JSONOutput() {
@@ -216,7 +239,7 @@ func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, oper
 		}
 		if !opts.Quiet {
 			stdout := m.runner.stdout()
-			fmt.Fprintf(stdout, "%s %s in %s: changeset %s is open for review, not submitted\n", operationPastTense(operation), changedPathsSummary(changed), output.Slice, handle)
+			fmt.Fprintf(stdout, "%s %s in %s: changeset %s is open for review, not submitted%s\n", operationPastTense(operation), changedPathsSummary(changed), output.Slice, handle, skippedSuffix)
 			if output.ChangesetURL != "" {
 				fmt.Fprintf(stdout, "view: %s\n", output.ChangesetURL)
 			}
@@ -249,6 +272,7 @@ func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, oper
 		CommitID:       commitID,
 		NewRefCommitID: refCommitID,
 		ChangedPaths:   changed,
+		SkippedPaths:   applyOpts.SkippedPaths,
 	}
 	m.last = output
 	if opts.JSONOutput() {
@@ -260,7 +284,7 @@ func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, oper
 	// Name the changeset and its link first: a commit id is not a changeset
 	// id, and agents share whatever id the output offers.
 	stdout := m.runner.stdout()
-	fmt.Fprintf(stdout, "%s %s in %s through changeset %s\n", operationPastTense(operation), changedPathsSummary(changed), output.Slice, handle)
+	fmt.Fprintf(stdout, "%s %s in %s through changeset %s%s\n", operationPastTense(operation), changedPathsSummary(changed), output.Slice, handle, skippedSuffix)
 	if output.ChangesetURL != "" {
 		fmt.Fprintf(stdout, "view: %s\n", output.ChangesetURL)
 	}
@@ -271,18 +295,27 @@ func (m *remoteFileMutator) apply(ctx context.Context, opts commandOptions, oper
 }
 
 func (m *remoteFileMutator) writeUpToDate(opts commandOptions, operation string) error {
+	return m.writeUpToDateWithSkipped(opts, operation, 0)
+}
+
+func (m *remoteFileMutator) writeUpToDateWithSkipped(opts commandOptions, operation string, skipped int) error {
 	output := fileMutationOutput{
 		Operation:    operation,
 		Slice:        m.slice.Ref.Account + ":" + m.slice.Ref.Slice,
 		UpToDate:     true,
 		ChangedPaths: []string{},
+		SkippedPaths: skipped,
 	}
 	m.last = output
 	if opts.JSONOutput() {
 		return m.runner.writeJSONOutput(opts, output)
 	}
 	if !opts.Quiet {
-		fmt.Fprintf(m.runner.stdout(), "already up to date in %s (no changes to %s)\n", output.Slice, operation)
+		if skipped > 0 {
+			fmt.Fprintf(m.runner.stdout(), "already up to date in %s (no changes to %s; %d unchanged)\n", output.Slice, operation, skipped)
+		} else {
+			fmt.Fprintf(m.runner.stdout(), "already up to date in %s (no changes to %s)\n", output.Slice, operation)
+		}
 	}
 	return nil
 }

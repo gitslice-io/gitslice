@@ -74,7 +74,9 @@ func (r Runner) Run(ctx context.Context, args []string) error {
 	root.SetOut(r.Stdout)
 	root.SetErr(r.Stderr)
 	update := r.startUpdateCheck(ctx, expanded)
-	err = r.enhanceCommandError(root.ExecuteContext(ctx))
+	err = root.ExecuteContext(ctx)
+	err = enhanceFlagError(root, expanded, err)
+	err = r.enhanceCommandError(err)
 	update.finish(r)
 	r.maybePruneObjectCache()
 	return err
@@ -133,47 +135,71 @@ func (r Runner) rootCommand() *cobra.Command {
 	// it is declared here so help lists it.
 	root.PersistentFlags().StringP("directory", "C", "", "run as if gs was started in this directory (like git -C); repeatable, each relative to the last")
 	root.SetHelpCommand(r.helpCommand(root))
+	const (
+		groupQuickFS    = "quick-fs"
+		groupWorkspace  = "workspace"
+		groupChangesets = "changesets"
+		groupAdmin      = "admin"
+		groupUtility    = "utility"
+	)
+	root.AddGroup(
+		&cobra.Group{ID: groupQuickFS, Title: "Quick File Ops (Home Slice):"},
+		&cobra.Group{ID: groupWorkspace, Title: "Workspaces & History:"},
+		&cobra.Group{ID: groupChangesets, Title: "Changesets & Stacking:"},
+		&cobra.Group{ID: groupAdmin, Title: "Accounts, Slices & Automations:"},
+		&cobra.Group{ID: groupUtility, Title: "Configuration & Diagnostics:"},
+	)
+	addGroup := func(groupID string, cmds ...*cobra.Command) {
+		for _, cmd := range cmds {
+			if cmd != nil {
+				cmd.GroupID = groupID
+				root.AddCommand(cmd)
+			}
+		}
+	}
 	app := r.asApp()
-	root.AddCommand(
-		r.authCommand(opts),
-		r.onboardCommand(opts),
-		r.skillCommand(opts),
-		r.claimsCommand(opts),
-		r.sliceCommand(opts),
-		r.agentCommand(opts),
-		account.NewCommand(app, opts),
-		r.groupCommand(opts),
-		r.tagCommand(opts),
-		r.intentCommand(opts),
+	addGroup(groupQuickFS,
+		r.fsCommand(opts),
+		r.shellCommand(opts),
+		r.browseCommand(opts),
+		r.importCommand(opts),
+	)
+	addGroup(groupWorkspace, r.workspaceCommands(opts)...)
+	addGroup(groupWorkspace, r.mountCommands(opts)...)
+	addGroup(groupWorkspace, r.statusCommands(opts)...)
+	addGroup(groupWorkspace, r.historyCommands(opts)...)
+	addGroup(groupWorkspace, r.blameCommand(opts))
+	addGroup(groupChangesets, r.stackCommands(opts)...)
+	addGroup(groupChangesets,
 		r.changesetCommand(opts),
 		r.checkCommand(opts),
-		r.fsCommand(opts),
-		r.importCommand(opts),
-		r.shellCommand(opts),
-		configcmd.NewCommand(app, opts),
-		r.aliasCommand(opts),
-		r.rpcCommand(opts),
-		r.browseCommand(opts),
-		r.versionCommand(opts),
-		r.schemaCommand(opts),
-		r.upgradeCommand(opts),
-		r.doctorCommand(opts),
-		feedback.NewCommand(app, opts),
-		r.mcpCommand(opts),
-		r.blameCommand(opts),
+		r.intentCommand(opts),
+		r.tagCommand(opts),
+	)
+	addGroup(groupAdmin,
+		r.authCommand(opts),
+		r.onboardCommand(opts),
+		account.NewCommand(app, opts),
+		r.groupCommand(opts),
+		r.claimsCommand(opts),
+		r.sliceCommand(opts),
 		r.policyCommand(opts),
 		secret.NewCommand(app, opts),
 		r.automationCommand(opts),
+		r.agentCommand(opts),
+		r.mcpCommand(opts),
 	)
-	for _, commands := range [][]*cobra.Command{
-		r.workspaceCommands(opts),
-		r.mountCommands(opts),
-		r.statusCommands(opts),
-		r.historyCommands(opts),
-		r.stackCommands(opts),
-	} {
-		root.AddCommand(commands...)
-	}
+	addGroup(groupUtility,
+		configcmd.NewCommand(app, opts),
+		r.aliasCommand(opts),
+		r.doctorCommand(opts),
+		r.schemaCommand(opts),
+		r.rpcCommand(opts),
+		r.skillCommand(opts),
+		feedback.NewCommand(app, opts),
+		r.upgradeCommand(opts),
+		r.versionCommand(opts),
+	)
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
 	if comp, _, err := root.Find([]string{"completion"}); err == nil && comp != nil && comp != root {

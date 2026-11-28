@@ -19,6 +19,8 @@ func (r Runner) fsCommand(opts *commandOptions) *cobra.Command {
 	markSchemaGroup(fsCmd)
 	fsNoSubmit := false
 	fsCmd.PersistentFlags().BoolVar(&fsNoSubmit, "no-submit", false, "open the changeset for review instead of submitting it")
+	fsLsRecursive := false
+	fsLsLong := false
 	fsLsCmd := &cobra.Command{
 		Use:   "ls [remote-path]",
 		Short: "List a remote directory or file in the signed-in home slice",
@@ -35,9 +37,14 @@ home slice root, for example /nic/notes.`,
 			if len(args) > 0 {
 				p = args[0]
 			}
-			return r.runFSList(cmd.Context(), *opts, p)
+			return r.runFSList(cmd.Context(), *opts, p, fsListOptions{
+				Recursive: fsLsRecursive,
+				Long:      fsLsLong,
+			})
 		},
 	}
+	fsLsCmd.Flags().BoolVarP(&fsLsRecursive, "recursive", "R", fsLsRecursive, "list subdirectories recursively")
+	fsLsCmd.Flags().BoolVarP(&fsLsLong, "long", "l", fsLsLong, "show mode, size, and short content hash")
 	fsCatCmd := &cobra.Command{
 		Use:   "cat <absolute-path>",
 		Short: "Print a remote file",
@@ -92,20 +99,54 @@ home slice root, for example /nic/notes.`,
 	fsWriteCmd.Flags().BoolVar(&fsWriteStdin, "stdin", fsWriteStdin, "read file content from stdin")
 	fsUploadRecursive := false
 	fsUploadConcurrency := defaultUploadConcurrency()
+	var fsUploadExclude []string
+	fsUploadMessage := ""
+	fsUploadDryRun := false
+	fsUploadDelete := false
+	fsUploadForce := false
 	fsUploadCmd := &cobra.Command{
 		Use:   "upload <local-path> <absolute-remote-path>",
 		Short: "Upload a local file or directory into the home slice",
-		Args:  exactArgs(2, "gs fs upload ./local /account/path [--recursive]"),
+		Long: "Upload a local file or directory into your home slice.\n\n" +
+			"Files whose content hash and mode already match the remote slice are skipped\n" +
+			"unless --force is set. Use --exclude to omit paths (repeatable), --dry-run to\n" +
+			"preview changes, and --delete with --recursive to remove remote files absent locally.",
+		Args: exactArgs(2, "gs fs upload ./local /account/path [--recursive]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return r.runFSUpload(cmd.Context(), *opts, args[0], args[1], fsUploadOptions{
 				Recursive:   fsUploadRecursive,
 				Concurrency: fsUploadConcurrency,
 				NoSubmit:    fsNoSubmit,
+				Exclude:     fsUploadExclude,
+				Message:     fsUploadMessage,
+				DryRun:      fsUploadDryRun,
+				Delete:      fsUploadDelete,
+				Force:       fsUploadForce,
 			})
 		},
 	}
 	fsUploadCmd.Flags().BoolVarP(&fsUploadRecursive, "recursive", "r", fsUploadRecursive, "upload a directory recursively")
 	fsUploadCmd.Flags().IntVar(&fsUploadConcurrency, "concurrency", fsUploadConcurrency, "maximum concurrent file uploads")
+	fsUploadCmd.Flags().StringArrayVar(&fsUploadExclude, "exclude", nil, "glob pattern to exclude relative to the local source (repeatable)")
+	fsUploadCmd.Flags().StringVarP(&fsUploadMessage, "message", "m", fsUploadMessage, "custom changeset title for the upload")
+	fsUploadCmd.Flags().BoolVar(&fsUploadDryRun, "dry-run", fsUploadDryRun, "preview which files would be added, modified, deleted, or skipped without uploading")
+	fsUploadCmd.Flags().BoolVar(&fsUploadDelete, "delete", fsUploadDelete, "with --recursive, delete remote files under the destination that do not exist locally")
+	fsUploadCmd.Flags().BoolVar(&fsUploadForce, "force", fsUploadForce, "upload all local files even when remote content already matches")
+
+	var fsDiffExclude []string
+	fsDiffCmd := &cobra.Command{
+		Use:   "diff <local-path> <absolute-remote-path>",
+		Short: "Compare a local file or directory against a remote home slice path",
+		Args:  exactArgs(2, "gs fs diff ./local /account/path [--exclude glob]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return r.runFSDiff(cmd.Context(), *opts, args[0], args[1], fsDiffOptions{
+				Exclude: fsDiffExclude,
+			})
+		},
+	}
+	fsDiffCmd.Flags().StringArrayVar(&fsDiffExclude, "exclude", nil, "glob pattern to exclude relative to the local source (repeatable)")
+	withSchemaOutput[fsDiffOutput](fsDiffCmd)
+
 	fsMvCmd := &cobra.Command{
 		Use:   "mv <absolute-old-path> <absolute-new-path>",
 		Short: "Rename or move a remote file or directory",
@@ -122,7 +163,7 @@ home slice root, for example /nic/notes.`,
 			return r.runFileRemove(cmd.Context(), *opts, args[0], fsNoSubmit)
 		},
 	}
-	fsCmd.AddCommand(fsLsCmd, fsCatCmd, fsMkdirCmd, fsTouchCmd, fsWriteCmd, fsUploadCmd, fsMvCmd, fsRmCmd)
+	fsCmd.AddCommand(fsLsCmd, fsCatCmd, fsMkdirCmd, fsTouchCmd, fsWriteCmd, fsUploadCmd, fsDiffCmd, fsMvCmd, fsRmCmd)
 
 	return fsCmd
 }

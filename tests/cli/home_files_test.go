@@ -279,3 +279,110 @@ func TestCLIUploadLargeDirectory(t *testing.T) {
 		t.Fatalf("expected outside-home upload error, got:\n%s", stderr)
 	}
 }
+
+func TestCLIFSUploadSyncDiffAndRecursiveList(t *testing.T) {
+	ts := startTestServer(t)
+	home := t.TempDir()
+	dir := t.TempDir()
+
+	runCLISignupThroughWeb(t, home, dir, ts, "sync_user")
+	src := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "README.md"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "sub", "app.js"), []byte("console.log(1)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, ".DS_Store"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "sub", "local.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry-run previews additions without creating any remote state.
+	dryOut := runCLI(t, home, dir, "fs", "upload", src, "/sync-user/proj", "-r",
+		"--exclude", ".DS_Store", "--exclude", "sub/local.sh", "--dry-run")
+	if !strings.Contains(dryOut, "dry-run for sync-user:home: 2 to add, 0 to modify, 0 to delete, 0 unchanged") {
+		t.Fatalf("unexpected dry-run output:\n%s", dryOut)
+	}
+	if _, stderr := runCLIFails(t, home, dir, "fs", "ls", "/sync-user/proj"); !strings.Contains(strings.ToLower(stderr), "not found") {
+		t.Fatalf("dry-run should not have created remote path, got stderr:\n%s", stderr)
+	}
+
+	// Real upload with --exclude and custom -m message.
+	upOut := runCLI(t, home, dir, "fs", "upload", src, "/sync-user/proj", "-r",
+		"--exclude", ".DS_Store", "--exclude", "sub/local.sh", "-m", "initial proj upload")
+	if !strings.Contains(upOut, "uploaded /sync-user/proj/README.md, /sync-user/proj/sub/app.js") {
+		t.Fatalf("unexpected upload output:\n%s", upOut)
+	}
+	logOut := runCLI(t, home, dir, "log", "-n", "1")
+	if !strings.Contains(logOut, "initial proj upload") {
+		t.Fatalf("expected custom upload title in gs log, got:\n%s", logOut)
+	}
+
+	// Recursive long listing shows nested files with mode, size, and short hash.
+	lsOut := runCLI(t, home, dir, "fs", "ls", "-R", "-l", "/sync-user/proj")
+	for _, want := range []string{"README.md", "sub/app.js", "0644"} {
+		if !strings.Contains(lsOut, want) {
+			t.Fatalf("fs ls -R -l missing %q:\n%s", want, lsOut)
+		}
+	}
+	if strings.Contains(lsOut, ".DS_Store") || strings.Contains(lsOut, "local.sh") {
+		t.Fatalf("excluded files should not appear remotely:\n%s", lsOut)
+	}
+
+	// Re-uploading unchanged tree skips all files and creates no changeset.
+	noopOut := runCLI(t, home, dir, "fs", "upload", src, "/sync-user/proj", "-r",
+		"--exclude", ".DS_Store", "--exclude", "sub/local.sh")
+	if !strings.Contains(noopOut, "already up to date in sync-user:home (no changes to upload; 2 unchanged)") {
+		t.Fatalf("expected up-to-date message on unchanged upload, got:\n%s", noopOut)
+	}
+
+	// fs diff reports in sync when nothing changed.
+	inSyncOut := runCLI(t, home, dir, "fs", "diff", src, "/sync-user/proj",
+		"--exclude", ".DS_Store", "--exclude", "sub/local.sh")
+	if !strings.Contains(inSyncOut, "in sync (2 unchanged)") {
+		t.Fatalf("expected in sync diff output, got:\n%s", inSyncOut)
+	}
+
+	// Mutate local tree: modify README.md, add new.txt, remove sub/app.js.
+	if err := os.WriteFile(filepath.Join(src, "README.md"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "new.txt"), []byte("brand new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(src, "sub", "app.js")); err != nil {
+		t.Fatal(err)
+	}
+
+	diffOut := runCLI(t, home, dir, "fs", "diff", src, "/sync-user/proj",
+		"--exclude", ".DS_Store", "--exclude", "sub/local.sh")
+	for _, want := range []string{
+		"A  /sync-user/proj/new.txt",
+		"M  /sync-user/proj/README.md",
+		"D  /sync-user/proj/sub/app.js",
+		"1 added, 1 modified, 1 deleted, 0 unchanged",
+	} {
+		if !strings.Contains(diffOut, want) {
+			t.Fatalf("fs diff missing %q:\n%s", want, diffOut)
+		}
+	}
+
+	// Upload with --delete mirrors the local changes cleanly.
+	syncOut := runCLI(t, home, dir, "fs", "upload", src, "/sync-user/proj", "-r",
+		"--exclude", ".DS_Store", "--exclude", "sub/local.sh", "--delete", "-m", "sync proj")
+	if !strings.Contains(syncOut, "uploaded /sync-user/proj/README.md, /sync-user/proj/new.txt, /sync-user/proj/sub/app.js") {
+		t.Fatalf("unexpected sync upload output:\n%s", syncOut)
+	}
+	if got := runCLI(t, home, dir, "fs", "cat", "/sync-user/proj/README.md"); got != "v2\n" {
+		t.Fatalf("updated README.md = %q", got)
+	}
+	if _, stderr := runCLIFails(t, home, dir, "fs", "cat", "/sync-user/proj/sub/app.js"); !strings.Contains(strings.ToLower(stderr), "not found") {
+		t.Fatalf("expected deleted file to be gone remotely, got stderr:\n%s", stderr)
+	}
+}

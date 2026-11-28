@@ -41,7 +41,12 @@ type fsCatOutput struct {
 	DataBase64  string `json:"data_base64"`
 }
 
-func (r Runner) runFSList(ctx context.Context, opts commandOptions, requestedPath string) error {
+type fsListOptions struct {
+	Recursive bool
+	Long      bool
+}
+
+func (r Runner) runFSList(ctx context.Context, opts commandOptions, requestedPath string, listOpts fsListOptions) error {
 	cfg, conn, slice, repo, commitID, err := r.homeFSReadScope(ctx)
 	if err != nil {
 		return err
@@ -75,6 +80,12 @@ func (r Runner) runFSList(ctx context.Context, opts commandOptions, requestedPat
 		entries = []*corev1.TreeEntry{}
 	} else if resolved.Entry != nil && resolved.Entry.Kind == corev1.EntryKind_ENTRY_KIND_FILE {
 		entries = []*corev1.TreeEntry{resolved.Entry}
+	} else if listOpts.Recursive {
+		listEntries, err := listDirectoryRecursive(callCtx, repo, commitID, p)
+		if err != nil {
+			return err
+		}
+		entries = append(entries, listEntries...)
 	} else {
 		listEntries, err := listDirectoryAll(callCtx, repo, &corev1.ListDirectoryRequest{CommitId: commitID, Path: p, PageSize: 1000})
 		if err != nil {
@@ -82,9 +93,15 @@ func (r Runner) runFSList(ctx context.Context, opts commandOptions, requestedPat
 		}
 		entries = append(entries, listEntries...)
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		return fsEntryName(entries[i]) < fsEntryName(entries[j])
-	})
+	if listOpts.Recursive {
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].GetPath() < entries[j].GetPath()
+		})
+	} else {
+		sort.Slice(entries, func(i, j int) bool {
+			return fsEntryName(entries[i]) < fsEntryName(entries[j])
+		})
+	}
 	if opts.JSONOutput() {
 		out := fsListOutput{
 			Path:     p,
@@ -101,14 +118,151 @@ func (r Runner) runFSList(ctx context.Context, opts commandOptions, requestedPat
 		return nil
 	}
 	for _, entry := range entries {
-		name := fsEntryName(entry)
+		display := fsEntryDisplayPath(entry, p, listOpts.Recursive)
 		if entry.Kind == corev1.EntryKind_ENTRY_KIND_DIRECTORY {
-			name += "/"
-			name = colorize(color, ansiBlue, name)
+			display += "/"
+			display = colorize(color, ansiBlue, display)
 		}
-		fmt.Fprintln(r.Stdout, name)
+		if listOpts.Long {
+			fmt.Fprintf(r.Stdout, "%-4s %10s  %-12s  %s\n",
+				fsEntryModeLabel(entry),
+				fsEntrySizeLabel(entry),
+				fsEntryShortHash(entry),
+				display,
+			)
+		} else {
+			fmt.Fprintln(r.Stdout, display)
+		}
 	}
 	return nil
+}
+
+func fsEntryDisplayPath(entry *corev1.TreeEntry, basePath string, recursive bool) string {
+	if !recursive {
+		return fsEntryName(entry)
+	}
+	ep := entry.GetPath()
+	prefix := strings.TrimRight(basePath, "/") + "/"
+	if strings.HasPrefix(ep, prefix) {
+		return strings.TrimPrefix(ep, prefix)
+	}
+	return fsEntryName(entry)
+}
+
+func fsEntryModeLabel(entry *corev1.TreeEntry) string {
+	if entry == nil {
+		return "-"
+	}
+	switch entry.Kind {
+	case corev1.EntryKind_ENTRY_KIND_DIRECTORY:
+		return "dir"
+	case corev1.EntryKind_ENTRY_KIND_SYMLINK:
+		return "link"
+	default:
+		perm := entry.Mode & 0o777
+		if perm == 0 {
+			perm = 0o644
+		}
+		return fmt.Sprintf("%04o", perm)
+	}
+}
+
+func fsEntrySizeLabel(entry *corev1.TreeEntry) string {
+	if entry == nil || entry.Kind == corev1.EntryKind_ENTRY_KIND_DIRECTORY {
+		return "-"
+	}
+	return fmt.Sprintf("%d", entry.Size)
+}
+
+func fsEntryShortHash(entry *corev1.TreeEntry) string {
+	if entry == nil || entry.Kind == corev1.EntryKind_ENTRY_KIND_DIRECTORY || entry.ContentHash == "" {
+		return "-"
+	}
+	h := strings.TrimPrefix(entry.ContentHash, "sha256:")
+	if len(h) > 12 {
+		return h[:12]
+	}
+	return h
+}
+
+// listDirectoryRecursive fetches every entry beneath rootPath in a single
+// recursive ListDirectory call when the server supports it, falling back to
+// breadth-first traversal on older servers.
+func listDirectoryRecursive(ctx context.Context, repo corev1.RepositoryServiceClient, commitID, rootPath string) ([]*corev1.TreeEntry, error) {
+	entries, recursive, err := listDirectoryPages(ctx, repo, &corev1.ListDirectoryRequest{
+		CommitId:  commitID,
+		Path:      rootPath,
+		PageSize:  1000,
+		Recursive: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if recursive {
+		return entries, nil
+	}
+	out := make([]*corev1.TreeEntry, 0, len(entries))
+	queue := make([]string, 0)
+	for _, entry := range entries {
+		out = append(out, entry)
+		if entry.Kind == corev1.EntryKind_ENTRY_KIND_DIRECTORY && entry.Path != "" {
+			queue = append(queue, entry.Path)
+		}
+	}
+	for len(queue) > 0 {
+		dirPath := queue[0]
+		queue = queue[1:]
+		children, err := listDirectoryAll(ctx, repo, &corev1.ListDirectoryRequest{
+			CommitId: commitID,
+			Path:     dirPath,
+			PageSize: 1000,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range children {
+			out = append(out, child)
+			if child.Kind == corev1.EntryKind_ENTRY_KIND_DIRECTORY && child.Path != "" {
+				queue = append(queue, child.Path)
+			}
+		}
+	}
+	return out, nil
+}
+
+// listRemoteEntriesMap returns all entries at or beneath remotePath keyed by
+// canonical path. If remotePath does not exist yet, it returns an empty map
+// with exists == false and nil error.
+func listRemoteEntriesMap(ctx context.Context, repo corev1.RepositoryServiceClient, commitID, remotePath string) (map[string]*corev1.TreeEntry, bool, error) {
+	entries := map[string]*corev1.TreeEntry{}
+	if commitID == "" {
+		return entries, false, nil
+	}
+	resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: commitID, Path: remotePath})
+	if err != nil {
+		if grpcstatus.Code(err) == codes.NotFound {
+			return entries, false, nil
+		}
+		return nil, false, err
+	}
+	if resolved.Entry == nil {
+		return entries, false, nil
+	}
+	if resolved.Entry.Kind != corev1.EntryKind_ENTRY_KIND_DIRECTORY {
+		entries[resolved.Entry.Path] = resolved.Entry
+		return entries, true, nil
+	}
+	entries[resolved.Entry.Path] = resolved.Entry
+	listEntries, err := listDirectoryRecursive(ctx, repo, commitID, remotePath)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, entry := range listEntries {
+		if entry != nil && entry.Path != "" {
+			entries[entry.Path] = entry
+		}
+	}
+	return entries, true, nil
 }
 
 func (r Runner) runFSCat(ctx context.Context, opts commandOptions, requestedPath string) error {

@@ -225,7 +225,7 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	}
 	csListCmd.Flags().StringVar(&csListSlice, "slice", csListSlice, "authoring slice, defaults to current workspace slice")
 	csListCmd.Flags().StringVar(&csListStatus, "status", csListStatus, "status filter")
-	csListCmd.Flags().IntVar(&csListLimit, "limit", csListLimit, "maximum changesets to list")
+	csListCmd.Flags().IntVarP(&csListLimit, "limit", "n", csListLimit, "maximum changesets to list")
 	editTitle, editDescription, editDescriptionFile := "", "", ""
 	csEditCmd := &cobra.Command{
 		Use:   "edit [changeset]",
