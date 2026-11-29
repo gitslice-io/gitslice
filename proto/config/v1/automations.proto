@@ -1,0 +1,119 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// AutomationsFile is the canonical schema for .gitslice/automations.yaml.
+message AutomationsFile {
+  int32 version = 1;
+  map<string, Automation> automations = 2;
+}
+
+// SecretBinding maps a template secret slot name to a caller secret name.
+message SecretBinding {
+  string slot = 1;
+  string secret = 2;
+}
+
+// Automation is one entry under automations in .gitslice/automations.yaml.
+message Automation {
+  string description = 1;
+  repeated string on = 2;
+  repeated string paths = 3;
+  repeated string changes = 4;
+  repeated string refs = 5;
+  map<string, InputSpec> inputs = 6;
+  ManualPolicy manual = 7;
+  repeated string secrets = 8;
+  repeated SecretBinding secret_bindings = 9;
+  repeated string reveal = 10;
+  repeated string network = 11;
+  string egress = 12;
+  repeated string checks = 13;
+  string concurrency = 14;
+  string concurrency_group = 15;
+  int64 timeout_ms = 16;
+  bool timeout_explicit = 17;
+  int32 retry = 18;
+  Action action = 19;
+}
+
+// InputSpec describes one typed input of a manual or callable automation.
+message InputSpec {
+  string type = 1;
+  string description = 2;
+  bool required = 3;
+  string default_value = 4;
+  bool has_default = 5;
+  repeated string options = 6;
+  string pattern = 7;
+}
+
+// ManualPolicy governs who may invoke a manual automation and confirmation copy.
+message ManualPolicy {
+  repeated string roles = 1;
+  bool require_human = 2;
+  string confirm = 3;
+}
+
+// Action is what an automation executes.
+message Action {
+  string kind = 1;
+  HttpAction http = 2;
+  string worker = 3;
+  repeated string check = 4;
+  BashAction bash = 5;
+  UsesAction uses = 6;
+  repeated Step steps = 7;
+}
+
+// HttpAction posts the event envelope to an external HTTP endpoint.
+message HttpAction {
+  string url = 1;
+  map<string, string> headers = 2;
+  string sign = 3;
+  bool wait_for_callback = 4;
+}
+
+// BashAction runs a bash command or script in a container or on automation agents.
+message BashAction {
+  string run = 1;
+  string script = 2;
+  string runtime = 3;
+  string size = 4;
+  string checkout = 5;
+  repeated string include = 6;
+  string working_dir = 7;
+  map<string, string> env = 8;
+  repeated BashCacheSpec cache = 9;
+  repeated string runs_on = 10;
+}
+
+// BashCacheSpec declares one persistent build cache entry for a bash action.
+message BashCacheSpec {
+  string key = 1;
+  repeated string restore_keys = 2;
+  repeated string paths = 3;
+}
+
+// UsesAction invokes a reusable on:[call] automation template.
+message UsesAction {
+  string ref = 1;
+  map<string, string> with = 2;
+}
+
+// Step is one sequential step inside an action.steps pipeline.
+message Step {
+  string id = 1;
+  string name = 2;
+  string if_condition = 3;
+  repeated string secrets = 4;
+  repeated SecretBinding secret_bindings = 5;
+  repeated string reveal = 6;
+  repeated string network = 7;
+  string egress = 8;
+  int64 timeout_ms = 9;
+  bool timeout_explicit = 10;
+  Action action = 11;
+}

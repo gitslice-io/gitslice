@@ -29,6 +29,7 @@ LOAD_TWO_SLICE_EDITS ?= 100
 GO_PACKAGES := ./...
 GO_FILES := $(shell find cmd internal ops server service tests -name '*.go' -type f)
 PROTO_FILES := $(wildcard proto/core/v1/*.proto)
+CONFIG_PROTO_FILES := $(wildcard proto/config/v1/*.proto)
 
 .DEFAULT_GOAL := help
 
@@ -110,6 +111,7 @@ load: require-test-database-url ## Run opt-in load tests against local PostgreSQ
 
 proto: ## Regenerate protobuf, gRPC, Connect, and web TypeScript files.
 	$(PROTOC) --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative --go-grpc_opt=require_unimplemented_servers=false $(PROTO_FILES)
+	$(PROTOC) --go_out=. --go_opt=paths=source_relative $(CONFIG_PROTO_FILES)
 	$(PROTOC) --connect-go_out=. --connect-go_opt=paths=source_relative $(PROTO_FILES)
 	mkdir -p web/src/gen
 	$(PROTOC) --plugin=protoc-gen-es=$(PROTOC_GEN_ES) --es_out=web/src/gen --es_opt=target=ts $(PROTO_FILES)

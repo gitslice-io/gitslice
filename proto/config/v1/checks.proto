@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// ChecksFile is the canonical schema for .gitslice/checks.yaml.
+message ChecksFile {
+  int32 version = 1;
+  CheckDefaults defaults = 2;
+  map<string, Check> checks = 3;
+  map<string, ServiceSpec> services = 4;
+}
+
+// CheckDefaults defines default settings inherited by checks in the file.
+message CheckDefaults {
+  string image = 1;
+  BuildSpec build = 2;
+  repeated string setup = 3;
+  repeated string cache = 4;
+  int64 timeout_ms = 5;
+  map<string, string> env = 6;
+  bool network = 7;
+  string memory = 8;
+  string cpus = 9;
+  string started_by = 10;
+  bool required = 11;
+}
+
+// Check is one named check definition in .gitslice/checks.yaml.
+message Check {
+  string description = 1;
+  string run = 2;
+  string image = 3;
+  BuildSpec build = 4;
+  repeated string setup = 5;
+  repeated string services = 6;
+  repeated string cache = 7;
+  repeated string paths = 8;
+  repeated string include = 9;
+  string working_dir = 10;
+  map<string, string> env = 11;
+  bool network = 12;
+  string memory = 13;
+  string cpus = 14;
+  int64 timeout_ms = 15;
+  string started_by = 16;
+  bool required = 17;
+}
+
+// BuildSpec defines a container image built from a Dockerfile in the tree.
+message BuildSpec {
+  string context = 1;
+  string dockerfile = 2;
+  repeated string inputs = 3;
+  int64 timeout_ms = 4;
+}
+
+// ServiceSpec defines a sidecar container started alongside a check.
+message ServiceSpec {
+  string image = 1;
+  map<string, string> env = 2;
+  string ready = 3;
+  int64 ready_timeout_ms = 4;
+  string memory = 5;
+}

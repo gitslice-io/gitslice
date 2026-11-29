@@ -1,0 +1,334 @@
+package configvalidate
+
+import (
+	"maps"
+	"sort"
+
+	"gitslice.io/gitslice/internal/automations"
+	"gitslice.io/gitslice/internal/checks"
+	"gitslice.io/gitslice/internal/mergerules"
+	"gitslice.io/gitslice/internal/owners"
+	configv1 "gitslice.io/gitslice/proto/config/v1"
+)
+
+// AutomationsToProto converts a parsed automations.File to its canonical protobuf representation.
+func AutomationsToProto(f *automations.File) *configv1.AutomationsFile {
+	if f == nil {
+		return nil
+	}
+	out := &configv1.AutomationsFile{
+		Version: int32(f.Version),
+	}
+	if len(f.Automations) > 0 {
+		out.Automations = make(map[string]*configv1.Automation, len(f.Automations))
+		for name, auto := range f.Automations {
+			out.Automations[name] = automationToProto(auto)
+		}
+	}
+	return out
+}
+
+func automationToProto(a automations.Automation) *configv1.Automation {
+	out := &configv1.Automation{
+		Description:      a.Description,
+		On:               cloneStrings(a.On),
+		Paths:            cloneStrings(a.Paths),
+		Changes:          cloneStrings(a.Changes),
+		Refs:             cloneStrings(a.Refs),
+		Inputs:           inputsToProto(a.Inputs),
+		Manual:           manualPolicyToProto(a.Manual),
+		Secrets:          cloneStrings(a.Secrets),
+		SecretBindings:   secretBindingsToProto(a.SecretBindings),
+		Reveal:           cloneStrings(a.Reveal),
+		Network:          cloneStrings(a.Network),
+		Egress:           a.Egress,
+		Checks:           cloneStrings(a.Checks),
+		Concurrency:      a.Concurrency,
+		ConcurrencyGroup: a.ConcurrencyGroup,
+		TimeoutMs:        a.Timeout.Milliseconds(),
+		TimeoutExplicit:  a.TimeoutExplicit,
+		Retry:            int32(a.Retry),
+		Action:           actionToProto(a.Action),
+	}
+	return out
+}
+
+func inputsToProto(inputs map[string]automations.InputSpec) map[string]*configv1.InputSpec {
+	if len(inputs) == 0 {
+		return nil
+	}
+	out := make(map[string]*configv1.InputSpec, len(inputs))
+	for name, spec := range inputs {
+		out[name] = &configv1.InputSpec{
+			Type:         spec.Type,
+			Description:  spec.Description,
+			Required:     spec.Required,
+			DefaultValue: spec.Default,
+			HasDefault:   spec.HasDefault,
+			Options:      cloneStrings(spec.Options),
+			Pattern:      spec.Pattern,
+		}
+	}
+	return out
+}
+
+func manualPolicyToProto(m *automations.ManualPolicy) *configv1.ManualPolicy {
+	if m == nil {
+		return nil
+	}
+	return &configv1.ManualPolicy{
+		Roles:        cloneStrings(m.Roles),
+		RequireHuman: m.RequireHuman,
+		Confirm:      m.Confirm,
+	}
+}
+
+func secretBindingsToProto(bindings map[string]string) []*configv1.SecretBinding {
+	if len(bindings) == 0 {
+		return nil
+	}
+	slots := make([]string, 0, len(bindings))
+	for slot := range bindings {
+		slots = append(slots, slot)
+	}
+	sort.Strings(slots)
+	out := make([]*configv1.SecretBinding, 0, len(slots))
+	for _, slot := range slots {
+		out = append(out, &configv1.SecretBinding{
+			Slot:   slot,
+			Secret: bindings[slot],
+		})
+	}
+	return out
+}
+
+func actionToProto(act automations.Action) *configv1.Action {
+	out := &configv1.Action{
+		Kind:   act.Kind,
+		Worker: act.Worker,
+		Check:  cloneStrings(act.Check),
+	}
+	if act.HTTP != nil {
+		out.Http = &configv1.HttpAction{
+			Url:             act.HTTP.URL,
+			Headers:         cloneStringMap(act.HTTP.Headers),
+			Sign:            act.HTTP.Sign,
+			WaitForCallback: act.HTTP.WaitForCallback,
+		}
+	}
+	if act.Bash != nil {
+		out.Bash = bashActionToProto(act.Bash)
+	}
+	if act.Uses != nil {
+		out.Uses = &configv1.UsesAction{
+			Ref:  act.Uses.Ref,
+			With: cloneStringMap(act.Uses.With),
+		}
+	}
+	if len(act.Steps) > 0 {
+		out.Steps = make([]*configv1.Step, 0, len(act.Steps))
+		for _, step := range act.Steps {
+			out.Steps = append(out.Steps, stepToProto(step))
+		}
+	}
+	return out
+}
+
+func bashActionToProto(b *automations.BashAction) *configv1.BashAction {
+	if b == nil {
+		return nil
+	}
+	out := &configv1.BashAction{
+		Run:        b.Run,
+		Script:     b.Script,
+		Runtime:    b.Runtime,
+		Size:       b.Size,
+		Checkout:   b.Checkout,
+		Include:    cloneStrings(b.Include),
+		WorkingDir: b.WorkingDir,
+		Env:        cloneStringMap(b.Env),
+		RunsOn:     cloneStrings(b.RunsOn),
+	}
+	if len(b.Cache) > 0 {
+		out.Cache = make([]*configv1.BashCacheSpec, 0, len(b.Cache))
+		for _, c := range b.Cache {
+			out.Cache = append(out.Cache, &configv1.BashCacheSpec{
+				Key:         c.Key,
+				RestoreKeys: cloneStrings(c.RestoreKeys),
+				Paths:       cloneStrings(c.Paths),
+			})
+		}
+	}
+	return out
+}
+
+func stepToProto(s automations.StepSpec) *configv1.Step {
+	return &configv1.Step{
+		Id:              s.ID,
+		Name:            s.Name,
+		IfCondition:     s.If,
+		Secrets:         cloneStrings(s.Secrets),
+		SecretBindings:  secretBindingsToProto(s.SecretBindings),
+		Reveal:          cloneStrings(s.Reveal),
+		Network:         cloneStrings(s.Network),
+		Egress:          s.Egress,
+		TimeoutMs:       s.Timeout.Milliseconds(),
+		TimeoutExplicit: s.TimeoutExplicit,
+		Action:          actionToProto(s.Action),
+	}
+}
+
+// ChecksToProto converts a parsed checks.File to its canonical protobuf representation.
+func ChecksToProto(f *checks.File) *configv1.ChecksFile {
+	if f == nil {
+		return nil
+	}
+	out := &configv1.ChecksFile{
+		Version:  int32(f.Version),
+		Defaults: checkDefaultsToProto(f.Defaults),
+	}
+	if len(f.Checks) > 0 {
+		out.Checks = make(map[string]*configv1.Check, len(f.Checks))
+		for name, chk := range f.Checks {
+			out.Checks[name] = checkToProto(chk)
+		}
+	}
+	if len(f.Services) > 0 {
+		out.Services = make(map[string]*configv1.ServiceSpec, len(f.Services))
+		for name, svc := range f.Services {
+			out.Services[name] = &configv1.ServiceSpec{
+				Image:          svc.Image,
+				Env:            cloneStringMap(svc.Env),
+				Ready:          svc.Ready,
+				ReadyTimeoutMs: svc.ReadyTimeout.Milliseconds(),
+				Memory:         svc.Memory,
+			}
+		}
+	}
+	return out
+}
+
+func checkDefaultsToProto(d checks.Defaults) *configv1.CheckDefaults {
+	return &configv1.CheckDefaults{
+		Image:     d.Image,
+		Build:     buildToProto(d.Build),
+		Setup:     cloneStrings(d.Setup),
+		Cache:     cloneStrings(d.Cache),
+		TimeoutMs: d.Timeout.Milliseconds(),
+		Env:       cloneStringMap(d.Env),
+		Network:   d.Network,
+		Memory:    d.Memory,
+		Cpus:      d.CPUs,
+		StartedBy: d.StartedBy,
+		Required:  d.Required,
+	}
+}
+
+func checkToProto(c checks.Check) *configv1.Check {
+	return &configv1.Check{
+		Description: c.Description,
+		Run:         c.Run,
+		Image:       c.Image,
+		Build:       buildToProto(c.Build),
+		Setup:       cloneStrings(c.Setup),
+		Services:    cloneStrings(c.Services),
+		Cache:       cloneStrings(c.Cache),
+		Paths:       cloneStrings(c.Paths),
+		Include:     cloneStrings(c.Include),
+		WorkingDir:  c.WorkingDir,
+		Env:         cloneStringMap(c.Env),
+		Network:     c.Network,
+		Memory:      c.Memory,
+		Cpus:        c.CPUs,
+		TimeoutMs:   c.Timeout.Milliseconds(),
+		StartedBy:   c.StartedBy,
+		Required:    c.Required,
+	}
+}
+
+func buildToProto(b *checks.Build) *configv1.BuildSpec {
+	if b == nil {
+		return nil
+	}
+	return &configv1.BuildSpec{
+		Context:    b.Context,
+		Dockerfile: b.Dockerfile,
+		Inputs:     cloneStrings(b.Inputs),
+		TimeoutMs:  b.Timeout.Milliseconds(),
+	}
+}
+
+// OwnersToProto converts a parsed owners.File to its canonical protobuf representation.
+func OwnersToProto(f *owners.File) *configv1.OwnersFile {
+	if f == nil {
+		return nil
+	}
+	out := &configv1.OwnersFile{
+		Version: 1,
+		Dir:     f.Dir,
+	}
+	if len(f.Rules) > 0 {
+		out.Owners = make([]*configv1.OwnerRule, 0, len(f.Rules))
+		for _, r := range f.Rules {
+			out.Owners = append(out.Owners, &configv1.OwnerRule{
+				Paths:        cloneStrings(r.Paths),
+				Owners:       cloneStrings(r.Owners),
+				Require:      int32(r.Require),
+				RequireHuman: int32(r.RequireHuman),
+			})
+		}
+	}
+	return out
+}
+
+// MergeToProto converts a parsed mergerules.File to its canonical protobuf representation.
+func MergeToProto(f *mergerules.File) *configv1.MergeFile {
+	if f == nil {
+		return nil
+	}
+	out := &configv1.MergeFile{
+		Version: 1,
+		Dir:     f.Dir,
+	}
+	if len(f.Rules) > 0 {
+		out.Rules = make([]*configv1.MergeRule, 0, len(f.Rules))
+		for _, r := range f.Rules {
+			out.Rules = append(out.Rules, &configv1.MergeRule{
+				Paths: cloneStrings(r.Paths),
+				Merge: mergeStrategyToProto(r.Strategy),
+			})
+		}
+	}
+	return out
+}
+
+func mergeStrategyToProto(s mergerules.Strategy) configv1.MergeStrategy {
+	switch s {
+	case mergerules.Union:
+		return configv1.MergeStrategy_MERGE_STRATEGY_UNION
+	case mergerules.Newest:
+		return configv1.MergeStrategy_MERGE_STRATEGY_NEWEST
+	case mergerules.Ours:
+		return configv1.MergeStrategy_MERGE_STRATEGY_OURS
+	default:
+		return configv1.MergeStrategy_MERGE_STRATEGY_UNSPECIFIED
+	}
+}
+
+func cloneStrings(src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(src))
+	maps.Copy(out, src)
+	return out
+}

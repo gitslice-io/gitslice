@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// OwnersFile is the canonical schema for .gitslice/owners.yaml.
+message OwnersFile {
+  int32 version = 1;
+  string dir = 2;
+  repeated OwnerRule owners = 3;
+}
+
+// OwnerRule defines review ownership and approval thresholds for matching paths.
+message OwnerRule {
+  repeated string paths = 1;
+  repeated string owners = 2;
+  int32 require = 3;
+  int32 require_human = 4;
+}
