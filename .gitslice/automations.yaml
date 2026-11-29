@@ -197,3 +197,71 @@ automations:
         checkout: folder
         env: {OP: cloudflare-selftest}
         script: ops/cloudflare.sh
+
+  # Single-VM production backend deploy (design/41_single_vm_deployment.md).
+  # Builds a static Linux amd64 gitslice-server binary in an ephemeral Go
+  # container (with persistent Go module/build caches), uploads it as a run
+  # artifact, and activates it atomically on the VM via @gitslice/prod-vm-runners.
+  # Coexists with Cloud Run deploy-server during migration; once cutover is
+  # complete, deploy-server / rollback-server can be retired.
+  deploy-server-vm:
+    description: Build static gitslice-server and activate on the production VM via @gitslice/prod-vm-runners
+    on: [push, manual]
+    paths: [cmd/**, internal/**, proto/**, server/**, service/**, go.mod, go.sum, ops/vm/**]
+    manual:
+      roles: [admin, writer]
+    concurrency_group: prod-vm-server
+    concurrency: collapse-queued
+    action:
+      steps:
+        - id: build
+          timeout: 15m
+          network: [proxy.golang.org, sum.golang.org]
+          bash:
+            runtime: go
+            size: standard-2
+            checkout: folder
+            cache:
+              - key: "go-${{ hashFiles('go.sum', 'go.mod') }}"
+                restore_keys: ["go-"]
+                paths: [/go/pkg/mod, /root/.cache/go-build]
+            run: |
+              CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/gitslice-server ./cmd/gitslice-server
+              gs-auto artifact upload gitslice-server /tmp/gitslice-server
+        - id: activate
+          timeout: 10m
+          bash:
+            runs_on: ["@gitslice/prod-vm-runners"]
+            checkout: none
+            run: |
+              STAGE="$(mktemp -d)"
+              trap 'rm -rf "$STAGE"' EXIT
+              HDR="$STAGE/headers.txt"
+              curl -fsSL -D "$HDR" "$GITSLICE_BRIDGE_URL/artifacts/gitslice-server" -o "$STAGE/gitslice-server"
+              WANT_SHA="$(awk 'tolower($1)=="x-artifact-sha256:"{gsub("\r",""); print $2}' "$HDR" | tail -n1)"
+              if [ -n "$WANT_SHA" ]; then
+                echo "$WANT_SHA  $STAGE/gitslice-server" | sha256sum -c -
+              fi
+              chmod 0755 "$STAGE/gitslice-server"
+              sudo /opt/gitslice/bin/activate.sh "$GITSLICE_COMMIT" "$STAGE/gitslice-server"
+
+  rollback-server-vm:
+    description: Roll back the production VM gitslice-server to the previous release or a specific commit SHA
+    on: [manual]
+    inputs:
+      release:
+        type: string
+        description: Release commit SHA to activate, or "previous" for the prior release
+        default: previous
+        pattern: "^(previous|[0-9a-f]{7,64})$"
+    manual:
+      roles: [admin, writer]
+      confirm: "Roll back the production VM server to this release?"
+    concurrency_group: prod-vm-server
+    timeout: 5m
+    action:
+      bash:
+        runs_on: ["@gitslice/prod-vm-runners"]
+        checkout: none
+        run: |
+          sudo /opt/gitslice/bin/rollback.sh "$INPUT_RELEASE"

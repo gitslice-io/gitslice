@@ -10073,3 +10073,36 @@ go vet ./...
 go build ./cmd/...
 go test -count=1 ./internal/cli/... ./service ./server ./tests/cli
 ```
+
+
+## 2026-11-26 — single-VM deployment scripts and VM deploy automations
+
+Request:
+
+- Prepare the checked-in VM provisioning, loopback HTTP/2 proxy, off-site
+  encrypted R2 backup/restore scripts, systemd units, atomic release activator/
+  rollback scripts, and `.gitslice/automations.yaml` VM deploy pipeline
+  (following `design/41_single_vm_deployment.md`).
+
+Decisions:
+
+- Split the changes into two stacked changesets above `cs_fb0c25b22f`:
+  1. `ops/vm/` scripts, systemd units, loopback nginx proxy (`127.0.0.1:8443`
+     routing `application/grpc*` via `grpc_pass` and Connect/REST/MCP/Git via
+     streaming HTTP `proxy_pass`), `activate.sh` (migrate -> atomic symlink ->
+     restart -> `/readyz` check with automatic rollback), `rollback.sh`, and
+     encrypted `pg_dump | restic` backups to Cloudflare R2 (`backup-db.sh` /
+     `restore-db.sh`).
+  2. `.gitslice/automations.yaml` adding `deploy-server-vm` (two-step Go
+     container build with persistent cache + `@gitslice/prod-vm-runners`
+     activation with SHA-256 verification and `collapse-queued`) and
+     `rollback-server-vm`, kept separate so it can land after `cs_fb0c25b22f`
+     is live on the server.
+
+Verification:
+
+```bash
+for s in ops/vm/*.sh; do bash -n "$s"; done
+visudo -cf ops/vm/systemd/gitslice-sudoers
+go test -count=1 ./internal/automations
+```
