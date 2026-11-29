@@ -302,6 +302,31 @@ func runSetProfile(app clibase.App, ctx context.Context, opts clibase.Options, a
 	return writeProfile(app, opts, out)
 }
 
+func runChooseUsername(app clibase.App, ctx context.Context, opts clibase.Options, rawUsername string) error {
+	username := strings.TrimPrefix(strings.TrimSpace(rawUsername), "@")
+	if username == "" {
+		return clibase.UserError("invalid_args", "username is required", "Usage: gs account choose-username <username>")
+	}
+	var out chooseUsernameOutput
+	if err := app.WithSession(ctx, func(s clibase.Session) error {
+		resp, err := s.Auth().ChooseUsername(s.Ctx(), &corev1.ChooseUsernameRequest{Username: username})
+		if err != nil {
+			return accountError(err)
+		}
+		out = chooseUsernameOutput{
+			SubjectID: resp.GetSubjectId(),
+			Account:   resp.GetAccount(),
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return clibase.WriteSchemaOutput(app.Stdout(), opts, out, func() error {
+		fmt.Fprintf(app.Stdout(), "created personal account %s (home slice %s/home)\n", out.Account, out.Account)
+		return nil
+	})
+}
+
 func runCreateOrg(app clibase.App, ctx context.Context, opts clibase.Options, slug string, owners []string) error {
 	var out membersOutput
 	if err := app.WithSession(ctx, func(s clibase.Session) error {

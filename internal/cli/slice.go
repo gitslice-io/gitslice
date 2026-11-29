@@ -10,7 +10,7 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 )
 
-func (r Runner) runSliceCreate(ctx context.Context, opts commandOptions, sliceRef string, includedPaths []string, visibility string, requiredApprovals, requiredHumanApprovals int, requiredChecks []string, approvers, description string) error {
+func (r Runner) runSliceCreate(ctx context.Context, opts commandOptions, sliceRef string, includedPaths []string, mkdir bool, visibility string, requiredApprovals, requiredHumanApprovals int, requiredChecks []string, approvers, description string) error {
 	includedPaths, err := expandSliceIncludedPaths(includedPaths)
 	if err != nil {
 		return err
@@ -25,7 +25,7 @@ func (r Runner) runSliceCreate(ctx context.Context, opts commandOptions, sliceRe
 		if len(includedPaths) == 0 {
 			includedPaths = defaultSliceIncludedPaths(ref)
 		}
-		slice, err := s.Slice().CreateSlice(s.Ctx(), &corev1.CreateSliceRequest{
+		createReq := &corev1.CreateSliceRequest{
 			Ref:                    ref,
 			IncludedPaths:          includedPaths,
 			Visibility:             visibility,
@@ -34,15 +34,23 @@ func (r Runner) runSliceCreate(ctx context.Context, opts commandOptions, sliceRe
 			RequiredChecks:         requiredChecks,
 			Approvers:              strings.TrimSpace(approvers),
 			Description:            description,
-		})
+		}
+		slice, err := s.Slice().CreateSlice(s.Ctx(), createReq)
 		if err != nil {
-			// A slice covers paths that hold files already; a new account's files
-			// start in its home slice, which covers everything in the account.
-			if message := grpcstatus.Convert(err).Message(); grpcstatus.Code(err) == codes.FailedPrecondition && strings.Contains(message, "included path does not exist") {
-				return userError("included_path_missing", message,
-					"A slice covers paths that already hold files. Add files there first, for example from a workspace of the account's home slice (gs init "+ref.Account+"/home), then create the slice; or work in "+ref.Account+"/home directly.")
+			message := grpcstatus.Convert(err).Message()
+			if grpcstatus.Code(err) == codes.FailedPrecondition && strings.Contains(message, "included path does not exist") {
+				if !mkdir {
+					return userError("included_path_missing", message,
+						"Pass --mkdir to create missing directories in "+ref.Account+"/home automatically, or add files there first (gs init "+ref.Account+"/home).")
+				}
+				if mkErr := r.mkdirMissingSlicePaths(ctx, s, ref.Account, includedPaths); mkErr != nil {
+					return mkErr
+				}
+				slice, err = s.Slice().CreateSlice(s.Ctx(), createReq)
 			}
-			return err
+			if err != nil {
+				return err
+			}
 		}
 		return writeSchemaOutput[sliceOutput](r, opts, sliceToOutput(slice), func() error {
 			fmt.Fprintf(r.Stdout, "created slice %s\n", sliceRefLabel(slice.Ref))
@@ -52,6 +60,35 @@ func (r Runner) runSliceCreate(ctx context.Context, opts commandOptions, sliceRe
 			return writeSliceText(r.Stdout, slice)
 		})
 	})
+}
+
+func (r Runner) mkdirMissingSlicePaths(ctx context.Context, s *Session, account string, includedPaths []string) error {
+	homeSlice, err := s.Slice().ResolveSlice(s.Ctx(), &corev1.ResolveSliceRequest{
+		Ref: &corev1.SliceRef{Account: account, Slice: "home"},
+	})
+	if err != nil {
+		return err
+	}
+	repoClient := s.Repository()
+	refResp, err := repoClient.GetRef(s.Ctx(), &corev1.GetRefRequest{RefName: "refs/global/main"})
+	if err != nil {
+		return err
+	}
+	var edits []*corev1.FileEdit
+	for _, p := range includedPaths {
+		_, resolveErr := repoClient.ResolvePath(s.Ctx(), &corev1.ResolvePathRequest{
+			CommitId: refResp.GetCommitId(),
+			Path:     p,
+		})
+		if resolveErr != nil && grpcstatus.Code(resolveErr) == codes.NotFound {
+			edits = append(edits, &corev1.FileEdit{Op: "mkdir", Path: p})
+		}
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	mut := &remoteFileMutator{runner: r, cfg: s.Config(), conn: s.Conn(), slice: homeSlice}
+	return mut.apply(ctx, commandOptions{Quiet: true}, "mkdir", edits, false)
 }
 
 func (r Runner) runSliceList(ctx context.Context, opts commandOptions, account string, sharedOnly, includeArchived bool) error {

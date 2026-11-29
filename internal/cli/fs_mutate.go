@@ -130,7 +130,7 @@ func (r Runner) personalAccountSlug(ctx context.Context, conn *grpc.ClientConn) 
 	// needs_username means no personal account even when Accounts is non-empty:
 	// a claimed agent account is a membership, not the caller's own account.
 	if len(status.Accounts) == 0 || status.NeedsUsername {
-		return "", userError("no_account", "signed-in subject has no personal account yet", "Choose a username in the web app to create your account.")
+		return "", userError("no_account", "signed-in subject has no personal account yet", "Run gs account choose-username <username> (or choose one in the web app) to create your account.")
 	}
 	return status.Accounts[0], nil
 }

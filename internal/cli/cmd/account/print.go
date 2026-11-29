@@ -8,6 +8,11 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
+type chooseUsernameOutput struct {
+	SubjectID string `json:"subject_id"`
+	Account   string `json:"account"`
+}
+
 type ciRunnersOutput struct {
 	Account     string   `json:"account"`
 	DaemonIDs   []string `json:"daemon_ids"`

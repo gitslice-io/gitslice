@@ -22,15 +22,17 @@ func (r Runner) sliceCommand(opts *commandOptions) *cobra.Command {
 	var sliceCreateIncludes []string
 	var sliceCreateRequiredChecks []string
 	sliceCreateDescription := ""
+	sliceCreateMkdir := false
 	sliceCreateCmd := &cobra.Command{
 		Use:   "create <slice|account:slice>",
 		Short: "Create a slice",
-		Args:  exactArgs(1, "gs slice create <slice|account:slice> [--include /account/path] [--visibility private|public] [--required-approvals n] [--required-human-approvals n] [--required-check name] [--approvers @account/group] [--description text]"),
+		Args:  exactArgs(1, "gs slice create <slice|account:slice> [--include /account/path] [--mkdir] [--visibility private|public] [--required-approvals n] [--required-human-approvals n] [--required-check name] [--approvers @account/group] [--description text]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runSliceCreate(cmd.Context(), *opts, args[0], sliceCreateIncludes, sliceCreateVisibility, sliceCreateRequiredApprovals, sliceCreateRequiredHumanApprovals, sliceCreateRequiredChecks, sliceCreateApprovers, sliceCreateDescription)
+			return r.runSliceCreate(cmd.Context(), *opts, args[0], sliceCreateIncludes, sliceCreateMkdir, sliceCreateVisibility, sliceCreateRequiredApprovals, sliceCreateRequiredHumanApprovals, sliceCreateRequiredChecks, sliceCreateApprovers, sliceCreateDescription)
 		},
 	}
 	sliceCreateCmd.Flags().StringArrayVar(&sliceCreateIncludes, "include", nil, "included global path; repeat for multiple paths")
+	sliceCreateCmd.Flags().BoolVar(&sliceCreateMkdir, "mkdir", false, "create missing included directories in the account's home slice first")
 	sliceCreateCmd.Flags().StringVar(&sliceCreateVisibility, "visibility", sliceCreateVisibility, "slice visibility: private or public")
 	sliceCreateCmd.Flags().IntVar(&sliceCreateRequiredApprovals, "required-approvals", sliceCreateRequiredApprovals, "distinct non-author approvals required before submit")
 	sliceCreateCmd.Flags().IntVar(&sliceCreateRequiredHumanApprovals, "required-human-approvals", sliceCreateRequiredHumanApprovals, "distinct human (user) approvals required before submit")

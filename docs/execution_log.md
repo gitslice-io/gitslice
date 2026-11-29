@@ -10034,3 +10034,42 @@ go build ./cmd/...
 env -u GITSLICE_TEST_DATABASE_URL go test ./...
 cd trigger-dispatch && npm test
 ```
+
+
+## 2026-11-27 — CLI ergonomics & self-hosted workflow improvements
+
+Request:
+
+- Implement all six CLI and workflow improvements identified while dogfooding
+  `gs` during the single-VM deployment and automation E2E setup.
+
+Decisions:
+
+- **Create / modify / submit parity:** Added `--title`/`-m, --message` parity
+  across `gs create`, `gs modify`, `gs cs create`, and `gs cs edit` (plus
+  `--all`, `--description`, `--submit` on `gs cs create`), delegated
+  `gs cs create` into the active stack when one exists, and allowed top-level
+  `gs submit` to submit standalone `gs cs create` changesets instead of failing
+  with `unsupported_workspace_state`.
+- **Clear `.gitslice/` approval diagnostics:** Clarified `requireGitsliceApproval`
+  in `service/owners_submit.go` when an unclaimed agent self-approves or a
+  non-admin approves, and added an immediate follow-up note in `gs cs approve`.
+- **Headless / self-hosted auth & slice ergonomics:** Added
+  `gs account choose-username <username>`, wired `--email-verified` onto
+  `gs auth mint-service-token`, and added `--mkdir` to `gs slice create`.
+- **`gs automation validate` + `/automation-validate`:** Added offline local
+  schema/script validation plus live server compatibility checking via
+  `POST /automation-validate` without linking `internal/storage` into `cmd/gs`.
+- **`gs stack` & `gs diff --against`:** Added `gs stack` (showing titles,
+  checks, approvals, and URLs across the dependency tree) and
+  `gs diff --against <changeset>` to inspect overlapping changed paths and
+  file diffs against parallel open changesets.
+
+Verification:
+
+```bash
+gofmt -l $(find . -name '*.go' -not -path './web/*')
+go vet ./...
+go build ./cmd/...
+go test -count=1 ./internal/cli/... ./service ./server ./tests/cli
+```

@@ -15,17 +15,49 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	}
 	markSchemaGroup(csCmd)
 	createTitle := "CLI changeset"
+	createMessage := ""
+	createDescription := ""
+	createDescriptionFile := ""
+	createAll := false
+	createSubmit := false
+	createWatchTimeout := "15m"
 	csCreateEmpty := emptyChangesetOptions{}
 	csCreateReview := reviewOptions{}
 	csCreateCmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a changeset from workspace edits",
-		Args:  noArgs("gs cs create [--title title] [--if-changed | --allow-empty] [--yes]"),
+		Args:  noArgs("gs cs create [-m|--title title] [--description text] [--all] [--submit] [--if-changed | --allow-empty] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runChangesetCreate(cmd.Context(), *opts, createTitle, csCreateEmpty, csCreateReview)
+			_ = createAll
+			title, err := reconcileTitleMessageFlags(cmd, "message", createMessage, "title", createTitle)
+			if err != nil {
+				return err
+			}
+			if cmd.Flags().Changed("message") && !cmd.Flags().Changed("title") {
+				title = createMessage
+			}
+			submit := createSubmitOptions{}
+			if createSubmit {
+				timeout, err := parsePositiveDurationFlag("watch-timeout", createWatchTimeout)
+				if err != nil {
+					return err
+				}
+				submit = createSubmitOptions{enabled: true, timeout: timeout}
+			}
+			description, err := changesetDescriptionFlag(r.Stdin, createDescription, createDescriptionFile)
+			if err != nil {
+				return err
+			}
+			return r.runChangesetCreateWithOptions(cmd.Context(), *opts, title, description, submit, csCreateEmpty, csCreateReview)
 		},
 	}
 	csCreateCmd.Flags().StringVar(&createTitle, "title", createTitle, "changeset title")
+	csCreateCmd.Flags().StringVarP(&createMessage, "message", "m", createMessage, "changeset title (alias for --title)")
+	csCreateCmd.Flags().StringVar(&createDescription, "description", createDescription, "changeset description (Markdown)")
+	csCreateCmd.Flags().StringVar(&createDescriptionFile, "description-file", createDescriptionFile, "read the description from a file, or standard input with -")
+	csCreateCmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
+	csCreateCmd.Flags().BoolVar(&createSubmit, "submit", createSubmit, "submit the changeset once required checks pass, and wait for it to land")
+	csCreateCmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	csCreateEmpty.addFlags(csCreateCmd)
 	csCreateReview.addFlags(csCreateCmd)
 	captureTitle := "agent changeset"
@@ -226,28 +258,34 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	csListCmd.Flags().StringVar(&csListSlice, "slice", csListSlice, "authoring slice, defaults to current workspace slice")
 	csListCmd.Flags().StringVar(&csListStatus, "status", csListStatus, "status filter")
 	csListCmd.Flags().IntVarP(&csListLimit, "limit", "n", csListLimit, "maximum changesets to list")
-	editTitle, editDescription, editDescriptionFile := "", "", ""
+	editTitle, editMessage, editDescription, editDescriptionFile := "", "", "", ""
 	csEditCmd := &cobra.Command{
 		Use:   "edit [changeset]",
 		Short: "Change an open changeset's title or description",
 		Long: "Change the title (one line, like a commit subject) or the description (Markdown) of an open changeset: " +
 			"the workspace's current one, or the one named. Together they are the message of the commit it lands as, " +
 			"so they cannot be changed once it is submitted. Pass --description-file - to read the description from standard input.",
-		Args: maxArgs(1, "gs cs edit [changeset] [--title title] [--description text | --description-file file]"),
+		Args: maxArgs(1, "gs cs edit [changeset] [-m|--title title] [--description text | --description-file file]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
 				id = args[0]
 			}
+			resolvedTitle, err := reconcileTitleMessageFlags(cmd, "message", editMessage, "title", editTitle)
+			if err != nil {
+				return err
+			}
+			titleChanged := cmd.Flags().Changed("title") || cmd.Flags().Changed("message")
 			text, err := changesetDescriptionFlag(r.Stdin, editDescription, editDescriptionFile)
 			if err != nil {
 				return err
 			}
 			descriptionSet := cmd.Flags().Changed("description") || cmd.Flags().Changed("description-file")
-			return r.runChangesetEdit(cmd.Context(), *opts, id, optionalString(cmd.Flags().Changed("title"), editTitle), optionalString(descriptionSet, text))
+			return r.runChangesetEdit(cmd.Context(), *opts, id, optionalString(titleChanged, resolvedTitle), optionalString(descriptionSet, text))
 		},
 	}
 	csEditCmd.Flags().StringVar(&editTitle, "title", "", "the new title")
+	csEditCmd.Flags().StringVarP(&editMessage, "message", "m", "", "alias for --title")
 	csEditCmd.Flags().StringVar(&editDescription, "description", "", "the new description; --description '' clears it")
 	csEditCmd.Flags().StringVar(&editDescriptionFile, "description-file", "", "read the new description from a file, or standard input with -")
 	markSchemaExcluded(csCreateCmd, csUpdateCmd, csSubmitCmd, csDiffCmd)

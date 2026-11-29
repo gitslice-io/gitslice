@@ -18,6 +18,10 @@ import (
 )
 
 func (r Runner) runChangesetCreate(ctx context.Context, opts commandOptions, title string, empty emptyChangesetOptions, review reviewOptions) error {
+	return r.runChangesetCreateWithOptions(ctx, opts, title, "", createSubmitOptions{}, empty, review)
+}
+
+func (r Runner) runChangesetCreateWithOptions(ctx context.Context, opts commandOptions, title, description string, submit createSubmitOptions, empty emptyChangesetOptions, review reviewOptions) error {
 	if err := empty.validate(); err != nil {
 		return err
 	}
@@ -66,6 +70,7 @@ func (r Runner) runChangesetCreate(ctx context.Context, opts commandOptions, tit
 		TargetRef:      model.DefaultTargetRef,
 		BaseCommitId:   state.BaseCommitID,
 		Title:          title,
+		Description:    description,
 	})
 	if err != nil {
 		return err
@@ -84,6 +89,9 @@ func (r Runner) runChangesetCreate(ctx context.Context, opts commandOptions, tit
 	state.CurrentPatchsetID = patchset.Id
 	if err := r.writeWorkspaceState(state); err != nil {
 		return err
+	}
+	if submit.enabled {
+		return r.runChangesetSubmit(ctx, opts, cs.Id, true, submit.timeout)
 	}
 	label := firstNonEmpty(displayChangesetID(cs), cs.Id)
 	webURL := webResourceURL("/cs/" + label)
@@ -200,9 +208,10 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 		case err != nil:
 			return err
 		default:
-			if err := rejectPreStackWorkspaceState(state); err != nil {
-				return err
-			}
+			label := firstNonEmpty(displayChangesetID(existingCS), model.ShortChangesetID(existingCS.GetId()), existingCS.GetId())
+			return userError("workspace_changeset_exists",
+				"workspace already has standalone draft changeset "+label,
+				"Submit or abandon it first (gs submit "+label+"), or update it with gs cs update.")
 		}
 	}
 

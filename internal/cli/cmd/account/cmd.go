@@ -182,9 +182,19 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	}
 	setCIDaemonCmd.Flags().BoolVar(&ciDaemonAdd, "add", false, "add the daemon to the account's CI runner pool")
 	setCIDaemonCmd.Flags().BoolVar(&ciDaemonRemove, "remove", false, "remove the daemon from the account's CI runner pool")
+	chooseUsernameCmd := &cobra.Command{
+		Use:     "choose-username <username>",
+		Aliases: []string{"claim-username"},
+		Short:   "Create your personal account and home slice by choosing a username",
+		Args:    clibase.ExactArgs(1, "gs account choose-username <username>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runChooseUsername(app, cmd.Context(), *opts, args[0])
+		},
+	}
+	clibase.WithSchemaOutput[chooseUsernameOutput](chooseUsernameCmd)
 	clibase.WithSchemaOutput[ciRunnersOutput](ciRunnersCmd, setCIDaemonCmd)
 
-	accountCmd.AddCommand(createOrgCmd, membersCmd, setMemberCmd, removeMemberCmd, inviteCmd, invitationsCmd, acceptCmd, declineCmd, cancelInviteCmd, useCmd, currentCmd, profileCmd, setProfileCmd, ciRunnersCmd, setCIDaemonCmd)
+	accountCmd.AddCommand(chooseUsernameCmd, createOrgCmd, membersCmd, setMemberCmd, removeMemberCmd, inviteCmd, invitationsCmd, acceptCmd, declineCmd, cancelInviteCmd, useCmd, currentCmd, profileCmd, setProfileCmd, ciRunnersCmd, setCIDaemonCmd)
 	return accountCmd
 }
 

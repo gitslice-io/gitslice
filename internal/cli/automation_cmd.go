@@ -150,7 +150,24 @@ Before an automation lands, try it in one of two ways:
 	}
 	inspectCmd.Flags().StringVar(&inspectAccount, "account", "", "caller account for unpinned same-account lookup")
 
-	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, runCmd, rerunCmd, cancelCmd, inspectCmd)
+	var validateOffline, validateStrictServer bool
+	validateCmd := &cobra.Command{
+		Use:     "validate [path...]",
+		Aliases: []string{"lint"},
+		Short:   "Validate .gitslice/automations.yaml locally and against the connected server",
+		Long: "Validate one or more .gitslice/automations.yaml files (default: all automation files in the current\n" +
+			"folder or workspace) for YAML syntax, action/step rules, script paths, and compatibility with the\n" +
+			"currently connected Gitslice server.",
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return r.runAutomationValidate(cmd.Context(), *opts, args, validateOffline, validateStrictServer)
+		},
+	}
+	validateCmd.Flags().BoolVar(&validateOffline, "offline", false, "validate locally only without checking the connected server")
+	validateCmd.Flags().BoolVar(&validateStrictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
+	withSchemaOutput[automationValidateOutput](validateCmd)
+
+	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, runCmd, rerunCmd, cancelCmd, inspectCmd, validateCmd)
 	return autoCmd
 }
 

@@ -120,19 +120,21 @@ resumes it instead of failing because the username is now taken.`,
 	mintKeyPath := ""
 	mintSubject := ""
 	mintEmail := ""
+	mintEmailVerified := false
 	mintIssuer := servicetoken.DefaultIssuer
 	mintTTL := 24 * time.Hour
 	mintServiceTokenCmd := &cobra.Command{
 		Use:   "mint-service-token",
 		Short: "Mint a signed service token to authenticate without Clerk (testing)",
-		Args:  noArgs("gs auth mint-service-token --key PRIV.pem --subject ID [--email E] [--issuer I] [--ttl 24h]"),
+		Args:  noArgs("gs auth mint-service-token --key PRIV.pem --subject ID [--email E] [--email-verified] [--issuer I] [--ttl 24h]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runMintServiceToken(*opts, mintKeyPath, mintSubject, mintEmail, mintIssuer, mintTTL)
+			return r.runMintServiceToken(*opts, mintKeyPath, mintSubject, mintEmail, mintEmailVerified, mintIssuer, mintTTL)
 		},
 	}
 	mintServiceTokenCmd.Flags().StringVar(&mintKeyPath, "key", "", "path to the Ed25519 private key PEM (required)")
 	mintServiceTokenCmd.Flags().StringVar(&mintSubject, "subject", "", "subject id to authenticate as (required)")
 	mintServiceTokenCmd.Flags().StringVar(&mintEmail, "email", "", "optional email claim")
+	mintServiceTokenCmd.Flags().BoolVar(&mintEmailVerified, "email-verified", false, "mark the --email claim as verified (for testing gs claims accept)")
 	mintServiceTokenCmd.Flags().StringVar(&mintIssuer, "issuer", mintIssuer, "issuer claim (must match server GITSLICE_SERVICE_JWT_ISSUER)")
 	mintServiceTokenCmd.Flags().DurationVar(&mintTTL, "ttl", mintTTL, "token lifetime")
 

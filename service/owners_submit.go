@@ -131,6 +131,18 @@ func (s *ChangesetService) requireGitsliceApproval(ctx context.Context, cs *core
 		return nil
 	}
 	reason := fmt.Sprintf(".gitslice configuration path %s requires approval: an owner or admin of %s must approve this patchset", touched, account)
+	adminParticipant := false
+	for _, id := range append(append([]string(nil), authors...), approvers...) {
+		if ownerSubjects[strings.TrimSpace(id)] {
+			adminParticipant = true
+			break
+		}
+	}
+	if adminParticipant {
+		reason += " (unclaimed agent self-approval does not satisfy .gitslice path protection; a human owner or admin must approve, or claim the agent first)"
+	} else if len(approvers) > 0 {
+		reason += fmt.Sprintf(" (existing approval is not from an owner or admin of %s)", account)
+	}
 	s.recordRequirementBlock(ctx, cs, reason)
 	return storage.NewSubmitBlockedError(storage.SubmitBlockCodeApprovalsMissing, reason)
 }

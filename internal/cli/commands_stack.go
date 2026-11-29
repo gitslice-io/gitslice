@@ -6,9 +6,22 @@ import (
 	"time"
 )
 
-// stackCommands builds the top-level changeset and dependency commands: create, modify, submit, deps, update-dependents, switch, up, down, top, bottom, move, insert and detach.
+func reconcileTitleMessageFlags(cmd *cobra.Command, msgFlag, msgVal, titleFlag, titleVal string) (string, error) {
+	msgChanged := cmd.Flags().Changed(msgFlag)
+	titleChanged := cmd.Flags().Changed(titleFlag)
+	if msgChanged && titleChanged && msgVal != titleVal {
+		return "", userError("invalid_args", "pass --"+msgFlag+" or --"+titleFlag+", not both with different values", "")
+	}
+	if titleChanged && !msgChanged {
+		return titleVal, nil
+	}
+	return msgVal, nil
+}
+
+// stackCommands builds the top-level changeset and dependency commands: create, modify, submit, stack, deps, update-dependents, switch, up, down, top, bottom, move, insert and detach.
 func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	createMessage := ""
+	createTitle := ""
 	createDescription := ""
 	createDescriptionFile := ""
 	createParent := ""
@@ -29,6 +42,10 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			"100 or more files to one (--yes skips the question); it refuses when files would repeat the slice's own path.",
 		Args: noArgs("gs create --message title [--description text] [--all] [--submit] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			msg, err := reconcileTitleMessageFlags(cmd, "message", createMessage, "title", createTitle)
+			if err != nil {
+				return err
+			}
 			submit := createSubmitOptions{}
 			if createSubmit {
 				timeout, err := parsePositiveDurationFlag("watch-timeout", createWatchTimeout)
@@ -41,10 +58,11 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			return r.runStackCreate(cmd.Context(), *opts, createMessage, description, createParent, createRoot, createSibling, createAll, submit, createEmpty, createReview)
+			return r.runStackCreate(cmd.Context(), *opts, msg, description, createParent, createRoot, createSibling, createAll, submit, createEmpty, createReview)
 		},
 	}
 	createCmd.Flags().StringVarP(&createMessage, "message", "m", createMessage, "changeset title: one line, like a commit subject. A message of several lines is split: the first line is the title, the rest the description")
+	createCmd.Flags().StringVar(&createTitle, "title", createTitle, "alias for --message")
 	createCmd.Flags().StringVar(&createDescription, "description", createDescription, "changeset description (Markdown): what and why, shown on its page and, after the title, in the commit message")
 	createCmd.Flags().StringVar(&createDescriptionFile, "description-file", createDescriptionFile, "read the description from a file, or from standard input with -")
 	createCmd.Flags().StringVar(&createParent, "base", createParent, "base changeset id or handle")
@@ -57,6 +75,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	createReview.addFlags(createCmd)
 
 	modifyMessage := ""
+	modifyTitle := ""
 	modifyNoRestack := false
 	modifyAll := false
 	modifySubmit := false
@@ -68,14 +87,17 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			"gs modify waits for required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land.",
 		Args: noArgs("gs modify [--all] [-m title] [--no-update-dependents] [--submit] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			msg, err := reconcileTitleMessageFlags(cmd, "message", modifyMessage, "title", modifyTitle)
+			if err != nil {
+				return err
+			}
 			var timeout time.Duration
 			if modifySubmit {
-				var err error
 				if timeout, err = parsePositiveDurationFlag("watch-timeout", modifyWatchTimeout); err != nil {
 					return err
 				}
 			}
-			if err := r.runStackModify(cmd.Context(), *opts, modifyMessage, modifyNoRestack, modifyAll); err != nil {
+			if err := r.runStackModify(cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
 				return err
 			}
 			if !modifySubmit {
@@ -85,6 +107,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 		},
 	}
 	modifyCmd.Flags().StringVarP(&modifyMessage, "message", "m", modifyMessage, "new title for the changeset (as gs cs edit --title)")
+	modifyCmd.Flags().StringVar(&modifyTitle, "title", modifyTitle, "alias for --message")
 	modifyCmd.Flags().BoolVar(&modifySubmit, "submit", modifySubmit, "submit the changeset once required checks pass, and wait for it to land")
 	modifyCmd.Flags().StringVar(&modifyWatchTimeout, "watch-timeout", modifyWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	modifyCmd.Flags().BoolVar(&modifyNoRestack, "no-update-dependents", modifyNoRestack, "do not update dependent changesets after modifying")
@@ -127,6 +150,20 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			return r.runStackShow(cmd.Context(), *opts, id)
 		},
 	}
+
+	stackCmd := &cobra.Command{
+		Use:   "stack [dependency-tree]",
+		Short: "Show the dependency stack with titles, checks, approvals, and links",
+		Args:  maxArgs(1, "gs stack [dependency-tree]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := ""
+			if len(args) > 0 {
+				id = args[0]
+			}
+			return r.runStackOverview(cmd.Context(), *opts, id)
+		},
+	}
+	withSchemaOutput[stackOverviewOutput](stackCmd)
 
 	restackChildren := false
 	restackAll := false
@@ -239,5 +276,5 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	}
 	detachCmd.Flags().StringVar(&detachMessage, "message", detachMessage, "new dependency title")
 
-	return []*cobra.Command{createCmd, modifyCmd, submitCmd, depsCmd, updateDependentsCmd, switchCmd, upCmd, downCmd, topCmd, bottomCmd, moveCmd, insertCmd, detachCmd}
+	return []*cobra.Command{createCmd, modifyCmd, submitCmd, stackCmd, depsCmd, updateDependentsCmd, switchCmd, upCmd, downCmd, topCmd, bottomCmd, moveCmd, insertCmd, detachCmd}
 }

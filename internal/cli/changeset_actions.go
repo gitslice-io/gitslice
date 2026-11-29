@@ -63,8 +63,51 @@ func (r Runner) runChangesetApprove(ctx context.Context, opts commandOptions, re
 			return nil
 		}
 		fmt.Fprintf(r.Stdout, "approved patchset %s for changeset %s\n", res.PatchsetId, requestedID)
+		r.printApproveFollowUpNote(s, target.ChangesetID)
 		return nil
 	})
+}
+
+func (r Runner) printApproveFollowUpNote(s *Session, changesetID string) {
+	cs, err := s.GetChangeset(changesetID)
+	if err != nil || cs == nil {
+		return
+	}
+	st, err := s.Auth().GetAuthStatus(s.Ctx(), &corev1.GetAuthStatusRequest{})
+	if err != nil || st == nil {
+		return
+	}
+	isAgentCaller := strings.HasPrefix(st.GetSubjectId(), "agent_")
+	if reqs := currentPatchsetSubmitRequirements(cs); reqs != nil && reqs.GetRequiredHumanApprovals() > 0 && isAgentCaller {
+		fmt.Fprintf(r.stderr(), "note: slice requires %d human approval(s) before submit\n", reqs.GetRequiredHumanApprovals())
+	}
+	ps := currentPatchset(cs)
+	if ps == nil || !isAgentCaller {
+		return
+	}
+	touchesGitsliceCfg := false
+	for _, p := range ps.GetChangedPaths() {
+		for _, seg := range strings.Split(strings.Trim(p, "/"), "/") {
+			if seg == ".gitslice" {
+				touchesGitsliceCfg = true
+				break
+			}
+		}
+		if touchesGitsliceCfg {
+			break
+		}
+	}
+	if !touchesGitsliceCfg {
+		return
+	}
+	attr := effectiveChangesetAttribution(cs)
+	sameSelfAuthor := cs.GetAuthor() == st.GetSubjectId() ||
+		(attr != nil && attr.GetActingSubjectId() == st.GetSubjectId()) ||
+		(len(st.GetAccounts()) > 0 && cs.GetAuthor() == st.GetAccounts()[0])
+	unclaimedController := attr == nil || attr.GetControllerSubjectId() == "" || attr.GetControllerSubjectId() == st.GetSubjectId() || strings.HasPrefix(attr.GetControllerSubjectId(), "agent_")
+	if sameSelfAuthor && unclaimedController {
+		fmt.Fprintln(r.stderr(), "note: patchset modifies .gitslice/ configuration; an unclaimed agent's approval alone does not satisfy .gitslice/ path protection (a human owner/admin must approve, or claim this agent first)")
+	}
 }
 
 func (r Runner) runChangesetCheck(ctx context.Context, opts commandOptions, requestedID, checkName, resultStatus string) error {

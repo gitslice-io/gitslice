@@ -105,16 +105,28 @@ func (r Runner) historyCommands(opts *commandOptions) []*cobra.Command {
 	diffStat := false
 	diffFrom := ""
 	diffTo := ""
+	diffAgainst := ""
 	diffCmd := &cobra.Command{
 		Use:   "diff [commit-or-changeset] [commit-id-or-prefix]",
 		Short: "Show workspace, changeset, or commit diffs",
-		Args:  maxArgs(2, "gs diff [commit-or-changeset] [commit-id-or-prefix] [--from patchset --to patchset]"),
+		Args:  maxArgs(2, "gs diff [commit-or-changeset] [commit-id-or-prefix] [--from patchset --to patchset] [--against changeset]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(diffAgainst) != "" {
+				if len(args) > 1 || strings.TrimSpace(diffFrom) != "" || strings.TrimSpace(diffTo) != "" {
+					return userError("invalid_args", "--against takes at most one source changeset and cannot be combined with --from/--to", "Usage: gs diff [changeset] --against <other-changeset>")
+				}
+				src := ""
+				if len(args) == 1 {
+					src = args[0]
+				}
+				return r.runDiffAgainst(cmd.Context(), *opts, src, diffAgainst, diffNameOnly, diffStat, clibase.DiffContextFromFlag(cmd, diffContext))
+			}
 			return r.runDiff(cmd.Context(), *opts, args, diffFrom, diffTo, diffNameOnly, diffStat, clibase.DiffContextFromFlag(cmd, diffContext))
 		},
 	}
 	diffCmd.Flags().StringVar(&diffFrom, "from", diffFrom, "patchset number or id to diff from")
 	diffCmd.Flags().StringVar(&diffTo, "to", diffTo, "patchset number or id to diff to")
+	diffCmd.Flags().StringVar(&diffAgainst, "against", diffAgainst, "compare overlapping paths against another open changeset")
 	diffCmd.Flags().BoolVar(&diffNameOnly, "name-only", diffNameOnly, "show only changed path names")
 	diffCmd.Flags().BoolVar(&diffStat, "stat", diffStat, "show a compact changed-path summary")
 	clibase.AddDiffContextFlag(diffCmd, &diffContext)
