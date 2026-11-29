@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"io/fs"
 	"os"
+	"sort"
 	"syscall"
 
 	gofs "github.com/hanwen/go-fuse/v2/fs"
@@ -27,21 +28,22 @@ func (n *node) fullPath() string {
 }
 
 var (
-	_ gofs.NodeLookuper   = (*node)(nil)
-	_ gofs.NodeGetattrer  = (*node)(nil)
-	_ gofs.NodeReaddirer  = (*node)(nil)
-	_ gofs.NodeOpener     = (*node)(nil)
-	_ gofs.NodeReadlinker = (*node)(nil)
-	_ gofs.NodeStatfser   = (*node)(nil)
-	_ gofs.NodeOnAdder    = (*node)(nil)
-	_ gofs.NodeCreater    = (*node)(nil)
-	_ gofs.NodeMkdirer    = (*node)(nil)
-	_ gofs.NodeUnlinker   = (*node)(nil)
-	_ gofs.NodeRmdirer    = (*node)(nil)
-	_ gofs.NodeRenamer    = (*node)(nil)
-	_ gofs.NodeSymlinker  = (*node)(nil)
-	_ gofs.NodeSetattrer  = (*node)(nil)
-	_ gofs.NodeLinker     = (*node)(nil)
+	_ gofs.NodeLookuper       = (*node)(nil)
+	_ gofs.NodeGetattrer      = (*node)(nil)
+	_ gofs.NodeReaddirer      = (*node)(nil)
+	_ gofs.NodeOpendirHandler = (*node)(nil)
+	_ gofs.NodeOpener         = (*node)(nil)
+	_ gofs.NodeReadlinker     = (*node)(nil)
+	_ gofs.NodeStatfser       = (*node)(nil)
+	_ gofs.NodeOnAdder        = (*node)(nil)
+	_ gofs.NodeCreater        = (*node)(nil)
+	_ gofs.NodeMkdirer        = (*node)(nil)
+	_ gofs.NodeUnlinker       = (*node)(nil)
+	_ gofs.NodeRmdirer        = (*node)(nil)
+	_ gofs.NodeRenamer        = (*node)(nil)
+	_ gofs.NodeSymlinker      = (*node)(nil)
+	_ gofs.NodeSetattrer      = (*node)(nil)
+	_ gofs.NodeLinker         = (*node)(nil)
 )
 
 const gsName = ".gs"
@@ -170,8 +172,8 @@ func (n *node) Getattr(ctx context.Context, fh gofs.FileHandle, out *fuse.AttrOu
 		}
 		mode := h.mode.Load()
 		if !n.IsRoot() && n.Path(nil) != "" && n.m != nil && n.m.layer != nil {
-			if attr, err := n.m.layer.Stat(n.fullPath()); err == nil && attr.Kind == lazyfs.KindFile {
-				mode = attr.Mode
+			if m, ok := n.m.layer.FileMode(n.fullPath()); ok {
+				mode = m
 			}
 		}
 		if mode == 0 {
@@ -205,6 +207,110 @@ func (n *node) Getattr(ctx context.Context, fh gofs.FileHandle, out *fuse.AttrOu
 	}
 	n.m.fill(attr, p, &out.Attr)
 	return 0
+}
+
+type dirEntryWithAttr struct {
+	de   fuse.DirEntry
+	attr lazyfs.Attr
+	isGs bool
+}
+
+// dirHandle serves both READDIR and READDIRPLUS directly from a single
+// lazyfs.ReadDir snapshot, implementing FileLookuper so READDIRPLUS fills
+// EntryOut without issuing per-child Stat/Lookup calls back into lazyfs.
+type dirHandle struct {
+	node    *node
+	entries []dirEntryWithAttr
+	hasGs   bool
+	idx     int
+	last    int
+}
+
+var (
+	_ gofs.FileReaddirenter = (*dirHandle)(nil)
+	_ gofs.FileLookuper     = (*dirHandle)(nil)
+	_ gofs.FileSeekdirer    = (*dirHandle)(nil)
+	_ gofs.FileReleasedirer = (*dirHandle)(nil)
+)
+
+func (n *node) OpendirHandle(ctx context.Context, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
+	dirPath := n.fullPath()
+	entries, err := n.m.layer.ReadDir(dirPath)
+	if err != nil {
+		return nil, 0, errno(err)
+	}
+	hasGs := n.IsRoot() && n.m.gs != nil
+	list := make([]dirEntryWithAttr, 0, len(entries)+1)
+	if hasGs {
+		list = append(list, dirEntryWithAttr{
+			de:   fuse.DirEntry{Name: gsName, Mode: syscall.S_IFDIR},
+			isGs: true,
+		})
+	}
+	for _, entry := range entries {
+		ino := inodeFor(childPath(dirPath, entry.Name))
+		list = append(list, dirEntryWithAttr{
+			de:   fuse.DirEntry{Name: entry.Name, Mode: typeBits(entry.Kind), Ino: ino},
+			attr: entry.Attr,
+		})
+	}
+	return &dirHandle{node: n, entries: list, hasGs: hasGs, last: -1}, 0, 0
+}
+
+func (h *dirHandle) Readdirent(ctx context.Context) (*fuse.DirEntry, syscall.Errno) {
+	if h.idx >= len(h.entries) {
+		return nil, 0
+	}
+	h.last = h.idx
+	de := h.entries[h.idx].de
+	h.idx++
+	de.Off = uint64(h.idx)
+	return &de, 0
+}
+
+func (h *dirHandle) Seekdir(ctx context.Context, off uint64) syscall.Errno {
+	idx := int(off)
+	if idx < 0 || idx > len(h.entries) {
+		return syscall.EINVAL
+	}
+	h.idx = idx
+	h.last = -1
+	return 0
+}
+
+func (h *dirHandle) Releasedir(ctx context.Context, releaseFlags uint32) {}
+
+func (h *dirHandle) findEntry(name string) *dirEntryWithAttr {
+	if h.last >= 0 && h.last < len(h.entries) && h.entries[h.last].de.Name == name {
+		return &h.entries[h.last]
+	}
+	start := 0
+	if h.hasGs {
+		if len(h.entries) > 0 && h.entries[0].de.Name == name {
+			return &h.entries[0]
+		}
+		start = 1
+	}
+	rest := h.entries[start:]
+	i := sort.Search(len(rest), func(i int) bool { return rest[i].de.Name >= name })
+	if i < len(rest) && rest[i].de.Name == name {
+		return &rest[i]
+	}
+	return nil
+}
+
+func (h *dirHandle) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	entry := h.findEntry(name)
+	if entry == nil || entry.isGs {
+		return h.node.Lookup(ctx, name, out)
+	}
+	ino := entry.de.Ino
+	modeBits := typeBits(entry.attr.Kind)
+	h.node.m.fillWithIno(entry.attr, ino, &out.Attr)
+	if child := h.node.GetChild(name); child != nil && child.StableAttr().Mode == modeBits && child.StableAttr().Ino == ino {
+		return child, 0
+	}
+	return h.node.NewInode(ctx, &node{m: h.node.m}, gofs.StableAttr{Mode: modeBits, Ino: ino}), 0
 }
 
 func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
@@ -313,5 +419,8 @@ func (n *node) openLocalWithAttr(local string, flags uint32, fileMode uint32, in
 		_ = file.Close()
 		return nil, 0, syscall.EINVAL
 	}
-	return newHandle(file, true, fileMode, ino), 0, 0
+	// Edits through FUSE update the kernel page cache directly, and external
+	// layer changes (Rebase/Switch/Restore) call Invalidate/InvalidatePaths
+	// which send NotifyContent(0, 0); keep cached pages across opens.
+	return newHandle(file, true, fileMode, ino), fuse.FOPEN_KEEP_CACHE, 0
 }

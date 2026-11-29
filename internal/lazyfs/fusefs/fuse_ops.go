@@ -4,8 +4,6 @@ package fusefs
 
 import (
 	"context"
-	"errors"
-	"io"
 	"os"
 	"sync/atomic"
 	"syscall"
@@ -20,17 +18,6 @@ func (n *node) writable() syscall.Errno {
 		return syscall.EROFS
 	}
 	return 0
-}
-
-// newChild looks a child up after a change made it, for the kernel.
-func (n *node) newChild(ctx context.Context, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
-	p := childPath(n.fullPath(), name)
-	attr, err := n.m.layer.Stat(p)
-	if err != nil {
-		return nil, errno(err)
-	}
-	n.m.fill(attr, p, &out.Attr)
-	return n.NewInode(ctx, &node{m: n.m}, gofs.StableAttr{Mode: typeBits(attr.Kind), Ino: inodeFor(p)}), 0
 }
 
 func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*gofs.Inode, gofs.FileHandle, uint32, syscall.Errno) {
@@ -69,10 +56,13 @@ func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.En
 	if n.isGs(name) {
 		return nil, syscall.EEXIST
 	}
-	if err := n.m.layer.Mkdir(childPath(n.fullPath(), name)); err != nil {
+	p := childPath(n.fullPath(), name)
+	if err := n.m.layer.Mkdir(p); err != nil {
 		return nil, errno(err)
 	}
-	return n.newChild(ctx, name, out)
+	ino := inodeFor(p)
+	n.m.fillWithIno(lazyfs.Attr{Kind: lazyfs.KindDir, Mode: lazyfs.ModeDir}, ino, &out.Attr)
+	return n.NewInode(ctx, &node{m: n.m}, gofs.StableAttr{Mode: syscall.S_IFDIR, Ino: ino}), 0
 }
 
 func (n *node) Symlink(ctx context.Context, target, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
@@ -82,10 +72,18 @@ func (n *node) Symlink(ctx context.Context, target, name string, out *fuse.Entry
 	if n.isGs(name) {
 		return nil, syscall.EEXIST
 	}
-	if err := n.m.layer.Symlink(target, childPath(n.fullPath(), name)); err != nil {
+	p := childPath(n.fullPath(), name)
+	if err := n.m.layer.Symlink(target, p); err != nil {
 		return nil, errno(err)
 	}
-	return n.newChild(ctx, name, out)
+	ino := inodeFor(p)
+	n.m.fillWithIno(lazyfs.Attr{
+		Kind:   lazyfs.KindSymlink,
+		Mode:   lazyfs.ModeSymlink,
+		Size:   int64(len(target)),
+		Target: target,
+	}, ino, &out.Attr)
+	return n.NewInode(ctx, &node{m: n.m}, gofs.StableAttr{Mode: syscall.S_IFLNK, Ino: ino}), 0
 }
 
 func (n *node) Unlink(ctx context.Context, name string) syscall.Errno {
@@ -95,15 +93,7 @@ func (n *node) Unlink(ctx context.Context, name string) syscall.Errno {
 	if n.isGs(name) {
 		return syscall.EPERM
 	}
-	p := childPath(n.fullPath(), name)
-	attr, err := n.m.layer.Stat(p)
-	if err != nil {
-		return errno(err)
-	}
-	if attr.Kind == lazyfs.KindDir {
-		return syscall.EISDIR
-	}
-	return errno(n.m.layer.Remove(p))
+	return errno(n.m.layer.Unlink(childPath(n.fullPath(), name)))
 }
 
 func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno {
@@ -113,15 +103,7 @@ func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno {
 	if n.isGs(name) {
 		return syscall.EPERM
 	}
-	p := childPath(n.fullPath(), name)
-	attr, err := n.m.layer.Stat(p)
-	if err != nil {
-		return errno(err)
-	}
-	if attr.Kind != lazyfs.KindDir {
-		return syscall.ENOTDIR
-	}
-	return errno(n.m.layer.Remove(p))
+	return errno(n.m.layer.Rmdir(childPath(n.fullPath(), name)))
 }
 
 // renameNoReplace and renameExchange are rename(2)'s RENAME_NOREPLACE and
@@ -221,7 +203,17 @@ func (h *handle) PassthroughFd() (int, bool) {
 	if !h.local {
 		return 0, false
 	}
-	return int(h.file.Fd()), true
+	sc, err := h.file.SyscallConn()
+	if err != nil {
+		return 0, false
+	}
+	var fd int
+	if err := sc.Control(func(d uintptr) {
+		fd = int(d)
+	}); err != nil {
+		return 0, false
+	}
+	return fd, true
 }
 
 func (h *handle) Write(ctx context.Context, data []byte, off int64) (uint32, syscall.Errno) {
@@ -242,11 +234,17 @@ func (h *handle) Fsync(ctx context.Context, flags uint32) syscall.Errno {
 func (h *handle) Flush(ctx context.Context) syscall.Errno { return 0 }
 
 func (h *handle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
-	n, err := h.file.ReadAt(dest, off)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, syscall.EIO
+	sc, err := h.file.SyscallConn()
+	if err != nil {
+		return nil, syscall.EBADF
 	}
-	return fuse.ReadResultData(dest[:n]), 0
+	var res fuse.ReadResult
+	if err := sc.Control(func(fd uintptr) {
+		res = fuse.ReadResultFd(fd, off, len(dest))
+	}); err != nil {
+		return nil, syscall.EBADF
+	}
+	return res, 0
 }
 
 func (h *handle) Release(ctx context.Context) syscall.Errno {

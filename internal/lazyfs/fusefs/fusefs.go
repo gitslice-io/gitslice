@@ -211,10 +211,18 @@ func Mount(dir string, layer *lazyfs.FS, fetcher Fetcher, opts Options) (*Mounte
 		}
 		m.gs = gs
 	}
-	// Entries and attributes are cached briefly: every change made through
-	// the mount reaches the kernel anyway, and gs restore invalidates what it
-	// changes behind its back.
-	timeout := time.Second
+	// Entries and attributes are cached for 30s: every change made through the
+	// mount updates the kernel VFS directly, and external layer mutations
+	// (gs restore, gs sync, gs switch) explicitly invalidate affected paths via
+	// Invalidate / InvalidatePaths (NotifyEntry + NotifyContent).
+	//
+	// ExplicitDataCacheControl asks Linux not to auto-invalidate cached file
+	// pages on mtime/size ticks (it is a no-op on Darwin). WritebackCache is
+	// intentionally NOT enabled because gs status/diff/create hashes backing
+	// local files directly on disk via lazyfs.Edits() and would miss unflushed
+	// dirty pages in kernel writeback cache (and macOS FUSE implementations
+	// have O_APPEND/size-consistency caveats under writeback caching).
+	timeout := 30 * time.Second
 	mountOptions := platformMountOptions(opts)
 	if opts.ReadOnly {
 		mountOptions = append(mountOptions, "ro")
@@ -227,10 +235,11 @@ func Mount(dir string, layer *lazyfs.FS, fetcher Fetcher, opts Options) (*Mounte
 	server, err := mountWithin(mountTimeout, func() (*fuse.Server, error) {
 		return gofs.Mount(dir, root, &gofs.Options{
 			MountOptions: fuse.MountOptions{
-				FsName:  opts.FsName,
-				Name:    "gitslice",
-				Options: mountOptions,
-				Debug:   opts.Debug,
+				FsName:                   opts.FsName,
+				Name:                     "gitslice",
+				Options:                  mountOptions,
+				Debug:                    opts.Debug,
+				ExplicitDataCacheControl: true,
 			},
 			EntryTimeout:    &timeout,
 			AttrTimeout:     &timeout,
