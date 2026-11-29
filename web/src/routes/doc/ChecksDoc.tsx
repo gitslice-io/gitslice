@@ -63,17 +63,18 @@ export function ChecksDoc() {
             only when files under <InlineCode>backend/</InlineCode> change, and an optional{" "}
             <InlineCode>paths</InlineCode> filter narrows it further.
           </BulletPoint>
-          <BulletPoint label="Per-patchset results:">
+          <BulletPoint label="Per-patchset results &amp; tree-identical reuse:">
             Every new patchset runs its applicable checks and records pass/fail against that exact
-            patchset. Updating a changeset with <InlineCode>gs modify</InlineCode> triggers a fresh
-            run.
+            patchset, canceling open runs on superseded patchsets. When a stacked changeset restacks
+            onto its newly landed base and produces the exact same cryptographic repository tree,
+            passing check runs carry forward automatically without re-running CI.
           </BulletPoint>
-          <BulletPoint label="Enforced submit gates:">
+          <BulletPoint label="Enforced submit gates &amp; fast-fail diagnostics:">
             Mark any check <InlineCode>required: true</InlineCode> in{" "}
             <InlineCode>.gitslice/checks.yaml</InlineCode> (evaluated against the target ref&apos;s
             landed tree so draft edits cannot weaken it) or list it on a slice.{" "}
-            <InlineCode>gs submit</InlineCode> blocks until every required check passes on the
-            current patchset.
+            <InlineCode>gs submit</InlineCode> streams check transitions, fails fast as soon as any
+            required check fails, and prints the failing run ID and log tail inline.
           </BulletPoint>
           <BulletPoint label="Flexible execution:">
             Checks run inside containers when <InlineCode>image</InlineCode> or{" "}

@@ -78,6 +78,36 @@ Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native
         </ul>
       </DocSectionCard>
 
+      <DocSectionCard title="Stacked changeset workflow">
+        <p>
+          Running <InlineCode>gs create</InlineCode> while a draft changeset is active automatically
+          stacks the new changeset on top of it (pass <InlineCode>--root</InlineCode> to start an
+          independent stack or <InlineCode>--sibling</InlineCode> to branch beside the active
+          changeset). Dependency relationships live on the server, not in local Git branch names:
+        </p>
+        <CommandBlock label="stacked changeset commands">{`gs stack                                # inspect titles, check tallies, approvals, and links
+gs up | gs down | gs top | gs bottom    # switch layers cleanly in the workspace
+gs cs diff [changeset]                  # diff only this layer against its parent changeset
+gs diff --against <other-cs>            # compare overlapping paths against another open changeset
+gs move --down | --up | --before <cs>   # swap or splice changesets in one server restack
+gs reorder <cs1> <cs2> <cs3>            # reorder a chain from base to top in a single pass
+gs restack                              # replay dependents; stops at the first conflicted layer
+gs restack --continue                   # upload resolved conflict edits and resume upward
+gs submit                               # land base-to-active path, reusing tree-identical checks`}</CommandBlock>
+        <ul className="mt-2 space-y-2">
+          <BulletPoint label="Automatic promotion on partial landings:">
+            When the bottom changeset of a stack lands, open children automatically advance onto the
+            landed commit. Running <InlineCode>gs sync</InlineCode> updates the workspace to the
+            next open changeset without manual detaching.
+          </BulletPoint>
+          <BulletPoint label="Zero wasted CI on pure restacks:">
+            When a child changeset restacks onto its newly landed parent and produces the exact same
+            repository tree, passing check results carry forward automatically instead of running CI
+            a second time.
+          </BulletPoint>
+        </ul>
+      </DocSectionCard>
+
       <DocSectionCard title="Slice roles and approver groups">
         <p>
           Share any slice with a user, agent, or account group (<InlineCode>@account/name</InlineCode>

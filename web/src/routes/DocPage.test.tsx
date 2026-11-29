@@ -120,6 +120,8 @@ describe("DocPage", () => {
     expect(screen.getByText('gs feedback "<message>" --category bug|idea|docs')).toBeInTheDocument();
     expect(screen.getByText("gs completion bash|zsh|fish")).toBeInTheDocument();
     expect(screen.getByText("gs create --all --message <title> --submit")).toBeInTheDocument();
+    expect(screen.getByText("gs reorder <cs1> <cs2> [cs3...]")).toBeInTheDocument();
+    expect(screen.getByText("gs restack [--continue]")).toBeInTheDocument();
     expect(screen.getByText("gs sync")).toBeInTheDocument();
     expect(screen.getByText("gs mcp [--slice <account>/<slice>]")).toBeInTheDocument();
     expect(screen.getByText("gs intent <glob> --for 2h -m <note>")).toBeInTheDocument();

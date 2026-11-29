@@ -101,14 +101,20 @@ Creation and mutation enforce:
 2. A dependent changeset's base patchset must match the base changeset's current
    patchset unless explicitly restacking stale descendants.
 3. No cycles.
-4. Submitted changesets are immutable anchors: dependents can update onto a
-   submitted base changeset's result, but a submitted changeset cannot be moved.
+4. Submitted changesets are immutable anchors: when a base changeset publishes
+   as a commit, its direct open children in the stack automatically advance to
+   root (`parent_changeset_id = NULL`, `base_kind = 'commit'`), `base_commit_id`
+   advances to the landed commit, and `root_entry_changeset_id` /
+   `active_entry_changeset_id` advance to the remaining open entries.
 5. A changeset with non-terminal dependents cannot be abandoned unless
-   descendants are moved, updated, or abandoned.
-6. Submit rejects a dependent changeset (`blocked_on_parent` /
+   descendants are moved, detached, or abandoned.
+6. Direct `SubmitChangeset` rejects a dependent changeset (`blocked_on_parent` /
    `BlockedOnBaseChangeset`) when required unsubmitted ancestors are not
    submitted first, or when `base_patchset_id` is stale relative to its base
-   changeset's current patchset.
+   changeset's current patchset. Path submit (`gs submit` / `SubmitStack`)
+   automatically promotes and restacks open descendants as earlier ancestors
+   land, reusing passing checks whenever the resulting repository `result_tree_id`
+   is unchanged.
 
 ## 6. Implemented gRPC API (`ChangesetStackService`)
 
@@ -219,34 +225,48 @@ and uses dependency-oriented vocabulary:
 
 ```text
 gs create -m <title> [--description <text> | --description-file <path>] [--base <changeset>] [--root] [--sibling] [--all] [--submit] [--watch-timeout 15m] [--if-changed | --allow-empty] [--yes]
-gs cs edit [changeset] [--title <title>] [--description <text> | --description-file <path>]
-gs modify [--all] [-m <title>] [--no-update-dependents] [--submit] [--watch-timeout 15m]
+gs cs edit [changeset] [-m|--title <title>] [--description <text> | --description-file <path>]
+gs modify [--all] [-m|--title <title>] [--no-update-dependents] [--submit] [--watch-timeout 15m]
 gs submit [changeset] [--with-dependencies] [--subtree <changeset>] [--no-watch] [--watch-timeout 15m]
+gs stack [dependency-tree]
 gs deps [dependency-tree]
-gs update-dependents [changeset] [--children|--all]
+gs update-dependents [changeset] [--children|--all|--continue]   # alias: gs restack
 gs switch <changeset>
 gs up [changeset]
 gs down [steps]
 gs top
 gs bottom
-gs move <changeset> --onto <base|root> [--order <n>]
-gs insert --base <changeset> --message <title>
-gs detach <changeset> [--message <title>]
+gs move [changeset] [--onto <base|root> | --before <changeset> | --up | --down] [--order <n>]
+gs reorder <changeset> <changeset> [changeset...]
+gs insert --base <changeset> -m|--message <title> [--title <title>]
+gs detach <changeset> [-m|--message <title>] [--title <title>]
 ```
 
 Key behavior:
 
 - `gs create --submit` and `gs modify --submit` wait for un-reported required
-  checks (up to `--watch-timeout`, default `15m`), submit, and wait for
-  publish.
+  checks (up to `--watch-timeout`, default `15m`), stream check status/duration
+  and pass/total tallies to `stderr`, fail fast with inline log tails if any
+  slice- or folder-required check fails, submit, and wait for publish.
 - `gs modify` automatically updates dependent changesets via `Restack` unless
   `--no-update-dependents` is passed.
-- `gs move <cs> --onto <base|root> [--order <n>]` reparents a changeset (and
-  optionally sets its sibling order under the new base).
-- `gs sync` in a workspace with a dependency tree restacks the tree onto the
-  latest `refs/global/main` head.
+- `Restack` stops each subtree at the first conflicted layer (leaving higher
+  descendants in `needs_restack` rather than cascading conflict patchsets). The
+  CLI switches the workspace to that conflicted changeset, materializes conflict
+  markers, and guides the user to run `gs restack --continue` once markers are
+  resolved.
+- `gs move` supports `--up` (swap one step toward tip), `--down` (swap one step
+  toward base), `--before <changeset>` (splice immediately below `<changeset>`),
+  and `--onto <base|root> [--order <n>]`; `gs reorder <cs1> <cs2> ...` re-links
+  an entire chain in bottom-to-top order using cycle-free `ReparentStackEntry`
+  updates followed by a single `Restack`.
+- `gs sync` in a workspace with a dependency tree reconstructs pre-sync
+  snapshots across any already-landed ancestors, advances the active entry to
+  the next open changeset, and restacks onto the latest `refs/global/main` head
+  without requiring manual `gs detach`.
 - Text output says `dependency tree`, `base changeset`, `dependent changeset`,
-  and `needs update`, displaying 10-char `ShortChangesetID` handles.
+  and `needs update`, displaying 10-char `ShortChangesetID` handles (`gs stack`
+  adds titles, check counts, approval status, and web URLs).
 
 ## 9. Web Design
 

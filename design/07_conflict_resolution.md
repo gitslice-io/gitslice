@@ -307,8 +307,13 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
 
 Conflicts make the new patchset a `conflict` patchset: it keeps every edit so
 the workspace shows the markers, and it cannot be submitted (`unresolved
-patchset conflicts`) until a new patchset (`gs modify`) replaces it. Unresolved
-conflicts are carried through later restacks, and `gs sync` lists the
+patchset conflicts`) until a new patchset (`gs modify` or `gs restack
+--continue`) replaces it. When `Restack` encounters a conflict on an entry, it
+stops restacking descendants beneath that entry (leaving them in `needs_restack`
+rather than cascading conflict patchsets onto a broken base). After editing out
+the conflict markers in the workspace, `gs restack --continue` verifies no
+markers remain, uploads the resolved patchset, clears `.gs/conflicts.json`, and
+resumes restacking remaining descendants from bottom to top. `gs sync` lists any
 conflicted paths and exits with code `3`.
 
 ### 7.4 Merge On Submit

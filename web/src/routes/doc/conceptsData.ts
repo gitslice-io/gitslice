@@ -22,7 +22,7 @@ export const conceptCards = [
   {
     title: "Dependent changesets",
     description:
-      "When work splits cleanly into stages, changesets can stack on one another inside a slice. Inspect and move through a stack with gs deps, gs up, gs down, gs switch, or start a fresh independent changeset with gs create --root."
+      "Break large features into small, reviewable changesets that stack inside a slice. Inspect with gs stack, navigate with gs up / gs down / gs top / gs bottom, reorder with gs move --up|--down|--before or gs reorder, resolve conflicts bottom-up with gs restack --continue, and land an entire path in one gs submit."
   },
   {
     title: "Folder-scoped submit gates",

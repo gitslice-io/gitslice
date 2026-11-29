@@ -75,15 +75,32 @@ gs submit                                       # wait for checks & land to refs
 ```
 
 Useful flags & commands:
-- `gs create --all --message "..." --submit` creates and submits in one step.
+- `gs create --all -m "..." --submit` creates and submits in one step (streaming live check progress and failing fast with log tails if a required check fails).
 - `gs create --if-changed ...` exits 0 as a no-op when nothing changed (for cron/CI).
 - `gs sync` updates your workspace to the latest commit before submitting or
-  after a landing. If a conflict occurs, resolve the marked files and re-run.
-- `gs cs edit <id> --message "..." --description "..."` updates a draft's title/body.
+  after a landing, automatically advancing open children in a stack when bottom layers land.
+- `gs cs edit <id> -m "..." --description "..."` updates a draft's title/body.
 - Most commands support `--json` for structured output (and structured errors
   include `code`, `message`, `hint`, `remediation_command`, and `remediation_url`).
 - Use `gs schema [command]` to inspect exact flags and output fields for any
   command family without scraping prose help.
+
+### Stacked Changesets
+
+Running `gs create` while a draft changeset is active automatically stacks the new
+changeset on top of it (`--root` starts a new stack; `--sibling` branches beside the active one):
+
+```sh
+gs stack                                       # inspect titles, check tallies, approvals, and links
+gs up | gs down | gs top | gs bottom           # switch layers cleanly in the workspace
+gs cs diff [changeset]                         # diff only the active layer against its parent changeset
+gs diff --against <other-cs>                   # compare overlapping paths against another open changeset
+gs move --down | --up | --before <cs>          # swap or splice layers in one server restack
+gs reorder <cs1> <cs2> <cs3>                   # reorder a chain from base to top in a single pass
+gs restack                                     # replay dependents; stops at first conflicted layer
+gs restack --continue                          # upload resolved conflict edits and resume upward
+gs submit                                      # land base-to-active path, reusing tree-identical checks
+```
 
 ## 3. Sharing Links & Web Sign-In
 

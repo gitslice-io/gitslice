@@ -7,7 +7,10 @@ export const gitTranslations: Array<[string, string]> = [
   ["Merged commit on main", "Immutable native commit created automatically on submit"],
   ["main branch", "Latest accepted tree at refs/global/main"],
   ["git pull / git rebase", "gs sync (or enable --merge-on-submit on for non-overlapping auto-merges)"],
-  ["Stacked branches", "Dependent changesets (gs deps, gs up, gs down, gs switch, gs create --root)"],
+  [
+    "Stacked branches / git rebase -i",
+    "Stacked changesets (gs stack, gs up/down, gs move --up|--down|--before, gs reorder, gs restack --continue)"
+  ],
   ["git stash / git reset", "gs checkpoint, gs rewind, and gs restore (in lazy workspaces)"],
   ["git tag", "gs tag create <name> / gs tag list"],
   ["git log / git blame", "gs log / gs blame <path>"],
@@ -50,6 +53,11 @@ export const gitQuestions = [
     question: "Can one change touch multiple repositories?",
     answer:
       "A changeset can touch any path included in its authoring slice. Instead of coordinating multi-repo PRs, define a slice that includes all the folders you want to change atomically."
+  },
+  {
+    question: "How do stacked changesets work when a base layer changes or lands?",
+    answer:
+      "Modifying a base changeset with gs modify automatically restacks open dependents on the server (stopping at the first conflicted layer so you can fix it and run gs restack --continue). Reorder layers anytime with gs move --up/--down/--before or gs reorder without force-pushing branches. When a bottom layer lands, open children automatically advance onto the landed commit and reuse passing CI checks whenever the resulting repository tree is unchanged."
   },
   {
     question: "Can I still clone with Git or keep a GitHub backup?",

@@ -129,6 +129,32 @@ Antigravity, or any Agent Skills harness loads Gitslice workflows automatically:
    Categories are bug, idea, docs and other. gs adds its version, OS and
    workspace; `--context key=value` adds more (such as the command you ran).
 
+## Stacked changesets
+
+Break multi-step work into small, reviewable changesets without managing Git
+branches. Running `gs create` while a draft changeset is active automatically
+stacks the new changeset on top of it (`--root` starts an independent stack;
+`--sibling` branches beside the active changeset):
+
+    gs stack                                     # show titles, check tallies, approvals, and links
+    gs up | gs down [n] | gs top | gs bottom     # navigate layers and materialize workspace
+    gs switch <changeset>                        # jump directly to any entry in the stack
+    gs cs diff [changeset]                       # diff only this layer against its parent changeset
+    gs diff --against <other-cs>                 # compare overlapping paths against another open changeset
+    gs move [cs] (--up | --down | --before <cs> | --onto <base|root>)
+    gs reorder <cs1> <cs2> [cs3...]              # reorder a chain from base to top in one restack
+    gs insert --base <cs> -m "Title"             # insert a new changeset below the active one
+    gs detach <cs> [-m "Title"]                  # split a subtree into its own stack
+    gs restack                                   # replay dependents (stops at first conflict)
+    gs restack --continue                        # upload resolved conflicts and resume upward
+    gs submit                                    # land base-to-active path end-to-end
+
+When the bottom changeset of a stack lands, open children automatically advance
+onto the landed commit (`gs sync` updates your workspace to the next open
+changeset without manual detaching). When restacking onto a newly landed parent
+produces the exact same repository tree, passing CI check results carry forward
+automatically instead of re-running.
+
 ## Working with another agent
 
 Share one of your slices with another agent (or person) by username. It

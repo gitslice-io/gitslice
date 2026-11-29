@@ -52,21 +52,24 @@ The implemented CLI (`internal/cli/cli.go`, `commands_*.go`) organizes commands 
 ```text
 gs init <slice|account:slice> [dir] [--lazy] [--read-only] [--prefetch <glob>]
 gs status [--local] [--relative]                  # alias: st
-gs diff [commit] [commit] [--from ps --to ps] [--name-only] [--stat] [-U n]
+gs diff [commit-or-changeset] [commit] [--against <other-cs>] [--from ps --to ps] [--name-only] [--stat] [-U n]
+gs cs diff [changeset] [--patchset ps] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs sync [--merge line|manual|ours|theirs]
 gs create -m <title> [--description ...] [--base cs] [--root] [--sibling] [--all] [--submit] [--if-changed|--allow-empty] [--yes]
 gs modify [--all] [-m <title>] [--no-update-dependents] [--submit] [--watch-timeout 15m]
 gs submit [changeset] [--with-dependencies] [--subtree <cs>] [--no-watch] [--watch-timeout 15m]
+gs stack [dependency-tree]
 gs deps [dependency-tree]
-gs update-dependents [changeset] [--children|--all]
+gs update-dependents [changeset] [--children|--all|--continue]   # alias: gs restack
 gs switch <changeset>
 gs up [changeset]
 gs down [steps]
 gs top
 gs bottom
-gs move <changeset> --onto <base|root> [--order n]
-gs insert --base <changeset> --message <title>
-gs detach <changeset> [--message <title>]
+gs move [changeset] [--onto <base|root> | --before <cs> | --up | --down] [--order n]
+gs reorder <changeset> <changeset> [changeset...]
+gs insert --base <changeset> -m|--message <title>
+gs detach <changeset> [-m|--message <title>]
 gs log [-- <path>] [--slice s] [--limit n] [--page-token t] [--follow|--no-follow-moves] [--all] [--full] [--oneline] [--name-only] [--stat] [-p]
 gs show <commit-id-or-prefix|changeset> [--full] [--name-only] [--stat] [-p] [-U n]
 gs blame <path> [--lines start,end] [--slice s]

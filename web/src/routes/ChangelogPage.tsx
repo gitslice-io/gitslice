@@ -18,6 +18,21 @@ interface ChangelogEntry {
 
 const entries: ChangelogEntry[] = [
   {
+    date: "2026-11-29",
+    category: "Changesets & CLI",
+    title: "Stacked changeset reorders, guided restack --continue & tree-identical CI reuse",
+    summary:
+      "Server-native stack restructuring, bottom-up conflict resolution, automatic child promotion on partial landings, and zero wasted CI on pure restacks.",
+    items: [
+      "Added gs stack, gs diff --against, gs move --up|--down|--before, and gs reorder <cs1> <cs2> ... with cycle-free single-pass server restacking.",
+      "Added gs restack / gs restack --continue to pause at the first conflicted layer, verify conflict markers are resolved, and resume upward.",
+      "Open stack children now advance automatically onto newly landed parent commits, reusing passing CI check runs whenever the resulting repository tree is unchanged.",
+      "gs submit now streams check durations and pass/total counts, fast-fails immediately on failing folder-required checks, and inlines failing check log tails."
+    ],
+    blogSlug: "stacked-changesets",
+    docSection: "concepts"
+  },
+  {
     date: "2026-11-21",
     category: "Automations",
     title: "Reusable automation templates & multi-step pipelines",

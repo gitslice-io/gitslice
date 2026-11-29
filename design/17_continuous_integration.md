@@ -213,7 +213,16 @@ secret injection is gated per patchset (`service/check_secrets.go`, migration
     older than 2 minutes) are reassigned to the next reachable pool member
     (`ListStrandedCheckRuns` / `ReassignCheckRun`).
   - Newer patchsets cancel in-flight runs on older patchsets via
-    `CancelCheckRun`.
+    `CancelCheckRun` (releasing any active daemon claims), and abandoning a
+    changeset cancels all open queued/running runs across its patchsets.
+  - **Tree-identical check reuse (`service/check_reuse.go`):** When a new
+    conflict-free patchset produces the exact same cryptographic repository
+    `result_tree_id` as an earlier conflict-free patchset of the **same
+    changeset** (for example, during a pure restack onto a newly landed stack
+    parent), `"passed"` check runs and `check_results` from the latest matching
+    patchset are carried forward automatically and skipped during CI/automation
+    dispatch. Failed, errored, or canceled runs are never reused so retries and
+    flaky failures still re-execute.
 
 ## Proto / RPC Surface
 

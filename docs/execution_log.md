@@ -10172,3 +10172,33 @@ GOOS=windows GOARCH=arm64 go build -o /tmp/gs-win.exe ./cmd/gs && rm -f /tmp/gs-
 go test -count=1 ./internal/storage/memory ./service ./internal/cli/... ./server
 GITSLICE_TEST_DATABASE_URL="postgres://gitslice:gitslice-e2e-pass@127.0.0.1:5432/gitslice_cli_test?sslmode=disable" go test -count=1 ./internal/postgres ./tests/cli ./tests/rpc
 ```
+
+
+## 2026-11-29 — stacked changesets blog post and documentation refresh
+
+Request:
+
+- Research stacked-diff / stacked-PR tools across the ecosystem, draft a blog
+  post highlighting Gitslice's stacked changeset workflow, and ensure all
+  user-facing and design documentation is up to date.
+
+Decisions:
+
+- Added blog post `web/src/routes/blog/content/stacked-changesets.ts` (and
+  registered it in `web/src/routes/blog/postIndex.ts` and
+  `web/src/routes/ChangelogPage.tsx`) following `web/src/routes/blog/AGENTS.md`
+  (user-facing behavior, commands, Mermaid diagram, and ecosystem comparison
+  table across GitHub Stacked PRs, Graphite, Jujutsu, Sapling, GitButler,
+  Gerrit, and Gitslice; zero internal infrastructure or table/package details).
+- Updated web docs (`cliReferenceData.ts`, `conceptsData.ts`, `ConceptsDoc.tsx`,
+  `gitUsersData.ts`, `ChecksDoc.tsx`), agent guides (`web/public/SKILL.md`,
+  `internal/cli/skill_embed.md`, `web/public/llms.txt`), and design specs
+  (`design/15_stacked_changesets.md`, `design/04_cli_design.md`,
+  `design/07_conflict_resolution.md`, `design/17_continuous_integration.md`).
+
+Verification:
+
+```bash
+cd web && npx vitest run src/routes/blog && npm run build
+go test -count=1 ./internal/cli ./server
+```

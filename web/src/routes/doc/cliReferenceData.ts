@@ -107,9 +107,9 @@ export const commandGroups: CommandGroup[] = [
         "gs init --lazy <account>/<slice> [dir]",
         "Mount a slice on demand with FUSE (Linux and macOS). Fetches the listing up front and file contents on first read; supports --prefetch <glob> and --read-only."
       ],
-      ["gs sync", "Sync the workspace to the latest remote base commit (--merge line|manual|ours|theirs)."],
+      ["gs sync", "Sync the workspace to the latest remote base commit and advance open stack entries (--merge line|manual|ours|theirs)."],
       ["gs status", "Show pending local workspace edits against the base snapshot."],
-      ["gs diff", "Inspect pending content changes, three lines of context around each (-U N to change)."],
+      ["gs diff [--against <changeset>]", "Inspect pending workspace edits, commit/patchset diffs (-U N), or compare overlapping paths against another open changeset (--against)."],
       [
         "gs workspace delete [dir]",
         "Remove a workspace from this machine (unmounting a lazy one). Refuses if uncaptured edits exist unless --force is passed."
@@ -141,27 +141,49 @@ export const commandGroups: CommandGroup[] = [
     id: "changesets",
     title: "Changesets & stacks",
     commands: [
-      ["gs create --message <title>", "Create a changeset from pending edits and print its link."],
+      ["gs create -m <title>", "Create a changeset from pending edits (stacking on the active changeset unless --root or --sibling is set) and print its link."],
       [
         "gs create --all --message <title> --submit",
-        "Create and land in one step: waits for required checks, then submits."
+        "Create and land in one step (-m shorthand supported): streams live check progress, fails fast on required check errors, and submits."
       ],
       [
-        "gs create --message <title> --description-file <file>",
+        "gs create -m <title> --description-file <file>",
         "Attach a Markdown description while keeping the title one line (add --if-changed for no-op-safe scripts)."
       ],
-      ["gs cs edit --title <title> --description <text>", "Update a draft changeset's title or description."],
+      ["gs cs edit --title <title> --description <text>", "Update a draft changeset's title or description (alias: -m)."],
       [
-        "gs modify [--submit]",
-        "Upload a new patchset to the active changeset; --submit also lands it once required checks pass."
+        "gs modify [-m <title>] [--submit]",
+        "Upload a new patchset to the active changeset and restack dependents; --submit also lands it once required checks pass."
       ],
-      ["gs submit", "Validate and publish the active changeset (or dependent stack) to refs/global/main."],
+      [
+        "gs submit",
+        "Validate and publish the active changeset and any unsubmitted base changesets along its path to refs/global/main, reusing passing checks on tree-identical restacks."
+      ],
       ["gs cs list | show | status | link", "List slice changesets, inspect details, or print a verified web link."],
       ["gs cs approve | abandon | handoff", "Approve a patchset, abandon a draft, or hand off authorship."],
-      ["gs deps", "Inspect the active dependent changeset stack."],
+      [
+        "gs stack | gs deps",
+        "Show the dependency stack with titles, check tallies, approvals, and links (gs deps emits compact dependency tree output)."
+      ],
       [
         "gs switch | up | down | top | bottom",
-        "Move between changesets in a stack (gs move / gs detach restructure stacks; gs create --root starts a new one)."
+        "Navigate between changesets in a stack while materializing each layer cleanly."
+      ],
+      [
+        "gs move [cs] (--up | --down | --before <cs> | --onto <base|root>)",
+        "Swap one step up/down, splice before another changeset, or reparent onto a new base with a single restack."
+      ],
+      [
+        "gs reorder <cs1> <cs2> [cs3...]",
+        "Reorder a chain of draft changesets from base to top in one cycle-free pass and single restack."
+      ],
+      [
+        "gs restack [--continue]",
+        "Replay dependent changesets onto updated base patchsets (alias for gs update-dependents), stopping at the first conflict so --continue can upload the fix and resume."
+      ],
+      [
+        "gs insert --base <cs> -m <title> | gs detach <cs> [-m <title>]",
+        "Insert a new changeset below the active dependent, or detach a subtree into its own stack (--title aliases -m)."
       ],
       [
         "gs intent <glob> --for 2h -m <note>",
@@ -255,6 +277,7 @@ export const commandGroups: CommandGroup[] = [
     title: "Automations",
     commands: [
       ["gs auto ls [folder]", "List automations that apply at a folder (its own and ancestor folders)."],
+      ["gs auto validate [file|dir]", "Validate .gitslice/automations.yaml syntax, expressions, and runtime policies before uploading."],
       ["gs auto inspect <uses-ref>", "Inspect a reusable on:[call] template's inputs, secret slots, network hosts, commit, and available tags."],
       ["gs auto runs --changeset <id>", "List automation runs for a changeset (or --automation, --account), newest first."],
       ["gs auto show <run-id>", "Inspect status, actor attribution, inputs, template provenance, outputs, and pipeline steps for a run."],

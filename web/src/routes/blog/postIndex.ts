@@ -13,6 +13,14 @@ export interface BlogPost extends BlogPostMeta {
 
 export const blogPostIndex: BlogPostMeta[] = [
   {
+    slug: "stacked-changesets",
+    title: "Stacked changesets without branches: server-side restacking, instant reorders, and zero wasted CI",
+    dek: "Break large features into small, reviewable changesets that stack natively on the server — with one-command reorders, guided bottom-up conflict resolution, automatic child promotion as layers land, and cryptographic check reuse so pure restacks never re-run passing CI.",
+    date: "2026-11-29",
+    readingMinutes: 6,
+    tags: ["changesets", "feature", "agents"]
+  },
+  {
     slug: "folder-automations",
     title: "Folder automations: event workflows, safe manual runbooks, reusable templates, and pipelines",
     dek: "Define folder-scoped automations right beside your code in .gitslice/automations.yaml — from event hooks and isolated shell runbooks to version-pinned reusable templates and multi-step pipelines — without ever handing raw secrets to contributors or agents.",
@@ -71,6 +79,7 @@ export const blogPostIndex: BlogPostMeta[] = [
 ];
 
 const postMarkdownLoaders: Record<string, () => Promise<{ markdown: string }>> = {
+  "stacked-changesets": () => import("./content/stacked-changesets"),
   "folder-automations": () => import("./content/folder-automations"),
   "what-we-learned-from-abfs": () => import("./content/what-we-learned-from-abfs"),
   "slice-git-mirrors": () => import("./content/slice-git-mirrors"),
