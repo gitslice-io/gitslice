@@ -1,0 +1,27 @@
+[Unit]
+Description=Gitslice Core API Server
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=gitslice
+Group=gitslice
+WorkingDirectory=/var/lib/gitslice
+EnvironmentFile=/etc/gitslice/server.env
+ExecStart=/opt/gitslice/current/gitslice-server
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+# Resource & privilege hardening (design/41_single_vm_deployment.md).
+MemoryMax=2G
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/gitslice
+
+[Install]
+WantedBy=multi-user.target

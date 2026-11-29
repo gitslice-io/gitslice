@@ -1,0 +1,3 @@
+# Narrow privilege escalation for the VM deployment automation agent:
+# gitslice-deployer may only activate staged releases or roll back.
+gitslice-deployer ALL=(root) NOPASSWD: /opt/gitslice/bin/activate.sh *, /opt/gitslice/bin/rollback.sh, /opt/gitslice/bin/rollback.sh *
