@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -19,13 +20,15 @@ import (
 )
 
 const (
-	PrefetchMaxFile  = 64 << 10
-	BatchMaxFiles    = 256
-	BatchMaxBytes    = 4 << 20
-	LargeFileBytes   = 4 << 20
-	FetchTimeout     = 60 * time.Second
-	FetchConcurrency = 4
-	OutageWindow     = 5 * time.Second
+	PrefetchMaxFile           = 64 << 10
+	BatchMaxFiles             = 256
+	BatchMaxBytes             = 4 << 20
+	ForegroundSiblingMaxFiles = 16
+	ForegroundSiblingMaxBytes = 256 << 10
+	LargeFileBytes            = 4 << 20
+	FetchTimeout              = 60 * time.Second
+	FetchConcurrency          = 4
+	OutageWindow              = 5 * time.Second
 )
 
 var (
@@ -39,18 +42,21 @@ type FetchFunc func(ctx context.Context, commitID string, entries []lazyfs.BaseE
 // Fetcher fetches content into the client cache for a mount: base files by path
 // at the base commit, and content the base does not have at that path by hash.
 type Fetcher struct {
-	conn    *grpc.ClientConn
-	slice   *corev1.SliceRef
-	cache   *clientcache.ObjectCache
-	fetchFn FetchFunc
+	conn         *grpc.ClientConn
+	slice        *corev1.SliceRef
+	cache        *clientcache.ObjectCache
+	fetchFn      FetchFunc
+	readAheadOff bool
 
 	mu        sync.Mutex
 	commitID  string
 	downUntil time.Time
 	manifest  *lazyfs.Manifest
-	byHash    map[string]lazyfs.BaseEntry
+	byHash    map[string]string
 	inflight  map[string]*fetchCall
 	completed map[string]bool
+	fgSem     chan struct{}
+	bgSem     chan struct{}
 	files     int64
 	bytes     int64
 	ahead     readAhead
@@ -68,14 +74,17 @@ func NewFetcher(conn *grpc.ClientConn, slice *corev1.SliceRef, cache *clientcach
 		commitID = manifest.CommitID()
 	}
 	return &Fetcher{
-		conn:      conn,
-		slice:     slice,
-		cache:     cache,
-		fetchFn:   fetchFn,
-		commitID:  commitID,
-		manifest:  manifest,
-		inflight:  map[string]*fetchCall{},
-		completed: map[string]bool{},
+		conn:         conn,
+		slice:        slice,
+		cache:        cache,
+		fetchFn:      fetchFn,
+		readAheadOff: os.Getenv("GS_READAHEAD") == "off",
+		commitID:     commitID,
+		manifest:     manifest,
+		inflight:     map[string]*fetchCall{},
+		completed:    map[string]bool{},
+		fgSem:        make(chan struct{}, FetchConcurrency*2),
+		bgSem:        make(chan struct{}, FetchConcurrency),
 	}
 }
 
@@ -104,7 +113,21 @@ func (f *Fetcher) AddStats(files int, bytes int64) {
 
 // Fetch implements fusefs.Fetcher.
 func (f *Fetcher) Fetch(ctx context.Context, p string, attr lazyfs.Attr) (string, bool, error) {
-	f.observeRead(p)
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	if f.cache.Exists(attr.ContentHash) {
+		if !f.readAheadOff && f.ahead.active.Load() {
+			f.observeRead(p)
+		}
+		path, err := f.cache.Path(attr.ContentHash)
+		return path, false, err
+	}
+	if !f.readAheadOff {
+		f.ahead.missEpoch.Add(1)
+		f.ahead.active.Store(true)
+		f.observeRead(p)
+	}
 	fetched, err := f.FetchContent(ctx, p, attr.ContentHash, attr.Size)
 	if err != nil {
 		return "", false, err
@@ -141,62 +164,243 @@ func (f *Fetcher) FetchContent(ctx context.Context, p, hash string, size int64) 
 		return false, fmt.Errorf("the server is not reachable (trying again in %s): %w", wait.Round(time.Second), ErrServerUnreachable)
 	}
 	commitID := f.commitID
-	primary, siblings := f.candidatesLocked(p, hash, size)
+	manifest := f.manifest
+	byHash := f.byHash
+	if f.fgSem == nil {
+		f.fgSem = make(chan struct{}, FetchConcurrency*2)
+	}
+	if f.bgSem == nil {
+		f.bgSem = make(chan struct{}, FetchConcurrency)
+	}
+	fgSem := f.fgSem
+	bgSem := f.bgSem
 	f.mu.Unlock()
+
+	primary, fgFiltered, bgFiltered := f.gatherCandidates(manifest, byHash, p, hash, size)
 
 	if f.cache.Exists(hash) {
 		return false, nil
 	}
-	filtered := make([]lazyfs.BaseEntry, 0, min(len(siblings)+1, BatchMaxFiles))
-	filtered = append(filtered, primary)
-	total := primary.Size
-	for _, sibling := range siblings {
-		if len(filtered) >= BatchMaxFiles || total+sibling.Size > BatchMaxBytes {
-			break
-		}
-		if f.cache.Exists(sibling.ContentHash) {
-			continue
-		}
-		filtered = append(filtered, sibling)
-		total += sibling.Size
-	}
 
-	f.mu.Lock()
-	if call := f.inflight[hash]; call != nil {
-		f.mu.Unlock()
-		return false, waitForFetchCall(ctx, call)
+	bgToken := false
+	if len(bgFiltered) > 0 {
+		select {
+		case bgSem <- struct{}{}:
+			bgToken = true
+		default:
+		}
 	}
-	if f.completed[hash] && f.cache.Exists(hash) {
-		f.mu.Unlock()
-		return false, nil
-	}
-	if wait := time.Until(f.downUntil); wait > 0 {
-		f.mu.Unlock()
-		return false, fmt.Errorf("the server is not reachable (trying again in %s): %w", wait.Round(time.Second), ErrServerUnreachable)
-	}
-	call := &fetchCall{done: make(chan struct{})}
-	batch := make([]lazyfs.BaseEntry, 0, len(filtered))
-	for i, entry := range filtered {
-		if i > 0 && (f.inflight[entry.ContentHash] != nil || f.completed[entry.ContentHash]) {
+	defer func() {
+		if bgToken {
+			<-bgSem
+		}
+	}()
+
+	var fgCall, bgCall *fetchCall
+	var fgBatch, bgBatch []lazyfs.BaseEntry
+	for {
+		f.mu.Lock()
+		if call := f.inflight[hash]; call != nil {
+			f.mu.Unlock()
+			return false, waitForFetchCall(ctx, call)
+		}
+		if f.completed[hash] {
+			f.mu.Unlock()
+			if f.cache.Exists(hash) {
+				return false, nil
+			}
+			f.mu.Lock()
+			delete(f.completed, hash)
+			f.mu.Unlock()
 			continue
 		}
-		f.inflight[entry.ContentHash] = call
-		batch = append(batch, entry)
+		if wait := time.Until(f.downUntil); wait > 0 {
+			f.mu.Unlock()
+			return false, fmt.Errorf("the server is not reachable (trying again in %s): %w", wait.Round(time.Second), ErrServerUnreachable)
+		}
+		if f.inflight == nil {
+			f.inflight = map[string]*fetchCall{}
+		}
+		if f.manifest != manifest {
+			commitID = f.commitID
+			fgFiltered = nil
+			bgFiltered = nil
+		}
+		fgCall = &fetchCall{done: make(chan struct{})}
+		fgBatch = make([]lazyfs.BaseEntry, 0, 1+len(fgFiltered))
+		f.inflight[primary.ContentHash] = fgCall
+		fgBatch = append(fgBatch, primary)
+		for _, entry := range fgFiltered {
+			if f.inflight[entry.ContentHash] != nil || f.completed[entry.ContentHash] {
+				continue
+			}
+			f.inflight[entry.ContentHash] = fgCall
+			fgBatch = append(fgBatch, entry)
+		}
+		if bgToken && len(bgFiltered) > 0 {
+			bgBatch = make([]lazyfs.BaseEntry, 0, len(bgFiltered))
+			for _, entry := range bgFiltered {
+				if f.inflight[entry.ContentHash] != nil || f.completed[entry.ContentHash] {
+					continue
+				}
+				bgBatch = append(bgBatch, entry)
+			}
+			if len(bgBatch) > 0 {
+				bgCall = &fetchCall{done: make(chan struct{})}
+				for _, entry := range bgBatch {
+					f.inflight[entry.ContentHash] = bgCall
+				}
+			}
+		}
+		f.mu.Unlock()
+		break
 	}
-	f.mu.Unlock()
 
 	go func() {
-		_ = f.runBatch(commitID, batch, call)
+		_, _, _ = f.runBatch(context.Background(), commitID, fgBatch, fgCall, fgSem)
 	}()
-	if err := waitForFetchCall(ctx, call); err != nil {
+	if bgCall != nil {
+		bgToken = false
+		go func() {
+			defer func() { <-bgSem }()
+			_, _, _ = f.runBatch(context.Background(), commitID, bgBatch, bgCall, nil)
+		}()
+	}
+	if err := waitForFetchCall(ctx, fgCall); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func (f *Fetcher) runBatch(commitID string, batch []lazyfs.BaseEntry, call *fetchCall) error {
-	fetchCtx, cancel := context.WithTimeout(context.Background(), FetchTimeout)
+// Prefetch fetches entries for commitID into the local cache in background
+// batches while sharing inflight deduplication, completed tracking, outage
+// backoff, and background concurrency bounds with on-demand reads.
+func (f *Fetcher) Prefetch(ctx context.Context, commitID string, entries []lazyfs.BaseEntry) (int, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
+	if len(entries) == 0 {
+		return 0, 0, nil
+	}
+	seen := make(map[string]bool, len(entries))
+	uncached := make([]lazyfs.BaseEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Kind != lazyfs.KindFile || entry.ContentHash == "" || seen[entry.ContentHash] {
+			continue
+		}
+		seen[entry.ContentHash] = true
+		if f.cache.Exists(entry.ContentHash) {
+			continue
+		}
+		uncached = append(uncached, entry)
+	}
+	if len(uncached) == 0 {
+		return 0, 0, nil
+	}
+
+	type job struct {
+		batch []lazyfs.BaseEntry
+		call  *fetchCall
+	}
+	f.mu.Lock()
+	if wait := time.Until(f.downUntil); wait > 0 {
+		f.mu.Unlock()
+		return 0, 0, fmt.Errorf("the server is not reachable (trying again in %s): %w", wait.Round(time.Second), ErrServerUnreachable)
+	}
+	if commitID == "" {
+		commitID = f.commitID
+	} else if f.commitID != "" && f.commitID != commitID {
+		f.mu.Unlock()
+		return 0, 0, nil
+	}
+	if f.inflight == nil {
+		f.inflight = map[string]*fetchCall{}
+	}
+	if f.bgSem == nil {
+		f.bgSem = make(chan struct{}, FetchConcurrency)
+	}
+	bgSem := f.bgSem
+
+	var jobs []job
+	var cur []lazyfs.BaseEntry
+	var curBytes int64
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		call := &fetchCall{done: make(chan struct{})}
+		for _, entry := range cur {
+			f.inflight[entry.ContentHash] = call
+		}
+		jobs = append(jobs, job{cur, call})
+		cur, curBytes = nil, 0
+	}
+	for _, entry := range uncached {
+		if f.inflight[entry.ContentHash] != nil || f.completed[entry.ContentHash] {
+			continue
+		}
+		if len(cur) >= BatchMaxFiles || (len(cur) > 0 && curBytes+entry.Size > BatchMaxBytes) {
+			flush()
+		}
+		cur = append(cur, entry)
+		curBytes += entry.Size
+	}
+	flush()
+	f.mu.Unlock()
+
+	if len(jobs) == 0 {
+		return 0, 0, nil
+	}
+
+	var wg sync.WaitGroup
+	var resMu sync.Mutex
+	files, totalBytes := 0, int64(0)
+	var firstErr error
+	for i, j := range jobs {
+		select {
+		case <-ctx.Done():
+			for _, rem := range jobs[i:] {
+				f.finishBatch(rem.batch, rem.call, 0, 0, ctx.Err())
+			}
+			resMu.Lock()
+			if firstErr == nil {
+				firstErr = ctx.Err()
+			}
+			resMu.Unlock()
+			wg.Wait()
+			return files, totalBytes, firstErr
+		case bgSem <- struct{}{}:
+		}
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			defer func() { <-bgSem }()
+			n, b, err := f.runBatch(ctx, commitID, j.batch, j.call, nil)
+			resMu.Lock()
+			files += n
+			totalBytes += b
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			resMu.Unlock()
+		}(j)
+	}
+	wg.Wait()
+	return files, totalBytes, firstErr
+}
+
+func (f *Fetcher) runBatch(parentCtx context.Context, commitID string, batch []lazyfs.BaseEntry, call *fetchCall, sem chan struct{}) (int, int64, error) {
+	fetchCtx, cancel := context.WithTimeout(parentCtx, FetchTimeout)
 	defer cancel()
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-fetchCtx.Done():
+			f.finishBatch(batch, call, 0, 0, fetchCtx.Err())
+			return 0, 0, fetchCtx.Err()
+		}
+	}
 	var files int
 	var bytes int64
 	err := RetryUnavailable(fetchCtx, FetchRetryBackoff, func() error {
@@ -205,7 +409,11 @@ func (f *Fetcher) runBatch(commitID string, batch []lazyfs.BaseEntry, call *fetc
 		bytes += size
 		return err
 	})
+	f.finishBatch(batch, call, files, bytes, err)
+	return files, bytes, err
+}
 
+func (f *Fetcher) finishBatch(batch []lazyfs.BaseEntry, call *fetchCall, files int, bytes int64, err error) {
 	f.mu.Lock()
 	if err == nil {
 		if f.completed == nil || len(f.completed) > 65536 {
@@ -226,7 +434,6 @@ func (f *Fetcher) runBatch(commitID string, batch []lazyfs.BaseEntry, call *fetc
 	f.mu.Unlock()
 	call.err = err
 	close(call.done)
-	return err
 }
 
 // RetryUnavailable retries fn on gRPC Unavailable errors with pauses.
@@ -248,46 +455,75 @@ func RetryUnavailable(ctx context.Context, pauses []time.Duration, fn func() err
 	return err
 }
 
-func (f *Fetcher) candidatesLocked(p, hash string, size int64) (lazyfs.BaseEntry, []lazyfs.BaseEntry) {
-	if f.manifest == nil {
-		return lazyfs.BaseEntry{Kind: lazyfs.KindFile, Size: size, ContentHash: hash}, nil
+func (f *Fetcher) gatherCandidates(manifest *lazyfs.Manifest, byHash map[string]string, p, hash string, size int64) (lazyfs.BaseEntry, []lazyfs.BaseEntry, []lazyfs.BaseEntry) {
+	if manifest == nil {
+		return lazyfs.BaseEntry{Kind: lazyfs.KindFile, Size: size, ContentHash: hash}, nil, nil
 	}
-	entry, ok := f.manifest.Lookup(p)
+	entry, ok := manifest.Lookup(p)
 	if !ok || entry.Kind != lazyfs.KindFile || entry.ContentHash != hash {
-		if f.byHash == nil {
-			f.byHash = map[string]lazyfs.BaseEntry{}
-			f.manifest.Files(func(entry lazyfs.BaseEntry) {
-				if entry.Kind == lazyfs.KindFile {
-					f.byHash[entry.ContentHash] = entry
+		if byHash == nil {
+			built := map[string]string{}
+			manifest.Files(func(e lazyfs.BaseEntry) {
+				if e.Kind == lazyfs.KindFile {
+					built[e.ContentHash] = e.Path
 				}
 			})
+			f.mu.Lock()
+			if f.manifest == manifest && f.byHash == nil {
+				f.byHash = built
+			}
+			if f.manifest == manifest && f.byHash != nil {
+				byHash = f.byHash
+			} else {
+				byHash = built
+			}
+			f.mu.Unlock()
 		}
-		if other, ok := f.byHash[hash]; ok {
-			return other, nil
+		if otherPath, ok := byHash[hash]; ok {
+			if other, ok := manifest.Lookup(otherPath); ok && other.ContentHash == hash {
+				return other, nil, nil
+			}
 		}
-		return lazyfs.BaseEntry{Kind: lazyfs.KindFile, Size: size, ContentHash: hash}, nil
+		return lazyfs.BaseEntry{Kind: lazyfs.KindFile, Size: size, ContentHash: hash}, nil, nil
 	}
 	if entry.Size > LargeFileBytes {
-		return entry, nil
+		return entry, nil, nil
+	}
+	lastSlash := strings.LastIndex(p, "/")
+	dir := "/"
+	if lastSlash > 0 {
+		dir = p[:lastSlash]
 	}
 	seen := map[string]bool{hash: true}
-	dir := p[:strings.LastIndex(p, "/")]
-	if dir == "" {
-		dir = "/"
-	}
-	var siblings []lazyfs.BaseEntry
-	for _, name := range f.manifest.Children(dir) {
-		sibling, ok := f.manifest.Lookup(joinGlobalPath(dir, name))
+	var fgSiblings []lazyfs.BaseEntry
+	var bgSiblings []lazyfs.BaseEntry
+	fgBytes := entry.Size
+	totalBytes := entry.Size
+	for _, name := range manifest.Children(dir) {
+		if 1+len(fgSiblings)+len(bgSiblings) >= BatchMaxFiles {
+			break
+		}
+		sibling, ok := manifest.Lookup(joinGlobalPath(dir, name))
 		if !ok || sibling.Kind != lazyfs.KindFile || sibling.Size > PrefetchMaxFile || seen[sibling.ContentHash] {
 			continue
 		}
-		if f.inflight[sibling.ContentHash] != nil || f.completed[sibling.ContentHash] {
+		seen[sibling.ContentHash] = true
+		if f.cache.Exists(sibling.ContentHash) {
 			continue
 		}
-		seen[sibling.ContentHash] = true
-		siblings = append(siblings, sibling)
+		if totalBytes+sibling.Size > BatchMaxBytes {
+			break
+		}
+		if 1+len(fgSiblings) < ForegroundSiblingMaxFiles && fgBytes+sibling.Size <= ForegroundSiblingMaxBytes {
+			fgSiblings = append(fgSiblings, sibling)
+			fgBytes += sibling.Size
+			totalBytes += sibling.Size
+			continue
+		}
+		bgSiblings = append(bgSiblings, sibling)
+		totalBytes += sibling.Size
 	}
-	return entry, siblings
+	return entry, fgSiblings, bgSiblings
 }
 
 func joinGlobalPath(dir, name string) string {
@@ -340,20 +576,27 @@ func (c Content) Open(ctx context.Context, hash string) (io.ReadCloser, error) {
 	return c.CacheContent.Open(ctx, hash)
 }
 
-// FetchConcurrently splits entries across FetchConcurrency workers calling fetchGroup.
+// FetchConcurrently splits entries into contiguous chunks across up to
+// FetchConcurrency workers calling fetchGroup, preserving path locality.
 func FetchConcurrently(ctx context.Context, entries []lazyfs.BaseEntry, fetchGroup func(ctx context.Context, group []lazyfs.BaseEntry) (int, int64, error)) (int, int64, error) {
-	groups := make([][]lazyfs.BaseEntry, FetchConcurrency)
-	for i, entry := range entries {
-		groups[i%len(groups)] = append(groups[i%len(groups)], entry)
+	if len(entries) == 0 {
+		return 0, 0, nil
 	}
+	workers := FetchConcurrency
+	if workers > len(entries) {
+		workers = len(entries)
+	}
+	chunkSize := (len(entries) + workers - 1) / workers
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	files, total := 0, int64(0)
 	var firstErr error
-	for _, group := range groups {
-		if len(group) == 0 {
-			continue
+	for start := 0; start < len(entries); start += chunkSize {
+		end := start + chunkSize
+		if end > len(entries) {
+			end = len(entries)
 		}
+		group := entries[start:end]
 		wg.Add(1)
 		go func(group []lazyfs.BaseEntry) {
 			defer wg.Done()

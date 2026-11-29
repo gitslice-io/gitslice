@@ -18,11 +18,16 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"google.golang.org/grpc"
 )
 
 const defaultIdleTimeout = time.Minute
+
+var defaultPruneInterval = 5 * time.Minute
 
 func idleTimeout() time.Duration {
 	if value := os.Getenv("GS_MOUNTD_IDLE"); value != "" {
@@ -158,7 +163,12 @@ func (e Env) startSupervisor(socket string) error {
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	deadline := time.After(15 * time.Second)
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	backoff := 10 * time.Millisecond
+	const maxBackoff = 100 * time.Millisecond
+	poll := time.NewTimer(backoff)
+	defer poll.Stop()
 	for {
 		if _, err := CallSupervisor(socket, SupervisorRequest{Op: "ping"}); err == nil {
 			_ = cmd.Process.Release()
@@ -170,9 +180,11 @@ func (e Env) startSupervisor(socket string) error {
 				return nil
 			}
 			return NewError("mount_failed", fmt.Sprintf("the mount supervisor exited (%v): %s", err, daemonLogTail(logPath, 5)), "See "+logPath+".")
-		case <-deadline:
+		case <-deadline.C:
 			return NewError("mount_failed", "the mount supervisor did not start within 15 s: "+daemonLogTail(logPath, 5), "See "+logPath+".")
-		case <-time.After(100 * time.Millisecond):
+		case <-poll.C:
+			backoff = min(backoff*2, maxBackoff)
+			poll.Reset(backoff)
 		}
 	}
 }
@@ -208,12 +220,83 @@ func ForceUnmount(dir string) error {
 	return nil
 }
 
+type connPoolKey struct {
+	serverAddr string
+	insecure   bool
+}
+
+type pooledConn struct {
+	conn *grpc.ClientConn
+	refs int
+}
+
+type connPool struct {
+	mu    sync.Mutex
+	conns map[connPoolKey]*pooledConn
+}
+
+func (p *connPool) acquire(dial func(string, bool) (*grpc.ClientConn, error), serverAddr string, insecure bool) (*grpc.ClientConn, error) {
+	key := connPoolKey{serverAddr: serverAddr, insecure: insecure}
+	p.mu.Lock()
+	if entry := p.conns[key]; entry != nil {
+		entry.refs++
+		conn := entry.conn
+		p.mu.Unlock()
+		return conn, nil
+	}
+	p.mu.Unlock()
+
+	conn, err := dial(serverAddr, insecure)
+	if err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	if existing := p.conns[key]; existing != nil {
+		existing.refs++
+		shared := existing.conn
+		p.mu.Unlock()
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return shared, nil
+	}
+	if p.conns == nil {
+		p.conns = map[connPoolKey]*pooledConn{}
+	}
+	p.conns[key] = &pooledConn{conn: conn, refs: 1}
+	p.mu.Unlock()
+	return conn, nil
+}
+
+func (p *connPool) release(serverAddr string, insecure bool, conn *grpc.ClientConn) {
+	key := connPoolKey{serverAddr: serverAddr, insecure: insecure}
+	p.mu.Lock()
+	entry := p.conns[key]
+	var toClose *grpc.ClientConn
+	if entry != nil && entry.conn == conn {
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(p.conns, key)
+			toClose = entry.conn
+		}
+	} else {
+		toClose = conn
+	}
+	p.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+}
+
 // Supervisor serves multiple mounted lazy workspaces in one background process.
 type Supervisor struct {
-	env        Env
-	ctx        context.Context
-	logger     *log.Logger
-	attachFunc func(ctx context.Context, rec Record, debug bool, logf func(format string, args ...any)) (*AttachedWorkspace, error)
+	env           Env
+	ctx           context.Context
+	logger        *log.Logger
+	attachFunc    func(ctx context.Context, rec Record, debug bool, logf func(format string, args ...any)) (*AttachedWorkspace, error)
+	pruneInterval time.Duration
+	pool          connPool
 
 	mu           sync.Mutex
 	workspaces   map[string]*AttachedWorkspace
@@ -237,6 +320,48 @@ func NewSupervisor(ctx context.Context, env Env, logOut io.Writer) *Supervisor {
 		attaching:  map[string]bool{},
 		idleSince:  time.Now(),
 	}
+}
+
+func (s *Supervisor) pooledEnv() Env {
+	env := s.env
+	if env.DialLazy != nil {
+		baseDial := env.DialLazy
+		env.DialLazy = func(serverAddr string, insecure bool) (*grpc.ClientConn, error) {
+			return s.pool.acquire(baseDial, serverAddr, insecure)
+		}
+		env.releaseConn = func(serverAddr string, insecure bool, conn *grpc.ClientConn) {
+			s.pool.release(serverAddr, insecure, conn)
+		}
+	}
+	return env
+}
+
+func (s *Supervisor) startPruneLoop(ctx context.Context, stop <-chan struct{}) {
+	interval := s.pruneInterval
+	if interval <= 0 {
+		interval = defaultPruneInterval
+	}
+	var running atomic.Bool
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stop:
+				return
+			case <-ticker.C:
+				if !running.CompareAndSwap(false, true) {
+					continue
+				}
+				go func() {
+					defer running.Store(false)
+					s.env.PruneObjectCache()
+				}()
+			}
+		}
+	}()
 }
 
 // RunSupervisor runs the mount supervisor until ctx ends, a signal arrives, or
@@ -276,6 +401,12 @@ func (e Env) RunSupervisor(ctx context.Context) error {
 	}()
 	unlock()
 
+	pruneStop := make(chan struct{})
+	defer close(pruneStop)
+	if s.env.PruneObjectCache != nil {
+		s.startPruneLoop(ctx, pruneStop)
+	}
+
 	idle := idleTimeout()
 	tick := time.NewTicker(min(idle/4, time.Second))
 	defer tick.Stop()
@@ -288,9 +419,6 @@ loop:
 			s.mu.Unlock()
 			break loop
 		case <-tick.C:
-			if s.env.PruneObjectCache != nil {
-				s.env.PruneObjectCache()
-			}
 			s.mu.Lock()
 			quiet := len(s.workspaces) == 0 && len(s.attaching) == 0 && time.Since(s.idleSince) >= idle
 			if quiet {
@@ -409,7 +537,8 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 
 	attachFn := s.attachFunc
 	if attachFn == nil {
-		attachFn = s.env.AttachWorkspace
+		pooledEnv := s.pooledEnv()
+		attachFn = pooledEnv.AttachWorkspace
 	}
 	w, err := attachFn(s.ctx, rec, false, s.logf)
 	if err != nil {
@@ -417,10 +546,12 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 		s.logger.Printf("cannot mount %s at %s: %v", id, rec.MountPath, err)
 		return supervisorError(err)
 	}
+	listener, closeListener := ListenMountControl(s.env.RuntimeDir, id)
 	s.mu.Lock()
 	if s.shuttingDown {
 		delete(s.attaching, id)
 		s.mu.Unlock()
+		closeListener()
 		w.Unmount()
 		w.Wait()
 		w.Close()
@@ -428,7 +559,6 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 		s.logger.Printf("aborted mount of %s at %s during shutdown", id, rec.MountPath)
 		return supervisorError(NewError("supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."))
 	}
-	listener, closeListener := ListenMountControl(s.env.RuntimeDir, id)
 	s.workspaces[id] = w
 	delete(s.attaching, id)
 	s.done.Add(1)

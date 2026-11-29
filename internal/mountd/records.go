@@ -2,12 +2,13 @@ package mountd
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -260,6 +261,8 @@ func ManifestFileCount(manifest *lazyfs.Manifest) int {
 	return files
 }
 
+const manifestIOBufSize = 256 * 1024
+
 func WriteManifest(path string, entries []lazyfs.BaseEntry) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
@@ -272,7 +275,7 @@ func WriteManifest(path string, entries []lazyfs.BaseEntry) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	w := bufio.NewWriter(tmp)
+	w := bufio.NewWriterSize(tmp, manifestIOBufSize)
 	enc := json.NewEncoder(w)
 	for _, entry := range entries {
 		if err := enc.Encode(entry); err != nil {
@@ -305,13 +308,25 @@ func ReadManifest(path, commitID string) (*lazyfs.Manifest, error) {
 	}
 	defer file.Close()
 	var entries []lazyfs.BaseEntry
-	dec := json.NewDecoder(bufio.NewReader(file))
-	for dec.More() {
-		var entry lazyfs.BaseEntry
-		if err := dec.Decode(&entry); err != nil {
+	if info, err := file.Stat(); err == nil && info.Size() > 0 {
+		entries = make([]lazyfs.BaseEntry, 0, int(info.Size()/160)+1)
+	}
+	r := bufio.NewReaderSize(file, manifestIOBufSize)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
 		}
-		entries = append(entries, entry)
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			var entry lazyfs.BaseEntry
+			if uErr := json.Unmarshal(trimmed, &entry); uErr != nil {
+				return nil, uErr
+			}
+			entries = append(entries, entry)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
 	}
 	return lazyfs.NewManifest(commitID, entries)
 }
@@ -351,40 +366,82 @@ func LazyWorkspaceID(root string) string {
 	return marker.ID
 }
 
+const (
+	fnvOffset64 uint64 = 14695981039346656037
+	fnvPrime64  uint64 = 1099511628211
+)
+
+func fnv64aString(h uint64, s string) uint64 {
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= fnvPrime64
+	}
+	return h
+}
+
+func fnv64aBytes(h uint64, b []byte) uint64 {
+	for _, c := range b {
+		h ^= uint64(c)
+		h *= fnvPrime64
+	}
+	return h
+}
+
+func fnv64String(h uint64, s string) uint64 {
+	for i := 0; i < len(s); i++ {
+		h *= fnvPrime64
+		h ^= uint64(s[i])
+	}
+	return h
+}
+
+func fnv64Bytes(h uint64, b []byte) uint64 {
+	for _, c := range b {
+		h *= fnvPrime64
+		h ^= uint64(c)
+	}
+	return h
+}
+
 func MultisetFileHash(p, contentHash string, mode uint32) (uint64, uint64) {
 	var modeBuf [16]byte
 	modeBytes := strconv.AppendUint(modeBuf[:0], uint64(mode), 8)
-	h1 := fnv.New64a()
-	_, _ = h1.Write([]byte(p))
-	_, _ = h1.Write([]byte{0})
-	_, _ = h1.Write([]byte(contentHash))
-	_, _ = h1.Write([]byte{0})
-	_, _ = h1.Write(modeBytes)
-	s1 := h1.Sum64()
 
-	h2 := fnv.New64()
-	_, _ = h2.Write([]byte("gs-manifest-v1:"))
-	_, _ = h2.Write(modeBytes)
-	_, _ = h2.Write([]byte{0})
-	_, _ = h2.Write([]byte(p))
-	_, _ = h2.Write([]byte{0})
-	_, _ = h2.Write([]byte(contentHash))
-	s2 := h2.Sum64()
-	return s1, s2
+	h1 := fnvOffset64
+	h1 = fnv64aString(h1, p)
+	h1 *= fnvPrime64 // hash 0 byte (h1 ^= 0; h1 *= prime)
+	h1 = fnv64aString(h1, contentHash)
+	h1 *= fnvPrime64 // hash 0 byte
+	h1 = fnv64aBytes(h1, modeBytes)
+
+	h2 := fnvOffset64
+	h2 = fnv64String(h2, "gs-manifest-v1:")
+	h2 = fnv64Bytes(h2, modeBytes)
+	h2 *= fnvPrime64 // hash 0 byte (h2 *= prime; h2 ^= 0)
+	h2 = fnv64String(h2, p)
+	h2 *= fnvPrime64 // hash 0 byte
+	h2 = fnv64String(h2, contentHash)
+
+	return h1, h2
 }
 
-func ManifestDigest(manifest *lazyfs.Manifest) string {
+// ManifestSummary returns the file count and digest of manifest in a single pass.
+func ManifestSummary(manifest *lazyfs.Manifest) (files int, digest string) {
 	if manifest == nil {
-		return ""
+		return 0, ""
 	}
-	var count int
 	var sum1, sum2, xor1 uint64
 	manifest.Files(func(entry lazyfs.BaseEntry) {
-		count++
+		files++
 		s1, s2 := MultisetFileHash(entry.Path, entry.ContentHash, entry.Mode)
 		sum1 += s1
 		sum2 += s2
 		xor1 ^= s1
 	})
-	return fmt.Sprintf("%d:%016x:%016x:%016x", count, sum1, sum2, xor1)
+	return files, fmt.Sprintf("%d:%016x:%016x:%016x", files, sum1, sum2, xor1)
+}
+
+func ManifestDigest(manifest *lazyfs.Manifest) string {
+	_, digest := ManifestSummary(manifest)
+	return digest
 }

@@ -32,6 +32,8 @@ type Env struct {
 	DialLazy               func(serverAddr string, insecure bool) (*grpc.ClientConn, error)
 	FetchFiles             func(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache) (int, int64, error)
 	WriteLazyWorkspaceInit func(rec Record, manifest *lazyfs.Manifest) error
+
+	releaseConn func(serverAddr string, insecure bool, conn *grpc.ClientConn)
 }
 
 // AttachedWorkspace is a lazy workspace served over FUSE by this process.
@@ -41,6 +43,7 @@ type AttachedWorkspace struct {
 	rec       Record
 	cache     *clientcache.ObjectCache
 	conn      *grpc.ClientConn
+	closeConn func()
 	fetcher   *Fetcher
 	layer     *lazyfs.FS
 	mounted   *fusefs.Mounted
@@ -101,7 +104,8 @@ func (e Env) AttachWorkspace(ctx context.Context, rec Record, debug bool, logf f
 	if err != nil {
 		return nil, err
 	}
-	rec.Files = ManifestFileCount(manifest)
+	baseFiles, baseDigest := ManifestSummary(manifest)
+	rec.Files = baseFiles
 	cache, err := e.ObjectCache()
 	if err != nil {
 		return nil, err
@@ -110,13 +114,29 @@ func (e Env) AttachWorkspace(ctx context.Context, rec Record, debug bool, logf f
 	if err != nil {
 		return nil, err
 	}
+	var closeConnOnce sync.Once
+	closeConn := func() {
+		closeConnOnce.Do(func() {
+			if e.releaseConn != nil {
+				e.releaseConn(rec.ServerAddr, e.Insecure, conn)
+				return
+			}
+			if conn != nil {
+				_ = conn.Close()
+			}
+		})
+	}
 	sliceRef := rec.Ref()
-	fetcher := NewFetcher(conn, sliceRef, cache, manifest, func(ctx context.Context, commitID string, entries []lazyfs.BaseEntry) (int, int64, error) {
-		return e.FetchFiles(ctx, conn, sliceRef, commitID, entries, cache)
-	})
+	var fetchFn FetchFunc
+	if e.FetchFiles != nil {
+		fetchFn = func(ctx context.Context, commitID string, entries []lazyfs.BaseEntry) (int, int64, error) {
+			return e.FetchFiles(ctx, conn, sliceRef, commitID, entries, cache)
+		}
+	}
+	fetcher := NewFetcher(conn, sliceRef, cache, manifest, fetchFn)
 	layer, err := lazyfs.Open(local, manifest, Content{CacheContent: CacheContent{Cache: cache}, Fetcher: fetcher}, lazyfs.Options{NoSync: true})
 	if err != nil {
-		conn.Close()
+		closeConn()
 		return nil, err
 	}
 	w := &AttachedWorkspace{
@@ -125,10 +145,11 @@ func (e Env) AttachWorkspace(ctx context.Context, rec Record, debug bool, logf f
 		rec:              rec,
 		cache:            cache,
 		conn:             conn,
+		closeConn:        closeConn,
 		fetcher:          fetcher,
 		layer:            layer,
 		logf:             logf,
-		cachedBaseDigest: ManifestDigest(manifest),
+		cachedBaseDigest: baseDigest,
 	}
 	gsDir := GsDir(e.MountsRoot, rec.ID)
 	if err := verifyRealWorkspaceDir(gsDir); err != nil {
@@ -192,13 +213,15 @@ func (w *AttachedWorkspace) Close() {
 	if w.layer != nil {
 		_ = w.layer.Close()
 	}
-	if w.conn != nil {
+	if w.closeConn != nil {
+		w.closeConn()
+	} else if w.conn != nil {
 		_ = w.conn.Close()
 	}
 }
 
 func (w *AttachedWorkspace) prefetch(manifest *lazyfs.Manifest) {
-	if len(w.rec.Prefetch) == 0 || w.env.FetchFiles == nil {
+	if len(w.rec.Prefetch) == 0 || w.fetcher == nil || w.fetcher.fetchFn == nil {
 		return
 	}
 	go func() {
@@ -207,11 +230,7 @@ func (w *AttachedWorkspace) prefetch(manifest *lazyfs.Manifest) {
 			return
 		}
 		started := time.Now()
-		sliceRef := w.rec.Ref()
-		files, bytes, err := FetchConcurrently(w.ctx, entries, func(ctx context.Context, group []lazyfs.BaseEntry) (int, int64, error) {
-			return w.env.FetchFiles(ctx, w.conn, sliceRef, manifest.CommitID(), group, w.cache)
-		})
-		w.fetcher.AddStats(files, bytes)
+		files, bytes, err := w.fetcher.Prefetch(w.ctx, manifest.CommitID(), entries)
 		if err != nil {
 			w.logf("prefetch %s: %d of %d files fetched: %v", w.rec.ID, files, len(entries), err)
 			return
@@ -221,16 +240,55 @@ func (w *AttachedWorkspace) prefetch(manifest *lazyfs.Manifest) {
 }
 
 func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) error {
-	w.moveMu.Lock()
-	defer w.moveMu.Unlock()
-	newBase := w.layer.Base()
-	if req.Commit != "" && req.Commit != newBase.CommitID() {
+	var (
+		loadedBase   *lazyfs.Manifest
+		loadedFiles  int
+		loadedDigest string
+	)
+	if req.Commit != "" && req.Commit != w.layer.Base().CommitID() {
 		m, err := ReadManifest(ManifestPath(w.env.MountsRoot, w.rec.ID, req.Commit), req.Commit)
 		if err != nil {
 			return fmt.Errorf("no listing of %s for this workspace: %w", req.Commit, err)
 		}
-		newBase = m
+		loadedBase = m
+		loadedFiles, loadedDigest = ManifestSummary(m)
 	}
+
+	w.moveMu.Lock()
+	newBase := w.layer.Base()
+	var newFiles int
+	var newDigest string
+	if req.Commit != "" && req.Commit != newBase.CommitID() {
+		if loadedBase != nil && loadedBase.CommitID() == req.Commit {
+			newBase = loadedBase
+			newFiles, newDigest = loadedFiles, loadedDigest
+		} else {
+			w.moveMu.Unlock()
+			m, err := ReadManifest(ManifestPath(w.env.MountsRoot, w.rec.ID, req.Commit), req.Commit)
+			if err != nil {
+				return fmt.Errorf("no listing of %s for this workspace: %w", req.Commit, err)
+			}
+			loadedBase = m
+			loadedFiles, loadedDigest = ManifestSummary(m)
+			w.moveMu.Lock()
+			newBase = w.layer.Base()
+			if req.Commit != newBase.CommitID() {
+				newBase = loadedBase
+				newFiles, newDigest = loadedFiles, loadedDigest
+			} else {
+				newFiles, newDigest = w.rec.Files, w.cachedBaseDigest
+				if newDigest == "" {
+					newFiles, newDigest = ManifestSummary(newBase)
+				}
+			}
+		}
+	} else {
+		newFiles, newDigest = w.rec.Files, w.cachedBaseDigest
+		if newDigest == "" {
+			newFiles, newDigest = ManifestSummary(newBase)
+		}
+	}
+
 	var changed []string
 	if req.Op == "rebase" {
 		result, err := w.layer.Rebase(context.Background(), newBase, func(ctx context.Context, c lazyfs.MergeCase) (lazyfs.MergeResult, error) {
@@ -241,26 +299,35 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 			return res.Result(), nil
 		})
 		if err != nil {
+			w.moveMu.Unlock()
 			return err
 		}
 		reply.Conflicts, changed = result.Conflicts, result.Changed
 	} else {
 		var err error
 		if changed, err = w.layer.Switch(newBase, req.Diff, req.Keep, req.Expect); err != nil {
+			w.moveMu.Unlock()
 			return err
 		}
 	}
 	if w.fetcher != nil {
 		w.fetcher.SetBase(newBase)
 	}
-	w.cachedBaseDigest = ManifestDigest(newBase)
+	w.cachedBaseDigest = newDigest
+	var staleKeepNew, staleKeepPrev string
 	if newBase.CommitID() != w.rec.BaseCommit {
 		previous := w.rec.BaseCommit
-		w.rec.BaseCommit, w.rec.Files = newBase.CommitID(), ManifestFileCount(newBase)
+		w.rec.BaseCommit, w.rec.Files = newBase.CommitID(), newFiles
 		if err := WriteRecord(w.env.MountsRoot, w.rec); err != nil {
+			w.moveMu.Unlock()
 			return err
 		}
-		RemoveStaleManifests(w.env.MountsRoot, w.rec.ID, w.rec.BaseCommit, previous)
+		staleKeepNew, staleKeepPrev = w.rec.BaseCommit, previous
+	}
+	w.moveMu.Unlock()
+
+	if staleKeepNew != "" {
+		RemoveStaleManifests(w.env.MountsRoot, w.rec.ID, staleKeepNew, staleKeepPrev)
 	}
 	if w.mounted != nil {
 		w.mounted.InvalidatePaths(changed)
@@ -314,9 +381,10 @@ func (w *AttachedWorkspace) Handle(req ControlRequest) (reply ControlReply) {
 	if w.fetcher != nil {
 		files, bytes = w.fetcher.Stats()
 	}
-	w.moveMu.RLock()
-	baseCommit := w.layer.Base().CommitID()
-	w.moveMu.RUnlock()
+	var baseCommit string
+	if w.layer != nil {
+		baseCommit = w.layer.Base().CommitID()
+	}
 	reply = ControlReply{PID: os.Getpid(), MountedAt: w.mountedAt.Format(time.RFC3339), Opens: stats.Opens, Fetches: stats.Fetches, FetchedFiles: files, FetchedBytes: bytes, Errors: stats.Errors, LastError: stats.LastError, BaseCommit: baseCommit}
 	switch req.Op {
 	case "rebase", "switch":
