@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/mcpserver"
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -134,11 +135,12 @@ func (r Runner) retrySubmitWhileChecksPending(
 	waitingFor := ""
 	var daemons *checkDaemonWatch
 	var progressOut io.Writer
-	if !opts.Quiet && !opts.JSONOutput() {
+	if !opts.Quiet {
 		progressOut = r.stderr()
 		daemons = newCheckDaemonWatch(progressOut)
 	}
 	progress := newCheckProgressWatch(progressOut)
+	progress.localRequired = r.workspaceRequiredChecksForChangeset
 	for {
 		check, checkChangeset, err := attempt(time.Until(deadline))
 		if err != nil {
@@ -165,6 +167,45 @@ func (r Runner) retrySubmitWhileChecksPending(
 	}
 }
 
+func (r Runner) workspaceRequiredChecksForChangeset(ctx context.Context, cs *corev1.Changeset) map[string]bool {
+	out := map[string]bool{}
+	ps := currentPatchset(cs)
+	if ps == nil || len(ps.GetChangedPaths()) == 0 {
+		return out
+	}
+	root, err := r.workspaceRoot()
+	if err != nil {
+		return out
+	}
+	ws, err := r.readWorkspaceConfig()
+	if err != nil {
+		return out
+	}
+	included := append([]string(nil), ws.IncludedPaths...)
+	if len(included) == 0 {
+		included = []string{"/"}
+	}
+	plan, err := checks.ResolvePlan(ctx, workspaceDiskTreeReader{root: root, includedPaths: included}, "", ps.GetChangedPaths(), included, nil)
+	if err != nil || plan == nil {
+		return out
+	}
+	accountPrefix := strings.TrimSpace(ws.Account)
+	for _, spec := range plan.Runnable {
+		if !spec.Required {
+			continue
+		}
+		name := strings.TrimSpace(spec.Name)
+		if name == "" {
+			continue
+		}
+		out[name] = true
+		if accountPrefix != "" && strings.HasPrefix(name, accountPrefix+"/") {
+			out[strings.TrimPrefix(name, accountPrefix+"/")] = true
+		}
+	}
+	return out
+}
+
 type watchedChangesetChecks struct {
 	patchsetID string
 	required   map[string]bool
@@ -172,17 +213,20 @@ type watchedChangesetChecks struct {
 }
 
 type checkProgressWatch struct {
-	out        io.Writer
-	meta       map[string]*watchedChangesetChecks
-	seen       map[string]map[string]string // changesetID -> checkName -> last status
-	lastFailed *corev1.CheckRun
+	out           io.Writer
+	startedAt     time.Time
+	localRequired func(context.Context, *corev1.Changeset) map[string]bool
+	meta          map[string]*watchedChangesetChecks
+	seen          map[string]map[string]string // changesetID -> checkName -> last status
+	lastFailed    *corev1.CheckRun
 }
 
 func newCheckProgressWatch(out io.Writer) *checkProgressWatch {
 	return &checkProgressWatch{
-		out:  out,
-		meta: map[string]*watchedChangesetChecks{},
-		seen: map[string]map[string]string{},
+		out:       out,
+		startedAt: time.Now(),
+		meta:      map[string]*watchedChangesetChecks{},
+		seen:      map[string]map[string]string{},
 	}
 }
 
@@ -207,6 +251,11 @@ func (w *checkProgressWatch) poll(ctx context.Context, conn *grpc.ClientConn, cf
 					}
 				}
 			}
+			if w.localRequired != nil {
+				for name := range w.localRequired(ctx, cs) {
+					meta.required[name] = true
+				}
+			}
 		}
 	}
 	res, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(callCtx, &corev1.ListCheckRunsRequest{
@@ -228,6 +277,18 @@ func (w *checkProgressWatch) observe(changesetID, pendingCheck string, required 
 		seen = map[string]string{}
 		w.seen[changesetID] = seen
 	}
+	totalRuns := 0
+	passedRuns := 0
+	for _, run := range runs {
+		if run == nil || strings.TrimSpace(run.GetCheckName()) == "" {
+			continue
+		}
+		totalRuns++
+		st := strings.ToLower(strings.TrimSpace(run.GetStatus()))
+		if st == "passed" || st == "skipped" {
+			passedRuns++
+		}
+	}
 	var firstFailure *corev1.CheckRun
 	for _, run := range runs {
 		if run == nil {
@@ -242,18 +303,25 @@ func (w *checkProgressWatch) observe(changesetID, pendingCheck string, required 
 		if st != prev {
 			seen[name] = st
 			if w.out != nil && !(prev == "" && st == "queued") {
-				detail := ""
+				parts := []string{}
 				if isFailedCheckStatus(st) {
-					parts := []string{}
 					if id := strings.TrimSpace(run.GetId()); id != "" {
 						parts = append(parts, id)
 					}
 					if summary := strings.TrimSpace(run.GetSummary()); summary != "" {
 						parts = append(parts, summary)
 					}
-					if len(parts) > 0 {
-						detail = " (" + strings.Join(parts, "; ") + ")"
+				}
+				if dur := formatCheckRunDuration(run.GetDurationMs()); dur != "" {
+					if totalRuns > 1 {
+						parts = append(parts, fmt.Sprintf("%s, %d/%d passed", dur, passedRuns, totalRuns))
+					} else {
+						parts = append(parts, dur)
 					}
+				}
+				detail := ""
+				if len(parts) > 0 {
+					detail = " (" + strings.Join(parts, "; ") + ")"
 				}
 				fmt.Fprintf(w.out, "check %s: %s%s\n", name, st, detail)
 			}
@@ -278,6 +346,17 @@ func (w *checkProgressWatch) observe(changesetID, pendingCheck string, required 
 		return userError("required_check_failed", msg, hint)
 	}
 	return nil
+}
+
+func formatCheckRunDuration(durationMs int64) string {
+	if durationMs <= 0 {
+		return ""
+	}
+	d := time.Duration(durationMs) * time.Millisecond
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return fmt.Sprintf("%.1fs", d.Seconds())
 }
 
 func isFailedCheckStatus(status string) bool {

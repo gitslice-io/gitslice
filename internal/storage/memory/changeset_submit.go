@@ -328,6 +328,7 @@ func (s *ChangesetStore) PublishPending(ctx context.Context, limit int) (publish
 			return published, err
 		}
 		published++
+		s.b.advanceSubmittedStackChildrenLocked(cs, commitID)
 		s.b.refreshStackStatusLocked(cs.StackId)
 	}
 	return published, nil

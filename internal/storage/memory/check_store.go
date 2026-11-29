@@ -164,17 +164,21 @@ func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, chan
 	defer s.b.mu.Unlock()
 	changesetID = strings.TrimSpace(changesetID)
 	currentPatchsetID = strings.TrimSpace(currentPatchsetID)
-	if changesetID == "" || currentPatchsetID == "" {
+	if changesetID == "" {
 		return nil, storage.ErrInvalid
 	}
 	cs := s.b.changesets[changesetID]
-	if cs == nil || !changesetHasPatchsetID(cs, currentPatchsetID) {
+	if cs == nil || (currentPatchsetID != "" && !changesetHasPatchsetID(cs, currentPatchsetID)) {
 		return nil, storage.ErrNotFound
 	}
 	now := nowRFC()
+	summary := "superseded by newer patchset"
+	if currentPatchsetID == "" {
+		summary = "changeset abandoned"
+	}
 	var out []*corev1.CheckRun
 	for _, run := range s.b.checkRuns {
-		if run.ChangesetId != changesetID || run.PatchsetId == currentPatchsetID {
+		if run.ChangesetId != changesetID || (currentPatchsetID != "" && run.PatchsetId == currentPatchsetID) {
 			continue
 		}
 		if s.b.checkRunSupersededBy[run.Id] != "" {
@@ -190,7 +194,8 @@ func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, chan
 		run.FinishedAt = now
 		run.DurationMs = memoryCheckRunDurationMS(run.StartedAt, now)
 		run.ExitCode = -1
-		run.Summary = "superseded by newer patchset"
+		run.Summary = summary
+		delete(s.b.checkRunClaims, run.Id)
 		out = append(out, cloneCheckRun(run))
 	}
 	sort.Slice(out, func(i, j int) bool {

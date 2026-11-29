@@ -196,6 +196,113 @@ func (b *backend) refreshStackStatusLocked(stackID string) {
 	stack.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 }
 
+func (b *backend) advanceSubmittedStackChildrenLocked(submitted *corev1.Changeset, landedCommitID string) {
+	if submitted == nil || strings.TrimSpace(submitted.StackId) == "" {
+		return
+	}
+	stack := b.stacks[strings.TrimSpace(submitted.StackId)]
+	if stack == nil {
+		return
+	}
+	var openChildren []*corev1.ChangesetStackEntry
+	openCount := 0
+	for _, entry := range stack.Entries {
+		if entry == nil {
+			continue
+		}
+		cs := b.changesets[entry.ChangesetId]
+		if cs == nil || cs.Status == "submitted" || cs.Status == "abandoned" {
+			continue
+		}
+		openCount++
+		if entry.ParentChangesetId == submitted.Id {
+			openChildren = append(openChildren, entry)
+		}
+	}
+	if openCount == 0 && len(openChildren) == 0 {
+		return
+	}
+	sortStackEntriesBySibling(openChildren)
+	for _, childEntry := range openChildren {
+		childEntry.ParentChangesetId = ""
+		childEntry.ParentPatchsetId = ""
+		childEntry.State = "needs_restack"
+		if child := b.changesets[childEntry.ChangesetId]; child != nil {
+			child.ParentChangesetId = ""
+			child.ParentPatchsetId = ""
+			child.BaseKind = "commit"
+		}
+		b.markSubtreeStateLocked(stack, childEntry.ChangesetId, "needs_restack")
+		b.reorderStackSiblingLocked(stack, childEntry, 0)
+	}
+	if len(openChildren) > 0 {
+		b.recomputeStackDisplayLocked(stack)
+	}
+	if strings.TrimSpace(landedCommitID) != "" && openCount > 0 {
+		stack.BaseCommitId = strings.TrimSpace(landedCommitID)
+	}
+	preferredActive := ""
+	if stack.ActiveEntryId == submitted.Id && len(openChildren) > 0 {
+		preferredActive = openChildren[0].ChangesetId
+	}
+	b.refreshStackRootAndActiveLocked(stack, preferredActive)
+}
+
+func (b *backend) refreshStackRootAndActiveLocked(stack *corev1.ChangesetStack, preferredActiveID string) {
+	if stack == nil {
+		return
+	}
+	var openRoots []*corev1.ChangesetStackEntry
+	var anyRoots []*corev1.ChangesetStackEntry
+	for _, entry := range stack.Entries {
+		if entry == nil || entry.ParentChangesetId != "" {
+			continue
+		}
+		anyRoots = append(anyRoots, entry)
+		if cs := b.changesets[entry.ChangesetId]; cs != nil && cs.Status != "submitted" && cs.Status != "abandoned" {
+			openRoots = append(openRoots, entry)
+		}
+	}
+	sortStackEntriesBySibling(openRoots)
+	sortStackEntriesBySibling(anyRoots)
+	if stack.RootEntryId != "" && stackEntryByChangeset(stack, stack.RootEntryId) == nil {
+		stack.RootEntryId = ""
+	}
+	if len(openRoots) > 0 {
+		stack.RootEntryId = openRoots[0].ChangesetId
+	} else if stack.RootEntryId == "" && len(anyRoots) > 0 {
+		stack.RootEntryId = anyRoots[0].ChangesetId
+	}
+	if stack.ActiveEntryId != "" && stackEntryByChangeset(stack, stack.ActiveEntryId) == nil {
+		stack.ActiveEntryId = stack.RootEntryId
+	}
+	if strings.TrimSpace(preferredActiveID) != "" {
+		stack.ActiveEntryId = strings.TrimSpace(preferredActiveID)
+	} else if stack.ActiveEntryId != "" {
+		if active := b.changesets[stack.ActiveEntryId]; active != nil && (active.Status == "submitted" || active.Status == "abandoned") {
+			ordered := make([]*corev1.ChangesetStackEntry, 0, len(stack.Entries))
+			for _, entry := range stack.Entries {
+				if entry == nil {
+					continue
+				}
+				if cs := b.changesets[entry.ChangesetId]; cs != nil && cs.Status != "submitted" && cs.Status != "abandoned" {
+					ordered = append(ordered, entry)
+				}
+			}
+			sort.Slice(ordered, func(i, j int) bool {
+				if ordered[i].DisplayOrder == ordered[j].DisplayOrder {
+					return ordered[i].ChangesetId < ordered[j].ChangesetId
+				}
+				return ordered[i].DisplayOrder < ordered[j].DisplayOrder
+			})
+			if len(ordered) > 0 {
+				stack.ActiveEntryId = ordered[0].ChangesetId
+			}
+		}
+	}
+	stack.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+}
+
 func (b *backend) stackEntryHasAncestorLocked(stack *corev1.ChangesetStack, changesetID, ancestorID string) bool {
 	for changesetID != "" {
 		if changesetID == ancestorID {

@@ -534,6 +534,9 @@ func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error 
 	}
 	cs.Status = "abandoned"
 	s.b.clearAbandonedPathIntentsLocked(cs)
+	if stack := s.b.stacks[strings.TrimSpace(cs.StackId)]; stack != nil {
+		s.b.refreshStackRootAndActiveLocked(stack, "")
+	}
 	s.b.refreshStackStatusLocked(cs.StackId)
 	return nil
 }

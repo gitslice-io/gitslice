@@ -10,6 +10,18 @@ import (
 )
 
 func (r Runner) runStackMove(ctx context.Context, opts commandOptions, entry, onto string, order int64) error {
+	return r.runStackMoveWithOptions(ctx, opts, entry, stackMoveOptions{
+		Onto:    onto,
+		OntoSet: strings.TrimSpace(onto) != "",
+		Order:   order,
+	})
+}
+
+func (r Runner) runStackMoveWithOptions(ctx context.Context, opts commandOptions, entry string, moveOpts stackMoveOptions) error {
+	hasExplicitEntry := strings.TrimSpace(entry) != ""
+	if err := moveOpts.validate(hasExplicitEntry); err != nil {
+		return err
+	}
 	cfg, ws, state, err := r.loadLocalState()
 	if err != nil {
 		return err
@@ -19,6 +31,12 @@ func (r Runner) runStackMove(ctx context.Context, opts commandOptions, entry, on
 	}
 	if state.ActiveStackID == "" {
 		return userError("no_active_stack", "no active dependency tree in workspace", "Run gs create first.")
+	}
+	if !hasExplicitEntry {
+		entry = strings.TrimSpace(state.CurrentChangesetID)
+		if entry == "" {
+			return userError("stack_entry_not_found", "no active changeset in workspace", "Pass a changeset id or run gs switch <changeset> first.")
+		}
 	}
 	conn, err := r.dialServer(ctx, cfg.ServerAddr)
 	if err != nil {
@@ -50,89 +68,80 @@ func (r Runner) runStackMove(ctx context.Context, opts commandOptions, entry, on
 		}
 		return userError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before moving entries.")
 	}
-	parentID := ""
-	parentPatchsetID := ""
-	if strings.TrimSpace(onto) != "" && strings.TrimSpace(onto) != "root" {
-		parent, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: onto})
+
+	restackStartID := moved.ChangesetId
+	switch {
+	case moveOpts.Down:
+		if strings.TrimSpace(moved.ParentChangesetId) == "" {
+			return userError("already_at_root", "changeset is already at the base of the dependency tree", "")
+		}
+		parentEntry := stackEntryByChangesetSelector(stack, moved.ParentChangesetId)
+		if parentEntry == nil {
+			return userError("stack_entry_not_found", "base changeset not found", "Run gs stack to inspect available changesets.")
+		}
+		if parentEntry.Changeset != nil && parentEntry.Changeset.Status != "" && parentEntry.Changeset.Status != "draft" {
+			return userError("invalid_move", fmt.Sprintf("base changeset is %s and cannot be swapped", parentEntry.Changeset.Status), "Run gs sync to advance past closed changesets.")
+		}
+		restackStartID, err = swapAdjacentStackEntries(callCtx, stackClient, changesetClient, stack, parentEntry, moved)
 		if err != nil {
 			return err
 		}
-		parentID = parent.Id
-		parentPatchsetID = parent.CurrentPatchsetId
+	case moveOpts.Up:
+		children := openStackChildren(stack, moved.ChangesetId)
+		if len(children) == 0 {
+			return userError("already_at_top", "changeset has no dependent changesets above it", "")
+		}
+		if len(children) > 1 {
+			return userError("ambiguous_move", "changeset has multiple dependent changesets", "Run gs move <dependent> --down or gs move --onto to choose a branch.")
+		}
+		restackStartID, err = swapAdjacentStackEntries(callCtx, stackClient, changesetClient, stack, moved, children[0])
+		if err != nil {
+			return err
+		}
+	case strings.TrimSpace(moveOpts.Before) != "":
+		target := stackEntryByChangesetSelector(stack, moveOpts.Before)
+		if target == nil {
+			return userError("stack_entry_not_found", "target changeset for --before not found", "Run gs stack to inspect available changesets.")
+		}
+		if target.Changeset != nil && target.Changeset.Status != "" && target.Changeset.Status != "draft" {
+			return userError("invalid_move", fmt.Sprintf("target changeset is %s", target.Changeset.Status), "Choose an open draft changeset.")
+		}
+		restackStartID, err = moveStackEntryBefore(callCtx, stackClient, changesetClient, stack, moved, target)
+		if err != nil {
+			return err
+		}
+	default:
+		parentID := ""
+		parentPatchsetID := ""
+		if strings.TrimSpace(moveOpts.Onto) != "" && strings.TrimSpace(moveOpts.Onto) != "root" {
+			parent, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: moveOpts.Onto})
+			if err != nil {
+				return err
+			}
+			parentID = parent.Id
+			parentPatchsetID = parent.CurrentPatchsetId
+		}
+		if _, err := stackClient.ReparentStackEntry(callCtx, &corev1.ReparentStackEntryRequest{
+			StackId:              state.ActiveStackID,
+			ChangesetId:          moved.ChangesetId,
+			NewParentChangesetId: parentID,
+			NewParentPatchsetId:  parentPatchsetID,
+			SiblingOrder:         moveOpts.Order,
+		}); err != nil {
+			return err
+		}
 	}
-	updated, err := stackClient.ReparentStackEntry(callCtx, &corev1.ReparentStackEntryRequest{
-		StackId:              state.ActiveStackID,
-		ChangesetId:          moved.ChangesetId,
-		NewParentChangesetId: parentID,
-		NewParentPatchsetId:  parentPatchsetID,
-		SiblingOrder:         order,
-	})
-	if err != nil {
-		return err
-	}
+
 	restacked, err := stackClient.Restack(callCtx, &corev1.RestackRequest{
 		StackId:          state.ActiveStackID,
-		StartChangesetId: moved.ChangesetId,
+		StartChangesetId: restackStartID,
 	})
 	if err != nil {
 		return err
 	}
-	restackedIDs := make([]string, 0, len(restacked.Entries))
-	for _, cs := range restacked.Entries {
-		if cs == nil {
-			continue
-		}
-		restackedIDs = append(restackedIDs, cs.Id)
-		if cs.Id == moved.ChangesetId {
-			state.CurrentPatchsetID = cs.CurrentPatchsetId
-		}
-	}
-	firstConflict, firstConflictPatchset := firstRestackConflict(restacked.Entries)
-	updated, err = stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: state.ActiveStackID})
+	updated, restackedIDs, firstConflict, err := r.finishStackTopologyEdit(ctx, conn, cfg, ws, &state, stackClient, moved.ChangesetId, restacked)
 	if err != nil {
 		return err
-	}
-	targetChangesetID := moved.ChangesetId
-	state.CurrentChangesetID = moved.ChangesetId
-	if finalEntry := stackEntryByChangesetSelector(updated, moved.ChangesetId); finalEntry != nil && finalEntry.Changeset != nil {
-		state.CurrentPatchsetID = finalEntry.Changeset.CurrentPatchsetId
-	}
-	var conflictState *WorkspaceConflictState
-	if firstConflict != nil && firstConflictPatchset != nil {
-		targetChangesetID = firstConflict.Id
-		state.CurrentChangesetID = firstConflict.Id
-		state.CurrentPatchsetID = firstConflictPatchset.Id
-		conflictState = &WorkspaceConflictState{
-			OldBaseCommitID: firstNonEmpty(firstConflictPatchset.BaseCommitId, state.BaseCommitID),
-			NewBaseCommitID: firstNonEmpty(firstConflictPatchset.BaseCommitId, state.BaseCommitID),
-			ChangesetID:     firstConflict.Id,
-			PatchsetID:      firstConflictPatchset.Id,
-			Conflicts:       workspaceConflictsFromProto(firstConflictPatchset.Conflicts),
-		}
-	}
-	targetSnapshot, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, updated, targetChangesetID)
-	if err != nil {
-		return err
-	}
-	if err := r.materializeWorkspaceSnapshot(ctx, conn, cfg, ws, targetSnapshot); err != nil {
-		return err
-	}
-	if conflictState != nil {
-		if err := r.materializeStackRestackConflicts(ctx, conn, cfg, ws, conflictState.Conflicts); err != nil {
-			return err
-		}
-	}
-	if err := r.writeWorkspaceState(state); err != nil {
-		return err
-	}
-	if conflictState != nil {
-		if err := r.writeWorkspaceConflictState(*conflictState); err != nil {
-			return err
-		}
-	} else {
-		if err := r.clearWorkspaceConflictState(); err != nil {
-			return err
-		}
 	}
 	if opts.JSONOutput() {
 		out := stackOutputFromProto(updated)
@@ -148,6 +157,7 @@ func (r Runner) runStackMove(ctx context.Context, opts commandOptions, entry, on
 	}
 	if firstConflict != nil {
 		fmt.Fprintf(r.Stdout, "conflicts: %s\n", firstNonEmpty(model.ShortChangesetID(firstConflict.Id), firstConflict.Id))
+		fmt.Fprintln(r.Stdout, "Resolve conflicts, then run gs restack --continue.")
 	}
 	return nil
 }

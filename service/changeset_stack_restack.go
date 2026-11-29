@@ -35,7 +35,12 @@ func (s *ChangesetStackService) Restack(ctx context.Context, req *corev1.Restack
 	changesetService := s.changesetService()
 	response := &corev1.RestackResponse{StackId: stack.Id, Status: "clean"}
 	selectedRoot := false
+	conflictedAncestors := map[string]bool{}
 	for _, entry := range entries {
+		if entry.ParentChangesetId != "" && conflictedAncestors[entry.ParentChangesetId] {
+			conflictedAncestors[entry.ChangesetId] = true
+			continue
+		}
 		if entry.ParentChangesetId == "" {
 			selectedRoot = true
 		}
@@ -50,57 +55,80 @@ func (s *ChangesetStackService) Restack(ctx context.Context, req *corev1.Restack
 		if current == nil {
 			continue
 		}
-		if entry.ParentChangesetId == "" {
-			targetCommitID := strings.TrimSpace(req.TargetBaseCommitId)
+		parentID := entry.ParentChangesetId
+		promotedCommitID := ""
+		if parentID != "" {
+			parent, err := s.Changesets.Get(ctx, parentID)
+			if err != nil {
+				return nil, grpcError(err)
+			}
+			if parent.Status == "submitted" {
+				if _, err := s.Changesets.ReparentStackEntry(ctx, &corev1.ReparentStackEntryRequest{
+					StackId:              stack.Id,
+					ChangesetId:          cs.Id,
+					NewParentChangesetId: "",
+				}); err != nil {
+					return nil, grpcError(err)
+				}
+				cs, err = s.Changesets.Get(ctx, entry.ChangesetId)
+				if err != nil {
+					return nil, grpcError(err)
+				}
+				parentID = ""
+				selectedRoot = true
+				promotedCommitID = strings.TrimSpace(parent.CommitId)
+			} else {
+				parentPatchset := currentPatchset(parent)
+				if parentPatchset == nil || parentPatchset.ResultTreeId == "" {
+					return nil, status.Error(codes.FailedPrecondition, "parent changeset has no preview patchset")
+				}
+				if len(parentPatchset.Conflicts) > 0 {
+					response.Status = "conflicts"
+					conflictedAncestors[cs.Id] = true
+					continue
+				}
+				childBaseCommitID := firstNonEmptyRestackString(req.TargetBaseCommitId, parent.BaseCommitId, cs.BaseCommitId)
+				if current.BasePatchsetId == parentPatchset.Id && entry.State != "needs_restack" && (strings.TrimSpace(req.TargetBaseCommitId) == "" || current.BaseCommitId == childBaseCommitID) {
+					continue
+				}
+				update, err := s.rebasedUpdate(ctx, cs, current, childBaseCommitID, parentPatchset.ResultTreeId, &corev1.UpdateChangesetRequest{
+					ChangesetId:               cs.Id,
+					ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
+					BaseCommitId:              childBaseCommitID,
+					BaseKind:                  "patchset",
+					BasePatchsetId:            parentPatchset.Id,
+					ExpectedParentPatchsetId:  parentPatchset.Id,
+				})
+				if err != nil {
+					return nil, err
+				}
+				refreshed, conflicted, err := s.restackUpdateOrConflict(ctx, changesetService, cs, update)
+				if err != nil {
+					return nil, err
+				}
+				if conflicted || len(update.Conflicts) > 0 {
+					response.Status = "conflicts"
+					conflictedAncestors[cs.Id] = true
+				}
+				response.Entries = append(response.Entries, refreshed)
+				continue
+			}
+		}
+		targetCommitID := firstNonEmptyRestackString(req.TargetBaseCommitId, promotedCommitID)
+		if targetCommitID == "" {
+			if entry.State != "needs_restack" && current.BaseKind != "patchset" {
+				continue
+			}
+			targetCommitID = firstNonEmptyRestackString(stack.BaseCommitId, cs.BaseCommitId)
 			if targetCommitID == "" {
-				if entry.State != "needs_restack" && current.BaseKind != "patchset" {
-					continue
-				}
-				targetCommitID = strings.TrimSpace(stack.BaseCommitId)
-				if targetCommitID == "" {
-					targetCommitID = strings.TrimSpace(cs.BaseCommitId)
-				}
-				if targetCommitID == "" {
-					continue
-				}
+				continue
 			}
-			update, err := s.rebasedUpdate(ctx, cs, current, targetCommitID, "", &corev1.UpdateChangesetRequest{
-				ChangesetId:               cs.Id,
-				ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
-				BaseCommitId:              targetCommitID,
-				BaseKind:                  "commit",
-			})
-			if err != nil {
-				return nil, err
-			}
-			refreshed, conflicted, err := s.restackUpdateOrConflict(ctx, changesetService, cs, update)
-			if err != nil {
-				return nil, err
-			}
-			if conflicted || len(update.Conflicts) > 0 {
-				response.Status = "conflicts"
-			}
-			response.Entries = append(response.Entries, refreshed)
-			continue
 		}
-		parent, err := s.Changesets.Get(ctx, entry.ParentChangesetId)
-		if err != nil {
-			return nil, grpcError(err)
-		}
-		parentPatchset := currentPatchset(parent)
-		if parentPatchset == nil || parentPatchset.ResultTreeId == "" {
-			return nil, status.Error(codes.FailedPrecondition, "parent changeset has no preview patchset")
-		}
-		if current.BasePatchsetId == parentPatchset.Id && entry.State != "needs_restack" {
-			continue
-		}
-		update, err := s.rebasedUpdate(ctx, cs, current, cs.BaseCommitId, parentPatchset.ResultTreeId, &corev1.UpdateChangesetRequest{
+		update, err := s.rebasedUpdate(ctx, cs, current, targetCommitID, "", &corev1.UpdateChangesetRequest{
 			ChangesetId:               cs.Id,
 			ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
-			BaseCommitId:              cs.BaseCommitId,
-			BaseKind:                  "patchset",
-			BasePatchsetId:            parentPatchset.Id,
-			ExpectedParentPatchsetId:  parentPatchset.Id,
+			BaseCommitId:              targetCommitID,
+			BaseKind:                  "commit",
 		})
 		if err != nil {
 			return nil, err
@@ -111,6 +139,7 @@ func (s *ChangesetStackService) Restack(ctx context.Context, req *corev1.Restack
 		}
 		if conflicted || len(update.Conflicts) > 0 {
 			response.Status = "conflicts"
+			conflictedAncestors[cs.Id] = true
 		}
 		response.Entries = append(response.Entries, refreshed)
 	}
@@ -261,25 +290,43 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 	ctx, _ = withCapturedAttribution(ctx, s.Auth, subjectID)
 	response := &corev1.SubmitStackResponse{StackId: stack.Id, Status: "submitted"}
 	blocked := false
-	for _, entry := range entries {
-		cs := entry.Changeset
-		if cs == nil {
-			var err error
-			cs, err = s.Changesets.Get(ctx, entry.ChangesetId)
-			if err != nil {
-				return nil, grpcError(err)
+	advancedAncestors := map[string]bool{}
+	entriesByID := map[string]*corev1.ChangesetStackEntry{}
+	for _, item := range stack.Entries {
+		if item != nil {
+			entriesByID[item.ChangesetId] = item
+		}
+	}
+	refreshStackEntries := func() error {
+		live, getErr := s.Changesets.GetStack(ctx, stack.Id)
+		if getErr != nil {
+			return grpcError(getErr)
+		}
+		stack = live
+		entriesByID = make(map[string]*corev1.ChangesetStackEntry, len(live.Entries))
+		for _, item := range live.Entries {
+			if item != nil {
+				entriesByID[item.ChangesetId] = item
 			}
 		}
-		if entry.State == "needs_restack" {
-			blocked = true
-			response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
-				ChangesetId:   entry.ChangesetId,
-				Status:        "blocked",
-				BlockedReason: "NeedsBaseUpdate",
-			})
-			continue
+		return nil
+	}
+	for idx, initialEntry := range entries {
+		if idx > 0 && len(advancedAncestors) > 0 {
+			if err := refreshStackEntries(); err != nil {
+				return nil, err
+			}
+		}
+		entry := entriesByID[initialEntry.ChangesetId]
+		if entry == nil {
+			entry = initialEntry
+		}
+		cs, err := s.Changesets.Get(ctx, entry.ChangesetId)
+		if err != nil {
+			return nil, grpcError(err)
 		}
 		if cs.Status == "submitted" {
+			advancedAncestors[entry.ChangesetId] = true
 			response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
 				ChangesetId: entry.ChangesetId,
 				Status:      "submitted",
@@ -291,6 +338,56 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
 				ChangesetId: entry.ChangesetId,
 				Status:      "abandoned",
+			})
+			continue
+		}
+
+		parentSubmitted := false
+		if entry.ParentChangesetId != "" {
+			if parentEntry := entriesByID[entry.ParentChangesetId]; parentEntry != nil && parentEntry.Changeset != nil && parentEntry.Changeset.Status == "submitted" {
+				parentSubmitted = true
+			} else if parentCS, parentErr := s.Changesets.Get(ctx, entry.ParentChangesetId); parentErr == nil && parentCS.Status == "submitted" {
+				parentSubmitted = true
+			}
+		}
+		promotedFromSubmittedParent := entry.State == "needs_restack" && entry.ParentChangesetId == "" && currentPatchset(cs).GetBaseKind() == "patchset"
+		shouldAutoRestack := advancedAncestors[initialEntry.ParentChangesetId] || advancedAncestors[entry.ParentChangesetId] || parentSubmitted || promotedFromSubmittedParent
+		if shouldAutoRestack && cs.Status == "draft" {
+			restacked, restackErr := s.Restack(ctx, &corev1.RestackRequest{
+				StackId:          stack.Id,
+				StartChangesetId: entry.ChangesetId,
+			})
+			if restackErr != nil {
+				return nil, restackErr
+			}
+			if err := refreshStackEntries(); err != nil {
+				return nil, err
+			}
+			if refreshedEntry := entriesByID[entry.ChangesetId]; refreshedEntry != nil {
+				entry = refreshedEntry
+			}
+			cs, err = s.Changesets.Get(ctx, entry.ChangesetId)
+			if err != nil {
+				return nil, grpcError(err)
+			}
+			if cur := currentPatchset(cs); restacked.GetStatus() == "conflicts" || len(cur.GetConflicts()) > 0 {
+				blocked = true
+				response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
+					ChangesetId:   entry.ChangesetId,
+					Status:        "blocked",
+					BlockedReason: "merge conflict at " + conflictPathList(cur.GetConflicts()),
+				})
+				continue
+			}
+			advancedAncestors[entry.ChangesetId] = true
+		}
+
+		if entry.State == "needs_restack" {
+			blocked = true
+			response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
+				ChangesetId:   entry.ChangesetId,
+				Status:        "blocked",
+				BlockedReason: "NeedsBaseUpdate",
 			})
 			continue
 		}
@@ -313,13 +410,13 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		}
 		merged := false
 		var mergedMessage string
-		if isStaleBase(err) && entry.ParentChangesetId == "" {
+		if isStaleBase(err) && cs.GetParentChangesetId() == "" {
 			// A root of the tree goes onto the latest base like a changeset
 			// submitted alone (merge on submit); its dependents follow it by
 			// restack, as they do when it moves any other way.
-			changesets := s.changesetService()
 			if mergedRes, mergedErr, applied := changesets.mergeAndSubmit(ctx, cs, cs.CurrentPatchsetId); applied {
 				merged = true
+				advancedAncestors[entry.ChangesetId] = true
 				res, err = mergedRes, mergedErr
 				if mergedErr != nil {
 					mergedMessage = status.Convert(mergedErr).Message()
@@ -345,6 +442,9 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		if cs.Status != "pending_publish" && cs.Status != "submitted" {
 			changesets.captureChangesetSubmitted(ctx, cs)
 		}
+		if res.Status == "submitted" {
+			advancedAncestors[entry.ChangesetId] = true
+		}
 		response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
 			ChangesetId:      entry.ChangesetId,
 			Status:           res.Status,
@@ -365,6 +465,15 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		}
 	}
 	return response, nil
+}
+
+func firstNonEmptyRestackString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func cloneFileEdits(in []*corev1.FileEdit) []*corev1.FileEdit {

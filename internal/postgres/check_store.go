@@ -169,12 +169,23 @@ func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, chan
 	if changesetID == "" {
 		return nil, fmt.Errorf("%w: changeset_id is required", storage.ErrInvalid)
 	}
-	if currentPatchsetID == "" {
-		return nil, fmt.Errorf("%w: current_patchset_id is required", storage.ErrInvalid)
-	}
 	return inTx(ctx, s.db, func(tx *sql.Tx) ([]*corev1.CheckRun, error) {
-		if err := requirePatchsetForChangeset(ctx, tx, changesetID, currentPatchsetID); err != nil {
-			return nil, err
+		if currentPatchsetID != "" {
+			if err := requirePatchsetForChangeset(ctx, tx, changesetID, currentPatchsetID); err != nil {
+				return nil, err
+			}
+		} else {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `select exists(select 1 from changesets where id = $1)`, changesetID).Scan(&exists); err != nil {
+				return nil, err
+			}
+			if !exists {
+				return nil, storage.ErrNotFound
+			}
+		}
+		summary := "superseded by newer patchset"
+		if currentPatchsetID == "" {
+			summary = "changeset abandoned"
 		}
 		return querySlice(ctx, tx, func(rows *sql.Rows) (*corev1.CheckRun, error) {
 			return scanCheckRun(rows)
@@ -182,16 +193,18 @@ func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, chan
 			update check_runs
 			set status = 'canceled',
 			    exit_code = -1,
-			    summary = 'superseded by newer patchset',
+			    summary = $3,
+			    claimed_by = null,
+			    lease_expires_at = null,
 			    started_at = coalesce(started_at, now()),
 			    finished_at = now(),
 			    duration_ms = greatest(0, floor(extract(epoch from (now() - coalesce(started_at, now()))) * 1000)::bigint),
 			    updated_at = now()
 			where changeset_id = $1
-			  and patchset_id <> $2
+			  and ($2 = '' or patchset_id <> $2)
 			  and superseded_by_run_id is null
 			  and status in ('queued', 'running')
-			returning `+checkRunSelectColumns, changesetID, currentPatchsetID)
+			returning `+checkRunSelectColumns, changesetID, currentPatchsetID, summary)
 	})
 }
 

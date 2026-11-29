@@ -218,8 +218,11 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 		}
 	}
 	restacked := []string{}
+	var firstConflict *corev1.Changeset
+	var firstConflictPatchset *corev1.Patchset
 	if cs.StackId != "" && !noRestack {
-		res, err := corev1.NewChangesetStackServiceClient(conn).Restack(callCtx, &corev1.RestackRequest{
+		stackClient := corev1.NewChangesetStackServiceClient(conn)
+		res, err := stackClient.Restack(callCtx, &corev1.RestackRequest{
 			StackId:          cs.StackId,
 			StartChangesetId: cs.Id,
 		})
@@ -228,6 +231,26 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 		}
 		for _, entry := range res.Entries {
 			restacked = append(restacked, entry.Id)
+		}
+		firstConflict, firstConflictPatchset = firstRestackConflict(res.Entries)
+		if firstConflict != nil && firstConflictPatchset != nil {
+			state.CurrentChangesetID = firstConflict.Id
+			state.CurrentPatchsetID = firstConflictPatchset.Id
+			nextConflict := WorkspaceConflictState{
+				OldBaseCommitID: firstNonEmpty(firstConflictPatchset.BaseCommitId, state.BaseCommitID),
+				NewBaseCommitID: firstNonEmpty(firstConflictPatchset.BaseCommitId, state.BaseCommitID),
+				ChangesetID:     firstConflict.Id,
+				PatchsetID:      firstConflictPatchset.Id,
+				Conflicts:       workspaceConflictsFromProto(firstConflictPatchset.Conflicts),
+			}
+			if refreshedStack, getErr := stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: cs.StackId}); getErr == nil {
+				if targetSnapshot, snapErr := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, refreshedStack, firstConflict.Id); snapErr == nil {
+					_ = r.materializeWorkspaceSnapshot(ctx, conn, cfg, ws, targetSnapshot)
+					_ = r.materializeStackRestackConflicts(ctx, conn, cfg, ws, nextConflict.Conflicts)
+				}
+			}
+			_ = r.writeWorkspaceState(state)
+			_ = r.writeWorkspaceConflictState(nextConflict)
 		}
 	}
 	if opts.JSONOutput() {
@@ -248,6 +271,9 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 	}
 	if len(restacked) > 0 {
 		fmt.Fprintf(r.Stdout, "updated dependents: %s\n", strings.Join(restacked, ", "))
+	}
+	if firstConflict != nil {
+		printRestackConflictGuidance(r.Stdout, firstConflict, firstConflictPatchset)
 	}
 	return nil
 }

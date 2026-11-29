@@ -169,9 +169,6 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 	newParentID := strings.TrimSpace(req.NewParentChangesetId)
 	newParentPatchsetID := strings.TrimSpace(req.NewParentPatchsetId)
 	if newParentID == "" {
-		if stack.RootEntryId != "" && stack.RootEntryId != entry.ChangesetId {
-			return nil, storage.ErrConflict
-		}
 		newParentPatchsetID = ""
 	} else {
 		parentEntry := stackEntryByChangeset(stack, newParentID)
@@ -199,15 +196,13 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 	cs.ParentPatchsetId = newParentPatchsetID
 	if newParentID == "" {
 		cs.BaseKind = "commit"
-		stack.RootEntryId = entry.ChangesetId
 	} else {
 		cs.BaseKind = "patchset"
 	}
 	s.b.markSubtreeStateLocked(stack, entry.ChangesetId, "needs_restack")
 	s.b.reorderStackSiblingLocked(stack, entry, req.SiblingOrder)
 	s.b.recomputeStackDisplayLocked(stack)
-	stack.ActiveEntryId = entry.ChangesetId
-	stack.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	s.b.refreshStackRootAndActiveLocked(stack, entry.ChangesetId)
 	return s.b.hydrateStackLocked(stack), nil
 }
 
@@ -222,9 +217,6 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 	if entry == nil {
 		return nil, storage.ErrNotFound
 	}
-	if entry.ParentChangesetId == "" {
-		return nil, storage.ErrInvalid
-	}
 	cs := s.b.changesets[entry.ChangesetId]
 	if cs == nil {
 		return nil, storage.ErrNotFound
@@ -232,8 +224,25 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 	if cs.Status != "draft" {
 		return nil, storage.ErrConflict
 	}
-
 	descendants := s.b.stackSubtreeIDsLocked(source, entry.ChangesetId)
+	if entry.ParentChangesetId == "" {
+		hasClosedOther := false
+		for _, candidate := range source.Entries {
+			if candidate == nil {
+				continue
+			}
+			if _, inSubtree := descendants[candidate.ChangesetId]; inSubtree {
+				continue
+			}
+			if other := s.b.changesets[candidate.ChangesetId]; other != nil && (other.Status == "submitted" || other.Status == "abandoned") {
+				hasClosedOther = true
+				break
+			}
+		}
+		if !hasClosedOther {
+			return nil, storage.ErrInvalid
+		}
+	}
 	for id := range descendants {
 		child := s.b.changesets[id]
 		if child == nil {
@@ -296,12 +305,10 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 		remaining = append(remaining, candidate)
 	}
 	source.Entries = remaining
-	if _, ok := descendants[source.ActiveEntryId]; ok {
-		source.ActiveEntryId = source.RootEntryId
-	}
 	source.UpdatedAt = now
 	s.b.stacks[detached.Id] = detached
 	s.b.recomputeStackDisplayLocked(source)
+	s.b.refreshStackRootAndActiveLocked(source, "")
 	s.b.refreshStackStatusLocked(source.Id)
 	s.b.recomputeStackDisplayLocked(detached)
 	return &corev1.DetachStackEntryResponse{

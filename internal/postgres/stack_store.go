@@ -248,21 +248,14 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 		newParentID := strings.TrimSpace(req.NewParentChangesetId)
 		newParentPatchsetID := strings.TrimSpace(req.NewParentPatchsetId)
 		if newParentID == "" {
-			var rootID sql.NullString
-			err := tx.QueryRowContext(ctx, `
-				select root_entry_changeset_id
-				from changeset_stacks
-				where id = $1
-				for update
-			`, req.StackId).Scan(&rootID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			if err != nil {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `
+				select exists(select 1 from changeset_stacks where id = $1)
+			`, req.StackId).Scan(&exists); err != nil {
 				return err
 			}
-			if rootID.Valid && rootID.String != entry.ChangesetID {
-				return ErrConflict
+			if !exists {
+				return ErrNotFound
 			}
 			newParentPatchsetID = ""
 		} else {
@@ -312,20 +305,12 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 			update changesets
 			set parent_changeset_id = $3,
 			    parent_patchset_id = $4,
+			    base_kind = case when $3::text is null then 'commit' else 'patchset' end,
 			    sibling_order = -1,
 			    updated_at = now()
 			where stack_id = $1 and id = $2
 		`, req.StackId, entry.ChangesetID, nullString(newParentID), nullString(newParentPatchsetID)); err != nil {
 			return err
-		}
-		if newParentID == "" {
-			if _, err := tx.ExecContext(ctx, `
-				update changeset_stacks
-				set root_entry_changeset_id = $2
-				where id = $1
-			`, req.StackId, entry.ChangesetID); err != nil {
-				return err
-			}
 		}
 		if err := markSubtreeNeedsRestackTx(ctx, tx, req.StackId, entry.ChangesetID); err != nil {
 			return err
@@ -336,13 +321,7 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 		if err := recomputeStackDisplayTx(ctx, tx, req.StackId); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `
-			update changeset_stacks
-			set active_entry_changeset_id = $2,
-			    updated_at = now()
-			where id = $1
-		`, req.StackId, entry.ChangesetID)
-		return err
+		return refreshStackRootAndActiveTx(ctx, tx, req.StackId, entry.ChangesetID)
 	}); err != nil {
 		return nil, err
 	}
@@ -389,10 +368,23 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 		if !ok {
 			return "", ErrNotFound
 		}
-		if !entry.ParentChangesetID.Valid {
-			return "", ErrInvalid
-		}
 		descendants := stackSubtreeChangesetIDs(entries, changesetID)
+		if !entry.ParentChangesetID.Valid {
+			var closedOtherCount int
+			if err := tx.QueryRowContext(ctx, `
+				select count(*)
+				from changeset_stack_entries e
+				join changesets c on c.id = e.changeset_id
+				where e.stack_id = $1
+				  and not (e.changeset_id = any($2))
+				  and c.status in ('submitted', 'abandoned')
+			`, sourceID, descendants).Scan(&closedOtherCount); err != nil {
+				return "", err
+			}
+			if closedOtherCount == 0 {
+				return "", ErrInvalid
+			}
+		}
 		selectedTitle := ""
 		for _, id := range descendants {
 			var status, title string
@@ -485,21 +477,10 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 		`, detachedID, changesetID); err != nil {
 			return "", err
 		}
-		activeEntryID := source.ActiveEntry
-		if activeEntryID.Valid {
-			if stackChangesetIDInList(descendants, activeEntryID.String) {
-				activeEntryID = source.RootEntry
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `
-			update changeset_stacks
-			set active_entry_changeset_id = $2,
-			    updated_at = now()
-			where id = $1
-		`, sourceID, activeEntryID); err != nil {
+		if err := recomputeStackDisplayTx(ctx, tx, sourceID); err != nil {
 			return "", err
 		}
-		if err := recomputeStackDisplayTx(ctx, tx, sourceID); err != nil {
+		if err := refreshStackRootAndActiveTx(ctx, tx, sourceID, ""); err != nil {
 			return "", err
 		}
 		if err := refreshClosedStackStatusTx(ctx, tx, sourceID); err != nil {

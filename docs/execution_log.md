@@ -10106,3 +10106,69 @@ for s in ops/vm/*.sh; do bash -n "$s"; done
 visudo -cf ops/vm/systemd/gitslice-sudoers
 go test -count=1 ./internal/automations
 ```
+
+
+## 2026-11-29 — changeset stack UX, check reuse, and submit check diagnostics
+
+Request:
+
+- Implement the 7 dogfooded changeset-stack and CI-wait improvements across the
+  server and `gs` CLI:
+  1. Auto-advance open stack children when ancestor changesets land (`submitted`)
+     and advance active stack workspaces cleanly during `gs sync` without
+     requiring manual `gs detach`.
+  2. Reuse passing check runs across tree-identical patchsets (`ResultTreeId`
+     match on the same changeset) and cancel open check runs cleanly when
+     changesets are superseded or abandoned.
+  3. Support seamless multi-changeset path submit (`gs submit` and `SubmitStack`)
+     without mid-stack stale-base failures after earlier entries land.
+  4. Add `--up`, `--down`, and `--before <other>` on `gs move`, plus `gs reorder
+     <cs1> <cs2> ...`, performing cycle-free `ReparentStackEntry` updates before
+     a single `Restack`.
+  5. Add `gs restack` as an alias for `gs update-dependents`, stop restacks at
+     the first conflicted layer per subtree, and add `gs restack --continue` to
+     upload resolved conflicts and resume restacking dependents.
+  6. Enhance `gs submit` check progress with durations, pass/total tallies,
+     folder-level `.gitslice/checks.yaml` fast-fail detection, `stderr` progress
+     under `--json`, and inline log tail / run-ID diagnostics on already-failed
+     required checks.
+  7. Add `-m` shorthand and `--title` alias on `gs insert` and `gs detach`.
+
+Decisions:
+
+- Added migration `0072_stack_multiple_roots.sql` replacing the legacy
+  `idx_changeset_stack_one_root` partial unique index with
+  `idx_changeset_stack_root_sibling_order` on `(stack_id, sibling_order) where
+  parent_changeset_id is null`, allowing root promotion and cycle-free root
+  swaps/reorders in PostgreSQL alongside submitted root entries.
+- Promoted direct open children of newly published stack entries in
+  `internal/postgres/stack_advance.go` and `internal/storage/memory/stack_state.go`
+  (updating `base_commit_id`, `root_entry_changeset_id`, and
+  `active_entry_changeset_id`) and taught `gs sync`
+  (`internal/cli/workspace_sync_stack.go`) to reconstruct pre-sync snapshots
+  across landed stack ancestors and advance the active entry to the next open
+  changeset.
+- Added `service/check_reuse.go` to carry forward `"passed"` check runs (and
+  their `check_results` rows) when a new patchset's repository `ResultTreeId`
+  matches an earlier conflict-free patchset of the same changeset, skipping
+  duplicate CI dispatches while never reusing non-passing checks. Fixed
+  `CancelOpenCheckRunsBeforePatchset` with empty `currentPatchsetID` (used by
+  `AbandonChangeset`) and cleared daemon claims on canceled runs.
+- Updated `SubmitStack` (`service/changeset_stack_restack.go`) and
+  `submitActivePath` (`internal/cli/changeset_submit_path.go`) to auto-promote
+  and restack open descendants onto newly landed ancestor commits before
+  submitting.
+- Added `internal/cli/stack_reorder.go` and `internal/cli/stack_continue.go` for
+  `gs move --up/--down/--before`, `gs reorder`, and `gs restack --continue`.
+
+Verification:
+
+```bash
+gofmt -l $(find . -name '*.go' -not -path './web/*')
+go vet ./...
+go build ./cmd/...
+GOOS=darwin GOARCH=arm64 go build -o /tmp/gs-darwin ./cmd/gs && rm -f /tmp/gs-darwin
+GOOS=windows GOARCH=arm64 go build -o /tmp/gs-win.exe ./cmd/gs && rm -f /tmp/gs-win.exe
+go test -count=1 ./internal/storage/memory ./service ./internal/cli/... ./server
+GITSLICE_TEST_DATABASE_URL="postgres://gitslice:gitslice-e2e-pass@127.0.0.1:5432/gitslice_cli_test?sslmode=disable" go test -count=1 ./internal/postgres ./tests/cli ./tests/rpc
+```

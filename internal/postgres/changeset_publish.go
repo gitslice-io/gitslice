@@ -610,6 +610,9 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 	if err := clearSubmittedPathIntentsTx(ctx, tx, build.ChangesetUpdates); err != nil {
 		return false, err
 	}
+	if err := advanceSubmittedStackChildrenTx(ctx, tx, build.ChangesetUpdates); err != nil {
+		return false, err
+	}
 	if err := refreshClosedStackStatusesForSubmittedTx(ctx, tx, build.ChangesetUpdates); err != nil {
 		return false, err
 	}

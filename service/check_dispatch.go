@@ -51,7 +51,7 @@ type checkDispatcher struct {
 // patchset from the authoring agent (gs cs capture). When the slice has a CI
 // daemon, it also runs the in-slice checks nobody bundled, so changesets made
 // with gs create, gs modify or git push still get results for required checks.
-func (d *checkDispatcher) dispatchCIChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, bundled map[string]struct{}) {
+func (d *checkDispatcher) dispatchCIChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, bundled, reused map[string]struct{}) {
 	if d == nil || d.Checks == nil || cs == nil || slice == nil || patchset == nil {
 		return
 	}
@@ -66,6 +66,9 @@ func (d *checkDispatcher) dispatchCIChecks(ctx context.Context, cs *corev1.Chang
 	hasDaemon := len(pool) > 0
 	var runnable []checks.CheckSpec
 	for _, spec := range plan.Runnable {
+		if _, ok := reused[spec.Name]; ok {
+			continue
+		}
 		if spec.OutOfSlice {
 			runnable = append(runnable, spec)
 			continue
@@ -351,7 +354,7 @@ func (d *checkDispatcher) LaunchTriggerChecks(ctx context.Context, changesetID, 
 	return created, nil
 }
 
-func (s *ChangesetService) dispatchCIChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, bundled []*corev1.BundledCheckRun) {
+func (s *ChangesetService) dispatchCIChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, bundled []*corev1.BundledCheckRun, reused map[string]struct{}) {
 	if s == nil || s.dispatcher == nil {
 		return
 	}
@@ -361,7 +364,7 @@ func (s *ChangesetService) dispatchCIChecks(ctx context.Context, cs *corev1.Chan
 			names[strings.TrimSpace(run.Name)] = struct{}{}
 		}
 	}
-	s.dispatcher.dispatchCIChecks(ctx, cs, slice, patchset, names)
+	s.dispatcher.dispatchCIChecks(ctx, cs, slice, patchset, names, reused)
 }
 
 // ciDaemonRefusal is why a daemon may not run a slice's checks, or "" when it

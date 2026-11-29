@@ -167,11 +167,19 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 
 	restackChildren := false
 	restackAll := false
+	restackContinue := false
 	updateDependentsCmd := &cobra.Command{
-		Use:   "update-dependents [changeset]",
-		Short: "Replay dependent changesets onto current base patchsets",
-		Args:  maxArgs(1, "gs update-dependents [changeset] [--children|--all]"),
+		Use:     "update-dependents [changeset]",
+		Aliases: []string{"restack"},
+		Short:   "Replay dependent changesets onto current base patchsets",
+		Args:    maxArgs(1, "gs update-dependents [changeset] [--children|--all|--continue]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if restackContinue {
+				if len(args) > 0 || restackChildren || restackAll {
+					return userError("invalid_args", "--continue cannot be combined with [changeset], --children, or --all", "Run gs restack --continue after resolving conflicts.")
+				}
+				return r.runStackRestackContinue(cmd.Context(), *opts)
+			}
 			entry := ""
 			if len(args) > 0 {
 				entry = args[0]
@@ -181,6 +189,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	}
 	updateDependentsCmd.Flags().BoolVar(&restackChildren, "children", restackChildren, "update the selected changeset and dependents")
 	updateDependentsCmd.Flags().BoolVar(&restackAll, "all", restackAll, "update all sibling dependency subtrees")
+	updateDependentsCmd.Flags().BoolVar(&restackContinue, "continue", restackContinue, "upload resolved conflicts for the active changeset and resume restacking dependents")
 
 	switchCmd := &cobra.Command{
 		Use:   "switch <changeset>",
@@ -240,41 +249,80 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	}
 
 	moveOnto := ""
+	moveBefore := ""
+	moveUp := false
+	moveDown := false
 	moveSiblingOrder := int64(0)
 	moveCmd := &cobra.Command{
-		Use:   "move <changeset> --onto <base|root>",
-		Short: "Move a changeset to a new base",
-		Args:  exactArgs(1, "gs move <changeset> --onto <base|root>"),
+		Use:   "move [changeset]",
+		Short: "Move or swap a changeset within the dependency tree",
+		Args:  maxArgs(1, "gs move [changeset] [--onto <base|root> | --before <changeset> | --up | --down]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runStackMove(cmd.Context(), *opts, args[0], moveOnto, moveSiblingOrder)
+			entry := ""
+			if len(args) > 0 {
+				entry = args[0]
+			}
+			return r.runStackMoveWithOptions(cmd.Context(), *opts, entry, stackMoveOptions{
+				Onto:    moveOnto,
+				OntoSet: cmd.Flags().Changed("onto"),
+				Before:  moveBefore,
+				Up:      moveUp,
+				Down:    moveDown,
+				Order:   moveSiblingOrder,
+			})
 		},
 	}
 	moveCmd.Flags().StringVar(&moveOnto, "onto", moveOnto, "new base changeset or root")
+	moveCmd.Flags().StringVar(&moveBefore, "before", moveBefore, "insert immediately below this changeset")
+	moveCmd.Flags().BoolVar(&moveUp, "up", moveUp, "swap one step toward the top of the stack")
+	moveCmd.Flags().BoolVar(&moveDown, "down", moveDown, "swap one step toward the base of the stack")
 	moveCmd.Flags().Int64Var(&moveSiblingOrder, "order", moveSiblingOrder, "sibling order under the new base")
+
+	reorderCmd := &cobra.Command{
+		Use:   "reorder <changeset> <changeset> [changeset...]",
+		Short: "Reorder changesets in the active dependency tree from base to top",
+		Args:  clibase.MinArgs(2, "gs reorder <changeset> <changeset> [changeset...]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return r.runStackReorder(cmd.Context(), *opts, args)
+		},
+	}
+	withSchemaOutput[stackOutput](reorderCmd)
 
 	insertParent := ""
 	insertMessage := ""
+	insertTitle := ""
 	insertCmd := &cobra.Command{
 		Use:   "insert --base <changeset> --message <title>",
 		Short: "Insert a new base changeset before the active dependent",
 		Args:  noArgs("gs insert --base <changeset> --message <title>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runStackInsert(cmd.Context(), *opts, insertParent, insertMessage)
+			msg, err := reconcileTitleMessageFlags(cmd, "message", insertMessage, "title", insertTitle)
+			if err != nil {
+				return err
+			}
+			return r.runStackInsert(cmd.Context(), *opts, insertParent, msg)
 		},
 	}
 	insertCmd.Flags().StringVar(&insertParent, "base", insertParent, "base changeset id or handle")
-	insertCmd.Flags().StringVar(&insertMessage, "message", insertMessage, "changeset title")
+	insertCmd.Flags().StringVarP(&insertMessage, "message", "m", insertMessage, "changeset title")
+	insertCmd.Flags().StringVar(&insertTitle, "title", insertTitle, "alias for --message")
 
 	detachMessage := ""
+	detachTitle := ""
 	detachCmd := &cobra.Command{
 		Use:   "detach <changeset>",
 		Short: "Detach a dependent changeset into a new dependency tree",
 		Args:  exactArgs(1, "gs detach <changeset>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runStackDetach(cmd.Context(), *opts, args[0], detachMessage)
+			msg, err := reconcileTitleMessageFlags(cmd, "message", detachMessage, "title", detachTitle)
+			if err != nil {
+				return err
+			}
+			return r.runStackDetach(cmd.Context(), *opts, args[0], msg)
 		},
 	}
-	detachCmd.Flags().StringVar(&detachMessage, "message", detachMessage, "new dependency title")
+	detachCmd.Flags().StringVarP(&detachMessage, "message", "m", detachMessage, "new dependency title")
+	detachCmd.Flags().StringVar(&detachTitle, "title", detachTitle, "alias for --message")
 
-	return []*cobra.Command{createCmd, modifyCmd, submitCmd, stackCmd, depsCmd, updateDependentsCmd, switchCmd, upCmd, downCmd, topCmd, bottomCmd, moveCmd, insertCmd, detachCmd}
+	return []*cobra.Command{createCmd, modifyCmd, submitCmd, stackCmd, depsCmd, updateDependentsCmd, switchCmd, upCmd, downCmd, topCmd, bottomCmd, moveCmd, reorderCmd, insertCmd, detachCmd}
 }

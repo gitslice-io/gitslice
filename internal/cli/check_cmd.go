@@ -375,20 +375,27 @@ var failingCheckPattern = regexp.MustCompile(`required check "([^"]+)" is failin
 // reportFailingChecks prints the end of each failing required check's log
 // after a blocked submit, so the reason is on screen without another command.
 func (r Runner) reportFailingChecks(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, opts commandOptions, res *corev1.SubmitStackResponse) {
-	if res == nil || opts.Quiet || opts.JSONOutput() {
+	if res == nil || opts.Quiet {
 		return
 	}
 	for _, result := range res.GetResults() {
-		match := failingCheckPattern.FindStringSubmatch(result.GetBlockedReason())
-		if match == nil {
-			continue
-		}
-		run, err := r.resolveCheckRun(ctx, conn, cfg, result.GetChangesetId(), match[1])
-		if err != nil {
-			continue
-		}
-		r.printCheckRunLogTail(ctx, conn, cfg, run)
+		r.reportSingleFailingCheck(ctx, conn, cfg, opts, result.GetChangesetId(), result.GetBlockedReason())
 	}
+}
+
+func (r Runner) reportSingleFailingCheck(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, opts commandOptions, changesetID, blockedReason string) {
+	if opts.Quiet || strings.TrimSpace(changesetID) == "" || strings.TrimSpace(blockedReason) == "" {
+		return
+	}
+	match := failingCheckPattern.FindStringSubmatch(blockedReason)
+	if match == nil {
+		return
+	}
+	run, err := r.resolveCheckRun(ctx, conn, cfg, changesetID, match[1])
+	if err != nil {
+		return
+	}
+	r.printCheckRunLogTail(ctx, conn, cfg, run)
 }
 
 func (r Runner) printCheckRunLogTail(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, run *corev1.CheckRun) {
@@ -397,6 +404,13 @@ func (r Runner) printCheckRunLogTail(ctx context.Context, conn *grpc.ClientConn,
 	}
 	text, err := r.checkRunLog(ctx, conn, cfg, run, false)
 	if err != nil || strings.TrimSpace(text) == "" {
+		if run.GetId() != "" {
+			detail := ""
+			if summary := strings.TrimSpace(run.GetSummary()); summary != "" {
+				detail = " (" + summary + ")"
+			}
+			fmt.Fprintf(r.stderr(), "failing check %s (%s)%s; inspect: gs check logs %s\n", run.GetCheckName(), run.GetId(), detail, run.GetId())
+		}
 		return
 	}
 	fmt.Fprintf(r.stderr(), "--- last lines of %s (%s); full log: gs check logs %s ---\n", run.GetCheckName(), run.GetId(), run.GetId())

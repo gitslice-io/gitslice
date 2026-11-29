@@ -106,6 +106,9 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 			}
 			return "", "", nil
 		}); err != nil {
+			if !isUserErrorCode(err, "required_check_failed") {
+				r.reportSingleFailingCheck(ctx, conn, cfg, opts, changesetID, grpcstatus.Convert(err).Message())
+			}
 			return err
 		}
 		err = submitErr
@@ -113,6 +116,7 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 		res, err = changesetClient.SubmitChangeset(authContext(ctx, cfg), submitReq)
 	}
 	if err != nil {
+		r.reportSingleFailingCheck(ctx, conn, cfg, opts, changesetID, grpcstatus.Convert(err).Message())
 		return err
 	}
 	commitID := res.CommitId
@@ -357,107 +361,6 @@ func (r Runner) runStackSubmitActivePath(ctx context.Context, opts commandOption
 		return userError("submit_blocked", "could not submit every changeset", "Fix what blocks it (above), then run gs submit again.")
 	}
 	return nil
-}
-
-// submitActivePath submits the active changeset and the changesets it is
-// based on, base first, and says what became of each.
-func (r Runner) submitActivePath(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, state WorkspaceState, watch bool, watchTimeout time.Duration) (*corev1.SubmitStackResponse, error) {
-	callCtx := authContext(ctx, cfg)
-	stack, err := corev1.NewChangesetStackServiceClient(conn).GetStack(callCtx, &corev1.GetStackRequest{StackId: state.ActiveStackID})
-	if err != nil {
-		return nil, err
-	}
-	entry := stackEntryByChangesetSelector(stack, state.CurrentChangesetID)
-	if entry == nil {
-		return nil, userError("stack_entry_not_found", "active changeset not found", "Run gs deps to inspect available changesets.")
-	}
-	entriesByID := map[string]*corev1.ChangesetStackEntry{}
-	for _, item := range stack.Entries {
-		if item != nil {
-			entriesByID[item.ChangesetId] = item
-		}
-	}
-	pathEntries := []*corev1.ChangesetStackEntry{}
-	for entry != nil {
-		pathEntries = append(pathEntries, entry)
-		if entry.ParentChangesetId == "" {
-			break
-		}
-		entry = entriesByID[entry.ParentChangesetId]
-	}
-	for i, j := 0, len(pathEntries)-1; i < j; i, j = i+1, j-1 {
-		pathEntries[i], pathEntries[j] = pathEntries[j], pathEntries[i]
-	}
-	if conflictState, hasConflicts, err := r.readWorkspaceConflictState(); err != nil {
-		if !isUserErrorCode(err, "not_in_workspace") {
-			return nil, err
-		}
-	} else if hasConflicts {
-		for _, item := range pathEntries {
-			if conflictState.ChangesetID == "" || conflictState.ChangesetID == item.ChangesetId {
-				expectedPS := ""
-				if item.Changeset != nil {
-					expectedPS = item.Changeset.CurrentPatchsetId
-				}
-				if item.ChangesetId == state.CurrentChangesetID && state.CurrentPatchsetID != "" {
-					expectedPS = state.CurrentPatchsetID
-				}
-				if conflictState.PatchsetID == "" || expectedPS == "" || conflictState.PatchsetID == expectedPS {
-					return nil, userError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs modify before submitting.")
-				}
-			}
-		}
-	}
-	changesetClient := corev1.NewChangesetServiceClient(conn)
-	res := &corev1.SubmitStackResponse{StackId: state.ActiveStackID, Status: "submitted"}
-	blocked := false
-	for _, item := range pathEntries {
-		if item.State == "needs_restack" {
-			blocked = true
-			res.Results = append(res.Results, &corev1.SubmitStackEntryResult{
-				ChangesetId:   item.ChangesetId,
-				Status:        "blocked",
-				BlockedReason: "NeedsBaseUpdate",
-			})
-			continue
-		}
-		cs := item.Changeset
-		if cs == nil {
-			cs, err = changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: item.ChangesetId})
-			if err != nil {
-				return nil, err
-			}
-		}
-		if cs.Status == "submitted" {
-			res.Results = append(res.Results, &corev1.SubmitStackEntryResult{ChangesetId: cs.Id, Status: "submitted", CommitId: cs.CommitId})
-			continue
-		}
-		submitted, err := changesetClient.SubmitChangeset(callCtx, &corev1.SubmitChangesetRequest{ChangesetId: cs.Id, ExpectedCurrentPatchsetId: cs.CurrentPatchsetId})
-		if err != nil {
-			blocked = true
-			res.Results = append(res.Results, &corev1.SubmitStackEntryResult{ChangesetId: cs.Id, Status: "blocked", BlockedReason: cliSubmitBlockReason(err)})
-			continue
-		}
-		result := &corev1.SubmitStackEntryResult{
-			ChangesetId:      cs.Id,
-			Status:           submitted.Status,
-			CommitId:         submitted.CommitId,
-			PendingPublishId: submitted.PendingPublishId,
-		}
-		if watch && (submitted.Status == "pending_publish" || submitted.Status == "submitted") {
-			// Once it has landed, say so rather than what the submit first said.
-			if commitID, _, err := r.waitForChangesetPublished(ctx, conn, cfg, cs.Id, cs.Id, watchTimeout, false); err == nil && commitID != "" {
-				result.Status = "submitted"
-				result.CommitId = commitID
-				result.PendingPublishId = ""
-			}
-		}
-		res.Results = append(res.Results, result)
-	}
-	if blocked {
-		res.Status = "partial"
-	}
-	return res, nil
 }
 
 func (r Runner) writeSubmitDependencies(opts commandOptions, res *corev1.SubmitStackResponse) error {

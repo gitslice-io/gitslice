@@ -514,6 +514,9 @@ func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error 
 		if err := clearAbandonedPathIntentsTx(ctx, tx, changesetID, sliceID, authorSubjectID, title, description); err != nil {
 			return err
 		}
+		if err := refreshStackRootAndActiveTx(ctx, tx, stackID, ""); err != nil {
+			return err
+		}
 		return refreshClosedStackStatusTx(ctx, tx, stackID)
 	})
 }

@@ -103,7 +103,8 @@ func (s *ChangesetService) UpdateChangeset(ctx context.Context, req *corev1.Upda
 		if s.dispatcher != nil {
 			s.dispatcher.cancelOpenCheckRunsBeforePatchset(ctx, cs.Id, patchset.Id)
 		}
-		s.dispatchCIChecks(ctx, cs, slice, patchset, acceptedBundled)
+		reusedChecks := s.reuseIdenticalTreeChecks(ctx, cs, patchset, acceptedBundled)
+		s.dispatchCIChecks(ctx, cs, slice, patchset, acceptedBundled, reusedChecks)
 	}
 	if patchset.Author != "" && s.Auth != nil {
 		username, err := newSubjectDirectory(s.Auth).username(ctx, patchset.Author)

@@ -15,7 +15,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 type workspaceSyncOutput struct {
@@ -557,15 +556,7 @@ func (r Runner) runWorkspaceSyncWithDriver(
 		if err != nil {
 			return err
 		}
-		snapshotStack := activeStack
-		if landed {
-			// Landing rebased the closed tree onto the head it landed on, so
-			// its base no longer matches the workspace's. The workspace still
-			// holds the changesets' edits on its own base: compare with those.
-			snapshotStack = proto.Clone(activeStack).(*corev1.ChangesetStack)
-			snapshotStack.BaseCommitId = ""
-		}
-		activeSnapshot, err := r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, base, snapshotStack, state.CurrentChangesetID)
+		activeSnapshot, err := r.syncStackPreSnapshot(ctx, conn, cfg, ws, base, activeStack, state.CurrentChangesetID, landed)
 		if err != nil {
 			return err
 		}
@@ -716,8 +707,15 @@ func (r Runner) runWorkspaceSyncWithDriver(
 		conflictUpdate = &WorkspaceConflictState{}
 	}
 
-	if activeStack != nil && oldBaseCommitID != newBaseCommitID && len(plan.Conflicts) == 0 {
+	nextOpenStackID, stackNeedsAdvance := nextOpenStackChangesetForSync(activeStack, state.CurrentChangesetID)
+	if activeStack != nil && (oldBaseCommitID != newBaseCommitID || stackNeedsAdvance) && len(plan.Conflicts) == 0 {
 		stackClient := corev1.NewChangesetStackServiceClient(conn)
+		if err := promoteOpenChildrenOfSubmittedParents(callCtx, stackClient, activeStack); err != nil {
+			return err
+		}
+		if nextOpenStackID != "" && nextOpenStackID != state.CurrentChangesetID {
+			state.CurrentChangesetID = nextOpenStackID
+		}
 		restacked, err := stackClient.Restack(callCtx, &corev1.RestackRequest{
 			StackId:            state.ActiveStackID,
 			TargetBaseCommitId: newBaseCommitID,
@@ -746,6 +744,9 @@ func (r Runner) runWorkspaceSyncWithDriver(
 			if cs.Id == state.CurrentChangesetID {
 				state.CurrentPatchsetID = cs.CurrentPatchsetId
 			}
+		}
+		if output.Status == "up_to_date" && (len(output.RestackedChangesets) > 0 || stackNeedsAdvance) {
+			output.Status = "synced"
 		}
 		if firstConflict != nil && firstConflictPatchset != nil {
 			state.CurrentChangesetID = firstConflict.Id
@@ -994,7 +995,7 @@ func syncConflictsError(count int) error {
 	if count == 0 {
 		return nil
 	}
-	return userError("sync_conflicts", fmt.Sprintf("sync left %d path(s) with conflict markers", count), "Resolve the conflicts, then run gs modify.")
+	return userError("sync_conflicts", fmt.Sprintf("sync left %d path(s) with conflict markers", count), "Resolve the conflicts, then run gs modify (or gs restack --continue).")
 }
 
 func (r Runner) activeWorkspaceChangeset(ctx context.Context, client corev1.ChangesetServiceClient, state WorkspaceState) (*corev1.Changeset, error) {
