@@ -188,7 +188,7 @@ func (s *ChangesetStore) SetStackStatus(ctx context.Context, stackID, stackStatu
 		update changeset_stacks
 		set status = $2,
 		    updated_at = now()
-		where id = $1
+		where id = $1 and (status <> 'closed' or $2 = 'closed')
 	`, stackID, stackStatus)
 	if err != nil {
 		return err
@@ -198,7 +198,13 @@ func (s *ChangesetStore) SetStackStatus(ctx context.Context, stackID, stackStatu
 		return err
 	}
 	if affected == 0 {
-		return ErrNotFound
+		var exists bool
+		if err := s.db.QueryRowContext(ctx, `select exists(select 1 from changeset_stacks where id = $1)`, stackID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
+		}
 	}
 	return nil
 }
@@ -209,7 +215,7 @@ func (s *ChangesetStore) MoveStackEntry(ctx context.Context, req *corev1.MoveSta
 		if err != nil {
 			return err
 		}
-		if status == "submitted" || status == "pending_publish" {
+		if status != "draft" {
 			return ErrConflict
 		}
 		if err := reorderStackSiblingsTx(ctx, tx, req.StackId, entry.ParentChangesetID.String, entry.ChangesetID, req.SiblingOrder); err != nil {
@@ -232,7 +238,7 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 		if err != nil {
 			return err
 		}
-		if status == "submitted" || status == "pending_publish" {
+		if status != "draft" {
 			return ErrConflict
 		}
 		entries, err := stackEntriesForMutationTx(ctx, tx, req.StackId)
@@ -267,18 +273,22 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 			if stackEntryHasAncestor(entries, newParentID, entry.ChangesetID) {
 				return ErrConflict
 			}
+			var parentStatus string
 			var parentCurrentPatchsetID sql.NullString
 			err := tx.QueryRowContext(ctx, `
-				select current_patchset_id
+				select status, current_patchset_id
 				from changesets
 				where id = $1
 				for update
-			`, newParentID).Scan(&parentCurrentPatchsetID)
+			`, newParentID).Scan(&parentStatus, &parentCurrentPatchsetID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
 			if err != nil {
 				return err
+			}
+			if parentStatus == "abandoned" {
+				return ErrConflict
 			}
 			if newParentPatchsetID == "" {
 				newParentPatchsetID = parentCurrentPatchsetID.String
@@ -398,7 +408,7 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 			if err != nil {
 				return "", err
 			}
-			if status == "submitted" || status == "pending_publish" {
+			if status != "draft" {
 				return "", ErrConflict
 			}
 			if id == changesetID {
@@ -490,6 +500,9 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 			return "", err
 		}
 		if err := recomputeStackDisplayTx(ctx, tx, sourceID); err != nil {
+			return "", err
+		}
+		if err := refreshClosedStackStatusTx(ctx, tx, sourceID); err != nil {
 			return "", err
 		}
 		if err := recomputeStackDisplayTx(ctx, tx, detachedID); err != nil {

@@ -16,6 +16,8 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 	if req == nil {
 		return
 	}
+	d.activeCheckHandlers.Add(1)
+	defer d.activeCheckHandlers.Add(-1)
 	baseCtx := d.checkBaseContext()
 	serverAddr, err := ResolveRunChecksServerAddr(d.Host.ServerAddr, req.GetServerAddr())
 	if err != nil {

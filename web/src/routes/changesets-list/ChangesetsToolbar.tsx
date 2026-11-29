@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { SliceNotice } from "../../components/slices/SlicePageParts";
 import { Input } from "../../components/ui/Input";
@@ -20,15 +20,17 @@ export function ChangesetsToolbar({
   typed: string;
 }) {
   const [text, setText] = useState(typed);
+  const onSearchRef = useRef(onSearch);
+  onSearchRef.current = onSearch;
   // The address changed by other means (back, a link): show it.
   useEffect(() => setText(typed), [typed]);
   useEffect(() => {
     if (text === typed) {
       return;
     }
-    const timer = window.setTimeout(() => onSearch(text), 300);
+    const timer = window.setTimeout(() => onSearchRef.current(text), 300);
     return () => window.clearTimeout(timer);
-    // onSearch is a new function each render; only typing should restart this.
+    // Only typing should restart the debounce timer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text]);
 

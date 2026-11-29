@@ -375,6 +375,7 @@ export function SliceDetailPage() {
                 includedPaths={includedPaths}
                 isLatestLoading={latestQuery.isPending}
                 isSelectedDirectory={isDirectory}
+                key={sliceRouteKey}
                 onCollapse={() => setTreeChoice(false)}
                 onSelectPath={selectPath}
                 selectedPath={selectedPath}

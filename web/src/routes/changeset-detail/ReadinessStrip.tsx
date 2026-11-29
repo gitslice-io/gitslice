@@ -42,7 +42,7 @@ export function summarizeChecksAndTriggers(
   }).length;
   const failedTriggers = primaryTriggers.filter(({ trigger }) => {
     const s = (trigger.status ?? "").toLowerCase();
-    return s === "failed" || s === "errored" || s === "canceled";
+    return s === "failed" || s === "errored" || s === "timed_out" || s === "canceled";
   }).length;
   const runningChecks = checkRuns.filter((run) => !isTerminalCheckStatus(run.status)).length;
   const runningTriggers = primaryTriggers.filter(

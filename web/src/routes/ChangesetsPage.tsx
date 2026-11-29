@@ -72,8 +72,8 @@ export function ChangesetsPage() {
     void navigate({
       replace,
       search: (prev) => {
-        const status = next.status ?? tab;
-        const q = next.q ?? typed;
+        const status = next.status ?? parseStatusTab(prev.status);
+        const q = next.q ?? (prev.q ?? "");
         return {
           ...prev,
           // Open and no text are the defaults, and keep the address clean.

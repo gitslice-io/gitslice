@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { useApi } from "../../api/useApi";
 import { canAdmin, type Membership } from "../../lib/accounts";
@@ -41,6 +41,12 @@ export function AccountPeople({
   const [username, setUsername] = useState("");
   const [role, setRole] = useState<string>("writer");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    setUsername("");
+    setRole("writer");
+    setError("");
+  }, [account]);
 
   const membersQuery = useQuery({
     queryKey: accountMembersKey(account),

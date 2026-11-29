@@ -114,6 +114,7 @@ type backend struct {
 	agentDaemonOwner map[string]string          // daemon id -> the subject that registered it
 	daemonExposures  map[string]map[string]bool // daemon id -> ids of the slices it is exposed to
 	agentConvs       map[string]*corev1.Conversation
+	agentConvSubject map[string]string
 	agentEvents      map[string][]*corev1.ConversationEvent
 	agentConvNextSeq map[string]int64
 

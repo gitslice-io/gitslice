@@ -241,6 +241,10 @@ func (s *AgentStore) CreateConversation(ctx context.Context, in storage.Conversa
 		UpdatedAt:       now,
 	}
 	s.b.agentConvs[id] = c
+	if s.b.agentConvSubject == nil {
+		s.b.agentConvSubject = map[string]string{}
+	}
+	s.b.agentConvSubject[id] = strings.TrimSpace(in.SubjectID)
 	s.b.agentConvNextSeq[id] = 1
 	return cloneConversation(c), nil
 }
@@ -264,6 +268,9 @@ func (s *AgentStore) ListConversations(ctx context.Context, filter storage.Conve
 			continue
 		}
 		if filter.DaemonID != "" && c.DaemonId != filter.DaemonID {
+			continue
+		}
+		if filter.SubjectID != "" && s.b.agentConvSubject[c.Id] != filter.SubjectID {
 			continue
 		}
 		out = append(out, cloneConversation(c))

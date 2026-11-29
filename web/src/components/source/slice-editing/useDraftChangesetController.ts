@@ -183,6 +183,9 @@ export function useDraftChangesetController({
 
   const sliceAccount = sliceRef?.account ?? "";
   const sliceName = sliceRef?.slice ?? "";
+  const commitIdRef = useRef(commitId);
+  commitIdRef.current = commitId;
+  const hasCommitId = Boolean(commitId);
 
   const syncChangesetCache = useCallback(
     (changesetId: string, fullChangeset?: Changeset) => {
@@ -209,7 +212,7 @@ export function useDraftChangesetController({
     sessionRef.current.generation = generation;
 
     const canAdopt = Boolean(
-      commitId && sliceAccount && sliceName && authorUsername
+      hasCommitId && sliceAccount && sliceName && authorUsername
     );
     dispatch({ type: "reset", saveStatus: canAdopt ? "adopting" : "idle" });
 
@@ -278,11 +281,15 @@ export function useDraftChangesetController({
     return () => {
       cancelled = true;
     };
-  }, [api, authorUsername, commitId, dispatch, queryClient, sliceAccount, sliceName]);
+  }, [api, authorUsername, dispatch, hasCommitId, queryClient, sliceAccount, sliceName]);
 
   const persistEdits = useCallback(
     async (nextEdits: PendingEdit[], generation: number) => {
-      if (!commitId) {
+      if (sessionRef.current.generation !== generation) {
+        return;
+      }
+      const baseCommitId = commitIdRef.current;
+      if (!baseCommitId) {
         throw new Error("Latest global state did not return a commit id.");
       }
       if (!sliceAccount || !sliceName) {
@@ -303,7 +310,7 @@ export function useDraftChangesetController({
 
         const created = await api.createChangeset({
           authoringSlice: targetSlice,
-          baseCommitId: commitId,
+          baseCommitId,
           title: defaultTitle,
           description: ""
         });
@@ -325,11 +332,17 @@ export function useDraftChangesetController({
         syncChangesetCache(draftId, created);
       }
 
+      if (sessionRef.current.generation !== generation) {
+        return;
+      }
       const fileEdits = await preparePendingFileEdits(api, nextEdits, targetSlice);
+      if (sessionRef.current.generation !== generation) {
+        return;
+      }
       const patchset = await api.updateChangeset({
         changesetId: draftId,
         expectedCurrentPatchsetId: draftPatchsetId,
-        baseCommitId: commitId,
+        baseCommitId,
         fileEdits
       });
 
@@ -343,7 +356,7 @@ export function useDraftChangesetController({
       dispatch({ type: "patchsetSaved", currentPatchsetId: patchset.id });
       syncChangesetCache(draftId);
     },
-    [api, commitId, defaultTitle, dispatch, sliceAccount, sliceName, syncChangesetCache]
+    [api, defaultTitle, dispatch, sliceAccount, sliceName, syncChangesetCache]
   );
 
   const enqueueFlush = useCallback(
@@ -408,9 +421,12 @@ export function useDraftChangesetController({
   );
 
   const submitDraft = useCallback(async () => {
+    const generation = sessionRef.current.generation;
     dispatch({ type: "actionStatus", actionStatus: "submitting" });
-    try {
-      await sessionRef.current.tail;
+    const run = sessionRef.current.tail.then(async () => {
+      if (sessionRef.current.generation !== generation) {
+        return "";
+      }
       const latest = sessionRef.current.state;
       if (latest.errorMessage) {
         throw new Error("Save failed. Retry the draft before submitting.");
@@ -428,18 +444,34 @@ export function useDraftChangesetController({
         expectedCurrentPatchsetId: latest.currentPatchsetId
       });
 
+      if (sessionRef.current.generation !== generation) {
+        syncChangesetCache(id);
+        return id;
+      }
       dispatch({ type: "reset", saveStatus: "idle" });
       syncChangesetCache(id);
       return id;
+    });
+    sessionRef.current.tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    try {
+      return await run;
     } finally {
-      dispatch({ type: "actionStatus", actionStatus: "idle" });
+      if (sessionRef.current.generation === generation) {
+        dispatch({ type: "actionStatus", actionStatus: "idle" });
+      }
     }
   }, [api, dispatch, syncChangesetCache]);
 
   const discardDraft = useCallback(async () => {
+    const generation = sessionRef.current.generation;
     dispatch({ type: "actionStatus", actionStatus: "discarding" });
-    try {
-      await sessionRef.current.tail;
+    const run = sessionRef.current.tail.then(async () => {
+      if (sessionRef.current.generation !== generation) {
+        return;
+      }
       const id = sessionRef.current.state.changesetId;
       if (id) {
         await api.abandonChangeset({
@@ -447,12 +479,27 @@ export function useDraftChangesetController({
           reason: "discarded from web"
         });
       }
+      if (sessionRef.current.generation !== generation) {
+        if (id) {
+          syncChangesetCache(id);
+        }
+        return;
+      }
       dispatch({ type: "reset", saveStatus: "idle" });
       if (id) {
         syncChangesetCache(id);
       }
+    });
+    sessionRef.current.tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    try {
+      await run;
     } finally {
-      dispatch({ type: "actionStatus", actionStatus: "idle" });
+      if (sessionRef.current.generation === generation) {
+        dispatch({ type: "actionStatus", actionStatus: "idle" });
+      }
     }
   }, [api, dispatch, syncChangesetCache]);
 

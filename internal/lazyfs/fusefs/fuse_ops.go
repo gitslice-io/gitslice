@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"syscall"
 
 	gofs "github.com/hanwen/go-fuse/v2/fs"
@@ -44,7 +45,7 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 	if err != nil {
 		return nil, nil, 0, errno(err)
 	}
-	fh, fuseFlags, e := n.openLocal(attr.LocalPath, flags)
+	fh, fuseFlags, e := n.openLocalWithAttr(attr.LocalPath, flags, attr.Mode, inodeFor(p))
 	if e != 0 {
 		return nil, nil, 0, e
 	}
@@ -160,7 +161,7 @@ func (n *node) Setattr(ctx context.Context, fh gofs.FileHandle, in *fuse.SetAttr
 		if e := n.writable(); e != 0 {
 			return e
 		}
-		if h, ok := fh.(*handle); ok && h.local {
+		if h, ok := fh.(*handle); ok && h.local && h.file != nil {
 			if err := h.file.Truncate(int64(size)); err != nil {
 				return gofs.ToErrno(err)
 			}
@@ -172,8 +173,15 @@ func (n *node) Setattr(ctx context.Context, fh gofs.FileHandle, in *fuse.SetAttr
 		if e := n.writable(); e != 0 {
 			return e
 		}
-		if err := n.m.layer.Chmod(n.fullPath(), mode); err != nil {
-			return errno(err)
+		if h, ok := fh.(*handle); ok && h.file != nil && !n.IsRoot() && n.Path(nil) == "" {
+			h.mode.Store(createMode(mode))
+		} else {
+			if err := n.m.layer.Chmod(n.fullPath(), mode); err != nil {
+				return errno(err)
+			}
+			if h, ok := fh.(*handle); ok {
+				h.mode.Store(createMode(mode))
+			}
 		}
 	}
 	// Owners and times are not part of the native model: accepted, not kept
@@ -184,6 +192,14 @@ func (n *node) Setattr(ctx context.Context, fh gofs.FileHandle, in *fuse.SetAttr
 type handle struct {
 	file  *os.File
 	local bool // a local layer file, which may be written
+	mode  atomic.Uint32
+	ino   uint64
+}
+
+func newHandle(file *os.File, local bool, mode uint32, ino uint64) *handle {
+	h := &handle{file: file, local: local, ino: ino}
+	h.mode.Store(mode)
+	return h
 }
 
 var (

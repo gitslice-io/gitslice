@@ -190,7 +190,7 @@ func TestSyncMergesUpstreamChangesToTheSameFile(t *testing.T) {
 		t.Fatalf("sync should name the conflict and fail:\n%s\n%s", out, errOut)
 	}
 	assertWorkspaceFile(t, conflicted, file, lines("ONE", "two", "three", "<<<<<<< changeset", "mine", "=======", "theirs", ">>>>>>> upstream", "five", "six", "SEVEN"))
-	if out, err := runCLIResult(home, conflicted, "submit"); err == nil || !strings.Contains(err.Error(), "unresolved patchset conflicts") {
+	if out, err := runCLIResult(home, conflicted, "submit"); err == nil || (!strings.Contains(err.Error(), "unresolved sync conflicts") && !strings.Contains(err.Error(), "unresolved patchset conflicts")) {
 		t.Fatalf("submitting unresolved conflicts: %v\n%s", err, out)
 	}
 	writeWorkspaceFile(t, conflicted, file, lines("ONE", "two", "three", "both", "five", "six", "SEVEN"))

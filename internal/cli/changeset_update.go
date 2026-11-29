@@ -55,6 +55,11 @@ func (r Runner) runChangesetUpdate(ctx context.Context, opts commandOptions) err
 	label := firstNonEmpty(model.ShortChangesetID(state.CurrentChangesetID), state.CurrentChangesetID)
 	webURL := webResourceURL("/cs/" + label)
 	if previousPatchsetID != "" && patchset.Id == previousPatchsetID {
+		if clearConflicts {
+			if err := r.clearWorkspaceConflictState(); err != nil {
+				return err
+			}
+		}
 		if opts.JSONOutput() {
 			return r.writeJSONOutput(opts, changesetOutput{
 				ChangesetID:    state.CurrentChangesetID,
@@ -107,6 +112,21 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 	if state.CurrentChangesetID == "" {
 		return userError("no_current_changeset", "no current changeset in workspace", "Run gs create first.")
 	}
+	conflictState, hasConflicts, err := r.readWorkspaceConflictState()
+	if err != nil {
+		return err
+	}
+	clearConflicts := false
+	if hasConflicts && conflictState.ChangesetID == state.CurrentChangesetID {
+		unresolved, err := r.unresolvedWorkspaceConflictPaths(ws, conflictState)
+		if err != nil {
+			return err
+		}
+		if len(unresolved) > 0 {
+			return userError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflict markers, then run gs modify again.")
+		}
+		clearConflicts = true
+	}
 	conn, err := r.dialServer(ctx, cfg.ServerAddr)
 	if err != nil {
 		return err
@@ -155,19 +175,24 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 	if err != nil {
 		return err
 	}
-	if title := strings.TrimSpace(message); title != "" {
-		// --message retitles the changeset, as gs cs edit --title does, once
-		// the new patchset is in.
-		if _, err := changesetClient.UpdateChangesetInfo(callCtx, &corev1.UpdateChangesetInfoRequest{ChangesetId: cs.Id, Title: &title}); err != nil {
-			return err
-		}
-	}
 	state.CurrentPatchsetID = patchset.Id
 	if cs.StackId != "" {
 		state.ActiveStackID = cs.StackId
 	}
 	if err := r.writeWorkspaceState(state); err != nil {
 		return err
+	}
+	if clearConflicts {
+		if err := r.clearWorkspaceConflictState(); err != nil {
+			return err
+		}
+	}
+	if title := strings.TrimSpace(message); title != "" {
+		// --message retitles the changeset, as gs cs edit --title does, once
+		// the new patchset is in.
+		if _, err := changesetClient.UpdateChangesetInfo(callCtx, &corev1.UpdateChangesetInfoRequest{ChangesetId: cs.Id, Title: &title}); err != nil {
+			return err
+		}
 	}
 	restacked := []string{}
 	if cs.StackId != "" && !noRestack {

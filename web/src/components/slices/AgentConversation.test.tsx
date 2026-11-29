@@ -15,9 +15,9 @@ import type { ConversationEvent } from "../../api/types";
 import type { ApiClient } from "../../api/useApi";
 import { AgentConversation } from "./AgentConversation";
 
-type MutationOptions<TData> = {
-  mutationFn: () => Promise<TData> | TData;
-  onSuccess?: (data: TData) => void;
+type MutationOptions<TData, TVariables = void> = {
+  mutationFn: (variables: TVariables) => Promise<TData> | TData;
+  onSuccess?: (data: TData, variables: TVariables) => void;
 };
 
 const queryClientMock = vi.hoisted(() => ({
@@ -61,11 +61,11 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 vi.mock("@tanstack/react-query", () => ({
-  useMutation: <TData,>(options: MutationOptions<TData>) => ({
+  useMutation: <TData, TVariables = void>(options: MutationOptions<TData, TVariables>) => ({
     isPending: false,
-    mutate: vi.fn(async () => {
-      const data = await options.mutationFn();
-      options.onSuccess?.(data);
+    mutate: vi.fn(async (variables: TVariables) => {
+      const data = await options.mutationFn(variables);
+      options.onSuccess?.(data, variables);
     })
   }),
   // The real queryOptions only types its argument.

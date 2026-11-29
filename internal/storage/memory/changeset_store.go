@@ -231,8 +231,21 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 	}
 	next.ResultTreeId = resultTreeID
 	if current := currentPatchset(cs); current != nil && len(next.Conflicts) == 0 &&
-		current.ResultTreeId == next.ResultTreeId && current.BaseTreeId == next.BaseTreeId {
-		return clonePatchset(current), nil
+		len(current.Conflicts) == 0 && current.Kind != "conflict" &&
+		current.ResultTreeId == next.ResultTreeId && current.BaseTreeId == next.BaseTreeId &&
+		current.BaseKind == next.BaseKind && current.BasePatchsetId == next.BasePatchsetId &&
+		current.BaseCommitId == next.BaseCommitId {
+		needsRestack := false
+		if cs.StackId != "" {
+			if stack := s.b.stacks[cs.StackId]; stack != nil {
+				if entry := stackEntryByChangeset(stack, cs.Id); entry != nil && entry.State == "needs_restack" {
+					needsRestack = true
+				}
+			}
+		}
+		if !needsRestack {
+			return clonePatchset(current), nil
+		}
 	}
 	next.Id = s.b.nextIDLocked("ps")
 	next.ChangesetId = changesetID

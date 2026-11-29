@@ -10,6 +10,7 @@ import (
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
 
@@ -236,14 +237,34 @@ func (r Runner) runStackSubmit(ctx context.Context, opts commandOptions, request
 	if stackID == "" {
 		return userError("no_active_stack", "no active dependency tree in workspace", "Run gs create first or pass a dependent changeset id.")
 	}
+	subtreeRoot := strings.TrimSpace(subtree)
+	var conflictState WorkspaceConflictState
+	var hasConflicts bool
+	if target.HasWorkspace && stackID == state.ActiveStackID {
+		conflictState, hasConflicts, err = r.readWorkspaceConflictState()
+		if err != nil {
+			return err
+		}
+		if hasConflicts && (subtreeRoot == "" || conflictState.ChangesetID == "" || sameChangesetSelector(subtreeRoot, conflictState.ChangesetID)) {
+			return userError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs modify before submitting.")
+		}
+	}
 	conn, err := r.dialServer(ctx, cfg.ServerAddr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	res, err := corev1.NewChangesetStackServiceClient(conn).SubmitStack(authContext(ctx, cfg), &corev1.SubmitStackRequest{
+	stackClient := corev1.NewChangesetStackServiceClient(conn)
+	if hasConflicts && subtreeRoot != "" {
+		if conflictInSubtree, err := r.conflictInStackSubtree(authContext(ctx, cfg), stackClient, stackID, subtreeRoot, conflictState, state.CurrentChangesetID); err != nil {
+			return err
+		} else if conflictInSubtree {
+			return userError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs modify before submitting.")
+		}
+	}
+	res, err := stackClient.SubmitStack(authContext(ctx, cfg), &corev1.SubmitStackRequest{
 		StackId:                stackID,
-		SubtreeRootChangesetId: strings.TrimSpace(subtree),
+		SubtreeRootChangesetId: subtreeRoot,
 	})
 	if err != nil {
 		return err
@@ -264,7 +285,45 @@ func (r Runner) runStackSubmit(ctx context.Context, opts commandOptions, request
 	return nil
 }
 
+func (r Runner) conflictInStackSubtree(callCtx context.Context, stackClient corev1.ChangesetStackServiceClient, stackID, subtreeRoot string, conflictState WorkspaceConflictState, currentChangesetID string) (bool, error) {
+	stack, err := stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: stackID})
+	if err != nil {
+		if grpcstatus.Code(err) == codes.Unimplemented {
+			return conflictState.ChangesetID == currentChangesetID, nil
+		}
+		return false, err
+	}
+	rootEntry := stackEntryByChangesetSelector(stack, subtreeRoot)
+	if rootEntry == nil {
+		return false, nil
+	}
+	entriesByID := map[string]*corev1.ChangesetStackEntry{}
+	for _, item := range stack.Entries {
+		if item != nil {
+			entriesByID[item.ChangesetId] = item
+		}
+	}
+	cur := entriesByID[conflictState.ChangesetID]
+	for cur != nil {
+		if cur.ChangesetId == rootEntry.ChangesetId {
+			return true, nil
+		}
+		if cur.ParentChangesetId == "" {
+			break
+		}
+		cur = entriesByID[cur.ParentChangesetId]
+	}
+	return false, nil
+}
+
 func (r Runner) runStackSubmitActivePath(ctx context.Context, opts commandOptions, cfg UserConfig, state WorkspaceState, watch bool, watchTimeout time.Duration) error {
+	conflictState, hasConflicts, err := r.readWorkspaceConflictState()
+	if err != nil {
+		return err
+	}
+	if hasConflicts && (conflictState.ChangesetID == "" || conflictState.ChangesetID == state.CurrentChangesetID) && (conflictState.PatchsetID == "" || state.CurrentPatchsetID == "" || conflictState.PatchsetID == state.CurrentPatchsetID) {
+		return userError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs modify before submitting.")
+	}
 	conn, err := r.dialServer(ctx, cfg.ServerAddr)
 	if err != nil {
 		return err
@@ -320,6 +379,26 @@ func (r Runner) submitActivePath(ctx context.Context, conn *grpc.ClientConn, cfg
 	}
 	for i, j := 0, len(pathEntries)-1; i < j; i, j = i+1, j-1 {
 		pathEntries[i], pathEntries[j] = pathEntries[j], pathEntries[i]
+	}
+	if conflictState, hasConflicts, err := r.readWorkspaceConflictState(); err != nil {
+		if !isUserErrorCode(err, "not_in_workspace") {
+			return nil, err
+		}
+	} else if hasConflicts {
+		for _, item := range pathEntries {
+			if conflictState.ChangesetID == "" || conflictState.ChangesetID == item.ChangesetId {
+				expectedPS := ""
+				if item.Changeset != nil {
+					expectedPS = item.Changeset.CurrentPatchsetId
+				}
+				if item.ChangesetId == state.CurrentChangesetID && state.CurrentPatchsetID != "" {
+					expectedPS = state.CurrentPatchsetID
+				}
+				if conflictState.PatchsetID == "" || expectedPS == "" || conflictState.PatchsetID == expectedPS {
+					return nil, userError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs modify before submitting.")
+				}
+			}
+		}
 	}
 	changesetClient := corev1.NewChangesetServiceClient(conn)
 	res := &corev1.SubmitStackResponse{StackId: state.ActiveStackID, Status: "submitted"}

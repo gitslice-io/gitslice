@@ -91,6 +91,9 @@ export function AccountPage() {
   const canEditProfile =
     membership?.kind === "personal" || (membership?.kind === "organization" && canAdmin(membership));
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    setEditing(false);
+  }, [account]);
 
   const tabs: Array<{ id: AccountTab; label: string }> = [];
   if (membership) {
@@ -297,8 +300,13 @@ export function AccountPage() {
             profile={profile}
           />
 
-          {editing && profile ? (
-            <ProfileEditor account={account} onDone={() => setEditing(false)} profile={profile} />
+          {editing && canEditProfile && profile ? (
+            <ProfileEditor
+              account={account}
+              key={account}
+              onDone={() => setEditing(false)}
+              profile={profile}
+            />
           ) : profile?.description || profile?.website ? (
             <div className="mt-4 max-w-3xl space-y-1 text-sm leading-6 text-slate-700 dark:text-zinc-300">
               {profile.description ? <p className="whitespace-pre-line">{profile.description}</p> : null}
@@ -363,7 +371,7 @@ export function AccountPage() {
                   </div>
                 ) : null}
                 {resolvedTab === "people" && membership && kind === "organization" ? (
-                  <AccountPeople account={account} className="" membership={membership} />
+                  <AccountPeople account={account} className="" key={account} membership={membership} />
                 ) : null}
               </div>
             </>

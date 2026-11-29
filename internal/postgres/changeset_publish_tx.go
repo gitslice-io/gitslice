@@ -159,8 +159,25 @@ func markPendingFailedTx(ctx context.Context, tx *sql.Tx, rows []failedPendingUp
 	b.WriteString(`
 		) as failed(id, error)
 		where pending.id = failed.id and pending.status = 'publishing'`)
-	_, err := tx.ExecContext(ctx, b.String(), args...)
-	return err
+	if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if !row.RevertToDraft || row.ChangesetID == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			update changesets
+			set status = 'draft',
+			    submit_blocked_reason = $2,
+			    submit_blocked_code = $3,
+			    updated_at = now()
+			where id = $1 and status = 'pending_publish'
+		`, row.ChangesetID, row.Error, string(storage.SubmitBlockCodeStalePathBase)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func reconcileFailedPathHeadsTx(ctx context.Context, tx *sql.Tx, rows []failedPathHeadReconcile) error {

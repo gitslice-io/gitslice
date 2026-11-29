@@ -221,20 +221,27 @@ func registrationTokenHashFor(token string) (sql.NullString, error) {
 	return sql.NullString{String: tokenHash(token), Valid: true}, nil
 }
 
+const agentRegistrationResumeWindow = time.Hour
+
 // resumeAgentRegistrationTx finishes a retried RegisterAgent. If a
 // registration exists for the token it must match the username and owner
-// email; the agent's never-used keys (e.g. one whose response was lost) are
-// revoked and a fresh key is issued. It returns nil when there is nothing to
-// resume.
+// email and still be unclaimed within the retry window with no used keys
+// explicitly revoked; the agent's never-used keys (e.g. one whose response was
+// lost) are revoked and a fresh key is issued. It returns nil when there is
+// nothing to resume.
 func (s *AuthStore) resumeAgentRegistrationTx(ctx context.Context, tx *sql.Tx, tokenHashValue, username, ownerEmail, keyID, hashedKey string) (*storage.RegisteredAgent, error) {
-	var subjectID, account, existingEmail string
+	var (
+		subjectID, account, existingEmail string
+		claimedAt                         sql.NullTime
+		createdAt                         time.Time
+	)
 	err := tx.QueryRowContext(ctx, `
-		select r.subject_id, a.slug, r.owner_email
+		select r.subject_id, a.slug, r.owner_email, r.claimed_at, r.created_at
 		from agent_registrations r
 		join accounts a on a.id = r.account_id
 		where r.registration_token_hash = $1
 		for update of r
-	`, tokenHashValue).Scan(&subjectID, &account, &existingEmail)
+	`, tokenHashValue).Scan(&subjectID, &account, &existingEmail, &claimedAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -244,12 +251,40 @@ func (s *AuthStore) resumeAgentRegistrationTx(ctx context.Context, tx *sql.Tx, t
 	if account != username || existingEmail != ownerEmail {
 		return nil, fmt.Errorf("%w: registration token was already used for a different agent", ErrConflict)
 	}
+	if claimedAt.Valid {
+		return nil, fmt.Errorf("%w: agent registration has already been claimed", ErrConflict)
+	}
+	if time.Since(createdAt) > agentRegistrationResumeWindow {
+		return nil, fmt.Errorf("%w: registration token has expired", ErrConflict)
+	}
+	var revokedUsed int
+	if err := tx.QueryRowContext(ctx, `
+		select count(*)
+		from api_keys
+		where subject_id = $1 and revoked_at is not null and last_used_at is not null
+	`, subjectID).Scan(&revokedUsed); err != nil {
+		return nil, err
+	}
+	if revokedUsed > 0 {
+		return nil, fmt.Errorf("%w: registration cannot be resumed after key revocation", ErrConflict)
+	}
 	if _, err := tx.ExecContext(ctx, `
 		update api_keys
 		set revoked_at = now()
 		where subject_id = $1 and last_used_at is null and revoked_at is null
 	`, subjectID); err != nil {
 		return nil, err
+	}
+	var activeKeys int
+	if err := tx.QueryRowContext(ctx, `
+		select count(*)
+		from api_keys
+		where subject_id = $1 and revoked_at is null and (expires_at is null or expires_at > now())
+	`, subjectID).Scan(&activeKeys); err != nil {
+		return nil, err
+	}
+	if activeKeys >= storage.MaxActiveAPIKeys {
+		return nil, fmt.Errorf("%w: maximum active API keys reached", ErrConflict)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		insert into api_keys(id, subject_id, name, token_hash, created_at)
@@ -387,7 +422,7 @@ func (s *AuthStore) AcceptClaim(ctx context.Context, subjectID, agentSubjectID s
 		}
 		if _, err := tx.ExecContext(ctx, `
 			update agent_registrations
-			set claimed_at = now(), claimed_by_subject_id = $2
+			set claimed_at = now(), claimed_by_subject_id = $2, registration_token_hash = null
 			where subject_id = $1
 		`, agentSubjectID, subjectID); err != nil {
 			return "", err

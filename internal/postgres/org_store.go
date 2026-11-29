@@ -143,6 +143,9 @@ func (s *AuthStore) SetAccountMemberRole(ctx context.Context, accountSlug, subje
 		`, accountID, subjectID, role); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `delete from account_invitations where account_id = $1 and subject_id = $2`, accountID, subjectID); err != nil {
+			return err
+		}
 		return requireAnOwnerTx(ctx, tx, accountID, accountSlug)
 	})
 }
@@ -161,6 +164,9 @@ func (s *AuthStore) RemoveAccountMember(ctx context.Context, accountSlug, subjec
 			return err
 		} else if affected == 0 {
 			return fmt.Errorf("%w: subject is not a member of %q", ErrNotFound, accountSlug)
+		}
+		if _, err := tx.ExecContext(ctx, `delete from account_invitations where account_id = $1 and subject_id = $2`, accountID, subjectID); err != nil {
+			return err
 		}
 		return requireAnOwnerTx(ctx, tx, accountID, accountSlug)
 	})
@@ -333,6 +339,9 @@ func (s *AuthStore) AcceptAccountInvitation(ctx context.Context, accountSlug, su
 			insert into account_memberships(account_id, subject_id, role, created_at)
 			values ($1, $2, $3, now())
 		`, accountID, subjectID, role); err != nil {
+			return "", err
+		}
+		if err := requireAnOwnerTx(ctx, tx, accountID, accountSlug); err != nil {
 			return "", err
 		}
 		return role, nil

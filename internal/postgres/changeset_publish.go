@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -79,9 +80,10 @@ type pendingPublishClaim struct {
 }
 
 type failedPendingUpdate struct {
-	PendingID   string
-	ChangesetID string
-	Error       string
+	PendingID     string
+	ChangesetID   string
+	Error         string
+	RevertToDraft bool
 }
 
 type failedPathHeadReconcile struct {
@@ -135,8 +137,11 @@ func (s *ChangesetStore) PublishPending(ctx context.Context, limit int) (publish
 		s.releasePendingPublishClaims(ctx, claim)
 		return 0, err
 	}
-	if err := s.finalizePendingPublishBatch(ctx, claim, build); err != nil {
-		s.releasePendingPublishClaims(ctx, claim)
+	resetCommitted, err := s.finalizePendingPublishBatch(ctx, claim, build)
+	if err != nil {
+		if !resetCommitted {
+			s.releasePendingPublishClaims(ctx, claim)
+		}
 		return 0, err
 	}
 	for _, latency := range build.PublishLatencies {
@@ -313,6 +318,15 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 			return nil, err
 		}
 		treeEdits, err := treeEditsFromPatchset(ctx, s.db, patchset.FileEdits)
+		if errors.Is(err, ErrNotFound) {
+			build.FailedPending = append(build.FailedPending, failedPendingUpdate{
+				PendingID:     row.ID,
+				ChangesetID:   row.ChangesetID,
+				Error:         fmt.Sprintf("publish failed: missing blob for patchset (%v)", err),
+				RevertToDraft: true,
+			})
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -320,11 +334,37 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 		editSets = append(editSets, treeEdits)
 	}
 	roots, err := s.trees.ApplyEditChain(ctx, claim.RootTreeID, editSets)
-	if errors.Is(err, treestore.ErrNotFound) {
-		return nil, ErrConflict
-	}
 	if err != nil {
-		return nil, err
+		if !isDeterministicPublishTreeError(err) {
+			return nil, err
+		}
+		// Isolate deterministic tree conflicts (e.g., concurrent file-vs-dir
+		// ancestor creation or directory delete vs child rename) so one
+		// poisoned changeset reverts cleanly to draft instead of wedging the
+		// ref's publish queue forever.
+		filtered := make([]publishableEntry, 0, len(publishable))
+		filteredRoots := make([]string, 0, len(publishable))
+		curTreeID := claim.RootTreeID
+		for _, entry := range publishable {
+			singleRoots, singleErr := s.trees.ApplyEditChain(ctx, curTreeID, [][]treestore.FileEdit{entry.treeEdits})
+			if singleErr != nil {
+				if isDeterministicPublishTreeError(singleErr) {
+					build.FailedPending = append(build.FailedPending, failedPendingUpdate{
+						PendingID:     entry.row.ID,
+						ChangesetID:   entry.row.ChangesetID,
+						Error:         fmt.Sprintf("publish conflict: %v", singleErr),
+						RevertToDraft: true,
+					})
+					continue
+				}
+				return nil, singleErr
+			}
+			curTreeID = singleRoots[0]
+			filtered = append(filtered, entry)
+			filteredRoots = append(filteredRoots, curTreeID)
+		}
+		publishable = filtered
+		roots = filteredRoots
 	}
 	for i, entry := range publishable {
 		row := entry.row
@@ -455,10 +495,23 @@ func (s *ChangesetStore) buildFailedPathHeadReconciles(ctx context.Context, root
 	return out, nil
 }
 
-func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim *pendingPublishClaim, build *pendingPublishBuild) error {
+func isDeterministicPublishTreeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, treestore.ErrNotFound) || errors.Is(err, ErrConflict) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "is not a directory") ||
+		strings.Contains(msg, "not a directory") ||
+		strings.Contains(msg, "is a directory")
+}
+
+func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim *pendingPublishClaim, build *pendingPublishBuild) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	claimedIDs := make([]string, 0, len(claim.Rows))
@@ -467,12 +520,12 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 	}
 	if len(build.PendingUpdates) == 0 && len(build.FailedPending) == 0 {
 		if err := resetPendingPublishClaimsTx(ctx, tx, claimedIDs); err != nil {
-			return err
+			return false, err
 		}
 		if err := tx.Commit(); err != nil {
-			return err
+			return false, err
 		}
-		return nil
+		return true, nil
 	}
 	// FOR NO KEY UPDATE, not FOR UPDATE: the publisher only moves commit_id, and
 	// a full FOR UPDATE also blocks the FOR KEY SHARE that every pending_publish
@@ -488,76 +541,77 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 		for no key update
 	`, claim.TargetRef).Scan(&lockedCommitID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return false, ErrNotFound
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if lockedCommitID != claim.OriginalCommitID {
 		if err := resetPendingPublishClaimsTx(ctx, tx, claimedIDs); err != nil {
-			return err
+			return false, err
 		}
 		if err := tx.Commit(); err != nil {
-			return err
+			return false, err
 		}
 		storage.RecordRefCASFailure()
-		return ErrConflict
+		return true, ErrConflict
 	}
 	if len(build.PendingUpdates) == 0 {
 		if err := reconcileFailedPathHeadsTx(ctx, tx, build.FailedPathHeads); err != nil {
-			return err
+			return false, err
 		}
 		if err := markPendingFailedTx(ctx, tx, build.FailedPending); err != nil {
-			return err
+			return false, err
 		}
 		if err := resetPendingPublishClaimsTx(ctx, tx, build.SkippedPendingIDs); err != nil {
-			return err
+			return false, err
 		}
-		return tx.Commit()
+		return false, tx.Commit()
 	}
 	if err := lockPendingPublishChangesetsTx(ctx, tx, build.ChangesetUpdates); err != nil {
 		if errors.Is(err, ErrConflict) {
 			if resetErr := resetPendingPublishClaimsTx(ctx, tx, claimedIDs); resetErr != nil {
-				return resetErr
+				return false, resetErr
 			}
 			if commitErr := tx.Commit(); commitErr != nil {
-				return commitErr
+				return false, commitErr
 			}
+			return true, err
 		}
-		return err
+		return false, err
 	}
 	if err := insertPublishedCommitsTx(ctx, tx, build.CommitInserts); err != nil {
-		return err
+		return false, err
 	}
 	if err := applyPublishPathHeadMutationsTx(ctx, tx, build.PathHeadMutations); err != nil {
-		return err
+		return false, err
 	}
 	if err := reconcileFailedPathHeadsTx(ctx, tx, build.FailedPathHeads); err != nil {
-		return err
+		return false, err
 	}
 	if err := markPendingPublishedTx(ctx, tx, build.PendingUpdates); err != nil {
-		return err
+		return false, err
 	}
 	if err := markPendingFailedTx(ctx, tx, build.FailedPending); err != nil {
-		return err
+		return false, err
 	}
 	if err := resetPendingPublishClaimsTx(ctx, tx, build.SkippedPendingIDs); err != nil {
-		return err
+		return false, err
 	}
 	if err := markChangesetsSubmittedTx(ctx, tx, build.ChangesetUpdates); err != nil {
-		return err
+		return false, err
 	}
 	if err := clearSubmittedPathIntentsTx(ctx, tx, build.ChangesetUpdates); err != nil {
-		return err
+		return false, err
 	}
 	if err := refreshClosedStackStatusesForSubmittedTx(ctx, tx, build.ChangesetUpdates); err != nil {
-		return err
+		return false, err
 	}
 	if err := insertCommitPublishedOutboxTx(ctx, tx, build.OutboxPayloads); err != nil {
-		return err
+		return false, err
 	}
 	if err := insertSubmittedEventsTx(ctx, tx, build); err != nil {
-		return err
+		return false, err
 	}
 	res, err := tx.ExecContext(ctx, `
 		update refs
@@ -565,20 +619,20 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 		where name = $3 and commit_id = $4
 	`, build.CurrentCommitID, build.UpdatedBy, claim.TargetRef, claim.OriginalCommitID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if affected == 0 {
 		storage.RecordRefCASFailure()
-		return ErrConflict
+		return false, ErrConflict
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return false, err
 	}
-	return nil
+	return false, nil
 }
 
 func (s *ChangesetStore) PendingPublishDepth(ctx context.Context) (int, error) {

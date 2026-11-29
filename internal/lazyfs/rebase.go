@@ -77,7 +77,8 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 	oldBase := f.base
 	next := map[string]*localEntry{}
 	usedLocal := map[string]bool{}
-	var conflicts []string
+	mergedPaths := map[string]bool{}
+	conflictSet := map[string]bool{}
 	var written []string
 	for _, edit := range edits {
 		edit := edit
@@ -90,13 +91,14 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 			// Both sides made the same change.
 			ours = nil
 		default:
+			mergedPaths[edit.Path] = true
 			result, err := merge(ctx, MergeCase{Path: edit.Path, Base: before, Theirs: after, Ours: &edit})
 			if err != nil {
 				f.discard(written)
 				return RebaseResult{}, err
 			}
 			if result.Conflict {
-				conflicts = append(conflicts, edit.Path)
+				conflictSet[edit.Path] = true
 			}
 			switch {
 			case result.Keep:
@@ -131,15 +133,114 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 			usedLocal[ours.Local] = true
 		}
 	}
-	// The user's own directories that the new base does not have.
+	// Resolve local directories (both explicit local dirs and parent dirs needed
+	// by local entries in next) top-down so a remote non-directory at the same
+	// path triggers merge/conflict instead of being silently shadowed.
+	candidateDirs := map[string]bool{}
 	for p, entry := range f.entries {
-		if entry.Kind != entryDir || !f.isVisibleLocked(p) {
+		if entry.Kind == entryDir && f.isVisibleLocked(p) {
+			candidateDirs[p] = true
+		}
+	}
+	for p, entry := range next {
+		if entry.Kind == entryWhiteout {
 			continue
 		}
-		if baseEntry, ok := newBase.Lookup(p); ok && baseEntry.Kind == KindDir {
+		for dir := parentPath(p); dir != "/"; dir = parentPath(dir) {
+			candidateDirs[dir] = true
+		}
+	}
+	sortedDirs := make([]string, 0, len(candidateDirs))
+	for dir := range candidateDirs {
+		sortedDirs = append(sortedDirs, dir)
+	}
+	sort.Slice(sortedDirs, func(i, j int) bool {
+		if len(sortedDirs[i]) != len(sortedDirs[j]) {
+			return len(sortedDirs[i]) < len(sortedDirs[j])
+		}
+		return sortedDirs[i] < sortedDirs[j]
+	})
+	var droppedSubtrees []string
+	isDropped := func(p string) bool {
+		for _, root := range droppedSubtrees {
+			if p == root || isUnder(p, root) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, dir := range sortedDirs {
+		if isDropped(dir) {
 			continue
 		}
-		next[p] = &localEntry{Kind: entryDir}
+		baseEntry, inNewBase := newBase.Lookup(dir)
+		if inNewBase && baseEntry.Kind == KindDir {
+			if existing := next[dir]; existing != nil && existing.Kind == entryWhiteout && hasNonWhiteoutUnder(next, dir) {
+				next[dir] = &localEntry{Kind: entryDir}
+			}
+			continue
+		}
+		if inNewBase && baseEntry.Kind != KindDir {
+			if mergedPaths[dir] {
+				if existing := next[dir]; existing != nil && existing.Kind == entryWhiteout {
+					next[dir] = &localEntry{Kind: entryDir}
+					continue
+				}
+				// The file/symlink at dir was already merged to Theirs or a
+				// merged file; do not overwrite it with a directory.
+				conflictSet[dir] = true
+				dropUnder(next, usedLocal, dir)
+				droppedSubtrees = append(droppedSubtrees, dir)
+				continue
+			}
+			before, _ := rebaseSides(dir, oldBase, newBase)
+			if sameBaseEntry(before, &baseEntry) {
+				next[dir] = &localEntry{Kind: entryDir}
+				continue
+			}
+			if merge == nil {
+				conflictSet[dir] = true
+				next[dir] = &localEntry{Kind: entryDir}
+				continue
+			}
+			oursDir := &Edit{Op: "mkdir", Path: dir}
+			result, err := merge(ctx, MergeCase{Path: dir, Base: before, Theirs: &baseEntry, Ours: oursDir})
+			if err != nil {
+				f.discard(written)
+				return RebaseResult{}, err
+			}
+			if result.Conflict {
+				conflictSet[dir] = true
+			}
+			switch {
+			case result.Keep:
+				next[dir] = &localEntry{Kind: entryDir}
+			case result.Theirs:
+				delete(next, dir)
+				dropUnder(next, usedLocal, dir)
+				droppedSubtrees = append(droppedSubtrees, dir)
+			case result.Delete:
+				next[dir] = &localEntry{Kind: entryWhiteout}
+				dropUnder(next, usedLocal, dir)
+				droppedSubtrees = append(droppedSubtrees, dir)
+			default:
+				name, err := f.writeLocalLocked(func(w io.Writer) error {
+					_, err := w.Write(result.Content)
+					return err
+				})
+				if err != nil {
+					f.discard(written)
+					return RebaseResult{}, err
+				}
+				written = append(written, name)
+				next[dir] = &localEntry{Kind: entryFile, Mode: normalizeFileMode(result.Mode), Local: name}
+				usedLocal[name] = true
+				dropUnder(next, usedLocal, dir)
+				droppedSubtrees = append(droppedSubtrees, dir)
+			}
+			continue
+		}
+		next[dir] = &localEntry{Kind: entryDir}
 	}
 	// A base directory the user deleted stays deleted as a whole, unless the
 	// new base added files to it (they show, as they would in an eager
@@ -177,13 +278,39 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 		next[p] = &localEntry{Kind: entryWhiteout}
 	}
 	addParentDirs(next, newBase)
-	changed, err := f.replaceLayerLocked(newBase, next, usedLocal)
+	changed, committed, err := f.replaceLayerLocked(newBase, next, usedLocal)
 	if err != nil {
-		f.discard(written)
+		if !committed {
+			f.discard(written)
+		}
 		return RebaseResult{}, err
+	}
+	conflicts := make([]string, 0, len(conflictSet))
+	for p := range conflictSet {
+		conflicts = append(conflicts, p)
 	}
 	sort.Strings(conflicts)
 	return RebaseResult{Conflicts: conflicts, Changed: changed}, nil
+}
+
+func hasNonWhiteoutUnder(next map[string]*localEntry, dir string) bool {
+	for q, entry := range next {
+		if isUnder(q, dir) && entry != nil && entry.Kind != entryWhiteout {
+			return true
+		}
+	}
+	return false
+}
+
+func dropUnder(next map[string]*localEntry, usedLocal map[string]bool, dir string) {
+	for q, entry := range next {
+		if isUnder(q, dir) {
+			if entry != nil && entry.Kind == entryFile {
+				delete(usedLocal, entry.Local)
+			}
+			delete(next, q)
+		}
+	}
 }
 
 // addParentDirs gives every entry of next but a whiteout the directories it
@@ -209,17 +336,17 @@ func addParentDirs(next map[string]*localEntry, base *Manifest) {
 
 // replaceLayerLocked makes next the local layer over newBase, on disk first,
 // and deletes the local files of the old layer that next does not use (used
-// names them). It returns the paths whose view may have changed.
-func (f *FS) replaceLayerLocked(newBase *Manifest, next map[string]*localEntry, used map[string]bool) ([]string, error) {
+// names them). It returns the paths whose view may have changed and whether
+// the snapshot rename committed on disk.
+func (f *FS) replaceLayerLocked(newBase *Manifest, next map[string]*localEntry, used map[string]bool) ([]string, bool, error) {
 	oldBase, previous := f.base, f.entries
 	changed := changedPaths(oldBase, previous, newBase, next)
+	committed, err := f.writeSnapshotEntries(newBase.CommitID(), next)
+	if !committed {
+		return nil, false, err
+	}
 	f.base = newBase
 	f.reset(next)
-	if err := f.writeSnapshot(newBase.CommitID()); err != nil {
-		f.base = oldBase
-		f.reset(previous)
-		return nil, err
-	}
 	var garbage []string
 	for _, entry := range previous {
 		if entry.Kind == entryFile && !used[entry.Local] {
@@ -227,7 +354,10 @@ func (f *FS) replaceLayerLocked(newBase *Manifest, next map[string]*localEntry, 
 		}
 	}
 	f.deleteLocal(garbage)
-	return changed, nil
+	if err != nil {
+		return nil, true, err
+	}
+	return changed, true, nil
 }
 
 // changedPaths lists the paths whose merged view may differ between two

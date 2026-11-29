@@ -2,7 +2,9 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -142,8 +144,22 @@ export function CopyMoveDialog({
   const [input, setInput] = useState(normalizeRepositoryPath(source.path));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const isMountedRef = useRef(true);
   const verb = mode === "copy" ? "Copy" : "Move";
   const kind = source.isDirectory ? "folder" : "file";
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const handleClose = useCallback(() => {
+    if (!busy) {
+      onClose();
+    }
+  }, [busy, onClose]);
 
   // Suggestions list a folder through this slice when it is inside it, and by
   // repository path elsewhere, which shows the accounts and folders the viewer
@@ -172,6 +188,9 @@ export function CopyMoveDialog({
     setBusy(true);
     try {
       const outcome = await run();
+      if (!isMountedRef.current) {
+        return;
+      }
       if (typeof outcome === "string") {
         setError(outcome);
         return;
@@ -179,9 +198,14 @@ export function CopyMoveDialog({
       onClose();
       onLanded(outcome);
     } catch (failure) {
+      if (!isMountedRef.current) {
+        return;
+      }
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      setBusy(false);
+      if (isMountedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
@@ -279,7 +303,7 @@ export function CopyMoveDialog({
   return (
     <Popup
       description={normalizeRepositoryPath(source.path)}
-      onClose={onClose}
+      onClose={handleClose}
       open
       title={`${verb} ${kind}`}
     >
@@ -309,8 +333,9 @@ export function CopyMoveDialog({
         ) : null}
         <div className="flex justify-end gap-2">
           <button
-            className="rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm font-semibold text-slate-700 dark:text-zinc-300 transition hover:bg-slate-50 dark:hover:bg-zinc-950 active:scale-[0.98]"
-            onClick={onClose}
+            className="rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm font-semibold text-slate-700 dark:text-zinc-300 transition hover:bg-slate-50 dark:hover:bg-zinc-950 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={busy}
+            onClick={handleClose}
             type="button"
           >
             Cancel

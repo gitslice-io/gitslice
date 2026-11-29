@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { StartResponse } from "../src/api.ts";
 import { handleBridgeRequest, inputEnvName, prepareBashRun, type BashBootstrapPayload } from "../src/bash_config.ts";
@@ -231,5 +235,190 @@ describe("handleBridgeRequest", () => {
     assert.equal(finRes.status, 200);
     assert.equal(destroyed, true);
     assert.equal(calls[3].method, "FinishRun");
+  });
+});
+
+async function loadBashRunnerClass() {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const srcDir = resolve(here, "../src");
+  const raw = readFileSync(join(srcDir, "bash_runner.ts"), "utf8");
+  const rewritten = raw
+    .replace(
+      'import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";',
+      `class DurableObject {
+        ctx: any;
+        env: any;
+        constructor(ctx: any, env: any) { this.ctx = ctx; this.env = env; }
+        async alarm(): Promise<void> {}
+      }
+      class WorkerEntrypoint {
+        ctx: any;
+        env: any;
+        constructor(ctx: any, env: any) { this.ctx = ctx; this.env = env; }
+      }`,
+    )
+    .replaceAll('from "./api.ts"', `from "${pathToFileURL(join(srcDir, "api.ts")).href}"`)
+    .replaceAll('from "./bash_config.ts"', `from "${pathToFileURL(join(srcDir, "bash_config.ts")).href}"`)
+    .replaceAll('from "./index.ts"', `from "${pathToFileURL(join(srcDir, "index.ts")).href}"`);
+  const dir = mkdtempSync(join(tmpdir(), "gs-bash-runner-"));
+  const file = join(dir, "bash_runner.ts");
+  writeFileSync(file, rewritten);
+  const mod = await import(pathToFileURL(file).href);
+  return mod.BashRunner as new (ctx: unknown, env: unknown) => {
+    startRun(runId: string): Promise<void>;
+    cancelRun(): Promise<void>;
+    finishAndDestroy(): Promise<void>;
+  };
+}
+
+describe("BashRunner lifecycle", () => {
+  it("does not set alarm or start container when cancelRun arrives during startRun setup", async () => {
+    const BashRunner = await loadBashRunnerClass();
+    let releaseStartRun!: () => void;
+    const startRunGate = new Promise<void>((r) => {
+      releaseStartRun = r;
+    });
+    let setAlarmCalls = 0;
+    let containerStartCalls = 0;
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/StartRun")) {
+        await startRunGate;
+        return new Response(JSON.stringify(sampleStart()), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    try {
+      const ctx = {
+        storage: {
+          setAlarm: async () => {
+            setAlarmCalls++;
+          },
+          deleteAlarm: async () => {},
+        },
+        waitUntil: () => {},
+        exports: {
+          Gate: () => ({}),
+          GsBridge: () => ({}),
+        },
+        container: {
+          running: false,
+          images: { cloud: "img-cloud", base: "img-base" },
+          interceptOutboundHttp: async () => {},
+          interceptOutboundHttps: async () => {},
+          start: async () => {
+            containerStartCalls++;
+          },
+          destroy: async () => {},
+        },
+      };
+      const runner = new BashRunner(ctx, {
+        GITSLICE_API: "https://api.example.test",
+        DISPATCH_SECRET,
+      });
+
+      const startPromise = runner.startRun("trun_cancel_race");
+      await runner.cancelRun();
+      releaseStartRun();
+      await startPromise;
+
+      assert.equal(setAlarmCalls, 0);
+      assert.equal(containerStartCalls, 0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("calls FinishRun immediately when container.monitor resolves or rejects before completion", async () => {
+    const BashRunner = await loadBashRunnerClass();
+
+    for (const mode of ["resolve", "reject"] as const) {
+      let resolveMonitor!: () => void;
+      let rejectMonitor!: (err: unknown) => void;
+      const monitorPromise = new Promise<void>((res, rej) => {
+        resolveMonitor = res;
+        rejectMonitor = rej;
+      });
+      const waitUntilPromises: Promise<unknown>[] = [];
+      const finishCalls: unknown[] = [];
+      let destroyCalls = 0;
+
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/StartRun")) {
+          return new Response(JSON.stringify(sampleStart()), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.endsWith("/FinishRun")) {
+          finishCalls.push(JSON.parse(String(init?.body ?? "{}")));
+          return new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+
+      try {
+        const ctx = {
+          storage: {
+            setAlarm: async () => {},
+            deleteAlarm: async () => {},
+          },
+          waitUntil: (p: Promise<unknown>) => {
+            waitUntilPromises.push(p);
+          },
+          exports: {
+            Gate: () => ({}),
+            GsBridge: () => ({}),
+          },
+          container: {
+            running: true,
+            images: { cloud: "img-cloud", base: "img-base" },
+            interceptOutboundHttp: async () => {},
+            interceptOutboundHttps: async () => {},
+            start: async () => {},
+            setInactivityTimeout: async () => {},
+            monitor: () => monitorPromise,
+            destroy: async () => {
+              destroyCalls++;
+            },
+          },
+        };
+        const runner = new BashRunner(ctx, {
+          GITSLICE_API: "https://api.example.test",
+          DISPATCH_SECRET,
+        });
+
+        await runner.startRun(`trun_monitor_${mode}`);
+        if (mode === "resolve") {
+          resolveMonitor();
+        } else {
+          rejectMonitor({ exitCode: 137 });
+        }
+        await Promise.all(waitUntilPromises);
+
+        assert.equal(finishCalls.length, 1);
+        assert.equal((finishCalls[0] as { outcome: string }).outcome, "errored");
+        assert.equal(destroyCalls, 1);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
   });
 });

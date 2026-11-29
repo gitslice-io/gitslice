@@ -221,6 +221,7 @@ func (s *CheckStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 			    updated_at = now()
 			where id = $1
 			  and status not in ('passed', 'failed', 'errored', 'skipped', 'canceled')
+			  and not (status = 'running' and $2 = 'queued')
 			  and (superseded_by_run_id is null or $2 = 'canceled')
 			returning changeset_id, patchset_id, check_name
 		`, runID, status, model.IsTerminalCheckRunStatus(status), exitCode, strings.TrimSpace(summary)).Scan(&run.ChangesetID, &run.PatchsetID, &run.CheckName)

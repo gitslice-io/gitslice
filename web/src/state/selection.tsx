@@ -30,7 +30,7 @@ export const SelectionContext = createContext<SelectionState | null>(null);
 
 export function SelectionProvider({ children }: { children: ReactNode }) {
   const api = useApi();
-  const { isLoaded, isSignedIn } = useAppAuth();
+  const { isLoaded, isSignedIn, userId } = useAppAuth();
   const isAuthReady = isLoaded && Boolean(isSignedIn);
   const shouldLoadAuthStatus = isAuthReady;
   const { data, error, isError, isLoading } = useQuery({
@@ -38,22 +38,29 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
     enabled: shouldLoadAuthStatus
   });
 
-  const accounts = data?.accounts ?? [];
-  const account = accounts[0] ?? "";
+  const accounts = useMemo(
+    () => (isAuthReady ? (data?.accounts ?? []) : []),
+    [data?.accounts, isAuthReady]
+  );
+  const account = isAuthReady ? (accounts[0] ?? "") : "";
   const memberships = useMemo(
-    () => normalizeMemberships(data?.accounts ?? [], data?.memberships),
-    [data]
+    () => (isAuthReady ? normalizeMemberships(data?.accounts ?? [], data?.memberships) : []),
+    [data, isAuthReady]
   );
   const [chosen, setChosen] = useState("");
 
-  // Read after hydration: the server render has no browser storage.
+  // Read after hydration and reset whenever the signed-in identity changes.
   useEffect(() => {
+    if (!isSignedIn) {
+      setChosen("");
+      return;
+    }
     try {
       setChosen(window.localStorage.getItem(ACTIVE_ACCOUNT_KEY) ?? "");
     } catch {
-      // Storage can be unavailable (private windows, blocked site data).
+      setChosen("");
     }
-  }, []);
+  }, [isSignedIn, userId]);
 
   const setActiveAccount = useCallback((next: string) => {
     setChosen(next);
@@ -65,10 +72,12 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // A remembered account the viewer has since left falls back to their own.
-  const activeMembership = membershipFor(memberships, chosen) ?? memberships[0];
-  const activeAccount = activeMembership?.account ?? account;
-  const needsUsername = Boolean(data?.needsUsername);
-  const subjectId = data?.subjectId ?? "";
+  const activeMembership = isAuthReady
+    ? (membershipFor(memberships, chosen) ?? memberships[0])
+    : undefined;
+  const activeAccount = isAuthReady ? (activeMembership?.account ?? account) : "";
+  const needsUsername = isAuthReady && Boolean(data?.needsUsername);
+  const subjectId = isAuthReady ? (data?.subjectId ?? "") : "";
 
   const value = useMemo<SelectionState>(
     () => ({

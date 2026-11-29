@@ -95,11 +95,20 @@ func (s *AuthStore) AcceptAccountInvitation(ctx context.Context, accountSlug, su
 	if !ok {
 		return "", storage.ErrNotFound
 	}
-	delete(s.b.invitations[accountSlug], subjectID)
+	previous, wasMember := s.b.accountMembers[subjectID][accountSlug]
 	if s.b.accountMembers[subjectID] != nil {
 		delete(s.b.accountMembers[subjectID], accountSlug)
 	}
 	s.b.addAccountRoleLocked(subjectID, accountSlug, invitation.Role)
+	if s.b.ownerCountLocked(accountSlug) == 0 {
+		if wasMember {
+			s.b.accountMembers[subjectID][accountSlug] = previous
+		} else {
+			delete(s.b.accountMembers[subjectID], accountSlug)
+		}
+		return "", fmt.Errorf("%w: %q must keep at least one owner", storage.ErrConflict, accountSlug)
+	}
+	delete(s.b.invitations[accountSlug], subjectID)
 	return invitation.Role, nil
 }
 

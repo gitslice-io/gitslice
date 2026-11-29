@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 
 import type { Changeset } from "../../api/types";
@@ -79,6 +79,9 @@ export function HeaderCard({
     : () => setLocalDetails((value) => !value);
   const folded = showDetails ? "" : "max-lg:hidden";
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    setEditing(false);
+  }, [changeset.id]);
   const canEditInfo =
     Boolean(onSaveInfo) && (changeset.status || "draft").toLowerCase() === "draft";
   const publishing = isPublishing(changeset.status);
@@ -100,9 +103,10 @@ export function HeaderCard({
         ) : null}
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-start lg:justify-between lg:gap-3">
           <div className="min-w-0">
-            {editing && onSaveInfo ? (
+            {editing && canEditInfo && onSaveInfo ? (
               <InfoEditor
                 description={changeset.description || ""}
+                key={changeset.id || ""}
                 onCancel={() => setEditing(false)}
                 onSave={async (title, description) => {
                   await onSaveInfo(title, description);

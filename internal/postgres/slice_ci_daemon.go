@@ -29,7 +29,7 @@ func (s *SliceStore) SetCIDaemons(ctx context.Context, sliceID string, daemonIDs
 			update slices
 			set ci_daemon_id = nullif($2, ''),
 			    updated_at = now()
-			where id = $1
+			where id = $1 and deleted_at is null
 		`, sliceID, first)
 		if err != nil {
 			return err

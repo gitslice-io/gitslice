@@ -163,6 +163,41 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 }
 
 func (n *node) Getattr(ctx context.Context, fh gofs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	if h, ok := fh.(*handle); ok && h.file != nil {
+		info, err := h.file.Stat()
+		if err != nil {
+			return gofs.ToErrno(err)
+		}
+		mode := h.mode.Load()
+		if !n.IsRoot() && n.Path(nil) != "" && n.m != nil && n.m.layer != nil {
+			if attr, err := n.m.layer.Stat(n.fullPath()); err == nil && attr.Kind == lazyfs.KindFile {
+				mode = attr.Mode
+			}
+		}
+		if mode == 0 {
+			mode = lazyfs.ModeFile
+			if info.Mode()&0o111 != 0 {
+				mode = lazyfs.ModeExecutable
+			}
+		}
+		ino := n.StableAttr().Ino
+		if ino == 0 {
+			ino = h.ino
+		}
+		if ino == 0 {
+			ino = inodeFor(n.fullPath())
+		}
+		n.m.fillWithIno(lazyfs.Attr{
+			Kind:    lazyfs.KindFile,
+			Mode:    mode,
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
+		}, ino, &out.Attr)
+		return 0
+	}
+	if !n.IsRoot() && n.Path(nil) == "" {
+		return syscall.ENOENT
+	}
 	p := n.fullPath()
 	attr, err := n.m.layer.Stat(p)
 	if err != nil {
@@ -204,12 +239,17 @@ func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 
 func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
 	n.m.opens.Add(1)
-	attr, err := n.m.layer.Stat(n.fullPath())
+	p := n.fullPath()
+	attr, err := n.m.layer.Stat(p)
 	if err != nil {
 		return nil, 0, errno(err)
 	}
 	if attr.Kind != lazyfs.KindFile {
 		return nil, 0, syscall.EINVAL
+	}
+	ino := n.StableAttr().Ino
+	if ino == 0 {
+		ino = inodeFor(p)
 	}
 	writing := flags&(syscall.O_WRONLY|syscall.O_RDWR) != 0
 	if writing {
@@ -218,19 +258,19 @@ func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32,
 		}
 		// The first write copies the base content up; with O_TRUNC there is
 		// nothing to copy.
-		local, err := n.m.layer.OpenWritable(ctx, n.fullPath(), flags&syscall.O_TRUNC != 0)
+		local, err := n.m.layer.OpenWritable(ctx, p, flags&syscall.O_TRUNC != 0)
 		if err != nil {
-			n.m.recordError(n.fullPath(), err)
+			n.m.recordError(p, err)
 			return nil, 0, errno(err)
 		}
-		return n.openLocal(local, flags)
+		return n.openLocalWithAttr(local, flags, attr.Mode, ino)
 	}
 	if attr.Local {
-		return n.openLocal(attr.LocalPath, flags)
+		return n.openLocalWithAttr(attr.LocalPath, flags, attr.Mode, ino)
 	}
-	local, fetched, err := n.m.fetcher.Fetch(ctx, n.fullPath(), attr)
+	local, fetched, err := n.m.fetcher.Fetch(ctx, p, attr)
 	if err != nil {
-		n.m.recordError(n.fullPath(), err)
+		n.m.recordError(p, err)
 		return nil, 0, errno(err)
 	}
 	if fetched {
@@ -238,17 +278,21 @@ func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32,
 	}
 	file, err := os.Open(local)
 	if err != nil {
-		n.m.recordError(n.fullPath(), err)
+		n.m.recordError(p, err)
 		return nil, 0, syscall.EIO
 	}
 	// Base content changes only when gs restore or a sync swaps it, and both
 	// tell the kernel; until then it may keep the pages.
-	return &handle{file: file}, fuse.FOPEN_KEEP_CACHE, 0
+	return newHandle(file, false, attr.Mode, ino), fuse.FOPEN_KEEP_CACHE, 0
 }
 
 // openLocal opens a local layer file for reading or writing without following
 // symlinks.
 func (n *node) openLocal(local string, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
+	return n.openLocalWithAttr(local, flags, 0, 0)
+}
+
+func (n *node) openLocalWithAttr(local string, flags uint32, fileMode uint32, ino uint64) (gofs.FileHandle, uint32, syscall.Errno) {
 	mode := os.O_RDONLY
 	switch flags & syscall.O_ACCMODE {
 	case syscall.O_WRONLY:
@@ -269,5 +313,5 @@ func (n *node) openLocal(local string, flags uint32) (gofs.FileHandle, uint32, s
 		_ = file.Close()
 		return nil, 0, syscall.EINVAL
 	}
-	return &handle{file: file, local: true}, 0, 0
+	return newHandle(file, true, fileMode, ino), 0, 0
 }

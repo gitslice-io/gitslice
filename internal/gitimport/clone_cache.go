@@ -91,7 +91,7 @@ func (c *CloneCache) Acquire(ctx context.Context, source string, local bool) (st
 		e = &cachedClone{key: key, dir: filepath.Join(c.root, key)}
 		c.entries[key] = e
 		c.startLocked(e, source, local, false)
-	} else if !e.busy && (e.err != nil || now.Sub(e.fetchedAt) > CloneFetchAfter) {
+	} else if !e.busy && (!e.cloned || (e.users == 0 && (e.err != nil || now.Sub(e.fetchedAt) > CloneFetchAfter))) {
 		c.startLocked(e, source, local, e.cloned)
 	}
 	e.users++
@@ -132,6 +132,21 @@ func (c *CloneCache) startLocked(e *cachedClone, source string, local, fetch boo
 		ctx, cancel := context.WithTimeout(context.Background(), CloneTimeout)
 		defer cancel()
 		var err error
+		completed := false
+		defer func() {
+			c.mu.Lock()
+			if !completed && err == nil {
+				err = errors.New("git clone/fetch panicked")
+			}
+			e.err = err
+			if err == nil {
+				e.cloned = true
+				e.fetchedAt = c.now()
+			}
+			e.busy = false
+			close(e.ready)
+			c.mu.Unlock()
+		}()
 		if fetch {
 			err = c.run(ctx, e.dir, allowProtocol, "-c", "http.followRedirects=false", "fetch", "--quiet", "--prune", "--force", "--", source, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 		} else {
@@ -145,15 +160,7 @@ func (c *CloneCache) startLocked(e *cachedClone, source string, local, fetch boo
 				_ = os.RemoveAll(e.dir)
 			}
 		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		e.err = err
-		if err == nil {
-			e.cloned = true
-			e.fetchedAt = c.now()
-		}
-		e.busy = false
-		close(e.ready)
+		completed = true
 	}()
 }
 

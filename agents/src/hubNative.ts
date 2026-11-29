@@ -18,7 +18,7 @@ import {
 import {
   filterSlicePaths,
   isUnreviewedEscalation,
-  PROCESSING_STATUSES,
+  isWatchdogTracked,
   pruneNativeQueued,
   REREVIEW_AFTER_MS,
   RETRY_LIMIT,
@@ -120,7 +120,9 @@ export async function registerNativePatchset(
     target.status = "pushed";
     target.touched = scopedPaths;
     target.updatedAt = now;
+    target.retries = 0;
     delete target.fixAt;
+    if (target.fixedBy === "pending") delete target.fixedBy;
     host.counters.pushes++;
     pushSignal(target, { kind: "info", message: `Patchset ${ps.number ?? "?"} pushed to ${cs.handle ?? cs.id}.` });
     await host.saveSession(target);
@@ -133,6 +135,7 @@ export async function registerNativePatchset(
     });
     host.broadcast({ type: "session", session: target });
     host.broadcastStats();
+    await host.scheduleAlarm();
     return target;
   }
   // The first patchset of a change nobody has seen: a new native session.
@@ -175,6 +178,7 @@ export async function registerNativePatchset(
   host.recordEvent({ kind: "pushed", session: id, agent, message: `pushed ${cs.handle ?? cs.id} straight to Gitslice` });
   host.broadcast({ type: "session", session });
   host.broadcastStats();
+  await host.scheduleAlarm();
   return session;
 }
 
@@ -244,7 +248,7 @@ export async function runHubAlarmSweep(
     host.broadcast({ type: "session", session });
   }
   for (const session of host.sessions.values()) {
-    const stalled = PROCESSING_STATUSES.has(session.status) && now - session.updatedAt >= STALL_MS;
+    const stalled = isWatchdogTracked(session) && now - session.updatedAt >= STALL_MS;
     const rereview = isUnreviewedEscalation(session) && now - session.updatedAt >= REREVIEW_AFTER_MS;
     if (!(stalled || rereview) || session.supersededBy || !session.lastCommit) continue;
     if ((session.retries ?? 0) >= RETRY_LIMIT) {

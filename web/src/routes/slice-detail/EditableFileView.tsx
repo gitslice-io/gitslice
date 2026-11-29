@@ -67,8 +67,9 @@ export function EditableFileView({
   const binaryKind = binaryKindFromPath(selectedPath);
   // Files shown from their bytes cannot be edited as text.
   const isBinary = isImage || binaryKind !== null;
-  const [isEditing, setIsEditing] = useState(false);
-  const [isRenaming, setIsRenaming] = useState(false);
+  const [mode, setMode] = useState<"view" | "edit" | "rename">("view");
+  const isEditing = mode === "edit";
+  const isRenaming = mode === "rename";
   const [draft, setDraft] = useState(displayedContent);
   const [renameError, setRenameError] = useState("");
   const copyMove = useCopyMove();
@@ -79,8 +80,7 @@ export function EditableFileView({
     : TOP_LEVEL_SLICE_FOLDER_TITLE;
 
   useEffect(() => {
-    setIsEditing(false);
-    setIsRenaming(false);
+    setMode("view");
     setRenameError("");
     setDraft(displayedContent);
   }, [displayedContent, selectedPath]);
@@ -95,7 +95,7 @@ export function EditableFileView({
       content: draft,
       isNew: false
     });
-    setIsEditing(false);
+    setMode("view");
   }
 
   function saveRename(name: string) {
@@ -112,7 +112,7 @@ export function EditableFileView({
       oldPath: selectedPath,
       path: joinRepositoryPath(parentRepositoryPath(selectedPath), name)
     });
-    setIsRenaming(false);
+    setMode("view");
     setRenameError("");
   }
 
@@ -140,15 +140,19 @@ export function EditableFileView({
                 {
                   label: "Edit",
                   onSelect: () => {
+                    setRenameError("");
                     setDraft(displayedContent);
-                    setIsEditing(true);
+                    setMode("edit");
                   }
                 }
               ]),
           {
             label: "Rename",
             disabled: !canModifySelectedPath,
-            onSelect: () => setIsRenaming(true),
+            onSelect: () => {
+              setRenameError("");
+              setMode("rename");
+            },
             title: modifyDisabledTitle
           },
           ...copyMoveMenuItems(
@@ -230,7 +234,7 @@ export function EditableFileView({
               <InlineRenameForm
                 directoryPath={parentRepositoryPath(selectedPath)}
                 onCancel={() => {
-                  setIsRenaming(false);
+                  setMode("view");
                   setRenameError("");
                 }}
                 onSave={saveRename}
@@ -264,7 +268,7 @@ export function EditableFileView({
                 className="rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm font-semibold text-slate-700 dark:text-zinc-300 transition hover:bg-slate-50 dark:hover:bg-zinc-950 active:scale-[0.98]"
                 onClick={() => {
                   setDraft(displayedContent);
-                  setIsEditing(false);
+                  setMode("view");
                 }}
                 type="button"
               >

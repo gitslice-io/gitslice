@@ -64,8 +64,11 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 		}
 		now := time.Now().UTC()
 		run.CreatedAt, run.UpdatedAt, run.NextAttemptAt = now, now, now
+		run.StartedAt, run.LeaseUntil, run.Deadline = time.Time{}, time.Time{}, time.Time{}
 		if storage.AutomationRunFinal(run.Status) {
 			run.FinishedAt = now
+		} else {
+			run.FinishedAt = time.Time{}
 		}
 		stored := run
 		s.runs[run.ID] = &stored
@@ -204,6 +207,8 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 	}
 	if u.Status != storage.AutomationRunRunning {
 		run.LeaseUntil = time.Time{}
+	} else if !u.LeaseUntil.IsZero() {
+		run.LeaseUntil = u.LeaseUntil
 	}
 	if storage.AutomationRunFinal(u.Status) {
 		run.FinishedAt = now

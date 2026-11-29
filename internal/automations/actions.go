@@ -523,6 +523,7 @@ func (e *Engine) Rerun(ctx context.Context, run storage.AutomationRun) (*storage
 	again.DetailsURL = ""
 	again.Outputs = nil
 	again.ParentRunID, again.StepIndex, again.StepID = "", 0, ""
+	again.Deadline, again.LeaseUntil, again.StartedAt, again.FinishedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 	again.EventID = base + ".rerun." + strconv.Itoa(n)
 	created, err := e.stores.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{again})
 	if err != nil {

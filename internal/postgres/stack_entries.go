@@ -59,19 +59,23 @@ func attachStackEntryTx(ctx context.Context, tx *sql.Tx, changesetID, stackID, p
 			return fmt.Errorf("%w: stack already has a root entry", ErrConflict)
 		}
 	} else {
+		var parentStatus string
 		var parentCurrentPatchsetID sql.NullString
 		err = tx.QueryRowContext(ctx, `
-			select c.current_patchset_id
+			select c.status, c.current_patchset_id
 			from changesets c
 			join changeset_stack_entries e on e.stack_id = $1 and e.changeset_id = c.id
 			where c.id = $2
 			for update of c
-		`, stackID, parentChangesetID).Scan(&parentCurrentPatchsetID)
+		`, stackID, parentChangesetID).Scan(&parentStatus, &parentCurrentPatchsetID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: parent changeset is not in stack", ErrInvalid)
 		}
 		if err != nil {
 			return err
+		}
+		if parentStatus == "abandoned" {
+			return fmt.Errorf("%w: parent changeset is abandoned", ErrConflict)
 		}
 		if parentPatchsetID == "" {
 			parentPatchsetID = parentCurrentPatchsetID.String

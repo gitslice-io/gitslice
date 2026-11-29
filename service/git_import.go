@@ -73,7 +73,7 @@ func (s *RepositoryService) importGitRepository(ctx context.Context, req *corev1
 	}
 	defer sink.Heartbeat()()
 
-	flightKey := strings.Join([]string{subjectID, source, mountPath, targetRef, mode, strconv.Itoa(int(req.MaxCommits))}, "\x00")
+	flightKey := strings.Join([]string{slice.Id, source, mountPath, targetRef, mode, strconv.Itoa(int(req.MaxCommits))}, "\x00")
 	releaseFlight, err := s.importFlights.Acquire(ctx, flightKey, func() {
 		_ = gitimport.EmitProgress(progress, &corev1.ImportGitRepositoryProgress{
 			Phase:   "waiting",

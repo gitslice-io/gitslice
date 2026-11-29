@@ -80,6 +80,22 @@ describe("summarizeChecksAndTriggers & ReadinessStrip", () => {
       tone: "failed",
       live: false
     });
+    expect(
+      summarizeChecksAndTriggers(
+        [],
+        [
+          {
+            trigger: { id: "trun_to", automationId: "ci/build", status: "timed_out" },
+            checks: []
+          }
+        ],
+        false
+      )
+    ).toEqual({
+      label: "1 trigger failed",
+      tone: "failed",
+      live: false
+    });
   });
 
   it("combines approvals and checks into one collapsible disclosure without duplicate Approve buttons", async () => {

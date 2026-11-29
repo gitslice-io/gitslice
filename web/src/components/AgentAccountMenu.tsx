@@ -90,7 +90,7 @@ export function AgentAccountMenu() {
     try {
       await signOut();
       setOpen(false);
-      void navigate({ replace: true, to: "/login" });
+      void navigate({ reloadDocument: true, replace: true, to: "/login" });
     } finally {
       setSigningOut(false);
     }

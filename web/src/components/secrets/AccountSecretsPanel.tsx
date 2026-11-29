@@ -66,7 +66,10 @@ export function AccountSecretsPanel({ account }: { account: string }) {
   });
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteSecret({ id }),
-    onError: crud.handleError,
+    onError: (err) => {
+      crud.cancelDelete();
+      crud.handleError(err);
+    },
     onMutate: crud.clearError,
     onSuccess: async () => {
       crud.completeAction();

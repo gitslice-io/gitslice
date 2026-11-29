@@ -82,7 +82,8 @@ func (f *FS) Switch(newBase *Manifest, diff map[string]*BaseEntry, keep []string
 		}
 	}
 	addParentDirs(next, newBase)
-	return f.replaceLayerLocked(newBase, next, used)
+	changed, _, err := f.replaceLayerLocked(newBase, next, used)
+	return changed, err
 }
 
 // sameEdits reports whether two sorted edit lists make the same changes.

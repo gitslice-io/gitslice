@@ -32,21 +32,30 @@ func (s *GitMirrorStore) named(m storage.GitMirror) (storage.GitMirror, bool) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	slice := s.b.slices[m.SliceID]
-	if slice == nil || slice.GetRef() == nil {
+	if slice == nil || slice.GetRef() == nil || s.b.retiredSlices[m.SliceID] {
 		return m, false
 	}
 	m.Account, m.Slice = slice.GetRef().GetAccount(), slice.GetRef().GetSlice()
 	return m, true
 }
 
+func (s *GitMirrorStore) isActiveSlice(sliceID string) bool {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	slice := s.b.slices[sliceID]
+	return slice != nil && slice.GetRef() != nil && !s.b.retiredSlices[sliceID] && !slice.Archived
+}
+
 func (s *GitMirrorStore) GetGitMirror(ctx context.Context, sliceID string) (*storage.GitMirror, error) {
 	s.mu.Lock()
 	m := s.mirrors[strings.TrimSpace(sliceID)]
-	s.mu.Unlock()
 	if m == nil {
+		s.mu.Unlock()
 		return nil, storage.ErrNotFound
 	}
-	out, ok := s.named(*m)
+	copied := *m
+	s.mu.Unlock()
+	out, ok := s.named(copied)
 	if !ok {
 		return nil, storage.ErrNotFound
 	}
@@ -73,7 +82,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	current.URL, current.Branch, current.Username, current.TokenSecret, current.CreatedBy = m.URL, m.Branch, m.Username, m.TokenSecret, m.CreatedBy
 	current.UpdatedAt = now
 	current.PendingSeq++
-	current.NextAttemptAt, current.Failures, current.LastError = now, 0, ""
+	current.NextAttemptAt, current.LeaseUntil, current.Failures, current.LastError = now, time.Time{}, 0, ""
 	s.mu.Unlock()
 	return s.GetGitMirror(ctx, m.SliceID)
 }
@@ -128,6 +137,9 @@ func (s *GitMirrorStore) ClaimDueGitMirrors(ctx context.Context, limit int, leas
 			break
 		}
 		if !m.Pending() || m.NextAttemptAt.After(now) || m.LeaseUntil.After(now) {
+			continue
+		}
+		if !s.isActiveSlice(m.SliceID) {
 			continue
 		}
 		m.LeaseUntil = now.Add(lease)

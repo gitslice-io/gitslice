@@ -96,6 +96,7 @@ type AutomationRunUpdate struct {
 	ResponseStatus int
 	NextAttemptAt  time.Time
 	Deadline       time.Time
+	LeaseUntil     time.Time
 }
 
 // AutomationRunFilter selects runs to list, newest first (or by step_index

@@ -492,12 +492,13 @@ func (d *checkDispatcher) enqueueCheckRun(ctx context.Context, cs *corev1.Change
 	}
 
 	run, err := d.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  patchset.Id,
-		CheckName:   spec.Name,
-		DaemonID:    daemonID,
-		Provenance:  "ci",
-		Status:      "queued",
+		ChangesetID:     cs.Id,
+		PatchsetID:      patchset.Id,
+		CheckName:       spec.Name,
+		DaemonID:        daemonID,
+		Provenance:      "ci",
+		Status:          "queued",
+		AutomationRunID: prior.GetAutomationRunId(),
 	})
 	if err != nil {
 		return nil, grpcError(err)

@@ -43,7 +43,7 @@ func (s *ChangesetStackService) Restack(ctx context.Context, req *corev1.Restack
 		if err != nil {
 			return nil, grpcError(err)
 		}
-		if cs.Status == "submitted" {
+		if cs.Status == "submitted" || cs.Status == "abandoned" || cs.Status == "pending_publish" {
 			continue
 		}
 		current := currentPatchset(cs)
@@ -51,13 +51,23 @@ func (s *ChangesetStackService) Restack(ctx context.Context, req *corev1.Restack
 			continue
 		}
 		if entry.ParentChangesetId == "" {
-			if strings.TrimSpace(req.TargetBaseCommitId) == "" {
-				continue
+			targetCommitID := strings.TrimSpace(req.TargetBaseCommitId)
+			if targetCommitID == "" {
+				if entry.State != "needs_restack" && current.BaseKind != "patchset" {
+					continue
+				}
+				targetCommitID = strings.TrimSpace(stack.BaseCommitId)
+				if targetCommitID == "" {
+					targetCommitID = strings.TrimSpace(cs.BaseCommitId)
+				}
+				if targetCommitID == "" {
+					continue
+				}
 			}
-			update, err := s.rebasedUpdate(ctx, cs, current, req.TargetBaseCommitId, "", &corev1.UpdateChangesetRequest{
+			update, err := s.rebasedUpdate(ctx, cs, current, targetCommitID, "", &corev1.UpdateChangesetRequest{
 				ChangesetId:               cs.Id,
 				ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
-				BaseCommitId:              req.TargetBaseCommitId,
+				BaseCommitId:              targetCommitID,
 				BaseKind:                  "commit",
 			})
 			if err != nil {
@@ -277,6 +287,24 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			})
 			continue
 		}
+		if cs.Status == "abandoned" {
+			response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
+				ChangesetId: entry.ChangesetId,
+				Status:      "abandoned",
+			})
+			continue
+		}
+		if cs.Status == "draft" {
+			if cur := currentPatchset(cs); cur != nil && len(cur.Conflicts) == 0 && len(cur.FileEdits) == 0 && len(cur.ChangedPaths) == 0 {
+				blocked = true
+				response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
+					ChangesetId:   entry.ChangesetId,
+					Status:        "blocked",
+					BlockedReason: "changeset has no changes to submit",
+				})
+				continue
+			}
+		}
 		var res *corev1.SubmitChangesetResponse
 		changesets := s.changesetService()
 		extra, err := changesets.submitExtras(ctx, cs)
@@ -290,7 +318,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			// submitted alone (merge on submit); its dependents follow it by
 			// restack, as they do when it moves any other way.
 			changesets := s.changesetService()
-			if mergedRes, mergedErr, applied := changesets.mergeAndSubmit(ctx, cs); applied {
+			if mergedRes, mergedErr, applied := changesets.mergeAndSubmit(ctx, cs, cs.CurrentPatchsetId); applied {
 				merged = true
 				res, err = mergedRes, mergedErr
 				if mergedErr != nil {

@@ -98,7 +98,10 @@ export class Hub extends DurableObject<Env> {
         h.ident = (await this.ctx.storage.get<{ account: string; slice: string }>(HUB_KEYS.ident)) ?? null;
         h.nativeSince = (await this.ctx.storage.get<number>(HUB_KEYS.nativeSince)) ?? 0;
         h.counters = (await this.ctx.storage.get<HubCounters>(HUB_KEYS.counters)) ?? h.counters;
-      })();
+      })().catch((err) => {
+        this.loaded = null;
+        throw err;
+      });
     }
     return this.loaded;
   }
@@ -126,6 +129,8 @@ export class Hub extends DurableObject<Env> {
     if (!session || session.lastCommit === commit || session.supersededBy) return null;
     session.lastCommit = commit;
     delete session.fixAt;
+    if (session.fixedBy === "pending") delete session.fixedBy;
+    session.retries = 0;
     session.pushes++;
     session.pushedAt = Date.now();
     session.status = "pushed";
@@ -136,6 +141,7 @@ export class Hub extends DurableObject<Env> {
     this.event({ kind: "pushed", session: id, agent: session.agent, message: `pushed ${commit.slice(0, 7)}` });
     this.broadcast({ type: "session", session });
     this.broadcastStats();
+    await this.scheduleAlarm();
     return session;
   }
 

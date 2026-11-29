@@ -202,6 +202,15 @@ func (s *AuthStore) JoinAgentInvite(ctx context.Context, in storage.JoinAgentInv
 		createdAt: now,
 	}
 	if rec.invite.SliceID != "" {
+		slice := s.b.slices[rec.invite.SliceID]
+		if slice == nil || s.b.retiredSlices[rec.invite.SliceID] || slice.Archived {
+			return nil, fmt.Errorf("%w: invited slice is no longer active", storage.ErrConflict)
+		}
+		accountRole := s.b.accountMembers[createdBy][slice.Ref.Account]
+		sliceMemberRole := s.b.sliceMembers[rec.invite.SliceID][createdBy].role
+		if accountRole != "owner" && accountRole != "admin" && sliceMemberRole != "admin" {
+			return nil, fmt.Errorf("%w: invite creator no longer has permission to grant slice access", storage.ErrUnauthorized)
+		}
 		if s.b.sliceMembers[rec.invite.SliceID] == nil {
 			s.b.sliceMembers[rec.invite.SliceID] = map[string]memSliceMember{}
 		}

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 func validateRecordSet(set map[string]*localEntry) error {
@@ -81,6 +82,13 @@ func (f *FS) commitLocked(set map[string]*localEntry) error {
 	if len(set) == 0 {
 		return nil
 	}
+	if f.journal == nil {
+		j, err := f.dirRoot.OpenFile(journalName, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		f.journal = j
+	}
 	line, err := json.Marshal(record{Set: set})
 	if err != nil {
 		return err
@@ -111,50 +119,91 @@ func (f *FS) commitLocked(set map[string]*localEntry) error {
 // writeSnapshot replaces the journal, atomically, with one record holding the
 // whole layer over base.
 func (f *FS) writeSnapshot(base string) error {
-	line, err := json.Marshal(record{Snapshot: true, Base: base, Set: f.entries})
+	_, err := f.writeSnapshotEntries(base, f.entries)
+	return err
+}
+
+// writeSnapshotEntries atomically replaces the journal with a snapshot of
+// entries over base. committed reports whether os.Rename succeeded (meaning
+// the new snapshot is now authoritative on disk and callers must not roll back
+// in-memory state). The existing journal fd stays open until os.Rename
+// succeeds on Unix so a pre-rename failure never leaves f.journal nil.
+func (f *FS) writeSnapshotEntries(base string, entries map[string]*localEntry) (committed bool, err error) {
+	line, err := json.Marshal(record{Snapshot: true, Base: base, Set: entries})
 	if err != nil {
-		return err
+		return false, err
 	}
 	tmpName := journalName + ".tmp"
 	_ = f.dirRoot.Remove(tmpName)
 	tmpFile, err := f.dirRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := tmpFile.Write(append(line, '\n')); err != nil {
 		_ = tmpFile.Close()
 		_ = f.dirRoot.Remove(tmpName)
-		return err
+		return false, err
 	}
 	if !f.opts.NoSync {
 		if err := tmpFile.Sync(); err != nil {
 			_ = tmpFile.Close()
 			_ = f.dirRoot.Remove(tmpName)
-			return err
+			return false, err
 		}
 	}
 	if err := tmpFile.Close(); err != nil {
 		_ = f.dirRoot.Remove(tmpName)
-		return err
+		return false, err
 	}
-	if f.journal != nil {
-		_ = f.journal.Close()
-		f.journal = nil
+	if err := f.at("snapshot-before-rename"); err != nil {
+		_ = f.dirRoot.Remove(tmpName)
+		return false, err
 	}
 	if err := verifyRealDir(f.dir); err != nil {
-		return err
+		_ = f.dirRoot.Remove(tmpName)
+		return false, err
+	}
+	oldJournal := f.journal
+	if runtime.GOOS == "windows" && oldJournal != nil {
+		// Windows cannot rename over an open file; close first and reopen on failure.
+		_ = oldJournal.Close()
+		oldJournal = nil
+		f.journal = nil
 	}
 	if err := os.Rename(filepath.Join(f.dir, tmpName), filepath.Join(f.dir, journalName)); err != nil {
-		return err
+		_ = f.dirRoot.Remove(tmpName)
+		if runtime.GOOS == "windows" && f.journal == nil {
+			f.journal, _ = f.dirRoot.OpenFile(journalName, os.O_WRONLY|os.O_APPEND, 0o600)
+		}
+		return false, err
 	}
-	if !f.opts.NoSync {
-		if err := syncFile(f.dir); err != nil {
-			return err
+	committed = true
+	f.records = 1
+	var postErr error
+	if err := f.at("snapshot-after-rename"); err != nil {
+		postErr = err
+	}
+	newJournal, openErr := f.dirRoot.OpenFile(journalName, os.O_WRONLY|os.O_APPEND, 0o600)
+	if openErr == nil {
+		f.journal = newJournal
+		if oldJournal != nil {
+			_ = oldJournal.Close()
+		}
+	} else {
+		if oldJournal != nil {
+			_ = oldJournal.Close()
+		}
+		f.journal = nil
+		if postErr == nil {
+			postErr = openErr
 		}
 	}
-	f.records = 1
-	f.journal, err = f.dirRoot.OpenFile(journalName, os.O_WRONLY|os.O_APPEND, 0o600)
-	return err
+	if !f.opts.NoSync {
+		if syncErr := syncFile(f.dir); syncErr != nil && postErr == nil {
+			postErr = syncErr
+		}
+	}
+	return committed, postErr
 }
 
 func syncFile(p string) error {

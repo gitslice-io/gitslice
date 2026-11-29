@@ -195,7 +195,13 @@ async function submitAndLand(
       if (merged.edits.length === 0) {
         // Every change the agent made is already on head.
         await gitslice.abandon(changesetId).catch(() => {});
-        await hub.patch(session.id, { status: "landed", landedAt: Date.now() }, { kind: "landed", message: "Your change is already in the codebase; another agent landed the same edit. Closed the changeset." }, "already landed by another agent");
+        await hub.patch(
+          session.id,
+          {},
+          { kind: "info", message: "Your change is already in the codebase; another agent landed the same edit. Closed the changeset." },
+          "already landed by another agent",
+        );
+        await hub.landed(session.id, head);
         return;
       }
       const patchset = await gitslice.updateChangeset(changesetId, head, merged.edits, patchsetId);

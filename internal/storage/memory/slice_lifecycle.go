@@ -146,14 +146,23 @@ func (s *SliceStore) Retire(ctx context.Context, sliceID string) error {
 		}
 	}
 	s.b.retiredSlices[sliceID] = true
+	for id, intent := range s.b.pathIntents {
+		if intent.SliceID == sliceID {
+			delete(s.b.pathIntents, id)
+		}
+	}
 	return nil
 }
 
-// ResolveRetired finds a retired slice by the name it had.
+// ResolveRetired finds a retired slice by the name or former alias it had.
 func (s *SliceStore) ResolveRetired(ctx context.Context, ref *corev1.SliceRef) (*corev1.Slice, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	id := s.b.sliceRefs[sliceRefKey(ref)]
+	key := sliceRefKey(ref)
+	id := s.b.sliceRefs[key]
+	if id == "" {
+		id = s.b.sliceAliases[key]
+	}
 	if id == "" || !s.b.retiredSlices[id] {
 		return nil, storage.ErrNotFound
 	}

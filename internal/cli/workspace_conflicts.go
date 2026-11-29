@@ -146,6 +146,9 @@ func (r Runner) materializeStackRestackConflict(ctx context.Context, blob corev1
 	if err != nil {
 		return err
 	}
+	if existing, readErr := readConfinedWorkspaceFile(root, rel); readErr == nil && hasWorkspaceConflictMarkers(existing) {
+		return nil
+	}
 	baseText, err := r.stackRestackConflictSide(ctx, blob, cache, sliceRef, "base", conflict.BaseContentHash)
 	if err != nil {
 		return err
@@ -457,5 +460,10 @@ func hasWorkspaceConflictMarkers(data []byte) bool {
 	text := string(data)
 	return strings.Contains(text, "<<<<<<< gitslice local") ||
 		strings.Contains(text, "||||||| gitslice base") ||
-		strings.Contains(text, ">>>>>>> gitslice remote")
+		strings.Contains(text, ">>>>>>> gitslice remote") ||
+		strings.Contains(text, "<<<<<<< gitslice update local") ||
+		strings.Contains(text, "||||||| gitslice update base") ||
+		strings.Contains(text, ">>>>>>> gitslice update remote") ||
+		strings.Contains(text, "<<<<<<< changeset") ||
+		strings.Contains(text, ">>>>>>> upstream")
 }

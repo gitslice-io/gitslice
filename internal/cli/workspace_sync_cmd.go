@@ -258,12 +258,18 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 		if err != nil {
 			return err
 		}
+		var firstConflict *corev1.Changeset
+		var firstConflictPatchset *corev1.Patchset
 		for _, cs := range restacked.Entries {
 			if cs == nil {
 				continue
 			}
 			output.RestackedChangesets = append(output.RestackedChangesets, cs.Id)
 			if patchset := currentPatchset(cs); patchset != nil {
+				if firstConflict == nil && len(patchset.GetConflicts()) > 0 {
+					firstConflict = cs
+					firstConflictPatchset = patchset
+				}
 				for _, conflict := range patchset.GetConflicts() {
 					output.ConflictPaths = append(output.ConflictPaths, conflict.GetPath())
 					output.ConflictCount++
@@ -274,12 +280,28 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 				state.CurrentPatchsetID = cs.CurrentPatchsetId
 			}
 		}
+		if firstConflict != nil && firstConflictPatchset != nil {
+			state.CurrentChangesetID = firstConflict.Id
+			state.CurrentPatchsetID = firstConflictPatchset.Id
+			conflictUpdate = &WorkspaceConflictState{
+				OldBaseCommitID: oldBaseCommitID,
+				NewBaseCommitID: newBaseCommitID,
+				ChangesetID:     firstConflict.Id,
+				PatchsetID:      firstConflictPatchset.Id,
+				Conflicts:       workspaceConflictsFromProto(firstConflictPatchset.Conflicts),
+			}
+		}
 		activeStack, err = stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: state.ActiveStackID})
 		if err != nil {
 			return err
 		}
 		if err := driver.applyStackSnapshot(ctx, conn, cfg, ws, activeStack, &state, newBaseCommitID, remoteSnapshot); err != nil {
 			return err
+		}
+		if conflictUpdate != nil && len(conflictUpdate.Conflicts) > 0 {
+			if err := r.materializeStackRestackConflicts(ctx, conn, cfg, ws, conflictUpdate.Conflicts); err != nil {
+				return err
+			}
 		}
 	}
 

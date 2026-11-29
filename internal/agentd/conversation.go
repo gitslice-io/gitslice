@@ -18,7 +18,7 @@ type Conversation struct {
 	workdir         string
 	workspaceSubdir string
 	ready           chan struct{}
-	readyOnce       sync.Once
+	readyClosed     bool
 	readyErr        error
 
 	runMu   sync.Mutex
@@ -229,12 +229,13 @@ func (c *Conversation) isReady() bool {
 }
 
 func (c *Conversation) setReady(err error) {
-	c.readyOnce.Do(func() {
-		c.stateMu.Lock()
-		c.readyErr = err
-		c.stateMu.Unlock()
+	c.stateMu.Lock()
+	c.readyErr = err
+	if !c.readyClosed {
+		c.readyClosed = true
 		close(c.ready)
-	})
+	}
+	c.stateMu.Unlock()
 }
 
 func (c *Conversation) setConversationInfo(title, sliceAccount, sliceName, sliceID, role string) {

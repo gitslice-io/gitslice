@@ -70,6 +70,8 @@ export function AgentConversation({
   });
   const messagesRef = useRef<HTMLDivElement>(null);
   const topSentinelRef = useRef<HTMLDivElement>(null);
+  const activeConversationIdRef = useRef(conversationId);
+  activeConversationIdRef.current = conversationId;
 
   const title = useMemo(
     () => conversation?.title || conversationId,
@@ -106,32 +108,40 @@ export function AgentConversation({
   useEffect(() => {
     setSendError("");
     setDraft("");
+    setIsSending(false);
+    setIsCloseConfirmOpen(false);
   }, [conversationId]);
 
   const closeConversationMutation = useMutation({
-    mutationFn: () => api.closeConversation({ conversationId }),
-    onSuccess: (updatedConversation) => {
+    mutationFn: (targetConversationId?: string) => {
+      const targetId = targetConversationId ?? conversationId;
+      return api.closeConversation({ conversationId: targetId });
+    },
+    onSuccess: (updatedConversation, targetConversationId) => {
+      const targetId = targetConversationId ?? updatedConversation?.id ?? conversationId;
       queryClient.setQueryData(
-        conversationQuery(api, conversationId).queryKey,
+        conversationQuery(api, targetId).queryKey,
         updatedConversation
       );
       queryClient.setQueriesData<Conversation[]>(
         { queryKey: sliceConversationsKeyPrefix },
         (current) =>
-          updateConversationList(current, conversationId, updatedConversation)
+          updateConversationList(current, targetId, updatedConversation)
       );
       queryClient.setQueryData(
         recentConversationsQuery(api).queryKey,
         (current) =>
-          updateConversationList(current, conversationId, updatedConversation)
+          updateConversationList(current, targetId, updatedConversation)
       );
       void queryClient.invalidateQueries({
-        queryKey: conversationKey(conversationId)
+        queryKey: conversationKey(targetId)
       });
       void queryClient.invalidateQueries({ queryKey: sliceConversationsKeyPrefix });
       void queryClient.invalidateQueries({ queryKey: recentConversationsKey });
       void queryClient.invalidateQueries({ queryKey: allConversationsKey });
-      setIsCloseConfirmOpen(false);
+      if (activeConversationIdRef.current === targetId) {
+        setIsCloseConfirmOpen(false);
+      }
     }
   });
 
@@ -146,7 +156,7 @@ export function AgentConversation({
     if (closeConversationMutation.isPending) {
       return;
     }
-    closeConversationMutation.mutate();
+    closeConversationMutation.mutate(conversationId);
   }
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
@@ -159,20 +169,32 @@ export function AgentConversation({
       return;
     }
 
+    const targetConversationId = conversationId;
     setIsSending(true);
     setSendError("");
     stickToBottom();
     try {
-      const response = await api.sendAgentMessage({ conversationId, text });
+      const response = await api.sendAgentMessage({
+        conversationId: targetConversationId,
+        text
+      });
+      if (activeConversationIdRef.current !== targetConversationId) {
+        return;
+      }
       const sentEvent = response.event;
       if (sentEvent) {
         appendSentEvent(sentEvent);
       }
       setDraft("");
     } catch (error) {
+      if (activeConversationIdRef.current !== targetConversationId) {
+        return;
+      }
       setSendError(getErrorMessage(error));
     } finally {
-      setIsSending(false);
+      if (activeConversationIdRef.current === targetConversationId) {
+        setIsSending(false);
+      }
     }
   }
 

@@ -1,6 +1,7 @@
 package lazyfs
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"sync"
 )
 
@@ -257,6 +259,86 @@ func RecordedBase(dir string) (string, error) {
 		}
 	}
 	return base, nil
+}
+
+// ReferencedHashes replays the journal in dir and returns the sorted, unique
+// content hashes referenced by active entryRef entries. Cache pruning uses this
+// to pin live rewound or forked files that exist only in the client object
+// cache.
+func ReferencedHashes(dir string) ([]string, error) {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("lazyfs: %s is not a real directory: %w", dir, fs.ErrInvalid)
+	}
+	dirRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer dirRoot.Close()
+	jInfo, err := dirRoot.Lstat(journalName)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !jInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("lazyfs: %s/%s is not a regular file: %w", dir, journalName, fs.ErrInvalid)
+	}
+	file, err := dirRoot.Open(journalName)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	reader := bufio.NewReader(file)
+	entries := map[string]*localEntry{}
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			break
+		}
+		var rec record
+		if json.Unmarshal(line, &rec) != nil {
+			break
+		}
+		if rec.Snapshot {
+			entries = map[string]*localEntry{}
+			for p, entry := range rec.Set {
+				if entry != nil {
+					entries[p] = entry
+				}
+			}
+		} else {
+			for p, entry := range rec.Set {
+				if entry == nil {
+					delete(entries, p)
+				} else {
+					entries[p] = entry
+				}
+			}
+		}
+	}
+	seen := map[string]struct{}{}
+	for _, entry := range entries {
+		if entry != nil && entry.Kind == entryRef && entry.Hash != "" {
+			seen[entry.Hash] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil, nil
+	}
+	hashes := make([]string, 0, len(seen))
+	for h := range seen {
+		hashes = append(hashes, h)
+	}
+	sort.Strings(hashes)
+	return hashes, nil
 }
 
 // Close closes the journal and directory roots.

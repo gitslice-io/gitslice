@@ -215,6 +215,10 @@ export function isUnreviewedEscalation(s: Session): boolean {
   return s.status === "needs-human" && s.review?.model === "none";
 }
 
+export function isWatchdogTracked(s: Session): boolean {
+  return PROCESSING_STATUSES.has(s.status) && !(s.native && s.status === "approved");
+}
+
 export interface AlarmScheduleInput {
   now: number;
   sessions: Iterable<Session>;
@@ -238,7 +242,7 @@ export function computeNextAlarmMs(input: AlarmScheduleInput): number | null {
       next = Math.min(next, s.fixAt);
     }
 
-    if (PROCESSING_STATUSES.has(s.status) && s.lastCommit && (s.retries ?? 0) <= RETRY_LIMIT) {
+    if (isWatchdogTracked(s) && s.lastCommit && (s.retries ?? 0) <= RETRY_LIMIT) {
       next = Math.min(next, now + WATCHDOG_EVERY_MS);
     }
 

@@ -180,6 +180,26 @@ test("computeNextAlarmMs scales to zero when idle and wakes only when active or 
     }),
     null,
   );
+
+  // Approved native session waiting for the external agent to submit is NOT tracked by the stall watchdog.
+  assert.equal(
+    computeNextAlarmMs({
+      now,
+      sessions: [
+        makeSession({
+          status: "approved",
+          native: true,
+          lastCommit: "ps_1",
+          retries: 0,
+          updatedAt: now - 20 * 60_000,
+        }),
+      ],
+      nativeEnabled: true,
+      nativeActiveAt: 0,
+      openWebSockets: 0,
+    }),
+    null,
+  );
 });
 
 test("pruneSessionsMap, pruneNativeQueued, and capRetiredList bound Hub memory and DO storage keys", () => {
@@ -226,6 +246,7 @@ test("dashboardHtml avoids perpetual setInterval timers and publish-baseline.sh 
   });
   assert.ok(!html.includes("setInterval("));
   assert.ok(html.includes("visibilitychange"));
+  assert.ok(html.includes('$("drawer").classList.remove("open")'));
 
   const here = dirname(fileURLToPath(import.meta.url));
   const scriptPath = resolve(here, "../scripts/publish-baseline.sh");

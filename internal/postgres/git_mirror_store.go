@@ -57,7 +57,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 		on conflict (slice_id) do update set
 			url = excluded.url, branch = excluded.branch, username = excluded.username,
 			token_secret = excluded.token_secret, created_by = excluded.created_by, updated_at = now(),
-			pending_seq = slice_git_mirrors.pending_seq + 1, next_attempt_at = now(), failures = 0, last_error = ''
+			pending_seq = slice_git_mirrors.pending_seq + 1, next_attempt_at = now(), lease_until = null, failures = 0, last_error = ''
 	`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, m.CreatedBy); err != nil {
 		return nil, err
 	}
@@ -105,12 +105,15 @@ func (s *GitMirrorStore) ClaimDueGitMirrors(ctx context.Context, limit int, leas
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		with due as (
-			select slice_id from slice_git_mirrors
-			where pending_seq > pushed_seq and next_attempt_at <= now()
-				and (lease_until is null or lease_until < now())
-			order by next_attempt_at
+			select m.slice_id
+			from slice_git_mirrors m
+			join slices s on s.id = m.slice_id
+			where m.pending_seq > m.pushed_seq and m.next_attempt_at <= now()
+				and (m.lease_until is null or m.lease_until < now())
+				and s.deleted_at is null and s.archived_at is null
+			order by m.next_attempt_at
 			limit $1
-			for update skip locked
+			for update of m skip locked
 		)
 		update slice_git_mirrors m set lease_until = now() + make_interval(secs => $2)
 		from due where m.slice_id = due.slice_id

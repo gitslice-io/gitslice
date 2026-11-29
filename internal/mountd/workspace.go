@@ -47,10 +47,10 @@ type AttachedWorkspace struct {
 	mountedAt time.Time
 	logf      func(format string, args ...any)
 
-	moveMu sync.Mutex
-
-	digestMu         sync.RWMutex
+	moveMu           sync.RWMutex
 	cachedBaseDigest string
+	onUnmount        func()
+	onWait           func()
 }
 
 func verifyRealWorkspaceDir(dir string) error {
@@ -168,9 +168,25 @@ func (e Env) AttachWorkspace(ctx context.Context, rec Record, debug bool, logf f
 	return w, nil
 }
 
-func (w *AttachedWorkspace) Unmount() { _ = w.mounted.Server.Unmount() }
+func (w *AttachedWorkspace) Unmount() {
+	if w.onUnmount != nil {
+		w.onUnmount()
+		return
+	}
+	if w.mounted != nil && w.mounted.Server != nil {
+		_ = w.mounted.Server.Unmount()
+	}
+}
 
-func (w *AttachedWorkspace) Wait() { w.mounted.Server.Wait() }
+func (w *AttachedWorkspace) Wait() {
+	if w.onWait != nil {
+		w.onWait()
+		return
+	}
+	if w.mounted != nil && w.mounted.Server != nil {
+		w.mounted.Server.Wait()
+	}
+}
 
 func (w *AttachedWorkspace) Close() {
 	if w.layer != nil {
@@ -219,7 +235,7 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 	if req.Op == "rebase" {
 		result, err := w.layer.Rebase(context.Background(), newBase, func(ctx context.Context, c lazyfs.MergeCase) (lazyfs.MergeResult, error) {
 			res, ok := req.Resolutions[c.Path]
-			if !ok || res.Ours != EditFingerprint(*c.Ours) {
+			if !ok || c.Ours == nil || res.Ours != EditFingerprint(*c.Ours) {
 				return lazyfs.MergeResult{}, fmt.Errorf("%w: %s", lazyfs.ErrChanged, c.Path)
 			}
 			return res.Result(), nil
@@ -234,8 +250,10 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 			return err
 		}
 	}
-	w.fetcher.SetBase(newBase)
-	w.setBaseDigest(ManifestDigest(newBase))
+	if w.fetcher != nil {
+		w.fetcher.SetBase(newBase)
+	}
+	w.cachedBaseDigest = ManifestDigest(newBase)
 	if newBase.CommitID() != w.rec.BaseCommit {
 		previous := w.rec.BaseCommit
 		w.rec.BaseCommit, w.rec.Files = newBase.CommitID(), ManifestFileCount(newBase)
@@ -244,7 +262,9 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 		}
 		RemoveStaleManifests(w.env.MountsRoot, w.rec.ID, w.rec.BaseCommit, previous)
 	}
-	w.mounted.InvalidatePaths(changed)
+	if w.mounted != nil {
+		w.mounted.InvalidatePaths(changed)
+	}
 	w.prefetch(newBase)
 	reply.Changed = len(changed)
 	reply.BaseCommit = newBase.CommitID()
@@ -252,15 +272,9 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 }
 
 func (w *AttachedWorkspace) baseDigest() string {
-	w.digestMu.RLock()
-	defer w.digestMu.RUnlock()
+	w.moveMu.RLock()
+	defer w.moveMu.RUnlock()
 	return w.cachedBaseDigest
-}
-
-func (w *AttachedWorkspace) setBaseDigest(digest string) {
-	w.digestMu.Lock()
-	w.cachedBaseDigest = digest
-	w.digestMu.Unlock()
 }
 
 // PopulateReplyBaseFiles fills reply.BaseFilesDigest and reply.BaseFiles for edited paths.
@@ -292,10 +306,18 @@ func (w *AttachedWorkspace) Handle(req ControlRequest) (reply ControlReply) {
 			reply.Error = fmt.Sprintf("internal error serving %s: %v", req.Op, p)
 		}
 	}()
-	stats := w.mounted.Stats()
-	files, bytes := w.fetcher.Stats()
-	base := w.layer.Base()
-	reply = ControlReply{PID: os.Getpid(), MountedAt: w.mountedAt.Format(time.RFC3339), Opens: stats.Opens, Fetches: stats.Fetches, FetchedFiles: files, FetchedBytes: bytes, Errors: stats.Errors, LastError: stats.LastError, BaseCommit: base.CommitID()}
+	var stats fusefs.Stats
+	if w.mounted != nil {
+		stats = w.mounted.Stats()
+	}
+	var files, bytes int64
+	if w.fetcher != nil {
+		files, bytes = w.fetcher.Stats()
+	}
+	w.moveMu.RLock()
+	baseCommit := w.layer.Base().CommitID()
+	w.moveMu.RUnlock()
+	reply = ControlReply{PID: os.Getpid(), MountedAt: w.mountedAt.Format(time.RFC3339), Opens: stats.Opens, Fetches: stats.Fetches, FetchedFiles: files, FetchedBytes: bytes, Errors: stats.Errors, LastError: stats.LastError, BaseCommit: baseCommit}
 	switch req.Op {
 	case "rebase", "switch":
 		if w.rec.ReadOnly {
@@ -306,25 +328,39 @@ func (w *AttachedWorkspace) Handle(req ControlRequest) (reply ControlReply) {
 			reply.Error = err.Error()
 		}
 	case "edits":
+		w.moveMu.RLock()
+		base := w.layer.Base()
 		edits, err := w.layer.Edits()
+		digest := w.cachedBaseDigest
+		if err == nil {
+			reply.BaseCommit = base.CommitID()
+			reply.Edits = edits
+			PopulateReplyBaseFiles(&reply, base, digest, edits)
+		}
+		w.moveMu.RUnlock()
 		if err != nil {
 			reply.Error = err.Error()
+		}
+	case "restore":
+		if w.rec.ReadOnly {
+			reply.Error = "the workspace is mounted read-only"
 			break
 		}
-		reply.Edits = edits
-		PopulateReplyBaseFiles(&reply, w.layer.Base(), w.baseDigest(), edits)
-	case "restore":
+		w.moveMu.Lock()
 		before, _ := w.layer.Edits()
 		for _, p := range req.Paths {
 			if err := w.layer.Restore(p); err != nil {
 				reply.Error = err.Error()
 				break
 			}
-			w.mounted.Invalidate(p)
+			if w.mounted != nil {
+				w.mounted.Invalidate(p)
+			}
 		}
 		if after, _ := w.layer.Edits(); len(before) > len(after) {
 			reply.Changed = len(before) - len(after)
 		}
+		w.moveMu.Unlock()
 	case "unmount":
 		go w.Unmount()
 	}

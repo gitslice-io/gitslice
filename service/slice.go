@@ -531,6 +531,9 @@ func (s *SliceService) DeleteSlice(ctx context.Context, req *corev1.DeleteSliceR
 	if err := authorizeSliceOwnerAllowArchived(ctx, s.Auth, subjectID, slice); err != nil {
 		return nil, err
 	}
+	if isHomeSlice(slice.Ref) {
+		return nil, status.Error(codes.InvalidArgument, "the home slice cannot be deleted")
+	}
 	total, _, err := s.Slices.ChangesetCounts(ctx, req.SliceId)
 	if err != nil {
 		return nil, grpcError(err)

@@ -76,17 +76,18 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 		Number            int64
 		CommitID          sql.NullString
 		ParentChangesetID sql.NullString
+		StackID           sql.NullString
 	}
 	err = tx.QueryRowContext(ctx, `
 			select id, status, coalesce(current_patchset_id, ''), target_ref,
 			       base_commit_id, author_subject_id, title, authoring_account, authoring_slice, authoring_slice_id, number, commit_id,
-			       parent_changeset_id
+			       parent_changeset_id, stack_id
 			from changesets
 			where id = $1
 			for update
 	`, changesetID).Scan(&cs.ID, &cs.Status, &cs.CurrentPatchsetID, &cs.TargetRef,
 		&cs.BaseCommitID, &cs.Author, &cs.Title, &cs.Account, &cs.Slice, &cs.SliceID, &cs.Number, &cs.CommitID,
-		&cs.ParentChangesetID)
+		&cs.ParentChangesetID, &cs.StackID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -104,7 +105,7 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 		err := tx.QueryRowContext(ctx, `
 			select id
 			from pending_publish
-			where changeset_id = $1 and status = 'pending'
+			where changeset_id = $1 and status in ('pending', 'publishing')
 			`, cs.ID).Scan(&pendingID)
 		if err == nil {
 			return &corev1.SubmitChangesetResponse{TargetRef: cs.TargetRef, Status: "pending_publish", PendingPublishId: pendingID}, nil
@@ -121,20 +122,38 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 	if err != nil {
 		return nil, err
 	}
-	var parentStatus string
+	var parentStatus, parentCurrentPatchsetID string
 	if cs.ParentChangesetID.Valid {
 		err = tx.QueryRowContext(ctx, `
-			select status
+			select status, coalesce(current_patchset_id, '')
 			from changesets
 			where id = $1
 			for update
-		`, cs.ParentChangesetID.String).Scan(&parentStatus)
+		`, cs.ParentChangesetID.String).Scan(&parentStatus, &parentCurrentPatchsetID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		if err != nil {
 			return nil, err
 		}
+	}
+	if cs.StackID.Valid {
+		var entryState string
+		err = tx.QueryRowContext(ctx, `
+			select state
+			from changeset_stack_entries
+			where stack_id = $1 and changeset_id = $2
+			for share
+		`, cs.StackID.String, cs.ID).Scan(&entryState)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if entryState == "needs_restack" {
+			return nil, blockSubmitTx(ctx, tx, cs.ID, storage.SubmitBlockCodeNone, "NeedsBaseUpdate: changeset needs restack onto its parent before submit")
+		}
+	}
+	if cs.ParentChangesetID.Valid && patchset.BaseKind == "patchset" && patchset.BasePatchsetId != "" && parentCurrentPatchsetID != "" && patchset.BasePatchsetId != parentCurrentPatchsetID {
+		return nil, blockSubmitTx(ctx, tx, cs.ID, storage.SubmitBlockCodeNone, "NeedsBaseUpdate: changeset needs restack onto its parent's latest patchset before submit")
 	}
 	latestReq, latestIncludedPaths, archived, deleted, err := sliceSubmitMetadataTx(ctx, tx, cs.SliceID)
 	if err != nil {

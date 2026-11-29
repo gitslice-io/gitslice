@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Gitslice, GitsliceError, parseConnectErrorEnvelope } from "../src/gitslice.ts";
-import { adoptHubBaseline, selectBaselineToFork, useHubBaseline, type BaselineHost } from "../src/hubBaseline.ts";
+import { adoptHubBaseline, importFailedBaseline, selectBaselineToFork, useHubBaseline, type BaselineHost } from "../src/hubBaseline.ts";
 import {
   appendHubEvent,
   broadcastToSockets,
@@ -12,9 +12,10 @@ import {
   MAX_EVENTS,
   parseStreamSliceFromUrl,
 } from "../src/hubDashboard.ts";
-import { findSessionForChange, isNativeEnabled, registerNativePatchset, watchNativeSlice, type NativeHost } from "../src/hubNative.ts";
+import { findSessionForChange, isNativeEnabled, registerNativePatchset, runHubAlarmSweep, watchNativeSlice, type NativeHost } from "../src/hubNative.ts";
 import {
   findOverlappingSessions,
+  followFixerSession,
   globalPath,
   hasOverlapSignal,
   intersect,
@@ -28,6 +29,7 @@ import {
   shortRepo,
   type SessionLifecycleHost,
 } from "../src/hubOverlap.ts";
+import { RETRY_LIMIT, STALL_MS } from "../src/policy.ts";
 import type { Baseline, HubEvent, Session } from "../src/types.ts";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
@@ -266,6 +268,152 @@ test("hubNative registers native patchsets, matches fixer sessions, and respects
   }), null);
 
   assert.equal(findSessionForChange(host.sessions.values(), "abcd1234")?.id, created.id);
+  assert.equal(alarmScheduled, 2);
+
+  // Updating an existing native session clears pending fixer/retries and reschedules alarm.
+  created.retries = 2;
+  created.fixedBy = "pending";
+  created.status = "changes-requested";
+  const updated = await registerNativePatchset(host, {
+    account: "demo",
+    slice: "store",
+    changeset: { id: "cs_abcd1234", handle: "abcd1234", title: "coder-1: Add checkout retry", baseCommitId: "sha256:base" },
+    patchset: { id: "ps_2", number: "2", createdAtMs: 6000, changedPaths: ["demo/store/src/retry.ts"] },
+  });
+  assert.ok(updated);
+  assert.equal(updated.retries, 0);
+  assert.equal(updated.fixedBy, undefined);
+  assert.equal(alarmScheduled, 3);
+});
+
+test("runHubAlarmSweep never marks approved native sessions as stalled or failed", async () => {
+  const sent: unknown[] = [];
+  const approvedNative = makeSession({
+    id: "s.native.approved",
+    native: true,
+    status: "approved",
+    changesetId: "cs_1",
+    patchsetId: "ps_1",
+    lastCommit: "ps_1",
+    retries: RETRY_LIMIT,
+    updatedAt: Date.now() - STALL_MS - 60_000,
+  });
+  const host: NativeHost = {
+    env: {
+      NATIVE_SLICES: "",
+      EVENTS: {
+        send: async (msg: unknown) => {
+          sent.push(msg);
+        },
+      },
+    } as unknown as NativeHost["env"],
+    storage: { put: async () => {} },
+    sessions: new Map([[approvedNative.id, approvedNative]]),
+    ident: { account: "demo", slice: "store" },
+    nativeActiveAt: 0,
+    nativeQueued: new Map(),
+    nativePollAt: 0,
+    nativeSince: 0,
+    counters: { forks: 1, baselines: 0, pushes: 1 },
+    saveSession: async () => {},
+    landed: async () => {},
+    recordEvent: () => {},
+    broadcast: () => {},
+    broadcastStats: () => {},
+    scheduleAlarm: async () => {},
+  };
+
+  await runHubAlarmSweep(host, async () => {});
+  assert.equal(approvedNative.status, "approved");
+  assert.equal(approvedNative.retries, RETRY_LIMIT);
+  assert.deepEqual(sent, []);
+});
+
+test("followFixerSession escalates original session on fixer conflict or needs-human", async () => {
+  for (const fixerStatus of ["conflict", "needs-human"] as const) {
+    const original = makeSession({ id: "s.orig", status: "changes-requested", fixedBy: "s.fixer" });
+    const fixer = makeSession({
+      id: "s.fixer",
+      agent: "fixer-agent-a",
+      fixerFor: "s.orig",
+      status: fixerStatus,
+      signals: [{ at: 1, kind: "conflict", message: "could not merge" }],
+    });
+    const saved: string[] = [];
+    await followFixerSession(
+      {
+        sessions: new Map([
+          [original.id, original],
+          [fixer.id, fixer],
+        ]),
+        saveSession: async (s) => {
+          saved.push(s.id);
+        },
+        broadcast: () => {},
+      },
+      fixer,
+      { status: fixerStatus },
+    );
+    assert.equal(original.status, "needs-human");
+    assert.equal(original.signals.at(-1)?.kind, "escalated");
+    assert.deepEqual(saved, ["s.orig"]);
+  }
+});
+
+test("importFailedBaseline does not advance baselineFor and selectBaselineToFork enforces floor", async () => {
+  let importCalls = 0;
+  const staleBaseline: Baseline = {
+    repo: "base.old",
+    gitCommit: "g0",
+    nativeCommit: "sha256:00000000000000000000",
+    tree: "t0",
+    createdAt: 1000,
+  };
+  const host: BaselineHost = {
+    env: {
+      GITSLICE_GIT: "https://git.gitslice.io",
+      ARTIFACTS: {
+        import: async () => {
+          importCalls++;
+        },
+        get: async () => ({
+          log: async () => [
+            {
+              hash: "git999",
+              treeHash: "tree999",
+              message: "Commit\n\nGitslice-Commit: sha256:9999999999999999999999999999999999999999999999999999999999999999",
+            },
+          ],
+          [Symbol.dispose]: () => {},
+        }),
+        delete: async () => true,
+      },
+    } as unknown as BaselineHost["env"],
+    storage: { put: async () => {} },
+    sessions: new Map(),
+    baseline: staleBaseline,
+    baselineGen: 2,
+    baselineFor: 1,
+    refreshing: null,
+    lastImportAt: 0,
+    floor: 5000,
+    retired: [],
+    counters: { forks: 0, baselines: 1, pushes: 0 },
+    saveSession: async () => {},
+    recordEvent: () => {},
+    broadcast: () => {},
+    broadcastStats: () => {},
+  };
+
+  importFailedBaseline(host, new Error("transient"), 2);
+  assert.equal(host.baselineFor, 1);
+
+  // Even if baselineFor matched baselineGen, createdAt < floor must trigger a fresh import.
+  host.baselineFor = 2;
+  const chosen = await selectBaselineToFork(host, "acme", "store", false);
+  assert.equal(importCalls, 1);
+  assert.notEqual(chosen.repo, "base.old");
+  assert.ok(chosen.createdAt >= host.floor);
 });
 
 test("GitsliceError parses Connect JSON error envelopes (code, message, details, status) and fallbacks", async () => {

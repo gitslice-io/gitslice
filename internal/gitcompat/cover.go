@@ -276,7 +276,19 @@ func (p *Projector) compactRepo(ctx context.Context, account, slice, repoPath st
 	// Landings may have moved the head meanwhile: the cover is complete at the
 	// head it wrote the files for, and the next fetch asks for another.
 	unlockRepo := p.acquireLock(repoPath)
+	repoUnlocked := false
+	defer func() {
+		if !repoUnlocked {
+			unlockRepo()
+		}
+	}()
 	unlockServe := p.lockServe(repoPath)
+	serveUnlocked := false
+	defer func() {
+		if !serveUnlocked {
+			unlockServe()
+		}
+	}()
 	err = runGit(ctx, repoPath, []string{"GIT_DIR=" + repoPath},
 		"-c", "pack.writeBitmapHashCache=true", "-c", "repack.writeBitmaps=true",
 		"repack", "-a", "-d", "-b", "-q")
@@ -298,14 +310,15 @@ func (p *Projector) compactRepo(ctx context.Context, account, slice, repoPath st
 		state.CoverHead = head
 		err = writeProjectionState(repoPath, state)
 	}
+	serveUnlocked = true
 	unlockServe()
 	if err != nil {
-		unlockRepo()
 		return fmt.Errorf("repack: %w", err)
 	}
 	p.setComplete(repoPath, head)
 	p.setPublished(repoPath, state.NativeHeadID)
 	p.mirror.Publish(ctx, account, slice, repoPath, state)
+	repoUnlocked = true
 	unlockRepo()
 	// This request holds the CPU until the cover is in the object store.
 	for range 30 {
@@ -314,6 +327,7 @@ func (p *Projector) compactRepo(ctx context.Context, account, slice, repoPath st
 		}
 	}
 	if err != nil {
+		p.setPublished(repoPath, "")
 		return fmt.Errorf("mirror the cover: %w", err)
 	}
 	size := int64(0)

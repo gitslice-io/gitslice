@@ -135,7 +135,8 @@ func (s *AutomationRunService) StartCallback(ctx context.Context, req *corev1.St
 		return nil, status.Error(codes.PermissionDenied, "the callback URL is not genuine")
 	}
 	run, err := s.Automations.UpdateAutomationRun(ctx, runID, []string{storage.AutomationRunWaiting}, storage.AutomationRunUpdate{
-		Status: storage.AutomationRunRunning,
+		Status:     storage.AutomationRunRunning,
+		LeaseUntil: time.Now().UTC().Add(automations.RunLease),
 	})
 	if errors.Is(err, storage.ErrConflict) {
 		current, gerr := s.Automations.GetAutomationRun(ctx, runID)
@@ -147,7 +148,6 @@ func (s *AutomationRunService) StartCallback(ctx context.Context, req *corev1.St
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	_ = s.Automations.ExtendAutomationRunLease(ctx, run.ID, automations.RunLease)
 	resp, err := s.startResponse(ctx, run)
 	if err != nil {
 		_, _ = s.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{

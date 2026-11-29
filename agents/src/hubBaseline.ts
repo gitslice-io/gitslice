@@ -91,9 +91,8 @@ export async function useHubBaseline(host: BaselineHost, baseline: Baseline, gen
 
 // importFailedBaseline keeps agents working on the last baseline: a stale
 // baseline only means more merging.
-export function importFailedBaseline(host: BaselineHost, err: unknown, gen: number): Baseline {
+export function importFailedBaseline(host: BaselineHost, err: unknown, _gen?: number): Baseline {
   console.warn(JSON.stringify({ msg: "baseline import failed", error: String(err) }));
-  host.baselineFor = Math.max(host.baselineFor, gen);
   host.recordEvent({ kind: "baseline", message: `baseline import failed; reusing ${shortRepo(host.baseline!.repo)}` });
   return host.baseline!;
 }
@@ -150,7 +149,7 @@ export async function adoptHubBaseline(host: BaselineHost, repoName: string): Pr
 
 export function refreshHubBaseline(host: BaselineHost, account: string, slice: string): Promise<Baseline> {
   if (host.refreshing) return host.refreshing;
-  if (host.baseline && Date.now() - host.lastImportAt < MIN_IMPORT_INTERVAL_MS) {
+  if (host.baseline && host.baseline.createdAt >= host.floor && Date.now() - host.lastImportAt < MIN_IMPORT_INTERVAL_MS) {
     return Promise.resolve(host.baseline);
   }
   const gen = host.baselineGen;
@@ -187,7 +186,9 @@ export async function selectBaselineToFork(
       return importFailedBaseline(host, err, gen);
     }
   }
-  if (host.baseline && host.baselineFor === host.baselineGen) return host.baseline;
+  if (host.baseline && host.baselineFor === host.baselineGen && host.baseline.createdAt >= host.floor) {
+    return host.baseline;
+  }
   const refresh = refreshHubBaseline(host, account, slice);
   return host.baseline && host.baseline.createdAt >= host.floor ? host.baseline : refresh;
 }

@@ -295,7 +295,7 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 			    required_checks = $7,
 			    approvers_group = $8,
 			    updated_at = now()
-			where id = $9 and definition_hash = $10
+			where id = $9 and definition_hash = $10 and deleted_at is null
 		`, nextVersion, nextHash, validated.Visibility, included, validated.RequiredApprovals, validated.RequiredHumanApprovals, requiredChecksJSON, validated.Approvers, sliceID, expectedHash)
 		if err != nil {
 			return err

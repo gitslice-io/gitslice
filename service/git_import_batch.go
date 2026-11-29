@@ -157,6 +157,9 @@ func (s *RepositoryService) ImportGitCommitBatch(ctx context.Context, req *corev
 	// Idempotent retry: skip commits already recorded for this import session.
 	existingByGitID := map[string]storage.GitImportedCommitRecord{}
 	if req.ImportId != "" {
+		if err := s.requireOwnedGitImport(ctx, req.ImportId, slice.Id, mountPath, targetRef); err != nil {
+			return nil, err
+		}
 		var rows []storage.GitImportedCommitRecord
 		var err error
 		if targeted, ok := s.Repository.(interface {
@@ -349,7 +352,23 @@ func (s *RepositoryService) requireImportBatchApprovals(
 			return status.Errorf(codes.FailedPrecondition, ".gitslice configuration path %s requires an owner or admin of %s", touched, slice.Ref.Account)
 		}
 	}
+	if folderRequired, err := rules.folderRequiredChecksForPaths(ctx, slice.Ref.Account, headCommitID, changedPaths); err != nil {
+		return grpcError(err)
+	} else if len(folderRequired) > 0 {
+		return status.Errorf(codes.FailedPrecondition, "target paths require checks (%s); direct batch import cannot bypass required checks", strings.Join(folderRequired, ", "))
+	}
 	return rules.requirePathOwnersForDirectOperation(ctx, headCommitID, subjectID, changedPaths)
+}
+
+func (s *RepositoryService) requireOwnedGitImport(ctx context.Context, importID, sliceID, mountPath, targetRef string) error {
+	rec, err := s.Repository.GetGitImportByID(ctx, importID)
+	if err != nil {
+		return grpcError(err)
+	}
+	if rec.AuthoringSliceID != sliceID || rec.MountPath != mountPath || rec.TargetRef != targetRef {
+		return status.Error(codes.PermissionDenied, "import_id does not belong to the requested slice, mount path, and target ref")
+	}
+	return nil
 }
 
 func (s *RepositoryService) CompleteGitImport(ctx context.Context, req *corev1.CompleteGitImportRequest) (*corev1.CompleteGitImportResponse, error) {
@@ -377,6 +396,15 @@ func (s *RepositoryService) CompleteGitImport(ctx context.Context, req *corev1.C
 	if drainer, ok := s.Changesets.(storage.DerivedIndexStore); ok {
 		if err := drainer.WaitForOutboxDrain(ctx); err != nil {
 			return nil, grpcError(err)
+		}
+	}
+	if req.ImportId != "" {
+		targetRef := req.TargetRef
+		if strings.TrimSpace(targetRef) == "" {
+			targetRef = storage.DefaultTargetRef
+		}
+		if err := s.requireOwnedGitImport(ctx, req.ImportId, slice.Id, mountPath, targetRef); err != nil {
+			return nil, err
 		}
 	}
 	if req.ImportId != "" && req.FinalCommitId != "" {

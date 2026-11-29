@@ -153,14 +153,15 @@ type Daemon struct {
 
 	// Detaching (daemon_standby.go): a checks-only daemon with nothing to run
 	// closes its stream and polls instead.
-	DetachAfter        time.Duration
-	Detaching          atomic.Bool // a detach was sent; the stream is about to end
-	StandbyUnsupported atomic.Bool // the server cannot take a detached daemon
-	DoorbellOpen       atomic.Bool // its next standby poll says the doorbell socket is open
-	StandbyPollFn      func(context.Context) (*corev1.StandbyPollResponse, error)
-	pollMu             sync.Mutex
-	pollConn           *grpc.ClientConn
-	Quiet              bool
+	DetachAfter         time.Duration
+	Detaching           atomic.Bool  // a detach was sent; the stream is about to end
+	StandbyUnsupported  atomic.Bool  // the server cannot take a detached daemon
+	DoorbellOpen        atomic.Bool  // its next standby poll says the doorbell socket is open
+	activeCheckHandlers atomic.Int32 // in-flight HandleRunChecks calls (including dial before startCheckRun)
+	StandbyPollFn       func(context.Context) (*corev1.StandbyPollResponse, error)
+	pollMu              sync.Mutex
+	pollConn            *grpc.ClientConn
+	Quiet               bool
 
 	idleMu       sync.Mutex
 	lastActivity time.Time

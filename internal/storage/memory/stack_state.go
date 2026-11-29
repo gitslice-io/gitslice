@@ -43,6 +43,9 @@ func (b *backend) attachChangesetToStackLocked(cs *corev1.Changeset, stackID, pa
 		if parent == nil || parent.StackId != stack.Id {
 			return storage.ErrInvalid
 		}
+		if parent.Status == "abandoned" {
+			return storage.ErrConflict
+		}
 		parentEntry = stackEntryByChangeset(stack, parentChangesetID)
 		if parentEntry == nil {
 			return storage.ErrInvalid

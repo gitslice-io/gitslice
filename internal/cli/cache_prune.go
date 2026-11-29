@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/internal/clientcache"
+	"gitslice.io/gitslice/internal/lazyfs"
 )
 
 // The client object cache (~/.cache/gitslice) is shared by every workspace
@@ -131,6 +132,13 @@ func (r Runner) cachePins() map[string]bool {
 				for _, edit := range cp.Edits {
 					if edit.ContentHash != "" {
 						pins[edit.ContentHash] = true
+					}
+				}
+			}
+			if hashes, err := lazyfs.ReferencedHashes(filepath.Join(r.mountStateDir(ws.Name()), "local")); err == nil {
+				for _, h := range hashes {
+					if h != "" {
+						pins[h] = true
 					}
 				}
 			}

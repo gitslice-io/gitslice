@@ -202,7 +202,7 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	current := s.b.slices[sliceID]
-	if current == nil {
+	if current == nil || s.b.retiredSlices[sliceID] {
 		return nil, storage.ErrNotFound
 	}
 	if expectedHash != "" && current.DefinitionHash != expectedHash {
@@ -227,8 +227,9 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 func (s *SliceStore) SetCIDaemons(ctx context.Context, sliceID string, daemonIDs []string) (*corev1.Slice, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	current := s.b.slices[strings.TrimSpace(sliceID)]
-	if current == nil {
+	id := strings.TrimSpace(sliceID)
+	current := s.b.slices[id]
+	if current == nil || s.b.retiredSlices[id] {
 		return nil, storage.ErrNotFound
 	}
 	daemonIDs = storage.NormalizeCIDaemons(daemonIDs)

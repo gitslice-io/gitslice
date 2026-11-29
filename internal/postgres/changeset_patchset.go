@@ -124,7 +124,23 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 			if err != nil {
 				return nil, err
 			}
-			if current.ResultTreeId == patchset.ResultTreeId && current.BaseTreeId == patchset.BaseTreeId {
+			canDedupe := len(current.Conflicts) == 0 &&
+				current.Kind != "conflict" &&
+				current.ResultTreeId == patchset.ResultTreeId &&
+				current.BaseTreeId == patchset.BaseTreeId &&
+				current.BaseKind == patchset.BaseKind &&
+				current.BasePatchsetId == patchset.BasePatchsetId &&
+				current.BaseCommitId == patchset.BaseCommitId
+			if canDedupe && stackID.Valid {
+				var entryState string
+				if err := tx.QueryRowContext(ctx, `
+					select state from changeset_stack_entries
+					where stack_id = $1 and changeset_id = $2
+				`, stackID.String, changesetID).Scan(&entryState); err == nil && entryState == "needs_restack" {
+					canDedupe = false
+				}
+			}
+			if canDedupe {
 				return current, nil
 			}
 		}

@@ -47,7 +47,13 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 			}
 		}()
 	}
+	prevMountPath := rec.MountPath
 	if isMounted(dir) {
+		// Only treat dir as a stale mount of rec if rec was already mounted at
+		// dir (and is not newly created); never force-unmount an unrelated mount.
+		if created || prevMountPath != dir {
+			return userError("already_mounted", dir+" is already a mount point", "Run gs mount list, or gs unmount "+dir+" first.")
+		}
 		if _, err := r.callMountDaemon(rec.ID, mountControlRequest{Op: "status"}); err == nil || foreground {
 			return userError("already_mounted", dir+" is already a mount point", "Run gs mount list, or gs unmount "+dir+" first.")
 		}
@@ -58,20 +64,26 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 			return userError("stale_mount", "a dead mount is left at "+dir+": "+err.Error(), "Run fusermount3 -u "+dir+" and try again.")
 		}
 	}
+	if err := prepareMountDir(dir); err != nil {
+		return err
+	}
+	recChanged := false
+	if rec.MountPath != dir {
+		rec.MountPath = dir
+		recChanged = true
+	}
 	if readOnly != nil && *readOnly != rec.ReadOnly {
 		rec.ReadOnly = *readOnly
-		if err := r.writeMountRecord(rec); err != nil {
-			return err
-		}
+		recChanged = true
 	}
 	if prefetch != nil {
 		rec.Prefetch = prefetch
+		recChanged = true
+	}
+	if recChanged {
 		if err := r.writeMountRecord(rec); err != nil {
 			return err
 		}
-	}
-	if err := prepareMountDir(dir); err != nil {
-		return err
 	}
 	if foreground {
 		return r.serveMount(ctx, rec, debug, func() {
@@ -108,8 +120,24 @@ func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, 
 		if err != nil {
 			return rec, false, userError("not_a_lazy_workspace", "no lazy workspace "+workspaceID, "Run gs mount list.")
 		}
-		found.MountPath = dir
-		return found, false, r.writeMountRecord(found)
+		if found.MountPath != "" && found.MountPath != dir {
+			if isMounted(found.MountPath) {
+				return rec, false, userError("already_mounted", "lazy workspace "+found.ID+" is already mounted at "+found.MountPath, "Run gs unmount "+found.MountPath+" before mounting it at another path.")
+			}
+			if _, err := r.callMountDaemon(found.ID, mountControlRequest{Op: "status"}); err == nil {
+				return rec, false, userError("already_mounted", "lazy workspace "+found.ID+" is already mounted at "+found.MountPath, "Run gs unmount "+found.MountPath+" before mounting it at another path.")
+			}
+		}
+		records, err := r.mountRecords()
+		if err != nil {
+			return rec, false, err
+		}
+		for _, existing := range records {
+			if existing.MountPath == dir && existing.ID != found.ID {
+				return rec, false, userError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+":"+existing.Slice, "Use another directory, or discard the other workspace first.")
+			}
+		}
+		return found, false, nil
 	}
 	records, err := r.mountRecords()
 	if err != nil {

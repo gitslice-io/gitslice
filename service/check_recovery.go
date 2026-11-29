@@ -275,10 +275,25 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 			return nil, err
 		}
 	}
+	skippedByName := map[string]string{}
+	for _, s := range plan.Skipped {
+		skippedByName[s.Name] = s.Reason
+	}
+	erroredByName := map[string]string{}
+	for _, e := range plan.Errored {
+		erroredByName[e.Name] = e.Reason
+	}
 	specs := make([]*corev1.CheckRunSpec, 0, len(runs))
 	for _, run := range runs {
 		spec, ok := byName[run.CheckName]
 		if !ok {
+			if reason, skipped := skippedByName[run.CheckName]; skipped {
+				_, _ = d.Checks.UpdateCheckRunStatus(ctx, run.Id, "skipped", 0, reason)
+			} else if summary, errored := erroredByName[run.CheckName]; errored {
+				_, _ = d.Checks.UpdateCheckRunStatus(ctx, run.Id, "errored", -1, summary)
+			} else {
+				_, _ = d.Checks.UpdateCheckRunStatus(ctx, run.Id, "errored", -1, fmt.Sprintf("check %q is no longer defined for this patchset", run.CheckName))
+			}
 			continue
 		}
 		specs = append(specs, checkRunSpecFromPlan(run.Id, spec, secrets[spec.Name]))
@@ -330,7 +345,7 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 	// claim lapsed) is stopped there.
 	if run.Status == "queued" || run.Status == "running" {
 		_ = s.Checks.RenewCheckRunClaim(ctx, run.Id, conn.Instance, storage.CheckRunLease)
-	} else if update.Status != "" && update.Status != run.Status && !update.Final {
+	} else if !update.Final && update.Status != run.Status {
 		conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_CancelCheck{CancelCheck: &corev1.CancelCheckRun{RunId: run.Id}}})
 	}
 	if s.dispatcher != nil && (update.Final || model.IsTerminalCheckRunStatus(update.Status)) {

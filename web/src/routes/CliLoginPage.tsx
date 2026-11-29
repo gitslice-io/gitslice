@@ -17,6 +17,16 @@ export function CliLoginPage() {
   const completedCodeRef = useRef<string | null>(null);
   const startedCodeRef = useRef<string | null>(null);
   const callbackStartedRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const getTokenRef = useRef(getToken);
+  getTokenRef.current = getToken;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const params = useMemo(
     () => new URLSearchParams(typeof window === "undefined" ? "" : window.location.search),
     []
@@ -69,15 +79,14 @@ export function CliLoginPage() {
     }
 
     callbackStartedRef.current = true;
-    let cancelled = false;
 
     async function authorizeCli() {
       try {
-        const token = await getToken();
+        const token = await getTokenRef.current();
         if (!token) {
           throw new Error("Clerk did not return a session token.");
         }
-        if (cancelled) {
+        if (!isMountedRef.current) {
           return;
         }
         const redirectUrl = `${callbackUrl}?state=${encodeURIComponent(
@@ -85,18 +94,14 @@ export function CliLoginPage() {
         )}&token=${encodeURIComponent(token)}`;
         window.location.replace(redirectUrl);
       } catch (caught) {
-        if (!cancelled) {
+        if (isMountedRef.current) {
           setError(caught instanceof Error ? caught.message : String(caught));
         }
       }
     }
 
     void authorizeCli();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [callbackUrl, code, getToken, isHumanSession, state]);
+  }, [callbackUrl, code, isHumanSession, state]);
 
   useEffect(() => {
     if (!isLoaded || isSignedIn) {

@@ -44,6 +44,16 @@ export function AgentLoginPage() {
   const [handledFragment, setHandledFragment] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const startedRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const signInRef = useRef(signInWithAgentKey);
+  signInRef.current = signInWithAgentKey;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (startedRef.current) {
@@ -59,29 +69,25 @@ export function AgentLoginPage() {
     const cleanUrl = `${window.location.pathname}${window.location.search}`;
     window.history.replaceState(null, "", cleanUrl);
 
-    let cancelled = false;
     setExchanging(true);
     setError(null);
-    void signInWithAgentKey(fragmentKey)
+    void signInRef
+      .current(fragmentKey)
       .then(() => {
-        if (cancelled) {
+        if (!isMountedRef.current) {
           return;
         }
         clearReturnTo();
         window.location.replace(resolveTargetPath(returnTo));
       })
       .catch((caught) => {
-        if (cancelled) {
+        if (!isMountedRef.current) {
           return;
         }
         setExchanging(false);
         setError(caught instanceof Error ? caught.message : "Could not sign in with that link.");
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [returnTo, signInWithAgentKey]);
+  }, [returnTo]);
 
   if (exchanging) {
     return (

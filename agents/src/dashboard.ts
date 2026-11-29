@@ -160,6 +160,7 @@ let events = [];
 let stats = null;
 let baseline = null;
 let dirty = true;
+let hasSnapshot = false;
 let open = null;
 const flash = new Set();
 const $ = (id) => document.getElementById(id);
@@ -204,6 +205,7 @@ function connect() {
   ws.onmessage = (m) => {
     const msg = JSON.parse(m.data);
     if (msg.type === "snapshot") {
+      hasSnapshot = true;
       sessions.clear();
       for (const s of msg.sessions) sessions.set(s.id, s);
       // Merge rather than replace: a reconnect must not blank the feed.
@@ -306,7 +308,14 @@ $("close").onclick = () => { open = null; $("drawer").classList.remove("open"); 
 
 function renderDrawer() {
   const x = sessions.get(open);
-  if (!x) return;
+  if (!x) {
+    if (hasSnapshot || $("drawer").classList.contains("open")) {
+      open = null;
+      $("drawer").classList.remove("open");
+      if (location.hash) history.replaceState(null, "", location.pathname);
+    }
+    return;
+  }
   const st = STATUS[x.status] || STATUS.forked;
   const r = x.review;
   $("drawerBody").innerHTML =

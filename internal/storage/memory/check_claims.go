@@ -91,7 +91,12 @@ func (s *CheckStore) RenewCheckRunClaim(ctx context.Context, runID, instance str
 	if run == nil || !(run.Status == "queued" || run.Status == "running") {
 		return nil
 	}
-	s.b.checkRunClaims[run.Id] = memoryCheckRunClaim{instance: strings.TrimSpace(instance), expires: time.Now().Add(memoryLease(lease))}
+	inst := strings.TrimSpace(instance)
+	now := time.Now()
+	if claim, claimed := s.b.checkRunClaims[run.Id]; claimed && claim.instance != "" && claim.instance != inst && !claim.expires.Before(now) {
+		return nil
+	}
+	s.b.checkRunClaims[run.Id] = memoryCheckRunClaim{instance: inst, expires: now.Add(memoryLease(lease))}
 	return nil
 }
 
@@ -162,13 +167,17 @@ func (s *CheckStore) TakeLapsedCheckRuns(ctx context.Context, limit int) ([]*cor
 	now := time.Now()
 	runs := s.sortedRuns(func(run *corev1.CheckRun) bool {
 		claim, claimed := s.b.checkRunClaims[run.Id]
-		return claimed && claim.expires.Before(now) && (run.Status == "queued" || run.Status == "running")
+		return claimed && claim.expires.Before(now) && s.openRun(run) && (run.Status == "queued" || run.Status == "running")
 	})
 	if limit > 0 && len(runs) > limit {
 		runs = runs[:limit]
 	}
 	for _, run := range runs {
-		delete(s.b.checkRunClaims, run.Id)
+		if run.Status == "running" {
+			s.b.checkRunClaims[run.Id] = memoryCheckRunClaim{instance: "", expires: now.Add(time.Minute)}
+		} else {
+			delete(s.b.checkRunClaims, run.Id)
+		}
 	}
 	return cloneRuns(runs), nil
 }

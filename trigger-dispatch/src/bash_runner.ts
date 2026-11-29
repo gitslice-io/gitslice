@@ -75,12 +75,14 @@ export class GsBridge extends WorkerEntrypoint<Env, BridgeProps> {
 // Secrets and bootstrap payloads stay strictly in RAM (never DO SQLite).
 export class BashRunner extends DurableObject<Env> {
   private active: ActiveBashState | null = null;
+  private canceled = false;
 
   private get container(): DynamicContainer {
     return (this.ctx as unknown as { container: DynamicContainer }).container;
   }
 
   async startRun(runId: string): Promise<void> {
+    this.canceled = false;
     const api = new Api(this.env.GITSLICE_API);
     let start: StartResponse;
     try {
@@ -95,9 +97,11 @@ export class BashRunner extends DurableObject<Env> {
       console.error("bash StartRun failed", runId, err);
       return;
     }
+    if (this.canceled) return;
 
     const scope = triggerScope(start);
     const prepared = await prepareBashRun(this.env.DISPATCH_SECRET, start, scope);
+    if (this.canceled) return;
     const nonce = randomHex(32);
 
     this.active = {
@@ -144,8 +148,19 @@ export class BashRunner extends DurableObject<Env> {
         );
       }
 
+      if (this.canceled) {
+        this.active = null;
+        return;
+      }
+
       // Hard watchdog alarm guarantees container teardown even if gs-exec hangs.
       await this.ctx.storage.setAlarm(Date.now() + prepared.timeoutMs + 15_000);
+
+      if (this.canceled) {
+        await this.ctx.storage.deleteAlarm().catch(() => {});
+        this.active = null;
+        return;
+      }
 
       const image = container.images?.[prepared.runtime] ?? container.images?.base;
       await container.start({
@@ -160,6 +175,12 @@ export class BashRunner extends DurableObject<Env> {
           GITSLICE_BRIDGE_URL: "http://gitslice.internal",
         },
       });
+      if (this.canceled) {
+        await this.ctx.storage.deleteAlarm().catch(() => {});
+        await this.destroyQuietly();
+        this.active = null;
+        return;
+      }
       // Without an inactivity timeout, Cloudflare stops the container
       // shortly after this object goes idle (seconds after startRun
       // returns), long before a build or deploy ends. The watchdog alarm
@@ -172,12 +193,29 @@ export class BashRunner extends DurableObject<Env> {
       if (container.monitor) {
         this.ctx.waitUntil(
           container.monitor().then(
-            () => console.log("bash container exited", runId),
-            (err: unknown) => console.warn("bash container ended", runId, String((err as { exitCode?: number })?.exitCode ?? err)),
+            async () => {
+              console.log("bash container exited", runId);
+              if (this.active && this.active.runId === runId && !this.active.finished) {
+                await this.failAndDestroy(api, this.active.runToken, "bash container exited before reporting completion");
+              }
+            },
+            async (err: unknown) => {
+              const detail = String((err as { exitCode?: number })?.exitCode ?? err);
+              console.warn("bash container ended", runId, detail);
+              if (this.active && this.active.runId === runId && !this.active.finished) {
+                await this.failAndDestroy(api, this.active.runToken, `bash container exited unexpectedly: ${detail}`);
+              }
+            },
           ),
         );
       }
     } catch (err) {
+      if (this.canceled) {
+        await this.ctx.storage.deleteAlarm().catch(() => {});
+        await this.destroyQuietly();
+        this.active = null;
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       console.error("start bash container", runId, msg);
       await this.failAndDestroy(api, start.runToken, `failed to start container: ${msg}`);
@@ -213,6 +251,7 @@ export class BashRunner extends DurableObject<Env> {
   }
 
   async cancelRun(): Promise<void> {
+    this.canceled = true;
     if (this.active) {
       this.active.finished = true;
       this.active.bootstrap = null;

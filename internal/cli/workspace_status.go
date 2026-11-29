@@ -176,10 +176,7 @@ func (r Runner) writeCachedDependencyTree(stack *corev1.ChangesetStack) {
 	if os.MkdirAll(filepath.Dir(path), 0o755) != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, data, 0o644) == nil {
-		_ = os.Rename(tmp, path)
-	}
+	_ = writeAtomicFile(path, data, 0o644)
 }
 
 func (r Runner) runStatus(ctx context.Context, opts commandOptions, local, relative bool) error {

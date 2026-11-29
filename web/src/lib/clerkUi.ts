@@ -20,16 +20,26 @@ export function clerkUiWanted(pathname: string, cookieHeader: string): boolean {
 // once.
 export const CLERK_UI_ATTRIBUTE = "data-clerk-ui";
 
+const RELOAD_KEY = "gitslice-clerk-ui-reload";
+
 // clerkUiInDocument says whether this document asked Clerk for its UI. True
 // on the server and wherever the attribute is missing (tests, older HTML).
+// Whenever Clerk's UI is present in the document, clear any reload guard so a
+// later sign-out/sign-in cycle can reload cleanly.
 export function clerkUiInDocument(): boolean {
   if (typeof document === "undefined") {
     return true;
   }
-  return document.documentElement.getAttribute(CLERK_UI_ATTRIBUTE) !== "0";
+  const present = document.documentElement.getAttribute(CLERK_UI_ATTRIBUTE) !== "0";
+  if (present && typeof window !== "undefined") {
+    try {
+      window.sessionStorage.removeItem(RELOAD_KEY);
+    } catch {
+      // Ignore storage errors (private windows, blocked site data).
+    }
+  }
+  return present;
 }
-
-const RELOAD_KEY = "gitslice-clerk-ui-reload";
 
 // reloadForClerkUi loads the page again from the server, which then includes
 // the UI (the address, or the session that has since appeared, asks for it).

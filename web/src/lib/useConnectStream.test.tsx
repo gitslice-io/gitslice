@@ -12,10 +12,12 @@ import {
 
 function StreamHarness({
   streamKey,
+  beforeStream,
   openStream,
   reconnectDelayMs = 20
 }: {
   streamKey: string;
+  beforeStream?: (signal: AbortSignal) => Promise<void>;
   openStream: (afterSeq: number, signal: AbortSignal) => AsyncIterable<{ seq: string; text: string }>;
   reconnectDelayMs?: number;
 }) {
@@ -23,6 +25,7 @@ function StreamHarness({
   const { streamError, isStreamReconnecting, streamClosed, reconnectNow } =
     useConnectStream({
       streamKey,
+      beforeStream,
       openStream,
       getSeq: (item) => item.seq,
       onItem: (item) => setItems((curr) => [...curr, item.text]),
@@ -108,5 +111,33 @@ describe("useConnectStream", () => {
     await waitFor(() =>
       expect(seenAfterSeqs[seenAfterSeqs.length - 1]).toBe(0)
     );
+  });
+
+  it("catches beforeStream rejections, surfaces the error, and retries", async () => {
+    let attempts = 0;
+    const beforeStream = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("backfill unavailable");
+      }
+    });
+    const openStream = vi.fn(async function* () {
+      yield { seq: "1", text: "recovered" };
+    });
+
+    render(
+      <StreamHarness
+        beforeStream={beforeStream}
+        openStream={openStream}
+        reconnectDelayMs={10}
+        streamKey="s-before-err"
+      />
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("items")).toHaveTextContent("recovered")
+    );
+    expect(beforeStream).toHaveBeenCalledTimes(2);
+    expect(openStream).toHaveBeenCalledTimes(1);
   });
 });

@@ -55,6 +55,18 @@ func (r Runner) runStackShow(ctx context.Context, opts commandOptions, requested
 	return nil
 }
 
+func firstRestackConflict(entries []*corev1.Changeset) (*corev1.Changeset, *corev1.Patchset) {
+	for _, cs := range entries {
+		if cs == nil {
+			continue
+		}
+		if patchset := currentPatchset(cs); patchset != nil && len(patchset.Conflicts) > 0 {
+			return cs, patchset
+		}
+	}
+	return nil, nil
+}
+
 func (r Runner) runStackRestack(ctx context.Context, opts commandOptions, entry string, children, all bool) error {
 	cfg, ws, state, err := r.loadLocalState()
 	if err != nil {
@@ -86,32 +98,26 @@ func (r Runner) runStackRestack(ctx context.Context, opts commandOptions, entry 
 		return err
 	}
 	ids := make([]string, 0, len(res.Entries))
-	var firstConflict *corev1.Changeset
-	var firstConflictPatchset *corev1.Patchset
 	for _, cs := range res.Entries {
+		if cs == nil {
+			continue
+		}
 		ids = append(ids, cs.Id)
 		if cs.Id == state.CurrentChangesetID {
 			state.CurrentPatchsetID = cs.CurrentPatchsetId
 		}
-		if firstConflict == nil {
-			if patchset := currentPatchset(cs); patchset != nil && len(patchset.Conflicts) > 0 {
-				firstConflict = cs
-				firstConflictPatchset = patchset
-			}
-		}
 	}
+	firstConflict, firstConflictPatchset := firstRestackConflict(res.Entries)
+	var conflictState *WorkspaceConflictState
 	if firstConflict != nil && firstConflictPatchset != nil {
 		state.CurrentChangesetID = firstConflict.Id
 		state.CurrentPatchsetID = firstConflictPatchset.Id
-		conflictState := WorkspaceConflictState{
+		conflictState = &WorkspaceConflictState{
 			OldBaseCommitID: firstNonEmpty(firstConflictPatchset.BaseCommitId, state.BaseCommitID),
 			NewBaseCommitID: firstNonEmpty(firstConflictPatchset.BaseCommitId, state.BaseCommitID),
 			ChangesetID:     firstConflict.Id,
 			PatchsetID:      firstConflictPatchset.Id,
 			Conflicts:       workspaceConflictsFromProto(firstConflictPatchset.Conflicts),
-		}
-		if err := r.writeWorkspaceConflictState(conflictState); err != nil {
-			return err
 		}
 		stack, err := stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: state.ActiveStackID})
 		if err != nil {
@@ -130,6 +136,15 @@ func (r Runner) runStackRestack(ctx context.Context, opts commandOptions, entry 
 	}
 	if err := r.writeWorkspaceState(state); err != nil {
 		return err
+	}
+	if conflictState != nil {
+		if err := r.writeWorkspaceConflictState(*conflictState); err != nil {
+			return err
+		}
+	} else {
+		if err := r.clearWorkspaceConflictState(); err != nil {
+			return err
+		}
 	}
 	if opts.JSONOutput() {
 		return r.writeJSONOutput(opts, stackOutput{StackID: res.StackId, Status: res.Status, RestackedChangesets: ids})
@@ -172,18 +187,19 @@ func (r Runner) runStackSwitch(ctx context.Context, opts commandOptions, entry s
 	if stackEntry == nil || stackEntry.Changeset == nil {
 		return userError("stack_entry_not_found", "changeset not found", "Run gs deps to inspect available changesets.")
 	}
-	if state.CurrentChangesetID != "" {
-		currentSnapshot, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, state.CurrentChangesetID)
-		if err != nil {
-			return err
+	currentSnapshot, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, state.CurrentChangesetID)
+	if err != nil {
+		return err
+	}
+	edits, _, err := r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, currentSnapshot, false)
+	if err != nil {
+		return err
+	}
+	if changed := changedPathsFromEdits(edits); len(changed) > 0 {
+		if state.CurrentChangesetID == "" {
+			return userError("workspace_dirty", "workspace has uncommitted local changes", "Create a changeset or discard local edits before switching entries.")
 		}
-		edits, _, err := r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, currentSnapshot, false)
-		if err != nil {
-			return err
-		}
-		if changed := changedPathsFromEdits(edits); len(changed) > 0 {
-			return userError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before switching entries.")
-		}
+		return userError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before switching entries.")
 	}
 	targetSnapshot, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, stackEntry.ChangesetId)
 	if err != nil {
@@ -195,6 +211,9 @@ func (r Runner) runStackSwitch(ctx context.Context, opts commandOptions, entry s
 	state.CurrentChangesetID = stackEntry.ChangesetId
 	state.CurrentPatchsetID = stackEntry.Changeset.CurrentPatchsetId
 	if err := r.writeWorkspaceState(state); err != nil {
+		return err
+	}
+	if err := r.clearWorkspaceConflictState(); err != nil {
 		return err
 	}
 	if opts.JSONOutput() {

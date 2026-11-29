@@ -22,6 +22,9 @@ const (
 )
 
 func (d *Daemon) ChecksIdle() bool {
+	if d.activeCheckHandlers.Load() > 0 {
+		return false
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return len(d.checkRuns) == 0 && len(d.checkRunOutboxes) == 0
@@ -70,7 +73,14 @@ func (d *Daemon) TryDetach(ctx context.Context) DetachResult {
 	case resp.GetPending():
 		return DetachLater
 	}
+	if !d.ChecksIdle() {
+		return DetachLater
+	}
 	d.Detaching.Store(true)
+	if !d.ChecksIdle() {
+		d.Detaching.Store(false)
+		return DetachLater
+	}
 	if err := d.sendDaemonMessage(ctx, DetachDaemonMessage()); err != nil {
 		d.Detaching.Store(false)
 		return DetachLater

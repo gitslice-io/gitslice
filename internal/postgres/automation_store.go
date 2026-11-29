@@ -203,12 +203,15 @@ func (s *AutomationStore) ExtendAutomationRunLease(ctx context.Context, id strin
 }
 
 func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, from []string, u storage.AutomationRunUpdate) (*storage.AutomationRun, error) {
-	var next, deadline any
+	var next, deadline, leaseUntil any
 	if !u.NextAttemptAt.IsZero() {
 		next = u.NextAttemptAt
 	}
 	if !u.Deadline.IsZero() {
 		deadline = u.Deadline
+	}
+	if !u.LeaseUntil.IsZero() {
+		leaseUntil = u.LeaseUntil
 	}
 	row := s.db.QueryRowContext(ctx, `
 		with updated as (
@@ -218,7 +221,7 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 			    response_status = case when $5 <> 0 then $5 else response_status end,
 			    next_attempt_at = coalesce($6, next_attempt_at),
 			    deadline = coalesce($7, deadline),
-			    lease_until = case when $3 = 'running' then lease_until end,
+			    lease_until = case when $3 = 'running' then coalesce($8, lease_until) end,
 			    finished_at = case when $3 in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out') then now() end,
 			    updated_at = now()
 			where id = $1 and status = any($2)
@@ -226,7 +229,7 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 		)
 		select `+strings.ReplaceAll(triggerRunColumns, "trigger_runs.", "updated.")+`
 		from updated join accounts on accounts.id = updated.account_id
-	`, strings.TrimSpace(id), from, u.Status, u.Error, u.ResponseStatus, next, deadline)
+	`, strings.TrimSpace(id), from, u.Status, u.Error, u.ResponseStatus, next, deadline, leaseUntil)
 	run, err := scanTriggerRun(row)
 	if errors.Is(err, storage.ErrNotFound) {
 		if _, getErr := s.GetAutomationRun(ctx, id); getErr != nil {
@@ -257,7 +260,7 @@ func (s *AutomationStore) ClaimDueAutomationRuns(ctx context.Context, limit int,
 
 func (s *AutomationStore) ExpiredAutomationRuns(ctx context.Context, limit int) ([]storage.AutomationRun, error) {
 	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-		where (trigger_runs.status = 'running' and trigger_runs.lease_until < now())
+		where (trigger_runs.status = 'running' and (trigger_runs.lease_until is null or trigger_runs.lease_until < now()))
 		   or (trigger_runs.status = 'waiting' and trigger_runs.deadline < now())
 		order by trigger_runs.updated_at
 		limit $1`, limit)

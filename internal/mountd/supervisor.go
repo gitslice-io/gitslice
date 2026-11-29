@@ -204,15 +204,18 @@ func ForceUnmount(dir string) error {
 
 // Supervisor serves multiple mounted lazy workspaces in one background process.
 type Supervisor struct {
-	env    Env
-	ctx    context.Context
-	logger *log.Logger
+	env        Env
+	ctx        context.Context
+	logger     *log.Logger
+	attachFunc func(ctx context.Context, rec Record, debug bool, logf func(format string, args ...any)) (*AttachedWorkspace, error)
 
-	mu         sync.Mutex
-	workspaces map[string]*AttachedWorkspace
-	attaching  map[string]bool
-	idleSince  time.Time
-	done       sync.WaitGroup
+	mu           sync.Mutex
+	workspaces   map[string]*AttachedWorkspace
+	attaching    map[string]bool
+	shuttingDown bool
+	idleSince    time.Time
+	done         sync.WaitGroup
+	attachingWG  sync.WaitGroup
 }
 
 // NewSupervisor creates a Supervisor for unit tests or in-process runs.
@@ -264,6 +267,9 @@ loop:
 	for {
 		select {
 		case <-ctx.Done():
+			s.mu.Lock()
+			s.shuttingDown = true
+			s.mu.Unlock()
 			break loop
 		case <-tick.C:
 			if s.env.PruneObjectCache != nil {
@@ -271,6 +277,9 @@ loop:
 			}
 			s.mu.Lock()
 			quiet := len(s.workspaces) == 0 && len(s.attaching) == 0 && time.Since(s.idleSince) >= idle
+			if quiet {
+				s.shuttingDown = true
+			}
 			s.mu.Unlock()
 			if quiet {
 				s.logger.Printf("nothing mounted for %s, exiting", idle)
@@ -339,16 +348,22 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 		return supervisorError(NewError("invalid_workspace_id", "invalid lazy workspace id", "Run gs mount list."))
 	}
 	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		return supervisorError(NewError("supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."))
+	}
 	if s.workspaces[id] != nil || s.attaching[id] {
 		s.mu.Unlock()
 		return SupervisorReply{PID: os.Getpid(), ErrorCode: "already_mounted", Error: "lazy workspace " + id + " is already mounted", Hint: "Run gs mount list, or gs unmount it first."}
 	}
 	s.attaching[id] = true
+	s.attachingWG.Add(1)
 	s.mu.Unlock()
 	finish := func() {
 		s.mu.Lock()
 		delete(s.attaching, id)
 		s.mu.Unlock()
+		s.attachingWG.Done()
 	}
 
 	rec, err := ReadRecord(s.env.MountsRoot, id)
@@ -356,8 +371,20 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 		finish()
 		return supervisorError(NewError("not_a_lazy_workspace", "no lazy workspace "+id, "Run gs mount list."))
 	}
+	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		finish()
+		return supervisorError(NewError("supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."))
+	}
+	s.mu.Unlock()
+
 	listener, closeListener := ListenMountControl(s.env.RuntimeDir, id)
-	w, err := s.env.AttachWorkspace(s.ctx, rec, false, s.logf)
+	attachFn := s.attachFunc
+	if attachFn == nil {
+		attachFn = s.env.AttachWorkspace
+	}
+	w, err := attachFn(s.ctx, rec, false, s.logf)
 	if err != nil {
 		closeListener()
 		finish()
@@ -365,10 +392,22 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 		return supervisorError(err)
 	}
 	s.mu.Lock()
+	if s.shuttingDown {
+		delete(s.attaching, id)
+		s.mu.Unlock()
+		w.Unmount()
+		w.Wait()
+		closeListener()
+		w.Close()
+		s.attachingWG.Done()
+		s.logger.Printf("aborted mount of %s at %s during shutdown", id, rec.MountPath)
+		return supervisorError(NewError("supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."))
+	}
 	s.workspaces[id] = w
 	delete(s.attaching, id)
 	s.done.Add(1)
 	s.mu.Unlock()
+	s.attachingWG.Done()
 	if listener != nil {
 		go ServeMountControl(listener, w.Handle)
 	}
@@ -391,6 +430,7 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 
 func (s *Supervisor) unmountAll() {
 	s.mu.Lock()
+	s.shuttingDown = true
 	all := make([]*AttachedWorkspace, 0, len(s.workspaces))
 	for _, w := range s.workspaces {
 		all = append(all, w)
@@ -401,6 +441,7 @@ func (s *Supervisor) unmountAll() {
 	}
 	finished := make(chan struct{})
 	go func() {
+		s.attachingWG.Wait()
 		s.done.Wait()
 		close(finished)
 	}()

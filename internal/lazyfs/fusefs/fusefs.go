@@ -99,13 +99,20 @@ type Mounted struct {
 	Server *fuse.Server
 	m      *mount
 	root   *node
+
+	onNotifyEntry   func(parent *gofs.Inode, name string)
+	onNotifyContent func(child *gofs.Inode)
 }
 
 // Invalidate makes the kernel forget what it cached about p and, for a
 // directory, everything under it: to call after the layers changed behind its
 // back (gs restore).
 func (m *Mounted) Invalidate(p string) {
-	parent := m.root.EmbeddedInode()
+	if m == nil || m.root == nil {
+		return
+	}
+	root := m.root.EmbeddedInode()
+	parent := root
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	if p == "/" || p == "" {
 		parts = nil
@@ -113,10 +120,7 @@ func (m *Mounted) Invalidate(p string) {
 	for i, name := range parts {
 		child := parent.GetChild(name)
 		if i == len(parts)-1 {
-			_ = parent.NotifyEntry(name)
-			if child != nil {
-				_ = child.NotifyContent(0, 0)
-			}
+			m.invalidateEntry(parent, name, child, root)
 			return
 		}
 		if child == nil {
@@ -124,10 +128,46 @@ func (m *Mounted) Invalidate(p string) {
 		}
 		parent = child
 	}
-	// The root: drop every entry under it.
-	for name := range parent.Children() {
-		_ = parent.NotifyEntry(name)
+	// The root: drop every entry and cached content recursively under it.
+	m.invalidateChildren(parent, root)
+}
+
+func (m *Mounted) invalidateEntry(parent *gofs.Inode, name string, child *gofs.Inode, root *gofs.Inode) {
+	if child != nil {
+		m.invalidateChildren(child, root)
 	}
+	m.notifyEntry(parent, name)
+	if child != nil {
+		m.notifyContent(child)
+	}
+}
+
+func (m *Mounted) invalidateChildren(dir *gofs.Inode, root *gofs.Inode) {
+	if dir == nil {
+		return
+	}
+	for name, child := range dir.Children() {
+		if dir == root && name == gsName {
+			continue
+		}
+		m.invalidateEntry(dir, name, child, root)
+	}
+}
+
+func (m *Mounted) notifyEntry(parent *gofs.Inode, name string) {
+	if m.onNotifyEntry != nil {
+		m.onNotifyEntry(parent, name)
+		return
+	}
+	_ = parent.NotifyEntry(name)
+}
+
+func (m *Mounted) notifyContent(child *gofs.Inode) {
+	if m.onNotifyContent != nil {
+		m.onNotifyContent(child)
+		return
+	}
+	_ = child.NotifyContent(0, 0)
 }
 
 // InvalidatePaths does what Invalidate does for many paths at once: after a

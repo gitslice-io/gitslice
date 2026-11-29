@@ -137,6 +137,25 @@ func (e *Engine) launchNextPipelineStep(ctx context.Context, parent storage.Auto
 			lastErr = fmt.Sprintf("step %s: %v", step.ID, err)
 			_, _ = e.stores.Automations.AppendAutomationRunLog(ctx, parent.ID, "stderr",
 				fmt.Sprintf("=== Step %d/%d (%s): errored (%v) ===\n", i+1, total, step.ID, err))
+			// Persist a terminal errored child row so OnRunFinished does not lose
+			// this failure when a later `if: failure` or `if: always` step succeeds.
+			_, _ = e.stores.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
+				Account:      parent.Account,
+				Folder:       parent.Folder,
+				AutomationID: parent.AutomationID,
+				EventID:      fmt.Sprintf("%s:step:%d", parent.ID, i+1),
+				EventKind:    parent.EventKind,
+				ChangesetID:  parent.ChangesetID,
+				PatchsetID:   parent.PatchsetID,
+				CommitID:     parent.CommitID,
+				Action:       string(step.Action.Kind),
+				Status:       storage.AutomationRunErrored,
+				Error:        err.Error(),
+				MaxAttempts:  1,
+				ParentRunID:  parent.ID,
+				StepIndex:    i + 1,
+				StepID:       step.ID,
+			}})
 			continue
 		}
 

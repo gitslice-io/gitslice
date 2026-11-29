@@ -42,6 +42,8 @@ function supportsNativeClosedBy(): boolean {
  */
 export function useNativeDialog({ open, onClose }: UseNativeDialogOptions) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const pointerDownOutsideRef = useRef(false);
   const closingProgrammaticallyRef = useRef(false);
   const closedNotifiedRef = useRef(false);
@@ -51,8 +53,8 @@ export function useNativeDialog({ open, onClose }: UseNativeDialogOptions) {
       return;
     }
     closedNotifiedRef.current = true;
-    onClose();
-  }, [onClose]);
+    onCloseRef.current();
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -62,17 +64,17 @@ export function useNativeDialog({ open, onClose }: UseNativeDialogOptions) {
 
     if (!open) {
       if (dialog.open || dialog.hasAttribute("open")) {
-        closingProgrammaticallyRef.current = true;
         if (typeof dialog.close === "function") {
+          closingProgrammaticallyRef.current = true;
           dialog.close();
         } else {
           dialog.removeAttribute("open");
         }
-        closingProgrammaticallyRef.current = false;
       }
       return;
     }
 
+    closingProgrammaticallyRef.current = false;
     closedNotifiedRef.current = false;
     pointerDownOutsideRef.current = false;
 
@@ -90,7 +92,6 @@ export function useNativeDialog({ open, onClose }: UseNativeDialogOptions) {
         if (dialog.open && typeof dialog.close === "function") {
           closingProgrammaticallyRef.current = true;
           dialog.close();
-          closingProgrammaticallyRef.current = false;
         }
       };
     }
@@ -102,7 +103,10 @@ export function useNativeDialog({ open, onClose }: UseNativeDialogOptions) {
       }
       const openDialogs = document.querySelectorAll("dialog[open]");
       if (openDialogs[openDialogs.length - 1] === dialog) {
-        notifyClose();
+        if (!closedNotifiedRef.current) {
+          closedNotifiedRef.current = true;
+          onCloseRef.current();
+        }
       }
     }
 
@@ -113,14 +117,16 @@ export function useNativeDialog({ open, onClose }: UseNativeDialogOptions) {
         dialog.removeAttribute("open");
       }
     };
-  }, [notifyClose, open]);
+  }, [open]);
 
   const handleDialogClose = useCallback(
     (event: SyntheticEvent<HTMLDialogElement>) => {
       event.currentTarget.returnValue = "";
-      if (!closingProgrammaticallyRef.current) {
-        notifyClose();
+      if (closingProgrammaticallyRef.current) {
+        closingProgrammaticallyRef.current = false;
+        return;
       }
+      notifyClose();
     },
     [notifyClose]
   );

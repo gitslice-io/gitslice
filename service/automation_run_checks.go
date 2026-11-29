@@ -96,6 +96,9 @@ func (s *AutomationRunService) UpdateCheck(ctx context.Context, req *corev1.Upda
 // already has is a no-op, so repeated callbacks are harmless.
 func (s *AutomationRunService) applyCheck(call *runCall, check *corev1.CheckRun, want string, summary, url *string, annotations []*corev1.CheckAnnotation, setAnnotations bool) (*corev1.CheckRun, error) {
 	ctx := call.ctx
+	if want != "" && want != check.GetStatus() && terminalCheck(check.GetStatus()) {
+		return nil, status.Errorf(codes.FailedPrecondition, "check %s already %s", check.GetCheckName(), check.GetStatus())
+	}
 	if summary != nil || url != nil || setAnnotations {
 		details := storage.CheckRunDetails{DetailsURL: check.GetDetailsUrl(), Summary: check.GetSummary()}
 		for _, a := range check.GetAnnotations() {

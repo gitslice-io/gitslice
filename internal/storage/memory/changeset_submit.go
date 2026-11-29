@@ -77,13 +77,24 @@ func (s *ChangesetStore) submit(ctx context.Context, changesetID, expectedCurren
 	if err := storage.ValidateSubmitDraftHeader(cs.Status, currentPatchsetID, expectedCurrentPatchsetID); err != nil {
 		return nil, err
 	}
-	var parentStatus string
+	var parentStatus, parentCurrentPatchsetID string
 	if cs.ParentChangesetId != "" {
 		parent := s.b.changesets[cs.ParentChangesetId]
 		if parent == nil {
 			return nil, storage.ErrNotFound
 		}
 		parentStatus = parent.Status
+		parentCurrentPatchsetID = parent.CurrentPatchsetId
+	}
+	if cs.StackId != "" {
+		if stack := s.b.stacks[cs.StackId]; stack != nil {
+			if entry := stackEntryByChangeset(stack, cs.Id); entry != nil && entry.State == "needs_restack" {
+				return nil, s.b.blockSubmitLocked(cs, storage.SubmitBlockCodeNone, "NeedsBaseUpdate: changeset needs restack onto its parent before submit")
+			}
+		}
+	}
+	if cs.ParentChangesetId != "" && patchset.BaseKind == "patchset" && patchset.BasePatchsetId != "" && parentCurrentPatchsetID != "" && patchset.BasePatchsetId != parentCurrentPatchsetID {
+		return nil, s.b.blockSubmitLocked(cs, storage.SubmitBlockCodeNone, "NeedsBaseUpdate: changeset needs restack onto its parent's latest patchset before submit")
 	}
 	sliceID := s.b.sliceRefs[sliceRefKey(cs.AuthoringSlice)]
 	slice := s.b.slices[sliceID]

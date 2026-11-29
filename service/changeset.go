@@ -236,9 +236,10 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	}
 	ctx, _ = withCapturedAttribution(ctx, s.Auth, subjectID)
 	emitSubmitted := cs.Status != "pending_publish" && cs.Status != "submitted"
-	res, err := s.submitPatchset(ctx, cs.Id, acceptedExpectedPatchset(cs, req.ExpectedCurrentPatchsetId), extra)
+	expectedPatchset := acceptedExpectedPatchset(cs, req.ExpectedCurrentPatchsetId)
+	res, err := s.submitPatchset(ctx, cs.Id, expectedPatchset, extra)
 	if isStaleBase(err) {
-		if mergedRes, mergedErr, applied := s.mergeAndSubmit(ctx, cs); applied {
+		if mergedRes, mergedErr, applied := s.mergeAndSubmit(ctx, cs, expectedPatchset); applied {
 			if mergedErr != nil {
 				return nil, mergedErr
 			}
@@ -493,6 +494,9 @@ func (s *ChangesetService) AbandonChangeset(ctx context.Context, req *corev1.Aba
 	}
 	if err := s.Changesets.Abandon(ctx, cs.Id); err != nil {
 		return nil, grpcError(err)
+	}
+	if s.dispatcher != nil {
+		s.dispatcher.cancelOpenCheckRunsBeforePatchset(ctx, cs.Id, "")
 	}
 	return &corev1.Empty{}, nil
 }

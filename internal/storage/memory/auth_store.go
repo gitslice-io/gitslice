@@ -50,7 +50,7 @@ func (s *AuthStore) CompleteCliLogin(ctx context.Context, code, subjectID string
 	codeHash := memoryTokenHash(code)
 	session, ok := s.b.cliLoginSessions[codeHash]
 	if !ok || session.status != "pending" || !session.expiresAt.After(time.Now().UTC()) {
-		if ok {
+		if ok && !session.expiresAt.After(time.Now().UTC()) {
 			delete(s.b.cliLoginSessions, codeHash)
 		}
 		return storage.ErrNotFound
@@ -335,6 +335,9 @@ func (s *AuthStore) SetAccountMemberRole(ctx context.Context, accountSlug, subje
 		}
 		return fmt.Errorf("%w: %q must keep at least one owner", storage.ErrConflict, accountSlug)
 	}
+	if s.b.invitations[accountSlug] != nil {
+		delete(s.b.invitations[accountSlug], subjectID)
+	}
 	return nil
 }
 
@@ -352,6 +355,9 @@ func (s *AuthStore) RemoveAccountMember(ctx context.Context, accountSlug, subjec
 	if s.b.ownerCountLocked(accountSlug) == 0 {
 		s.b.accountMembers[subjectID][accountSlug] = role
 		return fmt.Errorf("%w: %q must keep at least one owner", storage.ErrConflict, accountSlug)
+	}
+	if s.b.invitations[accountSlug] != nil {
+		delete(s.b.invitations[accountSlug], subjectID)
 	}
 	return nil
 }

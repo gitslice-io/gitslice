@@ -299,7 +299,9 @@ func (m *PackMirror) readObject(ctx context.Context, key string) ([]byte, error)
 func (m *PackMirror) cleanup(ctx context.Context, previous, next *packManifest) {
 	keep := map[string]bool{next.State.Key: true}
 	for _, e := range next.Packs {
-		keep[e.Pack.Key], keep[e.Idx.Key] = true, true
+		for _, obj := range e.objects() {
+			keep[obj.Key] = true
+		}
 	}
 	for _, obj := range previous.Garbage {
 		if !keep[obj.Key] { // an identical pack can come back after a rebuild

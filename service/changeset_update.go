@@ -395,6 +395,9 @@ func (s *ChangesetService) patchsetBaseSource(ctx context.Context, cs *corev1.Ch
 	}
 	switch baseKind {
 	case "commit":
+		if strings.TrimSpace(cs.ParentChangesetId) != "" {
+			return "", "", "", status.Error(codes.FailedPrecondition, "stacked changeset with a parent must use patchset base")
+		}
 		baseTreeID, err = s.Repository.RootTreeForCommit(ctx, baseCommitID)
 		if err != nil {
 			return "", "", "", grpcError(err)
@@ -408,6 +411,9 @@ func (s *ChangesetService) patchsetBaseSource(ctx context.Context, cs *corev1.Ch
 		parent, err := s.Changesets.Get(ctx, parentID)
 		if err != nil {
 			return "", "", "", grpcError(err)
+		}
+		if parent.Status == "abandoned" {
+			return "", "", "", status.Error(codes.FailedPrecondition, "parent changeset is abandoned")
 		}
 		if cs.StackId == "" || parent.StackId != cs.StackId || parent.TargetRef != cs.TargetRef || !sameSliceRef(parent.AuthoringSlice, cs.AuthoringSlice) {
 			return "", "", "", status.Error(codes.FailedPrecondition, "parent changeset is not in the same stack")

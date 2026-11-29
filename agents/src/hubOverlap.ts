@@ -239,8 +239,15 @@ export async function followFixerSession(
   const original = host.sessions.get(fixer.fixerFor!);
   if (!original) return;
   if (partial.patchsetId) original.patchsetId = partial.patchsetId;
-  if (fixer.status === "changes-requested" || fixer.status === "failed") {
+  if (
+    (fixer.status === "changes-requested" ||
+      fixer.status === "failed" ||
+      fixer.status === "conflict" ||
+      fixer.status === "needs-human") &&
+    original.status !== "needs-human"
+  ) {
     original.status = "needs-human";
+    original.updatedAt = Date.now();
     pushSignal(original, {
       kind: "escalated",
       message: `${fixer.agent} could not repair the change either: ${fixer.signals.at(-1)?.message ?? "see its session"}. A person needs to look.`,

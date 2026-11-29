@@ -209,6 +209,7 @@ func clearSubmittedPathIntentsTx(ctx context.Context, tx *sql.Tx, updates []subm
 			from path_intents
 			where slice_id = $1
 			  and subject_id = $2
+			  and changeset_id is null
 		`, u.AuthoringSliceID, u.Author)
 		if err != nil {
 			return err

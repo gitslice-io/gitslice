@@ -146,4 +146,56 @@ describe("AppAuthProvider", () => {
       expect.objectContaining({ method: "POST" })
     );
   });
+
+  it("does not resurrect an agent session if /auth/agent/token resolves after signOut", async () => {
+    let resolveToken!: (res: Response) => void;
+    const tokenPromise = new Promise<Response>((res) => {
+      resolveToken = res;
+    });
+    vi.spyOn(globalThis, "fetch")
+      .mockReturnValueOnce(tokenPromise)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    const qc = new QueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <AppAuthProvider
+          initialAgentSession={{
+            subjectId: "agent_03",
+            account: "race-bot",
+            expiresAt: "2099-01-01T00:00:00Z"
+          }}
+        >
+          <AuthProbe />
+        </AppAuthProvider>
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Fetch token" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("kind")).toHaveTextContent("none");
+    });
+
+    resolveToken(
+      new Response(
+        JSON.stringify({
+          session: {
+            subjectId: "agent_03",
+            account: "race-bot",
+            expiresAt: "2099-01-01T00:00:00Z"
+          },
+          token: "gsk_stale_token"
+        }),
+        { status: 200 }
+      )
+    );
+
+    await waitFor(() => {
+      expect(document.getElementById("token-out")).toHaveTextContent("null");
+    });
+    expect(screen.getByTestId("kind")).toHaveTextContent("none");
+    expect(screen.getByTestId("signed-in")).toHaveTextContent("false");
+  });
 });

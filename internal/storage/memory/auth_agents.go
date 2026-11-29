@@ -59,6 +59,7 @@ func (s *AuthStore) AcceptClaim(ctx context.Context, subjectID, agentSubjectID s
 	s.b.addAccountRoleLocked(subjectID, reg.account, "owner")
 	reg.claimedBy = subjectID
 	reg.claimedAt = time.Now().UTC()
+	reg.registrationTokenHash = ""
 	s.b.agentRegistrations[agentSubjectID] = reg
 	if subj, ok := s.b.subjects[agentSubjectID]; ok {
 		subj.ControllerSubjectID = subjectID
@@ -97,6 +98,7 @@ func (s *AuthStore) RegisterAgent(ctx context.Context, in storage.RegisterAgentI
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	if registrationToken != "" {
+		now := time.Now().UTC()
 		for agentID, reg := range s.b.agentRegistrations {
 			if reg.registrationTokenHash != memoryTokenHash(registrationToken) {
 				continue
@@ -104,7 +106,27 @@ func (s *AuthStore) RegisterAgent(ctx context.Context, in storage.RegisterAgentI
 			if reg.account != username || reg.ownerEmail != ownerEmail {
 				return nil, fmt.Errorf("%w: registration token was already used for a different agent", storage.ErrConflict)
 			}
+			if reg.claimedBy != "" || !reg.claimedAt.IsZero() {
+				return nil, fmt.Errorf("%w: agent registration has already been claimed", storage.ErrConflict)
+			}
+			if now.Sub(reg.createdAt) > time.Hour {
+				return nil, fmt.Errorf("%w: registration token has expired", storage.ErrConflict)
+			}
+			for _, rec := range s.b.apiKeyRecords {
+				if rec.key.SubjectID == agentID && !rec.key.RevokedAt.IsZero() && !rec.key.LastUsedAt.IsZero() {
+					return nil, fmt.Errorf("%w: registration cannot be resumed after key revocation", storage.ErrConflict)
+				}
+			}
 			s.b.revokeUnusedAgentKeysLocked(agentID)
+			activeKeys := 0
+			for _, rec := range s.b.apiKeyRecords {
+				if rec.key.SubjectID == agentID && rec.key.RevokedAt.IsZero() && (rec.key.ExpiresAt.IsZero() || rec.key.ExpiresAt.After(now)) {
+					activeKeys++
+				}
+			}
+			if activeKeys >= storage.MaxActiveAPIKeys {
+				return nil, fmt.Errorf("%w: maximum active API keys reached", storage.ErrConflict)
+			}
 			s.b.addAPIKeyLocked(agentID, "default", token)
 			return &storage.RegisteredAgent{SubjectID: agentID, Account: reg.account, APIKey: token, Resumed: true}, nil
 		}

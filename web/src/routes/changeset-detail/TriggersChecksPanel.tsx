@@ -120,11 +120,18 @@ export function TriggersChecksPanel({
     [triggerRuns, checkRuns, patchsetId]
   );
 
+  const { reset: resetRerunCheck } = rerunCheckMutation;
+  const { reset: resetRerunTrigger } = rerunTriggerMutation;
+  const { reset: resetCancelTrigger } = cancelTriggerMutation;
+
   useEffect(() => {
     setOpenCheckId("");
     setOpenTriggerLogId("");
     setShowSkipped(false);
-  }, [changesetId, patchsetId]);
+    resetRerunCheck();
+    resetRerunTrigger();
+    resetCancelTrigger();
+  }, [changesetId, patchsetId, resetRerunCheck, resetRerunTrigger, resetCancelTrigger]);
 
   useEffect(() => {
     if (openCheckId && !checkRuns.some((run) => run.id === openCheckId)) {

@@ -46,6 +46,16 @@ func (s *RepositoryStore) GetGitImport(ctx context.Context, source, mountPath, s
 	return cloneGitImport(s.b.imports[id]), nil
 }
 
+func (s *RepositoryStore) GetGitImportByID(ctx context.Context, importID string) (*storage.GitImportRecord, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	rec := s.b.imports[importID]
+	if rec == nil {
+		return nil, storage.ErrNotFound
+	}
+	return cloneGitImport(rec), nil
+}
+
 func (s *RepositoryStore) ListGitImportCommits(ctx context.Context, importID string) ([]storage.GitImportedCommitRecord, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

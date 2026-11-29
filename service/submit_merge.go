@@ -73,6 +73,9 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 			"the base moved, and merging the latest changes in conflicts at %s; run gs sync to merge them in your workspace, then submit again",
 			conflictPathList(update.GetConflicts()))
 	}
+	if len(update.GetFileEdits()) == 0 {
+		return nil, status.Error(codes.FailedPrecondition, "no effective changes remain after merging onto the latest base")
+	}
 	update.PatchsetKind = storage.SubmitMergeKind
 	return s.UpdateChangeset(ctx, update)
 }
@@ -88,7 +91,7 @@ const mergeOnSubmitAttempts = 8
 // does not apply (the slice has it off, or the changeset is not a plain one),
 // and the caller keeps the refusal. The error is a gRPC status error; a submit
 // that ends on a pending check says it merged first.
-func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Changeset) (*corev1.SubmitChangesetResponse, error, bool) {
+func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Changeset, expectedPatchsetID string) (*corev1.SubmitChangesetResponse, error, bool) {
 	// Merges onto one target are taken one at a time on this server, so
 	// agents landing together queue instead of each making the others' merge
 	// stale; the loop below is for what still races (another instance, or a
@@ -110,6 +113,20 @@ func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Change
 		latest, err := s.Changesets.Get(ctx, cs.GetId())
 		if err != nil {
 			return nil, grpcError(err), merged != nil
+		}
+		if latest.GetStatus() == "pending_publish" || latest.GetStatus() == "submitted" {
+			extra, err := s.submitExtras(ctx, latest)
+			if err != nil {
+				return nil, grpcError(err), true
+			}
+			res, err := s.submitPatchset(ctx, latest.GetId(), "", extra)
+			if err != nil {
+				return nil, grpcError(err), true
+			}
+			return res, nil, true
+		}
+		if attempt == 0 && expectedPatchsetID != "" && latest.GetCurrentPatchsetId() != expectedPatchsetID {
+			return nil, status.Error(codes.Aborted, "changeset patchset changed before merge-on-submit"), true
 		}
 		next, err := s.mergeStaleOnSubmit(ctx, latest)
 		if err != nil {

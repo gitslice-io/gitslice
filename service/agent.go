@@ -199,6 +199,9 @@ func (s *AgentService) SendAgentMessage(ctx context.Context, req *corev1.SendAge
 	if err := s.authorizeConversationControl(ctx, subjectID, conv); err != nil {
 		return nil, err
 	}
+	if conv.GetStatus() != "" && conv.GetStatus() != "active" {
+		return nil, status.Errorf(codes.FailedPrecondition, "conversation %s is %s", conv.GetId(), conv.GetStatus())
+	}
 	ev, _, err := s.Agents.AppendEvent(ctx, conv.Id, "user", "message", req.Text, "", "", 0)
 	if err != nil {
 		return nil, grpcError(err)

@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -68,6 +69,9 @@ export function AppAuthProvider({
   // `gs_agent_session` cookie restores it across reloads via POST /auth/agent/token.
   const agentTokenRef = useRef<string | null>(null);
   const pendingTokenFetchRef = useRef<Promise<string | null> | null>(null);
+  const sessionGenRef = useRef(0);
+  const tokenAbortRef = useRef<AbortController | null>(null);
+  const prevIdentityRef = useRef<{ authKind: AuthKind; userId: string | null } | null>(null);
 
   const fetchAgentToken = useCallback(async (): Promise<string | null> => {
     if (!agentSession) {
@@ -84,15 +88,23 @@ export function AppAuthProvider({
     if (pendingTokenFetchRef.current) {
       return pendingTokenFetchRef.current;
     }
-    const request = (async () => {
+    const gen = sessionGenRef.current;
+    const controller = new AbortController();
+    tokenAbortRef.current = controller;
+    let request: Promise<string | null> | null = null;
+    request = (async () => {
       try {
         const response = await fetch("/auth/agent/token", {
           method: "POST",
           credentials: "same-origin",
+          signal: controller.signal,
           headers: {
             [AGENT_AUTH_HEADER]: "1"
           }
         });
+        if (sessionGenRef.current !== gen || controller.signal.aborted) {
+          return null;
+        }
         if (!response.ok) {
           if (response.status === 401) {
             agentTokenRef.current = null;
@@ -101,6 +113,9 @@ export function AppAuthProvider({
           return null;
         }
         const body = (await response.json()) as AgentAuthResponseBody;
+        if (sessionGenRef.current !== gen || controller.signal.aborted) {
+          return null;
+        }
         agentTokenRef.current = body.token;
         if (body.session) {
           setAgentSession(body.session);
@@ -109,7 +124,12 @@ export function AppAuthProvider({
       } catch {
         return null;
       } finally {
-        pendingTokenFetchRef.current = null;
+        if (pendingTokenFetchRef.current === request) {
+          pendingTokenFetchRef.current = null;
+        }
+        if (tokenAbortRef.current === controller) {
+          tokenAbortRef.current = null;
+        }
       }
     })();
     pendingTokenFetchRef.current = request;
@@ -131,6 +151,10 @@ export function AppAuthProvider({
         throw new Error(await parseErrorMessage(response, "Could not sign in with that API key."));
       }
       const body = (await response.json()) as AgentAuthResponseBody;
+      sessionGenRef.current += 1;
+      tokenAbortRef.current?.abort();
+      tokenAbortRef.current = null;
+      pendingTokenFetchRef.current = null;
       agentTokenRef.current = body.token;
       setAgentSession(body.session);
       queryClient.clear();
@@ -140,13 +164,20 @@ export function AppAuthProvider({
   );
 
   const signOutAgent = useCallback(async (): Promise<void> => {
-    await queryClient.cancelQueries();
+    sessionGenRef.current += 1;
+    tokenAbortRef.current?.abort();
+    tokenAbortRef.current = null;
     agentTokenRef.current = null;
     pendingTokenFetchRef.current = null;
+    await queryClient.cancelQueries();
     setAgentSession(null);
     queryClient.clear();
     if (typeof window !== "undefined") {
-      window.localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
+      try {
+        window.localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
     }
     try {
       await fetch("/auth/agent/logout", {
@@ -163,6 +194,51 @@ export function AppAuthProvider({
 
   const clerkSignedIn = Boolean(clerk.isLoaded && clerk.isSignedIn);
   const agentActive = !clerkSignedIn && Boolean(agentSession);
+
+  useEffect(() => {
+    if (clerkSignedIn && agentSession) {
+      sessionGenRef.current += 1;
+      tokenAbortRef.current?.abort();
+      tokenAbortRef.current = null;
+      agentTokenRef.current = null;
+      pendingTokenFetchRef.current = null;
+      setAgentSession(null);
+    }
+  }, [clerkSignedIn, agentSession]);
+
+  const activeAuthKind: AuthKind = clerkSignedIn ? "clerk" : agentActive ? "agent" : null;
+  const activeUserId = clerkSignedIn
+    ? (clerk.userId ?? null)
+    : agentActive && agentSession
+      ? agentSession.subjectId
+      : null;
+
+  useEffect(() => {
+    if (!clerk.isLoaded && !agentActive) {
+      return;
+    }
+    const prev = prevIdentityRef.current;
+    prevIdentityRef.current = { authKind: activeAuthKind, userId: activeUserId };
+    if (!prev) {
+      return;
+    }
+    if (prev.authKind !== activeAuthKind || prev.userId !== activeUserId) {
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+      if (prev.authKind !== null) {
+        void queryClient.cancelQueries();
+        queryClient.clear();
+        if (activeAuthKind !== null) {
+          void queryClient.refetchQueries({ type: "active" });
+        }
+      }
+    }
+  }, [activeAuthKind, activeUserId, agentActive, clerk.isLoaded, queryClient]);
 
   const getToken = useCallback(async (): Promise<string | null> => {
     if (clerkSignedIn) {

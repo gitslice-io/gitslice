@@ -50,6 +50,9 @@ export function useConversationTranscript({
   const liveDeltaOrderRef = useRef(0);
   const oldestLoadedSeqRef = useRef(0);
   const loadEarlierRef = useRef<() => void>(() => {});
+  const activeConversationIdRef = useRef(conversationId);
+  activeConversationIdRef.current = conversationId;
+  const isLoadingEarlierRef = useRef(false);
 
   const {
     prependAnchorRef,
@@ -71,6 +74,7 @@ export function useConversationTranscript({
     liveDeltaOrderRef.current = 0;
     setHistoryLoaded(false);
     setHasMoreHistory(false);
+    isLoadingEarlierRef.current = false;
     setIsLoadingEarlier(false);
     setEarlierError("");
     oldestLoadedSeqRef.current = 0;
@@ -189,17 +193,22 @@ export function useConversationTranscript({
 
   const loadEarlierMessages = useCallback(async () => {
     const oldest = oldestLoadedSeqRef.current;
-    if (isLoadingEarlier || !hasMoreHistory || oldest <= 1) {
+    if (isLoadingEarlierRef.current || !hasMoreHistory || oldest <= 1) {
       return;
     }
+    const targetConversationId = conversationId;
+    isLoadingEarlierRef.current = true;
     setIsLoadingEarlier(true);
     setEarlierError("");
     try {
       const page = await api.getConversationEvents({
-        conversationId,
+        conversationId: targetConversationId,
         beforeSeq: oldest - 1,
         limit: EVENT_PAGE_SIZE
       });
+      if (activeConversationIdRef.current !== targetConversationId) {
+        return;
+      }
       const older = page.events ?? [];
       if (!older.length) {
         setHasMoreHistory(false);
@@ -216,12 +225,18 @@ export function useConversationTranscript({
       }
       setHasMoreHistory(older.length >= EVENT_PAGE_SIZE);
     } catch (error) {
+      if (activeConversationIdRef.current !== targetConversationId) {
+        return;
+      }
       prependAnchorRef.current = null;
       setEarlierError(getErrorMessage(error));
     } finally {
-      setIsLoadingEarlier(false);
+      if (activeConversationIdRef.current === targetConversationId) {
+        isLoadingEarlierRef.current = false;
+        setIsLoadingEarlier(false);
+      }
     }
-  }, [api, capturePrependAnchor, conversationId, hasMoreHistory, isLoadingEarlier, prependAnchorRef]);
+  }, [api, capturePrependAnchor, conversationId, hasMoreHistory, prependAnchorRef]);
 
   loadEarlierRef.current = loadEarlierMessages;
 

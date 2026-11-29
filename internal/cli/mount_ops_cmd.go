@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gitslice.io/gitslice/internal/lazyfs"
@@ -126,6 +127,11 @@ func (r Runner) runRestore(ctx context.Context, opts commandOptions, args []stri
 	reply, err := r.callMountDaemon(id, req)
 	if err != nil {
 		return userError("restore_failed", err.Error(), "Is the workspace mounted? gs mount status "+root)
+	}
+	if all || slices.Contains(req.Paths, "/") {
+		if err := r.clearWorkspaceConflictState(); err != nil {
+			return err
+		}
 	}
 	if opts.JSONOutput() {
 		return r.writeJSONOutput(opts, map[string]any{"restored": req.Paths, "dropped": reply.Changed})

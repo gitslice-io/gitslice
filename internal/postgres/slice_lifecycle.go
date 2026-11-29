@@ -182,6 +182,8 @@ func (s *SliceStore) Retire(ctx context.Context, sliceID string) error {
 		}
 		for _, stmt := range []string{
 			`delete from slice_included_paths where slice_id = $1`,
+			`delete from slice_git_mirrors where slice_id = $1`,
+			`delete from path_intents where slice_id = $1`,
 			`update slices set deleted_at = now(), updated_at = now() where id = $1`,
 		} {
 			if _, err := tx.ExecContext(ctx, stmt, sliceID); err != nil {
@@ -192,7 +194,7 @@ func (s *SliceStore) Retire(ctx context.Context, sliceID string) error {
 	})
 }
 
-// ResolveRetired finds a retired slice by the name it had.
+// ResolveRetired finds a retired slice by the name or former alias it had.
 func (s *SliceStore) ResolveRetired(ctx context.Context, ref *corev1.SliceRef) (*corev1.Slice, error) {
 	ref, err := storage.NormalizeSliceRef(ref)
 	if err != nil {
@@ -203,6 +205,17 @@ func (s *SliceStore) ResolveRetired(ctx context.Context, ref *corev1.SliceRef) (
 		from slices
 		join accounts on accounts.id = slices.account_id
 		where accounts.slug = $1 and slices.slug = $2 and slices.deleted_at is not null
+	`, ref.Account, ref.Slice)
+	slice, err := scanSlice(row)
+	if !errors.Is(err, ErrNotFound) {
+		return slice, err
+	}
+	row = s.db.QueryRowContext(ctx, `
+		select `+sliceSelectColumns+`
+		from slice_aliases a
+		join accounts on accounts.id = a.account_id
+		join slices on slices.id = a.slice_id
+		where accounts.slug = $1 and a.slug = $2 and slices.deleted_at is not null
 	`, ref.Account, ref.Slice)
 	return scanSlice(row)
 }

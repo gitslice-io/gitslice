@@ -200,6 +200,9 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) error {
 	if err != nil {
 		return err
 	}
+	if slice.GetArchived() {
+		return nil
+	}
 	mirror, err := r.Mirrors.GetGitMirror(ctx, slice.GetId())
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil

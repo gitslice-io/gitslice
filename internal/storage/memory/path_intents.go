@@ -121,7 +121,7 @@ func (b *backend) clearSubmittedPathIntentsLocked(cs *corev1.Changeset, changedP
 			delete(b.pathIntents, id)
 			continue
 		}
-		if sliceID != "" && intent.SliceID == sliceID && intent.SubjectID == cs.Author {
+		if sliceID != "" && intent.ChangesetID == "" && intent.SliceID == sliceID && intent.SubjectID == cs.Author {
 			if slices.Contains(mentioned, id) || len(intents.OverlappingPaths(intent.Pattern, changedPaths)) > 0 {
 				delete(b.pathIntents, id)
 			}

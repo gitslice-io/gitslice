@@ -287,6 +287,38 @@ func (s *AuthStore) JoinAgentInvite(ctx context.Context, in storage.JoinAgentInv
 			return nil, err
 		}
 		if sliceID != "" {
+			var (
+				sliceAccountID string
+				archivedAt     sql.NullTime
+				deletedAt      sql.NullTime
+			)
+			err := tx.QueryRowContext(ctx, `
+				select account_id, archived_at, deleted_at
+				from slices
+				where id = $1
+				for share
+			`, sliceID).Scan(&sliceAccountID, &archivedAt, &deletedAt)
+			if errors.Is(err, sql.ErrNoRows) || deletedAt.Valid || archivedAt.Valid {
+				return nil, fmt.Errorf("%w: invited slice is no longer active", ErrConflict)
+			}
+			if err != nil {
+				return nil, err
+			}
+			var canManage bool
+			if err := tx.QueryRowContext(ctx, `
+				select exists (
+					select 1 from account_memberships
+					where account_id = $1 and subject_id = $2 and role in ('owner', 'admin')
+				) or exists (
+					select 1 from slice_members
+					where slice_id = $3 and subject_id = $2 and role = 'admin'
+				)
+			`, sliceAccountID, createdBy, sliceID).Scan(&canManage); err != nil {
+				return nil, err
+			}
+			if !canManage {
+				return nil, fmt.Errorf("%w: invite creator no longer has permission to grant slice access", ErrUnauthorized)
+			}
 			if _, err := tx.ExecContext(ctx, `
 				insert into slice_members(slice_id, subject_id, role, added_by, created_at)
 				values ($1, $2, $3, $4, now())

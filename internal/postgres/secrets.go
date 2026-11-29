@@ -198,11 +198,15 @@ func (s *SliceStore) listSecrets(ctx context.Context, where string, args ...any)
 
 // secretPaths returns each secret's folders, sorted.
 func (s *SliceStore) secretPaths(ctx context.Context, secretIDs []string) (map[string][]string, error) {
+	return secretPathsQuery(ctx, s.db, secretIDs)
+}
+
+func secretPathsQuery(ctx context.Context, q dbtx, secretIDs []string) (map[string][]string, error) {
 	if len(secretIDs) == 0 {
 		return nil, nil
 	}
 	out := map[string][]string{}
-	_, err := querySlice(ctx, s.db, func(rows *sql.Rows) (struct{}, error) {
+	_, err := querySlice(ctx, q, func(rows *sql.Rows) (struct{}, error) {
 		var secretID, path string
 		if err := rows.Scan(&secretID, &path); err != nil {
 			return struct{}{}, err
@@ -218,11 +222,16 @@ func (s *SliceStore) SecretValuesAt(ctx context.Context, folder string) (map[str
 	if err != nil {
 		return nil, fmt.Errorf("%w: folder %q: %v", ErrInvalid, folder, err)
 	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	type matchedSecret struct {
 		id, account, name, value string
 	}
 	var ids []string
-	matched, err := querySlice(ctx, s.db, func(rows *sql.Rows) (matchedSecret, error) {
+	matched, err := querySlice(ctx, tx, func(rows *sql.Rows) (matchedSecret, error) {
 		var m matchedSecret
 		if err := rows.Scan(&m.id, &m.account, &m.name, &m.value); err != nil {
 			return matchedSecret{}, err
@@ -241,7 +250,7 @@ func (s *SliceStore) SecretValuesAt(ctx context.Context, folder string) (map[str
 	if err != nil {
 		return nil, err
 	}
-	pathsByID, err := s.secretPaths(ctx, ids)
+	pathsByID, err := secretPathsQuery(ctx, tx, ids)
 	if err != nil {
 		return nil, err
 	}

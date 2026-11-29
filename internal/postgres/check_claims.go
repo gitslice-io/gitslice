@@ -104,6 +104,7 @@ func (s *CheckStore) RenewCheckRunClaim(ctx context.Context, runID, instance str
 		update check_runs
 		set claimed_by = $2, lease_expires_at = now() + $3::interval
 		where id = $1 and status in ('queued', 'running')
+		  and (claimed_by is null or claimed_by = $2 or lease_expires_at < now())
 	`, strings.TrimSpace(runID), strings.TrimSpace(instance), leaseInterval(lease))
 	return err
 }
@@ -155,10 +156,13 @@ func (s *CheckStore) TakeLapsedCheckRuns(ctx context.Context, limit int) ([]*cor
 	}
 	ids, err := collectIDs(ctx, s, `
 		update check_runs
-		set claimed_by = null, lease_expires_at = null
+		set claimed_by = null,
+		    lease_expires_at = case when status = 'running' then now() + interval '1 minute' else null end
 		where id in (
 			select id from check_runs
-			where lease_expires_at < now() and status in ('queued', 'running')
+			where lease_expires_at < now()
+			  and status in ('queued', 'running')
+			  and superseded_by_run_id is null
 			order by lease_expires_at asc
 			limit $1
 			for update skip locked

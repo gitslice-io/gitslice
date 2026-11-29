@@ -134,16 +134,38 @@ func WriteRecord(mountsRoot string, rec Record) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
-	path := filepath.Join(stateDir, "mount.json")
-	tmp := path + ".tmp"
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
+	path := filepath.Join(stateDir, "mount.json")
+	tmp, err := os.CreateTemp(stateDir, ".mount.json.tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func Records(mountsRoot string) ([]Record, error) {
@@ -239,27 +261,41 @@ func ManifestFileCount(manifest *lazyfs.Manifest) int {
 }
 
 func WriteManifest(path string, entries []lazyfs.BaseEntry) error {
-	tmp := path + ".tmp"
-	file, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	w := bufio.NewWriter(file)
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	w := bufio.NewWriter(tmp)
 	enc := json.NewEncoder(w)
 	for _, entry := range entries {
 		if err := enc.Encode(entry); err != nil {
-			file.Close()
+			_ = tmp.Close()
 			return err
 		}
 	}
 	if err := w.Flush(); err != nil {
-		file.Close()
+		_ = tmp.Close()
 		return err
 	}
-	if err := file.Close(); err != nil {
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func ReadManifest(path, commitID string) (*lazyfs.Manifest, error) {

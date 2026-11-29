@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -170,9 +171,24 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 	}
 	quiet := opts
 	quiet.Quiet = true
+	_, existedBefore := r.lazyWorkspaceAt(abs)
 	if err := r.runMount(ctx, quiet, lw.rec.Account+":"+lw.rec.Slice, abs, "", false, false, nil, nil, ""); err != nil {
 		return err
 	}
+	cleanup := true
+	defer func() {
+		if !cleanup {
+			return
+		}
+		if rec, ok := r.lazyWorkspaceAt(abs); ok {
+			_ = r.unmountLazyWorkspace(rec)
+			if !existedBefore {
+				_ = os.RemoveAll(r.mountStateDir(rec.ID))
+			}
+		} else if isMounted(abs) {
+			_ = forceUnmount(abs)
+		}
+	}()
 	forked := r
 	forked.Dir = abs
 	fw, err := forked.currentLazyWorkspace()
@@ -198,6 +214,7 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 	if err != nil {
 		return err
 	}
+	origBaseCommit := ws.BaseCommitID
 	snap, err := checkpointSnapshot(base, cp)
 	if err != nil {
 		return err
@@ -205,11 +222,12 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 	if err := forked.switchLazyWorkspace(ctx, conn, cfg, ws, fw, base, snap); err != nil {
 		return err
 	}
-	if base.CommitID() != lw.baseCommit() || base.CommitID() != fw.rec.BaseCommit {
-		if err := forked.writeLazyWorkspaceState(fw.rec, base); err != nil {
+	if base.CommitID() != lw.baseCommit() || base.CommitID() != origBaseCommit {
+		if err := forked.commitWorkspaceBase(ws, WorkspaceState{BaseCommitID: base.CommitID()}, manifestSnapshot(base)); err != nil {
 			return err
 		}
 	}
+	cleanup = false
 	if opts.JSONOutput() {
 		out := checkpointSummary(cp)
 		out["mount_path"] = abs

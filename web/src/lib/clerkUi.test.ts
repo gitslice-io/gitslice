@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CLERK_UI_ATTRIBUTE, clerkUiInDocument, clerkUiWanted } from "./clerkUi";
+import { CLERK_UI_ATTRIBUTE, clerkUiInDocument, clerkUiWanted, reloadForClerkUi } from "./clerkUi";
 
 describe("clerkUiWanted", () => {
   it("is wanted on the pages that show Clerk's cards", () => {
@@ -27,6 +27,8 @@ describe("clerkUiWanted", () => {
 describe("clerkUiInDocument", () => {
   afterEach(() => {
     document.documentElement.removeAttribute(CLERK_UI_ATTRIBUTE);
+    window.sessionStorage.clear();
+    vi.restoreAllMocks();
   });
 
   it("is true unless the server said the document has none", () => {
@@ -35,5 +37,37 @@ describe("clerkUiInDocument", () => {
     expect(clerkUiInDocument()).toBe(true);
     document.documentElement.setAttribute(CLERK_UI_ATTRIBUTE, "0");
     expect(clerkUiInDocument()).toBe(false);
+  });
+
+  it("clears the reload guard whenever Clerk UI is present so later sign-outs can reload again", () => {
+    const reloadSpy = vi.fn();
+    const origLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...origLocation, pathname: "/login", search: "", reload: reloadSpy }
+    });
+
+    try {
+      // First visit without Clerk UI triggers a reload and sets the guard.
+      document.documentElement.setAttribute(CLERK_UI_ATTRIBUTE, "0");
+      expect(reloadForClerkUi()).toBe(true);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      // Duplicate reload on the same address while still missing Clerk UI is blocked.
+      expect(reloadForClerkUi()).toBe(false);
+
+      // Once the reloaded document includes Clerk UI, the guard is cleared.
+      document.documentElement.setAttribute(CLERK_UI_ATTRIBUTE, "1");
+      expect(clerkUiInDocument()).toBe(true);
+
+      // A second sign-out landing on a document without Clerk UI reloads cleanly again.
+      document.documentElement.setAttribute(CLERK_UI_ATTRIBUTE, "0");
+      expect(reloadForClerkUi()).toBe(true);
+      expect(reloadSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: origLocation
+      });
+    }
   });
 });

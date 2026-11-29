@@ -215,6 +215,9 @@ func (s *CheckStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 	if model.IsTerminalCheckRunStatus(run.Status) {
 		return nil, storage.ErrConflict
 	}
+	if run.Status == "running" && status == "queued" {
+		return nil, storage.ErrConflict
+	}
 	if s.b.checkRunSupersededBy[run.Id] != "" && status != "canceled" {
 		return nil, storage.ErrConflict
 	}

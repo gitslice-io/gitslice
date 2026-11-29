@@ -135,6 +135,9 @@ func (s *CheckService) RerunCheck(ctx context.Context, req *corev1.RerunCheckReq
 	if err != nil {
 		return nil, err
 	}
+	if cs.GetStatus() != "draft" {
+		return nil, status.Errorf(codes.FailedPrecondition, "cannot rerun checks on %s changeset", cs.GetStatus())
+	}
 	patchset := patchsetByID(cs, run.GetPatchsetId())
 	if patchset == nil {
 		return nil, grpcError(storage.ErrNotFound)
@@ -158,7 +161,7 @@ func (s *CheckService) AllowPatchsetSecrets(ctx context.Context, req *corev1.All
 	if err != nil {
 		return nil, err
 	}
-	if cs.GetStatus() == "submitted" || cs.GetStatus() == "abandoned" {
+	if cs.GetStatus() != "draft" {
 		return nil, status.Errorf(codes.FailedPrecondition, "cannot allow secrets on %s changeset", cs.GetStatus())
 	}
 

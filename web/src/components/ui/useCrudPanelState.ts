@@ -28,11 +28,13 @@ export function useCrudPanelState<TItem>(): CrudPanelState<TItem> {
   const [error, setError] = useState("");
 
   const startEditing = useCallback((id: string | null) => {
+    setDeleting(null);
     setError("");
     setEditing(id);
   }, []);
 
   const startNew = useCallback(() => {
+    setDeleting(null);
     setError("");
     setEditing("new");
   }, []);
@@ -43,6 +45,7 @@ export function useCrudPanelState<TItem>(): CrudPanelState<TItem> {
   }, []);
 
   const requestDelete = useCallback((item: TItem) => {
+    setEditing(null);
     setError("");
     setDeleting(item);
   }, []);

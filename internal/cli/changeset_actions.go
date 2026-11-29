@@ -112,6 +112,15 @@ func (r Runner) runChangesetAbandon(ctx context.Context, opts commandOptions, re
 				return err
 			}
 		}
+		if target.HasWorkspace {
+			if conflictState, hasConflicts, err := r.readWorkspaceConflictState(); err != nil {
+				return err
+			} else if hasConflicts && (conflictState.ChangesetID == cs.Id || conflictState.ChangesetID == target.ChangesetID) {
+				if err := r.clearWorkspaceConflictState(); err != nil {
+					return err
+				}
+			}
+		}
 		if opts.JSONOutput() {
 			return r.writeJSONOutput(opts, changesetOutput{ChangesetID: cs.Id, Status: "abandoned"})
 		}

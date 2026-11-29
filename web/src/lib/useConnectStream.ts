@@ -145,14 +145,14 @@ export function useConnectStream<TItem>({
     }
 
     async function run() {
-      if (callbacksRef.current.beforeStream) {
-        await callbacksRef.current.beforeStream(controller.signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-      }
-
       try {
+        if (callbacksRef.current.beforeStream) {
+          await callbacksRef.current.beforeStream(controller.signal);
+          if (controller.signal.aborted) {
+            return;
+          }
+        }
+
         const iterable = callbacksRef.current.openStream(
           afterSeqRef.current,
           controller.signal

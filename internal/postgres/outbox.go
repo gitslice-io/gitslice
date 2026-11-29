@@ -98,8 +98,18 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 
 		step := outboxBatchStep{count: len(batch)}
 		succeededIDs := make([]int64, 0, len(batch))
+		failedRefs := map[string]bool{}
 		for _, row := range batch {
 			step.lastID = row.id
+			var refProbe struct {
+				TargetRef string `json:"target_ref"`
+			}
+			_ = decodeJSON(row.payload, &refProbe)
+			if refProbe.TargetRef != "" && failedRefs[refProbe.TargetRef] {
+				// Preserve strict per-ref FIFO order so a later commit never
+				// advances ref_materialized_heads past an unapplied commit.
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, `savepoint outbox_apply`); err != nil {
 				return step, err
 			}
@@ -114,6 +124,9 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 					  and processed_at is null
 				`, row.id); attemptsErr != nil {
 					return step, fmt.Errorf("increment outbox attempts after row failure: %w", attemptsErr)
+				}
+				if refProbe.TargetRef != "" {
+					failedRefs[refProbe.TargetRef] = true
 				}
 				step.failed++
 				continue
@@ -340,6 +353,9 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 		if err := rebuildEntityHistoryTx(ctx, tx, s, targetRef); err != nil {
 			return err
 		}
+		if err := backfillCurrentEntitiesFromHeadTreeTx(ctx, tx, s, targetRef, currentCommitID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
 			update outbox
 			set processed_at = now()
@@ -351,6 +367,81 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 		}
 		return setMaterializedHeadTx(ctx, tx, targetRef, currentCommitID)
 	})
+}
+
+// backfillCurrentEntitiesFromHeadTreeTx fills in current_path_entities for
+// files and directories committed outside pending_publish (such as
+// PublishGitImportBatch and EnsureDirectories) so RebuildDerivedIndexes never
+// advances ref_materialized_heads with missing entries.
+func backfillCurrentEntitiesFromHeadTreeTx(ctx context.Context, tx *sql.Tx, s *ChangesetStore, targetRef, commitID string) error {
+	if s.trees == nil || commitID == "" {
+		return nil
+	}
+	var (
+		rootTreeID  string
+		committedAt time.Time
+	)
+	err := tx.QueryRowContext(ctx, `select root_tree_id, created_at from commits where id = $1`, commitID).Scan(&rootTreeID, &committedAt)
+	if errors.Is(err, sql.ErrNoRows) || rootTreeID == "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	entries, err := s.trees.ListTree(ctx, rootTreeID, "/")
+	if err != nil {
+		return err
+	}
+	const chunkSize = 2000
+	for start := 0; start < len(entries); start += chunkSize {
+		end := min(start+chunkSize, len(entries))
+		chunk := entries[start:end]
+		paths := make([]string, len(chunk))
+		kinds := make([]string, len(chunk))
+		hashes := make([]sql.NullString, len(chunk))
+		modes := make([]sql.NullInt32, len(chunk))
+		for i, e := range chunk {
+			paths[i] = e.Path
+			kinds[i] = e.Kind
+			if e.Kind == "file" && e.ContentHash != "" {
+				hashes[i] = sql.NullString{String: e.ContentHash, Valid: true}
+			}
+			if e.Kind == "file" && e.Mode != 0 {
+				modes[i] = sql.NullInt32{Int32: int32(e.Mode), Valid: true}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			insert into fs_entities(account_id, entity_id, kind, created_commit_id, created_at)
+			select accounts.id,
+			       'ent_imp_' || left(input.kind, 1) || '_' || md5(input.path),
+			       input.kind,
+			       $1,
+			       $2
+			from unnest($3::text[], $4::text[]) as input(path, kind)
+			join accounts on accounts.slug = split_part(trim(leading '/' from input.path), '/', 1)
+			on conflict (account_id, entity_id) do nothing
+		`, commitID, committedAt, paths, kinds); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
+			select $1,
+			       input.path,
+			       accounts.id,
+			       'ent_imp_' || left(input.kind, 1) || '_' || md5(input.path),
+			       input.kind,
+			       input.content_hash,
+			       input.mode,
+			       now()
+			from unnest($2::text[], $3::text[], $4::text[], $5::integer[])
+				as input(path, kind, content_hash, mode)
+			join accounts on accounts.slug = split_part(trim(leading '/' from input.path), '/', 1)
+			on conflict (target_ref, path) do nothing
+		`, targetRef, paths, kinds, hashes, modes); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // setMaterializedHeadTx records, in the caller's transaction, the commit that

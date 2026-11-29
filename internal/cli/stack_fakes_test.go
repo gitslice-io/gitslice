@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 
@@ -123,13 +124,23 @@ func startFakeStackMoveServer(t *testing.T, state *fakeStackMoveServer) string {
 	server := grpc.NewServer()
 	corev1.RegisterChangesetStackServiceServer(server, fakeStackMoveStackService{state: state})
 	corev1.RegisterChangesetServiceServer(server, fakeStackMoveChangesetService{state: state})
-	t.Cleanup(server.Stop)
+	serveFakeGRPC(t, server, lis, "fake stack move server")
+	return lis.Addr().String()
+}
+
+func serveFakeGRPC(t *testing.T, server *grpc.Server, lis net.Listener, label string) {
+	t.Helper()
+	done := make(chan struct{})
 	go func() {
-		if err := server.Serve(lis); err != nil {
-			t.Errorf("fake stack move server failed: %v", err)
+		defer close(done)
+		if err := server.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("%s failed: %v", label, err)
 		}
 	}()
-	return lis.Addr().String()
+	t.Cleanup(func() {
+		server.Stop()
+		<-done
+	})
 }
 
 type fakeStackSubmitServer struct {
@@ -196,12 +207,7 @@ func startFakeStackSubmitServer(t *testing.T, state *fakeStackSubmitServer) stri
 	corev1.RegisterChangesetStackServiceServer(server, fakeStackSubmitStackService{state: state})
 	corev1.RegisterChangesetServiceServer(server, fakeStackSubmitChangesetService{state: state})
 	corev1.RegisterRepositoryServiceServer(server, fakeStackSubmitRepositoryService{state: state})
-	t.Cleanup(server.Stop)
-	go func() {
-		if err := server.Serve(lis); err != nil {
-			t.Errorf("fake stack submit server failed: %v", err)
-		}
-	}()
+	serveFakeGRPC(t, server, lis, "fake stack submit server")
 	return lis.Addr().String()
 }
 
@@ -332,12 +338,7 @@ func startFakeStackDetachServer(t *testing.T, state *fakeStackDetachServer) stri
 	server := grpc.NewServer()
 	corev1.RegisterChangesetStackServiceServer(server, fakeStackDetachStackService{state: state})
 	corev1.RegisterChangesetServiceServer(server, fakeStackDetachChangesetService{state: state})
-	t.Cleanup(server.Stop)
-	go func() {
-		if err := server.Serve(lis); err != nil {
-			t.Errorf("fake stack detach server failed: %v", err)
-		}
-	}()
+	serveFakeGRPC(t, server, lis, "fake stack detach server")
 	return lis.Addr().String()
 }
 
@@ -423,12 +424,7 @@ func startFakeStackRestackConflictServer(t *testing.T) string {
 	}
 	server := grpc.NewServer()
 	corev1.RegisterChangesetStackServiceServer(server, fakeStackRestackConflictService{})
-	t.Cleanup(server.Stop)
-	go func() {
-		if err := server.Serve(lis); err != nil {
-			t.Errorf("fake stack restack conflict server failed: %v", err)
-		}
-	}()
+	serveFakeGRPC(t, server, lis, "fake stack restack conflict server")
 	return lis.Addr().String()
 }
 
@@ -454,11 +450,6 @@ func startFakeStackSyncServer(t *testing.T, state *fakeStackMoveServer, commitID
 	server := grpc.NewServer()
 	corev1.RegisterChangesetStackServiceServer(server, fakeStackMoveStackService{state: state})
 	corev1.RegisterRepositoryServiceServer(server, fakeStackSyncRepositoryService{commitID: commitID})
-	t.Cleanup(server.Stop)
-	go func() {
-		if err := server.Serve(lis); err != nil {
-			t.Errorf("fake stack sync server failed: %v", err)
-		}
-	}()
+	serveFakeGRPC(t, server, lis, "fake stack sync server")
 	return lis.Addr().String()
 }

@@ -341,7 +341,7 @@ func TestCreateSubmitWaitsForRequiredChecks(t *testing.T) {
 	}
 	defer conn.Close()
 	var stderr bytes.Buffer
-	r := Runner{Stdout: &bytes.Buffer{}, Stderr: &stderr}
+	r := Runner{Dir: t.TempDir(), Stdout: &bytes.Buffer{}, Stderr: &stderr}
 	res, err := r.submitWhenChecksReport(context.Background(), commandOptions{Format: "text"}, conn, cfg, state, time.Minute)
 	if err != nil {
 		t.Fatal(err)

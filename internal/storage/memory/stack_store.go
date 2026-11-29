@@ -118,6 +118,9 @@ func (s *ChangesetStore) SetStackStatus(ctx context.Context, stackID, stackStatu
 	if stackStatus == "" {
 		return storage.ErrInvalid
 	}
+	if stack.Status == "closed" && stackStatus != "closed" {
+		return nil
+	}
 	stack.Status = stackStatus
 	stack.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	return nil
@@ -136,7 +139,7 @@ func (s *ChangesetStore) MoveStackEntry(ctx context.Context, req *corev1.MoveSta
 	}
 	if cs := s.b.changesets[entry.ChangesetId]; cs == nil {
 		return nil, storage.ErrNotFound
-	} else if cs.Status == "submitted" {
+	} else if cs.Status != "draft" {
 		return nil, storage.ErrConflict
 	}
 	s.b.reorderStackSiblingLocked(stack, entry, req.SiblingOrder)
@@ -160,7 +163,7 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 	if cs == nil {
 		return nil, storage.ErrNotFound
 	}
-	if cs.Status == "submitted" {
+	if cs.Status != "draft" {
 		return nil, storage.ErrConflict
 	}
 	newParentID := strings.TrimSpace(req.NewParentChangesetId)
@@ -175,6 +178,9 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 		parent := s.b.changesets[newParentID]
 		if parentEntry == nil || parent == nil {
 			return nil, storage.ErrInvalid
+		}
+		if parent.Status == "abandoned" {
+			return nil, storage.ErrConflict
 		}
 		if s.b.stackEntryHasAncestorLocked(stack, newParentID, entry.ChangesetId) {
 			return nil, storage.ErrConflict
@@ -223,7 +229,7 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 	if cs == nil {
 		return nil, storage.ErrNotFound
 	}
-	if cs.Status == "submitted" {
+	if cs.Status != "draft" {
 		return nil, storage.ErrConflict
 	}
 
@@ -233,7 +239,7 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 		if child == nil {
 			return nil, storage.ErrNotFound
 		}
-		if child.Status == "submitted" {
+		if child.Status != "draft" {
 			return nil, storage.ErrConflict
 		}
 	}
@@ -296,6 +302,7 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 	source.UpdatedAt = now
 	s.b.stacks[detached.Id] = detached
 	s.b.recomputeStackDisplayLocked(source)
+	s.b.refreshStackStatusLocked(source.Id)
 	s.b.recomputeStackDisplayLocked(detached)
 	return &corev1.DetachStackEntryResponse{
 		SourceStack:   s.b.hydrateStackLocked(source),

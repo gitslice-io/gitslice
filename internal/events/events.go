@@ -149,6 +149,25 @@ func (s *checkStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 	return run, err
 }
 
+func (s *checkStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]*corev1.CheckRun, error) {
+	runs, err := s.CheckStore.CancelOpenCheckRunsBeforePatchset(ctx, changesetID, currentPatchsetID)
+	if err == nil {
+		for _, run := range runs {
+			if run == nil {
+				continue
+			}
+			s.emitter.Emit(ctx, storage.Event{
+				Kind:           storage.EventCheckRunCompleted,
+				CheckRunID:     run.Id,
+				ChangesetID:    run.ChangesetId,
+				PatchsetID:     run.PatchsetId,
+				ActorSubjectID: actor(ctx, ""),
+			})
+		}
+	}
+	return runs, err
+}
+
 // WrapSlices emits tag.created around a slice store.
 func WrapSlices(inner storage.SliceStore, emitter Emitter) storage.SliceStore {
 	return &sliceStore{SliceStore: inner, emitter: emitter}

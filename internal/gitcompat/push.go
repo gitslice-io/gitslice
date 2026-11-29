@@ -133,6 +133,11 @@ func (h *Handler) applyReceivePack(ctx, serviceCtx context.Context, repoPath str
 			FileEdits:    edits,
 		})
 		if err != nil {
+			if abandoner, ok := h.changesets.(interface {
+				AbandonChangeset(context.Context, *corev1.AbandonChangesetRequest) (*corev1.Changeset, error)
+			}); ok {
+				_, _ = abandoner.AbandonChangeset(serviceCtx, &corev1.AbandonChangesetRequest{ChangesetId: cs.Id, Reason: "abandoned after failed git push"})
+			}
 			return rejectedReceivePack(cmd.Ref, userFacingError(err))
 		}
 		changesetLabel := firstNonEmpty(storage.ShortChangesetID(cs.Id), cs.Id)
@@ -144,7 +149,14 @@ func (h *Handler) applyReceivePack(ctx, serviceCtx context.Context, repoPath str
 	if err != nil {
 		return rejectedReceivePack(cmd.Ref, userFacingError(err))
 	}
-	if cs.AuthoringSlice == nil || cs.AuthoringSlice.Account != account || cs.AuthoringSlice.Slice != slice {
+	canonicalAccount, canonicalSlice := account, slice
+	if h.projector != nil && h.projector.slices != nil {
+		if resolvedSlice, resolveErr := h.projector.slices.Resolve(ctx, sliceRef); resolveErr == nil && resolvedSlice.GetRef() != nil {
+			canonicalAccount = resolvedSlice.GetRef().GetAccount()
+			canonicalSlice = resolvedSlice.GetRef().GetSlice()
+		}
+	}
+	if cs.AuthoringSlice == nil || cs.AuthoringSlice.Account != canonicalAccount || cs.AuthoringSlice.Slice != canonicalSlice {
 		return rejectedReceivePack(cmd.Ref, fmt.Sprintf("changeset %s does not belong to slice %s/%s", target.Selector, account, slice))
 	}
 	patchset, err := h.changesets.UpdateChangeset(serviceCtx, &corev1.UpdateChangesetRequest{
