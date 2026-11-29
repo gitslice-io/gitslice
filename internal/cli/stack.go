@@ -163,50 +163,96 @@ func (r Runner) runStackRestack(ctx context.Context, opts commandOptions, entry 
 	return nil
 }
 
+var readStackBaseSnapshot = func(r Runner) (BaseSnapshot, error) {
+	return r.readBaseSnapshot()
+}
+
 func (r Runner) runStackSwitch(ctx context.Context, opts commandOptions, entry string) error {
-	cfg, ws, state, err := r.loadLocalState()
-	if err != nil {
-		return err
-	}
-	if err := rejectPreStackWorkspaceState(state); err != nil {
-		return err
-	}
-	if state.ActiveStackID == "" {
-		return userError("no_active_stack", "no active dependency tree in workspace", "Run gs create first.")
-	}
-	conn, err := r.dialServer(ctx, cfg.ServerAddr)
+	cfg, ws, state, conn, stack, err := r.activeStack(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	stack, err := corev1.NewChangesetStackServiceClient(conn).GetStack(authContext(ctx, cfg), &corev1.GetStackRequest{StackId: state.ActiveStackID})
-	if err != nil {
-		return err
-	}
+	return r.runStackSwitchWithStack(ctx, opts, cfg, ws, state, conn, stack, entry)
+}
+
+func (r Runner) runStackSwitchWithStack(ctx context.Context, opts commandOptions, cfg UserConfig, ws WorkspaceConfig, state WorkspaceState, conn *grpc.ClientConn, stack *corev1.ChangesetStack, entry string) error {
 	stackEntry := stackEntryByChangesetSelector(stack, entry)
 	if stackEntry == nil || stackEntry.Changeset == nil {
 		return userError("stack_entry_not_found", "changeset not found", "Run gs deps to inspect available changesets.")
 	}
-	currentSnapshot, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, state.CurrentChangesetID)
+	lazy, err := r.currentLazyWorkspace()
 	if err != nil {
 		return err
 	}
-	edits, _, err := r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, currentSnapshot, false)
-	if err != nil {
-		return err
-	}
-	if changed := changedPathsFromEdits(edits); len(changed) > 0 {
-		if state.CurrentChangesetID == "" {
-			return userError("workspace_dirty", "workspace has uncommitted local changes", "Create a changeset or discard local edits before switching entries.")
+	if lazy != nil {
+		baseCommitID := firstNonEmpty(state.BaseCommitID, ws.BaseCommitID, lazy.baseCommit())
+		currentAncestors, err := r.resolveStackAncestorEdits(ctx, conn, cfg, baseCommitID, stack, state.CurrentChangesetID)
+		if err != nil {
+			return err
 		}
-		return userError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before switching entries.")
-	}
-	targetSnapshot, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, stackEntry.ChangesetId)
-	if err != nil {
-		return err
-	}
-	if err := r.materializeWorkspaceSnapshot(ctx, conn, cfg, ws, targetSnapshot); err != nil {
-		return err
+		editsSnap, err := lazy.fetchEditsSnapshotAllowOffline()
+		if err != nil {
+			return err
+		}
+		found, err := editsSnap.reportedEditsAgainstAncestors(ctx, lazy, ws, currentAncestors)
+		if err != nil {
+			return err
+		}
+		if changed := changedPathsFromEdits(found.edits); len(changed) > 0 {
+			if state.CurrentChangesetID == "" {
+				return userError("workspace_dirty", "workspace has uncommitted local changes", "Create a changeset or discard local edits before switching entries.")
+			}
+			return userError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before switching entries.")
+		}
+		if !editsSnap.liveMount {
+			if editsSnap, err = lazy.fetchEditsSnapshot(); err != nil {
+				return err
+			}
+		}
+		targetAncestors := currentAncestors
+		if stackEntry.ChangesetId != state.CurrentChangesetID {
+			targetAncestors, err = r.resolveStackAncestorEdits(ctx, conn, cfg, baseCommitID, stack, stackEntry.ChangesetId)
+			if err != nil {
+				return err
+			}
+		}
+		diff, err := r.lazyFileEditsDiff(ctx, conn, cfg, ws, lazy, nil, targetAncestors)
+		if err != nil {
+			return err
+		}
+		if err := r.switchLazyWorkspaceWithDiff(ctx, lazy, ws, nil, diff, lazySwitchOptions{editsSnap: editsSnap}); err != nil {
+			return err
+		}
+	} else {
+		base, err := readStackBaseSnapshot(r)
+		if err != nil {
+			return err
+		}
+		currentSnapshot, err := r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, base, stack, state.CurrentChangesetID)
+		if err != nil {
+			return err
+		}
+		edits, _, err := r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, currentSnapshot, false)
+		if err != nil {
+			return err
+		}
+		if changed := changedPathsFromEdits(edits); len(changed) > 0 {
+			if state.CurrentChangesetID == "" {
+				return userError("workspace_dirty", "workspace has uncommitted local changes", "Create a changeset or discard local edits before switching entries.")
+			}
+			return userError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before switching entries.")
+		}
+		targetSnapshot := currentSnapshot
+		if stackEntry.ChangesetId != state.CurrentChangesetID {
+			targetSnapshot, err = r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, base, stack, stackEntry.ChangesetId)
+			if err != nil {
+				return err
+			}
+		}
+		if err := r.materializeWorkspaceSnapshot(ctx, conn, cfg, ws, targetSnapshot); err != nil {
+			return err
+		}
 	}
 	state.CurrentChangesetID = stackEntry.ChangesetId
 	state.CurrentPatchsetID = stackEntry.Changeset.CurrentPatchsetId
@@ -232,12 +278,13 @@ func (r Runner) runStackSwitch(ctx context.Context, opts commandOptions, entry s
 }
 
 func (r Runner) runStackUp(ctx context.Context, opts commandOptions, entry string) error {
-	_, _, state, stack, err := r.activeStack(ctx)
+	cfg, ws, state, conn, stack, err := r.activeStack(ctx)
 	if err != nil {
 		return err
 	}
+	defer conn.Close()
 	if strings.TrimSpace(entry) != "" {
-		return r.runStackSwitch(ctx, opts, entry)
+		return r.runStackSwitchWithStack(ctx, opts, cfg, ws, state, conn, stack, entry)
 	}
 	children := stackChildren(stack, state.CurrentChangesetID)
 	if len(children) == 0 {
@@ -246,14 +293,15 @@ func (r Runner) runStackUp(ctx context.Context, opts commandOptions, entry strin
 	if len(children) > 1 {
 		return userError("ambiguous_stack_navigation", "active changeset has multiple dependents", "Run gs up <changeset> with the dependent changeset to activate.")
 	}
-	return r.runStackSwitch(ctx, opts, children[0].ChangesetId)
+	return r.runStackSwitchWithStack(ctx, opts, cfg, ws, state, conn, stack, children[0].ChangesetId)
 }
 
 func (r Runner) runStackDown(ctx context.Context, opts commandOptions, steps int) error {
-	_, _, state, stack, err := r.activeStack(ctx)
+	cfg, ws, state, conn, stack, err := r.activeStack(ctx)
 	if err != nil {
 		return err
 	}
+	defer conn.Close()
 	entry := stackEntryByChangesetSelector(stack, state.CurrentChangesetID)
 	if entry == nil {
 		return userError("stack_entry_not_found", "active changeset not found", "Run gs deps to inspect available changesets.")
@@ -265,14 +313,15 @@ func (r Runner) runStackDown(ctx context.Context, opts commandOptions, steps int
 		}
 		entry = parent
 	}
-	return r.runStackSwitch(ctx, opts, entry.ChangesetId)
+	return r.runStackSwitchWithStack(ctx, opts, cfg, ws, state, conn, stack, entry.ChangesetId)
 }
 
 func (r Runner) runStackTop(ctx context.Context, opts commandOptions) error {
-	_, _, state, stack, err := r.activeStack(ctx)
+	cfg, ws, state, conn, stack, err := r.activeStack(ctx)
 	if err != nil {
 		return err
 	}
+	defer conn.Close()
 	entry := stackEntryByChangesetSelector(stack, state.CurrentChangesetID)
 	if entry == nil {
 		entry = stackEntryByChangesetSelector(stack, stack.RootEntryId)
@@ -283,7 +332,7 @@ func (r Runner) runStackTop(ctx context.Context, opts commandOptions) error {
 	for {
 		children := stackChildren(stack, entry.ChangesetId)
 		if len(children) == 0 {
-			return r.runStackSwitch(ctx, opts, entry.ChangesetId)
+			return r.runStackSwitchWithStack(ctx, opts, cfg, ws, state, conn, stack, entry.ChangesetId)
 		}
 		if len(children) > 1 {
 			return userError("ambiguous_stack_navigation", "dependency path has multiple dependents", "Run gs up <changeset> with the dependent changeset to activate.")
@@ -293,37 +342,38 @@ func (r Runner) runStackTop(ctx context.Context, opts commandOptions) error {
 }
 
 func (r Runner) runStackBottom(ctx context.Context, opts commandOptions) error {
-	_, _, _, stack, err := r.activeStack(ctx)
+	cfg, ws, state, conn, stack, err := r.activeStack(ctx)
 	if err != nil {
 		return err
 	}
+	defer conn.Close()
 	if stack.RootEntryId == "" {
 		return userError("stack_entry_not_found", "dependency tree has no root changeset", "Run gs deps to inspect available changesets.")
 	}
-	return r.runStackSwitch(ctx, opts, stack.RootEntryId)
+	return r.runStackSwitchWithStack(ctx, opts, cfg, ws, state, conn, stack, stack.RootEntryId)
 }
 
-func (r Runner) activeStack(ctx context.Context) (UserConfig, WorkspaceConfig, WorkspaceState, *corev1.ChangesetStack, error) {
+func (r Runner) activeStack(ctx context.Context) (UserConfig, WorkspaceConfig, WorkspaceState, *grpc.ClientConn, *corev1.ChangesetStack, error) {
 	cfg, ws, state, err := r.loadLocalState()
 	if err != nil {
-		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, err
+		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, nil, err
 	}
 	if err := rejectPreStackWorkspaceState(state); err != nil {
-		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, err
+		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, nil, err
 	}
 	if state.ActiveStackID == "" {
-		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, userError("no_active_stack", "no active dependency tree in workspace", "Run gs create first.")
+		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, nil, userError("no_active_stack", "no active dependency tree in workspace", "Run gs create first.")
 	}
 	conn, err := r.dialServer(ctx, cfg.ServerAddr)
 	if err != nil {
-		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, err
+		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, nil, err
 	}
-	defer conn.Close()
 	stack, err := corev1.NewChangesetStackServiceClient(conn).GetStack(authContext(ctx, cfg), &corev1.GetStackRequest{StackId: state.ActiveStackID})
 	if err != nil {
-		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, err
+		_ = conn.Close()
+		return UserConfig{}, WorkspaceConfig{}, WorkspaceState{}, nil, nil, err
 	}
-	return cfg, ws, state, stack, nil
+	return cfg, ws, state, conn, stack, nil
 }
 
 func (r Runner) materializeWorkspaceSnapshot(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, snapshot BaseSnapshot) error {

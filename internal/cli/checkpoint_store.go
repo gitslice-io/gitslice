@@ -42,11 +42,16 @@ type checkpointEdit struct {
 	Mode        uint32 `json:"mode,omitempty"`
 }
 
+var readCheckpointsDirHook func()
+
 func (r Runner) checkpointDir(id string) string {
 	return filepath.Join(r.mountStateDir(id), "checkpoints")
 }
 
 func (r Runner) checkpoints(id string) ([]checkpointRecord, error) {
+	if readCheckpointsDirHook != nil {
+		readCheckpointsDirHook()
+	}
 	entries, err := os.ReadDir(r.checkpointDir(id))
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -72,15 +77,41 @@ func (r Runner) checkpoints(id string) ([]checkpointRecord, error) {
 // takeCheckpoint saves the workspace's edits. An automatic checkpoint that
 // would repeat the newest one is not taken.
 func (r Runner) takeCheckpoint(ctx context.Context, lw *lazyWorkspace, ws WorkspaceConfig, message string, auto bool) (checkpointRecord, bool, error) {
+	cp, created, _, err := r.takeCheckpointWithState(ctx, lw, ws, message, auto, nil, false, nil)
+	return cp, created, err
+}
+
+// takeCheckpointWithState saves the workspace's edits while optionally reusing
+// already-computed workspace edits and an already-loaded checkpoint list to
+// avoid redundant daemon IPCs and checkpoints/ directory scans.
+func (r Runner) takeCheckpointWithState(
+	ctx context.Context,
+	lw *lazyWorkspace,
+	ws WorkspaceConfig,
+	message string,
+	auto bool,
+	existing []checkpointRecord,
+	existingLoaded bool,
+	precomputed *workspaceEdits,
+) (checkpointRecord, bool, []checkpointRecord, error) {
 	baseCommit := lw.baseCommit()
-	source := overlayEditSource{fs: lw.layerView(), ws: ws, mountRoot: lw.root, useLayerBase: true}
-	reported, err := source.edits(ctx, BaseSnapshot{CommitID: baseCommit}, 0)
-	if err != nil {
-		return checkpointRecord{}, false, err
+	var reported workspaceEdits
+	if precomputed != nil {
+		reported = *precomputed
+	} else {
+		source := overlayEditSource{fs: lw.layerView(), ws: ws, mountRoot: lw.root, useLayerBase: true}
+		var err error
+		reported, err = source.edits(ctx, BaseSnapshot{CommitID: baseCommit}, 0)
+		if err != nil {
+			return checkpointRecord{}, false, existing, err
+		}
+	}
+	if auto && len(reported.edits) == 0 {
+		return checkpointRecord{}, false, existing, nil
 	}
 	cache, err := r.objectCache()
 	if err != nil {
-		return checkpointRecord{}, false, err
+		return checkpointRecord{}, false, existing, err
 	}
 	var mountRoot *os.Root
 	defer func() {
@@ -92,7 +123,7 @@ func (r Runner) takeCheckpoint(ctx context.Context, lw *lazyWorkspace, ws Worksp
 	for _, edit := range reported.edits {
 		cp := checkpointEdit{Op: edit.GetOp(), Path: edit.GetPath(), ContentHash: edit.GetContentHash(), Mode: edit.GetMode()}
 		if err := ensureNotReservedGsPath(cp.Path); err != nil {
-			return checkpointRecord{}, false, err
+			return checkpointRecord{}, false, existing, err
 		}
 		if cp.Op != "delete" {
 			cp.Op = "upsert"
@@ -100,55 +131,54 @@ func (r Runner) takeCheckpoint(ctx context.Context, lw *lazyWorkspace, ws Worksp
 			if !cache.Exists(cp.ContentHash) {
 				rel, err := cleanConfinedRelPath(strings.TrimPrefix(cp.Path, "/"))
 				if err != nil {
-					return checkpointRecord{}, false, err
+					return checkpointRecord{}, false, existing, err
 				}
 				if cp.Mode == lazyfs.ModeSymlink {
 					target, err := os.Readlink(filepath.Join(lw.root, filepath.FromSlash(rel)))
 					if err != nil {
-						return checkpointRecord{}, false, err
+						return checkpointRecord{}, false, existing, err
 					}
 					if _, err := cache.PutBytes([]byte(target)); err != nil {
-						return checkpointRecord{}, false, err
+						return checkpointRecord{}, false, existing, err
 					}
 				} else {
 					if mountRoot == nil {
 						if mountRoot, err = os.OpenRoot(lw.root); err != nil {
-							return checkpointRecord{}, false, err
+							return checkpointRecord{}, false, existing, err
 						}
 					}
 					file, err := mountRoot.Open(filepath.FromSlash(rel))
 					if err != nil {
-						return checkpointRecord{}, false, err
+						return checkpointRecord{}, false, existing, err
 					}
 					info, sErr := file.Stat()
 					if sErr != nil {
 						_ = file.Close()
-						return checkpointRecord{}, false, sErr
+						return checkpointRecord{}, false, existing, sErr
 					}
 					if !info.Mode().IsRegular() {
 						_ = file.Close()
-						return checkpointRecord{}, false, fmt.Errorf("checkpoint source %s is not a regular file", cp.Path)
+						return checkpointRecord{}, false, existing, fmt.Errorf("checkpoint source %s is not a regular file", cp.Path)
 					}
 					_, pErr := cache.PutReader(file)
 					_ = file.Close()
 					if pErr != nil {
-						return checkpointRecord{}, false, pErr
+						return checkpointRecord{}, false, existing, pErr
 					}
 				}
 			}
 		}
 		edits = append(edits, cp)
 	}
-	existing, err := r.checkpoints(lw.id)
-	if err != nil {
-		return checkpointRecord{}, false, err
+	if !existingLoaded {
+		existing, err = r.checkpoints(lw.id)
+		if err != nil {
+			return checkpointRecord{}, false, nil, err
+		}
 	}
 	if auto {
-		if len(edits) == 0 {
-			return checkpointRecord{}, false, nil
-		}
 		if n := len(existing); n > 0 && existing[n-1].BaseCommit == baseCommit && sameCheckpointEdits(existing[n-1].Edits, edits) {
-			return existing[n-1], false, nil
+			return existing[n-1], false, existing, nil
 		}
 	}
 	number := 1
@@ -164,14 +194,21 @@ func (r Runner) takeCheckpoint(ctx context.Context, lw *lazyWorkspace, ws Worksp
 		Edits:      edits,
 	}
 	if err := writeExclusiveCheckpointFile(r.checkpointDir(lw.id), number, &cp); err != nil {
-		return cp, false, err
+		return cp, false, existing, err
 	}
-	if all, err := r.checkpoints(lw.id); err == nil {
-		r.pruneCheckpoints(lw.id, all)
+	var all []checkpointRecord
+	if cp.Number != number {
+		// Another command allocated concurrently; refresh before pruning.
+		if refreshed, rErr := r.checkpoints(lw.id); rErr == nil {
+			all = refreshed
+		} else {
+			all = append(append([]checkpointRecord(nil), existing...), cp)
+		}
 	} else {
-		r.pruneCheckpoints(lw.id, append(existing, cp))
+		all = append(append([]checkpointRecord(nil), existing...), cp)
 	}
-	return cp, true, nil
+	all = r.pruneCheckpoints(lw.id, all)
+	return cp, true, all, nil
 }
 
 const maxCheckpointAllocAttempts = 10000
@@ -220,26 +257,42 @@ func writeExclusiveCheckpointFile(dir string, startNumber int, cp *checkpointRec
 // autoCheckpoint takes a checkpoint before reason replaces the layer. A
 // failure is said, not fatal: it must not stop the command it protects.
 func (r Runner) autoCheckpoint(ctx context.Context, lw *lazyWorkspace, reason string) {
+	r.autoCheckpointWithEdits(ctx, lw, reason, nil)
+}
+
+func (r Runner) autoCheckpointWithEdits(ctx context.Context, lw *lazyWorkspace, reason string, precomputed *workspaceEdits) {
 	ws, err := r.readWorkspaceConfig()
 	if err == nil {
-		_, _, err = r.takeCheckpoint(ctx, lw, ws, reason, true)
+		_, _, _, err = r.takeCheckpointWithState(ctx, lw, ws, reason, true, nil, false, precomputed)
 	}
 	if err != nil {
 		fmt.Fprintf(r.stderr(), "warning: no checkpoint before %s: %v\n", reason, err)
 	}
 }
 
-func (r Runner) pruneCheckpoints(id string, all []checkpointRecord) {
+func (r Runner) pruneCheckpoints(id string, all []checkpointRecord) []checkpointRecord {
 	var auto []checkpointRecord
 	for _, cp := range all {
 		if cp.Auto {
 			auto = append(auto, cp)
 		}
 	}
+	if len(auto) <= maxAutoCheckpoints {
+		return all
+	}
+	removed := make(map[int]bool, len(auto)-maxAutoCheckpoints)
 	for len(auto) > maxAutoCheckpoints {
 		_ = os.Remove(filepath.Join(r.checkpointDir(id), strconv.Itoa(auto[0].Number)+".json"))
+		removed[auto[0].Number] = true
 		auto = auto[1:]
 	}
+	kept := make([]checkpointRecord, 0, len(all)-len(removed))
+	for _, cp := range all {
+		if !removed[cp.Number] {
+			kept = append(kept, cp)
+		}
+	}
+	return kept
 }
 
 func sameCheckpointEdits(a, b []checkpointEdit) bool {
@@ -276,6 +329,10 @@ func (r Runner) findCheckpoint(id, selector string) (checkpointRecord, error) {
 	if err != nil {
 		return checkpointRecord{}, err
 	}
+	return findCheckpointIn(all, selector)
+}
+
+func findCheckpointIn(all []checkpointRecord, selector string) (checkpointRecord, error) {
 	if len(all) == 0 {
 		return checkpointRecord{}, userError("no_checkpoints", "this workspace has no checkpoints", "gs checkpoint saves one; gs takes one before sync, switch, restore and rewind.")
 	}

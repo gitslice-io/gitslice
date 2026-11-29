@@ -7,9 +7,12 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/internal/clientcache"
+	"gitslice.io/gitslice/internal/lazyfs"
+	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/model"
 	"gitslice.io/gitslice/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -61,6 +64,13 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 	if err != nil {
 		return err
 	}
+	lazy, err := r.currentLazyWorkspace()
+	if err != nil {
+		return err
+	}
+	if lazy != nil {
+		return r.runLazyWorkspaceSync(ctx, opts, cfg, mergeStrategy, lazy)
+	}
 	metaStore, err := r.openWorkspaceMetadataStore()
 	if err != nil {
 		return err
@@ -91,6 +101,442 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 	if err != nil {
 		return err
 	}
+	return r.runWorkspaceSyncWithDriver(ctx, callCtx, opts, conn, cfg, repo, metaStore, ws, state, base, oldBaseCommitID, newBaseCommitID, mergeStrategy, root, driver)
+}
+
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, cfg UserConfig, mergeStrategy string, lazy *lazyWorkspace) error {
+	ws, err := r.readWorkspaceConfig()
+	if err != nil {
+		return err
+	}
+	state, err := r.readWorkspaceState()
+	if err != nil {
+		return err
+	}
+	oldBaseCommitID := firstNonEmpty(state.BaseCommitID, ws.BaseCommitID, lazy.baseCommit())
+	var loadedBase *BaseSnapshot
+	if oldBaseCommitID == "" {
+		snap, err := r.readBaseSnapshot()
+		if err != nil {
+			return err
+		}
+		loadedBase = &snap
+		oldBaseCommitID = snap.CommitID
+	}
+	if oldBaseCommitID == "" {
+		return userError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account:slice> again.")
+	}
+	conn, err := r.dialServer(ctx, cfg.ServerAddr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	callCtx := authContext(ctx, cfg)
+	repo := corev1.NewRepositoryServiceClient(conn)
+	ref, err := repo.GetRef(callCtx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+	if err != nil {
+		return err
+	}
+	newBaseCommitID := ref.CommitId
+
+	// No-op fast path: workspace is already at the latest commit with no active
+	// stack, matching slice definition/paths, and no pending sync conflicts.
+	// Skips base_snapshot.json, manifest reload, Checkout, autoCheckpoint, and
+	// daemon rebase while keeping output and overlap warnings identical.
+	if oldBaseCommitID == newBaseCommitID &&
+		state.ActiveStackID == "" &&
+		state.BaseCommitID == newBaseCommitID &&
+		ws.BaseCommitID == newBaseCommitID &&
+		lazy.baseCommit() == newBaseCommitID &&
+		ws.DefinitionHash == lazy.rec.DefinitionHash &&
+		sameStringSlice(ws.IncludedPaths, lazy.rec.IncludedPaths) {
+		_, hasConflicts, err := r.readWorkspaceConflictState()
+		if err != nil {
+			return err
+		}
+		if !hasConflicts {
+			editsSnap, err := lazy.fetchEditsSnapshot()
+			if err != nil {
+				return err
+			}
+			reported, err := editsSnap.reportedEdits(ctx, lazy, ws)
+			if err != nil {
+				return err
+			}
+			localDirtyPaths := changedPathsFromEdits(reported.edits)
+			output := workspaceSyncOutput{
+				Workspace:            ws.Account + ":" + ws.Slice,
+				PreviousBaseCommitID: oldBaseCommitID,
+				NewBaseCommitID:      newBaseCommitID,
+				Status:               "up_to_date",
+				LocalPaths:           localDirtyPaths,
+				LocalPathCount:       len(localDirtyPaths),
+				MergeStrategy:        mergeStrategy,
+			}
+			if len(localDirtyPaths) > 0 {
+				sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
+				output.OverlapWarnings = r.collectPathOverlapWarnings(
+					ctx,
+					conn,
+					cfg,
+					sliceRef,
+					localDirtyPaths,
+					excludeChangesetIDsFromStack(state.CurrentChangesetID, nil),
+				)
+			}
+			return r.writeWorkspaceSyncOutput(opts, oldBaseCommitID, newBaseCommitID, output)
+		}
+	}
+
+	// Moving (or conflict-clearing) non-stack lazy sync fast path: uses a single
+	// "edits" IPC, avoids reading .gs/base_snapshot.json, and diffs manifests
+	// directly without N-entry workingFiles/remoteFiles clones or O(N log N)
+	// full-tree path sorts.
+	if state.ActiveStackID == "" && oldBaseCommitID == lazy.baseCommit() {
+		return r.runLazyMovingSync(ctx, callCtx, opts, conn, cfg, repo, ws, state, lazy, oldBaseCommitID, newBaseCommitID, mergeStrategy)
+	}
+
+	// Stack or mismatched-base fallback: reuse already-dialed connection,
+	// ref commit, and (when aligned) manifest instead of reading base_snapshot.json.
+	var base BaseSnapshot
+	if loadedBase != nil {
+		base = *loadedBase
+	} else if oldBaseCommitID == lazy.baseCommit() {
+		oldManifest, err := lazy.baseManifest()
+		if err != nil {
+			return err
+		}
+		base = manifestSnapshot(oldManifest)
+	} else {
+		base, err = r.readBaseSnapshot()
+		if err != nil {
+			return err
+		}
+	}
+	metaStore := &WorkspaceMetadataStore{r: r, Config: ws, State: state, Snapshot: base}
+	driver := &lazyWorkspaceSyncDriver{r: r, lazy: lazy}
+	return r.runWorkspaceSyncWithDriver(ctx, callCtx, opts, conn, cfg, repo, metaStore, ws, state, base, oldBaseCommitID, newBaseCommitID, mergeStrategy, lazy.root, driver)
+}
+
+func (r Runner) runLazyMovingSync(
+	ctx, callCtx context.Context,
+	opts commandOptions,
+	conn *grpc.ClientConn,
+	cfg UserConfig,
+	repo corev1.RepositoryServiceClient,
+	ws WorkspaceConfig,
+	state WorkspaceState,
+	lazy *lazyWorkspace,
+	oldBaseCommitID, newBaseCommitID, mergeStrategy string,
+) error {
+	editsSnap, err := lazy.fetchEditsSnapshot()
+	if err != nil {
+		return err
+	}
+	reported, err := editsSnap.reportedEdits(ctx, lazy, ws)
+	if err != nil {
+		return err
+	}
+	// Cache the single "edits" IPC result on lazy so rebaseLazyWorkspace reuses
+	// it for both autoCheckpoint and NeedsMerge checks without extra IPCs.
+	lazy.editsCache = editsSnap
+	defer func() { lazy.editsCache = nil }()
+
+	oldManifest, err := lazy.baseManifest()
+	if err != nil {
+		return err
+	}
+	localDirtyPaths := changedPathsFromEdits(reported.edits)
+	advisoryDirtyPaths := append([]string(nil), localDirtyPaths...)
+
+	changesetClient := corev1.NewChangesetServiceClient(conn)
+	activeChangeset, err := r.activeWorkspaceChangeset(callCtx, changesetClient, state)
+	if err != nil {
+		return err
+	}
+	uncommitted := len(localDirtyPaths) > 0 && activeChangeset == nil
+	cache, err := r.objectCache()
+	if err != nil {
+		return err
+	}
+	newManifest, err := r.lazyListingAt(ctx, conn, cfg, lazy, newBaseCommitID)
+	if err != nil {
+		return err
+	}
+	plan, planBase, current, remoteFiles, err := buildLazyWorkspaceSyncPlan(ws, oldBaseCommitID, newBaseCommitID, oldManifest, newManifest, *reported)
+	if err != nil {
+		return err
+	}
+	blobClient := corev1.NewBlobServiceClient(conn)
+	sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
+	if err := prefetchSyncPlanBlobs(callCtx, repo, blobClient, sliceRef, cache, oldBaseCommitID, newBaseCommitID, planBase, remoteFiles, plan, true); err != nil {
+		return err
+	}
+	if err := r.applyWorkspaceSyncMergeStrategy(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, mergeStrategy, planBase, current, remoteFiles, &plan); err != nil {
+		return err
+	}
+	if uncommitted && len(plan.Conflicts) > 0 {
+		paths := workspaceConflictPaths(plan.Conflicts)
+		return userError(
+			"sync_needs_changeset",
+			fmt.Sprintf("the latest commit conflicts with %d of your uncommitted edits (%s); nothing was changed", len(paths), strings.Join(paths, ", ")),
+			"Run gs create --message <title> first, then run gs sync again: the conflicts are then recorded on the changeset.",
+		)
+	}
+
+	output := workspaceSyncOutput{
+		Workspace:            ws.Account + ":" + ws.Slice,
+		PreviousBaseCommitID: oldBaseCommitID,
+		NewBaseCommitID:      newBaseCommitID,
+		Status:               "synced",
+		UpdatedPaths:         plan.UpdatedPaths,
+		UpdatedPathCount:     len(plan.UpdatedPaths),
+		LocalPaths:           plan.LocalPaths,
+		LocalPathCount:       len(plan.LocalPaths),
+		MergedPaths:          plan.MergedPaths,
+		MergedPathCount:      len(plan.MergedPaths),
+		ConflictPaths:        workspaceConflictPaths(plan.Conflicts),
+		ConflictCount:        len(plan.Conflicts),
+		MergeStrategy:        mergeStrategy,
+	}
+	if oldBaseCommitID == newBaseCommitID && len(plan.UpdatedPaths) == 0 && len(plan.Conflicts) == 0 {
+		output.Status = "up_to_date"
+	}
+	if len(plan.Conflicts) > 0 {
+		output.Status = "conflicts"
+	}
+
+	remoteSnapshot := manifestSnapshot(newManifest)
+	var conflictUpdate *WorkspaceConflictState
+	if activeChangeset != nil && (oldBaseCommitID != newBaseCommitID || len(plan.Conflicts) > 0) {
+		edits, err := r.buildSyncChangesetEdits(callCtx, repo, blobClient, sliceRef, cache, "", oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, remoteSnapshot, plan)
+		if err != nil {
+			return err
+		}
+		patchset, err := changesetClient.UpdateChangeset(callCtx, &corev1.UpdateChangesetRequest{
+			ChangesetId:               state.CurrentChangesetID,
+			ExpectedCurrentPatchsetId: state.CurrentPatchsetID,
+			BaseCommitId:              newBaseCommitID,
+			FileEdits:                 edits,
+			Conflicts:                 workspaceConflictsToProto(plan.Conflicts),
+			PatchsetKind:              "sync",
+		})
+		if err != nil {
+			return err
+		}
+		state.CurrentPatchsetID = patchset.Id
+		output.ChangesetID = state.CurrentChangesetID
+		output.PatchsetID = patchset.Id
+		output.PatchsetNumber = patchset.Number
+		if len(plan.Conflicts) > 0 {
+			conflictUpdate = &WorkspaceConflictState{
+				OldBaseCommitID: oldBaseCommitID,
+				NewBaseCommitID: newBaseCommitID,
+				ChangesetID:     state.CurrentChangesetID,
+				PatchsetID:      patchset.Id,
+				Conflicts:       plan.Conflicts,
+			}
+		} else {
+			conflictUpdate = &WorkspaceConflictState{}
+		}
+	} else if len(plan.Conflicts) == 0 {
+		conflictUpdate = &WorkspaceConflictState{}
+	}
+
+	if err := r.syncLazyWorkspace(callCtx, repo, cache, lazy, newManifest, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, false); err != nil {
+		return err
+	}
+
+	state.BaseCommitID = newBaseCommitID
+	ws.BaseCommitID = newBaseCommitID
+	metaStore := &WorkspaceMetadataStore{r: r}
+	if err := metaStore.CommitBase(ws, state, remoteSnapshot, conflictUpdate); err != nil {
+		return err
+	}
+	if len(advisoryDirtyPaths) > 0 {
+		output.OverlapWarnings = r.collectPathOverlapWarnings(
+			ctx,
+			conn,
+			cfg,
+			sliceRef,
+			advisoryDirtyPaths,
+			excludeChangesetIDsFromStack(state.CurrentChangesetID, nil),
+		)
+	}
+	return r.writeWorkspaceSyncOutput(opts, oldBaseCommitID, newBaseCommitID, output)
+}
+
+// buildLazyWorkspaceSyncPlan computes the exact workspaceSyncPlan for a lazy
+// workspace by comparing oldManifest, newManifest, and the k local edits
+// directly, allocating and sorting only the changed paths (Delta + k) rather
+// than all N paths in the slice.
+func buildLazyWorkspaceSyncPlan(
+	ws WorkspaceConfig,
+	oldBaseCommitID, newBaseCommitID string,
+	oldManifest, newManifest *lazyfs.Manifest,
+	reported workspaceEdits,
+) (workspaceSyncPlan, BaseSnapshot, map[string]workingFile, map[string]remoteWorkspaceFile, error) {
+	localEditByPath := make(map[string]*corev1.FileEdit, len(reported.edits))
+	for _, edit := range reported.edits {
+		localEditByPath[edit.Path] = edit
+	}
+	affectedSet := map[string]struct{}{}
+	oldManifest.Files(func(oldEntry lazyfs.BaseEntry) {
+		newEntry, newOK := newManifest.Lookup(oldEntry.Path)
+		if newOK && newEntry.Kind == lazyfs.KindDir {
+			newOK = false
+		}
+		remoteChanged := !newOK || oldEntry.ContentHash != newEntry.ContentHash || normalizedSnapshotMode(oldEntry.Mode) != normalizedSnapshotMode(newEntry.Mode)
+		_, localChanged := localEditByPath[oldEntry.Path]
+		if remoteChanged || localChanged {
+			affectedSet[oldEntry.Path] = struct{}{}
+		}
+	})
+	newManifest.Files(func(newEntry lazyfs.BaseEntry) {
+		if oldEntry, oldOK := oldManifest.Lookup(newEntry.Path); !oldOK || oldEntry.Kind == lazyfs.KindDir {
+			affectedSet[newEntry.Path] = struct{}{}
+		}
+	})
+	for p := range localEditByPath {
+		affectedSet[p] = struct{}{}
+	}
+	affectedPaths := make([]string, 0, len(affectedSet))
+	for p := range affectedSet {
+		affectedPaths = append(affectedPaths, p)
+	}
+	sort.Strings(affectedPaths)
+
+	sparseBase := BaseSnapshot{
+		CommitID: oldBaseCommitID,
+		Files:    make(map[string]BaseSnapshotFile, len(affectedPaths)),
+	}
+	sparseCurrent := make(map[string]workingFile, len(affectedPaths))
+	sparseRemote := make(map[string]remoteWorkspaceFile, len(affectedPaths))
+	var plan workspaceSyncPlan
+
+	for _, p := range affectedPaths {
+		var (
+			baseFile   BaseSnapshotFile
+			baseOK     bool
+			localFile  workingFile
+			localOK    bool
+			remoteFile remoteWorkspaceFile
+			remoteOK   bool
+		)
+		if oldEntry, ok := oldManifest.Lookup(p); ok && oldEntry.Kind != lazyfs.KindDir {
+			baseOK = true
+			baseFile = BaseSnapshotFile{
+				Path:        oldEntry.Path,
+				RelPath:     strings.TrimPrefix(oldEntry.Path, "/"),
+				ContentHash: oldEntry.ContentHash,
+				Mode:        oldEntry.Mode,
+				Size:        oldEntry.Size,
+			}
+			sparseBase.Files[p] = baseFile
+		}
+		if newEntry, ok := newManifest.Lookup(p); ok && newEntry.Kind != lazyfs.KindDir {
+			rel, err := workspaceRelPath(ws, newEntry.Path)
+			if err != nil {
+				return workspaceSyncPlan{}, BaseSnapshot{}, nil, nil, err
+			}
+			remoteOK = true
+			remoteFile = remoteWorkspaceFile{
+				BaseSnapshotFile: BaseSnapshotFile{
+					Path:        newEntry.Path,
+					RelPath:     rel,
+					ContentHash: newEntry.ContentHash,
+					Mode:        normalizedSnapshotMode(newEntry.Mode),
+					Size:        newEntry.Size,
+				},
+			}
+			sparseRemote[p] = remoteFile
+		}
+		if edit, edited := localEditByPath[p]; edited {
+			if edit.Op != "delete" {
+				localOK = true
+				localFile = reported.files[p]
+				sparseCurrent[p] = localFile
+			}
+		} else if baseOK {
+			localOK = true
+			localFile = workingFile{BaseSnapshotFile: baseFile}
+			sparseCurrent[p] = localFile
+		}
+
+		localSnapshot := localFile.BaseSnapshotFile
+		remoteSnapshot := remoteFile.BaseSnapshotFile
+		localChanged := !sameSnapshotFile(baseFile, baseOK, localSnapshot, localOK)
+		remoteChanged := !sameSnapshotFile(baseFile, baseOK, remoteSnapshot, remoteOK)
+		switch {
+		case !localChanged && remoteChanged:
+			plan.UpdatedPaths = append(plan.UpdatedPaths, p)
+			if remoteOK {
+				plan.RemoteUpserts = append(plan.RemoteUpserts, remoteFile)
+			} else {
+				plan.RemoteDeletes = append(plan.RemoteDeletes, p)
+			}
+		case localChanged && remoteChanged:
+			if sameSnapshotFile(localSnapshot, localOK, remoteSnapshot, remoteOK) {
+				plan.UpdatedPaths = append(plan.UpdatedPaths, p)
+				continue
+			}
+			plan.LocalPaths = append(plan.LocalPaths, p)
+			plan.Conflicts = append(plan.Conflicts, workspaceConflict(oldBaseCommitID, newBaseCommitID, p, baseFile, baseOK, localSnapshot, localOK, remoteSnapshot, remoteOK))
+		case localChanged:
+			plan.LocalPaths = append(plan.LocalPaths, p)
+		}
+	}
+
+	// Populate any .gitslice/merge.yaml files from newManifest that could govern
+	// conflicted paths so applySyncMergeRule finds them in sparseRemote.
+	for _, c := range plan.Conflicts {
+		for _, cfgPath := range mergerules.ConfigPaths(c.Path) {
+			if _, ok := sparseRemote[cfgPath]; ok {
+				continue
+			}
+			if entry, ok := newManifest.Lookup(cfgPath); ok && entry.Kind == lazyfs.KindFile {
+				if rel, err := workspaceRelPath(ws, entry.Path); err == nil {
+					sparseRemote[cfgPath] = remoteWorkspaceFile{
+						BaseSnapshotFile: BaseSnapshotFile{
+							Path:        entry.Path,
+							RelPath:     rel,
+							ContentHash: entry.ContentHash,
+							Mode:        normalizedSnapshotMode(entry.Mode),
+							Size:        entry.Size,
+						},
+					}
+				}
+			}
+		}
+	}
+	return plan, sparseBase, sparseCurrent, sparseRemote, nil
+}
+
+func (r Runner) runWorkspaceSyncWithDriver(
+	ctx, callCtx context.Context,
+	opts commandOptions,
+	conn *grpc.ClientConn,
+	cfg UserConfig,
+	repo corev1.RepositoryServiceClient,
+	metaStore *WorkspaceMetadataStore,
+	ws WorkspaceConfig,
+	state WorkspaceState,
+	base BaseSnapshot,
+	oldBaseCommitID, newBaseCommitID, mergeStrategy, root string,
+	driver workspaceSyncDriver,
+) error {
 	current, err := driver.workingFiles(ctx, conn, cfg, ws, base)
 	if err != nil {
 		return err
@@ -119,7 +565,7 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 			snapshotStack = proto.Clone(activeStack).(*corev1.ChangesetStack)
 			snapshotStack.BaseCommitId = ""
 		}
-		activeSnapshot, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, snapshotStack, state.CurrentChangesetID)
+		activeSnapshot, err := r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, base, snapshotStack, state.CurrentChangesetID)
 		if err != nil {
 			return err
 		}
