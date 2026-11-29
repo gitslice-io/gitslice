@@ -41,7 +41,8 @@ func NewResolver(tree TreeReader) *gitslicecfg.Resolver[*File] {
 		}
 	}
 	return gitslicecfg.NewResolver(ConfigName, read, func(_ string, data []byte) (*File, error) {
-		return Parse(data)
+		file, _, err := ParsePartial(data)
+		return file, err
 	})
 }
 
@@ -189,6 +190,18 @@ func ResolveWithResolver(ctx context.Context, resolver *gitslicecfg.Resolver[*Fi
 			continue
 		}
 
+		for _, prob := range found.file.Problems {
+			name := qualifiedID(found.dir, prob.Name)
+			if _, ok := produced[name]; ok {
+				continue
+			}
+			produced[name] = struct{}{}
+			plan.Errored = append(plan.Errored, ErroredCheck{
+				Name:   name,
+				Reason: prob.Message,
+			})
+		}
+
 		for _, localName := range sortedCheckNames(found.file.Checks) {
 			name := qualifiedID(found.dir, localName)
 			if _, ok := produced[name]; ok {
@@ -219,6 +232,12 @@ func ResolveWithResolver(ctx context.Context, resolver *gitslicecfg.Resolver[*Fi
 				continue
 			}
 			return nil, fmt.Errorf("read checks file %s: %w", checksPath, err)
+		}
+		if exists && file != nil {
+			if prob, failed := file.problemFor(localName); failed {
+				plan.Errored = append(plan.Errored, ErroredCheck{Name: required, Reason: prob.Message})
+				continue
+			}
 		}
 		var check Check
 		var services map[string]Service
@@ -402,6 +421,13 @@ func ListForFolder(ctx context.Context, resolver *gitslicecfg.Resolver[*File], r
 		}
 		if !exists || file == nil {
 			continue
+		}
+		for _, prob := range file.Problems {
+			problems = append(problems, FolderCheckProblem{
+				ConfigPath: checksPath,
+				SourceDir:  d,
+				Message:    prob.Message,
+			})
 		}
 		for _, localName := range sortedCheckNames(file.Checks) {
 			out = append(out, FolderCheck{

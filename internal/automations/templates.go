@@ -439,9 +439,14 @@ func ResolveTemplate(ctx context.Context, tree TreeReader, lookup TemplateLookup
 	if err != nil {
 		return nil, err
 	}
-	file, err := Parse(data)
+	file, parseProblems, err := ParsePartial(data)
 	if err != nil {
 		return nil, fmt.Errorf("%w: template %s (%s): %v", storage.ErrInvalid, ref.Raw, path, err)
+	}
+	for _, p := range parseProblems {
+		if p.Name == ref.Name {
+			return nil, fmt.Errorf("%w: template %s (%s): %s", storage.ErrInvalid, ref.Raw, path, p.Message)
+		}
 	}
 	tmpl, ok := file.Automations[ref.Name]
 	if !ok {

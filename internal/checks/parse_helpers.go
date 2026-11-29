@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"gopkg.in/yaml.v3"
 )
 
 func parseBuild(owner string, raw *rawBuild) (*Build, error) {
@@ -225,7 +226,7 @@ func copyStringSlice(in []string) []string {
 	return append([]string(nil), in...)
 }
 
-func sortedRawCheckNames(checks map[string]rawCheck) []string {
+func sortedRawCheckNames(checks map[string]yaml.Node) []string {
 	names := make([]string, 0, len(checks))
 	for name := range checks {
 		names = append(names, name)

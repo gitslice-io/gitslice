@@ -4,7 +4,9 @@ package automations
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"path"
 	"regexp"
@@ -192,9 +194,17 @@ type ParseError struct{ Message string }
 
 func (e *ParseError) Error() string { return e.Message }
 
+// AutomationProblem describes a single automation entry in an automations.yaml
+// file that failed to decode or validate while sibling automations may remain
+// usable.
+type AutomationProblem struct {
+	Name    string
+	Message string
+}
+
 type rawFile struct {
-	Version     *int                     `yaml:"version"`
-	Automations map[string]rawAutomation `yaml:"automations"`
+	Version     *int                 `yaml:"version"`
+	Automations map[string]yaml.Node `yaml:"automations"`
 }
 
 type rawSecrets struct {
@@ -288,22 +298,98 @@ var (
 	SecretRef = regexp.MustCompile(`\$\{\{\s*secrets\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 )
 
-// Parse parses and validates one automations.yaml.
-func Parse(data []byte) (*File, error) {
+const (
+	maxYAMLAliasDepth = 32
+	maxYAMLAliasNodes = 10000
+)
+
+func cloneYAMLNodeWithoutAliases(n *yaml.Node, depth int, count *int) (*yaml.Node, error) {
+	if n == nil {
+		return nil, nil
+	}
+	if depth > maxYAMLAliasDepth {
+		return nil, fmt.Errorf("yaml alias nesting exceeds %d levels", maxYAMLAliasDepth)
+	}
+	*count++
+	if *count > maxYAMLAliasNodes {
+		return nil, fmt.Errorf("yaml node count exceeds %d", maxYAMLAliasNodes)
+	}
+	if n.Kind == yaml.AliasNode {
+		if n.Alias == nil {
+			return nil, fmt.Errorf("unresolved yaml alias %q", n.Value)
+		}
+		return cloneYAMLNodeWithoutAliases(n.Alias, depth+1, count)
+	}
+	cp := *n
+	cp.Anchor = ""
+	cp.HeadComment = ""
+	cp.LineComment = ""
+	cp.FootComment = ""
+	if len(n.Content) > 0 {
+		cp.Content = make([]*yaml.Node, len(n.Content))
+		for i, child := range n.Content {
+			resolved, err := cloneYAMLNodeWithoutAliases(child, depth+1, count)
+			if err != nil {
+				return nil, err
+			}
+			cp.Content[i] = resolved
+		}
+	}
+	return &cp, nil
+}
+
+// decodeNodeStrict decodes one yaml.Node into dst with KnownFields(true)
+// enforced at every nesting depth (yaml.Node.Decode does not enforce
+// KnownFields).
+func decodeNodeStrict(node *yaml.Node, dst any) error {
+	if node == nil || node.Kind == 0 {
+		return nil
+	}
+	nodes := 0
+	resolved, err := cloneYAMLNodeWithoutAliases(node, 0, &nodes)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	if err := enc.Encode(resolved); err != nil {
+		_ = enc.Close()
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(buf.Bytes()))
+	dec.KnownFields(true)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// ParsePartial parses an automations.yaml file while isolating per-automation
+// decode and validation failures. File-level structural errors (invalid YAML
+// syntax, missing/unsupported version, missing automations map, unknown
+// top-level keys) return a top-level *ParseError. Valid automations are
+// returned in File.Automations alongside any per-automation problems.
+func ParsePartial(data []byte) (*File, []AutomationProblem, error) {
 	var raw rawFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&raw); err != nil {
-		return nil, &ParseError{Message: fmt.Sprintf("parse automations yaml: %v", err)}
+		return nil, nil, &ParseError{Message: fmt.Sprintf("parse automations yaml: %v", err)}
 	}
 	if raw.Version == nil {
-		return nil, &ParseError{Message: "version is required"}
+		return nil, nil, &ParseError{Message: "version is required"}
 	}
 	if *raw.Version != 1 {
-		return nil, &ParseError{Message: fmt.Sprintf("unsupported version %d", *raw.Version)}
+		return nil, nil, &ParseError{Message: fmt.Sprintf("unsupported version %d", *raw.Version)}
 	}
 	if raw.Automations == nil {
-		return nil, &ParseError{Message: "automations is required"}
+		return nil, nil, &ParseError{Message: "automations is required"}
 	}
 	out := &File{Version: 1, Automations: make(map[string]Automation, len(raw.Automations))}
 	names := make([]string, 0, len(raw.Automations))
@@ -311,15 +397,46 @@ func Parse(data []byte) (*File, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	var problems []AutomationProblem
 	for _, name := range names {
 		if !localNamePattern.MatchString(name) {
-			return nil, &ParseError{Message: fmt.Sprintf("automation %q: names use letters, digits, _ and -", name)}
+			problems = append(problems, AutomationProblem{
+				Name:    name,
+				Message: fmt.Sprintf("automation %q: names use letters, digits, _ and -", name),
+			})
+			continue
 		}
-		trigger, err := parseAutomation(raw.Automations[name])
+		node := raw.Automations[name]
+		var rawAuto rawAutomation
+		if err := decodeNodeStrict(&node, &rawAuto); err != nil {
+			problems = append(problems, AutomationProblem{
+				Name:    name,
+				Message: fmt.Sprintf("automation %s: %v", name, err),
+			})
+			continue
+		}
+		trigger, err := parseAutomation(rawAuto)
 		if err != nil {
-			return nil, &ParseError{Message: fmt.Sprintf("automation %s: %v", name, err)}
+			problems = append(problems, AutomationProblem{
+				Name:    name,
+				Message: fmt.Sprintf("automation %s: %v", name, err),
+			})
+			continue
 		}
 		out.Automations[name] = trigger
+	}
+	return out, problems, nil
+}
+
+// Parse parses and validates one automations.yaml strictly, returning an error
+// if any file-level or per-automation problem is present.
+func Parse(data []byte) (*File, error) {
+	out, problems, err := ParsePartial(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 {
+		return nil, &ParseError{Message: problems[0].Message}
 	}
 	return out, nil
 }

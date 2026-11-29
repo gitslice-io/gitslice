@@ -2,13 +2,22 @@ package checks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+// CheckProblem describes a single check entry in a checks.yaml file that
+// failed to decode or validate while sibling checks may remain usable.
+type CheckProblem struct {
+	Name    string
+	Message string
+}
 
 // File is one parsed .gitslice/checks.yaml.
 type File struct {
@@ -18,6 +27,21 @@ type File struct {
 	// Services are the containers a check may start beside itself, keyed by
 	// the host name the check reaches each one at.
 	Services map[string]Service
+	// Problems holds per-check decode or validation errors populated by
+	// ParsePartial. Parse only returns a File when Problems is empty.
+	Problems []CheckProblem
+}
+
+func (f *File) problemFor(localName string) (CheckProblem, bool) {
+	if f == nil {
+		return CheckProblem{}, false
+	}
+	for _, p := range f.Problems {
+		if p.Name == localName {
+			return p, true
+		}
+	}
+	return CheckProblem{}, false
 }
 
 // Build is an image the daemon builds from a Dockerfile in the tree, and
@@ -88,7 +112,7 @@ type Check struct {
 type rawFile struct {
 	Version  *int                  `yaml:"version"`
 	Defaults rawDefaults           `yaml:"defaults"`
-	Checks   map[string]rawCheck   `yaml:"checks"`
+	Checks   map[string]yaml.Node  `yaml:"checks"`
 	Services map[string]rawService `yaml:"services"`
 }
 
@@ -159,34 +183,111 @@ var serviceNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?
 // DefaultBuildTimeout bounds an image build that does not declare a timeout.
 const DefaultBuildTimeout = 30 * time.Minute
 
-// Parse parses and validates one .gitslice/checks.yaml file.
-func Parse(data []byte) (*File, error) {
+const (
+	maxYAMLAliasDepth = 32
+	maxYAMLAliasNodes = 10000
+)
+
+func cloneYAMLNodeWithoutAliases(n *yaml.Node, depth int, count *int) (*yaml.Node, error) {
+	if n == nil {
+		return nil, nil
+	}
+	if depth > maxYAMLAliasDepth {
+		return nil, fmt.Errorf("yaml alias nesting exceeds %d levels", maxYAMLAliasDepth)
+	}
+	*count++
+	if *count > maxYAMLAliasNodes {
+		return nil, fmt.Errorf("yaml node count exceeds %d", maxYAMLAliasNodes)
+	}
+	if n.Kind == yaml.AliasNode {
+		if n.Alias == nil {
+			return nil, fmt.Errorf("unresolved yaml alias %q", n.Value)
+		}
+		return cloneYAMLNodeWithoutAliases(n.Alias, depth+1, count)
+	}
+	cp := *n
+	cp.Anchor = ""
+	cp.HeadComment = ""
+	cp.LineComment = ""
+	cp.FootComment = ""
+	if len(n.Content) > 0 {
+		cp.Content = make([]*yaml.Node, len(n.Content))
+		for i, child := range n.Content {
+			resolved, err := cloneYAMLNodeWithoutAliases(child, depth+1, count)
+			if err != nil {
+				return nil, err
+			}
+			cp.Content[i] = resolved
+		}
+	}
+	return &cp, nil
+}
+
+// decodeNodeStrict decodes one yaml.Node into dst with KnownFields(true)
+// enforced at every nesting depth (yaml.Node.Decode does not enforce
+// KnownFields).
+func decodeNodeStrict(node *yaml.Node, dst any) error {
+	if node == nil || node.Kind == 0 {
+		return nil
+	}
+	nodes := 0
+	resolved, err := cloneYAMLNodeWithoutAliases(node, 0, &nodes)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	if err := enc.Encode(resolved); err != nil {
+		_ = enc.Close()
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(buf.Bytes()))
+	dec.KnownFields(true)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// ParsePartial parses one .gitslice/checks.yaml file while isolating per-check
+// decode and validation failures. File-level structural errors (invalid YAML
+// syntax, missing/unsupported version, missing checks map, invalid defaults or
+// services, unknown top-level keys) return a top-level error. Valid checks are
+// returned in File.Checks alongside any per-check problems (also stored on
+// File.Problems).
+func ParsePartial(data []byte) (*File, []CheckProblem, error) {
 	var raw rawFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&raw); err != nil {
-		return nil, &parseError{message: fmt.Sprintf("parse checks yaml: %v", err)}
+		return nil, nil, &parseError{message: fmt.Sprintf("parse checks yaml: %v", err)}
 	}
 
 	names := sortedRawCheckNames(raw.Checks)
 	if raw.Version == nil {
-		return nil, &parseError{message: "version is required", checkNames: names}
+		return nil, nil, &parseError{message: "version is required", checkNames: names}
 	}
 	if *raw.Version != 1 {
-		return nil, &parseError{message: fmt.Sprintf("unsupported version %d", *raw.Version), checkNames: names}
+		return nil, nil, &parseError{message: fmt.Sprintf("unsupported version %d", *raw.Version), checkNames: names}
 	}
 	if raw.Checks == nil {
-		return nil, &parseError{message: "checks is required"}
+		return nil, nil, &parseError{message: "checks is required"}
 	}
 
 	defaults, err := parseDefaults(raw.Defaults)
 	if err != nil {
-		return nil, &parseError{message: err.Error(), checkNames: names}
+		return nil, nil, &parseError{message: err.Error(), checkNames: names}
 	}
 
 	services, err := parseServices(raw.Services)
 	if err != nil {
-		return nil, &parseError{message: err.Error(), checkNames: names}
+		return nil, nil, &parseError{message: err.Error(), checkNames: names}
 	}
 
 	out := &File{
@@ -195,21 +296,50 @@ func Parse(data []byte) (*File, error) {
 		Checks:   make(map[string]Check, len(raw.Checks)),
 		Services: services,
 	}
+	var problems []CheckProblem
 	for _, name := range names {
 		if !localNamePattern.MatchString(name) {
-			return nil, &parseError{
-				message:    fmt.Sprintf("check %q has invalid local name", name),
-				checkNames: []string{name},
-			}
+			problems = append(problems, CheckProblem{
+				Name:    name,
+				Message: fmt.Sprintf("check %q has invalid local name", name),
+			})
+			continue
 		}
-		check, err := parseCheck(name, raw.Checks[name], defaults, services)
+		node := raw.Checks[name]
+		var rawChk rawCheck
+		if err := decodeNodeStrict(&node, &rawChk); err != nil {
+			problems = append(problems, CheckProblem{
+				Name:    name,
+				Message: fmt.Sprintf("check %q: %v", name, err),
+			})
+			continue
+		}
+		check, err := parseCheck(name, rawChk, defaults, services)
 		if err != nil {
-			return nil, &parseError{
-				message:    err.Error(),
-				checkNames: []string{name},
-			}
+			problems = append(problems, CheckProblem{
+				Name:    name,
+				Message: err.Error(),
+			})
+			continue
 		}
 		out.Checks[name] = check
+	}
+	out.Problems = problems
+	return out, problems, nil
+}
+
+// Parse parses and validates one .gitslice/checks.yaml file strictly, returning
+// an error if any file-level or per-check problem is present.
+func Parse(data []byte) (*File, error) {
+	out, problems, err := ParsePartial(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 {
+		return nil, &parseError{
+			message:    problems[0].Message,
+			checkNames: []string{problems[0].Name},
+		}
 	}
 	return out, nil
 }

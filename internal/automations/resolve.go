@@ -60,10 +60,12 @@ type Match struct {
 	DefinitionTree string
 }
 
-// Problem is a triggers file on the event's path that cannot be used.
+// Problem is an automations file or single automation on the event's path that
+// cannot be used.
 type Problem struct {
 	Folder  string
 	File    string
+	Name    string
 	Message string
 }
 
@@ -109,10 +111,16 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", file, err)
 		}
-		parsed, err := Parse(data)
+		parsed, parseProblems, err := ParsePartial(data)
 		if err != nil {
 			problems = append(problems, Problem{Folder: folder, File: file, Message: err.Error()})
 			continue
+		}
+		for _, p := range parseProblems {
+			if ev.Only != "" && ID(root, folder, p.Name) != ev.Only {
+				continue
+			}
+			problems = append(problems, Problem{Folder: folder, File: file, Name: p.Name, Message: p.Message})
 		}
 		for _, name := range sortedNames(parsed.Automations) {
 			t := parsed.Automations[name]
@@ -125,7 +133,7 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 			}
 			changes, ok, err := matchTrigger(root, folder, t, ev)
 			if err != nil {
-				problems = append(problems, Problem{Folder: folder, File: file, Message: fmt.Sprintf("trigger %s: %v", name, err)})
+				problems = append(problems, Problem{Folder: folder, File: file, Name: name, Message: fmt.Sprintf("trigger %s: %v", name, err)})
 				continue
 			}
 			if ok {
@@ -316,10 +324,13 @@ func List(ctx context.Context, tree TreeReader, rootTreeID, account, folder stri
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", file, err)
 		}
-		parsed, err := Parse(data)
+		parsed, parseProblems, err := ParsePartial(data)
 		if err != nil {
 			problems = append(problems, Problem{Folder: f, File: file, Message: err.Error()})
 			continue
+		}
+		for _, p := range parseProblems {
+			problems = append(problems, Problem{Folder: f, File: file, Name: p.Name, Message: p.Message})
 		}
 		for _, name := range sortedNames(parsed.Automations) {
 			matches = append(matches, Match{ID: ID(root, f, name), Name: name, Folder: f, Automation: parsed.Automations[name]})
@@ -348,7 +359,7 @@ func CheckSkipped(ctx context.Context, tree TreeReader, rootTreeID, account, ref
 	if err != nil {
 		return false, false, err
 	}
-	parsed, err := Parse(data)
+	parsed, _, err := ParsePartial(data)
 	if err != nil {
 		return false, false, nil
 	}

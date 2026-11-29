@@ -339,8 +339,12 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 		}
 		var runs []storage.AutomationRun
 		for _, problem := range problems {
+			autoID := ID("/"+info.account, problem.Folder, FileName)
+			if problem.Name != "" {
+				autoID = ID("/"+info.account, problem.Folder, problem.Name)
+			}
 			runs = append(runs, storage.AutomationRun{
-				Account: info.account, AutomationID: ID("/"+info.account, problem.Folder, FileName),
+				Account: info.account, AutomationID: autoID,
 				Folder: problem.Folder, Action: "", EventID: eventID, EventKind: kind,
 				ChangesetID: info.changesetID, PatchsetID: info.patchsetID, CommitID: info.commitID,
 				TargetRef: info.ref, DefinitionCommitID: headCommit, Status: storage.AutomationRunErrored,
