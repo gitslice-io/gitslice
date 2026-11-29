@@ -1,14 +1,26 @@
 package clientcache
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 
 	"gitslice.io/gitslice/internal/objectid"
 )
+
+const pathSep = string(os.PathSeparator)
+
+var putReaderBufPool = sync.Pool{
+	New: func() any {
+		return bufio.NewWriterSize(nil, 64*1024)
+	},
+}
 
 type Object struct {
 	ContentHash string
@@ -16,14 +28,20 @@ type Object struct {
 }
 
 type ObjectCache struct {
-	root string
+	root       string
+	objectsDir string
+	tmpDir     string
 }
 
 func New(root string) (*ObjectCache, error) {
 	if root == "" {
 		return nil, fmt.Errorf("client object cache root is required")
 	}
-	cache := &ObjectCache{root: root}
+	cache := &ObjectCache{
+		root:       root,
+		objectsDir: filepath.Join(root, "objects", "sha256"),
+		tmpDir:     filepath.Join(root, "tmp"),
+	}
 	if err := cache.EnsureDir(); err != nil {
 		return nil, err
 	}
@@ -86,22 +104,49 @@ func (c *ObjectCache) Empty() bool {
 	return len(names) == 0
 }
 
+func (c *ObjectCache) tempDir() string {
+	if c.tmpDir != "" {
+		return c.tmpDir
+	}
+	return filepath.Join(c.root, "tmp")
+}
+
+func (c *ObjectCache) objectsSHA256Dir() string {
+	if c.objectsDir != "" {
+		return c.objectsDir
+	}
+	return filepath.Join(c.root, "objects", "sha256")
+}
+
+func (c *ObjectCache) createTemp() (*os.File, error) {
+	tmpDir := c.tempDir()
+	tmp, err := os.CreateTemp(tmpDir, "object-*")
+	if err == nil || !os.IsNotExist(err) {
+		return tmp, err
+	}
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(tmpDir, 0o700); err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(tmpDir, "object-*")
+}
+
 func (c *ObjectCache) PutBytes(data []byte) (Object, error) {
 	contentHash := objectid.RawContentHash(data)
 	size := int64(len(data))
-	if c.Exists(contentHash) {
-		return Object{ContentHash: contentHash, Size: size}, nil
-	}
 	target, err := c.Path(contentHash)
 	if err != nil {
 		return Object{}, err
 	}
-	tmpDir := filepath.Join(c.root, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+	if info, err := os.Stat(target); err == nil {
+		touch(target, info)
+		return Object{ContentHash: contentHash, Size: size}, nil
+	} else if !os.IsNotExist(err) {
 		return Object{}, err
 	}
-	_ = os.Chmod(tmpDir, 0o700)
-	tmp, err := os.CreateTemp(tmpDir, "object-*")
+	tmp, err := c.createTemp()
 	if err != nil {
 		return Object{}, err
 	}
@@ -116,7 +161,7 @@ func (c *ObjectCache) PutBytes(data []byte) (Object, error) {
 		_ = tmp.Close()
 		return Object{}, err
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(0o400); err != nil {
 		_ = tmp.Close()
 		return Object{}, err
 	}
@@ -136,12 +181,7 @@ func (c *ObjectCache) PutFile(path string) (Object, error) {
 }
 
 func (c *ObjectCache) PutReader(r io.Reader) (Object, error) {
-	tmpDir := filepath.Join(c.root, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
-		return Object{}, err
-	}
-	_ = os.Chmod(tmpDir, 0o700)
-	tmp, err := os.CreateTemp(tmpDir, "object-*")
+	tmp, err := c.createTemp()
 	if err != nil {
 		return Object{}, err
 	}
@@ -153,7 +193,17 @@ func (c *ObjectCache) PutReader(r io.Reader) (Object, error) {
 		}
 	}()
 
-	contentHash, size, err := objectid.RawContentHashReader(io.TeeReader(r, tmp))
+	bw := putReaderBufPool.Get().(*bufio.Writer)
+	bw.Reset(tmp)
+	contentHash, size, err := objectid.RawContentHashReader(io.TeeReader(r, bw))
+	if err == nil {
+		err = bw.Flush()
+	}
+	bw.Reset(nil)
+	putReaderBufPool.Put(bw)
+	if err == nil {
+		err = tmp.Chmod(0o400)
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
@@ -174,21 +224,33 @@ func (c *ObjectCache) PutReader(r io.Reader) (Object, error) {
 	return c.commitTempObject(tmpName, target, contentHash, size, &removeTmp)
 }
 
+// isShardDirRaceErr reports errors that can occur when a concurrent Prune
+// removes an empty shard directory while a writer is creating or renaming into
+// it (ENOENT on POSIX, or EINVAL on macOS APFS when a parent dir is unlinked
+// mid-syscall).
+func isShardDirRaceErr(err error) bool {
+	return os.IsNotExist(err) || errors.Is(err, syscall.EINVAL)
+}
+
 func (c *ObjectCache) commitTempObject(tmpName, target, contentHash string, size int64, removeTmp *bool) (Object, error) {
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return Object{}, err
+	err := os.Rename(tmpName, target)
+	for attempt := 0; err != nil && isShardDirRaceErr(err) && attempt < 5; attempt++ {
+		if mkErr := os.MkdirAll(filepath.Dir(target), 0o700); mkErr != nil {
+			if isShardDirRaceErr(mkErr) {
+				err = mkErr
+				continue
+			}
+			return Object{}, mkErr
+		}
+		err = os.Rename(tmpName, target)
 	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return Object{}, err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
+	if err != nil {
 		if _, statErr := os.Stat(target); statErr == nil {
 			return Object{ContentHash: contentHash, Size: size}, nil
 		}
 		return Object{}, err
 	}
 	*removeTmp = false
-	_ = os.Chmod(target, 0o400)
 	return Object{ContentHash: contentHash, Size: size}, nil
 }
 
@@ -233,22 +295,31 @@ func (c *ObjectCache) Exists(contentHash string) bool {
 }
 
 func (c *ObjectCache) Path(contentHash string) (string, error) {
-	rel, err := ObjectPath(contentHash)
+	digest, err := parseSHA256Digest(contentHash)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(c.root, rel), nil
+	return c.objectsSHA256Dir() + pathSep + digest[:2] + pathSep + digest[2:4] + pathSep + digest, nil
 }
 
 func ObjectPath(contentHash string) (string, error) {
+	digest, err := parseSHA256Digest(contentHash)
+	if err != nil {
+		return "", err
+	}
+	return "objects" + pathSep + "sha256" + pathSep + digest[:2] + pathSep + digest[2:4] + pathSep + digest, nil
+}
+
+func parseSHA256Digest(contentHash string) (string, error) {
 	algorithm, digest, ok := strings.Cut(contentHash, ":")
 	if !ok || algorithm != "sha256" || len(digest) != 64 {
 		return "", fmt.Errorf("invalid content hash %q", contentHash)
 	}
-	for _, ch := range digest {
+	for i := 0; i < len(digest); i++ {
+		ch := digest[i]
 		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
 			return "", fmt.Errorf("invalid content hash %q", contentHash)
 		}
 	}
-	return filepath.Join("objects", "sha256", digest[:2], digest[2:4], digest), nil
+	return digest, nil
 }

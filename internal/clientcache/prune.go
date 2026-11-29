@@ -99,6 +99,7 @@ func (c *ObjectCache) Prune(opts PruneOptions) (PruneResult, error) {
 	cutoff := time.Now().Add(-minAge)
 	sort.Slice(all, func(i, j int) bool { return all[i].used.Before(all[j].used) })
 	size := result.Bytes
+	var dirtyDirs map[string]struct{}
 	for _, object := range all {
 		if size <= target {
 			break
@@ -115,52 +116,73 @@ func (c *ObjectCache) Prune(opts PruneOptions) (PruneResult, error) {
 			if err := os.Remove(object.path); err != nil && !os.IsNotExist(err) {
 				continue
 			}
+			if dirtyDirs == nil {
+				dirtyDirs = make(map[string]struct{})
+			}
+			dirtyDirs[filepath.Dir(object.path)] = struct{}{}
 		}
 		size -= object.size
 		result.Removed++
 		result.RemovedBytes += object.size
 	}
+	if !opts.DryRun && len(dirtyDirs) > 0 {
+		parentDirs := make(map[string]struct{})
+		for dir := range dirtyDirs {
+			if err := os.Remove(dir); err == nil || os.IsNotExist(err) {
+				parentDirs[filepath.Dir(dir)] = struct{}{}
+			}
+		}
+		for parent := range parentDirs {
+			_ = os.Remove(parent)
+		}
+	}
 	return result, nil
+}
+
+func readDirNames(dir string) ([]string, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	names, err := f.Readdirnames(-1)
+	_ = f.Close()
+	return names, err
 }
 
 // objects lists every object: objects/sha256/aa/bb/<digest>.
 func (c *ObjectCache) objects() ([]cachedObject, error) {
-	base := filepath.Join(c.root, "objects", "sha256")
-	var out []cachedObject
-	first, err := os.ReadDir(base)
+	base := c.objectsSHA256Dir()
+	first, err := readDirNames(base)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	var out []cachedObject
 	for _, a := range first {
-		if !a.IsDir() {
-			continue
-		}
-		second, err := os.ReadDir(filepath.Join(base, a.Name()))
+		aDir := base + pathSep + a
+		second, err := readDirNames(aDir)
 		if err != nil {
 			continue
 		}
 		for _, b := range second {
-			if !b.IsDir() {
-				continue
-			}
-			dir := filepath.Join(base, a.Name(), b.Name())
-			files, err := os.ReadDir(dir)
+			bDir := aDir + pathSep + b
+			files, err := readDirNames(bDir)
 			if err != nil {
 				continue
 			}
-			for _, f := range files {
-				name := f.Name()
-				if f.IsDir() || len(name) != 64 || !strings.HasPrefix(name, a.Name()+b.Name()) {
+			prefix := a + b
+			for _, name := range files {
+				if len(name) != 64 || !strings.HasPrefix(name, prefix) {
 					continue
 				}
-				info, err := f.Info()
-				if err != nil {
+				p := bDir + pathSep + name
+				info, err := os.Lstat(p)
+				if err != nil || info.IsDir() {
 					continue
 				}
-				out = append(out, cachedObject{hash: "sha256:" + name, path: filepath.Join(dir, name), size: info.Size(), used: info.ModTime()})
+				out = append(out, cachedObject{hash: "sha256:" + name, path: p, size: info.Size(), used: info.ModTime()})
 			}
 		}
 	}
@@ -169,15 +191,16 @@ func (c *ObjectCache) objects() ([]cachedObject, error) {
 
 // removeStaleTemp deletes temporary files a crashed write left behind.
 func (c *ObjectCache) removeStaleTemp() {
-	dir := filepath.Join(c.root, "tmp")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	dir := c.tempDir()
+	names, err := readDirNames(dir)
+	if err != nil || len(names) == 0 {
 		return
 	}
 	cutoff := time.Now().Add(-24 * time.Hour)
-	for _, e := range entries {
-		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+	for _, name := range names {
+		p := dir + pathSep + name
+		if info, err := os.Lstat(p); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(p)
 		}
 	}
 }
