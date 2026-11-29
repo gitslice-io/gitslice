@@ -8,8 +8,10 @@ Gitslice treats **stacked changesets** as a native server primitive — no branc
 gs create --all -m "Add billing schema"
 gs create --all -m "Implement invoice service"
 gs create --all -m "Expose billing CLI commands"
-gs stack                                        # inspect checks, approvals, and links across the stack
-gs submit                                       # land all three layers in order
+
+# Inspect checks, approvals, and links across the stack, then land in order
+gs stack
+gs submit
 \`\`\`
 
 ## 1. Stacking without branches
@@ -18,7 +20,7 @@ In Gitslice, every workspace is bound to a [slice](/doc/concepts) rather than a 
 
 \`\`\`mermaid
 flowchart LR
-  M["refs/global/main"] --> C1["1. Billing schema (ps1)"]
+  M["main (trunk)"] --> C1["1. Billing schema (ps1)"]
   C1 --> C2["2. Invoice service (ps1)"]
   C2 --> C3["3. Billing CLI (ps1)"]
 \`\`\`
@@ -103,7 +105,7 @@ Stacked diffs pioneered at Google (Critique/Piper and **Gerrit**) and Meta (Phab
 
 | Tool | Where stacks live | Reorder & restack | What happens when layer 1 lands | Scope & workspace model |
 |---|---|---|---|---|
-| **GitHub Stacked PRs** | Chained Git branches on GitHub | Manual branch rebases / UI update | Retargets child PR branch; triggers full PR CI again | Full Git repository |
+| **GitHub (chained PRs)** | Chained Git branches on GitHub | Manual branch rebases / UI update | Retargets child PR branch; triggers full PR CI again | Full Git repository |
 | **Graphite (\`gt\`)** | Local Git branches synced to GitHub PRs | \`gt reorder\` / \`gt restack\` + force-push | Stack-aware cloud merge queue or branch retarget + CI rerun | Full Git repository |
 | **Jujutsu (\`jj\`)** | Local change-ID DAG (Git-backed) | Automatic local descendant rebase; first-class conflicts | Push updated branches to remote forge; forge re-runs CI | Full local repository |
 | **Sapling (\`sl\`)** | Smartlog commit DAG | Automatic local restack + \`sl pr submit --stack\` | Syncs stacked PRs or lands via Meta-style review | Sapling clone / sparse profiles |
@@ -111,7 +113,7 @@ Stacked diffs pioneered at Google (Critique/Piper and **Gerrit**) and Meta (Phab
 | **Gerrit** | Independent commits linked by \`Change-Id\` footer | Local \`git rebase -i\` + \`git push HEAD:refs/for/main\` | Server submission queue rebases series | Full Git repository |
 | **Gitslice (\`gs\`)** | Server-native changeset graph on a single trunk | Server-side \`gs reorder\`, \`gs move\`, \`gs restack --continue\` | Auto-promotes children & reuses passing CI on identical trees | Per-slice checkouts, [lazy FUSE mounts](/doc/lazy), or zero-checkout MCP |
 
-If your team's source of truth is GitHub pull requests, **Graphite**, **GitButler**, **Jujutsu**, and **GitHub's native stacked PRs** are great ways to tame multi-branch reviews on top of Git.
+If your team's source of truth is GitHub pull requests, **Graphite**, **GitButler**, **Jujutsu**, and **chained GitHub PRs** are great ways to tame multi-branch reviews on top of Git.
 
 Gitslice builds stacking into the storage and CI model itself for teams and agent fleets working on a shared codebase:
 
