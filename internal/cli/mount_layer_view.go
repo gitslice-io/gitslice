@@ -37,13 +37,18 @@ func (r Runner) writeLazyWorkspaceState(rec mountRecord, manifest *lazyfs.Manife
 		ConversationID: rec.ConversationID,
 	}
 	base := manifestSnapshot(manifest)
-	for name, value := range map[string]any{
-		"base_snapshot.json": base,
-		"state.json":         WorkspaceState{BaseCommitID: rec.BaseCommit},
-		"lazy.json":          lazyMarker{ID: rec.ID},
-		"slice.json":         ws,
+	if err := writeCompactJSONFile(filepath.Join(dir, "base_snapshot.json"), base, 0o644); err != nil {
+		return err
+	}
+	for _, file := range []struct {
+		name  string
+		value any
+	}{
+		{"state.json", WorkspaceState{BaseCommitID: rec.BaseCommit}},
+		{"lazy.json", lazyMarker{ID: rec.ID}},
+		{"slice.json", ws},
 	} {
-		if err := writeJSONFile(filepath.Join(dir, name), value, 0o644); err != nil {
+		if err := writeJSONFile(filepath.Join(dir, file.name), file.value, 0o644); err != nil {
 			return err
 		}
 	}

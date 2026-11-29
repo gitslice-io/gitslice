@@ -1,23 +1,44 @@
 package workspace
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gitslice.io/gitslice/internal/clientcache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // The listing cache keeps the listing a lazy workspace was made from, per
 // slice definition and commit, under the client cache. Each slice keeps its
 // newest listingsKeptPerSlice entries.
-const listingsKeptPerSlice = 16
+const (
+	listingsKeptPerSlice  = 16
+	listingCacheExt       = ".pb"
+	legacyListingCacheExt = ".json"
+)
 
-func listingCachePath(cache *clientcache.ObjectCache, slice *corev1.Slice, commitID string) (string, bool) {
+var listingCacheUnmarshalHook atomic.Pointer[func()]
+
+// SetListingCacheUnmarshalHookForTest registers a callback invoked each time a
+// cached listing is decoded from bytes, and returns a function to restore the
+// previous hook. Intended for unit tests.
+func SetListingCacheUnmarshalHookForTest(fn func()) func() {
+	var next *func()
+	if fn != nil {
+		next = &fn
+	}
+	prev := listingCacheUnmarshalHook.Swap(next)
+	return func() { listingCacheUnmarshalHook.Store(prev) }
+}
+
+func listingCacheKeyPath(cache *clientcache.ObjectCache, slice *corev1.Slice, commitID string) (string, bool) {
 	if cache == nil || slice == nil || slice.GetId() == "" || commitID == "" {
 		return "", false
 	}
@@ -27,28 +48,79 @@ func listingCachePath(cache *clientcache.ObjectCache, slice *corev1.Slice, commi
 			return "", false
 		}
 	}
-	return filepath.Join(cache.Root(), "listings", slice.GetId(), key+".json"), true
+	return filepath.Join(cache.Root(), "listings", slice.GetId(), key), true
+}
+
+func listingCachePath(cache *clientcache.ObjectCache, slice *corev1.Slice, commitID string) (string, bool) {
+	base, ok := listingCacheKeyPath(cache, slice, commitID)
+	if !ok {
+		return "", false
+	}
+	return base + listingCacheExt, true
+}
+
+func isListingCacheFile(name string) bool {
+	return strings.HasSuffix(name, listingCacheExt) || strings.HasSuffix(name, legacyListingCacheExt)
+}
+
+func stripListingCacheExt(name string) (string, bool) {
+	if strings.HasSuffix(name, listingCacheExt) {
+		return strings.TrimSuffix(name, listingCacheExt), true
+	}
+	if strings.HasSuffix(name, legacyListingCacheExt) {
+		return strings.TrimSuffix(name, legacyListingCacheExt), true
+	}
+	return "", false
+}
+
+func unmarshalCachedListing(data []byte) ([]*corev1.TreeEntry, bool) {
+	if h := listingCacheUnmarshalHook.Load(); h != nil && *h != nil {
+		(*h)()
+	}
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+	var listing corev1.CheckoutEntries
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		if protojson.Unmarshal(data, &listing) == nil {
+			return listing.GetEntries(), true
+		}
+		listing.Reset()
+		if proto.Unmarshal(data, &listing) == nil {
+			return listing.GetEntries(), true
+		}
+		return nil, false
+	}
+	if proto.Unmarshal(data, &listing) == nil {
+		return listing.GetEntries(), true
+	}
+	listing.Reset()
+	if protojson.Unmarshal(data, &listing) == nil {
+		return listing.GetEntries(), true
+	}
+	return nil, false
 }
 
 func ReadCachedListing(cache *clientcache.ObjectCache, slice *corev1.Slice, commitID string) ([]*corev1.TreeEntry, bool) {
 	if os.Getenv("GS_LISTING_CACHE") == "off" {
 		return nil, false
 	}
-	path, ok := listingCachePath(cache, slice, commitID)
+	base, ok := listingCacheKeyPath(cache, slice, commitID)
 	if !ok {
 		return nil, false
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false
+	for _, path := range []string{base + listingCacheExt, base + legacyListingCacheExt} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		entries, ok := unmarshalCachedListing(data)
+		if !ok {
+			continue
+		}
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+		return entries, true
 	}
-	var listing corev1.CheckoutEntries
-	if protojson.Unmarshal(data, &listing) != nil {
-		return nil, false
-	}
-	now := time.Now()
-	_ = os.Chtimes(path, now, now)
-	return listing.GetEntries(), true
+	return nil, false
 }
 
 // WriteCachedListing keeps a listing; failing to keep it is not an error.
@@ -56,11 +128,12 @@ func WriteCachedListing(cache *clientcache.ObjectCache, slice *corev1.Slice, com
 	if os.Getenv("GS_LISTING_CACHE") == "off" {
 		return
 	}
-	path, ok := listingCachePath(cache, slice, commitID)
+	base, ok := listingCacheKeyPath(cache, slice, commitID)
 	if !ok {
 		return
 	}
-	data, err := protojson.Marshal(&corev1.CheckoutEntries{Entries: entries})
+	path := base + listingCacheExt
+	data, err := proto.Marshal(&corev1.CheckoutEntries{Entries: entries})
 	if err != nil {
 		return
 	}
@@ -81,6 +154,7 @@ func WriteCachedListing(cache *clientcache.ObjectCache, slice *corev1.Slice, com
 		_ = os.Remove(tmp.Name())
 		return
 	}
+	_ = os.Remove(base + legacyListingCacheExt)
 	pruneListingCache(dir)
 }
 
@@ -95,7 +169,7 @@ func pruneListingCache(dir string) {
 	}
 	files := make([]aged, 0, len(entries))
 	for _, e := range entries {
-		if info, err := e.Info(); err == nil && strings.HasSuffix(e.Name(), ".json") {
+		if info, err := e.Info(); err == nil && isListingCacheFile(e.Name()) {
 			files = append(files, aged{e.Name(), info.ModTime().UnixNano()})
 		}
 	}
@@ -107,9 +181,65 @@ func pruneListingCache(dir string) {
 
 // ListingBase is a cached listing a Checkout can ask for changes since.
 type ListingBase struct {
+	SliceID        string
 	CommitID       string
 	DefinitionHash string
 	Entries        []*corev1.TreeEntry
+
+	path   string
+	loaded bool
+}
+
+// Matches reports whether b is the cached listing for slice at commitID.
+func (b *ListingBase) Matches(slice *corev1.Slice, commitID string) bool {
+	if b == nil || slice == nil || slice.GetId() == "" || commitID == "" {
+		return false
+	}
+	return b.SliceID == slice.GetId() &&
+		b.DefinitionHash == slice.GetDefinitionHash() &&
+		strings.TrimPrefix(b.CommitID, "sha256:") == strings.TrimPrefix(commitID, "sha256:")
+}
+
+// LoadEntries reads and decodes the cached listing file on first call,
+// returning the decoded entries on subsequent calls without re-reading disk.
+func (b *ListingBase) LoadEntries() ([]*corev1.TreeEntry, bool) {
+	if b == nil {
+		return nil, false
+	}
+	if b.loaded {
+		return b.Entries, true
+	}
+	if b.path == "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(b.path)
+	if err != nil {
+		return nil, false
+	}
+	entries, ok := unmarshalCachedListing(data)
+	if !ok {
+		return nil, false
+	}
+	b.Entries = entries
+	b.loaded = true
+	return entries, true
+}
+
+// Touch refreshes the cached listing file's modification time for LRU pruning.
+func (b *ListingBase) Touch() {
+	if b == nil || b.path == "" {
+		return
+	}
+	now := time.Now()
+	_ = os.Chtimes(b.path, now, now)
+}
+
+// Remove deletes the underlying cached listing file (for example, if corrupt).
+func (b *ListingBase) Remove() {
+	if b == nil || b.path == "" {
+		return
+	}
+	_ = os.Remove(b.path)
 }
 
 func listingRefPath(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (string, bool) {
@@ -145,9 +275,10 @@ func RememberListingRef(cache *clientcache.ObjectCache, ref *corev1.SliceRef, sl
 	}
 }
 
-// NewestCachedListing returns the most recently used listing the cache has
-// for the slice ref names.
-func NewestCachedListing(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (*ListingBase, bool) {
+// NewestCachedListingMeta returns metadata for the most recently used cached
+// listing for ref without reading or unmarshaling its entries from disk. Call
+// LoadEntries on the returned ListingBase when its entries are needed.
+func NewestCachedListingMeta(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (*ListingBase, bool) {
 	if os.Getenv("GS_LISTING_CACHE") == "off" {
 		return nil, false
 	}
@@ -155,11 +286,12 @@ func NewestCachedListing(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (
 	if !ok {
 		return nil, false
 	}
-	sliceID, err := os.ReadFile(refPath)
-	if err != nil || len(sliceID) == 0 || strings.ContainsAny(string(sliceID), `/\`) || strings.Contains(string(sliceID), "..") {
+	sliceIDBytes, err := os.ReadFile(refPath)
+	sliceID := string(sliceIDBytes)
+	if err != nil || len(sliceID) == 0 || strings.ContainsAny(sliceID, `/\`) || strings.Contains(sliceID, "..") {
 		return nil, false
 	}
-	dir := filepath.Join(cache.Root(), "listings", string(sliceID))
+	dir := filepath.Join(cache.Root(), "listings", sliceID)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, false
@@ -167,31 +299,49 @@ func NewestCachedListing(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (
 	var newest string
 	var newestMod time.Time
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".json") {
+		if !isListingCacheFile(e.Name()) {
 			continue
 		}
-		if info, err := e.Info(); err == nil && info.ModTime().After(newestMod) {
-			newest, newestMod = e.Name(), info.ModTime()
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		mod := info.ModTime()
+		if newest == "" || mod.After(newestMod) || (mod.Equal(newestMod) && strings.HasSuffix(e.Name(), listingCacheExt) && !strings.HasSuffix(newest, listingCacheExt)) {
+			newest, newestMod = e.Name(), mod
 		}
 	}
-	key := strings.TrimSuffix(newest, ".json")
+	key, ok := stripListingCacheExt(newest)
+	if !ok {
+		return nil, false
+	}
 	at := strings.LastIndex(key, "@")
 	if at <= 0 || at == len(key)-1 {
-		return nil, false
-	}
-	data, err := os.ReadFile(filepath.Join(dir, newest))
-	if err != nil {
-		return nil, false
-	}
-	var listing corev1.CheckoutEntries
-	if protojson.Unmarshal(data, &listing) != nil {
 		return nil, false
 	}
 	commitID := key[at+1:]
 	if !strings.Contains(commitID, ":") {
 		commitID = "sha256:" + commitID
 	}
-	return &ListingBase{CommitID: commitID, DefinitionHash: key[:at], Entries: listing.GetEntries()}, true
+	return &ListingBase{
+		SliceID:        sliceID,
+		CommitID:       commitID,
+		DefinitionHash: key[:at],
+		path:           filepath.Join(dir, newest),
+	}, true
+}
+
+// NewestCachedListing returns the most recently used listing the cache has
+// for the slice ref names.
+func NewestCachedListing(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (*ListingBase, bool) {
+	base, ok := NewestCachedListingMeta(cache, ref)
+	if !ok {
+		return nil, false
+	}
+	if _, ok := base.LoadEntries(); !ok {
+		return nil, false
+	}
+	return base, true
 }
 
 // ApplyListingDelta applies a Checkout delta to the listing it was made

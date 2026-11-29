@@ -1,12 +1,22 @@
 package cli_test
 
 import (
-	"encoding/json"
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
+
+func cachedListingFiles(cacheDir string) []string {
+	pb, _ := filepath.Glob(filepath.Join(cacheDir, "listings", "*", "*.pb"))
+	legacy, _ := filepath.Glob(filepath.Join(cacheDir, "listings", "*", "*.json"))
+	return append(pb, legacy...)
+}
 
 func stripCachedListingEntry(t *testing.T, listingPath, substr string) bool {
 	t.Helper()
@@ -14,16 +24,21 @@ func stripCachedListingEntry(t *testing.T, listingPath, substr string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var doc struct {
-		Entries []json.RawMessage `json:"entries"`
+	var doc corev1.CheckoutEntries
+	isJSON := len(bytes.TrimLeft(data, " \t\r\n")) > 0 && bytes.TrimLeft(data, " \t\r\n")[0] == '{'
+	if isJSON {
+		if err := protojson.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("unmarshal cached JSON listing %s: %v", listingPath, err)
+		}
+	} else {
+		if err := proto.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("unmarshal cached protobuf listing %s: %v", listingPath, err)
+		}
 	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("unmarshal cached listing %s: %v", listingPath, err)
-	}
-	kept := make([]json.RawMessage, 0, len(doc.Entries))
+	kept := make([]*corev1.TreeEntry, 0, len(doc.Entries))
 	removed := false
 	for _, entry := range doc.Entries {
-		if strings.Contains(string(entry), substr) {
+		if strings.Contains(entry.GetPath(), substr) {
 			removed = true
 			continue
 		}
@@ -33,7 +48,12 @@ func stripCachedListingEntry(t *testing.T, listingPath, substr string) bool {
 		return false
 	}
 	doc.Entries = kept
-	out, err := json.Marshal(doc)
+	var out []byte
+	if isJSON {
+		out, err = protojson.Marshal(&doc)
+	} else {
+		out, err = proto.Marshal(&doc)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +82,7 @@ func TestCheckoutListingCache(t *testing.T) {
 	// With a warm object cache, a checkout asks for the listing only, and
 	// keeps it.
 	runCLI(t, home, t.TempDir(), "init", "acme/payment")
-	listings, _ := filepath.Glob(filepath.Join(cacheDir, "listings", "*", "*.json"))
+	listings := cachedListingFiles(cacheDir)
 	if len(listings) == 0 {
 		t.Fatalf("no listing cached under %s", cacheDir)
 	}
@@ -105,7 +125,7 @@ func TestCheckoutListingDelta(t *testing.T) {
 	runCLI(t, home, work, "create", "--all", "--message", "first", "--submit")
 
 	runCLI(t, home, t.TempDir(), "init", "acme/payment") // caches the listing
-	listings, _ := filepath.Glob(filepath.Join(cacheDir, "listings", "*", "*.json"))
+	listings := cachedListingFiles(cacheDir)
 	if len(listings) != 1 {
 		t.Fatalf("cached listings = %v, want one", listings)
 	}

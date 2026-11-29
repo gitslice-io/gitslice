@@ -29,7 +29,8 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 	}
 	// Refuse a directory that cannot be mounted before anything is created, so
 	// a refusal leaves no workspace behind.
-	if !isMounted(dir) {
+	mounted := isMounted(dir)
+	if !mounted {
 		if err := checkMountDir(dir); err != nil {
 			return err
 		}
@@ -48,7 +49,7 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 		}()
 	}
 	prevMountPath := rec.MountPath
-	if isMounted(dir) {
+	if mounted {
 		// Only treat dir as a stale mount of rec if rec was already mounted at
 		// dir (and is not newly created); never force-unmount an unrelated mount.
 		if created || prevMountPath != dir {
@@ -177,7 +178,15 @@ func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, 
 	}); err != nil {
 		return rec, false, err
 	}
+	return r.createMountRecord(cfg.ServerAddr, dir, conversationID, checkout)
+}
+
+func (r Runner) createMountRecord(serverAddr, dir, conversationID string, checkout *receivedCheckout) (rec mountRecord, created bool, err error) {
 	entries := manifestEntries(checkout.entries)
+	manifest, err := lazyfs.NewManifest(checkout.commitID, entries)
+	if err != nil {
+		return rec, false, err
+	}
 	id, err := newMountID()
 	if err != nil {
 		return rec, false, err
@@ -205,7 +214,7 @@ func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, 
 		Account:        checkout.slice.GetRef().GetAccount(),
 		Slice:          checkout.slice.GetRef().GetSlice(),
 		MountPath:      dir,
-		ServerAddr:     cfg.ServerAddr,
+		ServerAddr:     serverAddr,
 		BaseCommit:     checkout.commitID,
 		Files:          files,
 		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
@@ -215,10 +224,6 @@ func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, 
 		ConversationID: conversationID,
 	}
 	if err = r.writeMountRecord(rec); err != nil {
-		return rec, false, err
-	}
-	manifest, err := r.loadMountManifest(rec)
-	if err != nil {
 		return rec, false, err
 	}
 	if err = r.writeLazyWorkspaceState(rec, manifest); err != nil {
@@ -295,10 +300,15 @@ func (r Runner) unmountLazyWorkspace(rec mountRecord) error {
 			return err
 		}
 	}
-	for i := 0; i < 100 && isMounted(rec.MountPath); i++ {
+	stillMounted := true
+	for i := 0; i < 100; i++ {
+		if !isMounted(rec.MountPath) {
+			stillMounted = false
+			break
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if isMounted(rec.MountPath) {
+	if stillMounted && isMounted(rec.MountPath) {
 		return userError("unmount_failed", rec.MountPath+" is still mounted", "A program may be using it (lsof +D "+rec.MountPath+"); close it and try again.")
 	}
 	return nil

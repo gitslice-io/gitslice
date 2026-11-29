@@ -52,22 +52,27 @@ func receiveCheckoutListingAt(ctx context.Context, conn *grpc.ClientConn, ref *c
 }
 
 func receiveCheckoutStream(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string, cache *clientcache.ObjectCache, includeContent bool) (*receivedCheckout, error) {
+	return receiveCheckoutStreamWithOptions(ctx, conn, ref, commitID, cache, includeContent, true)
+}
+
+func receiveCheckoutStreamWithOptions(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string, cache *clientcache.ObjectCache, includeContent, allowDelta bool) (*receivedCheckout, error) {
 	// A listing this machine already has (same slice definition, same commit)
 	// is read from the local listing cache once the header arrives, and the
 	// rest of the stream is not waited for.
-	ctx, cancel := context.WithCancel(ctx)
+	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req := &corev1.CheckoutRequest{Slice: ref, CommitId: commitID, IncludeContent: includeContent}
 	// A listing the cache has for this slice, at any commit, lets the server
-	// send only what changed since (CheckoutHeader.delta).
+	// send only what changed since (CheckoutHeader.delta). Read only metadata
+	// here so a listing-cache hit reads and unmarshals the file at most once.
 	var since *workspace.ListingBase
-	if !includeContent {
-		if base, ok := workspace.NewestCachedListing(cache, ref); ok {
+	if !includeContent && allowDelta {
+		if base, ok := workspace.NewestCachedListingMeta(cache, ref); ok {
 			since = base
 			req.SinceCommitId, req.SinceDefinitionHash = base.CommitID, base.DefinitionHash
 		}
 	}
-	stream, err := corev1.NewRepositoryServiceClient(conn).Checkout(ctx, req, grpc.UseCompressor(gzip.Name))
+	stream, err := corev1.NewRepositoryServiceClient(conn).Checkout(streamCtx, req, grpc.UseCompressor(gzip.Name))
 	if err != nil {
 		return nil, err
 	}
@@ -91,6 +96,18 @@ func receiveCheckoutStream(ctx context.Context, conn *grpc.ClientConn, ref *core
 			}
 			workspace.RememberListingRef(cache, ref, out.slice)
 			if !includeContent {
+				if since != nil && since.Matches(out.slice, out.commitID) {
+					if entries, ok := since.LoadEntries(); ok {
+						since.Touch()
+						out.entries, out.fromListingCache = entries, true
+						cancel()
+						if out.slice.GetDefinition() == nil || out.commitID == "" {
+							return nil, fmt.Errorf("checkout stream ended without its header")
+						}
+						return out, nil
+					}
+					since.Remove()
+				}
 				if entries, ok := workspace.ReadCachedListing(cache, out.slice, out.commitID); ok {
 					out.entries, out.fromListingCache = entries, true
 					cancel()
@@ -98,6 +115,13 @@ func receiveCheckoutStream(ctx context.Context, conn *grpc.ClientConn, ref *core
 						return nil, fmt.Errorf("checkout stream ended without its header")
 					}
 					return out, nil
+				}
+				if delta {
+					if _, ok := since.LoadEntries(); !ok {
+						since.Remove()
+						cancel()
+						return receiveCheckoutStreamWithOptions(ctx, conn, ref, commitID, cache, includeContent, false)
+					}
 				}
 			}
 		case *corev1.CheckoutResponse_Entries:
