@@ -152,7 +152,8 @@ export interface BridgeBackend {
 }
 
 export interface BridgeContext {
-  api: Pick<Api, "call" | "fetchArchive">;
+  api: Pick<Api, "call" | "fetchArchive"> &
+    Partial<Pick<Api, "listArtifacts" | "fetchArtifact" | "putArtifact" | "fetchCachePlan" | "fetchCache" | "putCache">>;
   runToken: string;
   secretValues: readonly string[];
   backend: BridgeBackend;
@@ -187,6 +188,77 @@ export async function handleBridgeRequest(request: Request, ctx: BridgeContext):
       status: 200,
       headers: { "content-type": res.headers.get("content-type") ?? "application/gzip" },
     });
+  }
+
+  if (path === "/artifacts" && request.method === "GET" && ctx.api.listArtifacts) {
+    const res = await ctx.api.listArtifacts(ctx.runToken, url.searchParams.get("run_id") ?? undefined);
+    const text = await res.text();
+    return new Response(maskSecrets(text, variants), {
+      status: res.status,
+      headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+    });
+  }
+
+  if (path.startsWith("/artifacts/")) {
+    const name = decodeURIComponent(path.slice("/artifacts/".length));
+    if (request.method === "PUT" && ctx.api.putArtifact) {
+      const res = await ctx.api.putArtifact(ctx.runToken, name, await request.arrayBuffer());
+      const text = await res.text();
+      return new Response(maskSecrets(text, variants), {
+        status: res.status,
+        headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+      });
+    }
+    if (request.method === "GET" && ctx.api.fetchArtifact) {
+      const res = await ctx.api.fetchArtifact(ctx.runToken, name, url.searchParams.get("run_id") ?? undefined);
+      if (!res.ok) {
+        const text = await res.text();
+        return new Response(maskSecrets(text, variants), { status: res.status });
+      }
+      const headers = new Headers({
+        "content-type": res.headers.get("content-type") ?? "application/octet-stream",
+      });
+      const sha = res.headers.get("x-artifact-sha256");
+      if (sha) headers.set("x-artifact-sha256", sha);
+      const len = res.headers.get("content-length");
+      if (len) headers.set("content-length", len);
+      return new Response(res.body, { status: 200, headers });
+    }
+  }
+
+  if (path === "/cache/plan" && request.method === "GET" && ctx.api.fetchCachePlan) {
+    const res = await ctx.api.fetchCachePlan(ctx.runToken);
+    const text = await res.text();
+    return new Response(maskSecrets(text, variants), {
+      status: res.status,
+      headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+    });
+  }
+
+  if (path === "/cache") {
+    if (request.method === "GET" && ctx.api.fetchCache) {
+      const res = await ctx.api.fetchCache(ctx.runToken, url.search);
+      if (!res.ok) {
+        const text = await res.text();
+        return new Response(maskSecrets(text, variants), { status: res.status });
+      }
+      const headers = new Headers({
+        "content-type": res.headers.get("content-type") ?? "application/gzip",
+      });
+      const hit = res.headers.get("x-cache-hit");
+      if (hit) headers.set("x-cache-hit", hit);
+      const key = res.headers.get("x-cache-key");
+      if (key) headers.set("x-cache-key", key);
+      return new Response(res.body, { status: 200, headers });
+    }
+    if (request.method === "PUT" && ctx.api.putCache) {
+      const res = await ctx.api.putCache(ctx.runToken, url.search, await request.arrayBuffer());
+      const text = await res.text();
+      return new Response(maskSecrets(text, variants), {
+        status: res.status,
+        headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+      });
+    }
   }
 
   if (request.method === "POST" && path === "/logs") {

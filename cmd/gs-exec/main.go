@@ -187,6 +187,7 @@ func executeBootstrap(ctx context.Context, client *http.Client, bridge string, p
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return "errored", -1, err
 	}
+	caches, exactCacheHits := restoreCaches(ctx, client, bridge, workDir)
 	chownIfRoot(p.workRoot, runnerUID, runnerGID)
 
 	timeout := 5 * time.Minute
@@ -264,6 +265,11 @@ func executeBootstrap(ctx context.Context, client *http.Client, bridge string, p
 			code = exitErr.ExitCode()
 		}
 		return "failed", code, fmt.Errorf("bash exited with code %d", code)
+	}
+	if len(caches) > 0 {
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		saveCaches(saveCtx, client, bridge, workDir, caches, exactCacheHits)
+		saveCancel()
 	}
 	return "succeeded", 0, nil
 }

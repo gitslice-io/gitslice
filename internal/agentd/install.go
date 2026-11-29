@@ -94,10 +94,11 @@ func MergeServiceProbes(override *ServiceProbes) ServiceProbes {
 }
 
 type InstallOptions struct {
-	Name   string
-	CI     bool
-	Print  bool
-	Slices []string
+	Name       string
+	Automation bool
+	CI         bool
+	Print      bool
+	Slices     []string
 }
 
 func DefaultAgentName() string {
@@ -153,7 +154,13 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 		return err
 	}
 	env := ServiceEnvironment(home, p.Environ())
-	definition, path, logPath := ServiceDefinitionWithSlices(p.OSName, serviceHome, name, gs, workingDir, in.CI, allowedSlices, env)
+	automationFlag := ""
+	if in.Automation {
+		automationFlag = "--automation"
+	} else if in.CI {
+		automationFlag = "--ci"
+	}
+	definition, path, logPath := serviceDefinitionWithMode(p.OSName, serviceHome, name, gs, workingDir, automationFlag, allowedSlices, env)
 	if in.Print {
 		_, err := fmt.Fprint(stdout, definition)
 		return err
@@ -284,12 +291,20 @@ func ServiceSecretEnv(name string) bool {
 }
 
 func ServiceDefinitionWithSlices(osName, home, name, gs, workingDir string, ci bool, slices []string, env map[string]string) (definition, path, logPath string) {
+	flag := ""
+	if ci {
+		flag = "--ci"
+	}
+	return serviceDefinitionWithMode(osName, home, name, gs, workingDir, flag, slices, env)
+}
+
+func serviceDefinitionWithMode(osName, home, name, gs, workingDir, modeFlag string, slices []string, env map[string]string) (definition, path, logPath string) {
 	switch osName {
 	case "linux":
-		return RenderSystemdServiceWithSlices(name, gs, workingDir, ci, slices, env), ServiceFilePath(osName, home, name), ""
+		return renderSystemdServiceWithMode(name, gs, workingDir, modeFlag, slices, env), ServiceFilePath(osName, home, name), ""
 	case "darwin":
 		logPath = filepath.Join(home, "Library", "Logs", "gitslice", "agent-"+name+".log")
-		return RenderLaunchdServiceWithSlices(name, gs, workingDir, ci, slices, env, logPath), ServiceFilePath(osName, home, name), logPath
+		return renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag, slices, env, logPath), ServiceFilePath(osName, home, name), logPath
 	default:
 		return "", "", ""
 	}
@@ -334,9 +349,17 @@ func RenderSystemdService(name, gs, workingDir string, ci bool, env map[string]s
 }
 
 func RenderSystemdServiceWithSlices(name, gs, workingDir string, ci bool, slices []string, env map[string]string) string {
-	args := []string{systemdQuote(gs), "agent", "start", "--name", systemdQuote(name)}
+	flag := ""
 	if ci {
-		args = append(args, "--ci")
+		flag = "--ci"
+	}
+	return renderSystemdServiceWithMode(name, gs, workingDir, flag, slices, env)
+}
+
+func renderSystemdServiceWithMode(name, gs, workingDir, modeFlag string, slices []string, env map[string]string) string {
+	args := []string{systemdQuote(gs), "agent", "start", "--name", systemdQuote(name)}
+	if modeFlag != "" {
+		args = append(args, modeFlag)
 	}
 	for _, slice := range slices {
 		args = append(args, "--slice", systemdQuote(slice))
@@ -357,9 +380,17 @@ func RenderLaunchdService(name, gs, workingDir string, ci bool, env map[string]s
 }
 
 func RenderLaunchdServiceWithSlices(name, gs, workingDir string, ci bool, slices []string, env map[string]string, logPath string) string {
-	args := []string{gs, "agent", "start", "--name", name}
+	flag := ""
 	if ci {
-		args = append(args, "--ci")
+		flag = "--ci"
+	}
+	return renderLaunchdServiceWithMode(name, gs, workingDir, flag, slices, env, logPath)
+}
+
+func renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag string, slices []string, env map[string]string, logPath string) string {
+	args := []string{gs, "agent", "start", "--name", name}
+	if modeFlag != "" {
+		args = append(args, modeFlag)
 	}
 	for _, slice := range slices {
 		args = append(args, "--slice", slice)

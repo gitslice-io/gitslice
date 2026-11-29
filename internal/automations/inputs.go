@@ -8,6 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"gitslice.io/gitslice/internal/storage"
 )
 
 // Input types for manual automations.
@@ -57,14 +61,34 @@ const (
 
 // Bash limits.
 const (
-	DefaultBashTimeout = 5 * time.Minute
-	MaxBashTimeout     = 15 * time.Minute
-	MaxInputs          = 32
-	MaxInputValueBytes = 4 << 10
-	MaxConfirmBytes    = 240
-	MaxDescriptionLen  = 500
-	MaxBashRunBytes    = 64 << 10
+	DefaultBashTimeout   = 5 * time.Minute
+	MaxBashTimeout       = 15 * time.Minute
+	MaxRunnerBashTimeout = time.Hour
+	MaxInputs            = 32
+	MaxInputValueBytes   = 4 << 10
+	MaxConfirmBytes      = 240
+	MaxDescriptionLen    = 500
+	MaxBashRunBytes      = 64 << 10
+	MaxBashCaches        = 4
+	MaxBashCachePaths    = 8
+	MaxBashCacheKeyLen   = 128
+	MaxBashRestoreKeys   = 8
+	MaxRunsOnTargets     = 16
 )
+
+// Target kinds accepted by action.bash.runs_on.
+const (
+	RunsOnKindAgent = "agent"
+	RunsOnKindGroup = "group"
+	RunsOnKindLabel = "label"
+)
+
+// BashCacheSpec declares one persistent build cache entry for a bash action.
+type BashCacheSpec struct {
+	Key         string   `json:"key"`
+	RestoreKeys []string `json:"restore_keys,omitempty"`
+	Paths       []string `json:"paths"`
+}
 
 // InputSpec describes one typed input of a manual automation.
 type InputSpec struct {
@@ -94,22 +118,101 @@ func (p *ManualPolicy) AllowsWriter() bool {
 }
 
 // BashAction runs a bash command or script inside an ephemeral Cloudflare
-// Container.
+// Container or on one or more targeted automation agents (when RunsOn is set).
 type BashAction struct {
 	Run        string            `json:"run,omitempty"`
 	Script     string            `json:"script,omitempty"`
-	Runtime    string            `json:"runtime"`
-	Size       string            `json:"size"`
+	Runtime    string            `json:"runtime,omitempty"`
+	Size       string            `json:"size,omitempty"`
 	Checkout   string            `json:"checkout"`
 	Include    []string          `json:"include,omitempty"`
 	WorkingDir string            `json:"working_dir"`
 	Env        map[string]string `json:"env,omitempty"`
+	Cache      []BashCacheSpec   `json:"cache,omitempty"`
+	// RunsOn targets automation agents by agent/daemon ID (agent_<hex>),
+	// account agent group (@account/group), or agent username / runner label.
+	RunsOn []string `json:"runs_on,omitempty"`
+}
+
+// HasRunsOn reports whether this bash action targets self-hosted automation agents.
+func (b *BashAction) HasRunsOn() bool {
+	return b != nil && len(b.RunsOn) > 0
+}
+
+// RunsOnKey returns a canonical non-empty storage representation of RunsOn
+// targets, or "" for container-hosted runs.
+func (b *BashAction) RunsOnKey() string {
+	if b == nil || len(b.RunsOn) == 0 {
+		return ""
+	}
+	return strings.Join(b.RunsOn, ",")
 }
 
 var (
 	inputNamePattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
 	envNamePattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	agentIDPattern   = regexp.MustCompile(`^agent_[0-9a-f]{8,64}$`)
+	runsOnPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	// HashFilesExpr matches ${{ hashFiles('glob1', 'glob2') }} in bash cache keys.
+	HashFilesExpr = regexp.MustCompile(`\$\{\{\s*hashFiles\(([^)]+)\)\s*\}\}`)
 )
+
+// ParseRunsOnTarget validates and classifies one action.bash.runs_on target:
+//   - @<account>/<group>  -> RunsOnKindGroup
+//   - agent_<hex>         -> RunsOnKindAgent
+//   - <label/username>    -> RunsOnKindLabel
+func ParseRunsOnTarget(raw string) (kind, canonical string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", fmt.Errorf("runs_on target must not be empty")
+	}
+	if strings.HasPrefix(s, "@") {
+		acct, name, perr := storage.ParseGroupRefStrict(s)
+		if perr != nil {
+			return "", "", fmt.Errorf("runs_on group %q: %w", raw, perr)
+		}
+		return RunsOnKindGroup, storage.FormatGroupHandle(acct, name), nil
+	}
+	lower := strings.ToLower(s)
+	if agentIDPattern.MatchString(lower) {
+		return RunsOnKindAgent, lower, nil
+	}
+	if runsOnPattern.MatchString(lower) {
+		return RunsOnKindLabel, lower, nil
+	}
+	return "", "", fmt.Errorf("runs_on %q must be an agent ID (agent_<hex>), an agent group (@account/group), or a label", raw)
+}
+
+type rawRunsOn []string
+
+func (r *rawRunsOn) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		var single string
+		if err := value.Decode(&single); err != nil {
+			return err
+		}
+		if strings.TrimSpace(single) != "" {
+			*r = []string{single}
+		}
+		return nil
+	case yaml.SequenceNode:
+		var list []string
+		if err := value.Decode(&list); err != nil {
+			return err
+		}
+		*r = list
+		return nil
+	default:
+		return fmt.Errorf("runs_on must be a string or list of strings")
+	}
+}
+
+type rawBashCacheSpec struct {
+	Key         string   `yaml:"key"`
+	RestoreKeys []string `yaml:"restore_keys"`
+	Paths       []string `yaml:"paths"`
+}
 
 // InputEnvName maps an automation input name to its bash environment variable
 // name (for example, "dry-run" -> "INPUT_DRY_RUN").
@@ -134,14 +237,16 @@ type rawManualPolicy struct {
 }
 
 type rawBashAction struct {
-	Run        string            `yaml:"run"`
-	Script     string            `yaml:"script"`
-	Runtime    string            `yaml:"runtime"`
-	Size       string            `yaml:"size"`
-	Checkout   string            `yaml:"checkout"`
-	Include    []string          `yaml:"include"`
-	WorkingDir string            `yaml:"working_dir"`
-	Env        map[string]string `yaml:"env"`
+	Run        string             `yaml:"run"`
+	Script     string             `yaml:"script"`
+	Runtime    string             `yaml:"runtime"`
+	Size       string             `yaml:"size"`
+	Checkout   string             `yaml:"checkout"`
+	Include    []string           `yaml:"include"`
+	WorkingDir string             `yaml:"working_dir"`
+	Env        map[string]string  `yaml:"env"`
+	Cache      []rawBashCacheSpec `yaml:"cache"`
+	RunsOn     rawRunsOn          `yaml:"runs_on"`
 }
 
 func parseInputs(raw map[string]rawInputSpec) (map[string]InputSpec, error) {
@@ -401,24 +506,51 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 		script = cleaned
 	}
 
-	runtime := strings.ToLower(strings.TrimSpace(raw.Runtime))
-	if runtime == "" {
-		runtime = BashRuntimeBase
+	var runsOn []string
+	if len(raw.RunsOn) > MaxRunsOnTargets {
+		return nil, "", fmt.Errorf("action.bash.runs_on has %d targets (at most %d)", len(raw.RunsOn), MaxRunsOnTargets)
 	}
-	switch runtime {
-	case BashRuntimeBase, BashRuntimeNode, BashRuntimePython, BashRuntimeGo, BashRuntimeCloud:
-	default:
-		return nil, "", fmt.Errorf("action.bash.runtime %q (use base, node, python, go or cloud)", runtime)
+	for _, target := range raw.RunsOn {
+		_, canonical, err := ParseRunsOnTarget(target)
+		if err != nil {
+			return nil, "", fmt.Errorf("action.bash.%w", err)
+		}
+		runsOn = appendUnique(runsOn, canonical)
 	}
 
+	runtime := strings.ToLower(strings.TrimSpace(raw.Runtime))
 	size := strings.ToLower(strings.TrimSpace(raw.Size))
-	if size == "" {
-		size = BashSizeBasic
-	}
-	switch size {
-	case BashSizeLite, BashSizeBasic, BashSizeStandard1, BashSizeStandard2:
-	default:
-		return nil, "", fmt.Errorf("action.bash.size %q (use lite, basic, standard-1 or standard-2)", size)
+	if len(runsOn) > 0 {
+		if runtime != "" {
+			return nil, "", fmt.Errorf("action.bash.runtime cannot be combined with runs_on (automation agents execute on the host)")
+		}
+		if size != "" {
+			return nil, "", fmt.Errorf("action.bash.size cannot be combined with runs_on (automation agents execute on the host)")
+		}
+		if strings.TrimSpace(t.Egress) != "" {
+			return nil, "", fmt.Errorf("egress cannot be combined with action.bash.runs_on")
+		}
+		if len(t.Network) > 0 {
+			return nil, "", fmt.Errorf("network allowlist cannot be combined with action.bash.runs_on")
+		}
+	} else {
+		if runtime == "" {
+			runtime = BashRuntimeBase
+		}
+		switch runtime {
+		case BashRuntimeBase, BashRuntimeNode, BashRuntimePython, BashRuntimeGo, BashRuntimeCloud:
+		default:
+			return nil, "", fmt.Errorf("action.bash.runtime %q (use base, node, python, go or cloud)", runtime)
+		}
+
+		if size == "" {
+			size = BashSizeBasic
+		}
+		switch size {
+		case BashSizeLite, BashSizeBasic, BashSizeStandard1, BashSizeStandard2:
+		default:
+			return nil, "", fmt.Errorf("action.bash.size %q (use lite, basic, standard-1 or standard-2)", size)
+		}
 	}
 
 	checkout := strings.ToLower(strings.TrimSpace(raw.Checkout))
@@ -484,33 +616,41 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 		}
 	}
 
-	egress := strings.ToLower(strings.TrimSpace(t.Egress))
-	switch egress {
-	case "":
-		if len(t.Network) > 0 {
-			egress = EgressHTTPGate
-		} else {
-			egress = EgressOffline
-		}
-	case EgressOffline:
-		if len(t.Network) > 0 {
-			return nil, "", fmt.Errorf("egress: offline cannot be combined with network hosts")
-		}
-	case EgressHTTPGate:
-		if len(t.Network) == 0 {
-			return nil, "", fmt.Errorf("egress: http-gate requires at least one host in network")
-		}
-	case EgressDirect:
-		if len(t.Network) > 0 {
-			return nil, "", fmt.Errorf("egress: direct cannot be combined with network host allowlist (direct egress bypasses the HTTP gate)")
-		}
-		for _, sec := range t.Secrets {
-			if !contains(t.Reveal, sec) {
-				return nil, "", fmt.Errorf("egress: direct requires secret %s to be listed in reveal (sealed placeholders only unwrap through http-gate)", sec)
+	caches, err := parseBashCaches(raw.Cache)
+	if err != nil {
+		return nil, "", err
+	}
+
+	egress := ""
+	if len(runsOn) == 0 {
+		egress = strings.ToLower(strings.TrimSpace(t.Egress))
+		switch egress {
+		case "":
+			if len(t.Network) > 0 {
+				egress = EgressHTTPGate
+			} else {
+				egress = EgressOffline
 			}
+		case EgressOffline:
+			if len(t.Network) > 0 {
+				return nil, "", fmt.Errorf("egress: offline cannot be combined with network hosts")
+			}
+		case EgressHTTPGate:
+			if len(t.Network) == 0 {
+				return nil, "", fmt.Errorf("egress: http-gate requires at least one host in network")
+			}
+		case EgressDirect:
+			if len(t.Network) > 0 {
+				return nil, "", fmt.Errorf("egress: direct cannot be combined with network host allowlist (direct egress bypasses the HTTP gate)")
+			}
+			for _, sec := range t.Secrets {
+				if !contains(t.Reveal, sec) {
+					return nil, "", fmt.Errorf("egress: direct requires secret %s to be listed in reveal (sealed placeholders only unwrap through http-gate)", sec)
+				}
+			}
+		default:
+			return nil, "", fmt.Errorf("egress %q (use offline, http-gate or direct)", egress)
 		}
-	default:
-		return nil, "", fmt.Errorf("egress %q (use offline, http-gate or direct)", egress)
 	}
 
 	return &BashAction{
@@ -522,7 +662,100 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 		Include:    include,
 		WorkingDir: workingDir,
 		Env:        env,
+		Cache:      caches,
+		RunsOn:     runsOn,
 	}, egress, nil
+}
+
+func parseBashCaches(raw []rawBashCacheSpec) ([]BashCacheSpec, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > MaxBashCaches {
+		return nil, fmt.Errorf("action.bash.cache has %d entries (at most %d)", len(raw), MaxBashCaches)
+	}
+	out := make([]BashCacheSpec, 0, len(raw))
+	for i, c := range raw {
+		key := strings.TrimSpace(c.Key)
+		if key == "" || len(key) > MaxBashCacheKeyLen || strings.ContainsAny(key, "\r\n\x00") || strings.Contains(key, "..") {
+			return nil, fmt.Errorf("action.bash.cache[%d].key %q is invalid (must be 1..%d chars without .. or newlines)", i, c.Key, MaxBashCacheKeyLen)
+		}
+		for _, m := range HashFilesExpr.FindAllStringSubmatch(key, -1) {
+			if _, err := ParseHashFilesPatterns(m[1]); err != nil {
+				return nil, fmt.Errorf("action.bash.cache[%d].key: %w", i, err)
+			}
+		}
+		if len(c.RestoreKeys) > MaxBashRestoreKeys {
+			return nil, fmt.Errorf("action.bash.cache[%d].restore_keys has %d entries (at most %d)", i, len(c.RestoreKeys), MaxBashRestoreKeys)
+		}
+		var restoreKeys []string
+		for _, rk := range c.RestoreKeys {
+			rk = strings.TrimSpace(rk)
+			if rk == "" || len(rk) > MaxBashCacheKeyLen || strings.ContainsAny(rk, "\r\n\x00") || strings.Contains(rk, "..") {
+				return nil, fmt.Errorf("action.bash.cache[%d].restore_keys contains invalid prefix %q", i, rk)
+			}
+			restoreKeys = appendUnique(restoreKeys, rk)
+		}
+		if len(c.Paths) == 0 {
+			return nil, fmt.Errorf("action.bash.cache[%d].paths must have at least one path", i)
+		}
+		if len(c.Paths) > MaxBashCachePaths {
+			return nil, fmt.Errorf("action.bash.cache[%d].paths has %d entries (at most %d)", i, len(c.Paths), MaxBashCachePaths)
+		}
+		var paths []string
+		for _, p := range c.Paths {
+			cleaned, err := cleanCachePath(p)
+			if err != nil {
+				return nil, fmt.Errorf("action.bash.cache[%d].paths: %w", i, err)
+			}
+			paths = appendUnique(paths, cleaned)
+		}
+		out = append(out, BashCacheSpec{Key: key, RestoreKeys: restoreKeys, Paths: paths})
+	}
+	return out, nil
+}
+
+// ParseHashFilesPatterns parses the argument list of hashFiles('a', 'b').
+func ParseHashFilesPatterns(args string) ([]string, error) {
+	parts := strings.Split(args, ",")
+	out := make([]string, 0, len(parts))
+	for _, raw := range parts {
+		s := strings.TrimSpace(raw)
+		if len(s) < 2 || (s[0] != '\'' && s[0] != '"') || s[len(s)-1] != s[0] {
+			return nil, fmt.Errorf("hashFiles argument %q must be a quoted path or glob", raw)
+		}
+		pat := strings.TrimSpace(s[1 : len(s)-1])
+		if pat == "" || strings.Contains(pat, "..") || strings.ContainsAny(pat, "\r\n\x00") {
+			return nil, fmt.Errorf("hashFiles pattern %q is invalid", pat)
+		}
+		out = append(out, pat)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("hashFiles requires at least one pattern")
+	}
+	return out, nil
+}
+
+func cleanCachePath(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, "\r\n\x00") {
+		return "", fmt.Errorf("invalid cache path %q", raw)
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("cache path %q must not contain ..", raw)
+		}
+	}
+	cleaned := path.Clean(raw)
+	if cleaned == "/" || cleaned == "." || cleaned == ".." {
+		return "", fmt.Errorf("cache path %q is too broad", raw)
+	}
+	for _, blocked := range []string{"/run/secrets", "/etc", "/proc", "/sys", "/dev"} {
+		if cleaned == blocked || strings.HasPrefix(cleaned, blocked+"/") {
+			return "", fmt.Errorf("cache path %q is not allowed", raw)
+		}
+	}
+	return cleaned, nil
 }
 
 func cleanBashScriptPath(raw string) (string, error) {

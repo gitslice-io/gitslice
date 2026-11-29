@@ -17,10 +17,18 @@ import (
 )
 
 const (
-	DefaultRuntimeName = "codex"
-	CIRuntimeName      = "ci"
-	DeltaThrottle      = 60 * time.Millisecond
+	DefaultRuntimeName    = "codex"
+	AutomationRuntimeName = "automation"
+	// CIRuntimeName is the legacy alias for AutomationRuntimeName.
+	CIRuntimeName = "ci"
+	DeltaThrottle = 60 * time.Millisecond
 )
+
+// IsAutomationRuntime reports whether runtime is an automation agent daemon
+// (canonical "automation" or legacy "ci").
+func IsAutomationRuntime(runtime string) bool {
+	return runtime == AutomationRuntimeName || runtime == CIRuntimeName
+}
 
 // RuntimeEvent is one categorized chunk of agent runtime output.
 type RuntimeEvent struct {

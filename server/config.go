@@ -117,6 +117,9 @@ type IntegrationsConfig struct {
 	// (design/34_triggers.md).
 	TriggerDispatchURL    string
 	TriggerDispatchSecret string
+	// CallbackBaseURL is an optional direct origin (e.g. https://api.gitslice.io)
+	// for wait_for_callback HTTP automations when TriggerDispatchURL is unset.
+	CallbackBaseURL string
 	// DoorbellURL is the Cloudflare doorbell Worker's origin
 	// (GITSLICE_DOORBELL_URL), and DoorbellSecret the key the server and the
 	// Worker share (GITSLICE_DOORBELL_SECRET). Without both, detached CI
@@ -196,6 +199,7 @@ func ConfigFromEnv() Config {
 			PostHogEnvironment:    os.Getenv("GITSLICE_POSTHOG_ENV"),
 			TriggerDispatchURL:    os.Getenv("GITSLICE_TRIGGER_DISPATCH_URL"),
 			TriggerDispatchSecret: os.Getenv("GITSLICE_TRIGGER_DISPATCH_SECRET"),
+			CallbackBaseURL:       os.Getenv("GITSLICE_CALLBACK_BASE_URL"),
 			DoorbellURL:           os.Getenv("GITSLICE_DOORBELL_URL"),
 			DoorbellSecret:        os.Getenv("GITSLICE_DOORBELL_SECRET"),
 			CIRunnerDaemons:       splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
@@ -253,6 +257,17 @@ func (c Config) internalKey() []byte {
 	}
 	mac := hmac.New(sha256.New, []byte(c.Storage.SecretsKey))
 	mac.Write([]byte("gitslice internal requests v1"))
+	return mac.Sum(nil)
+}
+
+// automationTokenKey derives a restart-stable HMAC key for automation run
+// tokens and callback URLs when GITSLICE_TRIGGER_DISPATCH_SECRET is unset.
+func (c Config) automationTokenKey() []byte {
+	if c.Storage.SecretsKey == "" {
+		return nil
+	}
+	mac := hmac.New(sha256.New, []byte(c.Storage.SecretsKey))
+	mac.Write([]byte("gitslice automation tokens v1"))
 	return mac.Sum(nil)
 }
 

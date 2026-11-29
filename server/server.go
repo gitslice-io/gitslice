@@ -236,7 +236,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	}, automations.Options{
 		Tree:                service.TreeFiles{Repository: db.Repository(), Objects: objectStore},
 		DispatchURL:         cfg.Integrations.TriggerDispatchURL,
+		CallbackBaseURL:     cfg.Integrations.CallbackBaseURL,
 		DispatchSecret:      cfg.Integrations.TriggerDispatchSecret,
+		TokenKey:            cfg.automationTokenKey(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
 	})
 	// Slice Git mirrors (design/35_git_mirrors.md): the dispatcher's drains

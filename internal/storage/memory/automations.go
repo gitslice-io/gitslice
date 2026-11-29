@@ -13,13 +13,20 @@ import (
 
 // AutomationStore keeps trigger runs in memory (design/34_triggers.md).
 type AutomationStore struct {
-	mu   sync.Mutex
-	runs map[string]*storage.AutomationRun
-	logs map[string][]storage.AutomationRunLog
+	mu        sync.Mutex
+	runs      map[string]*storage.AutomationRun
+	logs      map[string][]storage.AutomationRunLog
+	artifacts map[string]storage.AutomationArtifact
+	caches    map[string]storage.AutomationCache
 }
 
 func NewAutomationStore() *AutomationStore {
-	return &AutomationStore{runs: map[string]*storage.AutomationRun{}, logs: map[string][]storage.AutomationRunLog{}}
+	return &AutomationStore{
+		runs:      map[string]*storage.AutomationRun{},
+		logs:      map[string][]storage.AutomationRunLog{},
+		artifacts: map[string]storage.AutomationArtifact{},
+		caches:    map[string]storage.AutomationCache{},
+	}
 }
 
 func copyRun(run *storage.AutomationRun) storage.AutomationRun {
@@ -225,7 +232,7 @@ func (s *AutomationStore) ClaimDueAutomationRuns(ctx context.Context, limit int,
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	due := s.list(func(r *storage.AutomationRun) bool {
-		return r.Status == storage.AutomationRunQueued && !r.NextAttemptAt.After(now)
+		return r.Status == storage.AutomationRunQueued && r.RunsOn == "" && !r.NextAttemptAt.After(now)
 	})
 	if len(due) > limit {
 		due = due[:limit]
@@ -375,11 +382,148 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now().UTC()
 	for id, run := range s.runs {
 		if storage.AutomationRunFinal(run.Status) && run.FinishedAt.Before(before) {
 			delete(s.runs, id)
 			delete(s.logs, id)
 		}
 	}
+	for k, art := range s.artifacts {
+		if !art.ExpiresAt.IsZero() && art.ExpiresAt.Before(now) {
+			delete(s.artifacts, k)
+		}
+	}
+	for k, c := range s.caches {
+		if !c.ExpiresAt.IsZero() && c.ExpiresAt.Before(now) {
+			delete(s.caches, k)
+		}
+	}
 	return nil
+}
+
+func (s *AutomationStore) PutAutomationArtifact(ctx context.Context, artifact storage.AutomationArtifact) (*storage.AutomationArtifact, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	if artifact.ID == "" {
+		id, err := objectid.RandomID("art")
+		if err != nil {
+			return nil, err
+		}
+		artifact.ID = id
+	}
+	artifact.CreatedAt = now
+	if artifact.ExpiresAt.IsZero() {
+		artifact.ExpiresAt = now.Add(30 * 24 * time.Hour)
+	}
+	if s.artifacts == nil {
+		s.artifacts = map[string]storage.AutomationArtifact{}
+	}
+	key := artifact.RootRunID + "\x00" + artifact.Name
+	s.artifacts[key] = artifact
+	out := artifact
+	return &out, nil
+}
+
+func (s *AutomationStore) GetAutomationArtifact(ctx context.Context, rootRunID, name string) (*storage.AutomationArtifact, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	art, ok := s.artifacts[strings.TrimSpace(rootRunID)+"\x00"+strings.TrimSpace(name)]
+	if !ok || (!art.ExpiresAt.IsZero() && !art.ExpiresAt.After(time.Now().UTC())) {
+		return nil, storage.ErrNotFound
+	}
+	out := art
+	return &out, nil
+}
+
+func (s *AutomationStore) ListAutomationArtifacts(ctx context.Context, rootRunID string) ([]storage.AutomationArtifact, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	prefix := strings.TrimSpace(rootRunID) + "\x00"
+	var out []storage.AutomationArtifact
+	for k, art := range s.artifacts {
+		if strings.HasPrefix(k, prefix) && (art.ExpiresAt.IsZero() || art.ExpiresAt.After(now)) {
+			out = append(out, art)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (s *AutomationStore) PutAutomationCache(ctx context.Context, cache storage.AutomationCache) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	cache.UpdatedAt = now
+	if cache.ExpiresAt.IsZero() {
+		cache.ExpiresAt = now.Add(14 * 24 * time.Hour)
+	}
+	if s.caches == nil {
+		s.caches = map[string]storage.AutomationCache{}
+	}
+	s.caches[cache.Account+"\x00"+cache.Folder+"\x00"+cache.Key] = cache
+	return nil
+}
+
+func (s *AutomationStore) LookupAutomationCache(ctx context.Context, account, folder, key string, restoreKeys []string) (*storage.AutomationCache, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	if key != "" {
+		if c, ok := s.caches[account+"\x00"+folder+"\x00"+key]; ok && (c.ExpiresAt.IsZero() || c.ExpiresAt.After(now)) {
+			out := c
+			return &out, true, nil
+		}
+	}
+	for _, prefix := range restoreKeys {
+		prefix = strings.TrimSpace(prefix)
+		if prefix == "" {
+			continue
+		}
+		var best *storage.AutomationCache
+		for _, c := range s.caches {
+			if c.Account != account || c.Folder != folder {
+				continue
+			}
+			if !c.ExpiresAt.IsZero() && !c.ExpiresAt.After(now) {
+				continue
+			}
+			if !strings.HasPrefix(c.Key, prefix) {
+				continue
+			}
+			if best == nil || c.UpdatedAt.After(best.UpdatedAt) {
+				cp := c
+				best = &cp
+			}
+		}
+		if best != nil {
+			return best, false, nil
+		}
+	}
+	return nil, false, storage.ErrNotFound
+}
+
+func (s *AutomationStore) ListQueuedRunnerRuns(ctx context.Context, account, runsOn string, limit int) ([]storage.AutomationRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account = strings.TrimSpace(account)
+	runsOn = strings.TrimSpace(runsOn)
+	out := s.list(func(r *storage.AutomationRun) bool {
+		if r.Account != account || r.Status != storage.AutomationRunQueued || r.RunsOn == "" {
+			return false
+		}
+		if runsOn != "" && r.RunsOn != runsOn {
+			return false
+		}
+		return true
+	})
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }

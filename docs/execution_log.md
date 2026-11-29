@@ -9977,3 +9977,60 @@ All checks passed with zero formatting diffs, zero `go vet` diagnostics, zero `g
   - `go vet ./...`
   - `env -u GITSLICE_TEST_DATABASE_URL go test ./...`
   - `go build ./cmd/...` and cross-compile checks for `darwin/arm64` and `windows/arm64`
+
+
+## 2026-11-26 — automation enhancements for build-and-deploy pipelines
+
+Request:
+
+- Update `design/34_automations.md` and implement the automation primitives
+  needed to make push-driven build-and-deploy pipelines (including single-VM
+  self-deploys) simple and safe without custom R2 upload scripts, SSH keys, or
+  boilerplate callback workers.
+
+Decisions:
+
+- **`concurrency: collapse-queued`:** Added `ConcurrencyCollapseQueued` in
+  `internal/automations` (standalone and with `concurrency_group:`). Queuing a
+  new run cancels older `queued` runs in the group while leaving any active
+  `running`/`waiting` run untouched so in-flight deploys finish cleanly.
+- **Run artifacts (`/automation-artifacts` + `gs-auto artifact`):** Added
+  migration `0071_automation_artifacts_and_caches.sql`, `ObjectStore`-backed
+  content-addressed storage (`automation-artifacts/<sha256>`), 30-day TTL
+  pruning, SHA-256 verification, cross-step pipeline sharing via `root_run_id`,
+  and same-`(account, folder)` rollback downloads via `?run_id=`.
+- **Persistent build caches (`action.bash.cache` + `/automation-cache`):**
+  Added declarative cache specs with server-side `${{ hashFiles(...) }}`
+  evaluation (`GET /automation-cache/plan`), exact + newest prefix fallback
+  lookups (`GET/PUT /automation-cache`, 14-day TTL), and automatic restore/save
+  in `cmd/gs-exec`.
+- **Async HTTP callbacks (`http.wait_for_callback: true`):** Injects
+  `callback_url` and `X-Gitslice-Callback-URL` before HMAC signing, allows
+  `concurrency_group:` on waiting HTTP automations, transitions to `waiting`,
+  and ingests progress `lines`, `details_url`, `outputs`, and terminal
+  `outcome` via `POST /automation-callback/<run>/<sig>` (also forwarded from
+  `trigger-dispatch` `/cb/<run>/<sig>`).
+- **Automation agents & `runs_on` targeting (`gs agent start --automation`,
+  `action.bash.runs_on`, `gs agent runner`):** Renamed checks-only CI agents to
+  **automation agents** (`runtime: "automation"`, `--automation` flag on
+  `gs agent start`/`doctor`/`install`, retaining `--ci` and `runtime: "ci"` as
+  backward-compatible aliases). Extended `action.bash.runs_on` to accept a
+  single target or list of targets by **agent/daemon ID (`agent_<hex>`)**,
+  **account agent group (`@account/group`)**, or **username/label**. Non-admin
+  automation agents claim jobs targeting their agent ID, verified daemon ID, or
+  account group memberships without requiring org admin privileges.
+- **Restart-resilient completion & run tokens:** Made `FinishRun` (and terminal
+  HTTP callbacks) idempotent on matching terminal outcomes, derived a
+  restart-stable fallback `TokenKey` from `GITSLICE_SECRETS_KEY` when
+  `GITSLICE_TRIGGER_DISPATCH_SECRET` is unset, and added exponential backoff
+  retries on transient 429/502/503/504/network errors.
+
+Verification:
+
+```bash
+gofmt -l $(find . -name '*.go' -not -path './web/*')
+go vet ./...
+go build ./cmd/...
+env -u GITSLICE_TEST_DATABASE_URL go test ./...
+cd trigger-dispatch && npm test
+```

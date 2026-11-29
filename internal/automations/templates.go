@@ -377,6 +377,9 @@ func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
 			maxT := MaxTimeout
 			if act.Kind == ActionBash {
 				maxT = MaxBashTimeout
+				if act.Bash.HasRunsOn() {
+					maxT = MaxRunnerBashTimeout
+				}
 			}
 			if d <= 0 || d > maxT {
 				return nil, fmt.Errorf("step %s: timeout must be between 1s and %s", id, maxT)

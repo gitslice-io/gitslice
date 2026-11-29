@@ -100,12 +100,12 @@ func (s *AgentService) CreateConversation(ctx context.Context, req *corev1.Creat
 	if err != nil {
 		return nil, err
 	}
-	if daemon.GetRuntime() == ciDaemonRuntime {
+	if isAutomationDaemonRuntime(daemon.GetRuntime()) {
 		name := daemon.GetDisplayName()
 		if name == "" {
 			name = daemon.GetName()
 		}
-		return nil, status.Errorf(codes.FailedPrecondition, "daemon %s runs checks only (gs agent start --ci); start the conversation on another daemon", name)
+		return nil, status.Errorf(codes.FailedPrecondition, "daemon %s is an automation agent (gs agent start --automation); start the conversation on another daemon", name)
 	}
 	conv, err := s.Agents.CreateConversation(ctx, storage.ConversationInput{
 		DaemonID:  req.DaemonId,
@@ -399,9 +399,17 @@ func (s *AgentService) annotateConversation(c *corev1.Conversation) {
 	c.DaemonOnline = ok
 }
 
-// ciDaemonRuntime is the runtime a daemon started with gs agent start --ci
-// registers: it runs checks and takes no conversations.
-const ciDaemonRuntime = "ci"
+// automationDaemonRuntime is the canonical runtime for an automation agent
+// daemon (gs agent start --automation). ciDaemonRuntime ("ci") is accepted as
+// a backward-compatible alias from older daemons (gs agent start --ci).
+const (
+	automationDaemonRuntime = "automation"
+	ciDaemonRuntime         = "ci"
+)
+
+func isAutomationDaemonRuntime(runtime string) bool {
+	return runtime == automationDaemonRuntime || runtime == ciDaemonRuntime
+}
 
 func (s *AgentService) ownedDaemon(ctx context.Context, subjectID, daemonID string) (*corev1.AgentDaemon, error) {
 	daemons, err := s.Agents.ListDaemons(ctx, subjectID)

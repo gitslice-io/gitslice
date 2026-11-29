@@ -212,7 +212,7 @@ func DetachAfterFor(ci, detachSet bool, detachAfter time.Duration) (time.Duratio
 			return 0, NewError("invalid_args", "--detach-after must not be negative", "Use 0 to stay connected.")
 		}
 		if detachAfter > 0 && !ci {
-			return 0, NewError("invalid_args", "--detach-after works with --ci only", "Only a checks-only daemon can detach; an agent daemon holds its stream for its conversations.")
+			return 0, NewError("invalid_args", "--detach-after works with --automation (or --ci) only", "Only an automation agent can detach; an interactive agent daemon holds its stream for its conversations.")
 		}
 		return detachAfter, nil
 	}

@@ -59,6 +59,18 @@ func (s *AutomationService) ready() error {
 	return nil
 }
 
+func automationUsesSelfHostedRunner(a automations.Automation) bool {
+	if a.Action.Kind == automations.ActionBash && a.Action.Bash.HasRunsOn() {
+		return true
+	}
+	for _, step := range a.Action.Steps {
+		if step.Action.Kind == automations.ActionBash && step.Action.Bash.HasRunsOn() {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *AutomationService) ListAutomations(ctx context.Context, req *corev1.ListAutomationsRequest) (*corev1.ListAutomationsResponse, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
@@ -258,11 +270,12 @@ func (s *AutomationService) RunAutomation(ctx context.Context, req *corev1.RunAu
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	if definitionTree != "" && (len(match.Automation.Secrets) > 0 || len(match.Automation.Reveal) > 0) {
-		// An unreviewed script with secrets could send them anywhere; only
-		// those who can read the secrets anyway may run one.
+	if definitionTree != "" && (len(match.Automation.Secrets) > 0 || len(match.Automation.Reveal) > 0 || automationUsesSelfHostedRunner(match.Automation)) {
+		// An unreviewed script with secrets or self-hosted runner access could
+		// exfiltrate secrets or execute arbitrary commands on a host; require
+		// an account admin.
 		if err := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin); err != nil {
-			return nil, status.Errorf(codes.PermissionDenied, "automation %s lists secrets; only an account admin can run it from an unlanded changeset", triggerID)
+			return nil, status.Errorf(codes.PermissionDenied, "automation %s lists secrets or targets a self-hosted runner; only an account admin can run it from an unlanded changeset", triggerID)
 		}
 	}
 	if match.Folder != folder {

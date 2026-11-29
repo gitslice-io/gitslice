@@ -22,15 +22,8 @@ func (e *Engine) runPipeline(ctx context.Context, queued storage.AutomationRun) 
 		})
 		return
 	}
-	if spec.Automation.Concurrency == ConcurrencySerial {
-		var open []storage.AutomationRun
-		var err error
-		if queued.ConcurrencyGroup != "" {
-			open, err = e.stores.Automations.OpenAutomationRunsInGroup(ctx, queued.Account, queued.ConcurrencyGroup)
-		} else {
-			open, err = e.stores.Automations.OpenAutomationRuns(ctx, queued.Account, queued.AutomationID, "")
-		}
-		if err != nil || mustWait(queued, open) {
+	if isSerializedConcurrency(spec.Automation.Concurrency) {
+		if !e.CanStartSerialized(ctx, queued) {
 			return
 		}
 	}
@@ -325,6 +318,22 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 				}
 				bCopy.Env = envCopy
 			}
+			if len(bCopy.Cache) > 0 {
+				cachesCopy := make([]BashCacheSpec, len(bCopy.Cache))
+				for idx, c := range bCopy.Cache {
+					cCopy := c
+					cCopy.Key = InterpolateExpressions(c.Key, parentSpec.Inputs, stepOutputs)
+					if len(c.RestoreKeys) > 0 {
+						rk := make([]string, len(c.RestoreKeys))
+						for j, r := range c.RestoreKeys {
+							rk[j] = InterpolateExpressions(r, parentSpec.Inputs, stepOutputs)
+						}
+						cCopy.RestoreKeys = rk
+					}
+					cachesCopy[idx] = cCopy
+				}
+				bCopy.Cache = cachesCopy
+			}
 			stepAuto.Action.Bash = &bCopy
 		}
 
@@ -392,6 +401,10 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 		maxAttempts = 1
 	}
 
+	runsOn := ""
+	if stepAuto.Action.Kind == ActionBash {
+		runsOn = stepAuto.Action.Bash.RunsOnKey()
+	}
 	return storage.AutomationRun{
 		Account:            parent.Account,
 		AutomationID:       parent.AutomationID,
@@ -411,6 +424,7 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 		ParentRunID:        parent.ID,
 		StepIndex:          index + 1,
 		StepID:             step.ID,
+		RunsOn:             runsOn,
 		Spec:               childSpec,
 		Payload:            body,
 		Status:             storage.AutomationRunQueued,
@@ -423,6 +437,9 @@ func (e *Engine) dispatchRun(ctx context.Context, run storage.AutomationRun) {
 	case ActionHTTP:
 		e.sendHTTP(ctx, run)
 	case ActionWorker, ActionBash:
+		if run.Action == ActionBash && run.RunsOn != "" {
+			return
+		}
 		e.post(ctx, run)
 	case ActionCheck:
 		e.launch(ctx, run)

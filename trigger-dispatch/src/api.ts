@@ -160,65 +160,181 @@ export interface CheckRun {
   detailsUrl?: string;
 }
 
-const DEFAULT_RETRY_DELAYS_MS = [100, 250];
+export interface ApiRetryOptions {
+  /** Backoff delays in milliseconds between retries. Defaults to ~30s total window. */
+  delaysMs?: readonly number[];
+  retryDelaysMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+}
 
-function isTransientStatus(status: number): boolean {
-  return status === 502 || status === 503;
+const DEFAULT_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000] as const;
+
+const RETRYABLE_RPC_METHODS = new Set([
+  "StartRun",
+  "FinishRun",
+  "AppendRunLog",
+  "SetRunOutput",
+  "SetRunDetailsUrl",
+  "SetRunState",
+  "GetRunState",
+]);
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export class Api {
   private readonly base: string;
-  private readonly retryDelaysMs: readonly number[];
+  private readonly retryDelays: readonly number[];
+  private readonly sleep: (ms: number) => Promise<void>;
 
-  constructor(base: string, options: { retryDelaysMs?: readonly number[] } = {}) {
-    this.base = base;
-    this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  constructor(base: string, retry: ApiRetryOptions = {}) {
+    this.base = base.replace(/\/$/, "");
+    this.retryDelays = retry.delaysMs ?? retry.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+    this.sleep = retry.sleep ?? defaultSleep;
+  }
+
+  private async fetchWithRetry(url: string, init: RequestInit, retryable: boolean): Promise<Response> {
+    const maxAttempts = retryable ? this.retryDelays.length + 1 : 1;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch(url, init);
+        if (!retryable || !isRetryableStatus(res.status) || attempt === maxAttempts - 1) {
+          return res;
+        }
+        await res.arrayBuffer().catch(() => {});
+      } catch (err) {
+        lastErr = err;
+        if (!retryable || attempt === maxAttempts - 1) {
+          throw err;
+        }
+      }
+      const delay = this.retryDelays[attempt] ?? 0;
+      if (delay > 0) {
+        await this.sleep(delay);
+      }
+    }
+    throw lastErr;
   }
 
   async call<T>(method: string, body: unknown): Promise<T> {
-    const url = `${this.base.replace(/\/$/, "")}/gitslice.core.v1.AutomationRunService/${method}`;
-    const payload = JSON.stringify(body);
-    let lastError: unknown;
-    for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
-      if (attempt > 0) {
-        const delay = this.retryDelaysMs[attempt - 1];
-        if (delay > 0) {
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
-      }
-      let res: Response;
-      try {
-        res = await fetch(url, {
-          method: "POST",
-          headers: { "content-type": "application/json", "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
-          body: payload,
-        });
-      } catch (err) {
-        lastError = err;
-        if (attempt < this.retryDelaysMs.length) continue;
-        throw err;
-      }
-      const text = await res.text();
-      if (!res.ok) {
-        const apiErr = ApiError.fromResponse(res.status, text, `${method}: HTTP ${res.status}`);
-        if (isTransientStatus(res.status) && attempt < this.retryDelaysMs.length) {
-          lastError = apiErr;
-          continue;
-        }
-        throw apiErr;
-      }
-      return (text ? JSON.parse(text) : {}) as T;
+    const res = await this.fetchWithRetry(
+      `${this.base}/gitslice.core.v1.AutomationRunService/${method}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+        body: JSON.stringify(body),
+      },
+      true,
+    );
+    const text = await res.text();
+    if (!res.ok) {
+      throw ApiError.fromResponse(res.status, text, `${method}: HTTP ${res.status}`);
     }
-    throw lastError;
+    return (text ? JSON.parse(text) : {}) as T;
   }
 
   async fetchArchive(runToken: string): Promise<Response> {
-    return fetch(`${this.base.replace(/\/$/, "")}/automation-archive`, {
-      method: "GET",
+    return this.fetchWithRetry(
+      `${this.base}/automation-archive`,
+      {
+        method: "GET",
+        headers: {
+          authorization: `Bearer ${runToken}`,
+          "user-agent": "Gitslice-Trigger-Dispatch/1.0",
+        },
+      },
+      true,
+    );
+  }
+
+  async listArtifacts(runToken: string, runId?: string): Promise<Response> {
+    const qs = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+    return this.fetchWithRetry(
+      `${this.base}/automation-artifacts${qs}`,
+      {
+        method: "GET",
+        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+      },
+      true,
+    );
+  }
+
+  async fetchArtifact(runToken: string, name: string, runId?: string): Promise<Response> {
+    const qs = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+    return this.fetchWithRetry(
+      `${this.base}/automation-artifacts/${encodeURIComponent(name)}${qs}`,
+      {
+        method: "GET",
+        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+      },
+      true,
+    );
+  }
+
+  async putArtifact(runToken: string, name: string, body: ArrayBuffer | ReadableStream<Uint8Array> | null): Promise<Response> {
+    return fetch(`${this.base}/automation-artifacts/${encodeURIComponent(name)}`, {
+      method: "PUT",
       headers: {
         authorization: `Bearer ${runToken}`,
+        "content-type": "application/octet-stream",
         "user-agent": "Gitslice-Trigger-Dispatch/1.0",
       },
+      body,
     });
+  }
+
+  async fetchCachePlan(runToken: string): Promise<Response> {
+    return this.fetchWithRetry(
+      `${this.base}/automation-cache/plan`,
+      {
+        method: "GET",
+        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+      },
+      true,
+    );
+  }
+
+  async fetchCache(runToken: string, queryString: string): Promise<Response> {
+    return this.fetchWithRetry(
+      `${this.base}/automation-cache${queryString}`,
+      {
+        method: "GET",
+        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+      },
+      true,
+    );
+  }
+
+  async putCache(runToken: string, queryString: string, body: ArrayBuffer | ReadableStream<Uint8Array> | null): Promise<Response> {
+    return fetch(`${this.base}/automation-cache${queryString}`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${runToken}`,
+        "content-type": "application/gzip",
+        "user-agent": "Gitslice-Trigger-Dispatch/1.0",
+      },
+      body,
+    });
+  }
+
+  async forwardHTTPCallback(runId: string, signature: string, body: string): Promise<Response> {
+    return this.fetchWithRetry(
+      `${this.base}/automation-callback/${encodeURIComponent(runId)}/${encodeURIComponent(signature)}`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "user-agent": "Gitslice-Trigger-Dispatch/1.0",
+        },
+        body,
+      },
+      true,
+    );
   }
 }

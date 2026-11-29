@@ -309,6 +309,15 @@ async function callback(env: Env, ctx: ExecutionContext, request: Request, runId
     start = await api.call<StartResponse>("StartCallback", { runId, dispatcherKey: env.DISPATCH_SECRET, callbackSignature: signature });
   } catch (err) {
     if (err instanceof ApiError) {
+      // Async wait_for_callback HTTP automations are handled directly by the
+      // server's /automation-callback/<run>/<sig> endpoint.
+      if (err.code === "failed_precondition" && err.message.includes("has no worker or bash action")) {
+        const forwarded = await api.forwardHTTPCallback(runId, signature, body);
+        return new Response(await forwarded.text(), {
+          status: forwarded.status,
+          headers: { "content-type": forwarded.headers.get("content-type") ?? "application/json" },
+        });
+      }
       const status = err.code === "permission_denied" ? 403 : err.code === "failed_precondition" ? 410 : err.code === "not_found" ? 404 : 502;
       return new Response(err.message, { status });
     }

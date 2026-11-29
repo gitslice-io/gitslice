@@ -83,8 +83,8 @@ automations:
 | `network` | no | Outbound HTTPS host allowlist (exact hostname or `*.example.com`). Default: none. |
 | `egress` | no | `bash` only: `offline` (default when `network:` omitted), `http-gate` (default when `network:` set), or `direct` (explicit raw TCP/UDP/TLS opt-in). |
 | `checks` | no | Local check names (`<dir>/<name>`) the automation may create/update on a changeset. |
-| `concurrency` | no | `cancel-superseded` (default for changeset events), `serial`, or `parallel`. |
-| `concurrency_group` | no | Account-wide named lock shared across automations (e.g. `prod-server` for deploy + rollback). Runs one at a time, oldest first; implies `serial` (`trigger_runs.concurrency_group`). |
+| `concurrency` | no | `cancel-superseded` (default for changeset events), `serial`, `collapse-queued` (latest-only: never cancels running/waiting runs, cancels older queued runs), or `parallel`. |
+| `concurrency_group` | no | Account-wide named lock shared across automations (e.g. `prod-server` for deploy + rollback). Runs one at a time; defaults to `serial` (oldest first), or accepts `collapse-queued` (`trigger_runs.concurrency_group`). |
 | `timeout` | no | Run deadline. Worker callback wait: default `1h`, max `7d`. Bash: default `5m`, max `15m`. |
 | `retry` | no | `worker` only: retry interrupted runs up to `N` times (max 5; default 0 = at-most-once). |
 | `action` | yes | Exactly one of `http`, `worker`, `check`, `bash`, `uses`, or `steps`. |
@@ -161,6 +161,29 @@ Used by `action.http` (and shared with external delivery paths):
 ### 1. `http`
 Executed directly by the Go server (`internal/automations/engine.go` +
 `internal/outbound`). No Cloudflare sandbox needed.
+
+- **Async callbacks (`wait_for_callback: true`):** When `http.wait_for_callback`
+  is set, the engine injects `callback_url` into the JSON body (and
+  `X-Gitslice-Callback-URL` header) before HMAC signing, allows
+  `concurrency_group` serialization, and transitions the run to `waiting` (until
+  `timeout`) on a 2xx response instead of immediately succeeding.
+- The external endpoint reports progress and completion via `POST` to the
+  callback URL (`/automation-callback/<run>/<sig>`, also proxied via
+  `triggers.gitslice.io/cb/<run>/<sig>`):
+  ```json
+  {
+    "lines": ["migrating database..."],
+    "details_url": "https://ci.example.com/builds/42",
+    "outputs": { "release": "v1.4.2" },
+    "outcome": "succeeded",
+    "error": ""
+  }
+  ```
+  Progress callbacks (no `outcome`) append secret-masked `lines`, record
+  `details_url`/`outputs`, and keep the run `waiting`; terminal callbacks
+  (`succeeded`, `failed`, `errored`) finish the run and advance any parent
+  `action.steps` pipeline. This eliminates boilerplate JS callback workers for
+  standard webhook handoffs.
 
 ### 2. `check`
 Queues named checks from the folder's `.gitslice/checks.yaml` (typically marked
@@ -265,6 +288,127 @@ managed by the `BashRunner` Durable Object in `trigger-dispatch/src/bash_runner.
   (`trigger-dispatch/src/mask.ts`) and `AutomationRunService`
   (`internal/secretmask`). `BashRunner` calls `ctx.container.destroy()`
   immediately on `/finish`, `/cancel`, or its watchdog alarm (`timeout + 15s`).
+
+### 5. Run Artifacts, Build Caches & Automation Agents (`runs_on`)
+
+To support end-to-end build-and-deploy pipelines (such as building a Go server
+in a Cloudflare container and deploying it onto a self-hosted VM) without
+custom R2 upload scripts, SSH keys, or webhook daemons, `action.bash` supports
+three composable extensions, backed by **automation agents** (the generalized
+successor to CI-only daemons: `gs agent start --automation`, with `--ci`
+retained as a backward-compatible alias):
+
+```yaml
+deploy-server:
+  on: [push, manual]
+  paths: [cmd/gitslice-server/**, server/**, service/**, internal/**, go.mod, go.sum]
+  concurrency_group: prod-server
+  concurrency: collapse-queued
+  action:
+    steps:
+      - id: build
+        bash:
+          runtime: go
+          checkout: folder
+          cache:
+            - key: "go-${{ hashFiles('go.sum') }}"
+              restore_keys: ["go-"]
+              paths: [/go/pkg/mod, /root/.cache/go-build]
+          run: |
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/gitslice-server ./cmd/gitslice-server
+            gs-auto artifact upload gitslice-server /tmp/gitslice-server
+      - id: deploy
+        bash:
+          runs_on:
+            - "@gitslice/prod-runners"
+            - agent_6fc36549c05b21b07d151dc7a0b98414
+          checkout: none
+          run: |
+            gs-auto artifact download gitslice-server /opt/gitslice/releases/$GITSLICE_COMMIT/gitslice-server
+            /opt/gitslice/bin/activate.sh "$GITSLICE_COMMIT"
+```
+
+#### Run Artifacts (`/automation-artifacts`)
+- **Storage:** Binary payloads are stored content-addressed in the server's
+  `ObjectStore` (`automation-artifacts/<sha256>`) with metadata and 30-day TTL
+  in `automation_artifacts` (migration `0069`).
+- **Scoping:** Artifacts uploaded during a step are scoped to the pipeline's
+  `root_run_id` (`parent_run_id` when running as a child step, else `run.ID`),
+  so downstream steps download them directly by name. Passing `--run <run-id>`
+  reads an artifact from an earlier run in the **same `(account, folder)`** to
+  support zero-rebuild rollbacks.
+- **Limits & integrity:** Max `256 MiB` per artifact, max `20` artifacts per
+  root run, name pattern `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`. The server
+  computes SHA-256 on upload (`PUT /automation-artifacts/<name>`) and returns
+  `X-Artifact-SHA256` on download (`GET /automation-artifacts/<name>`);
+  `gs-auto artifact download` verifies the digest before atomically moving the
+  file into place.
+- **Bridge & helper CLI:** `GsBridge` proxies `/artifacts/*` with the run's
+  bearer token; `gs-auto artifact upload <name> <path>`,
+  `gs-auto artifact download <name> <dest> [--run <id>]`, and
+  `gs-auto artifact list` work identically inside Cloudflare Containers and on
+  self-hosted runners.
+
+#### Persistent Build Caches (`action.bash.cache` & `/automation-cache`)
+- **Declaration:** Up to `4` cache entries per bash step, each with `key`
+  (≤128 chars, supporting `${{ hashFiles('glob1', 'glob2') }}`), optional
+  `restore_keys` prefixes, and up to `8` `paths` (rejecting `..`,
+  `/run/secrets`, `/etc`, `/proc`, `/sys`).
+- **Server-side `hashFiles` evaluation:** `GET /automation-cache/plan`
+  evaluates `${{ hashFiles(...) }}` against the run's checkout tree by hashing
+  sorted `(path, content_hash)` pairs and returns concrete cache keys to
+  `gs-exec`.
+- **Restore & save:** Before executing `script.sh`, `gs-exec` calls
+  `GET /cache?key=<k>&restore_keys=...` (exact match in `(account, folder)`
+  first, then newest prefix match) and extracts the `.tar.gz` safely. After
+  `script.sh` exits `0`, any entry that was not an exact hit is archived and
+  uploaded via `PUT /cache?key=<k>` (capped at `256 MiB`, 14-day TTL,
+  best-effort on failure).
+
+#### Automation Agents (`gs agent start --automation`, `action.bash.runs_on` & `/automation-runner`)
+- **Rename from CI agent → Automation agent:** Checks-only daemons are
+  generalized as **automation agents** (`runtime: "automation"` via
+  `gs agent start --automation` and `gs agent install --automation`). Legacy
+  `--ci` flags and `runtime: "ci"` daemons remain accepted as backward-compatible
+  aliases on both `Connect`/`Detach`, `StandbyPoll`, and conversation guards.
+- **Targeting (`runs_on`):** `action.bash.runs_on` accepts a single target or a
+  list of up to `16` targets, routing the run to matching automation agents
+  instead of Cloudflare Containers (`runtime`, `size`, `egress`, and `network`
+  do not apply). Each target may be:
+  - **Agent ID or Daemon ID (`agent_<hex>`):** matches that exact agent subject
+    ID or a verified daemon ID managed by the caller.
+  - **Agent Group (`@<account>/<group>`):** matches any agent/user belonging to
+    that account group (`gs group create` / `gs group add-member`, scoped to the
+    run's account). Removing an agent from the group immediately revokes access
+    to future jobs.
+  - **Agent username or runner label (`[a-z0-9][a-z0-9._-]{0,63}`):** matches an
+    agent whose username equals the target, or an account admin explicitly
+    claiming `--label <name>`.
+- **Security boundary:** Edits under `.gitslice/` already require account
+  owner/admin approval (`service/automation_submit.go`), and `--from-changeset`
+  refuses `runs_on` unless the caller is an account admin. Automation agents
+  claiming jobs targeted at their agent ID, daemon ID, or `@account/group` do
+  **not** need account admin privileges—granting least-privilege execution per
+  VM or fleet group.
+- **Execution:** `gs agent runner --account <acct> [--daemon-id <id>] [--label <label>]`
+  polls `POST /automation-runner/claim` (outbound-only HTTPS, zero open inbound
+  ports on the target VM), receives the standard run payload (`run_token`,
+  script, env, revealed secrets, checkout/cache settings), runs a local
+  `gs-auto` bridge to `api.gitslice.io`, streams secret-masked logs, supports
+  `gs-auto artifact` / `set-output` / `set-details-url`, and reports completion
+  via `FinishRun`.
+
+#### Restart-Resilient Callbacks & Idempotent `FinishRun`
+- `AutomationRunService.FinishRun` treats a repeated call with the **same
+  terminal outcome** (`succeeded`, `failed`, or `errored`) as idempotent and
+  returns the persisted `AutomationRun` (`200 OK`) instead of
+  `FailedPrecondition`.
+- `trigger-dispatch` (`Api.call`), `cmd/gs-exec`, and `gs agent runner` retry
+  transient network errors and HTTP `429`/`502`/`503`/`504` responses on run
+  lifecycle calls (`AppendRunLog`, `SetRunOutput`, `SetRunDetailsUrl`,
+  `FinishRun`) with bounded exponential backoff (~30 s window) so restarting
+  `gitslice-server` mid-deploy never drops logs or marks a healthy self-deploy
+  as failed.
 
 ## Reusable Templates (`uses:`) & Multi-Step Pipelines (`steps:`)
 

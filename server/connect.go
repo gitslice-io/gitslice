@@ -49,6 +49,42 @@ func newPrincipalConnectHandler(resolve principalResolver, handlers *service.Han
 		}
 		handlers.AutomationRun.ServeArchiveHTTP(w, r)
 	})))
+	// Automation run artifacts (PUT/GET /automation-artifacts/{name}, GET /automation-artifacts).
+	artifactsHandler := limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers.AutomationRun == nil {
+			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.AutomationRun.ServeArtifactsHTTP(w, r)
+	}))
+	mux.Handle("/automation-artifacts", artifactsHandler)
+	mux.Handle("/automation-artifacts/", artifactsHandler)
+	// Automation build caches (GET /automation-cache/plan, GET/PUT /automation-cache).
+	cacheHandler := limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers.AutomationRun == nil {
+			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.AutomationRun.ServeCacheHTTP(w, r)
+	}))
+	mux.Handle("/automation-cache", cacheHandler)
+	mux.Handle("/automation-cache/", cacheHandler)
+	// Async HTTP automation callbacks (POST /automation-callback/<run_id>/<sig>).
+	mux.Handle("/automation-callback/", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers.AutomationRun == nil {
+			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.AutomationRun.ServeCallbackHTTP(w, r)
+	})))
+	// Self-hosted bash runner job claim (POST /automation-runner/claim, standard bearer auth).
+	mount("/automation-runner/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers.AutomationRun == nil {
+			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.AutomationRun.ServeRunnerHTTP(w, r)
+	}))
 	// Hosted Streamable HTTP MCP endpoint (design/40_agent_onboarding.md).
 	mount("/mcp", mcpserver.NewHostedHTTPHandler(hostedMCPDeps(handlers, webBaseURL)))
 	mountConnectServices(mount, handlers, limiters, opts...)

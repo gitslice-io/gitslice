@@ -37,6 +37,8 @@ const (
 // its key, to start a run or a callback, and the run's script, with the run
 // token, for everything else.
 type AutomationRunService struct {
+	Auth             storage.AuthStore
+	Agents           storage.AgentStore
 	Changesets       storage.ChangesetStore
 	Blobs            storage.BlobStore
 	Slices           storage.SliceStore
@@ -284,6 +286,30 @@ func loadTriggerModules(ctx context.Context, tree automations.TreeReader, rootTr
 }
 
 func (s *AutomationRunService) FinishRun(ctx context.Context, req *corev1.FinishAutomationRunRequest) (*corev1.AutomationRun, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	runID, err := s.Engine.ParseRunToken(req.GetRunToken())
+	if err != nil {
+		return nil, status.Error(codes.Unauthenticated, err.Error())
+	}
+	existing, err := s.Automations.GetAutomationRun(ctx, runID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	// Idempotent FinishRun retry: if the run already finished with the same
+	// terminal outcome (for example after a dropped response during a server
+	// restart), return the persisted run rather than failing the caller.
+	if storage.AutomationRunFinal(existing.Status) {
+		want := req.GetOutcome()
+		if want == "" {
+			want = storage.AutomationRunSucceeded
+		}
+		if existing.Status == want && (want == storage.AutomationRunSucceeded || want == storage.AutomationRunFailed || want == storage.AutomationRunErrored) {
+			return automationRunProto(*existing), nil
+		}
+		return nil, status.Errorf(codes.FailedPrecondition, "run %s has finished (%s)", existing.ID, existing.Status)
+	}
 	call, err := s.call(ctx, req.GetRunToken())
 	if err != nil {
 		return nil, err

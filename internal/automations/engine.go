@@ -59,9 +59,18 @@ type Options struct {
 	// DispatchURL is the Cloudflare dispatcher's origin; without it, worker
 	// actions error.
 	DispatchURL string
+	// CallbackBaseURL is an optional direct callback origin (for example
+	// https://api.gitslice.io) used by wait_for_callback HTTP actions when
+	// DispatchURL is not configured.
+	CallbackBaseURL string
 	// DispatchSecret authenticates the server and the dispatcher to each
 	// other, and keys run tokens.
 	DispatchSecret string
+	// TokenKey optionally keys run tokens and callback signatures when
+	// DispatchSecret is unset (for example, derived from GITSLICE_SECRETS_KEY
+	// so self-hosted automation agents and async callbacks survive server
+	// restarts without Cloudflare trigger-dispatch).
+	TokenKey []byte
 	// AllowPrivateTargets lets http actions reach private addresses (tests).
 	AllowPrivateTargets bool
 	// Client sends http actions; DispatchClient posts runs (tests).
@@ -122,10 +131,13 @@ type Engine struct {
 	lastPrune   time.Time
 }
 
-// NewEngine returns an engine. Without a dispatch secret, run tokens are
-// keyed by a random key that lasts as long as the process.
+// NewEngine returns an engine. Without a dispatch secret or TokenKey, run
+// tokens are keyed by a random key that lasts as long as the process.
 func NewEngine(stores Stores, opts Options) *Engine {
 	key := []byte(opts.DispatchSecret)
+	if len(key) == 0 && len(opts.TokenKey) > 0 {
+		key = append([]byte(nil), opts.TokenKey...)
+	}
 	if len(key) == 0 {
 		key = make([]byte, 32)
 		_, _ = rand.Read(key)
@@ -353,6 +365,9 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 			if m.Automation.Concurrency == ConcurrencyCancelSuperseded && info.changesetID != "" {
 				e.cancelSuperseded(ctx, info.account, m.ID, info.changesetID, info.patchsetID)
 			}
+			if m.Automation.Concurrency == ConcurrencyCollapseQueued {
+				e.collapseQueued(ctx, info.account, m.ID, m.Automation.ConcurrencyGroup)
+			}
 			runs = append(runs, run)
 		}
 		if _, err := e.stores.Automations.CreateAutomationRuns(ctx, runs); err != nil {
@@ -453,6 +468,10 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 	case ActionCheck, ActionSteps:
 		maxAttempts = 1
 	}
+	runsOn := ""
+	if m.Automation.Action.Kind == ActionBash {
+		runsOn = m.Automation.Action.Bash.RunsOnKey()
+	}
 	return storage.AutomationRun{
 		Account: info.account, AutomationID: m.ID, Folder: m.Folder, Action: m.Automation.Action.Kind,
 		EventID: eventID, EventKind: kind, TriggeredBy: triggeredBy, TriggeredByKind: triggeredByKind,
@@ -460,6 +479,7 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 		CommitID: info.commitID, TargetRef: info.ref, DefinitionCommitID: headCommit,
 		TemplateID: templateID, TemplateCommitID: templateCommitID,
 		ConcurrencyGroup: m.Automation.ConcurrencyGroup,
+		RunsOn:           runsOn,
 		Spec:             spec, Payload: body, Status: storage.AutomationRunQueued, MaxAttempts: maxAttempts,
 	}, nil
 }
@@ -476,6 +496,27 @@ func (e *Engine) cancelSuperseded(ctx context.Context, account, triggerID, chang
 	}
 }
 
+// collapseQueued cancels older queued runs in the same concurrency group (or
+// for the same automation when no group is set), leaving any running or
+// waiting run untouched so an in-flight deploy finishes cleanly.
+func (e *Engine) collapseQueued(ctx context.Context, account, triggerID, concurrencyGroup string) {
+	var open []storage.AutomationRun
+	var err error
+	if concurrencyGroup != "" {
+		open, err = e.stores.Automations.OpenAutomationRunsInGroup(ctx, account, concurrencyGroup)
+	} else {
+		open, err = e.stores.Automations.OpenAutomationRuns(ctx, account, triggerID, "")
+	}
+	if err != nil {
+		return
+	}
+	for _, run := range open {
+		if run.Status == storage.AutomationRunQueued {
+			e.Cancel(ctx, run, "superseded by a newer queued run")
+		}
+	}
+}
+
 // Cancel ends an unfinished run and the checks it left open.
 func (e *Engine) Cancel(ctx context.Context, run storage.AutomationRun, reason string) (*storage.AutomationRun, error) {
 	updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{Status: storage.AutomationRunCanceled, Error: reason})
@@ -483,7 +524,7 @@ func (e *Engine) Cancel(ctx context.Context, run storage.AutomationRun, reason s
 		return nil, err
 	}
 	e.CloseChecks(ctx, *updated, "canceled", reason)
-	if updated.Action == ActionBash && e.DispatchConfigured() {
+	if updated.Action == ActionBash && updated.RunsOn == "" && e.DispatchConfigured() {
 		go e.postCancel(updated.ID)
 	}
 	if updated.Action == ActionSteps {

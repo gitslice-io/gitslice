@@ -162,19 +162,36 @@ func (e *Engine) FinishIfDone(ctx context.Context, runID string) {
 
 // sendHTTP makes one attempt of an http action.
 func (e *Engine) sendHTTP(ctx context.Context, queued storage.AutomationRun) {
+	var spec RunSpec
+	_ = json.Unmarshal(queued.Spec, &spec)
+	if isSerializedConcurrency(spec.Automation.Concurrency) {
+		if !e.CanStartSerialized(ctx, queued) {
+			return
+		}
+	}
 	run, err := e.stores.Automations.ClaimAutomationRun(ctx, queued.ID, RunLease)
 	if err != nil {
 		return
 	}
+	waitForCallback := spec.Automation.Action.HTTP != nil && spec.Automation.Action.HTTP.WaitForCallback
 	status, errText, final := e.sendHTTPOnce(ctx, *run)
 	update := storage.AutomationRunUpdate{ResponseStatus: status, Error: errText}
 	switch {
+	case errText == "" && waitForCallback:
+		timeout := spec.Automation.Timeout
+		if timeout <= 0 {
+			timeout = DefaultTimeout
+		}
+		update.Status = storage.AutomationRunWaiting
+		update.Deadline = time.Now().Add(timeout)
+		_, _ = e.stores.Automations.AppendAutomationRunLog(ctx, run.ID, "stdout", fmt.Sprintf(
+			"delivered: the endpoint answered %d; waiting for callback until %s.\n", status, update.Deadline.UTC().Format(time.RFC3339)))
 	case errText == "":
 		update.Status = storage.AutomationRunSucceeded
 		// An http action ends when the endpoint takes the post; say so, so a
 		// reader does not take "succeeded" for the endpoint's own result.
 		_, _ = e.stores.Automations.AppendAutomationRunLog(ctx, run.ID, "stdout", fmt.Sprintf(
-			"delivered: the endpoint answered %d. An http automation ends here; what the endpoint does next is not tracked (use a worker with gs.waitForCallback to wait for its result).\n", status))
+			"delivered: the endpoint answered %d. An http automation ends here; what the endpoint does next is not tracked (set wait_for_callback: true or use a worker with gs.waitForCallback to wait for its result).\n", status))
 	case final || run.Attempt >= run.MaxAttempts:
 		update.Status = storage.AutomationRunFailed
 	default:
@@ -221,6 +238,23 @@ func (e *Engine) sendHTTPOnce(ctx context.Context, run storage.AutomationRun) (i
 	headers["X-Gitslice-Trigger"] = run.AutomationID
 	headers["X-Gitslice-Trigger-Run"] = run.ID
 
+	body := run.Payload
+	if action.WaitForCallback {
+		cbURL := e.CallbackURL(run.ID)
+		if cbURL == "" {
+			return 0, "wait_for_callback requires GITSLICE_TRIGGER_DISPATCH_URL or GITSLICE_CALLBACK_BASE_URL to be configured", true
+		}
+		headers["X-Gitslice-Callback-URL"] = cbURL
+		payloadMap := map[string]any{}
+		if len(body) > 0 {
+			_ = json.Unmarshal(body, &payloadMap)
+		}
+		payloadMap["callback_url"] = cbURL
+		if marshaled, err := json.Marshal(payloadMap); err == nil {
+			body = marshaled
+		}
+	}
+
 	signSecret := ""
 	if action.Sign != "" {
 		signSecret = secrets[action.Sign]
@@ -228,7 +262,7 @@ func (e *Engine) sendHTTPOnce(ctx context.Context, run storage.AutomationRun) (i
 	res, err := outbound.PostSignedJSON(ctx, outbound.PostJSONRequest{
 		Client:     e.client,
 		URL:        target,
-		Body:       run.Payload,
+		Body:       body,
 		UserAgent:  userAgent,
 		Headers:    headers,
 		SignSecret: signSecret,
@@ -268,9 +302,31 @@ func mustWait(run storage.AutomationRun, open []storage.AutomationRun) bool {
 	return false
 }
 
+// CanStartSerialized reports whether a serialized run (serial or
+// collapse-queued) is eligible to start now (no other running/waiting or older
+// queued run in the same group or automation).
+func (e *Engine) CanStartSerialized(ctx context.Context, run storage.AutomationRun) bool {
+	var open []storage.AutomationRun
+	var err error
+	if run.ConcurrencyGroup != "" {
+		open, err = e.stores.Automations.OpenAutomationRunsInGroup(ctx, run.Account, run.ConcurrencyGroup)
+	} else {
+		open, err = e.stores.Automations.OpenAutomationRuns(ctx, run.Account, run.AutomationID, "")
+	}
+	if err != nil {
+		return false
+	}
+	return !mustWait(run, open)
+}
+
 // post hands a worker or bash run to the dispatcher, which claims it with
 // StartRun. A post that is lost is posted again when its hold ends.
 func (e *Engine) post(ctx context.Context, run storage.AutomationRun) {
+	if run.Action == ActionBash && run.RunsOn != "" {
+		// Self-hosted runner daemons claim runs_on jobs directly via
+		// POST /automation-runner/claim rather than Cloudflare trigger-dispatch.
+		return
+	}
 	if !e.DispatchConfigured() {
 		if updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{
 			Status: storage.AutomationRunErrored, Error: "this server runs no automation workers or containers: GITSLICE_TRIGGER_DISPATCH_URL is not set",
@@ -281,20 +337,8 @@ func (e *Engine) post(ctx context.Context, run storage.AutomationRun) {
 	}
 	var spec RunSpec
 	_ = json.Unmarshal(run.Spec, &spec)
-	if spec.Automation.Concurrency == ConcurrencySerial {
-		// A group is shared with the account's other automations in it;
-		// without one, the automation's own runs take turns.
-		var open []storage.AutomationRun
-		var err error
-		if run.ConcurrencyGroup != "" {
-			open, err = e.stores.Automations.OpenAutomationRunsInGroup(ctx, run.Account, run.ConcurrencyGroup)
-		} else {
-			open, err = e.stores.Automations.OpenAutomationRuns(ctx, run.Account, run.AutomationID, "")
-		}
-		if err != nil {
-			return
-		}
-		if mustWait(run, open) {
+	if isSerializedConcurrency(spec.Automation.Concurrency) {
+		if !e.CanStartSerialized(ctx, run) {
 			return // its turn comes after the older runs
 		}
 	}
@@ -493,6 +537,9 @@ func (e *Engine) NewManualRun(ctx context.Context, account, triggerID, ref, chan
 	run, err := e.newRun(ctx, info, match, EventManual, id, headCommit, treeID, envelope, 0, actor, triggeredBy, triggeredByKind, validatedInputs)
 	if err != nil {
 		return nil, err
+	}
+	if match.Automation.Concurrency == ConcurrencyCollapseQueued {
+		e.collapseQueued(ctx, account, match.ID, match.Automation.ConcurrencyGroup)
 	}
 	created, err := e.stores.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{run})
 	if err != nil {

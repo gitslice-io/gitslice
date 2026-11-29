@@ -68,6 +68,9 @@ type AutomationRun struct {
 	StepID      string
 	// Outputs stores named key/value outputs emitted by this run.
 	Outputs map[string]string
+	// RunsOn names the self-hosted runner label when a bash run executes on
+	// an account runner daemon instead of a Cloudflare Container.
+	RunsOn string
 	// Spec is the trigger as resolved (JSON), Payload the event envelope
 	// (JSON), State what the script kept between calls (JSON or nil).
 	Spec    []byte
@@ -116,6 +119,33 @@ type AutomationRunLog struct {
 	Stream    string
 	Chunk     string
 	CreatedAt time.Time
+}
+
+// AutomationArtifact is metadata for a binary artifact stored in the server's
+// object store and scoped to an automation run (or its pipeline root run).
+type AutomationArtifact struct {
+	ID        string
+	Account   string
+	RunID     string
+	RootRunID string
+	Folder    string
+	Name      string
+	SHA256    string
+	SizeBytes int64
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+// AutomationCache is metadata for a persistent build cache archive stored in
+// the server's object store, scoped to an account and folder.
+type AutomationCache struct {
+	Account   string
+	Folder    string
+	Key       string
+	SHA256    string
+	SizeBytes int64
+	UpdatedAt time.Time
+	ExpiresAt time.Time
 }
 
 // AutomationStore keeps trigger runs and their logs.
@@ -168,8 +198,23 @@ type AutomationStore interface {
 	// HasAutomationFiles reports whether any .gitslice/automations.yaml exists at
 	// the head of any ref.
 	HasAutomationFiles(ctx context.Context) (bool, error)
-	// PruneAutomationRuns deletes finished runs older than before.
+	// PruneAutomationRuns deletes finished runs older than before and expired
+	// artifacts/caches.
 	PruneAutomationRuns(ctx context.Context, before time.Time) error
+	// PutAutomationArtifact upserts metadata for a run artifact.
+	PutAutomationArtifact(ctx context.Context, artifact AutomationArtifact) (*AutomationArtifact, error)
+	// GetAutomationArtifact returns a non-expired artifact for (rootRunID, name).
+	GetAutomationArtifact(ctx context.Context, rootRunID, name string) (*AutomationArtifact, error)
+	// ListAutomationArtifacts lists non-expired artifacts for rootRunID.
+	ListAutomationArtifacts(ctx context.Context, rootRunID string) ([]AutomationArtifact, error)
+	// PutAutomationCache upserts metadata for a folder-scoped build cache entry.
+	PutAutomationCache(ctx context.Context, cache AutomationCache) error
+	// LookupAutomationCache looks up an exact cache key first, then the newest
+	// non-expired prefix match in restoreKeys order.
+	LookupAutomationCache(ctx context.Context, account, folder, key string, restoreKeys []string) (*AutomationCache, bool, error)
+	// ListQueuedRunnerRuns returns queued runs targeting a self-hosted runner
+	// label in account, oldest first.
+	ListQueuedRunnerRuns(ctx context.Context, account, runsOn string, limit int) ([]AutomationRun, error)
 }
 
 // CheckAnnotation points a check's finding at lines of a file.

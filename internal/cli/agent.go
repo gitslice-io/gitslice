@@ -22,6 +22,7 @@ type agentStartOptions struct {
 	Name        string
 	Runtime     string
 	RuntimeSet  bool
+	Automation  bool
 	CI          bool
 	Slices      []string
 	IdleTimeout time.Duration
@@ -82,7 +83,7 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a local agent daemon",
-		Args:  noArgs("gs agent start [--name NAME] [--runtime codex] [--slice account/slice]... [--ci]"),
+		Args:  noArgs("gs agent start [--name NAME] [--runtime codex] [--slice account/slice]... [--automation]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.RuntimeSet = cmd.Flags().Changed("runtime")
 			start.DetachSet = cmd.Flags().Changed("detach-after")
@@ -94,8 +95,9 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	startCmd.Flags().StringArrayVar(&start.Slices, "slice", nil, "limit agent conversations to a slice (<account>/<slice>); repeatable")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much conversation inactivity (0 = never)")
 	startCmd.Flags().BoolVar(&start.Lazy, "lazy", start.Lazy, "mount each conversation's workspace lazily (gs mount) instead of checking it out; falls back to a checkout without FUSE")
-	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "checks-only daemons (--ci): detach from the server after this long with nothing to run, and poll for queued checks (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
-	startCmd.Flags().BoolVar(&start.CI, "ci", false, "run checks only: no agent runtime, any directory")
+	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "automation agents (--automation): detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
+	startCmd.Flags().BoolVar(&start.Automation, "automation", false, "run as an automation agent (checks and automation jobs): no interactive runtime, any directory")
+	startCmd.Flags().BoolVar(&start.CI, "ci", false, "deprecated alias for --automation")
 	_ = startCmd.Flags().MarkHidden("idle-timeout")
 	_ = startCmd.Flags().MarkHidden("lazy")
 
@@ -170,25 +172,26 @@ You can rename the daemons you started and those of agents you own.`,
 	}
 	renameCmd.Flags().BoolVar(&renameClear, "clear", false, "drop the name, showing the registered one again")
 
-	agentCmd.AddCommand(r.agentCreateCommand(opts), startCmd, statusCmd, stopCmd, renameCmd, exposeCmd, unexposeCmd, r.agentDoctorCommand(opts), r.agentInstallCommand(opts), r.agentUninstallCommand(opts))
+	agentCmd.AddCommand(r.agentCreateCommand(opts), startCmd, statusCmd, stopCmd, renameCmd, exposeCmd, unexposeCmd, r.agentDoctorCommand(opts), r.agentInstallCommand(opts), r.agentUninstallCommand(opts), r.agentRunnerCommand(opts))
 	return agentCmd
 }
 
 func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agentStartOptions) error {
-	if in.CI && in.Lazy {
-		return userError("invalid_args", "--ci cannot be used with --lazy", "Run checks-only daemons without --lazy.")
+	automationMode := in.Automation || in.CI
+	if automationMode && in.Lazy {
+		return userError("invalid_args", "--automation cannot be used with --lazy", "Run automation agents without --lazy.")
 	}
-	if in.CI && in.RuntimeSet {
-		return userError("invalid_args", "--ci cannot be used with --runtime", "Checks-only daemons always register runtime ci.")
+	if automationMode && in.RuntimeSet {
+		return userError("invalid_args", "--automation cannot be used with --runtime", "Automation agents always register runtime automation.")
 	}
-	if in.CI && len(in.Slices) > 0 {
-		return userError("invalid_args", "--ci cannot be used with --slice", "Checks-only daemons select slices via gs agent expose / gs slice set-ci-daemon.")
+	if automationMode && len(in.Slices) > 0 {
+		return userError("invalid_args", "--automation cannot be used with --slice", "Automation agents select work via gs agent expose / gs slice set-ci-daemon or runs_on.")
 	}
 	allowedSlices, err := normalizeDaemonAllowedSlices(in.Slices)
 	if err != nil {
 		return err
 	}
-	if in.CI {
+	if automationMode {
 		checks := r.agentDoctorChecks(ctx, true)
 		if !opts.Quiet {
 			for _, check := range checks {
@@ -211,15 +214,18 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	if err != nil {
 		return err
 	}
-	if !in.CI {
+	if !automationMode {
 		if err := r.requireAgentWorkspaceDir(); err != nil {
 			return err
 		}
 	}
 
-	runtimeName := agentd.CIRuntimeName
+	runtimeName := agentd.AutomationRuntimeName
+	if !in.Automation && in.CI {
+		runtimeName = agentd.CIRuntimeName
+	}
 	var runtime agentd.Runtime
-	if !in.CI {
+	if !automationMode {
 		runtimeName = strings.TrimSpace(in.Runtime)
 		if runtimeName == "" {
 			runtimeName = agentd.DefaultRuntimeName
@@ -235,7 +241,7 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 		root = abs
 	}
 
-	detachAfter, err := agentd.DetachAfterFor(in.CI, in.DetachSet, in.DetachAfter)
+	detachAfter, err := agentd.DetachAfterFor(automationMode, in.DetachSet, in.DetachAfter)
 	if err != nil {
 		return err
 	}
@@ -251,7 +257,7 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	daemon.AllowedSlices = allowedSlices
 	daemon.DetachAfter = detachAfter
 	daemon.Quiet = opts.Quiet
-	return daemon.Run(signalCtx, runtimeName, idleTimeout, in.CI)
+	return daemon.Run(signalCtx, runtimeName, idleTimeout, automationMode)
 }
 
 func (r Runner) agentHost(cfg UserConfig, opts commandOptions) agentd.HostCallbacks {
@@ -367,16 +373,18 @@ func normalizeDaemonAllowedSlices(values []string) ([]string, error) {
 }
 
 func (r Runner) agentDoctorCommand(opts *commandOptions) *cobra.Command {
+	automation := false
 	ci := false
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check whether this machine can run an agent daemon",
-		Args:  noArgs("gs agent doctor [--ci] [--json]"),
+		Args:  noArgs("gs agent doctor [--automation] [--json]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return r.runAgentDoctor(cmd.Context(), *opts, ci)
+			return r.runAgentDoctor(cmd.Context(), *opts, automation || ci)
 		},
 	}
-	cmd.Flags().BoolVar(&ci, "ci", false, "check a checks-only CI daemon")
+	cmd.Flags().BoolVar(&automation, "automation", false, "check an automation agent daemon")
+	cmd.Flags().BoolVar(&ci, "ci", false, "deprecated alias for --automation")
 	return cmd
 }
 
@@ -410,12 +418,13 @@ func (r Runner) agentInstallCommand(opts *commandOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install an agent daemon as a user service",
-		Args:  noArgs("gs agent install [--ci] [--name NAME] [--slice account/slice]... [--print]"),
+		Args:  noArgs("gs agent install [--automation] [--name NAME] [--slice account/slice]... [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return r.runAgentInstall(cmd.Context(), *opts, in)
 		},
 	}
-	cmd.Flags().BoolVar(&in.CI, "ci", false, "install a checks-only daemon")
+	cmd.Flags().BoolVar(&in.Automation, "automation", false, "install an automation agent daemon")
+	cmd.Flags().BoolVar(&in.CI, "ci", false, "deprecated alias for --automation")
 	cmd.Flags().StringVar(&in.Name, "name", "", "daemon name (defaults to this machine name)")
 	cmd.Flags().StringArrayVar(&in.Slices, "slice", nil, "limit agent conversations to a slice (<account>/<slice>); repeatable")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
@@ -438,14 +447,15 @@ func (r Runner) agentUninstallCommand(opts *commandOptions) *cobra.Command {
 }
 
 func (r Runner) runAgentInstall(ctx context.Context, opts commandOptions, in agentd.InstallOptions) error {
-	if in.CI && len(in.Slices) > 0 {
-		return userError("invalid_args", "--ci cannot be used with --slice", "Checks-only daemons select slices via gs agent expose / gs slice set-ci-daemon.")
+	automationMode := in.Automation || in.CI
+	if automationMode && len(in.Slices) > 0 {
+		return userError("invalid_args", "--automation cannot be used with --slice", "Automation agents select work via gs agent expose / gs slice set-ci-daemon or runs_on.")
 	}
 	allowedSlices, err := normalizeDaemonAllowedSlices(in.Slices)
 	if err != nil {
 		return err
 	}
-	workingDir, err := r.agentServiceWorkingDir(in.CI)
+	workingDir, err := r.agentServiceWorkingDir(automationMode)
 	if err != nil {
 		return err
 	}

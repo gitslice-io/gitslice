@@ -172,12 +172,14 @@ func postFinish(ctx context.Context, client *http.Client, bridge, outcome string
 		"exit_code": exitCode,
 		"error":     errText,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, bridge+"/finish", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := doWithRetry(ctx, client, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, bridge+"/finish", bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return err
 	}
@@ -194,12 +196,14 @@ func postFinish(ctx context.Context, client *http.Client, bridge, outcome string
 // scripts never need raw access to runToken.
 func runHelperCLI(args []string, stdout, stderr io.Writer) error {
 	if len(args) < 2 {
-		return errors.New("usage: gs-auto <check|state|set-output|set-details-url> ...")
+		return errors.New("usage: gs-auto <artifact|check|state|set-output|set-details-url> ...")
 	}
 	bridge := bridgeURL()
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 60 * time.Second}
 
 	switch args[0] {
+	case "artifact":
+		return runArtifactCLI(client, bridge, args[1:], stdout, stderr)
 	case "set-output":
 		if len(args) < 3 {
 			return errors.New("usage: gs-auto set-output <key> <value>")
@@ -275,12 +279,14 @@ func runHelperCLI(args []string, stdout, stderr io.Writer) error {
 
 func callBridgeJSON(client *http.Client, url string, payload any, stdout io.Writer) error {
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := doWithRetry(context.Background(), client, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return err
 	}

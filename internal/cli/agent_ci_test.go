@@ -19,11 +19,34 @@ func TestAgentStartCIFlagsAreExclusive(t *testing.T) {
 	for _, args := range [][]string{
 		{"agent", "start", "--ci", "--lazy"},
 		{"agent", "start", "--ci", "--runtime", "codex"},
+		{"agent", "start", "--automation", "--lazy"},
+		{"agent", "start", "--automation", "--runtime", "codex"},
 	} {
 		err := (Runner{Home: t.TempDir(), Dir: t.TempDir()}).Run(context.Background(), args)
 		if !isUserErrorCode(err, "invalid_args") {
 			t.Fatalf("%v: error = %v, want invalid_args", args, err)
 		}
+	}
+}
+
+func TestAgentInstallAutomationRendersAutomationFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "config")
+	p := &agentd.ServiceProbes{
+		OSName:       "linux",
+		Executable:   func() (string, error) { return "/opt/gs", nil },
+		EvalSymlinks: func(path string) (string, error) { return path, nil },
+		LookPath:     func(string) (string, error) { return "", os.ErrNotExist },
+		Environ:      func() []string { return []string{"PATH=/tools"} },
+		Command:      func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
+	}
+	var stdout bytes.Buffer
+	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, AgentService: p}
+	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "deploy-vm", Automation: true, Print: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), `ExecStart="/opt/gs" agent start --name "deploy-vm" --automation`) {
+		t.Fatalf("automation unit =\n%s", stdout.String())
 	}
 }
 

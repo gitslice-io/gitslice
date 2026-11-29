@@ -54,10 +54,14 @@ func (e *Engine) ParseRunToken(token string) (string, error) {
 
 // CallbackURL is where outside systems call a run back.
 func (e *Engine) CallbackURL(runID string) string {
-	if e.opts.DispatchURL == "" {
-		return ""
+	sig := e.CallbackSignature(runID)
+	if e.opts.DispatchURL != "" {
+		return e.opts.DispatchURL + "/cb/" + runID + "/" + sig
 	}
-	return e.opts.DispatchURL + "/cb/" + runID + "/" + e.CallbackSignature(runID)
+	if base := strings.TrimRight(e.opts.CallbackBaseURL, "/"); base != "" {
+		return base + "/automation-callback/" + runID + "/" + sig
+	}
+	return ""
 }
 
 // CallbackSignature signs a run id for its callback URL.

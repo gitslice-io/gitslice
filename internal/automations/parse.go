@@ -52,8 +52,13 @@ const (
 const (
 	ConcurrencyCancelSuperseded = "cancel-superseded"
 	ConcurrencySerial           = "serial"
+	ConcurrencyCollapseQueued   = "collapse-queued"
 	ConcurrencyParallel         = "parallel"
 )
+
+func isSerializedConcurrency(mode string) bool {
+	return mode == ConcurrencySerial || mode == ConcurrencyCollapseQueued
+}
 
 // Actions.
 const (
@@ -177,6 +182,9 @@ type HTTPAction struct {
 	Headers map[string]string `json:"headers,omitempty"`
 	// Sign names a secret that keys X-Gitslice-Signature-256.
 	Sign string `json:"sign,omitempty"`
+	// WaitForCallback injects callback_url into the signed POST and keeps the
+	// run waiting until the external endpoint posts a terminal outcome callback.
+	WaitForCallback bool `json:"wait_for_callback,omitempty"`
 }
 
 // ParseError is an automations file that cannot be used.
@@ -265,9 +273,10 @@ type rawStep struct {
 }
 
 type rawHTTP struct {
-	URL     string            `yaml:"url"`
-	Headers map[string]string `yaml:"headers"`
-	Sign    string            `yaml:"sign"`
+	URL             string            `yaml:"url"`
+	Headers         map[string]string `yaml:"headers"`
+	Sign            string            `yaml:"sign"`
+	WaitForCallback bool              `yaml:"wait_for_callback"`
 }
 
 var (
@@ -407,19 +416,21 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 				t.Concurrency = ConcurrencyCancelSuperseded
 			}
 		}
-	case ConcurrencyCancelSuperseded, ConcurrencySerial, ConcurrencyParallel:
+	case ConcurrencyCancelSuperseded, ConcurrencySerial, ConcurrencyCollapseQueued, ConcurrencyParallel:
 		t.Concurrency = raw.Concurrency
 	default:
-		return t, fmt.Errorf("concurrency %q (use cancel-superseded, serial or parallel)", raw.Concurrency)
+		return t, fmt.Errorf("concurrency %q (use cancel-superseded, serial, collapse-queued or parallel)", raw.Concurrency)
 	}
 	if group := strings.TrimSpace(raw.ConcurrencyGroup); group != "" {
 		if !groupNamePattern.MatchString(group) {
 			return t, fmt.Errorf("concurrency_group %q: use letters, digits, ., _ and -, at most 64", group)
 		}
-		if raw.Concurrency != "" && raw.Concurrency != ConcurrencySerial {
-			return t, fmt.Errorf("concurrency_group runs one at a time: drop concurrency or set it to serial")
+		if raw.Concurrency != "" && !isSerializedConcurrency(raw.Concurrency) {
+			return t, fmt.Errorf("concurrency_group runs one at a time: drop concurrency or set it to serial or collapse-queued")
 		}
-		t.Concurrency = ConcurrencySerial
+		if raw.Concurrency == "" {
+			t.Concurrency = ConcurrencySerial
+		}
 		t.ConcurrencyGroup = group
 	}
 	if raw.Action == nil {
@@ -514,18 +525,23 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 	default:
 		return t, fmt.Errorf("action needs http, worker, check, bash, uses or steps")
 	}
-	if t.ConcurrencyGroup != "" && t.Action.Kind != ActionWorker && t.Action.Kind != ActionBash && t.Action.Kind != ActionUses && t.Action.Kind != ActionSteps {
-		return t, fmt.Errorf("concurrency_group applies to worker, bash, uses and steps actions")
+	httpAllowsGroup := t.Action.Kind == ActionHTTP && t.Action.HTTP != nil && t.Action.HTTP.WaitForCallback
+	if t.ConcurrencyGroup != "" && t.Action.Kind != ActionWorker && t.Action.Kind != ActionBash && t.Action.Kind != ActionUses && t.Action.Kind != ActionSteps && !httpAllowsGroup {
+		return t, fmt.Errorf("concurrency_group applies to worker, bash, uses, steps, and wait_for_callback http actions")
 	}
 	if t.Action.Kind == ActionBash {
 		t.Timeout = DefaultBashTimeout
+		maxTimeout := MaxBashTimeout
+		if t.Action.Bash.HasRunsOn() {
+			maxTimeout = MaxRunnerBashTimeout
+		}
 		if raw.Timeout != "" {
 			timeout, err := parseDuration(raw.Timeout)
 			if err != nil {
 				return t, fmt.Errorf("timeout: %v", err)
 			}
-			if timeout <= 0 || timeout > MaxBashTimeout {
-				return t, fmt.Errorf("bash timeout must be between 1s and %s", MaxBashTimeout)
+			if timeout <= 0 || timeout > maxTimeout {
+				return t, fmt.Errorf("bash timeout must be between 1s and %s", maxTimeout)
 			}
 			t.Timeout = timeout
 			t.TimeoutExplicit = true
@@ -592,7 +608,7 @@ func parseHTTP(raw rawHTTP, secrets []string) (*HTTPAction, error) {
 	if sign != "" && !contains(secrets, sign) {
 		return nil, fmt.Errorf("http.sign uses secret %s: list it in secrets", sign)
 	}
-	return &HTTPAction{URL: url, Headers: headers, Sign: sign}, nil
+	return &HTTPAction{URL: url, Headers: headers, Sign: sign, WaitForCallback: raw.WaitForCallback}, nil
 }
 
 // cleanScriptPath checks a worker path: a .js or .mjs module inside the

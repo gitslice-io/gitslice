@@ -27,7 +27,8 @@ const triggerRunColumns = `trigger_runs.id, accounts.slug, trigger_runs.trigger_
 	trigger_runs.started_at, trigger_runs.finished_at, trigger_runs.updated_at,
 	trigger_runs.concurrency_group, trigger_runs.details_url,
 	trigger_runs.template_id, trigger_runs.template_commit_id,
-	trigger_runs.parent_run_id, trigger_runs.step_index, trigger_runs.step_id, trigger_runs.outputs`
+	trigger_runs.parent_run_id, trigger_runs.step_index, trigger_runs.step_id, trigger_runs.outputs,
+	trigger_runs.runs_on`
 
 const triggerRunFrom = ` from trigger_runs join accounts on accounts.id = trigger_runs.account_id `
 
@@ -44,7 +45,8 @@ func scanTriggerRun(row scanner) (*storage.AutomationRun, error) {
 		&started, &finished, &run.UpdatedAt,
 		&run.ConcurrencyGroup, &run.DetailsURL,
 		&run.TemplateID, &run.TemplateCommitID,
-		&run.ParentRunID, &run.StepIndex, &run.StepID, &outputsRaw); err != nil {
+		&run.ParentRunID, &run.StepIndex, &run.StepID, &outputsRaw,
+		&run.RunsOn); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, storage.ErrNotFound
 		}
@@ -110,15 +112,15 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 		res, err := tx.ExecContext(ctx, `
 			insert into trigger_runs(id, account_id, trigger_id, folder, action, event_id, event_kind, triggered_by, triggered_by_kind,
 				changeset_id, patchset_id, commit_id, target_ref, definition_commit_id, spec, payload, state, status, max_attempts, error, finished_at,
-				concurrency_group, details_url, template_id, template_commit_id, parent_run_id, step_index, step_id, outputs)
+				concurrency_group, details_url, template_id, template_commit_id, parent_run_id, step_index, step_id, outputs, runs_on)
 			select $1, accounts.id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
 				case when $18 in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out') then now() end,
-				$21, $22, $23, $24, $25, $26, $27, $28
+				$21, $22, $23, $24, $25, $26, $27, $28, $29
 			from accounts where accounts.slug = $2
 			on conflict (account_id, trigger_id, event_id) do nothing
 		`, id, run.Account, run.AutomationID, run.Folder, run.Action, run.EventID, run.EventKind, run.TriggeredBy, run.TriggeredByKind,
 			run.ChangesetID, run.PatchsetID, run.CommitID, run.TargetRef, run.DefinitionCommitID, jsonOrEmpty(run.Spec), jsonOrEmpty(run.Payload), state, status, maxAttempts, run.Error,
-			run.ConcurrencyGroup, run.DetailsURL, run.TemplateID, run.TemplateCommitID, run.ParentRunID, run.StepIndex, run.StepID, jsonOrEmpty(outputsJSON))
+			run.ConcurrencyGroup, run.DetailsURL, run.TemplateID, run.TemplateCommitID, run.ParentRunID, run.StepIndex, run.StepID, jsonOrEmpty(outputsJSON), run.RunsOn)
 		if err != nil {
 			return nil, err
 		}
@@ -244,7 +246,7 @@ func (s *AutomationStore) ClaimDueAutomationRuns(ctx context.Context, limit int,
 	return s.queryRuns(ctx, s.db, `
 		with due as (
 			select id from trigger_runs
-			where status = 'queued' and next_attempt_at <= now()
+			where status = 'queued' and runs_on = '' and next_attempt_at <= now()
 			order by next_attempt_at, created_at
 			limit $1
 			for update skip locked
@@ -426,10 +428,16 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 }
 
 func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.Time) error {
-	_, err := s.db.ExecContext(ctx, `
+	if _, err := s.db.ExecContext(ctx, `
 		delete from trigger_runs
 		where status in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out') and finished_at < $1
-	`, before)
+	`, before); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `delete from automation_artifacts where expires_at < now()`); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `delete from automation_caches where expires_at < now()`)
 	return err
 }
 
