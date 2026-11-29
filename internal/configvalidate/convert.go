@@ -4,15 +4,15 @@ import (
 	"maps"
 	"sort"
 
-	"gitslice.io/gitslice/internal/automations"
+	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/owners"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 )
 
-// AutomationsToProto converts a parsed automations.File to its canonical protobuf representation.
-func AutomationsToProto(f *automations.File) *configv1.AutomationsFile {
+// AutomationsToProto converts a parsed automationspec.File to its canonical protobuf representation.
+func AutomationsToProto(f *automationspec.File) *configv1.AutomationsFile {
 	if f == nil {
 		return nil
 	}
@@ -28,7 +28,7 @@ func AutomationsToProto(f *automations.File) *configv1.AutomationsFile {
 	return out
 }
 
-func automationToProto(a automations.Automation) *configv1.Automation {
+func automationToProto(a automationspec.Automation) *configv1.Automation {
 	out := &configv1.Automation{
 		Description:      a.Description,
 		On:               cloneStrings(a.On),
@@ -53,7 +53,7 @@ func automationToProto(a automations.Automation) *configv1.Automation {
 	return out
 }
 
-func inputsToProto(inputs map[string]automations.InputSpec) map[string]*configv1.InputSpec {
+func inputsToProto(inputs map[string]automationspec.InputSpec) map[string]*configv1.InputSpec {
 	if len(inputs) == 0 {
 		return nil
 	}
@@ -72,7 +72,7 @@ func inputsToProto(inputs map[string]automations.InputSpec) map[string]*configv1
 	return out
 }
 
-func manualPolicyToProto(m *automations.ManualPolicy) *configv1.ManualPolicy {
+func manualPolicyToProto(m *automationspec.ManualPolicy) *configv1.ManualPolicy {
 	if m == nil {
 		return nil
 	}
@@ -102,7 +102,7 @@ func secretBindingsToProto(bindings map[string]string) []*configv1.SecretBinding
 	return out
 }
 
-func actionToProto(act automations.Action) *configv1.Action {
+func actionToProto(act automationspec.Action) *configv1.Action {
 	out := &configv1.Action{
 		Kind:   act.Kind,
 		Worker: act.Worker,
@@ -134,7 +134,7 @@ func actionToProto(act automations.Action) *configv1.Action {
 	return out
 }
 
-func bashActionToProto(b *automations.BashAction) *configv1.BashAction {
+func bashActionToProto(b *automationspec.BashAction) *configv1.BashAction {
 	if b == nil {
 		return nil
 	}
@@ -162,7 +162,7 @@ func bashActionToProto(b *automations.BashAction) *configv1.BashAction {
 	return out
 }
 
-func stepToProto(s automations.StepSpec) *configv1.Step {
+func stepToProto(s automationspec.StepSpec) *configv1.Step {
 	return &configv1.Step{
 		Id:              s.ID,
 		Name:            s.Name,

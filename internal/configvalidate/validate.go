@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gitslice.io/gitslice/internal/automations"
+	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/owners"
@@ -132,7 +132,7 @@ func ValidateFiles(files []*configv1.ConfigFileInput, opts Options) *configv1.Va
 
 	type folderBundle struct {
 		autoResult   *configv1.FileValidationResult
-		autoFile     *automations.File
+		autoFile     *automationspec.File
 		checksPath   string
 		checksFile   *checks.File
 		checksParsed bool
@@ -246,7 +246,7 @@ type missingCheckRef struct {
 	stepID    string
 }
 
-func collectMissingCheckRefs(act automations.Action, knownChecks map[string]bool) []missingCheckRef {
+func collectMissingCheckRefs(act automationspec.Action, knownChecks map[string]bool) []missingCheckRef {
 	var missing []missingCheckRef
 	seen := make(map[string]bool)
 	record := func(checkName, stepID string) {
@@ -267,7 +267,7 @@ func collectMissingCheckRefs(act automations.Action, knownChecks map[string]bool
 	return missing
 }
 
-func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts Options) (*configv1.FileValidationResult, *automations.File, *checks.File) {
+func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts Options) (*configv1.FileValidationResult, *automationspec.File, *checks.File) {
 	sev := effectiveSeverity(opts.Severity)
 	if kind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 		if detected, ok := KindFromPath(p); ok {
@@ -299,7 +299,7 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 
 	switch kind {
 	case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
-		parsed, problems, err := automations.ParsePartial(data)
+		parsed, problems, err := automationspec.ParsePartial(data)
 		if err != nil {
 			addIssue("", err.Error())
 			return res, nil, nil

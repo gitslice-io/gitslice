@@ -192,6 +192,7 @@ func (r Runner) rootCommand() *cobra.Command {
 	addGroup(groupUtility,
 		configcmd.NewCommand(app, opts),
 		r.aliasCommand(opts),
+		r.validateCommand(opts),
 		r.doctorCommand(opts),
 		r.schemaCommand(opts),
 		r.rpcCommand(opts),

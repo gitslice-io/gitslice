@@ -1,4 +1,4 @@
-package automations
+package automationspec
 
 import (
 	"fmt"
@@ -11,7 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"gitslice.io/gitslice/internal/storage"
+	"gitslice.io/gitslice/internal/model"
 )
 
 // Input types for manual automations.
@@ -167,11 +167,11 @@ func ParseRunsOnTarget(raw string) (kind, canonical string, err error) {
 		return "", "", fmt.Errorf("runs_on target must not be empty")
 	}
 	if strings.HasPrefix(s, "@") {
-		acct, name, perr := storage.ParseGroupRefStrict(s)
+		acct, name, perr := model.ParseGroupRefStrict(s)
 		if perr != nil {
 			return "", "", fmt.Errorf("runs_on group %q: %w", raw, perr)
 		}
-		return RunsOnKindGroup, storage.FormatGroupHandle(acct, name), nil
+		return RunsOnKindGroup, model.FormatGroupHandle(acct, name), nil
 	}
 	lower := strings.ToLower(s)
 	if agentIDPattern.MatchString(lower) {

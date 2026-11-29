@@ -87,11 +87,19 @@ func newPrincipalConnectHandler(resolve principalResolver, handlers *service.Han
 	}))
 	// Pre-flight .gitslice/automations.yaml validation against the live server schema.
 	mount("/automation-validate", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers.Automation == nil {
+		if handlers == nil || handlers.Automation == nil {
 			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
 			return
 		}
 		handlers.Automation.ServeValidateHTTP(w, r)
+	}))
+	// Unified .gitslice/{automations,checks,owners,merge}.yaml validation against the live server schema.
+	mount("/config/validate", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.Automation == nil {
+			http.Error(w, "config validation is not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.Automation.ServeConfigValidateHTTP(w, r)
 	}))
 	// Hosted Streamable HTTP MCP endpoint (design/40_agent_onboarding.md).
 	mount("/mcp", mcpserver.NewHostedHTTPHandler(hostedMCPDeps(handlers, webBaseURL)))

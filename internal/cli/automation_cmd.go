@@ -151,6 +151,7 @@ Before an automation lands, try it in one of two ways:
 	inspectCmd.Flags().StringVar(&inspectAccount, "account", "", "caller account for unpinned same-account lookup")
 
 	var validateOffline, validateStrictServer bool
+	var validateSeverity string
 	validateCmd := &cobra.Command{
 		Use:     "validate [path...]",
 		Aliases: []string{"lint"},
@@ -160,11 +161,12 @@ Before an automation lands, try it in one of two ways:
 			"currently connected Gitslice server.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runAutomationValidate(cmd.Context(), *opts, args, validateOffline, validateStrictServer)
+			return r.runAutomationValidate(cmd.Context(), *opts, args, validateOffline, validateStrictServer, validateSeverity)
 		},
 	}
 	validateCmd.Flags().BoolVar(&validateOffline, "offline", false, "validate locally only without checking the connected server")
 	validateCmd.Flags().BoolVar(&validateStrictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
+	validateCmd.Flags().StringVar(&validateSeverity, "severity", "error", "issue severity: error (exit non-zero) or warn (advisory, exit 0)")
 	withSchemaOutput[automationValidateOutput](validateCmd)
 
 	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, runCmd, rerunCmd, cancelCmd, inspectCmd, validateCmd)
