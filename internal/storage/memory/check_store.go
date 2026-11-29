@@ -80,6 +80,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 		}
 		if s.b.checkRunSupersededBy[existing.Id] == "" {
 			s.b.checkRunSupersededBy[existing.Id] = id
+			delete(s.b.checkRunClaims, existing.Id)
 		}
 	}
 	return cloneCheckRun(run), nil
@@ -309,6 +310,9 @@ func (s *CheckStore) SetCheckRunDetails(ctx context.Context, runID string, detai
 	run := s.b.checkRuns[strings.TrimSpace(runID)]
 	if run == nil {
 		return nil, storage.ErrNotFound
+	}
+	if model.IsTerminalCheckRunStatus(run.Status) {
+		return nil, storage.ErrConflict
 	}
 	data, err := storage.MarshalCheckAnnotations(details.Annotations)
 	if err != nil {

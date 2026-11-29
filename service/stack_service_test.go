@@ -98,7 +98,14 @@ func TestStackedChangesetsUseParentPreviewInMemoryStorage(t *testing.T) {
 	if childPatchset.BaseKind != "patchset" || childPatchset.BaseTreeId != rootPatchset.ResultTreeId {
 		t.Fatalf("child patchset parent metadata = %#v", childPatchset)
 	}
-	if len(childPatchset.PathBases) != 1 || !childPatchset.PathBases[0].Exists || childPatchset.PathBases[0].ContentHash != rootBlob.ContentHash {
+	var fileBase *corev1.PathBase
+	for _, base := range childPatchset.PathBases {
+		if base.GetPath() == "/acme/payment/stack_memory.go" {
+			fileBase = base
+			break
+		}
+	}
+	if fileBase == nil || !fileBase.Exists || fileBase.ContentHash != rootBlob.ContentHash {
 		t.Fatalf("child path base did not come from parent preview: %#v", childPatchset.PathBases)
 	}
 	diff, err := handlers.Changeset.DiffChangeset(ctx, &corev1.DiffChangesetRequest{ChangesetId: child.Id})

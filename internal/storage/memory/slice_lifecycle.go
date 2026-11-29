@@ -50,6 +50,12 @@ func (s *SliceStore) Rename(ctx context.Context, sliceID, newName string) (*core
 			stack.AuthoringSlice = cloneSliceRef(next)
 		}
 	}
+	for id, intent := range s.b.pathIntents {
+		if intent.SliceID == sliceID {
+			intent.Slice = next.Slice
+			s.b.pathIntents[id] = intent
+		}
+	}
 	return cloneSlice(slice), nil
 }
 

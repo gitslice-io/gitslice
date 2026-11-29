@@ -136,6 +136,19 @@ func PathHeadFromTreeEntry(entry TreeEntry) PathHead {
 // ValidateAcceptedPathBase verifies that a patchset's recorded PathBase still
 // matches the target ref's current PathHead.
 func ValidateAcceptedPathBase(head PathHead, base *corev1.PathBase) error {
+	isFile := head.Exists && (head.BlobID != "" || head.ContentHash != "" || head.Mode != 0)
+	switch base.GetCheck() {
+	case "ancestor_not_file":
+		if isFile {
+			return ErrConflict
+		}
+		return nil
+	case "ancestor_dir_exists":
+		if !head.Exists || isFile {
+			return ErrConflict
+		}
+		return nil
+	}
 	if !head.Exists {
 		if base.GetExists() || base.GetEntryFingerprint() != MissingEntryFingerprint() {
 			return ErrConflict

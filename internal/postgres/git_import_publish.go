@@ -227,6 +227,22 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 		storage.RecordRefCASFailure()
 		return nil, ErrConflict
 	}
+	var provisionalExact, provisionalPrefixes []string
+	for _, m := range pathHeadMutations {
+		if m.DeletePath != "" {
+			provisionalPrefixes = append(provisionalPrefixes, m.DeletePath)
+		}
+		for _, h := range m.Heads {
+			provisionalExact = append(provisionalExact, h.Path)
+		}
+	}
+	hasProvisional, err := hasConflictingProvisionalPathHeadsTx(ctx, tx, provisionalExact, provisionalPrefixes)
+	if err != nil {
+		return nil, err
+	}
+	if hasProvisional {
+		return nil, ErrConflict
+	}
 	if err := insertPublishedCommitsTx(ctx, tx, commitInserts); err != nil {
 		return nil, err
 	}

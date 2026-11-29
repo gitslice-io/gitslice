@@ -3,13 +3,16 @@ package cli
 import (
 	"context"
 	"fmt"
-	"google.golang.org/protobuf/proto"
+	"sort"
 	"strings"
 
+	"gitslice.io/gitslice/internal/clientcache"
 	"gitslice.io/gitslice/internal/model"
+	"gitslice.io/gitslice/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 type workspaceSyncOutput struct {
@@ -95,6 +98,8 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 
 	localDirtyPaths := changedPathsFromSnapshot(base, current)
 	advisoryDirtyPaths := append([]string(nil), localDirtyPaths...)
+	planBase := base
+	landedStack := false
 	var activeStack *corev1.ChangesetStack
 	var landedChangesetID, landedStackID string
 	if state.ActiveStackID != "" {
@@ -129,15 +134,34 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 				"Run gs modify before syncing dependencies.",
 			)
 		}
-		current = workingFilesFromSnapshot(base)
-		localDirtyPaths = nil
 		if landed {
 			// The workspace's changesets are part of the head's history now:
-			// move to the head and forget the closed tree. Restacking it
-			// would only move the closed tree's base.
+			// reconcile what is actually materialized in the workspace
+			// (activeSnapshot) against the new head and forget the closed tree.
+			// Comparing against activeSnapshot ensures files added, modified,
+			// or deleted by the landed changeset are cleanly removed or
+			// restored if main subsequently reverted or modified them.
+			activeSnapshot.CommitID = oldBaseCommitID
+			planBase = activeSnapshot
+			landedCurrent := workingFilesFromSnapshot(activeSnapshot)
+			for p, wf := range landedCurrent {
+				if realWF, ok := current[p]; ok {
+					wf.AbsPath = realWF.AbsPath
+					if realWF.RelPath != "" {
+						wf.RelPath = realWF.RelPath
+					}
+					landedCurrent[p] = wf
+				}
+			}
+			current = landedCurrent
+			localDirtyPaths = nil
+			landedStack = true
 			landedChangesetID, landedStackID = state.CurrentChangesetID, state.ActiveStackID
 			activeStack = nil
 			state.ActiveStackID, state.CurrentChangesetID, state.CurrentPatchsetID = "", "", ""
+		} else {
+			current = workingFilesFromSnapshot(base)
+			localDirtyPaths = nil
 		}
 	}
 	changesetClient := corev1.NewChangesetServiceClient(conn)
@@ -160,31 +184,22 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 	if err != nil {
 		return err
 	}
-	plan := buildWorkspaceSyncPlan(oldBaseCommitID, newBaseCommitID, base, current, remoteFiles)
+	plan := buildWorkspaceSyncPlan(oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles)
 	blobClient := corev1.NewBlobServiceClient(conn)
 	sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
-	if err := prefetchSyncPlanBlobs(callCtx, repo, blobClient, sliceRef, cache, oldBaseCommitID, newBaseCommitID, base, remoteFiles, plan, driver.isLazy()); err != nil {
+	if err := prefetchSyncPlanBlobs(callCtx, repo, blobClient, sliceRef, cache, oldBaseCommitID, newBaseCommitID, planBase, remoteFiles, plan, driver.isLazy()); err != nil {
 		return err
 	}
-	if err := r.applyWorkspaceSyncMergeStrategy(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, mergeStrategy, base, current, remoteFiles, &plan); err != nil {
+	if err := r.applyWorkspaceSyncMergeStrategy(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, mergeStrategy, planBase, current, remoteFiles, &plan); err != nil {
 		return err
 	}
-	backupDir := ""
-	if uncommitted {
-		if len(plan.Conflicts) > 0 {
-			paths := workspaceConflictPaths(plan.Conflicts)
-			return userError(
-				"sync_needs_changeset",
-				fmt.Sprintf("the latest commit conflicts with %d of your uncommitted edits (%s); nothing was changed", len(paths), strings.Join(paths, ", ")),
-				"Run gs create --message <title> first, then run gs sync again: the conflicts are then recorded on the changeset.",
-			)
-		}
-		if backupDir, err = driver.backupUncommitted(localDirtyPaths); err != nil {
-			return err
-		}
-	}
-	if err := driver.applySyncPlan(ctx, callCtx, repo, cache, ws, oldBaseCommitID, newBaseCommitID, base, current, remoteFiles, plan, activeStack != nil); err != nil {
-		return err
+	if uncommitted && len(plan.Conflicts) > 0 {
+		paths := workspaceConflictPaths(plan.Conflicts)
+		return userError(
+			"sync_needs_changeset",
+			fmt.Sprintf("the latest commit conflicts with %d of your uncommitted edits (%s); nothing was changed", len(paths), strings.Join(paths, ", ")),
+			"Run gs create --message <title> first, then run gs sync again: the conflicts are then recorded on the changeset.",
+		)
 	}
 
 	remoteSnapshot := BaseSnapshot{CommitID: newBaseCommitID, Files: remoteBaseSnapshotFiles(remoteFiles)}
@@ -204,7 +219,6 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 		MergeStrategy:        mergeStrategy,
 		LandedChangesetID:    landedChangesetID,
 		LandedStackID:        landedStackID,
-		BackupDir:            backupDir,
 	}
 	if oldBaseCommitID == newBaseCommitID && len(plan.UpdatedPaths) == 0 && len(plan.Conflicts) == 0 {
 		output.Status = "up_to_date"
@@ -213,9 +227,16 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 		output.Status = "conflicts"
 	}
 
+	// Execute server-side changeset/stack sync RPCs before mutating the working
+	// tree or mountd base so an RPC failure leaves disk, mountd, and .gs/
+	// metadata consistently at oldBaseCommitID.
 	var conflictUpdate *WorkspaceConflictState
 	if activeChangeset != nil && (oldBaseCommitID != newBaseCommitID || len(plan.Conflicts) > 0) {
-		edits, _, err := r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, remoteSnapshot, true)
+		conflictRoot := ""
+		if !driver.isLazy() {
+			conflictRoot = root
+		}
+		edits, err := r.buildSyncChangesetEdits(callCtx, repo, blobClient, sliceRef, cache, conflictRoot, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, remoteSnapshot, plan)
 		if err != nil {
 			return err
 		}
@@ -303,10 +324,21 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 				return err
 			}
 		}
+	} else {
+		if uncommitted {
+			backupDir, err := driver.backupUncommitted(localDirtyPaths)
+			if err != nil {
+				return err
+			}
+			output.BackupDir = backupDir
+		}
+		if err := driver.applySyncPlan(ctx, callCtx, repo, cache, ws, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, activeStack != nil, landedStack); err != nil {
+			return err
+		}
 	}
 
 	// Commit .gs/{slice.json,base_snapshot.json,state.json,conflicts.json}
-	// atomically only after all sync RPCs and snapshot materializations succeed.
+	// atomically right after disk/mountd advances to newBaseCommitID.
 	state.BaseCommitID = newBaseCommitID
 	ws.BaseCommitID = newBaseCommitID
 	if err := metaStore.CommitBase(ws, state, remoteSnapshot, conflictUpdate); err != nil {
@@ -324,6 +356,128 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 		)
 	}
 	return r.writeWorkspaceSyncOutput(opts, oldBaseCommitID, newBaseCommitID, output)
+}
+
+// buildSyncChangesetEdits computes the post-sync changeset FileEdits against
+// remoteSnapshot from the sync plan in memory (caching merged/conflict outputs
+// and uploading required blobs) so UpdateChangeset can run before mutating the
+// working tree or mountd base.
+func (r Runner) buildSyncChangesetEdits(
+	callCtx context.Context,
+	repo corev1.RepositoryServiceClient,
+	blobClient corev1.BlobServiceClient,
+	sliceRef *corev1.SliceRef,
+	cache *clientcache.ObjectCache,
+	conflictRoot string,
+	oldBaseCommitID, newBaseCommitID string,
+	base BaseSnapshot,
+	current map[string]workingFile,
+	remoteFiles map[string]remoteWorkspaceFile,
+	remoteSnapshot BaseSnapshot,
+	plan workspaceSyncPlan,
+) ([]*corev1.FileEdit, error) {
+	mergedByPath := make(map[string]mergedWorkspaceFile, len(plan.MergedFiles))
+	for _, f := range plan.MergedFiles {
+		mergedByPath[f.Path] = f
+	}
+	conflictByPath := make(map[string]WorkspaceConflict, len(plan.Conflicts))
+	for _, c := range plan.Conflicts {
+		conflictByPath[c.Path] = c
+	}
+	pathSet := make(map[string]struct{}, len(plan.LocalPaths)+len(plan.MergedFiles)+len(plan.Conflicts))
+	for _, p := range plan.LocalPaths {
+		pathSet[p] = struct{}{}
+	}
+	for p := range mergedByPath {
+		pathSet[p] = struct{}{}
+	}
+	for p := range conflictByPath {
+		pathSet[p] = struct{}{}
+	}
+	paths := make([]string, 0, len(pathSet))
+	for p := range pathSet {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+
+	var edits []*corev1.FileEdit
+	uploadFiles := map[string]workingFile{}
+	for _, p := range paths {
+		var (
+			wf     workingFile
+			exists bool
+		)
+		if merged, ok := mergedByPath[p]; ok {
+			obj, err := cache.PutBytes(merged.Data)
+			if err != nil {
+				return nil, err
+			}
+			mode := normalizedSnapshotMode(merged.Mode)
+			if workspace.IsSymlinkMode(mode) {
+				mode = 0o100644
+			}
+			wf = workingFile{
+				BaseSnapshotFile: BaseSnapshotFile{
+					Path:        p,
+					ContentHash: obj.ContentHash,
+					Mode:        mode,
+					Size:        obj.Size,
+				},
+			}
+			exists = true
+		} else if conflict, ok := conflictByPath[p]; ok {
+			data, mode, okText, err := r.workspaceConflictContentInRoot(callCtx, repo, cache, conflictRoot, oldBaseCommitID, newBaseCommitID, base, current, remoteFiles, conflict)
+			if err != nil {
+				return nil, err
+			}
+			if okText {
+				if workspace.IsSymlinkMode(mode) {
+					mode = 0o100644
+				}
+				obj, err := cache.PutBytes(data)
+				if err != nil {
+					return nil, err
+				}
+				wf = workingFile{
+					BaseSnapshotFile: BaseSnapshotFile{
+						Path:        p,
+						ContentHash: obj.ContentHash,
+						Mode:        normalizedSnapshotMode(mode),
+						Size:        obj.Size,
+					},
+				}
+				exists = true
+			} else {
+				wf, exists = current[p]
+			}
+		} else {
+			wf, exists = current[p]
+		}
+
+		remoteFile, remoteOK := remoteSnapshot.Files[p]
+		if sameSnapshotFile(remoteFile, remoteOK, wf.BaseSnapshotFile, exists) {
+			continue
+		}
+		if !exists {
+			edits = append(edits, &corev1.FileEdit{Op: "delete", Path: p})
+			continue
+		}
+		mode := normalizedSnapshotMode(wf.Mode)
+		edits = append(edits, &corev1.FileEdit{
+			Op:          "upsert",
+			Path:        p,
+			ContentHash: wf.ContentHash,
+			Mode:        mode,
+		})
+		uploadFiles[p] = wf
+	}
+	sortFileEdits(edits)
+	if len(edits) > 0 {
+		if _, err := attachBlobIDsFromFilesWithStats(callCtx, blobClient, sliceRef, cache, edits, uploadFiles, defaultUploadConcurrency()); err != nil {
+			return nil, err
+		}
+	}
+	return edits, nil
 }
 
 func (r Runner) writeWorkspaceSyncOutput(opts commandOptions, oldBaseCommitID, newBaseCommitID string, output workspaceSyncOutput) error {

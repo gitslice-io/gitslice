@@ -4,7 +4,7 @@ import { sessionRepoName, slugify } from "./artifacts.ts";
 import type { Env } from "./env.ts";
 import type { HubCounters } from "./hubDashboard.ts";
 import { HUB_KEYS } from "./hubKeys.ts";
-import { FIX_AFTER_MS } from "./policy.ts";
+import { FIX_AFTER_MS, FIX_QUEUE_MAX_ATTEMPTS } from "./policy.ts";
 import type { HubEvent, Session, Signal } from "./types.ts";
 
 export const MAX_SIGNALS = 40;
@@ -154,7 +154,22 @@ export async function openFixerSession(
   failingId: string,
 ): Promise<{ session: Session; token: string } | null> {
   const failing = host.sessions.get(failingId);
-  if (!failing || failing.status !== "changes-requested" || failing.supersededBy) return null;
+  if (
+    !failing ||
+    failing.status !== "changes-requested" ||
+    failing.supersededBy ||
+    (failing.fixedBy && failing.fixedBy !== "pending")
+  ) {
+    if (failing && failing.fixedBy === "pending") {
+      delete failing.fixedBy;
+      delete failing.fixAt;
+      failing.updatedAt = Date.now();
+      await host.saveSession(failing);
+      host.broadcast({ type: "session", session: failing });
+      host.broadcastStats();
+    }
+    return null;
+  }
   const name = sessionRepoName(
     failing.account,
     failing.slice,
@@ -255,6 +270,81 @@ export async function followFixerSession(
   }
   await host.saveSession(original);
   host.broadcast({ type: "session", session: original });
+}
+
+export async function failPendingFixerSession(
+  host: Pick<SessionLifecycleHost, "sessions" | "saveSession" | "recordEvent" | "broadcast" | "broadcastStats" | "scheduleAlarm">,
+  failingId: string,
+  reason: string,
+): Promise<boolean> {
+  const session = host.sessions.get(failingId);
+  if (!session || session.fixedBy !== "pending") return false;
+  delete session.fixedBy;
+  delete session.fixAt;
+  session.updatedAt = Date.now();
+  if (session.status === "changes-requested" && !session.supersededBy) {
+    session.status = "needs-human";
+    pushSignal(session, {
+      kind: "escalated",
+      message: `Could not start a fixer agent: ${reason}. A person needs to look.`,
+    });
+    host.recordEvent({
+      kind: "escalated",
+      session: session.id,
+      agent: session.agent,
+      message: `fixer failed to start: ${reason.slice(0, 100)}`,
+    });
+  }
+  await host.saveSession(session);
+  host.broadcast({ type: "session", session });
+  host.broadcastStats();
+  await host.scheduleAlarm?.();
+  return true;
+}
+
+export interface QueueMessageControl {
+  readonly attempts?: number;
+  ack(): void;
+  retry(options?: { delaySeconds?: number }): void;
+}
+
+export interface FixQueueHub {
+  failPendingFix(failingId: string, reason: string): Promise<boolean>;
+}
+
+export async function handleFixQueueMessage<H extends FixQueueHub>(
+  message: QueueMessageControl,
+  sessionId: string,
+  hub: H,
+  runFix: (hub: H, sessionId: string) => Promise<void>,
+  maxAttempts = FIX_QUEUE_MAX_ATTEMPTS,
+): Promise<void> {
+  try {
+    await runFix(hub, sessionId);
+    message.ack();
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const attempt = typeof message.attempts === "number" && message.attempts > 0 ? message.attempts : maxAttempts;
+    console.error(JSON.stringify({ msg: "fixer crashed", session: sessionId, attempt, error: reason }));
+    if (attempt < maxAttempts) {
+      message.retry({ delaySeconds: 5 * attempt });
+      return;
+    }
+    try {
+      await hub.failPendingFix(sessionId, reason);
+      message.ack();
+    } catch (cleanupErr) {
+      console.error(
+        JSON.stringify({
+          msg: "fixer pending cleanup failed",
+          session: sessionId,
+          attempt,
+          error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+        }),
+      );
+      message.retry({ delaySeconds: 10 });
+    }
+  }
 }
 
 export function globalPath(path: string): string {

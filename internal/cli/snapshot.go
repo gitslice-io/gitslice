@@ -223,6 +223,22 @@ func applyFileEditsToSnapshot(ws WorkspaceConfig, base *BaseSnapshot, edits []*c
 			if err := renameSnapshotPath(ws, base.Files, edit.OldPath, edit.Path); err != nil {
 				return err
 			}
+			if edit.ContentHash != "" {
+				rel, err := workspaceRelPath(ws, edit.Path)
+				if err != nil {
+					return err
+				}
+				mode := edit.Mode
+				if mode == 0 {
+					mode = 0o100644
+				}
+				base.Files[edit.Path] = BaseSnapshotFile{
+					Path:        edit.Path,
+					RelPath:     rel,
+					ContentHash: edit.ContentHash,
+					Mode:        mode,
+				}
+			}
 		case "copy":
 			if err := copySnapshotPath(ws, base.Files, edit.OldPath, edit.Path); err != nil {
 				return err

@@ -30,12 +30,22 @@ const MAX_FILE_CHARS = 6000;
 export interface FixerHub extends NativeHub {
   getSession(id: string): Promise<Session | null>;
   openFix(failingId: string): Promise<{ session: Session; token: string } | null>;
+  failPendingFix(failingId: string, reason: string): Promise<boolean>;
   patch(id: string, partial: Partial<Session>, signal?: Omit<Session["signals"][number], "at">, eventMessage?: string): Promise<Session | null>;
 }
 
 export async function fixSession(env: Env, hub: FixerHub, failingId: string): Promise<void> {
   const failing = await hub.getSession(failingId);
-  if (!failing || failing.status !== "changes-requested" || !failing.lastCommit) return;
+  if (!failing || failing.status !== "changes-requested") {
+    if (failing?.fixedBy === "pending") {
+      await hub.failPendingFix(failingId, "session is no longer awaiting a fix");
+    }
+    return;
+  }
+  if (!failing.lastCommit) {
+    await hub.failPendingFix(failingId, "session has no recorded commit to repair");
+    return;
+  }
   const opened = await hub.openFix(failingId);
   if (!opened) return;
   const { session, token } = opened;

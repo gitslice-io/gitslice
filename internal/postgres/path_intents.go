@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -34,45 +35,70 @@ func (s *ChangesetStore) CreatePathIntent(ctx context.Context, intent storage.Pa
 		intent.ID = id
 	}
 
-	var out storage.PathIntent
-	err := s.db.QueryRowContext(ctx, `
-		insert into path_intents(
-			id, slice_id, account_slug, slice_slug, subject_id, pattern, message, changeset_id, expires_at, created_at
-		) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		returning id, slice_id, account_slug, slice_slug, subject_id, pattern, message, coalesce(changeset_id, ''), expires_at, created_at
-	`,
-		intent.ID,
-		intent.SliceID,
-		intent.Account,
-		intent.Slice,
-		intent.SubjectID,
-		intent.Pattern,
-		intent.Message,
-		nullString(strings.TrimSpace(intent.ChangesetID)),
-		intent.ExpiresAt,
-		intent.CreatedAt,
-	).Scan(
-		&out.ID,
-		&out.SliceID,
-		&out.Account,
-		&out.Slice,
-		&out.SubjectID,
-		&out.Pattern,
-		&out.Message,
-		&out.ChangesetID,
-		&out.ExpiresAt,
-		&out.CreatedAt,
-	)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			return nil, ErrNotFound
+	changesetID := strings.TrimSpace(intent.ChangesetID)
+	return inTx(ctx, s.db, func(tx *sql.Tx) (*storage.PathIntent, error) {
+		if changesetID != "" {
+			var csStatus, csSliceID string
+			err := tx.QueryRowContext(ctx, `
+				select status, authoring_slice_id
+				from changesets
+				where id = $1
+				for share
+			`, changesetID).Scan(&csStatus, &csSliceID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			if err != nil {
+				return nil, err
+			}
+			if csSliceID != intent.SliceID {
+				return nil, fmt.Errorf("%w: changeset does not belong to slice", ErrInvalid)
+			}
+			if csStatus != "draft" {
+				return nil, fmt.Errorf("%w: changeset is not open", ErrConflict)
+			}
 		}
-		return nil, err
-	}
-	out.ExpiresAt = out.ExpiresAt.UTC()
-	out.CreatedAt = out.CreatedAt.UTC()
-	return &out, nil
+
+		var out storage.PathIntent
+		err := tx.QueryRowContext(ctx, `
+			insert into path_intents(
+				id, slice_id, account_slug, slice_slug, subject_id, pattern, message, changeset_id, expires_at, created_at
+			) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			returning id, slice_id, account_slug, slice_slug, subject_id, pattern, message, coalesce(changeset_id, ''), expires_at, created_at
+		`,
+			intent.ID,
+			intent.SliceID,
+			intent.Account,
+			intent.Slice,
+			intent.SubjectID,
+			intent.Pattern,
+			intent.Message,
+			nullString(changesetID),
+			intent.ExpiresAt,
+			intent.CreatedAt,
+		).Scan(
+			&out.ID,
+			&out.SliceID,
+			&out.Account,
+			&out.Slice,
+			&out.SubjectID,
+			&out.Pattern,
+			&out.Message,
+			&out.ChangesetID,
+			&out.ExpiresAt,
+			&out.CreatedAt,
+		)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+		out.ExpiresAt = out.ExpiresAt.UTC()
+		out.CreatedAt = out.CreatedAt.UTC()
+		return &out, nil
+	})
 }
 
 func (s *ChangesetStore) GetPathIntent(ctx context.Context, intentID string) (*storage.PathIntent, error) {

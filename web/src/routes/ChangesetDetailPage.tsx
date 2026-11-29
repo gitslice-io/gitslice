@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState
 } from "react";
 
@@ -174,7 +175,15 @@ export function ChangesetDetailPage() {
     [updateCompareSearch]
   );
 
+  const conversationOpenedInAppRef = useRef(false);
+  useEffect(() => {
+    if (!conversationOpen) {
+      conversationOpenedInAppRef.current = false;
+    }
+  }, [conversationOpen]);
+
   const openConversation = useCallback(() => {
+    conversationOpenedInAppRef.current = true;
     void navigate({
       params: { id: changesetId },
       search: (prev) => ({
@@ -185,10 +194,25 @@ export function ChangesetDetailPage() {
     });
   }, [changesetId, navigate]);
   const closeConversation = useCallback(() => {
-    if (conversationOpen) {
-      router.history.back();
+    if (!conversationOpen) {
+      return;
     }
-  }, [conversationOpen, router.history]);
+    if (conversationOpenedInAppRef.current) {
+      conversationOpenedInAppRef.current = false;
+      router.history.back();
+      return;
+    }
+    void navigate({
+      params: { id: changesetId },
+      replace: true,
+      search: (prev) => {
+        const next = { ...prev };
+        delete next.conversation;
+        return next;
+      },
+      to: "/cs/$id"
+    });
+  }, [changesetId, conversationOpen, navigate, router.history]);
   const toggleConversation = useCallback(() => {
     if (conversationOpen) {
       closeConversation();
@@ -212,8 +236,16 @@ export function ChangesetDetailPage() {
   const fileViewSide: FileVersionSide =
     search.side ??
     (fileVersionSides(fileViewTarget?.changeKind).original ? "original" : "changed");
+  const fileViewOpenedInAppRef = useRef(false);
+  useEffect(() => {
+    if (!fileViewPath) {
+      fileViewOpenedInAppRef.current = false;
+    }
+  }, [fileViewPath]);
+
   const openFileView = useCallback(
     (file: DiffFile) => {
+      fileViewOpenedInAppRef.current = true;
       setViewedFile({ changeKind: file.changeKind, oldPath: file.oldPath, path: file.path });
       void navigate({
         params: { id: changesetId },
@@ -254,10 +286,26 @@ export function ChangesetDetailPage() {
     [changesetId, navigate]
   );
   const closeFileView = useCallback(() => {
-    if (fileViewPath) {
-      router.history.back();
+    if (!fileViewPath) {
+      return;
     }
-  }, [fileViewPath, router.history]);
+    if (fileViewOpenedInAppRef.current) {
+      fileViewOpenedInAppRef.current = false;
+      router.history.back();
+      return;
+    }
+    void navigate({
+      params: { id: changesetId },
+      replace: true,
+      search: (prev) => {
+        const next = { ...prev };
+        delete next.view;
+        delete next.side;
+        return next;
+      },
+      to: "/cs/$id"
+    });
+  }, [changesetId, fileViewPath, navigate, router.history]);
 
   const {
     abandonReason,

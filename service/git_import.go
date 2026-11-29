@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/gitimport"
@@ -27,7 +28,7 @@ func (s *RepositoryService) ImportGitRepositoryStream(req *corev1.ImportGitRepos
 	return err
 }
 
-func (s *RepositoryService) importGitRepository(ctx context.Context, req *corev1.ImportGitRepositoryRequest, progress func(*corev1.ImportGitRepositoryProgress) error) (*corev1.ImportGitRepositoryResponse, error) {
+func (s *RepositoryService) importGitRepository(ctx context.Context, req *corev1.ImportGitRepositoryRequest, progress func(*corev1.ImportGitRepositoryProgress) error) (retResp *corev1.ImportGitRepositoryResponse, retErr error) {
 	subjectID, err := requireSubject(ctx)
 	if err != nil {
 		return nil, err
@@ -142,6 +143,13 @@ func (s *RepositoryService) importGitRepository(ctx context.Context, req *corev1
 			return nil, grpcError(err)
 		}
 		importID = record.ID
+		defer func() {
+			if retErr != nil && importID != "" {
+				failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+				_ = s.Repository.FailGitImport(failCtx, importID)
+			}
+		}()
 		rows, err := s.Repository.ListGitImportCommits(ctx, importID)
 		if err != nil {
 			return nil, grpcError(err)

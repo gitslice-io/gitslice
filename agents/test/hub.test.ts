@@ -14,13 +14,16 @@ import {
 } from "../src/hubDashboard.ts";
 import { findSessionForChange, isNativeEnabled, registerNativePatchset, runHubAlarmSweep, watchNativeSlice, type NativeHost } from "../src/hubNative.ts";
 import {
+  failPendingFixerSession,
   findOverlappingSessions,
   followFixerSession,
   globalPath,
+  handleFixQueueMessage,
   hasOverlapSignal,
   intersect,
   markSessionLanded,
   MAX_SIGNALS,
+  openFixerSession,
   overlapSignal,
   parseTitle,
   pathsOf,
@@ -29,7 +32,7 @@ import {
   shortRepo,
   type SessionLifecycleHost,
 } from "../src/hubOverlap.ts";
-import { RETRY_LIMIT, STALL_MS } from "../src/policy.ts";
+import { FIX_QUEUE_MAX_ATTEMPTS, RETRY_LIMIT, STALL_MS } from "../src/policy.ts";
 import type { Baseline, HubEvent, Session } from "../src/types.ts";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
@@ -474,4 +477,168 @@ test("GitsliceError parses Connect JSON error envelopes (code, message, details,
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("handleFixQueueMessage retries transient fixSession crashes and clears fixedBy pending on final failure", async () => {
+  const original = makeSession({
+    id: "s.demo.store.agent-a.999999",
+    status: "changes-requested",
+    fixedBy: "pending",
+    lastCommit: "deadbeef",
+  });
+  let alarmCalls = 0;
+  let statsBroadcasts = 0;
+  const events: Array<Omit<HubEvent, "at">> = [];
+  const host: SessionLifecycleHost = {
+    env: {} as SessionLifecycleHost["env"],
+    storage: { put: async () => {} },
+    sessions: new Map([[original.id, original]]),
+    baselineGen: 0,
+    counters: { forks: 1, baselines: 1, pushes: 1 },
+    saveSession: async (s) => {
+      host.sessions.set(s.id, s);
+    },
+    recordEvent: (e) => events.push(e),
+    broadcast: () => {},
+    broadcastStats: () => {
+      statsBroadcasts++;
+    },
+    scheduleAlarm: async () => {
+      alarmCalls++;
+    },
+  };
+  const hub = {
+    failPendingFix: (failingId: string, reason: string) => failPendingFixerSession(host, failingId, reason),
+  };
+
+  // Attempt 1 fails before openFix: retries with backoff and keeps fixedBy: "pending" so alarms do not double-enqueue.
+  let acked = 0;
+  const retries: Array<{ delaySeconds?: number } | undefined> = [];
+  await handleFixQueueMessage(
+    { attempts: 1, ack: () => acked++, retry: (opts) => retries.push(opts) },
+    original.id,
+    hub,
+    async () => {
+      throw new Error("artifacts fork transient 503");
+    },
+  );
+  assert.equal(acked, 0);
+  assert.deepEqual(retries, [{ delaySeconds: 5 }]);
+  assert.equal(original.fixedBy, "pending");
+  assert.equal(original.status, "changes-requested");
+
+  // Final attempt fails before openFix: clears fixedBy: "pending", escalates to needs-human, and acks.
+  await handleFixQueueMessage(
+    { attempts: FIX_QUEUE_MAX_ATTEMPTS, ack: () => acked++, retry: (opts) => retries.push(opts) },
+    original.id,
+    hub,
+    async () => {
+      throw new Error("artifacts fork failed permanently");
+    },
+  );
+  assert.equal(acked, 1);
+  assert.equal(retries.length, 1);
+  assert.equal(original.fixedBy, undefined);
+  assert.equal(original.fixAt, undefined);
+  assert.equal(original.status, "needs-human");
+  assert.equal(original.signals.at(-1)?.kind, "escalated");
+  assert.match(original.signals.at(-1)?.message ?? "", /artifacts fork failed permanently/);
+  assert.equal(events.at(-1)?.kind, "escalated");
+  assert.equal(statsBroadcasts, 1);
+  assert.equal(alarmCalls, 1);
+
+  // If cleanup RPC itself fails on the final attempt, retry instead of acking so pending state can recover.
+  let cleanupAcked = 0;
+  const cleanupRetries: Array<{ delaySeconds?: number } | undefined> = [];
+  await handleFixQueueMessage(
+    { attempts: FIX_QUEUE_MAX_ATTEMPTS, ack: () => cleanupAcked++, retry: (opts) => cleanupRetries.push(opts) },
+    original.id,
+    {
+      failPendingFix: async () => {
+        throw new Error("DO unavailable");
+      },
+    },
+    async () => {
+      throw new Error("openFix exploded");
+    },
+  );
+  assert.equal(cleanupAcked, 0);
+  assert.deepEqual(cleanupRetries, [{ delaySeconds: 10 }]);
+});
+
+test("failPendingFixerSession ignores concrete fixers and openFixerSession avoids duplicate forks", async () => {
+  const alreadyAssigned = makeSession({
+    id: "s.demo.store.agent-a.123456",
+    status: "changes-requested",
+    fixedBy: "s.demo.store.fixer-agent-a.654321",
+    lastCommit: "abc123",
+  });
+  let forkCalled = false;
+  const host: SessionLifecycleHost = {
+    env: {
+      ARTIFACTS: {
+        get: async () => {
+          forkCalled = true;
+          throw new Error("should not fork");
+        },
+      },
+    } as unknown as SessionLifecycleHost["env"],
+    storage: { put: async () => {} },
+    sessions: new Map([[alreadyAssigned.id, alreadyAssigned]]),
+    baselineGen: 0,
+    counters: { forks: 1, baselines: 1, pushes: 1 },
+    saveSession: async () => {},
+    recordEvent: () => {},
+    broadcast: () => {},
+    broadcastStats: () => {},
+    scheduleAlarm: async () => {},
+  };
+
+  assert.equal(await failPendingFixerSession(host, alreadyAssigned.id, "boom"), false);
+  assert.equal(alreadyAssigned.fixedBy, "s.demo.store.fixer-agent-a.654321");
+  assert.equal(alreadyAssigned.status, "changes-requested");
+
+  assert.equal(await openFixerSession(host, alreadyAssigned.id), null);
+  assert.equal(forkCalled, false);
+});
+
+test("runHubAlarmSweep rolls back fixedBy pending and reschedules fixAt if EVENTS.send fails", async () => {
+  const due = makeSession({
+    id: "s.demo.store.agent-a.777777",
+    status: "changes-requested",
+    fixAt: Date.now() - 1000,
+    lastCommit: "abc123",
+  });
+  let alarmCalls = 0;
+  const host: NativeHost = {
+    env: {
+      NATIVE_SLICES: "",
+      EVENTS: {
+        send: async () => {
+          throw new Error("queue send failed");
+        },
+      },
+    } as unknown as NativeHost["env"],
+    storage: { put: async () => {} },
+    sessions: new Map([[due.id, due]]),
+    ident: { account: "demo", slice: "store" },
+    nativeActiveAt: 0,
+    nativeQueued: new Map(),
+    nativePollAt: 0,
+    nativeSince: 0,
+    counters: { forks: 1, baselines: 0, pushes: 1 },
+    saveSession: async () => {},
+    landed: async () => {},
+    recordEvent: () => {},
+    broadcast: () => {},
+    broadcastStats: () => {},
+    scheduleAlarm: async () => {
+      alarmCalls++;
+    },
+  };
+
+  await runHubAlarmSweep(host, async () => {});
+  assert.equal(due.fixedBy, undefined);
+  assert.ok(typeof due.fixAt === "number" && due.fixAt > Date.now());
+  assert.equal(alarmCalls, 1);
 });

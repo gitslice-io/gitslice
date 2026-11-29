@@ -291,6 +291,13 @@ func authorizeWithDelegation(ctx context.Context, auth storage.AuthStore, actorS
 	return nil
 }
 
+func authorizeWithDelegationAllowArchived(ctx context.Context, auth storage.AuthStore, actorSubjectID, delegatedSubjectID string, slice *corev1.Slice, action authz.Action) error {
+	if err := authz.New(auth).AuthorizeDelegatedAllowArchived(ctx, actorSubjectID, delegatedSubjectID, slice, action); err != nil {
+		return grpcError(err)
+	}
+	return nil
+}
+
 func changesetLabel(cs *corev1.Changeset) string {
 	if short := storage.ShortChangesetID(cs.GetId()); short != "" {
 		return short

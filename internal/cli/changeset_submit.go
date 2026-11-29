@@ -137,8 +137,10 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 	// landed more than this workspace holds: its files are not the new base,
 	// so gs sync brings the merge in rather than this taking them as landed.
 	mergedOnSubmit := false
+	landedCS := cs
 	if status == "submitted" && usingWorkspaceCurrent && hasWorkspace {
 		if landed, err := changesetClient.GetChangeset(authContext(ctx, cfg), &corev1.GetChangesetRequest{ChangesetId: changesetID}); err == nil {
+			landedCS = landed
 			mergedOnSubmit = landedByServerMerge(landed, expectedPatchsetID)
 		}
 	}
@@ -147,15 +149,15 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 			fmt.Fprintln(r.stderr(), "the base had moved, so the server merged this changeset onto the latest base before landing it; run gs sync to bring the merge into this workspace")
 		}
 	} else if status == "submitted" && usingWorkspaceCurrent && lazy != nil {
-		if err := r.landLazyWorkspace(ctx, conn, cfg, ws, lazy, landedPatchset(cs, expectedPatchsetID), refCommitID, state); err != nil {
+		if err := r.landLazyWorkspace(ctx, conn, cfg, ws, lazy, landedPatchset(landedCS, expectedPatchsetID), refCommitID, state); err != nil {
 			fmt.Fprintf(r.stderr(), "warning: the changeset landed, but the lazy workspace keeps its old base (%v); run gs sync\n", err)
 		}
 	} else if status == "submitted" && usingWorkspaceCurrent && hasWorkspace {
-		current, err := r.scanWorkspaceFiles(ws)
+		nextBase, err := r.postSubmitBaseSnapshot(ws, landedPatchset(landedCS, expectedPatchsetID), refCommitID)
 		if err != nil {
 			return err
 		}
-		if err := r.commitWorkspaceBase(ws, state, BaseSnapshot{CommitID: refCommitID, Files: snapshotFiles(current)}); err != nil {
+		if err := r.commitWorkspaceBase(ws, state, nextBase); err != nil {
 			return err
 		}
 	}
@@ -207,8 +209,10 @@ func (r Runner) runStackSubmit(ctx context.Context, opts commandOptions, request
 			if err != nil {
 				return err
 			}
-			if err := rejectPreStackWorkspaceState(state); err != nil {
-				return err
+			if state.ActiveStackID == "" && state.CurrentChangesetID == "" && state.CurrentPatchsetID != "" {
+				if err := rejectPreStackWorkspaceState(state); err != nil {
+					return err
+				}
 			}
 			if state.ActiveStackID != "" && state.CurrentChangesetID != "" {
 				return r.runStackSubmitActivePath(ctx, opts, cfg, state, watch, watchTimeout)
@@ -552,6 +556,27 @@ func landedPatchset(cs *corev1.Changeset, patchsetID string) *corev1.Patchset {
 		}
 	}
 	return currentPatchset(cs)
+}
+
+// postSubmitBaseSnapshot computes the new eager workspace BaseSnapshot after a
+// clean submit by applying the submitted patchset's FileEdits to the prior base
+// snapshot rather than scanning the potentially dirty working tree.
+func (r Runner) postSubmitBaseSnapshot(ws WorkspaceConfig, landed *corev1.Patchset, refCommitID string) (BaseSnapshot, error) {
+	prior, err := r.readBaseSnapshot()
+	if err != nil {
+		return BaseSnapshot{}, err
+	}
+	cloned := make(map[string]BaseSnapshotFile, len(prior.Files))
+	for p, f := range prior.Files {
+		cloned[p] = f
+	}
+	next := BaseSnapshot{CommitID: refCommitID, Files: cloned}
+	if landed != nil {
+		if err := applyFileEditsToSnapshot(ws, &next, landed.GetFileEdits()); err != nil {
+			return BaseSnapshot{}, err
+		}
+	}
+	return next, nil
 }
 
 // landLazyWorkspace moves a lazy workspace onto the commit its changeset

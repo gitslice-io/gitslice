@@ -134,9 +134,14 @@ func addPathHeadRefreshPath(seen map[string]bool, p string, recursiveSelf, inclu
 }
 
 func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, changesetID, patchsetID string, edits []*corev1.FileEdit) error {
-	paths := make([]string, 0, len(edits)*2)
+	paths := make([]string, 0, len(edits)*3)
 	for _, edit := range edits {
 		paths = append(paths, edit.Path)
+		if edit.Op != "delete" {
+			for anc := path.Dir(edit.Path); anc != "" && anc != "/" && anc != "." && strings.Count(anc, "/") >= 2; anc = path.Dir(anc) {
+				paths = append(paths, anc)
+			}
+		}
 		if edit.Op == "rename" || edit.Op == "copy" {
 			paths = append(paths, edit.OldPath)
 		}
@@ -154,30 +159,69 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, changesetID, patchset
 		heads[head.Path] = head
 		dirty[head.Path] = head
 	}
+	ensureAncestorDirs := func(target string) {
+		for anc := path.Dir(target); anc != "" && anc != "/" && anc != "." && strings.Count(anc, "/") >= 2; anc = path.Dir(anc) {
+			if existing, ok := heads[anc]; ok && existing.Exists {
+				continue
+			}
+			setHead(PathHead{
+				Path:             anc,
+				Exists:           true,
+				EntryFingerprint: DirectoryEntryFingerprint(treestore.EmptyRootID()),
+			})
+		}
+	}
+	flushDirty := func() error {
+		if len(dirty) == 0 {
+			return nil
+		}
+		if err := upsertPathHeadsTx(ctx, tx, pathHeadsFromMap(dirty), changesetID, patchsetID); err != nil {
+			return err
+		}
+		clear(dirty)
+		return nil
+	}
+	deleteRecursive := func(target string) error {
+		if err := flushDirty(); err != nil {
+			return err
+		}
+		if err := markPathHeadDeletedRecursiveTx(ctx, tx, target, changesetID, patchsetID); err != nil {
+			return err
+		}
+		prefix := strings.TrimRight(target, "/") + "/"
+		for p := range heads {
+			if p == target || strings.HasPrefix(p, prefix) {
+				heads[p] = PathHead{
+					Path:             p,
+					Exists:           false,
+					EntryFingerprint: MissingEntryFingerprint(),
+				}
+			}
+		}
+		return nil
+	}
 	for _, edit := range edits {
 		switch edit.Op {
 		case "mkdir":
+			ensureAncestorDirs(edit.Path)
 			setHead(PathHead{
 				Path:             edit.Path,
 				Exists:           true,
 				EntryFingerprint: DirectoryEntryFingerprint(treestore.EmptyRootID()),
 			})
 		case "delete":
-			setHead(PathHead{
-				Path:             edit.Path,
-				Exists:           false,
-				EntryFingerprint: MissingEntryFingerprint(),
-			})
+			if err := deleteRecursive(edit.Path); err != nil {
+				return err
+			}
 		case "rename":
 			head, ok := heads[edit.OldPath]
 			if !ok || !head.Exists {
 				return ErrConflict
 			}
-			setHead(PathHead{
-				Path:             edit.OldPath,
-				Exists:           false,
-				EntryFingerprint: MissingEntryFingerprint(),
-			})
+			if err := deleteRecursive(edit.OldPath); err != nil {
+				return err
+			}
+			ensureAncestorDirs(edit.Path)
 			head.Path = edit.Path
 			setHead(head)
 		case "copy":
@@ -185,6 +229,7 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, changesetID, patchset
 			if !ok || !head.Exists {
 				return ErrConflict
 			}
+			ensureAncestorDirs(edit.Path)
 			head.Path = edit.Path
 			setHead(head)
 		default:
@@ -192,6 +237,7 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, changesetID, patchset
 			if !ok {
 				return ErrNotFound
 			}
+			ensureAncestorDirs(edit.Path)
 			entry := FileEntry{
 				Path:        edit.Path,
 				BlobID:      blob.Id,
@@ -202,7 +248,7 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, changesetID, patchset
 			setHead(pathHeadFromFile(entry))
 		}
 	}
-	return upsertPathHeadsTx(ctx, tx, pathHeadsFromMap(dirty), changesetID, patchsetID)
+	return flushDirty()
 }
 
 func upsertPathHeadTx(ctx context.Context, tx *sql.Tx, head PathHead, changesetID, patchsetID string) error {
@@ -244,6 +290,46 @@ func upsertPathHeadsTx(ctx context.Context, tx *sql.Tx, heads []PathHead, change
 	`, batch.paths, batch.exists, batch.entryFingerprints, batch.blobIDs, batch.contentHashes, batch.modes, batch.sizes,
 		nullString(changesetID), nullString(patchsetID))
 	return err
+}
+
+func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, exactPaths, deletePrefixes []string) (bool, error) {
+	if len(exactPaths) > 0 {
+		var conflict bool
+		err := tx.QueryRowContext(ctx, `
+			select exists(
+				select 1
+				from path_heads ph
+				join pending_publish pp on pp.changeset_id = ph.accepted_changeset_id
+				where ph.path = any($1)
+				  and pp.status in ('pending', 'publishing')
+			)
+		`, uniqueSortedStrings(exactPaths)).Scan(&conflict)
+		if err != nil {
+			return false, err
+		}
+		if conflict {
+			return true, nil
+		}
+	}
+	for _, prefix := range uniqueSortedStrings(deletePrefixes) {
+		var conflict bool
+		err := tx.QueryRowContext(ctx, `
+			select exists(
+				select 1
+				from path_heads ph
+				join pending_publish pp on pp.changeset_id = ph.accepted_changeset_id
+				where (ph.path = $1 or ph.path like $2 escape '\')
+				  and pp.status in ('pending', 'publishing')
+			)
+		`, prefix, likePrefixPattern(prefix)).Scan(&conflict)
+		if err != nil {
+			return false, err
+		}
+		if conflict {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func markPathHeadDeletedRecursiveTx(ctx context.Context, tx *sql.Tx, p, changesetID, patchsetID string) error {

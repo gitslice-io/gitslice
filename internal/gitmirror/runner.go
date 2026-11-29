@@ -194,12 +194,28 @@ func (r *Runner) Drain(ctx context.Context) {
 
 // Run pushes a slice's mirror and records how it went. A slice without a
 // mirror is not an error (it was removed meanwhile).
-func (r *Runner) Run(ctx context.Context, account, sliceSlug string) error {
+func (r *Runner) Run(ctx context.Context, account, sliceSlug string) (retErr error) {
 	ctx = context.WithoutCancel(ctx)
+	var (
+		sliceID  string
+		finished bool
+	)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !finished && sliceID != "" && r.Mirrors != nil {
+				_ = r.Mirrors.ReleaseGitMirrorLease(ctx, sliceID)
+			}
+			panic(recovered)
+		}
+		if !finished && sliceID != "" && r.Mirrors != nil {
+			_ = r.Mirrors.ReleaseGitMirrorLease(ctx, sliceID)
+		}
+	}()
 	slice, err := r.Slices.Resolve(ctx, &corev1.SliceRef{Account: account, Slice: sliceSlug})
 	if err != nil {
 		return err
 	}
+	sliceID = slice.GetId()
 	if slice.GetArchived() {
 		return nil
 	}
@@ -223,11 +239,13 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) error {
 		if err := r.Mirrors.FinishGitMirror(ctx, slice.GetId(), storage.GitMirrorPush{Seq: seq, Error: msg, NextAttemptAt: now.Add(wait), At: now}); err != nil {
 			return err
 		}
+		finished = true
 		return pushErr
 	}
 	if err := r.Mirrors.FinishGitMirror(ctx, slice.GetId(), storage.GitMirrorPush{Seq: seq, OK: true, Commit: res.Head, Native: res.NativeCommitID, At: now}); err != nil {
 		return err
 	}
+	finished = true
 	if res.Exported > 0 || len(res.NewTags) > 0 {
 		slog.InfoContext(ctx, "git mirror pushed", "slice", account+"/"+sliceSlug, "commits", res.Exported, "tags", strings.Join(res.NewTags, ","), "head", res.Head)
 	}
@@ -235,6 +253,20 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) error {
 		r.Notify() // something landed during the push
 	}
 	return nil
+}
+
+// ReleaseLeaseByRef releases a leased mirror by account/slice slug (for example
+// when an asynchronous HTTP mirror dispatch fails before reaching Run).
+func (r *Runner) ReleaseLeaseByRef(ctx context.Context, account, sliceSlug string) {
+	if r == nil || r.Slices == nil || r.Mirrors == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	slice, err := r.Slices.Resolve(ctx, &corev1.SliceRef{Account: account, Slice: sliceSlug})
+	if err != nil || slice == nil {
+		return
+	}
+	_ = r.Mirrors.ReleaseGitMirrorLease(ctx, slice.GetId())
 }
 
 func (r *Runner) push(ctx context.Context, account, sliceSlug string, slice *corev1.Slice, mirror *storage.GitMirror) (*PushResult, error) {

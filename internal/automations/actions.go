@@ -40,9 +40,15 @@ func (e *Engine) OpenChecks(ctx context.Context, run storage.AutomationRun) []*c
 // writer, so the events this causes never set its own trigger off again.
 func (e *Engine) CloseChecks(ctx context.Context, run storage.AutomationRun, status, summary string) {
 	ctx = authctx.WithSubjectID(ctx, ActorPrefix+run.ID)
+	type checkCanceler interface {
+		CancelCheckRun(*corev1.CheckRun)
+	}
+	canceler, _ := e.launcher.(checkCanceler)
 	for _, check := range e.OpenChecks(ctx, run) {
 		if _, err := e.stores.Checks.UpdateCheckRunStatus(ctx, check.GetId(), status, -1, summary); err != nil && !errors.Is(err, storage.ErrConflict) {
 			slog.WarnContext(ctx, "close trigger check", "run", run.ID, "check", check.GetId(), "error", err)
+		} else if err == nil && canceler != nil && check.GetDaemonId() != "" {
+			canceler.CancelCheckRun(check)
 		}
 	}
 }

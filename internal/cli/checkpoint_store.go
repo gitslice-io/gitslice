@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -161,14 +163,58 @@ func (r Runner) takeCheckpoint(ctx context.Context, lw *lazyWorkspace, ws Worksp
 		BaseCommit: baseCommit,
 		Edits:      edits,
 	}
-	if err := os.MkdirAll(r.checkpointDir(lw.id), 0o700); err != nil {
+	if err := writeExclusiveCheckpointFile(r.checkpointDir(lw.id), number, &cp); err != nil {
 		return cp, false, err
 	}
-	if err := writeJSONFile(filepath.Join(r.checkpointDir(lw.id), strconv.Itoa(number)+".json"), cp, 0o600); err != nil {
-		return cp, false, err
+	if all, err := r.checkpoints(lw.id); err == nil {
+		r.pruneCheckpoints(lw.id, all)
+	} else {
+		r.pruneCheckpoints(lw.id, append(existing, cp))
 	}
-	r.pruneCheckpoints(lw.id, append(existing, cp))
 	return cp, true, nil
+}
+
+const maxCheckpointAllocAttempts = 10000
+
+// writeExclusiveCheckpointFile allocates a unique checkpoint number starting at
+// startNumber using O_CREATE|O_EXCL so concurrent commands cannot clobber the
+// same checkpoint file.
+func writeExclusiveCheckpointFile(dir string, startNumber int, cp *checkpointRecord) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if startNumber < 1 {
+		startNumber = 1
+	}
+	for attempt := 0; attempt < maxCheckpointAllocAttempts; attempt++ {
+		number := startNumber + attempt
+		cp.Number = number
+		data, err := json.MarshalIndent(cp, "", "  ")
+		if err != nil {
+			return err
+		}
+		data = append(data, '\n')
+		target := filepath.Join(dir, strconv.Itoa(number)+".json")
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return err
+		}
+		_, writeErr := f.Write(data)
+		closeErr := f.Close()
+		if writeErr != nil {
+			_ = os.Remove(target)
+			return writeErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(target)
+			return closeErr
+		}
+		return nil
+	}
+	return fmt.Errorf("could not allocate unique checkpoint number after %d attempts", maxCheckpointAllocAttempts)
 }
 
 // autoCheckpoint takes a checkpoint before reason replaces the layer. A

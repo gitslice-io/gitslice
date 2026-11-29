@@ -113,6 +113,65 @@ func (e *Engine) OnRunFinished(ctx context.Context, finished storage.AutomationR
 	e.launchNextPipelineStep(ctx, *parent, spec, maxStepIndex, anyFailed, stepOutputs)
 }
 
+// recoverWaitingPipelines reconciles waiting ActionSteps pipeline runs that
+// have no open child steps (for example after a server crash between a child
+// reaching terminal status and OnRunFinished creating the next step). Step
+// creation is idempotent via unique `<parent.ID>:step:<n>` event IDs.
+func (e *Engine) recoverWaitingPipelines(ctx context.Context) {
+	waiting, err := e.stores.Automations.WaitingPipelineRuns(ctx, dueBatch)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "list waiting pipeline runs", "error", err)
+		}
+		return
+	}
+	for _, parent := range waiting {
+		if parent.Status != storage.AutomationRunWaiting {
+			continue
+		}
+		var spec RunSpec
+		if err := json.Unmarshal(parent.Spec, &spec); err != nil {
+			_, _ = e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
+				Status: storage.AutomationRunErrored, Error: "pipeline spec is unreadable",
+			})
+			continue
+		}
+		children, err := e.stores.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
+			ParentRunID: parent.ID,
+			Limit:       MaxSteps + 5,
+		})
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "list waiting pipeline child runs", "parent", parent.ID, "error", err)
+			}
+			continue
+		}
+		hasOpenChild := false
+		anyFailed := false
+		maxStepIndex := 0
+		stepOutputs := map[string]map[string]string{}
+		for _, child := range children {
+			if child.StepIndex > maxStepIndex {
+				maxStepIndex = child.StepIndex
+			}
+			if !storage.AutomationRunFinal(child.Status) {
+				hasOpenChild = true
+				break
+			}
+			if child.Status != storage.AutomationRunSucceeded {
+				anyFailed = true
+			}
+			if child.StepID != "" && len(child.Outputs) > 0 {
+				stepOutputs[child.StepID] = cloneStringMap(child.Outputs)
+			}
+		}
+		if hasOpenChild {
+			continue
+		}
+		e.launchNextPipelineStep(ctx, parent, spec, maxStepIndex, anyFailed, stepOutputs)
+	}
+}
+
 func (e *Engine) launchNextPipelineStep(ctx context.Context, parent storage.AutomationRun, spec RunSpec, nextZeroBased int, anyFailed bool, stepOutputs map[string]map[string]string) {
 	steps := spec.Automation.Action.Steps
 	total := len(steps)

@@ -20,6 +20,9 @@ type Conversation struct {
 	ready           chan struct{}
 	readyClosed     bool
 	readyErr        error
+	closed          bool
+	lifeCtx         context.Context
+	lifeCancel      context.CancelFunc
 
 	runMu   sync.Mutex
 	keyMu   sync.Mutex
@@ -71,11 +74,14 @@ func (d *Daemon) createConversation(conversationID string) (*Conversation, error
 	if d.conversations == nil {
 		d.conversations = map[string]*Conversation{}
 	}
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	conv := &Conversation{
 		id:              conversationID,
 		workdir:         workdir,
 		workspaceSubdir: subdir,
 		ready:           make(chan struct{}),
+		lifeCtx:         lifeCtx,
+		lifeCancel:      lifeCancel,
 	}
 	d.conversations[conversationID] = conv
 	return conv, nil
@@ -109,11 +115,14 @@ func (d *Daemon) LoadExistingConversations() {
 		if err != nil {
 			continue
 		}
+		lifeCtx, lifeCancel := context.WithCancel(context.Background())
 		conv := &Conversation{
 			id:              meta.ConversationID,
 			workdir:         workdir,
 			workspaceSubdir: subdir,
 			ready:           make(chan struct{}),
+			lifeCtx:         lifeCtx,
+			lifeCancel:      lifeCancel,
 		}
 		conv.setConversationInfo(meta.Title, meta.SliceAccount, meta.SliceName, meta.SliceID, meta.Role)
 		conv.setThreadID(meta.ThreadID)
@@ -236,6 +245,47 @@ func (c *Conversation) setReady(err error) {
 		close(c.ready)
 	}
 	c.stateMu.Unlock()
+}
+
+func (c *Conversation) markClosed() {
+	c.stateMu.Lock()
+	c.closed = true
+	cancel := c.lifeCancel
+	if !c.readyClosed {
+		c.readyErr = context.Canceled
+		c.readyClosed = true
+		close(c.ready)
+	}
+	c.stateMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (c *Conversation) isClosed() bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.closed
+}
+
+func (c *Conversation) initContext(parent context.Context) (context.Context, context.CancelFunc) {
+	c.stateMu.Lock()
+	life := c.lifeCtx
+	closed := c.closed
+	c.stateMu.Unlock()
+	ctx, cancel := context.WithCancel(parent)
+	if closed {
+		cancel()
+		return ctx, cancel
+	}
+	if life != nil {
+		stop := context.AfterFunc(life, cancel)
+		return ctx, func() {
+			stop()
+			cancel()
+		}
+	}
+	return ctx, cancel
 }
 
 func (c *Conversation) setConversationInfo(title, sliceAccount, sliceName, sliceID, role string) {

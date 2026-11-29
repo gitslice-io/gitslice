@@ -23,7 +23,10 @@ func (e outboxRowError) Unwrap() error {
 	return e.err
 }
 
-const outboxTxBatchLimit = 64
+const (
+	outboxTxBatchLimit = 64
+	maxOutboxAttempts  = 10
+)
 
 func (s *ChangesetStore) ProcessOutbox(ctx context.Context, limit int) (storage.OutboxProcessResult, error) {
 	if limit <= 0 {
@@ -31,10 +34,11 @@ func (s *ChangesetStore) ProcessOutbox(ctx context.Context, limit int) (storage.
 	}
 	var result storage.OutboxProcessResult
 	var lastID int64
+	failedRefs := map[string]bool{}
 	for result.Processed+result.Failed < limit {
 		remaining := limit - (result.Processed + result.Failed)
 		chunkLimit := min(remaining, outboxTxBatchLimit)
-		step, err := s.processOutboxBatch(ctx, lastID, chunkLimit)
+		step, err := s.processOutboxBatch(ctx, lastID, chunkLimit, failedRefs)
 		if err != nil {
 			return result, err
 		}
@@ -58,7 +62,7 @@ type outboxBatchStep struct {
 	failed    int
 }
 
-func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, limit int) (outboxBatchStep, error) {
+func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, limit int, failedRefs map[string]bool) (outboxBatchStep, error) {
 	type rawOutboxRow struct {
 		id      int64
 		kind    string
@@ -72,6 +76,7 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 			select id, kind, payload
 			from outbox
 			where processed_at is null
+			  and failed_at is null
 			  and id > $1
 			order by id
 			limit $2
@@ -98,7 +103,6 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 
 		step := outboxBatchStep{count: len(batch)}
 		succeededIDs := make([]int64, 0, len(batch))
-		failedRefs := map[string]bool{}
 		for _, row := range batch {
 			step.lastID = row.id
 			var refProbe struct {
@@ -113,16 +117,18 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 			if _, err := tx.ExecContext(ctx, `savepoint outbox_apply`); err != nil {
 				return step, err
 			}
-			if err := s.applyOutboxRowTx(ctx, tx, row.kind, row.payload); err != nil {
+			if err := s.applyOutboxRowTx(ctx, tx, row.id, row.kind, row.payload); err != nil {
 				if _, rollbackErr := tx.ExecContext(ctx, `rollback to savepoint outbox_apply`); rollbackErr != nil {
 					return step, fmt.Errorf("rollback failed outbox row %d apply: %w", row.id, rollbackErr)
 				}
 				if _, attemptsErr := tx.ExecContext(ctx, `
 					update outbox
-					set attempts = attempts + 1
+					set attempts = attempts + 1,
+					    last_error = $2,
+					    failed_at = case when attempts + 1 >= $3 then now() else failed_at end
 					where id = $1
 					  and processed_at is null
-				`, row.id); attemptsErr != nil {
+				`, row.id, err.Error(), maxOutboxAttempts); attemptsErr != nil {
 					return step, fmt.Errorf("increment outbox attempts after row failure: %w", attemptsErr)
 				}
 				if refProbe.TargetRef != "" {
@@ -150,26 +156,26 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 	})
 }
 
-func (s *ChangesetStore) applyOutboxRowTx(ctx context.Context, tx *sql.Tx, kind string, raw []byte) error {
+func (s *ChangesetStore) applyOutboxRowTx(ctx context.Context, tx *sql.Tx, rowID int64, kind string, raw []byte) error {
 	switch kind {
 	case outboxKindCommitPublished:
 		var payload commitPublishedPayload
 		if err := decodeJSON(raw, &payload); err != nil {
 			return err
 		}
-		return s.applyCommitPublishedOutboxTx(ctx, tx, payload)
+		return s.applyCommitPublishedOutboxTx(ctx, tx, rowID, payload)
 	case outboxKindGitImportBatchPublished:
 		var payload gitImportBatchOutboxPayload
 		if err := decodeJSON(raw, &payload); err != nil {
 			return err
 		}
-		return s.applyGitImportBatchPublishedOutboxTx(ctx, tx, payload)
+		return s.applyGitImportBatchPublishedOutboxTx(ctx, tx, rowID, payload)
 	default:
 		return fmt.Errorf("%w: unknown outbox kind %q", ErrInvalid, kind)
 	}
 }
 
-func (s *ChangesetStore) applyCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payload commitPublishedPayload) error {
+func (s *ChangesetStore) applyCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, rowID int64, payload commitPublishedPayload) error {
 	if payload.TargetRef == "" || payload.CommitID == "" || payload.BaseCommitID == "" || (payload.PatchsetID == "" && len(payload.FileEdits) == 0 && len(payload.ChangedPaths) > 0) || payload.CommittedAt.IsZero() {
 		return fmt.Errorf("%w: incomplete commit_published payload", ErrInvalid)
 	}
@@ -187,6 +193,16 @@ func (s *ChangesetStore) applyCommitPublishedOutboxTx(ctx context.Context, tx *s
 	if err := s.applyEntityHistoryTx(ctx, tx, payload.TargetRef, payload.BaseCommitID, payload.CommitID, edits, payload.CommittedAt); err != nil {
 		return err
 	}
+	// Do not advance ref_materialized_heads past an earlier unapplied or
+	// dead-lettered outbox row for this ref; reads safely fall back to the
+	// authoritative tree store until RebuildDerivedIndexes reconciles it.
+	hasEarlierPending, err := hasEarlierUnprocessedOutboxTx(ctx, tx, payload.TargetRef, rowID)
+	if err != nil {
+		return err
+	}
+	if hasEarlierPending {
+		return nil
+	}
 	// current_path_entities now reflects payload.CommitID for this ref; advance
 	// the materialized-head marker in the same transaction so the read fast path
 	// can serve head reads. Without this the marker would only ever be set by the
@@ -195,7 +211,7 @@ func (s *ChangesetStore) applyCommitPublishedOutboxTx(ctx context.Context, tx *s
 	return setMaterializedHeadTx(ctx, tx, payload.TargetRef, payload.CommitID)
 }
 
-func (s *ChangesetStore) applyGitImportBatchPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payload gitImportBatchOutboxPayload) error {
+func (s *ChangesetStore) applyGitImportBatchPublishedOutboxTx(ctx context.Context, tx *sql.Tx, rowID int64, payload gitImportBatchOutboxPayload) error {
 	if payload.TargetRef == "" || payload.CommitID == "" || payload.CommittedAt.IsZero() {
 		return fmt.Errorf("%w: incomplete git_import_batch_published payload", ErrInvalid)
 	}
@@ -271,7 +287,32 @@ func (s *ChangesetStore) applyGitImportBatchPublishedOutboxTx(ctx context.Contex
 			return err
 		}
 	}
+	hasEarlierPending, err := hasEarlierUnprocessedOutboxTx(ctx, tx, payload.TargetRef, rowID)
+	if err != nil {
+		return err
+	}
+	if hasEarlierPending {
+		return nil
+	}
 	return setMaterializedHeadTx(ctx, tx, payload.TargetRef, payload.CommitID)
+}
+
+func hasEarlierUnprocessedOutboxTx(ctx context.Context, tx *sql.Tx, targetRef string, rowID int64) (bool, error) {
+	if rowID <= 0 {
+		return false, nil
+	}
+	var exists bool
+	err := tx.QueryRowContext(ctx, `
+		select exists(
+			select 1
+			from outbox
+			where id < $1
+			  and processed_at is null
+			  and kind in ($2, $3)
+			  and payload->>'target_ref' = $4
+		)
+	`, rowID, outboxKindCommitPublished, outboxKindGitImportBatchPublished, targetRef).Scan(&exists)
+	return exists, err
 }
 
 func (s *ChangesetStore) OutboxDepth(ctx context.Context) (int, error) {
@@ -280,6 +321,7 @@ func (s *ChangesetStore) OutboxDepth(ctx context.Context) (int, error) {
 		select count(*)
 		from outbox
 		where processed_at is null
+		  and failed_at is null
 	`).Scan(&depth)
 	return depth, err
 }
@@ -358,7 +400,9 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 		}
 		if _, err := tx.ExecContext(ctx, `
 			update outbox
-			set processed_at = now()
+			set processed_at = now(),
+			    failed_at = null,
+			    last_error = null
 			where processed_at is null
 			  and kind in ($2, $3)
 			  and payload->>'target_ref' = $1

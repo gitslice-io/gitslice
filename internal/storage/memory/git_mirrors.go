@@ -180,4 +180,13 @@ func (s *GitMirrorStore) FinishGitMirror(ctx context.Context, sliceID string, pu
 	return nil
 }
 
+func (s *GitMirrorStore) ReleaseGitMirrorLease(ctx context.Context, sliceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m := s.mirrors[strings.TrimSpace(sliceID)]; m != nil {
+		m.LeaseUntil = time.Time{}
+	}
+	return nil
+}
+
 var _ storage.GitMirrorStore = (*GitMirrorStore)(nil)

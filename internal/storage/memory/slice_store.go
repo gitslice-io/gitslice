@@ -199,13 +199,17 @@ func (s *SliceStore) ListDefinitionVersions(ctx context.Context, sliceID string,
 }
 
 func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, expectedHash string, definition *corev1.SliceDefinition) (*corev1.SliceDefinition, error) {
+	expectedHash = strings.TrimSpace(expectedHash)
+	if expectedHash == "" {
+		return nil, fmt.Errorf("%w: expected_definition_hash is required", storage.ErrInvalid)
+	}
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	current := s.b.slices[sliceID]
 	if current == nil || s.b.retiredSlices[sliceID] {
 		return nil, storage.ErrNotFound
 	}
-	if expectedHash != "" && current.DefinitionHash != expectedHash {
+	if current.DefinitionHash != expectedHash {
 		return nil, storage.ErrConflict
 	}
 	validated, err := validateSliceDefinitionProto(current.Ref, definition)
@@ -393,6 +397,11 @@ func (s *SliceStore) Delete(ctx context.Context, sliceID string) error {
 	if slice == nil {
 		return storage.ErrNotFound
 	}
+	for _, cs := range s.b.changesets {
+		if sameSliceRef(cs.AuthoringSlice, slice.Ref) {
+			return fmt.Errorf("%w: slice has changesets", storage.ErrConflict)
+		}
+	}
 	delete(s.b.sliceRefs, sliceRefKey(slice.Ref))
 	for key, id := range s.b.sliceAliases {
 		if id == sliceID {
@@ -400,8 +409,16 @@ func (s *SliceStore) Delete(ctx context.Context, sliceID string) error {
 		}
 	}
 	delete(s.b.slices, sliceID)
+	delete(s.b.retiredSlices, sliceID)
 	delete(s.b.sliceDefinitionVersions, sliceID)
+	delete(s.b.sliceMembers, sliceID)
 	delete(s.b.sliceGroupMembers, sliceID)
+	delete(s.b.sliceTags, sliceID)
+	for id, intent := range s.b.pathIntents {
+		if intent.SliceID == sliceID {
+			delete(s.b.pathIntents, id)
+		}
+	}
 	return nil
 }
 

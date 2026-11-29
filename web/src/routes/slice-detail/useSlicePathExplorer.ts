@@ -252,10 +252,67 @@ export function useSlicePathExplorer({
     [navigate, pinned, selectedPath, sliceRouteParams]
   );
 
+  const drawerOpenedInApp = useRef({
+    history: false,
+    policy: false,
+    tags: false
+  });
+
+  useEffect(() => {
+    if (!historyOpen) {
+      drawerOpenedInApp.current.history = false;
+    }
+  }, [historyOpen]);
+
+  useEffect(() => {
+    if (!policyOpen) {
+      drawerOpenedInApp.current.policy = false;
+    }
+  }, [policyOpen]);
+
+  useEffect(() => {
+    if (!tagsOpen) {
+      drawerOpenedInApp.current.tags = false;
+    }
+  }, [tagsOpen]);
+
+  const closeDrawer = useCallback(
+    (drawer: "history" | "policy" | "tags", isOpen: boolean) => {
+      if (!isOpen) {
+        return;
+      }
+      if (drawerOpenedInApp.current[drawer]) {
+        drawerOpenedInApp.current[drawer] = false;
+        router.history.back();
+        return;
+      }
+      if (!sliceRouteParams) {
+        return;
+      }
+      void navigate({
+        params: sliceRouteParams,
+        replace: true,
+        search: (prev) => {
+          const next = { ...prev };
+          if (drawer === "policy") {
+            delete next.policy;
+            delete next.triggers;
+          } else {
+            delete next[drawer];
+          }
+          return next;
+        },
+        to: "/slices/$account/$slice"
+      });
+    },
+    [navigate, router.history, sliceRouteParams]
+  );
+
   const openHistory = useCallback(() => {
     if (!sliceRouteParams) {
       return;
     }
+    drawerOpenedInApp.current.history = true;
     void navigate({
       params: sliceRouteParams,
       search: {
@@ -271,6 +328,7 @@ export function useSlicePathExplorer({
     if (!sliceRouteParams) {
       return;
     }
+    drawerOpenedInApp.current.policy = true;
     void navigate({
       params: sliceRouteParams,
       search: {
@@ -283,22 +341,19 @@ export function useSlicePathExplorer({
   }, [navigate, pinned, selectedPath, sliceRouteParams]);
 
   const closePolicy = useCallback(() => {
-    if (policyOpen) {
-      router.history.back();
-    }
-  }, [policyOpen, router.history]);
+    closeDrawer("policy", policyOpen);
+  }, [closeDrawer, policyOpen]);
 
   const closeHistory = useCallback(() => {
-    if (historyOpen) {
-      router.history.back();
-    }
-  }, [historyOpen, router.history]);
+    closeDrawer("history", historyOpen);
+  }, [closeDrawer, historyOpen]);
 
   // Tags belong to the whole slice; the path stays so closing returns to it.
   const openTags = useCallback(() => {
     if (!sliceRouteParams) {
       return;
     }
+    drawerOpenedInApp.current.tags = true;
     void navigate({
       params: sliceRouteParams,
       search: {
@@ -311,10 +366,8 @@ export function useSlicePathExplorer({
   }, [navigate, pinned, selectedPath, sliceRouteParams]);
 
   const closeTags = useCallback(() => {
-    if (tagsOpen) {
-      router.history.back();
-    }
-  }, [tagsOpen, router.history]);
+    closeDrawer("tags", tagsOpen);
+  }, [closeDrawer, tagsOpen]);
 
   const openLandedPath = useCallback(
     async (landed: LandedPathOperation) => {

@@ -172,3 +172,12 @@ func (s *GitMirrorStore) FinishGitMirror(ctx context.Context, sliceID string, pu
 	`, sliceID, at, push.Error, push.NextAttemptAt)
 	return err
 }
+
+func (s *GitMirrorStore) ReleaseGitMirrorLease(ctx context.Context, sliceID string) error {
+	_, err := s.db.ExecContext(ctx, `
+		update slice_git_mirrors
+		set lease_until = null
+		where slice_id = $1
+	`, sliceID)
+	return err
+}

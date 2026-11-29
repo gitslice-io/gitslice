@@ -475,4 +475,47 @@ describe("reading a changed file in full", () => {
     expect(screen.getByRole("button", { name: "Changed" })).toBeDisabled();
     expect(screen.queryByText(/Open the latest version/)).not.toBeInTheDocument();
   });
+
+  it("closes a direct-linked file version drawer via replace navigation instead of history.back", async () => {
+    routerMock.search = {
+      from: "ps_child_1",
+      side: "original",
+      view: "/acme/payment/old.go"
+    };
+    const api = makeChangesetApi();
+    const detail = changeset("cs_child", "drop old", { patchsetId: "ps_child_1", patchsetNumber: "1" });
+    detail.authoringSlice = { account: "acme", slice: "payment" };
+    detail.patchsets = [
+      {
+        ...(detail.patchsets?.[0] ?? {}),
+        baseTreeId: "tree_base",
+        changedPaths: ["/acme/payment/old.go"],
+        fileEdits: [{ op: "delete", path: "/acme/payment/old.go" }],
+        id: "ps_child_1",
+        number: "1",
+        resultTreeId: "tree_result"
+      }
+    ];
+    api.getChangeset = vi.fn().mockResolvedValue(detail);
+    api.diffChangeset = vi.fn().mockResolvedValue({ changedPaths: [], diff: "" });
+    api.readFile = vi.fn().mockResolvedValue({ data: btoa("package payment // old") });
+    apiMock.current = api;
+
+    renderChangesetRoute(<ChangesetDetailPage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "File" })).toHaveTextContent("package payment // old")
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(routerMock.back).not.toHaveBeenCalled();
+    expect(routerMock.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: { id: "cs_child" },
+        replace: true,
+        to: "/cs/$id"
+      })
+    );
+    expect(routerMock.search).toEqual({ from: "ps_child_1" });
+  });
 });

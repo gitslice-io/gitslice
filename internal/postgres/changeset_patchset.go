@@ -70,16 +70,17 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 	return inTx(ctx, s.db, func(tx *sql.Tx) (*corev1.Patchset, error) {
 		var currentPatchsetID sql.NullString
 		var stackID sql.NullString
+		var parentChangesetID sql.NullString
 		var currentNumber int64
 		var status string
 		var sliceID string
 		err := tx.QueryRowContext(ctx, `
 			select current_patchset_id, coalesce(current_patchset_number, 0), status,
-			       authoring_slice_id, stack_id
+			       authoring_slice_id, stack_id, parent_changeset_id
 			from changesets
 			where id = $1
 			for update
-		`, changesetID).Scan(&currentPatchsetID, &currentNumber, &status, &sliceID, &stackID)
+		`, changesetID).Scan(&currentPatchsetID, &currentNumber, &status, &sliceID, &stackID, &parentChangesetID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -91,6 +92,28 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 		}
 		if expectedCurrentPatchsetID != "" && (!currentPatchsetID.Valid || currentPatchsetID.String != expectedCurrentPatchsetID) {
 			return nil, ErrConflict
+		}
+		if parentChangesetID.Valid && parentChangesetID.String != "" && patchset.BaseKind == "patchset" {
+			var parentStatus string
+			var parentCurrentPatchsetID sql.NullString
+			err := tx.QueryRowContext(ctx, `
+				select status, current_patchset_id
+				from changesets
+				where id = $1
+				for share
+			`, parentChangesetID.String).Scan(&parentStatus, &parentCurrentPatchsetID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			if err != nil {
+				return nil, err
+			}
+			if parentStatus == "abandoned" {
+				return nil, fmt.Errorf("%w: parent changeset is abandoned", ErrConflict)
+			}
+			if !parentCurrentPatchsetID.Valid || patchset.BasePatchsetId == "" || patchset.BasePatchsetId != parentCurrentPatchsetID.String {
+				return nil, fmt.Errorf("%w: parent patchset is no longer current", ErrConflict)
+			}
 		}
 		if len(patchset.FileEdits) > 0 {
 			blobs, err := getBlobsTx(ctx, tx, blobIDsForEdits(patchset.FileEdits))

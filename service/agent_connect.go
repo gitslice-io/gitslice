@@ -71,8 +71,9 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 	conn := s.hub.RegisterDaemon(daemon.Id, storage.InstanceKey(daemon.Id, reg.GetInstanceId()), int(max(reg.GetCheckConcurrency(), 0)))
 	// A daemon that detaches on purpose stays online (it polls with
 	// StandbyPoll); any other end of the stream marks it offline, unless
-	// another of its processes is still connected.
+	// another of its processes is still connected (here or on another replica).
 	detached := false
+	lastSeenByThisConn := daemon.GetLastSeenAt()
 	defer func() {
 		s.hub.UnregisterDaemon(conn)
 		background := context.WithoutCancel(ctx)
@@ -83,7 +84,15 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 			_ = s.Checks.ReleaseCheckRunClaims(background, conn.Instance)
 		}
 		if !detached && len(s.hub.Conns(daemon.Id)) == 0 {
-			_ = s.Agents.SetDaemonStatus(background, daemon.Id, "offline")
+			shouldMarkOffline := true
+			if current, err := s.Agents.GetDaemon(background, daemon.Id); err == nil && daemonSeenAfter(current.GetLastSeenAt(), lastSeenByThisConn) {
+				// Another server replica or a newer StandbyPoll/RegisterDaemon
+				// refreshed this daemon after our last write; do not clobber it.
+				shouldMarkOffline = false
+			}
+			if shouldMarkOffline {
+				_ = s.Agents.SetDaemonStatus(background, daemon.Id, "offline")
+			}
 		}
 		if s.dispatcher != nil {
 			s.dispatcher.dispatchQueued(background, daemon.Id)
@@ -143,7 +152,13 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 		}
 		switch p := msg.Payload.(type) {
 		case *corev1.DaemonMessage_Heartbeat:
-			idleStatusAt = s.daemonHeartbeat(ctx, daemon.Id, conn, idleStatusAt, time.Now())
+			nextIdleAt := s.daemonHeartbeat(ctx, daemon.Id, conn, idleStatusAt, time.Now())
+			if nextIdleAt.IsZero() || !nextIdleAt.Equal(idleStatusAt) {
+				if latest, err := s.Agents.GetDaemon(ctx, daemon.Id); err == nil && latest.GetLastSeenAt() != "" {
+					lastSeenByThisConn = latest.GetLastSeenAt()
+				}
+			}
+			idleStatusAt = nextIdleAt
 		case *corev1.DaemonMessage_Detach:
 			if reg.Runtime != ciDaemonRuntime {
 				return status.Error(codes.FailedPrecondition, "only a checks-only daemon (gs agent start --ci) can detach")
@@ -162,6 +177,18 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 			}
 			conv, err := s.Agents.GetConversation(ctx, ev.ConversationId)
 			if err != nil || conv.GetDaemonId() != daemon.Id {
+				continue
+			}
+			if conv.GetStatus() != "active" {
+				// Conversation was closed; drop late daemon events instead of
+				// appending to a closed transcript, and still ack so the daemon
+				// stops retrying them from its resend buffer.
+				if ev.ClientSeq > 0 {
+					conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_Ack{Ack: &corev1.EventAck{
+						ConversationId: ev.ConversationId,
+						AckedClientSeq: ev.ClientSeq,
+					}}})
+				}
 				continue
 			}
 			role := ev.Role
@@ -203,6 +230,11 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 // idle write (zero after a busy heartbeat).
 func (s *AgentService) daemonHeartbeat(ctx context.Context, daemonID string, conn *agenthub.DaemonConn, idleStatusAt, now time.Time) time.Time {
 	if s.activityGate().Awake() || conn.HasRuns() {
+		if !idleStatusAt.IsZero() {
+			// Clear the long idle standby horizon now that this stream is busy
+			// again so a hard crash expires in DaemonStaleAfter, not >1h.
+			_ = s.Agents.SetDaemonStandby(ctx, daemonID, time.Time{})
+		}
 		_ = s.Agents.SetDaemonStatus(ctx, daemonID, "online")
 		if s.Checks != nil {
 			_ = s.Checks.RenewCheckRunClaims(ctx, conn.Instance, storage.CheckRunLease)
@@ -219,6 +251,18 @@ func (s *AgentService) daemonHeartbeat(ctx context.Context, daemonID string, con
 		return idleStatusAt
 	}
 	return now
+}
+
+func daemonSeenAfter(currentRFC, observedRFC string) bool {
+	if currentRFC == "" || observedRFC == "" || currentRFC == observedRFC {
+		return false
+	}
+	cur, err1 := time.Parse(time.RFC3339Nano, currentRFC)
+	obs, err2 := time.Parse(time.RFC3339Nano, observedRFC)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return cur.After(obs)
 }
 
 // redeliverUnansweredUserMessages pushes the conversation's trailing

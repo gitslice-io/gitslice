@@ -25,8 +25,9 @@ const (
 
 // MutationResult reports the changeset landed by a remote shell mutation.
 type MutationResult struct {
-	Changeset    string
-	ChangesetURL string
+	Changeset      string
+	ChangesetURL   string
+	NewRefCommitID string
 }
 
 // Mutator applies remote file mutations on behalf of the interactive shell.

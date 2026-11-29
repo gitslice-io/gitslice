@@ -121,6 +121,7 @@ func (r Runner) captureChangeset(ctx context.Context, opts commandOptions, title
 	// per-turn workspace doesn't reliably carry forward) to detect "no changes".
 	reuse := false
 	priorPatchsetID := ""
+	stackID := ""
 	if state.CurrentChangesetID != "" {
 		cs, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: state.CurrentChangesetID})
 		if err == nil {
@@ -129,6 +130,7 @@ func (r Runner) captureChangeset(ctx context.Context, opts commandOptions, title
 			default:
 				reuse = true
 				priorPatchsetID = cs.CurrentPatchsetId
+				stackID = cs.StackId
 			}
 		} else if grpcstatus.Code(err) != codes.NotFound {
 			return result, err
@@ -138,16 +140,39 @@ func (r Runner) captureChangeset(ctx context.Context, opts commandOptions, title
 	changesetID := state.CurrentChangesetID
 	expectedPatchsetID := priorPatchsetID
 	if !reuse {
-		cs, err := changesetClient.CreateChangeset(callCtx, &corev1.CreateChangesetRequest{
+		stackClient := corev1.NewChangesetStackServiceClient(conn)
+		stack, stackErr := stackClient.CreateStack(callCtx, &corev1.CreateStackRequest{
 			AuthoringSlice: &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
 			TargetRef:      model.DefaultTargetRef,
 			BaseCommitId:   state.BaseCommitID,
 			Title:          title,
 		})
-		if err != nil {
-			return result, err
+		switch {
+		case stackErr == nil:
+			cs, err := stackClient.AddStackEntry(callCtx, &corev1.AddStackEntryRequest{
+				StackId: stack.Id,
+				Title:   title,
+			})
+			if err != nil {
+				return result, err
+			}
+			stackID = stack.Id
+			changesetID = cs.Id
+		case grpcstatus.Code(stackErr) == codes.Unimplemented:
+			cs, err := changesetClient.CreateChangeset(callCtx, &corev1.CreateChangesetRequest{
+				AuthoringSlice: &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
+				TargetRef:      model.DefaultTargetRef,
+				BaseCommitId:   state.BaseCommitID,
+				Title:          title,
+			})
+			if err != nil {
+				return result, err
+			}
+			stackID = cs.StackId
+			changesetID = cs.Id
+		default:
+			return result, stackErr
 		}
-		changesetID = cs.Id
 		expectedPatchsetID = ""
 		priorPatchsetID = ""
 	}
@@ -175,19 +200,18 @@ func (r Runner) captureChangeset(ctx context.Context, opts commandOptions, title
 	if err != nil {
 		return result, err
 	}
+	state.ActiveStackID = stackID
+	state.CurrentChangesetID = changesetID
+	state.CurrentPatchsetID = patchset.Id
 	if priorPatchsetID != "" && patchset.Id == priorPatchsetID {
 		diagnostics.Result = "unchanged_patchset"
 		// No new patchset: the edits leave the changeset content unchanged.
 		// Keep local state pointing at the live patchset so later turns agree.
-		state.CurrentChangesetID = changesetID
-		state.CurrentPatchsetID = patchset.Id
 		if err := r.writeWorkspaceState(state); err != nil {
 			return result, err
 		}
 		return captureResult{Outcome: captureUnchangedPatchset, ChangesetID: changesetID, PatchsetID: patchset.Id, PatchsetNumber: patchset.Number}, nil
 	}
-	state.CurrentChangesetID = changesetID
-	state.CurrentPatchsetID = patchset.Id
 	if err := r.writeWorkspaceState(state); err != nil {
 		return result, err
 	}

@@ -303,3 +303,126 @@ func TestSupervisorShutdownAbortsAndWaitsForInflightAttach(t *testing.T) {
 		t.Fatalf("expected no workspaces or attaching entries left, got %d", leftover)
 	}
 }
+
+func TestRunSupervisorConcurrentStartupDoesNotUnlinkLiveSocket(t *testing.T) {
+	mountsRoot := t.TempDir()
+	runDir := shortTempDir(t, "gsrun-")
+	env := Env{MountsRoot: mountsRoot, RuntimeDir: runDir}
+	socket := SupervisorSocket(runDir, mountsRoot)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const workers = 6
+	errCh := make(chan error, workers)
+	var active atomic.Int32
+	for i := 0; i < workers; i++ {
+		go func() {
+			active.Add(1)
+			err := env.RunSupervisor(ctx)
+			active.Add(-1)
+			errCh <- err
+		}()
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := CallSupervisor(socket, SupervisorRequest{Op: "ping"}); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("supervisor did not become reachable")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// All but the winning supervisor should exit cleanly without error.
+	for i := 0; i < workers-1; i++ {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("concurrent RunSupervisor returned error: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for duplicate supervisor %d to exit (active=%d)", i, active.Load())
+		}
+	}
+
+	// The winning supervisor's socket must still be live and reachable.
+	if rep, err := CallSupervisor(socket, SupervisorRequest{Op: "ping"}); err != nil || rep.PID != os.Getpid() {
+		t.Fatalf("live supervisor socket broken after concurrent startups: reply=%+v err=%v", rep, err)
+	}
+	if got := active.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 active supervisor, got %d", got)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("winning RunSupervisor returned error on shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("winning RunSupervisor did not shut down after cancel")
+	}
+}
+
+func TestSupervisorAttachDoesNotUnlinkLiveControlSocket(t *testing.T) {
+	mountsRoot := t.TempDir()
+	runDir := shortTempDir(t, "gsrun-")
+	id := "0123456789abcdef"
+	if err := WriteRecord(mountsRoot, Record{ID: id, Account: "acme", Slice: "app", MountPath: filepath.Join(t.TempDir(), "mnt")}); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, cleanup := ListenMountControl(runDir, id)
+	if listener == nil {
+		t.Fatal("ListenMountControl returned nil listener")
+	}
+	defer cleanup()
+	go ServeMountControl(listener, func(req ControlRequest) ControlReply {
+		return ControlReply{PID: os.Getpid(), BaseCommit: "live-commit"}
+	})
+
+	// ListenControlSocket must refuse to unlink an active socket directly.
+	if _, err := ListenControlSocket(ControlPath(runDir, id)); err == nil {
+		t.Fatal("expected ListenControlSocket to refuse overwriting active socket")
+	}
+
+	sup := NewSupervisor(context.Background(), Env{MountsRoot: mountsRoot, RuntimeDir: runDir}, io.Discard)
+	var attachCalled atomic.Bool
+	sup.attachFunc = func(ctx context.Context, rec Record, debug bool, logf func(format string, args ...any)) (*AttachedWorkspace, error) {
+		attachCalled.Store(true)
+		return nil, fmt.Errorf("should not be called")
+	}
+
+	reply := sup.Attach(id)
+	if reply.ErrorCode != "already_mounted" {
+		t.Fatalf("Attach over live control socket = %+v, want already_mounted", reply)
+	}
+	if attachCalled.Load() {
+		t.Fatal("attachFunc should not be called when live control socket already answers")
+	}
+
+	// Existing live mount control socket must still be intact and answering.
+	cReply, err := CallDaemon(runDir, id, ControlRequest{Op: "status"})
+	if err != nil || cReply.BaseCommit != "live-commit" {
+		t.Fatalf("live mount control socket was disrupted: reply=%+v err=%v", cReply, err)
+	}
+
+	// Failing attach for a fresh workspace must not create a stray socket.
+	id2 := "fedcba9876543210"
+	if err := WriteRecord(mountsRoot, Record{ID: id2, Account: "acme", Slice: "app", MountPath: filepath.Join(t.TempDir(), "mnt2")}); err != nil {
+		t.Fatal(err)
+	}
+	sup.attachFunc = func(ctx context.Context, rec Record, debug bool, logf func(format string, args ...any)) (*AttachedWorkspace, error) {
+		return nil, fmt.Errorf("simulated attach failure")
+	}
+	failReply := sup.Attach(id2)
+	if failReply.Error == "" {
+		t.Fatalf("expected Attach failure for %s, got %+v", id2, failReply)
+	}
+	if _, err := os.Lstat(ControlPath(runDir, id2)); !os.IsNotExist(err) {
+		t.Fatalf("expected no control socket after failed attach, lstat err=%v", err)
+	}
+}

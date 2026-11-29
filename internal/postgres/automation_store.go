@@ -266,6 +266,18 @@ func (s *AutomationStore) ExpiredAutomationRuns(ctx context.Context, limit int) 
 		limit $1`, limit)
 }
 
+func (s *AutomationStore) WaitingPipelineRuns(ctx context.Context, limit int) ([]storage.AutomationRun, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
+		where trigger_runs.status = 'waiting'
+		  and trigger_runs.action = 'steps'
+		  and (trigger_runs.deadline is null or trigger_runs.deadline >= now())
+		order by trigger_runs.updated_at
+		limit $1`, limit)
+}
+
 func (s *AutomationStore) OpenAutomationRuns(ctx context.Context, account, triggerID, changesetID string) ([]storage.AutomationRun, error) {
 	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
 		where accounts.slug = $1 and trigger_runs.trigger_id = $2

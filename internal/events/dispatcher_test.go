@@ -29,14 +29,19 @@ type fakeAutomations struct {
 	likely    bool
 	mu        sync.Mutex
 	envelopes [][]byte
+	fanOutErr error
 }
 
 func (f *fakeAutomations) MayHaveAutomations(context.Context) bool { return f.likely }
 
-func (f *fakeAutomations) FanOut(_ context.Context, _ storage.Event, _ storage.EventEntities, envelope []byte) {
+func (f *fakeAutomations) FanOut(_ context.Context, _ storage.Event, _ storage.EventEntities, envelope []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.fanOutErr != nil {
+		return f.fanOutErr
+	}
 	f.envelopes = append(f.envelopes, envelope)
+	return nil
 }
 
 func (f *fakeAutomations) Drain(context.Context) {}

@@ -317,8 +317,11 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	var mirrorRequest func(account, slice string)
 	if key := cfg.internalKey(); key != nil && cfg.Network.SelfURL != "" {
 		// Mirror pushes, like covers, run in a request to the server itself,
-		// where Cloud Run gives them CPU.
-		mirrorRequest = gitcompat.SelfMirrorRequester(cfg.Network.SelfURL, key)
+		// where Cloud Run gives them CPU. Release the mirror's lease if the
+		// HTTP dispatch fails so it retries instead of wedging for 30m.
+		mirrorRequest = gitcompat.SelfMirrorRequesterWithFailure(cfg.Network.SelfURL, key, func(account, slice string) {
+			gitMirrors.ReleaseLeaseByRef(context.Background(), account, slice)
+		})
 	}
 	// Wire mirror pusher BEFORE any worker starts so dispatcher never observes
 	// a nil pusher.

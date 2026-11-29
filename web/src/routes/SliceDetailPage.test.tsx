@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SliceDetailPage } from "./SliceDetailPage";
@@ -441,5 +442,101 @@ describe("slice detail route page", () => {
       )
     );
     expectHealthy(consoleError);
+  });
+
+  describe("drawer closing on direct links vs in-app opens", () => {
+    function drawerApi() {
+      const api = Object.assign(makeSlicePagesApi(), {
+        getFolderPolicy: vi.fn().mockResolvedValue({
+          account: "nic",
+          automations: [],
+          checks: [],
+          ciDaemonIds: [],
+          ciDaemonNames: [],
+          ownerRules: [],
+          problems: [],
+          secrets: []
+        }),
+        listTags: vi.fn().mockResolvedValue({ tags: [] })
+      });
+      apiMock.current = api;
+      return api;
+    }
+
+    it("replaces URL without history.back when closing direct-linked history, tags, and policy drawers", async () => {
+      const cases = [
+        {
+          closeLabel: "Close history",
+          expectedRemaining: { at: "commit_0", path: "/nic" },
+          initialSearch: { at: "commit_0", history: true, path: "/nic" }
+        },
+        {
+          closeLabel: "Close tags",
+          expectedRemaining: { path: "/nic" },
+          initialSearch: { path: "/nic", tags: true }
+        },
+        {
+          closeLabel: "Close folder policy",
+          expectedRemaining: { path: "/nic" },
+          initialSearch: { path: "/nic", policy: true, triggers: true }
+        }
+      ];
+
+      for (const { closeLabel, expectedRemaining, initialSearch } of cases) {
+        drawerApi();
+        routerMock.navigate = vi.fn();
+        routerMock.back = vi.fn();
+        routerMock.search = initialSearch;
+        renderSliceRoute(<SliceDetailPage />);
+        fireEvent.click(await screen.findByRole("button", { name: closeLabel }));
+
+        expect(routerMock.back).not.toHaveBeenCalled();
+        expect(routerMock.navigate).toHaveBeenCalledTimes(1);
+        const navArg = routerMock.navigate.mock.calls[0][0] as {
+          params: { account: string; slice: string };
+          replace?: boolean;
+          search: (prev: Record<string, unknown>) => Record<string, unknown>;
+          to: string;
+        };
+        expect(navArg.replace).toBe(true);
+        expect(navArg.to).toBe("/slices/$account/$slice");
+        expect(navArg.params).toEqual({ account: "nic", slice: "home" });
+        expect(navArg.search(initialSearch)).toEqual(expectedRemaining);
+        cleanup();
+      }
+      expectHealthy(consoleError);
+    });
+
+    it("uses history.back when closing a drawer that was opened in-app", async () => {
+      drawerApi();
+      const queryClient = new QueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } }
+      });
+      routerMock.search = { path: "/nic" };
+      routerMock.navigate = vi.fn((options?: { search?: Record<string, unknown> }) => {
+        if (options?.search && typeof options.search === "object") {
+          routerMock.search = options.search;
+        }
+      });
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <SliceDetailPage />
+        </QueryClientProvider>
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Tags" }));
+      expect(routerMock.search).toEqual({ path: "/nic", tags: true });
+
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <SliceDetailPage />
+        </QueryClientProvider>
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Close tags" }));
+      expect(routerMock.back).toHaveBeenCalledTimes(1);
+      expectHealthy(consoleError);
+    });
   });
 });

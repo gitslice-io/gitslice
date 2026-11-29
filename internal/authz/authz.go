@@ -124,6 +124,14 @@ func (a Authorizer) authorize(ctx context.Context, subjectID string, slice *core
 // back to delegatedSubjectID when actorSubjectID lacks direct slice access,
 // while always enforcing actorSubjectID's credential grant as an upper bound.
 func (a Authorizer) AuthorizeDelegated(ctx context.Context, actorSubjectID, delegatedSubjectID string, slice *corev1.Slice, action Action) error {
+	return a.authorizeDelegated(ctx, actorSubjectID, delegatedSubjectID, slice, action, false)
+}
+
+func (a Authorizer) AuthorizeDelegatedAllowArchived(ctx context.Context, actorSubjectID, delegatedSubjectID string, slice *corev1.Slice, action Action) error {
+	return a.authorizeDelegated(ctx, actorSubjectID, delegatedSubjectID, slice, action, true)
+}
+
+func (a Authorizer) authorizeDelegated(ctx context.Context, actorSubjectID, delegatedSubjectID string, slice *corev1.Slice, action Action, allowArchived bool) error {
 	if slice == nil || slice.Ref == nil || slice.Ref.Account == "" || slice.Definition == nil {
 		return storage.ErrInvalid
 	}
@@ -138,11 +146,15 @@ func (a Authorizer) AuthorizeDelegated(ctx context.Context, actorSubjectID, dele
 			return storage.ErrUnauthorized
 		}
 	}
-	actorErr := a.Authorize(ctx, actorSubjectID, slice, action)
+	check := a.Authorize
+	if allowArchived {
+		check = a.AuthorizeAllowArchived
+	}
+	actorErr := check(ctx, actorSubjectID, slice, action)
 	if actorErr == nil || !errors.Is(actorErr, storage.ErrUnauthorized) {
 		return actorErr
 	}
-	return a.Authorize(ctx, delegatedSubjectID, slice, action)
+	return check(ctx, delegatedSubjectID, slice, action)
 }
 
 // EffectiveRole returns the subject's higher role across the slice's account

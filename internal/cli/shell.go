@@ -102,7 +102,8 @@ func (a *shellMutatorAdapter) Apply(ctx context.Context, operation string, edits
 		return remoteshell.MutationResult{}, err
 	}
 	return remoteshell.MutationResult{
-		Changeset:    a.mutator.last.Changeset,
-		ChangesetURL: a.mutator.last.ChangesetURL,
+		Changeset:      a.mutator.last.Changeset,
+		ChangesetURL:   a.mutator.last.ChangesetURL,
+		NewRefCommitID: a.mutator.last.NewRefCommitID,
 	}, nil
 }

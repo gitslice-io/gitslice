@@ -220,6 +220,15 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 	if next.StackParentPatchsetId == "" && next.BaseKind == "patchset" {
 		next.StackParentPatchsetId = next.BasePatchsetId
 	}
+	if cs.ParentChangesetId != "" && next.BaseKind == "patchset" {
+		parent := s.b.changesets[cs.ParentChangesetId]
+		if parent == nil {
+			return nil, storage.ErrNotFound
+		}
+		if parent.Status == "abandoned" || next.BasePatchsetId == "" || next.BasePatchsetId != parent.CurrentPatchsetId {
+			return nil, storage.ErrConflict
+		}
+	}
 	baseTreeID, err := s.b.baseTreeForPatchsetLocked(next)
 	if err != nil {
 		return nil, err

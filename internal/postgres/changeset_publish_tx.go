@@ -10,15 +10,15 @@ import (
 	"gitslice.io/gitslice/internal/storage"
 )
 
-func resetPendingPublishClaimsTx(ctx context.Context, tx *sql.Tx, pendingIDs []string) error {
+func resetPendingPublishClaimsTx(ctx context.Context, tx *sql.Tx, pendingIDs []string, claimToken string) error {
 	if len(pendingIDs) == 0 {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `
 		update pending_publish
-		set status = 'pending', updated_at = now()
-		where id = any($1) and status = 'publishing'
-	`, pendingIDs)
+		set status = 'pending', claim_token = null, updated_at = now()
+		where id = any($1) and status = 'publishing' and claim_token = $2
+	`, pendingIDs, claimToken)
 	return err
 }
 
@@ -108,7 +108,7 @@ func insertCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payloads []c
 	return err
 }
 
-func markPendingPublishedTx(ctx context.Context, tx *sql.Tx, rows []publishedPendingUpdate) error {
+func markPendingPublishedTx(ctx context.Context, tx *sql.Tx, rows []publishedPendingUpdate, claimToken string) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -117,10 +117,11 @@ func markPendingPublishedTx(ctx context.Context, tx *sql.Tx, rows []publishedPen
 		update pending_publish as pending
 		set status = 'published',
 		    commit_id = published.commit_id,
+		    claim_token = null,
 		    updated_at = now(),
 		    published_at = now()
 		from (values `)
-	args := make([]any, 0, len(rows)*2)
+	args := make([]any, 0, len(rows)*2+1)
 	for i, row := range rows {
 		if i > 0 {
 			b.WriteString(", ")
@@ -129,14 +130,25 @@ func markPendingPublishedTx(ctx context.Context, tx *sql.Tx, rows []publishedPen
 		b.WriteString(fmt.Sprintf("($%d, $%d)", base, base+1))
 		args = append(args, row.PendingID, row.CommitID)
 	}
-	b.WriteString(`
+	args = append(args, claimToken)
+	b.WriteString(fmt.Sprintf(`
 		) as published(id, commit_id)
-		where pending.id = published.id`)
-	_, err := tx.ExecContext(ctx, b.String(), args...)
-	return err
+		where pending.id = published.id and pending.status = 'publishing' and pending.claim_token = $%d`, len(args)))
+	res, err := tx.ExecContext(ctx, b.String(), args...)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != int64(len(rows)) {
+		return ErrConflict
+	}
+	return nil
 }
 
-func markPendingFailedTx(ctx context.Context, tx *sql.Tx, rows []failedPendingUpdate) error {
+func markPendingFailedTx(ctx context.Context, tx *sql.Tx, rows []failedPendingUpdate, claimToken string) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -145,9 +157,10 @@ func markPendingFailedTx(ctx context.Context, tx *sql.Tx, rows []failedPendingUp
 		update pending_publish as pending
 		set status = 'failed',
 		    error = failed.error,
+		    claim_token = null,
 		    updated_at = now()
 		from (values `)
-	args := make([]any, 0, len(rows)*2)
+	args := make([]any, 0, len(rows)*2+1)
 	for i, row := range rows {
 		if i > 0 {
 			b.WriteString(", ")
@@ -156,11 +169,20 @@ func markPendingFailedTx(ctx context.Context, tx *sql.Tx, rows []failedPendingUp
 		b.WriteString(fmt.Sprintf("($%d, $%d)", base, base+1))
 		args = append(args, row.PendingID, row.Error)
 	}
-	b.WriteString(`
+	args = append(args, claimToken)
+	b.WriteString(fmt.Sprintf(`
 		) as failed(id, error)
-		where pending.id = failed.id and pending.status = 'publishing'`)
-	if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
+		where pending.id = failed.id and pending.status = 'publishing' and pending.claim_token = $%d`, len(args)))
+	res, err := tx.ExecContext(ctx, b.String(), args...)
+	if err != nil {
 		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != int64(len(rows)) {
+		return ErrConflict
 	}
 	for _, row := range rows {
 		if !row.RevertToDraft || row.ChangesetID == "" {

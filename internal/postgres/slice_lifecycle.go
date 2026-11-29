@@ -90,6 +90,9 @@ func (s *SliceStore) Rename(ctx context.Context, sliceID, newName string) (*core
 				return err
 			}
 		}
+		if _, err := tx.ExecContext(ctx, `update path_intents set slice_slug = $2 where slice_id = $1`, sliceID, newName); err != nil {
+			return err
+		}
 		return nil
 	}); err != nil {
 		return nil, err

@@ -64,6 +64,7 @@ func (r Runner) runChangesetCreate(ctx context.Context, opts commandOptions, tit
 	if err != nil {
 		return err
 	}
+	state.ActiveStackID = cs.StackId
 	state.CurrentChangesetID = cs.Id
 	state.CurrentPatchsetID = patchset.Id
 	if err := r.writeWorkspaceState(state); err != nil {
@@ -84,6 +85,7 @@ func (r Runner) runChangesetCreate(ctx context.Context, opts commandOptions, tit
 			ChangesetID:     cs.Id,
 			PatchsetID:      patchset.Id,
 			PatchsetNumber:  patchset.Number,
+			StackID:         cs.StackId,
 			WebURL:          webURL,
 			OverlapWarnings: warnings,
 		})
@@ -155,8 +157,10 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 	if err != nil {
 		return err
 	}
-	if err := rejectPreStackWorkspaceState(state); err != nil {
-		return err
+	if state.ActiveStackID == "" && state.CurrentChangesetID == "" && state.CurrentPatchsetID != "" {
+		if err := rejectPreStackWorkspaceState(state); err != nil {
+			return err
+		}
 	}
 	conn, err := r.dialServer(ctx, cfg.ServerAddr)
 	if err != nil {
@@ -166,6 +170,26 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 	callCtx := authContext(ctx, cfg)
 	stackClient := corev1.NewChangesetStackServiceClient(conn)
 	changesetClient := corev1.NewChangesetServiceClient(conn)
+
+	if state.ActiveStackID == "" && state.CurrentChangesetID != "" {
+		existingCS, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: state.CurrentChangesetID})
+		switch {
+		case err == nil && (existingCS.Status == "submitted" || existingCS.Status == "abandoned"):
+			state.CurrentChangesetID = ""
+			state.CurrentPatchsetID = ""
+		case err == nil && existingCS.StackId != "":
+			state.ActiveStackID = existingCS.StackId
+		case grpcstatus.Code(err) == codes.NotFound:
+			state.CurrentChangesetID = ""
+			state.CurrentPatchsetID = ""
+		case err != nil:
+			return err
+		default:
+			if err := rejectPreStackWorkspaceState(state); err != nil {
+				return err
+			}
+		}
+	}
 
 	stackID := state.ActiveStackID
 	var stack *corev1.ChangesetStack
@@ -193,6 +217,33 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 		}
 		parentID = parentEntry.ParentChangesetId
 	}
+	baseCommitID := state.BaseCommitID
+	baseStack := stack
+	baseParentID := parentID
+	advanceBaseSnapshot := false
+	if !newStack && stack.Status == "closed" && strings.TrimSpace(parentSelector) == "" && !sibling {
+		// The workspace's previous stack has closed (all entries landed or
+		// abandoned). Start a fresh stack instead of trying to attach a draft
+		// onto a closed stack.
+		newStack = true
+		if parentID != "" {
+			if prev, getErr := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: parentID}); getErr == nil {
+				if prev.Status == "submitted" && prev.CommitId != "" {
+					baseCommitID = prev.CommitId
+					if lazy, lazyErr := r.currentLazyWorkspace(); lazyErr == nil && lazy == nil {
+						advanceBaseSnapshot = true
+					}
+				} else {
+					baseParentID = ""
+				}
+			} else {
+				baseParentID = ""
+			}
+		}
+		parentID = ""
+		parentPatchsetID = ""
+		stack = &corev1.ChangesetStack{BaseCommitId: baseCommitID}
+	}
 	if parentID != "" {
 		parent, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: parentID})
 		if err != nil {
@@ -205,7 +256,7 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 		}
 	}
 
-	base, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, parentID)
+	base, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, baseStack, baseParentID)
 	if err != nil {
 		return err
 	}
@@ -220,7 +271,7 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 		stack, err = stackClient.CreateStack(callCtx, &corev1.CreateStackRequest{
 			AuthoringSlice: &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
 			TargetRef:      model.DefaultTargetRef,
-			BaseCommitId:   state.BaseCommitID,
+			BaseCommitId:   baseCommitID,
 			Title:          title,
 		})
 		if err != nil {
@@ -240,7 +291,7 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 	}
 	updateReq := &corev1.UpdateChangesetRequest{
 		ChangesetId:  cs.Id,
-		BaseCommitId: state.BaseCommitID,
+		BaseCommitId: baseCommitID,
 		FileEdits:    edits,
 	}
 	if parentPatchsetID != "" {
@@ -251,6 +302,13 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 	patchset, err := changesetClient.UpdateChangeset(callCtx, updateReq)
 	if err != nil {
 		return err
+	}
+	if advanceBaseSnapshot {
+		state.BaseCommitID = baseCommitID
+		base.CommitID = baseCommitID
+		if err := r.writeBaseSnapshot(base); err != nil {
+			return err
+		}
 	}
 	state.ActiveStackID = stackID
 	state.CurrentChangesetID = cs.Id

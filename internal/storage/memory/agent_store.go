@@ -29,6 +29,7 @@ func (s *AgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonI
 			d.Version = in.Version
 			d.Status = "online"
 			d.LastSeenAt = now
+			delete(s.b.daemonStandby, d.Id)
 			return s.b.cloneDaemon(d), nil
 		}
 	}
@@ -60,6 +61,9 @@ func (s *AgentStore) SetDaemonStatus(ctx context.Context, daemonID, status strin
 	}
 	d.Status = status
 	d.LastSeenAt = nowRFC()
+	if status == "offline" {
+		delete(s.b.daemonStandby, daemonID)
+	}
 	return nil
 }
 

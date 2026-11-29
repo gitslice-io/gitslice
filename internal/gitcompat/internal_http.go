@@ -170,12 +170,27 @@ func SelfCompactRequester(baseURL string, key []byte) CompactRequester {
 // own Cloud Run URL) to push a slice's mirror, signed with key. It returns
 // once the request is on the wire.
 func SelfMirrorRequester(baseURL string, key []byte) func(account, slice string) {
+	return SelfMirrorRequesterWithFailure(baseURL, key, nil)
+}
+
+// SelfMirrorRequesterWithFailure behaves like SelfMirrorRequester and invokes
+// onFail when the HTTP dispatch fails or returns a non-200 status so callers
+// can release the mirror's lease instead of waiting for the 30m lease timeout.
+func SelfMirrorRequesterWithFailure(baseURL string, key []byte, onFail func(account, slice string)) func(account, slice string) {
 	return newSelfInternalRequester(
 		baseURL, mirrorPath, "mirror", key,
 		func(account, slice string, err error) {
 			slog.Warn("could not ask for a git mirror push", "repo", account+"/"+slice, "error", err)
+			if onFail != nil {
+				onFail(account, slice)
+			}
 		},
-		nil,
+		func(account, slice string, status int, body string) {
+			slog.Warn("git mirror push request failed", "repo", account+"/"+slice, "status", status, "body", body)
+			if onFail != nil {
+				onFail(account, slice)
+			}
+		},
 	)
 }
 

@@ -22,19 +22,23 @@ func attachStackEntryTx(ctx context.Context, tx *sql.Tx, changesetID, stackID, p
 		ID          string
 		SliceID     string
 		TargetRef   string
+		Status      string
 		RootEntryID sql.NullString
 	}
 	err := tx.QueryRowContext(ctx, `
-		select id, authoring_slice_id, target_ref, root_entry_changeset_id
+		select id, authoring_slice_id, target_ref, status, root_entry_changeset_id
 		from changeset_stacks
 		where id = $1
 		for update
-	`, stackID).Scan(&stack.ID, &stack.SliceID, &stack.TargetRef, &stack.RootEntryID)
+	`, stackID).Scan(&stack.ID, &stack.SliceID, &stack.TargetRef, &stack.Status, &stack.RootEntryID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
+	}
+	if stack.Status == "closed" {
+		return fmt.Errorf("%w: stack is closed", ErrConflict)
 	}
 	var csSliceID, csTargetRef string
 	err = tx.QueryRowContext(ctx, `

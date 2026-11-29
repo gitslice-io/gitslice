@@ -35,6 +35,7 @@ import {
   type RegisterNativeInput,
 } from "./hubNative.ts";
 import {
+  failPendingFixerSession,
   followFixerSession,
   markSessionLanded,
   openFixerSession,
@@ -187,6 +188,11 @@ export class Hub extends DurableObject<Env> {
   async openFix(failingId: string): Promise<{ session: Session; token: string } | null> {
     await this.load();
     return openFixerSession(this.host, failingId);
+  }
+
+  async failPendingFix(failingId: string, reason: string): Promise<boolean> {
+    await this.load();
+    return failPendingFixerSession(this.host, failingId, reason);
   }
 
   async stats(): Promise<Stats> {

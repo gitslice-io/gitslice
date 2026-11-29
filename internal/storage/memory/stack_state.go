@@ -31,6 +31,9 @@ func (b *backend) attachChangesetToStackLocked(cs *corev1.Changeset, stackID, pa
 	if stack == nil {
 		return storage.ErrNotFound
 	}
+	if stack.Status == "closed" {
+		return storage.ErrConflict
+	}
 	if !sameSliceRef(stack.AuthoringSlice, cs.AuthoringSlice) || stack.TargetRef != cs.TargetRef {
 		return storage.ErrInvalid
 	}

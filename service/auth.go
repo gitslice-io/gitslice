@@ -308,7 +308,11 @@ func (s *AuthService) AcceptClaim(ctx context.Context, req *corev1.AcceptClaimRe
 	var grantedRef *corev1.SliceRef
 	var grantedRole string
 	if grantSlice != nil {
-		if _, err := s.Slices.SetMember(ctx, grantSlice.GetId(), agentSubjectID, grantRole, subjectID); err != nil {
+		addedBy := subjectID
+		if name, err := newSubjectDirectory(s.Auth).username(ctx, subjectID); err == nil && name != "" {
+			addedBy = name
+		}
+		if _, err := s.Slices.SetMember(ctx, grantSlice.GetId(), agentSubjectID, grantRole, addedBy); err != nil {
 			return nil, grpcError(err)
 		}
 		grantedRef = grantSlice.GetRef()

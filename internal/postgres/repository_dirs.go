@@ -115,6 +115,19 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			_ = tx.Rollback()
 			continue
 		}
+		checkPaths := make([]string, 0, len(heads))
+		for _, head := range heads {
+			checkPaths = append(checkPaths, head.Path)
+		}
+		hasProvisional, err := hasConflictingProvisionalPathHeadsTx(ctx, tx, checkPaths, missing)
+		if err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+		if hasProvisional {
+			_ = tx.Rollback()
+			return nil, ErrConflict
+		}
 
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		commitID := objectid.CommitID(objectid.CommitObject{

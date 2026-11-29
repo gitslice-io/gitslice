@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -258,12 +259,16 @@ func (e *Engine) headTree(ctx context.Context, ref string) (string, string, erro
 
 // FanOut creates the runs an event sets off. A landed changeset is also a
 // push. It is safe to repeat: a trigger runs at most once per event.
-func (e *Engine) FanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) {
+func (e *Engine) FanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error {
 	if event.Kind == storage.EventCheckRunCompleted && event.CheckRunID != "" {
 		// A check a run reported or launched finished: the run may be done.
 		check := entities.CheckRun
 		if (check == nil || check.GetId() != event.CheckRunID) && e.stores.Checks != nil {
-			check, _ = e.stores.Checks.GetCheckRun(ctx, event.CheckRunID)
+			var err error
+			check, err = e.stores.Checks.GetCheckRun(ctx, event.CheckRunID)
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return err
+			}
 		}
 		if check != nil && check.GetAutomationRunId() != "" {
 			e.FinishIfDone(ctx, check.GetAutomationRunId())
@@ -271,7 +276,9 @@ func (e *Engine) FanOut(ctx context.Context, event storage.Event, entities stora
 	}
 	if err := e.fanOut(ctx, event, entities, envelope); err != nil {
 		slog.WarnContext(ctx, "trigger fan-out", "event", event.ID, "kind", event.Kind, "error", err)
+		return err
 	}
+	return nil
 }
 
 func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error {
@@ -492,6 +499,7 @@ func (e *Engine) Cancel(ctx context.Context, run storage.AutomationRun, reason s
 // bash runs to the dispatcher, and prunes old runs hourly.
 func (e *Engine) Drain(ctx context.Context) {
 	e.settleExpired(ctx)
+	e.recoverWaitingPipelines(ctx)
 	due, err := e.stores.Automations.ClaimDueAutomationRuns(ctx, dueBatch, postHold)
 	if err != nil {
 		if ctx.Err() == nil {

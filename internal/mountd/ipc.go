@@ -137,6 +137,10 @@ func ListenControlSocket(socket string) (net.Listener, error) {
 		if info.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("refusing to overwrite non-socket %s", socket)
 		}
+		if conn, dialErr := net.DialTimeout("unix", socket, 200*time.Millisecond); dialErr == nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("control socket %s is already active", socket)
+		}
 		_ = os.Remove(socket)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err

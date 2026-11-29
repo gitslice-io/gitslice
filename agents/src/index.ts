@@ -14,6 +14,7 @@ import { parseSessionRepo, slugify } from "./artifacts.ts";
 import { dashboardHtml } from "./dashboard.ts";
 import type { Env } from "./env.ts";
 import { Hub, type OpenSessionInput } from "./hub.ts";
+import { handleFixQueueMessage } from "./hubOverlap.ts";
 import { landPush, type HubPort } from "./land.ts";
 import { reviewNativeChange, type NativeHub } from "./native.ts";
 import { authorized, corsHeaders, readAuthRequired, redactSession, redactSignals } from "./policy.ts";
@@ -35,6 +36,7 @@ interface HubApi extends HubPort, NativeHub {
   adoptBaseline(repo: string): Promise<Baseline>;
   importNow(account: string, slice: string): Promise<Baseline>;
   openFix(failingId: string): Promise<{ session: Session; token: string } | null>;
+  failPendingFix(failingId: string, reason: string): Promise<boolean>;
   expectPush(id: string): Promise<void>;
 }
 
@@ -58,12 +60,16 @@ export default {
           // A rejected change whose author went quiet: send a fixer agent.
           const where = parseSessionRepo(fix.session);
           if (where && isAllowed(env, where.account, where.slice)) {
-            try {
-              const { fixSession } = await import("./fixer");
-              await fixSession(env, hubStub(env, where.account, where.slice), fix.session);
-            } catch (err) {
-              console.error(JSON.stringify({ msg: "fixer crashed", session: fix.session, error: String(err) }));
-            }
+            await handleFixQueueMessage(
+              message,
+              fix.session,
+              hubStub(env, where.account, where.slice),
+              async (hub, sessionId) => {
+                const { fixSession } = await import("./fixer");
+                await fixSession(env, hub, sessionId);
+              },
+            );
+            return;
           }
           message.ack();
           return;

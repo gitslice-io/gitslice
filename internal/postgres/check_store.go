@@ -95,7 +95,10 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 		if attempt > 1 {
 			if _, err := tx.ExecContext(ctx, `
 				update check_runs
-				set superseded_by_run_id = $1, updated_at = now()
+				set superseded_by_run_id = $1,
+				    claimed_by = null,
+				    lease_expires_at = null,
+				    updated_at = now()
 				where patchset_id = $2 and check_name = $3 and superseded_by_run_id is null and id <> $1
 			`, runID, patchsetID, checkName); err != nil {
 				return "", err
@@ -393,18 +396,22 @@ func (s *CheckStore) SetCheckRunDetails(ctx context.Context, runID string, detai
 	if err != nil {
 		return nil, err
 	}
+	id := strings.TrimSpace(runID)
 	res, err := s.db.ExecContext(ctx, `
 		update check_runs
 		set details_url = $2, summary = $3, annotations = $4, updated_at = now()
-		where id = $1
-	`, strings.TrimSpace(runID), details.DetailsURL, details.Summary, annotations)
+		where id = $1 and status in ('queued', 'running')
+	`, id, details.DetailsURL, details.Summary, annotations)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, storage.ErrNotFound
+		if _, getErr := s.GetCheckRun(ctx, id); getErr != nil {
+			return nil, getErr
+		}
+		return nil, storage.ErrConflict
 	}
-	return s.GetCheckRun(ctx, runID)
+	return s.GetCheckRun(ctx, id)
 }
 
 func (s *CheckStore) AllowPatchsetSecrets(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (storage.PatchsetSecretAllowance, bool, error) {

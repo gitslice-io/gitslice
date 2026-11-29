@@ -65,10 +65,30 @@ func (s *RepositoryStore) ListGitImportCommits(ctx context.Context, importID str
 func (s *RepositoryStore) RecordGitImportCommit(ctx context.Context, record storage.GitImportedCommitRecord) error {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	if s.b.imports[record.ImportID] == nil {
+	imp := s.b.imports[record.ImportID]
+	if imp == nil {
 		return storage.ErrNotFound
 	}
-	s.b.importedCommits[record.ImportID] = append(s.b.importedCommits[record.ImportID], record)
+	list := s.b.importedCommits[record.ImportID]
+	updated := false
+	for i := range list {
+		if list[i].GitCommitID == record.GitCommitID {
+			list[i] = record
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		list = append(list, record)
+	}
+	s.b.importedCommits[record.ImportID] = list
+	imp.ImportedCount = len(list)
+	if record.GitCommitID != "" {
+		imp.LastGitCommitID = record.GitCommitID
+	}
+	if record.NativeCommitID != "" {
+		imp.FinalNativeCommitID = record.NativeCommitID
+	}
 	return nil
 }
 
@@ -116,6 +136,19 @@ func (s *RepositoryStore) CompleteGitImport(ctx context.Context, importID, final
 	record.Status = "completed"
 	record.FinalNativeCommitID = finalNativeCommitID
 	record.ImportedCount = len(s.b.importedCommits[importID])
+	return nil
+}
+
+func (s *RepositoryStore) FailGitImport(ctx context.Context, importID string) error {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	record := s.b.imports[importID]
+	if record == nil {
+		return storage.ErrNotFound
+	}
+	if record.Status == "running" {
+		record.Status = "failed"
+	}
 	return nil
 }
 

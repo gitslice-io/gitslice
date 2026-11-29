@@ -40,7 +40,7 @@ func (s *AgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonI
 		return nil, err
 	default:
 		if _, err := s.db.ExecContext(ctx, `
-			update agent_daemons set runtime = $2, version = $3, status = 'online', last_seen_at = now()
+			update agent_daemons set runtime = $2, version = $3, status = 'online', standby_until = null, last_seen_at = now()
 			where id = $1
 		`, id, in.Runtime, in.Version); err != nil {
 			return nil, err
@@ -51,7 +51,11 @@ func (s *AgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonI
 
 func (s *AgentStore) SetDaemonStatus(ctx context.Context, daemonID, status string) error {
 	res, err := s.db.ExecContext(ctx, `
-		update agent_daemons set status = $2, last_seen_at = now() where id = $1
+		update agent_daemons
+		set status = $2,
+		    standby_until = case when $2 = 'offline' then null else standby_until end,
+		    last_seen_at = now()
+		where id = $1
 	`, daemonID, status)
 	if err != nil {
 		return err

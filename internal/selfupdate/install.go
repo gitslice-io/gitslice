@@ -264,14 +264,36 @@ func replaceBinary(binary string, exe []byte, tag string) error {
 	if err := checkNewBinary(tmpPath, tag); err != nil {
 		return &Error{Code: "bad_release", Message: err.Error(), Hint: "Nothing was installed."}
 	}
-	if runtime.GOOS == "windows" {
-		old := binary + ".old"
-		_ = os.Remove(old)
-		if err := os.Rename(binary, old); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return swapBinary(tmpPath, binary, runtime.GOOS == "windows")
+}
+
+func swapBinary(tmpPath, binary string, windows bool) error {
+	return swapBinaryWithRename(tmpPath, binary, windows, os.Rename, os.Remove)
+}
+
+func swapBinaryWithRename(tmpPath, binary string, windows bool, renameFn func(string, string) error, removeFn func(string) error) error {
+	if !windows {
+		return renameFn(tmpPath, binary)
+	}
+	old := binary + ".old"
+	_ = removeFn(old)
+	movedOld := false
+	if err := renameFn(binary, old); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	} else {
+		movedOld = true
 	}
-	return os.Rename(tmpPath, binary)
+	if err := renameFn(tmpPath, binary); err != nil {
+		if movedOld {
+			if rbErr := renameFn(old, binary); rbErr != nil {
+				return fmt.Errorf("%w (rollback of %s failed: %v)", err, old, rbErr)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 func checkNewBinary(binary, tag string) error {

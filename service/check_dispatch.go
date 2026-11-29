@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -491,6 +492,22 @@ func (d *checkDispatcher) enqueueCheckRun(ctx context.Context, cs *corev1.Change
 		}
 	}
 
+	var openToCancel []*corev1.CheckRun
+	seenCancel := map[string]struct{}{}
+	if existing, err := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id); err == nil {
+		for _, r := range existing {
+			if r.GetCheckName() == spec.Name && (r.GetStatus() == "queued" || r.GetStatus() == "running") {
+				seenCancel[r.GetId()] = struct{}{}
+				openToCancel = append(openToCancel, r)
+			}
+		}
+	}
+	if prior != nil && (prior.GetStatus() == "queued" || prior.GetStatus() == "running") {
+		if _, ok := seenCancel[prior.GetId()]; !ok {
+			openToCancel = append(openToCancel, prior)
+		}
+	}
+
 	run, err := d.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
 		ChangesetID:     cs.Id,
 		PatchsetID:      patchset.Id,
@@ -503,14 +520,27 @@ func (d *checkDispatcher) enqueueCheckRun(ctx context.Context, cs *corev1.Change
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	if prior != nil && (prior.GetStatus() == "queued" || prior.GetStatus() == "running") {
-		if _, err := d.Checks.UpdateCheckRunStatus(ctx, prior.GetId(), "canceled", -1, cancelReason); err != nil {
-			slog.Warn("failed to cancel prior check run after rerun", "run_id", prior.GetId(), "replacement_run_id", run.GetId(), "error", err)
+	for _, oldRun := range openToCancel {
+		if oldRun.GetId() == run.GetId() {
+			continue
+		}
+		if _, err := d.Checks.UpdateCheckRunStatus(ctx, oldRun.GetId(), "canceled", -1, cancelReason); err != nil {
+			if !errors.Is(err, storage.ErrConflict) {
+				slog.Warn("failed to cancel prior check run after rerun", "run_id", oldRun.GetId(), "replacement_run_id", run.GetId(), "error", err)
+			}
 		} else {
-			d.cancelCheckRun(prior)
+			d.cancelCheckRun(oldRun)
 		}
 	}
 	return run, nil
+}
+
+// CancelCheckRun sends a cancellation notice to the daemon running check.
+func (d *checkDispatcher) CancelCheckRun(run *corev1.CheckRun) {
+	if d == nil || run == nil {
+		return
+	}
+	d.cancelCheckRun(run)
 }
 
 // daemonOnline reports whether the store counts the daemon as online: seen

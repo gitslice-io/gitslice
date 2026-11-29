@@ -252,6 +252,24 @@ func (s *AutomationStore) ExpiredAutomationRuns(ctx context.Context, limit int) 
 	return out, nil
 }
 
+func (s *AutomationStore) WaitingPipelineRuns(ctx context.Context, limit int) ([]storage.AutomationRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		limit = 50
+	}
+	now := time.Now().UTC()
+	out := s.list(func(r *storage.AutomationRun) bool {
+		return r.Status == storage.AutomationRunWaiting &&
+			r.Action == "steps" &&
+			(r.Deadline.IsZero() || !r.Deadline.Before(now))
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (s *AutomationStore) OpenAutomationRuns(ctx context.Context, account, triggerID, changesetID string) ([]storage.AutomationRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

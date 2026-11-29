@@ -234,3 +234,12 @@ func (s *RepositoryStore) CompleteGitImport(ctx context.Context, importID, final
 	`, importID, finalNativeCommitID)
 	return err
 }
+
+func (s *RepositoryStore) FailGitImport(ctx context.Context, importID string) error {
+	_, err := s.db.ExecContext(ctx, `
+		update git_imports
+		set status = 'failed', updated_at = now()
+		where id = $1 and status = 'running'
+	`, importID)
+	return err
+}

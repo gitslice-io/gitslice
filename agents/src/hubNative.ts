@@ -17,6 +17,7 @@ import {
 } from "./hubOverlap.ts";
 import {
   filterSlicePaths,
+  FIX_AFTER_MS,
   isUnreviewedEscalation,
   isWatchdogTracked,
   pruneNativeQueued,
@@ -240,10 +241,19 @@ export async function runHubAlarmSweep(
   const now = Date.now();
   for (const session of host.sessions.values()) {
     if (session.status !== "changes-requested" || !session.fixAt || session.fixAt > now || session.fixedBy || session.supersededBy) continue;
+    const prevFixAt = session.fixAt;
     session.fixedBy = "pending";
     delete session.fixAt;
     await host.saveSession(session);
-    await host.env.EVENTS.send({ kind: "fix", session: session.id });
+    try {
+      await host.env.EVENTS.send({ kind: "fix", session: session.id });
+    } catch (err) {
+      delete session.fixedBy;
+      session.fixAt = Math.max(prevFixAt, Date.now() + FIX_AFTER_MS);
+      await host.saveSession(session);
+      console.warn(JSON.stringify({ msg: "fix enqueue failed", session: session.id, error: String(err) }));
+      continue;
+    }
     host.recordEvent({ kind: "fix", session: session.id, agent: session.agent, message: "no answer to the review; sending a fixer agent" });
     host.broadcast({ type: "session", session });
   }

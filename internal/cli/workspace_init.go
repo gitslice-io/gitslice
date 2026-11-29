@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -45,19 +46,42 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 		BaseCommitID:   commitID,
 		ConversationID: strings.TrimSpace(agentConversationID),
 	}
-	if err := r.writeWorkspaceConfig(workspace); err != nil {
+	root := r.cwd()
+	gsDir := filepath.Join(root, ".gs")
+	initCommitted := false
+	defer func() {
+		if initCommitted {
+			return
+		}
+		// requireEmptyWorkspaceInitDir verified root was empty before any
+		// files were written; clean up partial .gs/ and hydrated files so a
+		// retry does not fail with already_in_workspace or workspace_not_empty.
+		_ = os.RemoveAll(gsDir)
+		if entries, err := os.ReadDir(root); err == nil {
+			for _, entry := range entries {
+				_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+			}
+		}
+	}()
+	if err := os.MkdirAll(gsDir, 0o755); err != nil {
 		return err
 	}
-	if err := r.writeWorkspaceState(WorkspaceState{BaseCommitID: commitID}); err != nil {
+	if err := writeJSONFile(filepath.Join(gsDir, "state.json"), WorkspaceState{BaseCommitID: commitID}, 0o644); err != nil {
 		return err
 	}
-	if err := r.writeBaseSnapshot(BaseSnapshot{CommitID: commitID, Files: map[string]BaseSnapshotFile{}}); err != nil {
+	if err := writeCompactJSONFile(filepath.Join(gsDir, "base_snapshot.json"), BaseSnapshot{CommitID: commitID, Files: map[string]BaseSnapshotFile{}}, 0o644); err != nil {
 		return err
 	}
-	hydrated, err := r.hydrateListing(callCtx, conn, workspace, checkout, cache)
+	hydrated, err := r.hydrateListing(callCtx, conn, root, workspace, checkout, cache)
 	if err != nil {
 		return err
 	}
+	// Write .gs/slice.json last so an aborted init never looks like an
+	// initialized workspace.
+	if err := writeJSONFile(filepath.Join(gsDir, "slice.json"), workspace, 0o644); err != nil {
+		return err
+	}
+	initCommitted = true
 	guides := r.discoverWorkspaceAgentGuides(slice.Definition.IncludedPaths)
 	if opts.JSONOutput() {
 		payload := map[string]any{

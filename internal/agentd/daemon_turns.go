@@ -20,6 +20,24 @@ func (d *Daemon) HandleStartConversation(ctx context.Context, start *corev1.Star
 		d.sendSystemError(ctx, conversationID, err)
 		return
 	}
+	initCtx, cancelInit := conv.initContext(ctx)
+	defer cancelInit()
+
+	cleanupIfClosed := func() bool {
+		if !conv.isClosed() {
+			return false
+		}
+		if keyID := conv.getChildKeyID(); keyID != "" {
+			d.revokeConversationChildKey(context.Background(), keyID)
+		}
+		if runHome := conv.getRunHome(); runHome != "" {
+			d.cleanupConversationRunHome(conversationID, runHome)
+		}
+		return true
+	}
+	if cleanupIfClosed() {
+		return
+	}
 
 	slice := start.GetSlice()
 	if slice == nil || strings.TrimSpace(slice.GetAccount()) == "" || strings.TrimSpace(slice.GetSlice()) == "" {
@@ -41,7 +59,10 @@ func (d *Daemon) HandleStartConversation(ctx context.Context, start *corev1.Star
 		strings.TrimSpace(start.GetSliceId()),
 		strings.TrimSpace(start.GetRole()),
 	)
-	childEnv, err := d.ensureConversationChildKey(ctx, conv)
+	childEnv, err := d.ensureConversationChildKey(initCtx, conv)
+	if cleanupIfClosed() {
+		return
+	}
 	if err != nil {
 		err = fmt.Errorf("agent credential delegation failed: %w", err)
 		conv.setReady(err)
@@ -49,6 +70,9 @@ func (d *Daemon) HandleStartConversation(ctx context.Context, start *corev1.Star
 		return
 	}
 	if conv.isReady() && d.conversationWorkspaceUsable(conv.id, conv.workdir) {
+		if cleanupIfClosed() {
+			return
+		}
 		d.persistConversationMeta(conv)
 		if d.SendQueue != nil {
 			_ = d.SendQueue.Send(ctx, &corev1.DaemonMessage{
@@ -60,9 +84,15 @@ func (d *Daemon) HandleStartConversation(ctx context.Context, start *corev1.Star
 		}
 		return
 	}
-	if err := d.hydrateWorkspaceWithEnv(ctx, conv, sliceRefLabel(slice), childEnv); err != nil {
+	if err := d.hydrateWorkspaceWithEnv(initCtx, conv, sliceRefLabel(slice), childEnv); err != nil {
+		if cleanupIfClosed() {
+			return
+		}
 		conv.setReady(err)
 		d.sendSystemError(ctx, conversationID, err)
+		return
+	}
+	if cleanupIfClosed() {
 		return
 	}
 

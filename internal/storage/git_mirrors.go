@@ -76,4 +76,7 @@ type GitMirrorStore interface {
 	ClaimDueGitMirrors(ctx context.Context, limit int, lease time.Duration) ([]GitMirror, error)
 	// FinishGitMirror records a push and frees the lease.
 	FinishGitMirror(ctx context.Context, sliceID string, push GitMirrorPush) error
+	// ReleaseGitMirrorLease clears an active lease without recording a push
+	// failure, so a transient dispatch or lookup error can retry immediately.
+	ReleaseGitMirrorLease(ctx context.Context, sliceID string) error
 }

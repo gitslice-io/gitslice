@@ -73,6 +73,7 @@ type submittedChangesetUpdate struct {
 }
 
 type pendingPublishClaim struct {
+	ClaimToken       string
 	Rows             []pendingPublishRow
 	TargetRef        string
 	OriginalCommitID string
@@ -167,9 +168,9 @@ func (s *ChangesetStore) releasePendingPublishClaims(ctx context.Context, claim 
 	defer cancel()
 	if _, err := s.db.ExecContext(releaseCtx, `
 		update pending_publish
-		set status = 'pending', updated_at = now()
-		where id = any($1) and status = 'publishing'
-	`, ids); err != nil {
+		set status = 'pending', claim_token = null, updated_at = now()
+		where id = any($1) and status = 'publishing' and claim_token = $2
+	`, ids, claim.ClaimToken); err != nil {
 		slog.Warn("release pending publish claims failed", "error", err, "rows", len(ids))
 	}
 }
@@ -177,7 +178,7 @@ func (s *ChangesetStore) releasePendingPublishClaims(ctx context.Context, claim 
 func (s *ChangesetStore) reapStalePendingPublishClaims(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `
 		update pending_publish
-		set status = 'pending', updated_at = now()
+		set status = 'pending', claim_token = null, updated_at = now()
 		where status = 'publishing'
 		  and updated_at < now() - ($1::bigint * interval '1 second')
 	`, int64(pendingPublishClaimTimeout/time.Second))
@@ -239,15 +240,19 @@ func (s *ChangesetStore) claimPendingPublishBatch(ctx context.Context, limit int
 	if err != nil {
 		return nil, err
 	}
+	claimToken, err := objectid.RandomID("pbc")
+	if err != nil {
+		return nil, err
+	}
 	claimedIDs := make([]string, 0, len(batch))
 	for _, row := range batch {
 		claimedIDs = append(claimedIDs, row.ID)
 	}
 	res, err := tx.ExecContext(ctx, `
 		update pending_publish
-		set status = 'publishing', updated_at = now()
+		set status = 'publishing', claim_token = $2, updated_at = now()
 		where id = any($1) and status = 'pending'
-	`, claimedIDs)
+	`, claimedIDs, claimToken)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +267,7 @@ func (s *ChangesetStore) claimPendingPublishBatch(ctx context.Context, limit int
 		return nil, err
 	}
 	return &pendingPublishClaim{
+		ClaimToken:       claimToken,
 		Rows:             batch,
 		TargetRef:        targetRef,
 		OriginalCommitID: originalCommitID,
@@ -519,7 +525,7 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 		claimedIDs = append(claimedIDs, row.ID)
 	}
 	if len(build.PendingUpdates) == 0 && len(build.FailedPending) == 0 {
-		if err := resetPendingPublishClaimsTx(ctx, tx, claimedIDs); err != nil {
+		if err := resetPendingPublishClaimsTx(ctx, tx, claimedIDs, claim.ClaimToken); err != nil {
 			return false, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -547,7 +553,7 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 		return false, err
 	}
 	if lockedCommitID != claim.OriginalCommitID {
-		if err := resetPendingPublishClaimsTx(ctx, tx, claimedIDs); err != nil {
+		if err := resetPendingPublishClaimsTx(ctx, tx, claimedIDs, claim.ClaimToken); err != nil {
 			return false, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -557,20 +563,20 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 		return true, ErrConflict
 	}
 	if len(build.PendingUpdates) == 0 {
+		if err := markPendingFailedTx(ctx, tx, build.FailedPending, claim.ClaimToken); err != nil {
+			return false, err
+		}
 		if err := reconcileFailedPathHeadsTx(ctx, tx, build.FailedPathHeads); err != nil {
 			return false, err
 		}
-		if err := markPendingFailedTx(ctx, tx, build.FailedPending); err != nil {
-			return false, err
-		}
-		if err := resetPendingPublishClaimsTx(ctx, tx, build.SkippedPendingIDs); err != nil {
+		if err := resetPendingPublishClaimsTx(ctx, tx, build.SkippedPendingIDs, claim.ClaimToken); err != nil {
 			return false, err
 		}
 		return false, tx.Commit()
 	}
 	if err := lockPendingPublishChangesetsTx(ctx, tx, build.ChangesetUpdates); err != nil {
 		if errors.Is(err, ErrConflict) {
-			if resetErr := resetPendingPublishClaimsTx(ctx, tx, claimedIDs); resetErr != nil {
+			if resetErr := resetPendingPublishClaimsTx(ctx, tx, claimedIDs, claim.ClaimToken); resetErr != nil {
 				return false, resetErr
 			}
 			if commitErr := tx.Commit(); commitErr != nil {
@@ -578,6 +584,12 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 			}
 			return true, err
 		}
+		return false, err
+	}
+	if err := markPendingPublishedTx(ctx, tx, build.PendingUpdates, claim.ClaimToken); err != nil {
+		return false, err
+	}
+	if err := markPendingFailedTx(ctx, tx, build.FailedPending, claim.ClaimToken); err != nil {
 		return false, err
 	}
 	if err := insertPublishedCommitsTx(ctx, tx, build.CommitInserts); err != nil {
@@ -589,13 +601,7 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 	if err := reconcileFailedPathHeadsTx(ctx, tx, build.FailedPathHeads); err != nil {
 		return false, err
 	}
-	if err := markPendingPublishedTx(ctx, tx, build.PendingUpdates); err != nil {
-		return false, err
-	}
-	if err := markPendingFailedTx(ctx, tx, build.FailedPending); err != nil {
-		return false, err
-	}
-	if err := resetPendingPublishClaimsTx(ctx, tx, build.SkippedPendingIDs); err != nil {
+	if err := resetPendingPublishClaimsTx(ctx, tx, build.SkippedPendingIDs, claim.ClaimToken); err != nil {
 		return false, err
 	}
 	if err := markChangesetsSubmittedTx(ctx, tx, build.ChangesetUpdates); err != nil {

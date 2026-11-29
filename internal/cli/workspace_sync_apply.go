@@ -17,7 +17,7 @@ type workspaceSyncDriver interface {
 	workingFiles(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, base BaseSnapshot) (map[string]workingFile, error)
 	remoteFiles(ctx, callCtx context.Context, conn *grpc.ClientConn, cfg UserConfig, repo corev1.RepositoryServiceClient, ws WorkspaceConfig, newBaseCommitID string) (map[string]remoteWorkspaceFile, error)
 	backupUncommitted(localDirtyPaths []string) (string, error)
-	applySyncPlan(ctx, callCtx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, ws WorkspaceConfig, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remoteFiles map[string]remoteWorkspaceFile, plan workspaceSyncPlan, hasActiveStack bool) error
+	applySyncPlan(ctx, callCtx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, ws WorkspaceConfig, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remoteFiles map[string]remoteWorkspaceFile, plan workspaceSyncPlan, hasActiveStack, dropLocalLayer bool) error
 	applyStackSnapshot(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, activeStack *corev1.ChangesetStack, state *WorkspaceState, newBaseCommitID string, remoteSnapshot BaseSnapshot) error
 }
 
@@ -51,13 +51,17 @@ func (d *eagerWorkspaceSyncDriver) backupUncommitted(localDirtyPaths []string) (
 	return workspace.BackupUncommittedEdits(d.root, localDirtyPaths)
 }
 
-func (d *eagerWorkspaceSyncDriver) applySyncPlan(ctx, callCtx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, ws WorkspaceConfig, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remoteFiles map[string]remoteWorkspaceFile, plan workspaceSyncPlan, _ bool) error {
+func (d *eagerWorkspaceSyncDriver) applySyncPlan(ctx, callCtx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, ws WorkspaceConfig, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remoteFiles map[string]remoteWorkspaceFile, plan workspaceSyncPlan, hasActiveStack, _ bool) error {
+	if hasActiveStack {
+		// With an open dependency tree, the restack moves the workspace after server RPCs succeed.
+		return nil
+	}
 	return d.r.applyWorkspaceSyncPlan(ctx, callCtx, repo, cache, d.root, ws, oldBaseCommitID, newBaseCommitID, base, current, remoteFiles, plan)
 }
 
 func (d *eagerWorkspaceSyncDriver) applyStackSnapshot(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, activeStack *corev1.ChangesetStack, state *WorkspaceState, newBaseCommitID string, remoteSnapshot BaseSnapshot) error {
 	if state.CurrentChangesetID == "" {
-		return nil
+		return d.r.materializeWorkspaceSnapshot(ctx, conn, cfg, ws, remoteSnapshot)
 	}
 	if entry := stackEntryByChangesetSelector(activeStack, state.CurrentChangesetID); entry != nil && entry.Changeset != nil {
 		state.CurrentPatchsetID = entry.Changeset.CurrentPatchsetId
@@ -95,12 +99,12 @@ func (d *lazyWorkspaceSyncDriver) backupUncommitted(_ []string) (string, error) 
 	return "", nil
 }
 
-func (d *lazyWorkspaceSyncDriver) applySyncPlan(_, callCtx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, _ WorkspaceConfig, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remoteFiles map[string]remoteWorkspaceFile, plan workspaceSyncPlan, hasActiveStack bool) error {
+func (d *lazyWorkspaceSyncDriver) applySyncPlan(_, callCtx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, _ WorkspaceConfig, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remoteFiles map[string]remoteWorkspaceFile, plan workspaceSyncPlan, hasActiveStack, dropLocalLayer bool) error {
 	if hasActiveStack {
 		// With a dependency tree, the restack moves the workspace.
 		return nil
 	}
-	return d.r.syncLazyWorkspace(callCtx, repo, cache, d.lazy, d.newManifest, oldBaseCommitID, newBaseCommitID, base, current, remoteFiles, plan)
+	return d.r.syncLazyWorkspace(callCtx, repo, cache, d.lazy, d.newManifest, oldBaseCommitID, newBaseCommitID, base, current, remoteFiles, plan, dropLocalLayer)
 }
 
 func (d *lazyWorkspaceSyncDriver) applyStackSnapshot(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, activeStack *corev1.ChangesetStack, state *WorkspaceState, newBaseCommitID string, remoteSnapshot BaseSnapshot) error {
@@ -174,7 +178,13 @@ func (r Runner) lazyWorkingFiles(ctx context.Context, conn *grpc.ClientConn, cfg
 // new base, resolving what both sides changed as plan decided: merged files
 // and conflict markers go to the local layer, "theirs" takes the new base,
 // and everything else keeps the local change.
-func (r Runner) syncLazyWorkspace(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, lazy *lazyWorkspace, newManifest *lazyfs.Manifest, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remoteFiles map[string]remoteWorkspaceFile, plan workspaceSyncPlan) error {
+func (r Runner) syncLazyWorkspace(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, lazy *lazyWorkspace, newManifest *lazyfs.Manifest, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remoteFiles map[string]remoteWorkspaceFile, plan workspaceSyncPlan, dropLocalLayer bool) error {
+	if dropLocalLayer {
+		_, err := r.rebaseLazyWorkspace(lazy, newManifest, func(lazyfs.Edit) mountResolution {
+			return mountResolution{Theirs: true}
+		})
+		return err
+	}
 	merged := map[string]mergedWorkspaceFile{}
 	for _, file := range plan.MergedFiles {
 		merged[file.Path] = file

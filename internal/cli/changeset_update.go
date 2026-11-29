@@ -106,8 +106,10 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 	if err != nil {
 		return err
 	}
-	if err := rejectPreStackWorkspaceState(state); err != nil {
-		return err
+	if state.ActiveStackID == "" && state.CurrentChangesetID == "" && state.CurrentPatchsetID != "" {
+		if err := rejectPreStackWorkspaceState(state); err != nil {
+			return err
+		}
 	}
 	if state.CurrentChangesetID == "" {
 		return userError("no_current_changeset", "no current changeset in workspace", "Run gs create first.")

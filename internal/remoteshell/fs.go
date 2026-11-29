@@ -159,11 +159,15 @@ func (s *Shell) mutate(ctx context.Context, operation string, edits []*corev1.Fi
 }
 
 func (s *Shell) finishMutation(ctx context.Context, operation string, landed MutationResult) error {
-	ref, err := s.repo.GetRef(ctx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
-	if err != nil {
-		return err
+	if landed.NewRefCommitID != "" {
+		s.commitID = landed.NewRefCommitID
+	} else {
+		ref, err := s.repo.GetRef(ctx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+		if err != nil {
+			return err
+		}
+		s.commitID = ref.CommitId
 	}
-	s.commitID = ref.CommitId
 	// Name the changeset, not the commit: its link is the one to share.
 	fmt.Fprintf(s.stdout, "%s %s through changeset %s", s.colorize(ansiGreen, "ok"), operationPastTense(operation), landed.Changeset)
 	if landed.ChangesetURL != "" {

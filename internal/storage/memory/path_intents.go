@@ -32,8 +32,12 @@ func (s *ChangesetStore) CreatePathIntent(ctx context.Context, intent storage.Pa
 		intent.ID = s.b.nextIDLocked("int")
 	}
 	if intent.ChangesetID != "" {
-		if _, ok := s.b.changesets[intent.ChangesetID]; !ok {
+		cs, ok := s.b.changesets[intent.ChangesetID]
+		if !ok {
 			return nil, storage.ErrNotFound
+		}
+		if cs.Status != "draft" {
+			return nil, storage.ErrConflict
 		}
 	}
 	cp := intent

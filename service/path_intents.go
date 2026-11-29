@@ -172,7 +172,7 @@ func (s *ChangesetService) DeletePathIntent(ctx context.Context, req *corev1.Del
 		}
 		if controlled {
 			// Ensure controller either holds ActionPropose directly or via delegation on the slice.
-			if err := authorizeWithDelegation(ctx, s.Auth, subjectID, intent.SubjectID, slice, authz.ActionPropose); err == nil {
+			if err := authorizeWithDelegationAllowArchived(ctx, s.Auth, subjectID, intent.SubjectID, slice, authz.ActionPropose); err == nil {
 				allowed = true
 			}
 		}

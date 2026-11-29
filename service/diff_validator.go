@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
+	"strings"
 
 	"gitslice.io/gitslice/internal/paths"
 	"gitslice.io/gitslice/internal/storage"
@@ -111,6 +113,52 @@ func (v diffValidator) validateFileEditsReading(ctx context.Context, slice *core
 		}
 		pathBases = append(pathBases, base)
 		readSet = append(readSet, &corev1.PathSetEntry{Path: p})
+	}
+	ancestorChecks := map[string]string{}
+	recordAncestors := func(target, check string) {
+		for anc := path.Dir(target); anc != "" && anc != "/" && anc != "." && strings.Count(anc, "/") >= 2; anc = path.Dir(anc) {
+			if _, isChanged := changed[anc]; isChanged {
+				continue
+			}
+			if _, isRead := readOnly[anc]; isRead {
+				continue
+			}
+			if prev := ancestorChecks[anc]; prev == "ancestor_dir_exists" {
+				continue
+			}
+			ancestorChecks[anc] = check
+		}
+	}
+	for _, edit := range edits {
+		switch edit.Op {
+		case "delete":
+			// Deleting a path does not create ancestors, and if a parent is
+			// concurrently deleted, deleting an already-absent child is harmless.
+		case "rename", "copy":
+			recordAncestors(edit.OldPath, "ancestor_dir_exists")
+			recordAncestors(edit.Path, "ancestor_not_file")
+		default:
+			recordAncestors(edit.Path, "ancestor_not_file")
+		}
+	}
+	if len(ancestorChecks) > 0 {
+		ancestorPaths := make([]string, 0, len(ancestorChecks))
+		for anc := range ancestorChecks {
+			ancestorPaths = append(ancestorPaths, anc)
+		}
+		sort.Strings(ancestorPaths)
+		for _, anc := range ancestorPaths {
+			base, err := v.pathBase(ctx, baseCommitID, baseTreeID, anc)
+			if err != nil {
+				return nil, err
+			}
+			check := ancestorChecks[anc]
+			if check == "ancestor_not_file" && base.Exists && base.EntryKind != "directory" {
+				return nil, status.Errorf(codes.FailedPrecondition, "ancestor path %s is not a directory", anc)
+			}
+			base.Check = check
+			pathBases = append(pathBases, base)
+		}
 	}
 	return &corev1.ValidateWorkspaceDiffResponse{
 		AffectedPaths: affected,

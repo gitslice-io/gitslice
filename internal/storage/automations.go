@@ -142,6 +142,10 @@ type AutomationStore interface {
 	// ExpiredAutomationRuns returns running runs whose lease ended and waiting
 	// runs past their deadline.
 	ExpiredAutomationRuns(ctx context.Context, limit int) ([]AutomationRun, error)
+	// WaitingPipelineRuns returns open ActionSteps pipeline runs in waiting
+	// status that have not passed their deadline, so the drain loop can advance
+	// any pipeline whose child finished before a process crash.
+	WaitingPipelineRuns(ctx context.Context, limit int) ([]AutomationRun, error)
 	// OpenAutomationRuns lists the account's queued, running and waiting runs
 	// of a trigger, for one changeset when changesetID is set.
 	OpenAutomationRuns(ctx context.Context, account, triggerID, changesetID string) ([]AutomationRun, error)

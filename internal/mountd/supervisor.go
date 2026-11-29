@@ -73,8 +73,9 @@ func ServeMountControl(listener net.Listener, handle func(ControlRequest) Contro
 
 // ServeMount serves one lazy workspace in the foreground until unmounted.
 func (e Env) ServeMount(ctx context.Context, rec Record, debug bool, ready func()) error {
-	listener, closeListener := ListenMountControl(e.RuntimeDir, rec.ID)
-	defer closeListener()
+	if _, err := CallDaemon(e.RuntimeDir, rec.ID, ControlRequest{Op: "status"}); err == nil {
+		return NewError("already_mounted", "lazy workspace "+rec.ID+" is already mounted", "Run gs mount list, or gs unmount it first.")
+	}
 	w, err := e.AttachWorkspace(ctx, rec, debug, func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
 	})
@@ -82,6 +83,8 @@ func (e Env) ServeMount(ctx context.Context, rec Record, debug bool, ready func(
 		return err
 	}
 	defer w.Close()
+	listener, closeListener := ListenMountControl(e.RuntimeDir, rec.ID)
+	defer closeListener()
 	if listener != nil {
 		go ServeMountControl(listener, w.Handle)
 	}
@@ -163,6 +166,9 @@ func (e Env) startSupervisor(socket string) error {
 		}
 		select {
 		case err := <-exited:
+			if _, pingErr := CallSupervisor(socket, SupervisorRequest{Op: "ping"}); pingErr == nil {
+				return nil
+			}
 			return NewError("mount_failed", fmt.Sprintf("the mount supervisor exited (%v): %s", err, daemonLogTail(logPath, 5)), "See "+logPath+".")
 		case <-deadline:
 			return NewError("mount_failed", "the mount supervisor did not start within 15 s: "+daemonLogTail(logPath, 5), "See "+logPath+".")
@@ -237,14 +243,23 @@ func NewSupervisor(ctx context.Context, env Env, logOut io.Writer) *Supervisor {
 // it has been idle for idleTimeout.
 func (e Env) RunSupervisor(ctx context.Context) error {
 	socket := SupervisorSocket(e.RuntimeDir, e.MountsRoot)
+	if err := EnsureRuntimeDir(filepath.Dir(socket)); err != nil {
+		return fmt.Errorf("mount supervisor runtime dir %s: %w", filepath.Dir(socket), err)
+	}
+	lockPath := socket + ".lock"
+	unlock, err := acquireFileLock(lockPath)
+	if err != nil {
+		return fmt.Errorf("mount supervisor cannot lock %s: %w", lockPath, err)
+	}
 	if _, err := CallSupervisor(socket, SupervisorRequest{Op: "ping"}); err == nil {
+		unlock()
 		return nil
 	}
 	listener, err := ListenControlSocket(socket)
 	if err != nil {
+		unlock()
 		return fmt.Errorf("mount supervisor cannot listen on %s: %w", socket, err)
 	}
-	defer os.Remove(socket)
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	s := NewSupervisor(ctx, e, os.Stderr)
@@ -259,6 +274,7 @@ func (e Env) RunSupervisor(ctx context.Context) error {
 			go s.serve(conn)
 		}
 	}()
+	unlock()
 
 	idle := idleTimeout()
 	tick := time.NewTicker(min(idle/4, time.Second))
@@ -287,7 +303,14 @@ loop:
 			}
 		}
 	}
-	_ = listener.Close()
+	if shutdownUnlock, lockErr := acquireFileLock(lockPath); lockErr == nil {
+		_ = listener.Close()
+		_ = os.Remove(socket)
+		shutdownUnlock()
+	} else {
+		_ = listener.Close()
+		_ = os.Remove(socket)
+	}
 	s.unmountAll()
 	return nil
 }
@@ -379,14 +402,17 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 	}
 	s.mu.Unlock()
 
-	listener, closeListener := ListenMountControl(s.env.RuntimeDir, id)
+	if _, err := CallDaemon(s.env.RuntimeDir, id, ControlRequest{Op: "status"}); err == nil {
+		finish()
+		return SupervisorReply{PID: os.Getpid(), ErrorCode: "already_mounted", Error: "lazy workspace " + id + " is already mounted", Hint: "Run gs mount list, or gs unmount it first."}
+	}
+
 	attachFn := s.attachFunc
 	if attachFn == nil {
 		attachFn = s.env.AttachWorkspace
 	}
 	w, err := attachFn(s.ctx, rec, false, s.logf)
 	if err != nil {
-		closeListener()
 		finish()
 		s.logger.Printf("cannot mount %s at %s: %v", id, rec.MountPath, err)
 		return supervisorError(err)
@@ -397,12 +423,12 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 		s.mu.Unlock()
 		w.Unmount()
 		w.Wait()
-		closeListener()
 		w.Close()
 		s.attachingWG.Done()
 		s.logger.Printf("aborted mount of %s at %s during shutdown", id, rec.MountPath)
 		return supervisorError(NewError("supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."))
 	}
+	listener, closeListener := ListenMountControl(s.env.RuntimeDir, id)
 	s.workspaces[id] = w
 	delete(s.attaching, id)
 	s.done.Add(1)

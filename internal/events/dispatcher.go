@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -57,8 +58,9 @@ type Automations interface {
 	// MayHaveAutomations says whether events are worth resolving at once.
 	MayHaveAutomations(ctx context.Context) bool
 	// FanOut creates the event's trigger runs using pre-loaded entities and the
-	// marshaled event envelope. It must be safe to repeat.
-	FanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte)
+	// marshaled event envelope. It must be safe to repeat, and returns a non-nil
+	// error only on transient storage failures that should retry via event lease.
+	FanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error
 	// Drain sends and starts due runs and settles expired ones.
 	Drain(ctx context.Context)
 }
@@ -228,15 +230,26 @@ func (d *Dispatcher) DrainOnce(ctx context.Context) error {
 			if d.opts.Mirrors != nil {
 				d.opts.Mirrors.FanOut(ctx, event)
 			}
+			transientErr := false
 			if d.opts.Automations != nil {
 				ec, err := d.loadContext(ctx, event)
 				if err != nil {
 					slog.Warn("event context", "event", event.ID, "kind", event.Kind, "error", err)
+					if !errors.Is(err, storage.ErrNotFound) {
+						transientErr = true
+					}
 				} else if envelope, err := json.Marshal(d.payload(event, ec)); err != nil {
 					slog.Warn("marshal event payload", "event", event.ID, "error", err)
-				} else {
-					d.opts.Automations.FanOut(ctx, event, ec.entities(), envelope)
+				} else if err := d.opts.Automations.FanOut(ctx, event, ec.entities(), envelope); err != nil {
+					slog.Warn("automation fan-out", "event", event.ID, "kind", event.Kind, "error", err)
+					if !errors.Is(err, storage.ErrNotFound) {
+						transientErr = true
+					}
 				}
+			}
+			if transientErr {
+				// Leave the event uncompleted so its lease expires and retries.
+				continue
 			}
 			if err := d.stores.Events.CompleteEvent(ctx, event.ID); err != nil {
 				slog.Warn("complete event", "event", event.ID, "error", err)

@@ -246,6 +246,7 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 		    target_ref = excluded.target_ref,
 		    base_ref_commit_id = excluded.base_ref_commit_id,
 		    status = 'pending',
+		    claim_token = null,
 		    commit_id = null,
 		    error = null,
 		    created_at = now(),

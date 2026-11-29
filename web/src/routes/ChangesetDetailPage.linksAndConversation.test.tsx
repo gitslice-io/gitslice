@@ -258,4 +258,48 @@ describe("changeset detail links, errors, and conversation drawer", () => {
     );
     expect(routerMock.back).toHaveBeenCalledTimes(1);
   });
+
+  it("closes a direct-linked conversation drawer via replace navigation instead of history.back", async () => {
+    featuresMock.conversationsEnabled = true;
+    routerMock.params = { id: "cs_child" };
+    routerMock.search = {
+      conversation: true,
+      file: "/acme/payment/parser.go",
+      from: "ps_child_1"
+    };
+    const api = makeChangesetApi();
+    const detail = changeset("cs_child", "use parser in payment API", {
+      conversationId: "conv_child",
+      conversationSeq: "7",
+      patchsetId: "ps_child_1",
+      patchsetNumber: "1"
+    });
+    api.getChangeset = vi.fn().mockResolvedValue(detail);
+    apiMock.current = api;
+
+    renderChangesetRoute(<ChangesetDetailPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Agent conversation" })
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Toggle conversation for the selected patchset"
+      })
+    );
+
+    expect(routerMock.back).not.toHaveBeenCalled();
+    expect(routerMock.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: { id: "cs_child" },
+        replace: true,
+        to: "/cs/$id"
+      })
+    );
+    expect(routerMock.search).toEqual({
+      file: "/acme/payment/parser.go",
+      from: "ps_child_1"
+    });
+  });
 });

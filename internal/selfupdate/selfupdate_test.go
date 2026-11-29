@@ -7,9 +7,12 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -155,5 +158,51 @@ func TestReleaseHTTPClientRejectsHTTPSDowngradeRedirect(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "downgrade") {
 		t.Fatalf("expected HTTPS -> HTTP redirect downgrade error, got: %v", err)
+	}
+}
+
+func TestSwapBinaryWindowsRollsBackOnRenameFailure(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "gs.exe")
+	tmpPath := filepath.Join(dir, ".gs-upgrade-1")
+	if err := os.WriteFile(binary, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmpPath, []byte("new-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	simErr := errors.New("simulated rename failure")
+	err := swapBinaryWithRename(tmpPath, binary, true, func(oldpath, newpath string) error {
+		if oldpath == tmpPath && newpath == binary {
+			return simErr
+		}
+		return os.Rename(oldpath, newpath)
+	}, os.Remove)
+	if !errors.Is(err, simErr) {
+		t.Fatalf("swapBinaryWithRename error = %v, want %v", err, simErr)
+	}
+	got, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatalf("binary missing after rollback: %v", err)
+	}
+	if string(got) != "old-binary" {
+		t.Fatalf("binary content after rollback = %q, want old-binary", string(got))
+	}
+	if _, err := os.Stat(binary + ".old"); !os.IsNotExist(err) {
+		t.Fatalf("expected .old to be moved back on rollback, stat err=%v", err)
+	}
+
+	// Happy path replaces binary and leaves previous binary at .old.
+	if err := swapBinaryWithRename(tmpPath, binary, true, os.Rename, os.Remove); err != nil {
+		t.Fatalf("windows swap happy path failed: %v", err)
+	}
+	got, err = os.ReadFile(binary)
+	if err != nil || string(got) != "new-binary" {
+		t.Fatalf("binary after swap = %q, err=%v; want new-binary", string(got), err)
+	}
+	oldData, err := os.ReadFile(binary + ".old")
+	if err != nil || string(oldData) != "old-binary" {
+		t.Fatalf("binary.old after swap = %q, err=%v; want old-binary", string(oldData), err)
 	}
 }

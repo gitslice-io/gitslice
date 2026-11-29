@@ -193,6 +193,7 @@ func (d *Daemon) HandleCloseWorkspace(closeMsg *corev1.CloseWorkspace) {
 	childKeyID := ""
 	runHome := ""
 	if conv != nil {
+		conv.markClosed()
 		conv.cancelRun()
 		conv.closeSession()
 		workdir = conv.workdir

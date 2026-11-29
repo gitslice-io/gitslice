@@ -13,6 +13,9 @@ export const NATIVE_QUEUE_TTL_MS = 10 * 60_000;
 export const MAX_RETIRED_BASELINES = 200;
 
 export const FIX_AFTER_MS = 15_000;
+// Must stay strictly below wrangler.jsonc's queue max_retries (5) so the final
+// attempt always runs Hub cleanup before Cloudflare drops the message.
+export const FIX_QUEUE_MAX_ATTEMPTS = 3;
 export const STALL_MS = 90_000;
 export const WATCHDOG_EVERY_MS = 30_000;
 export const RETRY_LIMIT = 3;

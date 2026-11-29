@@ -117,6 +117,7 @@ type RepositoryStore interface {
 	GitImportsForCommits(ctx context.Context, nativeCommitIDs []string) (map[string]GitImportedCommitRecord, error)
 	ChangesetsForCommits(ctx context.Context, commitIDs []string) (map[string]string, error)
 	CompleteGitImport(ctx context.Context, importID, finalNativeCommitID string) error
+	FailGitImport(ctx context.Context, importID string) error
 	GetCommit(ctx context.Context, commitID string) (*corev1.Commit, error)
 	GetCommits(ctx context.Context, commitIDs []string) (map[string]*corev1.Commit, error)
 	ResolveCommitCandidates(ctx context.Context, filter CommitResolveFilter) ([]*corev1.Commit, error)
