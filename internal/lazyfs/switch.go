@@ -29,7 +29,7 @@ func (f *FS) Switch(newBase *Manifest, diff map[string]*BaseEntry, keep []string
 	if !sameEdits(current, expect) {
 		return nil, ErrChanged
 	}
-	next := map[string]*localEntry{}
+	next := make(map[string]*localEntry, len(diff)+len(keep))
 	cleanDiff := make(map[string]*BaseEntry, len(diff))
 	for p, entry := range diff {
 		p, err := cleanWritablePath(p)

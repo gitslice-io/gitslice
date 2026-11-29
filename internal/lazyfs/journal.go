@@ -113,6 +113,12 @@ func (f *FS) commitLocked(set map[string]*localEntry) error {
 		f.setLocked(p, entry)
 	}
 	f.records++
+	if f.records >= compactAfter && f.records >= len(f.entries)*2 {
+		// Best-effort runtime compaction: the delta record is already durably
+		// appended and applied in memory, so a compaction error leaves the
+		// journal intact and usable.
+		_ = f.writeSnapshot(f.base.CommitID())
+	}
 	return nil
 }
 

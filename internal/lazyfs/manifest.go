@@ -67,7 +67,11 @@ type Manifest struct {
 // NewManifest builds a manifest from a listing. Directories that a path needs
 // but the listing leaves out are added.
 func NewManifest(commitID string, entries []BaseEntry) (*Manifest, error) {
-	m := &Manifest{commitID: commitID, entries: map[string]BaseEntry{}, children: map[string][]string{}}
+	m := &Manifest{
+		commitID: commitID,
+		entries:  make(map[string]BaseEntry, len(entries)+len(entries)/4+1),
+		children: make(map[string][]string, max(len(entries)/8, 1)),
+	}
 	m.entries["/"] = BaseEntry{Path: "/", Kind: KindDir, Mode: ModeDir}
 	for _, entry := range entries {
 		p, err := cleanWritablePath(entry.Path)

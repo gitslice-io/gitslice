@@ -75,7 +75,7 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 		return RebaseResult{}, err
 	}
 	oldBase := f.base
-	next := map[string]*localEntry{}
+	next := newNextIndex(len(edits))
 	usedLocal := map[string]bool{}
 	mergedPaths := map[string]bool{}
 	conflictSet := map[string]bool{}
@@ -128,7 +128,7 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 		if ours.Kind == entryWhiteout && after != nil && after.Kind == KindDir {
 			continue // the new base has a directory there now
 		}
-		next[edit.Path] = ours
+		next.set(edit.Path, ours)
 		if ours.Kind == entryFile {
 			usedLocal[ours.Local] = true
 		}
@@ -142,7 +142,7 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 			candidateDirs[p] = true
 		}
 	}
-	for p, entry := range next {
+	for p, entry := range next.entries {
 		if entry.Kind == entryWhiteout {
 			continue
 		}
@@ -160,10 +160,10 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 		}
 		return sortedDirs[i] < sortedDirs[j]
 	})
-	var droppedSubtrees []string
+	droppedSubtrees := map[string]bool{}
 	isDropped := func(p string) bool {
-		for _, root := range droppedSubtrees {
-			if p == root || isUnder(p, root) {
+		for cur := p; cur != "/"; cur = parentPath(cur) {
+			if droppedSubtrees[cur] {
 				return true
 			}
 		}
@@ -175,32 +175,32 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 		}
 		baseEntry, inNewBase := newBase.Lookup(dir)
 		if inNewBase && baseEntry.Kind == KindDir {
-			if existing := next[dir]; existing != nil && existing.Kind == entryWhiteout && hasNonWhiteoutUnder(next, dir) {
-				next[dir] = &localEntry{Kind: entryDir}
+			if existing := next.entries[dir]; existing != nil && existing.Kind == entryWhiteout && next.hasNonWhiteoutUnder(dir) {
+				next.set(dir, &localEntry{Kind: entryDir})
 			}
 			continue
 		}
 		if inNewBase && baseEntry.Kind != KindDir {
 			if mergedPaths[dir] {
-				if existing := next[dir]; existing != nil && existing.Kind == entryWhiteout {
-					next[dir] = &localEntry{Kind: entryDir}
+				if existing := next.entries[dir]; existing != nil && existing.Kind == entryWhiteout {
+					next.set(dir, &localEntry{Kind: entryDir})
 					continue
 				}
 				// The file/symlink at dir was already merged to Theirs or a
 				// merged file; do not overwrite it with a directory.
 				conflictSet[dir] = true
-				dropUnder(next, usedLocal, dir)
-				droppedSubtrees = append(droppedSubtrees, dir)
+				next.dropUnder(dir, usedLocal)
+				droppedSubtrees[dir] = true
 				continue
 			}
 			before, _ := rebaseSides(dir, oldBase, newBase)
 			if sameBaseEntry(before, &baseEntry) {
-				next[dir] = &localEntry{Kind: entryDir}
+				next.set(dir, &localEntry{Kind: entryDir})
 				continue
 			}
 			if merge == nil {
 				conflictSet[dir] = true
-				next[dir] = &localEntry{Kind: entryDir}
+				next.set(dir, &localEntry{Kind: entryDir})
 				continue
 			}
 			oursDir := &Edit{Op: "mkdir", Path: dir}
@@ -214,15 +214,15 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 			}
 			switch {
 			case result.Keep:
-				next[dir] = &localEntry{Kind: entryDir}
+				next.set(dir, &localEntry{Kind: entryDir})
 			case result.Theirs:
-				delete(next, dir)
-				dropUnder(next, usedLocal, dir)
-				droppedSubtrees = append(droppedSubtrees, dir)
+				next.del(dir)
+				next.dropUnder(dir, usedLocal)
+				droppedSubtrees[dir] = true
 			case result.Delete:
-				next[dir] = &localEntry{Kind: entryWhiteout}
-				dropUnder(next, usedLocal, dir)
-				droppedSubtrees = append(droppedSubtrees, dir)
+				next.set(dir, &localEntry{Kind: entryWhiteout})
+				next.dropUnder(dir, usedLocal)
+				droppedSubtrees[dir] = true
 			default:
 				name, err := f.writeLocalLocked(func(w io.Writer) error {
 					_, err := w.Write(result.Content)
@@ -233,14 +233,14 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 					return RebaseResult{}, err
 				}
 				written = append(written, name)
-				next[dir] = &localEntry{Kind: entryFile, Mode: normalizeFileMode(result.Mode), Local: name}
+				next.set(dir, &localEntry{Kind: entryFile, Mode: normalizeFileMode(result.Mode), Local: name})
 				usedLocal[name] = true
-				dropUnder(next, usedLocal, dir)
-				droppedSubtrees = append(droppedSubtrees, dir)
+				next.dropUnder(dir, usedLocal)
+				droppedSubtrees[dir] = true
 			}
 			continue
 		}
-		next[dir] = &localEntry{Kind: entryDir}
+		next.set(dir, &localEntry{Kind: entryDir})
 	}
 	// A base directory the user deleted stays deleted as a whole, unless the
 	// new base added files to it (they show, as they would in an eager
@@ -254,15 +254,12 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 		if !ok || after.Kind != KindDir {
 			continue
 		}
+		if next.hasNonWhiteoutUnder(p) {
+			continue
+		}
 		whole := true
 		for _, file := range newBase.filesUnder(p) {
-			if entry := next[file.Path]; entry == nil || entry.Kind != entryWhiteout {
-				whole = false
-				break
-			}
-		}
-		for q, entry := range next {
-			if isUnder(q, p) && entry.Kind != entryWhiteout {
+			if entry := next.entries[file.Path]; entry == nil || entry.Kind != entryWhiteout {
 				whole = false
 				break
 			}
@@ -270,15 +267,11 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 		if !whole {
 			continue
 		}
-		for q := range next {
-			if isUnder(q, p) {
-				delete(next, q)
-			}
-		}
-		next[p] = &localEntry{Kind: entryWhiteout}
+		next.dropUnder(p, nil)
+		next.set(p, &localEntry{Kind: entryWhiteout})
 	}
-	addParentDirs(next, newBase)
-	changed, committed, err := f.replaceLayerLocked(newBase, next, usedLocal)
+	addParentDirs(next.entries, newBase)
+	changed, committed, err := f.replaceLayerLocked(newBase, next.entries, usedLocal)
 	if err != nil {
 		if !committed {
 			f.discard(written)
@@ -293,23 +286,121 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 	return RebaseResult{Conflicts: conflicts, Changed: changed}, nil
 }
 
-func hasNonWhiteoutUnder(next map[string]*localEntry, dir string) bool {
-	for q, entry := range next {
-		if isUnder(q, dir) && entry != nil && entry.Kind != entryWhiteout {
-			return true
-		}
-	}
-	return false
+// nextIndex tracks the next localEntry map during Rebase along with a child
+// tree and descendant non-whiteout counts so subtree checks and drops run in
+// O(1) / O(|subtree|) instead of scanning the entire map.
+type nextIndex struct {
+	entries  map[string]*localEntry
+	children map[string]map[string]struct{} // dir -> direct child full paths with entries or descendants
+	nonWhite map[string]int                 // dir -> count of non-whiteout entries strictly below dir
 }
 
-func dropUnder(next map[string]*localEntry, usedLocal map[string]bool, dir string) {
-	for q, entry := range next {
-		if isUnder(q, dir) {
-			if entry != nil && entry.Kind == entryFile {
-				delete(usedLocal, entry.Local)
+func newNextIndex(hint int) *nextIndex {
+	return &nextIndex{
+		entries:  make(map[string]*localEntry, hint),
+		children: map[string]map[string]struct{}{},
+		nonWhite: map[string]int{},
+	}
+}
+
+func (x *nextIndex) set(p string, entry *localEntry) {
+	if entry == nil {
+		x.del(p)
+		return
+	}
+	old := x.entries[p]
+	x.entries[p] = entry
+	delta := 0
+	if old != nil && old.Kind != entryWhiteout {
+		delta--
+	}
+	if entry.Kind != entryWhiteout {
+		delta++
+	}
+	if delta != 0 {
+		for dir := parentPath(p); ; dir = parentPath(dir) {
+			x.nonWhite[dir] += delta
+			if x.nonWhite[dir] == 0 {
+				delete(x.nonWhite, dir)
 			}
-			delete(next, q)
+			if dir == "/" {
+				break
+			}
 		}
+	}
+	if old == nil {
+		for cur := p; cur != "/"; {
+			dir := parentPath(cur)
+			set := x.children[dir]
+			if set == nil {
+				set = map[string]struct{}{}
+				x.children[dir] = set
+			}
+			if _, exists := set[cur]; exists {
+				break
+			}
+			set[cur] = struct{}{}
+			cur = dir
+		}
+	}
+}
+
+func (x *nextIndex) del(p string) {
+	old, ok := x.entries[p]
+	if !ok {
+		return
+	}
+	delete(x.entries, p)
+	if old != nil && old.Kind != entryWhiteout {
+		for dir := parentPath(p); ; dir = parentPath(dir) {
+			x.nonWhite[dir]--
+			if x.nonWhite[dir] == 0 {
+				delete(x.nonWhite, dir)
+			}
+			if dir == "/" {
+				break
+			}
+		}
+	}
+	for cur := p; cur != "/"; {
+		if _, hasEntry := x.entries[cur]; hasEntry || len(x.children[cur]) > 0 {
+			break
+		}
+		dir := parentPath(cur)
+		if set := x.children[dir]; set != nil {
+			delete(set, cur)
+			if len(set) == 0 {
+				delete(x.children, dir)
+			}
+		}
+		cur = dir
+	}
+}
+
+func (x *nextIndex) hasNonWhiteoutUnder(dir string) bool {
+	return x.nonWhite[dir] > 0
+}
+
+func (x *nextIndex) dropUnder(dir string, usedLocal map[string]bool) {
+	if len(x.children[dir]) == 0 {
+		return
+	}
+	var toDrop []string
+	var walk func(d string)
+	walk = func(d string) {
+		for child := range x.children[d] {
+			if _, ok := x.entries[child]; ok {
+				toDrop = append(toDrop, child)
+			}
+			walk(child)
+		}
+	}
+	walk(dir)
+	for _, q := range toDrop {
+		if entry := x.entries[q]; entry != nil && entry.Kind == entryFile && usedLocal != nil {
+			delete(usedLocal, entry.Local)
+		}
+		x.del(q)
 	}
 }
 
@@ -377,7 +468,11 @@ func changedPaths(oldBase *Manifest, oldEntries map[string]*localEntry, newBase 
 	}
 	if oldBase != newBase {
 		for p, entry := range oldBase.entries {
-			if other, ok := newBase.entries[p]; !ok || !sameBaseEntry(&entry, &other) {
+			if other, ok := newBase.entries[p]; !ok ||
+				entry.Kind != other.Kind ||
+				entry.Mode != other.Mode ||
+				entry.ContentHash != other.ContentHash ||
+				entry.Target != other.Target {
 				set[p] = struct{}{}
 			}
 		}

@@ -109,8 +109,8 @@ type hashMemo struct {
 const (
 	journalName = "index"
 	filesDir    = "files"
-	// compactAfter is how many records the journal may hold before Open
-	// rewrites it as one snapshot.
+	// compactAfter is the minimum number of journal records before Open or
+	// runtime compaction rewrites the journal as a single snapshot.
 	compactAfter = 1000
 )
 
@@ -189,6 +189,7 @@ func Open(dir string, base *Manifest, content Content, opts Options) (retFS *FS,
 	if err != nil {
 		return nil, err
 	}
+	f.records = records
 	if records == 0 {
 		if err := f.writeSnapshot(base.CommitID()); err != nil {
 			return nil, err
@@ -378,7 +379,7 @@ func (f *FS) Base() *Manifest {
 }
 
 func (f *FS) reset(entries map[string]*localEntry) {
-	f.entries = map[string]*localEntry{}
+	f.entries = make(map[string]*localEntry, len(entries))
 	f.children = map[string]map[string]struct{}{}
 	for p, entry := range entries {
 		f.setLocked(p, entry)

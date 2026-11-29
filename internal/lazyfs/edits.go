@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"runtime"
 	"sort"
+	"sync"
+	"sync/atomic"
 )
 
 // Edit is one change of the workspace against its base, file by file, as a
@@ -27,32 +30,85 @@ type pendingHashEdit struct {
 	inBase          bool
 	baseContentHash string
 	baseMode        uint32
+	memo            hashMemo
+	hasMemo         bool
 }
+
+type dirtyStatResult struct {
+	size      int64
+	modTimeNs int64
+	hash      string
+	cached    bool
+	stale     bool
+	err       error
+}
+
+type hashJob struct {
+	dirtyIdx  int
+	item      pendingHashEdit
+	size      int64
+	modTimeNs int64
+}
+
+type hashJobResult struct {
+	hash      string
+	cacheable bool
+	stale     bool
+	err       error
+}
+
+const parallelHashThreshold = 8
 
 // Edits returns the workspace's changes against its base, sorted by path. It
 // costs the size of the local layer, not of the slice: only paths under a
-// local entry are compared. Dirty entries are snapshotted under f.mu.RLock()
-// and uncached local files are hashed outside f.mu (serialized by f.hashMu) so
-// concurrent FUSE syscalls never stall behind large-file SHA-256 hashing.
+// local entry are compared. Dirty entries are snapshotted under f.mu.RLock(),
+// then local files are stated and uncached files are hashed outside f.mu (with
+// a bounded worker pool when many files need hashing) so concurrent FUSE
+// syscalls never stall behind disk I/O or SHA-256 hashing.
 func (f *FS) Edits() ([]Edit, error) {
 	for {
-		edits, pending, err := f.snapshotEdits()
-		if err != nil || len(pending) == 0 {
+		edits, dirty, err := f.snapshotEdits()
+		if err != nil || len(dirty) == 0 {
 			return edits, err
 		}
 
+		statResults := f.statDirtyFiles(dirty)
 		stale := false
-		f.hashMu.Lock()
-		for _, item := range pending {
-			hash, current, err := f.hashPendingLocal(item)
-			if err != nil {
-				f.hashMu.Unlock()
-				return nil, err
+		var needHash []hashJob
+		for i, item := range dirty {
+			sr := statResults[i]
+			if sr.err != nil {
+				return nil, sr.err
 			}
-			if !current {
+			if sr.stale {
 				stale = true
 				break
 			}
+			if !sr.cached {
+				needHash = append(needHash, hashJob{
+					dirtyIdx:  i,
+					item:      item,
+					size:      sr.size,
+					modTimeNs: sr.modTimeNs,
+				})
+			}
+		}
+		if stale {
+			continue
+		}
+
+		if len(needHash) > 0 {
+			stale, err = f.hashDirtyJobs(needHash, statResults)
+			if err != nil {
+				return nil, err
+			}
+			if stale {
+				continue
+			}
+		}
+
+		for i, item := range dirty {
+			hash := statResults[i].hash
 			if item.inBase && item.baseContentHash == hash && item.baseMode == item.mode {
 				continue
 			}
@@ -64,13 +120,167 @@ func (f *FS) Edits() ([]Edit, error) {
 				LocalPath:   f.localPath(item.local),
 			})
 		}
-		f.hashMu.Unlock()
-		if stale {
-			continue
-		}
 		sort.Slice(edits, func(i, j int) bool { return edits[i].Path < edits[j].Path })
 		return edits, nil
 	}
+}
+
+func (f *FS) statDirtyFiles(dirty []pendingHashEdit) []dirtyStatResult {
+	results := make([]dirtyStatResult, len(dirty))
+	statOne := func(i int) {
+		item := dirty[i]
+		size, modTime, err := f.statLocal(item.local)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && !f.localStillBound(item.path, item.local) {
+				results[i].stale = true
+				return
+			}
+			results[i].err = err
+			return
+		}
+		modTimeNs := modTime.UnixNano()
+		results[i].size = size
+		results[i].modTimeNs = modTimeNs
+		if item.hasMemo && item.memo.size == size && item.memo.modTime == modTimeNs {
+			results[i].hash = item.memo.hash
+			results[i].cached = true
+		}
+	}
+	if len(dirty) <= parallelHashThreshold {
+		for i := range dirty {
+			statOne(i)
+		}
+		return results
+	}
+	workers := min(runtime.GOMAXPROCS(0), len(dirty))
+	if workers < 1 {
+		workers = 1
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(dirty) {
+					return
+				}
+				statOne(i)
+			}
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
+func (f *FS) hashDirtyJobs(jobs []hashJob, statResults []dirtyStatResult) (bool, error) {
+	f.hashMu.Lock()
+	defer f.hashMu.Unlock()
+
+	// Re-check bindings and memo cache under RLock in case a concurrent Edits()
+	// already hashed these files while we waited for f.hashMu.
+	toHash := make([]hashJob, 0, len(jobs))
+	f.mu.RLock()
+	for _, job := range jobs {
+		entry := f.entries[job.item.path]
+		if entry == nil || entry.Kind != entryFile || entry.Local != job.item.local {
+			f.mu.RUnlock()
+			return true, nil
+		}
+		if memo, ok := f.hashes[job.item.local]; ok && memo.size == job.size && memo.modTime == job.modTimeNs {
+			statResults[job.dirtyIdx].hash = memo.hash
+			statResults[job.dirtyIdx].cached = true
+			continue
+		}
+		toHash = append(toHash, job)
+	}
+	f.mu.RUnlock()
+
+	if len(toHash) == 0 {
+		return false, nil
+	}
+
+	jobResults := make([]hashJobResult, len(toHash))
+	hashOne := func(i int) {
+		job := toHash[i]
+		hash, err := f.content.HashFile(f.localPath(job.item.local))
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && !f.localStillBound(job.item.path, job.item.local) {
+				jobResults[i].stale = true
+				return
+			}
+			jobResults[i].err = err
+			return
+		}
+		jobResults[i].hash = hash
+		if newSize, newModTime, statErr := f.statLocal(job.item.local); statErr == nil && newSize == job.size && newModTime.UnixNano() == job.modTimeNs {
+			jobResults[i].cacheable = true
+		}
+	}
+
+	if len(toHash) <= parallelHashThreshold {
+		for i := range toHash {
+			hashOne(i)
+		}
+	} else {
+		workers := min(runtime.GOMAXPROCS(0), len(toHash))
+		if workers < 1 {
+			workers = 1
+		}
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for {
+					i := int(next.Add(1) - 1)
+					if i >= len(toHash) {
+						return
+					}
+					hashOne(i)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	var firstErr error
+	stale := false
+	hasCacheable := false
+	for i, res := range jobResults {
+		if res.err != nil && firstErr == nil {
+			firstErr = res.err
+		}
+		if res.stale {
+			stale = true
+		}
+		if res.err == nil && !res.stale {
+			statResults[toHash[i].dirtyIdx].hash = res.hash
+			if res.cacheable {
+				hasCacheable = true
+			}
+		}
+	}
+	if hasCacheable {
+		f.mu.Lock()
+		for i, res := range jobResults {
+			if !res.cacheable {
+				continue
+			}
+			job := toHash[i]
+			if cur := f.entries[job.item.path]; cur != nil && cur.Kind == entryFile && cur.Local == job.item.local {
+				f.hashes[job.item.local] = hashMemo{size: job.size, modTime: job.modTimeNs, hash: res.hash}
+			}
+		}
+		f.mu.Unlock()
+	}
+	if firstErr != nil {
+		return false, firstErr
+	}
+	return stale, nil
 }
 
 func (f *FS) snapshotEdits() ([]Edit, []pendingHashEdit, error) {
@@ -103,24 +313,18 @@ func (f *FS) snapshotEdits() ([]Edit, []pendingHashEdit, error) {
 			}
 			edit.ContentHash = hash
 		case n.local != "":
-			size, modTime, err := f.statLocal(n.local)
-			if err != nil {
-				return nil, nil, err
-			}
-			memo, ok := f.hashes[n.local]
-			if !ok || memo.size != size || memo.modTime != modTime.UnixNano() {
-				pending = append(pending, pendingHashEdit{
-					path:            p,
-					local:           n.local,
-					mode:            n.mode,
-					inBase:          inBase,
-					baseContentHash: baseEntry.ContentHash,
-					baseMode:        baseEntry.Mode,
-				})
-				continue
-			}
-			edit.ContentHash = memo.hash
-			edit.LocalPath = f.localPath(n.local)
+			memo, hasMemo := f.hashes[n.local]
+			pending = append(pending, pendingHashEdit{
+				path:            p,
+				local:           n.local,
+				mode:            n.mode,
+				inBase:          inBase,
+				baseContentHash: baseEntry.ContentHash,
+				baseMode:        baseEntry.Mode,
+				memo:            memo,
+				hasMemo:         hasMemo,
+			})
+			continue
 		}
 		if inBase && baseEntry.ContentHash == edit.ContentHash && baseEntry.Mode == edit.Mode {
 			continue // changed back, or copied up and left as it was
@@ -128,45 +332,6 @@ func (f *FS) snapshotEdits() ([]Edit, []pendingHashEdit, error) {
 		edits = append(edits, edit)
 	}
 	return edits, pending, nil
-}
-
-func (f *FS) hashPendingLocal(item pendingHashEdit) (string, bool, error) {
-	size, modTime, err := f.statLocal(item.local)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) && !f.localStillBound(item.path, item.local) {
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	modTimeNs := modTime.UnixNano()
-
-	f.mu.RLock()
-	memo, ok := f.hashes[item.local]
-	entry := f.entries[item.path]
-	stillBound := entry != nil && entry.Kind == entryFile && entry.Local == item.local
-	f.mu.RUnlock()
-	if !stillBound {
-		return "", false, nil
-	}
-	if ok && memo.size == size && memo.modTime == modTimeNs {
-		return memo.hash, true, nil
-	}
-
-	hash, err := f.content.HashFile(f.localPath(item.local))
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) && !f.localStillBound(item.path, item.local) {
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	if newSize, newModTime, statErr := f.statLocal(item.local); statErr == nil && newSize == size && newModTime.UnixNano() == modTimeNs {
-		f.mu.Lock()
-		if cur := f.entries[item.path]; cur != nil && cur.Kind == entryFile && cur.Local == item.local {
-			f.hashes[item.local] = hashMemo{size: size, modTime: modTimeNs, hash: hash}
-		}
-		f.mu.Unlock()
-	}
-	return hash, true, nil
 }
 
 func (f *FS) localStillBound(p, local string) bool {

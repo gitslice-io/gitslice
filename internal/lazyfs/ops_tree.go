@@ -69,8 +69,32 @@ func (f *FS) Chmod(p string, mode uint32) error {
 	return f.commitLocked(map[string]*localEntry{p: {Kind: entryRef, Mode: mode, Hash: n.hash, Size: n.size}})
 }
 
+type removeKind uint8
+
+const (
+	removeAny removeKind = iota
+	removeNonDir
+	removeDir
+)
+
 // Remove deletes the file, symlink or empty directory p.
 func (f *FS) Remove(p string) error {
+	return f.remove("remove", p, removeAny)
+}
+
+// Unlink deletes the file or symlink p in a single lock acquisition, returning
+// ErrIsDir when p is a directory.
+func (f *FS) Unlink(p string) error {
+	return f.remove("unlink", p, removeNonDir)
+}
+
+// Rmdir deletes the empty directory p in a single lock acquisition, returning
+// ErrNotDir when p is not a directory.
+func (f *FS) Rmdir(p string) error {
+	return f.remove("rmdir", p, removeDir)
+}
+
+func (f *FS) remove(op, p string, filter removeKind) error {
 	p, err := cleanWritablePath(p)
 	if err != nil {
 		return err
@@ -78,17 +102,27 @@ func (f *FS) Remove(p string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p == "/" {
-		return &fs.PathError{Op: "remove", Path: p, Err: fs.ErrInvalid}
+		return &fs.PathError{Op: op, Path: p, Err: fs.ErrInvalid}
 	}
-	if err := f.resolveParentLocked("remove", p); err != nil {
+	if err := f.resolveParentLocked(op, p); err != nil {
 		return err
 	}
 	n, ok := f.lookupMetaLocked(p)
 	if !ok {
-		return &fs.PathError{Op: "remove", Path: p, Err: fs.ErrNotExist}
+		return &fs.PathError{Op: op, Path: p, Err: fs.ErrNotExist}
 	}
-	if n.kind == KindDir && len(f.childNamesLocked(p, n)) > 0 {
-		return &fs.PathError{Op: "remove", Path: p, Err: ErrNotEmpty}
+	switch filter {
+	case removeNonDir:
+		if n.kind == KindDir {
+			return &fs.PathError{Op: op, Path: p, Err: ErrIsDir}
+		}
+	case removeDir:
+		if n.kind != KindDir {
+			return &fs.PathError{Op: op, Path: p, Err: ErrNotDir}
+		}
+	}
+	if n.kind == KindDir && f.hasChildrenLocked(p, n) {
+		return &fs.PathError{Op: op, Path: p, Err: ErrNotEmpty}
 	}
 	set, garbage := f.removalLocked(p)
 	if err := f.commitLocked(set); err != nil {
@@ -160,7 +194,7 @@ func (f *FS) Rename(oldPath, newPath string) error {
 			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: ErrIsDir}
 		case dst.kind != KindDir && src.kind == KindDir:
 			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: ErrNotDir}
-		case dst.kind == KindDir && len(f.childNamesLocked(newPath, dst)) > 0:
+		case dst.kind == KindDir && f.hasChildrenLocked(newPath, dst):
 			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: ErrNotEmpty}
 		}
 	}

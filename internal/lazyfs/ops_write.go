@@ -6,7 +6,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
+)
+
+// cowCloneCount and disableCowClone are test hooks to verify both the CoW
+// reflink copy-up path and the io.Copy fallback.
+var (
+	cowCloneCount   atomic.Int64
+	disableCowClone atomic.Bool
 )
 
 // WriteFile replaces the content of the file p, creating it if needed. mode 0
@@ -17,16 +25,54 @@ func (f *FS) WriteFile(p string, data []byte, mode uint32) error {
 	if err != nil {
 		return err
 	}
+	// Pre-check under RLock so invalid paths/targets fail fast without touching
+	// disk, and capture filesRoot safely before staging outside f.mu.
+	f.mu.RLock()
+	filesRoot := f.filesRoot
+	if filesRoot == nil {
+		f.mu.RUnlock()
+		return &fs.PathError{Op: "write", Path: p, Err: fs.ErrClosed}
+	}
+	if err := f.resolveParentLocked("write", p); err != nil {
+		f.mu.RUnlock()
+		return err
+	}
+	if existing, exists := f.lookupMetaLocked(p); exists {
+		if existing.kind == KindDir {
+			f.mu.RUnlock()
+			return &fs.PathError{Op: "write", Path: p, Err: ErrIsDir}
+		}
+		if existing.kind == KindSymlink {
+			f.mu.RUnlock()
+			return &fs.PathError{Op: "write", Path: p, Err: fs.ErrInvalid}
+		}
+	}
+	f.mu.RUnlock()
+
+	// Stage file bytes outside f.mu.Lock() so disk writes and fsync never block
+	// concurrent reads or metadata operations.
+	name, err := f.stageBytes(filesRoot, data)
+	if err != nil {
+		return err
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.filesRoot == nil {
+		_ = filesRoot.Remove(name)
+		return &fs.PathError{Op: "write", Path: p, Err: fs.ErrClosed}
+	}
 	if err := f.resolveParentLocked("write", p); err != nil {
+		_ = f.filesRoot.Remove(name)
 		return err
 	}
 	existing, exists := f.lookupMetaLocked(p)
 	if exists && existing.kind == KindDir {
+		_ = f.filesRoot.Remove(name)
 		return &fs.PathError{Op: "write", Path: p, Err: ErrIsDir}
 	}
 	if exists && existing.kind == KindSymlink {
+		_ = f.filesRoot.Remove(name)
 		return &fs.PathError{Op: "write", Path: p, Err: fs.ErrInvalid}
 	}
 	if mode == 0 {
@@ -35,14 +81,40 @@ func (f *FS) WriteFile(p string, data []byte, mode uint32) error {
 			mode = existing.mode
 		}
 	}
-	name, _, err := f.writeLocalFileLocked(func(w io.Writer) error {
-		_, err := w.Write(data)
-		return err
-	})
-	if err != nil {
+	if err := f.at("content-written"); err != nil {
 		return err
 	}
 	return f.replaceLocked(p, &localEntry{Kind: entryFile, Mode: normalizeFileMode(mode), Local: name}, existing.local)
+}
+
+func (f *FS) stageBytes(filesRoot *os.Root, data []byte) (string, error) {
+	name, err := newLocalName()
+	if err != nil {
+		return "", err
+	}
+	file, err := filesRoot.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	if len(data) > 0 {
+		if _, err := file.Write(data); err != nil {
+			_ = file.Close()
+			_ = filesRoot.Remove(name)
+			return "", err
+		}
+	}
+	if !f.opts.NoSync {
+		if err := file.Sync(); err != nil {
+			_ = file.Close()
+			_ = filesRoot.Remove(name)
+			return "", err
+		}
+	}
+	if err := file.Close(); err != nil {
+		_ = filesRoot.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
 
 // CreateEmptyWritable creates or opens p as a writable local file in a single
@@ -240,6 +312,18 @@ func (f *FS) stageLocalCopy(ctx context.Context, hash string, truncate bool) (st
 		return "", "", err
 	}
 	tmpName := name + ".tmp"
+	if source != nil && !disableCowClone.Load() {
+		if srcFile, ok := source.(*os.File); ok {
+			cloned, err := cloneLocalFile(srcFile, f.filesRoot, filepath.Join(f.dir, filesDir), tmpName, f.opts.NoSync)
+			if err != nil {
+				return "", "", err
+			}
+			if cloned {
+				cowCloneCount.Add(1)
+				return name, tmpName, nil
+			}
+		}
+	}
 	file, err := f.filesRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", "", err
