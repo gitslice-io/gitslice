@@ -118,6 +118,42 @@ func (r Runner) loadWorkspaceEditsMode(ctx context.Context, conn *grpc.ClientCon
 		return out, userError("offline", "the server is unreachable, and the dependency tree of this workspace's changesets is not on this machine yet",
 			"Run gs status once while online; after that it works offline.")
 	}
+	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
+		return out, err
+	} else if isLazy {
+		baseCommitID := firstNonEmpty(state.BaseCommitID, view.rec.BaseCommit, ws.BaseCommitID)
+		baseCtx, cancel := context.WithTimeout(ctx, statusServerTimeout)
+		ancestorEdits, err := r.resolveStackAncestorEdits(baseCtx, conn, cfg, baseCommitID, out.stack, activeBaseID)
+		cancel()
+		if err != nil {
+			if isOfflineError(err) {
+				return out, userError("offline", "the server is unreachable, and the edits of the changesets this one builds on are not on this machine yet",
+					"Run gs status once while online; after that it works offline.")
+			}
+			return out, err
+		}
+		if out.stack != nil && !out.offline && !out.refused && !local {
+			// resolveStackAncestorEdits filled in the changesets it read, so
+			// the kept tree serves offline runs on its own.
+			r.writeCachedDependencyTree(out.stack)
+		}
+		source.ancestorEdits = ancestorEdits
+		found, err := source.edits(ctx, BaseSnapshot{}, defaultCaptureHashConcurrency())
+		if err != nil {
+			return out, err
+		}
+		files := found.baseFiles
+		if files == nil {
+			files = map[string]BaseSnapshotFile{}
+		}
+		out.base = BaseSnapshot{
+			CommitID: firstNonEmpty(found.baseCommit, baseCommitID),
+			Files:    files,
+		}
+		out.edits = found.edits
+		out.current = found.files
+		return out, nil
+	}
 	baseCtx, cancel := context.WithTimeout(ctx, statusServerTimeout)
 	base, err := r.stackBaseSnapshotThroughChangeset(baseCtx, conn, cfg, ws, out.stack, activeBaseID)
 	cancel()

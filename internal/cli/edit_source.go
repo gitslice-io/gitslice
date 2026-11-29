@@ -35,7 +35,12 @@ type workspaceEdits struct {
 	edits []*corev1.FileEdit
 	// files holds the workspace's version of every path an upsert names (a
 	// walk returns every file it saw), so a command can read the new content.
-	files        map[string]workingFile
+	files map[string]workingFile
+	// baseCommit and baseFiles are populated by layer-base lazy edit sources
+	// for the k edited paths so callers (status, diff, edit review) never need
+	// to read .gs/base_snapshot.json.
+	baseCommit   string
+	baseFiles    map[string]BaseSnapshotFile
 	scan         workspaceScanStats
 	diffDuration time.Duration
 }
@@ -57,6 +62,32 @@ func (r Runner) editSourceFor(ws WorkspaceConfig) (editSource, error) {
 		return nil, err
 	}
 	return overlayEditSource{fs: r.newDaemonLayerView(rec, root, nil), ws: ws, mountRoot: root}, nil
+}
+
+// lazyLayerEditSourceFor returns a layer-base overlayEditSource for a lazy
+// workspace (avoiding .gs/base_snapshot.json), or ok == false for an eager
+// checkout workspace.
+func (r Runner) lazyLayerEditSourceFor(ws WorkspaceConfig, ancestorEdits []*corev1.FileEdit) (*daemonLayerView, overlayEditSource, bool, error) {
+	root, err := r.workspaceRoot()
+	if err != nil {
+		return nil, overlayEditSource{}, false, err
+	}
+	id := lazyWorkspaceID(root)
+	if id == "" {
+		return nil, overlayEditSource{}, false, nil
+	}
+	rec, err := r.readMountRecord(id)
+	if err != nil {
+		return nil, overlayEditSource{}, false, err
+	}
+	view := r.newDaemonLayerView(rec, root, nil)
+	return view, overlayEditSource{
+		fs:            view,
+		ws:            ws,
+		mountRoot:     root,
+		useLayerBase:  true,
+		ancestorEdits: ancestorEdits,
+	}, true, nil
 }
 
 // walkEditSource finds edits by hashing every file of an eager workspace (the

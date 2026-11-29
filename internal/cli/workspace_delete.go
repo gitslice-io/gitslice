@@ -126,7 +126,26 @@ func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted
 	if mounted {
 		reply, err := r.callMountDaemon(rec.ID, mountControlRequest{Op: "edits"})
 		if err == nil && reply.Error == "" {
-			return r.dropIgnoredLazyEdits(rec, reply.Edits, func(rel string) []byte {
+			if len(reply.Edits) == 0 {
+				return nil, nil
+			}
+			var ws WorkspaceConfig
+			if err := readJSONFile(filepath.Join(r.mountGsDir(rec.ID), "slice.json"), &ws); err != nil {
+				return reply.Edits, nil
+			}
+			var isTracked func(string) bool
+			if reply.BaseFilesDigest != "" {
+				isTracked = func(p string) bool {
+					_, ok := reply.BaseFiles[p]
+					return ok
+				}
+			} else if manifest, err := r.loadMountManifest(rec); err == nil {
+				isTracked = func(p string) bool {
+					entry, ok := manifest.Lookup(p)
+					return ok && entry.Kind != lazyfs.KindDir
+				}
+			}
+			return dropIgnoredLazyEditsWithTracked(ws, reply.Edits, isTracked, func(rel string) []byte {
 				data, err := os.ReadFile(filepath.Join(rec.MountPath, filepath.FromSlash(rel)))
 				if err != nil {
 					return nil
@@ -153,7 +172,7 @@ func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted
 	if err != nil {
 		return nil, err
 	}
-	layer, err := lazyfs.Open(local, manifest, cacheContent{cache: cache}, lazyfs.Options{})
+	layer, err := lazyfs.Open(local, manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		return nil, err
 	}
@@ -162,11 +181,18 @@ func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted
 	if err != nil {
 		return nil, err
 	}
+	if len(edits) == 0 {
+		return nil, nil
+	}
 	var ws WorkspaceConfig
 	if err := readJSONFile(filepath.Join(r.mountGsDir(rec.ID), "slice.json"), &ws); err != nil {
 		return edits, nil
 	}
-	return r.dropIgnoredLazyEdits(rec, edits, func(rel string) []byte {
+	isTracked := func(p string) bool {
+		entry, ok := manifest.Lookup(p)
+		return ok && entry.Kind != lazyfs.KindDir
+	}
+	return dropIgnoredLazyEditsWithTracked(ws, edits, isTracked, func(rel string) []byte {
 		globalPath, err := workspaceRelativePathToGlobalPath(ws, rel)
 		if err != nil {
 			return nil
@@ -183,24 +209,46 @@ func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted
 // workspace's .gitignore files ignore. read returns a workspace-relative
 // file's content, or nil.
 func (r Runner) dropIgnoredLazyEdits(rec mountRecord, edits []lazyfs.Edit, read func(rel string) []byte) []lazyfs.Edit {
+	if len(edits) == 0 {
+		return edits
+	}
 	var ws WorkspaceConfig
 	if err := readJSONFile(filepath.Join(r.mountGsDir(rec.ID), "slice.json"), &ws); err != nil {
 		return edits
 	}
-	tracked := map[string]BaseSnapshotFile{}
+	var isTracked func(string) bool
 	if manifest, err := r.loadMountManifest(rec); err == nil {
-		manifest.Files(func(entry lazyfs.BaseEntry) {
-			tracked[entry.Path] = BaseSnapshotFile{Path: entry.Path}
-		})
+		isTracked = func(p string) bool {
+			entry, ok := manifest.Lookup(p)
+			return ok && entry.Kind != lazyfs.KindDir
+		}
 	}
-	ig := workspace.NewIgnore("", ws, tracked)
-	ig.Read = func(dir string) []byte {
-		return read(path.Join(dir, ".gitignore"))
+	return dropIgnoredLazyEditsWithTracked(ws, edits, isTracked, read)
+}
+
+func dropIgnoredLazyEditsWithTracked(ws WorkspaceConfig, edits []lazyfs.Edit, isTracked func(string) bool, read func(rel string) []byte) []lazyfs.Edit {
+	if len(edits) == 0 {
+		return edits
 	}
+	var ig *workspace.Ignore
 	out := edits[:0:0]
 	for _, edit := range edits {
+		if isTracked != nil && isTracked(edit.Path) {
+			out = append(out, edit)
+			continue
+		}
 		rel, err := workspaceRelPath(ws, edit.Path)
-		if err != nil || !ig.Skip(filepath.ToSlash(rel), false) {
+		if err != nil {
+			out = append(out, edit)
+			continue
+		}
+		if ig == nil {
+			ig = workspace.NewIgnore("", ws)
+			ig.Read = func(dir string) []byte {
+				return read(path.Join(dir, ".gitignore"))
+			}
+		}
+		if !ig.Skip(filepath.ToSlash(rel), false) {
 			out = append(out, edit)
 		}
 	}

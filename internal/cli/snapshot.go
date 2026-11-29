@@ -69,6 +69,12 @@ func (r Runner) snapshotEdits(ctx context.Context, conn *grpc.ClientConn, cfg Us
 }
 
 func (r Runner) snapshotEditsWithStats(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, upload bool, hashConcurrency, uploadConcurrency int) ([]*corev1.FileEdit, map[string]workingFile, snapshotEditsStats, error) {
+	if _, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
+		return nil, nil, snapshotEditsStats{}, err
+	} else if isLazy {
+		found, stats, err := r.snapshotEditsFromSourceWithStats(ctx, conn, cfg, ws, source, BaseSnapshot{}, upload, hashConcurrency, uploadConcurrency, nil)
+		return found.edits, found.files, stats, err
+	}
 	base, err := r.readBaseSnapshot()
 	if err != nil {
 		return nil, nil, snapshotEditsStats{}, err
@@ -89,38 +95,58 @@ func (r Runner) snapshotEditsReviewed(ctx context.Context, conn *grpc.ClientConn
 }
 
 func (r Runner) snapshotEditsAgainstBaseWithStats(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, base BaseSnapshot, upload bool, hashConcurrency, uploadConcurrency int, review editReview) ([]*corev1.FileEdit, map[string]workingFile, snapshotEditsStats, error) {
-	var stats snapshotEditsStats
 	source, err := r.editSourceFor(ws)
 	if err != nil {
-		return nil, nil, stats, err
+		return nil, nil, snapshotEditsStats{}, err
 	}
+	var reviewFn func(workspaceEdits) error
+	if review != nil {
+		reviewFn = func(found workspaceEdits) error {
+			return review(found.edits)
+		}
+	}
+	found, stats, err := r.snapshotEditsFromSourceWithStats(ctx, conn, cfg, ws, source, base, upload, hashConcurrency, uploadConcurrency, reviewFn)
+	return found.edits, found.files, stats, err
+}
+
+func (r Runner) snapshotEditsFromSourceWithStats(
+	ctx context.Context,
+	conn *grpc.ClientConn,
+	cfg UserConfig,
+	ws WorkspaceConfig,
+	source editSource,
+	base BaseSnapshot,
+	upload bool,
+	hashConcurrency, uploadConcurrency int,
+	review func(workspaceEdits) error,
+) (workspaceEdits, snapshotEditsStats, error) {
+	var stats snapshotEditsStats
 	found, err := source.edits(ctx, base, hashConcurrency)
 	stats.Scan = found.scan
 	stats.DiffDuration = found.diffDuration
 	if err != nil {
-		return nil, nil, stats, err
+		return workspaceEdits{}, stats, err
 	}
-	edits := found.edits
 	if review != nil {
-		if err := review(edits); err != nil {
-			return nil, nil, stats, err
+		if err := review(found); err != nil {
+			return workspaceEdits{}, stats, err
 		}
 	}
 	if upload {
 		if conn == nil {
-			return nil, nil, stats, fmt.Errorf("connection is required for blob upload")
+			return workspaceEdits{}, stats, fmt.Errorf("connection is required for blob upload")
 		}
 		cache, err := r.objectCache()
 		if err != nil {
-			return nil, nil, stats, err
+			return workspaceEdits{}, stats, err
 		}
-		blobStats, err := attachBlobIDsFromFilesWithStats(authContext(ctx, cfg), corev1.NewBlobServiceClient(conn), &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}, cache, edits, found.files, uploadConcurrency)
+		blobStats, err := attachBlobIDsFromFilesWithStats(authContext(ctx, cfg), corev1.NewBlobServiceClient(conn), &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}, cache, found.edits, found.files, uploadConcurrency)
 		stats.Blobs = blobStats
 		if err != nil {
-			return edits, found.files, stats, err
+			return found, stats, err
 		}
 	}
-	return edits, found.files, stats, nil
+	return found, stats, nil
 }
 
 // sameWorkspaceMode compares a base mode with a scanned one. A symlink the
@@ -142,16 +168,35 @@ func (r Runner) stackBaseSnapshotThroughChangeset(ctx context.Context, conn *grp
 }
 
 func (r Runner) stackSnapshotThroughChangesetFromBase(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, base BaseSnapshot, stack *corev1.ChangesetStack, throughChangesetID string) (BaseSnapshot, error) {
+	if stack == nil || strings.TrimSpace(throughChangesetID) == "" {
+		return base, nil
+	}
 	clonedFiles := make(map[string]BaseSnapshotFile, len(base.Files))
 	for k, v := range base.Files {
 		clonedFiles[k] = v
 	}
 	base.Files = clonedFiles
-	if stack == nil || strings.TrimSpace(throughChangesetID) == "" {
-		return base, nil
+	changesets, err := r.resolveStackPathChangesets(ctx, conn, cfg, base.CommitID, stack, throughChangesetID)
+	if err != nil {
+		return BaseSnapshot{}, err
 	}
-	if base.CommitID != "" && stack.BaseCommitId != "" && base.CommitID != stack.BaseCommitId {
-		return BaseSnapshot{}, userError(
+	for _, cs := range changesets {
+		if err := applyCurrentPatchsetToSnapshot(ws, &base, cs); err != nil {
+			return BaseSnapshot{}, err
+		}
+	}
+	return base, nil
+}
+
+// resolveStackPathChangesets resolves the ordered ancestor changesets from the
+// root of stack through throughChangesetID, caching any fetched Changeset onto
+// stack.Entries for offline status caching.
+func (r Runner) resolveStackPathChangesets(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, baseCommitID string, stack *corev1.ChangesetStack, throughChangesetID string) ([]*corev1.Changeset, error) {
+	if stack == nil || strings.TrimSpace(throughChangesetID) == "" {
+		return nil, nil
+	}
+	if baseCommitID != "" && stack.BaseCommitId != "" && baseCommitID != stack.BaseCommitId {
+		return nil, userError(
 			"workspace_base_mismatch",
 			"workspace base does not match the active dependency tree base",
 			"Run gs sync before editing these dependencies, or initialize a fresh workspace.",
@@ -166,7 +211,7 @@ func (r Runner) stackSnapshotThroughChangesetFromBase(ctx context.Context, conn 
 	}
 	entry := entries[strings.TrimSpace(throughChangesetID)]
 	if entry == nil {
-		return BaseSnapshot{}, userError("stack_entry_not_found", "changeset not found", "Run gs deps to inspect available changesets.")
+		return nil, userError("stack_entry_not_found", "changeset not found", "Run gs deps to inspect available changesets.")
 	}
 	pathEntries := []*corev1.ChangesetStackEntry{}
 	for entry != nil {
@@ -181,23 +226,38 @@ func (r Runner) stackSnapshotThroughChangesetFromBase(ctx context.Context, conn 
 	}
 	changesetClient := corev1.NewChangesetServiceClient(conn)
 	callCtx := authContext(ctx, cfg)
+	out := make([]*corev1.Changeset, 0, len(pathEntries))
 	for _, pathEntry := range pathEntries {
 		cs := pathEntry.Changeset
 		if cs == nil {
 			var err error
 			cs, err = changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: pathEntry.ChangesetId})
 			if err != nil {
-				return BaseSnapshot{}, err
+				return nil, err
 			}
 			// Keep it on the entry: gs status saves the tree, with these,
 			// for when the server is unreachable.
 			pathEntry.Changeset = cs
 		}
-		if err := applyCurrentPatchsetToSnapshot(ws, &base, cs); err != nil {
-			return BaseSnapshot{}, err
+		out = append(out, cs)
+	}
+	return out, nil
+}
+
+// resolveStackAncestorEdits returns the ordered FileEdits of all ancestor
+// changesets in stack through throughChangesetID.
+func (r Runner) resolveStackAncestorEdits(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, baseCommitID string, stack *corev1.ChangesetStack, throughChangesetID string) ([]*corev1.FileEdit, error) {
+	changesets, err := r.resolveStackPathChangesets(ctx, conn, cfg, baseCommitID, stack, throughChangesetID)
+	if err != nil {
+		return nil, err
+	}
+	var edits []*corev1.FileEdit
+	for _, cs := range changesets {
+		if patchset := currentPatchset(cs); patchset != nil {
+			edits = append(edits, patchset.FileEdits...)
 		}
 	}
-	return base, nil
+	return edits, nil
 }
 
 func applyCurrentPatchsetToSnapshot(ws WorkspaceConfig, base *BaseSnapshot, cs *corev1.Changeset) error {

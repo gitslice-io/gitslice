@@ -34,13 +34,28 @@ func (r Runner) runChangesetCreate(ctx context.Context, opts commandOptions, tit
 	if err := r.guardChangesetCreate(ctx, cfg, state, changesetClient); err != nil {
 		return err
 	}
-	base, err := r.readBaseSnapshot()
-	if err != nil {
+	var edits []*corev1.FileEdit
+	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
 		return err
-	}
-	edits, _, err := r.snapshotEditsReviewed(ctx, conn, cfg, ws, base, r.reviewEdits(opts, ws, base, review))
-	if err != nil {
-		return err
+	} else if isLazy {
+		found, _, err := r.snapshotEditsFromSourceWithStats(
+			ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
+			defaultCaptureHashConcurrency(), defaultUploadConcurrency(),
+			r.reviewLazyEdits(opts, ws, view, nil, review),
+		)
+		if err != nil {
+			return err
+		}
+		edits = found.edits
+	} else {
+		base, err := r.readBaseSnapshot()
+		if err != nil {
+			return err
+		}
+		edits, _, err = r.snapshotEditsReviewed(ctx, conn, cfg, ws, base, r.reviewEdits(opts, ws, base, review))
+		if err != nil {
+			return err
+		}
 	}
 	if len(edits) == 0 && !empty.allowEmpty {
 		return r.nothingToChange(opts, empty.ifChanged)
@@ -256,13 +271,37 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 		}
 	}
 
-	base, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, baseStack, baseParentID)
-	if err != nil {
+	var (
+		base  BaseSnapshot
+		edits []*corev1.FileEdit
+	)
+	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
 		return err
-	}
-	edits, _, err := r.snapshotEditsReviewed(ctx, conn, cfg, ws, base, r.reviewEdits(opts, ws, base, review))
-	if err != nil {
-		return err
+	} else if isLazy {
+		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.rec.BaseCommit, ws.BaseCommitID)
+		ancestorEdits, err := r.resolveStackAncestorEdits(ctx, conn, cfg, ancestorBaseCommit, baseStack, baseParentID)
+		if err != nil {
+			return err
+		}
+		source.ancestorEdits = ancestorEdits
+		found, _, err := r.snapshotEditsFromSourceWithStats(
+			ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
+			defaultCaptureHashConcurrency(), defaultUploadConcurrency(),
+			r.reviewLazyEdits(opts, ws, view, ancestorEdits, review),
+		)
+		if err != nil {
+			return err
+		}
+		edits = found.edits
+	} else {
+		base, err = r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, baseStack, baseParentID)
+		if err != nil {
+			return err
+		}
+		edits, _, err = r.snapshotEditsReviewed(ctx, conn, cfg, ws, base, r.reviewEdits(opts, ws, base, review))
+		if err != nil {
+			return err
+		}
 	}
 	if len(edits) == 0 && !empty.allowEmpty {
 		return r.nothingToChange(opts, empty.ifChanged)

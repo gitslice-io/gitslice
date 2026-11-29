@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/internal/lazyfs"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -56,21 +57,97 @@ func newDirAdditions(edits []*corev1.FileEdit, base BaseSnapshot, includedPaths 
 	if len(base.Files) == 0 {
 		return nil
 	}
-	baseDirs := map[string]bool{}
-	for p := range base.Files {
-		for dir := parentPath(p); dir != "" && !baseDirs[dir]; dir = parentPath(dir) {
-			baseDirs[dir] = true
+	added := addedUpsertPaths(edits, func(p string) bool {
+		_, exists := base.Files[p]
+		return exists
+	})
+	if len(added) == 0 {
+		return nil
+	}
+	candidateDirs := map[string]struct{}{}
+	for _, p := range added {
+		for dir := parentPath(p); dir != ""; dir = parentPath(dir) {
+			if _, seen := candidateDirs[dir]; seen {
+				break
+			}
+			candidateDirs[dir] = struct{}{}
 		}
 	}
-	byDir := map[string]*newDirAddition{}
+	baseDirs := make(map[string]bool, len(candidateDirs))
+	if len(candidateDirs) > 0 {
+		for p := range base.Files {
+			for dir := parentPath(p); dir != "" && !baseDirs[dir]; dir = parentPath(dir) {
+				if _, wanted := candidateDirs[dir]; wanted {
+					baseDirs[dir] = true
+				}
+			}
+			if len(baseDirs) == len(candidateDirs) {
+				break
+			}
+		}
+	}
+	return newDirAdditionsFromDirs(added, baseDirs, includedPaths)
+}
+
+func addedUpsertPaths(edits []*corev1.FileEdit, fileExists func(string) bool) []string {
+	var added []string
 	for _, edit := range edits {
-		if edit.Op != "upsert" {
+		if edit == nil || edit.Op != "upsert" {
 			continue
 		}
-		if _, exists := base.Files[edit.Path]; exists {
+		if fileExists != nil && fileExists(edit.Path) {
 			continue
 		}
-		dir := shallowestNewDir(edit.Path, baseDirs)
+		added = append(added, edit.Path)
+	}
+	return added
+}
+
+func hasReviewableAdditions(edits []*corev1.FileEdit, fileExists func(string) bool, includedPaths []string) bool {
+	addedCount := 0
+	for _, edit := range edits {
+		if edit == nil || edit.Op != "upsert" {
+			continue
+		}
+		if fileExists != nil && fileExists(edit.Path) {
+			continue
+		}
+		if repeatsSlicePath(edit.Path, includedPaths) {
+			return true
+		}
+		addedCount++
+		if addedCount >= reviewMinNewDirFiles {
+			return true
+		}
+	}
+	return false
+}
+
+func newDirAdditionsWithLookup(edits []*corev1.FileEdit, fileExists func(string) bool, dirExists func(string) bool, includedPaths []string) []newDirAddition {
+	added := addedUpsertPaths(edits, fileExists)
+	if len(added) == 0 {
+		return nil
+	}
+	baseDirs := map[string]bool{}
+	checked := map[string]bool{}
+	for _, p := range added {
+		for dir := parentPath(p); dir != ""; dir = parentPath(dir) {
+			if checked[dir] {
+				break
+			}
+			checked[dir] = true
+			if dirExists(dir) {
+				baseDirs[dir] = true
+			}
+		}
+	}
+	return newDirAdditionsFromDirs(added, baseDirs, includedPaths)
+}
+
+func newDirAdditionsFromDirs(added []string, baseDirs map[string]bool, includedPaths []string) []newDirAddition {
+	byDir := map[string]*newDirAddition{}
+	for _, p := range added {
+		dir := shallowestNewDir(p, baseDirs)
 		if dir == "" {
 			continue
 		}
@@ -80,7 +157,7 @@ func newDirAdditions(edits []*corev1.FileEdit, base BaseSnapshot, includedPaths 
 			byDir[dir] = add
 		}
 		add.Files++
-		if repeatsSlicePath(edit.Path, includedPaths) {
+		if repeatsSlicePath(p, includedPaths) {
 			add.RepeatsSlice = true
 		}
 	}
@@ -95,6 +172,32 @@ func newDirAdditions(edits []*corev1.FileEdit, base BaseSnapshot, includedPaths 
 		return out[i].Path < out[j].Path
 	})
 	return out
+}
+
+func manifestHasFiles(m *lazyfs.Manifest) bool {
+	if m == nil || len(m.Children("/")) == 0 {
+		return false
+	}
+	stack := []string{"/"}
+	for len(stack) > 0 {
+		dir := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, name := range m.Children(dir) {
+			p := "/" + name
+			if dir != "/" {
+				p = dir + "/" + name
+			}
+			entry, ok := m.Lookup(p)
+			if !ok {
+				continue
+			}
+			if entry.Kind != lazyfs.KindDir {
+				return true
+			}
+			stack = append(stack, p)
+		}
+	}
+	return false
 }
 
 // parentPath returns the directory of a global path, or "" at the top.
@@ -137,43 +240,101 @@ func repeatsSlicePath(p string, includedPaths []string) bool {
 // reviewEdits returns the review gs create runs before it uploads.
 func (r Runner) reviewEdits(opts commandOptions, ws WorkspaceConfig, base BaseSnapshot, review reviewOptions) editReview {
 	return func(edits []*corev1.FileEdit) error {
-		adds := newDirAdditions(edits, base, ws.IncludedPaths)
-		shown, ask, repeats := 0, false, false
-		for _, add := range adds {
-			if add.Files < reviewMinNewDirFiles && !add.RepeatsSlice {
-				continue
-			}
-			shown++
-			if shown == 1 && !opts.Quiet {
-				fmt.Fprintln(r.stderr(), "new directories with added files:")
-			}
-			if !opts.Quiet {
-				note := ""
-				if add.RepeatsSlice {
-					note = " (repeats the slice path)"
-				}
-				fmt.Fprintf(r.stderr(), "  %s: %d file(s) added%s\n", add.Path, add.Files, note)
-			}
-			if add.RepeatsSlice {
-				repeats = true
-			}
-			if add.Files >= reviewConfirmNewDirFiles {
-				ask = true
-			}
-		}
-		if (!ask && !repeats) || review.yes {
+		if len(base.Files) == 0 {
 			return nil
 		}
-		if opts.Quiet || opts.NonInteractive || os.Getenv("TERM") == "dumb" || !isTerminal(r.stdin()) {
-			if !repeats {
-				return nil
-			}
-			return userError("repeated_slice_path",
-				"files would be added under the slice's own path a second time, which splits the slice in two",
-				"Look for a copied or nested workspace directory and remove it. To add these paths anyway, run again with --yes.")
+		fileExists := func(p string) bool {
+			_, ok := base.Files[p]
+			return ok
 		}
-		return r.askToAddFiles()
+		if !hasReviewableAdditions(edits, fileExists, ws.IncludedPaths) {
+			return nil
+		}
+		return r.reviewAdditions(opts, newDirAdditions(edits, base, ws.IncludedPaths), review)
 	}
+}
+
+// reviewLazyEdits reviews additions in a lazy workspace without reading
+// .gs/base_snapshot.json. Common edits (modifications, deletes, or fewer than
+// reviewMinNewDirFiles non-repeated additions) skip manifest access entirely.
+func (r Runner) reviewLazyEdits(opts commandOptions, ws WorkspaceConfig, view *daemonLayerView, ancestorEdits []*corev1.FileEdit, review reviewOptions) func(workspaceEdits) error {
+	return func(found workspaceEdits) error {
+		fileExists := func(p string) bool {
+			_, ok := found.baseFiles[p]
+			return ok
+		}
+		if !hasReviewableAdditions(found.edits, fileExists, ws.IncludedPaths) {
+			return nil
+		}
+		var adds []newDirAddition
+		if view != nil {
+			if manifest := view.Base(); manifest != nil {
+				if len(ancestorEdits) == 0 {
+					if !manifestHasFiles(manifest) {
+						return nil
+					}
+					adds = newDirAdditionsWithLookup(found.edits, fileExists, func(dir string) bool {
+						entry, ok := manifest.Lookup(dir)
+						return ok && entry.Kind == lazyfs.KindDir
+					}, ws.IncludedPaths)
+				} else {
+					base := manifestSnapshot(manifest)
+					if err := applyFileEditsToSnapshot(ws, &base, ancestorEdits); err != nil {
+						return err
+					}
+					adds = newDirAdditions(found.edits, base, ws.IncludedPaths)
+				}
+				return r.reviewAdditions(opts, adds, review)
+			}
+		}
+		if base, err := r.readBaseSnapshot(); err == nil && len(base.Files) > 0 {
+			if len(ancestorEdits) > 0 {
+				if err := applyFileEditsToSnapshot(ws, &base, ancestorEdits); err != nil {
+					return err
+				}
+			}
+			adds = newDirAdditions(found.edits, base, ws.IncludedPaths)
+		}
+		return r.reviewAdditions(opts, adds, review)
+	}
+}
+
+func (r Runner) reviewAdditions(opts commandOptions, adds []newDirAddition, review reviewOptions) error {
+	shown, ask, repeats := 0, false, false
+	for _, add := range adds {
+		if add.Files < reviewMinNewDirFiles && !add.RepeatsSlice {
+			continue
+		}
+		shown++
+		if shown == 1 && !opts.Quiet {
+			fmt.Fprintln(r.stderr(), "new directories with added files:")
+		}
+		if !opts.Quiet {
+			note := ""
+			if add.RepeatsSlice {
+				note = " (repeats the slice path)"
+			}
+			fmt.Fprintf(r.stderr(), "  %s: %d file(s) added%s\n", add.Path, add.Files, note)
+		}
+		if add.RepeatsSlice {
+			repeats = true
+		}
+		if add.Files >= reviewConfirmNewDirFiles {
+			ask = true
+		}
+	}
+	if (!ask && !repeats) || review.yes {
+		return nil
+	}
+	if opts.Quiet || opts.NonInteractive || os.Getenv("TERM") == "dumb" || !isTerminal(r.stdin()) {
+		if !repeats {
+			return nil
+		}
+		return userError("repeated_slice_path",
+			"files would be added under the slice's own path a second time, which splits the slice in two",
+			"Look for a copied or nested workspace directory and remove it. To add these paths anyway, run again with --yes.")
+	}
+	return r.askToAddFiles()
 }
 
 // askToAddFiles asks whether to go ahead with the files listed above.

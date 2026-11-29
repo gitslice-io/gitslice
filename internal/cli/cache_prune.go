@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitslice.io/gitslice/internal/clientcache"
@@ -102,10 +103,16 @@ func (r Runner) pinConflictContent(conflictsPath string) {
 	_ = os.WriteFile(name, []byte(abs), 0o600)
 }
 
+// cachePinsHook is an optional test hook invoked when cachePins() runs.
+var cachePinsHook func()
+
 // cachePins returns the content hashes the cache must keep: lazy workspaces'
 // checkpoints and the sides of every recorded sync conflict. A pointer to a
 // workspace whose .gs is gone is dropped.
 func (r Runner) cachePins() map[string]bool {
+	if cachePinsHook != nil {
+		cachePinsHook()
+	}
 	pins := map[string]bool{}
 	addConflicts := func(path string) bool {
 		var state WorkspaceConflictState
@@ -174,12 +181,20 @@ func (r Runner) pruneObjectCache(max int64, dryRun bool) (clientcache.PruneResul
 	if err != nil {
 		return clientcache.PruneResult{}, max, err
 	}
-	pins := r.cachePins()
+	var (
+		pinsOnce sync.Once
+		pins     map[string]bool
+	)
 	res, err := cache.Prune(clientcache.PruneOptions{
 		MaxBytes: max,
 		MinAge:   cacheMinAge,
-		Keep:     func(hash string) bool { return pins[hash] },
-		DryRun:   dryRun,
+		Keep: func(hash string) bool {
+			pinsOnce.Do(func() {
+				pins = r.cachePins()
+			})
+			return pins[hash]
+		},
+		DryRun: dryRun,
 	})
 	return res, max, err
 }

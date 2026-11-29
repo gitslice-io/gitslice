@@ -2,8 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 
 	"gitslice.io/gitslice/internal/clientcache"
 	"gitslice.io/gitslice/internal/lazyfs"
@@ -107,7 +112,86 @@ func (r Runner) listenMountControl(id string) (net.Listener, func()) {
 	return mountd.ListenMountControl(r.mountRuntimeDir(), id)
 }
 
+// userConfigCache caches UserConfig for mountd's on-demand RPCs and reloads
+// automatically whenever ~/.gitslice/config.json (or GS_TOKEN/server env)
+// changes on disk.
+type userConfigCache struct {
+	r Runner
+
+	mu        sync.Mutex
+	loaded    bool
+	path      string
+	envToken  string
+	envServer string
+	info      os.FileInfo
+	size      int64
+	modTime   time.Time
+	cfg       UserConfig
+}
+
+func (c *userConfigCache) get() (UserConfig, error) {
+	path := c.r.userConfigPath()
+	envToken := strings.TrimSpace(c.r.Getenv("GS_TOKEN"))
+	envServer := c.r.envServerAddrOverride()
+	info, statErr := os.Stat(path)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if statErr == nil {
+		if c.loaded &&
+			c.path == path &&
+			c.envToken == envToken &&
+			c.envServer == envServer &&
+			c.info != nil &&
+			os.SameFile(c.info, info) &&
+			c.size == info.Size() &&
+			c.modTime.Equal(info.ModTime()) {
+			return c.cfg, nil
+		}
+		cfg, err := c.r.readUserConfig()
+		if err != nil {
+			return cfg, err
+		}
+		c.loaded = true
+		c.path = path
+		c.envToken = envToken
+		c.envServer = envServer
+		c.info = info
+		c.size = info.Size()
+		c.modTime = info.ModTime()
+		c.cfg = cfg
+		return cfg, nil
+	}
+
+	if errors.Is(statErr, os.ErrNotExist) && envToken != "" {
+		if c.loaded &&
+			c.info == nil &&
+			c.path == path &&
+			c.envToken == envToken &&
+			c.envServer == envServer {
+			return c.cfg, nil
+		}
+		cfg, err := c.r.readUserConfig()
+		if err != nil {
+			return cfg, err
+		}
+		c.loaded = true
+		c.path = path
+		c.envToken = envToken
+		c.envServer = envServer
+		c.info = nil
+		c.size = 0
+		c.modTime = time.Time{}
+		c.cfg = cfg
+		return cfg, nil
+	}
+
+	return c.r.readUserConfig()
+}
+
 func (r Runner) mountEnv(ctx context.Context) mountd.Env {
+	cfgCache := &userConfigCache{r: r}
 	return mountd.Env{
 		Home:             r.Home,
 		MountsRoot:       r.mountsRoot(),
@@ -117,11 +201,12 @@ func (r Runner) mountEnv(ctx context.Context) mountd.Env {
 		PruneObjectCache: r.maybePruneObjectCache,
 		DialLazy:         dialLazy,
 		FetchFiles: func(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache) (int, int64, error) {
-			cfg, err := r.readUserConfig()
+			cfg, err := cfgCache.get()
 			if err != nil {
 				return 0, 0, err
 			}
-			return fetchBaseFiles(authContext(ctx, cfg), conn, slice, commitID, entries, cache)
+			// mountd.Fetcher already filtered out cached objects before calling FetchFiles.
+			return fetchBaseFilesWithOptions(authContext(ctx, cfg), conn, slice, commitID, entries, cache, true)
 		},
 		WriteLazyWorkspaceInit: r.writeLazyWorkspaceState,
 	}
@@ -140,17 +225,28 @@ func (r Runner) runMountSupervisor(ctx context.Context) error {
 }
 
 func fetchBaseFiles(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache) (int, int64, error) {
+	return fetchBaseFilesWithOptions(ctx, conn, slice, commitID, entries, cache, false)
+}
+
+func fetchBaseFilesWithOptions(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache, skipExistingCheck bool) (int, int64, error) {
 	targets := make([]remoteReadTarget, 0, len(entries))
 	for _, entry := range entries {
 		targets = append(targets, remoteReadTarget{Path: entry.Path, ContentHash: entry.ContentHash, Size: entry.Size})
 	}
 	tm := NewTransferManager(corev1.NewRepositoryServiceClient(conn), corev1.NewBlobServiceClient(conn), slice, cache)
-	res, err := tm.FetchFilesToCache(ctx, TransferFetchRequest{CommitID: commitID, Targets: targets, Workers: 1})
+	res, err := tm.FetchFilesToCache(ctx, TransferFetchRequest{
+		CommitID:          commitID,
+		Targets:           targets,
+		SkipExistingCheck: skipExistingCheck,
+		Workers:           1,
+	})
 	return res.FetchedFiles, res.FetchedBytes, err
 }
 
+// fetchConcurrently fetches uncached entries concurrently across workers.
+// Callers (such as gs fetch) pre-filter cached entries before calling.
 func fetchConcurrently(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache) (int, int64, error) {
 	return mountd.FetchConcurrently(ctx, entries, func(ctx context.Context, group []lazyfs.BaseEntry) (int, int64, error) {
-		return fetchBaseFiles(ctx, conn, slice, commitID, group, cache)
+		return fetchBaseFilesWithOptions(ctx, conn, slice, commitID, group, cache, true)
 	})
 }

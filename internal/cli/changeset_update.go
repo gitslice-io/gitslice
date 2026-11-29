@@ -164,13 +164,34 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 		updateReq.BasePatchsetId = parent.CurrentPatchsetId
 		updateReq.ExpectedParentPatchsetId = parent.CurrentPatchsetId
 	}
-	base, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, cs.ParentChangesetId)
-	if err != nil {
+	var edits []*corev1.FileEdit
+	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
 		return err
-	}
-	edits, _, err := r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, base, true)
-	if err != nil {
-		return err
+	} else if isLazy {
+		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.rec.BaseCommit, ws.BaseCommitID)
+		ancestorEdits, err := r.resolveStackAncestorEdits(ctx, conn, cfg, ancestorBaseCommit, stack, cs.ParentChangesetId)
+		if err != nil {
+			return err
+		}
+		source.ancestorEdits = ancestorEdits
+		found, _, err := r.snapshotEditsFromSourceWithStats(
+			ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
+			defaultCaptureHashConcurrency(), defaultUploadConcurrency(),
+			nil,
+		)
+		if err != nil {
+			return err
+		}
+		edits = found.edits
+	} else {
+		base, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, cs.ParentChangesetId)
+		if err != nil {
+			return err
+		}
+		edits, _, err = r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, base, true)
+		if err != nil {
+			return err
+		}
 	}
 	updateReq.FileEdits = edits
 	patchset, err := changesetClient.UpdateChangeset(callCtx, updateReq)

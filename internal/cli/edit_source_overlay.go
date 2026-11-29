@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"gitslice.io/gitslice/internal/clientcache"
@@ -33,6 +34,9 @@ type overlayEditSource struct {
 	// useLayerBase asks for edits directly against the layer's own base
 	// without materializing a full BaseSnapshot on the client.
 	useLayerBase bool
+	// ancestorEdits, when non-empty with useLayerBase, are the ordered file
+	// edits of ancestor changesets on top of the layer's base commit.
+	ancestorEdits []*corev1.FileEdit
 }
 
 // layerView is what an overlay edit source needs of a lazy workspace's
@@ -87,6 +91,17 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 	}
 
 	var manifest *lazyfs.Manifest
+	loadManifest := func() (*lazyfs.Manifest, error) {
+		if manifest != nil {
+			return manifest, nil
+		}
+		manifest = s.fs.Base()
+		if manifest == nil {
+			return nil, fmt.Errorf("lazy workspace base manifest is unavailable")
+		}
+		return manifest, nil
+	}
+
 	useDaemonBase := false
 	if liveMount {
 		if s.useLayerBase {
@@ -96,25 +111,31 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 		}
 	}
 	if !useDaemonBase {
-		manifest = s.fs.Base()
-		if manifest == nil {
-			return found, fmt.Errorf("lazy workspace base manifest is unavailable")
+		m, err := loadManifest()
+		if err != nil {
+			return found, err
 		}
 		if s.useLayerBase {
 			baseFiles = make(map[string]BaseSnapshotFile, len(states))
 			for p := range states {
-				if entry, ok := manifest.Lookup(p); ok && entry.Kind != lazyfs.KindDir {
-					baseFiles[p] = BaseSnapshotFile{Path: entry.Path, ContentHash: entry.ContentHash, Mode: entry.Mode, Size: entry.Size}
+				if entry, ok := m.Lookup(p); ok && entry.Kind != lazyfs.KindDir {
+					baseFiles[p] = BaseSnapshotFile{
+						Path:        entry.Path,
+						RelPath:     strings.TrimPrefix(entry.Path, "/"),
+						ContentHash: entry.ContentHash,
+						Mode:        entry.Mode,
+						Size:        entry.Size,
+					}
 				}
 			}
-		} else if base.CommitID != manifest.CommitID() || !sameFiles(base, manifest) {
+		} else if base.CommitID != m.CommitID() || !sameFiles(base, m) {
 			// Where the base asked about differs from the layer's base, the
 			// workspace shows the layer's base unless the layer changed the path.
 			for p, file := range base.Files {
 				if _, ok := states[p]; ok {
 					continue
 				}
-				entry, ok := manifest.Lookup(p)
+				entry, ok := m.Lookup(p)
 				switch {
 				case !ok || entry.Kind == lazyfs.KindDir:
 					states[p] = overlayState{}
@@ -122,7 +143,7 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 					states[p] = overlayState{exists: true, hash: entry.ContentHash, mode: entry.Mode}
 				}
 			}
-			manifest.Files(func(entry lazyfs.BaseEntry) {
+			m.Files(func(entry lazyfs.BaseEntry) {
 				if _, ok := states[entry.Path]; ok {
 					return
 				}
@@ -133,8 +154,38 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 		}
 	}
 
+	var delta map[string]*BaseSnapshotFile
+	if s.useLayerBase && len(s.ancestorEdits) > 0 {
+		delta, err = s.applyAncestorEditsDelta(loadManifest, baseFiles, liveMount)
+		if err != nil {
+			return found, err
+		}
+		for p := range delta {
+			if _, ok := states[p]; ok {
+				continue
+			}
+			m, err := loadManifest()
+			if err != nil {
+				return found, err
+			}
+			if entry, ok := m.Lookup(p); ok && entry.Kind != lazyfs.KindDir {
+				states[p] = overlayState{exists: true, hash: entry.ContentHash, mode: entry.Mode}
+			} else {
+				states[p] = overlayState{}
+			}
+		}
+	}
+
 	lookupBase := func(p string) (BaseSnapshotFile, bool) {
 		if s.useLayerBase {
+			if len(delta) > 0 {
+				if entry, inDelta := delta[p]; inDelta {
+					if entry == nil {
+						return BaseSnapshotFile{}, false
+					}
+					return *entry, true
+				}
+			}
 			f, ok := baseFiles[p]
 			return f, ok
 		}
@@ -166,11 +217,20 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 			if shouldSkip(rel, nil) {
 				continue
 			}
-			if ignore == nil {
-				ignore = s.ignoreRules(ctx, base, baseFiles, manifest)
+			trackedInLayerBase := false
+			if manifest != nil {
+				entry, ok := manifest.Lookup(p)
+				trackedInLayerBase = ok && entry.Kind != lazyfs.KindDir
+			} else if baseFiles != nil {
+				_, trackedInLayerBase = baseFiles[p]
 			}
-			if ignore.Skip(rel, false) {
-				continue
+			if !trackedInLayerBase {
+				if ignore == nil {
+					ignore = s.ignoreRules(ctx)
+				}
+				if ignore.Skip(rel, false) {
+					continue
+				}
 			}
 		}
 		switch {
@@ -181,7 +241,7 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 			absPath := state.localPath
 			if workspace.IsSymlinkMode(state.mode) {
 				absPath = ""
-			} else if liveMount && s.mountRoot != "" {
+			} else if absPath == "" && liveMount && s.mountRoot != "" {
 				absPath = filepath.Join(s.mountRoot, filepath.FromSlash(rel))
 			}
 			found.files[p] = workingFile{
@@ -191,24 +251,229 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 		}
 	}
 	sortFileEdits(found.edits)
+	if s.useLayerBase {
+		if baseCommit == "" && manifest != nil {
+			baseCommit = manifest.CommitID()
+		}
+		found.baseCommit = baseCommit
+		if len(delta) == 0 {
+			found.baseFiles = baseFiles
+		} else {
+			effectiveBase := make(map[string]BaseSnapshotFile, len(found.edits))
+			for _, edit := range found.edits {
+				if bf, ok := lookupBase(edit.Path); ok {
+					effectiveBase[edit.Path] = bf
+				}
+			}
+			found.baseFiles = effectiveBase
+		}
+	}
 	found.diffDuration = time.Since(started)
 	return found, nil
 }
 
-// ignoreRules builds the .gitignore matcher over the workspace's layers. As
-// in a walk, every file of the layer's base and of the base asked about
-// counts as tracked.
-func (s overlayEditSource) ignoreRules(ctx context.Context, base BaseSnapshot, baseFiles map[string]BaseSnapshotFile, manifest *lazyfs.Manifest) *workspace.Ignore {
-	var ig *workspace.Ignore
-	if manifest != nil {
-		tracked := map[string]BaseSnapshotFile{}
-		manifest.Files(func(entry lazyfs.BaseEntry) {
-			tracked[entry.Path] = BaseSnapshotFile{Path: entry.Path}
-		})
-		ig = workspace.NewIgnore("", s.ws, tracked, base.Files)
-	} else {
-		ig = workspace.NewIgnore("", s.ws, baseFiles, base.Files)
+// applyAncestorEditsDelta applies ordered ancestor changeset edits as a sparse
+// delta over the layer's base manifest (nil entry means deleted in the target
+// base). It avoids reading the base manifest unless an edit deletes an unknown
+// path that could be a directory, or renames/copies paths.
+func (s overlayEditSource) applyAncestorEditsDelta(loadManifest func() (*lazyfs.Manifest, error), baseFiles map[string]BaseSnapshotFile, liveMount bool) (map[string]*BaseSnapshotFile, error) {
+	delta := make(map[string]*BaseSnapshotFile, len(s.ancestorEdits))
+	for _, edit := range s.ancestorEdits {
+		if edit == nil {
+			continue
+		}
+		switch edit.Op {
+		case "delete":
+			prefix := strings.TrimRight(edit.Path, "/") + "/"
+			for existing := range delta {
+				if strings.HasPrefix(existing, prefix) {
+					delta[existing] = nil
+				}
+			}
+			knownFile := false
+			if liveMount && baseFiles != nil {
+				_, knownFile = baseFiles[edit.Path]
+			}
+			if !knownFile {
+				if prev, ok := delta[edit.Path]; ok && prev != nil {
+					knownFile = true
+				}
+			}
+			if !knownFile {
+				m, err := loadManifest()
+				if err != nil {
+					return nil, err
+				}
+				if entry, ok := m.Lookup(edit.Path); ok && entry.Kind == lazyfs.KindDir {
+					for _, child := range manifestFilesUnderDir(m, edit.Path) {
+						delta[child.Path] = nil
+					}
+				}
+			}
+			delta[edit.Path] = nil
+		case "rename":
+			m, err := loadManifest()
+			if err != nil {
+				return nil, err
+			}
+			matches := collectBaseEntriesMatching(m, delta, edit.OldPath)
+			moved := make(map[string]*BaseSnapshotFile, len(matches))
+			oldTrim := strings.TrimRight(edit.OldPath, "/")
+			newTrim := strings.TrimRight(edit.Path, "/")
+			for existing, file := range matches {
+				nextPath := edit.Path
+				if existing != edit.OldPath {
+					nextPath = newTrim + strings.TrimPrefix(existing, oldTrim)
+				}
+				rel, err := workspaceRelPath(s.ws, nextPath)
+				if err != nil {
+					return nil, err
+				}
+				delta[existing] = nil
+				copied := file
+				copied.Path = nextPath
+				copied.RelPath = rel
+				moved[nextPath] = &copied
+			}
+			for p, f := range moved {
+				delta[p] = f
+			}
+			if edit.ContentHash != "" {
+				rel, err := workspaceRelPath(s.ws, edit.Path)
+				if err != nil {
+					return nil, err
+				}
+				mode := edit.Mode
+				if mode == 0 {
+					mode = 0o100644
+				}
+				delta[edit.Path] = &BaseSnapshotFile{
+					Path:        edit.Path,
+					RelPath:     rel,
+					ContentHash: edit.ContentHash,
+					Mode:        mode,
+				}
+			}
+		case "copy":
+			m, err := loadManifest()
+			if err != nil {
+				return nil, err
+			}
+			matches := collectBaseEntriesMatching(m, delta, edit.OldPath)
+			copiedMap := make(map[string]*BaseSnapshotFile, len(matches))
+			oldTrim := strings.TrimRight(edit.OldPath, "/")
+			newTrim := strings.TrimRight(edit.Path, "/")
+			for existing, file := range matches {
+				nextPath := edit.Path
+				if existing != edit.OldPath {
+					nextPath = newTrim + strings.TrimPrefix(existing, oldTrim)
+				}
+				rel, err := workspaceRelPath(s.ws, nextPath)
+				if err != nil {
+					return nil, err
+				}
+				copied := file
+				copied.Path = nextPath
+				copied.RelPath = rel
+				copiedMap[nextPath] = &copied
+			}
+			for p, f := range copiedMap {
+				delta[p] = f
+			}
+		case "mkdir":
+			continue
+		default:
+			if edit.ContentHash == "" {
+				return nil, userError("invalid_patchset", "patchset file edit has no content hash", "Run gs update-dependents before switching or modifying it.")
+			}
+			rel, err := workspaceRelPath(s.ws, edit.Path)
+			if err != nil {
+				return nil, err
+			}
+			mode := edit.Mode
+			if mode == 0 {
+				mode = 0o100644
+			}
+			delta[edit.Path] = &BaseSnapshotFile{
+				Path:        edit.Path,
+				RelPath:     rel,
+				ContentHash: edit.ContentHash,
+				Mode:        mode,
+			}
+		}
 	}
+	return delta, nil
+}
+
+// manifestFilesUnderDir walks only the subtree below dir using manifest.Children.
+func manifestFilesUnderDir(m *lazyfs.Manifest, dir string) []lazyfs.BaseEntry {
+	var out []lazyfs.BaseEntry
+	stack := []string{dir}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, name := range m.Children(cur) {
+			child := "/" + name
+			if cur != "/" {
+				child = cur + "/" + name
+			}
+			entry, ok := m.Lookup(child)
+			if !ok {
+				continue
+			}
+			if entry.Kind == lazyfs.KindDir {
+				stack = append(stack, child)
+				continue
+			}
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func collectBaseEntriesMatching(m *lazyfs.Manifest, delta map[string]*BaseSnapshotFile, oldPath string) map[string]BaseSnapshotFile {
+	out := map[string]BaseSnapshotFile{}
+	oldPrefix := strings.TrimRight(oldPath, "/") + "/"
+	if entry, ok := m.Lookup(oldPath); ok {
+		if entry.Kind == lazyfs.KindDir {
+			for _, child := range manifestFilesUnderDir(m, oldPath) {
+				if _, overridden := delta[child.Path]; overridden {
+					continue
+				}
+				out[child.Path] = BaseSnapshotFile{
+					Path:        child.Path,
+					RelPath:     strings.TrimPrefix(child.Path, "/"),
+					ContentHash: child.ContentHash,
+					Mode:        child.Mode,
+					Size:        child.Size,
+				}
+			}
+		} else if _, overridden := delta[entry.Path]; !overridden {
+			out[entry.Path] = BaseSnapshotFile{
+				Path:        entry.Path,
+				RelPath:     strings.TrimPrefix(entry.Path, "/"),
+				ContentHash: entry.ContentHash,
+				Mode:        entry.Mode,
+				Size:        entry.Size,
+			}
+		}
+	}
+	for p, f := range delta {
+		if f == nil {
+			continue
+		}
+		if p == oldPath || strings.HasPrefix(p, oldPrefix) {
+			out[p] = *f
+		}
+	}
+	return out
+}
+
+// ignoreRules builds the .gitignore matcher over the workspace's layers.
+// Callers verify tracked status in O(1) before calling ignore.Skip(rel, false),
+// so no N-entry tracked map is built.
+func (s overlayEditSource) ignoreRules(ctx context.Context) *workspace.Ignore {
+	ig := workspace.NewIgnore("", s.ws)
 	ig.Read = func(dir string) []byte {
 		globalPath, err := workspaceRelativePathToGlobalPath(s.ws, path.Join(dir, ".gitignore"))
 		if err != nil {
