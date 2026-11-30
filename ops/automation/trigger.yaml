@@ -56,7 +56,13 @@ build:
       \n  while :; do\n    status=\"$$(gcloud builds describe \"$$id\" --region=global --project \"$$PROJECT\" --format='value(status)')\"\n    case \"$$status\" in\n      SUCCESS|FAILURE|CANCELLED|TIMEOUT|INTERNAL_ERROR|EXPIRED)\
       \ break ;;\n    esac\n    sleep 15\n  done\n  log=\"$$(gcloud builds log \"$$id\" --region=global --project \"$$PROJECT\" 2>/dev/null || true)\"\n  if [ \"$$status\" != SUCCESS ]; then\n    printf\
       \ '%s\\n' \"$$log\" | grep '^Step #' | tail -n 15\n    echo \"release build $$id ended $$status\" >&2\n    exit 1\n  fi\n  printf '%s\\n' \"$$log\" | sed -n 's/^Step #[0-9]* - \"[a-z]*\": //p' | grep\
-      \ -E '^(published v|nothing to publish|no tags to build|latest: [{])' |\n    while IFS= read -r l; do say \"$$l\"; done\n}\ncase \"$$OP\" in\n  gitslice/deploy-server)\n    server_build\n    # A rollback\
+      \ -E '^(published v|nothing to publish|no tags to build|latest: [{])' |\n    while IFS= read -r l; do say \"$$l\"; done\n}\ndispatcher_images_build() {\n  git clone -q --depth 1 -- https://gitslice.io/git/gitslice/gitslice.git\
+      \ /workspace/dispatcher\n  tag=\"$$(git -C /workspace/dispatcher rev-parse --short=12 HEAD)\"\n  id=\"$$(gcloud builds submit --no-source --async --region=global --project \"$$PROJECT\" \\\n    --config\
+      \ /workspace/dispatcher/gitslice/gitslice/ops/automation/dispatcher-images-cloudbuild.yaml --format='value(id)')\"\n  say \"dispatcher-images build $$id of main at $$tag: https://console.cloud.google.com/cloud-build/builds/$$id?project=$$PROJECT\"\
+      \n  while :; do\n    status=\"$$(gcloud builds describe \"$$id\" --region=global --project \"$$PROJECT\" --format='value(status)')\"\n    case \"$$status\" in\n      SUCCESS|FAILURE|CANCELLED|TIMEOUT|INTERNAL_ERROR|EXPIRED)\
+      \ break ;;\n    esac\n    sleep 15\n  done\n  log=\"$$(gcloud builds log \"$$id\" --region=global --project \"$$PROJECT\" 2>/dev/null || true)\"\n  if [ \"$$status\" != SUCCESS ]; then\n    printf\
+      \ '%s\\n' \"$$log\" | grep '^Step #' | tail -n 20\n    echo \"dispatcher-images build $$id ended $$status\" >&2\n    exit 1\n  fi\n  printf '%s\\n' \"$$log\" | grep -E 'registry\\.cloudflare\\.com/|Current\
+      \ Version ID:|Deployed gitslice-trigger-dispatch' | tail -n 15 |\n    while IFS= read -r l; do say \"$$l\"; done\n}\ncase \"$$OP\" in\n  gitslice/deploy-server)\n    server_build\n    # A rollback\
       \ pins traffic to one revision; a deploy sends it back\n    # to the newest.\n    gcloud run services update-traffic \"$$SERVICE\" --region \"$$REGION\" --project \"$$PROJECT\" --to-latest --quiet\n\
       \    ready\n    say \"deployed $$(gcloud run services describe \"$$SERVICE\" --region \"$$REGION\" --project \"$$PROJECT\" \\\n      --format='value(status.latestReadyRevisionName)'); /readyz answers\"\
       \n    ;;\n  gitslice/rollback-server)\n    if [[ ! \"$$REVISION\" =~ ^gitslice-prod-[0-9]{5}-[a-z0-9]{3}$ ]]; then\n      say \"revision must look like gitslice-prod-00147-xpj, got '$$REVISION'\"\
@@ -65,9 +71,9 @@ build:
       \ to the newest revision.\"\n    ;;\n  gitslice/release)\n    # tag.created: builds and publishes that tag (not again when it\n    # is published already).\n    if [[ ! \"$$TAG\" =~ ^v[0-9]+\\.[0-9]+\\\
       .[0-9]+(-[0-9A-Za-z.-]+)?$$ ]]; then\n      say \"not a release tag: '$$TAG'\" >&2; exit 1\n    fi\n    say \"releasing $$TAG\"\n    release_build \"--substitutions=_TAG=$$TAG\"\n    curl -fsS -o\
       \ /dev/null \"https://gitslice.io/releases/download/$$TAG/checksums.txt\"\n    say \"https://gitslice.io/releases/download/$$TAG/ serves $$TAG\"\n    ;;\n  gitslice/publish-releases)\n    # The daily\
-      \ reconcile, now: builds every vX.Y.Z tag not yet in R2.\n    release_build\n    ;;\n  daily-deploy)\n    # Cloud Scheduler job gitslice-prod-daily-build posts this once a\n    # day (no automation,\
-      \ no callback): deploys main when it moved,\n    # and leaves the traffic where it is, so a rollback stays.\n    server_build\n    ;;\n  gitslice/ops-selftest)\n    say \"ok\"\n    ;;\n  *)\n    say\
-      \ \"not an operation: '$$OP'\" >&2; exit 1\n    ;;\nesac\n"
+      \ reconcile, now: builds every vX.Y.Z tag not yet in R2.\n    release_build\n    ;;\n  gitslice/deploy-dispatcher-images)\n    dispatcher_images_build\n    ;;\n  daily-deploy)\n    # Cloud Scheduler\
+      \ job gitslice-prod-daily-build posts this once a\n    # day (no automation, no callback): deploys main when it moved,\n    # and leaves the traffic where it is, so a rollback stays.\n    server_build\n\
+      \    ;;\n  gitslice/ops-selftest)\n    say \"ok\"\n    ;;\n  *)\n    say \"not an operation: '$$OP'\" >&2; exit 1\n    ;;\nesac\n"
   timeout: 2400s
   options:
     logging: CLOUD_LOGGING_ONLY

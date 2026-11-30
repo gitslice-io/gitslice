@@ -136,6 +136,28 @@ steps:
           printf '%s\n' "$$log" | sed -n 's/^Step #[0-9]* - "[a-z]*": //p' | grep -E '^(published v|nothing to publish|no tags to build|latest: [{])' |
             while IFS= read -r l; do say "$$l"; done
         }
+        dispatcher_images_build() {
+          git clone -q --depth 1 -- https://gitslice.io/git/gitslice/gitslice.git /workspace/dispatcher
+          tag="$$(git -C /workspace/dispatcher rev-parse --short=12 HEAD)"
+          id="$$(gcloud builds submit --no-source --async --region=global --project "$$PROJECT" \
+            --config /workspace/dispatcher/gitslice/gitslice/ops/automation/dispatcher-images-cloudbuild.yaml --format='value(id)')"
+          say "dispatcher-images build $$id of main at $$tag: https://console.cloud.google.com/cloud-build/builds/$$id?project=$$PROJECT"
+          while :; do
+            status="$$(gcloud builds describe "$$id" --region=global --project "$$PROJECT" --format='value(status)')"
+            case "$$status" in
+              SUCCESS|FAILURE|CANCELLED|TIMEOUT|INTERNAL_ERROR|EXPIRED) break ;;
+            esac
+            sleep 15
+          done
+          log="$$(gcloud builds log "$$id" --region=global --project "$$PROJECT" 2>/dev/null || true)"
+          if [ "$$status" != SUCCESS ]; then
+            printf '%s\n' "$$log" | grep '^Step #' | tail -n 20
+            echo "dispatcher-images build $$id ended $$status" >&2
+            exit 1
+          fi
+          printf '%s\n' "$$log" | grep -E 'registry\.cloudflare\.com/|Current Version ID:|Deployed gitslice-trigger-dispatch' | tail -n 15 |
+            while IFS= read -r l; do say "$$l"; done
+        }
         case "$$OP" in
           gitslice/deploy-server)
             server_build
@@ -170,6 +192,9 @@ steps:
           gitslice/publish-releases)
             # The daily reconcile, now: builds every vX.Y.Z tag not yet in R2.
             release_build
+            ;;
+          gitslice/deploy-dispatcher-images)
+            dispatcher_images_build
             ;;
           daily-deploy)
             # Cloud Scheduler job gitslice-prod-daily-build posts this once a

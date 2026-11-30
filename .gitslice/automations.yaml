@@ -100,8 +100,9 @@ automations:
   # them sealed; the gate opens it for api.cloudflare.com only. They share the
   # concurrency group prod-workers, so two never deploy at once.
   deploy-dispatcher:
-    description: Deploy the automation dispatcher Worker (triggers.gitslice.io) from main, reusing its container images
-    on: [manual]
+    description: Deploy the automation dispatcher Worker (triggers.gitslice.io) from main, reusing its pinned container images (on each landing that changes trigger-dispatch/, or by hand)
+    on: [push, manual]
+    paths: [trigger-dispatch/src/**, trigger-dispatch/wrangler.jsonc, trigger-dispatch/package.json, trigger-dispatch/package-lock.json, trigger-dispatch/containers/images.lock.json]
     manual:
       roles: [admin, writer]
       confirm: "Deploy the automation dispatcher (it runs this very run) to production?"
@@ -116,6 +117,20 @@ automations:
         checkout: folder
         env: {OP: deploy-dispatcher}
         script: ops/cloudflare.sh
+
+  deploy-dispatcher-images:
+    description: Rebuild cmd/gs-exec and the 5 Cloudflare BashRunner container images via Cloud Build (Docker) and deploy triggers.gitslice.io
+    on: [push, manual]
+    paths: [cmd/gs-exec/**, trigger-dispatch/containers/*.Dockerfile]
+    manual:
+      roles: [admin, writer]
+      confirm: "Rebuild all BashRunner container images and deploy triggers.gitslice.io from main?"
+    secrets: [OPS_WEBHOOK_QUERY]
+    network: [cloudbuild.googleapis.com]
+    concurrency_group: prod-workers
+    timeout: 40m
+    action:
+      worker: ops/runbook.js
 
   deploy-doorbell:
     description: Deploy the CI doorbell Worker (doorbell.gitslice.io) from main, with the Cloudflare CI runners off
