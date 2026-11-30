@@ -9,6 +9,7 @@ import { useAppAuth } from "../auth/AppAuthProvider";
 import { rememberAvatarVersion } from "../components/AccountAvatar";
 import { Breadcrumb } from "../components/Breadcrumb";
 import { AccountCIDaemonPanel } from "../components/slices/AccountCIDaemonPanel";
+import { AccountGroups } from "../components/slices/AccountGroups";
 import { AccountPeople } from "../components/slices/AccountPeople";
 import { AgentDaemons } from "../components/slices/AgentDaemons";
 import { MonorepoCard } from "../components/slices/MonorepoCard";
@@ -104,6 +105,7 @@ export function AccountPage() {
     if (membership.kind === "personal" || canAdmin(membership)) {
       tabs.push({ id: "runners", label: "CI Runners" });
     }
+    tabs.push({ id: "groups", label: "Groups" });
     if (kind === "organization") {
       tabs.push({ id: "people", label: "People" });
     }
@@ -369,6 +371,9 @@ export function AccountPage() {
                     />
                     {membership.kind === "personal" ? <AgentDaemons /> : null}
                   </div>
+                ) : null}
+                {resolvedTab === "groups" && membership ? (
+                  <AccountGroups account={account} className="" key={account} membership={membership} />
                 ) : null}
                 {resolvedTab === "people" && membership && kind === "organization" ? (
                   <AccountPeople account={account} className="" key={account} membership={membership} />

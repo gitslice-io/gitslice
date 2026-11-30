@@ -12,6 +12,8 @@ export const accountCIDaemonsKey = (account: string) => ["accountCIDaemons", acc
 
 export const accountMembersKey = (account: string) => ["accountMembers", account] as const;
 
+export const accountGroupsKey = (account: string) => ["accountGroups", account] as const;
+
 export const accountInvitationsKey = (account: string) => ["accountInvitations", account] as const;
 
 export const accountSlicesKeyPrefix = ["accountSlices"] as const;

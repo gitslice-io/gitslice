@@ -135,7 +135,7 @@ export function validateSliceCreateSearch(search: Record<string, unknown>): Slic
   return account ? { account } : {};
 }
 
-export type AccountTab = "overview" | "agents" | "runners" | "people";
+export type AccountTab = "overview" | "agents" | "runners" | "groups" | "people";
 
 export interface AccountSearch {
   // The active tab on an account page; overview is the default and stays out of the address.
@@ -144,7 +144,7 @@ export interface AccountSearch {
 
 export function validateAccountSearch(search: Record<string, unknown>): AccountSearch {
   const raw = text(search.tab);
-  if (raw === "agents" || raw === "runners" || raw === "people") {
+  if (raw === "agents" || raw === "runners" || raw === "groups" || raw === "people") {
     return { tab: raw };
   }
   return {};

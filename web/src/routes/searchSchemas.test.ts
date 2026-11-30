@@ -78,6 +78,7 @@ describe("validateAccountSearch", () => {
   it("keeps known non-default tabs and drops overview or unknown values", () => {
     expect(validateAccountSearch({ tab: "agents" })).toEqual({ tab: "agents" });
     expect(validateAccountSearch({ tab: "runners" })).toEqual({ tab: "runners" });
+    expect(validateAccountSearch({ tab: "groups" })).toEqual({ tab: "groups" });
     expect(validateAccountSearch({ tab: "people" })).toEqual({ tab: "people" });
     expect(validateAccountSearch({ tab: "overview" })).toEqual({});
     expect(validateAccountSearch({ tab: "unknown" })).toEqual({});

@@ -26,6 +26,8 @@ export type EntryKind =
 // Auth & accounts
 export type AccountMembership = NormalizedMessage<AuthProto.AccountMembership>;
 export type AccountMember = NormalizedMessage<AuthProto.AccountMember>;
+export type AccountGroup = NormalizedMessage<AuthProto.AccountGroup>;
+export type AccountGroupMember = NormalizedMessage<AuthProto.AccountGroupMember>;
 export type AccountInvitation = NormalizedMessage<AuthProto.AccountInvitation>;
 export type AccountProfile = NormalizedMessage<AuthProto.AccountProfile>;
 export type PendingClaim = NormalizedMessage<AuthProto.PendingClaim>;
@@ -42,6 +44,8 @@ export type UpdateAccountProfileRequest = NormalizedRequest<AuthProto.UpdateAcco
 export type SetAccountAvatarRequest = NormalizedRequest<AuthProto.SetAccountAvatarRequest>;
 export type ListAccountMembersRequest = NormalizedRequest<AuthProto.ListAccountMembersRequest>;
 export type ListAccountMembersResponse = NormalizedMessage<AuthProto.ListAccountMembersResponse>;
+export type ListGroupsRequest = NormalizedRequest<AuthProto.ListGroupsRequest>;
+export type ListGroupsResponse = NormalizedMessage<AuthProto.ListGroupsResponse>;
 export type ListPendingClaimsResponse = NormalizedMessage<AuthProto.ListPendingClaimsResponse>;
 export type ListOwnedAgentsResponse = NormalizedMessage<AuthProto.ListOwnedAgentsResponse>;
 export type CreateAgentInviteRequest = NormalizedRequest<AuthProto.CreateAgentInviteRequest>;

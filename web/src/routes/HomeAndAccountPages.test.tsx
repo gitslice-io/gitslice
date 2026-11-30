@@ -552,6 +552,137 @@ describe("home, account, and organization route pages", () => {
     expect(screen.queryByRole("tab", { name: "CI Runners" })).not.toBeInTheDocument();
   });
 
+  it("lets an account owner create groups, manage members, and delete a group", async () => {
+    selectionMock.current = {
+      ...selectionMock.current,
+      accounts: ["nic", "gitslice"],
+      memberships: [...selectionMock.current.memberships, { account: "gitslice", kind: "organization", role: "owner" }]
+    };
+    routerMock.params = { account: "gitslice" };
+    const api = makeSlicePagesApi();
+    api.listSlices = vi.fn().mockResolvedValue({ slices: [], accountKind: "organization" });
+    api.listGroups = vi.fn().mockResolvedValue({
+      account: "gitslice",
+      groups: [
+        {
+          id: "grp_1",
+          account: "gitslice",
+          name: "prod-vm-runners",
+          handle: "@gitslice/prod-vm-runners",
+          description: "VM deploy agents",
+          memberCount: 1,
+          members: [
+            {
+              username: "gitslice-prod-vm-deployer",
+              subjectId: "agent_49",
+              displayName: "Gitslice Prod VM Deployer",
+              kind: "agent"
+            }
+          ]
+        }
+      ]
+    });
+    api.createGroup = vi.fn().mockResolvedValue({ name: "reviewers", handle: "@gitslice/reviewers" });
+    api.addGroupMember = vi.fn().mockResolvedValue({});
+    api.removeGroupMember = vi.fn().mockResolvedValue({});
+    api.deleteGroup = vi.fn().mockResolvedValue({});
+    apiMock.current = api;
+    renderSliceRoute(<AccountPage />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Groups" }));
+    const groups = await screen.findByRole("region", { name: "Groups" });
+    expect(await within(groups).findByText("@gitslice/prod-vm-runners")).toBeInTheDocument();
+    expect(within(groups).getByText("gitslice-prod-vm-deployer")).toBeInTheDocument();
+    expect(within(groups).getByText("agent")).toBeInTheDocument();
+
+    // Create a group (accepts full @account/name input and strips the prefix).
+    fireEvent.change(within(groups).getByPlaceholderText("prod-vm-runners"), {
+      target: { value: "@gitslice/reviewers" }
+    });
+    fireEvent.change(within(groups).getByPlaceholderText("Production deployment runners"), {
+      target: { value: "Code reviewers" }
+    });
+    fireEvent.click(within(groups).getByRole("button", { name: "Create group" }));
+    await waitFor(() =>
+      expect(api.createGroup).toHaveBeenCalledWith({
+        account: "gitslice",
+        name: "reviewers",
+        description: "Code reviewers"
+      })
+    );
+
+    // Add a member (strips leading @).
+    fireEvent.change(within(groups).getByLabelText("Add member to @gitslice/prod-vm-runners"), {
+      target: { value: "@alice" }
+    });
+    fireEvent.click(within(groups).getByRole("button", { name: "Add member" }));
+    await waitFor(() =>
+      expect(api.addGroupMember).toHaveBeenCalledWith({
+        account: "gitslice",
+        name: "prod-vm-runners",
+        username: "alice"
+      })
+    );
+
+    // Remove an existing member.
+    fireEvent.click(
+      within(groups).getByRole("button", { name: "Remove gitslice-prod-vm-deployer from @gitslice/prod-vm-runners" })
+    );
+    await waitFor(() =>
+      expect(api.removeGroupMember).toHaveBeenCalledWith({
+        account: "gitslice",
+        name: "prod-vm-runners",
+        username: "gitslice-prod-vm-deployer"
+      })
+    );
+
+    // Delete group requires confirmation dialog.
+    fireEvent.click(within(groups).getByRole("button", { name: "Delete @gitslice/prod-vm-runners" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete group" }));
+    await waitFor(() =>
+      expect(api.deleteGroup).toHaveBeenCalledWith({
+        account: "gitslice",
+        name: "prod-vm-runners"
+      })
+    );
+  });
+
+  it("shows a reader the groups read-only without edit controls", async () => {
+    selectionMock.current = {
+      ...selectionMock.current,
+      accounts: ["nic", "acme"],
+      memberships: [...selectionMock.current.memberships, { account: "acme", kind: "organization", role: "reader" }]
+    };
+    routerMock.params = { account: "acme" };
+    const api = makeSlicePagesApi();
+    api.listSlices = vi.fn().mockResolvedValue({ slices: [], accountKind: "organization" });
+    api.listGroups = vi.fn().mockResolvedValue({
+      account: "acme",
+      groups: [
+        {
+          id: "grp_2",
+          account: "acme",
+          name: "qa",
+          handle: "@acme/qa",
+          memberCount: 1,
+          members: [{ username: "pat", subjectId: "user_2", kind: "person" }]
+        }
+      ]
+    });
+    apiMock.current = api;
+    renderSliceRoute(<AccountPage />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Groups" }));
+    const groups = await screen.findByRole("region", { name: "Groups" });
+    expect(await within(groups).findByText("@acme/qa")).toBeInTheDocument();
+    expect(within(groups).getByText("pat")).toBeInTheDocument();
+    expect(within(groups).queryByRole("button", { name: "Create group" })).not.toBeInTheDocument();
+    expect(within(groups).queryByRole("button", { name: "Add member" })).not.toBeInTheDocument();
+    expect(within(groups).queryByRole("button", { name: /Remove/ })).not.toBeInTheDocument();
+    expect(within(groups).queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
+  });
+
   it("says when an account has no public slices", async () => {
     routerMock.params = { account: "quiet" };
     const api = makeSlicePagesApi();
