@@ -321,6 +321,13 @@ message SliceGitMirror {
   int32 failures = 14;
   string created_by = 15;
   string updated_at = 16;
+  // When true, draft changesets on this slice are mirrored to ephemeral refs
+  // <changeset_ref_prefix><changeset_id> on the remote and deleted when
+  // submitted or abandoned.
+  bool mirror_changesets = 17;
+  // Optional branch/ref prefix for mirrored draft changesets (default
+  // "gitslice/cs-", normalized without leading refs/heads/ or leading /).
+  string changeset_ref_prefix = 18;
 }
 
 message GetSliceGitMirrorRequest {
@@ -333,6 +340,8 @@ message SetSliceGitMirrorRequest {
   string branch = 3;
   string username = 4;
   string token_secret = 5;
+  bool mirror_changesets = 6;
+  string changeset_ref_prefix = 7;
 }
 
 message DeleteSliceGitMirrorRequest {

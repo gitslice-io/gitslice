@@ -14,10 +14,16 @@ import (
 type GitMirrorStore struct {
 	b *backend
 
-	mu      sync.Mutex
-	mirrors map[string]*storage.GitMirror
+	mu             sync.Mutex
+	mirrors        map[string]*storage.GitMirror
+	changesetTasks map[changesetMirrorKey]*storage.GitMirrorChangesetTask
 	// Now replaces the clock (tests).
 	Now func() time.Time
+}
+
+type changesetMirrorKey struct {
+	sliceID     string
+	changesetID string
 }
 
 func (s *GitMirrorStore) now() time.Time {
@@ -80,6 +86,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 		s.mirrors[m.SliceID] = current
 	}
 	current.URL, current.Branch, current.Username, current.TokenSecret, current.CreatedBy = m.URL, m.Branch, m.Username, m.TokenSecret, m.CreatedBy
+	current.MirrorChangesets, current.ChangesetRefPrefix = m.MirrorChangesets, m.ChangesetRefPrefix
 	current.UpdatedAt = now
 	current.PendingSeq++
 	current.NextAttemptAt, current.LeaseUntil, current.Failures, current.LastError = now, time.Time{}, 0, ""
@@ -88,9 +95,15 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 }
 
 func (s *GitMirrorStore) DeleteGitMirror(ctx context.Context, sliceID string) error {
+	sliceID = strings.TrimSpace(sliceID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.mirrors, strings.TrimSpace(sliceID))
+	delete(s.mirrors, sliceID)
+	for k := range s.changesetTasks {
+		if k.sliceID == sliceID {
+			delete(s.changesetTasks, k)
+		}
+	}
 	return nil
 }
 
@@ -189,4 +202,178 @@ func (s *GitMirrorStore) ReleaseGitMirrorLease(ctx context.Context, sliceID stri
 	return nil
 }
 
-var _ storage.GitMirrorStore = (*GitMirrorStore)(nil)
+func (s *GitMirrorStore) namedTask(t storage.GitMirrorChangesetTask) (storage.GitMirrorChangesetTask, bool) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	slice := s.b.slices[t.SliceID]
+	if slice == nil || slice.GetRef() == nil || s.b.retiredSlices[t.SliceID] {
+		return t, false
+	}
+	t.Account, t.Slice = slice.GetRef().GetAccount(), slice.GetRef().GetSlice()
+	return t, true
+}
+
+func (s *GitMirrorStore) EnqueueChangesetMirror(ctx context.Context, sliceID, changesetID, patchsetID, action string) error {
+	sliceID = strings.TrimSpace(sliceID)
+	changesetID = strings.TrimSpace(changesetID)
+	patchsetID = strings.TrimSpace(patchsetID)
+	action = strings.TrimSpace(action)
+	if sliceID == "" || changesetID == "" {
+		return storage.ErrInvalid
+	}
+	if action != storage.GitMirrorChangesetActionPush && action != storage.GitMirrorChangesetActionDelete {
+		return storage.ErrInvalid
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mirrors[sliceID] == nil {
+		return nil
+	}
+	if s.changesetTasks == nil {
+		s.changesetTasks = map[changesetMirrorKey]*storage.GitMirrorChangesetTask{}
+	}
+	key := changesetMirrorKey{sliceID: sliceID, changesetID: changesetID}
+	task := s.changesetTasks[key]
+	if task == nil {
+		s.changesetTasks[key] = &storage.GitMirrorChangesetTask{
+			SliceID:       sliceID,
+			ChangesetID:   changesetID,
+			PatchsetID:    patchsetID,
+			Action:        action,
+			PendingSeq:    1,
+			PushedSeq:     0,
+			NextAttemptAt: now,
+			UpdatedAt:     now,
+		}
+		return nil
+	}
+	if patchsetID != "" {
+		task.PatchsetID = patchsetID
+	}
+	task.Action = action
+	task.PendingSeq++
+	task.NextAttemptAt = now
+	task.Failures = 0
+	task.UpdatedAt = now
+	return nil
+}
+
+func (s *GitMirrorStore) ClaimDueChangesetMirrors(ctx context.Context, limit int, lease time.Duration) ([]storage.GitMirrorChangesetTask, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	now := s.now()
+	s.mu.Lock()
+	var due []*storage.GitMirrorChangesetTask
+	for _, t := range s.changesetTasks {
+		if s.mirrors[t.SliceID] == nil {
+			continue
+		}
+		if !t.Pending() || t.NextAttemptAt.After(now) || t.LeaseUntil.After(now) {
+			continue
+		}
+		if !s.isActiveSlice(t.SliceID) {
+			continue
+		}
+		due = append(due, t)
+	}
+	sort.Slice(due, func(i, j int) bool {
+		if !due[i].NextAttemptAt.Equal(due[j].NextAttemptAt) {
+			return due[i].NextAttemptAt.Before(due[j].NextAttemptAt)
+		}
+		if due[i].SliceID != due[j].SliceID {
+			return due[i].SliceID < due[j].SliceID
+		}
+		return due[i].ChangesetID < due[j].ChangesetID
+	})
+	if len(due) > limit {
+		due = due[:limit]
+	}
+	claimed := make([]storage.GitMirrorChangesetTask, 0, len(due))
+	for _, t := range due {
+		t.LeaseUntil = now.Add(lease)
+		t.UpdatedAt = now
+		claimed = append(claimed, *t)
+	}
+	s.mu.Unlock()
+	out := make([]storage.GitMirrorChangesetTask, 0, len(claimed))
+	for _, t := range claimed {
+		if named, ok := s.namedTask(t); ok {
+			out = append(out, named)
+		}
+	}
+	return out, nil
+}
+
+func (s *GitMirrorStore) FinishChangesetMirror(ctx context.Context, sliceID, changesetID string, seq int64, ok bool, gitSHA, patchsetID, ref, errMsg string, nextAttemptAt time.Time) error {
+	sliceID = strings.TrimSpace(sliceID)
+	changesetID = strings.TrimSpace(changesetID)
+	at := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.changesetTasks[changesetMirrorKey{sliceID: sliceID, changesetID: changesetID}]
+	if t == nil {
+		return nil
+	}
+	t.LeaseUntil = time.Time{}
+	t.UpdatedAt = at
+	if ref != "" {
+		t.Ref = ref
+	}
+	if ok {
+		t.PushedSeq = max(t.PushedSeq, seq)
+		t.Failures = 0
+		t.LastError = ""
+		t.NextAttemptAt = at
+		if gitSHA != "" {
+			t.LastGitSHA = gitSHA
+		}
+		if patchsetID != "" {
+			t.LastPatchsetID = patchsetID
+		}
+		return nil
+	}
+	if nextAttemptAt.IsZero() {
+		nextAttemptAt = at
+	}
+	t.Failures++
+	t.LastError = errMsg
+	t.NextAttemptAt = nextAttemptAt
+	return nil
+}
+
+func (s *GitMirrorStore) ReleaseChangesetMirrorLease(ctx context.Context, sliceID, changesetID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := changesetMirrorKey{sliceID: strings.TrimSpace(sliceID), changesetID: strings.TrimSpace(changesetID)}
+	if t := s.changesetTasks[key]; t != nil {
+		t.LeaseUntil = time.Time{}
+	}
+	return nil
+}
+
+func (s *GitMirrorStore) ListChangesetMirrors(ctx context.Context, sliceID string) ([]storage.GitMirrorChangesetTask, error) {
+	sliceID = strings.TrimSpace(sliceID)
+	s.mu.Lock()
+	var matched []storage.GitMirrorChangesetTask
+	for _, t := range s.changesetTasks {
+		if t.SliceID == sliceID {
+			matched = append(matched, *t)
+		}
+	}
+	s.mu.Unlock()
+	var out []storage.GitMirrorChangesetTask
+	for _, t := range matched {
+		if named, ok := s.namedTask(t); ok {
+			out = append(out, named)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ChangesetID < out[j].ChangesetID })
+	return out, nil
+}
+
+var (
+	_ storage.GitMirrorStore          = (*GitMirrorStore)(nil)
+	_ storage.GitMirrorChangesetStore = (*GitMirrorStore)(nil)
+)

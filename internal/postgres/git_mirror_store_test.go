@@ -9,7 +9,10 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-var _ storage.GitMirrorStore = (*GitMirrorStore)(nil)
+var (
+	_ storage.GitMirrorStore          = (*GitMirrorStore)(nil)
+	_ storage.GitMirrorChangesetStore = (*GitMirrorStore)(nil)
+)
 
 func TestGitMirrorStore(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
@@ -21,11 +24,18 @@ func TestGitMirrorStore(t *testing.T) {
 	if _, err := mirrors.GetGitMirror(ctx, slice.Id); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("missing mirror: %v", err)
 	}
-	m, err := mirrors.PutGitMirror(ctx, storage.GitMirror{SliceID: slice.Id, URL: "https://github.com/acme/payment.git", TokenSecret: "TOKEN", CreatedBy: "user_alice"})
+	m, err := mirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:            slice.Id,
+		URL:                "https://github.com/acme/payment.git",
+		TokenSecret:        "TOKEN",
+		MirrorChangesets:   true,
+		ChangesetRefPrefix: "ci/cs-",
+		CreatedBy:          "user_alice",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Account != "acme" || m.Slice != "mirrored" || m.Branch != "main" || !m.Pending() {
+	if m.Account != "acme" || m.Slice != "mirrored" || m.Branch != "main" || !m.Pending() || !m.MirrorChangesets || m.ChangesetRefPrefix != "ci/cs-" {
 		t.Fatalf("put = %+v", m)
 	}
 
@@ -80,5 +90,81 @@ func TestGitMirrorStore(t *testing.T) {
 	}
 	if _, err := mirrors.GetGitMirror(ctx, slice.Id); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("after delete: %v", err)
+	}
+}
+
+func TestGitMirrorChangesetStore(t *testing.T) {
+	ctx, store := newPostgresTestStore(t)
+	slice, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "drafts"}, []string{"/acme/drafts"}, "private", 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrors := store.GitMirrors()
+	if _, err := mirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:            slice.Id,
+		URL:                "https://github.com/acme/drafts.git",
+		MirrorChangesets:   true,
+		ChangesetRefPrefix: "ci/cs-",
+		CreatedBy:          "user_alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mirrors.EnqueueChangesetMirror(ctx, slice.Id, "cs_1", "ps_1", storage.GitMirrorChangesetActionPush); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	if claimed[0].Account != "acme" || claimed[0].Slice != "drafts" || claimed[0].ChangesetID != "cs_1" || claimed[0].PatchsetID != "ps_1" || claimed[0].Action != "push" {
+		t.Fatalf("claimed = %+v", claimed[0])
+	}
+	if again, err := mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute); err != nil || len(again) != 0 {
+		t.Fatalf("leased task claimed twice: %+v, %v", again, err)
+	}
+	if err := mirrors.ReleaseChangesetMirrorLease(ctx, slice.Id, "cs_1"); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("reclaim after release = %+v, %v", claimed, err)
+	}
+	// Concurrent re-enqueue while leased keeps task pending after finishing seq 1.
+	if err := mirrors.EnqueueChangesetMirror(ctx, slice.Id, "cs_1", "ps_2", storage.GitMirrorChangesetActionPush); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirrors.FinishChangesetMirror(ctx, slice.Id, "cs_1", claimed[0].PendingSeq, true, "deadbeef", "ps_1", "refs/heads/ci/cs-cs_1", "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := mirrors.ListChangesetMirrors(ctx, slice.Id)
+	if err != nil || len(listed) != 1 || !listed[0].Pending() || listed[0].LastGitSHA != "deadbeef" || listed[0].LastPatchsetID != "ps_1" || listed[0].Ref != "refs/heads/ci/cs-cs_1" {
+		t.Fatalf("list after finish seq 1 = %+v, %v", listed, err)
+	}
+	// Claim seq 2 and fail with backoff.
+	claimed, err = mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim seq 2 = %+v, %v", claimed, err)
+	}
+	if err := mirrors.FinishChangesetMirror(ctx, slice.Id, "cs_1", claimed[0].PendingSeq, false, "", "", "refs/heads/ci/cs-cs_1", "push failed", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if duringBackoff, err := mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute); err != nil || len(duringBackoff) != 0 {
+		t.Fatalf("claimed during backoff: %+v, %v", duringBackoff, err)
+	}
+	// Enqueue delete clears backoff and switches action.
+	if err := mirrors.EnqueueChangesetMirror(ctx, slice.Id, "cs_1", "", storage.GitMirrorChangesetActionDelete); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].Action != storage.GitMirrorChangesetActionDelete {
+		t.Fatalf("claim delete = %+v, %v", claimed, err)
+	}
+	// Deleting the mirror cascades removal of git_mirror_changeset_refs rows.
+	if err := mirrors.DeleteGitMirror(ctx, slice.Id); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := mirrors.ListChangesetMirrors(ctx, slice.Id); err != nil || len(listed) != 0 {
+		t.Fatalf("after DeleteGitMirror cascade: %+v, %v", listed, err)
 	}
 }

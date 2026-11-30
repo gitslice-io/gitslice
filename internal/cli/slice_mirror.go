@@ -12,6 +12,8 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
+const defaultChangesetRefPrefix = "gitslice/cs-"
+
 // gs slice mirror: Git mirrors (design/35_git_mirrors.md).
 func (r Runner) sliceMirrorCommand(opts *commandOptions) *cobra.Command {
 	mirrorCmd := &cobra.Command{
@@ -32,22 +34,32 @@ func (r Runner) sliceMirrorCommand(opts *commandOptions) *cobra.Command {
 			return r.runSliceMirrorShow(cmd.Context(), *opts, args[0])
 		},
 	}
-	var url, branch, username, tokenSecret string
+	var url, branch, username, tokenSecret, changesetRefPrefix string
+	var mirrorChangesets bool
 	setCmd := &cobra.Command{
-		Use:   "set <slice|account:slice> --url <https-url> [--token-secret NAME] [--branch main] [--username name]",
+		Use:   "set <slice|account:slice> --url <https-url> [--token-secret NAME] [--branch main] [--username name] [--mirror-changesets] [--changeset-ref-prefix PREFIX]",
 		Short: "Mirror the slice to a Git repository, replacing any mirror it has",
 		Args:  exactArgs(1, "gs slice mirror set <slice|account:slice> --url https://github.com/acme/app.git --token-secret GITHUB_MIRROR_TOKEN"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if url == "" {
 				return userError("invalid_args", "--url is required", "Pass the repository's https URL, such as --url https://github.com/acme/app.git.")
 			}
-			return r.runSliceMirrorSet(cmd.Context(), *opts, args[0], &corev1.SetSliceGitMirrorRequest{Url: url, Branch: branch, Username: username, TokenSecret: tokenSecret})
+			return r.runSliceMirrorSet(cmd.Context(), *opts, args[0], &corev1.SetSliceGitMirrorRequest{
+				Url:                url,
+				Branch:             branch,
+				Username:           username,
+				TokenSecret:        tokenSecret,
+				MirrorChangesets:   mirrorChangesets,
+				ChangesetRefPrefix: changesetRefPrefix,
+			})
 		},
 	}
 	setCmd.Flags().StringVar(&url, "url", "", "the repository's https URL")
 	setCmd.Flags().StringVar(&tokenSecret, "token-secret", "", "name of the account secret holding the access token (none: push without credentials)")
 	setCmd.Flags().StringVar(&branch, "branch", "", "remote branch that receives the slice's history (default main)")
 	setCmd.Flags().StringVar(&username, "username", "", "user name sent with the token (default x-access-token, for GitHub)")
+	setCmd.Flags().BoolVar(&mirrorChangesets, "mirror-changesets", false, "mirror draft changesets to ephemeral refs on the remote")
+	setCmd.Flags().StringVar(&changesetRefPrefix, "changeset-ref-prefix", "", "branch prefix for mirrored draft changesets (default "+defaultChangesetRefPrefix+")")
 	pushCmd := &cobra.Command{
 		Use:   "push <slice|account:slice>",
 		Short: "Push the slice's mirror now, without waiting for a retry",
@@ -137,6 +149,8 @@ type sliceMirrorOutput struct {
 	Branch                 string `json:"branch"`
 	Username               string `json:"username,omitempty"`
 	TokenSecret            string `json:"token_secret,omitempty"`
+	MirrorChangesets       bool   `json:"mirror_changesets"`
+	ChangesetRefPrefix     string `json:"changeset_ref_prefix,omitempty"`
 	Root                   string `json:"root,omitempty"`
 	Pending                bool   `json:"pending"`
 	LastAttemptAt          string `json:"last_attempt_at,omitempty"`
@@ -151,7 +165,8 @@ type sliceMirrorOutput struct {
 func (r Runner) writeSliceMirror(opts commandOptions, m *corev1.SliceGitMirror, note string) error {
 	out := sliceMirrorOutput{
 		Slice: sliceRefLabel(m.GetSlice()), URL: m.GetUrl(), Branch: m.GetBranch(), Username: m.GetUsername(),
-		TokenSecret: m.GetTokenSecret(), Root: m.GetRoot(), Pending: m.GetPending(),
+		TokenSecret: m.GetTokenSecret(), MirrorChangesets: m.GetMirrorChangesets(), ChangesetRefPrefix: m.GetChangesetRefPrefix(),
+		Root: m.GetRoot(), Pending: m.GetPending(),
 		LastAttemptAt: m.GetLastAttemptAt(), LastPushedAt: m.GetLastPushedAt(), LastPushedCommit: m.GetLastPushedCommit(),
 		LastPushedNativeCommit: m.GetLastPushedNativeCommit(), LastError: m.GetLastError(), NextAttemptAt: m.GetNextAttemptAt(),
 		Failures: m.GetFailures(),
@@ -182,6 +197,15 @@ func writeSliceMirrorText(w io.Writer, m sliceMirrorOutput) {
 		}
 	}
 	fmt.Fprintf(w, "token:   %s\n", token)
+	if m.MirrorChangesets {
+		prefix := m.ChangesetRefPrefix
+		if prefix == "" {
+			prefix = defaultChangesetRefPrefix
+		}
+		fmt.Fprintf(w, "drafts:  mirrored (prefix %s)\n", prefix)
+	} else if m.ChangesetRefPrefix != "" {
+		fmt.Fprintf(w, "drafts:  off (prefix %s)\n", m.ChangesetRefPrefix)
+	}
 	switch {
 	case m.LastError != "" && m.NextAttemptAt != "":
 		fmt.Fprintf(w, "status:  failing (%d in a row); next try %s\n", m.Failures, m.NextAttemptAt)

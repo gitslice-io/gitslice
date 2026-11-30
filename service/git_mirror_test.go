@@ -53,7 +53,13 @@ func TestGitMirrorSettingIsForOwners(t *testing.T) {
 
 	_, err := h.Slice.GetSliceGitMirror(alice, &corev1.GetSliceGitMirrorRequest{Slice: paymentRef})
 	wantCode(t, err, codes.NotFound, "no mirror yet")
-	req := &corev1.SetSliceGitMirrorRequest{Slice: paymentRef, Url: "https://github.com/acme/payment.git", TokenSecret: "GITHUB_MIRROR_TOKEN"}
+	req := &corev1.SetSliceGitMirrorRequest{
+		Slice:              paymentRef,
+		Url:                "https://github.com/acme/payment.git",
+		TokenSecret:        "GITHUB_MIRROR_TOKEN",
+		MirrorChangesets:   true,
+		ChangesetRefPrefix: "refs/heads/ci/cs-",
+	}
 	_, err = h.Slice.SetSliceGitMirror(bob, req)
 	wantCode(t, err, codes.PermissionDenied, "a writer setting a mirror")
 
@@ -61,18 +67,27 @@ func TestGitMirrorSettingIsForOwners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.GetBranch() != "main" || got.GetRoot() != "/acme/payment" || !got.GetPending() || got.GetTokenSecret() != "GITHUB_MIRROR_TOKEN" {
+	if got.GetBranch() != "main" || got.GetRoot() != "/acme/payment" || !got.GetPending() || got.GetTokenSecret() != "GITHUB_MIRROR_TOKEN" ||
+		!got.GetMirrorChangesets() || got.GetChangesetRefPrefix() != "ci/cs-" {
 		t.Fatalf("SetSliceGitMirror = %v", got)
+	}
+	fetched, err := h.Slice.GetSliceGitMirror(alice, &corev1.GetSliceGitMirrorRequest{Slice: paymentRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fetched.GetMirrorChangesets() || fetched.GetChangesetRefPrefix() != "ci/cs-" {
+		t.Fatalf("GetSliceGitMirror = %v", fetched)
 	}
 	_, err = h.Slice.GetSliceGitMirror(bob, &corev1.GetSliceGitMirrorRequest{Slice: paymentRef})
 	wantCode(t, err, codes.PermissionDenied, "a writer reading the mirror")
 
 	for label, bad := range map[string]*corev1.SetSliceGitMirrorRequest{
-		"an ssh URL":           {Slice: paymentRef, Url: "git@github.com:acme/payment.git"},
-		"credentials in a URL": {Slice: paymentRef, Url: "https://user:pw@github.com/acme/payment.git"},
-		"a bad branch":         {Slice: paymentRef, Url: "https://github.com/a/b.git", Branch: "../main"},
-		"a bad user name":      {Slice: paymentRef, Url: "https://github.com/a/b.git", Username: "a:b"},
-		"a bad secret name":    {Slice: paymentRef, Url: "https://github.com/a/b.git", TokenSecret: "lower"},
+		"an ssh URL":                 {Slice: paymentRef, Url: "git@github.com:acme/payment.git"},
+		"credentials in a URL":       {Slice: paymentRef, Url: "https://user:pw@github.com/acme/payment.git"},
+		"a bad branch":               {Slice: paymentRef, Url: "https://github.com/a/b.git", Branch: "../main"},
+		"a bad user name":            {Slice: paymentRef, Url: "https://github.com/a/b.git", Username: "a:b"},
+		"a bad secret name":          {Slice: paymentRef, Url: "https://github.com/a/b.git", TokenSecret: "lower"},
+		"a bad changeset ref prefix": {Slice: paymentRef, Url: "https://github.com/a/b.git", ChangesetRefPrefix: "bad/../prefix"},
 	} {
 		_, err = h.Slice.SetSliceGitMirror(alice, bad)
 		wantCode(t, err, codes.InvalidArgument, label)

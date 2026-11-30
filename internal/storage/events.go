@@ -16,6 +16,7 @@ const (
 	EventChangesetApproved  = "changeset.approved"
 	EventChangesetSubmitted = "changeset.submitted"
 	EventChangesetAbandoned = "changeset.abandoned"
+	EventChangesetMirrored  = "changeset.mirrored"
 	EventCheckRunCompleted  = "check_run.completed"
 )
 

@@ -111,3 +111,51 @@ func TestRunnerValidationAndPrivateHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateChangesetRefPrefix(t *testing.T) {
+	for raw, want := range map[string]string{
+		"":                         "",
+		"   ":                      "",
+		"gitslice/cs-":             "gitslice/cs-",
+		"refs/heads/gitslice/cs-":  "gitslice/cs-",
+		"  refs/heads/ci/draft_  ": "ci/draft_",
+		"cs-":                      "cs-",
+		"team/my.cs-":              "team/my.cs-",
+		strings.Repeat("a", 64):    strings.Repeat("a", 64),
+	} {
+		got, err := ValidateChangesetRefPrefix(raw)
+		if err != nil || got != want {
+			t.Errorf("ValidateChangesetRefPrefix(%q) = (%q, %v), want (%q, nil)", raw, got, err, want)
+		}
+	}
+
+	for _, bad := range []string{
+		"refs/heads/",
+		"/gitslice/cs-",
+		"gitslice/cs/",
+		"refs/heads//cs-",
+		"gitslice//cs-",
+		"gitslice/../cs-",
+		"gitslice/cs -",
+		"gitslice/\tcs-",
+		"gitslice/\ncs-",
+		"gitslice/\x00cs-",
+		"gitslice/\x7fcs-",
+		"gitslice/~cs-",
+		"gitslice/^cs-",
+		"gitslice/:cs-",
+		"gitslice/?cs-",
+		"gitslice/*cs-",
+		"gitslice/[cs-",
+		`gitslice/\cs-`,
+		"gitslice/@{cs-",
+		"-gitslice/cs-",
+		".gitslice/cs-",
+		"gitslice/.cs-",
+		strings.Repeat("a", 65),
+	} {
+		if got, err := ValidateChangesetRefPrefix(bad); err == nil {
+			t.Errorf("ValidateChangesetRefPrefix(%q) = %q, want error", bad, got)
+		}
+	}
+}

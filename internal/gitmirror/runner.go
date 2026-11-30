@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"gitslice.io/gitslice/internal/outbound"
 	"gitslice.io/gitslice/internal/storage"
@@ -352,4 +353,31 @@ func ValidateUsername(raw string) (string, error) {
 		return "", errors.New("username may not hold ':', '@', '/' or spaces")
 	}
 	return username, nil
+}
+
+// ValidateChangesetRefPrefix normalizes and validates an optional Git branch/ref
+// prefix used for mirrored draft changesets. Empty input returns "" (meaning
+// storage.DefaultChangesetRefPrefix is used).
+func ValidateChangesetRefPrefix(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	prefix := strings.TrimPrefix(trimmed, "refs/heads/")
+	if prefix == "" || len(prefix) > 64 {
+		return "", fmt.Errorf("changeset_ref_prefix %q must be 1 to 64 characters", trimmed)
+	}
+	if strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/") ||
+		strings.HasPrefix(prefix, "-") || strings.HasPrefix(prefix, ".") ||
+		strings.Contains(prefix, "..") || strings.Contains(prefix, "//") ||
+		strings.Contains(prefix, "/.") || strings.Contains(prefix, "@{") ||
+		strings.ContainsAny(prefix, "~^:?*[\\") {
+		return "", fmt.Errorf("changeset_ref_prefix %q is not a valid Git ref prefix", trimmed)
+	}
+	for _, r := range prefix {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return "", fmt.Errorf("changeset_ref_prefix %q may not contain spaces or control characters", trimmed)
+		}
+	}
+	return prefix, nil
 }

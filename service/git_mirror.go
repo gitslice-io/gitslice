@@ -52,6 +52,8 @@ func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.Slic
 		Branch:                 mirror.Branch,
 		Username:               mirror.Username,
 		TokenSecret:            mirror.TokenSecret,
+		MirrorChangesets:       mirror.MirrorChangesets,
+		ChangesetRefPrefix:     mirror.ChangesetRefPrefix,
 		Pending:                mirror.Pending(),
 		LastAttemptAt:          formatTime(mirror.LastAttemptAt),
 		LastPushedAt:           formatTime(mirror.LastPushedAt),
@@ -136,6 +138,10 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	changesetRefPrefix, err := gitmirror.ValidateChangesetRefPrefix(req.GetChangesetRefPrefix())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	secret := strings.TrimSpace(req.GetTokenSecret())
 	if secret != "" {
 		if !storage.ValidSliceSecretName(secret) {
@@ -146,7 +152,14 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 		}
 	}
 	mirror, err := runner.Mirrors.PutGitMirror(ctx, storage.GitMirror{
-		SliceID: slice.GetId(), URL: target, Branch: branch, Username: username, TokenSecret: secret, CreatedBy: subjectID,
+		SliceID:            slice.GetId(),
+		URL:                target,
+		Branch:             branch,
+		Username:           username,
+		TokenSecret:        secret,
+		MirrorChangesets:   req.GetMirrorChangesets(),
+		ChangesetRefPrefix: changesetRefPrefix,
+		CreatedBy:          subjectID,
 	})
 	if err != nil {
 		return nil, grpcError(err)

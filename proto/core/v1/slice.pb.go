@@ -1752,8 +1752,15 @@ type SliceGitMirror struct {
 	Failures      int32  `protobuf:"varint,14,opt,name=failures,proto3" json:"failures,omitempty"`
 	CreatedBy     string `protobuf:"bytes,15,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
 	UpdatedAt     string `protobuf:"bytes,16,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// When true, draft changesets on this slice are mirrored to ephemeral refs
+	// <changeset_ref_prefix><changeset_id> on the remote and deleted when
+	// submitted or abandoned.
+	MirrorChangesets bool `protobuf:"varint,17,opt,name=mirror_changesets,json=mirrorChangesets,proto3" json:"mirror_changesets,omitempty"`
+	// Optional branch/ref prefix for mirrored draft changesets (default
+	// "gitslice/cs-", normalized without leading refs/heads/ or leading /).
+	ChangesetRefPrefix string `protobuf:"bytes,18,opt,name=changeset_ref_prefix,json=changesetRefPrefix,proto3" json:"changeset_ref_prefix,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SliceGitMirror) Reset() {
@@ -1898,6 +1905,20 @@ func (x *SliceGitMirror) GetUpdatedAt() string {
 	return ""
 }
 
+func (x *SliceGitMirror) GetMirrorChangesets() bool {
+	if x != nil {
+		return x.MirrorChangesets
+	}
+	return false
+}
+
+func (x *SliceGitMirror) GetChangesetRefPrefix() string {
+	if x != nil {
+		return x.ChangesetRefPrefix
+	}
+	return ""
+}
+
 type GetSliceGitMirrorRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Slice         *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
@@ -1943,14 +1964,16 @@ func (x *GetSliceGitMirrorRequest) GetSlice() *SliceRef {
 }
 
 type SetSliceGitMirrorRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Slice         *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
-	Url           string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
-	Branch        string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
-	Username      string                 `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
-	TokenSecret   string                 `protobuf:"bytes,5,opt,name=token_secret,json=tokenSecret,proto3" json:"token_secret,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Slice              *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
+	Url                string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	Branch             string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
+	Username           string                 `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
+	TokenSecret        string                 `protobuf:"bytes,5,opt,name=token_secret,json=tokenSecret,proto3" json:"token_secret,omitempty"`
+	MirrorChangesets   bool                   `protobuf:"varint,6,opt,name=mirror_changesets,json=mirrorChangesets,proto3" json:"mirror_changesets,omitempty"`
+	ChangesetRefPrefix string                 `protobuf:"bytes,7,opt,name=changeset_ref_prefix,json=changesetRefPrefix,proto3" json:"changeset_ref_prefix,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SetSliceGitMirrorRequest) Reset() {
@@ -2014,6 +2037,20 @@ func (x *SetSliceGitMirrorRequest) GetUsername() string {
 func (x *SetSliceGitMirrorRequest) GetTokenSecret() string {
 	if x != nil {
 		return x.TokenSecret
+	}
+	return ""
+}
+
+func (x *SetSliceGitMirrorRequest) GetMirrorChangesets() bool {
+	if x != nil {
+		return x.MirrorChangesets
+	}
+	return false
+}
+
+func (x *SetSliceGitMirrorRequest) GetChangesetRefPrefix() string {
+	if x != nil {
+		return x.ChangesetRefPrefix
 	}
 	return ""
 }
@@ -3081,7 +3118,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\bnew_name\x18\x02 \x01(\tR\anewName\"g\n" +
 	"\x17SetSliceArchivedRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x1a\n" +
-	"\barchived\x18\x02 \x01(\bR\barchived\"\xb1\x04\n" +
+	"\barchived\x18\x02 \x01(\bR\barchived\"\x90\x05\n" +
 	"\x0eSliceGitMirror\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
@@ -3102,15 +3139,19 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\n" +
 	"created_by\x18\x0f \x01(\tR\tcreatedBy\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\x10 \x01(\tR\tupdatedAt\"L\n" +
+	"updated_at\x18\x10 \x01(\tR\tupdatedAt\x12+\n" +
+	"\x11mirror_changesets\x18\x11 \x01(\bR\x10mirrorChangesets\x120\n" +
+	"\x14changeset_ref_prefix\x18\x12 \x01(\tR\x12changesetRefPrefix\"L\n" +
 	"\x18GetSliceGitMirrorRequest\x120\n" +
-	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"\xb5\x01\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"\x94\x02\n" +
 	"\x18SetSliceGitMirrorRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
 	"\x06branch\x18\x03 \x01(\tR\x06branch\x12\x1a\n" +
 	"\busername\x18\x04 \x01(\tR\busername\x12!\n" +
-	"\ftoken_secret\x18\x05 \x01(\tR\vtokenSecret\"O\n" +
+	"\ftoken_secret\x18\x05 \x01(\tR\vtokenSecret\x12+\n" +
+	"\x11mirror_changesets\x18\x06 \x01(\bR\x10mirrorChangesets\x120\n" +
+	"\x14changeset_ref_prefix\x18\a \x01(\tR\x12changesetRefPrefix\"O\n" +
 	"\x1bDeleteSliceGitMirrorRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"M\n" +
 	"\x19PushSliceGitMirrorRequest\x120\n" +

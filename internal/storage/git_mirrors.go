@@ -5,6 +5,16 @@ import (
 	"time"
 )
 
+// DefaultChangesetRefPrefix is the default branch prefix used when mirroring
+// draft changesets to a slice's Git mirror.
+const DefaultChangesetRefPrefix = "gitslice/cs-"
+
+// Actions for per-changeset Git mirror queue entries.
+const (
+	GitMirrorChangesetActionPush   = "push"
+	GitMirrorChangesetActionDelete = "delete"
+)
+
 // GitMirror is a slice's Git mirror setting and push state
 // (design/35_git_mirrors.md).
 type GitMirror struct {
@@ -13,13 +23,15 @@ type GitMirror struct {
 	Account string
 	Slice   string
 
-	URL         string
-	Branch      string
-	Username    string
-	TokenSecret string
-	CreatedBy   string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	URL                string
+	Branch             string
+	Username           string
+	TokenSecret        string
+	MirrorChangesets   bool
+	ChangesetRefPrefix string
+	CreatedBy          string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 
 	// PendingSeq grows whenever something needs pushing; PushedSeq is the
 	// PendingSeq the last good push started from. The mirror is pending while
@@ -41,6 +53,60 @@ type GitMirror struct {
 
 // Pending says whether the mirror has something to push.
 func (m GitMirror) Pending() bool { return m.PendingSeq > m.PushedSeq }
+
+// EffectiveChangesetRefPrefix returns the configured prefix or
+// DefaultChangesetRefPrefix when unset.
+func (m GitMirror) EffectiveChangesetRefPrefix() string {
+	if m.ChangesetRefPrefix != "" {
+		return m.ChangesetRefPrefix
+	}
+	return DefaultChangesetRefPrefix
+}
+
+// GitMirrorChangesetTask tracks pending push or delete work for a draft
+// changeset ref on a slice's Git mirror.
+type GitMirrorChangesetTask struct {
+	SliceID string
+	// Account and Slice name the slice (filled on reads).
+	Account string
+	Slice   string
+
+	ChangesetID    string
+	PatchsetID     string
+	Action         string // "push" or "delete"
+	Ref            string // e.g. refs/heads/gitslice/cs-<id>
+	PendingSeq     int64
+	PushedSeq      int64
+	NextAttemptAt  time.Time
+	LeaseUntil     time.Time
+	Failures       int
+	LastGitSHA     string
+	LastPatchsetID string
+	LastError      string
+	UpdatedAt      time.Time
+}
+
+// Pending says whether the changeset mirror task has work waiting to run.
+func (t GitMirrorChangesetTask) Pending() bool { return t.PendingSeq > t.PushedSeq }
+
+// GitMirrorChangesetStore keeps the durable queue of per-changeset mirror
+// push/delete tasks for slices with draft changeset mirroring enabled.
+type GitMirrorChangesetStore interface {
+	// EnqueueChangesetMirror records or updates pending push/delete work for a
+	// draft changeset ref on a slice's Git mirror.
+	EnqueueChangesetMirror(ctx context.Context, sliceID, changesetID, patchsetID, action string) error
+	// ClaimDueChangesetMirrors leases up to limit pending changeset mirror
+	// tasks whose backoff has passed and whose lease is free.
+	ClaimDueChangesetMirrors(ctx context.Context, limit int, lease time.Duration) ([]GitMirrorChangesetTask, error)
+	// FinishChangesetMirror records the outcome of a changeset mirror push or
+	// delete and clears its lease.
+	FinishChangesetMirror(ctx context.Context, sliceID, changesetID string, seq int64, ok bool, gitSHA, patchsetID, ref, errMsg string, nextAttemptAt time.Time) error
+	// ReleaseChangesetMirrorLease clears an active lease without recording a
+	// failure so transient errors can retry immediately.
+	ReleaseChangesetMirrorLease(ctx context.Context, sliceID, changesetID string) error
+	// ListChangesetMirrors returns all changeset mirror tasks for a slice.
+	ListChangesetMirrors(ctx context.Context, sliceID string) ([]GitMirrorChangesetTask, error)
+}
 
 // GitMirrorPush is the outcome of one push.
 type GitMirrorPush struct {
@@ -79,4 +145,6 @@ type GitMirrorStore interface {
 	// ReleaseGitMirrorLease clears an active lease without recording a push
 	// failure, so a transient dispatch or lookup error can retry immediately.
 	ReleaseGitMirrorLease(ctx context.Context, sliceID string) error
+
+	GitMirrorChangesetStore
 }
