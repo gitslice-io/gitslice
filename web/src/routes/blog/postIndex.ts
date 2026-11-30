@@ -13,6 +13,14 @@ export interface BlogPost extends BlogPostMeta {
 
 export const blogPostIndex: BlogPostMeta[] = [
   {
+    slug: "github-actions-ci-gating",
+    title: "Keep your GitHub Actions, try Gitslice with zero risk",
+    dek: "Draft changeset mirroring pushes every open patchset to a temporary branch on GitHub, runs your existing GitHub Actions workflows, and gates gs submit on the result — so teams can adopt Gitslice in minutes without rewriting CI or leaving GitHub behind.",
+    date: "2026-11-30",
+    readingMinutes: 6,
+    tags: ["ci", "git", "feature"]
+  },
+  {
     slug: "stacked-changesets",
     title: "Stacked changesets without branches: server-side restacking, instant reorders, and zero wasted CI",
     dek: "Break large features into small, reviewable changesets that stack natively on the server — with one-command reorders, guided bottom-up conflict resolution, automatic child promotion as layers land, and cryptographic check reuse so pure restacks never re-run passing CI.",
@@ -79,6 +87,7 @@ export const blogPostIndex: BlogPostMeta[] = [
 ];
 
 const postMarkdownLoaders: Record<string, () => Promise<{ markdown: string }>> = {
+  "github-actions-ci-gating": () => import("./content/github-actions-ci-gating"),
   "stacked-changesets": () => import("./content/stacked-changesets"),
   "folder-automations": () => import("./content/folder-automations"),
   "what-we-learned-from-abfs": () => import("./content/what-we-learned-from-abfs"),

@@ -18,6 +18,21 @@ interface ChangelogEntry {
 
 const entries: ChangelogEntry[] = [
   {
+    date: "2026-11-30",
+    category: "Git Mirrors & CI",
+    title: "Draft changeset mirroring & GitHub Actions CI gating",
+    summary:
+      "Mirror open draft changesets to temporary GitHub branches, trigger existing GitHub Actions workflows, and gate gs submit with one reusable automation template.",
+    items: [
+      "Added --mirror-changesets and --changeset-ref-prefix to gs slice mirror set (and the Slice Settings -> Mirror to Git UI toggle) to mirror open patchsets to refs/heads/gitslice/cs-<id> and delete branches automatically on submit or abandon.",
+      "Added the changeset.mirrored automation event delivering event.mirror metadata (git_sha, ref, remote_url, branch, owner, repo) to folder automations.",
+      "Published the reusable /gitslice/gitslice/github-actions-ci@v0.4.35 automation template to poll GitHub Check Runs and report automation-owned Gitslice checks that natively block gs submit via required_checks.",
+      "Updated SKILL.md and llms.txt to advertise stacked changesets and parallel CI as the default multi-step agent workflow."
+    ],
+    blogSlug: "github-actions-ci-gating",
+    docSection: "mirrors"
+  },
+  {
     date: "2026-11-29",
     category: "Changesets & CLI",
     title: "Stacked changeset reorders, guided restack --continue & tree-identical CI reuse",
