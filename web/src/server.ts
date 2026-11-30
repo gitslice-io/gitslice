@@ -8,6 +8,7 @@ import { handleMCPProxyRequest } from "./server/mcpProxy";
 import { apiSliceLookup, goImportResponse, sliceGoImportResponse } from "./server/goImport";
 import { servePage, type PageCacheStore } from "./server/pageCache";
 import { releaseResponse, type ReleaseBucket } from "./server/releases";
+import { sitemapResponse } from "./server/sitemap";
 import { socialImageResponse } from "./server/socialImage";
 import { handleStatusRequest } from "./server/statusHandler";
 
@@ -40,6 +41,11 @@ export default createServerEntry({
     const llmsAlias = llmsAliasResponse(request);
     if (llmsAlias) {
       return llmsAlias;
+    }
+
+    const sitemap = sitemapResponse(request);
+    if (sitemap) {
+      return sitemap;
     }
 
     // Same-origin live health probe (`/api/status`) for the Status page.
