@@ -278,7 +278,7 @@ export const commandGroups: CommandGroup[] = [
     commands: [
       ["gs auto ls [folder]", "List automations that apply at a folder (its own and ancestor folders)."],
       ["gs auto validate [file|dir]", "Validate .gitslice/automations.yaml syntax, expressions, and runtime policies before uploading."],
-      ["gs auto inspect <uses-ref>", "Inspect a reusable on:[call] template's inputs, secret slots, network hosts, commit, and available tags."],
+      ["gs auto inspect <uses-ref>", "Inspect a reusable automation template's inputs, secret slots, network hosts, commit, and available tags."],
       ["gs auto runs --changeset <id>", "List automation runs for a changeset (or --automation, --account), newest first."],
       ["gs auto show <run-id>", "Inspect status, actor attribution, inputs, template provenance, outputs, and pipeline steps for a run."],
       ["gs auto logs <run-id> [--follow]", "Print or stream an automation run's stdout/stderr log output (including pipeline child steps)."],

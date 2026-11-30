@@ -45,7 +45,7 @@ export const features: Array<{
   {
     title: "Folder automations & pipelines",
     description:
-      "Commit folder-scoped checks, encrypted secrets, reusable on:[call] templates, and multi-step pipelines beside your code. Let teammates and agents run audited ops runbooks without ever holding raw credentials.",
+      "Commit folder-scoped checks, encrypted secrets, reusable automation templates, and multi-step pipelines beside your code. Let teammates and agents run audited ops runbooks without ever holding raw credentials.",
     icon: "check",
     doc: "automations",
     docLabel: "Automations & pipelines"

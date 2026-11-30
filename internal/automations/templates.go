@@ -24,7 +24,7 @@ type TemplateLookup interface {
 	ResolveTemplateTree(ctx context.Context, callerAccount, callerCommitID, callerRootTreeID string, ref UsesRef) (*ResolvedTemplateTree, error)
 }
 
-// LoadedTemplate is a parsed on:[call] automation template loaded from a tree.
+// LoadedTemplate is a parsed standalone automation template loaded from a tree.
 type LoadedTemplate struct {
 	Ref           UsesRef
 	Automation    Automation
@@ -50,8 +50,9 @@ var (
 	stepOutputExprPattern = regexp.MustCompile(`\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
 )
 
-// ResolveTemplate loads and validates an on:[call] automation template from its
-// pinned commit/tag (or caller's live tree for same-account unpinned refs).
+// ResolveTemplate loads and validates a standalone automation template file
+// (<folder>/<name>.yaml, outside .gitslice/) from its pinned commit/tag (or
+// caller's live tree for same-account unpinned refs).
 func ResolveTemplate(ctx context.Context, tree TreeReader, lookup TemplateLookup, callerAccount, callerCommitID, callerRootTreeID string, ref UsesRef) (*LoadedTemplate, error) {
 	if ref.Account != callerAccount && ref.Pin == "" {
 		return nil, fmt.Errorf("%w: cross-account uses %s must be pinned with @<tag> or @sha256:<commit>", storage.ErrInvalid, ref.Raw)
@@ -76,7 +77,7 @@ func ResolveTemplate(ctx context.Context, tree TreeReader, lookup TemplateLookup
 	if resolved == nil || resolved.RootTreeID == "" {
 		return nil, fmt.Errorf("%w: template %s has no tree", storage.ErrNotFound, ref.Raw)
 	}
-	path := ref.Folder + "/" + FileName
+	path := ref.Folder + "/" + ref.Name + ".yaml"
 	data, err := tree.ReadFile(ctx, resolved.RootTreeID, path)
 	if errors.Is(err, ErrNotFound) {
 		return nil, fmt.Errorf("%w: template %s: %s not found at %s", storage.ErrNotFound, ref.Raw, path, resolved.ResolvedRef)
@@ -84,24 +85,9 @@ func ResolveTemplate(ctx context.Context, tree TreeReader, lookup TemplateLookup
 	if err != nil {
 		return nil, err
 	}
-	file, parseProblems, err := ParsePartial(data)
+	tmpl, err := ParseTemplate(data)
 	if err != nil {
 		return nil, fmt.Errorf("%w: template %s (%s): %v", storage.ErrInvalid, ref.Raw, path, err)
-	}
-	for _, p := range parseProblems {
-		if p.Name == ref.Name {
-			return nil, fmt.Errorf("%w: template %s (%s): %s", storage.ErrInvalid, ref.Raw, path, p.Message)
-		}
-	}
-	tmpl, ok := file.Automations[ref.Name]
-	if !ok {
-		return nil, fmt.Errorf("%w: template %s: automation %q not found in %s", storage.ErrNotFound, ref.Raw, ref.Name, path)
-	}
-	if !contains(tmpl.On, EventCall) {
-		return nil, fmt.Errorf("%w: template %s is not reusable (add call to its on: list)", storage.ErrInvalid, ref.Raw)
-	}
-	if tmpl.Action.Kind == ActionUses || tmpl.Action.Kind == ActionSteps {
-		return nil, fmt.Errorf("%w: template %s cannot nest uses/steps actions", storage.ErrInvalid, ref.Raw)
 	}
 	return &LoadedTemplate{
 		Ref:           ref,

@@ -27,7 +27,7 @@ const securityControls: Array<{ title: string; body: string }> = [
   },
   {
     title: "Caller-bounded template ceilings",
-    body: "Reusable on:[call] automation templates never read secrets from the template's folder, cannot escalate to plaintext reveal or direct internet egress without explicit caller opt-in, and require immutable tag or commit SHA pins across accounts."
+    body: "Standalone reusable automation templates live outside .gitslice/, never read secrets from the template's folder, cannot escalate to plaintext reveal or direct internet egress without explicit caller opt-in, and require immutable tag or commit SHA pins across accounts."
   },
   {
     title: "Zero lock-in & full open-source auditability",

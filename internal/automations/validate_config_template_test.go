@@ -31,24 +31,24 @@ func (m validateTestTree) ReadFile(_ context.Context, rootTreeID, path string) (
 }
 
 func TestRepositoryValidateConfigTemplateBinding(t *testing.T) {
-	data, err := os.ReadFile("../../.gitslice/automations.yaml")
+	data, err := os.ReadFile("../../templates/validate-config.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := os.ReadFile("../../.gitslice/ops/validate-config.sh")
+	scriptBytes, err := os.ReadFile("../../templates/validate-config.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(scriptBytes) == 0 {
-		t.Fatal("ops/validate-config.sh is empty")
+		t.Fatal("templates/validate-config.sh is empty")
 	}
 
 	tree := validateTestTree{
 		"tree-main": {
-			"/gitslice/gitslice/.gitslice/automations.yaml": string(data),
+			"/gitslice/gitslice/templates/validate-config.yaml": string(data),
 		},
 	}
-	ref, err := ParseUsesRef("/gitslice/gitslice/validate-config")
+	ref, err := ParseUsesRef("/gitslice/gitslice/templates/validate-config")
 	if err != nil {
 		t.Fatalf("ParseUsesRef: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestRepositoryValidateConfigTemplateBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveTemplate: %v", err)
 	}
-	if loaded.Automation.Action.Kind != ActionBash || loaded.Automation.Action.Bash == nil || loaded.Automation.Action.Bash.Script != "ops/validate-config.sh" {
+	if loaded.Automation.Action.Kind != ActionBash || loaded.Automation.Action.Bash == nil || loaded.Automation.Action.Bash.Script != "validate-config.sh" {
 		t.Fatalf("unexpected template action: %+v", loaded.Automation.Action)
 	}
 
@@ -65,7 +65,7 @@ func TestRepositoryValidateConfigTemplateBinding(t *testing.T) {
 		On: []string{EventChangesetUpdated},
 		Action: Action{
 			Kind: ActionUses,
-			Uses: &UsesAction{Ref: "/gitslice/gitslice/validate-config"},
+			Uses: &UsesAction{Ref: "/gitslice/gitslice/templates/validate-config"},
 		},
 	}
 	bound, err := BindTemplate(caller, "gitslice", loaded, nil, nil)
@@ -83,7 +83,7 @@ func TestRepositoryValidateConfigTemplateBinding(t *testing.T) {
 		Action: Action{
 			Kind: ActionUses,
 			Uses: &UsesAction{
-				Ref: "/gitslice/gitslice/validate-config@v0.5.0",
+				Ref: "/gitslice/gitslice/templates/validate-config@v0.5.0",
 				With: map[string]string{
 					"gs_version": "v0.5.0",
 					"severity":   "warn",
@@ -105,7 +105,7 @@ func TestRepositoryValidateConfigTemplateBinding(t *testing.T) {
 	// Invalid gs_version and invalid severity must be rejected.
 	badVersionCaller := crossCaller
 	badVersionCaller.Action.Uses = &UsesAction{
-		Ref:  "/gitslice/gitslice/validate-config@v0.5.0",
+		Ref:  "/gitslice/gitslice/templates/validate-config@v0.5.0",
 		With: map[string]string{"gs_version": "../evil"},
 	}
 	if _, err := BindTemplate(badVersionCaller, "acme", loaded, nil, nil); err == nil {
@@ -114,7 +114,7 @@ func TestRepositoryValidateConfigTemplateBinding(t *testing.T) {
 
 	badSeverityCaller := crossCaller
 	badSeverityCaller.Action.Uses = &UsesAction{
-		Ref:  "/gitslice/gitslice/validate-config@v0.5.0",
+		Ref:  "/gitslice/gitslice/templates/validate-config@v0.5.0",
 		With: map[string]string{"severity": "fatal"},
 	}
 	if _, err := BindTemplate(badSeverityCaller, "acme", loaded, nil, nil); err == nil {
@@ -136,7 +136,7 @@ func TestValidateConfigScriptEndToEnd(t *testing.T) {
 		t.Skip("tar not available")
 	}
 
-	scriptPath, err := filepath.Abs("../../.gitslice/ops/validate-config.sh")
+	scriptPath, err := filepath.Abs("../../templates/validate-config.sh")
 	if err != nil {
 		t.Fatal(err)
 	}

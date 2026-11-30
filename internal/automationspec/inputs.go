@@ -761,11 +761,11 @@ func cleanCachePath(raw string) (string, error) {
 func cleanBashScriptPath(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if strings.HasPrefix(raw, "/") {
-		return "", fmt.Errorf("action.bash.script %q must be relative to the .gitslice folder", raw)
+		return "", fmt.Errorf("action.bash.script %q must be a relative path", raw)
 	}
 	cleaned := path.Clean(strings.TrimPrefix(raw, "./"))
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", fmt.Errorf("action.bash.script %q must stay inside the .gitslice folder", raw)
+		return "", fmt.Errorf("action.bash.script %q must stay inside its folder", raw)
 	}
 	return cleaned, nil
 }

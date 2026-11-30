@@ -57,28 +57,25 @@ For security, secrets are sealed as opaque placeholders by default: outbound HTT
 
 ## 3. Reusable templates: no separate marketplace or package manager
 
-Because every folder in Gitslice already has a canonical path and immutable slice tags, any folder can publish reusable automation templates simply by adding \`on: [call]\`:
+Because every folder in Gitslice already has a canonical path and immutable slice tags, any folder outside \`.gitslice/\` can publish standalone reusable automation templates as plain \`<name>.yaml\` files — no \`.gitslice/\` admin approval required to iterate on them, and no separate registry:
 
 \`\`\`yaml
-# /acme/platform/.gitslice/automations.yaml
+# /acme/platform/templates/deploy-service.yaml
 version: 1
-automations:
-  deploy-service:
-    description: Standard service rollout
-    on: [call]
-    inputs:
-      service: { type: string, required: true }
-      env:     { type: choice, options: [staging, prod], default: staging }
-      image:   { type: string, required: true }
-    secrets: [DEPLOY_TOKEN]
-    network: [api.example.com]
-    action:
-      bash:
-        runtime: cloud
-        run: |
-          curl -fsS -H "Authorization: Bearer \$DEPLOY_TOKEN" \\
-            "https://api.example.com/services/\$INPUT_SERVICE/rollout?env=\$INPUT_ENV&image=\$INPUT_IMAGE"
-          gs-auto set-output release_url "https://\$INPUT_SERVICE.\$INPUT_ENV.example.com"
+description: Standard service rollout
+inputs:
+  service: { type: string, required: true }
+  env:     { type: choice, options: [staging, prod], default: staging }
+  image:   { type: string, required: true }
+secrets: [DEPLOY_TOKEN]
+network: [api.example.com]
+action:
+  bash:
+    runtime: cloud
+    run: |
+      curl -fsS -H "Authorization: Bearer \$DEPLOY_TOKEN" \\
+        "https://api.example.com/services/\$INPUT_SERVICE/rollout?env=\$INPUT_ENV&image=\$INPUT_IMAGE"
+      gs-auto set-output release_url "https://\$INPUT_SERVICE.\$INPUT_ENV.example.com"
 \`\`\`
 
 Any other folder calls it with \`action.uses\`, binds static parameters in \`with:\`, and maps its own folder secrets to the template's secret slots:
@@ -94,7 +91,7 @@ automations:
       DEPLOY_TOKEN: BILLING_PROD_DEPLOY_TOKEN
     network: [api.example.com]
     action:
-      uses: /acme/platform/deploy-service@v1.0.0
+      uses: /acme/platform/templates/deploy-service@v1.0.0
       with:
         service: billing
         env: prod
@@ -109,7 +106,7 @@ Notice three details that make reuse safe and ergonomic:
 Before adopting a template, inspect its inputs, required secret slots, network hosts, resolved commit, and available tags in one command:
 
 \`\`\`bash
-gs auto inspect /acme/platform/deploy-service@v1.0.0
+gs auto inspect /acme/platform/templates/deploy-service@v1.0.0
 \`\`\`
 
 ## 4. Multi-step pipelines with typed outputs
@@ -134,7 +131,7 @@ automations:
               TAG="v\$(date +%Y%m%d%H%M)"
               gs-auto set-output image "registry.example.com/acme/billing:\$TAG"
         - id: deploy
-          uses: /acme/platform/deploy-service@v1.0.0
+          uses: /acme/platform/templates/deploy-service@v1.0.0
           with:
             service: billing
             env: prod

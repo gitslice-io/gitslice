@@ -280,34 +280,36 @@ export default {
 
       <DocSectionCard title="Reusable automation templates">
         <p>
-          Define a reusable template in any folder by adding{" "}
-          <InlineCode>on: [call]</InlineCode> in{" "}
-          <InlineCode>.gitslice/automations.yaml</InlineCode>. Callers invoke it
-          with <InlineCode>action.uses</InlineCode>, pass static or interpolated
-          parameters via <InlineCode>with</InlineCode>, and bind folder secrets
-          by name or slot mapping. Unbound template inputs automatically appear
-          on the caller&apos;s manual Run modal and CLI prompt.
+          Publish a reusable template in any regular folder outside{" "}
+          <InlineCode>.gitslice/</InlineCode> as a standalone{" "}
+          <InlineCode>&lt;name&gt;.yaml</InlineCode> file (with any relative{" "}
+          <InlineCode>bash.script</InlineCode> or{" "}
+          <InlineCode>worker</InlineCode> files beside it). Because standalone
+          templates cannot attach to events on their own, editing them does not
+          require <InlineCode>.gitslice/</InlineCode> admin approval. Callers
+          invoke a template with <InlineCode>action.uses</InlineCode>, pass
+          static or interpolated parameters via <InlineCode>with</InlineCode>,
+          and bind folder secrets by name or slot mapping. Unbound template
+          inputs automatically appear on the caller&apos;s manual Run modal and
+          CLI prompt.
         </p>
-        <CommandBlock label="template and caller example">{`# /acme/platform/.gitslice/automations.yaml  (reusable template)
+        <CommandBlock label="template and caller example">{`# /acme/platform/templates/deploy-cloudrun.yaml  (standalone reusable template, outside .gitslice/)
 version: 1
-automations:
-  deploy-cloudrun:
-    description: Deploy a service to Google Cloud Run
-    on: [call]
-    inputs:
-      service: { type: string, required: true }
-      region:  { type: choice, options: [us-central1, europe-west1], default: us-central1 }
-      image:   { type: string, required: true }
-    secrets: [GCP_SA_KEY]
-    reveal: [GCP_SA_KEY]
-    egress: direct
-    action:
-      bash:
-        runtime: cloud
-        run: |
-          gcloud auth activate-service-account --key-file="$GITSLICE_SECRETS_DIR/GCP_SA_KEY"
-          gcloud run deploy "$INPUT_SERVICE" --region="$INPUT_REGION" --image="$INPUT_IMAGE"
-          gs-auto set-output service_url "https://$INPUT_SERVICE.run.app"
+description: Deploy a service to Google Cloud Run
+inputs:
+  service: { type: string, required: true }
+  region:  { type: choice, options: [us-central1, europe-west1], default: us-central1 }
+  image:   { type: string, required: true }
+secrets: [GCP_SA_KEY]
+reveal: [GCP_SA_KEY]
+egress: direct
+action:
+  bash:
+    runtime: cloud
+    run: |
+      gcloud auth activate-service-account --key-file="$GITSLICE_SECRETS_DIR/GCP_SA_KEY"
+      gcloud run deploy "$INPUT_SERVICE" --region="$INPUT_REGION" --image="$INPUT_IMAGE"
+      gs-auto set-output service_url "https://$INPUT_SERVICE.run.app"
 
 # /acme/services/billing/.gitslice/automations.yaml  (caller)
 version: 1
@@ -320,7 +322,7 @@ automations:
     reveal: [BILLING_PROD_GCP_KEY]         # caller explicitly grants reveal + direct egress
     egress: direct
     action:
-      uses: /acme/platform/deploy-cloudrun # same-account live; cross-account must pin @v1.0.0 or @sha256:...
+      uses: /acme/platform/templates/deploy-cloudrun # same-account live; cross-account must pin @v1.0.0 or @sha256:...
       with:
         service: billing-api               # bound here; "region" and "image" stay promptable inputs`}</CommandBlock>
         <ul className="space-y-2">
@@ -358,7 +360,7 @@ automations:
           >
             gitslice/automations
           </a>{" "}
-          slice publishes ready-to-use <InlineCode>on: [call]</InlineCode>{" "}
+          slice publishes ready-to-use standalone{" "}
           integration templates pinned by immutable tags. Every template runs
           exclusively with sealed secrets through HTTP-Gate (no{" "}
           <InlineCode>reveal</InlineCode> or{" "}
@@ -491,7 +493,7 @@ automations:
               TAG="v$(date +%Y%m%d%H%M)"
               gs-auto set-output image "gcr.io/acme/billing:$TAG"
         - id: deploy
-          uses: /acme/platform/deploy-cloudrun
+          uses: /acme/platform/templates/deploy-cloudrun
           with:
             service: billing-api
             image: \${{ steps.build.outputs.image }}
@@ -502,8 +504,8 @@ automations:
       </DocSectionCard>
 
       <DocSectionCard title="Inspect and run automations">
-        <CommandBlock label="automation CLI commands">{`gs auto ls [folder]                                  # automations applying at a folder
-gs auto inspect /acme/platform/deploy-cloudrun       # inspect a reusable on:[call] template & tags
+        <CommandBlock label="automation CLI commands">{`gs auto ls [folder]                                     # automations applying at a folder
+gs auto inspect /acme/platform/templates/deploy-cloudrun # inspect a reusable template & tags
 gs auto runs --changeset <id>                        # runs for a changeset (or --automation, --account)
 gs auto show <run-id>                                # run status, template, outputs, and pipeline steps
 gs auto logs <run-id> --follow                       # stream live stdout/stderr (including pipeline steps)

@@ -283,128 +283,6 @@ automations:
         run: |
           sudo /opt/gitslice/bin/rollback.sh "$INPUT_RELEASE"
 
-  # Reusable .gitslice/ config validation template for CI (on: [call]).
-  # Any folder can invoke it with a pinned gs CLI release version and choose
-  # whether validation issues fail CI (severity: error) or emit advisory
-  # warnings while passing CI (severity: warn):
-  #
-  #   validate-gitslice-config:
-  #     on: [changeset.created, changeset.updated]
-  #     paths: ["**/.gitslice/*.yaml"]
-  #     network: [gitslice.io, api.gitslice.io]
-  #     action:
-  #       uses: /gitslice/gitslice/validate-config@vX.Y.Z
-  #       with:
-  #         gs_version: vX.Y.Z
-  #         severity: error   # or "warn"
-  #         target: local     # or "server" / "both"
-  validate-config:
-    description: Validate .gitslice/ configuration files using a pinned gs CLI release (as error or warning)
-    on: [call]
-    inputs:
-      gs_version:
-        type: string
-        description: Released gs CLI version to download from gitslice.io/releases (e.g. v0.5.0, or latest)
-        default: latest
-        pattern: "^(latest|v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$"
-      severity:
-        type: choice
-        description: Report validation issues as errors (fail CI) or warnings (pass CI with advisory output)
-        options: [error, warn]
-        default: error
-      target:
-        type: choice
-        description: Schema target to validate against (local CLI schema, connected server schema, or both)
-        options: [local, server, both]
-        default: local
-      path:
-        type: string
-        description: Path (file or directory) within the checked-out folder to validate
-        default: "."
-      kind:
-        type: choice
-        description: Restrict validation to one .gitslice config kind, or validate all supported configs
-        options: [all, automations, checks, owners, merge]
-        default: all
-      strict_server:
-        type: boolean
-        description: Fail if server validation cannot be reached when target is both
-        default: false
-    network: [gitslice.io, api.gitslice.io]
-    timeout: 5m
-    action:
-      bash:
-        runtime: base
-        size: lite
-        checkout: folder
-        script: ops/validate-config.sh
-
-  # Reusable GitHub Actions CI bridge template (on: [call]).
-  # Enable draft changeset mirroring on your slice (`gs slice mirror set ... --mirror-changesets`),
-  # invoke this template on `changeset.mirrored`, and add `<folder>/github-ci` to
-  # `required_checks` so failing GitHub Actions block `gs submit`:
-  #
-  #   github-ci:
-  #     on: [changeset.mirrored]
-  #     checks: [github-ci]
-  #     secrets:
-  #       GITHUB_TOKEN: GITHUB_MIRROR_TOKEN
-  #     network: [api.github.com]
-  #     action:
-  #       uses: /gitslice/gitslice/github-actions-ci@vX.Y.Z
-  #       with:
-  #         check_name: github-ci
-  #         # checks: "test,lint"    # optional; omit to require all GH check runs
-  github-actions-ci:
-    description: Wait for GitHub Actions check runs on a mirrored changeset commit and report a Gitslice check
-    on: [call]
-    inputs:
-      check_name:
-        type: string
-        description: "Name of the Gitslice check to report (must be listed in the caller's checks: field)"
-        default: github-ci
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$"
-      checks:
-        type: string
-        description: Optional comma-separated GitHub Actions check-run names to require (empty requires all check runs on the commit)
-        default: ""
-      repo:
-        type: string
-        description: Optional owner/repo override (defaults to event.mirror.owner/event.mirror.repo)
-        default: ""
-        pattern: "^(|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$"
-      poll_interval_seconds:
-        type: number
-        description: Seconds between GitHub check-runs API polls (1-120)
-        default: "15"
-      startup_timeout_seconds:
-        type: number
-        description: Seconds to wait for GitHub Actions check runs to appear on the mirrored commit (1-600)
-        default: "120"
-      timeout_seconds:
-        type: number
-        description: Maximum total seconds to wait for GitHub Actions check runs to complete (1-900)
-        default: "840"
-      if_no_checks:
-        type: choice
-        description: Outcome when no matching GitHub Actions check runs appear before startup_timeout_seconds
-        options: [fail, pass]
-        default: fail
-      severity:
-        type: choice
-        description: Fail the Gitslice check on GitHub Actions failure (error) or pass with an advisory warning (warn)
-        options: [error, warn]
-        default: error
-    secrets: [GITHUB_TOKEN]
-    network: [api.github.com]
-    timeout: 15m
-    action:
-      bash:
-        runtime: base
-        size: lite
-        checkout: none
-        script: ops/github-actions-ci.sh
-
   # Live GitHub Actions CI bridge smoke automation: waits for the lightweight
   # .github/workflows/gitslice-draft-ci.yml job (gitslice-draft-smoke) on every
   # mirrored draft changeset and reports gitslice/github-ci-smoke.
@@ -416,7 +294,7 @@ automations:
       GITHUB_TOKEN: GITSLICE_MIRROR
     network: [api.github.com]
     action:
-      uses: /gitslice/gitslice/github-actions-ci@v0.4.35
+      uses: /gitslice/gitslice/templates/github-actions-ci
       with:
         check_name: github-ci-smoke
         checks: gitslice-draft-smoke

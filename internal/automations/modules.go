@@ -13,8 +13,8 @@ import (
 var moduleImport = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}/[^"']+)["']`)
 
 // LoadModules reads a worker script and every relative ES module it imports,
-// confined inside dotGitslice, enforcing module count and total byte limits.
-func LoadModules(ctx context.Context, tree TreeReader, rootTreeID, dotGitslice, entry string, maxModules, maxBytes int) (map[string]string, error) {
+// confined inside scriptDir, enforcing module count and total byte limits.
+func LoadModules(ctx context.Context, tree TreeReader, rootTreeID, scriptDir, entry string, maxModules, maxBytes int) (map[string]string, error) {
 	modules := map[string]string{}
 	total := 0
 	queue := []string{entry}
@@ -27,9 +27,9 @@ func LoadModules(ctx context.Context, tree TreeReader, rootTreeID, dotGitslice, 
 		if len(modules) >= maxModules {
 			return nil, fmt.Errorf("the script imports more than %d modules", maxModules)
 		}
-		data, err := tree.ReadFile(ctx, rootTreeID, dotGitslice+"/"+rel)
+		data, err := tree.ReadFile(ctx, rootTreeID, scriptDir+"/"+rel)
 		if errors.Is(err, ErrNotFound) {
-			return nil, fmt.Errorf("script module %s/%s does not exist", dotGitslice, rel)
+			return nil, fmt.Errorf("script module %s/%s does not exist", scriptDir, rel)
 		}
 		if err != nil {
 			return nil, err
@@ -45,7 +45,7 @@ func LoadModules(ctx context.Context, tree TreeReader, rootTreeID, dotGitslice, 
 		for _, m := range moduleImport.FindAllStringSubmatch(StripJSComments(string(data)), -1) {
 			target := path.Clean(path.Join(path.Dir(rel), m[1]))
 			if target == ".." || strings.HasPrefix(target, "../") {
-				return nil, fmt.Errorf("%s imports %s, outside the .gitslice folder", rel, m[1])
+				return nil, fmt.Errorf("%s imports %s, outside %s", rel, m[1], scriptDir)
 			}
 			if path.Ext(target) == "" {
 				target += ".js"

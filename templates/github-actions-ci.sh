@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reusable GitHub Actions CI bridge script for the /gitslice/gitslice/github-actions-ci
-# automation template (on: [call]).
+# Reusable GitHub Actions CI bridge script for the /gitslice/gitslice/templates/github-actions-ci
+# standalone automation template.
 #
 # Triggered on `changeset.mirrored` (after Gitslice mirrors a draft changeset to
 # refs/heads/<prefix><short-id> on GitHub), this script creates a Gitslice check

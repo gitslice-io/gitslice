@@ -25,31 +25,28 @@ func TestReusableTemplateCrossAccountTagAndCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// stdorg publishes a public reusable template under /stdorg/cf and tags it v1.0.0.
+	// stdorg publishes a public standalone reusable template under /stdorg/cf and tags it v1.0.0.
 	stdHome := &corev1.SliceRef{Account: "stdorg", Slice: "home"}
-	commitSliceFile(t, alice, h, mem, stdHome, "/stdorg/cf/.gitslice/deploy.sh", "#!/usr/bin/env bash\necho deploying $INPUT_DIR $INPUT_ENV\n")
-	commitSliceFile(t, alice, h, mem, stdHome, "/stdorg/cf/.gitslice/automations.yaml", `version: 1
-automations:
-  deploy-worker:
-    description: Deploy a Cloudflare Worker
-    on: [call]
-    inputs:
-      dir:
-        type: string
-        default: "."
-      env:
-        type: choice
-        options: [staging, prod]
-        required: true
-    secrets: [CLOUDFLARE_API_TOKEN]
-    network: [api.cloudflare.com]
-    timeout: 10m
-    action:
-      bash:
-        runtime: node
-        size: lite
-        checkout: folder
-        script: deploy.sh
+	commitSliceFile(t, alice, h, mem, stdHome, "/stdorg/cf/deploy.sh", "#!/usr/bin/env bash\necho deploying $INPUT_DIR $INPUT_ENV\n")
+	commitSliceFile(t, alice, h, mem, stdHome, "/stdorg/cf/deploy-worker.yaml", `version: 1
+description: Deploy a Cloudflare Worker
+inputs:
+  dir:
+    type: string
+    default: "."
+  env:
+    type: choice
+    options: [staging, prod]
+    required: true
+secrets: [CLOUDFLARE_API_TOKEN]
+network: [api.cloudflare.com]
+timeout: 10m
+action:
+  bash:
+    runtime: node
+    size: lite
+    checkout: folder
+    script: deploy.sh
 `)
 	stdSliceRef := &corev1.SliceRef{Account: "stdorg", Slice: "cf"}
 	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
@@ -179,19 +176,16 @@ func TestMultiStepPipelineOutputsConditionalsAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := &corev1.SliceRef{Account: "pipeorg", Slice: "home"}
-	commitSliceFile(t, alice, h, mem, home, "/pipeorg/lib/.gitslice/automations.yaml", `version: 1
-automations:
-  build-step:
-    on: [call]
-    inputs:
-      target:
-        type: string
-        required: true
-    action:
-      bash:
-        runtime: base
-        checkout: none
-        run: echo build $INPUT_TARGET
+	commitSliceFile(t, alice, h, mem, home, "/pipeorg/lib/build-step.yaml", `version: 1
+inputs:
+  target:
+    type: string
+    required: true
+action:
+  bash:
+    runtime: base
+    checkout: none
+    run: echo build $INPUT_TARGET
 `)
 	commitSliceFile(t, alice, h, mem, home, "/pipeorg/svc/.gitslice/automations.yaml", `version: 1
 automations:

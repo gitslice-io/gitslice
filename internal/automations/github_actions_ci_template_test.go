@@ -16,24 +16,24 @@ import (
 )
 
 func TestRepositoryGitHubActionsCITemplateBinding(t *testing.T) {
-	data, err := os.ReadFile("../../.gitslice/automations.yaml")
+	data, err := os.ReadFile("../../templates/github-actions-ci.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := os.ReadFile("../../.gitslice/ops/github-actions-ci.sh")
+	scriptBytes, err := os.ReadFile("../../templates/github-actions-ci.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(scriptBytes) == 0 {
-		t.Fatal("ops/github-actions-ci.sh is empty")
+		t.Fatal("templates/github-actions-ci.sh is empty")
 	}
 
 	tree := validateTestTree{
 		"tree-main": {
-			"/gitslice/gitslice/.gitslice/automations.yaml": string(data),
+			"/gitslice/gitslice/templates/github-actions-ci.yaml": string(data),
 		},
 	}
-	ref, err := ParseUsesRef("/gitslice/gitslice/github-actions-ci")
+	ref, err := ParseUsesRef("/gitslice/gitslice/templates/github-actions-ci")
 	if err != nil {
 		t.Fatalf("ParseUsesRef: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestRepositoryGitHubActionsCITemplateBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveTemplate: %v", err)
 	}
-	if loaded.Automation.Action.Kind != ActionBash || loaded.Automation.Action.Bash == nil || loaded.Automation.Action.Bash.Script != "ops/github-actions-ci.sh" {
+	if loaded.Automation.Action.Kind != ActionBash || loaded.Automation.Action.Bash == nil || loaded.Automation.Action.Bash.Script != "github-actions-ci.sh" {
 		t.Fatalf("unexpected template action: %+v", loaded.Automation.Action)
 	}
 
@@ -53,7 +53,7 @@ func TestRepositoryGitHubActionsCITemplateBinding(t *testing.T) {
 		SecretBindings: map[string]string{"GITHUB_TOKEN": "GITHUB_MIRROR_TOKEN"},
 		Action: Action{
 			Kind: ActionUses,
-			Uses: &UsesAction{Ref: "/gitslice/gitslice/github-actions-ci"},
+			Uses: &UsesAction{Ref: "/gitslice/gitslice/templates/github-actions-ci"},
 		},
 	}
 	bound, err := BindTemplate(caller, "gitslice", loaded, nil, nil)
@@ -79,7 +79,7 @@ func TestRepositoryGitHubActionsCITemplateBinding(t *testing.T) {
 		Action: Action{
 			Kind: ActionUses,
 			Uses: &UsesAction{
-				Ref: "/gitslice/gitslice/github-actions-ci@v0.5.0",
+				Ref: "/gitslice/gitslice/templates/github-actions-ci@v0.5.0",
 				With: map[string]string{
 					"check_name":   "gh-actions",
 					"checks":       "test,lint",
@@ -116,7 +116,7 @@ func TestRepositoryGitHubActionsCITemplateBinding(t *testing.T) {
 	// Invalid check_name and repo format must be rejected.
 	badCheck := crossCaller
 	badCheck.Action.Uses = &UsesAction{
-		Ref:  "/gitslice/gitslice/github-actions-ci@v0.5.0",
+		Ref:  "/gitslice/gitslice/templates/github-actions-ci@v0.5.0",
 		With: map[string]string{"check_name": "../bad"},
 	}
 	if _, err := BindTemplate(badCheck, "acme", loaded, nil, nil); err == nil {
@@ -125,7 +125,7 @@ func TestRepositoryGitHubActionsCITemplateBinding(t *testing.T) {
 
 	badRepo := crossCaller
 	badRepo.Action.Uses = &UsesAction{
-		Ref:  "/gitslice/gitslice/github-actions-ci@v0.5.0",
+		Ref:  "/gitslice/gitslice/templates/github-actions-ci@v0.5.0",
 		With: map[string]string{"repo": "not-a-repo"},
 	}
 	if _, err := BindTemplate(badRepo, "acme", loaded, nil, nil); err == nil {
@@ -143,7 +143,7 @@ func TestGitHubActionsCIScriptEndToEnd(t *testing.T) {
 		}
 	}
 
-	scriptPath, err := filepath.Abs("../../.gitslice/ops/github-actions-ci.sh")
+	scriptPath, err := filepath.Abs("../../templates/github-actions-ci.sh")
 	if err != nil {
 		t.Fatal(err)
 	}

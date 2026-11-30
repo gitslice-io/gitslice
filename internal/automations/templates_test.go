@@ -32,43 +32,50 @@ func TestParseUsesRef(t *testing.T) {
 		t.Fatalf("got %+v", liveRef)
 	}
 
-	for _, bad := range []string{"", "acme/foo", "/acme", "/acme/foo@", "/acme/../foo/bar", "/acme/foo@sha256:nothex"} {
+	for _, bad := range []string{
+		"",
+		"acme/foo",
+		"/acme",
+		"/acme/foo@",
+		"/acme/../foo/bar",
+		"/acme/foo@sha256:nothex",
+		"/acme/.gitslice/deploy",
+		"/acme/app/.gitslice/deploy",
+		"/acme/templates/deploy.yaml",
+	} {
 		if _, err := ParseUsesRef(bad); err == nil {
 			t.Fatalf("expected ParseUsesRef(%q) to fail", bad)
 		}
 	}
 }
 
-func TestParseCallTemplateUsesAndSteps(t *testing.T) {
-	// 1. Valid on:[call] template with inputs
+func TestParseStandaloneTemplateUsesAndSteps(t *testing.T) {
+	// 1. Valid standalone template YAML file with inputs
 	tmplYAML := []byte(`version: 1
-automations:
-  deploy-worker:
-    description: Deploy a Cloudflare Worker
-    on: [call]
-    inputs:
-      dir:
-        type: string
-        default: "."
-      env:
-        type: choice
-        options: [staging, prod]
-        required: true
-    secrets: [CLOUDFLARE_API_TOKEN]
-    network: [api.cloudflare.com]
-    timeout: 10m
-    action:
-      bash:
-        runtime: node
-        checkout: folder
-        script: deploy.sh
+description: Deploy a Cloudflare Worker
+inputs:
+  dir:
+    type: string
+    default: "."
+  env:
+    type: choice
+    options: [staging, prod]
+    required: true
+secrets: [CLOUDFLARE_API_TOKEN]
+network: [api.cloudflare.com]
+timeout: 10m
+action:
+  bash:
+    runtime: node
+    checkout: folder
+    script: deploy.sh
 `)
-	file, err := Parse(tmplYAML)
+	tmpl, err := ParseTemplate(tmplYAML)
 	if err != nil {
-		t.Fatalf("Parse template: %v", err)
+		t.Fatalf("ParseTemplate: %v", err)
 	}
-	if len(file.Automations["deploy-worker"].Inputs) != 2 {
-		t.Fatalf("template inputs = %+v", file.Automations["deploy-worker"].Inputs)
+	if len(tmpl.Inputs) != 2 || tmpl.Action.Kind != ActionBash || tmpl.Action.Bash.Script != "deploy.sh" {
+		t.Fatalf("parsed template = %+v", tmpl)
 	}
 
 	// 2. Caller with secret map bindings + action.uses + action.steps
@@ -120,18 +127,44 @@ automations:
 		t.Fatalf("caller release = %+v", rel)
 	}
 
-	// 3. Reject nested uses inside on:[call]
+	// 3. Reject on: [call] in .gitslice/automations.yaml (templates live outside .gitslice/)
 	if _, err := Parse([]byte(`version: 1
 automations:
-  nested:
+  legacy:
     on: [call]
     action:
-      uses: /acme/other/op
+      bash:
+        run: echo hi
 `)); err == nil {
-		t.Fatal("expected nested uses in on:[call] to fail")
+		t.Fatal("expected on: [call] in automations.yaml to fail")
 	}
 
-	// 4. Reject step escalating secret not in parent
+	// 4. Reject trigger-only fields (on:, paths:, checks:, uses:, steps:) in standalone templates
+	for name, badTmpl := range map[string]string{
+		"on field": `version: 1
+on: [push]
+action:
+  bash:
+    run: echo hi
+`,
+		"nested uses": `version: 1
+action:
+  uses: /acme/other/op
+`,
+		"nested steps": `version: 1
+action:
+  steps:
+    - id: s1
+      bash:
+        run: echo hi
+`,
+	} {
+		if _, err := ParseTemplate([]byte(badTmpl)); err == nil {
+			t.Fatalf("expected ParseTemplate(%s) to fail", name)
+		}
+	}
+
+	// 5. Reject step escalating secret not in parent
 	if _, err := Parse([]byte(`version: 1
 automations:
   bad:
@@ -150,7 +183,6 @@ automations:
 
 func TestBindTemplateCapabilityCeilingsAndInputs(t *testing.T) {
 	tmpl := Automation{
-		On:      []string{EventCall},
 		Secrets: []string{"CF_TOKEN"},
 		Network: []string{"api.cloudflare.com"},
 		Egress:  EgressHTTPGate,

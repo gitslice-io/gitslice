@@ -223,14 +223,14 @@ func (s *AutomationRunService) startResponse(ctx context.Context, run *storage.A
 		Inputs:         spec.Inputs,
 		TimeoutMs:      spec.Automation.Timeout.Milliseconds(),
 	}
-	dotGitslice := run.Folder + "/.gitslice"
+	scriptDir := run.Folder + "/.gitslice"
 	if spec.TemplateFolder != "" {
-		dotGitslice = spec.TemplateFolder + "/.gitslice"
+		scriptDir = spec.TemplateFolder
 	}
 	hash := sha256.New()
 	fmt.Fprintf(hash, "account\x00%s\x00folder\x00%s\x00action\x00%s\x00", run.Account, run.Folder, kind)
 	if kind == automations.ActionWorker {
-		modules, err := loadTriggerModules(ctx, s.Tree, scriptTree, dotGitslice, spec.Automation.Action.Worker)
+		modules, err := loadTriggerModules(ctx, s.Tree, scriptTree, scriptDir, spec.Automation.Action.Worker)
 		if err != nil {
 			return nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
@@ -255,9 +255,9 @@ func (s *AutomationRunService) startResponse(ctx context.Context, run *storage.A
 	}
 	scriptBody := bash.Run
 	if bash.Script != "" {
-		rawScript, err := s.Tree.ReadFile(ctx, scriptTree, dotGitslice+"/"+bash.Script)
+		rawScript, err := s.Tree.ReadFile(ctx, scriptTree, scriptDir+"/"+bash.Script)
 		if errors.Is(err, automations.ErrNotFound) {
-			return nil, status.Errorf(codes.FailedPrecondition, "bash script %s/%s not found", dotGitslice, bash.Script)
+			return nil, status.Errorf(codes.FailedPrecondition, "bash script %s/%s not found", scriptDir, bash.Script)
 		}
 		if err != nil {
 			return nil, status.Error(codes.FailedPrecondition, err.Error())

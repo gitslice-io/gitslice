@@ -141,7 +141,6 @@ function TriggerCard({
               ? [trigger.bash?.runtime || "base", trigger.egress || "offline", trigger.bash?.script].filter(Boolean).join(" · ")
               : trigger.worker;
   const manual = (trigger.on ?? []).includes("manual");
-  const reusable = (trigger.on ?? []).includes("call");
   const runs = runsQuery.data ?? [];
 
   function handleRunClick() {
@@ -159,11 +158,6 @@ function TriggerCard({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <p className="break-all font-mono text-sm font-semibold text-zinc-950 dark:text-zinc-50">{trigger.id}</p>
-            {reusable ? (
-              <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-px text-[11px] font-semibold text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
-                Reusable
-              </span>
-            ) : null}
             <InheritanceBadge currentFolder={folder} sourceFolder={trigger.folder ?? ""} />
           </div>
           {trigger.description ? (

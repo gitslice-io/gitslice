@@ -5,7 +5,7 @@ export const fieldRows: Array<[string, string]> = [
   ],
   [
     "on",
-    "Events that start the automation: push, tag.created, changeset.created, changeset.updated, changeset.approved, changeset.submitted, changeset.abandoned, check_run.completed, manual, or call (reusable template invoked via action.uses).",
+    "Events that start the automation: push, tag.created, changeset.created, changeset.updated, changeset.approved, changeset.submitted, changeset.abandoned, changeset.mirrored, check_run.completed, or manual.",
   ],
   [
     "paths",
@@ -62,7 +62,7 @@ export const fieldRows: Array<[string, string]> = [
   ],
   [
     "action",
-    "http (url, headers, sign), worker (.js/.mjs module under .gitslice/), bash (Cloudflare Container shell run/script), check (checks from checks.yaml), uses (call an on:[call] reusable template), or steps (sequential multi-step pipeline).",
+    "http (url, headers, sign), worker (.js/.mjs module under .gitslice/), bash (Cloudflare Container shell run/script), check (checks from checks.yaml), uses (call a standalone reusable template YAML file outside .gitslice/), or steps (sequential multi-step pipeline).",
   ],
 ];
 

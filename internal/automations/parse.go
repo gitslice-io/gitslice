@@ -20,7 +20,6 @@ const (
 	EventChangesetMirrored  = automationspec.EventChangesetMirrored
 	EventCheckRunCompleted  = automationspec.EventCheckRunCompleted
 	EventManual             = automationspec.EventManual
-	EventCall               = automationspec.EventCall
 )
 
 // Ensure automationspec event names stay identical to storage event names.
@@ -205,6 +204,12 @@ func ParsePartial(data []byte) (*File, []AutomationProblem, error) {
 // Parse parses and validates one automations.yaml strictly.
 func Parse(data []byte) (*File, error) {
 	return automationspec.Parse(data)
+}
+
+// ParseTemplate parses and validates a standalone reusable automation template
+// YAML file outside .gitslice/.
+func ParseTemplate(data []byte) (Automation, error) {
+	return automationspec.ParseTemplate(data)
 }
 
 // ParseUsesRef parses /<account>[/<dir>...]/<name>[@<tag>|@sha256:<hex>].

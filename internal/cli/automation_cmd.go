@@ -140,9 +140,10 @@ Before an automation lands, try it in one of two ways:
 	var inspectAccount string
 	inspectCmd := &cobra.Command{
 		Use:   "inspect <uses-ref>",
-		Short: "Inspect a reusable (on: [call]) automation template",
-		Long: "Resolve a reusable automation template reference (/<account>[/<dir>...]/<name>[@<tag>|@sha256:...])\n" +
-			"and show its inputs, secret slots, network requirements, resolved commit, and available immutable tags.",
+		Short: "Inspect a standalone reusable automation template",
+		Long: "Resolve a reusable automation template reference (/<account>[/<dir>...]/<name>[@<tag>|@sha256:...],\n" +
+			"backed by <folder>/<name>.yaml outside .gitslice/) and show its inputs, secret slots, network\n" +
+			"requirements, resolved commit, and available immutable tags.",
 		Args: exactArgs(1, "gs automation inspect <uses-ref> [--account <caller-account>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return r.runAutomationInspect(cmd.Context(), *opts, args[0], inspectAccount)

@@ -52,7 +52,7 @@ const entries: ChangelogEntry[] = [
     category: "Automations",
     title: "Reusable automation templates & multi-step pipelines",
     summary:
-      "Publish versioned on:[call] automation templates from any folder and chain sequential steps with typed outputs.",
+      "Publish versioned standalone automation templates from any folder and chain sequential steps with typed outputs.",
     items: [
       "action.uses calls reusable templates across folders or public slices (pinned by slice tag or commit SHA) with caller-bounded secret, reveal, egress, network, and timeout ceilings.",
       "action.steps runs up to 20 sequential steps with if: success|failure|always and ${{ steps.<id>.outputs.<key> }} interpolation.",

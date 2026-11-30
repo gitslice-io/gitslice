@@ -20,7 +20,7 @@ import (
 )
 
 // Events a trigger can listen for: the recorded events (internal/events) and
-// manual/call runs.
+// manual runs.
 const (
 	EventPush               = "push"
 	EventTagCreated         = "tag.created"
@@ -32,13 +32,12 @@ const (
 	EventChangesetMirrored  = "changeset.mirrored"
 	EventCheckRunCompleted  = "check_run.completed"
 	EventManual             = "manual"
-	EventCall               = "call"
 )
 
 var eventNames = map[string]bool{
 	EventPush: true, EventTagCreated: true, EventChangesetCreated: true, EventChangesetUpdated: true,
 	EventChangesetApproved: true, EventChangesetSubmitted: true, EventChangesetAbandoned: true,
-	EventChangesetMirrored: true, EventCheckRunCompleted: true, EventManual: true, EventCall: true,
+	EventChangesetMirrored: true, EventCheckRunCompleted: true, EventManual: true,
 }
 
 // Kinds of change to a file.
@@ -72,7 +71,7 @@ const (
 	// ActionBash runs a bash command or script inside an ephemeral Cloudflare
 	// Container.
 	ActionBash = "bash"
-	// ActionUses invokes a reusable (on: [call]) automation template.
+	// ActionUses invokes a standalone reusable automation template YAML file.
 	ActionUses = "uses"
 	// ActionSteps runs a sequential multi-step pipeline of actions/templates.
 	ActionSteps = "steps"
@@ -144,13 +143,14 @@ type Automation struct {
 type Action struct {
 	Kind string      `json:"kind"`
 	HTTP *HTTPAction `json:"http,omitempty"`
-	// Worker is the script's path relative to the .gitslice folder.
+	// Worker is the script's path relative to the automation's script directory
+	// (.gitslice/ for automations.yaml entries, or the template's folder).
 	Worker string `json:"worker,omitempty"`
 	// Check names checks of the folder's checks.yaml.
 	Check []string `json:"check,omitempty"`
 	// Bash runs a bash command or script in a Cloudflare Container.
 	Bash *BashAction `json:"bash,omitempty"`
-	// Uses calls a reusable on:[call] automation template.
+	// Uses calls a standalone reusable automation template.
 	Uses *UsesAction `json:"uses,omitempty"`
 	// Steps executes a sequential multi-step pipeline.
 	Steps []StepSpec `json:"steps,omitempty"`
@@ -496,8 +496,8 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 	if err != nil {
 		return t, err
 	}
-	if len(inputs) > 0 && !contains(t.On, EventManual) && !contains(t.On, EventCall) {
-		return t, fmt.Errorf("inputs require manual or call in on")
+	if len(inputs) > 0 && !contains(t.On, EventManual) {
+		return t, fmt.Errorf("inputs require manual in on")
 	}
 	t.Inputs = inputs
 	manual, err := parseManualPolicy(raw.Manual, t.On)
@@ -619,9 +619,6 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 		t.Egress = egress
 		t.Action = Action{Kind: ActionBash, Bash: bash}
 	case strings.TrimSpace(raw.Action.Uses) != "":
-		if contains(t.On, EventCall) {
-			return t, fmt.Errorf("reusable (on: [call]) templates cannot use action.uses (no nested templates)")
-		}
 		uses, err := parseUsesAction(raw.Action.Uses, raw.Action.With)
 		if err != nil {
 			return t, err
@@ -631,9 +628,6 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 		}
 		t.Action = Action{Kind: ActionUses, Uses: uses}
 	case raw.Action.Steps != nil:
-		if contains(t.On, EventCall) {
-			return t, fmt.Errorf("reusable (on: [call]) templates cannot use action.steps")
-		}
 		steps, err := parseSteps(raw.Action.Steps, t)
 		if err != nil {
 			return t, err
@@ -728,16 +722,16 @@ func parseHTTP(raw rawHTTP, secrets []string) (*HTTPAction, error) {
 	return &HTTPAction{URL: url, Headers: headers, Sign: sign, WaitForCallback: raw.WaitForCallback}, nil
 }
 
-// cleanScriptPath checks a worker path: a .js or .mjs module inside the
-// .gitslice folder that holds the triggers file.
+// cleanScriptPath checks a worker path: a .js or .mjs module relative to the
+// automation's script directory (.gitslice/ or the template's folder).
 func cleanScriptPath(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if strings.HasPrefix(raw, "/") {
-		return "", fmt.Errorf("worker %q must be relative to the .gitslice folder", raw)
+		return "", fmt.Errorf("worker %q must be a relative path", raw)
 	}
 	cleaned := path.Clean(strings.TrimPrefix(raw, "./"))
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", fmt.Errorf("worker %q must stay inside the .gitslice folder", raw)
+		return "", fmt.Errorf("worker %q must stay inside its folder", raw)
 	}
 	if ext := path.Ext(cleaned); ext != ".js" && ext != ".mjs" {
 		return "", fmt.Errorf("worker %q must be a .js or .mjs module", raw)

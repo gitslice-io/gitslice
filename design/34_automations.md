@@ -16,8 +16,8 @@ runbooks, reusable templates, and multi-step pipelines:
   and folder-scoped secrets ([33_secrets.md](33_secrets.md)).
 - Six action types share one engine, run log, and security model: `http`,
   `worker` (Cloudflare Dynamic Workers), `bash` (Cloudflare Containers),
-  `check` (slice/account CI daemons), `uses` (reusable `on: [call]` templates),
-  and `steps` (multi-step pipelines).
+  `check` (slice/account CI daemons), `uses` (standalone reusable template
+  files outside `.gitslice/`), and `steps` (multi-step pipelines).
 - Standalone slice webhooks (`24_webhooks.md`) were removed in migration `0061`
   and replaced by `action.http`, while the shared event bus (`internal/events`)
   and outbound SSRF/HMAC layer (`internal/outbound`) live on underneath
@@ -412,29 +412,53 @@ deploy-server:
 
 ## Reusable Templates (`uses:`) & Multi-Step Pipelines (`steps:`)
 
-### Reusable Templates (`on: [call]` + `action.uses`)
+### Reusable Templates (Standalone `<name>.yaml` + `action.uses`)
 
-Any folder's `.gitslice/automations.yaml` can publish a reusable template with
-`on: [call]` (no separate registry; versioned via immutable slice tags or
-commit SHAs). Templates cannot recursively use `uses:` or `steps:`.
+Reusable automation templates live as standalone YAML files in any regular
+folder **outside** `.gitslice/` (for example,
+`/<account>/templates/<name>.yaml`, with optional relative `bash.script` or
+`worker` files beside them). Because standalone templates cannot attach to
+events or auto-fire on their own, they do not require `.gitslice/`
+owner/admin approval to author or iterate on; callers still bind them inside
+their own `.gitslice/automations.yaml` under caller-bounded security ceilings
+and version pins (immutable slice tags or commit SHAs, with no separate
+registry). Standalone templates use `version: 1` with `description`, `inputs`,
+`secrets`, `reveal`, `network`, `egress`, `timeout`, `retry`, and `action`
+(`http`, `worker`, or `bash`); event fields (`on:`, `paths:`, `manual:`,
+`checks:`, `concurrency:`) and nested `uses:` / `steps:` are rejected.
 
 ```yaml
+# /acme/platform/templates/deploy-cloudrun.yaml (standalone template, outside .gitslice/)
+version: 1
+description: Deploy a service to Google Cloud Run
+inputs:
+  service: { type: string, required: true }
+secrets: [GCP_SA_KEY]
+reveal: [GCP_SA_KEY]
+egress: direct
+action:
+  bash:
+    runtime: cloud
+    script: deploy-cloudrun.sh
+
+# /acme/services/billing/.gitslice/automations.yaml (caller)
 secrets:
   GCP_SA_KEY: BILLING_PROD_GCP_KEY   # template slot -> caller folder secret
 reveal: [BILLING_PROD_GCP_KEY]       # explicit caller opt-in
 egress: direct                       # explicit caller opt-in
 action:
-  uses: /acme/platform/deploy-cloudrun@v1.2.0
+  uses: /acme/platform/templates/deploy-cloudrun@v1.2.0
   with:
     service: billing-api
 ```
 
-- **Reference grammar (`internal/automations/templates.go:ParseUsesRef`):**
-  `/<account>[/<folder>...]/<name>[@<tag>|@sha256:<commit>]`. Same-account
-  unpinned refs resolve live from the caller's target tree; `@<tag>` resolves
-  via immutable slice tags covering the template folder; `@sha256:<commit>`
-  resolves directly from that commit's tree. Cross-account refs must be pinned
-  and target a public slice/commit.
+- **Reference grammar (`internal/automationspec/templates.go:ParseUsesRef`):**
+  `/<account>[/<folder>...]/<name>[@<tag>|@sha256:<commit>]`, resolving to
+  `/<account>[/<folder>...]/<name>.yaml` (any `.gitslice` path segment is
+  rejected). Same-account unpinned refs resolve live from the caller's target
+  tree; `@<tag>` resolves via immutable slice tags covering the template
+  folder; `@sha256:<commit>` resolves directly from that commit's tree.
+  Cross-account refs must be pinned and target a public slice/commit.
 - **Caller-bounded security (`BindTemplate`):**
   1. Every template secret slot must be bound by the caller; values are always
      loaded from the **caller's folder** (`run.Folder`), never the template's,
@@ -443,9 +467,10 @@ action:
   3. Cross-account callers must explicitly cover every template `network:` host
      (same-account callers inherit `network:` if omitted, or bound it if set).
   4. Caller `timeout:` caps template timeout (`min(caller, template)`).
-  5. Scripts (`bash.script`, `worker` modules) load from `(TemplateTreeID,
-     TemplateFolder)` while `bash.checkout` inspects the caller's folder and
-     commit. Runs record `template_id` and `template_commit_id`.
+  5. Scripts (`bash.script`, `worker` modules) load directly from
+     `(TemplateTreeID, TemplateFolder)` while `bash.checkout` inspects the
+     caller's folder and commit. Runs record `template_id` and
+     `template_commit_id`.
   6. Unbound template inputs inherit into the caller's effective `inputs:`
      schema (`EffectiveInputsForUses`).
 - **Discovery:** `AutomationService.InspectAutomationTemplate` (CLI:
@@ -460,7 +485,7 @@ action:
     - id: build
       bash: { runtime: go, checkout: folder, run: "gs-auto set-output image gcr.io/acme/app:v1" }
     - id: deploy
-      uses: /acme/platform/deploy-cloudrun@v1.2.0
+      uses: /acme/platform/templates/deploy-cloudrun@v1.2.0
       with: { service: app, image: "${{ steps.build.outputs.image }}" }
     - id: notify
       if: always

@@ -201,7 +201,7 @@ describe("FolderPolicyDrawer", () => {
     );
   });
 
-  it("renders Reusable badge for on:[call] templates and summarizes uses and steps actions", async () => {
+  it("summarizes uses and steps actions and renders Run buttons only for manual automations", async () => {
     const getFolderPolicy = vi.fn().mockResolvedValue({
       folder: "/acme/platform",
       account: "acme",
@@ -210,12 +210,12 @@ describe("FolderPolicyDrawer", () => {
       checks: [],
       automations: [
         {
-          id: "platform/deploy-cloudrun",
-          name: "deploy-cloudrun",
+          id: "platform/ci-lint",
+          name: "ci-lint",
           folder: "/acme/platform",
-          on: ["call"],
+          on: ["push"],
           action: "bash",
-          bash: { runtime: "cloud" }
+          bash: { runtime: "base" }
         },
         {
           id: "platform/deploy-api",
@@ -223,7 +223,7 @@ describe("FolderPolicyDrawer", () => {
           folder: "/acme/platform",
           on: ["manual"],
           action: "uses",
-          uses: { ref: "/acme/platform/deploy-cloudrun" }
+          uses: { ref: "/acme/platform/templates/deploy-cloudrun" }
         },
         {
           id: "platform/release",
@@ -233,7 +233,7 @@ describe("FolderPolicyDrawer", () => {
           action: "steps",
           steps: [
             { id: "build", action: "bash" },
-            { id: "deploy", action: "uses", uses: { ref: "/acme/platform/deploy-cloudrun" } }
+            { id: "deploy", action: "uses", uses: { ref: "/acme/platform/templates/deploy-cloudrun" } }
           ]
         }
       ],
@@ -253,11 +253,10 @@ describe("FolderPolicyDrawer", () => {
 
     renderWithQuery(<FolderPolicyDrawer api={api} folder="/acme/platform" onClose={() => {}} open />);
 
-    expect(await screen.findByText("platform/deploy-cloudrun")).toBeInTheDocument();
-    expect(screen.getByText("Reusable")).toBeInTheDocument();
-    expect(screen.getByText("/acme/platform/deploy-cloudrun")).toBeInTheDocument();
+    expect(await screen.findByText("platform/ci-lint")).toBeInTheDocument();
+    expect(screen.getByText("/acme/platform/templates/deploy-cloudrun")).toBeInTheDocument();
     expect(screen.getByText("2 steps")).toBeInTheDocument();
-    // Only the two manual automations get Run buttons (not the on:[call] template).
+    // Only the two manual automations get Run buttons (not the push automation).
     expect(screen.getAllByRole("button", { name: "Run" })).toHaveLength(2);
   });
 });

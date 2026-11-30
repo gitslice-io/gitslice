@@ -8,15 +8,18 @@ import (
 	"time"
 
 	gspaths "gitslice.io/gitslice/internal/paths"
+	"gopkg.in/yaml.v3"
 )
 
 // UsesRef is a parsed action.uses reference:
 // /<account>[/<dir>...]/<name>[@<tag>|@sha256:<hex>]
+// pointing to the standalone template file /<account>[/<dir>...]/<name>.yaml
+// outside .gitslice/.
 type UsesRef struct {
 	Raw     string
 	Account string
-	Folder  string // canonical folder holding .gitslice/automations.yaml
-	Name    string // local automation name in that file
+	Folder  string // canonical folder holding <name>.yaml
+	Name    string // template file base name (without .yaml)
 	ID      string // "<rel>/<name>" relative to account root (or "<name>" at root)
 	Pin     string // "", tag name, or "sha256:<hex>"
 	PinKind string // "", "tag", or "commit"
@@ -69,10 +72,18 @@ func ParseUsesRef(raw string) (UsesRef, error) {
 	if len(segs) < 2 {
 		return UsesRef{}, fmt.Errorf("uses %q: expected /<account>[/<folder>]/<name>", raw)
 	}
+	for _, seg := range segs {
+		if seg == ".gitslice" {
+			return UsesRef{}, fmt.Errorf("uses %q: automation templates must live outside .gitslice/", raw)
+		}
+	}
 	account := segs[0]
 	name := segs[len(segs)-1]
 	if !localNamePattern.MatchString(name) {
-		return UsesRef{}, fmt.Errorf("uses %q: invalid automation name %q", raw, name)
+		if strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml") {
+			return UsesRef{}, fmt.Errorf("uses %q: invalid template name %q (omit the .yaml extension)", raw, name)
+		}
+		return UsesRef{}, fmt.Errorf("uses %q: invalid template name %q", raw, name)
 	}
 	folder := "/" + strings.Join(segs[:len(segs)-1], "/")
 	id := name
@@ -410,4 +421,163 @@ func CloneStringMap(in map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+type rawTemplate struct {
+	Version     *int                    `yaml:"version"`
+	Description string                  `yaml:"description"`
+	Inputs      map[string]rawInputSpec `yaml:"inputs"`
+	Secrets     []string                `yaml:"secrets"`
+	Reveal      []string                `yaml:"reveal"`
+	Network     []string                `yaml:"network"`
+	Egress      string                  `yaml:"egress"`
+	Timeout     string                  `yaml:"timeout"`
+	Retry       *int                    `yaml:"retry"`
+	Action      *rawTemplateAction      `yaml:"action"`
+}
+
+type rawTemplateAction struct {
+	HTTP   *rawHTTP       `yaml:"http"`
+	Worker string         `yaml:"worker"`
+	Bash   *rawBashAction `yaml:"bash"`
+}
+
+// ParseTemplate parses and validates a standalone reusable automation template
+// YAML file (e.g. /<account>/templates/<name>.yaml). Standalone templates live
+// outside .gitslice/ and can only be invoked via action.uses; event triggers,
+// paths, manual policies, checks, concurrency, and nested uses/steps are
+// rejected.
+func ParseTemplate(data []byte) (Automation, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return Automation{}, &ParseError{Message: fmt.Sprintf("parse automation template yaml: %v", err)}
+	}
+	if doc.Kind == 0 || (doc.Kind == yaml.DocumentNode && len(doc.Content) == 0) {
+		return Automation{}, &ParseError{Message: "automation template is empty"}
+	}
+	var raw rawTemplate
+	if err := decodeNodeStrict(&doc, &raw); err != nil {
+		return Automation{}, &ParseError{Message: fmt.Sprintf("parse automation template yaml: %v", err)}
+	}
+	if raw.Version == nil {
+		return Automation{}, &ParseError{Message: "version is required"}
+	}
+	if *raw.Version != 1 {
+		return Automation{}, &ParseError{Message: fmt.Sprintf("unsupported version %d", *raw.Version)}
+	}
+
+	var t Automation
+	t.Description = strings.TrimSpace(raw.Description)
+	if len(t.Description) > MaxDescriptionLen {
+		return Automation{}, &ParseError{Message: fmt.Sprintf("description is longer than %d bytes", MaxDescriptionLen)}
+	}
+	for _, name := range raw.Secrets {
+		if !secretNamePattern.MatchString(name) {
+			return Automation{}, &ParseError{Message: fmt.Sprintf("secret name %q must match ^[A-Z_][A-Z0-9_]*$", name)}
+		}
+		t.Secrets = appendUnique(t.Secrets, name)
+	}
+	inputs, err := parseInputs(raw.Inputs)
+	if err != nil {
+		return Automation{}, &ParseError{Message: err.Error()}
+	}
+	t.Inputs = inputs
+	for _, name := range raw.Reveal {
+		if name != RunTokenSecret && !contains(t.Secrets, name) {
+			return Automation{}, &ParseError{Message: fmt.Sprintf("reveal %s: list it in secrets first", name)}
+		}
+		t.Reveal = appendUnique(t.Reveal, name)
+	}
+	for _, host := range raw.Network {
+		host = strings.ToLower(strings.TrimSpace(host))
+		if !validNetworkHostPattern(host) {
+			return Automation{}, &ParseError{Message: fmt.Sprintf("network host %q must be a public host name such as api.example.com or *.example.com", host)}
+		}
+		t.Network = appendUnique(t.Network, host)
+	}
+	t.Egress = strings.TrimSpace(raw.Egress)
+
+	if raw.Action == nil {
+		return Automation{}, &ParseError{Message: "action is required"}
+	}
+	kinds := 0
+	for _, set := range []bool{
+		raw.Action.HTTP != nil,
+		raw.Action.Worker != "",
+		raw.Action.Bash != nil,
+	} {
+		if set {
+			kinds++
+		}
+	}
+	switch {
+	case kinds > 1:
+		return Automation{}, &ParseError{Message: "template action takes one of http, worker or bash"}
+	case raw.Action.HTTP != nil:
+		action, err := parseHTTP(*raw.Action.HTTP, t.Secrets)
+		if err != nil {
+			return Automation{}, &ParseError{Message: err.Error()}
+		}
+		t.Action = Action{Kind: ActionHTTP, HTTP: action}
+		if len(t.Network) > 0 || len(t.Reveal) > 0 || t.Egress != "" || raw.Retry != nil {
+			return Automation{}, &ParseError{Message: "network, reveal, egress and retry do not apply to http actions"}
+		}
+	case raw.Action.Worker != "":
+		if t.Egress != "" {
+			return Automation{}, &ParseError{Message: "egress applies to bash actions only"}
+		}
+		script, err := cleanScriptPath(raw.Action.Worker)
+		if err != nil {
+			return Automation{}, &ParseError{Message: err.Error()}
+		}
+		t.Action = Action{Kind: ActionWorker, Worker: script}
+	case raw.Action.Bash != nil:
+		bash, egress, err := parseBashAction(*raw.Action.Bash, t)
+		if err != nil {
+			return Automation{}, &ParseError{Message: err.Error()}
+		}
+		t.Egress = egress
+		t.Action = Action{Kind: ActionBash, Bash: bash}
+	default:
+		return Automation{}, &ParseError{Message: "template action needs http, worker or bash"}
+	}
+
+	if t.Action.Kind == ActionBash {
+		t.Timeout = DefaultBashTimeout
+		maxTimeout := MaxBashTimeout
+		if t.Action.Bash.HasRunsOn() {
+			maxTimeout = MaxRunnerBashTimeout
+		}
+		if raw.Timeout != "" {
+			timeout, err := parseDuration(raw.Timeout)
+			if err != nil {
+				return Automation{}, &ParseError{Message: fmt.Sprintf("timeout: %v", err)}
+			}
+			if timeout <= 0 || timeout > maxTimeout {
+				return Automation{}, &ParseError{Message: fmt.Sprintf("bash timeout must be between 1s and %s", maxTimeout)}
+			}
+			t.Timeout = timeout
+			t.TimeoutExplicit = true
+		}
+	} else {
+		t.Timeout = DefaultTimeout
+		if raw.Timeout != "" {
+			timeout, err := parseDuration(raw.Timeout)
+			if err != nil {
+				return Automation{}, &ParseError{Message: fmt.Sprintf("timeout: %v", err)}
+			}
+			if timeout <= 0 || timeout > MaxTimeout {
+				return Automation{}, &ParseError{Message: "timeout must be between 1s and 7d"}
+			}
+			t.Timeout = timeout
+			t.TimeoutExplicit = true
+		}
+	}
+	if raw.Retry != nil {
+		if *raw.Retry < 0 || *raw.Retry > MaxRetry {
+			return Automation{}, &ParseError{Message: fmt.Sprintf("retry must be between 0 and %d", MaxRetry)}
+		}
+		t.Retry = *raw.Retry
+	}
+	return t, nil
 }

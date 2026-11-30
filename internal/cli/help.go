@@ -198,7 +198,7 @@ folder-scoped secrets. Its action is:
   - bash:   bash command or script in an ephemeral Cloudflare Container
   - check:  runs checks from the folder's checks.yaml on the CI runner pool
             (mark them started_by: automation so they wait for the automation)
-  - uses:   calls a reusable template (on: [call]) with typed inputs & secret bindings
+  - uses:   calls a standalone reusable template (<folder>/<name>.yaml) with typed inputs & secret bindings
   - steps:  runs a sequential multi-step pipeline with step outputs & conditions
 
   version: 1
@@ -233,7 +233,7 @@ folder-scoped secrets. Its action is:
           sign: HOOK_TOKEN                   # X-Gitslice-Signature-256
 
   gs auto ls [folder]                        # automations applying at a folder
-  gs auto inspect <uses-ref>                 # inspect a reusable on:[call] template
+  gs auto inspect <uses-ref>                 # inspect a reusable automation template
   gs auto runs --changeset <id>              # runs of a changeset (or --automation, --account)
   gs auto show <run-id>                      # show a run (and child steps for pipelines)
   gs auto logs <run-id> [--follow]
@@ -242,8 +242,10 @@ folder-scoped secrets. Its action is:
   gs auto cancel <run-id>
 
 Reusable templates & pipelines
-  Any folder can define reusable templates with on: [call]. Callers invoke them
-  via action: { uses: /<account>[/<dir>...]/<name>[@<tag>|@sha256:...], with: {...} }
+  Any folder outside .gitslice/ can publish reusable templates as standalone YAML
+  files (<folder>/<name>.yaml, with relative script/worker files alongside them).
+  Callers invoke them via
+  action: { uses: /<account>[/<dir>...]/<name>[@<tag>|@sha256:...], with: {...} }
   or chain steps via action: { steps: [...] }. Same-account unpinned refs follow
   the caller's tree; cross-account refs must pin a public slice tag or commit SHA.
   Secrets always come from the caller's folder and can be remapped via

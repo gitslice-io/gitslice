@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reusable validation script for the /gitslice/gitslice/validate-config
-# automation template (on: [call]).
+# Reusable validation script for the /gitslice/gitslice/templates/validate-config
+# standalone automation template.
 #
 # Downloads a pinned (or latest) gs CLI release from gitslice.io/releases,
 # verifies its SHA-256 checksum against checksums.txt, and validates all

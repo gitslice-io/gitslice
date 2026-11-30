@@ -80,22 +80,27 @@ func TestReusableTemplatesAndPipelinesCLI(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	tmplDir := filepath.Join(ws, "acme", "payment", "templates")
+	if err := os.MkdirAll(tmplDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmplDir, "notify-template.yaml"), []byte(`version: 1
+description: Reusable webhook notifier
+inputs:
+  channel: { type: string, required: true }
+  env: { type: choice, options: [staging, prod], default: staging }
+action:
+  http:
+    url: https://hooks.example.com/notify/${{ inputs.channel }}?env=${{ inputs.env }}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "automations.yaml"), []byte(`version: 1
 automations:
-  notify-template:
-    description: Reusable webhook notifier
-    on: [call]
-    inputs:
-      channel: { type: string, required: true }
-      env: { type: choice, options: [staging, prod], default: staging }
-    action:
-      http:
-        url: https://hooks.example.com/notify/${{ inputs.channel }}?env=${{ inputs.env }}
-
   notify-ops:
     on: [manual]
     action:
-      uses: /acme/payment/notify-template
+      uses: /acme/payment/templates/notify-template
       with:
         channel: ops
 
@@ -104,7 +109,7 @@ automations:
     action:
       steps:
         - id: first
-          uses: /acme/payment/notify-template
+          uses: /acme/payment/templates/notify-template
           with:
             channel: build
         - id: second
@@ -119,17 +124,17 @@ automations:
 
 	// gs auto ls shows uses and steps summaries.
 	lsOut := runCLI(t, home, ws, "auto", "ls", "/acme/payment")
-	if !strings.Contains(lsOut, "uses /acme/payment/notify-template") {
+	if !strings.Contains(lsOut, "uses /acme/payment/templates/notify-template") {
 		t.Fatalf("auto ls missing uses summary:\n%s", lsOut)
 	}
 	if !strings.Contains(lsOut, "steps 2 steps") {
 		t.Fatalf("auto ls missing steps summary:\n%s", lsOut)
 	}
 
-	// gs auto inspect resolves the reusable on:[call] template and displays its inputs.
-	inspectOut := runCLI(t, home, ws, "auto", "inspect", "/acme/payment/notify-template")
+	// gs auto inspect resolves the standalone template YAML and displays its inputs.
+	inspectOut := runCLI(t, home, ws, "auto", "inspect", "/acme/payment/templates/notify-template")
 	for _, want := range []string{
-		"template: payment/notify-template",
+		"template: payment/templates/notify-template",
 		"description: Reusable webhook notifier",
 		"channel (string, required)",
 		"env (choice, optional, default=staging, options=staging|prod)",
@@ -146,7 +151,7 @@ automations:
 	}
 	usesRunID := strings.Fields(runOut)[2]
 	showUses := runCLI(t, home, ws, "auto", "show", usesRunID)
-	if !strings.Contains(showUses, "template: /acme/payment/notify-template") {
+	if !strings.Contains(showUses, "template: /acme/payment/templates/notify-template") {
 		t.Fatalf("auto show uses run missing template provenance:\n%s", showUses)
 	}
 

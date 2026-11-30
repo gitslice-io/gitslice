@@ -329,34 +329,23 @@ automations:
 	}
 }
 
-func TestResolveTemplateIsolatesBrokenSibling(t *testing.T) {
+func TestResolveTemplateStandaloneFiles(t *testing.T) {
 	ctx := context.Background()
 	tree := mapTree{
-		"/acme/shared/.gitslice/automations.yaml": `version: 1
-automations:
-  deploy-worker:
-    on: [call]
-    action:
-      bash:
-        run: echo deploy-worker
-  broken-template:
-    on: [call]
-    action:
-      bash:
-        run: echo broken
-        future_template_opt: true
-  broken-sibling:
-    on: [push]
-    action:
-      steps:
-        - id: s1
-          bash:
-            run: echo sibling
-            future_step_opt: true
+		"/acme/shared/deploy-worker.yaml": `version: 1
+action:
+  bash:
+    run: echo deploy-worker
+`,
+		"/acme/shared/broken-template.yaml": `version: 1
+action:
+  bash:
+    run: echo broken
+    future_template_opt: true
 `,
 	}
 
-	// Valid template loads cleanly despite broken siblings in the same file.
+	// Valid standalone template loads cleanly despite broken sibling files in the same folder.
 	goodRef, err := ParseUsesRef("/acme/shared/deploy-worker")
 	if err != nil {
 		t.Fatalf("ParseUsesRef: %v", err)
@@ -378,7 +367,7 @@ automations:
 		t.Fatalf("ResolveTemplate(broken-template) err = %v, want ErrInvalid mentioning future_template_opt", err)
 	}
 
-	// Missing template still returns ErrNotFound even when siblings have problems.
+	// Missing template returns ErrNotFound.
 	missingRef, err := ParseUsesRef("/acme/shared/missing")
 	if err != nil {
 		t.Fatalf("ParseUsesRef: %v", err)

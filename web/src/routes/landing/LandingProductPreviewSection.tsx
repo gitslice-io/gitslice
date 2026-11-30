@@ -14,7 +14,7 @@ const previewTabs: Array<{ id: PreviewId; label: string; subtitle: string }> = [
   {
     id: "automations",
     label: "Folder Policy & Pipelines",
-    subtitle: "Reusable on:[call] templates, sealed secrets, and step outputs"
+    subtitle: "Reusable templates, sealed secrets, and step outputs"
   },
   {
     id: "mirror",
@@ -217,9 +217,9 @@ export function LandingProductPreviewSection() {
                   <li className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-zinc-950 dark:text-zinc-50">
-                        platform/deploy-service@v1.0.0
+                        platform/templates/deploy-service@v1.0.0
                       </span>
-                      <span className="text-indigo-700 dark:text-indigo-300">on call</span>
+                      <span className="text-indigo-700 dark:text-indigo-300">template</span>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-600 dark:text-zinc-400">
                       Pinned immutable slice tag · caller-bounded ceilings enforced
