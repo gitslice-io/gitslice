@@ -231,6 +231,7 @@ func BindTemplate(caller Automation, callerAccount string, loaded *LoadedTemplat
 	resolved := tmpl
 	resolved.On = caller.On
 	resolved.Manual = caller.Manual
+	resolved.Checks = append([]string(nil), caller.Checks...)
 	resolved.Concurrency = caller.Concurrency
 	resolved.ConcurrencyGroup = caller.ConcurrencyGroup
 	resolved.Secrets = effectiveSecrets
