@@ -237,10 +237,12 @@ automations:
             size: standard-2
             checkout: folder
             cache:
-              - key: "go-${{ hashFiles('go.sum', 'go.mod') }}"
-                restore_keys: ["go-"]
-                paths: [/go/pkg/mod, /root/.cache/go-build]
+              - key: "go-v2-${{ hashFiles('go.sum', 'go.mod') }}"
+                restore_keys: ["go-v2-"]
+                paths: [.cache/go-mod, .cache/go-build]
             run: |
+              export GOMODCACHE="$PWD/.cache/go-mod" GOCACHE="$PWD/.cache/go-build"
+              mkdir -p "$GOMODCACHE" "$GOCACHE"
               CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/gitslice-server ./cmd/gitslice-server
               gs-auto artifact upload gitslice-server /tmp/gitslice-server
         - id: activate
