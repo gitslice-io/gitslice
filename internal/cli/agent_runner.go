@@ -280,8 +280,9 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 		"GITSLICE_FOLDER="+job.Folder,
 		"GITSLICE_EVENT="+job.EventKind,
 	)
-	if job.CommitID != "" {
-		env = append(env, "GITSLICE_COMMIT="+job.CommitID)
+	commitID := firstNonEmpty(job.CommitID, job.DefinitionCommitID)
+	if commitID != "" {
+		env = append(env, "GITSLICE_COMMIT="+commitID)
 	}
 	if job.DefinitionCommitID != "" {
 		env = append(env, "GITSLICE_DEFINITION_COMMIT="+job.DefinitionCommitID)
