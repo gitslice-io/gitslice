@@ -17,6 +17,7 @@ const (
 	EventChangesetApproved  = automationspec.EventChangesetApproved
 	EventChangesetSubmitted = automationspec.EventChangesetSubmitted
 	EventChangesetAbandoned = automationspec.EventChangesetAbandoned
+	EventChangesetMirrored  = automationspec.EventChangesetMirrored
 	EventCheckRunCompleted  = automationspec.EventCheckRunCompleted
 	EventManual             = automationspec.EventManual
 	EventCall               = automationspec.EventCall
@@ -31,6 +32,7 @@ func init() {
 		EventChangesetApproved != storage.EventChangesetApproved ||
 		EventChangesetSubmitted != storage.EventChangesetSubmitted ||
 		EventChangesetAbandoned != storage.EventChangesetAbandoned ||
+		EventChangesetMirrored != storage.EventChangesetMirrored ||
 		EventCheckRunCompleted != storage.EventCheckRunCompleted {
 		panic("automationspec event constants diverged from storage event constants")
 	}

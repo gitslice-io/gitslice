@@ -193,6 +193,15 @@ func (e *Engine) MayHaveAutomations(ctx context.Context) bool {
 	return has
 }
 
+type mirrorPayload struct {
+	GitSHA    string `json:"git_sha"`
+	Ref       string `json:"ref"`
+	RemoteURL string `json:"remote_url"`
+	Branch    string `json:"branch"`
+	Owner     string `json:"owner"`
+	Repo      string `json:"repo"`
+}
+
 // eventInfo is what an event is about, for choosing automations.
 type eventInfo struct {
 	account     string
@@ -202,6 +211,7 @@ type eventInfo struct {
 	changesetID string
 	patchsetID  string
 	commitID    string
+	mirror      *mirrorPayload
 }
 
 func (e *Engine) describe(ctx context.Context, event storage.Event, entities storage.EventEntities) (*eventInfo, error) {
@@ -246,6 +256,12 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 		}
 		info.account = slice.GetRef().GetAccount()
 		info.folders = slice.GetDefinition().GetIncludedPaths()
+	}
+	if event.Kind == storage.EventChangesetMirrored && event.Data != "" {
+		var m mirrorPayload
+		if err := json.Unmarshal([]byte(event.Data), &m); err == nil && (m.GitSHA != "" || m.Ref != "" || m.RemoteURL != "") {
+			info.mirror = &m
+		}
 	}
 	if info.ref == "" {
 		info.ref = DefaultRef
@@ -446,6 +462,11 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 	payload["sender"] = sender
 	if inputs != nil {
 		payload["inputs"] = inputs
+	}
+	if info.mirror != nil {
+		if _, exists := payload["mirror"]; !exists {
+			payload["mirror"] = info.mirror
+		}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

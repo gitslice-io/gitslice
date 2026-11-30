@@ -776,7 +776,7 @@ func onlyChangesetEvents(on []string) bool {
 	}
 	for _, ev := range on {
 		switch ev {
-		case EventChangesetCreated, EventChangesetUpdated, EventChangesetApproved, EventChangesetAbandoned:
+		case EventChangesetCreated, EventChangesetUpdated, EventChangesetApproved, EventChangesetAbandoned, EventChangesetMirrored:
 		default:
 			return false
 		}

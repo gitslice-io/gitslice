@@ -2,6 +2,7 @@ package gitmirror
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -157,5 +158,236 @@ func TestValidateChangesetRefPrefix(t *testing.T) {
 		if got, err := ValidateChangesetRefPrefix(bad); err == nil {
 			t.Errorf("ValidateChangesetRefPrefix(%q) = %q, want error", bad, got)
 		}
+	}
+}
+
+func TestRunnerChangesetMirrorPushEmitDeleteAndSkipWhenDisabled(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	sliceEnabled := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private")
+	sliceDisabled := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "billing"}, []string{"/acme/billing"}, "private")
+	mem.PutCommitWithFiles("sha256:base1", []storage.FileEntry{
+		{Path: "/acme/payment/a.go", ContentHash: "sha256:h1", Mode: 0o100644, Size: 5},
+		{Path: "/acme/billing/b.go", ContentHash: "sha256:h2", Mode: 0o100644, Size: 5},
+	}, []string{"/acme/payment/a.go", "/acme/billing/b.go"})
+
+	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:            sliceEnabled.Id,
+		URL:                "https://127.0.0.1/acme/payment.git",
+		Branch:             "main",
+		MirrorChangesets:   true,
+		ChangesetRefPrefix: "ci/cs-",
+		CreatedBy:          "user_alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:          sliceDisabled.Id,
+		URL:              "https://127.0.0.1/acme/billing.git",
+		Branch:           "main",
+		MirrorChangesets: false,
+		CreatedBy:        "user_alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Mark initial main mirror pushes completed so Drain focuses on changeset tasks.
+	_ = mem.GitMirrors.FinishGitMirror(ctx, sliceEnabled.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: now})
+	_ = mem.GitMirrors.FinishGitMirror(ctx, sliceDisabled.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: now})
+
+	// Create changesets on both slices.
+	csEnabled, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "payment"},
+		BaseCommitId:   "sha256:base1",
+		Title:          "Fix payment bug",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps1, err := mem.Changesets.AddPatchset(ctx, csEnabled.Id, "", &corev1.Patchset{
+		BaseCommitId: "sha256:base1",
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/payment/a.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/payment/a.go", BlobId: "blob1", ContentHash: "sha256:h1v2", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	csDisabled, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "billing"},
+		BaseCommitId:   "sha256:base1",
+		Title:          "Disabled mirror changeset",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	psDisabled, err := mem.Changesets.AddPatchset(ctx, csDisabled.Id, "", &corev1.Patchset{
+		BaseCommitId: "sha256:base1",
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/billing/b.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/billing/b.go", BlobId: "blob2", ContentHash: "sha256:h2v2", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var pushedSpecs []ChangesetSpec
+	var deletedRefs []string
+	var pushErr error
+	nudged := 0
+	r := &Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Events:              mem.Events,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Nudge:               func() { nudged++ },
+		Now:                 func() time.Time { return now },
+	}
+	r.SetChangesetPusher(ChangesetPusherFuncs{
+		Push: func(_ context.Context, account, slice string, target Target, spec ChangesetSpec) (*ChangesetPushResult, error) {
+			pushedSpecs = append(pushedSpecs, spec)
+			if pushErr != nil {
+				return nil, pushErr
+			}
+			return &ChangesetPushResult{GitSHA: "deadbeef1234567890", Ref: spec.Ref, Subdir: "acme/payment"}, nil
+		},
+		Delete: func(_ context.Context, account, slice string, target Target, ref string) error {
+			deletedRefs = append(deletedRefs, ref)
+			return nil
+		},
+	})
+
+	// Disabled slice does not enqueue anything.
+	r.FanOut(ctx, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: csDisabled.Id, PatchsetID: psDisabled.Id})
+	if tasks, _ := mem.GitMirrors.ListChangesetMirrors(ctx, sliceDisabled.Id); len(tasks) != 0 {
+		t.Fatalf("disabled mirror enqueued tasks: %+v", tasks)
+	}
+
+	// Enabled slice enqueues push on EventChangesetUpdated.
+	r.FanOut(ctx, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: csEnabled.Id, PatchsetID: ps1.Id})
+	tasks, err := mem.GitMirrors.ListChangesetMirrors(ctx, sliceEnabled.Id)
+	if err != nil || len(tasks) != 1 || tasks[0].Action != storage.GitMirrorChangesetActionPush {
+		t.Fatalf("tasks after updated = %+v, err=%v", tasks, err)
+	}
+
+	// Simulate transient push error -> backs off.
+	pushErr = errors.New("temporary remote failure")
+	r.Drain(ctx)
+	if len(pushedSpecs) != 1 {
+		t.Fatalf("pushedSpecs = %d, want 1", len(pushedSpecs))
+	}
+	tasks, _ = mem.GitMirrors.ListChangesetMirrors(ctx, sliceEnabled.Id)
+	if !tasks[0].Pending() || tasks[0].Failures != 1 || !strings.Contains(tasks[0].LastError, "temporary remote failure") {
+		t.Fatalf("task after failure = %+v", tasks[0])
+	}
+	// Drain before backoff does not retry.
+	r.Drain(ctx)
+	if len(pushedSpecs) != 1 {
+		t.Fatalf("retried before backoff: %d", len(pushedSpecs))
+	}
+
+	// Advance past backoff and succeed.
+	now = now.Add(2 * time.Minute)
+	pushErr = nil
+	r.Drain(ctx)
+	if len(pushedSpecs) != 2 {
+		t.Fatalf("pushedSpecs after retry = %d, want 2", len(pushedSpecs))
+	}
+	wantRef := "refs/heads/ci/cs-" + storage.ShortChangesetID(csEnabled.Id)
+	if pushedSpecs[1].Ref != wantRef || pushedSpecs[1].ResultTreeID != ps1.ResultTreeId || pushedSpecs[1].PatchsetNumber != 1 {
+		t.Fatalf("pushedSpecs[1] = %+v, want ref %s", pushedSpecs[1], wantRef)
+	}
+	tasks, _ = mem.GitMirrors.ListChangesetMirrors(ctx, sliceEnabled.Id)
+	if tasks[0].Pending() || tasks[0].LastGitSHA != "deadbeef1234567890" || tasks[0].LastPatchsetID != ps1.Id || tasks[0].Ref != wantRef {
+		t.Fatalf("task after success = %+v", tasks[0])
+	}
+	if nudged == 0 {
+		t.Fatal("expected Nudge after emitting changeset.mirrored")
+	}
+
+	// Verify changeset.mirrored event was appended to EventStore with JSON payload.
+	evts, err := mem.Events.ClaimEvents(ctx, 10, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evts) != 1 || evts[0].Kind != storage.EventChangesetMirrored {
+		t.Fatalf("events = %+v, want 1 changeset.mirrored event", evts)
+	}
+	ev := evts[0]
+	if ev.SliceID != sliceEnabled.Id || ev.ChangesetID != csEnabled.Id || ev.PatchsetID != ps1.Id || ev.CommitID != "sha256:base1" || ev.TargetRef != storage.DefaultTargetRef {
+		t.Fatalf("event fields = %+v", ev)
+	}
+	if len(ev.ChangedPaths) != 1 || ev.ChangedPaths[0] != "/acme/payment/a.go" {
+		t.Fatalf("event ChangedPaths = %+v", ev.ChangedPaths)
+	}
+	var data map[string]string
+	if err := json.Unmarshal([]byte(ev.Data), &data); err != nil {
+		t.Fatalf("unmarshal event.Data: %v (%q)", err, ev.Data)
+	}
+	if data["git_sha"] != "deadbeef1234567890" || data["ref"] != wantRef || data["remote_url"] != "https://127.0.0.1/acme/payment.git" ||
+		data["branch"] != "main" || data["owner"] != "acme" || data["repo"] != "payment" {
+		t.Fatalf("event.Data = %+v", data)
+	}
+
+	// Submit enqueues delete AND marks main mirror pending.
+	r.FanOut(ctx, storage.Event{
+		Kind:         storage.EventChangesetSubmitted,
+		ChangesetID:  csEnabled.Id,
+		PatchsetID:   ps1.Id,
+		TargetRef:    storage.DefaultTargetRef,
+		ChangedPaths: []string{"/acme/payment/a.go"},
+	})
+	if m, _ := mem.GitMirrors.GetGitMirror(ctx, sliceEnabled.Id); !m.Pending() {
+		t.Fatal("submit did not mark main mirror pending")
+	}
+	r.Drain(ctx)
+	if len(deletedRefs) != 1 || deletedRefs[0] != wantRef {
+		t.Fatalf("deletedRefs after submit = %+v, want [%s]", deletedRefs, wantRef)
+	}
+
+	// Abandon also enqueues delete; and a queued push for an already-abandoned
+	// changeset switches cleanly to delete.
+	csAbandon, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "payment"},
+		BaseCommitId:   "sha256:base1",
+		Title:          "Abandoned changeset",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	psAbandon, err := mem.Changesets.AddPatchset(ctx, csAbandon.Id, "", &corev1.Patchset{
+		BaseCommitId: "sha256:base1",
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/payment/a.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/payment/a.go", BlobId: "blob3", ContentHash: "sha256:h1v3", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Enqueue a push, then abandon before Drain runs -> must switch to delete!
+	r.FanOut(ctx, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: csAbandon.Id, PatchsetID: psAbandon.Id})
+	if err := mem.Changesets.Abandon(ctx, csAbandon.Id); err != nil {
+		t.Fatal(err)
+	}
+	r.Drain(ctx)
+	wantAbandonRef := "refs/heads/ci/cs-" + storage.ShortChangesetID(csAbandon.Id)
+	if len(pushedSpecs) != 2 {
+		t.Fatalf("should not push already-abandoned changeset, got %d pushes", len(pushedSpecs))
+	}
+	if len(deletedRefs) != 2 || deletedRefs[1] != wantAbandonRef {
+		t.Fatalf("deletedRefs after abandoned-during-queue = %+v, want second %s", deletedRefs, wantAbandonRef)
+	}
+
+	// Direct EventChangesetAbandoned also enqueues delete.
+	r.FanOut(ctx, storage.Event{Kind: storage.EventChangesetAbandoned, ChangesetID: csAbandon.Id})
+	r.Drain(ctx)
+	if len(deletedRefs) != 3 || deletedRefs[2] != wantAbandonRef {
+		t.Fatalf("deletedRefs after EventChangesetAbandoned = %+v", deletedRefs)
 	}
 }

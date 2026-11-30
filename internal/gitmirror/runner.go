@@ -2,12 +2,14 @@ package gitmirror
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,13 +62,65 @@ type PushResult struct {
 // PushFunc pushes a slice's projected history to target.
 type PushFunc func(ctx context.Context, account, slice string, target Target) (*PushResult, error)
 
+// ChangesetSpec describes a draft changeset patchset to push to a remote ref.
+type ChangesetSpec struct {
+	ChangesetID    string
+	PatchsetID     string
+	PatchsetNumber int64
+	Title          string
+	BaseCommitID   string
+	ResultTreeID   string
+	Ref            string
+	AuthorName     string
+	AuthorEmail    string
+}
+
+// ChangesetPushResult reports a pushed draft changeset commit.
+type ChangesetPushResult struct {
+	GitSHA string
+	Ref    string
+	Subdir string
+}
+
+// ChangesetPusher pushes and deletes draft changeset refs on a remote mirror.
+type ChangesetPusher interface {
+	PushChangeset(ctx context.Context, account, slice string, target Target, spec ChangesetSpec) (*ChangesetPushResult, error)
+	DeleteChangesetRef(ctx context.Context, account, slice string, target Target, ref string) error
+}
+
+// ChangesetPusherFuncs adapts callbacks to ChangesetPusher.
+type ChangesetPusherFuncs struct {
+	Push   func(ctx context.Context, account, slice string, target Target, spec ChangesetSpec) (*ChangesetPushResult, error)
+	Delete func(ctx context.Context, account, slice string, target Target, ref string) error
+}
+
+func (f ChangesetPusherFuncs) PushChangeset(ctx context.Context, account, slice string, target Target, spec ChangesetSpec) (*ChangesetPushResult, error) {
+	if f.Push == nil {
+		return nil, errors.New("changeset mirror pusher is not configured")
+	}
+	return f.Push(ctx, account, slice, target, spec)
+}
+
+func (f ChangesetPusherFuncs) DeleteChangesetRef(ctx context.Context, account, slice string, target Target, ref string) error {
+	if f.Delete == nil {
+		return errors.New("changeset mirror deleter is not configured")
+	}
+	return f.Delete(ctx, account, slice, target, ref)
+}
+
 // Runner queues and runs slice Git mirror pushes. The event dispatcher calls
 // FanOut for each recorded event and Drain on each drain.
 type Runner struct {
-	Mirrors storage.GitMirrorStore
-	Slices  storage.SliceStore
+	Mirrors    storage.GitMirrorStore
+	Slices     storage.SliceStore
+	Changesets storage.ChangesetStore
+	Events     storage.EventStore
+	Auth       storage.AuthStore
 	// Push pushes a slice to a target.
 	Push PushFunc
+	// ChangesetPusher pushes and deletes draft changeset refs when
+	// MirrorChangesets is enabled on a slice mirror.
+	ChangesetPusher ChangesetPusher
 	// Request asks for a push where it gets CPU (a request the server sends
 	// itself); nil pushes inside Drain.
 	Request func(account, slice string)
@@ -78,7 +132,8 @@ type Runner struct {
 	// Now replaces the clock (tests).
 	Now func() time.Time
 
-	// mu guards Push and Request, which the server may set via SetPusher.
+	// mu guards Push, Request, and ChangesetPusher, which the server may set
+	// via SetPusher / SetChangesetPusher.
 	mu sync.Mutex
 }
 
@@ -89,10 +144,23 @@ func (r *Runner) SetPusher(push PushFunc, request func(account, slice string)) {
 	r.Push, r.Request = push, request
 }
 
+// SetChangesetPusher sets ChangesetPusher while drains may be running.
+func (r *Runner) SetChangesetPusher(p ChangesetPusher) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ChangesetPusher = p
+}
+
 func (r *Runner) pusher() (PushFunc, func(account, slice string)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.Push, r.Request
+}
+
+func (r *Runner) changesetPusher() ChangesetPusher {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ChangesetPusher
 }
 
 func (r *Runner) now() time.Time {
@@ -110,15 +178,23 @@ func (r *Runner) Notify() {
 }
 
 // FanOut marks the mirrors an event gives something to push: a landing on
-// the default target that touches a mirrored slice's paths, or a new tag of
-// a mirrored slice.
+// the default target that touches a mirrored slice's paths, a new tag of a
+// mirrored slice, or draft changeset lifecycle events when MirrorChangesets is
+// enabled on the authoring slice's mirror.
 func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 	if r == nil || r.Mirrors == nil {
 		return
 	}
 	var marked []string
 	switch event.Kind {
+	case storage.EventChangesetCreated, storage.EventChangesetUpdated:
+		r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionPush)
+		return
+	case storage.EventChangesetAbandoned:
+		r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionDelete)
+		return
 	case storage.EventChangesetSubmitted:
+		r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionDelete)
 		if event.TargetRef != "" && event.TargetRef != storage.DefaultTargetRef {
 			return
 		}
@@ -170,27 +246,373 @@ func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 	}
 }
 
-// Drain claims the mirrors that are due and pushes them (or asks for it).
+func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event, action string) {
+	if event.ChangesetID == "" {
+		return
+	}
+	sliceID := event.SliceID
+	patchsetID := event.PatchsetID
+	if (sliceID == "" || (action == storage.GitMirrorChangesetActionPush && patchsetID == "")) && r.Changesets != nil {
+		cs, err := r.Changesets.Get(ctx, event.ChangesetID)
+		if err == nil && cs != nil {
+			if patchsetID == "" {
+				patchsetID = cs.GetCurrentPatchsetId()
+			}
+			if sliceID == "" && cs.GetAuthoringSlice() != nil && r.Slices != nil {
+				if slice, serr := r.Slices.Resolve(ctx, cs.GetAuthoringSlice()); serr == nil && slice != nil {
+					sliceID = slice.GetId()
+				}
+			}
+		}
+	}
+	if sliceID == "" {
+		return
+	}
+	mirror, err := r.Mirrors.GetGitMirror(ctx, sliceID)
+	if err != nil || !mirror.MirrorChangesets {
+		return
+	}
+	if err := r.Mirrors.EnqueueChangesetMirror(ctx, mirror.SliceID, event.ChangesetID, patchsetID, action); err != nil {
+		slog.WarnContext(ctx, "enqueue changeset git mirror", "event", event.ID, "slice", sliceID, "changeset", event.ChangesetID, "action", action, "error", err)
+	}
+}
+
+// Drain claims the mirrors and draft changeset mirror tasks that are due and
+// pushes or deletes them.
 func (r *Runner) Drain(ctx context.Context) {
 	if r == nil || r.Mirrors == nil {
 		return
 	}
 	push, request := r.pusher()
-	if push == nil {
-		return // the server is still starting
+	if push != nil {
+		due, err := r.Mirrors.ClaimDueGitMirrors(ctx, mirrorClaimBatch, mirrorLease)
+		if err != nil {
+			slog.WarnContext(ctx, "claim git mirrors", "error", err)
+		} else {
+			for _, mirror := range due {
+				if request != nil {
+					request(mirror.Account, mirror.Slice)
+					continue
+				}
+				_ = r.Run(ctx, mirror.Account, mirror.Slice)
+			}
+		}
 	}
-	due, err := r.Mirrors.ClaimDueGitMirrors(ctx, mirrorClaimBatch, mirrorLease)
-	if err != nil {
-		slog.WarnContext(ctx, "claim git mirrors", "error", err)
+	r.DrainChangesets(ctx)
+}
+
+// DrainChangesets claims due per-changeset mirror push/delete tasks and
+// executes them via ChangesetPusher.
+func (r *Runner) DrainChangesets(ctx context.Context) {
+	if r == nil || r.Mirrors == nil {
 		return
 	}
-	for _, mirror := range due {
-		if request != nil {
-			request(mirror.Account, mirror.Slice)
-			continue
-		}
-		_ = r.Run(ctx, mirror.Account, mirror.Slice)
+	cp := r.changesetPusher()
+	if cp == nil {
+		return
 	}
+	due, err := r.Mirrors.ClaimDueChangesetMirrors(ctx, mirrorClaimBatch, mirrorLease)
+	if err != nil {
+		slog.WarnContext(ctx, "claim changeset git mirrors", "error", err)
+		return
+	}
+	for _, task := range due {
+		_ = r.runChangesetTask(ctx, task, cp)
+	}
+}
+
+func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorChangesetTask, cp ChangesetPusher) error {
+	ctx = context.WithoutCancel(ctx)
+	finished := false
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !finished && r.Mirrors != nil {
+				_ = r.Mirrors.ReleaseChangesetMirrorLease(ctx, task.SliceID, task.ChangesetID)
+			}
+			panic(recovered)
+		}
+		if !finished && r.Mirrors != nil {
+			_ = r.Mirrors.ReleaseChangesetMirrorLease(ctx, task.SliceID, task.ChangesetID)
+		}
+	}()
+
+	if r.Slices == nil {
+		return nil
+	}
+	slice, err := r.Slices.Get(ctx, task.SliceID)
+	if errors.Is(err, storage.ErrNotFound) || slice == nil || slice.GetArchived() {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	mirror, err := r.Mirrors.GetGitMirror(ctx, task.SliceID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	account := slice.GetRef().GetAccount()
+	sliceSlug := slice.GetRef().GetSlice()
+	if account == "" {
+		account = task.Account
+	}
+	if sliceSlug == "" {
+		sliceSlug = task.Slice
+	}
+
+	ref := "refs/heads/" + mirror.EffectiveChangesetRefPrefix() + storage.ShortChangesetID(task.ChangesetID)
+	if task.Action == storage.GitMirrorChangesetActionDelete && task.Ref != "" {
+		ref = task.Ref
+	}
+
+	failTask := func(taskErr error, patchsetID string) error {
+		msg := taskErr.Error()
+		if len(msg) > maxMirrorError {
+			msg = msg[:maxMirrorError] + "…"
+		}
+		wait := mirrorBackoff[min(task.Failures, len(mirrorBackoff)-1)]
+		now := r.now()
+		slog.WarnContext(ctx, "changeset git mirror task failed",
+			"slice", account+"/"+sliceSlug,
+			"changeset", task.ChangesetID,
+			"action", task.Action,
+			"failures", task.Failures+1,
+			"retry_in", wait.String(),
+			"error", msg,
+		)
+		if ferr := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, false, "", patchsetID, ref, msg, now.Add(wait)); ferr != nil {
+			return ferr
+		}
+		finished = true
+		return taskErr
+	}
+
+	target, err := r.buildTarget(ctx, slice, mirror)
+	if err != nil {
+		return failTask(err, task.PatchsetID)
+	}
+
+	action := task.Action
+	var cs *corev1.Changeset
+	var ps *corev1.Patchset
+
+	if action == storage.GitMirrorChangesetActionPush {
+		if !mirror.MirrorChangesets {
+			if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, "", task.PatchsetID, ref, "", r.now()); err != nil {
+				return err
+			}
+			finished = true
+			return nil
+		}
+		if r.Changesets == nil {
+			return failTask(errors.New("changeset store is not configured"), task.PatchsetID)
+		}
+		cs, err = r.Changesets.Get(ctx, task.ChangesetID)
+		if errors.Is(err, storage.ErrNotFound) {
+			action = storage.GitMirrorChangesetActionDelete
+		} else if err != nil {
+			return failTask(err, task.PatchsetID)
+		} else if cs.GetStatus() == "submitted" || cs.GetStatus() == "abandoned" {
+			action = storage.GitMirrorChangesetActionDelete
+		} else {
+			ps = selectChangesetPatchset(cs, task.PatchsetID)
+			if ps == nil || strings.TrimSpace(ps.GetResultTreeId()) == "" {
+				// Changeset has no materialized patchset yet; wait for AddPatchset.
+				if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, "", task.PatchsetID, ref, "", r.now()); err != nil {
+					return err
+				}
+				finished = true
+				return nil
+			}
+		}
+	}
+
+	pushCtx, cancel := context.WithTimeout(ctx, mirrorPushTimeout)
+	defer cancel()
+
+	switch action {
+	case storage.GitMirrorChangesetActionDelete:
+		if err := cp.DeleteChangesetRef(pushCtx, account, sliceSlug, target, ref); err != nil {
+			return failTask(err, task.PatchsetID)
+		}
+		if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, "", task.PatchsetID, ref, "", r.now()); err != nil {
+			return err
+		}
+		finished = true
+		return nil
+
+	case storage.GitMirrorChangesetActionPush:
+		authorName, authorEmail := r.resolveChangesetAuthor(ctx, cs, ps)
+		baseCommitID := ps.GetBaseCommitId()
+		if baseCommitID == "" {
+			baseCommitID = cs.GetBaseCommitId()
+		}
+		res, err := cp.PushChangeset(pushCtx, account, sliceSlug, target, ChangesetSpec{
+			ChangesetID:    cs.GetId(),
+			PatchsetID:     ps.GetId(),
+			PatchsetNumber: ps.GetNumber(),
+			Title:          cs.GetTitle(),
+			BaseCommitID:   baseCommitID,
+			ResultTreeID:   ps.GetResultTreeId(),
+			Ref:            ref,
+			AuthorName:     authorName,
+			AuthorEmail:    authorEmail,
+		})
+		if err != nil {
+			return failTask(err, ps.GetId())
+		}
+		pushedRef := ref
+		gitSHA := ""
+		if res != nil {
+			gitSHA = res.GitSHA
+			if res.Ref != "" {
+				pushedRef = res.Ref
+			}
+		}
+		if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, gitSHA, ps.GetId(), pushedRef, "", r.now()); err != nil {
+			return err
+		}
+		finished = true
+		slog.InfoContext(ctx, "changeset git mirror pushed", "slice", account+"/"+sliceSlug, "changeset", cs.GetId(), "patchset", ps.GetId(), "ref", pushedRef, "sha", gitSHA)
+
+		if r.Events != nil {
+			owner, repo := parseMirrorOwnerRepo(mirror.URL)
+			branch := mirror.Branch
+			if branch == "" {
+				branch = "main"
+			}
+			dataBytes, _ := json.Marshal(map[string]string{
+				"git_sha":    gitSHA,
+				"ref":        pushedRef,
+				"remote_url": mirror.URL,
+				"branch":     branch,
+				"owner":      owner,
+				"repo":       repo,
+			})
+			if _, err := r.Events.AppendEvent(ctx, storage.Event{
+				Kind:         storage.EventChangesetMirrored,
+				SliceID:      mirror.SliceID,
+				ChangesetID:  cs.GetId(),
+				PatchsetID:   ps.GetId(),
+				CommitID:     baseCommitID,
+				TargetRef:    cs.GetTargetRef(),
+				ChangedPaths: changedPathsFromPatchset(ps),
+				Data:         string(dataBytes),
+			}); err != nil {
+				slog.WarnContext(ctx, "append changeset.mirrored event", "slice", account+"/"+sliceSlug, "changeset", cs.GetId(), "error", err)
+			} else {
+				r.Notify()
+			}
+		}
+		return nil
+
+	default:
+		if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, "", task.PatchsetID, ref, "", r.now()); err != nil {
+			return err
+		}
+		finished = true
+		return nil
+	}
+}
+
+func selectChangesetPatchset(cs *corev1.Changeset, fallbackID string) *corev1.Patchset {
+	if cs == nil {
+		return nil
+	}
+	wantID := cs.GetCurrentPatchsetId()
+	if wantID == "" {
+		wantID = fallbackID
+	}
+	if wantID != "" {
+		for _, ps := range cs.GetPatchsets() {
+			if ps.GetId() == wantID {
+				return ps
+			}
+		}
+	}
+	patchsets := cs.GetPatchsets()
+	if len(patchsets) > 0 {
+		return patchsets[len(patchsets)-1]
+	}
+	return nil
+}
+
+func changedPathsFromPatchset(ps *corev1.Patchset) []string {
+	if ps == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			seen[p] = struct{}{}
+		}
+	}
+	for _, p := range ps.GetChangedPaths() {
+		add(p)
+	}
+	for _, edit := range ps.GetFileEdits() {
+		add(edit.GetPath())
+		add(edit.GetOldPath())
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (r *Runner) resolveChangesetAuthor(ctx context.Context, cs *corev1.Changeset, ps *corev1.Patchset) (string, string) {
+	subject := ps.GetAuthor()
+	if subject == "" {
+		subject = cs.GetAuthor()
+	}
+	if subject != "" && r.Auth != nil {
+		if names, err := r.Auth.UsernamesForSubjects(ctx, []string{subject}); err == nil {
+			if name := strings.TrimSpace(names[subject]); name != "" {
+				return name, name + "@users.noreply.gitslice.io"
+			}
+		}
+	}
+	if attr := ps.GetAttribution(); attr != nil {
+		if name := strings.TrimSpace(attr.GetActingUsername()); name != "" {
+			return name, name + "@users.noreply.gitslice.io"
+		}
+	}
+	if attr := cs.GetAttribution(); attr != nil {
+		if name := strings.TrimSpace(attr.GetActingUsername()); name != "" {
+			return name, name + "@users.noreply.gitslice.io"
+		}
+	}
+	return "Gitslice", "gitslice@users.noreply.gitslice.io"
+}
+
+func parseMirrorOwnerRepo(rawURL string) (owner, repo string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", ""
+	}
+	trimmed := strings.Trim(u.Path, "/")
+	if trimmed == "" {
+		return "", ""
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) < 2 {
+		return "", ""
+	}
+	repo = strings.TrimSuffix(parts[len(parts)-1], ".git")
+	owner = strings.Join(parts[:len(parts)-1], "/")
+	if owner == "" || repo == "" {
+		return "", ""
+	}
+	return owner, repo
 }
 
 // Run pushes a slice's mirror and records how it went. A slice without a
@@ -270,22 +692,22 @@ func (r *Runner) ReleaseLeaseByRef(ctx context.Context, account, sliceSlug strin
 	_ = r.Mirrors.ReleaseGitMirrorLease(ctx, slice.GetId())
 }
 
-func (r *Runner) push(ctx context.Context, account, sliceSlug string, slice *corev1.Slice, mirror *storage.GitMirror) (*PushResult, error) {
+func (r *Runner) buildTarget(ctx context.Context, slice *corev1.Slice, mirror *storage.GitMirror) (Target, error) {
 	target := Target{URL: mirror.URL, Branch: mirror.Branch, Username: mirror.Username, AllowLocal: r.AllowPrivateTargets}
 	if mirror.TokenSecret != "" {
 		token, err := r.SecretAt(ctx, slice, mirror.TokenSecret)
 		if err != nil {
-			return nil, err
+			return Target{}, err
 		}
 		target.Token = token
 	}
 	if u, err := url.Parse(mirror.URL); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
 		if !r.AllowPrivateTargets && u.Scheme != "https" {
-			return nil, fmt.Errorf("the mirror URL must start with https://")
+			return Target{}, fmt.Errorf("the mirror URL must start with https://")
 		}
 		ip, err := outbound.ResolvePublic(ctx, u.Hostname(), r.AllowPrivateTargets)
 		if err != nil {
-			return nil, fmt.Errorf("mirror host %s: %w", u.Hostname(), err)
+			return Target{}, fmt.Errorf("mirror host %s: %w", u.Hostname(), err)
 		}
 		port := u.Port()
 		if port == "" {
@@ -297,7 +719,15 @@ func (r *Runner) push(ctx context.Context, account, sliceSlug string, slice *cor
 		}
 		target.Resolve = u.Hostname() + ":" + port + ":" + addr
 	} else if !r.AllowPrivateTargets {
-		return nil, fmt.Errorf("the mirror URL must start with https://")
+		return Target{}, fmt.Errorf("the mirror URL must start with https://")
+	}
+	return target, nil
+}
+
+func (r *Runner) push(ctx context.Context, account, sliceSlug string, slice *corev1.Slice, mirror *storage.GitMirror) (*PushResult, error) {
+	target, err := r.buildTarget(ctx, slice, mirror)
+	if err != nil {
+		return nil, err
 	}
 	push, _ := r.pusher()
 	if push == nil {

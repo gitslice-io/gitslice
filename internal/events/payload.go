@@ -82,6 +82,16 @@ type Payload struct {
 	Changeset *PayloadChangeset `json:"changeset,omitempty"`
 	Commit    *PayloadCommit    `json:"commit,omitempty"`
 	CheckRun  *PayloadCheckRun  `json:"check_run,omitempty"`
+	Mirror    *PayloadMirror    `json:"mirror,omitempty"`
+}
+
+type PayloadMirror struct {
+	GitSHA    string `json:"git_sha"`
+	Ref       string `json:"ref"`
+	RemoteURL string `json:"remote_url"`
+	Branch    string `json:"branch"`
+	Owner     string `json:"owner"`
+	Repo      string `json:"repo"`
 }
 
 type PayloadSlice struct {
@@ -182,6 +192,12 @@ func (d *Dispatcher) payload(event storage.Event, ec *eventContext) Payload {
 			p.CheckRun = &PayloadCheckRun{ID: run.Id, Name: run.CheckName, Status: run.Status, Summary: run.Summary, ExitCode: run.ExitCode, PatchsetID: run.PatchsetId}
 		} else {
 			p.CheckRun = &PayloadCheckRun{Name: extra["name"], Status: extra["status"], PatchsetID: event.PatchsetID}
+		}
+	}
+	if event.Kind == storage.EventChangesetMirrored && event.Data != "" {
+		var m PayloadMirror
+		if err := json.Unmarshal([]byte(event.Data), &m); err == nil && (m.GitSHA != "" || m.Ref != "" || m.RemoteURL != "") {
+			p.Mirror = &m
 		}
 	}
 	return p

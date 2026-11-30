@@ -20,14 +20,7 @@ func GitMirrorPusher(push func(ctx context.Context, account, slice string, targe
 		return nil
 	}
 	return func(ctx context.Context, account, slice string, target gitmirror.Target) (*gitmirror.PushResult, error) {
-		res, err := push(ctx, account, slice, gitcompat.MirrorTarget{
-			URL:        target.URL,
-			Branch:     target.Branch,
-			Username:   target.Username,
-			Token:      target.Token,
-			Resolve:    target.Resolve,
-			AllowLocal: target.AllowLocal,
-		})
+		res, err := push(ctx, account, slice, toGitCompatMirrorTarget(target))
 		if err != nil || res == nil {
 			return nil, err
 		}
@@ -38,6 +31,62 @@ func GitMirrorPusher(push func(ctx context.Context, account, slice string, targe
 			NewTags:        res.NewTags,
 			Subdir:         res.Subdir,
 		}, nil
+	}
+}
+
+// GitMirrorChangesetPusher adapts gitcompat.Projector's draft changeset mirror
+// push and delete methods to gitmirror.ChangesetPusher.
+func GitMirrorChangesetPusher(
+	push func(ctx context.Context, account, slice string, target gitcompat.MirrorTarget, spec gitcompat.ChangesetMirrorSpec) (*gitcompat.ChangesetMirrorResult, error),
+	del func(ctx context.Context, account, slice string, target gitcompat.MirrorTarget, ref string) error,
+) gitmirror.ChangesetPusher {
+	if push == nil && del == nil {
+		return nil
+	}
+	var pushFn func(ctx context.Context, account, slice string, target gitmirror.Target, spec gitmirror.ChangesetSpec) (*gitmirror.ChangesetPushResult, error)
+	if push != nil {
+		pushFn = func(ctx context.Context, account, slice string, target gitmirror.Target, spec gitmirror.ChangesetSpec) (*gitmirror.ChangesetPushResult, error) {
+			res, err := push(ctx, account, slice, toGitCompatMirrorTarget(target), gitcompat.ChangesetMirrorSpec{
+				ChangesetID:    spec.ChangesetID,
+				PatchsetID:     spec.PatchsetID,
+				PatchsetNumber: spec.PatchsetNumber,
+				Title:          spec.Title,
+				BaseCommitID:   spec.BaseCommitID,
+				ResultTreeID:   spec.ResultTreeID,
+				Ref:            spec.Ref,
+				AuthorName:     spec.AuthorName,
+				AuthorEmail:    spec.AuthorEmail,
+			})
+			if err != nil || res == nil {
+				return nil, err
+			}
+			return &gitmirror.ChangesetPushResult{
+				GitSHA: res.GitSHA,
+				Ref:    res.Ref,
+				Subdir: res.Subdir,
+			}, nil
+		}
+	}
+	var delFn func(ctx context.Context, account, slice string, target gitmirror.Target, ref string) error
+	if del != nil {
+		delFn = func(ctx context.Context, account, slice string, target gitmirror.Target, ref string) error {
+			return del(ctx, account, slice, toGitCompatMirrorTarget(target), ref)
+		}
+	}
+	return gitmirror.ChangesetPusherFuncs{
+		Push:   pushFn,
+		Delete: delFn,
+	}
+}
+
+func toGitCompatMirrorTarget(target gitmirror.Target) gitcompat.MirrorTarget {
+	return gitcompat.MirrorTarget{
+		URL:        target.URL,
+		Branch:     target.Branch,
+		Username:   target.Username,
+		Token:      target.Token,
+		Resolve:    target.Resolve,
+		AllowLocal: target.AllowLocal,
 	}
 }
 

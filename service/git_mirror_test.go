@@ -2,13 +2,18 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc/codes"
 
+	"gitslice.io/gitslice/internal/automations"
+	"gitslice.io/gitslice/internal/events"
 	"gitslice.io/gitslice/internal/gitcompat"
 	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/storage"
@@ -196,4 +201,180 @@ func mustSliceID(t *testing.T, h *Handlers, ref *corev1.SliceRef) string {
 		t.Fatal(err)
 	}
 	return slice.GetId()
+}
+
+func TestChangesetMirroredEndToEndDispatchesAndReportsCheck(t *testing.T) {
+	ctx := context.Background()
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "user_alice", "alice")
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "mirrororg"}); err != nil {
+		t.Fatal(err)
+	}
+	mirrorRef := &corev1.SliceRef{Account: "mirrororg", Slice: "payment"}
+	slice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           mirrorRef,
+		IncludedPaths: []string{"/mirrororg/payment"},
+		Visibility:    "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/app.go", "package payment\n")
+	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/.gitslice/ci.js", "export default async function() {}\n")
+	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/.gitslice/automations.yaml", `version: 1
+automations:
+  gh-ci:
+    on: [changeset.mirrored]
+    paths: ["**/*.go"]
+    checks: [external-ci]
+    action:
+      worker: ./ci.js
+`)
+
+	dispatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer dispatchSrv.Close()
+
+	dispatchSecret := "test-dispatch-secret"
+	engine := automations.NewEngine(automations.Stores{
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+	}, automations.Options{
+		Tree:           TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+		DispatchURL:    dispatchSrv.URL,
+		DispatchSecret: dispatchSecret,
+		DispatchClient: dispatchSrv.Client(),
+	})
+	h.AutomationRun.Automations = mem.Automations
+	h.AutomationRun.Engine = engine
+
+	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:          slice.Id,
+		URL:              "https://127.0.0.1/mirrororg/payment.git",
+		Branch:           "main",
+		MirrorChangesets: true,
+		CreatedBy:        "user_alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: now})
+
+	var pushedSpec gitcompat.ChangesetMirrorSpec
+	mirrors := &gitmirror.Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Events:              mem.Events,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
+	}
+	mirrors.SetChangesetPusher(GitMirrorChangesetPusher(
+		func(_ context.Context, account, sliceSlug string, target gitcompat.MirrorTarget, spec gitcompat.ChangesetMirrorSpec) (*gitcompat.ChangesetMirrorResult, error) {
+			pushedSpec = spec
+			return &gitcompat.ChangesetMirrorResult{GitSHA: "cafebabe0123456789", Ref: spec.Ref, Subdir: "mirrororg/payment"}, nil
+		},
+		func(_ context.Context, account, sliceSlug string, target gitcompat.MirrorTarget, ref string) error {
+			return nil
+		},
+	))
+
+	dispatcher := events.NewDispatcher(events.Stores{
+		Events:     mem.Events,
+		Slices:     mem.Slices,
+		Changesets: mem.Changesets,
+		Checks:     mem.Checks,
+		Auth:       mem.Auth,
+	}, events.Options{
+		Automations: engine,
+		Mirrors:     mirrors,
+	})
+
+	// Create a draft changeset with a patchset modifying app.go.
+	refHead, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: mirrorRef,
+		BaseCommitId:   refHead.CommitId,
+		Title:          "Run mirrored GH Actions",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := mem.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		BaseCommitId: refHead.CommitId,
+		Author:       "user_alice",
+		ChangedPaths: []string{"/mirrororg/payment/app.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/mirrororg/payment/app.go", BlobId: "b_new", ContentHash: "sha256:new", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Emit changeset.updated -> first DrainOnce enqueues & pushes changeset ref and emits changeset.mirrored.
+	if _, err := mem.Events.AppendEvent(ctx, storage.Event{
+		Kind:        storage.EventChangesetUpdated,
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dispatcher.DrainOnce(ctx); err != nil {
+		t.Fatalf("DrainOnce 1: %v", err)
+	}
+	wantRef := "refs/heads/gitslice/cs-" + storage.ShortChangesetID(cs.Id)
+	if pushedSpec.Ref != wantRef {
+		t.Fatalf("pushedSpec = %+v, want ref %s", pushedSpec, wantRef)
+	}
+
+	// Second DrainOnce fans out the emitted changeset.mirrored event to the automation engine.
+	if err := dispatcher.DrainOnce(ctx); err != nil {
+		t.Fatalf("DrainOnce 2: %v", err)
+	}
+	runs, err := mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
+		Account:      "mirrororg",
+		AutomationID: "payment/gh-ci",
+		Limit:        10,
+	})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("ListAutomationRuns = %+v, err=%v", runs, err)
+	}
+	run := runs[0]
+	var payload map[string]any
+	if err := json.Unmarshal(run.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	mirrorObj, ok := payload["mirror"].(map[string]any)
+	if !ok || mirrorObj["git_sha"] != "cafebabe0123456789" || mirrorObj["ref"] != wantRef || mirrorObj["owner"] != "mirrororg" || mirrorObj["repo"] != "payment" {
+		t.Fatalf("payload.mirror = %+v (full: %s)", mirrorObj, string(run.Payload))
+	}
+
+	// Start the run and verify it can report its owned check on the changeset's patchset.
+	started, err := h.AutomationRun.StartRun(ctx, &corev1.StartAutomationRunRequest{
+		RunId:         run.ID,
+		DispatcherKey: dispatchSecret,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	check, err := h.AutomationRun.CreateCheck(ctx, &corev1.CreateAutomationCheckRequest{
+		RunToken: started.GetRunToken(),
+		Name:     "external-ci",
+		Status:   "passed",
+		Summary:  "GitHub Actions passed",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheck: %v", err)
+	}
+	if check.GetCheckName() != "payment/external-ci" || check.GetStatus() != "passed" || check.GetChangesetId() != cs.Id || check.GetPatchsetId() != ps.Id {
+		t.Fatalf("reported check = %+v", check)
+	}
 }

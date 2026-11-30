@@ -29,6 +29,7 @@ const (
 	EventChangesetApproved  = "changeset.approved"
 	EventChangesetSubmitted = "changeset.submitted"
 	EventChangesetAbandoned = "changeset.abandoned"
+	EventChangesetMirrored  = "changeset.mirrored"
 	EventCheckRunCompleted  = "check_run.completed"
 	EventManual             = "manual"
 	EventCall               = "call"
@@ -37,7 +38,7 @@ const (
 var eventNames = map[string]bool{
 	EventPush: true, EventTagCreated: true, EventChangesetCreated: true, EventChangesetUpdated: true,
 	EventChangesetApproved: true, EventChangesetSubmitted: true, EventChangesetAbandoned: true,
-	EventCheckRunCompleted: true, EventManual: true, EventCall: true,
+	EventChangesetMirrored: true, EventCheckRunCompleted: true, EventManual: true, EventCall: true,
 }
 
 // Kinds of change to a file.
@@ -528,7 +529,7 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 	case "":
 		t.Concurrency = ConcurrencyParallel
 		for _, event := range t.On {
-			if event == EventChangesetCreated || event == EventChangesetUpdated {
+			if event == EventChangesetCreated || event == EventChangesetUpdated || event == EventChangesetMirrored {
 				t.Concurrency = ConcurrencyCancelSuperseded
 			}
 		}
@@ -585,8 +586,8 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 		}
 		t.Action.Kind = ActionCheck
 		for _, event := range t.On {
-			if event != EventChangesetCreated && event != EventChangesetUpdated && event != EventManual {
-				return t, fmt.Errorf("a check action runs on a patchset: use changeset.created, changeset.updated or manual, not %s", event)
+			if event != EventChangesetCreated && event != EventChangesetUpdated && event != EventChangesetMirrored && event != EventManual {
+				return t, fmt.Errorf("a check action runs on a patchset: use changeset.created, changeset.updated, changeset.mirrored or manual, not %s", event)
 			}
 		}
 		if len(t.Network) > 0 || len(t.Reveal) > 0 || len(t.Secrets) > 0 || t.Egress != "" || raw.Retry != nil {

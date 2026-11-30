@@ -246,6 +246,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	gitMirrors := &gitmirror.Runner{
 		Mirrors:             db.GitMirrors(),
 		Slices:              db.Slices(),
+		Changesets:          db.Changesets(),
+		Events:              db.Events(),
+		Auth:                db.Auth(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
 		Nudge:               dispatcher.Nudge,
 	}
@@ -328,6 +331,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	// Wire mirror pusher BEFORE any worker starts so dispatcher never observes
 	// a nil pusher.
 	gitMirrors.SetPusher(service.GitMirrorPusher(projector.PushMirror), mirrorRequest)
+	gitMirrors.SetChangesetPusher(service.GitMirrorChangesetPusher(projector.PushChangesetMirror, projector.DeleteChangesetMirrorRef))
 	gitcompatHandler.SetMirrorRunner(gitMirrors.Run)
 
 	limiters := newServerLimiters(cfg)

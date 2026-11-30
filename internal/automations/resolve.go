@@ -341,7 +341,7 @@ func List(ctx context.Context, tree TreeReader, rootTreeID, account, folder stri
 
 // changesetEvents are the events that happen while a changeset is open, so
 // a trigger listening for one of them can report a check before submit.
-var changesetEvents = []string{EventChangesetCreated, EventChangesetUpdated, EventChangesetApproved, EventCheckRunCompleted}
+var changesetEvents = []string{EventChangesetCreated, EventChangesetUpdated, EventChangesetApproved, EventChangesetMirrored, EventCheckRunCompleted}
 
 // CheckSkipped reports whether a check id is reported by a trigger
 // (declared in the checks of a trigger in the check's folder) that no event
