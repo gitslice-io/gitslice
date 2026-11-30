@@ -445,6 +445,17 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		return nil
 
 	case storage.GitMirrorChangesetActionPush:
+		// Deduplicate back-to-back events for the same patchset (e.g.
+		// changeset.created immediately followed by changeset.updated for ps1):
+		// if this exact patchset was already mirrored to the same ref, ack
+		// PendingSeq without force-pushing or re-emitting changeset.mirrored.
+		if task.LastPatchsetID != "" && task.LastPatchsetID == ps.GetId() && task.LastGitSHA != "" && task.Ref == ref {
+			if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, task.LastGitSHA, task.LastPatchsetID, task.Ref, "", r.now()); err != nil {
+				return err
+			}
+			finished = true
+			return nil
+		}
 		authorName, authorEmail := r.resolveChangesetAuthor(ctx, cs, ps)
 		baseCommitID := ps.GetBaseCommitId()
 		if baseCommitID == "" {

@@ -335,6 +335,22 @@ func TestRunnerChangesetMirrorPushEmitDeleteAndSkipWhenDisabled(t *testing.T) {
 		t.Fatalf("event.Data = %+v", data)
 	}
 
+	// Re-enqueuing the exact same already-mirrored patchset (e.g. changeset.created
+	// followed immediately by changeset.updated for ps1) must not push again or
+	// emit a duplicate changeset.mirrored event.
+	r.FanOut(ctx, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: csEnabled.Id, PatchsetID: ps1.Id})
+	r.Drain(ctx)
+	if len(pushedSpecs) != 2 {
+		t.Fatalf("duplicate event triggered redundant push: pushedSpecs = %d, want 2", len(pushedSpecs))
+	}
+	if dupEvts, err := mem.Events.ClaimEvents(ctx, 10, time.Minute); err != nil || len(dupEvts) != 0 {
+		t.Fatalf("duplicate event emitted changeset.mirrored: %+v, err=%v", dupEvts, err)
+	}
+	tasks, _ = mem.GitMirrors.ListChangesetMirrors(ctx, sliceEnabled.Id)
+	if tasks[0].Pending() {
+		t.Fatalf("deduplicated task stayed pending: %+v", tasks[0])
+	}
+
 	// Submit enqueues delete AND marks main mirror pending.
 	r.FanOut(ctx, storage.Event{
 		Kind:         storage.EventChangesetSubmitted,
