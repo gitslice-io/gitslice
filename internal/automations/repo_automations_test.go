@@ -53,6 +53,13 @@ func TestRepositoryDeployRunbooksMatchOpsBuild(t *testing.T) {
 			if !slices.Equal(a.On, []string{EventTagCreated}) {
 				t.Errorf("%s: on = %v, want [tag.created] only", name, a.On)
 			}
+		} else if name == "deploy-dispatcher-images" {
+			if !slices.Equal(a.On, []string{EventPush, EventManual}) || len(a.Paths) == 0 {
+				t.Errorf("%s: on = %v paths = %v, want [push manual] with paths filter", name, a.On, a.Paths)
+			}
+			if a.Manual == nil || len(a.Manual.Roles) == 0 {
+				t.Errorf("%s: needs manual.roles", name)
+			}
 		} else {
 			if !slices.Equal(a.On, []string{EventManual}) {
 				t.Errorf("%s: on = %v, want [manual] only", name, a.On)
@@ -107,11 +114,15 @@ func TestRepositoryCloudflareRunbooksMatchScript(t *testing.T) {
 		if a.Manual == nil || len(a.Manual.Roles) == 0 {
 			t.Errorf("%s: needs manual.roles", name)
 		}
-		// Web deploys also run on each landing that changes web/; the
+		// Web and dispatcher deploys also run on matching landings to main; the
 		// others are manual-only.
 		if strings.HasPrefix(name, "deploy-web") {
 			if !slices.Equal(a.On, []string{EventPush, EventManual}) || !slices.Equal(a.Paths, []string{"web/**"}) {
 				t.Errorf("%s: on = %v paths = %v, want [push manual] on web/**", name, a.On, a.Paths)
+			}
+		} else if name == "deploy-dispatcher" {
+			if !slices.Equal(a.On, []string{EventPush, EventManual}) || len(a.Paths) == 0 {
+				t.Errorf("%s: on = %v paths = %v, want [push manual] with paths filter", name, a.On, a.Paths)
 			}
 		} else if !slices.Equal(a.On, []string{EventManual}) {
 			t.Errorf("%s: must be manual-only", name)
