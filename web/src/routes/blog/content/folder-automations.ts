@@ -109,6 +109,13 @@ Before adopting a template, inspect its inputs, required secret slots, network h
 gs auto inspect /acme/platform/templates/deploy-service@v1.0.0
 \`\`\`
 
+You can also pin ready-to-use official templates from the public \`/gitslice/automations\` slice — including \`github-actions-ci\`, \`validate-config\`, \`slack-notify\`, \`github-dispatch\`, \`linear-sync\`, \`vercel-deploy\`, and \`cloudflare-deploy\` — without writing boilerplate glue scripts:
+
+\`\`\`bash
+gs auto inspect /gitslice/automations/slack-notify@v2.0.0
+gs auto inspect /gitslice/automations/github-actions-ci@v2.0.0
+\`\`\`
+
 ## 4. Multi-step pipelines with typed outputs
 
 When a workflow spans multiple stages, chain up to 20 sequential steps with \`action.steps\`. Each step can call a reusable template (\`uses\`) or run inline \`bash\`, \`worker\`, \`http\`, or \`check\` actions, emit named outputs (\`gs-auto set-output\` in bash or \`gs.setOutput\` in workers), and pass them downstream with \`\${{ steps.<id>.outputs.<key> }}\`:
@@ -144,19 +151,25 @@ automations:
               Authorization: "Bearer \${{ secrets.NOTIFY_TOKEN }}"
 \`\`\`
 
-Steps run in order with \`if: success\` by default, or \`if: failure\` / \`if: always\` for cleanup and alerts. Canceling a pipeline automatically cancels any active child step, and \`gs auto logs <run-id> --follow\` streams each step's logs in sequence while \`gs auto show <run-id>\` (and the web UI) displays per-step status, template provenance, and outputs.
+Steps run in order with \`if: success\` by default, or \`if: failure\` / \`if: always\` for cleanup and alerts. Canceling a pipeline automatically cancels any active child step, \`gs auto logs <run-id> --follow\` streams each step's logs (including \`[cache]\` hit/miss and \`[artifact]\` upload/restore timings) in sequence, and \`gs auto runs\`, \`gs auto show <run-id>\`, and the web UI display per-run and per-step durations alongside template provenance and outputs.
 
-## 5. Try before you land
+## 5. Validate and try before you land
 
-You can test automations before submitting changes to \`main\`:
+You can catch schema issues and test automations locally before submitting changes to \`main\`:
 
 \`\`\`bash
+# Validate .gitslice/ configs and standalone reusable templates before uploading
+gs validate
+gs validate --kind template /acme/platform/templates/deploy-service.yaml
+
 # Run an automation as defined in an open draft changeset
 gs auto run deploy-staging --from-changeset <id> --follow
 
 # Or run a worker script locally from your workspace with stand-in secrets
 gs auto run my-worker --local --secret API_TOKEN=test-value
 \`\`\`
+
+\`gs validate\` checks YAML syntax, required fields, referenced script paths, and unwritable cache directories up front so broken definitions never burn a CI run.
 
 ## 6. Get started
 

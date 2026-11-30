@@ -2,7 +2,7 @@ export const markdown = `Large changes are hard to review, risky to land, and pa
 
 The catch in traditional Git workflows is that stacks are simulated on top of mutable branches. Reordering two layers means interactive rebases and force-pushes across every branch above them. Merging the bottom pull request leaves child PRs pointing at a dead base or triggers a storm of redundant CI runs across code whose final tree did not change by a single byte.
 
-Gitslice treats **stacked changesets** as a native server primitive — no branches to name, no force-pushes, one-command reorders, guided bottom-up conflict resolution, and automatic CI check reuse when bottom layers land.
+Gitslice treats **stacked changesets** as a native server primitive — no branches to name, no force-pushes, one-command reorders, guided bottom-up conflict resolution, clean-restack approval carryover, and automatic CI check reuse when bottom layers land.
 
 \`\`\`bash
 gs create --all -m "Add billing schema"
@@ -11,7 +11,7 @@ gs create --all -m "Expose billing CLI commands"
 
 # Inspect checks, approvals, and links across the stack, then land in order
 gs stack
-gs submit
+gs submit --stack
 \`\`\`
 
 ## 1. Stacking without branches
@@ -34,10 +34,11 @@ gs up                           # switch workspace to the dependent changeset ab
 gs bottom                       # jump to the root of the stack (gs top jumps to the tip)
 gs switch <changeset>           # jump directly to any changeset in the stack
 gs cs diff                      # show only this layer's diff against its parent changeset
+gs diff services/billing/       # scope local diffs to specific files or directories
 gs diff --against <other-cs>    # compare overlapping paths against another open changeset
 \`\`\`
 
-If you want to start an unrelated change in the same workspace without stacking on your current draft, pass \`gs create --root\`. To branch a parallel approach off the same parent layer, pass \`gs create --sibling\`. Both eager checkouts (\`gs init\`) and on-demand [lazy workspaces](/doc/lazy) (\`gs init --lazy\`) switch layers cleanly without re-cloning.
+If you want to start an unrelated change in the same workspace without stacking on your current draft, pass \`gs create --root\`. To branch a parallel approach off the same parent layer, pass \`gs create --sibling\`. When your working tree also has local notes or scratch files you want to leave out of a layer, pass \`--exclude <glob>\` (repeatable) to \`gs create\` or \`gs modify\`. Both eager checkouts (\`gs init\`) and on-demand [lazy workspaces](/doc/lazy) (\`gs init --lazy\`) switch layers cleanly without re-cloning.
 
 ## 2. Reorder, swap, and split in a single restack
 
@@ -90,12 +91,13 @@ gs restack --continue
 
 \`gs restack --continue\` (also available as \`gs update-dependents --continue\`) verifies that no \`<<<<<<<\` / \`=======\` / \`>>>>>>>\` markers remain, uploads the resolved patchset, and resumes restacking the remaining layers above it — either finishing with \`restack complete\` or stopping cleanly at the next conflict.
 
-## 4. Landing stacks with zero wasted CI
+## 4. Reviewing and landing stacks with zero wasted CI
 
-Two things make landing stacks painful in branch-based tools: orphaned child PRs when only part of a stack lands, and paying full CI runtime all over again for every child layer after its parent merges. Gitslice eliminates both:
+Three things make landing stacks painful in branch-based tools: losing reviewer approvals on every rebase, orphaned child PRs when only part of a stack lands, and paying full CI runtime all over again for every child layer after its parent merges. Gitslice eliminates all three:
 
+- **Approvals survive clean restacks.** Rebasing or promoting a changeset onto a newer base no longer forces reviewers to re-approve unchanged diffs. Whenever a mechanical restack merges cleanly and preserves your layer's diff, existing approvals carry forward onto the new patchset automatically.
+- **Approve and submit whole stacks in one action.** Reviewers can approve every open layer in a stack at once with **Approve stack** in the web UI, and authors can land the chain in base-to-tip order with \`gs submit --stack\` (or \`gs submit\` on the tip). As each ancestor publishes, remaining layers automatically promote onto the new commit and continue landing without mid-stack stale-base errors.
 - **Automatic child promotion on partial landings.** When layer 1 lands (from the CLI, the web UI, or another workspace), open children automatically advance onto the landed commit. Running \`gs sync\` in your workspace moves you straight onto layer 2 at the new base — no manual detaching or branch surgery required.
-- **One-command path submit.** Running \`gs submit\` on layer 3 validates and lands layers 1, 2, and 3 in base-to-tip order. As each ancestor publishes, remaining layers automatically promote onto the new commit and continue landing without mid-stack stale-base errors.
 - **Cryptographic CI check reuse.** Every patchset records the cryptographic hash of the entire resulting repository tree. When layer 1 lands on \`refs/global/main\` and layer 2 restacks onto that commit without any other interleaved changes, layer 2's resulting tree is byte-for-byte identical to the tree CI already tested. Gitslice carries forward passing check results automatically and skips re-running CI — while never reusing failed or canceled runs so retries always execute fresh.
 - **Live check progress & instant fast-fail.** When checks do need to run, \`gs submit\` (and \`gs create --submit\` / \`gs modify --submit\`) streams check transitions, durations, and \`passed/total\` counts to \`stderr\`, aborts immediately if any required slice or \`.gitslice/checks.yaml\` check fails, and prints the failing run ID and last 30 log lines inline.
 
@@ -111,7 +113,7 @@ Stacked diffs pioneered at Google (Critique/Piper and **Gerrit**) and Meta (Phab
 | **Sapling (\`sl\`)** | Smartlog commit DAG | Automatic local restack + \`sl pr submit --stack\` | Syncs stacked PRs or lands via Meta-style review | Sapling clone / sparse profiles |
 | **GitButler** | Virtual branches in one local working tree | Drag-and-drop / CLI reorder in local client | Pushes standard branches to GitHub/GitLab | Full local Git clone |
 | **Gerrit** | Independent commits linked by \`Change-Id\` footer | Local \`git rebase -i\` + \`git push HEAD:refs/for/main\` | Server submission queue rebases series | Full Git repository |
-| **Gitslice (\`gs\`)** | Server-native changeset graph on a single trunk | Server-side \`gs reorder\`, \`gs move\`, \`gs restack --continue\` | Auto-promotes children & reuses passing CI on identical trees | Per-slice checkouts, [lazy FUSE mounts](/doc/lazy), or zero-checkout MCP |
+| **Gitslice (\`gs\`)** | Server-native changeset graph on a single trunk | Server-side \`gs reorder\`, \`gs move\`, \`gs restack --continue\` | Auto-promotes children, carries over approvals, & reuses passing CI on identical trees | Per-slice checkouts, [lazy FUSE mounts](/doc/lazy), or zero-checkout MCP |
 
 If your team's source of truth is GitHub pull requests, **Graphite**, **GitButler**, **Jujutsu**, and **chained GitHub PRs** are great ways to tame multi-branch reviews on top of Git.
 
@@ -134,7 +136,7 @@ gs init <account>/<slice> work && cd work
 gs create --all -m "Step 1: data model"
 gs create --all -m "Step 2: service logic"
 gs stack
-gs submit
+gs submit --stack
 \`\`\`
 
 Read the [Concepts guide](/doc/concepts), [CI Checks docs](/doc/checks), and [CLI Reference](/doc/cli) for every command and flag, or send ideas and friction straight to us with \`gs feedback\`.`;
