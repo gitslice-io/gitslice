@@ -216,7 +216,7 @@ automations:
       steps:
         - id: build
           timeout: 15m
-          network: [proxy.golang.org, sum.golang.org]
+          network: [proxy.golang.org, sum.golang.org, storage.googleapis.com]
           bash:
             runtime: go
             size: standard-2
