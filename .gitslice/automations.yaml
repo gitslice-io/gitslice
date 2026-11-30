@@ -294,7 +294,7 @@ automations:
       GITHUB_TOKEN: GITSLICE_MIRROR
     network: [api.github.com]
     action:
-      uses: /gitslice/gitslice/templates/github-actions-ci
+      uses: /gitslice/automations/github-actions-ci
       with:
         check_name: github-ci-smoke
         checks: gitslice-draft-smoke

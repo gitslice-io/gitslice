@@ -372,29 +372,37 @@ automations:
           head={["Template", "Secret, network & outputs"]}
           rows={[
             [
-              "/gitslice/automations/slack-notify@v1.0.0",
+              "/gitslice/automations/slack-notify@v2.0.0",
               "Secret: SLACK_WEBHOOK_PATH · Host: hooks.slack.com · Output: delivered",
             ],
             [
-              "/gitslice/automations/github-dispatch@v1.0.0",
+              "/gitslice/automations/github-dispatch@v2.0.0",
               "Secret: GITHUB_TOKEN · Host: api.github.com · Outputs: dispatched_url, mode",
             ],
             [
-              "/gitslice/automations/linear-sync@v1.0.0",
+              "/gitslice/automations/github-actions-ci@v2.0.0",
+              "Secret: GITHUB_TOKEN · Host: api.github.com · Outputs: git_sha, repo, ref, outcome, total_checks, failed_checks",
+            ],
+            [
+              "/gitslice/automations/validate-config@v2.0.0",
+              "Secret: none · Hosts: gitslice.io, api.gitslice.io · Outputs: gs_version, severity, target",
+            ],
+            [
+              "/gitslice/automations/linear-sync@v2.0.0",
               "Secret: LINEAR_API_KEY · Host: api.linear.app · Outputs: issue_keys, issue_urls, synced_count",
             ],
             [
-              "/gitslice/automations/vercel-deploy@v1.0.0",
+              "/gitslice/automations/vercel-deploy@v2.0.0",
               "Secret: VERCEL_DEPLOY_HOOK_PATH · Host: api.vercel.com · Outputs: job_id, job_state",
             ],
             [
-              "/gitslice/automations/cloudflare-deploy@v1.0.0",
+              "/gitslice/automations/cloudflare-deploy@v2.0.0",
               "Secret: CLOUDFLARE_API_TOKEN · Hosts: api.cloudflare.com, registry.npmjs.org · Outputs: version_id, deployment_url",
             ],
           ]}
         />
         <CommandBlock label="first-party catalog examples">{`# Inspect any template's full input schema, secrets, hosts, and tags:
-#   gs auto inspect /gitslice/automations/slack-notify@v1.0.0
+#   gs auto inspect /gitslice/automations/slack-notify@v2.0.0
 
 version: 1
 automations:
@@ -404,7 +412,7 @@ automations:
     secrets: [SLACK_WEBHOOK_PATH]
     network: [hooks.slack.com]
     action:
-      uses: /gitslice/automations/slack-notify@v1.0.0
+      uses: /gitslice/automations/slack-notify@v2.0.0
       with:
         status: success
         include_files: true
@@ -415,7 +423,7 @@ automations:
     secrets: [GITHUB_TOKEN]
     network: [api.github.com]
     action:
-      uses: /gitslice/automations/github-dispatch@v1.0.0
+      uses: /gitslice/automations/github-dispatch@v2.0.0
       with:
         owner: acme
         repo: app-mirror
@@ -429,7 +437,7 @@ automations:
     secrets: [LINEAR_API_KEY]
     network: [api.linear.app]
     action:
-      uses: /gitslice/automations/linear-sync@v1.0.0
+      uses: /gitslice/automations/linear-sync@v2.0.0
       with:
         team_prefix: ENG
         target_state: Done
@@ -441,7 +449,7 @@ automations:
     secrets: [VERCEL_DEPLOY_HOOK_PATH]
     network: [api.vercel.com]
     action:
-      uses: /gitslice/automations/vercel-deploy@v1.0.0
+      uses: /gitslice/automations/vercel-deploy@v2.0.0
       with:
         project_url: https://app.acme.com
 
@@ -451,7 +459,7 @@ automations:
     secrets: [CLOUDFLARE_API_TOKEN]
     network: [api.cloudflare.com, registry.npmjs.org]
     action:
-      uses: /gitslice/automations/cloudflare-deploy@v1.0.0
+      uses: /gitslice/automations/cloudflare-deploy@v2.0.0
       with:
         account_id: "0123456789abcdef0123456789abcdef"
         directory: worker

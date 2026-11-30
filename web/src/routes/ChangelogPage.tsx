@@ -26,7 +26,7 @@ const entries: ChangelogEntry[] = [
     items: [
       "Added --mirror-changesets and --changeset-ref-prefix to gs slice mirror set (and the Slice Settings -> Mirror to Git UI toggle) to mirror open patchsets to refs/heads/gitslice/cs-<id> and delete branches automatically on submit or abandon.",
       "Added the changeset.mirrored automation event delivering event.mirror metadata (git_sha, ref, remote_url, branch, owner, repo) to folder automations.",
-      "Published the reusable /gitslice/gitslice/templates/github-actions-ci standalone automation template to poll GitHub Check Runs and report automation-owned Gitslice checks that natively block gs submit via required_checks.",
+      "Published the reusable /gitslice/automations/github-actions-ci standalone automation template to poll GitHub Check Runs and report automation-owned Gitslice checks that natively block gs submit via required_checks.",
       "Updated SKILL.md and llms.txt to advertise stacked changesets and parallel CI as the default multi-step agent workflow."
     ],
     blogSlug: "github-actions-ci-gating",
