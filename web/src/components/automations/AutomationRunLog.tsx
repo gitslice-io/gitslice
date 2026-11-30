@@ -5,6 +5,7 @@ import type { AutomationRun } from "../../api/types";
 import { useApi } from "../../api/useApi";
 import { cn } from "../../lib/cn";
 import { getErrorMessage } from "../../lib/errors";
+import { formatDuration } from "../../lib/time";
 import { automationRunStepsQuery } from "../../queries/automations";
 import { triggerRunLogsQuery } from "../../queries/checks";
 
@@ -85,6 +86,12 @@ export function AutomationRunLog({ run }: { run: AutomationRun }) {
                 const stepOutputs = Object.entries(step.outputs ?? {}).sort(
                   ([a], [b]) => a.localeCompare(b),
                 );
+                const stepStatus = (step.status ?? "").toLowerCase();
+                const stepDuration = formatDuration(
+                  step.startedAt || step.createdAt,
+                  step.finishedAt,
+                  stepStatus === "running" || stepStatus === "waiting",
+                );
                 return (
                   <li key={sid}>
                     <button
@@ -102,6 +109,11 @@ export function AutomationRunLog({ run }: { run: AutomationRun }) {
                         </span>
                         <TriggerStatusBadge status={step.status} />
                         <span className="text-slate-400">{step.action}</span>
+                        {stepDuration ? (
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {stepDuration}
+                          </span>
+                        ) : null}
                         {step.templateId ? (
                           <span className="font-mono text-[11px] text-indigo-300">
                             uses {step.templateId}

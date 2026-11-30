@@ -15,6 +15,7 @@ import (
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/owners"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
+	"gopkg.in/yaml.v3"
 )
 
 // SchemaVersion is the canonical config schema version reported in responses.
@@ -22,11 +23,12 @@ const SchemaVersion = "v1"
 
 // Validation issue codes.
 const (
-	CodeUnknownField      = "unknown_field"
-	CodeSyntaxError       = "syntax_error"
-	CodeSchemaError       = "schema_error"
-	CodeMissingCheckRef   = "missing_check_ref"
-	CodeUnsupportedConfig = "unsupported_config"
+	CodeUnknownField        = "unknown_field"
+	CodeSyntaxError         = "syntax_error"
+	CodeSchemaError         = "schema_error"
+	CodeMissingCheckRef     = "missing_check_ref"
+	CodeUnsupportedConfig   = "unsupported_config"
+	CodeUnwritableCachePath = "unwritable_cache_path"
 )
 
 var (
@@ -267,11 +269,118 @@ func collectMissingCheckRefs(act automationspec.Action, knownChecks map[string]b
 	return missing
 }
 
+// DetectStandaloneTemplate reports whether p and data look like a standalone
+// reusable automation template YAML file outside .gitslice/ (top-level version
+// and action keys, without automations/checks/owners/rules).
+func DetectStandaloneTemplate(p string, data []byte) bool {
+	cleaned := cleanSlashPath(p)
+	if cleaned == "" || cleaned == "." || cleaned == "/" {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(cleaned))
+	if ext != ".yaml" && ext != ".yml" {
+		return false
+	}
+	for _, seg := range strings.Split(cleaned, "/") {
+		if seg == ".gitslice" {
+			return false
+		}
+	}
+	var top map[string]any
+	if err := yaml.Unmarshal(data, &top); err != nil || len(top) == 0 {
+		return false
+	}
+	if _, hasVersion := top["version"]; !hasVersion {
+		return false
+	}
+	if _, hasAction := top["action"]; !hasAction {
+		return false
+	}
+	for _, nonTemplate := range []string{"automations", "checks", "owners", "rules"} {
+		if _, exists := top[nonTemplate]; exists {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateTemplateFile validates a standalone reusable automation template YAML
+// file outside .gitslice/.
+func ValidateTemplateFile(p string, data []byte, opts Options) *configv1.FileValidationResult {
+	sev := effectiveSeverity(opts.Severity)
+	res := &configv1.FileValidationResult{
+		Path:  p,
+		Kind:  configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
+		Valid: true,
+	}
+	name := strings.TrimSuffix(path.Base(cleanSlashPath(p)), path.Ext(cleanSlashPath(p)))
+	if name == "" || name == "." || name == "/" {
+		name = "template"
+	}
+	tmpl, err := automationspec.ParseTemplate(data)
+	if err != nil {
+		res.Issues = append(res.Issues, &configv1.ValidationIssue{
+			Path:     p,
+			Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
+			Entry:    name,
+			Code:     classifyErrorCode(err.Error()),
+			Severity: sev,
+			Message:  err.Error(),
+			Line:     extractLine(err.Error()),
+		})
+		if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+			res.Valid = false
+		}
+		return res
+	}
+	res.Entries = []string{name}
+	res.EntryCount = 1
+	checkBashCacheWarnings(p, configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, name, tmpl, res)
+	if opts.IncludeParsed {
+		res.Parsed = &configv1.FileValidationResult_Automations{
+			Automations: AutomationsToProto(&automationspec.File{
+				Version:     1,
+				Automations: map[string]automationspec.Automation{name: tmpl},
+			}),
+		}
+	}
+	return res
+}
+
+func checkBashCacheWarnings(p string, kind configv1.ConfigKind, entry string, auto automationspec.Automation, res *configv1.FileValidationResult) {
+	checkBash := func(prefix string, b *automationspec.BashAction) {
+		if b == nil || len(b.RunsOn) > 0 {
+			return
+		}
+		for _, c := range b.Cache {
+			for _, cp := range c.Paths {
+				cleaned := path.Clean(strings.TrimSpace(cp))
+				if cleaned == "/root" || strings.HasPrefix(cleaned, "/root/") {
+					res.Issues = append(res.Issues, &configv1.ValidationIssue{
+						Path:     p,
+						Kind:     kind,
+						Entry:    entry,
+						Code:     CodeUnwritableCachePath,
+						Severity: configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
+						Message:  fmt.Sprintf("%s: cache path %q is under /root, which is not writable by the container runner user (HOME=/home/runner); use a workspace-relative path such as .cache/... or /home/runner/.cache/...", prefix, cp),
+					})
+				}
+			}
+		}
+	}
+	checkBash("automation "+entry, auto.Action.Bash)
+	for _, st := range auto.Action.Steps {
+		checkBash(fmt.Sprintf("automation %s: step %s", entry, st.ID), st.Action.Bash)
+	}
+}
+
 func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts Options) (*configv1.FileValidationResult, *automationspec.File, *checks.File) {
 	sev := effectiveSeverity(opts.Severity)
 	if kind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 		if detected, ok := KindFromPath(p); ok {
 			kind = detected
+		} else if DetectStandaloneTemplate(p, data) {
+			return ValidateTemplateFile(p, data, opts), nil, nil
 		}
 	}
 
@@ -313,6 +422,9 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 				entries = append(entries, name)
 			}
 			sort.Strings(entries)
+			for _, name := range entries {
+				checkBashCacheWarnings(p, kind, name, parsed.Automations[name], res)
+			}
 			res.Entries = entries
 			res.EntryCount = int32(len(entries))
 			if opts.IncludeParsed {

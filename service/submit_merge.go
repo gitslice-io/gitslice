@@ -77,7 +77,7 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 		return nil, status.Error(codes.FailedPrecondition, "no effective changes remain after merging onto the latest base")
 	}
 	update.PatchsetKind = storage.SubmitMergeKind
-	return s.UpdateChangeset(ctx, update)
+	return s.updateChangeset(ctx, update, true)
 }
 
 // mergeOnSubmitAttempts bounds how often a submit merges again because the

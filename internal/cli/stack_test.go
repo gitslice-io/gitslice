@@ -414,8 +414,19 @@ func TestStackSubmitNoWatchAndPolling(t *testing.T) {
 	if server.getChangesetCalls == 0 || server.getRefCalls == 0 {
 		t.Fatalf("watched submit did not poll changeset/ref: changeset=%d ref=%d", server.getChangesetCalls, server.getRefCalls)
 	}
-	if !strings.Contains(stdout.String(), "pending_publish") || !strings.Contains(stdout.String(), "root") {
+	if !strings.Contains(stdout.String(), "submitted") || !strings.Contains(stdout.String(), "root") {
 		t.Fatalf("watched submit output missing entry status:\n%s", stdout.String())
+	}
+
+	// Verify --stack alias works identically to --with-dependencies.
+	stdout.Reset()
+	stderr.Reset()
+	server.submitReq = nil
+	if err := r.Run(context.Background(), []string{"submit", "--stack", "--no-watch", "--json"}); err != nil {
+		t.Fatalf("submit --stack --no-watch failed: %v\nstderr:\n%s", err, stderr.String())
+	}
+	if server.submitReq == nil || server.submitReq.StackId != "stk_1" {
+		t.Fatalf("unexpected --stack submit request: %#v", server.submitReq)
 	}
 }
 

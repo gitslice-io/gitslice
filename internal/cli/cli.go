@@ -39,6 +39,9 @@ type Runner struct {
 	AgentDoctorProbes *agentd.DoctorProbes
 	AgentService      *agentd.ServiceProbes
 	changesetWait     *changesetWaitConfig
+	// excludePatterns filters workspace paths out of snapshotEditsFromSourceWithStats
+	// when --exclude is passed to create/modify commands.
+	excludePatterns []string
 }
 
 func Main(args []string, stdout, stderr io.Writer) int {

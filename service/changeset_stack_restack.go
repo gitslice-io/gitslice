@@ -181,7 +181,7 @@ func (s *ChangesetStackService) rebasedUpdate(ctx context.Context, cs *corev1.Ch
 		}
 	}
 	update.FileEdits = edits
-	update.PatchsetKind = current.Kind
+	update.PatchsetKind = storage.RestackKind
 	if len(conflicts) > 0 {
 		update.Conflicts = conflicts
 		update.PatchsetKind = "conflict"
@@ -191,7 +191,7 @@ func (s *ChangesetStackService) rebasedUpdate(ctx context.Context, cs *corev1.Ch
 
 func (s *ChangesetStackService) restackUpdateOrConflict(ctx context.Context, changesetService ChangesetService, cs *corev1.Changeset, req *corev1.UpdateChangesetRequest) (*corev1.Changeset, bool, error) {
 	attemptedEdits := cloneFileEdits(req.FileEdits)
-	if _, err := changesetService.UpdateChangeset(ctx, req); err != nil {
+	if _, err := changesetService.updateChangeset(ctx, req, true); err != nil {
 		if !restackReplayMayBecomeConflict(err) {
 			return nil, false, err
 		}
@@ -291,6 +291,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 	response := &corev1.SubmitStackResponse{StackId: stack.Id, Status: "submitted"}
 	blocked := false
 	advancedAncestors := map[string]bool{}
+	blockedAncestors := map[string]bool{}
 	entriesByID := map[string]*corev1.ChangesetStackEntry{}
 	for _, item := range stack.Entries {
 		if item != nil {
@@ -342,16 +343,41 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			continue
 		}
 
+		parentBlocked := (initialEntry.ParentChangesetId != "" && blockedAncestors[initialEntry.ParentChangesetId]) ||
+			(entry.ParentChangesetId != "" && blockedAncestors[entry.ParentChangesetId])
+		if parentBlocked {
+			blocked = true
+			blockedAncestors[entry.ChangesetId] = true
+			response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
+				ChangesetId:   entry.ChangesetId,
+				Status:        "blocked",
+				BlockedReason: "BlockedOnBaseChangeset",
+			})
+			continue
+		}
+
 		parentSubmitted := false
+		parentPatchsetMismatch := false
 		if entry.ParentChangesetId != "" {
-			if parentEntry := entriesByID[entry.ParentChangesetId]; parentEntry != nil && parentEntry.Changeset != nil && parentEntry.Changeset.Status == "submitted" {
-				parentSubmitted = true
-			} else if parentCS, parentErr := s.Changesets.Get(ctx, entry.ParentChangesetId); parentErr == nil && parentCS.Status == "submitted" {
-				parentSubmitted = true
+			if parentEntry := entriesByID[entry.ParentChangesetId]; parentEntry != nil && parentEntry.Changeset != nil {
+				if parentEntry.Changeset.Status == "submitted" {
+					parentSubmitted = true
+				} else if cur := currentPatchset(cs); cur != nil && cur.GetBaseKind() == "patchset" && cur.GetBasePatchsetId() != parentEntry.Changeset.GetCurrentPatchsetId() {
+					parentPatchsetMismatch = true
+				}
+			} else if parentCS, parentErr := s.Changesets.Get(ctx, entry.ParentChangesetId); parentErr == nil {
+				if parentCS.Status == "submitted" {
+					parentSubmitted = true
+				} else if cur := currentPatchset(cs); cur != nil && cur.GetBaseKind() == "patchset" && cur.GetBasePatchsetId() != parentCS.GetCurrentPatchsetId() {
+					parentPatchsetMismatch = true
+				}
 			}
 		}
-		promotedFromSubmittedParent := entry.State == "needs_restack" && entry.ParentChangesetId == "" && currentPatchset(cs).GetBaseKind() == "patchset"
-		shouldAutoRestack := advancedAncestors[initialEntry.ParentChangesetId] || advancedAncestors[entry.ParentChangesetId] || parentSubmitted || promotedFromSubmittedParent
+		shouldAutoRestack := entry.State == "needs_restack" ||
+			parentPatchsetMismatch ||
+			advancedAncestors[initialEntry.ParentChangesetId] ||
+			advancedAncestors[entry.ParentChangesetId] ||
+			parentSubmitted
 		if shouldAutoRestack && cs.Status == "draft" {
 			restacked, restackErr := s.Restack(ctx, &corev1.RestackRequest{
 				StackId:          stack.Id,
@@ -372,6 +398,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			}
 			if cur := currentPatchset(cs); restacked.GetStatus() == "conflicts" || len(cur.GetConflicts()) > 0 {
 				blocked = true
+				blockedAncestors[entry.ChangesetId] = true
 				response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
 					ChangesetId:   entry.ChangesetId,
 					Status:        "blocked",
@@ -384,6 +411,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 
 		if entry.State == "needs_restack" {
 			blocked = true
+			blockedAncestors[entry.ChangesetId] = true
 			response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
 				ChangesetId:   entry.ChangesetId,
 				Status:        "blocked",
@@ -394,6 +422,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		if cs.Status == "draft" {
 			if cur := currentPatchset(cs); cur != nil && len(cur.Conflicts) == 0 && len(cur.FileEdits) == 0 && len(cur.ChangedPaths) == 0 {
 				blocked = true
+				blockedAncestors[entry.ChangesetId] = true
 				response.Results = append(response.Results, &corev1.SubmitStackEntryResult{
 					ChangesetId:   entry.ChangesetId,
 					Status:        "blocked",
@@ -425,6 +454,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		}
 		if err != nil {
 			blocked = true
+			blockedAncestors[entry.ChangesetId] = true
 			reason := submitBlockReason(err)
 			if refreshed, getErr := s.Changesets.Get(ctx, entry.ChangesetId); !merged && getErr == nil && refreshed.SubmitBlockedReason != "" {
 				reason = refreshed.SubmitBlockedReason

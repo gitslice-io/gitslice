@@ -73,6 +73,24 @@ func (s *ChangesetStore) Approve(ctx context.Context, changesetID, subjectID str
 	})
 }
 
+func (s *ChangesetStore) CopyApprovals(ctx context.Context, changesetID, fromPatchsetID, toPatchsetID string) error {
+	if strings.TrimSpace(changesetID) == "" || strings.TrimSpace(fromPatchsetID) == "" || strings.TrimSpace(toPatchsetID) == "" || fromPatchsetID == toPatchsetID {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		insert into approvals(
+			changeset_id, patchset_id, subject_id, created_at,
+			acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+		)
+		select changeset_id, $3, subject_id, created_at,
+		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+		from approvals
+		where changeset_id = $1 and patchset_id = $2
+		on conflict do nothing
+	`, changesetID, fromPatchsetID, toPatchsetID)
+	return err
+}
+
 func (s *ChangesetStore) ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, resultStatus string) (*corev1.ReportCheckResultResponse, error) {
 	changesetID, err := s.resolveChangesetSelector(ctx, changesetID)
 	if err != nil {
@@ -185,9 +203,9 @@ func nonMechanicalPatchsetAuthorsTx(ctx context.Context, q dbtx, changesetID str
 		select distinct author_subject_id
 		from patchsets
 		where changeset_id = $1
-		  and coalesce(kind, '') <> $2
+		  and coalesce(kind, '') not in ($2, $3)
 		order by author_subject_id
-	`, changesetID, storage.SubmitMergeKind)
+	`, changesetID, storage.SubmitMergeKind, storage.RestackKind)
 }
 
 func querySubjectsByIDs(ctx context.Context, q dbtx, subjectIDs []string) (map[string]storage.Subject, error) {

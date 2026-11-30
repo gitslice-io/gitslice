@@ -66,6 +66,8 @@ func TestExecuteBootstrapArchiveSecretsAndLogs(t *testing.T) {
 	defer srv.Close()
 
 	tmp := t.TempDir()
+	_ = os.Chmod(filepath.Dir(tmp), 0o755)
+	_ = os.Chmod(tmp, 0o755)
 	payload := &BootstrapPayload{
 		Script: `
 echo "FILE=$(cat hello.txt)"

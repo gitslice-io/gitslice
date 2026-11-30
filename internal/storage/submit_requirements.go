@@ -144,6 +144,17 @@ const StaleBaseReason = "path base conflict, refresh or rebase the changeset"
 // stale changeset onto the latest base at submit.
 const SubmitMergeKind = model.SubmitMergeKind
 
+// RestackKind is the kind of a patchset created by a clean server-verified
+// rebase/restack onto a newer base with identical effective edits.
+const RestackKind = model.RestackKind
+
+// IsMechanicalPatchsetKind reports whether kind represents a server-verified
+// mechanical rebase/merge patchset whose author should not be treated as a new
+// content author for approval exclusion or self-ownership checks.
+func IsMechanicalPatchsetKind(kind string) bool {
+	return kind == SubmitMergeKind || kind == RestackKind
+}
+
 func NormalizeCheckStatus(status string) (string, bool) {
 	return model.NormalizeCheckStatus(status)
 }

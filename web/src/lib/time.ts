@@ -76,6 +76,39 @@ export function formatRelativeTime(value?: string | Date | null, now = new Date(
   return formatDate(date, now);
 }
 
+/** Compact wall-clock duration like "450ms", "14s", "2m58s", or "1m12s…" while active. */
+export function formatDuration(
+  start?: string | Date | null,
+  end?: string | Date | null,
+  active = false,
+  now = new Date()
+): string {
+  const s = parseTime(start);
+  if (!s) {
+    return "";
+  }
+  const e = parseTime(end) ?? (active ? now : null);
+  if (!e) {
+    return "";
+  }
+  const ms = Math.max(0, e.getTime() - s.getTime());
+  const suffix = !parseTime(end) && active ? "…" : "";
+  if (ms < 1000) {
+    return `${Math.round(ms)}ms${suffix}`;
+  }
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) {
+    return `${totalSec}s${suffix}`;
+  }
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) {
+    return `${hours}h${String(mins).padStart(2, "0")}m${String(secs).padStart(2, "0")}s${suffix}`;
+  }
+  return `${mins}m${String(secs).padStart(2, "0")}s${suffix}`;
+}
+
 const utcDate = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
   year: "numeric",

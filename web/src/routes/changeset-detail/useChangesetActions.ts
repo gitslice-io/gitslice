@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import type { Changeset } from "../../api/types";
 import type { ApiClient } from "../../api/useApi";
-import { changesetKey } from "../../queries/changesets";
+import { changesetKey, stackKey } from "../../queries/changesets";
 import { errorMessage, mergeErrorMessage } from "./status";
 
 export function useChangesetActions({
@@ -100,6 +100,39 @@ export function useChangesetActions({
         setActionError("");
       }
       await invalidateChangeset(vars.targetChangesetId);
+      if (changeset?.stackId) {
+        await queryClient.invalidateQueries({ queryKey: stackKey(changeset.stackId) });
+      }
+    }
+  });
+
+  const approveStackMutation = useMutation({
+    mutationFn: async (vars: {
+      targetChangesetId: string;
+      stackId: string;
+      changesetIds: string[];
+    }) => {
+      for (const id of vars.changesetIds) {
+        await api.approveChangeset({ changesetId: id });
+      }
+    },
+    onError: (error, vars) => {
+      if (activeChangesetIdRef.current === vars.targetChangesetId) {
+        setActionError(errorMessage(error));
+      }
+    },
+    onMutate: () => setActionError(""),
+    onSuccess: async (_data, vars) => {
+      if (activeChangesetIdRef.current === vars.targetChangesetId) {
+        setActionError("");
+      }
+      await invalidateChangeset(vars.targetChangesetId);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: stackKey(vars.stackId) }),
+        ...vars.changesetIds.map((id) =>
+          queryClient.invalidateQueries({ queryKey: changesetKey(id) })
+        )
+      ]);
     }
   });
 
@@ -146,6 +179,8 @@ export function useChangesetActions({
     mergeMutation.isPending && mergeMutation.variables?.targetChangesetId === changesetId;
   const approvePending =
     approveMutation.isPending && approveMutation.variables?.targetChangesetId === changesetId;
+  const approveStackPending =
+    approveStackMutation.isPending && approveStackMutation.variables?.targetChangesetId === changesetId;
   const abandonPending =
     abandonMutation.isPending && abandonMutation.variables?.targetChangesetId === changesetId;
 
@@ -153,14 +188,21 @@ export function useChangesetActions({
     abandonReason,
     setAbandonReason,
     actionError,
-    actionBusy: mergePending || abandonPending || approvePending,
+    actionBusy: mergePending || abandonPending || approvePending || approveStackPending,
     approvePending,
+    approveStackPending,
     mergePending,
     abandonPending,
     approve: () =>
       approveMutation.mutate({
         targetChangesetId: changesetId,
         canonicalId: canonicalChangesetId
+      }),
+    approveStack: (stackId: string, changesetIds: string[]) =>
+      approveStackMutation.mutate({
+        targetChangesetId: changesetId,
+        stackId,
+        changesetIds
       }),
     merge: () =>
       mergeMutation.mutate({

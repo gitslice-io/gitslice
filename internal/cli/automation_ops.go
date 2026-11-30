@@ -126,6 +126,9 @@ func (r Runner) runAutomationRuns(ctx context.Context, opts commandOptions, acco
 	}
 	for _, run := range out {
 		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", run.ID, run.Status, run.Automation, run.Event, run.CreatedAt)
+		if run.Duration != "" {
+			line += "\t" + run.Duration
+		}
 		if run.TriggeredBy != "" {
 			line += "\tby " + run.TriggeredBy
 		}

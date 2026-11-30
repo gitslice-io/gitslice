@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -176,7 +177,10 @@ type automationRunOutput struct {
 	MaxAttempts      int32                 `json:"max_attempts"`
 	Error            string                `json:"error,omitempty"`
 	CreatedAt        string                `json:"created_at"`
+	StartedAt        string                `json:"started_at,omitempty"`
 	FinishedAt       string                `json:"finished_at,omitempty"`
+	Duration         string                `json:"duration,omitempty"`
+	DurationMs       int64                 `json:"duration_ms,omitempty"`
 	Definition       string                `json:"definition_commit,omitempty"`
 	DetailsURL       string                `json:"details_url,omitempty"`
 	TemplateID       string                `json:"template_id,omitempty"`
@@ -187,12 +191,66 @@ type automationRunOutput struct {
 	Steps            []automationRunOutput `json:"steps,omitempty"`
 }
 
+func formatCompactDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	totalSec := int64(d.Round(time.Second) / time.Second)
+	if totalSec < 60 {
+		return fmt.Sprintf("%ds", totalSec)
+	}
+	hours := totalSec / 3600
+	mins := (totalSec % 3600) / 60
+	secs := totalSec % 60
+	if hours > 0 {
+		return fmt.Sprintf("%dh%02dm%02ds", hours, mins, secs)
+	}
+	return fmt.Sprintf("%dm%02ds", mins, secs)
+}
+
+func computeRunDuration(startedAt, createdAt, finishedAt, status string, now time.Time) (string, int64) {
+	startStr := strings.TrimSpace(startedAt)
+	if startStr == "" {
+		startStr = strings.TrimSpace(createdAt)
+	}
+	if startStr == "" {
+		return "", 0
+	}
+	start, err := time.Parse(time.RFC3339Nano, startStr)
+	if err != nil {
+		return "", 0
+	}
+	if finStr := strings.TrimSpace(finishedAt); finStr != "" {
+		if end, err := time.Parse(time.RFC3339Nano, finStr); err == nil {
+			d := end.Sub(start)
+			if d < 0 {
+				d = 0
+			}
+			return formatCompactDuration(d), d.Milliseconds()
+		}
+	}
+	st := strings.ToLower(strings.TrimSpace(status))
+	if st == "running" || st == "waiting" {
+		d := now.Sub(start)
+		if d < 0 {
+			d = 0
+		}
+		return formatCompactDuration(d) + "...", d.Milliseconds()
+	}
+	return "", 0
+}
+
 func automationRunToOutput(run *corev1.AutomationRun) automationRunOutput {
+	durStr, durMs := computeRunDuration(run.StartedAt, run.CreatedAt, run.FinishedAt, run.Status, time.Now().UTC())
 	return automationRunOutput{
 		ID: run.Id, Automation: run.AutomationId, Status: run.Status, Event: run.EventKind, EventID: run.EventId, Action: run.Action,
 		TriggeredBy: run.TriggeredBy, TriggeredByKind: run.TriggeredByKind, Inputs: run.Inputs, Outputs: run.Outputs,
 		Changeset: model.ShortChangesetID(run.ChangesetId), Attempt: run.Attempt, MaxAttempts: run.MaxAttempts,
-		Error: run.Error, CreatedAt: run.CreatedAt, FinishedAt: run.FinishedAt, Definition: run.DefinitionCommitId,
+		Error: run.Error, CreatedAt: run.CreatedAt, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
+		Duration: durStr, DurationMs: durMs, Definition: run.DefinitionCommitId,
 		DetailsURL: run.DetailsUrl, TemplateID: run.TemplateId, TemplateCommitID: run.TemplateCommitId,
 		ParentRunID: run.ParentRunId, StepIndex: run.StepIndex, StepID: run.StepId,
 	}
@@ -262,8 +320,14 @@ func (r Runner) printAutomationRunDetails(out automationRunOutput) {
 	if out.Changeset != "" {
 		fmt.Fprintf(r.Stdout, "changeset: %s\n", out.Changeset)
 	}
+	if out.StartedAt != "" {
+		fmt.Fprintf(r.Stdout, "started: %s\n", out.StartedAt)
+	}
 	if out.FinishedAt != "" {
 		fmt.Fprintf(r.Stdout, "finished: %s\n", out.FinishedAt)
+	}
+	if out.Duration != "" {
+		fmt.Fprintf(r.Stdout, "duration: %s\n", out.Duration)
 	}
 	if out.DetailsURL != "" {
 		fmt.Fprintf(r.Stdout, "details: %s\n", out.DetailsURL)
@@ -283,6 +347,9 @@ func (r Runner) printAutomationRunDetails(out automationRunOutput) {
 				name = fmt.Sprintf("step_%d", num)
 			}
 			line := fmt.Sprintf("  %d. %s\t%s\t%s\t%s", num, name, st.Status, st.Action, st.ID)
+			if st.Duration != "" {
+				line += "\t" + st.Duration
+			}
 			if len(st.Outputs) > 0 {
 				line += "\toutputs " + formatKVMap(st.Outputs)
 			}

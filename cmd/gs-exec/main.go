@@ -187,8 +187,6 @@ func executeBootstrap(ctx context.Context, client *http.Client, bridge string, p
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return "errored", -1, err
 	}
-	caches, exactCacheHits := restoreCaches(ctx, client, bridge, workDir)
-	chownIfRoot(p.workRoot, runnerUID, runnerGID)
 
 	timeout := 5 * time.Minute
 	if payload.TimeoutMs > 0 {
@@ -197,6 +195,15 @@ func executeBootstrap(ctx context.Context, client *http.Client, bridge string, p
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	streamer := newLogStreamer(client, bridge, cancel)
+	logCache := func(msg string) {
+		streamer.push(logLine{Stream: "stdout", Text: msg})
+	}
+
+	caches, exactCacheHits := restoreCaches(ctx, client, bridge, workDir, logCache)
+	chownIfRoot(p.workRoot, runnerUID, runnerGID)
+	ensureCacheDirsOwned(workDir, caches)
+
 	cmd := exec.Command("bash", "-euo", "pipefail", scriptPath)
 	cmd.Dir = workDir
 	cmd.Env = buildChildEnv(payload.Env, eventPath, p.secretDir, bridge, p.caBundle)
@@ -204,17 +211,19 @@ func executeBootstrap(ctx context.Context, client *http.Client, bridge string, p
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
+		streamer.close()
 		return "errored", -1, err
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
+		streamer.close()
 		return "errored", -1, err
 	}
 	if err := cmd.Start(); err != nil {
+		streamer.close()
 		return "errored", -1, err
 	}
 
-	streamer := newLogStreamer(client, bridge, cancel)
 	var pipeWG sync.WaitGroup
 	pipeWG.Add(2)
 	go func() {
@@ -250,15 +259,16 @@ func executeBootstrap(ctx context.Context, client *http.Client, bridge string, p
 		}
 	}
 
-	streamer.close()
-
 	if streamer.wasCanceled() || canceled {
+		streamer.close()
 		return "errored", -1, errors.New("automation run was canceled")
 	}
 	if timedOut {
+		streamer.close()
 		return "failed", 124, fmt.Errorf("bash command timed out after %s", timeout)
 	}
 	if waitErr != nil {
+		streamer.close()
 		code := 1
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
@@ -268,9 +278,10 @@ func executeBootstrap(ctx context.Context, client *http.Client, bridge string, p
 	}
 	if len(caches) > 0 {
 		saveCtx, saveCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		saveCaches(saveCtx, client, bridge, workDir, caches, exactCacheHits)
+		saveCaches(saveCtx, client, bridge, workDir, caches, exactCacheHits, logCache)
 		saveCancel()
 	}
+	streamer.close()
 	return "succeeded", 0, nil
 }
 

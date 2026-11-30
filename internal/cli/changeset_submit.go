@@ -274,10 +274,30 @@ func (r Runner) runStackSubmit(ctx context.Context, opts commandOptions, request
 			return userError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs modify before submitting.")
 		}
 	}
-	res, err := stackClient.SubmitStack(authContext(ctx, cfg), &corev1.SubmitStackRequest{
-		StackId:                stackID,
-		SubtreeRootChangesetId: subtreeRoot,
-	})
+	var res *corev1.SubmitStackResponse
+	if watch {
+		err = r.retrySubmitWhileChecksPending(ctx, opts, conn, cfg, watchTimeout, func(_ time.Duration) (string, string, error) {
+			var submitErr error
+			res, submitErr = stackClient.SubmitStack(authContext(ctx, cfg), &corev1.SubmitStackRequest{
+				StackId:                stackID,
+				SubtreeRootChangesetId: subtreeRoot,
+			})
+			if submitErr != nil {
+				return "", "", submitErr
+			}
+			for _, result := range res.Results {
+				if check := pendingRequiredCheckName(result.BlockedReason); check != "" {
+					return check, result.ChangesetId, nil
+				}
+			}
+			return "", "", nil
+		})
+	} else {
+		res, err = stackClient.SubmitStack(authContext(ctx, cfg), &corev1.SubmitStackRequest{
+			StackId:                stackID,
+			SubtreeRootChangesetId: subtreeRoot,
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -285,8 +305,19 @@ func (r Runner) runStackSubmit(ctx context.Context, opts commandOptions, request
 		changesetClient := corev1.NewChangesetServiceClient(conn)
 		for _, result := range res.Results {
 			if result.Status == "pending_publish" || result.Status == "submitted" {
-				_, _, _ = r.waitForChangesetPublished(ctx, conn, cfg, result.ChangesetId, result.ChangesetId, watchTimeout, false)
-				_, _ = changesetClient.GetChangeset(authContext(ctx, cfg), &corev1.GetChangesetRequest{ChangesetId: result.ChangesetId})
+				commitID, _, waitErr := r.waitForChangesetPublished(ctx, conn, cfg, result.ChangesetId, result.ChangesetId, watchTimeout, false)
+				if waitErr == nil && commitID != "" {
+					result.Status = "submitted"
+					result.CommitId = commitID
+				}
+				if cs, getErr := changesetClient.GetChangeset(authContext(ctx, cfg), &corev1.GetChangesetRequest{ChangesetId: result.ChangesetId}); getErr == nil && cs != nil {
+					if cs.Status == "submitted" {
+						result.Status = "submitted"
+						if cs.CommitId != "" {
+							result.CommitId = cs.CommitId
+						}
+					}
+				}
 			}
 		}
 	}

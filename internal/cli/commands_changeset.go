@@ -19,6 +19,7 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	createDescription := ""
 	createDescriptionFile := ""
 	createAll := false
+	createExclude := []string(nil)
 	createSubmit := false
 	createWatchTimeout := "15m"
 	csCreateEmpty := emptyChangesetOptions{}
@@ -26,7 +27,7 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	csCreateCmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a changeset from workspace edits",
-		Args:  noArgs("gs cs create [-m|--title title] [--description text] [--all] [--submit] [--if-changed | --allow-empty] [--yes]"),
+		Args:  noArgs("gs cs create [-m|--title title] [--description text] [--all] [--exclude glob]... [--submit] [--if-changed | --allow-empty] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = createAll
 			title, err := reconcileTitleMessageFlags(cmd, "message", createMessage, "title", createTitle)
@@ -48,7 +49,11 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return r.runChangesetCreateWithOptions(cmd.Context(), *opts, title, description, submit, csCreateEmpty, csCreateReview)
+			runner, err := r.withExcludePatterns(createExclude)
+			if err != nil {
+				return err
+			}
+			return runner.runChangesetCreateWithOptions(cmd.Context(), *opts, title, description, submit, csCreateEmpty, csCreateReview)
 		},
 	}
 	csCreateCmd.Flags().StringVar(&createTitle, "title", createTitle, "changeset title")
@@ -56,6 +61,7 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	csCreateCmd.Flags().StringVar(&createDescription, "description", createDescription, "changeset description (Markdown)")
 	csCreateCmd.Flags().StringVar(&createDescriptionFile, "description-file", createDescriptionFile, "read the description from a file, or standard input with -")
 	csCreateCmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
+	csCreateCmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
 	csCreateCmd.Flags().BoolVar(&createSubmit, "submit", createSubmit, "submit the changeset once required checks pass, and wait for it to land")
 	csCreateCmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	csCreateEmpty.addFlags(csCreateCmd)
@@ -73,14 +79,20 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	}
 	csCaptureCmd.Flags().StringVar(&captureTitle, "title", captureTitle, "changeset title used when creating")
 	csCaptureCmd.Flags().BoolVar(&captureNoChecks, "no-checks", captureNoChecks, "skip capture-time checks")
+	csUpdateExclude := []string(nil)
 	csUpdateCmd := &cobra.Command{
 		Use:   "update",
 		Short: "Create a new patchset for the current changeset",
-		Args:  noArgs("gs cs update"),
+		Args:  noArgs("gs cs update [--exclude glob]..."),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runChangesetUpdate(cmd.Context(), *opts)
+			runner, err := r.withExcludePatterns(csUpdateExclude)
+			if err != nil {
+				return err
+			}
+			return runner.runChangesetUpdate(cmd.Context(), *opts)
 		},
 	}
+	csUpdateCmd.Flags().StringArrayVar(&csUpdateExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
 	csSubmitNoWatch := false
 	csSubmitWatchTimeout := "15m"
 	csSubmitCmd := &cobra.Command{
@@ -203,7 +215,7 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 			if len(args) > 0 {
 				id = args[0]
 			}
-			return r.runChangesetDiff(cmd.Context(), *opts, id, csDiffPatchset, csDiffFrom, csDiffTo, csDiffNameOnly, csDiffStat, clibase.DiffContextFromFlag(cmd, csDiffContext))
+			return r.runChangesetDiff(cmd.Context(), *opts, id, csDiffPatchset, csDiffFrom, csDiffTo, nil, csDiffNameOnly, csDiffStat, clibase.DiffContextFromFlag(cmd, csDiffContext))
 		},
 	}
 	csDiffCmd.Flags().StringVar(&csDiffPatchset, "patchset", csDiffPatchset, "patchset number or id to diff against its base")

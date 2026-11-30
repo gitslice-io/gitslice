@@ -8,6 +8,8 @@ export function ReviewActions({
   abandonReason,
   actionBusy,
   approvePending = false,
+  approveStackCount = 0,
+  approveStackPending = false,
   canAbandon = true,
   canApprove = false,
   canMerge,
@@ -16,6 +18,7 @@ export function ReviewActions({
   onAbandon,
   onAbandonReasonChange,
   onApprove,
+  onApproveStack,
   onMerge,
   terminal
 }: {
@@ -23,6 +26,8 @@ export function ReviewActions({
   abandonReason: string;
   actionBusy: boolean;
   approvePending?: boolean;
+  approveStackCount?: number;
+  approveStackPending?: boolean;
   canAbandon?: boolean;
   canApprove?: boolean;
   canMerge: boolean;
@@ -31,12 +36,14 @@ export function ReviewActions({
   onAbandon(event: FormEvent<HTMLFormElement>): void;
   onAbandonReasonChange(value: string): void;
   onApprove?(): void;
+  onApproveStack?(): void;
   onMerge(): void;
   terminal: boolean;
 }) {
   const showApprove = Boolean(!terminal && canApprove && onApprove);
+  const showApproveStack = Boolean(!terminal && approveStackCount > 0 && onApproveStack);
   const showAbandon = !terminal && canAbandon;
-  if (!canSubmit && !showApprove && !showAbandon) {
+  if (!canSubmit && !showApprove && !showApproveStack && !showAbandon) {
     return null;
   }
 
@@ -50,6 +57,17 @@ export function ReviewActions({
           type="button"
         >
           {approvePending ? "Approving..." : "Approve"}
+        </button>
+      ) : null}
+
+      {showApproveStack ? (
+        <button
+          className="h-8 rounded-md border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200 transition hover:bg-emerald-50 dark:hover:bg-emerald-950/50 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={actionBusy}
+          onClick={onApproveStack}
+          type="button"
+        >
+          {approveStackPending ? "Approving stack..." : `Approve stack (${approveStackCount})`}
         </button>
       ) : null}
 

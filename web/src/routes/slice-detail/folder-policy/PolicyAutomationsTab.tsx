@@ -12,6 +12,7 @@ import type { ApiClient } from "../../../api/useApi";
 import { AutomationRunLog, isFinalTriggerStatus } from "../../../components/automations/AutomationRunLog";
 import { SliceNotice } from "../../../components/slices/SlicePageParts";
 import { Timestamp } from "../../../components/Timestamp";
+import { formatDuration } from "../../../lib/time";
 import { Button } from "../../../components/ui/Button";
 import { cn } from "../../../lib/cn";
 import { shortChangesetId } from "../../../lib/objectId";
@@ -222,6 +223,11 @@ function TriggerCard({
 function TriggerRunRow({ open, onToggle, run }: { open: boolean; onToggle(): void; run: AutomationRun }) {
   const handle = shortChangesetId(run.changesetId ?? "");
   const status = (run.status ?? "").toLowerCase();
+  const duration = formatDuration(
+    run.startedAt || run.createdAt,
+    run.finishedAt,
+    status === "running" || status === "waiting"
+  );
   return (
     <li>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs">
@@ -241,6 +247,11 @@ function TriggerRunRow({ open, onToggle, run }: { open: boolean; onToggle(): voi
           {status.replace("_", " ")}
         </button>
         <span className="text-slate-500 dark:text-zinc-400">{run.eventKind}</span>
+        {duration ? (
+          <span className="rounded bg-slate-100 px-1.5 py-px font-mono text-[11px] text-slate-600 dark:bg-zinc-800 dark:text-zinc-300">
+            {duration}
+          </span>
+        ) : null}
         {run.templateId ? (
           <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-px font-mono text-[11px] text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
             uses {run.templateId}

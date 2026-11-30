@@ -132,7 +132,7 @@ func (s *ChangesetStore) submit(ctx context.Context, changesetID, expectedCurren
 	}
 	excludedAuthors := []storage.Subject{s.b.subjectOrIDLocked(cs.Author)}
 	for _, ps := range cs.Patchsets {
-		if ps == nil || ps.Kind == storage.SubmitMergeKind {
+		if ps == nil || storage.IsMechanicalPatchsetKind(ps.Kind) {
 			continue
 		}
 		excludedAuthors = append(excludedAuthors, s.b.subjectOrIDLocked(ps.Author))

@@ -28,6 +28,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	createRoot := false
 	createSibling := false
 	createAll := false
+	createExclude := []string(nil)
 	createSubmit := false
 	createWatchTimeout := "15m"
 	createEmpty := emptyChangesetOptions{}
@@ -40,7 +41,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			"A file's path in the changeset is its path in the workspace; no flag re-bases paths. When files would be " +
 			"added to a directory that is new, gs create lists those directories first, and asks before adding " +
 			"100 or more files to one (--yes skips the question); it refuses when files would repeat the slice's own path.",
-		Args: noArgs("gs create --message title [--description text] [--all] [--submit] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
+		Args: noArgs("gs create --message title [--description text] [--all] [--exclude glob]... [--submit] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			msg, err := reconcileTitleMessageFlags(cmd, "message", createMessage, "title", createTitle)
 			if err != nil {
@@ -58,7 +59,11 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			return r.runStackCreate(cmd.Context(), *opts, msg, description, createParent, createRoot, createSibling, createAll, submit, createEmpty, createReview)
+			runner, err := r.withExcludePatterns(createExclude)
+			if err != nil {
+				return err
+			}
+			return runner.runStackCreate(cmd.Context(), *opts, msg, description, createParent, createRoot, createSibling, createAll, submit, createEmpty, createReview)
 		},
 	}
 	createCmd.Flags().StringVarP(&createMessage, "message", "m", createMessage, "changeset title: one line, like a commit subject. A message of several lines is split: the first line is the title, the rest the description")
@@ -69,6 +74,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	createCmd.Flags().BoolVar(&createRoot, "root", createRoot, "start a new dependency tree instead of stacking on the active changeset (file paths are not affected)")
 	createCmd.Flags().BoolVar(&createSibling, "sibling", createSibling, "create a sibling of the active changeset")
 	createCmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
+	createCmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
 	createCmd.Flags().BoolVar(&createSubmit, "submit", createSubmit, "submit the changeset once required checks pass, and wait for it to land")
 	createCmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	createEmpty.addFlags(createCmd)
@@ -78,6 +84,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	modifyTitle := ""
 	modifyNoRestack := false
 	modifyAll := false
+	modifyExclude := []string(nil)
 	modifySubmit := false
 	modifyWatchTimeout := "15m"
 	modifyCmd := &cobra.Command{
@@ -85,7 +92,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 		Short: "Create a new patchset for the active changeset",
 		Long: "Create a new patchset for the active changeset from workspace edits. With --submit, also submit it: " +
 			"gs modify waits for required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land.",
-		Args: noArgs("gs modify [--all] [-m title] [--no-update-dependents] [--submit] [--watch-timeout 15m]"),
+		Args: noArgs("gs modify [--all] [--exclude glob]... [-m title] [--no-update-dependents] [--submit] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			msg, err := reconcileTitleMessageFlags(cmd, "message", modifyMessage, "title", modifyTitle)
 			if err != nil {
@@ -97,13 +104,17 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 					return err
 				}
 			}
-			if err := r.runStackModify(cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
+			runner, err := r.withExcludePatterns(modifyExclude)
+			if err != nil {
+				return err
+			}
+			if err := runner.runStackModify(cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
 				return err
 			}
 			if !modifySubmit {
 				return nil
 			}
-			return r.runStackSubmit(cmd.Context(), *opts, "", false, "", true, timeout)
+			return runner.runStackSubmit(cmd.Context(), *opts, "", false, "", true, timeout)
 		},
 	}
 	modifyCmd.Flags().StringVarP(&modifyMessage, "message", "m", modifyMessage, "new title for the changeset (as gs cs edit --title)")
@@ -112,15 +123,17 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	modifyCmd.Flags().StringVar(&modifyWatchTimeout, "watch-timeout", modifyWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	modifyCmd.Flags().BoolVar(&modifyNoRestack, "no-update-dependents", modifyNoRestack, "do not update dependent changesets after modifying")
 	modifyCmd.Flags().BoolVar(&modifyAll, "all", modifyAll, "snapshot all current workspace edits")
+	modifyCmd.Flags().StringArrayVar(&modifyExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
 
 	submitStack := false
+	submitStackAlias := false
 	submitSubtree := ""
 	submitNoWatch := false
 	submitWatchTimeout := "15m"
 	submitCmd := &cobra.Command{
 		Use:   "submit [changeset]",
 		Short: "Submit the active changeset or dependent changesets",
-		Args:  maxArgs(1, "gs submit [changeset] [--with-dependencies] [--subtree changeset] [--no-watch]"),
+		Args:  maxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--no-watch]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
@@ -130,9 +143,10 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			return r.runStackSubmit(cmd.Context(), *opts, id, submitStack, submitSubtree, !submitNoWatch, watchTimeout)
+			return r.runStackSubmit(cmd.Context(), *opts, id, submitStack || submitStackAlias, submitSubtree, !submitNoWatch, watchTimeout)
 		},
 	}
+	submitCmd.Flags().BoolVar(&submitStackAlias, "stack", submitStackAlias, "submit the entire stack together (alias for --with-dependencies)")
 	submitCmd.Flags().BoolVar(&submitStack, "with-dependencies", submitStack, "submit dependent changesets together")
 	submitCmd.Flags().StringVar(&submitSubtree, "subtree", submitSubtree, "submit one dependency subtree")
 	submitCmd.Flags().BoolVar(&submitNoWatch, "no-watch", submitNoWatch, "return after submit is accepted without waiting for publish")

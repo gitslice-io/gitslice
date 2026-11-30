@@ -120,6 +120,7 @@ func runArtifactCLI(client *http.Client, bridge string, args []string, stdout, s
 				_, _ = stdout.Write([]byte("\n"))
 			}
 		}
+		fmt.Fprintf(stderr, "[artifact] uploaded %s (%s)\n", name, formatHumanBytes(int64(len(data))))
 		return nil
 
 	case "download":
@@ -239,13 +240,93 @@ func fetchCachePlan(ctx context.Context, client *http.Client, bridge string) ([]
 	return plan.Caches, nil
 }
 
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func formatHumanBytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+func isProtectedSystemDir(cleanAbs string) bool {
+	switch cleanAbs {
+	case "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/media", "/mnt",
+		"/opt", "/proc", "/root", "/run", "/run/secrets", "/sbin", "/srv", "/sys", "/tmp",
+		"/usr", "/var", "/var/tmp":
+		return true
+	}
+	for _, blocked := range []string{"/run/secrets", "/etc", "/proc", "/sys", "/dev", "/root"} {
+		if cleanAbs == blocked || strings.HasPrefix(cleanAbs, blocked+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureCacheDirsOwned ensures every external absolute cache directory exists
+// and is owned by runnerUID:runnerGID so unprivileged container scripts can
+// read/write caches on both cache hits and misses.
+func ensureCacheDirsOwned(workDir string, caches []cachePlanSpec) {
+	for _, spec := range caches {
+		for _, rawPath := range spec.Paths {
+			absPath, isAbs := resolveCacheTargetPath(workDir, rawPath)
+			if !isAbs || absPath == "" || isProtectedSystemDir(absPath) {
+				continue
+			}
+			// Find highest missing ancestor (below protected system dirs) so newly
+			// created parent directories are also owned by runner.
+			chownRoot := absPath
+			for cur := absPath; !isProtectedSystemDir(cur); {
+				if _, err := os.Stat(cur); err == nil {
+					break
+				}
+				chownRoot = cur
+				parent := filepath.Dir(cur)
+				if parent == cur {
+					break
+				}
+				cur = parent
+			}
+			if info, err := os.Stat(absPath); err == nil && !info.IsDir() {
+				chownIfRoot(absPath, runnerUID, runnerGID)
+				continue
+			}
+			if err := os.MkdirAll(absPath, 0o755); err != nil {
+				continue
+			}
+			chownIfRoot(chownRoot, runnerUID, runnerGID)
+		}
+	}
+}
+
 // restoreCaches fetches the resolved cache plan and restores any hits before
 // script execution. Returns the resolved specs and a set of exact-hit keys so
 // saveCaches skips re-uploading immutable exact hits.
-func restoreCaches(ctx context.Context, client *http.Client, bridge, workDir string) ([]cachePlanSpec, map[string]bool) {
+func restoreCaches(ctx context.Context, client *http.Client, bridge, workDir string, logFn func(string)) ([]cachePlanSpec, map[string]bool) {
 	caches, err := fetchCachePlan(ctx, client, bridge)
 	if err != nil || len(caches) == 0 {
 		return nil, nil
+	}
+	emit := func(msg string) {
+		if logFn != nil {
+			logFn(msg)
+		}
 	}
 	exactHits := map[string]bool{}
 	for _, spec := range caches {
@@ -267,11 +348,25 @@ func restoreCaches(ctx context.Context, client *http.Client, bridge, workDir str
 		}
 		if resp.StatusCode == http.StatusOK {
 			hitKind := strings.TrimSpace(resp.Header.Get("X-Cache-Hit"))
-			if err := extractCacheArchive(resp.Body, workDir); err == nil && hitKind == "exact" {
-				exactHits[spec.Key] = true
+			matchedKey := strings.TrimSpace(resp.Header.Get("X-Cache-Key"))
+			if matchedKey == "" {
+				matchedKey = spec.Key
+			}
+			cr := &countingReader{r: resp.Body}
+			if err := extractCacheArchive(cr, workDir); err == nil {
+				if hitKind == "exact" {
+					exactHits[spec.Key] = true
+				}
+				if hitKind == "" {
+					hitKind = "hit"
+				}
+				emit(fmt.Sprintf("[cache] hit (%s) key=%s (%s)", hitKind, matchedKey, formatHumanBytes(cr.n)))
+			} else {
+				emit(fmt.Sprintf("[cache] restore failed key=%s: %v", matchedKey, err))
 			}
 		} else {
 			_, _ = io.Copy(io.Discard, resp.Body)
+			emit(fmt.Sprintf("[cache] miss key=%s", spec.Key))
 		}
 		_ = resp.Body.Close()
 	}
@@ -279,7 +374,12 @@ func restoreCaches(ctx context.Context, client *http.Client, bridge, workDir str
 }
 
 // saveCaches archives and uploads any cache entry that was not an exact hit.
-func saveCaches(ctx context.Context, client *http.Client, bridge, workDir string, caches []cachePlanSpec, exactHits map[string]bool) {
+func saveCaches(ctx context.Context, client *http.Client, bridge, workDir string, caches []cachePlanSpec, exactHits map[string]bool, logFn func(string)) {
+	emit := func(msg string) {
+		if logFn != nil {
+			logFn(msg)
+		}
+	}
 	for _, spec := range caches {
 		if spec.Key == "" || exactHits[spec.Key] {
 			continue
@@ -302,6 +402,9 @@ func saveCaches(ctx context.Context, client *http.Client, bridge, workDir string
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
+		if resp.StatusCode/100 == 2 {
+			emit(fmt.Sprintf("[cache] saved key=%s (%d files, %s)", spec.Key, count, formatHumanBytes(int64(buf.Len()))))
+		}
 	}
 }
 

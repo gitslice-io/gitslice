@@ -129,7 +129,7 @@ func (r Runner) runChangesetStatus(ctx context.Context, opts commandOptions, req
 
 func (r Runner) runShowChangeset(ctx context.Context, opts commandOptions, requestedID string, showOpts commitShowOptions) error {
 	if showOpts.NameOnly || showOpts.Stat || showOpts.Patch {
-		return r.runChangesetDiff(ctx, opts, requestedID, "", "", "", showOpts.NameOnly, showOpts.Stat, showOpts.DiffContext)
+		return r.runChangesetDiff(ctx, opts, requestedID, "", "", "", nil, showOpts.NameOnly, showOpts.Stat, showOpts.DiffContext)
 	}
 	return r.runChangesetShow(ctx, opts, requestedID)
 }
@@ -271,7 +271,7 @@ func (r Runner) runChangesetVersions(ctx context.Context, opts commandOptions, r
 	})
 }
 
-func (r Runner) runChangesetDiff(ctx context.Context, opts commandOptions, requestedID, patchset, from, to string, nameOnly, stat bool, diffCtx diffContextOption) error {
+func (r Runner) runChangesetDiff(ctx context.Context, opts commandOptions, requestedID, patchset, from, to string, pathArgs []string, nameOnly, stat bool, diffCtx diffContextOption) error {
 	return r.withChangesetSession(ctx, requestedID, func(s *Session, target ChangesetTarget) error {
 		res, err := s.Changeset().DiffChangeset(s.Ctx(), &corev1.DiffChangesetRequest{
 			ChangesetId:  target.ChangesetID,
@@ -281,6 +281,15 @@ func (r Runner) runChangesetDiff(ctx context.Context, opts commandOptions, reque
 		})
 		if err != nil {
 			return err
+		}
+		if len(pathArgs) > 0 {
+			filteredPaths := filterDiffPaths(target.Workspace, target.HasWorkspace, res.ChangedPaths, pathArgs)
+			keep := make(map[string]bool, len(filteredPaths))
+			for _, p := range filteredPaths {
+				keep[p] = true
+			}
+			res.ChangedPaths = filteredPaths
+			res.Diff = filterUnifiedDiffByPaths(res.Diff, keep)
 		}
 		if opts.JSONOutput() {
 			return r.writeJSONOutput(opts, res)

@@ -13,6 +13,7 @@ export interface DependentChangeset {
 }
 
 export const changesetKey = (changesetId: string) => ["changeset", changesetId] as const;
+export const stackKey = (stackId: string) => ["stack", stackId] as const;
 export const changesetFileDiffKey = (
   changesetId: string,
   fromPatchset: string,
@@ -24,6 +25,13 @@ export function changesetQuery(api: Pick<ApiClient, "getChangeset">, changesetId
   return queryOptions({
     queryKey: changesetKey(changesetId),
     queryFn: () => api.getChangeset({ changesetId })
+  });
+}
+
+export function stackQuery(api: Pick<ApiClient, "getStack">, stackId: string) {
+  return queryOptions({
+    queryKey: stackKey(stackId),
+    queryFn: () => api.getStack({ stackId })
   });
 }
 

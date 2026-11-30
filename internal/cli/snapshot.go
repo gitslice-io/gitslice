@@ -127,6 +127,9 @@ func (r Runner) snapshotEditsFromSourceWithStats(
 	if err != nil {
 		return workspaceEdits{}, stats, err
 	}
+	if len(r.excludePatterns) > 0 {
+		found = filterExcludedWorkspaceEdits(ws, found, r.excludePatterns)
+	}
 	if review != nil {
 		if err := review(found); err != nil {
 			return workspaceEdits{}, stats, err

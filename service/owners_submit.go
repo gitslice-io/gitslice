@@ -169,7 +169,7 @@ func (s *ChangesetService) accountAdminSubjects(ctx context.Context, account str
 }
 
 func (s *ChangesetService) gitsliceAuthorsForChangeset(ctx context.Context, cs *corev1.Changeset, current *corev1.Patchset, headCommitID string) ([]string, error) {
-	if current.GetKind() != storage.SubmitMergeKind {
+	if !storage.IsMechanicalPatchsetKind(current.GetKind()) {
 		if author := strings.TrimSpace(current.GetAuthor()); author != "" {
 			return []string{author}, nil
 		}
@@ -180,7 +180,7 @@ func (s *ChangesetService) gitsliceAuthorsForChangeset(ctx context.Context, cs *
 	}
 	var authors []string
 	for _, ps := range cs.GetPatchsets() {
-		if ps == nil || ps.GetKind() == storage.SubmitMergeKind {
+		if ps == nil || storage.IsMechanicalPatchsetKind(ps.GetKind()) {
 			continue
 		}
 		touched, err := s.patchsetTouchedGitslicePathForSubmit(ctx, ps, headCommitID)
@@ -210,7 +210,7 @@ func changesetNonMechanicalAuthors(cs *corev1.Changeset) []string {
 		raw = append(raw, cs.GetAuthor())
 	}
 	for _, ps := range cs.GetPatchsets() {
-		if ps != nil && ps.GetKind() != storage.SubmitMergeKind && ps.GetAuthor() != "" {
+		if ps != nil && !storage.IsMechanicalPatchsetKind(ps.GetKind()) && ps.GetAuthor() != "" {
 			raw = append(raw, ps.GetAuthor())
 		}
 	}

@@ -20,6 +20,10 @@ import (
 const maxBundledCheckLogBytes = 4 << 20
 
 func (s *ChangesetService) UpdateChangeset(ctx context.Context, req *corev1.UpdateChangesetRequest) (*corev1.Patchset, error) {
+	return s.updateChangeset(ctx, req, false)
+}
+
+func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.UpdateChangesetRequest, allowMechanicalKind bool) (*corev1.Patchset, error) {
 	subjectID, err := requireSubject(ctx)
 	if err != nil {
 		return nil, err
@@ -65,6 +69,11 @@ func (s *ChangesetService) UpdateChangeset(ctx context.Context, req *corev1.Upda
 	if err := s.validateOwnersConfigEdits(ctx, baseTreeID, effectiveEdits); err != nil {
 		return nil, err
 	}
+	priorPS := currentPatchset(cs)
+	patchsetKind := req.PatchsetKind
+	if !allowMechanicalKind && storage.IsMechanicalPatchsetKind(patchsetKind) {
+		patchsetKind = ""
+	}
 	patchset := &corev1.Patchset{
 		BaseCommitId:          baseCommitID,
 		Author:                subjectID,
@@ -76,11 +85,16 @@ func (s *ChangesetService) UpdateChangeset(ctx context.Context, req *corev1.Upda
 		ReadSet:               validation.ReadSet,
 		WriteSet:              validation.WriteSet,
 		Conflicts:             req.Conflicts,
-		Kind:                  req.PatchsetKind,
+		Kind:                  patchsetKind,
 		BaseKind:              baseKind,
 		BasePatchsetId:        basePatchsetID,
 		BaseTreeId:            baseTreeID,
 		StackParentPatchsetId: basePatchsetID,
+	}
+	// A clean client sync rebase with identical edits and untouched path bases
+	// is mechanically equivalent to a server restack, so preserve mechanical kind.
+	if patchset.Kind == "sync" && patchsetEditsAndBasesEquivalent(priorPS, patchset) {
+		patchset.Kind = storage.RestackKind
 	}
 	psAttr := captureActorAttribution(ctx, s.Auth, subjectID)
 	if err := s.applyAuthoringConversation(ctx, patchset, slice.Id, req.ConversationId, &psAttr); err != nil {
@@ -99,6 +113,7 @@ func (s *ChangesetService) UpdateChangeset(ctx context.Context, req *corev1.Upda
 	}
 	createdPatchset := priorPatchsetID == "" || patchset.Id != priorPatchsetID
 	if createdPatchset {
+		s.carryForwardApprovals(ctx, cs, priorPS, patchset)
 		acceptedBundled := s.recordBundledCheckRuns(ctx, cs, slice, patchset, req.BundledCheckRuns)
 		if s.dispatcher != nil {
 			s.dispatcher.cancelOpenCheckRunsBeforePatchset(ctx, cs.Id, patchset.Id)

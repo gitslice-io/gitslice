@@ -375,7 +375,7 @@ func TestLazyEverydayCommandsAvoidBaseSnapshotAndManifest(t *testing.T) {
 
 	// 2. gs diff --name-only, --stat, and full unified diff
 	fx.stdout.Reset()
-	if err := fx.r.runWorkspaceDiff(ctx, commandOptions{}, true, false, diffContextOption{}); err != nil {
+	if err := fx.r.runWorkspaceDiff(ctx, commandOptions{}, nil, true, false, diffContextOption{}); err != nil {
 		t.Fatalf("runWorkspaceDiff --name-only failed: %v", err)
 	}
 	if got := strings.TrimSpace(fx.stdout.String()); got != strings.Join(wantPaths, "\n") {
@@ -383,7 +383,7 @@ func TestLazyEverydayCommandsAvoidBaseSnapshotAndManifest(t *testing.T) {
 	}
 
 	fx.stdout.Reset()
-	if err := fx.r.runWorkspaceDiff(ctx, commandOptions{}, false, true, diffContextOption{}); err != nil {
+	if err := fx.r.runWorkspaceDiff(ctx, commandOptions{}, nil, false, true, diffContextOption{}); err != nil {
 		t.Fatalf("runWorkspaceDiff --stat failed: %v", err)
 	}
 	if !strings.Contains(fx.stdout.String(), "3 changed path(s)") {
@@ -391,7 +391,7 @@ func TestLazyEverydayCommandsAvoidBaseSnapshotAndManifest(t *testing.T) {
 	}
 
 	fx.stdout.Reset()
-	if err := fx.r.runWorkspaceDiff(ctx, commandOptions{}, false, false, diffContextOption{}); err != nil {
+	if err := fx.r.runWorkspaceDiff(ctx, commandOptions{}, nil, false, false, diffContextOption{}); err != nil {
 		t.Fatalf("runWorkspaceDiff full diff failed: %v", err)
 	}
 	if !strings.Contains(fx.stdout.String(), "+func main() { println(1) }") || !strings.Contains(fx.stdout.String(), "+hello") {

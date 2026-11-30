@@ -356,6 +356,52 @@ func (s *ChangesetStore) Approve(ctx context.Context, changesetID, subjectID str
 	}, nil
 }
 
+func (s *ChangesetStore) CopyApprovals(_ context.Context, changesetID, fromPatchsetID, toPatchsetID string) error {
+	if strings.TrimSpace(changesetID) == "" || strings.TrimSpace(fromPatchsetID) == "" || strings.TrimSpace(toPatchsetID) == "" || fromPatchsetID == toPatchsetID {
+		return nil
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	cs := s.b.changesets[changesetID]
+	if cs == nil {
+		return storage.ErrNotFound
+	}
+	fromKey := patchsetRequirementKey(changesetID, fromPatchsetID)
+	toKey := patchsetRequirementKey(changesetID, toPatchsetID)
+	src := s.b.approvals[fromKey]
+	if len(src) == 0 {
+		return nil
+	}
+	if s.b.approvals[toKey] == nil {
+		s.b.approvals[toKey] = map[string]struct{}{}
+	}
+	existingTo := map[string]bool{}
+	for _, a := range cs.Approvals {
+		if a.GetPatchsetId() == toPatchsetID {
+			existingTo[a.GetSubjectId()] = true
+		}
+	}
+	for subID := range src {
+		s.b.approvals[toKey][subID] = struct{}{}
+	}
+	var copied []*corev1.ChangesetApproval
+	for _, a := range cs.Approvals {
+		if a.GetPatchsetId() != fromPatchsetID || existingTo[a.GetSubjectId()] {
+			continue
+		}
+		existingTo[a.GetSubjectId()] = true
+		copied = append(copied, &corev1.ChangesetApproval{
+			PatchsetId:  toPatchsetID,
+			SubjectId:   a.GetSubjectId(),
+			CreatedAt:   a.GetCreatedAt(),
+			Attribution: cloneChangeset(&corev1.Changeset{Attribution: a.GetAttribution()}).GetAttribution(),
+		})
+	}
+	cs.Approvals = append(cs.Approvals, copied...)
+	s.b.clearRequirementBlockLocked(cs, toPatchsetID)
+	return nil
+}
+
 func (s *ChangesetStore) ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, resultStatus string) (*corev1.ReportCheckResultResponse, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

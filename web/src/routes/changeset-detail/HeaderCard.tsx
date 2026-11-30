@@ -26,6 +26,8 @@ export function HeaderCard({
   actionError,
   approvalSummary,
   approvePending = false,
+  approveStackCount = 0,
+  approveStackPending = false,
   canAbandon,
   canApprove = false,
   canSubmit,
@@ -36,6 +38,7 @@ export function HeaderCard({
   onAbandon,
   onAbandonReasonChange,
   onApprove,
+  onApproveStack,
   onMerge,
   onSaveInfo,
   patchsetCompare,
@@ -48,6 +51,8 @@ export function HeaderCard({
   actionError: string;
   approvalSummary?: ApprovalSummary;
   approvePending?: boolean;
+  approveStackCount?: number;
+  approveStackPending?: boolean;
   canAbandon?: boolean;
   canApprove?: boolean;
   canSubmit?: boolean;
@@ -58,6 +63,7 @@ export function HeaderCard({
   onAbandon(event: FormEvent<HTMLFormElement>): void;
   onAbandonReasonChange(value: string): void;
   onApprove?(): void;
+  onApproveStack?(): void;
   onMerge(): void;
   // Present when the viewer may edit the title and description.
   onSaveInfo?(title: string, description: string): Promise<void>;
@@ -68,7 +74,11 @@ export function HeaderCard({
   const allowSubmit = canSubmit ?? canUseReviewActions;
   const allowAbandon = canAbandon ?? canUseReviewActions;
   const showActions =
-    !terminal && (allowSubmit || allowAbandon || Boolean(canApprove && onApprove));
+    !terminal &&
+    (allowSubmit ||
+      allowAbandon ||
+      Boolean(canApprove && onApprove) ||
+      Boolean(approveStackCount > 0 && onApproveStack));
   // On phones the page folds its details; outside such a page the card keeps
   // its own toggle for the description.
   const pageDetails = useMobileDetails();
@@ -247,6 +257,8 @@ export function HeaderCard({
                 abandonReason={abandonReason}
                 actionBusy={actionBusy}
                 approvePending={approvePending}
+                approveStackCount={approveStackCount}
+                approveStackPending={approveStackPending}
                 canAbandon={allowAbandon}
                 canApprove={canApprove}
                 canMerge={
@@ -258,6 +270,7 @@ export function HeaderCard({
                 onAbandon={onAbandon}
                 onAbandonReasonChange={onAbandonReasonChange}
                 onApprove={onApprove}
+                onApproveStack={onApproveStack}
                 onMerge={onMerge}
                 terminal={terminal}
               />

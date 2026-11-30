@@ -128,7 +128,9 @@ func TestCacheRestoreSaveAndPostFinishRetry(t *testing.T) {
 	defer srv.Close()
 
 	work1 := t.TempDir()
-	caches, exact := restoreCaches(context.Background(), srv.Client(), srv.URL, work1)
+	var logs []string
+	logFn := func(msg string) { logs = append(logs, msg) }
+	caches, exact := restoreCaches(context.Background(), srv.Client(), srv.URL, work1, logFn)
 	if len(caches) != 1 || exact["go-v1"] {
 		t.Fatalf("first restore = (%+v, %+v), want miss", caches, exact)
 	}
@@ -138,19 +140,30 @@ func TestCacheRestoreSaveAndPostFinishRetry(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work1, "cache-dir", "mod.txt"), []byte("cached-data"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	saveCaches(context.Background(), srv.Client(), srv.URL, work1, caches, exact)
+	saveCaches(context.Background(), srv.Client(), srv.URL, work1, caches, exact, logFn)
 	if len(savedCaches["go-v1"]) == 0 {
 		t.Fatalf("expected cache archive to be saved")
 	}
 
 	work2 := t.TempDir()
-	_, exact2 := restoreCaches(context.Background(), srv.Client(), srv.URL, work2)
+	_, exact2 := restoreCaches(context.Background(), srv.Client(), srv.URL, work2, logFn)
 	if !exact2["go-v1"] {
 		t.Fatalf("second restore should be exact hit")
 	}
 	got, err := os.ReadFile(filepath.Join(work2, "cache-dir", "mod.txt"))
 	if err != nil || string(got) != "cached-data" {
 		t.Fatalf("restored cache content = (%q, %v)", got, err)
+	}
+	joinedLogs := strings.Join(logs, "\n")
+	for _, want := range []string{"[cache] miss key=go-v1", "[cache] saved key=go-v1", "[cache] hit (exact) key=go-v1"} {
+		if !strings.Contains(joinedLogs, want) {
+			t.Fatalf("cache logs missing %q:\n%s", want, joinedLogs)
+		}
+	}
+	extDir := filepath.Join(t.TempDir(), "nested", "go-mod")
+	ensureCacheDirsOwned(work2, []cachePlanSpec{{Key: "ext", Paths: []string{extDir}}})
+	if st, err := os.Stat(extDir); err != nil || !st.IsDir() {
+		t.Fatalf("ensureCacheDirsOwned did not create external cache dir %s: %v", extDir, err)
 	}
 
 	// postFinish retries transient 502s until server comes back.

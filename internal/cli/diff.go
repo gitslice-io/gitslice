@@ -24,34 +24,133 @@ type workspaceDiffOutput struct {
 	Diff             string   `json:"diff,omitempty"`
 }
 
-func (r Runner) runDiff(ctx context.Context, opts commandOptions, commitArgs []string, from, to string, nameOnly, stat bool, diffCtx diffContextOption) error {
+func isHexCommitPrefix(s string) bool {
+	if len(s) < 7 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func looksLikeDiffRef(arg string) bool {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return false
+	}
+	if looksLikeChangesetID(arg) {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(arg, "sha256:"); ok {
+		return isHexCommitPrefix(rest)
+	}
+	return isHexCommitPrefix(arg)
+}
+
+func splitDiffArgs(args []string, dashIdx int) (refArgs []string, pathArgs []string, err error) {
+	if dashIdx >= 0 {
+		refArgs = args[:dashIdx]
+		pathArgs = args[dashIdx:]
+		if len(refArgs) > 2 {
+			return nil, nil, userError("invalid_args", "too many commit or changeset arguments before --", "Usage: gs diff [commit-or-changeset] [commit-id-or-prefix] [-- path...]")
+		}
+		return refArgs, pathArgs, nil
+	}
+	for i, arg := range args {
+		if i < 2 && looksLikeDiffRef(arg) && len(pathArgs) == 0 {
+			refArgs = append(refArgs, arg)
+			continue
+		}
+		pathArgs = append(pathArgs, arg)
+	}
+	return refArgs, pathArgs, nil
+}
+
+func filterDiffPaths(ws WorkspaceConfig, hasWS bool, allPaths []string, pathArgs []string) []string {
+	if len(pathArgs) == 0 || len(allPaths) == 0 {
+		return allPaths
+	}
+	out := make([]string, 0, len(allPaths))
+	for _, p := range allPaths {
+		if hasWS {
+			if matchesAnyWorkspaceGlob(ws, p, pathArgs) {
+				out = append(out, p)
+			}
+			continue
+		}
+		if matchesAnyWorkspaceGlob(WorkspaceConfig{}, p, pathArgs) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func filterUnifiedDiffByPaths(diffText string, keep map[string]bool) string {
+	if len(keep) == 0 || strings.TrimSpace(diffText) == "" {
+		return ""
+	}
+	lines := strings.SplitAfter(diffText, "\n")
+	var b strings.Builder
+	include := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "diff --git ") {
+			include = false
+			// Format: "diff --git a/<path> b/<path>\n"
+			fields := strings.Fields(line)
+			if len(fields) >= 4 {
+				pA := strings.TrimPrefix(fields[2], "a")
+				pB := strings.TrimPrefix(fields[3], "b")
+				if keep[pA] || keep[pB] || keep["/"+strings.TrimPrefix(pA, "/")] || keep["/"+strings.TrimPrefix(pB, "/")] {
+					include = true
+				}
+			}
+		} else if !include && strings.HasPrefix(line, "--- ") {
+			// Handle unified diffs without a "diff --git" header (e.g. diffutil.UnifiedFileDiff).
+			p := strings.TrimSpace(strings.TrimPrefix(line, "--- "))
+			p = strings.TrimPrefix(p, "a")
+			if keep[p] || keep["/"+strings.TrimPrefix(p, "/")] {
+				include = true
+			}
+		}
+		if include {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+func (r Runner) runDiff(ctx context.Context, opts commandOptions, commitArgs, pathArgs []string, from, to string, nameOnly, stat bool, diffCtx diffContextOption) error {
 	hasPatchsetRange := strings.TrimSpace(from) != "" || strings.TrimSpace(to) != ""
 	if len(commitArgs) == 2 {
 		if hasPatchsetRange {
 			return userError("invalid_args", "commit ids cannot be combined with --from or --to", "Use gs diff <commit> <commit> or gs diff [changeset] --from <patchset> --to <patchset>.")
 		}
-		return r.runCommitDiff(ctx, opts, commitArgs, nameOnly, stat, diffCtx)
+		return r.runCommitDiff(ctx, opts, commitArgs, pathArgs, nameOnly, stat, diffCtx)
 	}
 	if len(commitArgs) == 1 {
 		arg := commitArgs[0]
 		if looksLikeChangesetID(arg) || hasPatchsetRange {
-			return r.runChangesetDiff(ctx, opts, arg, "", from, to, nameOnly, stat, diffCtx)
+			return r.runChangesetDiff(ctx, opts, arg, "", from, to, pathArgs, nameOnly, stat, diffCtx)
 		}
-		err := r.runCommitDiff(ctx, opts, commitArgs, nameOnly, stat, diffCtx)
+		err := r.runCommitDiff(ctx, opts, commitArgs, pathArgs, nameOnly, stat, diffCtx)
 		if err != nil && commitNotFound(err) {
-			if csErr := r.runChangesetDiff(ctx, opts, arg, "", from, to, nameOnly, stat, diffCtx); csErr == nil {
+			if csErr := r.runChangesetDiff(ctx, opts, arg, "", from, to, pathArgs, nameOnly, stat, diffCtx); csErr == nil {
 				return nil
 			}
 		}
 		return err
 	}
 	if hasPatchsetRange {
-		return r.runChangesetDiff(ctx, opts, "", "", from, to, nameOnly, stat, diffCtx)
+		return r.runChangesetDiff(ctx, opts, "", "", from, to, pathArgs, nameOnly, stat, diffCtx)
 	}
-	return r.runWorkspaceDiff(ctx, opts, nameOnly, stat, diffCtx)
+	return r.runWorkspaceDiff(ctx, opts, pathArgs, nameOnly, stat, diffCtx)
 }
 
-func (r Runner) runCommitDiff(ctx context.Context, opts commandOptions, commitArgs []string, nameOnly, stat bool, diffCtx diffContextOption) error {
+func (r Runner) runCommitDiff(ctx context.Context, opts commandOptions, commitArgs, pathArgs []string, nameOnly, stat bool, diffCtx diffContextOption) error {
 	return r.withSession(ctx, func(s *Session) error {
 		oldInput := ""
 		newInput := commitArgs[0]
@@ -59,7 +158,13 @@ func (r Runner) runCommitDiff(ctx context.Context, opts commandOptions, commitAr
 			oldInput = commitArgs[0]
 			newInput = commitArgs[1]
 		}
-		oldCommit, newCommit, changed, diffText, err := r.commitDiff(ctx, s.Config(), s.Conn(), oldInput, newInput)
+		var ws WorkspaceConfig
+		hasWS := false
+		if _, loadedWS, _, wsErr := r.loadLocalState(); wsErr == nil {
+			ws = loadedWS
+			hasWS = true
+		}
+		oldCommit, newCommit, changed, diffText, err := r.commitDiffFiltered(ctx, s.Config(), s.Conn(), oldInput, newInput, ws, hasWS, pathArgs)
 		if err != nil {
 			return err
 		}
@@ -88,7 +193,7 @@ func (r Runner) runCommitDiff(ctx context.Context, opts commandOptions, commitAr
 	})
 }
 
-func (r Runner) runWorkspaceDiff(ctx context.Context, opts commandOptions, nameOnly, stat bool, diffCtx diffContextOption) error {
+func (r Runner) runWorkspaceDiff(ctx context.Context, opts commandOptions, pathArgs []string, nameOnly, stat bool, diffCtx diffContextOption) error {
 	cfg, ws, state, err := r.loadLocalState()
 	if err != nil {
 		return err
@@ -115,6 +220,15 @@ func (r Runner) runWorkspaceDiff(ctx context.Context, opts commandOptions, nameO
 		return userError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account:slice> again.")
 	}
 	edits, current := found.edits, found.current
+	if len(pathArgs) > 0 {
+		filtered := make([]*corev1.FileEdit, 0, len(edits))
+		for _, e := range edits {
+			if e != nil && (matchesAnyWorkspaceGlob(ws, e.Path, pathArgs) || (e.OldPath != "" && matchesAnyWorkspaceGlob(ws, e.OldPath, pathArgs))) {
+				filtered = append(filtered, e)
+			}
+		}
+		edits = filtered
+	}
 	changed := changedPathsFromEdits(edits)
 	if opts.JSONOutput() {
 		diffText, err := r.workspaceDiffText(ctx, conn, cfg, ws, base, baseCommitID, current, changed)
@@ -213,6 +327,10 @@ func (r Runner) commitDiffText(ctx context.Context, cfg UserConfig, conn *grpc.C
 }
 
 func (r Runner) commitDiff(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, oldInput, newInput string) (*corev1.Commit, *corev1.Commit, []string, string, error) {
+	return r.commitDiffFiltered(ctx, cfg, conn, oldInput, newInput, WorkspaceConfig{}, false, nil)
+}
+
+func (r Runner) commitDiffFiltered(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, oldInput, newInput string, ws WorkspaceConfig, hasWS bool, pathArgs []string) (*corev1.Commit, *corev1.Commit, []string, string, error) {
 	repo := corev1.NewRepositoryServiceClient(conn)
 	newCommit, err := r.resolveCommit(ctx, cfg, conn, newInput, nil)
 	if err != nil {
@@ -234,6 +352,9 @@ func (r Runner) commitDiff(ctx context.Context, cfg UserConfig, conn *grpc.Clien
 	changed := commitChangedPaths(newCommit)
 	if explicitOld {
 		changed = commitDiffChangedPaths(oldCommit, newCommit)
+	}
+	if len(pathArgs) > 0 {
+		changed = filterDiffPaths(ws, hasWS, changed, pathArgs)
 	}
 	callCtx := authContext(ctx, cfg)
 	blob := corev1.NewBlobServiceClient(conn)

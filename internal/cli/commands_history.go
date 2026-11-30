@@ -107,21 +107,25 @@ func (r Runner) historyCommands(opts *commandOptions) []*cobra.Command {
 	diffTo := ""
 	diffAgainst := ""
 	diffCmd := &cobra.Command{
-		Use:   "diff [commit-or-changeset] [commit-id-or-prefix]",
+		Use:   "diff [commit-or-changeset] [commit-id-or-prefix] [-- path...]",
 		Short: "Show workspace, changeset, or commit diffs",
-		Args:  maxArgs(2, "gs diff [commit-or-changeset] [commit-id-or-prefix] [--from patchset --to patchset] [--against changeset]"),
+		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			refArgs, pathArgs, err := splitDiffArgs(args, cmd.ArgsLenAtDash())
+			if err != nil {
+				return err
+			}
 			if strings.TrimSpace(diffAgainst) != "" {
-				if len(args) > 1 || strings.TrimSpace(diffFrom) != "" || strings.TrimSpace(diffTo) != "" {
-					return userError("invalid_args", "--against takes at most one source changeset and cannot be combined with --from/--to", "Usage: gs diff [changeset] --against <other-changeset>")
+				if len(refArgs) > 1 || len(pathArgs) > 0 || strings.TrimSpace(diffFrom) != "" || strings.TrimSpace(diffTo) != "" {
+					return userError("invalid_args", "--against takes at most one source changeset and cannot be combined with --from/--to or path filters", "Usage: gs diff [changeset] --against <other-changeset>")
 				}
 				src := ""
-				if len(args) == 1 {
-					src = args[0]
+				if len(refArgs) == 1 {
+					src = refArgs[0]
 				}
 				return r.runDiffAgainst(cmd.Context(), *opts, src, diffAgainst, diffNameOnly, diffStat, clibase.DiffContextFromFlag(cmd, diffContext))
 			}
-			return r.runDiff(cmd.Context(), *opts, args, diffFrom, diffTo, diffNameOnly, diffStat, clibase.DiffContextFromFlag(cmd, diffContext))
+			return r.runDiff(cmd.Context(), *opts, refArgs, pathArgs, diffFrom, diffTo, diffNameOnly, diffStat, clibase.DiffContextFromFlag(cmd, diffContext))
 		},
 	}
 	diffCmd.Flags().StringVar(&diffFrom, "from", diffFrom, "patchset number or id to diff from")

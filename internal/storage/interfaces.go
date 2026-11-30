@@ -78,6 +78,7 @@ type ChangesetStore interface {
 	AuthoringSlicesForTree(ctx context.Context, rootTreeID string) ([]*corev1.SliceRef, error)
 	AddPatchset(ctx context.Context, changesetID, expectedCurrentPatchsetID string, patchset *corev1.Patchset) (*corev1.Patchset, error)
 	Approve(ctx context.Context, changesetID, subjectID string) (*corev1.ApproveChangesetResponse, error)
+	CopyApprovals(ctx context.Context, changesetID, fromPatchsetID, toPatchsetID string) error
 	ApprovalSubjects(ctx context.Context, changesetID, patchsetID string) ([]string, error)
 	ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, status string) (*corev1.ReportCheckResultResponse, error)
 	Submit(ctx context.Context, changesetID, expectedCurrentPatchsetID string) (*corev1.SubmitChangesetResponse, error)

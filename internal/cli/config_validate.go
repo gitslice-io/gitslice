@@ -73,6 +73,7 @@ type discoveredConfigFile struct {
 	absPath     string
 	displayPath string
 	kind        configv1.ConfigKind
+	template    bool
 }
 
 func (r Runner) validateCommand(opts *commandOptions) *cobra.Command {
@@ -112,7 +113,7 @@ func (r Runner) validateCommand(opts *commandOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&offline, "offline", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&local, "local", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&strictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
-	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one config kind: automations, checks, owners, or merge")
+	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one config kind: automations, checks, owners, merge, or template")
 	withSchemaOutput[configValidateOutput](cmd)
 	return cmd
 }
@@ -216,6 +217,11 @@ func configEntryNoun(kind string, count int32) string {
 			return "rule"
 		}
 		return "rules"
+	case "template":
+		if count == 1 {
+			return "template"
+		}
+		return "templates"
 	default:
 		if count == 1 {
 			return "entry"
@@ -233,18 +239,19 @@ func (r Runner) evaluateConfigValidation(ctx context.Context, opts commandOption
 	if err != nil {
 		return configValidateOutput{}, err
 	}
-	kindFilter, err := parseValidateKind(params.Kind)
+	kindFilter, templateOnly, err := parseValidateKind(params.Kind)
 	if err != nil {
 		return configValidateOutput{}, err
 	}
 
-	discovered, err := r.discoverConfigFiles(params.Targets, kindFilter, params.LegacyAutomationMode)
+	discovered, err := r.discoverConfigFiles(params.Targets, kindFilter, templateOnly, params.LegacyAutomationMode)
 	if err != nil {
 		return configValidateOutput{}, err
 	}
 
 	inputs := make([]*configv1.ConfigFileInput, 0, len(discovered))
 	absByDisplay := make(map[string]string, len(discovered))
+	templateByDisplay := make(map[string]bool, len(discovered))
 	for _, f := range discovered {
 		raw, readErr := os.ReadFile(f.absPath)
 		if readErr != nil {
@@ -256,6 +263,9 @@ func (r Runner) evaluateConfigValidation(ctx context.Context, opts commandOption
 			Content: raw,
 		})
 		absByDisplay[f.displayPath] = f.absPath
+		if f.template {
+			templateByDisplay[f.displayPath] = true
+		}
 	}
 
 	runLocal := targetName == "local" || targetName == "both"
@@ -270,9 +280,14 @@ func (r Runner) evaluateConfigValidation(ctx context.Context, opts commandOption
 				k = detected
 			}
 		}
+		kindLabel := configvalidate.KindName(k)
+		if templateByDisplay[in.GetPath()] || (k == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && configvalidate.DetectStandaloneTemplate(in.GetPath(), in.GetContent())) {
+			kindLabel = "template"
+			templateByDisplay[in.GetPath()] = true
+		}
 		f := &configValidateFileOutput{
 			Path:  in.GetPath(),
-			Kind:  configvalidate.KindName(k),
+			Kind:  kindLabel,
 			Valid: true,
 		}
 		fileResults[i] = f
@@ -281,25 +296,49 @@ func (r Runner) evaluateConfigValidation(ctx context.Context, opts commandOption
 
 	schemaVersion := configvalidate.SchemaVersion
 	if runLocal {
-		localResp := configvalidate.ValidateFiles(inputs, configvalidate.Options{
-			Severity:      protoSev,
-			IncludeParsed: true,
-		})
-		if localResp.GetSchemaVersion() != "" {
-			schemaVersion = localResp.GetSchemaVersion()
-		}
-		for _, lr := range localResp.GetFiles() {
-			checkLocalAutomationScripts(absByDisplay[lr.GetPath()], lr, protoSev)
-			f := byPath[lr.GetPath()]
-			if f == nil {
+		var standardInputs []*configv1.ConfigFileInput
+		for _, in := range inputs {
+			if templateByDisplay[in.GetPath()] {
+				lr := configvalidate.ValidateTemplateFile(in.GetPath(), in.GetContent(), configvalidate.Options{
+					Severity:      protoSev,
+					IncludeParsed: true,
+				})
+				checkLocalAutomationScripts(absByDisplay[lr.GetPath()], lr, protoSev)
+				f := byPath[lr.GetPath()]
+				if f != nil {
+					f.Kind = "template"
+					f.LocalValidated = true
+					f.EntryCount = lr.GetEntryCount()
+					f.Entries = append([]string(nil), lr.GetEntries()...)
+					for _, iss := range lr.GetIssues() {
+						f.Issues = append(f.Issues, protoIssueToOutput(iss, "local"))
+					}
+				}
 				continue
 			}
-			f.Kind = configvalidate.KindName(lr.GetKind())
-			f.LocalValidated = true
-			f.EntryCount = lr.GetEntryCount()
-			f.Entries = append([]string(nil), lr.GetEntries()...)
-			for _, iss := range lr.GetIssues() {
-				f.Issues = append(f.Issues, protoIssueToOutput(iss, "local"))
+			standardInputs = append(standardInputs, in)
+		}
+		if len(standardInputs) > 0 {
+			localResp := configvalidate.ValidateFiles(standardInputs, configvalidate.Options{
+				Severity:      protoSev,
+				IncludeParsed: true,
+			})
+			if localResp.GetSchemaVersion() != "" {
+				schemaVersion = localResp.GetSchemaVersion()
+			}
+			for _, lr := range localResp.GetFiles() {
+				checkLocalAutomationScripts(absByDisplay[lr.GetPath()], lr, protoSev)
+				f := byPath[lr.GetPath()]
+				if f == nil {
+					continue
+				}
+				f.Kind = configvalidate.KindName(lr.GetKind())
+				f.LocalValidated = true
+				f.EntryCount = lr.GetEntryCount()
+				f.Entries = append([]string(nil), lr.GetEntries()...)
+				for _, iss := range lr.GetIssues() {
+					f.Issues = append(f.Issues, protoIssueToOutput(iss, "local"))
+				}
 			}
 		}
 	}
@@ -449,29 +488,31 @@ func parseValidateTarget(raw string) (string, error) {
 	}
 }
 
-func parseValidateKind(raw string) (configv1.ConfigKind, error) {
+func parseValidateKind(raw string) (configv1.ConfigKind, bool, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, nil
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, nil
 	case "automations", "automation":
-		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, nil
+		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, false, nil
 	case "checks", "check":
-		return configv1.ConfigKind_CONFIG_KIND_CHECKS, nil
+		return configv1.ConfigKind_CONFIG_KIND_CHECKS, false, nil
 	case "owners", "owner":
-		return configv1.ConfigKind_CONFIG_KIND_OWNERS, nil
+		return configv1.ConfigKind_CONFIG_KIND_OWNERS, false, nil
 	case "merge":
-		return configv1.ConfigKind_CONFIG_KIND_MERGE, nil
+		return configv1.ConfigKind_CONFIG_KIND_MERGE, false, nil
+	case "template", "templates":
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true, nil
 	default:
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, userError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use automations, checks, owners, or merge.")
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, userError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use automations, checks, owners, merge, or template.")
 	}
 }
 
-func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.ConfigKind, legacyAuto bool) ([]discoveredConfigFile, error) {
+func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.ConfigKind, templateOnly bool, legacyAuto bool) ([]discoveredConfigFile, error) {
 	cwd := r.cwd()
 	seen := map[string]bool{}
 	var found []discoveredConfigFile
 
-	addFile := func(absPath string, kind configv1.ConfigKind) {
+	addFile := func(absPath string, kind configv1.ConfigKind, isTemplate bool) {
 		cleaned := filepath.Clean(absPath)
 		if seen[cleaned] {
 			return
@@ -485,6 +526,7 @@ func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.Config
 			absPath:     cleaned,
 			displayPath: display,
 			kind:        kind,
+			template:    isTemplate,
 		})
 	}
 
@@ -498,6 +540,21 @@ func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.Config
 				case ".git", ".gs", "node_modules", ".tmp":
 					return filepath.SkipDir
 				}
+				if templateOnly && d.Name() == ".gitslice" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if templateOnly {
+				ext := strings.ToLower(filepath.Ext(walkPath))
+				if ext != ".yaml" && ext != ".yml" {
+					return nil
+				}
+				data, rerr := os.ReadFile(walkPath)
+				if rerr != nil || !configvalidate.DetectStandaloneTemplate(walkPath, data) {
+					return nil
+				}
+				addFile(walkPath, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true)
 				return nil
 			}
 			k, ok := configvalidate.KindFromPath(walkPath)
@@ -507,7 +564,7 @@ func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.Config
 			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && k != kindFilter {
 				return nil
 			}
-			addFile(walkPath, k)
+			addFile(walkPath, k, false)
 			return nil
 		})
 	}
@@ -528,14 +585,18 @@ func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.Config
 				}
 				continue
 			}
+			if templateOnly {
+				addFile(p, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true)
+				continue
+			}
 			detected, ok := configvalidate.KindFromPath(p)
 			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 				if ok && detected != kindFilter {
 					continue
 				}
-				addFile(p, kindFilter)
+				addFile(p, kindFilter, false)
 			} else {
-				addFile(p, detected)
+				addFile(p, detected, false)
 			}
 		}
 	} else {
@@ -550,6 +611,9 @@ func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.Config
 	if len(found) == 0 {
 		if legacyAuto {
 			return nil, userError("no_automation_files", "no .gitslice/automations.yaml files found", "Pass a path to .gitslice/automations.yaml or a folder containing one.")
+		}
+		if templateOnly {
+			return nil, userError("no_config_files", "no standalone automation template YAML files found", "Pass a template file path or directory (for example: gs validate --kind template templates/).")
 		}
 		if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 			return nil, userError("no_config_files", fmt.Sprintf("no .gitslice/%s.yaml files found", configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/ config files.")
@@ -570,10 +634,7 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 	if absPath == "" || res == nil || res.GetAutomations() == nil {
 		return
 	}
-	gitsliceDir := filepath.Dir(absPath)
-	if filepath.Base(gitsliceDir) != ".gitslice" {
-		return
-	}
+	scriptBaseDir := filepath.Dir(absPath)
 	autos := res.GetAutomations().GetAutomations()
 	names := make([]string, 0, len(autos))
 	for name := range autos {
@@ -590,7 +651,7 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 		if strings.HasPrefix(rel, "/") || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 			return
 		}
-		onDisk := filepath.Join(gitsliceDir, filepath.FromSlash(cleaned))
+		onDisk := filepath.Join(scriptBaseDir, filepath.FromSlash(cleaned))
 		if _, err := os.Stat(onDisk); err != nil {
 			res.Issues = append(res.Issues, &configv1.ValidationIssue{
 				Path:     res.GetPath(),

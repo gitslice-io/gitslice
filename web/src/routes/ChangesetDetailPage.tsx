@@ -30,6 +30,7 @@ import { useMediaQuery } from "../lib/useMediaQuery";
 import {
   changesetQuery as changesetQuery_,
   dependentChangesetsQuery,
+  stackQuery as stackQuery_,
   type DependentChangeset
 } from "../queries/changesets";
 import { useSelection } from "../state/selection";
@@ -118,6 +119,14 @@ export function ChangesetDetailPage() {
       changeset?.id && authoringSlice?.account && authoringSlice?.slice
     ),
     ...dependentChangesetsQuery(api, authoringSlice, changeset?.id ?? "")
+  });
+
+  const stackId = changeset?.stackId ?? "";
+  const stackQuery = useQuery({
+    ...stackQuery_(api, stackId),
+    enabled: Boolean(
+      isLoaded && isSignedIn && stackId && typeof api.getStack === "function"
+    )
   });
 
   const dependentChangesets = sliceChangesetsQuery.data ?? NO_DEPENDENTS;
@@ -313,9 +322,11 @@ export function ChangesetDetailPage() {
     actionError,
     actionBusy,
     approvePending,
+    approveStackPending,
     mergePending,
     abandonPending,
     approve,
+    approveStack,
     merge,
     submitAbandon,
     saveInfo
@@ -363,15 +374,33 @@ export function ChangesetDetailPage() {
     authoringSlice?.account && authoringSlice?.slice
       ? `/${authoringSlice.account}/${authoringSlice.slice}/`
       : undefined;
-  const approvalSummary = summarizeApprovals(changeset, {
+  const viewerIdentity = {
     account: viewerAccount ?? viewerAccounts?.[0],
     subjectId: viewerSubjectId
-  });
+  };
+  const approvalSummary = summarizeApprovals(changeset, viewerIdentity);
   const canApprove =
     !terminal &&
     changesetPermissions.canReview &&
     !changesetPermissions.isAuthor &&
     !approvalSummary.viewerHasApproved;
+  const stackEntries = stackQuery.data?.entries ?? [];
+  const approvableStackIds =
+    !terminal && changesetPermissions.canReview && stackEntries.length > 1
+      ? stackEntries
+          .map((entry) => entry.changeset)
+          .filter((entryCs): entryCs is NonNullable<typeof entryCs> => {
+            if (!entryCs?.id || entryCs.status !== "draft" || !entryCs.currentPatchsetId) {
+              return false;
+            }
+            const entrySummary = summarizeApprovals(entryCs, viewerIdentity);
+            return !entrySummary.viewerHasApproved;
+          })
+          .map((entryCs) => entryCs.id as string)
+      : [];
+  const showApproveStack =
+    approvableStackIds.length > 1 ||
+    (approvableStackIds.length === 1 && approvableStackIds[0] !== canonicalChangesetId);
   return (
     <MobileDetailsProvider
       onToggle={() => setDetailsOpen((open) => !open)}
@@ -398,6 +427,8 @@ export function ChangesetDetailPage() {
           abandonPending={abandonPending}
           approvalSummary={approvalSummary}
           approvePending={approvePending}
+          approveStackCount={showApproveStack ? approvableStackIds.length : 0}
+          approveStackPending={approveStackPending}
           canAbandon={changesetPermissions.canAbandon}
           canApprove={canApprove}
           canSubmit={changesetPermissions.canSubmit}
@@ -407,6 +438,11 @@ export function ChangesetDetailPage() {
           onAbandon={submitAbandon}
           onAbandonReasonChange={setAbandonReason}
           onApprove={approve}
+          onApproveStack={
+            showApproveStack && stackId
+              ? () => approveStack(stackId, approvableStackIds)
+              : undefined
+          }
           onMerge={merge}
           onSaveInfo={changesetPermissions.canEditInfo ? saveInfo : undefined}
           patchsetCompare={
