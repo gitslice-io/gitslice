@@ -18,14 +18,23 @@ import { SliceLoadingBlock, SliceNotice, SlicePanel, getErrorMessage } from "./S
 
 const labelClass = "grid gap-1 text-xs font-medium text-slate-600 dark:text-zinc-400";
 
-type Draft = { url: string; branch: string; username: string; tokenSecret: string };
+type Draft = {
+  url: string;
+  branch: string;
+  username: string;
+  tokenSecret: string;
+  mirrorChangesets: boolean;
+  changesetRefPrefix: string;
+};
 
 function draftOf(mirror: SliceGitMirror | null): Draft {
   return {
     url: mirror?.url ?? "",
     branch: mirror?.branch ?? "",
     username: mirror?.username ?? "",
-    tokenSecret: mirror?.tokenSecret ?? ""
+    tokenSecret: mirror?.tokenSecret ?? "",
+    mirrorChangesets: Boolean(mirror?.mirrorChangesets),
+    changesetRefPrefix: mirror?.changesetRefPrefix ?? ""
   };
 }
 
@@ -55,7 +64,14 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
   useEffect(() => {
     setDraft(draftOf(mirror));
     // Reset the form when the saved setting changes, not on every poll.
-  }, [mirror?.url, mirror?.branch, mirror?.username, mirror?.tokenSecret]);
+  }, [
+    mirror?.url,
+    mirror?.branch,
+    mirror?.username,
+    mirror?.tokenSecret,
+    mirror?.mirrorChangesets,
+    mirror?.changesetRefPrefix
+  ]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey });
   const onError = (err: unknown) => {
@@ -69,7 +85,9 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
         url: draft.url.trim(),
         branch: draft.branch.trim(),
         username: draft.username.trim(),
-        tokenSecret: draft.tokenSecret
+        tokenSecret: draft.tokenSecret,
+        mirrorChangesets: draft.mirrorChangesets,
+        changesetRefPrefix: draft.mirrorChangesets ? draft.changesetRefPrefix.trim() : ""
       }),
     onSuccess: async (saved) => {
       setError("");
@@ -193,6 +211,43 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
                 />
               </label>
             </div>
+            <div className="grid gap-3 rounded-md border border-slate-200 px-3 py-2.5 dark:border-zinc-800">
+              <label className="flex items-start gap-2.5 text-sm text-zinc-800 dark:text-zinc-200">
+                <input
+                  checked={draft.mirrorChangesets}
+                  className="mt-1 size-4 rounded border-slate-300 accent-zinc-900 dark:border-zinc-700 dark:accent-zinc-100"
+                  disabled={busy}
+                  onChange={(event) => setDraft({ ...draft, mirrorChangesets: event.target.checked })}
+                  type="checkbox"
+                />
+                <span>
+                  <span className="font-medium">Mirror draft changesets</span>
+                  <span className="mt-0.5 block text-xs text-slate-500 dark:text-zinc-400">
+                    Push each draft changeset to{" "}
+                    <code className="font-mono">
+                      refs/heads/{draft.changesetRefPrefix.trim() || "gitslice/cs-"}&lt;id&gt;
+                    </code>{" "}
+                    (deleted on submit or abandon) and emit{" "}
+                    <code className="font-mono">changeset.mirrored</code> for external CI such as
+                    GitHub Actions.
+                  </span>
+                </span>
+              </label>
+              {draft.mirrorChangesets ? (
+                <label className={labelClass}>
+                  Changeset branch prefix
+                  <Input
+                    autoComplete="off"
+                    disabled={busy}
+                    monospace
+                    onChange={(event) => setDraft({ ...draft, changesetRefPrefix: event.target.value })}
+                    placeholder="gitslice/cs-"
+                    spellCheck={false}
+                    value={draft.changesetRefPrefix}
+                  />
+                </label>
+              ) : null}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button disabled={busy || !draft.url.trim() || (mirror !== null && !changed)} size="md" type="submit" variant="primary">
                 {save.isPending ? "Saving..." : mirror ? "Save changes" : "Start mirroring"}
@@ -259,6 +314,12 @@ function MirrorStatus({ mirror }: { mirror: SliceGitMirror }) {
       {mirror.root ? (
         <p className="text-xs text-slate-500 dark:text-zinc-400">
           <code className="font-mono">{mirror.root}</code> becomes the repository root.
+        </p>
+      ) : null}
+      {mirror.mirrorChangesets ? (
+        <p className="text-xs text-slate-500 dark:text-zinc-400">
+          Draft changesets mirror to{" "}
+          <code className="font-mono">refs/heads/{mirror.changesetRefPrefix || "gitslice/cs-"}&lt;id&gt;</code>.
         </p>
       ) : null}
       {failing ? (

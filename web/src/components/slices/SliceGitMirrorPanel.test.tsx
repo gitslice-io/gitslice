@@ -60,10 +60,54 @@ describe("SliceGitMirrorPanel", () => {
       url: "https://github.com/acme/app.git",
       branch: "",
       username: "",
-      tokenSecret: "GITHUB_MIRROR_TOKEN"
+      tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mirrorChangesets: false,
+      changesetRefPrefix: ""
     });
     expect(await screen.findByText("Push pending")).toBeInTheDocument();
     expect(screen.getByText("/acme/app")).toBeInTheDocument();
+  });
+
+  it("toggles draft changeset mirroring and saves custom branch prefix", async () => {
+    const existing = {
+      slice,
+      url: "https://github.com/acme/app.git",
+      branch: "main",
+      tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mirrorChangesets: false,
+      changesetRefPrefix: ""
+    };
+    const updated = {
+      ...existing,
+      mirrorChangesets: true,
+      changesetRefPrefix: "ci/cs-"
+    };
+    api.getSliceGitMirror.mockResolvedValue(existing);
+    api.setSliceGitMirror.mockResolvedValue(updated);
+    renderPanel();
+
+    const checkbox = await screen.findByLabelText(/Mirror draft changesets/i);
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+
+    const prefix = await screen.findByLabelText("Changeset branch prefix");
+    fireEvent.change(prefix, { target: { value: "ci/cs-" } });
+
+    api.getSliceGitMirror.mockResolvedValue(updated);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("Saved. The first push starts in a moment.")).toBeInTheDocument();
+    expect(api.setSliceGitMirror).toHaveBeenCalledWith({
+      slice,
+      url: "https://github.com/acme/app.git",
+      branch: "main",
+      username: "",
+      tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mirrorChangesets: true,
+      changesetRefPrefix: "ci/cs-"
+    });
+    expect(await screen.findByText(/Draft changesets mirror to/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/refs\/heads\/ci\/cs-<id>/).length).toBeGreaterThanOrEqual(2);
   });
 
   it("shows a failing push and pushes again on request", async () => {
