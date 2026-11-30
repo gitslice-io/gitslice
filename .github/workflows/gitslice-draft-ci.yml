@@ -1,0 +1,30 @@
+name: Gitslice Draft CI Smoke
+
+on:
+  push:
+    branches:
+      - "gitslice/cs-*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitslice-draft-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: gitslice-draft-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out mirrored draft changeset
+        uses: actions/checkout@v6
+
+      - name: Verify mirrored commit and smoke check
+        run: |
+          git log -1 --format="commit %H%n%s%n%b"
+          if [ -f ".gitslice-ci-test-fail" ]; then
+            echo "Intentional failure marker .gitslice-ci-test-fail present" >&2
+            exit 1
+          fi
+          echo "Mirrored draft changeset passed GitHub Actions smoke check."

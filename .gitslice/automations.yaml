@@ -402,3 +402,21 @@ automations:
         size: lite
         checkout: none
         script: ops/github-actions-ci.sh
+
+  # Live GitHub Actions CI bridge smoke automation: waits for the lightweight
+  # .github/workflows/gitslice-draft-ci.yml job (gitslice-draft-smoke) on every
+  # mirrored draft changeset and reports gitslice/github-ci-smoke.
+  github-ci-smoke:
+    description: Bridge GitHub Actions gitslice-draft-smoke check onto mirrored draft changesets
+    on: [changeset.mirrored]
+    checks: [github-ci-smoke]
+    secrets:
+      GITHUB_TOKEN: GITSLICE_MIRROR
+    network: [api.github.com]
+    action:
+      uses: /gitslice/gitslice/github-actions-ci@v0.4.35
+      with:
+        check_name: github-ci-smoke
+        checks: gitslice-draft-smoke
+        poll_interval_seconds: "5"
+        startup_timeout_seconds: "90"
