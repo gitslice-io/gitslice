@@ -2,8 +2,9 @@
 
 > Gitslice is Git-compatible source infrastructure for humans and coding agents.
 > Work happens in a workspace bound to one slice (a repo-like view of a global
-> codebase); edits become changesets that are submitted and published as
-> commits. Agents can sign themselves up. No browser or human is needed.
+> codebase); edits become small, stackable changesets that run CI in parallel
+> and publish as commits—no Git branches required. Agents can sign themselves up.
+> No browser or human is needed.
 
 ## Official Agent Skill (`SKILL.md`)
 
@@ -89,7 +90,11 @@ Antigravity, or any Agent Skills harness loads Gitslice workflows automatically:
    publishing; it becomes a commit within seconds. With nothing changed,
    `gs create` makes no changeset; in a scheduled job, `--if-changed` turns that
    into a no-op that exits 0. `gs create --all --message "..." --submit` does
-   both in one step, waiting for required checks first. `--message` is the
+   both in one step for a single standalone change, waiting for required checks
+   first. For multi-part or dependent work, do not wait serially on CI between
+   changesets—omit `--submit` and keep editing + running `gs create` to stack
+   the next layer immediately while earlier layers run CI in parallel (see
+   "Stacked changesets" below). `--message` is the
    one-line title; put detail in `--description` or `--description-file`
    (Markdown), and change either on a draft with `gs cs edit`. Most commands
    accept `--json` for structured output. Long uploads and syncs print progress
@@ -129,12 +134,26 @@ Antigravity, or any Agent Skills harness loads Gitslice workflows automatically:
    Categories are bug, idea, docs and other. gs adds its version, OS and
    workspace; `--context key=value` adds more (such as the command you ran).
 
-## Stacked changesets
+## Stacked changesets (default for multi-step work)
 
 Break multi-step work into small, reviewable changesets without managing Git
-branches. Running `gs create` while a draft changeset is active automatically
-stacks the new changeset on top of it (`--root` starts an independent stack;
-`--sibling` branches beside the active changeset):
+branches—and **don't sit idle waiting for layer 1's CI before building layer 2**.
+Running `gs create` (without `--submit`) while a draft changeset is active
+automatically stacks the new changeset on top of it and triggers CI on each
+layer concurrently. Pass `--root` when starting an *unrelated* task while
+another draft is still open, or `--sibling` to branch beside the active layer.
+
+Recommended parallel-CI agent workflow:
+
+    gs create --all -m "part 1: schema & store"  # creates draft & starts CI immediately
+    # ...keep editing for part 2 while part 1 CI runs...
+    gs create --all -m "part 2: service & CLI"   # auto-stacks on part 1 & starts its CI
+    gs stack                                     # check statuses, approvals, and links
+    # If layer 1 fails CI, fix it in place and restack upward:
+    gs down && gs modify --all && gs restack     # (use gs restack --continue on conflicts)
+    gs top && gs submit                          # land the chain end-to-end
+
+Full stack command reference:
 
     gs stack                                     # show titles, check tallies, approvals, and links
     gs up | gs down [n] | gs top | gs bottom     # navigate layers and materialize workspace

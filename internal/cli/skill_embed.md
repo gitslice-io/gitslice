@@ -1,13 +1,13 @@
 ---
 name: gitslice
-description: Work with Gitslice source infrastructure via the gs CLI or hosted MCP — onboarding an agent account, checking out slices, creating and submitting changesets, running CI checks, syncing conflicts, and signing in to the Gitslice web UI.
+description: Work with Gitslice source infrastructure via the gs CLI or hosted MCP — onboarding an agent account, checking out slices, creating and submitting stacked changesets with parallel CI, running checks, restacking and syncing conflicts, and signing in to the Gitslice web UI.
 ---
 
 # Gitslice Agent Skill
 
 Gitslice is Git-compatible source infrastructure built around **slices** (repo-like
-views over a global codebase), **changesets** (reviewable units of change), and
-native CLI/MCP workflows.
+views over a global codebase), **stacked changesets** (small, reviewable units of
+change that run CI in parallel without Git branches), and native CLI/MCP workflows.
 
 ## 1. Install & Onboard
 
@@ -63,19 +63,19 @@ gs init <account>/<slice>
 > the `files are under ...` and `found agent guide: ...` lines printed by `gs init`
 > and always read any `AGENTS.md` inside the slice before making edits.
 
-Day-to-day loop:
+Single-changeset loop:
 
 ```sh
 gs status                                       # inspect modified/added/deleted paths
 gs diff                                         # review local changes
 gs ci                                           # run the slice's configured checks locally
 gs create --all --message "Short title" \
-  --description "Markdown details"              # create a draft changeset
+  --description "Markdown details"              # create a draft changeset (starts CI)
 gs submit                                       # wait for checks & land to refs/global/main
 ```
 
 Useful flags & commands:
-- `gs create --all -m "..." --submit` creates and submits in one step (streaming live check progress and failing fast with log tails if a required check fails).
+- `gs create --all -m "..." --submit` creates and submits a single standalone changeset in one step (streaming live check progress and failing fast with log tails if a required check fails). For multi-part work, omit `--submit` and **stack** the next changeset instead of waiting serially on CI (see below).
 - `gs create --if-changed ...` exits 0 as a no-op when nothing changed (for cron/CI).
 - `gs sync` updates your workspace to the latest commit before submitting or
   after a landing, automatically advancing open children in a stack when bottom layers land.
@@ -85,21 +85,49 @@ Useful flags & commands:
 - Use `gs schema [command]` to inspect exact flags and output fields for any
   command family without scraping prose help.
 
-### Stacked Changesets
+### Stacked Changesets (Default for Multi-Step Work)
 
-Running `gs create` while a draft changeset is active automatically stacks the new
-changeset on top of it (`--root` starts a new stack; `--sibling` branches beside the active one):
+> **Do not wait serially on CI between dependent changesets.** When a task breaks
+> into 2+ logical layers (e.g., schema -> implementation -> tests/UI), create each
+> draft with `gs create` **without `--submit`** so CI runs concurrently across
+> layers while you keep working.
+
+Running `gs create` while a draft changeset is active **automatically stacks** the
+new changeset on top of it. Use `--root` to start an unrelated independent stack
+while another draft is open, or `--sibling` to branch beside the active layer:
 
 ```sh
-gs stack                                       # inspect titles, check tallies, approvals, and links
-gs up | gs down | gs top | gs bottom           # switch layers cleanly in the workspace
-gs cs diff [changeset]                         # diff only the active layer against its parent changeset
-gs diff --against <other-cs>                   # compare overlapping paths against another open changeset
-gs move --down | --up | --before <cs>          # swap or splice layers in one server restack
-gs reorder <cs1> <cs2> <cs3>                   # reorder a chain from base to top in a single pass
-gs restack                                     # replay dependents; stops at first conflicted layer
-gs restack --continue                          # upload resolved conflict edits and resume upward
-gs submit                                      # land base-to-active path, reusing tree-identical checks
+# 1. Stack dependent layers without idling on CI:
+gs create --all -m "part 1: schema & storage"   # starts CI on layer 1
+# ...keep editing for part 2 while layer 1 CI runs...
+gs create --all -m "part 2: service & CLI"      # stacks layer 2 & starts its CI too
+
+# 2. Inspect checks across the stack & fix a lower layer if needed:
+gs stack                                        # titles, check tallies, approvals, links
+gs down                                         # switch workspace to layer 1
+# ...edit to fix CI...
+gs modify --all                                 # upload new patchset on layer 1
+gs restack                                      # replay upper layers (stops at conflicts)
+gs restack --continue                           # after resolving conflicts, resume upward
+
+# 3. Land the chain (bottom-up or end-to-end):
+gs top && gs submit                             # lands base-to-top, reusing green checks
+```
+
+Why stacking is fast and safe:
+- **Auto-advance:** When the bottom changeset lands, open children automatically advance onto the landed commit (`gs sync` moves your workspace cleanly).
+- **Tree-identical CI reuse:** When restacking onto a newly landed parent produces the exact same repository tree, passing CI check results carry forward instead of re-running.
+
+Additional stack navigation & editing commands:
+
+```sh
+gs up | gs down [n] | gs top | gs bottom        # switch layers cleanly in the workspace
+gs switch <changeset>                           # jump directly to any entry in the stack
+gs cs diff [changeset]                          # diff only the active layer against its parent
+gs diff --against <other-cs>                    # compare overlapping paths vs another open changeset
+gs move --down | --up | --before <cs>           # swap or splice layers in one server restack
+gs reorder <cs1> <cs2> <cs3>                    # reorder a chain from base to top in one pass
+gs detach <cs>                                  # split a subtree into its own independent stack
 ```
 
 ## 3. Sharing Links & Web Sign-In
