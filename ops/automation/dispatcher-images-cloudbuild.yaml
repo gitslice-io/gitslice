@@ -38,6 +38,8 @@ steps:
     env:
       - CLOUDFLARE_ACCOUNT_ID=${_CF_ACCOUNT_ID}
       - WRANGLER_SEND_METRICS=false
+      - NO_COLOR=1
+      - DOCKER_BUILDKIT=1
       - CI=1
     args:
       - -c
@@ -45,12 +47,16 @@ steps:
         set -euo pipefail
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        apt-get install -y -qq docker.io >/dev/null
-        # Ensure buildx is available for wrangler container image builds.
-        if ! docker buildx version >/dev/null 2>&1; then
-          apt-get install -y -qq docker-buildx >/dev/null 2>&1 || true
-        fi
+        apt-get install -y -qq ca-certificates curl gnupg >/dev/null
+        install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+        echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable" \
+          > /etc/apt/sources.list.d/docker.list
+        apt-get update -qq
+        apt-get install -y -qq docker-ce-cli docker-buildx-plugin >/dev/null
+        docker buildx install
         docker version --format 'docker client={{.Client.Version}} server={{.Server.Version}}'
+        docker buildx version
         cd "/workspace/src/${_MODULE_DIR}/trigger-dispatch"
         npm ci --no-audit --no-fund --loglevel=error
         npx wrangler deploy 2>&1 | grep -v -i token
