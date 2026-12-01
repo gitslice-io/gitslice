@@ -71,8 +71,8 @@ func resolveAuthorizedSliceAllowArchived(ctx context.Context, auth storage.RoleL
 // slice at their own daemon, which receives its secrets, would reach past the
 // slice they were given.
 func authorizeSliceOwner(ctx context.Context, auth storage.RoleLookupStore, subjectID string, slice *corev1.Slice) error {
-	if err := authorizeAccount(ctx, auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
-		return err
+	if err := authz.New(auth).AuthorizeAccount(ctx, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
+		return authorizeSliceOwnerError(ctx, auth, subjectID, slice, err)
 	}
 	if slice.GetArchived() {
 		return grpcError(fmt.Errorf("%w: slice %s/%s is archived and read-only; unarchive it to change it", storage.ErrConflict, slice.GetRef().GetAccount(), slice.GetRef().GetSlice()))
@@ -81,5 +81,20 @@ func authorizeSliceOwner(ctx context.Context, auth storage.RoleLookupStore, subj
 }
 
 func authorizeSliceOwnerAllowArchived(ctx context.Context, auth storage.RoleLookupStore, subjectID string, slice *corev1.Slice) error {
-	return authorizeAccount(ctx, auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin)
+	if err := authz.New(auth).AuthorizeAccount(ctx, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
+		return authorizeSliceOwnerError(ctx, auth, subjectID, slice, err)
+	}
+	return nil
+}
+
+func authorizeSliceOwnerError(ctx context.Context, auth storage.RoleLookupStore, subjectID string, slice *corev1.Slice, err error) error {
+	if errors.Is(err, storage.ErrUnauthorized) {
+		// Only disclose the account-level requirement if the caller already has
+		// slice-level access (e.g. a slice admin trying to edit slice settings).
+		if authz.New(auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionRead) == nil {
+			account := slice.GetRef().GetAccount()
+			return grpcError(fmt.Errorf("%w: requires account admin or owner role on %q (slice-level admin is not sufficient)", storage.ErrUnauthorized, account))
+		}
+	}
+	return grpcError(err)
 }

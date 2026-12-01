@@ -21,7 +21,7 @@ import (
 const (
 	// DefaultTimeout bounds checks that do not declare an explicit timeout.
 	DefaultTimeout = 10 * time.Minute
-	MaxLogBytes    = 256 * 1024
+	MaxLogBytes    = 1024 * 1024
 
 	containerWorkspacePath = "/workspace"
 

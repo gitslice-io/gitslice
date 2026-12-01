@@ -30,9 +30,10 @@ func (r Runner) checkCommand(opts *commandOptions) *cobra.Command {
 	markSchemaGroup(checkCmd)
 	listChangeset := ""
 	listCmd := &cobra.Command{
-		Use:   "list [changeset]",
-		Short: "List the latest run of each check on a changeset's current patchset",
-		Args:  maxArgs(1, "gs check list [changeset]"),
+		Use:     "list [changeset]",
+		Aliases: []string{"ls", "status"},
+		Short:   "List the latest run of each check on a changeset's current patchset",
+		Args:    maxArgs(1, "gs check list [changeset]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs := strings.TrimSpace(listChangeset)
 			if len(args) > 0 {
@@ -48,21 +49,25 @@ func (r Runner) checkCommand(opts *commandOptions) *cobra.Command {
 	logsChangeset := ""
 	logsFollow := false
 	logsTail := 0
+	logsGrep := ""
+	logsContext := 0
 	logsCmd := &cobra.Command{
 		Use:   "logs [changeset] <check|run-id>",
 		Short: "Print a check run's log (--follow streams it until the run ends)",
-		Args:  rangeArgs(1, 2, "gs check logs [changeset] <check|run-id> [--changeset c] [--follow] [--tail n]"),
+		Args:  rangeArgs(1, 2, "gs check logs [changeset] <check|run-id> [--changeset c] [--follow] [--tail n] [--grep pattern] [--context n]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs, target, err := resolveCheckCommandArgs(logsChangeset, args, "gs check logs [changeset] <check|run-id>")
 			if err != nil {
 				return err
 			}
-			return r.runCheckLogs(cmd.Context(), *opts, cs, target, logsFollow, logsTail)
+			return r.runCheckLogs(cmd.Context(), *opts, cs, target, logsFollow, logsTail, logsGrep, logsContext)
 		},
 	}
 	logsCmd.Flags().StringVar(&logsChangeset, "changeset", "", "changeset whose check to read (default: the workspace's)")
 	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "keep streaming until the run ends")
 	logsCmd.Flags().IntVar(&logsTail, "tail", 0, "print only the last n lines")
+	logsCmd.Flags().StringVar(&logsGrep, "grep", "", "print only lines matching this regular expression")
+	logsCmd.Flags().IntVar(&logsContext, "context", 0, "with --grep, include n lines of surrounding context")
 	rerunChangeset := ""
 	rerunCmd := &cobra.Command{
 		Use:   "rerun [changeset] <check|run-id>",
@@ -219,18 +224,35 @@ func (s *Session) resolveCheckRun(changeset, target string) (*corev1.CheckRun, e
 	}
 }
 
-func (r Runner) runCheckLogs(ctx context.Context, opts commandOptions, changeset, target string, follow bool, tail int) error {
+func (r Runner) runCheckLogs(ctx context.Context, opts commandOptions, changeset, target string, follow bool, tail int, grepPattern string, grepContext int) error {
+	var re *regexp.Regexp
+	if strings.TrimSpace(grepPattern) != "" {
+		var err error
+		re, err = regexp.Compile(grepPattern)
+		if err != nil {
+			return userError("invalid_args", fmt.Sprintf("invalid --grep regular expression %q: %v", grepPattern, err), "Pass a valid Go regular expression to --grep.")
+		}
+		if grepContext < 0 {
+			return userError("invalid_args", "--context must be zero or greater", "Pass a non-negative integer to --context.")
+		}
+	}
 	return r.withSession(ctx, func(s *Session) error {
 		run, err := s.resolveCheckRun(changeset, target)
 		if err != nil {
 			return err
 		}
-		if tail > 0 {
+		if re != nil || tail > 0 {
 			text, err := r.checkRunLog(ctx, s.Conn(), s.Config(), run, follow)
 			if err != nil {
 				return err
 			}
-			_, err = io.WriteString(r.Stdout, tailLines(text, tail))
+			if re != nil {
+				text = grepLines(text, re, grepContext)
+			}
+			if tail > 0 {
+				text = tailLines(text, tail)
+			}
+			_, err = io.WriteString(r.Stdout, text)
 			return err
 		}
 		return r.streamCheckRunLog(ctx, s.Conn(), s.Config(), run, follow, r.Stdout)
@@ -302,6 +324,104 @@ func tailLines(text string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+func grepLines(text string, re *regexp.Regexp, contextLines int) string {
+	text = strings.TrimRight(text, "\n")
+	if text == "" || re == nil {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	keep := make([]bool, len(lines))
+	matched := false
+	for i, line := range lines {
+		if !re.MatchString(line) {
+			continue
+		}
+		matched = true
+		lo := max(0, i-contextLines)
+		hi := min(len(lines)-1, i+contextLines)
+		for j := lo; j <= hi; j++ {
+			keep[j] = true
+		}
+	}
+	if !matched {
+		return ""
+	}
+	var out []string
+	prev := -1
+	for i, ok := range keep {
+		if !ok {
+			continue
+		}
+		if prev >= 0 && i > prev+1 && contextLines > 0 {
+			out = append(out, "--")
+		}
+		out = append(out, lines[i])
+		prev = i
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+func isCheckFailureMarkerLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"--- FAIL:",
+		"FAIL:",
+		"panic:",
+		"fatal error:",
+		"AssertionError",
+	} {
+		if strings.HasPrefix(trimmed, marker) || strings.Contains(trimmed, "--- FAIL:") {
+			return true
+		}
+	}
+	return false
+}
+
+// extractFailureExcerpts pulls failure blocks (such as Go `--- FAIL:` or
+// `panic:` stanzas with following context) when they appeared earlier in a
+// noisy log and are absent from the final tailLinesCount lines.
+func extractFailureExcerpts(text string, tailLinesCount, maxExcerptLines int) string {
+	text = strings.TrimRight(text, "\n")
+	if text == "" || maxExcerptLines <= 0 {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	tailStart := max(0, len(lines)-tailLinesCount)
+	for i := tailStart; i < len(lines); i++ {
+		if isCheckFailureMarkerLine(lines[i]) {
+			// The tail already shows a failure marker.
+			return ""
+		}
+	}
+	var out []string
+	const afterContext = 8
+	for i := 0; i < tailStart && len(out) < maxExcerptLines; i++ {
+		if !isCheckFailureMarkerLine(lines[i]) {
+			continue
+		}
+		if len(out) > 0 {
+			out = append(out, "--")
+		}
+		end := min(tailStart, i+1+afterContext)
+		for j := i; j < end && len(out) < maxExcerptLines; j++ {
+			// Stop before another unrelated timestamped INFO log line once we've
+			// captured the marker line itself.
+			if j > i && strings.Contains(lines[j], " INFO ") && !isCheckFailureMarkerLine(lines[j]) {
+				break
+			}
+			out = append(out, lines[j])
+		}
+		i = end - 1
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, "\n") + "\n"
 }
 
 func (r Runner) runCheckRerun(ctx context.Context, opts commandOptions, changeset, target string) error {
@@ -409,10 +529,17 @@ func (r Runner) printCheckRunLogTail(ctx context.Context, conn *grpc.ClientConn,
 			if summary := strings.TrimSpace(run.GetSummary()); summary != "" {
 				detail = " (" + summary + ")"
 			}
-			fmt.Fprintf(r.stderr(), "failing check %s (%s)%s; inspect: gs check logs %s\n", run.GetCheckName(), run.GetId(), detail, run.GetId())
+			fmt.Fprintf(r.stderr(), "failing check %s (%s)%s; inspect: gs check logs %s | rerun: gs check rerun %s\n", run.GetCheckName(), run.GetId(), detail, run.GetId(), run.GetId())
 		}
 		return
 	}
-	fmt.Fprintf(r.stderr(), "--- last lines of %s (%s); full log: gs check logs %s ---\n", run.GetCheckName(), run.GetId(), run.GetId())
+	if excerpts := extractFailureExcerpts(text, 30, 30); excerpts != "" {
+		fmt.Fprintf(r.stderr(), "--- failure excerpts from %s (%s); full log: gs check logs %s | rerun: gs check rerun %s ---\n", run.GetCheckName(), run.GetId(), run.GetId(), run.GetId())
+		fmt.Fprint(r.stderr(), excerpts)
+		fmt.Fprintf(r.stderr(), "--- last lines of %s (%s) ---\n", run.GetCheckName(), run.GetId())
+		fmt.Fprint(r.stderr(), tailLines(text, 10))
+		return
+	}
+	fmt.Fprintf(r.stderr(), "--- last lines of %s (%s); full log: gs check logs %s | rerun: gs check rerun %s ---\n", run.GetCheckName(), run.GetId(), run.GetId(), run.GetId())
 	fmt.Fprint(r.stderr(), tailLines(text, 30))
 }

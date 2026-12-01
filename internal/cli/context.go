@@ -9,16 +9,17 @@ import (
 )
 
 type contextOutput struct {
-	CWD               string                  `json:"cwd"`
-	ConfigPath        string                  `json:"config_path"`
-	ServerAddr        string                  `json:"server_addr,omitempty"`
-	SignedIn          bool                    `json:"signed_in"`
-	SubjectID         string                  `json:"subject_id,omitempty"`
-	AuthReason        string                  `json:"auth_reason,omitempty"`
-	AuthError         string                  `json:"auth_error,omitempty"`
-	Workspace         *contextWorkspaceOutput `json:"workspace,omitempty"`
-	ActiveSlice       string                  `json:"active_slice,omitempty"`
-	ActiveSliceSource string                  `json:"active_slice_source,omitempty"`
+	CWD                string                  `json:"cwd"`
+	ConfigPath         string                  `json:"config_path"`
+	ServerAddr         string                  `json:"server_addr,omitempty"`
+	SignedIn           bool                    `json:"signed_in"`
+	SubjectID          string                  `json:"subject_id,omitempty"`
+	AuthReason         string                  `json:"auth_reason,omitempty"`
+	AuthError          string                  `json:"auth_error,omitempty"`
+	Workspace          *contextWorkspaceOutput `json:"workspace,omitempty"`
+	ActiveSlice        string                  `json:"active_slice,omitempty"`
+	ActiveSliceSource  string                  `json:"active_slice_source,omitempty"`
+	PendingInvitations []authInvitationOutput  `json:"pending_invitations,omitempty"`
 }
 
 type contextWorkspaceOutput struct {
@@ -35,12 +36,13 @@ type contextWorkspaceOutput struct {
 func (r Runner) runContext(ctx context.Context, opts commandOptions) error {
 	authStatus, authErr := r.probeAuthStatus(ctx)
 	out := contextOutput{
-		CWD:        r.cwd(),
-		ConfigPath: r.userConfigPath(),
-		ServerAddr: authStatus.ServerAddr,
-		SignedIn:   authStatus.SignedIn,
-		SubjectID:  authStatus.SubjectID,
-		AuthReason: authStatus.Reason,
+		CWD:                r.cwd(),
+		ConfigPath:         r.userConfigPath(),
+		ServerAddr:         authStatus.ServerAddr,
+		SignedIn:           authStatus.SignedIn,
+		SubjectID:          authStatus.SubjectID,
+		AuthReason:         authStatus.Reason,
+		PendingInvitations: authStatus.PendingInvitations,
 	}
 	if authErr != nil {
 		out.AuthError = authErr.Error()
@@ -82,10 +84,10 @@ func (r Runner) runContext(ctx context.Context, opts commandOptions) error {
 	if opts.Quiet {
 		return nil
 	}
-	return r.writeContextText(out)
+	return r.writeContextText(out, authStatus.Accounts)
 }
 
-func (r Runner) writeContextText(out contextOutput) error {
+func (r Runner) writeContextText(out contextOutput, ownAccounts []string) error {
 	fmt.Fprintf(r.Stdout, "cwd: %s\n", out.CWD)
 	fmt.Fprintf(r.Stdout, "config: %s\n", out.ConfigPath)
 	if out.ServerAddr != "" {
@@ -120,6 +122,9 @@ func (r Runner) writeContextText(out contextOutput) error {
 	}
 	if out.ActiveSlice != "" {
 		fmt.Fprintf(r.Stdout, "active_slice: %s (%s)\n", out.ActiveSlice, out.ActiveSliceSource)
+	}
+	if notice := formatPendingInvitationsNotice(out.PendingInvitations, ownAccounts); notice != "" {
+		fmt.Fprintf(r.Stdout, "pending_invitations: %s\n", notice)
 	}
 	return nil
 }

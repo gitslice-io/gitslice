@@ -568,7 +568,7 @@ func (r Runner) runWorkspaceSyncWithDriver(
 			return userError(
 				"sync_needs_modify",
 				"workspace has local changes not captured in the active changeset",
-				"Run gs modify before syncing dependencies.",
+				"Run gs modify --sync to capture local changes and sync in one patchset (or gs modify then gs sync).",
 			)
 		}
 		if landed {

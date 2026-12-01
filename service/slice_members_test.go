@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"gitslice.io/gitslice/internal/authctx"
@@ -150,6 +151,24 @@ func TestSliceAdminsManageMembersButNotTheSlice(t *testing.T) {
 		Definition:             &corev1.SliceDefinition{IncludedPaths: []string{"/acme"}, Visibility: "private"},
 	})
 	wantCode(t, err, codes.PermissionDenied, "a slice admin widening the slice")
+	if err == nil || !strings.Contains(err.Error(), `requires account admin or owner role on "acme"`) || !strings.Contains(err.Error(), "slice-level admin is not sufficient") {
+		t.Fatalf("slice admin UpdateSliceDefinition err = %v, want actionable account-admin message", err)
+	}
+	// An outsider with no read access to the private slice should not see the
+	// account name disclosed in the error.
+	secret, err := h.Slice.ResolveSlice(alice, &corev1.ResolveSliceRequest{Ref: secretRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.Slice.UpdateSliceDefinition(carol, &corev1.UpdateSliceDefinitionRequest{
+		SliceId:                secret.Id,
+		ExpectedDefinitionHash: secret.DefinitionHash,
+		Definition:             &corev1.SliceDefinition{IncludedPaths: []string{"/acme/secret"}, Visibility: "public"},
+	})
+	wantCode(t, err, codes.PermissionDenied, "an outsider updating a private slice")
+	if err != nil && strings.Contains(err.Error(), `"acme"`) {
+		t.Fatalf("outsider UpdateSliceDefinition err leaked account name: %v", err)
+	}
 	_, err = h.Slice.SetSliceCIDaemon(bob, &corev1.SetSliceCIDaemonRequest{Slice: paymentRef, DaemonId: "agent_bob"})
 	wantCode(t, err, codes.PermissionDenied, "a slice admin setting the CI daemon")
 	_, err = h.Slice.SetSliceSecret(bob, &corev1.SetSliceSecretRequest{Slice: paymentRef, Name: "TOKEN", Value: "x"})

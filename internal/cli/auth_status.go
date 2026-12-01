@@ -24,9 +24,18 @@ type authStatusOutput struct {
 	// may not belong to (design/26_slice_members.md); only gs auth status
 	// looks them up.
 	SharedSlices []authSharedSliceOutput `json:"shared_slices,omitempty"`
+	// PendingInvitations are pending organization invitations for the signed-in
+	// user or any co-owned agents.
+	PendingInvitations []authInvitationOutput `json:"pending_invitations,omitempty"`
 	// ActiveAccount is set by gs account use, while the user belongs to it.
 	ActiveAccount string `json:"active_account,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+}
+
+type authInvitationOutput struct {
+	Account  string `json:"account"`
+	Role     string `json:"role,omitempty"`
+	Username string `json:"username,omitempty"`
 }
 
 type authMembershipOutput struct {
@@ -202,13 +211,27 @@ func (r Runner) probeAuthStatus(ctx context.Context) (authStatusOutput, error) {
 		for _, m := range res.GetMemberships() {
 			memberships = append(memberships, authMembershipOutput{Account: m.GetAccount(), Kind: m.GetKind(), Role: m.GetRole()})
 		}
+		var pendingInvites []authInvitationOutput
+		if invRes, invErr := s.Auth().ListMyInvitations(s.Ctx(), &corev1.ListMyInvitationsRequest{}); invErr == nil {
+			for _, inv := range invRes.GetInvitations() {
+				if inv == nil {
+					continue
+				}
+				pendingInvites = append(pendingInvites, authInvitationOutput{
+					Account:  inv.GetAccount(),
+					Role:     inv.GetRole(),
+					Username: inv.GetUsername(),
+				})
+			}
+		}
 		out = authStatusOutput{
-			SignedIn:      true,
-			ServerAddr:    cfg.ServerAddr,
-			SubjectID:     res.SubjectId,
-			Accounts:      res.Accounts,
-			Memberships:   memberships,
-			ActiveAccount: active,
+			SignedIn:           true,
+			ServerAddr:         cfg.ServerAddr,
+			SubjectID:          res.SubjectId,
+			Accounts:           res.Accounts,
+			Memberships:        memberships,
+			PendingInvitations: pendingInvites,
+			ActiveAccount:      active,
 		}
 		return nil
 	})
@@ -256,6 +279,36 @@ func (r Runner) writeAuthStatus(opts commandOptions, status authStatusOutput) er
 			}
 			fmt.Fprintf(r.Stdout, "shared with you: %s\n", strings.Join(parts, ", "))
 		}
+		if notice := formatPendingInvitationsNotice(status.PendingInvitations, status.Accounts); notice != "" {
+			fmt.Fprintf(r.Stdout, "pending invitations: %s\n", notice)
+		}
 		return nil
 	})
+}
+
+func formatPendingInvitationsNotice(invites []authInvitationOutput, ownAccounts []string) string {
+	if len(invites) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(invites))
+	for _, inv := range invites {
+		label := inv.Account
+		detail := inv.Role
+		if inv.Username != "" && (len(ownAccounts) == 0 || !strings.EqualFold(inv.Username, ownAccounts[0])) {
+			if detail != "" {
+				detail += " for " + inv.Username
+			} else {
+				detail = "for " + inv.Username
+			}
+		}
+		if detail != "" {
+			label = fmt.Sprintf("%s (%s)", label, detail)
+		}
+		parts = append(parts, label)
+	}
+	hint := "run `gs account invitations`"
+	if len(invites) == 1 && (invites[0].Username == "" || (len(ownAccounts) > 0 && strings.EqualFold(invites[0].Username, ownAccounts[0]))) {
+		hint = fmt.Sprintf("run `gs account accept %s`", invites[0].Account)
+	}
+	return fmt.Sprintf("%s — %s", strings.Join(parts, ", "), hint)
 }

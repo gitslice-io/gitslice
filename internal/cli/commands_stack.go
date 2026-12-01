@@ -85,14 +85,15 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	modifyNoRestack := false
 	modifyAll := false
 	modifyExclude := []string(nil)
+	modifySync := false
 	modifySubmit := false
 	modifyWatchTimeout := "15m"
 	modifyCmd := &cobra.Command{
 		Use:   "modify",
 		Short: "Create a new patchset for the active changeset",
-		Long: "Create a new patchset for the active changeset from workspace edits. With --submit, also submit it: " +
+		Long: "Create a new patchset for the active changeset from workspace edits. With --sync, sync onto the latest remote base and upload one patchset in a single step. With --submit, also submit it: " +
 			"gs modify waits for required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land.",
-		Args: noArgs("gs modify [--all] [--exclude glob]... [-m title] [--no-update-dependents] [--submit] [--watch-timeout 15m]"),
+		Args: noArgs("gs modify [--all] [--exclude glob]... [-m title] [--sync] [--no-update-dependents] [--submit] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			msg, err := reconcileTitleMessageFlags(cmd, "message", modifyMessage, "title", modifyTitle)
 			if err != nil {
@@ -108,8 +109,14 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := runner.runStackModify(cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
-				return err
+			if modifySync {
+				if err := runner.runStackModifyWithSync(cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
+					return err
+				}
+			} else {
+				if err := runner.runStackModify(cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
+					return err
+				}
 			}
 			if !modifySubmit {
 				return nil
@@ -119,6 +126,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	}
 	modifyCmd.Flags().StringVarP(&modifyMessage, "message", "m", modifyMessage, "new title for the changeset (as gs cs edit --title)")
 	modifyCmd.Flags().StringVar(&modifyTitle, "title", modifyTitle, "alias for --message")
+	modifyCmd.Flags().BoolVar(&modifySync, "sync", modifySync, "sync workspace onto the latest remote base and upload one patchset")
 	modifyCmd.Flags().BoolVar(&modifySubmit, "submit", modifySubmit, "submit the changeset once required checks pass, and wait for it to land")
 	modifyCmd.Flags().StringVar(&modifyWatchTimeout, "watch-timeout", modifyWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	modifyCmd.Flags().BoolVar(&modifyNoRestack, "no-update-dependents", modifyNoRestack, "do not update dependent changesets after modifying")

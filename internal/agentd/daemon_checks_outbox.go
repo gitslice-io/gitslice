@@ -2,9 +2,12 @@ package agentd
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
+
+const maxCheckRunLogChunkBytes = 256 * 1024
 
 func (d *Daemon) emitCheckRunError(runID string, seq int64, err error) {
 	if err == nil {
@@ -30,13 +33,41 @@ func (d *Daemon) emitCheckRunLog(runID string, seq *int64, log string) {
 	if strings.TrimSpace(runID) == "" || log == "" {
 		return
 	}
-	*seq++
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{
-		RunId:     runID,
-		LogChunk:  log,
-		Stream:    "stdout",
-		ClientSeq: *seq,
-	})
+	for _, chunk := range splitCheckRunLogChunks(log, maxCheckRunLogChunkBytes) {
+		*seq++
+		d.sendCheckRunUpdate(&corev1.CheckRunUpdate{
+			RunId:     runID,
+			LogChunk:  chunk,
+			Stream:    "stdout",
+			ClientSeq: *seq,
+		})
+	}
+}
+
+func splitCheckRunLogChunks(log string, maxBytes int) []string {
+	if maxBytes <= 0 || len(log) <= maxBytes {
+		return []string{log}
+	}
+	var chunks []string
+	for len(log) > maxBytes {
+		cut := maxBytes
+		if nl := strings.LastIndexByte(log[:cut], '\n'); nl > maxBytes/2 {
+			cut = nl + 1
+		} else {
+			for cut > 0 && !utf8.RuneStart(log[cut]) {
+				cut--
+			}
+			if cut == 0 {
+				cut = maxBytes
+			}
+		}
+		chunks = append(chunks, log[:cut])
+		log = log[cut:]
+	}
+	if len(log) > 0 {
+		chunks = append(chunks, log)
+	}
+	return chunks
 }
 
 func (d *Daemon) emitCheckRunTerminal(runID string, seq *int64, status string, exitCode int32, summary string) {

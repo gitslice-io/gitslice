@@ -59,3 +59,31 @@ func TestCappedBufferShortAndSingleLargeWrites(t *testing.T) {
 		t.Fatalf("a single large write should keep its end, got suffix %q", got[len(got)-40:])
 	}
 }
+
+func TestCappedBufferPreservesOmittedFailureExcerpts(t *testing.T) {
+	var b cappedBuffer
+	// Fill head completely.
+	_, _ = b.Write(bytes.Repeat([]byte("head line\n"), logHeadBytes/10+5))
+	// Emit a Go test failure right in the middle that will be evicted from the ring.
+	_, _ = b.Write([]byte("--- FAIL: TestMiddleFailure (1.23s)\n    foo_test.go:42: got 1, want 2\n"))
+	// Overwrite the entire tail ring with noisy INFO logs.
+	noise := []byte("2026/12/01 12:00:00 INFO grpc request completed duration_ms=1\n")
+	for written := 0; written < MaxLogBytes+64*1024; written += len(noise) {
+		_, _ = b.Write(noise)
+	}
+	_, _ = b.Write([]byte("FAIL\tpkg/foo\t91.0s\n"))
+
+	got := b.String()
+	for _, want := range []string{
+		"[check log truncated:",
+		"[captured failure lines from omitted log]",
+		"--- FAIL: TestMiddleFailure (1.23s)",
+		"foo_test.go:42: got 1, want 2",
+		"[end captured failure lines]",
+		"FAIL\tpkg/foo\t91.0s",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("truncated log missing %q", want)
+		}
+	}
+}

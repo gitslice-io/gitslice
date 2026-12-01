@@ -152,8 +152,8 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs cs edit --title <title> --description <text>", "Update a draft changeset's title or description (alias: -m)."],
       [
-        "gs modify [-m <title>] [--submit]",
-        "Upload a new patchset to the active changeset and restack dependents; --submit also lands it once required checks pass."
+        "gs modify [-m <title>] [--sync] [--submit]",
+        "Upload a new patchset to the active changeset and restack dependents; --sync merges the latest base first in one patchset, and --submit lands it once required checks pass."
       ],
       [
         "gs submit",
@@ -217,8 +217,8 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs ci", "Run applicable .gitslice/checks.yaml checks locally against pending workspace edits."],
       [
-        "gs check list | logs [cs] <check> | rerun [cs] <check>",
-        "Inspect a changeset's check runs, stream logs (--tail, --follow), or rerun a check."
+        "gs check list|status | logs [cs] <check> | rerun [cs] <check>",
+        "Inspect a changeset's check runs, stream or filter logs (--tail, --grep, --context, --follow), or rerun a check."
       ],
       [
         "gs check allow [changeset]",

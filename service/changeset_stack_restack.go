@@ -124,6 +124,13 @@ func (s *ChangesetStackService) Restack(ctx context.Context, req *corev1.Restack
 				continue
 			}
 		}
+		if current.BaseKind != "patchset" && current.BaseCommitId == targetCommitID && entry.State != "needs_restack" {
+			if len(current.Conflicts) > 0 {
+				response.Status = "conflicts"
+				conflictedAncestors[cs.Id] = true
+			}
+			continue
+		}
 		update, err := s.rebasedUpdate(ctx, cs, current, targetCommitID, "", &corev1.UpdateChangesetRequest{
 			ChangesetId:               cs.Id,
 			ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
