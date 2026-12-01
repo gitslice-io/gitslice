@@ -1,0 +1,11 @@
+[Unit]
+Description=Push Gitslice Production VM Metrics to GCP Cloud Monitoring every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+RandomizedDelaySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

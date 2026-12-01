@@ -1,0 +1,16 @@
+[Unit]
+Description=Push Gitslice Production VM Health Metrics to GCP Cloud Monitoring
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gitslice/gcp-monitoring-sa.json
+Environment=GITSLICE_MONITOR_NODE_ID=prod-vm
+RuntimeDirectory=gitslice-monitor
+RuntimeDirectoryMode=0700
+ExecStart=/opt/gitslice/bin/vm-metrics.py
+Nice=10
+MemoryMax=64M
+TimeoutStartSec=45s

@@ -115,16 +115,19 @@ nginx -t
 systemctl enable --now nginx
 systemctl reload nginx
 
-step "Installing release, rollback, backup, systemd, and sudoers files"
+step "Installing release, rollback, backup, monitoring, systemd, and sudoers files"
 install -o root -g root -m 0755 "$SCRIPT_DIR/activate.sh" /opt/gitslice/bin/activate.sh
 install -o root -g root -m 0755 "$SCRIPT_DIR/rollback.sh" /opt/gitslice/bin/rollback.sh
 install -o root -g root -m 0755 "$SCRIPT_DIR/backup-db.sh" /opt/gitslice/bin/backup-db.sh
 install -o root -g root -m 0755 "$SCRIPT_DIR/restore-db.sh" /opt/gitslice/bin/restore-db.sh
+install -o root -g root -m 0755 "$SCRIPT_DIR/monitoring/vm-metrics.py" /opt/gitslice/bin/vm-metrics.py
 
 install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-server.service" /etc/systemd/system/gitslice-server.service
 install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-automation-runner.service" /etc/systemd/system/gitslice-automation-runner.service
 install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-db-backup.service" /etc/systemd/system/gitslice-db-backup.service
 install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-db-backup.timer" /etc/systemd/system/gitslice-db-backup.timer
+install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-vm-metrics.service" /etc/systemd/system/gitslice-vm-metrics.service
+install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-vm-metrics.timer" /etc/systemd/system/gitslice-vm-metrics.timer
 install -o root -g root -m 0440 "$SCRIPT_DIR/systemd/gitslice-sudoers" /etc/sudoers.d/gitslice-deployer
 visudo -cf /etc/sudoers.d/gitslice-deployer
 
@@ -175,4 +178,7 @@ Provisioning complete. Next steps:
        cloudflared service install <tunnel-token>
   5. Sign in gitslice-deployer with gs, add it to @gitslice/prod-vm-runners, and run:
        systemctl enable --now gitslice-automation-runner
+  6. Provision GCP Cloud Monitoring (free-tier uptime checks, dashboard, alerts, SA key):
+       ./ops/vm/monitoring/setup-gcp.sh --install-sa-key
+       systemctl enable --now gitslice-vm-metrics.timer
 DONE

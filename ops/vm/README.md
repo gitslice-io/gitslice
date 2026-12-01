@@ -66,6 +66,26 @@ single Ubuntu 24.04 VM behind a Cloudflare Tunnel (see
    sudo systemctl enable --now gitslice-db-backup.timer
    ```
 
+## GCP Cloud Monitoring (Free Tier)
+
+Monitoring uses GCP Cloud Monitoring in `unified-surfer-486904-i6` and stays strictly within the free tier:
+
+- **Global Uptime Checks:** `https://api.gitslice.io/readyz` (every 1m) and `https://gitslice.io/` (every 5m) — ~311k checks/month (free tier: 1,000,000/month).
+- **VM Health Metrics (`ops/vm/monitoring/vm-metrics.py`):** systemd timer pushes 20 fixed, zero-cardinality custom metrics (`custom.googleapis.com/gitslice/vm/*`) every 2 minutes — ~5–10 MiB/month (free tier: 150 MiB/month) and 0 MiB idle RAM:
+  - CPU %, 1m load, available RAM (MiB), swap %, root disk %, `git-cache` & deploy cache sizes
+  - Service health (`gitslice-server`, `postgresql`, `nginx`, `cloudflared`, `gitslice-automation-runner`) and local `/readyz`
+  - PostgreSQL active connections & DB size, hourly backup status/age, and recent OOM kills
+- **Alerts & Dashboard (`ops/vm/monitoring/setup-gcp.sh`, `ops/vm/monitoring/dashboard.json`):** 8 alert policies + the `Gitslice Production VM` dashboard.
+
+```bash
+# Re-runnable setup (creates/updates SA, uptime checks, alerts, dashboard, and installs /etc/gitslice/gcp-monitoring-sa.json):
+./ops/vm/monitoring/setup-gcp.sh --install-sa-key
+sudo systemctl enable --now gitslice-vm-metrics.timer
+
+# Dry-run local metric collection without sending to GCP:
+sudo /opt/gitslice/bin/vm-metrics.py --dry-run
+```
+
 ## Manual Rollback
 
 ```bash
