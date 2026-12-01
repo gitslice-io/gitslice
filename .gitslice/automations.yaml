@@ -94,26 +94,24 @@ automations:
     action:
       worker: ops/runbook.js
 
-  # Cloudflare runbooks: bash automations on Gitslice's own container runtime
-  # (the dispatcher's BashRunner), running .gitslice/ops/cloudflare.sh from a
-  # checkout of this folder. The Gitslice secret CLOUDFLARE_API_TOKEN reaches
-  # them sealed; the gate opens it for api.cloudflare.com only. They share the
-  # concurrency group prod-workers, so two never deploy at once.
+  # Cloudflare runbooks: executed on the production VM automation runner
+  # (@gitslice/prod-vm-runners), running .gitslice/ops/cloudflare.sh with
+  # persistent local npm/node_modules caches. Each Worker has its own
+  # concurrency_group so unrelated deploys never block each other.
   deploy-dispatcher:
     description: Deploy the automation dispatcher Worker (triggers.gitslice.io) from main, reusing its pinned container images (on each landing that changes trigger-dispatch/, or by hand)
     on: [push, manual]
     paths: [trigger-dispatch/src/**, trigger-dispatch/wrangler.jsonc, trigger-dispatch/package.json, trigger-dispatch/package-lock.json, trigger-dispatch/containers/images.lock.json]
     manual:
       roles: [admin, writer]
-      confirm: "Deploy the automation dispatcher (it runs this very run) to production?"
+      confirm: "Deploy the automation dispatcher to production?"
     secrets: [CLOUDFLARE_API_TOKEN]
-    network: [api.cloudflare.com, registry.npmjs.org]
-    concurrency_group: prod-workers
-    timeout: 15m
+    concurrency_group: prod-dispatcher
+    concurrency: collapse-queued
+    timeout: 10m
     action:
       bash:
-        runtime: node
-        size: standard-1
+        runs_on: ["@gitslice/prod-vm-runners"]
         checkout: folder
         env: {OP: deploy-dispatcher}
         script: ops/cloudflare.sh
@@ -127,7 +125,8 @@ automations:
       confirm: "Rebuild all BashRunner container images and deploy triggers.gitslice.io from main?"
     secrets: [OPS_WEBHOOK_QUERY]
     network: [cloudbuild.googleapis.com]
-    concurrency_group: prod-workers
+    concurrency_group: prod-dispatcher
+    concurrency: collapse-queued
     timeout: 40m
     action:
       worker: ops/runbook.js
@@ -139,20 +138,17 @@ automations:
       roles: [admin, writer]
       confirm: "Deploy the CI doorbell to production?"
     secrets: [CLOUDFLARE_API_TOKEN]
-    network: [api.cloudflare.com, registry.npmjs.org]
-    concurrency_group: prod-workers
-    timeout: 15m
+    concurrency_group: prod-doorbell
+    timeout: 10m
     action:
       bash:
-        runtime: node
-        size: standard-1
+        runs_on: ["@gitslice/prod-vm-runners"]
         checkout: folder
         env: {OP: deploy-doorbell}
         script: ops/cloudflare.sh
 
-  # The web app deploys from Gitslice itself: every landing that changes
-  # web/ builds it in a container and deploys it with wrangler (not Workers
-  # Builds, which built GitHub's mirror). There is no staging web app.
+  # The web app deploys directly from the production VM runner with persistent
+  # npm/node_modules caching (~30-45s on warm lockfile). There is no staging web app.
   deploy-web:
     description: Build the web app from main and deploy it to gitslice.io (on each landing that changes web/, or by hand)
     on: [push, manual]
@@ -160,13 +156,12 @@ automations:
     manual:
       roles: [admin, writer]
     secrets: [CLOUDFLARE_API_TOKEN]
-    network: [api.cloudflare.com, registry.npmjs.org, gitslice.io]
-    concurrency_group: prod-workers
-    timeout: 15m
+    concurrency_group: prod-web
+    concurrency: collapse-queued
+    timeout: 10m
     action:
       bash:
-        runtime: node
-        size: standard-1
+        runs_on: ["@gitslice/prod-vm-runners"]
         checkout: folder
         env: {OP: deploy-web}
         script: ops/cloudflare.sh
@@ -184,41 +179,34 @@ automations:
       roles: [admin, writer]
       confirm: "Send all gitslice.io traffic to this version?"
     secrets: [CLOUDFLARE_API_TOKEN]
-    network: [api.cloudflare.com, gitslice.io]
-    concurrency_group: prod-workers
+    concurrency_group: prod-web
     timeout: 5m
     action:
       bash:
-        runtime: node
-        size: lite
+        runs_on: ["@gitslice/prod-vm-runners"]
         checkout: folder
         env: {OP: rollback-web}
         script: ops/cloudflare.sh
 
-  # Checks the bash runbook path (container, gate, Cloudflare token) without
+  # Checks the VM bash runbook path (runner, Cloudflare token) without
   # changing anything.
   cloudflare-selftest:
-    description: Check that the Cloudflare runbooks start a container and reach Cloudflare through the gate; changes nothing
+    description: Check that the Cloudflare runbooks run on the VM runner and reach Cloudflare; changes nothing
     on: [manual]
     manual:
       roles: [admin, writer]
     secrets: [CLOUDFLARE_API_TOKEN]
-    network: [api.cloudflare.com]
     timeout: 5m
     action:
       bash:
-        runtime: node
-        size: lite
+        runs_on: ["@gitslice/prod-vm-runners"]
         checkout: folder
         env: {OP: cloudflare-selftest}
         script: ops/cloudflare.sh
 
   # Single-VM production backend deploy (design/41_single_vm_deployment.md).
-  # Builds a static Linux amd64 gitslice-server binary in an ephemeral Go
-  # container (with persistent Go module/build caches), uploads it as a run
-  # artifact, and activates it atomically on the VM via @gitslice/prod-vm-runners.
-  # Coexists with Cloud Run deploy-server during migration; once cutover is
-  # complete, deploy-server / rollback-server can be retired.
+  # Builds a static Linux amd64 gitslice-server binary directly on the production
+  # VM with persistent local Go module/build caches and activates it atomically.
   deploy-server-vm:
     description: Build static gitslice-server and activate on the production VM via @gitslice/prod-vm-runners
     on: [push, manual]
@@ -227,40 +215,24 @@ automations:
       roles: [admin, writer]
     concurrency_group: prod-vm-server
     concurrency: collapse-queued
+    timeout: 15m
     action:
-      steps:
-        - id: build
-          timeout: 15m
-          network: [proxy.golang.org, sum.golang.org, storage.googleapis.com]
-          bash:
-            runtime: go
-            size: standard-2
-            checkout: folder
-            cache:
-              - key: "go-v2-${{ hashFiles('go.sum', 'go.mod') }}"
-                restore_keys: ["go-v2-"]
-                paths: [.cache/go-mod, .cache/go-build]
-            run: |
-              export GOMODCACHE="$PWD/.cache/go-mod" GOCACHE="$PWD/.cache/go-build"
-              mkdir -p "$GOMODCACHE" "$GOCACHE"
-              CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/gitslice-server ./cmd/gitslice-server
-              gs-auto artifact upload gitslice-server /tmp/gitslice-server
-        - id: activate
-          timeout: 10m
-          bash:
-            runs_on: ["@gitslice/prod-vm-runners"]
-            checkout: none
-            run: |
-              STAGE="$(mktemp -d)"
-              trap 'rm -rf "$STAGE"' EXIT
-              HDR="$STAGE/headers.txt"
-              curl -fsSL -D "$HDR" "$GITSLICE_BRIDGE_URL/artifacts/gitslice-server" -o "$STAGE/gitslice-server"
-              WANT_SHA="$(awk 'tolower($1)=="x-artifact-sha256:"{gsub("\r",""); print $2}' "$HDR" | tail -n1)"
-              if [ -n "$WANT_SHA" ]; then
-                echo "$WANT_SHA  $STAGE/gitslice-server" | sha256sum -c -
-              fi
-              chmod 0755 "$STAGE/gitslice-server"
-              sudo /opt/gitslice/bin/activate.sh "$GITSLICE_COMMIT" "$STAGE/gitslice-server"
+      bash:
+        runs_on: ["@gitslice/prod-vm-runners"]
+        checkout: folder
+        run: |
+          export PATH="/usr/local/go/bin:$PATH"
+          CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
+          export GOMODCACHE="$CACHE_ROOT/go-mod"
+          export GOCACHE="$CACHE_ROOT/go-build"
+          export GOMAXPROCS=2
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -ldflags="-s -w" \
+            -o "$STAGE/gitslice-server" ./cmd/gitslice-server
+          chmod 0755 "$STAGE/gitslice-server"
+          sudo /opt/gitslice/bin/activate.sh "$GITSLICE_COMMIT" "$STAGE/gitslice-server"
 
   rollback-server-vm:
     description: Roll back the production VM gitslice-server to the previous release or a specific commit SHA

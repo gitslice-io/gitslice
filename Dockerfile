@@ -31,14 +31,11 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/gitslice-server ./cmd/gitslice-s
 FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 65532 nonroot \
+ && useradd --uid 65532 --gid 65532 --home-dir /home/nonroot --create-home --shell /usr/sbin/nologin nonroot
 COPY --from=build /out/gitslice-server /usr/local/bin/gitslice-server
 
-# Run unprivileged, mirroring the previous distroless :nonroot uid/gid (65532).
-# HOME must be a writable dir so git has somewhere to resolve config; the git
-# cache root also defaults under $TMPDIR (/tmp).
-RUN groupadd --gid 65532 nonroot \
- && useradd --uid 65532 --gid 65532 --home-dir /home/nonroot --create-home --shell /usr/sbin/nologin nonroot
 USER 65532:65532
 ENV HOME=/home/nonroot
 

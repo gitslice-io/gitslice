@@ -1,5 +1,5 @@
 # Builds cmd/gs-exec, rebuilds the 5 Cloudflare BashRunner container images
-# with Docker, pushes them to Cloudflare's registry, and deploys the
+# in parallel with Artifact Registry layer caching, and deploys the
 # gitslice-trigger-dispatch Worker (triggers.gitslice.io).
 #
 # Triggered by the deploy-dispatcher-images automation in .gitslice/automations.yaml
@@ -8,6 +8,8 @@ substitutions:
   _GIT_URL: https://gitslice.io/git/gitslice/gitslice.git
   _MODULE_DIR: gitslice/gitslice
   _CF_ACCOUNT_ID: "02fa014ee5c259f9cb1e01cf224ae197"
+  _AR_HOST: us-west1-docker.pkg.dev
+  _AR_REPO: gitslice
 
 availableSecrets:
   secretManager:
@@ -17,10 +19,14 @@ availableSecrets:
 steps:
   - id: clone
     name: gcr.io/cloud-builders/git
+    waitFor: ['-']
     args: [clone, --depth=1, "${_GIT_URL}", /workspace/src]
 
+  # Fan out after clone: build gs-exec, pull Artifact Registry layer caches,
+  # and run npm ci in trigger-dispatch concurrently.
   - id: build-exec
     name: golang:1.24-bookworm
+    waitFor: ['clone']
     entrypoint: bash
     args:
       - -c
@@ -31,8 +37,91 @@ steps:
           -o trigger-dispatch/containers/gs-exec ./cmd/gs-exec
         ls -lh trigger-dispatch/containers/gs-exec
 
+  - id: pull-cache
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['clone']
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        AR_PREFIX="${_AR_HOST}/$PROJECT_ID/${_AR_REPO}"
+        for name in base node python go cloud; do
+          docker pull "$$AR_PREFIX/bashrunner-$$name:cache" >/dev/null 2>&1 &
+        done
+        wait || true
+
+  - id: npm-ci
+    name: node:22-bookworm
+    waitFor: ['clone']
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        cd "/workspace/src/${_MODULE_DIR}/trigger-dispatch"
+        npm ci --no-audit --no-fund --loglevel=error
+
+  # Pre-build all 5 BashRunner images in parallel with BuildKit inline cache
+  # from Artifact Registry. Unchanged apt/toolchain layers stay identical so
+  # both wrangler's local build and Cloudflare's registry skip redundant work.
+  - id: prebuild-images
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['build-exec', 'pull-cache']
+    entrypoint: bash
+    env:
+      - DOCKER_BUILDKIT=1
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        cd "/workspace/src/${_MODULE_DIR}/trigger-dispatch"
+        AR_PREFIX="${_AR_HOST}/$PROJECT_ID/${_AR_REPO}"
+        pids=()
+        names=(base node python go cloud)
+        for name in "$${names[@]}"; do
+          cache_img="$$AR_PREFIX/bashrunner-$$name:cache"
+          docker build \
+            --platform linux/amd64 \
+            --cache-from "$$cache_img" \
+            --build-arg BUILDKIT_INLINE_CACHE=1 \
+            -t "$$cache_img" \
+            -f "containers/$$name.Dockerfile" \
+            containers > "/tmp/build-$$name.log" 2>&1 &
+          pids+=("$$!")
+        done
+        rc=0
+        for i in "$${!names[@]}"; do
+          name="$${names[$$i]}"
+          if ! wait "$${pids[$$i]}"; then
+            echo "=== FAILED building $$name ===" >&2
+            cat "/tmp/build-$$name.log" >&2
+            rc=1
+          else
+            echo "=== built $$name ==="
+            tail -n 5 "/tmp/build-$$name.log"
+          fi
+        done
+        exit "$$rc"
+
+  # Refresh Artifact Registry layer caches in parallel alongside wrangler deploy.
+  - id: push-cache
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['prebuild-images']
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        AR_PREFIX="${_AR_HOST}/$PROJECT_ID/${_AR_REPO}"
+        for name in base node python go cloud; do
+          (docker push "$$AR_PREFIX/bashrunner-$$name:cache" >/dev/null 2>&1 || echo "warning: cache push failed for $$name" >&2) &
+        done
+        wait
+
   - id: deploy
     name: node:22-bookworm
+    waitFor: ['prebuild-images', 'npm-ci']
     entrypoint: bash
     secretEnv: [CLOUDFLARE_API_TOKEN]
     env:
@@ -46,19 +135,16 @@ steps:
       - |
         set -euo pipefail
         export DEBIAN_FRONTEND=noninteractive
-        apt-get update -qq
-        apt-get install -y -qq ca-certificates curl gnupg >/dev/null
         install -d -m 0755 /etc/apt/keyrings
         curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
         echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable" \
           > /etc/apt/sources.list.d/docker.list
         apt-get update -qq
-        apt-get install -y -qq docker-ce-cli docker-buildx-plugin >/dev/null
+        apt-get install -y -qq --no-install-recommends docker-ce-cli docker-buildx-plugin >/dev/null
         docker buildx install
         docker version --format 'docker client={{.Client.Version}} server={{.Server.Version}}'
         docker buildx version
         cd "/workspace/src/${_MODULE_DIR}/trigger-dispatch"
-        npm ci --no-audit --no-fund --loglevel=error
         npx wrangler deploy 2>&1 | grep -v -i token
 
 timeout: 1800s

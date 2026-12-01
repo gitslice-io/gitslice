@@ -77,6 +77,7 @@ steps:
   # exit early when /workspace/skip exists.
   - id: gate
     name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    waitFor: ['-']
     entrypoint: bash
     args:
       - -c
@@ -96,6 +97,7 @@ steps:
   # before the shell runs.
   - id: config
     name: bash
+    waitFor: ['-']
     args:
       - -c
       - |
@@ -107,15 +109,22 @@ steps:
 
   - id: build
     name: gcr.io/cloud-builders/docker
+    waitFor: ['gate', 'config']
     entrypoint: bash
+    env:
+      - DOCKER_BUILDKIT=1
     args:
       - -c
       - |
         set -euo pipefail
         if [ -f /workspace/skip ]; then exit 0; fi
+        IMG_REPO="${_AR_HOSTNAME}/$PROJECT_ID/${_AR_REPOSITORY}/${_SERVICE_NAME}"
+        docker pull "$$IMG_REPO:latest" >/dev/null 2>&1 || true
         docker build \
-          -t ${_AR_HOSTNAME}/$PROJECT_ID/${_AR_REPOSITORY}/${_SERVICE_NAME}:${_TAG} \
-          -t ${_AR_HOSTNAME}/$PROJECT_ID/${_AR_REPOSITORY}/${_SERVICE_NAME}:latest \
+          --cache-from "$$IMG_REPO:latest" \
+          --build-arg BUILDKIT_INLINE_CACHE=1 \
+          -t "$$IMG_REPO:${_TAG}" \
+          -t "$$IMG_REPO:latest" \
           .
 
   # Push explicitly here (no top-level `images:` field): images listed there are

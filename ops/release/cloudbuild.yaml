@@ -90,9 +90,14 @@ steps:
             echo "refusing to publish invalid tag: $$tag" >&2
             exit 1
           fi
+          pids=()
           for f in "/workspace/dist/$$tag/"*; do
             [ "$$(basename "$$f")" = checksums.txt ] && continue
-            aws --endpoint-url "${_R2_ENDPOINT}" s3 cp "$$f" "s3://${_BUCKET}/releases/$$tag/$$(basename "$$f")" --only-show-errors
+            aws --endpoint-url "${_R2_ENDPOINT}" s3 cp "$$f" "s3://${_BUCKET}/releases/$$tag/$$(basename "$$f")" --only-show-errors &
+            pids+=("$$!")
+          done
+          for pid in "$${pids[@]}"; do
+            wait "$$pid"
           done
           aws --endpoint-url "${_R2_ENDPOINT}" s3 cp "/workspace/dist/$$tag/checksums.txt" "s3://${_BUCKET}/releases/$$tag/checksums.txt" --only-show-errors
           echo "published $$tag"

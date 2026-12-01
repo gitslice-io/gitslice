@@ -18,30 +18,11 @@
 #   gcloud builds triggers import --source=ops/automation/trigger.yaml \
 #     --project unified-surfer-486904-i6 --region=global
 steps:
-  # Reads the fields the operations use into /workspace/op.env, shell-quoted.
-  - id: payload
-    name: python:3.12-slim
-    entrypoint: python3
-    env:
-      - PAYLOAD=${_PAYLOAD}
-    args:
-      - -c
-      - |
-        import json, os, shlex
-        payload = json.loads(os.environ["PAYLOAD"])
-        def field(path):
-            v = payload
-            for k in path.split("."):
-                v = v.get(k) if isinstance(v, dict) else None
-            return v if isinstance(v, str) else ""
-        with open("/workspace/op.env", "w") as f:
-            for name, path in [("OP", "automation.id"), ("SENDER", "sender.username"), ("REVISION", "inputs.revision"), ("TAG", "tag.name"), ("CALLBACK", "callback")]:
-                f.write(f"{name}={shlex.quote(field(path))}\n")
-
   - id: op
     name: gcr.io/google.com/cloudsdktool/cloud-sdk
     entrypoint: bash
     env:
+      - PAYLOAD=${_PAYLOAD}
       - PROJECT=$PROJECT_ID
       - SERVICE=gitslice-prod
       - REGION=us-west1
@@ -53,6 +34,19 @@ steps:
       - -c
       - |
         set -euo pipefail
+        # Parse payload fields directly via cloud-sdk's python3 (avoids a separate container pull).
+        python3 - <<'PY'
+        import json, os, shlex
+        payload = json.loads(os.environ["PAYLOAD"])
+        def field(path):
+            v = payload
+            for k in path.split("."):
+                v = v.get(k) if isinstance(v, dict) else None
+            return v if isinstance(v, str) else ""
+        with open("/workspace/op.env", "w") as f:
+            for name, path in [("OP", "automation.id"), ("SENDER", "sender.username"), ("REVISION", "inputs.revision"), ("TAG", "tag.name"), ("CALLBACK", "callback")]:
+                f.write(f"{name}={shlex.quote(field(path))}\n")
+        PY
         . /workspace/op.env
         # A run started by the worker (.gitslice/ops/runbook.js) passes its
         # callback URL: progress lines and the result go back to the run, so
@@ -112,7 +106,7 @@ steps:
                 gcloud builds log "$$id" --region=global --project "$$PROJECT" 2>/dev/null | grep '^Step #' | tail -n 15
                 echo "deploy build $$id ended $$status" >&2; exit 1 ;;
             esac
-            sleep 20
+            sleep 5
           done
         }
         release_build() {
@@ -125,7 +119,7 @@ steps:
             case "$$status" in
               SUCCESS|FAILURE|CANCELLED|TIMEOUT|INTERNAL_ERROR|EXPIRED) break ;;
             esac
-            sleep 15
+            sleep 5
           done
           log="$$(gcloud builds log "$$id" --region=global --project "$$PROJECT" 2>/dev/null || true)"
           if [ "$$status" != SUCCESS ]; then
@@ -147,7 +141,7 @@ steps:
             case "$$status" in
               SUCCESS|FAILURE|CANCELLED|TIMEOUT|INTERNAL_ERROR|EXPIRED) break ;;
             esac
-            sleep 15
+            sleep 5
           done
           log="$$(gcloud builds log "$$id" --region=global --project "$$PROJECT" 2>/dev/null || true)"
           if [ "$$status" != SUCCESS ]; then

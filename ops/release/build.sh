@@ -104,19 +104,31 @@ for tag in "${pending[@]}"; do
   mkdir -p "$out"
   (
     cd "$src/$MODULE_DIR"
-    for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
-      os="${target%/*}"; arch="${target#*/}"
-      name="gs_${os}_${arch}"
-      bin="gs"; [ "$os" = windows ] && bin="gs.exe"
-      work="$(mktemp -d)"
-      CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOFLAGS=-mod=readonly go build -trimpath -ldflags "$ldflags" -o "$work/$bin" ./cmd/gs
-      cp LICENSE* "$work/" 2>/dev/null || true
-      if [ "$os" = windows ]; then
-        (cd "$work" && zip -q "$out/${name}.zip" ./*)
-      else
-        tar -C "$work" -czf "$out/${name}.tar.gz" .
-      fi
+    go mod download
+    targets=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64)
+    pids=()
+    for target in "${targets[@]}"; do
+      (
+        os="${target%/*}"; arch="${target#*/}"
+        name="gs_${os}_${arch}"
+        bin="gs"; [ "$os" = windows ] && bin="gs.exe"
+        work="$(mktemp -d)"
+        trap 'rm -rf "$work"' EXIT
+        CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOFLAGS=-mod=readonly go build -trimpath -ldflags "$ldflags" -o "$work/$bin" ./cmd/gs
+        cp LICENSE* "$work/" 2>/dev/null || true
+        if [ "$os" = windows ]; then
+          (cd "$work" && zip -q "$out/${name}.zip" ./*)
+        else
+          tar -C "$work" -czf "$out/${name}.tar.gz" .
+        fi
+      ) &
+      pids+=("$!")
     done
+    rc=0
+    for pid in "${pids[@]}"; do
+      wait "$pid" || rc=1
+    done
+    exit "$rc"
   )
   # The release also carries the install script at this tag, so it can be
   # checked (checksums.txt, or the same file in the slice at the tag)

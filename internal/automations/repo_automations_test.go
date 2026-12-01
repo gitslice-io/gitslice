@@ -127,8 +127,17 @@ func TestRepositoryCloudflareRunbooksMatchScript(t *testing.T) {
 		} else if !slices.Equal(a.On, []string{EventManual}) {
 			t.Errorf("%s: must be manual-only", name)
 		}
-		if !strings.HasSuffix(name, "-selftest") && a.ConcurrencyGroup != "prod-workers" {
-			t.Errorf("%s: concurrency_group = %q, want prod-workers", name, a.ConcurrencyGroup)
+		if !slices.Contains(a.Action.Bash.RunsOn, "@gitslice/prod-vm-runners") {
+			t.Errorf("%s: runs_on = %v, want @gitslice/prod-vm-runners", name, a.Action.Bash.RunsOn)
+		}
+		expectedGroup := map[string]string{
+			"deploy-dispatcher": "prod-dispatcher",
+			"deploy-doorbell":   "prod-doorbell",
+			"deploy-web":        "prod-web",
+			"rollback-web":      "prod-web",
+		}
+		if want, ok := expectedGroup[name]; ok && a.ConcurrencyGroup != want {
+			t.Errorf("%s: concurrency_group = %q, want %s", name, a.ConcurrencyGroup, want)
 		}
 	}
 	if runbooks == 0 {

@@ -1,25 +1,50 @@
 #!/usr/bin/env bash
 # Cloudflare runbooks of ../automations.yaml (deploy-dispatcher,
-# deploy-doorbell, deploy-web, rollback-web,
-# cloudflare-selftest). They run as
-# bash automations on Gitslice's own container runtime (runtime node, egress
-# http-gate), from a checkout of /gitslice/gitslice at main.
+# deploy-doorbell, deploy-web, rollback-web, cloudflare-selftest).
+# Executed on the production VM automation runner (@gitslice/prod-vm-runners)
+# from a checkout of /gitslice/gitslice at main, reusing lockfile-hashed
+# local node_modules and npm caches under $HOME/.cache/gitslice-deploy.
 #
-# CLOUDFLARE_API_TOKEN is a Gitslice secret. Here it is only a sealed
-# placeholder: the gate swaps in the real token on requests to
-# api.cloudflare.com and nowhere else, so neither this script nor wrangler
-# ever holds it.
-#
-# Containers have no Docker daemon, so the dispatcher deploys with its
-# container images pinned by digest (trigger-dispatch/containers/
-# images.lock.json), already in Cloudflare's registry. Rebuilding them (a
-# change under trigger-dispatch/containers/ or cmd/gs-exec) is a local
-# `npm run deploy` with Docker, then an update of the lock file.
+# Rebuilding the 5 BashRunner Docker images (changes under cmd/gs-exec/ or
+# trigger-dispatch/containers/*.Dockerfile) runs via deploy-dispatcher-images
+# on Cloud Build, which has a Docker daemon.
 set -euo pipefail
 
 op="${OP:?OP names the operation}"
 account="02fa014ee5c259f9cb1e01cf224ae197"
 export CLOUDFLARE_ACCOUNT_ID="$account" WRANGLER_SEND_METRICS=false CI=1
+CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
+export npm_config_cache="$CACHE_ROOT/npm"
+mkdir -p "$npm_config_cache"
+
+# ensure_node_modules <dir> <cache_name> populates <dir>/node_modules from a
+# lockfile-keyed local cache on the VM runner (hardlinked for ~0.2s warm hits),
+# falling back to `npm ci --prefer-offline` on a lockfile change.
+ensure_node_modules() {
+  local dir="$1" name="$2"
+  local lock_hash cache_nm tmp_nm
+  lock_hash="$(sha256sum "$dir/package-lock.json" | awk '{print substr($1,1,16)}')"
+  cache_nm="$CACHE_ROOT/nm-${name}-${lock_hash}"
+  if [ -d "$cache_nm" ]; then
+    echo "[cache] node_modules hit ($name/$lock_hash)"
+    rm -rf "$dir/node_modules"
+    cp -al "$cache_nm" "$dir/node_modules" 2>/dev/null || cp -a "$cache_nm" "$dir/node_modules"
+    return 0
+  fi
+  echo "[cache] node_modules miss ($name/$lock_hash); running npm ci"
+  (cd "$dir" && npm ci --prefer-offline --no-audit --no-fund --loglevel=error)
+  tmp_nm="$CACHE_ROOT/.nm-${name}-${lock_hash}.$$"
+  rm -rf "$tmp_nm"
+  if cp -al "$dir/node_modules" "$tmp_nm" 2>/dev/null || cp -a "$dir/node_modules" "$tmp_nm"; then
+    if [ ! -d "$cache_nm" ]; then
+      mv "$tmp_nm" "$cache_nm" || rm -rf "$tmp_nm"
+    else
+      rm -rf "$tmp_nm"
+    fi
+    # Keep only the 2 newest cached lockfile versions per app.
+    ls -dt "$CACHE_ROOT"/nm-"${name}"-* 2>/dev/null | tail -n +3 | xargs -r rm -rf
+  fi
+}
 
 api() {
   local path="$1"
@@ -60,11 +85,12 @@ upload_and_deploy() {
 # Worker secrets, which a deploy keeps.
 deploy_web() {
   local env="$1" site="$2"
-  (cd web && npm ci --no-audit --no-fund --loglevel=error)
+  ensure_node_modules web web
   set -a
   . "web/build.$env.vars"
   set +a
-  (cd web && npm run build 2>&1 | tail -4)
+  export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1536"
+  (cd web && npm run build 2>&1 | tail -10)
   (cd web && npx wrangler deploy --env "$env" --message "gitslice automation $op" 2>&1 | grep -v -i token | tail -6)
   curl -fsS -o /dev/null --retry 3 --retry-all-errors "$site/" && echo "$site/ answers"
 }
@@ -73,11 +99,11 @@ case "$op" in
   cloudflare-selftest)
     echo "node $(node -v)"
     n="$(api workers/scripts | json 'v.result.length')"
-    echo "the token reaches Cloudflare through the gate: $n Workers in the account"
+    echo "the token reaches Cloudflare: $n Workers in the account"
     ;;
 
   deploy-dispatcher)
-    (cd trigger-dispatch && npm ci --no-audit --no-fund --loglevel=error)
+    ensure_node_modules trigger-dispatch trigger-dispatch
     # The images as built and pushed before, pinned by digest: no build.
     deploy_config trigger-dispatch '
       const lock = JSON.parse(fs.readFileSync(dir + "/containers/images.lock.json", "utf8"));
@@ -87,12 +113,12 @@ case "$op" in
           return [name, { image: lock[name] }];
         }));
       }'
-    echo "deploying the dispatcher; this run is served by it, so its end may be reported by the new version"
+    echo "deploying the dispatcher from VM runner"
     upload_and_deploy trigger-dispatch
     ;;
 
   deploy-doorbell)
-    (cd doorbell && npm ci --no-audit --no-fund --loglevel=error)
+    ensure_node_modules doorbell doorbell
     # The Cloudflare CI runners (design/32) stay off: no runner container,
     # no runner daemon, as deployed today.
     deploy_config doorbell 'delete cfg.containers; cfg.vars.RUNNER_DAEMON_ID = "";'
