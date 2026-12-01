@@ -42,9 +42,10 @@ and zero-install hosted MCP access.
 - Canonical file: `web/public/SKILL.md` served at `https://gitslice.io/SKILL.md`
   (with lowercase `/skill.md` redirected 301 to `/SKILL.md` in the Cloudflare
   Worker).
-- Embedded copy in `internal/cli/skill_embed.md` (verified identical to
-  `web/public/SKILL.md` in unit tests) so `gs skill install` and `gs skill print`
-  work offline and in air-gapped environments.
+- `gs skill print` and `gs skill install` (as well as `gs onboard --install-skill`)
+  download `SKILL.md` directly from `<web-url>/SKILL.md` (`GS_WEB_URL`,
+  defaulting to `https://gitslice.io/SKILL.md`) so agents always receive the
+  latest published skill without waiting for a CLI release.
 
 ### CLI Commands
 

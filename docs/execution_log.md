@@ -10268,3 +10268,31 @@ Verification:
 bash -n .gitslice/ops/cloudflare.sh
 go test -count=1 ./internal/automations/...
 ```
+
+
+## 2026-12-01 — consolidate to single `web/public/SKILL.md` and fetch remotely in `gs skill`
+
+Request:
+
+- Remove duplicate Gitslice skill files (`skills/gs-cli/` and embedded
+  `internal/cli/skill_embed.md`) and have `gs skill print` / `gs skill install`
+  download `SKILL.md` directly from `<web-url>/SKILL.md`.
+
+Decisions:
+
+- Updated `internal/cli/skill.go` and `internal/cli/onboard.go` so `gs skill print`,
+  `gs skill install`, and `gs onboard --install-skill` fetch `<web-url>/SKILL.md`
+  (honoring `--web-url` and `GS_WEB_URL`, defaulting to `https://gitslice.io/SKILL.md`),
+  validating HTTP 200, size cap (1 MiB), and `SKILL.md` frontmatter before writing.
+- Deleted `internal/cli/skill_embed.md` and `skills/gs-cli/` so `web/public/SKILL.md`
+  is the single source of truth for the Gitslice agent skill.
+- Updated `internal/cli/onboarding_test.go` to serve `web/public/SKILL.md` over
+  `httptest.Server` and added invalid-response coverage.
+
+Verification:
+
+```bash
+gofmt -w internal/cli/skill.go internal/cli/onboard.go internal/cli/onboarding_test.go
+go test -count=1 ./internal/cli/...
+go build ./cmd/...
+```

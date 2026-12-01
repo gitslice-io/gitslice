@@ -147,7 +147,7 @@ func (r Runner) runOnboard(ctx context.Context, opts commandOptions, in onboardO
 	}
 
 	if in.installSkill {
-		res, err := r.installSkill("auto", false)
+		res, err := r.installSkill(ctx, "auto", false, in.webURL)
 		if err != nil {
 			return err
 		}

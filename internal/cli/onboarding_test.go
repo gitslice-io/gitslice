@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,29 +17,48 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 )
 
-func TestEmbeddedSkillMatchesPublicSKILLMD(t *testing.T) {
+func servePublicSkill(t *testing.T) (string, string) {
+	t.Helper()
 	pubPath := filepath.Join("..", "..", "web", "public", "SKILL.md")
 	pubBytes, err := os.ReadFile(pubPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", pubPath, err)
 	}
-	if string(pubBytes) != embeddedSkillMarkdown {
-		t.Fatalf("internal/cli/skill_embed.md is out of sync with web/public/SKILL.md; copy web/public/SKILL.md to internal/cli/skill_embed.md")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/SKILL.md" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		_, _ = w.Write(pubBytes)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, string(pubBytes)
+}
+
+func TestPublicSKILLMDFrontmatter(t *testing.T) {
+	pubPath := filepath.Join("..", "..", "web", "public", "SKILL.md")
+	pubBytes, err := os.ReadFile(pubPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", pubPath, err)
 	}
-	if !strings.HasPrefix(embeddedSkillMarkdown, "---\nname: gitslice\n") {
+	if !strings.HasPrefix(string(pubBytes), "---\nname: gitslice\n") {
 		t.Fatalf("SKILL.md missing YAML frontmatter with name: gitslice")
 	}
 }
 
 func TestSkillInstallAndPrint(t *testing.T) {
+	webURL, wantSkill := servePublicSkill(t)
+	t.Setenv("GS_WEB_URL", webURL)
+
 	t.Run("print text and json", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		r := Runner{Home: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
 		if err := r.Run(context.Background(), []string{"skill", "print"}); err != nil {
 			t.Fatalf("skill print: %v\n%s", err, stderr.String())
 		}
-		if stdout.String() != embeddedSkillMarkdown {
-			t.Fatalf("skill print output did not match embeddedSkillMarkdown")
+		if stdout.String() != wantSkill {
+			t.Fatalf("skill print output did not match public SKILL.md")
 		}
 
 		stdout.Reset()
@@ -45,14 +66,15 @@ func TestSkillInstallAndPrint(t *testing.T) {
 			t.Fatalf("skill print --json: %v", err)
 		}
 		var payload struct {
-			Name    string `json:"name"`
-			Content string `json:"content"`
+			Name      string `json:"name"`
+			SourceURL string `json:"source_url"`
+			Content   string `json:"content"`
 		}
 		if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if payload.Name != "gitslice" || payload.Content != embeddedSkillMarkdown {
-			t.Fatalf("unexpected json payload: name=%q len=%d", payload.Name, len(payload.Content))
+		if payload.Name != "gitslice" || payload.Content != wantSkill || payload.SourceURL != webURL+"/SKILL.md" {
+			t.Fatalf("unexpected json payload: name=%q source=%q len=%d", payload.Name, payload.SourceURL, len(payload.Content))
 		}
 	})
 
@@ -68,8 +90,8 @@ func TestSkillInstallAndPrint(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantFallback := filepath.Join(home, ".agents", "skills", "gitslice", "SKILL.md")
-		if len(res.Installed) != 1 || res.Installed[0] != wantFallback {
-			t.Fatalf("fallback installed = %v, want [%s]", res.Installed, wantFallback)
+		if len(res.Installed) != 1 || res.Installed[0] != wantFallback || res.SourceURL != webURL+"/SKILL.md" {
+			t.Fatalf("fallback installed = %+v, want [%s]", res, wantFallback)
 		}
 
 		// Now add ~/.claude and ~/.gemini and re-run auto.
@@ -94,7 +116,7 @@ func TestSkillInstallAndPrint(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read installed skill %s: %v", p, err)
 			}
-			if string(data) != embeddedSkillMarkdown {
+			if string(data) != wantSkill {
 				t.Fatalf("installed skill content mismatch at %s", p)
 			}
 		}
@@ -110,6 +132,19 @@ func TestSkillInstallAndPrint(t *testing.T) {
 		want := filepath.Join(projectDir, ".agents", "skills", "gitslice", "SKILL.md")
 		if _, err := os.Stat(want); err != nil {
 			t.Fatalf("expected project skill at %s: %v", want, err)
+		}
+	})
+
+	t.Run("rejects non-skill HTTP responses", func(t *testing.T) {
+		badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("<html>not a skill</html>"))
+		}))
+		t.Cleanup(badSrv.Close)
+		var stdout, stderr bytes.Buffer
+		r := Runner{Home: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
+		err := r.Run(context.Background(), []string{"skill", "print", "--web-url", badSrv.URL})
+		if err == nil || !isUserErrorCode(err, "skill_invalid") {
+			t.Fatalf("expected skill_invalid error, got %v", err)
 		}
 	})
 }
@@ -228,6 +263,7 @@ func TestOnboardInvitesAndInitAgentGuideEndToEnd(t *testing.T) {
 	}
 
 	// 2. Agent redeems invite with one-shot gs onboard --join --install-skill --dir.
+	skillWebURL, _ := servePublicSkill(t)
 	agentHome := t.TempDir()
 	wsDir := filepath.Join(t.TempDir(), "ws")
 	var agentOut, agentErr bytes.Buffer
@@ -235,6 +271,7 @@ func TestOnboardInvitesAndInitAgentGuideEndToEnd(t *testing.T) {
 	if err := agentRunner.Run(ctx, []string{
 		"onboard",
 		"--server", serverAddr,
+		"--web-url", skillWebURL,
 		"--join", invOut.Token,
 		"--install-skill",
 		"--dir", wsDir,

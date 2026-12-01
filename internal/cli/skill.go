@@ -1,20 +1,23 @@
 package cli
 
 import (
-	_ "embed"
+	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 )
 
-//go:embed skill_embed.md
-var embeddedSkillMarkdown string
+const maxSkillBytes = 1 << 20
 
 type skillInstallResult struct {
 	Skill     string   `json:"skill"`
+	SourceURL string   `json:"source_url"`
 	Installed []string `json:"installed"`
 }
 
@@ -26,38 +29,46 @@ func (r Runner) skillCommand(opts *commandOptions) *cobra.Command {
 	}
 	markSchemaGroup(skillCmd)
 
+	printWebURL := defaultWebURL()
 	printCmd := &cobra.Command{
 		Use:   "print",
 		Short: "Print the canonical Gitslice SKILL.md to stdout",
-		Args:  noArgs("gs skill print"),
+		Args:  noArgs("gs skill print [--web-url URL]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			content, sourceURL, err := fetchSkillMarkdown(cmd.Context(), printWebURL)
+			if err != nil {
+				return err
+			}
 			if opts.JSONOutput() {
 				return r.writeJSONOutput(*opts, map[string]any{
-					"name":    "gitslice",
-					"content": embeddedSkillMarkdown,
+					"name":       "gitslice",
+					"source_url": sourceURL,
+					"content":    content,
 				})
 			}
-			_, err := fmt.Fprint(r.Stdout, embeddedSkillMarkdown)
+			_, err = fmt.Fprint(r.Stdout, content)
 			return err
 		},
 	}
+	printCmd.Flags().StringVar(&printWebURL, "web-url", printWebURL, "web app base URL to download SKILL.md from")
 
 	target := "auto"
 	project := false
+	installWebURL := defaultWebURL()
 	installCmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install the Gitslice Agent Skill into detected coding agent directories",
-		Long: `Install the canonical Gitslice SKILL.md so coding agents (Claude Code,
-Codex, Cursor, Gemini/Antigravity, or any Agent Skills harness) know gs
-workflows immediately.
+		Long: `Download and install the canonical Gitslice SKILL.md from gitslice.io/SKILL.md
+so coding agents (Claude Code, Codex, Cursor, Gemini/Antigravity, or any Agent
+Skills harness) know gs workflows immediately.
 
 With --target auto (default), gs detects existing user-level skill roots
 (~/.agents, ~/.claude, ~/.gemini, ~/.cursor, ~/.codex) and installs into each;
 if none exist, it installs into ~/.agents/skills/gitslice/SKILL.md. Pass
 --project to install into the current directory instead.`,
-		Args: noArgs("gs skill install [--target auto|agents|claude|gemini|cursor|codex|DIR] [--project]"),
+		Args: noArgs("gs skill install [--target auto|agents|claude|gemini|cursor|codex|DIR] [--project] [--web-url URL]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := r.installSkill(target, project)
+			res, err := r.installSkill(cmd.Context(), target, project, installWebURL)
 			if err != nil {
 				return err
 			}
@@ -75,13 +86,66 @@ if none exist, it installs into ~/.agents/skills/gitslice/SKILL.md. Pass
 	}
 	installCmd.Flags().StringVar(&target, "target", target, "harness target: auto, agents, claude, gemini, cursor, codex, or a directory path")
 	installCmd.Flags().BoolVar(&project, "project", project, "install into the current project directory instead of user home")
+	installCmd.Flags().StringVar(&installWebURL, "web-url", installWebURL, "web app base URL to download SKILL.md from")
 	withSchemaOutput[skillInstallResult](installCmd)
 
 	skillCmd.AddCommand(printCmd, installCmd)
 	return skillCmd
 }
 
-func (r Runner) installSkill(target string, project bool) (skillInstallResult, error) {
+func fetchSkillMarkdown(ctx context.Context, webURL string) (string, string, error) {
+	skillURL, err := webRouteURL(webURL, "SKILL.md")
+	if err != nil {
+		return "", "", userError("invalid_web_url", fmt.Sprintf("invalid web URL: %v", err), "Pass a valid --web-url or set GS_WEB_URL.")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, skillURL, nil)
+	if err != nil {
+		return "", skillURL, err
+	}
+	req.Header.Set("User-Agent", "gitslice-cli")
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", skillURL, userError(
+			"skill_fetch_failed",
+			fmt.Sprintf("download %s: %v", skillURL, err),
+			"Check network connectivity or override the source with --web-url / GS_WEB_URL.",
+		)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", skillURL, userError(
+			"skill_fetch_failed",
+			fmt.Sprintf("download %s: HTTP %d", skillURL, resp.StatusCode),
+			"Check that the web server serves /SKILL.md or override with --web-url / GS_WEB_URL.",
+		)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSkillBytes+1))
+	if err != nil {
+		return "", skillURL, fmt.Errorf("read %s: %w", skillURL, err)
+	}
+	if len(data) > maxSkillBytes {
+		return "", skillURL, userError("skill_fetch_failed", fmt.Sprintf("%s exceeded %d bytes", skillURL, maxSkillBytes), "")
+	}
+	content := string(data)
+	if !strings.HasPrefix(content, "---\n") || !strings.Contains(content, "name: gitslice") {
+		return "", skillURL, userError(
+			"skill_invalid",
+			fmt.Sprintf("%s did not return a valid Gitslice SKILL.md document", skillURL),
+			"Verify --web-url / GS_WEB_URL points at the Gitslice web app.",
+		)
+	}
+	return content, skillURL, nil
+}
+
+func (r Runner) installSkill(ctx context.Context, target string, project bool, webURL string) (skillInstallResult, error) {
+	content, sourceURL, err := fetchSkillMarkdown(ctx, webURL)
+	if err != nil {
+		return skillInstallResult{}, err
+	}
 	dirs, err := r.resolveSkillTargetDirs(strings.TrimSpace(target), project)
 	if err != nil {
 		return skillInstallResult{}, err
@@ -93,12 +157,12 @@ func (r Runner) installSkill(target string, project bool) (skillInstallResult, e
 			return skillInstallResult{}, err
 		}
 		destFile := filepath.Join(destDir, "SKILL.md")
-		if err := os.WriteFile(destFile, []byte(embeddedSkillMarkdown), 0o644); err != nil {
+		if err := os.WriteFile(destFile, []byte(content), 0o644); err != nil {
 			return skillInstallResult{}, err
 		}
 		installed = append(installed, destFile)
 	}
-	return skillInstallResult{Skill: "gitslice", Installed: installed}, nil
+	return skillInstallResult{Skill: "gitslice", SourceURL: sourceURL, Installed: installed}, nil
 }
 
 func (r Runner) resolveSkillTargetDirs(target string, project bool) ([]string, error) {
