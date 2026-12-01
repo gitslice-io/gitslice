@@ -6,10 +6,10 @@ automations:
   # for every new patchset. Each check's own paths still decide whether it runs.
   # The web app's checks have their own automation in web/.gitslice/automations.yaml.
   ci:
-    description: Run Go formatting, vet, unit tests, builds, and Postgres e2e checks
+    description: Run Go formatting, vet, unit tests, builds, and parallel Postgres e2e checks
     on: [changeset.created, changeset.updated, manual]
     action:
-      check: [gofmt, vet, test, build, e2e]
+      check: [gofmt, vet, test, build, e2e-postgres, e2e-cli, e2e-rpc]
 
   # Releases (design/21 "Releases"): a new vX.Y.Z tag (gs tag create) runs
   # the reporting worker ops/runbook.js, like the runbooks below. The ops

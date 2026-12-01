@@ -7,6 +7,7 @@
 version: 1
 
 defaults:
+  required: true
   timeout: "20m"
   # Started by the ci automation in .gitslice/automations.yaml, not by every
   # patchset (design/34_triggers.md).
@@ -61,11 +62,22 @@ checks:
     run: "go build ./cmd/... && for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done"
     paths: ["**/*.go", "go.mod", "go.sum"]
 
-  e2e:
-    description: "PostgreSQL storage, CLI and RPC end-to-end tests"
+  e2e-postgres:
+    description: "PostgreSQL storage end-to-end tests"
     services: [postgres]
     # Set in the command, not under env: a slice secret of the same name
     # would win over env and point elsewhere.
-    run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./internal/postgres ./tests/cli ./tests/rpc'
+    run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./internal/postgres'
     paths: ["**/*.go", "go.mod", "go.sum", "internal/postgres/migrations/**"]
-    timeout: "30m"
+
+  e2e-cli:
+    description: "CLI end-to-end tests against PostgreSQL"
+    services: [postgres]
+    run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/cli'
+    paths: ["**/*.go", "go.mod", "go.sum", "internal/postgres/migrations/**"]
+
+  e2e-rpc:
+    description: "RPC end-to-end tests against PostgreSQL"
+    services: [postgres]
+    run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/rpc'
+    paths: ["**/*.go", "go.mod", "go.sum", "internal/postgres/migrations/**"]
