@@ -33,6 +33,13 @@ type CheckClient interface {
 	ListCheckRuns(ctx context.Context, req *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error)
 }
 
+type StackClient interface {
+	GetStack(ctx context.Context, req *corev1.GetStackRequest) (*corev1.ChangesetStack, error)
+	ListStacks(ctx context.Context, req *corev1.ListStacksRequest) (*corev1.ListStacksResponse, error)
+	Restack(ctx context.Context, req *corev1.RestackRequest) (*corev1.RestackResponse, error)
+	SubmitStack(ctx context.Context, req *corev1.SubmitStackRequest) (*corev1.SubmitStackResponse, error)
+}
+
 type grpcSliceClient struct{ c corev1.SliceServiceClient }
 
 func (g grpcSliceClient) ResolveSlice(ctx context.Context, req *corev1.ResolveSliceRequest) (*corev1.Slice, error) {
@@ -80,6 +87,23 @@ func (g grpcCheckClient) ListCheckRuns(ctx context.Context, req *corev1.ListChec
 	return g.c.ListCheckRuns(ctx, req)
 }
 
+type grpcStackClient struct {
+	c corev1.ChangesetStackServiceClient
+}
+
+func (g grpcStackClient) GetStack(ctx context.Context, req *corev1.GetStackRequest) (*corev1.ChangesetStack, error) {
+	return g.c.GetStack(ctx, req)
+}
+func (g grpcStackClient) ListStacks(ctx context.Context, req *corev1.ListStacksRequest) (*corev1.ListStacksResponse, error) {
+	return g.c.ListStacks(ctx, req)
+}
+func (g grpcStackClient) Restack(ctx context.Context, req *corev1.RestackRequest) (*corev1.RestackResponse, error) {
+	return g.c.Restack(ctx, req)
+}
+func (g grpcStackClient) SubmitStack(ctx context.Context, req *corev1.SubmitStackRequest) (*corev1.SubmitStackResponse, error) {
+	return g.c.SubmitStack(ctx, req)
+}
+
 func (b *Backend) slices() SliceClient {
 	if b.deps.Slices != nil {
 		return b.deps.Slices
@@ -106,6 +130,16 @@ func (b *Backend) checks() CheckClient {
 		return b.deps.Checks
 	}
 	return grpcCheckClient{c: corev1.NewCheckServiceClient(b.deps.Conn)}
+}
+
+func (b *Backend) stacks() StackClient {
+	if b.deps.Stacks != nil {
+		return b.deps.Stacks
+	}
+	if b.deps.Conn == nil {
+		return nil
+	}
+	return grpcStackClient{c: corev1.NewChangesetStackServiceClient(b.deps.Conn)}
 }
 
 // ensure grpc import used when only Conn field is referenced

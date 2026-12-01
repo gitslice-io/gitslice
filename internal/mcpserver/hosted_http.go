@@ -34,6 +34,7 @@ type HostedDeps struct {
 	Files      FileReader // optional if Repo also implements FileReader
 	Changesets ChangesetClient
 	Checks     CheckClient // optional
+	Stacks     StackClient // optional
 	Blobs      BlobUploader
 	WebBaseURL string
 }
@@ -53,6 +54,10 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 	checks := deps.Checks
 	if isNilDep(checks) {
 		checks = nil
+	}
+	stacks := deps.Stacks
+	if isNilDep(stacks) {
+		stacks = nil
 	}
 	ready := !isNilDep(deps.Slices) && !isNilDep(deps.Repo) && !isNilDep(files) && !isNilDep(deps.Changesets) && !isNilDep(deps.Blobs)
 	webBaseURL := deps.WebBaseURL
@@ -99,6 +104,7 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 			Repo:            deps.Repo,
 			Changesets:      deps.Changesets,
 			Checks:          checks,
+			Stacks:          stacks,
 			DefaultSlice:    defaultSlice,
 			ResolveSliceRef: resolveHostedMCPSliceRef,
 			FetchSingle: func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error) {

@@ -26,11 +26,12 @@ type EditSpec struct {
 
 func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Title       string     `json:"title"`
-		Description string     `json:"description"`
-		Slice       string     `json:"slice"`
-		Submit      bool       `json:"submit"`
-		Edits       []EditSpec `json:"edits"`
+		Title           string     `json:"title"`
+		Description     string     `json:"description"`
+		Slice           string     `json:"slice"`
+		ParentChangeset string     `json:"parent_changeset"`
+		Submit          bool       `json:"submit"`
+		Edits           []EditSpec `json:"edits"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, badArgs(err)
@@ -45,26 +46,64 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	commit, err := b.head(ctx)
-	if err != nil {
-		return nil, err
+	client := b.changesets()
+	var (
+		commit            string
+		stackID           string
+		parentChangesetID string
+		parentPatchsetID  string
+	)
+	if parentArg := strings.TrimSpace(args.ParentChangeset); parentArg != "" {
+		parentCS, err := client.GetChangeset(b.ctx(ctx), &corev1.GetChangesetRequest{ChangesetId: parentArg})
+		if err != nil {
+			return nil, err
+		}
+		parentCur := currentPatchset(parentCS)
+		if parentCur == nil {
+			return nil, newUserError("parent_has_no_patchset", fmt.Sprintf("parent changeset %s has no patchset yet", parentArg), "")
+		}
+		parentChangesetID = parentCS.GetId()
+		parentPatchsetID = parentCur.GetId()
+		stackID = parentCS.GetStackId()
+		commit = parentCur.GetBaseCommitId()
+		if commit == "" {
+			commit = parentCS.GetBaseCommitId()
+		}
+	}
+	if commit == "" {
+		commit, err = b.head(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	edits, err := b.FileEdits(ctx, s, args.Edits)
 	if err != nil {
 		return nil, err
 	}
-	client := b.changesets()
-	cs, err := client.CreateChangeset(b.ctx(ctx), &corev1.CreateChangesetRequest{
-		AuthoringSlice: s.Ref,
-		TargetRef:      model.DefaultTargetRef,
-		BaseCommitId:   commit,
-		Title:          strings.TrimSpace(args.Title),
-		Description:    args.Description,
-	})
+	createReq := &corev1.CreateChangesetRequest{
+		AuthoringSlice:    s.Ref,
+		TargetRef:         model.DefaultTargetRef,
+		BaseCommitId:      commit,
+		Title:             strings.TrimSpace(args.Title),
+		Description:       args.Description,
+		StackId:           stackID,
+		ParentChangesetId: parentChangesetID,
+	}
+	cs, err := client.CreateChangeset(b.ctx(ctx), createReq)
 	if err != nil {
 		return nil, err
 	}
-	patchset, err := client.UpdateChangeset(b.ctx(ctx), &corev1.UpdateChangesetRequest{ChangesetId: cs.GetId(), BaseCommitId: commit, FileEdits: edits})
+	updateReq := &corev1.UpdateChangesetRequest{
+		ChangesetId:  cs.GetId(),
+		BaseCommitId: commit,
+		FileEdits:    edits,
+	}
+	if parentPatchsetID != "" {
+		updateReq.BaseKind = "patchset"
+		updateReq.BasePatchsetId = parentPatchsetID
+		updateReq.ExpectedParentPatchsetId = parentPatchsetID
+	}
+	patchset, err := client.UpdateChangeset(b.ctx(ctx), updateReq)
 	if err != nil {
 		_, _ = client.AbandonChangeset(b.ctx(ctx), &corev1.AbandonChangesetRequest{ChangesetId: cs.GetId()})
 		return nil, err
@@ -261,6 +300,17 @@ func (b *Backend) changesetHeader(cs *corev1.Changeset) map[string]any {
 	out := map[string]any{"changeset": handle, "changeset_id": cs.GetId(), "title": cs.GetTitle()}
 	if cs.GetDescription() != "" {
 		out["description"] = cs.GetDescription()
+	}
+	if cs.GetStackId() != "" {
+		out["stack_id"] = cs.GetStackId()
+	}
+	if cs.GetParentChangesetId() != "" {
+		parentHandle := model.ShortChangesetID(cs.GetParentChangesetId())
+		if parentHandle == "" {
+			parentHandle = cs.GetParentChangesetId()
+		}
+		out["parent_changeset"] = parentHandle
+		out["parent_changeset_id"] = cs.GetParentChangesetId()
 	}
 	if b.deps.WebResourceURL != nil {
 		if url := b.deps.WebResourceURL("/cs/" + handle); url != "" {

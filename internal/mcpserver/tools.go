@@ -42,6 +42,7 @@ type BackendDeps struct {
 	Repo            RepositoryClient
 	Changesets      ChangesetClient
 	Checks          CheckClient
+	Stacks          StackClient
 	AuthCtx         func(ctx context.Context) context.Context
 	Cache           *clientcache.ObjectCache
 	DefaultSlice    string
@@ -152,10 +153,11 @@ func (b *Backend) Tools() []Tool {
 				`{"op":"copy","from":...,"path":...} or {"op":"mkdir","path":...}. A submit that is refused leaves the ` +
 				"changeset open and says why (status blocked, blocked_reason); a required check without a result yet is the usual reason, and submit_changeset tries again.",
 			InputSchema: Schema([]string{"title", "edits"}, map[string]any{
-				"title":       Str("Changeset title: one line, like a commit subject."),
-				"description": Str("What and why, in Markdown. Shown on the changeset's page and, after the title, in the commit message."),
-				"slice":       Str(sliceArg),
-				"submit":      map[string]any{"type": "boolean", "description": "Submit after creating it."},
+				"title":            Str("Changeset title: one line, like a commit subject."),
+				"description":      Str("What and why, in Markdown. Shown on the changeset's page and, after the title, in the commit message."),
+				"slice":            Str(sliceArg),
+				"parent_changeset": Str("Optional parent changeset id or handle to stack this changeset on top of (starts parallel CI without waiting on the parent)."),
+				"submit":           map[string]any{"type": "boolean", "description": "Submit after creating it."},
 				"edits": map[string]any{
 					"type": "array",
 					"items": Schema([]string{"op", "path"}, map[string]any{
@@ -183,6 +185,37 @@ func (b *Backend) Tools() []Tool {
 				"changeset": Str("Changeset id or handle."),
 			}),
 			Call: b.submitChangeset,
+		},
+		{
+			Name:        "get_stack",
+			Description: "Inspect a stacked changeset chain (layers, statuses, parent links, and URLs) by stack id or any changeset in it; omit both to list open stacks on the slice.",
+			InputSchema: Schema(nil, map[string]any{
+				"stack":     Str("Optional stack id (stk_...)."),
+				"changeset": Str("Optional changeset id or handle whose stack to inspect."),
+				"slice":     Str(sliceArg),
+			}),
+			Call: b.getStack,
+		},
+		{
+			Name:        "restack",
+			Description: "Replay dependent changesets in a stack onto their current base patchsets or target commit on the server.",
+			InputSchema: Schema(nil, map[string]any{
+				"stack":            Str("Stack id (stk_...); optional when changeset is given."),
+				"changeset":        Str("Optional changeset id or handle; resolves its stack and starts restacking from it when start_changeset is omitted."),
+				"start_changeset":  Str("Optional changeset id or handle to begin restacking from."),
+				"include_siblings": map[string]any{"type": "boolean", "description": "Restack sibling branches in the stack too."},
+			}),
+			Call: b.restack,
+		},
+		{
+			Name:        "submit_stack",
+			Description: "Submit all ready changesets in a stack from base to top, auto-restacking children as parents land.",
+			InputSchema: Schema(nil, map[string]any{
+				"stack":        Str("Stack id (stk_...); optional when changeset is given."),
+				"changeset":    Str("Optional changeset id or handle whose stack to submit."),
+				"subtree_root": Str("Optional changeset id or handle to limit submission to one subtree."),
+			}),
+			Call: b.submitStack,
 		},
 	}
 }

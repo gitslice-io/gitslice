@@ -117,6 +117,7 @@ func hostedMCPDeps(handlers *service.Handlers, webBaseURL string) mcpserver.Host
 	deps.Files = handlers.Repository
 	deps.Changesets = handlers.Changeset
 	deps.Checks = handlers.Check
+	deps.Stacks = handlers.Stack
 	deps.Blobs = handlers.Blob
 	return deps
 }
