@@ -135,6 +135,38 @@ describe("SliceGitMirrorPanel", () => {
     expect(api.pushSliceGitMirror).toHaveBeenCalledWith({ slice });
   });
 
+  it("renders recent draft changeset mirror tasks and errors", async () => {
+    api.getSliceGitMirror.mockResolvedValue({
+      slice,
+      url: "https://github.com/acme/app.git",
+      branch: "main",
+      tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mirrorChangesets: true,
+      changesetMirrors: [
+        {
+          changesetId: "cs_abcdef123456",
+          action: "push",
+          ref: "refs/heads/gitslice/cs-abcdef1234",
+          pending: true,
+          failures: 1,
+          lastError: "remote rejected: refusing to update workflow without workflow scope"
+        },
+        {
+          changesetId: "cs_999988887777",
+          action: "push",
+          ref: "refs/heads/gitslice/cs-9999888877",
+          pending: false,
+          lastGitSha: "deadbeef1234567890"
+        }
+      ]
+    });
+    renderPanel();
+
+    expect(await screen.findByText("Recent draft changeset mirrors")).toBeInTheDocument();
+    expect(screen.getByText(/refusing to update workflow without workflow scope/)).toBeInTheDocument();
+    expect(screen.getByText("deadbeef1234")).toBeInTheDocument();
+  });
+
   it("shows why saving failed", async () => {
     api.getSliceGitMirror.mockRejectedValue(new RpcError(404, { code: "not_found", message: "none" }));
     api.setSliceGitMirror.mockRejectedValue(new Error("url: the URL must start with https://"));

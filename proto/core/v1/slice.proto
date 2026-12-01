@@ -328,6 +328,20 @@ message SliceGitMirror {
   // Optional branch/ref prefix for mirrored draft changesets (default
   // "gitslice/cs-", normalized without leading refs/heads/ or leading /).
   string changeset_ref_prefix = 18;
+  // Recent active or failing draft changeset mirror tasks for this slice.
+  repeated SliceGitMirrorChangesetStatus changeset_mirrors = 19;
+}
+
+message SliceGitMirrorChangesetStatus {
+  string changeset_id = 1;
+  string action = 2;
+  string ref = 3;
+  bool pending = 4;
+  string last_git_sha = 5;
+  string last_error = 6;
+  int32 failures = 7;
+  string next_attempt_at = 8;
+  string updated_at = 9;
 }
 
 message GetSliceGitMirrorRequest {

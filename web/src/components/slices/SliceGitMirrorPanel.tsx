@@ -333,6 +333,65 @@ function MirrorStatus({ mirror }: { mirror: SliceGitMirror }) {
           ) : null}
         </p>
       ) : null}
+      {mirror.changesetMirrors && mirror.changesetMirrors.length > 0 ? (
+        <div className="mt-2 grid gap-1.5 border-t border-slate-200 pt-2 dark:border-zinc-800">
+          <p className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+            Recent draft changeset mirrors
+          </p>
+          <ul className="grid gap-1 text-xs">
+            {mirror.changesetMirrors.map((task) => {
+              const taskFailing = Boolean(task.lastError);
+              const shortId = (task.changesetId ?? "").replace(/^cs_/, "").slice(0, 10);
+              return (
+                <li className="grid gap-0.5" key={`${task.changesetId}-${task.ref}`}>
+                  <div className="flex flex-wrap items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
+                    <span
+                      className={cn(
+                        "inline-block size-1.5 rounded-full",
+                        taskFailing ? "bg-rose-500" : task.pending ? "bg-amber-500" : "bg-emerald-500"
+                      )}
+                    />
+                    <a
+                      className="font-mono underline-offset-2 hover:underline"
+                      href={`/cs/${shortId}`}
+                    >
+                      {shortId || task.changesetId}
+                    </a>
+                    {task.ref ? (
+                      <code className="font-mono text-slate-500 dark:text-zinc-400">{task.ref}</code>
+                    ) : null}
+                    <span className="text-slate-500 dark:text-zinc-400">
+                      {taskFailing
+                        ? `${task.action || "push"} failing`
+                        : task.pending
+                          ? `${task.action || "push"} pending`
+                          : task.action === "delete"
+                            ? "deleted"
+                            : "mirrored"}
+                    </span>
+                    {task.lastGitSha ? (
+                      <code className="font-mono text-slate-500 dark:text-zinc-400">
+                        {task.lastGitSha.slice(0, 12)}
+                      </code>
+                    ) : null}
+                  </div>
+                  {taskFailing ? (
+                    <p className="whitespace-pre-wrap break-words pl-3 font-mono text-[11px] text-rose-700 dark:text-rose-300">
+                      {task.lastError}
+                      {task.nextAttemptAt ? (
+                        <span className="font-sans">
+                          {" "}
+                          (next try <Timestamp relative value={task.nextAttemptAt} />)
+                        </span>
+                      ) : null}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }

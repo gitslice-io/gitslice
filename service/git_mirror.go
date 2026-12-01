@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -166,7 +167,13 @@ func (s *SliceService) GetSliceGitMirror(ctx context.Context, req *corev1.GetSli
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	return gitMirrorProto(mirror, slice), nil
+	out := gitMirrorProto(mirror, slice)
+	if csStore, ok := runner.Mirrors.(storage.GitMirrorChangesetStore); ok {
+		if tasks, listErr := csStore.ListChangesetMirrors(ctx, slice.GetId()); listErr == nil && len(tasks) > 0 {
+			out.ChangesetMirrors = gitMirrorChangesetStatusesProto(tasks, 10)
+		}
+	}
+	return out, nil
 }
 
 // SetSliceGitMirror creates or replaces the slice's Git mirror.
@@ -214,7 +221,13 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 		return nil, grpcError(err)
 	}
 	runner.Notify()
-	return gitMirrorProto(mirror, slice), nil
+	out := gitMirrorProto(mirror, slice)
+	if csStore, ok := runner.Mirrors.(storage.GitMirrorChangesetStore); ok {
+		if tasks, listErr := csStore.ListChangesetMirrors(ctx, slice.GetId()); listErr == nil && len(tasks) > 0 {
+			out.ChangesetMirrors = gitMirrorChangesetStatusesProto(tasks, 10)
+		}
+	}
+	return out, nil
 }
 
 // DeleteSliceGitMirror stops mirroring the slice.
@@ -248,5 +261,50 @@ func (s *SliceService) PushSliceGitMirror(ctx context.Context, req *corev1.PushS
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	return gitMirrorProto(mirror, slice), nil
+	out := gitMirrorProto(mirror, slice)
+	if csStore, ok := runner.Mirrors.(storage.GitMirrorChangesetStore); ok {
+		if tasks, listErr := csStore.ListChangesetMirrors(ctx, slice.GetId()); listErr == nil && len(tasks) > 0 {
+			out.ChangesetMirrors = gitMirrorChangesetStatusesProto(tasks, 10)
+		}
+	}
+	return out, nil
+}
+
+func gitMirrorChangesetStatusesProto(tasks []storage.GitMirrorChangesetTask, limit int) []*corev1.SliceGitMirrorChangesetStatus {
+	sorted := append([]storage.GitMirrorChangesetTask(nil), tasks...)
+	sort.Slice(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		aFail, bFail := a.LastError != "", b.LastError != ""
+		if aFail != bFail {
+			return aFail
+		}
+		if a.Pending() != b.Pending() {
+			return a.Pending()
+		}
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			return a.UpdatedAt.After(b.UpdatedAt)
+		}
+		return a.ChangesetID < b.ChangesetID
+	})
+	if limit > 0 && len(sorted) > limit {
+		sorted = sorted[:limit]
+	}
+	out := make([]*corev1.SliceGitMirrorChangesetStatus, 0, len(sorted))
+	for _, task := range sorted {
+		item := &corev1.SliceGitMirrorChangesetStatus{
+			ChangesetId: task.ChangesetID,
+			Action:      task.Action,
+			Ref:         task.Ref,
+			Pending:     task.Pending(),
+			LastGitSha:  task.LastGitSHA,
+			LastError:   task.LastError,
+			Failures:    int32(task.Failures),
+			UpdatedAt:   formatTime(task.UpdatedAt),
+		}
+		if task.Failures > 0 && task.Pending() {
+			item.NextAttemptAt = formatTime(task.NextAttemptAt)
+		}
+		out = append(out, item)
+	}
+	return out
 }
