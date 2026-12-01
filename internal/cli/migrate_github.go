@@ -32,7 +32,6 @@ type migrateGitHubOptions struct {
 	checkName          string
 	ghChecks           string
 	templateRef        string
-	requireCheck       bool
 	skipImport         bool
 	shallow            bool
 	dryRun             bool
@@ -47,7 +46,7 @@ type migrateGitHubResult struct {
 	TokenSecret        string   `json:"token_secret"`
 	MirrorChangesets   bool     `json:"mirror_changesets"`
 	ChangesetRefPrefix string   `json:"changeset_ref_prefix"`
-	RequiredCheck      string   `json:"required_check"`
+	CheckName          string   `json:"check_name"`
 	DryRun             bool     `json:"dry_run"`
 	Steps              []string `json:"steps"`
 	WorkflowSnippet    string   `json:"workflow_snippet"`
@@ -90,7 +89,6 @@ func (r Runner) migrateCommand(opts *commandOptions) *cobra.Command {
 	ghCmd.Flags().StringVar(&m.checkName, "check-name", "github-ci", "Gitslice check name reported by the github-actions-ci automation")
 	ghCmd.Flags().StringVar(&m.ghChecks, "gh-checks", "", "optional comma-separated GitHub Actions job/check names to require (empty requires all)")
 	ghCmd.Flags().StringVar(&m.templateRef, "template-ref", defaultGitHubActionsTemplateRef, "reusable github-actions-ci template reference")
-	ghCmd.Flags().BoolVar(&m.requireCheck, "require-check", false, "immediately add <slice>/<check-name> to the slice's required_checks")
 	ghCmd.Flags().BoolVar(&m.skipImport, "skip-import", false, "skip gs import (use when the repository is already imported)")
 	ghCmd.Flags().BoolVar(&m.shallow, "shallow", false, "import only the latest snapshot instead of full Git history")
 	ghCmd.Flags().BoolVar(&m.dryRun, "dry-run", false, "print planned migration steps and config snippets without making changes")
@@ -145,6 +143,7 @@ func buildMigrateAutomationsSnippet(checkName, tokenSecret, templateRef, ghCheck
 	b.WriteString("    description: Mirror GitHub Actions CI results back onto draft changesets\n")
 	b.WriteString("    on: [changeset.mirrored]\n")
 	fmt.Fprintf(&b, "    checks: [%s]\n", checkName)
+	b.WriteString("    required: true\n")
 	b.WriteString("    secrets:\n")
 	fmt.Fprintf(&b, "      GITHUB_TOKEN: %s\n", tokenSecret)
 	b.WriteString("    network: [api.github.com]\n")
@@ -227,8 +226,6 @@ func (r Runner) runMigrateGitHub(ctx context.Context, opts commandOptions, repoS
 		checkName = "github-ci"
 	}
 	sliceFull := account + "/" + sliceSlug
-	requiredCheck := sliceSlug + "/" + checkName
-
 	res := migrateGitHubResult{
 		Repository:         owner + "/" + repo,
 		MirrorURL:          cloneURL,
@@ -238,7 +235,7 @@ func (r Runner) runMigrateGitHub(ctx context.Context, opts commandOptions, repoS
 		TokenSecret:        strings.TrimSpace(m.tokenSecret),
 		MirrorChangesets:   m.mirrorChangesets,
 		ChangesetRefPrefix: refPrefix,
-		RequiredCheck:      requiredCheck,
+		CheckName:          sliceSlug + "/" + checkName,
 		DryRun:             m.dryRun,
 		WorkflowSnippet:    buildMigrateWorkflowSnippet(branch, refPrefix),
 		AutomationsSnippet: buildMigrateAutomationsSnippet(checkName, m.tokenSecret, m.templateRef, m.ghChecks),
@@ -257,9 +254,6 @@ func (r Runner) runMigrateGitHub(ctx context.Context, opts commandOptions, repoS
 			res.Steps = append(res.Steps, fmt.Sprintf("store secret %s scoped to %s", res.TokenSecret, canonicalMount))
 		}
 		res.Steps = append(res.Steps, fmt.Sprintf("enable Git mirror -> %s (branch=%s, mirror_changesets=%t, prefix=%s)", cloneURL, branch, m.mirrorChangesets, refPrefix))
-		if m.requireCheck {
-			res.Steps = append(res.Steps, fmt.Sprintf("add required check %s on %s", requiredCheck, sliceFull))
-		}
 		return r.writeMigrateGitHubOutput(opts, res)
 	}
 
@@ -289,22 +283,18 @@ func (r Runner) runMigrateGitHub(ctx context.Context, opts commandOptions, repoS
 	// Steps 2-5 via authenticated session.
 	if err := r.withSliceSession(ctx, sliceFull, false, func(s *Session, ref *corev1.SliceRef) error {
 		// Step 2: Create slice (idempotent if it already exists).
-		var sliceObj *corev1.Slice
-		created, createErr := s.Slice().CreateSlice(s.Ctx(), &corev1.CreateSliceRequest{
+		_, createErr := s.Slice().CreateSlice(s.Ctx(), &corev1.CreateSliceRequest{
 			Ref:           ref,
 			IncludedPaths: []string{canonicalMount},
 			Visibility:    strings.TrimSpace(m.visibility),
 			Description:   fmt.Sprintf("Mirrored from github.com/%s/%s", owner, repo),
 		})
 		if createErr == nil {
-			sliceObj = created
 			res.Steps = append(res.Steps, fmt.Sprintf("created slice %s", sliceFull))
 		} else if grpcstatus.Code(createErr) == codes.AlreadyExists {
-			resolved, resErr := s.Slice().ResolveSlice(s.Ctx(), &corev1.ResolveSliceRequest{Ref: ref})
-			if resErr != nil {
+			if _, resErr := s.Slice().ResolveSlice(s.Ctx(), &corev1.ResolveSliceRequest{Ref: ref}); resErr != nil {
 				return resErr
 			}
-			sliceObj = resolved
 			res.Steps = append(res.Steps, fmt.Sprintf("reused existing slice %s", sliceFull))
 		} else {
 			return createErr
@@ -339,37 +329,6 @@ func (r Runner) runMigrateGitHub(ctx context.Context, opts commandOptions, repoS
 			return mirErr
 		}
 		res.Steps = append(res.Steps, fmt.Sprintf("enabled Git mirror -> %s (mirror_changesets=%t)", cloneURL, m.mirrorChangesets))
-
-		// Step 5 (optional): Require the GitHub Actions check on submit.
-		if m.requireCheck && sliceObj != nil {
-			def := sliceObj.GetDefinition()
-			reqChecks := append([]string(nil), def.GetRequiredChecks()...)
-			has := false
-			for _, existing := range reqChecks {
-				if existing == requiredCheck {
-					has = true
-					break
-				}
-			}
-			if !has {
-				reqChecks = append(reqChecks, requiredCheck)
-				if _, updErr := s.Slice().UpdateSliceDefinition(s.Ctx(), &corev1.UpdateSliceDefinitionRequest{
-					SliceId:                sliceObj.GetId(),
-					ExpectedDefinitionHash: sliceObj.GetDefinitionHash(),
-					Definition: &corev1.SliceDefinition{
-						IncludedPaths:          def.GetIncludedPaths(),
-						Visibility:             def.GetVisibility(),
-						RequiredApprovals:      def.GetRequiredApprovals(),
-						RequiredHumanApprovals: def.GetRequiredHumanApprovals(),
-						RequiredChecks:         reqChecks,
-						Approvers:              def.GetApprovers(),
-					},
-				}); updErr != nil {
-					return updErr
-				}
-				res.Steps = append(res.Steps, fmt.Sprintf("added required check %s on %s", requiredCheck, sliceFull))
-			}
-		}
 		return nil
 	}); err != nil {
 		return err
@@ -404,11 +363,10 @@ func writeMigrateGitHubText(w io.Writer, res migrateGitHubResult) {
 	for _, line := range strings.Split(strings.TrimRight(res.WorkflowSnippet, "\n"), "\n") {
 		fmt.Fprintf(w, "   %s\n", line)
 	}
-	fmt.Fprintln(w, "\n2. Add .gitslice/automations.yaml in the slice root:")
+	fmt.Fprintln(w, "\n2. Add .gitslice/automations.yaml in the slice root (required: true gates gs submit directly from config):")
 	fmt.Fprintln(w)
 	for _, line := range strings.Split(strings.TrimRight(res.AutomationsSnippet, "\n"), "\n") {
 		fmt.Fprintf(w, "   %s\n", line)
 	}
-	fmt.Fprintf(w, "\n3. Once green on a test draft, gate gs submit:\n   gs slice update %s --required-check %s\n", res.Slice, res.RequiredCheck)
 	fmt.Fprintf(w, "\nZero lock-in: stop anytime with `gs slice mirror rm %s` — GitHub stays 100%% up to date.\n", res.Slice)
 }

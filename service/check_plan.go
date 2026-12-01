@@ -77,21 +77,8 @@ func (d *checkDispatcher) resolveCheckPlan(ctx context.Context, slice *corev1.Sl
 		patchset.ResultTreeId,
 		logicalPathsForAccount(slice.Ref.Account, patchset.ChangedPaths),
 		logicalPathsForAccount(slice.Ref.Account, slice.Definition.IncludedPaths),
-		slice.Definition.RequiredChecks,
+		nil,
 	)
-}
-
-func isRequiredSliceCheck(slice *corev1.Slice, checkName string) bool {
-	checkName = strings.TrimSpace(checkName)
-	if checkName == "" || slice == nil || slice.Definition == nil {
-		return false
-	}
-	for _, req := range slice.Definition.RequiredChecks {
-		if strings.TrimSpace(req) == checkName {
-			return true
-		}
-	}
-	return false
 }
 
 func checkRunSpecFromPlan(runID string, spec checks.CheckSpec, secrets map[string]string) *corev1.CheckRunSpec {
@@ -232,45 +219,4 @@ func defaultCheckStream(stream string) string {
 		return "stderr"
 	}
 	return "stdout"
-}
-
-func (s *ChangesetService) skippedRequiredCheckStatuses(ctx context.Context, cs *corev1.Changeset) (map[string]string, error) {
-	patchset := currentPatchset(cs)
-	if patchset == nil {
-		return nil, nil
-	}
-	slice, err := s.Slices.Resolve(ctx, cs.AuthoringSlice)
-	if err != nil {
-		return nil, err
-	}
-	if slice.Definition == nil || len(slice.Definition.RequiredChecks) == 0 {
-		return nil, nil
-	}
-	if s.dispatcher == nil {
-		return nil, fmt.Errorf("check dispatcher is not configured")
-	}
-	plan, err := s.dispatcher.resolveCheckPlan(ctx, slice, patchset)
-	if err != nil {
-		return nil, err
-	}
-	required := map[string]struct{}{}
-	for _, name := range slice.Definition.RequiredChecks {
-		name = strings.TrimSpace(name)
-		if name != "" {
-			required[name] = struct{}{}
-		}
-	}
-	if len(required) == 0 {
-		return nil, nil
-	}
-	out := map[string]string{}
-	for _, skipped := range plan.Skipped {
-		if _, ok := required[skipped.Name]; ok {
-			out[skipped.Name] = storage.CheckStatusPass
-		}
-	}
-	if len(out) == 0 {
-		return nil, nil
-	}
-	return out, nil
 }

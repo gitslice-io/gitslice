@@ -129,8 +129,8 @@ func (s *RepositoryService) ImportGitCommitBatch(ctx context.Context, req *corev
 		return nil, status.Error(codes.FailedPrecondition, "slice is archived")
 	}
 	if slice.Definition != nil {
-		if slice.Definition.RequiredApprovals > 0 || slice.Definition.RequiredHumanApprovals > 0 || len(slice.Definition.RequiredChecks) > 0 {
-			return nil, status.Error(codes.FailedPrecondition, "slice requires approvals or checks; direct batched import cannot bypass slice submit requirements")
+		if slice.Definition.RequiredApprovals > 0 || slice.Definition.RequiredHumanApprovals > 0 {
+			return nil, status.Error(codes.FailedPrecondition, "slice requires approvals; direct batched import cannot bypass slice submit requirements")
 		}
 	}
 	mountPath, err := paths.Canonical(req.MountPath)

@@ -23,7 +23,7 @@ func TestAgentCreateCLICreatesDelegatedAgentAndEnvTokenWorksWithoutConfig(t *tes
 	if _, err := mem.Auth.ChooseUsername(ctx, humanID, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Slices.Create(ctx, humanID, &corev1.SliceRef{Account: "owner", Slice: "app"}, []string{"/owner/app"}, "private", 0, nil); err != nil {
+	if _, err := mem.Slices.Create(ctx, humanID, &corev1.SliceRef{Account: "owner", Slice: "app"}, []string{"/owner/app"}, "private", 0); err != nil {
 		t.Fatal(err)
 	}
 

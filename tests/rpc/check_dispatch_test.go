@@ -22,11 +22,12 @@ func TestRPCFullTreeRunnerDispatchSatisfiesSubmitGate(t *testing.T) {
 	slices := corev1.NewSliceServiceClient(conn)
 	agent := corev1.NewAgentServiceClient(conn)
 
-	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-dispatch", 0, []string{"root-required"})
+	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-dispatch", 0, nil)
 	submitAcmeRootChecksFile(t, ctx, clients, `
 version: 1
 checks:
   root-required:
+    required: true
     run: "echo root"
 `)
 
@@ -112,22 +113,23 @@ func TestRPCSecretsReachChecksByFolder(t *testing.T) {
 	slices := corev1.NewSliceServiceClient(conn)
 	agent := corev1.NewAgentServiceClient(conn)
 
-	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-secret-dispatch", 0, []string{"secret-required"})
-	submitAcmeRootChecksFile(t, ctx, clients, `
-version: 1
-checks:
-  secret-required:
-    run: "echo secret"
-    env:
-      CI_TOKEN: declared
-      PLAIN_ENV: plain
-`)
+	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-secret-dispatch", 0, nil)
 	submitDirectFile(t, ctx, clients, "/acme/payment/ci-secret-dispatch/.gitslice/checks.yaml", `
 version: 1
 checks:
   nested:
     run: "echo nested"
 `, "nested checks")
+	submitAcmeRootChecksFile(t, ctx, clients, `
+version: 1
+checks:
+  secret-required:
+    required: true
+    run: "echo secret"
+    env:
+      CI_TOKEN: declared
+      PLAIN_ENV: plain
+`)
 
 	daemonCtx, cancelDaemon := context.WithTimeout(ctx, 20*time.Second)
 	defer cancelDaemon()
@@ -279,11 +281,12 @@ func TestRPCSkippedRequiredCheckDoesNotBlockSubmit(t *testing.T) {
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
 
-	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-skipped", 0, []string{"skip-required"})
+	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-skipped", 0, nil)
 	submitAcmeRootChecksFile(t, ctx, clients, `
 version: 1
 checks:
   skip-required:
+    required: true
     run: "echo docs"
     paths: ["docs/**"]
 `)

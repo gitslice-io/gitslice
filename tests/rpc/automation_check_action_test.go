@@ -24,16 +24,7 @@ func TestRPCTriggerCheckAction(t *testing.T) {
 	automationClient := corev1.NewAutomationServiceClient(conn)
 	checkClient := corev1.NewCheckServiceClient(conn)
 
-	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/checks.yaml", `
-version: 1
-checks:
-  unit:
-    run: "echo unit"
-    started_by: trigger
-  lint:
-    run: "echo lint"
-    paths: ["**/*.go"]
-`, "checks")
+	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "trig-ci", 0, nil)
 	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/automations.yaml", `
 version: 1
 automations:
@@ -42,7 +33,17 @@ automations:
     action:
       check: [unit]
 `, "ci trigger")
-	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "trig-ci", 0, []string{"payment/unit"})
+	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/checks.yaml", `
+version: 1
+checks:
+  unit:
+    required: true
+    run: "echo unit"
+    started_by: trigger
+  lint:
+    run: "echo lint"
+    paths: ["**/*.go"]
+`, "checks")
 
 	daemonCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

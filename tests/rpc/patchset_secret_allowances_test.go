@@ -24,11 +24,12 @@ func TestRPCAllowPatchsetSecretsEndToEnd(t *testing.T) {
 	agent := corev1.NewAgentServiceClient(conn)
 	checks := corev1.NewCheckServiceClient(conn)
 
-	sliceRef := createSubmitRequirementSlice(t, aliceCtx, clients, slices, "sec-allow-rpc", 0, []string{"sec-allow-rpc/unit"})
+	sliceRef := createSubmitRequirementSlice(t, aliceCtx, clients, slices, "sec-allow-rpc", 0, nil)
 	submitDirectFile(t, aliceCtx, clients, "/acme/payment/sec-allow-rpc/.gitslice/checks.yaml", `
 version: 1
 checks:
   unit:
+    required: true
     run: "echo ok"
 `, "rpc sec allow checks")
 

@@ -242,7 +242,7 @@ func TestOnboardInvitesAndInitAgentGuideEndToEnd(t *testing.T) {
 	if _, err := mem.Auth.ChooseUsername(ctx, aliceSubjectID, "alice"); err != nil {
 		t.Fatalf("ChooseUsername: %v", err)
 	}
-	if _, err := mem.Slices.Create(ctx, aliceSubjectID, &corev1.SliceRef{Account: "alice", Slice: "app"}, []string{"/alice/app"}, "private", 0, nil); err != nil {
+	if _, err := mem.Slices.Create(ctx, aliceSubjectID, &corev1.SliceRef{Account: "alice", Slice: "app"}, []string{"/alice/app"}, "private", 0); err != nil {
 		t.Fatal(err)
 	}
 

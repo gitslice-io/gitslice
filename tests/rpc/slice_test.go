@@ -168,8 +168,7 @@ func TestSliceDefinitionVersionHistory(t *testing.T) {
 		Definition: &corev1.SliceDefinition{
 			IncludedPaths:     second.Definition.IncludedPaths,
 			Visibility:        "private",
-			RequiredApprovals: 1,
-			RequiredChecks:    []string{"unit"},
+			RequiredApprovals: 2,
 		},
 	})
 	if err != nil {
@@ -193,9 +192,9 @@ func TestSliceDefinitionVersionHistory(t *testing.T) {
 	if len(history.Versions) != 3 {
 		t.Fatalf("history row count = %d, want 3: %#v", len(history.Versions), history.Versions)
 	}
-	assertSliceDefinitionVersion(t, history.Versions[0], created.Id, 3, third.DefinitionHash, "private", []string{"/acme/payment/rpc-history", "/acme/payment/rpc-history/archive"}, 1, []string{"unit"})
-	assertSliceDefinitionVersion(t, history.Versions[1], created.Id, 2, second.DefinitionHash, "private", []string{"/acme/payment/rpc-history", "/acme/payment/rpc-history/archive"}, 1, nil)
-	assertSliceDefinitionVersion(t, history.Versions[2], created.Id, 1, created.DefinitionHash, "private", []string{"/acme/payment/rpc-history"}, 0, nil)
+	assertSliceDefinitionVersion(t, history.Versions[0], created.Id, 3, third.DefinitionHash, "private", []string{"/acme/payment/rpc-history", "/acme/payment/rpc-history/archive"}, 2)
+	assertSliceDefinitionVersion(t, history.Versions[1], created.Id, 2, second.DefinitionHash, "private", []string{"/acme/payment/rpc-history", "/acme/payment/rpc-history/archive"}, 1)
+	assertSliceDefinitionVersion(t, history.Versions[2], created.Id, 1, created.DefinitionHash, "private", []string{"/acme/payment/rpc-history"}, 0)
 	for _, version := range history.Versions {
 		if version.CreatedBy != ts.defaultSubjectID {
 			t.Fatalf("version %d created_by = %q, want %s", version.Version, version.CreatedBy, ts.defaultSubjectID)
@@ -213,7 +212,7 @@ func TestSliceDefinitionVersionHistory(t *testing.T) {
 	assertGRPCCode(t, err, codes.PermissionDenied)
 }
 
-func assertSliceDefinitionVersion(t *testing.T, got *corev1.SliceDefinitionVersion, sliceID string, version int64, definitionHash, visibility string, includedPaths []string, requiredApprovals int32, requiredChecks []string) {
+func assertSliceDefinitionVersion(t *testing.T, got *corev1.SliceDefinitionVersion, sliceID string, version int64, definitionHash, visibility string, includedPaths []string, requiredApprovals int32) {
 	t.Helper()
 	if got == nil {
 		t.Fatalf("nil slice definition version, want version %d", version)
@@ -223,9 +222,6 @@ func assertSliceDefinitionVersion(t *testing.T, got *corev1.SliceDefinitionVersi
 	}
 	if strings.Join(got.IncludedPaths, "\x00") != strings.Join(includedPaths, "\x00") {
 		t.Fatalf("version %d included paths = %#v, want %#v", version, got.IncludedPaths, includedPaths)
-	}
-	if strings.Join(got.RequiredChecks, "\x00") != strings.Join(requiredChecks, "\x00") {
-		t.Fatalf("version %d required checks = %#v, want %#v", version, got.RequiredChecks, requiredChecks)
 	}
 }
 

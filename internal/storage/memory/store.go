@@ -288,17 +288,17 @@ func (s *Stores) AddAccountRole(subjectID, accountSlug, role string) {
 }
 
 func (s *Stores) PutSlice(ref *corev1.SliceRef, includedPaths []string, visibility string) *corev1.Slice {
-	return s.PutSliceWithSubmitSettings(ref, includedPaths, visibility, 0, nil)
+	return s.PutSliceWithSubmitSettings(ref, includedPaths, visibility, 0)
 }
 
-func (s *Stores) PutSliceWithSubmitSettings(ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals int32, requiredChecks []string) *corev1.Slice {
-	return s.PutSliceWithHumanApprovals(ref, includedPaths, visibility, requiredApprovals, 0, requiredChecks)
+func (s *Stores) PutSliceWithSubmitSettings(ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals int32) *corev1.Slice {
+	return s.PutSliceWithHumanApprovals(ref, includedPaths, visibility, requiredApprovals, 0)
 }
 
-func (s *Stores) PutSliceWithHumanApprovals(ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals, requiredHumanApprovals int32, requiredChecks []string) *corev1.Slice {
+func (s *Stores) PutSliceWithHumanApprovals(ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals, requiredHumanApprovals int32) *corev1.Slice {
 	s.backend.mu.Lock()
 	defer s.backend.mu.Unlock()
-	slice, _ := s.backend.putSliceLocked(ref, includedPaths, visibility, requiredApprovals, requiredHumanApprovals, requiredChecks, "", "system")
+	slice, _ := s.backend.putSliceLocked(ref, includedPaths, visibility, requiredApprovals, requiredHumanApprovals, "", "system")
 	return slice
 }
 
@@ -342,12 +342,12 @@ func (b *backend) addAccountRoleLocked(subjectID, accountSlug, role string) {
 	b.accountMembers[subjectID][accountSlug] = role
 	home := &corev1.SliceRef{Account: accountSlug, Slice: "home"}
 	if _, ok := b.sliceRefs[sliceRefKey(home)]; !ok {
-		_, _ = b.putSliceLocked(home, []string{"/" + accountSlug}, "private", 0, 0, nil, "", subjectID)
+		_, _ = b.putSliceLocked(home, []string{"/" + accountSlug}, "private", 0, 0, "", subjectID)
 	}
 	b.ensureAccountRootDirectoryLocked(accountSlug, subjectID)
 }
 
-func (b *backend) putSliceLocked(ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals, requiredHumanApprovals int32, requiredChecks []string, approvers, createdBy string) (*corev1.Slice, error) {
+func (b *backend) putSliceLocked(ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals, requiredHumanApprovals int32, approvers, createdBy string) (*corev1.Slice, error) {
 	ref, err := normalizeSliceRef(ref)
 	if err != nil {
 		return nil, err
@@ -357,7 +357,6 @@ func (b *backend) putSliceLocked(ref *corev1.SliceRef, includedPaths []string, v
 		Visibility:             visibility,
 		RequiredApprovals:      requiredApprovals,
 		RequiredHumanApprovals: requiredHumanApprovals,
-		RequiredChecks:         requiredChecks,
 		Approvers:              approvers,
 	})
 	if err != nil {
@@ -368,7 +367,7 @@ func (b *backend) putSliceLocked(ref *corev1.SliceRef, includedPaths []string, v
 	if existing := b.slices[id]; existing != nil && existing.Definition != nil {
 		version = existing.Definition.Version + 1
 	}
-	definitionHash := memoryDefinitionHash(id, version, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.RequiredChecks, validated.Approvers)
+	definitionHash := memoryDefinitionHash(id, version, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers)
 	slice := &corev1.Slice{
 		Id:             id,
 		Ref:            cloneSliceRef(ref),
@@ -380,7 +379,6 @@ func (b *backend) putSliceLocked(ref *corev1.SliceRef, includedPaths []string, v
 			Visibility:             validated.Visibility,
 			RequiredApprovals:      validated.RequiredApprovals,
 			RequiredHumanApprovals: validated.RequiredHumanApprovals,
-			RequiredChecks:         append([]string(nil), validated.RequiredChecks...),
 			Approvers:              validated.Approvers,
 		},
 	}
@@ -402,7 +400,6 @@ func (b *backend) appendSliceDefinitionVersionLocked(slice *corev1.Slice, create
 		IncludedPaths:          append([]string(nil), slice.Definition.IncludedPaths...),
 		RequiredApprovals:      slice.Definition.RequiredApprovals,
 		RequiredHumanApprovals: slice.Definition.RequiredHumanApprovals,
-		RequiredChecks:         append([]string(nil), slice.Definition.RequiredChecks...),
 		Approvers:              slice.Definition.Approvers,
 		CreatedAt:              time.Now().UTC().Format(time.RFC3339Nano),
 		CreatedBy:              strings.TrimSpace(createdBy),
@@ -517,8 +514,8 @@ func (b *backend) nextChangesetNumberLocked(sliceID string) int64 {
 	return max + 1
 }
 
-func memoryDefinitionHash(sliceID string, version int64, included []string, visibility string, requiredApprovals, requiredHumanApprovals int32, requiredChecks []string, approvers string) string {
-	return storage.DefinitionHash(sliceID, version, included, visibility, requiredApprovals, requiredHumanApprovals, requiredChecks, approvers)
+func memoryDefinitionHash(sliceID string, version int64, included []string, visibility string, requiredApprovals, requiredHumanApprovals int32, approvers string) string {
+	return storage.DefinitionHash(sliceID, version, included, visibility, requiredApprovals, requiredHumanApprovals, approvers)
 }
 
 func memoryTokenHash(token string) string {

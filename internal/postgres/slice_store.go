@@ -22,16 +22,15 @@ type SliceStore struct {
 const sliceSelectColumns = `
 		slices.id, accounts.slug, slices.slug, slices.version, slices.definition_hash,
 		coalesce(slices.ci_daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = slices.ci_daemon_id), ''),
-		slices.visibility, slices.included_paths, slices.required_approvals, slices.required_human_approvals, slices.required_checks, slices.approvers_group,
+		slices.visibility, slices.included_paths, slices.required_approvals, slices.required_human_approvals, slices.approvers_group,
 		slices.archived_at is not null, slices.description, slices.merge_on_submit,
 		coalesce((select json_agg(json_build_array(p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)) order by p.position, p.added_at) from slice_ci_daemons p left join agent_daemons d on d.id = p.daemon_id where p.slice_id = slices.id), '[]'::json)`
 
-func (s *SliceStore) Create(ctx context.Context, subjectID string, ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals int32, requiredChecks []string) (*corev1.Slice, error) {
+func (s *SliceStore) Create(ctx context.Context, subjectID string, ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals int32) (*corev1.Slice, error) {
 	return s.CreateDefinition(ctx, subjectID, ref, &corev1.SliceDefinition{
 		IncludedPaths:     includedPaths,
 		Visibility:        visibility,
 		RequiredApprovals: requiredApprovals,
-		RequiredChecks:    requiredChecks,
 	})
 }
 
@@ -84,19 +83,15 @@ func (s *SliceStore) CreateDefinition(ctx context.Context, subjectID string, ref
 		if err != nil {
 			return "", err
 		}
-		requiredChecksJSON, err := encodeJSON(validated.RequiredChecks)
-		if err != nil {
-			return "", err
-		}
-		definitionHash := definitionHashWithApprovers(id, 1, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.RequiredChecks, validated.Approvers)
+		definitionHash := definitionHashWithApprovers(id, 1, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers)
 		_, err = tx.ExecContext(ctx, `
-			insert into slices(id, account_id, slug, version, definition_hash, visibility, included_paths, required_approvals, required_human_approvals, required_checks, approvers_group, created_at, updated_at)
-			values ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, now(), now())
-		`, id, accountID, ref.Slice, definitionHash, validated.Visibility, includedJSON, validated.RequiredApprovals, validated.RequiredHumanApprovals, requiredChecksJSON, validated.Approvers)
+			insert into slices(id, account_id, slug, version, definition_hash, visibility, included_paths, required_approvals, required_human_approvals, approvers_group, created_at, updated_at)
+			values ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, now(), now())
+		`, id, accountID, ref.Slice, definitionHash, validated.Visibility, includedJSON, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers)
 		if err != nil {
 			return "", err
 		}
-		if err := appendSliceDefinitionVersionTx(ctx, tx, id, 1, definitionHash, validated.Visibility, validated.IncludedPaths, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.RequiredChecks, validated.Approvers, subjectID); err != nil {
+		if err := appendSliceDefinitionVersionTx(ctx, tx, id, 1, definitionHash, validated.Visibility, validated.IncludedPaths, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers, subjectID); err != nil {
 			return "", err
 		}
 		if err := syncSliceIncludedPathsTx(ctx, tx, id, validated.IncludedPaths); err != nil {
@@ -231,7 +226,7 @@ func (s *SliceStore) ListDefinitionVersions(ctx context.Context, sliceID string,
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		select slice_id, version, definition_hash, visibility, included_paths,
-		       required_approvals, required_human_approvals, required_checks, approvers_group, created_at, coalesce(created_by, '')
+		       required_approvals, required_human_approvals, approvers_group, created_at, coalesce(created_by, '')
 		from slice_definition_versions
 		where slice_id = $1
 		order by version desc
@@ -278,11 +273,7 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 		return nil, err
 	}
 	nextVersion := current.Definition.Version + 1
-	requiredChecksJSON, err := encodeJSON(validated.RequiredChecks)
-	if err != nil {
-		return nil, err
-	}
-	nextHash := definitionHashWithApprovers(sliceID, nextVersion, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.RequiredChecks, validated.Approvers)
+	nextHash := definitionHashWithApprovers(sliceID, nextVersion, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers)
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `
 			update slices
@@ -292,11 +283,11 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 			    included_paths = $4,
 			    required_approvals = $5,
 			    required_human_approvals = $6,
-			    required_checks = $7,
-			    approvers_group = $8,
+			    required_checks = '[]'::jsonb,
+			    approvers_group = $7,
 			    updated_at = now()
-			where id = $9 and definition_hash = $10 and deleted_at is null
-		`, nextVersion, nextHash, validated.Visibility, included, validated.RequiredApprovals, validated.RequiredHumanApprovals, requiredChecksJSON, validated.Approvers, sliceID, expectedHash)
+			where id = $8 and definition_hash = $9 and deleted_at is null
+		`, nextVersion, nextHash, validated.Visibility, included, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers, sliceID, expectedHash)
 		if err != nil {
 			return err
 		}
@@ -307,7 +298,7 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 		if affected == 0 {
 			return ErrConflict
 		}
-		if err := appendSliceDefinitionVersionTx(ctx, tx, sliceID, nextVersion, nextHash, validated.Visibility, validated.IncludedPaths, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.RequiredChecks, validated.Approvers, subjectID); err != nil {
+		if err := appendSliceDefinitionVersionTx(ctx, tx, sliceID, nextVersion, nextHash, validated.Visibility, validated.IncludedPaths, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers, subjectID); err != nil {
 			return err
 		}
 		return syncSliceIncludedPathsTx(ctx, tx, sliceID, validated.IncludedPaths)
@@ -413,12 +404,8 @@ func (s *SliceStore) requireSliceExists(ctx context.Context, sliceID string) err
 	return nil
 }
 
-func appendSliceDefinitionVersionTx(ctx context.Context, tx *sql.Tx, sliceID string, version int64, definitionHash, visibility string, includedPaths []string, requiredApprovals, requiredHumanApprovals int32, requiredChecks []string, approvers, createdBy string) error {
+func appendSliceDefinitionVersionTx(ctx context.Context, tx *sql.Tx, sliceID string, version int64, definitionHash, visibility string, includedPaths []string, requiredApprovals, requiredHumanApprovals int32, approvers, createdBy string) error {
 	includedJSON, err := encodeJSON(includedPaths)
-	if err != nil {
-		return err
-	}
-	requiredChecksJSON, err := encodeJSON(requiredChecks)
 	if err != nil {
 		return err
 	}
@@ -431,13 +418,12 @@ func appendSliceDefinitionVersionTx(ctx context.Context, tx *sql.Tx, sliceID str
 			included_paths,
 			required_approvals,
 			required_human_approvals,
-			required_checks,
 			approvers_group,
 			created_at,
 			created_by
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), nullif($10, ''))
-	`, sliceID, version, definitionHash, visibility, includedJSON, requiredApprovals, requiredHumanApprovals, requiredChecksJSON, strings.TrimSpace(approvers), strings.TrimSpace(createdBy))
+		values ($1, $2, $3, $4, $5, $6, $7, $8, now(), nullif($9, ''))
+	`, sliceID, version, definitionHash, visibility, includedJSON, requiredApprovals, requiredHumanApprovals, strings.TrimSpace(approvers), strings.TrimSpace(createdBy))
 	return err
 }
 
@@ -460,10 +446,10 @@ func scanSliceDefinitionVersion(row scanner) (*corev1.SliceDefinitionVersion, er
 	var (
 		out                                       corev1.SliceDefinitionVersion
 		requiredApprovals, requiredHumanApprovals int32
-		includedJSON, requiredChecksJSON          []byte
+		includedJSON                              []byte
 		createdAt                                 time.Time
 	)
-	err := row.Scan(&out.SliceId, &out.Version, &out.DefinitionHash, &out.Visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &requiredChecksJSON, &out.Approvers, &createdAt, &out.CreatedBy)
+	err := row.Scan(&out.SliceId, &out.Version, &out.DefinitionHash, &out.Visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &out.Approvers, &createdAt, &out.CreatedBy)
 	if err != nil {
 		return nil, err
 	}
@@ -471,14 +457,9 @@ func scanSliceDefinitionVersion(row scanner) (*corev1.SliceDefinitionVersion, er
 	if err := decodeJSON(includedJSON, &included); err != nil {
 		return nil, err
 	}
-	var requiredChecks []string
-	if err := decodeJSON(requiredChecksJSON, &requiredChecks); err != nil {
-		return nil, err
-	}
 	out.IncludedPaths = included
 	out.RequiredApprovals = requiredApprovals
 	out.RequiredHumanApprovals = requiredHumanApprovals
-	out.RequiredChecks = requiredChecks
 	out.CreatedAt = formatTime(createdAt)
 	return &out, nil
 }
@@ -489,9 +470,9 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 		archived, mergeOnSubmit                                                                         bool
 		version                                                                                         int64
 		requiredApprovals, requiredHumanApprovals                                                       int32
-		includedJSON, requiredChecksJSON, poolJSON                                                      []byte
+		includedJSON, poolJSON                                                                          []byte
 	)
-	err := row.Scan(&id, &account, &slug, &version, &definitionHash, &ciDaemonID, &ciDaemonName, &visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &requiredChecksJSON, &approvers, &archived, &description, &mergeOnSubmit, &poolJSON)
+	err := row.Scan(&id, &account, &slug, &version, &definitionHash, &ciDaemonID, &ciDaemonName, &visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &approvers, &archived, &description, &mergeOnSubmit, &poolJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -500,10 +481,6 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 	}
 	var included []string
 	if err := decodeJSON(includedJSON, &included); err != nil {
-		return nil, err
-	}
-	var requiredChecks []string
-	if err := decodeJSON(requiredChecksJSON, &requiredChecks); err != nil {
 		return nil, err
 	}
 	var pool [][2]string
@@ -534,7 +511,6 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 			Visibility:             visibility,
 			RequiredApprovals:      requiredApprovals,
 			RequiredHumanApprovals: requiredHumanApprovals,
-			RequiredChecks:         requiredChecks,
 			Approvers:              approvers,
 		},
 	}, nil

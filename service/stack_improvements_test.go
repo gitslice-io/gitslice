@@ -91,7 +91,8 @@ func TestRestackReusesPassingChecksOnlyOnIdenticalResultTree(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
-	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment"}, "private", 0, []string{"unit"})
+	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment"}, "private", 0)
+	putRootCheckFileForDispatchTest(t, mem, "unit", "echo unit")
 
 	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
 	if err != nil {

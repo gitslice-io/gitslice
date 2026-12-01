@@ -447,13 +447,12 @@ func submitRequirementsForMemorySlice(slice *corev1.Slice) *corev1.SubmitRequire
 	if slice.Definition != nil {
 		req.RequiredApprovals = slice.Definition.RequiredApprovals
 		req.RequiredHumanApprovals = slice.Definition.RequiredHumanApprovals
-		req.RequiredChecks = append([]string(nil), slice.Definition.RequiredChecks...)
 		req.Approvers = slice.Definition.Approvers
 		req.SourceSliceDefinitionHash = storage.SubmitRequirementsHashWithApprovers(
 			slice.Definition.IncludedPaths,
 			slice.Definition.RequiredApprovals,
 			slice.Definition.RequiredHumanApprovals,
-			slice.Definition.RequiredChecks,
+			nil,
 			slice.Definition.Approvers,
 		)
 	}

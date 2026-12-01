@@ -40,22 +40,22 @@ func TestScopedAndChildAPIKeysServiceEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sliceAllowed, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "org", Slice: "app"}, []string{"/org/app"}, "private", 0, nil)
+	sliceAllowed, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "org", Slice: "app"}, []string{"/org/app"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	slicePublic, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "org", Slice: "docs"}, []string{"/org/docs"}, "public", 0, nil)
+	slicePublic, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "org", Slice: "docs"}, []string{"/org/docs"}, "public", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sliceSharedDenied, err := mem.Slices.Create(ctx, other, &corev1.SliceRef{Account: "stranger", Slice: "shared"}, []string{"/stranger/shared"}, "private", 0, nil)
+	sliceSharedDenied, err := mem.Slices.Create(ctx, other, &corev1.SliceRef{Account: "stranger", Slice: "shared"}, []string{"/stranger/shared"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mem.Slices.SetMember(ctx, sliceSharedDenied.Id, owner, "writer", other); err != nil {
 		t.Fatal(err)
 	}
-	slicePrivateStranger, err := mem.Slices.Create(ctx, other, &corev1.SliceRef{Account: "stranger", Slice: "secret"}, []string{"/stranger/secret"}, "private", 0, nil)
+	slicePrivateStranger, err := mem.Slices.Create(ctx, other, &corev1.SliceRef{Account: "stranger", Slice: "secret"}, []string{"/stranger/secret"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestScopedAndChildAPIKeysServiceEndToEnd(t *testing.T) {
 	if err := mem.Auth.CreateOrganization(ctx, "botacct", []string{botID}, botID); err != nil {
 		t.Fatal(err)
 	}
-	botSlice, err := mem.Slices.Create(ctx, botID, &corev1.SliceRef{Account: "botacct", Slice: "work"}, []string{"/botacct/work"}, "private", 0, nil)
+	botSlice, err := mem.Slices.Create(ctx, botID, &corev1.SliceRef{Account: "botacct", Slice: "work"}, []string{"/botacct/work"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

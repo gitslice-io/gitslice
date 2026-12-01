@@ -40,7 +40,6 @@ func (s *ChangesetService) populateApprovalStatus(ctx context.Context, cs *corev
 				RequiredApprovals:      slice.Definition.RequiredApprovals,
 				RequiredHumanApprovals: slice.Definition.RequiredHumanApprovals,
 				Approvers:              slice.Definition.Approvers,
-				RequiredChecks:         slice.Definition.RequiredChecks,
 			}
 		}
 	}
@@ -94,7 +93,8 @@ func (s *ChangesetService) populateApprovalStatus(ctx context.Context, cs *corev
 		}
 	}
 
-	// 3 & 4. Tree-based ownership gates (.gitslice/** and path owners).
+	// 3 & 4. Tree-based ownership gates (.gitslice/** and path owners) and
+	// effective folder-level required checks (.gitslice/checks.yaml & automations.yaml).
 	if s.Repository != nil && s.Auth != nil {
 		if headCommitID, err := s.submitHeadCommitID(ctx, cs); err == nil && strings.TrimSpace(headCommitID) != "" {
 			if reqItem := s.evaluateGitsliceConfigRequirement(ctx, cs, patchset, headCommitID, approverIDs); reqItem != nil {
@@ -102,6 +102,16 @@ func (s *ChangesetService) populateApprovalStatus(ctx context.Context, cs *corev
 			}
 			ownerReqs := s.evaluatePathOwnerRequirements(ctx, patchset, headCommitID, authorIDs, approverIDs)
 			requirements = append(requirements, ownerReqs...)
+			if folderRequired, err := s.folderRequiredChecksAtCommit(ctx, cs, patchset, headCommitID); err == nil && len(folderRequired) > 0 {
+				if cs.SubmitRequirements == nil {
+					cs.SubmitRequirements = &corev1.SubmitRequirements{}
+				}
+				cs.SubmitRequirements.RequiredChecks = append([]string(nil), folderRequired...)
+				if patchset.SubmitRequirements == nil {
+					patchset.SubmitRequirements = &corev1.SubmitRequirements{}
+				}
+				patchset.SubmitRequirements.RequiredChecks = append([]string(nil), folderRequired...)
+			}
 		}
 	}
 

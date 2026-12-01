@@ -242,11 +242,7 @@ func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, 
 	if err != nil {
 		return err
 	}
-	emptyChecksJSON, err := encodeJSON([]string{})
-	if err != nil {
-		return err
-	}
-	candidateDefinitionHash := definitionHash(candidateSliceID, 1, homeIncludedPaths, "private", 0, nil)
+	candidateDefinitionHash := definitionHash(candidateSliceID, 1, homeIncludedPaths, "private", 0)
 	if _, err := tx.ExecContext(ctx, `
 		insert into slices(id, account_id, slug, version, definition_hash, visibility, included_paths, created_at, updated_at)
 		values ($1, $2, 'home', 1, $3, 'private', $4, now(), now())
@@ -270,13 +266,12 @@ func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, 
 			visibility,
 			included_paths,
 			required_approvals,
-			required_checks,
 			created_at,
 			created_by
 		)
-		values ($1, 1, $2, 'private', $3, 0, $4, now(), $5)
+		values ($1, 1, $2, 'private', $3, 0, now(), $4)
 		on conflict do nothing
-	`, homeSliceID, homeDefinitionHash, homeIncludedJSON, emptyChecksJSON, createdBy); err != nil {
+	`, homeSliceID, homeDefinitionHash, homeIncludedJSON, createdBy); err != nil {
 		return err
 	}
 	if err := syncSliceIncludedPathsTx(ctx, tx, homeSliceID, homeIncludedPaths); err != nil {

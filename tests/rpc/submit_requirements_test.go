@@ -69,10 +69,10 @@ func TestRPCSubmitRequiredCheckBlocksUntilPassing(t *testing.T) {
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: patchsetID,
 	})
-	assertSubmitBlocked(t, err, `required check "unit" has no result`)
-	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "unit" has no result`)
+	assertSubmitBlocked(t, err, `required check "payment/check-req/unit" has no result`)
+	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-req/unit" has no result`)
 
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: changesetID, CheckName: "unit", Status: "pass"}); err != nil {
+	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: changesetID, CheckName: "payment/check-req/unit", Status: "pass"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
@@ -95,7 +95,7 @@ func TestRPCSubmitFailingRequiredCheckBlocks(t *testing.T) {
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "check-fail", 0, []string{"unit"})
 	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/check-fail/change.go", "package checkfail\nconst V = 1\n", "check failing")
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: changesetID, CheckName: "unit", Status: "fail"}); err != nil {
+	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: changesetID, CheckName: "payment/check-fail/unit", Status: "fail"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -103,8 +103,8 @@ func TestRPCSubmitFailingRequiredCheckBlocks(t *testing.T) {
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: patchsetID,
 	})
-	assertSubmitBlocked(t, err, `required check "unit" is failing`)
-	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "unit" is failing`)
+	assertSubmitBlocked(t, err, `required check "payment/check-fail/unit" is failing`)
+	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-fail/unit" is failing`)
 }
 
 func TestRPCSubmitTightenedApprovalsBlocksWithSpecificReason(t *testing.T) {
@@ -129,7 +129,6 @@ func TestRPCSubmitTightenedApprovalsBlocksWithSpecificReason(t *testing.T) {
 			IncludedPaths:     slice.Definition.IncludedPaths,
 			Visibility:        slice.Definition.Visibility,
 			RequiredApprovals: 1,
-			RequiredChecks:    nil,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -179,7 +178,6 @@ func TestRPCSubmitAutoRefreshesLoosenedApprovals(t *testing.T) {
 			IncludedPaths:     slice.Definition.IncludedPaths,
 			Visibility:        slice.Definition.Visibility,
 			RequiredApprovals: 0,
-			RequiredChecks:    nil,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -234,7 +232,6 @@ func TestRPCSubmitVisibilityChangeDoesNotBlockRefresh(t *testing.T) {
 			IncludedPaths:     slice.Definition.IncludedPaths,
 			Visibility:        "public",
 			RequiredApprovals: slice.Definition.RequiredApprovals,
-			RequiredChecks:    slice.Definition.RequiredChecks,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -263,13 +260,20 @@ func createSubmitRequirementSlice(t *testing.T, ctx context.Context, clients tes
 	t.Helper()
 	seedPath := "/acme/payment/" + slug + "/seed.txt"
 	submitDirectFile(t, ctx, clients, seedPath, slug+" seed\n", slug+" seed")
+	if len(requiredChecks) > 0 {
+		var b strings.Builder
+		b.WriteString("version: 1\nchecks:\n")
+		for _, name := range requiredChecks {
+			b.WriteString("  " + name + ":\n    required: true\n    run: \"true\"\n")
+		}
+		submitDirectFile(t, ctx, clients, "/acme/payment/"+slug+"/.gitslice/checks.yaml", b.String(), slug+" required checks")
+	}
 	ref := &corev1.SliceRef{Account: "acme", Slice: slug}
 	created, err := slices.CreateSlice(ctx, &corev1.CreateSliceRequest{
 		Ref:               ref,
 		IncludedPaths:     []string{"/acme/payment/" + slug},
 		Visibility:        "private",
 		RequiredApprovals: requiredApprovals,
-		RequiredChecks:    requiredChecks,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +281,6 @@ func createSubmitRequirementSlice(t *testing.T, ctx context.Context, clients tes
 	if created.Definition.RequiredApprovals != requiredApprovals {
 		t.Fatalf("required approvals = %d, want %d", created.Definition.RequiredApprovals, requiredApprovals)
 	}
-	assertStringSet(t, created.Definition.RequiredChecks, requiredChecks...)
 	return ref
 }
 

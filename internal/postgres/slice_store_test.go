@@ -13,7 +13,6 @@ func TestSliceDefinitionValidation(t *testing.T) {
 	def, err := storage.ValidateSliceDefinition(ref, &corev1.SliceDefinition{
 		IncludedPaths:     []string{"/nic/tools", "nic/tools"},
 		RequiredApprovals: 1,
-		RequiredChecks:    []string{"unit", "unit"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -24,8 +23,8 @@ func TestSliceDefinitionValidation(t *testing.T) {
 	if len(def.IncludedPaths) != 1 || def.IncludedPaths[0] != "/nic/tools" {
 		t.Fatalf("included = %#v, want [/nic/tools]", def.IncludedPaths)
 	}
-	if def.RequiredApprovals != 1 || len(def.RequiredChecks) != 1 || def.RequiredChecks[0] != "unit" {
-		t.Fatalf("submit settings = %d %#v, want 1 [unit]", def.RequiredApprovals, def.RequiredChecks)
+	if def.RequiredApprovals != 1 {
+		t.Fatalf("submit settings = %d, want 1", def.RequiredApprovals)
 	}
 	if _, err := storage.ValidateSliceDefinition(ref, &corev1.SliceDefinition{IncludedPaths: []string{"/nic/tools"}, Visibility: "account"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("account visibility err = %v, want ErrInvalid", err)
@@ -67,7 +66,7 @@ func TestSliceStoreListPublic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "open"}, []string{"/acme/open"}, "public", 0, nil); err != nil {
+	if _, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "open"}, []string{"/acme/open"}, "public", 0); err != nil {
 		t.Fatal(err)
 	}
 	after, _, err := store.Slices().ListSorted(ctx, "acme", "public", "", "", 50, false, storage.SliceSortName)
@@ -125,7 +124,6 @@ func TestSliceIDNoCollisionBetweenHyphenatedAccountsAndSlices(t *testing.T) {
 		[]string{"/alice-h/bob-home"},
 		"private",
 		0,
-		nil,
 	)
 	if err != nil {
 		t.Fatalf("Create(alice-h:bob-home) = %v, want nil", err)

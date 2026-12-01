@@ -14,7 +14,7 @@ func TestChangesetStoreDoesNotResolveDeprecatedHandle(t *testing.T) {
 	ctx := context.Background()
 	stores := New()
 	ref := &corev1.SliceRef{Account: "acme", Slice: "payment"}
-	if _, err := stores.Slices.Create(ctx, "user_acme", ref, []string{"/acme/payment"}, "private", 0, nil); err != nil {
+	if _, err := stores.Slices.Create(ctx, "user_acme", ref, []string{"/acme/payment"}, "private", 0); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := stores.Changesets.Create(ctx, "user_acme", &corev1.CreateChangesetRequest{AuthoringSlice: ref})
@@ -34,7 +34,7 @@ func TestCheckRunStatusGuardRejectsTerminalAndSupersededResults(t *testing.T) {
 	ctx := context.Background()
 	stores := New()
 	ref := &corev1.SliceRef{Account: "acme", Slice: "payment"}
-	if _, err := stores.Slices.Create(ctx, "user_acme", ref, []string{"/acme/payment"}, "private", 0, []string{"unit"}); err != nil {
+	if _, err := stores.Slices.Create(ctx, "user_acme", ref, []string{"/acme/payment"}, "private", 0); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := stores.Changesets.Create(ctx, "user_acme", &corev1.CreateChangesetRequest{
@@ -107,7 +107,7 @@ func TestCheckRunStatusGuardRejectsTerminalAndSupersededResults(t *testing.T) {
 func TestSliceSecretsCRUDAndNameValidation(t *testing.T) {
 	ctx := context.Background()
 	stores := New()
-	slice, err := stores.Slices.Create(ctx, "user_acme", &corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private", 0, nil)
+	slice, err := stores.Slices.Create(ctx, "user_acme", &corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

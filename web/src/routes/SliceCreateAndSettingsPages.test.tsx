@@ -103,8 +103,7 @@ describe("slice creation and settings route pages", () => {
         version: "2",
         includedPaths: ["/nic"],
         visibility: "public",
-        requiredApprovals: 0,
-        requiredChecks: []
+        requiredApprovals: 0
       },
       definitionHash: "sha256:abc",
       ciDaemonId: "daemon_1"
@@ -214,8 +213,7 @@ describe("slice creation and settings route pages", () => {
         version: "2",
         includedPaths: ["/nic"],
         visibility: "public",
-        requiredApprovals: 0,
-        requiredChecks: []
+        requiredApprovals: 0
       },
       definitionHash: "sha256:abc",
       ciDaemonId: "agent_f83ad2fa",

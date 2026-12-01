@@ -52,10 +52,7 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 	if err != nil {
 		return submitExtraResult{}, grpcError(err)
 	}
-	extra, err := s.skippedRequiredCheckStatuses(ctx, cs)
-	if err != nil {
-		return submitExtraResult{}, err
-	}
+	var extra map[string]string
 	skipped, err := s.skippedAutomationChecks(ctx, cs, folderRequired)
 	if err != nil {
 		return submitExtraResult{}, err
@@ -195,21 +192,15 @@ func (s *ChangesetService) skippedAutomationChecks(ctx context.Context, cs *core
 	if patchset == nil || s.Repository == nil || s.ObjectStore == nil {
 		return nil, nil
 	}
-	slice, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice())
-	if err != nil {
-		return nil, err
-	}
 	seenReq := map[string]bool{}
 	var required []string
-	for _, list := range [][]string{slice.GetDefinition().GetRequiredChecks(), folderRequired} {
-		for _, name := range list {
-			name = strings.TrimSpace(name)
-			if name == "" || seenReq[name] {
-				continue
-			}
-			seenReq[name] = true
-			required = append(required, name)
+	for _, name := range folderRequired {
+		name = strings.TrimSpace(name)
+		if name == "" || seenReq[name] {
+			continue
 		}
+		seenReq[name] = true
+		required = append(required, name)
 	}
 	if len(required) == 0 {
 		return nil, nil

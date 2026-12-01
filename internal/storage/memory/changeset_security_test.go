@@ -25,7 +25,7 @@ func TestMemoryChangesetSecurityInvariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	stores.PutCommitWithFiles("commit_base", nil, nil)
-	slice, err := stores.Slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "alice", Slice: "guarded"}, []string{"/alice/guarded"}, "private", 1, nil)
+	slice, err := stores.Slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "alice", Slice: "guarded"}, []string{"/alice/guarded"}, "private", 1)
 	if err != nil {
 		t.Fatal(err)
 	}

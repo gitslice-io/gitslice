@@ -13,12 +13,11 @@ func TestValidateSliceDefinition(t *testing.T) {
 	def, err := ValidateSliceDefinition(ref, &corev1.SliceDefinition{
 		IncludedPaths:     []string{"/nic-1/tools", "nic-1/tools"},
 		RequiredApprovals: 1,
-		RequiredChecks:    []string{"unit", "unit"},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if def.Visibility != "private" || len(def.IncludedPaths) != 1 || def.IncludedPaths[0] != "/nic-1/tools" || len(def.RequiredChecks) != 1 {
+	if def.Visibility != "private" || len(def.IncludedPaths) != 1 || def.IncludedPaths[0] != "/nic-1/tools" || def.RequiredApprovals != 1 {
 		t.Fatalf("unexpected normalized definition: %+v", def)
 	}
 
@@ -31,7 +30,6 @@ func TestValidateSliceDefinition(t *testing.T) {
 		{"other account path", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/other/tools"}}},
 		{"non-home account root", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic"}}},
 		{"comma in path", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic/tools,/nic/docs"}}},
-		{"comma in check", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic/tools"}, RequiredChecks: []string{"a,b"}}},
 		{"negative approvals", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic/tools"}, RequiredApprovals: -1}},
 	}
 	for _, tc := range cases {

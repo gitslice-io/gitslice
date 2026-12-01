@@ -18,7 +18,7 @@ func newPathOperationFixture(t *testing.T, globexVisibility string) (context.Con
 	t.Helper()
 	mem, handlers := newMemoryHandlers()
 	mem.AddAccount("user_bob", "globex")
-	mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private", 1, []string{"unit"})
+	mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private", 1)
 	mem.PutSlice(&corev1.SliceRef{Account: "globex", Slice: "docs"}, []string{"/globex/docs"}, globexVisibility)
 	file := func(p, hash string, mode uint32) storage.FileEntry {
 		return storage.FileEntry{Path: p, BlobID: "blob_" + hash, ContentHash: "sha256:" + hash, Mode: mode, Size: 1}
@@ -137,7 +137,7 @@ func TestCopyPathReadsAnotherAccountOnlyThroughAReadableSlice(t *testing.T) {
 		wantPathOpCode(t, err, codes.FailedPrecondition)
 
 		// Into an unprotected target slice, cross-slice copy from a readable source lands cleanly.
-		mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0, nil)
+		mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0)
 		if _, err := handlers.Changeset.CopyPath(ctx, &corev1.CopyPathRequest{Slice: pathOpSlice, SourceSlice: globex, SourcePath: "/globex/docs/guide", DestinationPath: "/acme/payment/guide"}); err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +168,7 @@ func TestCopyPathReadsAnotherAccountOnlyThroughAReadableSlice(t *testing.T) {
 
 func TestUpdateChangesetRefusesACopyFromOutsideTheSlice(t *testing.T) {
 	ctx, mem, handlers := newPathOperationFixture(t, "public")
-	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 1, []string{"unit"})
+	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 1)
 	ref, err := handlers.Changeset.Repository.GetRef(ctx, storage.DefaultTargetRef)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ func TestPathOperationsRefuseCrossSliceProtectedBypassAndGitslicePaths(t *testin
 	globex := &corev1.SliceRef{Account: "globex", Slice: "docs"}
 
 	// Direct .gitslice source, destination, or nested .gitslice folder must ALWAYS fail, even on an unprotected slice.
-	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0, nil)
+	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0)
 	_, err := handlers.Changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           pathOpSlice,
 		SourcePath:      "/acme/payment/main.go",
@@ -229,7 +229,7 @@ func TestPathOperationsRefuseCrossSliceProtectedBypassAndGitslicePaths(t *testin
 	wantPathOpCode(t, err, codes.FailedPrecondition)
 
 	// Cross-slice CopyPath into a slice with required approvals or required checks is rejected.
-	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 1, nil)
+	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 1)
 	_, err = handlers.Changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           pathOpSlice,
 		SourceSlice:     globex,
@@ -238,7 +238,8 @@ func TestPathOperationsRefuseCrossSliceProtectedBypassAndGitslicePaths(t *testin
 	})
 	wantPathOpCode(t, err, codes.FailedPrecondition)
 
-	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0, []string{"unit"})
+	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0)
+	putRootCheckFileForDispatchTest(t, mem, "unit", "echo unit")
 	_, err = handlers.Changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           pathOpSlice,
 		SourceSlice:     globex,
@@ -247,9 +248,12 @@ func TestPathOperationsRefuseCrossSliceProtectedBypassAndGitslicePaths(t *testin
 	})
 	wantPathOpCode(t, err, codes.FailedPrecondition)
 
+	// Re-seed clean commit without root required check for remaining sub-slice test.
+	ctx, mem, handlers = newPathOperationFixture(t, "public")
+
 	// Parent-slice CopyPath/MovePath from outside a protected sub-slice into that sub-slice is also rejected.
-	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0, nil)
-	mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "subreq"}, []string{"/acme/payment/lib"}, "private", 1, nil)
+	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0)
+	mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "subreq"}, []string{"/acme/payment/lib"}, "private", 1)
 	_, err = handlers.Changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           pathOpSlice,
 		SourcePath:      "/acme/payment/main.go",
@@ -269,9 +273,9 @@ func TestPathOperationBlocksRequiredHumanApprovalsBypass(t *testing.T) {
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 
 	srcSlice := &corev1.SliceRef{Account: "acme", Slice: "outside-human"}
-	mem.PutSliceWithHumanApprovals(srcSlice, []string{"/acme/outside-human"}, "private", 0, 0, nil)
+	mem.PutSliceWithHumanApprovals(srcSlice, []string{"/acme/outside-human"}, "private", 0, 0)
 	parentSlice := &corev1.SliceRef{Account: "acme", Slice: "payment"}
-	mem.PutSliceWithHumanApprovals(parentSlice, []string{"/acme/payment"}, "private", 0, 0, nil)
+	mem.PutSliceWithHumanApprovals(parentSlice, []string{"/acme/payment"}, "private", 0, 0)
 
 	seedFile := func(slice *corev1.SliceRef, filePath, content string) {
 		t.Helper()
@@ -325,7 +329,7 @@ func TestPathOperationBlocksRequiredHumanApprovalsBypass(t *testing.T) {
 
 	// Cross-slice CopyPath into a slice requiring human approvals is rejected.
 	humanDst := &corev1.SliceRef{Account: "acme", Slice: "human-dst"}
-	mem.PutSliceWithHumanApprovals(humanDst, []string{"/acme/human-dst"}, "private", 0, 1, nil)
+	mem.PutSliceWithHumanApprovals(humanDst, []string{"/acme/human-dst"}, "private", 0, 1)
 	if _, err := handlers.Changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           humanDst,
 		SourceSlice:     srcSlice,
@@ -336,7 +340,7 @@ func TestPathOperationBlocksRequiredHumanApprovalsBypass(t *testing.T) {
 	}
 
 	// Parent-slice CopyPath/MovePath from outside a protected human-gated sub-slice into it is also rejected.
-	mem.PutSliceWithHumanApprovals(&corev1.SliceRef{Account: "acme", Slice: "human-sub"}, []string{"/acme/payment/humanlib"}, "private", 0, 1, nil)
+	mem.PutSliceWithHumanApprovals(&corev1.SliceRef{Account: "acme", Slice: "human-sub"}, []string{"/acme/payment/humanlib"}, "private", 0, 1)
 	if _, err := handlers.Changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           parentSlice,
 		SourcePath:      "/acme/payment/outside.txt",

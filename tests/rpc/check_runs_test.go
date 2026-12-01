@@ -27,13 +27,13 @@ func TestRPCCheckRunPassingResultSatisfiesSubmitGate(t *testing.T) {
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: patchsetID,
 	})
-	assertSubmitBlocked(t, err, `required check "unit" has no result`)
+	assertSubmitBlocked(t, err, `required check "payment/check-run-pass/unit" has no result`)
 
 	store := openRPCCheckStore(t, ts)
 	run, err := store.CreateCheckRun(context.Background(), storage.CheckRunInput{
 		ChangesetID: changesetID,
 		PatchsetID:  patchsetID,
-		CheckName:   "unit",
+		CheckName:   "payment/check-run-pass/unit",
 		Provenance:  "ci",
 		Status:      "running",
 	})
@@ -57,7 +57,7 @@ func TestRPCCheckRunPassingResultSatisfiesSubmitGate(t *testing.T) {
 	if len(list.Runs) != 1 {
 		t.Fatalf("ListCheckRuns returned %d runs, want 1: %#v", len(list.Runs), list.Runs)
 	}
-	if got := list.Runs[0]; got.Id != run.Id || got.Status != "passed" || got.CheckName != "unit" || got.PatchsetId != patchsetID {
+	if got := list.Runs[0]; got.Id != run.Id || got.Status != "passed" || got.CheckName != "payment/check-run-pass/unit" || got.PatchsetId != patchsetID {
 		t.Fatalf("listed run = %#v, want passed unit run %#v", got, run)
 	}
 	got, err := checks.GetCheckRun(ctx, &corev1.GetCheckRunRequest{RunId: run.Id})
@@ -107,7 +107,7 @@ func TestRPCCheckRunFailedResultKeepsSubmitBlocked(t *testing.T) {
 	run, err := store.CreateCheckRun(context.Background(), storage.CheckRunInput{
 		ChangesetID: changesetID,
 		PatchsetID:  patchsetID,
-		CheckName:   "unit",
+		CheckName:   "payment/check-run-fail/unit",
 		Provenance:  "ci",
 		Status:      "running",
 	})
@@ -122,8 +122,8 @@ func TestRPCCheckRunFailedResultKeepsSubmitBlocked(t *testing.T) {
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: patchsetID,
 	})
-	assertSubmitBlocked(t, err, `required check "unit" is failing`)
-	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "unit" is failing`)
+	assertSubmitBlocked(t, err, `required check "payment/check-run-fail/unit" is failing`)
+	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-run-fail/unit" is failing`)
 }
 
 func openRPCCheckStore(t *testing.T, ts *testRPCServer) storage.CheckStore {

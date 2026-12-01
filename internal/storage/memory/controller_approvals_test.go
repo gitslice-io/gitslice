@@ -130,7 +130,7 @@ func TestControllerCountedApprovalsMemory(t *testing.T) {
 	}
 
 	sliceOne := &corev1.SliceRef{Account: "acme", Slice: "ctrl-one"}
-	stores.PutSliceWithHumanApprovals(sliceOne, []string{"/acme/ctrl-one"}, "private", 1, 0, nil)
+	stores.PutSliceWithHumanApprovals(sliceOne, []string{"/acme/ctrl-one"}, "private", 1, 0)
 
 	cs, ps := mustCreateDraftOnSlice(t, ctx, stores, agentA1.SubjectID, sliceOne, "/acme/ctrl-one/a.txt", "v1\n")
 
@@ -163,7 +163,7 @@ func TestControllerCountedApprovalsMemory(t *testing.T) {
 
 	// Two agents under the same controller count as only 1 approval when required_approvals=2.
 	sliceTwo := &corev1.SliceRef{Account: "acme", Slice: "ctrl-two"}
-	stores.PutSliceWithHumanApprovals(sliceTwo, []string{"/acme/ctrl-two"}, "private", 2, 0, nil)
+	stores.PutSliceWithHumanApprovals(sliceTwo, []string{"/acme/ctrl-two"}, "private", 2, 0)
 	cs2, ps2 := mustCreateDraftOnSlice(t, ctx, stores, humanA, sliceTwo, "/acme/ctrl-two/b.txt", "v1\n")
 
 	if _, err := stores.Changesets.Approve(ctx, cs2.Id, agentB1.SubjectID); err != nil {
@@ -193,7 +193,7 @@ func TestPatchsetAuthorExclusionAndMechanicalSubmitMergeMemory(t *testing.T) {
 	agentB := mustProvisionAgentForTest(t, ctx, stores, "agent-b", "b@example.com", humanB)
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "patchset-ctrl"}
-	stores.PutSliceWithHumanApprovals(sliceRef, []string{"/acme/patchset-ctrl"}, "private", 1, 0, nil)
+	stores.PutSliceWithHumanApprovals(sliceRef, []string{"/acme/patchset-ctrl"}, "private", 1, 0)
 
 	// Non-mechanical patchset authored by agentB excludes humanB's controller.
 	cs1, ps1 := mustCreateDraftOnSlice(t, ctx, stores, humanA, sliceRef, "/acme/patchset-ctrl/one.txt", "one\n")
@@ -288,7 +288,7 @@ func TestRequiredHumanApprovalsAndBlockClearMemory(t *testing.T) {
 	agentB := mustProvisionAgentForTest(t, ctx, stores, "agent-b", "b@example.com", humanB)
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "human-req"}
-	stores.PutSliceWithHumanApprovals(sliceRef, []string{"/acme/human-req"}, "private", 1, 1, nil)
+	stores.PutSliceWithHumanApprovals(sliceRef, []string{"/acme/human-req"}, "private", 1, 1)
 
 	cs, ps := mustCreateDraftOnSlice(t, ctx, stores, humanA, sliceRef, "/acme/human-req/file.txt", "hello\n")
 

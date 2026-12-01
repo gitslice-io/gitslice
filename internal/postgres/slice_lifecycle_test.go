@@ -11,7 +11,7 @@ import (
 func TestSliceRenameKeepsTheOldNameWorking(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
-	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "bot-channels"}, []string{"/acme/bot-channels"}, "private", 0, nil)
+	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "bot-channels"}, []string{"/acme/bot-channels"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +53,10 @@ func TestSliceRenameKeepsTheOldNameWorking(t *testing.T) {
 	}
 
 	// The old name is reserved: no new slice, and no rename to it by another slice.
-	if _, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "bot-channels"}, []string{"/acme/bot-channels"}, "private", 0, nil); !errors.Is(err, ErrConflict) {
+	if _, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "bot-channels"}, []string{"/acme/bot-channels"}, "private", 0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("creating a slice with a reserved name: err = %v, want ErrConflict", err)
 	}
-	other, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "other"}, []string{"/acme/other"}, "private", 0, nil)
+	other, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "other"}, []string{"/acme/other"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestSliceRenameKeepsTheOldNameWorking(t *testing.T) {
 func TestSliceArchiveHidesFromListings(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
-	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "old-ideas"}, []string{"/acme/old-ideas"}, "public", 0, nil)
+	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "old-ideas"}, []string{"/acme/old-ideas"}, "public", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestSliceArchiveHidesFromListings(t *testing.T) {
 func TestSliceRetireKeepsHistoryAndTheName(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
-	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "scratch"}, []string{"/acme/scratch"}, "private", 0, nil)
+	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "scratch"}, []string{"/acme/scratch"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestSliceRetireKeepsHistoryAndTheName(t *testing.T) {
 		t.Fatalf("Get retired by id = %v, %v", byID, err)
 	}
 	// The name stays taken, so a new slice cannot reuse the old id.
-	if _, err := slices.Create(ctx, "user_alice", created.Ref, []string{"/acme/scratch"}, "private", 0, nil); !errors.Is(err, ErrConflict) {
+	if _, err := slices.Create(ctx, "user_alice", created.Ref, []string{"/acme/scratch"}, "private", 0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("reusing a retired name: err = %v, want ErrConflict", err)
 	}
 	if err := slices.Retire(ctx, created.Id); !errors.Is(err, ErrNotFound) {

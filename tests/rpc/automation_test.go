@@ -114,6 +114,7 @@ automations:
     on: [changeset.created, changeset.updated]
     paths: ["**/*.go"]
     checks: [ci]
+    required: true
     secrets: [CI_TOKEN]
     network: [ci.example.com]
     action:
@@ -128,8 +129,8 @@ automations:
 		t.Fatalf("ListAutomations = %v", listed)
 	}
 
-	// A slice that requires the trigger's check.
-	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "gated", 0, []string{"payment/ci"})
+	// A slice under /acme/payment where the automation check is required.
+	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "gated", 0, nil)
 
 	// A change that no trigger reports on: the required check is skipped.
 	docID, _ := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/gated/README.md", "docs\n", "docs only")

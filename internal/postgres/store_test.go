@@ -104,11 +104,7 @@ func seedStoreTestSlice(t *testing.T, ctx context.Context, tx *sql.Tx, id, slug 
 	if err != nil {
 		t.Fatal(err)
 	}
-	emptyChecksJSON, err := encodeJSON([]string{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash := definitionHash(id, 1, included, "private", 0, nil)
+	hash := definitionHash(id, 1, included, "private", 0)
 	if _, err := tx.ExecContext(ctx, `
 		insert into slices(id, account_id, slug, version, definition_hash, visibility, included_paths, created_at, updated_at)
 		values ($1, 'acct_acme', $2, 1, $3, 'private', $4, now(), now())
@@ -119,11 +115,11 @@ func seedStoreTestSlice(t *testing.T, ctx context.Context, tx *sql.Tx, id, slug 
 	if _, err := tx.ExecContext(ctx, `
 		insert into slice_definition_versions(
 			slice_id, version, definition_hash, visibility, included_paths,
-			required_approvals, required_checks, created_at, created_by
+			required_approvals, created_at, created_by
 		)
-		values ($1, 1, $2, 'private', $3, 0, $4, now(), 'system')
+		values ($1, 1, $2, 'private', $3, 0, now(), 'system')
 		on conflict do nothing
-	`, id, hash, includedJSON, emptyChecksJSON); err != nil {
+	`, id, hash, includedJSON); err != nil {
 		t.Fatal(err)
 	}
 	if err := syncSliceIncludedPathsTx(ctx, tx, id, included); err != nil {

@@ -18,7 +18,17 @@ func TestBundledCheckRunNonTerminalStatusRecordsErrored(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "bundled-invalid"}
-	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/bundled-invalid"}, "private", 0, []string{"unit"})
+	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/bundled-invalid"}, "private", 0)
+	checksFile := []byte("version: 1\nchecks:\n  unit:\n    required: true\n    run: \"echo unit\"\n")
+	checksHash := objectid.RawContentHash(checksFile)
+	mem.PutObject(objectstore.BlobKey(checksHash), checksFile)
+	mem.PutCommitWithFiles("commit_bundled_invalid_checks", []storage.FileEntry{{
+		Path:        "/acme/payment/bundled-invalid/.gitslice/checks.yaml",
+		BlobID:      objectid.BlobID(checksFile),
+		ContentHash: checksHash,
+		Mode:        0o100644,
+		Size:        int64(len(checksFile)),
+	}}, []string{"/acme/payment/bundled-invalid/.gitslice/checks.yaml"})
 
 	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
 	if err != nil {
@@ -51,7 +61,7 @@ func TestBundledCheckRunNonTerminalStatusRecordsErrored(t *testing.T) {
 			Mode:        0o100644,
 		}},
 		BundledCheckRuns: []*corev1.BundledCheckRun{{
-			Name:   "unit",
+			Name:   "payment/bundled-invalid/unit",
 			Status: "running",
 		}},
 	})
@@ -72,7 +82,7 @@ func TestBundledCheckRunNonTerminalStatusRecordsErrored(t *testing.T) {
 	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: patchset.Id,
-	}); err == nil || !strings.Contains(err.Error(), `required check "unit" is failing`) {
+	}); err == nil || !strings.Contains(err.Error(), `required check "payment/bundled-invalid/unit" is failing`) {
 		t.Fatalf("SubmitChangeset error = %v, want failing unit check", err)
 	}
 }
@@ -464,7 +474,8 @@ func TestBranchProtectionAndOffboardingEnforcement(t *testing.T) {
 	mem.AddAccountRole("user_bob", "acme", "writer")
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "protected"}
-	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/protected"}, "private", 0, []string{"unit"})
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/protected"}, "private", 0)
+	putRootCheckFileForDispatchTest(t, mem, "unit", "echo unit")
 	if _, err := mem.Slices.SetCIDaemons(alice, slice.Id, []string{"daemon-ci"}); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +528,7 @@ func TestBranchProtectionAndOffboardingEnforcement(t *testing.T) {
 	}
 	mem.AddAccountRole("user_bob", "labs", "writer")
 	unprotectedRef := &corev1.SliceRef{Account: "labs", Slice: "offboard"}
-	mem.PutSliceWithSubmitSettings(unprotectedRef, []string{"/labs/offboard"}, "private", 0, nil)
+	mem.PutSliceWithSubmitSettings(unprotectedRef, []string{"/labs/offboard"}, "private", 0)
 	stagedCS, stagedPS := createStandaloneChangesetWithPatchsetForSlice(t, bob, handlers, unprotectedRef, ref.CommitId, "staged before offboard", "/labs/offboard/x.go", "package offboard\n")
 	if err := mem.Auth.RemoveAccountMember(alice, "labs", "user_bob"); err != nil {
 		t.Fatal(err)
@@ -567,7 +578,7 @@ func TestUpdateChangesetStripsNoOpEditsAndRejectsEmptySubmit(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "noop-check"}
-	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/noop-check"}, "private", 0, nil)
+	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/noop-check"}, "private", 0)
 
 	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
 	if err != nil {

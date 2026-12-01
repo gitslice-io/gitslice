@@ -146,25 +146,27 @@ message Slice {
 }
 
 message SliceDefinition {
+  reserved 6;
+  reserved "required_checks";
   string slice_id = 1;
   int64 version = 2;
   repeated string included_paths = 3;
   string visibility = 4;
   int32 required_approvals = 5;
-  repeated string required_checks = 6;
   int32 required_human_approvals = 7;
   // Optional "@account/name" group whose approvals count toward approval gates.
   string approvers = 8;
 }
 
 message SliceDefinitionVersion {
+  reserved 7;
+  reserved "required_checks";
   string slice_id = 1;
   int64 version = 2;
   string definition_hash = 3;
   string visibility = 4;
   repeated string included_paths = 5;
   int32 required_approvals = 6;
-  repeated string required_checks = 7;
   string created_at = 8;
   string created_by = 9;
   int32 required_human_approvals = 10;
@@ -172,11 +174,12 @@ message SliceDefinitionVersion {
 }
 
 message CreateSliceRequest {
+  reserved 5;
+  reserved "required_checks";
   SliceRef ref = 1;
   repeated string included_paths = 2;
   string visibility = 3;
   int32 required_approvals = 4;
-  repeated string required_checks = 5;
   string description = 6;
   int32 required_human_approvals = 7;
   string approvers = 8;

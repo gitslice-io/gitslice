@@ -23,7 +23,7 @@ func TestDispatchOutOfSliceChecksWithoutRunnerRecordsErroredRun(t *testing.T) {
 
 	putRootCheckFileForDispatchTest(t, mem, "root-required", "echo root")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "no-runner"}
-	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/no-runner"}, "private", 0, []string{"root-required"})
+	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/no-runner"}, "private", 0)
 
 	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
 	if err != nil {
@@ -60,7 +60,7 @@ func TestNewPatchsetCancelsOpenOlderCheckRuns(t *testing.T) {
 
 	putRootCheckFileForDispatchTest(t, mem, "root-required", "echo root")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "cancel-open"}
-	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/cancel-open"}, "private", 0, []string{"root-required"})
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/cancel-open"}, "private", 0)
 	if _, err := mem.Slices.SetCIDaemons(ctx, slice.Id, []string{"daemon-1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +134,7 @@ func TestCheckDispatchSweepRepushesOnlyStaleClaimedRuns(t *testing.T) {
 version: 1
 checks:
   root-required:
+    required: true
     run: "echo root"
 `)
 	checksHash := objectid.RawContentHash(checksFile)
@@ -147,7 +148,7 @@ checks:
 	}}, []string{"/acme/.gitslice/checks.yaml"})
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "sweep"}
-	sweepSlice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/sweep"}, "private", 0, []string{"root-required"})
+	sweepSlice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/sweep"}, "private", 0)
 	if err := mem.Agents.ExposeDaemon(ctx, "daemon-1", sweepSlice.Id, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +423,7 @@ func (s *checkUpdateFakeStore) ListCheckRunLogs(ctx context.Context, runID strin
 
 func putRootCheckFileForDispatchTest(t *testing.T, mem *memory.Stores, checkName, command string) {
 	t.Helper()
-	checksFile := []byte("version: 1\nchecks:\n  " + checkName + ":\n    run: \"" + command + "\"\n")
+	checksFile := []byte("version: 1\nchecks:\n  " + checkName + ":\n    required: true\n    run: \"" + command + "\"\n")
 	checksHash := objectid.RawContentHash(checksFile)
 	mem.PutObject(objectstore.BlobKey(checksHash), checksFile)
 	mem.PutCommitWithFiles("commit_with_"+strings.ReplaceAll(checkName, "-", "_")+"_checks", []storage.FileEntry{{
@@ -508,7 +509,7 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 	bob := authctx.WithSubjectID(context.Background(), "user_bob")
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
-	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment"}, "private", 0, []string{"payment/unit"})
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment"}, "private", 0)
 	if _, err := mem.Slices.CreateSecret(alice, "acme", "API_TOKEN", "super-secret-value", []string{"/acme"}, "user_alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -521,11 +522,22 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 	conn := handlers.Agent.hub.RegisterDaemon("daemon-sec", "daemon-sec/1", 0)
 	defer handlers.Agent.hub.UnregisterDaemon(conn)
 
+	seedChecks := []byte("version: 1\nchecks:\n  unit:\n    required: true\n    run: echo seed\n")
+	seedHash := objectid.RawContentHash(seedChecks)
+	mem.PutObject(objectstore.BlobKey(seedHash), seedChecks)
+	mem.PutCommitWithFiles("commit_seed_payment_checks", []storage.FileEntry{{
+		Path:        "/acme/payment/.gitslice/checks.yaml",
+		BlobID:      objectid.BlobID(seedChecks),
+		ContentHash: seedHash,
+		Mode:        0o100644,
+		Size:        int64(len(seedChecks)),
+	}}, []string{"/acme/payment/.gitslice/checks.yaml"})
+
 	ref, err := handlers.Repository.GetRef(alice, &corev1.GetRefRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	checksYAML := []byte("version: 1\nchecks:\n  unit:\n    run: echo unit\n")
+	checksYAML := []byte("version: 1\nchecks:\n  unit:\n    required: true\n    run: echo unit\n")
 	upload, err := handlers.Blob.UploadBlob(bob, &corev1.UploadBlobRequest{Data: checksYAML, Slice: sliceRef})
 	if err != nil {
 		t.Fatal(err)
@@ -544,7 +556,7 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 		ChangesetId:  cs.Id,
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{{
-			Op:          "add",
+			Op:          "upsert",
 			Path:        "/acme/payment/.gitslice/checks.yaml",
 			BlobId:      upload.BlobId,
 			ContentHash: upload.ContentHash,

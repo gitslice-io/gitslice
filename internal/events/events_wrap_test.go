@@ -19,7 +19,7 @@ func TestWrapChangesetsForwardsSubmitChangesetAndRecordBlockedReason(t *testing.
 	wrapped := WrapChangesets(mem.Changesets, noopEmitter{})
 
 	ref := &corev1.SliceRef{Account: "acme", Slice: "guarded"}
-	mem.PutSliceWithSubmitSettings(ref, []string{"/acme/guarded"}, "private", 1, []string{"ci"})
+	mem.PutSliceWithSubmitSettings(ref, []string{"/acme/guarded"}, "private", 1)
 
 	ctx := context.Background()
 	headRef, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)

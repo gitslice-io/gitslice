@@ -365,16 +365,13 @@ func (s *ChangesetService) ReportCheckResult(ctx context.Context, req *corev1.Re
 	return res, nil
 }
 
-// isRequiredCheck reports whether checkName is required either by the slice
-// definition or by a folder `.gitslice/checks.yaml` (`required: true`) on the
-// target ref's landed tree (or the patchset's check plan).
+// isRequiredCheck reports whether checkName is required by a folder
+// `.gitslice/checks.yaml` or `.gitslice/automations.yaml` (`required: true`)
+// on the target ref's landed tree (or the patchset's check plan).
 func (s *ChangesetService) isRequiredCheck(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, checkName string) bool {
 	checkName = strings.TrimSpace(checkName)
 	if checkName == "" {
 		return false
-	}
-	if isRequiredSliceCheck(slice, checkName) {
-		return true
 	}
 	if cs != nil && patchset != nil {
 		if headCommitID, err := s.submitHeadCommitID(ctx, cs); err == nil && strings.TrimSpace(headCommitID) != "" {

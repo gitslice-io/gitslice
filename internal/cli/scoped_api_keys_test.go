@@ -22,7 +22,7 @@ func TestCLIScopedAndChildAPIKeys(t *testing.T) {
 	if _, err := mem.Auth.ChooseUsername(ctx, humanID, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Slices.Create(ctx, humanID, &corev1.SliceRef{Account: "alice", Slice: "project"}, []string{"/alice/project"}, "private", 0, nil); err != nil {
+	if _, err := mem.Slices.Create(ctx, humanID, &corev1.SliceRef{Account: "alice", Slice: "project"}, []string{"/alice/project"}, "private", 0); err != nil {
 		t.Fatal(err)
 	}
 

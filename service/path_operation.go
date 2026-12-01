@@ -46,8 +46,8 @@ func (s *ChangesetService) CopyPath(ctx context.Context, req *corev1.CopyPathReq
 			return nil, status.Errorf(codes.FailedPrecondition, "%s is outside slice %s/%s", source, sourceSlice.GetRef().GetAccount(), sourceSlice.GetRef().GetSlice())
 		}
 		def := slice.GetDefinition()
-		if def.GetRequiredApprovals() > 0 || def.GetRequiredHumanApprovals() > 0 || len(def.GetRequiredChecks()) > 0 {
-			return nil, status.Errorf(codes.FailedPrecondition, "slice %s/%s requires review or checks; use a changeset to copy paths from outside the slice", slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
+		if def.GetRequiredApprovals() > 0 || def.GetRequiredHumanApprovals() > 0 {
+			return nil, status.Errorf(codes.FailedPrecondition, "slice %s/%s requires review; use a changeset to copy paths from outside the slice", slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
 		}
 		readable = []string{source}
 	}
@@ -120,8 +120,8 @@ func (s *ChangesetService) pathOperationTarget(ctx context.Context, subjectID st
 // slices are rejected before reaching SubmitBypassingRequirements.
 func (s *ChangesetService) landPathOperation(ctx context.Context, subjectID string, slice *corev1.Slice, edit *corev1.FileEdit, readable []string, title string) (*corev1.PathOperationResponse, error) {
 	def := slice.GetDefinition()
-	if len(readable) > 0 && (def.GetRequiredApprovals() > 0 || def.GetRequiredHumanApprovals() > 0 || len(def.GetRequiredChecks()) > 0) {
-		return nil, status.Errorf(codes.FailedPrecondition, "slice %s/%s requires review or checks; use a changeset to copy paths from outside the slice", slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
+	if len(readable) > 0 && (def.GetRequiredApprovals() > 0 || def.GetRequiredHumanApprovals() > 0) {
+		return nil, status.Errorf(codes.FailedPrecondition, "slice %s/%s requires review; use a changeset to copy paths from outside the slice", slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
 	}
 	if gitslicecfg.TouchesGitslice(edit.GetOldPath()) || gitslicecfg.TouchesGitslice(edit.GetPath()) {
 		return nil, status.Error(codes.FailedPrecondition, ".gitslice configuration paths cannot be copied or moved directly; use a changeset")
@@ -300,7 +300,7 @@ func (s *ChangesetService) ensurePathOperationWithinProtectedSlices(ctx context.
 				continue
 			}
 			def := other.GetDefinition()
-			if def.GetRequiredApprovals() <= 0 && def.GetRequiredHumanApprovals() <= 0 && len(def.GetRequiredChecks()) == 0 {
+			if def.GetRequiredApprovals() <= 0 && def.GetRequiredHumanApprovals() <= 0 {
 				continue
 			}
 			inc := def.GetIncludedPaths()

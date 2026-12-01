@@ -169,14 +169,14 @@ func activeSliceRequirementsAndIncludedPathsTx(ctx context.Context, q dbtx, slic
 
 func sliceSubmitMetadataTx(ctx context.Context, q dbtx, sliceID string) (*corev1.SubmitRequirements, []string, bool, bool, error) {
 	var requiredApprovals, requiredHumanApprovals int64
-	var included, requiredChecks []string
+	var included []string
 	var approversGroup string
 	var archivedAt, deletedAt sql.NullTime
 	err := q.QueryRowContext(ctx, `
-		select included_paths, required_approvals, required_human_approvals, required_checks, approvers_group, archived_at, deleted_at
+		select included_paths, required_approvals, required_human_approvals, approvers_group, archived_at, deleted_at
 		from slices
 		where id = $1
-	`, sliceID).Scan(jsonCol(&included), &requiredApprovals, &requiredHumanApprovals, jsonCol(&requiredChecks), &approversGroup, &archivedAt, &deletedAt)
+	`, sliceID).Scan(jsonCol(&included), &requiredApprovals, &requiredHumanApprovals, &approversGroup, &archivedAt, &deletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, false, false, ErrNotFound
 	}
@@ -186,13 +186,12 @@ func sliceSubmitMetadataTx(ctx context.Context, q dbtx, sliceID string) (*corev1
 	return &corev1.SubmitRequirements{
 		RequiredApprovals:      int32(requiredApprovals),
 		RequiredHumanApprovals: int32(requiredHumanApprovals),
-		RequiredChecks:         requiredChecks,
 		Approvers:              approversGroup,
 		SourceSliceDefinitionHash: storage.SubmitRequirementsHashWithApprovers(
 			included,
 			int32(requiredApprovals),
 			int32(requiredHumanApprovals),
-			requiredChecks,
+			nil,
 			approversGroup,
 		),
 	}, included, archivedAt.Valid, deletedAt.Valid, nil

@@ -21,7 +21,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
 	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/checks.yaml",
-		"version: 1\nchecks:\n  unit:\n    run: \"echo first-line; echo check-log-marker; exit 1\"\n")
+		"version: 1\nchecks:\n  unit:\n    required: true\n    run: \"echo first-line; echo check-log-marker; exit 1\"\n")
 	runCLI(t, home, workspace, "create", "--message", "checks", "--all", "--submit")
 
 	ctx, stop := context.WithCancel(context.Background())
@@ -47,7 +47,6 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 		return json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
 	})
 	runCLI(t, home, workspace, "slice", "set-ci-daemon", "acme/payment", listed.Daemons[0].ID)
-	runCLI(t, home, workspace, "slice", "update", "acme/payment", "--required-check", "payment/unit")
 
 	writeWorkspaceFile(t, workspace, "acme/payment/a.go", "package payment\n")
 	_, stderr := runCLIFails(t, home, workspace, "create", "--all", "--message", "failing", "--submit", "--watch-timeout", "60s")

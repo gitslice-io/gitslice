@@ -190,16 +190,23 @@ func TestRPCMergeOnSubmitWaitsForTheMergesChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	csID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, path, "ONE\ntwo\nthree\n", "change the first line")
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: csID, CheckName: "unit", Status: "pass"}); err != nil {
+	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: csID, CheckName: "payment/mergecheck/unit", Status: "pass"}); err != nil {
 		t.Fatal(err)
 	}
-	submitRPCFileWithTitle(t, ctx, clients, "payment", path, "one\ntwo\nTHREE\n", "upstream")
+	upstreamCS, upstreamPS := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, path, "one\ntwo\nTHREE\n", "upstream")
+	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: upstreamCS, CheckName: "payment/mergecheck/unit", Status: "pass"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: upstreamCS, ExpectedCurrentPatchsetId: upstreamPS}); err != nil {
+		t.Fatal(err)
+	}
+	waitForSubmittedChangeset(t, ctx, clients.changeset, upstreamCS)
 
 	_, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: csID, ExpectedCurrentPatchsetId: patchsetID})
-	if err == nil || !strings.Contains(err.Error(), "merged the changeset onto the latest base as patchset 2") || !strings.Contains(err.Error(), `required check "unit" has no result`) {
+	if err == nil || !strings.Contains(err.Error(), "merged the changeset onto the latest base as patchset 2") || !strings.Contains(err.Error(), `required check "payment/mergecheck/unit" has no result`) {
 		t.Fatalf("submit err = %v, want the merge noted and the check pending", err)
 	}
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: csID, CheckName: "unit", Status: "pass"}); err != nil {
+	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: csID, CheckName: "payment/mergecheck/unit", Status: "pass"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: csID, ExpectedCurrentPatchsetId: patchsetID}); err != nil {

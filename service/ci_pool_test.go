@@ -21,7 +21,7 @@ func putChecksForPoolTest(t *testing.T, mem *memory.Stores, names ...string) {
 	t.Helper()
 	content := "version: 1\nchecks:\n"
 	for _, name := range names {
-		content += "  " + name + ":\n    run: \"echo " + name + "\"\n"
+		content += "  " + name + ":\n    required: true\n    run: \"echo " + name + "\"\n"
 	}
 	data := []byte(content)
 	hash := objectid.RawContentHash(data)
@@ -35,12 +35,11 @@ func putChecksForPoolTest(t *testing.T, mem *memory.Stores, names ...string) {
 	}}, []string{"/acme/.gitslice/checks.yaml"})
 }
 
-// poolSlice makes a slice whose pool is daemons, each exposed to it, and
-// whose required checks are checks.
-func poolSlice(t *testing.T, ctx context.Context, mem *memory.Stores, name string, daemons []string, checks ...string) (*corev1.SliceRef, *corev1.Slice) {
+// poolSlice makes a slice whose pool is daemons, each exposed to it.
+func poolSlice(t *testing.T, ctx context.Context, mem *memory.Stores, name string, daemons []string, _ ...string) (*corev1.SliceRef, *corev1.Slice) {
 	t.Helper()
 	ref := &corev1.SliceRef{Account: "acme", Slice: name}
-	slice := mem.PutSliceWithSubmitSettings(ref, []string{"/acme/payment/" + name}, "private", 0, checks)
+	slice := mem.PutSliceWithSubmitSettings(ref, []string{"/acme/payment/" + name}, "private", 0)
 	if _, err := mem.Slices.SetCIDaemons(ctx, slice.Id, daemons); err != nil {
 		t.Fatal(err)
 	}

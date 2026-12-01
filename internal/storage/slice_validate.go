@@ -88,10 +88,9 @@ func ValidateSliceDefinition(ref *corev1.SliceRef, definition *corev1.SliceDefin
 		seen[cleaned] = struct{}{}
 		out = append(out, cleaned)
 	}
-	normalizedApprovals, normalizedHumanApprovals, normalizedChecks, err := validateSubmitSettings(
+	normalizedApprovals, normalizedHumanApprovals, err := validateSubmitSettings(
 		definition.RequiredApprovals,
 		definition.RequiredHumanApprovals,
-		definition.RequiredChecks,
 	)
 	if err != nil {
 		return nil, err
@@ -109,35 +108,18 @@ func ValidateSliceDefinition(ref *corev1.SliceRef, definition *corev1.SliceDefin
 		Visibility:             visibility,
 		RequiredApprovals:      normalizedApprovals,
 		RequiredHumanApprovals: normalizedHumanApprovals,
-		RequiredChecks:         normalizedChecks,
 		Approvers:              approvers,
 	}, nil
 }
 
-func validateSubmitSettings(requiredApprovals, requiredHumanApprovals int32, requiredChecks []string) (int32, int32, []string, error) {
+func validateSubmitSettings(requiredApprovals, requiredHumanApprovals int32) (int32, int32, error) {
 	if requiredApprovals < 0 {
-		return 0, 0, nil, fmt.Errorf("%w: required approvals must be zero or greater", ErrInvalid)
+		return 0, 0, fmt.Errorf("%w: required approvals must be zero or greater", ErrInvalid)
 	}
 	if requiredHumanApprovals < 0 {
-		return 0, 0, nil, fmt.Errorf("%w: required human approvals must be zero or greater", ErrInvalid)
+		return 0, 0, fmt.Errorf("%w: required human approvals must be zero or greater", ErrInvalid)
 	}
-	checks := make([]string, 0, len(requiredChecks))
-	seen := map[string]struct{}{}
-	for _, raw := range requiredChecks {
-		check := strings.TrimSpace(raw)
-		if check == "" {
-			return 0, 0, nil, fmt.Errorf("%w: required check name is required", ErrInvalid)
-		}
-		if strings.Contains(check, ",") {
-			return 0, 0, nil, fmt.Errorf("%w: required check %q must not contain commas; pass each check separately", ErrInvalid, check)
-		}
-		if _, ok := seen[check]; ok {
-			continue
-		}
-		seen[check] = struct{}{}
-		checks = append(checks, check)
-	}
-	return requiredApprovals, requiredHumanApprovals, checks, nil
+	return requiredApprovals, requiredHumanApprovals, nil
 }
 
 func canonicalSliceIncludedPath(ref *corev1.SliceRef, value string) (string, error) {
@@ -192,7 +174,7 @@ func TokenHash(token string) string {
 }
 
 // DefinitionHash computes the canonical content hash for a slice definition version.
-func DefinitionHash(sliceID string, version int64, included []string, visibility string, requiredApprovals, requiredHumanApprovals int32, requiredChecks []string, approvers string) string {
+func DefinitionHash(sliceID string, version int64, included []string, visibility string, requiredApprovals, requiredHumanApprovals int32, approvers string) string {
 	payload, _ := json.Marshal(struct {
 		SliceID                string   `json:"slice_id"`
 		Version                int64    `json:"version"`
@@ -200,7 +182,6 @@ func DefinitionHash(sliceID string, version int64, included []string, visibility
 		Visibility             string   `json:"visibility"`
 		RequiredApprovals      int32    `json:"required_approvals"`
 		RequiredHumanApprovals int32    `json:"required_human_approvals,omitempty"`
-		RequiredChecks         []string `json:"required_checks"`
 		Approvers              string   `json:"approvers,omitempty"`
 	}{
 		SliceID:                sliceID,
@@ -209,7 +190,6 @@ func DefinitionHash(sliceID string, version int64, included []string, visibility
 		Visibility:             visibility,
 		RequiredApprovals:      requiredApprovals,
 		RequiredHumanApprovals: requiredHumanApprovals,
-		RequiredChecks:         requiredChecks,
 		Approvers:              strings.ToLower(strings.TrimSpace(approvers)),
 	})
 	sum := sha256.Sum256(payload)

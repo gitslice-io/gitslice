@@ -42,7 +42,6 @@ func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceR
 		Visibility:             req.Visibility,
 		RequiredApprovals:      req.RequiredApprovals,
 		RequiredHumanApprovals: req.RequiredHumanApprovals,
-		RequiredChecks:         req.RequiredChecks,
 		Approvers:              req.Approvers,
 	})
 	if err != nil {

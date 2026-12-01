@@ -11,12 +11,11 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-func (s *SliceStore) Create(ctx context.Context, subjectID string, ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals int32, requiredChecks []string) (*corev1.Slice, error) {
+func (s *SliceStore) Create(ctx context.Context, subjectID string, ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals int32) (*corev1.Slice, error) {
 	return s.CreateDefinition(ctx, subjectID, ref, &corev1.SliceDefinition{
 		IncludedPaths:     includedPaths,
 		Visibility:        visibility,
 		RequiredApprovals: requiredApprovals,
-		RequiredChecks:    requiredChecks,
 	})
 }
 
@@ -32,7 +31,7 @@ func (s *SliceStore) CreateDefinition(ctx context.Context, subjectID string, ref
 	if _, ok := s.b.sliceAliases[sliceRefKey(ref)]; ok {
 		return nil, fmt.Errorf("%w: slice name %s is reserved: a slice was renamed from it", storage.ErrConflict, sliceRefKey(ref))
 	}
-	return s.b.putSliceLocked(ref, definition.IncludedPaths, definition.Visibility, definition.RequiredApprovals, definition.RequiredHumanApprovals, definition.RequiredChecks, definition.Approvers, subjectID)
+	return s.b.putSliceLocked(ref, definition.IncludedPaths, definition.Visibility, definition.RequiredApprovals, definition.RequiredHumanApprovals, definition.Approvers, subjectID)
 }
 
 func (s *SliceStore) ValidateSliceDefinition(ref *corev1.SliceRef, definition *corev1.SliceDefinition) (*corev1.SliceDefinition, error) {
@@ -221,9 +220,8 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 	current.Definition.Visibility = validated.Visibility
 	current.Definition.RequiredApprovals = validated.RequiredApprovals
 	current.Definition.RequiredHumanApprovals = validated.RequiredHumanApprovals
-	current.Definition.RequiredChecks = append([]string(nil), validated.RequiredChecks...)
 	current.Definition.Approvers = validated.Approvers
-	current.DefinitionHash = memoryDefinitionHash(sliceID, current.Definition.Version, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.RequiredChecks, validated.Approvers)
+	current.DefinitionHash = memoryDefinitionHash(sliceID, current.Definition.Version, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers)
 	s.b.appendSliceDefinitionVersionLocked(current, subjectID)
 	return cloneSlice(current).Definition, nil
 }

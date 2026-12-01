@@ -317,19 +317,27 @@ func (s *ChangesetService) recordBundledCheckRuns(ctx context.Context, cs *corev
 	changesetID := cs.GetId()
 	patchsetID := patchset.GetId()
 	hasDaemon := s.hasCIDaemonForSlice(ctx, slice)
+	accountPrefix := ""
+	if acct := strings.TrimSpace(slice.GetRef().GetAccount()); acct != "" {
+		accountPrefix = acct + "/"
+	}
 	accepted := make([]*corev1.BundledCheckRun, 0, len(bundled))
 	for _, bundledRun := range bundled {
 		if bundledRun == nil {
 			continue
 		}
-		if s.isRequiredCheck(ctx, cs, slice, patchset, bundledRun.GetName()) && (hasDaemon || s.isRequiredCheckOwnedByCIOrAutomation(ctx, cs, slice, patchset, bundledRun.GetName())) {
+		checkName := strings.TrimSpace(bundledRun.GetName())
+		if accountPrefix != "" && strings.HasPrefix(checkName, accountPrefix) {
+			checkName = strings.TrimPrefix(checkName, accountPrefix)
+		}
+		if s.isRequiredCheck(ctx, cs, slice, patchset, checkName) && (hasDaemon || s.isRequiredCheckOwnedByCIOrAutomation(ctx, cs, slice, patchset, checkName)) {
 			continue
 		}
 		accepted = append(accepted, bundledRun)
 		run, err := s.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
 			ChangesetID: changesetID,
 			PatchsetID:  patchsetID,
-			CheckName:   bundledRun.Name,
+			CheckName:   checkName,
 			Provenance:  "self",
 			Status:      "running",
 		})

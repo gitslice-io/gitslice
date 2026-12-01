@@ -24,7 +24,7 @@ func TestDelegatedAgentsAndConversationRolesMemory(t *testing.T) {
 	if _, err := auth.ChooseUsername(ctx, ownerID, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	targetSlice, err := slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "alice", Slice: "app"}, []string{"/alice/app"}, "private", 0, nil)
+	targetSlice, err := slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "alice", Slice: "app"}, []string{"/alice/app"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

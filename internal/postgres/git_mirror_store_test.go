@@ -16,7 +16,7 @@ var (
 
 func TestGitMirrorStore(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
-	slice, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "mirrored"}, []string{"/acme/mirrored"}, "private", 0, nil)
+	slice, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "mirrored"}, []string{"/acme/mirrored"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestGitMirrorStore(t *testing.T) {
 
 func TestGitMirrorChangesetStore(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
-	slice, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "drafts"}, []string{"/acme/drafts"}, "private", 0, nil)
+	slice, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "drafts"}, []string{"/acme/drafts"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

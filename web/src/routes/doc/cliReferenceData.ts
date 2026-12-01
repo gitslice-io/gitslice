@@ -238,7 +238,7 @@ export const commandGroups: CommandGroup[] = [
       ["gs slice create <account>/<slice>", "Create a new slice definition over one or more folders."],
       [
         "gs slice update <slice>",
-        "Change included paths, --visibility, --required-check, --required-approvals, --required-human-approvals, --approvers, --merge-on-submit, or --description."
+        "Change included paths, --visibility, --required-approvals, --required-human-approvals, --approvers, --merge-on-submit, or --description."
       ],
       [
         "gs slice share <slice> <user|@account/group>",

@@ -28,7 +28,6 @@ type sliceOutput struct {
 	RequiredApprovals      int32    `json:"required_approvals"`
 	RequiredHumanApprovals int32    `json:"required_human_approvals"`
 	Approvers              string   `json:"approvers,omitempty"`
-	RequiredChecks         []string `json:"required_checks"`
 	DefinitionHash         string   `json:"definition_hash"`
 	Archived               bool     `json:"archived,omitempty"`
 	Description            string   `json:"description,omitempty"`
@@ -46,7 +45,6 @@ type sliceDefinitionVersionOutput struct {
 	RequiredApprovals      int32    `json:"required_approvals"`
 	RequiredHumanApprovals int32    `json:"required_human_approvals"`
 	Approvers              string   `json:"approvers,omitempty"`
-	RequiredChecks         []string `json:"required_checks"`
 	CreatedBy              string   `json:"created_by"`
 	CreatedAt              string   `json:"created_at"`
 }
@@ -117,11 +115,6 @@ func writeSliceText(w io.Writer, slice *corev1.Slice) error {
 	} else {
 		fmt.Fprintln(w, "merge_on_submit: off")
 	}
-	if len(out.RequiredChecks) > 0 {
-		fmt.Fprintf(w, "required_checks: %s\n", strings.Join(out.RequiredChecks, ", "))
-	} else {
-		fmt.Fprintln(w, "required_checks: none")
-	}
 	fmt.Fprintf(w, "definition_hash: %s\n", out.DefinitionHash)
 	fmt.Fprintln(w, "included_paths:")
 	for _, p := range out.IncludedPaths {
@@ -159,7 +152,6 @@ func sliceToOutput(slice *corev1.Slice) sliceOutput {
 		out.RequiredApprovals = slice.Definition.RequiredApprovals
 		out.RequiredHumanApprovals = slice.Definition.RequiredHumanApprovals
 		out.Approvers = slice.Definition.Approvers
-		out.RequiredChecks = append([]string{}, slice.Definition.RequiredChecks...)
 	}
 	return out
 }
@@ -177,7 +169,6 @@ func sliceDefinitionVersionToOutput(version *corev1.SliceDefinitionVersion) slic
 		RequiredApprovals:      version.RequiredApprovals,
 		RequiredHumanApprovals: version.RequiredHumanApprovals,
 		Approvers:              version.Approvers,
-		RequiredChecks:         append([]string{}, version.RequiredChecks...),
 		CreatedBy:              version.CreatedBy,
 		CreatedAt:              version.CreatedAt,
 	}

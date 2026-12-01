@@ -154,7 +154,6 @@ func TestSubjectControllersAndSliceHumanApprovalsPostgres(t *testing.T) {
 		Visibility:             "private",
 		RequiredApprovals:      2,
 		RequiredHumanApprovals: 1,
-		RequiredChecks:         []string{"unit"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +167,6 @@ func TestSubjectControllersAndSliceHumanApprovalsPostgres(t *testing.T) {
 		Visibility:             "private",
 		RequiredApprovals:      3,
 		RequiredHumanApprovals: 2,
-		RequiredChecks:         []string{"unit"},
 	})
 	if err != nil {
 		t.Fatal(err)

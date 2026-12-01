@@ -96,11 +96,11 @@ func TestGRPCAndConnectEnforcePrincipalKeyGrants(t *testing.T) {
 	if err := mem.Auth.CreateOrganization(ctx, "acme", []string{owner}, owner); err != nil {
 		t.Fatal(err)
 	}
-	allowed, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "allowed"}, []string{"/acme/allowed"}, "private", 0, nil)
+	allowed, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "allowed"}, []string{"/acme/allowed"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "public-other"}, []string{"/acme/public-other"}, "public", 0, nil); err != nil {
+	if _, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "public-other"}, []string{"/acme/public-other"}, "public", 0); err != nil {
 		t.Fatal(err)
 	}
 

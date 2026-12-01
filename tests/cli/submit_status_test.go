@@ -15,7 +15,9 @@ func TestSubmitStatusFollowsChecks(t *testing.T) {
 	home, workspace := t.TempDir(), t.TempDir()
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
-	runCLI(t, home, workspace, "slice", "update", "acme/payment", "--required-check", "acme/payment/check")
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/checks.yaml", "version: 1\nchecks:\n  check:\n    required: true\n    run: \"true\"\n")
+	runCLI(t, home, workspace, "create", "--all", "--message", "add required check", "--submit")
+	runCLI(t, home, workspace, "sync")
 
 	type statusOutput struct {
 		ChangesetID string `json:"changeset_id"`
@@ -31,14 +33,14 @@ func TestSubmitStatusFollowsChecks(t *testing.T) {
 		return out
 	}
 
-	writeWorkspaceFile(t, workspace, "gated.go", "package payment\nconst Gated = 1\n")
+	writeWorkspaceFile(t, workspace, "acme/payment/gated.go", "package payment\nconst Gated = 1\n")
 	runCLIFails(t, home, workspace, "create", "--all", "--message", "gated", "--submit", "--watch-timeout", "1s")
 	first := status(workspace)
-	if !strings.Contains(first.Reason, `required check "acme/payment/check" has no result`) {
+	if !strings.Contains(first.Reason, `required check "payment/check" has no result`) {
 		t.Fatalf("blocked reason = %q", first.Reason)
 	}
 	// A result for the patchset makes that reason stale.
-	runCLI(t, home, workspace, "cs", "check", first.ChangesetID, "acme/payment/check", "--status", "fail")
+	runCLI(t, home, workspace, "cs", "check", first.ChangesetID, "payment/check", "--status", "fail")
 	if got := status(workspace).Reason; got != "" {
 		t.Fatalf("after the check reported, the reason is still %q", got)
 	}
@@ -49,7 +51,7 @@ func TestSubmitStatusFollowsChecks(t *testing.T) {
 	if got := status(workspace).Reason; !strings.Contains(got, "is failing") {
 		t.Fatalf("blocked reason = %q, want the failing check", got)
 	}
-	runCLI(t, home, workspace, "cs", "check", first.ChangesetID, "acme/payment/check", "--status", "pass")
+	runCLI(t, home, workspace, "cs", "check", first.ChangesetID, "payment/check", "--status", "pass")
 	if got := status(workspace).Reason; got != "" {
 		t.Fatalf("after the check passed, the reason is still %q", got)
 	}
@@ -61,20 +63,20 @@ func TestSubmitStatusFollowsChecks(t *testing.T) {
 	// gs submit waits for a required check that has not reported yet.
 	second := t.TempDir()
 	runCLI(t, home, second, "workspace", "init", "acme/payment")
-	writeWorkspaceFile(t, second, "later.go", "package payment\nconst Later = 1\n")
+	writeWorkspaceFile(t, second, "acme/payment/later.go", "package payment\nconst Later = 1\n")
 	runCLI(t, home, second, "create", "--all", "--message", "later")
 	pending := status(second)
 	reported := make(chan error, 1)
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
-		_, err := runCLIResult(home, second, "cs", "check", pending.ChangesetID, "acme/payment/check", "--status", "pass")
+		_, err := runCLIResult(home, second, "cs", "check", pending.ChangesetID, "payment/check", "--status", "pass")
 		reported <- err
 	}()
 	stdout, stderr := runCLIStreams(t, home, second, "submit", pending.ChangesetID, "--watch-timeout", "60s")
 	if err := <-reported; err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stderr, `waiting for required check "acme/payment/check" to pass...`) || !strings.Contains(stdout, "submitted") {
+	if !strings.Contains(stderr, `waiting for required check "payment/check" to pass...`) || !strings.Contains(stdout, "submitted") {
 		t.Fatalf("submit:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
 	}
 }

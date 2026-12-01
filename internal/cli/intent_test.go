@@ -54,7 +54,7 @@ func TestIntentCLIDeclareListOverlapAndClear(t *testing.T) {
 		Size:        int64(len(data)),
 	}}, []string{"/acme/api/src/auth/login.go"})
 
-	slice, err := mem.Slices.Create(ctx, aliceID, &corev1.SliceRef{Account: "acme", Slice: "api"}, []string{"/acme/api"}, "private", 0, nil)
+	slice, err := mem.Slices.Create(ctx, aliceID, &corev1.SliceRef{Account: "acme", Slice: "api"}, []string{"/acme/api"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

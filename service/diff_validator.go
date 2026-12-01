@@ -166,13 +166,12 @@ func (v diffValidator) validateFileEditsReading(ctx context.Context, slice *core
 		SubmitRequirements: &corev1.SubmitRequirements{
 			RequiredApprovals:      slice.Definition.RequiredApprovals,
 			RequiredHumanApprovals: slice.Definition.RequiredHumanApprovals,
-			RequiredChecks:         append([]string(nil), slice.Definition.RequiredChecks...),
 			Approvers:              slice.Definition.Approvers,
 			SourceSliceDefinitionHash: storage.SubmitRequirementsHashWithApprovers(
 				slice.Definition.IncludedPaths,
 				slice.Definition.RequiredApprovals,
 				slice.Definition.RequiredHumanApprovals,
-				slice.Definition.RequiredChecks,
+				nil,
 				slice.Definition.Approvers,
 			),
 		},

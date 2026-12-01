@@ -13,13 +13,8 @@ func TestSubmitChangesetTreatsQueuedRerunAsPendingNotFailing(t *testing.T) {
 	ctx := context.Background()
 	mem, h := newSliceMemberHandlers(t)
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
-	slice := mem.PutSlice(sliceRef, []string{"/acme/app"}, "private")
-	if _, err := mem.Slices.UpdateDefinition(ctx, "user_alice", slice.Id, slice.DefinitionHash, &corev1.SliceDefinition{
-		IncludedPaths:  []string{"/acme/app"},
-		RequiredChecks: []string{"acme/e2e"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mem.PutSlice(sliceRef, []string{"/acme/app"}, "private")
+	putRootCheckFileForDispatchTest(t, mem, "e2e", "echo e2e")
 	baseCommit, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
 	if err != nil {
 		t.Fatal(err)
@@ -49,12 +44,12 @@ func TestSubmitChangesetTreatsQueuedRerunAsPendingNotFailing(t *testing.T) {
 	if _, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
 		ChangesetID: cs.Id,
 		PatchsetID:  ps.Id,
-		CheckName:   "acme/e2e",
+		CheckName:   "e2e",
 		Status:      "failed",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Changesets.ReportCheckResult(ctx, cs.Id, ps.Id, "acme/e2e", storage.CheckStatusFail); err != nil {
+	if _, err := mem.Changesets.ReportCheckResult(ctx, cs.Id, ps.Id, "e2e", storage.CheckStatusFail); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,7 +61,7 @@ func TestSubmitChangesetTreatsQueuedRerunAsPendingNotFailing(t *testing.T) {
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: ps.Id,
 	})
-	if err == nil || !strings.Contains(err.Error(), `required check "acme/e2e" is failing`) {
+	if err == nil || !strings.Contains(err.Error(), `required check "e2e" is failing`) {
 		t.Fatalf("submit before rerun err = %v, want failing check error", err)
 	}
 
@@ -74,7 +69,7 @@ func TestSubmitChangesetTreatsQueuedRerunAsPendingNotFailing(t *testing.T) {
 	if _, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
 		ChangesetID: cs.Id,
 		PatchsetID:  ps.Id,
-		CheckName:   "acme/e2e",
+		CheckName:   "e2e",
 		Status:      "queued",
 	}); err != nil {
 		t.Fatal(err)
@@ -85,7 +80,7 @@ func TestSubmitChangesetTreatsQueuedRerunAsPendingNotFailing(t *testing.T) {
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: ps.Id,
 	})
-	if err == nil || !strings.Contains(err.Error(), `required check "acme/e2e" has no result`) {
+	if err == nil || !strings.Contains(err.Error(), `required check "e2e" has no result`) {
 		t.Fatalf("submit during queued rerun err = %v, want pending (has no result) error", err)
 	}
 }

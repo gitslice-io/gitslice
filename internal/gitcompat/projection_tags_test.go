@@ -62,11 +62,11 @@ func TestCollectProjectedTagsPublicHomeExcludesPrivateSlices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "pub"}, []string{"/acme/pub"}, "public", 0, nil)
+	pub, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "pub"}, []string{"/acme/pub"}, "public", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	priv, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "priv"}, []string{"/acme/priv"}, "private", 0, nil)
+	priv, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "priv"}, []string{"/acme/priv"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,11 +120,11 @@ func TestHomeProjectionAggregatesSubSliceTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payment, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private", 0, nil)
+	payment, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "backend"}, []string{"/acme/backend"}, "private", 0, nil)
+	backend, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "backend"}, []string{"/acme/backend"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

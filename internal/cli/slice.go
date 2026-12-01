@@ -10,7 +10,7 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 )
 
-func (r Runner) runSliceCreate(ctx context.Context, opts commandOptions, sliceRef string, includedPaths []string, mkdir bool, visibility string, requiredApprovals, requiredHumanApprovals int, requiredChecks []string, approvers, description string) error {
+func (r Runner) runSliceCreate(ctx context.Context, opts commandOptions, sliceRef string, includedPaths []string, mkdir bool, visibility string, requiredApprovals, requiredHumanApprovals int, approvers, description string) error {
 	includedPaths, err := expandSliceIncludedPaths(includedPaths)
 	if err != nil {
 		return err
@@ -31,7 +31,6 @@ func (r Runner) runSliceCreate(ctx context.Context, opts commandOptions, sliceRe
 			Visibility:             visibility,
 			RequiredApprovals:      int32(requiredApprovals),
 			RequiredHumanApprovals: int32(requiredHumanApprovals),
-			RequiredChecks:         requiredChecks,
 			Approvers:              strings.TrimSpace(approvers),
 			Description:            description,
 		}
@@ -167,9 +166,6 @@ func (r Runner) runSliceList(ctx context.Context, opts commandOptions, account s
 				if slice.Approvers != "" {
 					fmt.Fprintf(r.Stdout, "    approvers: %s\n", slice.Approvers)
 				}
-				if len(slice.RequiredChecks) > 0 {
-					fmt.Fprintf(r.Stdout, "    required checks: %s\n", strings.Join(slice.RequiredChecks, ", "))
-				}
 			}
 		}
 		if len(shared) > 0 {
@@ -262,11 +258,6 @@ func (r Runner) runSliceHistory(ctx context.Context, opts commandOptions, sliceR
 			if version.Approvers != "" {
 				fmt.Fprintf(r.Stdout, "    approvers: %s\n", version.Approvers)
 			}
-			if len(version.RequiredChecks) > 0 {
-				fmt.Fprintf(r.Stdout, "    required_checks: %s\n", strings.Join(version.RequiredChecks, ", "))
-			} else {
-				fmt.Fprintln(r.Stdout, "    required_checks: none")
-			}
 			if version.CreatedBy != "" {
 				fmt.Fprintf(r.Stdout, "    created_by: %s\n", version.CreatedBy)
 			} else {
@@ -278,13 +269,10 @@ func (r Runner) runSliceHistory(ctx context.Context, opts commandOptions, sliceR
 	})
 }
 
-func (r Runner) runSliceUpdate(ctx context.Context, opts commandOptions, sliceRef string, includedPaths []string, includesChanged bool, visibility string, visibilityChanged bool, requiredApprovals int, requiredApprovalsChanged bool, requiredHumanApprovals int, requiredHumanApprovalsChanged bool, requiredChecks []string, requiredChecksChanged bool, clearRequiredChecks bool, approvers string, approversChanged bool, description *string, mergeOnSubmit *bool) error {
-	if requiredChecksChanged && clearRequiredChecks {
-		return userError("invalid_args", "required checks can be replaced or cleared, not both", "Use --required-check or --clear-required-checks.")
-	}
-	definitionChanged := includesChanged || visibilityChanged || requiredApprovalsChanged || requiredHumanApprovalsChanged || requiredChecksChanged || clearRequiredChecks || approversChanged
+func (r Runner) runSliceUpdate(ctx context.Context, opts commandOptions, sliceRef string, includedPaths []string, includesChanged bool, visibility string, visibilityChanged bool, requiredApprovals int, requiredApprovalsChanged bool, requiredHumanApprovals int, requiredHumanApprovalsChanged bool, approvers string, approversChanged bool, description *string, mergeOnSubmit *bool) error {
+	definitionChanged := includesChanged || visibilityChanged || requiredApprovalsChanged || requiredHumanApprovalsChanged || approversChanged
 	if !definitionChanged && description == nil && mergeOnSubmit == nil {
-		return userError("invalid_args", "no slice updates requested", "Pass --include, --visibility, --required-approvals, --required-human-approvals, --required-check, --clear-required-checks, --approvers, --description, or --merge-on-submit.")
+		return userError("invalid_args", "no slice updates requested", "Pass --include, --visibility, --required-approvals, --required-human-approvals, --approvers, --description, or --merge-on-submit.")
 	}
 	if requiredApprovals < 0 {
 		return userError("invalid_args", "required approvals must be zero or greater", "Pass --required-approvals 0 or higher.")
@@ -319,12 +307,6 @@ func (r Runner) runSliceUpdate(ctx context.Context, opts commandOptions, sliceRe
 		if requiredHumanApprovalsChanged {
 			nextRequiredHumanApprovals = int32(requiredHumanApprovals)
 		}
-		nextRequiredChecks := append([]string{}, current.Definition.RequiredChecks...)
-		if clearRequiredChecks {
-			nextRequiredChecks = nil
-		} else if requiredChecksChanged {
-			nextRequiredChecks = requiredChecks
-		}
 		nextApprovers := current.Definition.Approvers
 		if approversChanged {
 			nextApprovers = strings.TrimSpace(approvers)
@@ -338,7 +320,6 @@ func (r Runner) runSliceUpdate(ctx context.Context, opts commandOptions, sliceRe
 					Visibility:             nextVisibility,
 					RequiredApprovals:      nextRequiredApprovals,
 					RequiredHumanApprovals: nextRequiredHumanApprovals,
-					RequiredChecks:         nextRequiredChecks,
 					Approvers:              nextApprovers,
 				},
 			})

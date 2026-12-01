@@ -798,7 +798,7 @@ func TestSubmitRejectsArchivedOrDeletedSliceAndPatchsetSelfApproval(t *testing.T
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 
-	slice, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "guarded"}, []string{"/acme/guarded"}, "private", 1, nil)
+	slice, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "guarded"}, []string{"/acme/guarded"}, "private", 1)
 	if err != nil {
 		t.Fatal(err)
 	}

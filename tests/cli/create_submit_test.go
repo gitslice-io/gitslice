@@ -17,7 +17,7 @@ func TestCreateSubmitLandsInOneStep(t *testing.T) {
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
 
-	writeWorkspaceFile(t, workspace, "daily.go", "package payment\nconst Daily = 1\n")
+	writeWorkspaceFile(t, workspace, "acme/payment/daily.go", "package payment\nconst Daily = 1\n")
 	var created struct {
 		ChangesetID string `json:"changeset_id"`
 		WebURL      string `json:"web_url"`
@@ -42,16 +42,18 @@ func TestCreateSubmitLandsInOneStep(t *testing.T) {
 	}
 
 	// A required check with no CI daemon to run it never reports.
-	runCLI(t, home, workspace, "slice", "update", "acme/payment", "--required-check", "acme/payment/check")
-	writeWorkspaceFile(t, workspace, "daily.go", "package payment\nconst Daily = 2\n")
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/checks.yaml", "version: 1\nchecks:\n  check:\n    required: true\n    run: \"true\"\n")
+	runCLI(t, home, workspace, "create", "--all", "--message", "add required check", "--submit")
+	runCLI(t, home, workspace, "sync")
+	writeWorkspaceFile(t, workspace, "acme/payment/daily.go", "package payment\nconst Daily = 2\n")
 	stdout, stderr := runCLIFails(t, home, workspace, "create", "--all", "--message", "gated sync", "--submit", "--watch-timeout", "2s")
 	if !strings.HasPrefix(stdout, "created ") || !strings.Contains(stdout, "view: ") {
 		t.Fatalf("the changeset should still be created:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, `required check "acme/payment/check" has no result`) {
+	if !strings.Contains(stdout, `required check "payment/check" has no result`) {
 		t.Fatalf("stdout should say what blocks it:\n%s", stdout)
 	}
-	if !strings.Contains(stderr, `waiting for required check "acme/payment/check" to pass...`) ||
+	if !strings.Contains(stderr, `waiting for required check "payment/check" to pass...`) ||
 		!strings.Contains(stderr, "but could not submit it") || !strings.Contains(stderr, "gs submit") {
 		t.Fatalf("stderr = %s", stderr)
 	}

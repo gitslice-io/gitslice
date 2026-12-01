@@ -47,7 +47,7 @@ func TestListSlicesActivity(t *testing.T) {
 	}
 
 	// Server-side active & newest keyset pagination order payment first, and put home ahead of all others when present.
-	if _, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "home"}, []string{"/acme"}, "private", 0, nil); err != nil {
+	if _, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "home"}, []string{"/acme"}, "private", 0); err != nil {
 		t.Fatalf("Create(acme/home): %v", err)
 	}
 	// Even if payment has newer activity or we sort by active, home comes first on page 1, then payment on page 2.

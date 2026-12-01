@@ -20,15 +20,15 @@ func TestAuthorizerEnforcesPrincipalKeySliceScopeAndMaxRole(t *testing.T) {
 	if err := mem.Auth.CreateOrganization(ctx, "acme", []string{owner}, owner); err != nil {
 		t.Fatal(err)
 	}
-	allowedSlice, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "allowed"}, []string{"/acme/allowed"}, "private", 0, nil)
+	allowedSlice, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "allowed"}, []string{"/acme/allowed"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deniedPrivateSlice, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "secret"}, []string{"/acme/secret"}, "private", 0, nil)
+	deniedPrivateSlice, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "secret"}, []string{"/acme/secret"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deniedPublicSlice, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "public"}, []string{"/acme/public"}, "public", 0, nil)
+	deniedPublicSlice, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "public"}, []string{"/acme/public"}, "public", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestAuthorizerEnforcesPrincipalKeySliceScopeAndMaxRole(t *testing.T) {
 		if err := mem.Auth.CreateOrganization(ctx, "botorg", []string{agent}, agent); err != nil {
 			t.Fatal(err)
 		}
-		botSlice, err := mem.Slices.Create(ctx, agent, &corev1.SliceRef{Account: "botorg", Slice: "work"}, []string{"/botorg/work"}, "private", 0, nil)
+		botSlice, err := mem.Slices.Create(ctx, agent, &corev1.SliceRef{Account: "botorg", Slice: "work"}, []string{"/botorg/work"}, "private", 0)
 		if err != nil {
 			t.Fatal(err)
 		}

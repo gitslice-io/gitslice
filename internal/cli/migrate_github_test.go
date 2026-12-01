@@ -49,7 +49,6 @@ func TestMigrateGitHubDryRunTextAndJSON(t *testing.T) {
 		"--token-secret", "GH_PAT",
 		"--gh-checks", "test,lint",
 		"--changeset-ref-prefix", "ci/cs-",
-		"--require-check",
 		"--dry-run",
 		"--json",
 	}); err != nil {
@@ -65,8 +64,8 @@ func TestMigrateGitHubDryRunTextAndJSON(t *testing.T) {
 	if !strings.Contains(got.WorkflowSnippet, `"ci/cs-*"`) {
 		t.Fatalf("workflow snippet missing custom prefix:\n%s", got.WorkflowSnippet)
 	}
-	if !strings.Contains(got.AutomationsSnippet, "GITHUB_TOKEN: GH_PAT") || !strings.Contains(got.AutomationsSnippet, `checks: "test,lint"`) {
-		t.Fatalf("automations snippet missing bindings/checks:\n%s", got.AutomationsSnippet)
+	if !strings.Contains(got.AutomationsSnippet, "GITHUB_TOKEN: GH_PAT") || !strings.Contains(got.AutomationsSnippet, `checks: "test,lint"`) || !strings.Contains(got.AutomationsSnippet, "required: true") {
+		t.Fatalf("automations snippet missing bindings/checks/required:\n%s", got.AutomationsSnippet)
 	}
 
 	stdout.Reset()

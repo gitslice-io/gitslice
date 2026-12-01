@@ -99,11 +99,11 @@ func TestHTTPHandlerBlocksCrossTenantBlobWantAndPathTraversal(t *testing.T) {
 	if err := mem.Auth.CreateOrganization(ctx, "corp", []string{"user-corp"}, "user-corp"); err != nil {
 		t.Fatal(err)
 	}
-	pubSlice, err := mem.Slices.Create(ctx, "user-acme", &corev1.SliceRef{Account: "acme", Slice: "pub"}, []string{"/acme/pub"}, "public", 0, nil)
+	pubSlice, err := mem.Slices.Create(ctx, "user-acme", &corev1.SliceRef{Account: "acme", Slice: "pub"}, []string{"/acme/pub"}, "public", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	privSlice, err := mem.Slices.Create(ctx, "user-corp", &corev1.SliceRef{Account: "corp", Slice: "secret"}, []string{"/corp/secret"}, "private", 0, nil)
+	privSlice, err := mem.Slices.Create(ctx, "user-corp", &corev1.SliceRef{Account: "corp", Slice: "secret"}, []string{"/corp/secret"}, "private", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

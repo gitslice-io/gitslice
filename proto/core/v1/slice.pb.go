@@ -453,7 +453,6 @@ type SliceDefinition struct {
 	IncludedPaths          []string               `protobuf:"bytes,3,rep,name=included_paths,json=includedPaths,proto3" json:"included_paths,omitempty"`
 	Visibility             string                 `protobuf:"bytes,4,opt,name=visibility,proto3" json:"visibility,omitempty"`
 	RequiredApprovals      int32                  `protobuf:"varint,5,opt,name=required_approvals,json=requiredApprovals,proto3" json:"required_approvals,omitempty"`
-	RequiredChecks         []string               `protobuf:"bytes,6,rep,name=required_checks,json=requiredChecks,proto3" json:"required_checks,omitempty"`
 	RequiredHumanApprovals int32                  `protobuf:"varint,7,opt,name=required_human_approvals,json=requiredHumanApprovals,proto3" json:"required_human_approvals,omitempty"`
 	// Optional "@account/name" group whose approvals count toward approval gates.
 	Approvers     string `protobuf:"bytes,8,opt,name=approvers,proto3" json:"approvers,omitempty"`
@@ -526,13 +525,6 @@ func (x *SliceDefinition) GetRequiredApprovals() int32 {
 	return 0
 }
 
-func (x *SliceDefinition) GetRequiredChecks() []string {
-	if x != nil {
-		return x.RequiredChecks
-	}
-	return nil
-}
-
 func (x *SliceDefinition) GetRequiredHumanApprovals() int32 {
 	if x != nil {
 		return x.RequiredHumanApprovals
@@ -555,7 +547,6 @@ type SliceDefinitionVersion struct {
 	Visibility             string                 `protobuf:"bytes,4,opt,name=visibility,proto3" json:"visibility,omitempty"`
 	IncludedPaths          []string               `protobuf:"bytes,5,rep,name=included_paths,json=includedPaths,proto3" json:"included_paths,omitempty"`
 	RequiredApprovals      int32                  `protobuf:"varint,6,opt,name=required_approvals,json=requiredApprovals,proto3" json:"required_approvals,omitempty"`
-	RequiredChecks         []string               `protobuf:"bytes,7,rep,name=required_checks,json=requiredChecks,proto3" json:"required_checks,omitempty"`
 	CreatedAt              string                 `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	CreatedBy              string                 `protobuf:"bytes,9,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
 	RequiredHumanApprovals int32                  `protobuf:"varint,10,opt,name=required_human_approvals,json=requiredHumanApprovals,proto3" json:"required_human_approvals,omitempty"`
@@ -636,13 +627,6 @@ func (x *SliceDefinitionVersion) GetRequiredApprovals() int32 {
 	return 0
 }
 
-func (x *SliceDefinitionVersion) GetRequiredChecks() []string {
-	if x != nil {
-		return x.RequiredChecks
-	}
-	return nil
-}
-
 func (x *SliceDefinitionVersion) GetCreatedAt() string {
 	if x != nil {
 		return x.CreatedAt
@@ -677,7 +661,6 @@ type CreateSliceRequest struct {
 	IncludedPaths          []string               `protobuf:"bytes,2,rep,name=included_paths,json=includedPaths,proto3" json:"included_paths,omitempty"`
 	Visibility             string                 `protobuf:"bytes,3,opt,name=visibility,proto3" json:"visibility,omitempty"`
 	RequiredApprovals      int32                  `protobuf:"varint,4,opt,name=required_approvals,json=requiredApprovals,proto3" json:"required_approvals,omitempty"`
-	RequiredChecks         []string               `protobuf:"bytes,5,rep,name=required_checks,json=requiredChecks,proto3" json:"required_checks,omitempty"`
 	Description            string                 `protobuf:"bytes,6,opt,name=description,proto3" json:"description,omitempty"`
 	RequiredHumanApprovals int32                  `protobuf:"varint,7,opt,name=required_human_approvals,json=requiredHumanApprovals,proto3" json:"required_human_approvals,omitempty"`
 	Approvers              string                 `protobuf:"bytes,8,opt,name=approvers,proto3" json:"approvers,omitempty"`
@@ -741,13 +724,6 @@ func (x *CreateSliceRequest) GetRequiredApprovals() int32 {
 		return x.RequiredApprovals
 	}
 	return 0
-}
-
-func (x *CreateSliceRequest) GetRequiredChecks() []string {
-	if x != nil {
-		return x.RequiredChecks
-	}
-	return nil
 }
 
 func (x *CreateSliceRequest) GetDescription() string {
@@ -3134,7 +3110,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"created_at\x18\v \x01(\tR\tcreatedAt\x12(\n" +
 	"\x10last_activity_at\x18\f \x01(\tR\x0elastActivityAt\x12\"\n" +
 	"\rci_daemon_ids\x18\r \x03(\tR\vciDaemonIds\x12&\n" +
-	"\x0fci_daemon_names\x18\x0e \x03(\tR\rciDaemonNames\"\xbd\x02\n" +
+	"\x0fci_daemon_names\x18\x0e \x03(\tR\rciDaemonNames\"\xab\x02\n" +
 	"\x0fSliceDefinition\x12\x19\n" +
 	"\bslice_id\x18\x01 \x01(\tR\asliceId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x03R\aversion\x12%\n" +
@@ -3142,10 +3118,9 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\n" +
 	"visibility\x18\x04 \x01(\tR\n" +
 	"visibility\x12-\n" +
-	"\x12required_approvals\x18\x05 \x01(\x05R\x11requiredApprovals\x12'\n" +
-	"\x0frequired_checks\x18\x06 \x03(\tR\x0erequiredChecks\x128\n" +
+	"\x12required_approvals\x18\x05 \x01(\x05R\x11requiredApprovals\x128\n" +
 	"\x18required_human_approvals\x18\a \x01(\x05R\x16requiredHumanApprovals\x12\x1c\n" +
-	"\tapprovers\x18\b \x01(\tR\tapprovers\"\xab\x03\n" +
+	"\tapprovers\x18\b \x01(\tR\tapproversJ\x04\b\x06\x10\aR\x0frequired_checks\"\x99\x03\n" +
 	"\x16SliceDefinitionVersion\x12\x19\n" +
 	"\bslice_id\x18\x01 \x01(\tR\asliceId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x03R\aversion\x12'\n" +
@@ -3154,26 +3129,24 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"visibility\x18\x04 \x01(\tR\n" +
 	"visibility\x12%\n" +
 	"\x0eincluded_paths\x18\x05 \x03(\tR\rincludedPaths\x12-\n" +
-	"\x12required_approvals\x18\x06 \x01(\x05R\x11requiredApprovals\x12'\n" +
-	"\x0frequired_checks\x18\a \x03(\tR\x0erequiredChecks\x12\x1d\n" +
+	"\x12required_approvals\x18\x06 \x01(\x05R\x11requiredApprovals\x12\x1d\n" +
 	"\n" +
 	"created_at\x18\b \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
 	"created_by\x18\t \x01(\tR\tcreatedBy\x128\n" +
 	"\x18required_human_approvals\x18\n" +
 	" \x01(\x05R\x16requiredHumanApprovals\x12\x1c\n" +
-	"\tapprovers\x18\v \x01(\tR\tapprovers\"\xdb\x02\n" +
+	"\tapprovers\x18\v \x01(\tR\tapproversJ\x04\b\a\x10\bR\x0frequired_checks\"\xc9\x02\n" +
 	"\x12CreateSliceRequest\x12,\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x03ref\x12%\n" +
 	"\x0eincluded_paths\x18\x02 \x03(\tR\rincludedPaths\x12\x1e\n" +
 	"\n" +
 	"visibility\x18\x03 \x01(\tR\n" +
 	"visibility\x12-\n" +
-	"\x12required_approvals\x18\x04 \x01(\x05R\x11requiredApprovals\x12'\n" +
-	"\x0frequired_checks\x18\x05 \x03(\tR\x0erequiredChecks\x12 \n" +
+	"\x12required_approvals\x18\x04 \x01(\x05R\x11requiredApprovals\x12 \n" +
 	"\vdescription\x18\x06 \x01(\tR\vdescription\x128\n" +
 	"\x18required_human_approvals\x18\a \x01(\x05R\x16requiredHumanApprovals\x12\x1c\n" +
-	"\tapprovers\x18\b \x01(\tR\tapprovers\"C\n" +
+	"\tapprovers\x18\b \x01(\tR\tapproversJ\x04\b\x05\x10\x06R\x0frequired_checks\"C\n" +
 	"\x13ResolveSliceRequest\x12,\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x03ref\",\n" +
 	"\x0fGetSliceRequest\x12\x19\n" +

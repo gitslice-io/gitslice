@@ -106,8 +106,7 @@ export function makeSlicePagesApi() {
       version: "2",
       includedPaths: ["/nic"],
       visibility: "public",
-      requiredApprovals: 0,
-      requiredChecks: []
+      requiredApprovals: 0
     },
     definitionHash: "sha256:abc",
     ciDaemonId: ""

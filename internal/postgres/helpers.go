@@ -67,12 +67,12 @@ func tokenHash(token string) string {
 	return storage.TokenHash(token)
 }
 
-func definitionHash(sliceID string, version int64, included []string, visibility string, requiredApprovals int32, requiredChecks []string) string {
-	return storage.DefinitionHash(sliceID, version, included, visibility, requiredApprovals, 0, requiredChecks, "")
+func definitionHash(sliceID string, version int64, included []string, visibility string, requiredApprovals int32) string {
+	return storage.DefinitionHash(sliceID, version, included, visibility, requiredApprovals, 0, "")
 }
 
-func definitionHashWithApprovers(sliceID string, version int64, included []string, visibility string, requiredApprovals, requiredHumanApprovals int32, requiredChecks []string, approvers string) string {
-	return storage.DefinitionHash(sliceID, version, included, visibility, requiredApprovals, requiredHumanApprovals, requiredChecks, approvers)
+func definitionHashWithApprovers(sliceID string, version int64, included []string, visibility string, requiredApprovals, requiredHumanApprovals int32, approvers string) string {
+	return storage.DefinitionHash(sliceID, version, included, visibility, requiredApprovals, requiredHumanApprovals, approvers)
 }
 
 func encodeJSON(v any) ([]byte, error) {

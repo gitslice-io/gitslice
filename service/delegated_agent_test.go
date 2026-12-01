@@ -41,7 +41,7 @@ func TestCreateDelegatedAgentServiceAuthorization(t *testing.T) {
 	if _, err := mem.Auth.ChooseUsername(ctx, writerID, "writer"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "owner", Slice: "app"}, []string{"/owner/app"}, "private", 0, nil); err != nil {
+	if _, err := mem.Slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "owner", Slice: "app"}, []string{"/owner/app"}, "private", 0); err != nil {
 		t.Fatal(err)
 	}
 	sliceObj, err := mem.Slices.Resolve(ctx, &corev1.SliceRef{Account: "owner", Slice: "app"})
@@ -159,7 +159,7 @@ func TestConversationRolesAndControlEnforcement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pubSlice, err := mem.Slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "owner", Slice: "docs"}, []string{"/owner/docs"}, "public", 0, nil)
+	pubSlice, err := mem.Slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "owner", Slice: "docs"}, []string{"/owner/docs"}, "public", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

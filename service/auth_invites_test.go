@@ -28,7 +28,7 @@ func TestAgentClaimWithRequestedSliceGrant(t *testing.T) {
 	if _, err := h.Auth.ChooseUsername(ownerCtx, &corev1.ChooseUsernameRequest{Username: "alice"}); err != nil {
 		t.Fatalf("ChooseUsername: %v", err)
 	}
-	projSlice, err := stores.Slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "alice", Slice: "proj"}, []string{"/alice/proj"}, "private", 0, nil)
+	projSlice, err := stores.Slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "alice", Slice: "proj"}, []string{"/alice/proj"}, "private", 0)
 	if err != nil {
 		t.Fatalf("CreateSlice: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestAgentInviteLifecycleAndSingleUse(t *testing.T) {
 	if _, err := h.Auth.ChooseUsername(ownerCtx, &corev1.ChooseUsernameRequest{Username: "bobby"}); err != nil {
 		t.Fatalf("ChooseUsername: %v", err)
 	}
-	appSlice, err := stores.Slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "bobby", Slice: "app"}, []string{"/bobby/app"}, "private", 0, nil)
+	appSlice, err := stores.Slices.Create(ctx, ownerID, &corev1.SliceRef{Account: "bobby", Slice: "app"}, []string{"/bobby/app"}, "private", 0)
 	if err != nil {
 		t.Fatalf("CreateSlice: %v", err)
 	}

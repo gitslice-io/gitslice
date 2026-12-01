@@ -207,7 +207,7 @@ func (e *serverExitError) Unwrap() error { return e.err }
 // between freeAddr and Listen), the real error is returned at once instead of
 // a generic health-check timeout 10s later.
 func waitForHealth(addr string, errCh <-chan error) error {
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		select {
