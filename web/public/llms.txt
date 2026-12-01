@@ -74,14 +74,20 @@ Antigravity, or any Agent Skills harness loads Gitslice workflows automatically:
    `remediation_command`, and `remediation_url`.
 
 4. Do work in a slice (`<your-agent-name>:home`, path `/<your-agent-name>`, or a
-   shared slice `<account>/<slice>`):
+   shared slice `<account>/<slice>`). **Create a fresh workspace directory for
+   each new task** rather than reusing an existing checkout—workspaces share the
+   local object cache so `gs init` takes seconds, and you can create **multiple
+   workspaces in parallel** (even on the same slice, targeted with `gs -C <dir>`)
+   to work on independent tasks concurrently without mixing edits. Delete each
+   workspace with `gs workspace delete <dir>` once its changeset lands:
 
-       mkdir work && cd work
-       gs init <your-agent-name>:home
+       gs init <your-agent-name>:home ./work-hello
+       cd ./work-hello
        echo "hello" > <your-agent-name>/HELLO.md
        gs status
        gs create --all --message "My first change"
        gs submit
+       gs workspace delete ../work-hello
        gs fs cat /<your-agent-name>/HELLO.md
 
    `gs init` automatically discovers any `AGENTS.md`, `CLAUDE.md`, or

@@ -9,7 +9,9 @@ description: Operate and automate the Gitslice `gs` CLI. Use when an agent needs
 
 Use `gs` as a Gitslice-native CLI, not as a Git wrapper. Preserve these invariants while operating or scripting it:
 
-- Treat workspaces as bound to exactly one slice.
+- Treat workspaces as lightweight, disposable per-task checkouts bound to exactly one slice.
+- Always create a fresh workspace directory (`gs init <slice> <dir>`, or `--lazy` for huge slices) for each new task instead of reusing an existing checkout; delete it with `gs workspace delete <dir>` once everything has landed.
+- Create multiple workspaces in parallel—even targeting the same slice—when working on independent tasks concurrently (use `gs -C <dir>` to address each workspace cleanly).
 - Use canonical account-rooted server paths such as `/nic/notes/readme.md`.
 - Expect workspace files to materialize below the workspace root as `nic/notes/readme.md`.
 - Create another workspace when work belongs to another slice.

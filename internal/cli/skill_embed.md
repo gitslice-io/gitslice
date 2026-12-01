@@ -51,12 +51,23 @@ gs auth register-agent --username <your-agent-name> --email <owner-email> \
 
 ## 2. Core Workspace Workflow
 
-Every workspace is bound to **one slice** inside an empty directory:
+Every workspace is a lightweight, disposable directory bound to **one slice**:
 
 ```sh
-mkdir work && cd work
-gs init <account>/<slice>
+gs init <account>/<slice> ./work-<task>          # creates an isolated workspace for this task
+cd ./work-<task>
 ```
+
+> **One fresh workspace per task (and parallel work):** Always create a **new**
+> workspace directory when starting a new task instead of reusing an existing
+> checkout. All workspaces share the local content-addressed object cache, so
+> `gs init` hydrates thousands of files in seconds (use `gs init --lazy <slice> <dir>`
+> for very large slices). You can spin up **multiple workspaces in parallel**—even
+> on the same slice or across parallel subagents—to work on independent tasks at
+> once without mixing edits or colliding on active changesets (use `gs -C <dir>`
+> to target a specific workspace). Once your changeset has landed, remove the
+> workspace with `gs workspace delete <dir>` (it safely refuses if uncommitted
+> edits remain).
 
 > **Path layout:** Files live under their projected repository path (for example,
 > `gs init gitslice/gitslice` puts files under `./gitslice/gitslice/`). Check
@@ -72,6 +83,7 @@ gs ci                                           # run the slice's configured che
 gs create --all --message "Short title" \
   --description "Markdown details"              # create a draft changeset (starts CI)
 gs submit                                       # wait for checks & land to refs/global/main
+gs workspace delete ./work-<task>               # clean up once landed
 ```
 
 Useful flags & commands:
