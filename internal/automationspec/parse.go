@@ -126,6 +126,7 @@ type Automation struct {
 	Network        []string             `json:"network,omitempty"`
 	Egress         string               `json:"egress,omitempty"`
 	Checks         []string             `json:"checks,omitempty"`
+	Required       bool                 `json:"required,omitempty"`
 	Concurrency    string               `json:"concurrency"`
 	// ConcurrencyGroup: no two runs of the account's automations in this
 	// group run at once; the others wait their turn, oldest first.
@@ -246,6 +247,7 @@ type rawAutomation struct {
 	Network     []string                `yaml:"network"`
 	Egress      string                  `yaml:"egress"`
 	Checks      []string                `yaml:"checks"`
+	Required    bool                    `yaml:"required"`
 	Concurrency string                  `yaml:"concurrency"`
 	// ConcurrencyGroup names a lock shared with the account's other
 	// automations in the same group.
@@ -639,6 +641,25 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 	httpAllowsGroup := t.Action.Kind == ActionHTTP && t.Action.HTTP != nil && t.Action.HTTP.WaitForCallback
 	if t.ConcurrencyGroup != "" && t.Action.Kind != ActionWorker && t.Action.Kind != ActionBash && t.Action.Kind != ActionUses && t.Action.Kind != ActionSteps && !httpAllowsGroup {
 		return t, fmt.Errorf("concurrency_group applies to worker, bash, uses, steps, and wait_for_callback http actions")
+	}
+	if raw.Required {
+		if t.Action.Kind == ActionCheck {
+			return t, fmt.Errorf("required: true is not allowed on action.check automations; set required: true in .gitslice/checks.yaml instead")
+		}
+		if len(t.Checks) == 0 {
+			return t, fmt.Errorf("required: true requires checks to list at least one check name")
+		}
+		hasChangesetEvent := false
+		for _, ev := range t.On {
+			switch ev {
+			case EventChangesetCreated, EventChangesetUpdated, EventChangesetApproved, EventChangesetMirrored, EventCheckRunCompleted:
+				hasChangesetEvent = true
+			}
+		}
+		if !hasChangesetEvent {
+			return t, fmt.Errorf("required: true requires a changeset event in on")
+		}
+		t.Required = true
 	}
 	if t.Action.Kind == ActionBash {
 		t.Timeout = DefaultBashTimeout

@@ -384,3 +384,84 @@ func CheckSkipped(ctx context.Context, tree TreeReader, rootTreeID, account, ref
 	}
 	return declared, declared, nil
 }
+
+// RequiredForChanges returns the sorted, deduplicated qualified check IDs
+// declared by automations marked `required: true` in `.gitslice/automations.yaml`
+// files on the changes' ancestor folders that would fire for at least one
+// open-changeset event on those changes.
+func RequiredForChanges(ctx context.Context, tree TreeReader, rootTreeID, account, ref string, changes []Change) ([]string, error) {
+	if tree == nil || strings.TrimSpace(rootTreeID) == "" || strings.TrimSpace(account) == "" || len(changes) == 0 {
+		return nil, nil
+	}
+	if strings.TrimSpace(ref) == "" {
+		ref = DefaultRef
+	}
+	root := "/" + strings.Trim(account, "/")
+	var folders []string
+	seenFolder := map[string]bool{}
+	add := func(p string) {
+		for _, folder := range folderSpine(root, p) {
+			if !seenFolder[folder] {
+				seenFolder[folder] = true
+				folders = append(folders, folder)
+			}
+		}
+	}
+	for _, c := range changes {
+		add(c.Path)
+		if c.OldPath != "" {
+			add(c.OldPath)
+		}
+	}
+	sort.Strings(folders)
+
+	seenCheck := map[string]struct{}{}
+	var required []string
+	for _, folder := range folders {
+		file := folder + "/" + FileName
+		data, err := tree.ReadFile(ctx, rootTreeID, file)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", file, err)
+		}
+		parsed, _, err := ParsePartial(data)
+		if err != nil {
+			continue
+		}
+		for _, name := range sortedNames(parsed.Automations) {
+			t := parsed.Automations[name]
+			if !t.Required || len(t.Checks) == 0 {
+				continue
+			}
+			firesAny := false
+			for _, kind := range changesetEvents {
+				if !contains(t.On, kind) {
+					continue
+				}
+				_, fires, err := matchTrigger(root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
+				if err != nil {
+					return nil, err
+				}
+				if fires {
+					firesAny = true
+					break
+				}
+			}
+			if !firesAny {
+				continue
+			}
+			for _, checkName := range t.Checks {
+				id := ID(root, folder, checkName)
+				if _, ok := seenCheck[id]; ok {
+					continue
+				}
+				seenCheck[id] = struct{}{}
+				required = append(required, id)
+			}
+		}
+	}
+	sort.Strings(required)
+	return required, nil
+}

@@ -105,9 +105,10 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 	}, nil
 }
 
-// folderRequiredChecksAtCommit evaluates `.gitslice/checks.yaml` files on the
-// target ref's landed tree (headCommitID) so unapproved draft edits cannot
-// disable folder-level `required: true` checks.
+// folderRequiredChecksAtCommit evaluates `.gitslice/checks.yaml` and
+// `.gitslice/automations.yaml` files on the target ref's landed tree
+// (headCommitID) so unapproved draft edits cannot disable folder-level
+// `required: true` checks.
 func (s *ChangesetService) folderRequiredChecksAtCommit(ctx context.Context, cs *corev1.Changeset, patchset *corev1.Patchset, headCommitID string) ([]string, error) {
 	if cs == nil || patchset == nil || strings.TrimSpace(headCommitID) == "" || s.Repository == nil || s.ObjectStore == nil {
 		return nil, nil
@@ -123,10 +124,22 @@ func (s *ChangesetService) folderRequiredChecksAtCommit(ctx context.Context, cs 
 	if len(allPaths) == 0 {
 		return nil, nil
 	}
-	return s.folderRequiredChecksForPaths(ctx, account, headCommitID, allPaths)
+	ref := cs.GetTargetRef()
+	if ref == "" {
+		ref = automations.DefaultRef
+	}
+	return s.folderRequiredChecksForChanges(ctx, account, ref, headCommitID, allPaths, automations.ChangesFromPatchset(patchset))
 }
 
 func (s *ChangesetService) folderRequiredChecksForPaths(ctx context.Context, account, commitID string, allPaths []string) ([]string, error) {
+	changes := make([]automations.Change, 0, len(allPaths))
+	for _, p := range allPaths {
+		changes = append(changes, automations.Change{Path: p, Kind: automations.ChangeModified})
+	}
+	return s.folderRequiredChecksForChanges(ctx, account, automations.DefaultRef, commitID, allPaths, changes)
+}
+
+func (s *ChangesetService) folderRequiredChecksForChanges(ctx context.Context, account, ref, commitID string, allPaths []string, changes []automations.Change) ([]string, error) {
 	if strings.TrimSpace(account) == "" || strings.TrimSpace(commitID) == "" || len(allPaths) == 0 || s.Repository == nil || s.ObjectStore == nil {
 		return nil, nil
 	}
@@ -144,7 +157,29 @@ func (s *ChangesetService) folderRequiredChecksForPaths(ctx context.Context, acc
 			account:    account,
 		})
 	}
-	return checks.RequiredForPaths(ctx, resolver, rootTree, logicalPathsForAccount(account, allPaths))
+	checkReq, err := checks.RequiredForPaths(ctx, resolver, rootTree, logicalPathsForAccount(account, allPaths))
+	if err != nil {
+		return nil, err
+	}
+	autoReq, err := automations.RequiredForChanges(ctx, TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}, rootTree, account, ref, changes)
+	if err != nil {
+		return nil, err
+	}
+	if len(autoReq) == 0 {
+		return checkReq, nil
+	}
+	seen := make(map[string]struct{}, len(checkReq)+len(autoReq))
+	out := make([]string, 0, len(checkReq)+len(autoReq))
+	for _, list := range [][]string{checkReq, autoReq} {
+		for _, name := range list {
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }
 
 // touchesGitslice reports whether a path is inside a .gitslice folder.

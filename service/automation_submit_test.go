@@ -247,3 +247,61 @@ func TestFolderRequiredChecksGateSubmitAndResistSpoofing(t *testing.T) {
 		t.Fatalf("submit after folder required check passed: %v", err)
 	}
 }
+
+func TestAutomationRequiredChecksGateSubmit(t *testing.T) {
+	mem, h := newSliceMemberHandlers(t)
+	mem.AddAccountRole("user_bob", "acme", "writer")
+	alice, bob := subjectCtx("user_alice"), subjectCtx("user_bob")
+
+	ref, err := h.Repository.GetRef(alice, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgCS, _ := createStandaloneChangesetWithPatchset(t, alice, h, ref.CommitId, "add required automation check",
+		"/acme/payment/.gitslice/automations.yaml",
+		"version: 1\nautomations:\n  gh-ci:\n    on: [changeset.mirrored]\n    paths: [\"src/**\"]\n    checks: [github-ci]\n    required: true\n    action:\n      worker: ci.js\n")
+	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: cfgCS.Id}); err != nil {
+		t.Fatalf("land automations.yaml: %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(context.Background(), 16); err != nil {
+		t.Fatalf("publish automations.yaml: %v", err)
+	}
+
+	// Non-matching path skips payment/github-ci.
+	ref, _ = h.Repository.GetRef(bob, &corev1.GetRefRequest{})
+	docCS, _ := createStandaloneChangesetWithPatchset(t, bob, h, ref.CommitId, "docs", "/acme/payment/README.md", "hello\n")
+	if _, err := h.Changeset.SubmitChangeset(bob, &corev1.SubmitChangesetRequest{ChangesetId: docCS.Id}); err != nil {
+		t.Fatalf("non-matching path should submit without payment/github-ci: %v", err)
+	}
+
+	// Matching path is blocked until payment/github-ci passes.
+	ref, _ = h.Repository.GetRef(bob, &corev1.GetRefRequest{})
+	codeCS, codePS := createStandaloneChangesetWithPatchset(t, bob, h, ref.CommitId, "code", "/acme/payment/src/pay.go", "package pay\n")
+	_, err = h.Changeset.SubmitChangeset(bob, &corev1.SubmitChangesetRequest{
+		ChangesetId:               codeCS.Id,
+		ExpectedCurrentPatchsetId: codePS.Id,
+	})
+	wantCode(t, err, codes.FailedPrecondition, "automation required check missing")
+	if !strings.Contains(err.Error(), `required check "payment/github-ci" has no result`) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Manual author report is refused because the check is owned by an automation.
+	_, err = h.Changeset.ReportCheckResult(bob, &corev1.ReportCheckResultRequest{
+		ChangesetId: codeCS.Id,
+		CheckName:   "payment/github-ci",
+		Status:      "pass",
+	})
+	wantCode(t, err, codes.PermissionDenied, "manual report for automation-gated check")
+
+	// Once the automation reports payment/github-ci passing, submit succeeds.
+	if _, err := mem.Changesets.ReportCheckResult(context.Background(), codeCS.Id, "automation:gh-ci", "payment/github-ci", "pass"); err != nil {
+		t.Fatalf("storage ReportCheckResult: %v", err)
+	}
+	if _, err := h.Changeset.SubmitChangeset(bob, &corev1.SubmitChangesetRequest{
+		ChangesetId:               codeCS.Id,
+		ExpectedCurrentPatchsetId: codePS.Id,
+	}); err != nil {
+		t.Fatalf("submit after automation required check passed: %v", err)
+	}
+}
