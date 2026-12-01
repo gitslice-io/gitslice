@@ -144,22 +144,35 @@ func (r Runner) runSliceMirrorRemove(ctx context.Context, opts commandOptions, s
 }
 
 type sliceMirrorOutput struct {
-	Slice                  string `json:"slice"`
-	URL                    string `json:"url"`
-	Branch                 string `json:"branch"`
-	Username               string `json:"username,omitempty"`
-	TokenSecret            string `json:"token_secret,omitempty"`
-	MirrorChangesets       bool   `json:"mirror_changesets"`
-	ChangesetRefPrefix     string `json:"changeset_ref_prefix,omitempty"`
-	Root                   string `json:"root,omitempty"`
-	Pending                bool   `json:"pending"`
-	LastAttemptAt          string `json:"last_attempt_at,omitempty"`
-	LastPushedAt           string `json:"last_pushed_at,omitempty"`
-	LastPushedCommit       string `json:"last_pushed_commit,omitempty"`
-	LastPushedNativeCommit string `json:"last_pushed_native_commit,omitempty"`
-	LastError              string `json:"last_error,omitempty"`
-	NextAttemptAt          string `json:"next_attempt_at,omitempty"`
-	Failures               int32  `json:"failures,omitempty"`
+	Slice                  string                       `json:"slice"`
+	URL                    string                       `json:"url"`
+	Branch                 string                       `json:"branch"`
+	Username               string                       `json:"username,omitempty"`
+	TokenSecret            string                       `json:"token_secret,omitempty"`
+	MirrorChangesets       bool                         `json:"mirror_changesets"`
+	ChangesetRefPrefix     string                       `json:"changeset_ref_prefix,omitempty"`
+	Root                   string                       `json:"root,omitempty"`
+	Pending                bool                         `json:"pending"`
+	LastAttemptAt          string                       `json:"last_attempt_at,omitempty"`
+	LastPushedAt           string                       `json:"last_pushed_at,omitempty"`
+	LastPushedCommit       string                       `json:"last_pushed_commit,omitempty"`
+	LastPushedNativeCommit string                       `json:"last_pushed_native_commit,omitempty"`
+	LastError              string                       `json:"last_error,omitempty"`
+	NextAttemptAt          string                       `json:"next_attempt_at,omitempty"`
+	Failures               int32                        `json:"failures,omitempty"`
+	ChangesetMirrors       []sliceMirrorChangesetOutput `json:"changeset_mirrors,omitempty"`
+}
+
+type sliceMirrorChangesetOutput struct {
+	ChangesetID   string `json:"changeset_id"`
+	Action        string `json:"action,omitempty"`
+	Ref           string `json:"ref,omitempty"`
+	Pending       bool   `json:"pending"`
+	LastGitSHA    string `json:"last_git_sha,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+	Failures      int32  `json:"failures,omitempty"`
+	NextAttemptAt string `json:"next_attempt_at,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
 }
 
 func (r Runner) writeSliceMirror(opts commandOptions, m *corev1.SliceGitMirror, note string) error {
@@ -170,6 +183,22 @@ func (r Runner) writeSliceMirror(opts commandOptions, m *corev1.SliceGitMirror, 
 		LastAttemptAt: m.GetLastAttemptAt(), LastPushedAt: m.GetLastPushedAt(), LastPushedCommit: m.GetLastPushedCommit(),
 		LastPushedNativeCommit: m.GetLastPushedNativeCommit(), LastError: m.GetLastError(), NextAttemptAt: m.GetNextAttemptAt(),
 		Failures: m.GetFailures(),
+	}
+	for _, task := range m.GetChangesetMirrors() {
+		if task == nil {
+			continue
+		}
+		out.ChangesetMirrors = append(out.ChangesetMirrors, sliceMirrorChangesetOutput{
+			ChangesetID:   task.GetChangesetId(),
+			Action:        task.GetAction(),
+			Ref:           task.GetRef(),
+			Pending:       task.GetPending(),
+			LastGitSHA:    task.GetLastGitSha(),
+			LastError:     task.GetLastError(),
+			Failures:      task.GetFailures(),
+			NextAttemptAt: task.GetNextAttemptAt(),
+			UpdatedAt:     task.GetUpdatedAt(),
+		})
 	}
 	if opts.JSONOutput() {
 		return r.writeJSONOutput(opts, out)
@@ -219,6 +248,25 @@ func writeSliceMirrorText(w io.Writer, m sliceMirrorOutput) {
 	}
 	if m.LastError != "" {
 		fmt.Fprintf(w, "error:   %s\n", m.LastError)
+	}
+	if len(m.ChangesetMirrors) > 0 {
+		fmt.Fprintln(w, "drafts (recent):")
+		for _, task := range m.ChangesetMirrors {
+			state := "mirrored"
+			switch {
+			case task.LastError != "":
+				state = fmt.Sprintf("failing (%d): %s", task.Failures, task.LastError)
+			case task.Pending:
+				state = task.Action + " pending"
+			case task.Action == "delete":
+				state = "deleted"
+			}
+			sha := ""
+			if task.LastGitSHA != "" {
+				sha = " " + shortMirrorCommit(task.LastGitSHA)
+			}
+			fmt.Fprintf(w, "  %s  %s%s  (%s)\n", task.ChangesetID, task.Ref, sha, state)
+		}
 	}
 }
 

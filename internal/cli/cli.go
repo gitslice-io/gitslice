@@ -166,6 +166,7 @@ func (r Runner) rootCommand() *cobra.Command {
 		r.shellCommand(opts),
 		r.browseCommand(opts),
 		r.importCommand(opts),
+		r.migrateCommand(opts),
 	)
 	addGroup(groupWorkspace, r.workspaceCommands(opts)...)
 	addGroup(groupWorkspace, r.mountCommands(opts)...)
