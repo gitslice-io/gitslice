@@ -128,6 +128,69 @@ func TestUploadBlobStreamAssociatesAuthorizedSlice(t *testing.T) {
 	}
 }
 
+func TestUploadBlobStreamPromotesViaServerSideCopy(t *testing.T) {
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
+	mem.PutSlice(sliceRef, []string{"/acme/payment"}, "private")
+	objects := &copyingRecordingObjectStore{recordingObjectStore: newRecordingObjectStore()}
+	blob := &BlobService{Auth: mem.Auth, Blobs: mem.Blobs, Slices: mem.Slices, ObjectStore: objects}
+
+	data := bytes.Repeat([]byte("server-side-copy-payload\n"), 256)
+	stream := &uploadBlobStreamServerForTest{
+		ctx: authctx.WithSubjectID(context.Background(), "user_alice"),
+		chunks: []*corev1.UploadBlobChunk{
+			{Payload: &corev1.UploadBlobChunk_Init{Init: &corev1.UploadBlobInit{
+				Slice:       sliceRef,
+				ContentHash: objectid.RawContentHash(data),
+				Size:        int64Ptr(int64(len(data))),
+			}}},
+			{Payload: &corev1.UploadBlobChunk_Data{Data: data}},
+		},
+	}
+	if err := blob.UploadBlobStream(stream); err != nil {
+		t.Fatalf("UploadBlobStream() error = %v", err)
+	}
+	if objects.copyCalls != 1 {
+		t.Fatalf("copyCalls = %d, want 1", objects.copyCalls)
+	}
+	if objects.getCalls != 0 {
+		t.Fatalf("getCalls = %d, want 0 (promotion should not re-download staged blob)", objects.getCalls)
+	}
+	if objects.hasKeyPrefix("staging/") {
+		t.Fatalf("staging object was not deleted after promotion: %#v", objects.keys())
+	}
+	finalKey := objectstore.BlobKey(objectid.RawContentHash(data))
+	if !objects.hasKey(finalKey) {
+		t.Fatalf("final blob %q missing after promotion", finalKey)
+	}
+}
+
+type copyingRecordingObjectStore struct {
+	*recordingObjectStore
+	copyCalls int
+	getCalls  int
+}
+
+func (s *copyingRecordingObjectStore) Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	s.mu.Lock()
+	s.getCalls++
+	s.mu.Unlock()
+	return s.recordingObjectStore.Get(ctx, key, offset, length)
+}
+
+func (s *copyingRecordingObjectStore) Copy(_ context.Context, dstKey, srcKey string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.objects[srcKey]
+	if !ok {
+		return storage.ErrNotFound
+	}
+	s.objects[dstKey] = append([]byte(nil), data...)
+	s.copyCalls++
+	return nil
+}
+
 type nopWriteCloser struct {
 	io.Writer
 }

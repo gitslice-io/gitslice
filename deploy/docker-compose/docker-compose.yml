@@ -37,8 +37,8 @@ services:
     command:
       - |
         set -eu
-        mkdir -p "/data/${S3_BUCKET:-gitslice}"
-        exec versitygw --port :9000 posix --nometa /data
+        mkdir -p "/data/buckets/${S3_BUCKET:-gitslice}" /data/meta
+        exec versitygw --port :9000 posix --sidecar /data/meta /data/buckets
     environment:
       ROOT_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-gitslice}
       ROOT_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-gitslice-s3-secret}

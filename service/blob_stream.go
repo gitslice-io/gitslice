@@ -272,6 +272,11 @@ func (w *hashVerifyingWriteCloser) Size() int64 {
 }
 
 func copyObject(ctx context.Context, store ObjectStore, fromKey, toKey string) error {
+	if copier, ok := store.(interface {
+		Copy(ctx context.Context, dstKey, srcKey string) error
+	}); ok {
+		return copier.Copy(ctx, toKey, fromKey)
+	}
 	rc, err := store.Get(ctx, fromKey, 0, 0)
 	if err != nil {
 		return err

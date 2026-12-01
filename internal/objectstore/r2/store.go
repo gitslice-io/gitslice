@@ -12,8 +12,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -26,23 +28,37 @@ import (
 	"gitslice.io/gitslice/internal/storage"
 )
 
+const (
+	// S3/R2 require every multipart part except the last to be at least 5 MiB.
+	// 8 MiB parts x 10,000 max parts support single objects up to ~80 GiB while
+	// bounding peak heap memory per active upload to ~(concurrency+1) * 8 MiB.
+	defaultMultipartPartBytes   int64 = 8 << 20
+	defaultMultipartConcurrency       = 4
+	maxMultipartParts                 = 10000
+	abortMultipartTimeout             = 15 * time.Second
+)
+
 // Config configures an S3-compatible object store (AWS S3, Cloudflare R2,
 // MinIO, Ceph, or GCS S3-interop).
 type Config struct {
-	Endpoint        string // optional custom S3 endpoint (e.g. R2, MinIO, Ceph); empty uses standard AWS S3
-	Region          string // e.g. "us-east-1" or "auto"
-	Bucket          string
-	Prefix          string // optional key prefix, joined with "/" (no leading/trailing slash needed)
-	AccessKeyID     string // optional; omit with SecretAccessKey to use AWS default credential chain (IRSA / IAM role)
-	SecretAccessKey string
-	SessionToken    string
-	UsePathStyle    bool
+	Endpoint             string // optional custom S3 endpoint (e.g. R2, MinIO, Ceph); empty uses standard AWS S3
+	Region               string // e.g. "us-east-1" or "auto"
+	Bucket               string
+	Prefix               string // optional key prefix, joined with "/" (no leading/trailing slash needed)
+	AccessKeyID          string // optional; omit with SecretAccessKey to use AWS default credential chain (IRSA / IAM role)
+	SecretAccessKey      string
+	SessionToken         string
+	UsePathStyle         bool
+	MultipartPartBytes   int64 // optional override (defaults to 8 MiB)
+	MultipartConcurrency int   // optional override (defaults to 4)
 }
 
 type Store struct {
-	client *s3.Client
-	bucket string
-	prefix string
+	client               *s3.Client
+	bucket               string
+	prefix               string
+	multipartPartBytes   int64
+	multipartConcurrency int
 }
 
 func firstEnv(keys ...string) string {
@@ -141,10 +157,21 @@ func New(cfg Config) (*Store, error) {
 		o.UsePathStyle = cfg.UsePathStyle
 	})
 
+	partBytes := cfg.MultipartPartBytes
+	if partBytes <= 0 {
+		partBytes = defaultMultipartPartBytes
+	}
+	concurrency := cfg.MultipartConcurrency
+	if concurrency <= 0 {
+		concurrency = defaultMultipartConcurrency
+	}
+
 	return &Store{
-		client: client,
-		bucket: cfg.Bucket,
-		prefix: cfg.Prefix,
+		client:               client,
+		bucket:               cfg.Bucket,
+		prefix:               cfg.Prefix,
+		multipartPartBytes:   partBytes,
+		multipartConcurrency: concurrency,
 	}, nil
 }
 
@@ -156,32 +183,246 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	// R2 requires an explicit Content-Length on PutObject and rejects chunked
-	// uploads with HTTP 411 (MissingContentLength). When the caller provides an
-	// io.ReadSeeker (such as a staged *os.File or *bytes.Reader), determine its
-	// byte length via Seek and stream it directly without a duplicate heap copy.
+	partSize := s.multipartPartBytes
+	if partSize <= 0 {
+		partSize = defaultMultipartPartBytes
+	}
+
+	// R2/S3 require an explicit Content-Length on PutObject and reject chunked
+	// uploads with HTTP 411 (MissingContentLength). Small seekable readers
+	// upload in a single PutObject; large seekable readers stream via parallel
+	// S3 multipart parts without buffering the entire object in heap memory.
 	if rs, ok := r.(io.ReadSeeker); ok {
 		if size, ok := seekableRemainingSize(rs); ok {
-			_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
-				Bucket:        aws.String(s.bucket),
-				Key:           aws.String(objectKey),
-				Body:          rs,
-				ContentLength: aws.Int64(size),
-			})
-			return err
+			if size <= partSize {
+				_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+					Bucket:        aws.String(s.bucket),
+					Key:           aws.String(objectKey),
+					Body:          rs,
+					ContentLength: aws.Int64(size),
+				})
+				return err
+			}
+			return s.putMultipart(ctx, objectKey, nil, rs)
 		}
 	}
-	buf, err := io.ReadAll(r)
+
+	// For non-seekable streams (such as io.PipeReader from UploadBlobStream or
+	// io.MultiReader from cache.Store), read at most partSize+1 bytes to decide
+	// between a single PutObject (no extra round-trips for small objects) and a
+	// bounded-memory streaming multipart upload.
+	first, err := io.ReadAll(io.LimitReader(r, partSize+1))
 	if err != nil {
 		return err
 	}
-	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:        aws.String(s.bucket),
-		Key:           aws.String(objectKey),
-		Body:          bytes.NewReader(buf),
-		ContentLength: aws.Int64(int64(len(buf))),
+	if int64(len(first)) <= partSize {
+		_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:        aws.String(s.bucket),
+			Key:           aws.String(objectKey),
+			Body:          bytes.NewReader(first),
+			ContentLength: aws.Int64(int64(len(first))),
+		})
+		return err
+	}
+	overflow := append([]byte(nil), first[partSize:]...)
+	return s.putMultipart(ctx, objectKey, first[:partSize], io.MultiReader(bytes.NewReader(overflow), r))
+}
+
+type multipartTask struct {
+	partNum int32
+	data    []byte
+	buf     []byte
+	pooled  bool
+}
+
+func (s *Store) putMultipart(ctx context.Context, objectKey string, firstPart []byte, r io.Reader) error {
+	partSize := s.multipartPartBytes
+	if partSize <= 0 {
+		partSize = defaultMultipartPartBytes
+	}
+	concurrency := s.multipartConcurrency
+	if concurrency <= 0 {
+		concurrency = defaultMultipartConcurrency
+	}
+
+	createOut, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(objectKey),
 	})
-	return err
+	if err != nil {
+		return fmt.Errorf("create multipart upload: %w", err)
+	}
+	uploadID := aws.ToString(createOut.UploadId)
+	if uploadID == "" {
+		return fmt.Errorf("create multipart upload: empty upload id")
+	}
+
+	uploadCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		errOnce   sync.Once
+		firstErr  error
+		partsMu   sync.Mutex
+		completed []types.CompletedPart
+	)
+	setErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errOnce.Do(func() {
+			firstErr = e
+			cancel()
+		})
+	}
+
+	// Recycle a bounded number of partSize buffers so uploading a large object
+	// allocates at most (concurrency+1) * partSize bytes regardless of file size.
+	bufPool := make(chan []byte, concurrency+1)
+	tasks := make(chan multipartTask)
+
+	var wg sync.WaitGroup
+	for i := 0; i < concurrency; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for task := range tasks {
+				out, uploadErr := s.client.UploadPart(uploadCtx, &s3.UploadPartInput{
+					Bucket:        aws.String(s.bucket),
+					Key:           aws.String(objectKey),
+					UploadId:      aws.String(uploadID),
+					PartNumber:    aws.Int32(task.partNum),
+					Body:          bytes.NewReader(task.data),
+					ContentLength: aws.Int64(int64(len(task.data))),
+				})
+				if task.pooled {
+					bufPool <- task.buf
+				}
+				if uploadErr != nil {
+					setErr(fmt.Errorf("upload part %d: %w", task.partNum, uploadErr))
+					continue
+				}
+				if aws.ToString(out.ETag) == "" {
+					setErr(fmt.Errorf("upload part %d: empty etag", task.partNum))
+					continue
+				}
+				partsMu.Lock()
+				completed = append(completed, types.CompletedPart{
+					PartNumber: aws.Int32(task.partNum),
+					ETag:       out.ETag,
+				})
+				partsMu.Unlock()
+			}
+		}()
+	}
+
+	dispatch := func(task multipartTask) bool {
+		select {
+		case tasks <- task:
+			return true
+		case <-uploadCtx.Done():
+			if task.pooled {
+				bufPool <- task.buf
+			}
+			return false
+		}
+	}
+
+	allocated := 0
+	acquireBuf := func() ([]byte, bool) {
+		select {
+		case b := <-bufPool:
+			return b, true
+		default:
+			if allocated < concurrency+1 {
+				allocated++
+				return make([]byte, partSize), true
+			}
+		}
+		select {
+		case b := <-bufPool:
+			return b, true
+		case <-uploadCtx.Done():
+			return nil, false
+		}
+	}
+
+	var partNum int32
+	if len(firstPart) > 0 {
+		partNum = 1
+		dispatch(multipartTask{partNum: partNum, data: firstPart, pooled: false})
+	}
+
+	for uploadCtx.Err() == nil {
+		buf, ok := acquireBuf()
+		if !ok {
+			break
+		}
+		n, readErr := io.ReadFull(r, buf)
+		if n > 0 {
+			partNum++
+			if partNum > maxMultipartParts {
+				bufPool <- buf
+				setErr(fmt.Errorf("object exceeds s3 multipart limit of %d parts", maxMultipartParts))
+				break
+			}
+			if !dispatch(multipartTask{partNum: partNum, data: buf[:n], buf: buf, pooled: true}) {
+				break
+			}
+		} else {
+			bufPool <- buf
+		}
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			break
+		}
+		if readErr != nil {
+			setErr(readErr)
+			break
+		}
+	}
+
+	close(tasks)
+	wg.Wait()
+
+	if firstErr != nil {
+		s.abortMultipart(ctx, objectKey, uploadID)
+		return firstErr
+	}
+	if ctx.Err() != nil {
+		s.abortMultipart(ctx, objectKey, uploadID)
+		return ctx.Err()
+	}
+	if len(completed) == 0 {
+		s.abortMultipart(ctx, objectKey, uploadID)
+		return fmt.Errorf("multipart upload produced no parts")
+	}
+
+	sort.Slice(completed, func(i, j int) bool {
+		return aws.ToInt32(completed[i].PartNumber) < aws.ToInt32(completed[j].PartNumber)
+	})
+
+	if _, err := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(objectKey),
+		UploadId: aws.String(uploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{
+			Parts: completed,
+		},
+	}); err != nil {
+		s.abortMultipart(ctx, objectKey, uploadID)
+		return fmt.Errorf("complete multipart upload: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) abortMultipart(ctx context.Context, objectKey, uploadID string) {
+	abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abortMultipartTimeout)
+	defer cancel()
+	_, _ = s.client.AbortMultipartUpload(abortCtx, &s3.AbortMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(objectKey),
+		UploadId: aws.String(uploadID),
+	})
 }
 
 // Copy performs a server-side S3 CopyObject within the bucket so staged objects
