@@ -35,9 +35,6 @@ func (r Runner) syncStackPreSnapshot(
 	}
 	snapshotStack := proto.Clone(activeStack).(*corev1.ChangesetStack)
 	snapshotStack.BaseCommitId = ""
-	if landed {
-		return r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, base, snapshotStack, currentChangesetID)
-	}
 
 	entriesByID := map[string]*corev1.ChangesetStackEntry{}
 	for _, entry := range snapshotStack.Entries {
@@ -100,23 +97,28 @@ func (r Runner) syncStackPreSnapshot(
 	}
 	var chain []step
 	seen := map[string]bool{}
+	var wantPatchsetID string
 	for cur != nil && !seen[cur.ChangesetId] {
 		seen[cur.ChangesetId] = true
 		cs, err := ensureChangeset(cur)
 		if err != nil {
 			return BaseSnapshot{}, err
 		}
-		ps := currentPatchset(cs)
+		ps := selectSyncPreSnapshotPatchset(cs, wantPatchsetID, base.CommitID)
 		chain = append(chain, step{cs: cs, patchset: ps})
+		wantPatchsetID = ""
+		if ps != nil && ps.BaseKind == "patchset" && ps.BasePatchsetId != "" {
+			wantPatchsetID = ps.BasePatchsetId
+		}
 		if cur.ParentChangesetId != "" {
 			cur = entriesByID[cur.ParentChangesetId]
 			continue
 		}
-		if ps != nil && ps.BaseKind == "patchset" && ps.BasePatchsetId != "" {
+		if wantPatchsetID != "" {
 			if err := populatePatchsetIndex(); err != nil {
 				return BaseSnapshot{}, err
 			}
-			if owner := patchsetOwner[ps.BasePatchsetId]; owner != nil && !seen[owner.ChangesetId] {
+			if owner := patchsetOwner[wantPatchsetID]; owner != nil && !seen[owner.ChangesetId] {
 				cur = owner
 				continue
 			}
@@ -144,6 +146,36 @@ func (r Runner) syncStackPreSnapshot(
 		}
 	}
 	return out, nil
+}
+
+// selectSyncPreSnapshotPatchset chooses the patchset of cs that corresponds to
+// what is currently materialized in the workspace before gs sync updates disk.
+// When a stack was restacked on the server onto a newer base commit than the
+// workspace's local base snapshot (for example via `gs restack` after submitting
+// the bottom layer), the current patchset already contains 3-way merges from the
+// newer base commit; selecting the patchset anchored at baseCommitID (or the
+// explicit parent patchset ID from the child's BasePatchsetId chain) avoids
+// falsely flagging those server-merged paths as uncommitted local changes.
+func selectSyncPreSnapshotPatchset(cs *corev1.Changeset, wantPatchsetID, baseCommitID string) *corev1.Patchset {
+	if cs == nil {
+		return nil
+	}
+	if wantPatchsetID != "" {
+		for _, ps := range cs.GetPatchsets() {
+			if ps != nil && ps.GetId() == wantPatchsetID {
+				return ps
+			}
+		}
+	}
+	if baseCommitID != "" {
+		patchsets := cs.GetPatchsets()
+		for i := len(patchsets) - 1; i >= 0; i-- {
+			if ps := patchsets[i]; ps != nil && ps.GetBaseCommitId() == baseCommitID {
+				return ps
+			}
+		}
+	}
+	return currentPatchset(cs)
 }
 
 // nextOpenStackChangesetForSync checks whether an open stack has closed
