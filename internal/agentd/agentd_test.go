@@ -2,7 +2,6 @@ package agentd
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -17,68 +16,6 @@ import (
 	"golang.org/x/net/websocket"
 	"google.golang.org/grpc"
 )
-
-func TestCodexTurnCategorizesAndFinishes(t *testing.T) {
-	var events []RuntimeEvent
-	turn := NewCodexTurn(func(ev RuntimeEvent) {
-		events = append(events, ev)
-	})
-	turn.HandleNotification("item/agentMessage/delta", json.RawMessage(`{"itemId":"m1","delta":"Hel"}`))
-	turn.HandleNotification("item/completed", json.RawMessage(`{"item":{"id":"m1","type":"agentMessage","text":"Hello world"}}`))
-	turn.HandleNotification("item/completed", json.RawMessage(`{"item":{"id":"t1","type":"commandExecution","command":"go test ./..."}}`))
-	turn.HandleNotification("turn/completed", json.RawMessage(`{}`))
-
-	select {
-	case err := <-turn.Done:
-		if err != nil {
-			t.Fatalf("turn.Done error = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for turn completion")
-	}
-	if len(events) != 3 {
-		t.Fatalf("events len = %d, want 3: %+v", len(events), events)
-	}
-	if !events[0].Ephemeral || events[0].Type != "message_delta" || events[0].Text != "Hel" {
-		t.Fatalf("delta event = %+v", events[0])
-	}
-	if events[1].Type != "message" || events[1].Text != "Hello world" {
-		t.Fatalf("message event = %+v", events[1])
-	}
-	if events[2].Role != "tool" || events[2].Type != "tool_call" || events[2].Text != "go test ./..." {
-		t.Fatalf("tool event = %+v", events[2])
-	}
-}
-
-func TestWorkspaceInstructionsAndMarkdownLinks(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".gs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".gs", "slice.json"), []byte(`{"included_paths":["/acme/app"]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	paths := ConversationIncludedPaths(dir)
-	if len(paths) != 1 || paths[0] != "/acme/app" {
-		t.Fatalf("ConversationIncludedPaths = %v", paths)
-	}
-	inst := WorkspaceInstructions(paths)
-	if !strings.Contains(inst, "/acme/app/") || !strings.Contains(inst, "gsfile:") {
-		t.Fatalf("unexpected instructions: %s", inst)
-	}
-
-	target := filepath.ToSlash(filepath.Join(dir, "acme", "app", "main.go"))
-	ev := &corev1.AgentEvent{
-		Role: "agent",
-		Type: "message",
-		Text: "Updated [main.go](" + target + "#L12) and [ext](https://example.com).",
-	}
-	NormalizeWorkspaceEventLinks(ev, dir)
-	want := "Updated [main.go](gsfile:acme/app/main.go#L12) and [ext](https://example.com)."
-	if ev.Text != want {
-		t.Fatalf("NormalizeWorkspaceEventLinks = %q, want %q", ev.Text, want)
-	}
-}
 
 func TestDoorbellListenerWakeAndOrigin(t *testing.T) {
 	srv := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
@@ -183,15 +120,7 @@ func TestDoctorAndServiceRendering(t *testing.T) {
 	}
 }
 
-func TestRenderTranscriptAndSanitizeEnv(t *testing.T) {
-	tr := RenderTranscript([]*corev1.ConversationEvent{
-		{Role: "user", Type: "message", Text: "fix bug"},
-		{Role: "agent", Type: "message_delta", Text: "fix"},
-		{Role: "agent", Type: "message", Text: "fixed"},
-	})
-	if !strings.Contains(tr, "[User] fix bug") || !strings.Contains(tr, "[Assistant] fixed") || strings.Contains(tr, "[Assistant] fix\n") {
-		t.Fatalf("unexpected transcript:\n%s", tr)
-	}
+func TestSanitizeEnv(t *testing.T) {
 	env := SanitizedRuntimeEnv([]string{"PATH=/bin", "GS_TOKEN=secret", "DATABASE_URL=postgres://x"})
 	if len(env) != 1 || env[0] != "PATH=/bin" {
 		t.Fatalf("SanitizedRuntimeEnv = %v", env)

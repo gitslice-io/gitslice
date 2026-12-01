@@ -16,7 +16,6 @@ import (
 // procedure in gitslice.core.v1 so HTTP unary read/write deadlines skip them.
 var streamingProcedures = map[string]bool{
 	"/gitslice.core.v1.AgentService/Connect":                        true,
-	"/gitslice.core.v1.AgentService/StreamConversation":             true,
 	"/gitslice.core.v1.BlobService/ReadBlobStream":                  true,
 	"/gitslice.core.v1.BlobService/UploadBlobStream":                true,
 	"/gitslice.core.v1.CheckService/StreamCheckRun":                 true,
@@ -67,34 +66,6 @@ func (a connectAgentServiceAdapter) ExposeDaemon(ctx context.Context, req *conne
 
 func (a connectAgentServiceAdapter) UnexposeDaemon(ctx context.Context, req *connect.Request[corev1.UnexposeDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
 	return connectResponse(a.svc.UnexposeDaemon(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) CreateConversation(ctx context.Context, req *connect.Request[corev1.CreateConversationRequest]) (*connect.Response[corev1.Conversation], error) {
-	return connectResponse(a.svc.CreateConversation(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) ListConversations(ctx context.Context, req *connect.Request[corev1.ListConversationsRequest]) (*connect.Response[corev1.ListConversationsResponse], error) {
-	return connectResponse(a.svc.ListConversations(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) GetConversation(ctx context.Context, req *connect.Request[corev1.GetConversationRequest]) (*connect.Response[corev1.Conversation], error) {
-	return connectResponse(a.svc.GetConversation(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) SendAgentMessage(ctx context.Context, req *connect.Request[corev1.SendAgentMessageRequest]) (*connect.Response[corev1.SendAgentMessageResponse], error) {
-	return connectResponse(a.svc.SendAgentMessage(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) StreamConversation(ctx context.Context, req *connect.Request[corev1.StreamConversationRequest], stream *connect.ServerStream[corev1.ConversationEvent]) error {
-	return connectError(a.svc.StreamConversation(req.Msg, newConnectServerStream(ctx, stream)))
-}
-
-func (a connectAgentServiceAdapter) GetConversationEvents(ctx context.Context, req *connect.Request[corev1.GetConversationEventsRequest]) (*connect.Response[corev1.GetConversationEventsResponse], error) {
-	return connectResponse(a.svc.GetConversationEvents(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) CloseConversation(ctx context.Context, req *connect.Request[corev1.CloseConversationRequest]) (*connect.Response[corev1.Conversation], error) {
-	return connectResponse(a.svc.CloseConversation(ctx, req.Msg))
 }
 
 type connectAuthServiceAdapter struct {

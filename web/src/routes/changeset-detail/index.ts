@@ -6,7 +6,6 @@ export { TriggersChecksPanel } from "./TriggersChecksPanel";
 export { CopyLinkButton } from "./CopyLinkButton";
 export { ErrorBox } from "./ErrorBox";
 export { PageMessage } from "./PageMessage";
-export { ConversationDrawer } from "./conversation";
 export { HeaderCard } from "./HeaderCard";
 export { ReviewActions } from "./ReviewActions";
 export { MoreActionsMenu } from "./MoreActionsMenu";
@@ -31,7 +30,6 @@ export {
   findPatchset,
   handleTransform,
   numericPatchsetNumber,
-  patchsetConversationRange,
   patchsetDotLabel,
   patchsetKey,
   patchsetOptionLabel,

@@ -453,20 +453,11 @@ automations:
 	}
 }
 
-func TestAutomationDaemonRuntimeRefusesConversationsAndAllowsStandby(t *testing.T) {
+func TestAutomationDaemonRuntimeAllowsStandby(t *testing.T) {
 	_, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
-	daemonID, disconnect := connectTestDaemon(t, ctx, handlers, "prod-automation-agent", automationDaemonRuntime)
+	_, disconnect := connectTestDaemon(t, ctx, handlers, "prod-automation-agent", automationDaemonRuntime)
 	defer disconnect()
-
-	_, err := handlers.Agent.CreateConversation(ctx, &corev1.CreateConversationRequest{
-		DaemonId: daemonID,
-		Slice:    &corev1.SliceRef{Account: "acme", Slice: "home"},
-		Title:    "should not start on automation agent",
-	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("CreateConversation on automation daemon = %v, want FailedPrecondition", err)
-	}
 
 	poll, err := handlers.Agent.StandbyPoll(ctx, &corev1.StandbyPollRequest{
 		Name:    "prod-automation-agent",

@@ -91,28 +91,13 @@ func DoctorFailure(checks []DoctorCheck) error {
 	return NewError("agent_doctor_failed", fmt.Sprintf("%d check(s) failed", failed), "")
 }
 
-func RunDoctorChecks(ctx context.Context, ci bool, cfg DoctorConfig, probes DoctorProbes) []DoctorCheck {
-	checks := make([]DoctorCheck, 0, 6)
+func RunDoctorChecks(ctx context.Context, _ bool, cfg DoctorConfig, probes DoctorProbes) []DoctorCheck {
+	checks := make([]DoctorCheck, 0, 4)
 	checks = append(checks, doctorSignedIn(cfg))
 	checks = append(checks, doctorRuntime(ctx, probes))
 	checks = append(checks, doctorDisk(probes))
 	checks = append(checks, doctorToolchains(ctx, probes))
-	if !ci {
-		checks = append(checks, doctorRuntimeBinary(probes))
-		checks = append(checks, doctorLoginExposure(cfg))
-	}
 	return checks
-}
-
-func doctorLoginExposure(cfg DoctorConfig) DoctorCheck {
-	const name = "agent isolation"
-	if cfg.ConfigErr != nil || strings.TrimSpace(cfg.Token) == "" {
-		return DoctorCheck{Name: name, Status: "warn", Detail: "not signed in; see signed in"}
-	}
-	if strings.HasPrefix(strings.TrimSpace(cfg.Token), "gsk_") {
-		return DoctorCheck{Name: name, Status: "ok", Detail: fmt.Sprintf("agents run as this OS user and can read the API key in %s; keep it limited to the daemon's slices (gs auth keys list shows its scope)", cfg.ConfigPath)}
-	}
-	return DoctorCheck{Name: name, Status: "warn", Detail: fmt.Sprintf("agents get their own short-lived key, but they run as this OS user and can read your full sign-in in %s; run the daemon as a separate OS user signed in with a limited key (gs auth keys create --slice <account/slice> --role writer, then gs auth use-key)", cfg.ConfigPath)}
 }
 
 func doctorSignedIn(cfg DoctorConfig) DoctorCheck {
@@ -242,11 +227,4 @@ func doctorToolchains(ctx context.Context, p DoctorProbes) DoctorCheck {
 		return DoctorCheck{Name: "host toolchains", Status: "warn", Detail: detail}
 	}
 	return DoctorCheck{Name: "host toolchains", Status: "ok", Detail: detail}
-}
-
-func doctorRuntimeBinary(p DoctorProbes) DoctorCheck {
-	if _, err := p.LookPath(DefaultRuntimeName); err != nil {
-		return DoctorCheck{Name: "agent runtime", Status: "fail", Detail: "codex is not on PATH"}
-	}
-	return DoctorCheck{Name: "agent runtime", Status: "ok", Detail: "codex found on PATH"}
 }

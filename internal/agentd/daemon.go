@@ -6,22 +6,20 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/mountd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 )
 
-// HostCallbacks wires CLI-owned operations (dialing, workspace init, changeset
-// capture, TransferManager batch fetch, and confined file writes) into Daemon.
+// HostCallbacks wires CLI-owned operations (dialing, TransferManager batch
+// fetch, and confined file writes) into Daemon.
 type HostCallbacks struct {
 	ServerAddr string
 	Token      string
@@ -38,9 +36,6 @@ type HostCallbacks struct {
 	UsesNonLoopbackTLS  func(addr string) bool
 	InsecureFromContext func(ctx context.Context) bool
 	EnvServerAddr       func() string
-
-	WorkspaceInit    func(ctx context.Context, workdir, conversationID, sliceRef string, envOverrides map[string]string) (string, error)
-	CaptureChangeset func(ctx context.Context, workdir string, envOverrides map[string]string, title string) (captured bool, summary string, err error)
 
 	ObjectCache     func() (*clientcache.ObjectCache, error)
 	FetchCheckBatch BatchFetcherFunc
@@ -130,29 +125,20 @@ func (h HostCallbacks) objectCache() (*clientcache.ObjectCache, error) {
 	return clientcache.New(clientcache.DefaultRoot(h.Home, os.Getenv))
 }
 
-// AuthClient manages delegated child API keys for conversations.
-type AuthClient interface {
-	CreateApiKey(ctx context.Context, in *corev1.CreateApiKeyRequest, opts ...grpc.CallOption) (*corev1.CreateApiKeyResponse, error)
-	RevokeApiKey(ctx context.Context, in *corev1.RevokeApiKeyRequest, opts ...grpc.CallOption) (*corev1.RevokeApiKeyResponse, error)
-}
-
-// Daemon supervises local agent conversations, standby polling, and CI check runs.
+// Daemon supervises standby polling and CI/automation check runs.
 type Daemon struct {
-	Host          HostCallbacks
-	Auth          AuthClient // optional override for tests; nil dials Host.ServerAddr
-	Runtime       Runtime
-	BaseCtx       context.Context
-	WorkingDir    string
-	SendQueue     *SendQueue
-	Name          string   // registered daemon name, as given
-	DaemonID      string   // registered daemon id from server ack; guarded by mu
-	AllowedSlices []string // optional canonical <account>/<slice> allowlist from --slice
+	Host       HostCallbacks
+	BaseCtx    context.Context
+	WorkingDir string
+	SendQueue  *SendQueue
+	Name       string // registered daemon name, as given
+	DaemonID   string // registered daemon id from server ack; guarded by mu
 	// InstanceID names this process to the server, which sends each check
 	// run to one process of a daemon (design/32 layer 3).
 	InstanceID string
 
-	// Detaching (daemon_standby.go): a checks-only daemon with nothing to run
-	// closes its stream and polls instead.
+	// Detaching (daemon_standby.go): a daemon with nothing to run closes its
+	// stream and polls instead.
 	DetachAfter         time.Duration
 	Detaching           atomic.Bool  // a detach was sent; the stream is about to end
 	StandbyUnsupported  atomic.Bool  // the server cannot take a detached daemon
@@ -172,17 +158,7 @@ type Daemon struct {
 	// (GITSLICE_CHECK_CONCURRENCY); nil runs every dispatched check at once.
 	CheckSlots chan struct{}
 
-	// Lazy mounts new conversation workspaces instead of checking them out.
-	Lazy bool
-
-	// Optional hooks for isolated lazy-workspace tests.
-	IsMountedFn func(dir string) bool
-	RunGSFn     func(ctx context.Context, dir string, envOverrides map[string]string, args ...string) (string, error)
-	UnmountFn   func(ctx context.Context, conversationID string, rec mountd.Record) error
-
 	mu                  sync.Mutex
-	conversations       map[string]*Conversation
-	reattachedKeys      map[string]reattachedConversationKey
 	checkRuns           map[string]context.CancelFunc
 	checkRunOutboxes    map[string]*CheckRunOutbox
 	checkRunOutboxOrder []string
@@ -195,7 +171,6 @@ func NewDaemon(baseCtx context.Context, host HostCallbacks) *Daemon {
 	return &Daemon{
 		Host:            host,
 		BaseCtx:         baseCtx,
-		conversations:   map[string]*Conversation{},
 		checkRuns:       map[string]context.CancelFunc{},
 		recentCheckRuns: map[string]struct{}{},
 		CheckSlots:      CheckSlotsFromEnv(),
@@ -204,16 +179,12 @@ func NewDaemon(baseCtx context.Context, host HostCallbacks) *Daemon {
 }
 
 // Run supervises the daemon connection, reconnects, standby polling, and idle shutdown.
-func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.Duration, ci bool) error {
+func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.Duration, _ bool) error {
 	agentCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.BaseCtx = agentCtx
 	defer d.ClosePollConnection()
 
-	if !ci {
-		d.ReattachLazyWorkspaces(agentCtx)
-		d.LoadExistingConversations()
-	}
 	d.lastActivity = time.Now()
 	if idleTimeout > 0 {
 		go d.runIdleMonitor(agentCtx, cancel, idleTimeout)
@@ -349,14 +320,15 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 
 func (d *Daemon) CancelAll() {
 	d.mu.Lock()
-	conversations := make([]*Conversation, 0, len(d.conversations))
-	for _, conv := range d.conversations {
-		conversations = append(conversations, conv)
+	cancels := make([]context.CancelFunc, 0, len(d.checkRuns))
+	for _, cancel := range d.checkRuns {
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
 	}
 	d.mu.Unlock()
-	for _, conv := range conversations {
-		conv.cancelRun()
-		conv.closeSession()
+	for _, cancel := range cancels {
+		cancel()
 	}
 }
 
@@ -371,14 +343,6 @@ func (d *Daemon) CurrentDaemonID() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.DaemonID
-}
-
-func (d *Daemon) AllowsSlice(ref *corev1.SliceRef) bool {
-	if len(d.AllowedSlices) == 0 {
-		return true
-	}
-	key := CanonicalSliceKey(ref.GetAccount(), ref.GetSlice())
-	return key != "" && slices.Contains(d.AllowedSlices, key)
 }
 
 func streamEndedCleanly(ctx context.Context, err error) bool {

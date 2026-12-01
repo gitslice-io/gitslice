@@ -15,20 +15,6 @@ import (
 	"gitslice.io/gitslice/internal/checkexec"
 )
 
-func TestAgentStartCIFlagsAreExclusive(t *testing.T) {
-	for _, args := range [][]string{
-		{"agent", "start", "--ci", "--lazy"},
-		{"agent", "start", "--ci", "--runtime", "codex"},
-		{"agent", "start", "--automation", "--lazy"},
-		{"agent", "start", "--automation", "--runtime", "codex"},
-	} {
-		err := (Runner{Home: t.TempDir(), Dir: t.TempDir()}).Run(context.Background(), args)
-		if !isUserErrorCode(err, "invalid_args") {
-			t.Fatalf("%v: error = %v, want invalid_args", args, err)
-		}
-	}
-}
-
 func TestAgentInstallAutomationRendersAutomationFlag(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "config")
@@ -77,8 +63,8 @@ func TestAgentDoctorInjectedChecksAndFailure(t *testing.T) {
 		},
 	}
 	err := r.runAgentDoctor(context.Background(), commandOptions{}, false)
-	if !isUserErrorCode(err, "agent_doctor_failed") || err.Error() != "3 check(s) failed" {
-		t.Fatalf("error = %v, want three doctor failures", err)
+	if !isUserErrorCode(err, "agent_doctor_failed") || err.Error() != "2 check(s) failed" {
+		t.Fatalf("error = %v, want two doctor failures", err)
 	}
 	text := stdout.String()
 	for _, want := range []string{
@@ -86,7 +72,6 @@ func TestAgentDoctorInjectedChecksAndFailure(t *testing.T) {
 		"warn  container runtime  docker is stopped; checks with image or build will error",
 		"fail  disk  temp: 0.5 GiB free; cache: 0.5 GiB free",
 		"warn  host toolchains  go version go1.24.0 linux/amd64; missing: node, git; checks without image or build run on this host and need them",
-		"fail  agent runtime  codex is not on PATH",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("output missing %q:\n%s", want, text)

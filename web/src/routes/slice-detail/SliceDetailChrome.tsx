@@ -2,14 +2,12 @@ import { Link } from "@tanstack/react-router";
 
 import { MobileDetailsToggle } from "../../components/MobileDetails";
 import { Button, buttonClassName } from "../../components/ui/Button";
-import { conversationsEnabled } from "../../lib/features";
 import { shortHash } from "../../lib/objectId";
 import { CheckoutMenu } from "./CheckoutMenu";
 
 export function SliceHeaderActions({
   sliceLabel,
   sliceRouteParams,
-  isSignedIn,
   canConfigure,
   commitId,
   gitUrl,
@@ -18,7 +16,6 @@ export function SliceHeaderActions({
 }: {
   sliceLabel: string;
   sliceRouteParams: { account: string; slice: string } | null | undefined;
-  isSignedIn: boolean | undefined;
   canConfigure: boolean;
   commitId: string;
   gitUrl: string;
@@ -44,15 +41,6 @@ export function SliceHeaderActions({
         >
           Tags
         </Button>
-      ) : null}
-      {conversationsEnabled && isSignedIn && sliceRouteParams ? (
-        <Link
-          className={buttonClassName({ className: "border-slate-300 py-1.5 font-semibold dark:border-zinc-700" })}
-          params={sliceRouteParams}
-          to="/slices/$account/$slice/agents"
-        >
-          Conversations
-        </Link>
       ) : null}
       {canConfigure && sliceRouteParams ? (
         <Link

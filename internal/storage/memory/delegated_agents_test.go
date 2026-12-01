@@ -15,7 +15,6 @@ func TestDelegatedAgentsAndConversationRolesMemory(t *testing.T) {
 	stores := New()
 	auth := stores.Auth
 	slices := stores.Slices
-	agents := stores.Agents
 
 	ownerID, err := auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_alice", "alice@example.com")
 	if err != nil {
@@ -76,49 +75,5 @@ func TestDelegatedAgentsAndConversationRolesMemory(t *testing.T) {
 		Username: "mem-bot",
 	}); !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("duplicate username err = %v, want ErrConflict", err)
-	}
-
-	daemon, err := agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
-		SubjectID: ownerID,
-		Account:   "alice",
-		Name:      "mem-daemon",
-		Runtime:   "codex",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	convDefault, err := agents.CreateConversation(ctx, storage.ConversationInput{
-		DaemonID:  daemon.Id,
-		SubjectID: ownerID,
-		SliceID:   targetSlice.Id,
-		Account:   "alice",
-		SliceName: "app",
-		Title:     "default",
-	})
-	if err != nil || convDefault.GetRole() != "contributor" {
-		t.Fatalf("default conv = %+v, %v", convDefault, err)
-	}
-	convWriter, err := agents.CreateConversation(ctx, storage.ConversationInput{
-		DaemonID:  daemon.Id,
-		SubjectID: ownerID,
-		SliceID:   targetSlice.Id,
-		Account:   "alice",
-		SliceName: "app",
-		Title:     "writer",
-		Role:      "writer",
-	})
-	if err != nil || convWriter.GetRole() != "writer" {
-		t.Fatalf("writer conv = %+v, %v", convWriter, err)
-	}
-	if _, err := agents.CreateConversation(ctx, storage.ConversationInput{
-		DaemonID:  daemon.Id,
-		SubjectID: ownerID,
-		SliceID:   targetSlice.Id,
-		Account:   "alice",
-		SliceName: "app",
-		Title:     "bad",
-		Role:      "admin",
-	}); !errors.Is(err, storage.ErrInvalid) {
-		t.Fatalf("invalid role conv err = %v, want ErrInvalid", err)
 	}
 }

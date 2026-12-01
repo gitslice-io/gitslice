@@ -56,46 +56,6 @@ func TestDaemonEventOwnershipAndPersonalAccountAttribution(t *testing.T) {
 	if _, err := handlers.Agent.StandbyPoll(eve, &corev1.StandbyPollRequest{Name: "hijack-ci", Runtime: ciDaemonRuntime}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("StandbyPoll by non-admin without personal account = %v, want PermissionDenied", err)
 	}
-
-	// Daemon B must not append events to Daemon A's conversation.
-	conv, err := handlers.Agent.CreateConversation(alice, &corev1.CreateConversationRequest{
-		DaemonId: aliceDaemonID,
-		Slice:    &corev1.SliceRef{Account: "acme", Slice: "payment"},
-		Title:    "alice conv",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rogueStream := newFakeAgentConnectStream(bob)
-	errCh := make(chan error, 1)
-	go func() { errCh <- handlers.Agent.Connect(rogueStream) }()
-	rogueStream.recv <- &corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{
-		Name:    "rogue",
-		Runtime: "codex",
-	}}}
-	<-rogueStream.sent
-	rogueStream.recv <- &corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Event{Event: &corev1.AgentEvent{
-		ConversationId: conv.Id,
-		Role:           "agent",
-		Type:           "message",
-		Text:           "injected by rogue daemon",
-		ClientSeq:      1,
-	}}}
-	close(rogueStream.recv)
-	if err := <-errCh; err != nil {
-		t.Fatal(err)
-	}
-
-	events, err := mem.Agents.ListEvents(alice, conv.Id, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ev := range events {
-		if ev.GetText() == "injected by rogue daemon" {
-			t.Fatalf("rogue daemon injected event into another daemon's conversation: %#v", ev)
-		}
-	}
 }
 
 func TestRerunCheckRequiresWriteAccess(t *testing.T) {

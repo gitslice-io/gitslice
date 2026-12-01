@@ -267,35 +267,5 @@ func TestStateMachineStackAndCheckLifecycleGuards(t *testing.T) {
 	if _, err := handlers.Check.RerunCheck(ctx, &corev1.RerunCheckRequest{RunId: run.Id}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("RerunCheck on submitted changeset err = %v, want FailedPrecondition", err)
 	}
-
-	// SendAgentMessage on an inactive conversation must fail with FailedPrecondition.
-	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{Name: "d1", SubjectID: "user_alice"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sl, err := mem.Slices.Resolve(ctx, sliceRef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conv, err := mem.Agents.CreateConversation(ctx, storage.ConversationInput{
-		DaemonID:  daemon.Id,
-		SubjectID: "user_alice",
-		SliceID:   sl.Id,
-		Account:   "acme",
-		SliceName: "stack-guards",
-		Title:     "closed test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mem.Agents.SetConversationStatus(ctx, conv.Id, "inactive"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := handlers.Agent.SendAgentMessage(ctx, &corev1.SendAgentMessageRequest{
-		ConversationId: conv.Id,
-		Text:           "hello after close",
-	}); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("SendAgentMessage on inactive conv err = %v, want FailedPrecondition", err)
-	}
 	_ = time.Now()
 }

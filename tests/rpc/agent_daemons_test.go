@@ -110,12 +110,6 @@ func TestDaemonsShowToTheAgentsOwnersAndCanBeRenamed(t *testing.T) {
 		t.Fatalf("the owner lists %d daemons, want the agent's two", len(seen))
 	}
 
-	// What the owner sees, they do not run conversations on: those stay with
-	// the identity that registered the daemon.
-	if _, err := agents.CreateConversation(owner, &corev1.CreateConversationRequest{DaemonId: ciID, Slice: &corev1.SliceRef{Account: "ci-bot", Slice: "home"}, Title: "not yours"}); grpcstatus.Code(err) != codes.NotFound {
-		t.Fatalf("a conversation on the agent's daemon code = %v; want NotFound", grpcstatus.Code(err))
-	}
-
 	// Renaming.
 	renamed, err := agents.RenameDaemon(owner, &corev1.RenameDaemonRequest{DaemonId: ciID, DisplayName: "  Main CI  "})
 	if err != nil || renamed.DisplayName != "Main CI" || renamed.Name != "ci-bot-ci" || renamed.Mine {

@@ -182,23 +182,6 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 			return r.runChangesetVersions(cmd.Context(), *opts, id)
 		},
 	}
-	csConversationPatchset := ""
-	csConversationCmd := &cobra.Command{
-		Use:   "conversation [changeset]",
-		Short: "Show the agent conversation that produced each patchset",
-		// Conversations are not offered for now: the command works for
-		// anyone who has it in a script, but help does not list it.
-		Hidden: true,
-		Args:   maxArgs(1, "gs cs conversation [changeset] [--patchset n]"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			id := ""
-			if len(args) > 0 {
-				id = args[0]
-			}
-			return r.runChangesetConversation(cmd.Context(), *opts, id, csConversationPatchset)
-		},
-	}
-	csConversationCmd.Flags().StringVar(&csConversationPatchset, "patchset", csConversationPatchset, "only show the conversation for this patchset number")
 
 	csDiffPatchset := ""
 	csDiffFrom := ""
@@ -302,7 +285,7 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	csEditCmd.Flags().StringVar(&editDescriptionFile, "description-file", "", "read the new description from a file, or standard input with -")
 	markSchemaExcluded(csCreateCmd, csUpdateCmd, csSubmitCmd, csDiffCmd)
 	csCmd.AddCommand(csEditCmd, r.collaboratorsCommand(opts), r.handoffCommand(opts))
-	csCmd.AddCommand(csCreateCmd, csCaptureCmd, csUpdateCmd, csSubmitCmd, csStatusCmd, csShowCmd, csLinkCmd, csExplainCmd, csVersionsCmd, csDiffCmd, csConversationCmd, csApproveCmd, csCheckCmd, csAbandonCmd, csListCmd)
+	csCmd.AddCommand(csCreateCmd, csCaptureCmd, csUpdateCmd, csSubmitCmd, csStatusCmd, csShowCmd, csLinkCmd, csExplainCmd, csVersionsCmd, csDiffCmd, csApproveCmd, csCheckCmd, csAbandonCmd, csListCmd)
 
 	return csCmd
 }

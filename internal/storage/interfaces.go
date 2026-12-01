@@ -74,7 +74,6 @@ type ChangesetStore interface {
 	Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error)
 	Get(ctx context.Context, changesetID string) (*corev1.Changeset, error)
 	List(ctx context.Context, filter ChangesetListFilter) ([]*corev1.Changeset, string, error)
-	PatchsetsByConversation(ctx context.Context, conversationID string) ([]*corev1.Patchset, error)
 	AuthoringSlicesForTree(ctx context.Context, rootTreeID string) ([]*corev1.SliceRef, error)
 	AddPatchset(ctx context.Context, changesetID, expectedCurrentPatchsetID string, patchset *corev1.Patchset) (*corev1.Patchset, error)
 	Approve(ctx context.Context, changesetID, subjectID string) (*corev1.ApproveChangesetResponse, error)
@@ -205,13 +204,4 @@ type AgentStore interface {
 	DaemonExposedTo(ctx context.Context, daemonID, sliceID string) (bool, error)
 	ListDaemonExposures(ctx context.Context, daemonIDs []string) (map[string][]string, error)
 	ListDaemonsExposedToSlice(ctx context.Context, sliceID string) ([]*corev1.AgentDaemon, error)
-	CreateConversation(ctx context.Context, in ConversationInput) (*corev1.Conversation, error)
-	GetConversation(ctx context.Context, conversationID string) (*corev1.Conversation, error)
-	ListConversations(ctx context.Context, filter ConversationFilter) ([]*corev1.Conversation, error)
-	SetConversationStatus(ctx context.Context, conversationID, status string) error
-	AppendEvent(ctx context.Context, conversationID, role, eventType, text, dataJSON, itemID string, clientSeq int64) (ev *corev1.ConversationEvent, inserted bool, err error)
-	ListEvents(ctx context.Context, conversationID string, afterSeq int64) ([]*corev1.ConversationEvent, error)
-	UnansweredUserEvents(ctx context.Context, conversationID string) ([]*corev1.ConversationEvent, error)
-	ListEventsRange(ctx context.Context, conversationID string, afterSeq, beforeSeq, limit int64) ([]*corev1.ConversationEvent, error)
-	LatestEventSeq(ctx context.Context, conversationID string) (int64, error)
 }

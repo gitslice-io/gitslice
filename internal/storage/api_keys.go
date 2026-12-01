@@ -234,16 +234,3 @@ func NormalizeDelegatedAgentDisplayName(displayName, fallback string) (string, e
 func NormalizeDelegatedAgentSliceRole(sliceID, role string) (string, error) {
 	return model.NormalizeDelegatedAgentSliceRole(sliceID, role)
 }
-
-// NormalizeConversationRole validates a conversation role, defaulting empty to
-// "contributor".
-func NormalizeConversationRole(raw string) (string, error) {
-	role, err := NormalizeAPIKeyMaxRole(raw)
-	if err != nil {
-		return "", fmt.Errorf("%w: conversation role must be reader, contributor, or writer", ErrInvalid)
-	}
-	if role == "" {
-		return "contributor", nil
-	}
-	return role, nil
-}

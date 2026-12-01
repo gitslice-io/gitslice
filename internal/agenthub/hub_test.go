@@ -42,12 +42,4 @@ func TestHubDaemonLifecycleAndEventFanout(t *testing.T) {
 	if len(h.OnlineDaemonIDs()) != 0 {
 		t.Fatalf("OnlineDaemonIDs = %v, want empty", h.OnlineDaemonIDs())
 	}
-
-	ch, cancel := h.Subscribe("conv_1")
-	defer cancel()
-	ev := &corev1.ConversationEvent{Id: "ev_1"}
-	h.Publish("conv_1", ev)
-	if got := <-ch; got != ev {
-		t.Fatalf("got event %v, want %v", got, ev)
-	}
 }

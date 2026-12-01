@@ -36,8 +36,6 @@ export const routerMock = {
   }
 };
 
-export const featuresMock = { conversationsEnabled: false };
-
 export const selectionMock = {
   current: {
     account: "nic",
@@ -90,7 +88,6 @@ export function resetChangesetTestHooks({
 }
 
 export function cleanupChangesetTestHooks() {
-  featuresMock.conversationsEnabled = false;
   resetSelectionMock();
   cleanup();
   vi.clearAllMocks();
@@ -184,7 +181,6 @@ export function makeChangesetApi() {
         stackId: "stk_parser"
       })
     ),
-    getConversationEvents: vi.fn().mockResolvedValue({ events: [] }),
     getStack: vi.fn().mockResolvedValue(stackFixture()),
     listCheckRuns: vi.fn().mockResolvedValue({ runs: [] }),
     listChangesets: vi.fn().mockResolvedValue({ changesets: [] }),

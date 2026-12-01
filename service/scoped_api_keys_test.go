@@ -168,25 +168,6 @@ func TestScopedAndChildAPIKeysServiceEndToEnd(t *testing.T) {
 		t.Fatalf("scoped ListSharedSlices = %+v, want empty", sharedResp.Slices)
 	}
 
-	// ListConversations without req.Slice filters to allowed slices only.
-	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: owner, Account: "org", Name: "d1", Runtime: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mem.Agents.CreateConversation(ctx, storage.ConversationInput{DaemonID: daemon.Id, SubjectID: owner, SliceID: sliceAllowed.Id, Account: "org", SliceName: "app"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mem.Agents.CreateConversation(ctx, storage.ConversationInput{DaemonID: daemon.Id, SubjectID: owner, SliceID: slicePublic.Id, Account: "org", SliceName: "docs"}); err != nil {
-		t.Fatal(err)
-	}
-	convs, err := handlers.Agent.ListConversations(childCtx, &corev1.ListConversationsRequest{})
-	if err != nil {
-		t.Fatalf("ListConversations: %v", err)
-	}
-	if len(convs.Conversations) != 1 || convs.Conversations[0].SliceId != sliceAllowed.Id {
-		t.Fatalf("scoped ListConversations = %+v, want only %s", convs.Conversations, sliceAllowed.Id)
-	}
-
 	// Repository slice-less reads & commit checks enforce scope.
 	if _, err := handlers.Repository.ReadFile(childCtx, &corev1.ReadFileRequest{CommitId: commitApp, Path: "/org/app/main.go"}); err != nil {
 		t.Fatalf("ReadFile inside scope = %v", err)

@@ -1,31 +1,18 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
-import { accountHomeIsProfile } from "../lib/accounts";
-
-import type { Conversation } from "../api/types";
+import { accountHomeIsProfile, kindLabel } from "../lib/accounts";
 import { PageHeader } from "../components/PageHeader";
-import { NewConversationDialog } from "../components/slices/NewConversationDialog";
 import { PendingClaims } from "../components/slices/PendingClaims";
 import { PendingInvitations } from "../components/slices/PendingInvitations";
-import { RecentConversations } from "../components/slices/RecentConversations";
-import { conversationsEnabled } from "../lib/features";
 import { SlicesList } from "../components/slices/SlicesList";
 import { SharedSlices } from "../components/slices/SharedSlices";
-import { kindLabel } from "../lib/accounts";
-import { toSliceRouteParams } from "../lib/sliceRoutes";
 import { useSelection } from "../state/selection";
 
 export function HomePage() {
   const navigate = useNavigate();
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const { activeAccount, activeMembership, memberships } = useSelection();
-  // Home shows the account picked in the top bar. Your personal context also
-  // covers the agents you own; an organization's shows only the organization.
+  const { activeAccount, activeMembership } = useSelection();
   const personal = (activeMembership?.kind ?? "personal") === "personal";
-  const contextAccounts = personal
-    ? memberships.filter((m) => m.kind === "personal" || m.kind === "agent").map((m) => m.account)
-    : [activeAccount];
   // An organization's or agent's Home is its profile page, so each account has
   // one page (old links and the Home button land there too).
   const showProfile = Boolean(activeAccount) && accountHomeIsProfile(activeMembership?.kind ?? "personal");
@@ -34,19 +21,6 @@ export function HomePage() {
       void navigate({ to: "/accounts/$account", params: { account: activeAccount }, replace: true });
     }
   }, [showProfile, activeAccount, navigate]);
-
-  function navigateToConversation(conversation: Conversation) {
-    const routeParams = toSliceRouteParams(conversation.slice);
-    const conversationId = conversation.id;
-    if (!routeParams || !conversationId) {
-      return;
-    }
-
-    void navigate({
-      to: "/slices/$account/$slice/agents/$conversationId",
-      params: { ...routeParams, conversationId }
-    });
-  }
 
   if (showProfile) {
     return null;
@@ -59,15 +33,7 @@ export function HomePage() {
     <section className="mx-auto w-full max-w-[100rem]">
       <PageHeader
         primaryAction={
-          conversationsEnabled ? (
-            <button
-              className="rounded-md bg-zinc-950 dark:bg-zinc-100 px-3 py-2 text-sm font-semibold text-white dark:text-zinc-950 transition hover:bg-zinc-800 dark:hover:bg-white active:scale-[0.98]"
-              onClick={() => setIsCreateOpen(true)}
-              type="button"
-            >
-              New conversation
-            </button>
-          ) : personal && activeAccount ? (
+          personal && activeAccount ? (
             <Link
               className={quickActionClass}
               params={{ account: activeAccount }}
@@ -83,19 +49,9 @@ export function HomePage() {
           </h1>
         }
       />
-      {conversationsEnabled ? (
-        <NewConversationDialog
-          onClose={() => setIsCreateOpen(false)}
-          onCreated={navigateToConversation}
-          open={isCreateOpen}
-        />
-      ) : null}
       <div className="mt-2 grid gap-8">
         <PendingInvitations />
         {personal ? <PendingClaims /> : null}
-        {conversationsEnabled ? (
-          <RecentConversations accounts={contextAccounts.length > 0 ? contextAccounts : undefined} />
-        ) : null}
         <SlicesList />
         {personal ? <SharedSlices /> : null}
       </div>

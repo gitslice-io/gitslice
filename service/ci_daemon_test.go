@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -9,8 +10,43 @@ import (
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+type fakeAgentConnectStream struct {
+	ctx  context.Context
+	recv chan *corev1.DaemonMessage
+	sent chan *corev1.ServerMessage
+}
+
+func newFakeAgentConnectStream(ctx context.Context) *fakeAgentConnectStream {
+	return &fakeAgentConnectStream{
+		ctx:  ctx,
+		recv: make(chan *corev1.DaemonMessage, 16),
+		sent: make(chan *corev1.ServerMessage, 16),
+	}
+}
+
+func (s *fakeAgentConnectStream) Send(message *corev1.ServerMessage) error {
+	s.sent <- message
+	return nil
+}
+
+func (s *fakeAgentConnectStream) Recv() (*corev1.DaemonMessage, error) {
+	msg, ok := <-s.recv
+	if !ok {
+		return nil, io.EOF
+	}
+	return msg, nil
+}
+
+func (s *fakeAgentConnectStream) SetHeader(metadata.MD) error  { return nil }
+func (s *fakeAgentConnectStream) SendHeader(metadata.MD) error { return nil }
+func (s *fakeAgentConnectStream) SetTrailer(metadata.MD)       {}
+func (s *fakeAgentConnectStream) Context() context.Context     { return s.ctx }
+func (s *fakeAgentConnectStream) SendMsg(any) error            { return nil }
+func (s *fakeAgentConnectStream) RecvMsg(any) error            { return nil }
 
 // connectTestDaemon registers a daemon over a fake stream and returns its id
 // and a func that disconnects it.
@@ -32,22 +68,6 @@ func connectTestDaemon(t *testing.T, ctx context.Context, handlers *Handlers, na
 		if err := <-errCh; err != nil {
 			t.Fatalf("Connect returned error: %v", err)
 		}
-	}
-}
-
-func TestCreateConversationRefusesACIOnlyDaemon(t *testing.T) {
-	_, handlers := newMemoryHandlers()
-	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
-	daemonID, disconnect := connectTestDaemon(t, ctx, handlers, "my-ci", ciDaemonRuntime)
-	defer disconnect()
-
-	_, err := handlers.Agent.CreateConversation(ctx, &corev1.CreateConversationRequest{
-		DaemonId: daemonID,
-		Slice:    &corev1.SliceRef{Account: "acme", Slice: "home"},
-		Title:    "should not start",
-	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("CreateConversation error = %v, want FailedPrecondition", err)
 	}
 }
 

@@ -17,15 +17,6 @@ import {
   selectionMock
 } from "./slicePagesTestHelpers";
 
-vi.mock("../lib/features", async () => {
-  const { featuresMock } = await import("./slicePagesTestHelpers");
-  return {
-    get conversationsEnabled() {
-      return featuresMock.conversationsEnabled;
-    }
-  };
-});
-
 vi.mock("../api/useApi", async () => {
   const { apiMock } = await import("./slicePagesTestHelpers");
   return { useApi: () => apiMock.current };

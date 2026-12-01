@@ -32,9 +32,8 @@ const agentDaemonPingInterval = 20 * time.Second
 const idleDaemonStatusEvery = time.Hour
 
 // Connect is the daemon's long-lived bidirectional channel. The first message
-// must be RegisterDaemon; the server replies DaemonRegistered and then relays
-// StartConversation / DeliverUserMessage commands while persisting and fanning
-// out the daemon's AgentEvents.
+// must be RegisterDaemon; the server replies DaemonRegistered and dispatches
+// queued CI/automation checks while recording check updates and heartbeats.
 func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 	ctx := stream.Context()
 	subjectID, err := requireSubject(ctx)
@@ -132,7 +131,6 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 		}
 	}()
 	go func() {
-		s.replayDaemonConversations(ctx, daemon.Id, conn)
 		s.replayDaemonCheckRuns(ctx, daemon.Id, conn)
 	}()
 
@@ -168,54 +166,6 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 			_ = s.Agents.SetDaemonStatus(ctx, daemon.Id, "online")
 			detached = true
 			return nil
-		case *corev1.DaemonMessage_Started:
-			s.redeliverUnansweredUserMessages(ctx, daemon.Id, conn, p.Started.GetConversationId())
-		case *corev1.DaemonMessage_Event:
-			ev := p.Event
-			if ev.ConversationId == "" {
-				continue
-			}
-			conv, err := s.Agents.GetConversation(ctx, ev.ConversationId)
-			if err != nil || conv.GetDaemonId() != daemon.Id {
-				continue
-			}
-			if conv.GetStatus() != "active" {
-				// Conversation was closed; drop late daemon events instead of
-				// appending to a closed transcript, and still ack so the daemon
-				// stops retrying them from its resend buffer.
-				if ev.ClientSeq > 0 {
-					conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_Ack{Ack: &corev1.EventAck{
-						ConversationId: ev.ConversationId,
-						AckedClientSeq: ev.ClientSeq,
-					}}})
-				}
-				continue
-			}
-			role := ev.Role
-			if role == "" {
-				role = "agent"
-			}
-			eventType := ev.Type
-			if eventType == "" {
-				eventType = "message"
-			}
-			stored, inserted, err := s.Agents.AppendEvent(ctx, ev.ConversationId, role, eventType, ev.Text, ev.DataJson, ev.ItemId, ev.ClientSeq)
-			if err != nil {
-				continue
-			}
-			// Only fan out a genuinely new event; a resent duplicate (deduped by
-			// client_seq) was already published when first stored.
-			if inserted {
-				s.hub.Publish(ev.ConversationId, stored)
-			}
-			// Ack sequenced events so the daemon can drop them from its resend
-			// buffer. Ack duplicates too: a dup means it is already durable.
-			if ev.ClientSeq > 0 {
-				conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_Ack{Ack: &corev1.EventAck{
-					ConversationId: ev.ConversationId,
-					AckedClientSeq: ev.ClientSeq,
-				}}})
-			}
 		case *corev1.DaemonMessage_CheckUpdate:
 			s.handleCheckRunUpdate(ctx, daemon.Id, conn, p.CheckUpdate)
 		}
@@ -263,67 +213,4 @@ func daemonSeenAfter(currentRFC, observedRFC string) bool {
 		return false
 	}
 	return cur.After(obs)
-}
-
-// redeliverUnansweredUserMessages pushes the conversation's trailing
-// unanswered user messages to the daemon. Called when the daemon reports a
-// conversation's workspace ready (ConversationStarted): any user message sent
-// while the daemon was offline/half-open was lost (SendAgentMessage's push is
-// best-effort), and the register-time StartConversation replay guarantees a
-// Started follows for every active conversation, so this is the redelivery
-// point. The daemon dedups on seq, so redelivering a message that actually
-// arrived (e.g. a turn still running with no durable output yet) is safe.
-func (s *AgentService) redeliverUnansweredUserMessages(ctx context.Context, daemonID string, conn *agenthub.DaemonConn, conversationID string) {
-	conv, err := s.Agents.GetConversation(ctx, conversationID)
-	if err != nil || conv.DaemonId != daemonID {
-		return
-	}
-	events, err := s.Agents.UnansweredUserEvents(ctx, conversationID)
-	if err != nil {
-		return
-	}
-	for _, ev := range events {
-		if !conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_UserMessage{UserMessage: &corev1.DeliverUserMessage{
-			ConversationId: conversationID,
-			Text:           ev.Text,
-			Seq:            ev.Seq,
-		}}}) {
-			return
-		}
-	}
-}
-
-func (s *AgentService) replayDaemonConversations(ctx context.Context, daemonID string, conn *agenthub.DaemonConn) {
-	convs, err := s.Agents.ListConversations(ctx, storage.ConversationFilter{DaemonID: daemonID})
-	if err != nil {
-		return
-	}
-	activeIDs := make([]string, 0, len(convs))
-	for _, conv := range convs {
-		if conv == nil || (conv.Status != "" && conv.Status != "active") {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-		if !conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_Start{Start: &corev1.StartConversation{
-			ConversationId: conv.Id,
-			Slice:          conv.Slice,
-			SliceId:        conv.SliceId,
-			ServerAddr:     s.serverAddr,
-			Title:          conv.Title,
-			Role:           conv.Role,
-		}}}) {
-			return
-		}
-		activeIDs = append(activeIDs, conv.Id)
-	}
-	// After replaying the active set, tell the daemon exactly which conversations
-	// are still active so it can reap the on-disk workspaces of any it holds that
-	// were closed while it was offline (the live CloseWorkspace push was missed).
-	conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_Reconcile{Reconcile: &corev1.ReconcileWorkspaces{
-		ActiveConversationIds: activeIDs,
-	}}})
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,23 +19,18 @@ import (
 )
 
 const (
-	SendBuffer                   = 128
-	HeartbeatInterval            = 15 * time.Second
-	InboundStaleTimeout          = 50 * time.Second
-	InboundStaleCheckEvery       = 10 * time.Second
-	MetaFilename                 = ".agent-meta.json"
-	RecentCheckRunLimit          = 256
-	MaxPendingEvents             = 10000
-	TurnCompleteType             = "turn_complete"
-	TranscriptSeedLimit          = 24000
-	DefaultDetachAfter           = 2 * time.Minute
-	DetachCheckEvery             = 5 * time.Second
-	StandbyPollDefault           = 30 * time.Second
-	StandbyPollMin               = 5 * time.Second
-	StandbyPollMax               = 5 * time.Minute
-	StandbyCallTimeout           = 20 * time.Second
-	ChildKeyTTLSeconds     int64 = 12 * 3600
-	ChildKeyRenewWindow          = 10 * time.Minute
+	SendBuffer             = 128
+	HeartbeatInterval      = 15 * time.Second
+	InboundStaleTimeout    = 50 * time.Second
+	InboundStaleCheckEvery = 10 * time.Second
+	RecentCheckRunLimit    = 256
+	MaxPendingEvents       = 10000
+	DefaultDetachAfter     = 2 * time.Minute
+	DetachCheckEvery       = 5 * time.Second
+	StandbyPollDefault     = 30 * time.Second
+	StandbyPollMin         = 5 * time.Second
+	StandbyPollMax         = 5 * time.Minute
+	StandbyCallTimeout     = 20 * time.Second
 )
 
 var ErrAgentDetached = errors.New("agent daemon detached")
@@ -187,17 +181,6 @@ func NewInstanceID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func ConversationPaths(root, conversationID string) (string, string, error) {
-	if strings.TrimSpace(conversationID) == "" {
-		return "", "", NewError("invalid_conversation_id", "agent conversation id is empty", "Try creating a new conversation.")
-	}
-	if filepath.IsAbs(conversationID) || conversationID == "." || conversationID == ".." || strings.ContainsAny(conversationID, `/\`) {
-		return "", "", NewError("invalid_conversation_id", "invalid agent conversation id: "+conversationID, "Try creating a new conversation.")
-	}
-	subdir := filepath.ToSlash(filepath.Join("conversations", conversationID))
-	return subdir, filepath.Join(root, "conversations", conversationID), nil
-}
-
 func StandbyRetryWait(failures int) time.Duration {
 	return min(StandbyPollDefault<<min(max(failures-1, 0), 8), StandbyPollMax)
 }
@@ -220,41 +203,4 @@ func IsStandbyUnsupported(err error) bool {
 		return true
 	}
 	return false
-}
-
-func RenderTranscript(events []*corev1.ConversationEvent) string {
-	lines := make([]string, 0, len(events))
-	for _, ev := range events {
-		text := strings.TrimSpace(ev.GetText())
-		if text == "" {
-			continue
-		}
-		var label string
-		switch ev.GetType() {
-		case "message":
-			switch ev.GetRole() {
-			case "user":
-				label = "User"
-			case "agent":
-				label = "Assistant"
-			default:
-				label = "System"
-			}
-		case "tool_call":
-			label = "Tool call"
-		default:
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("[%s] %s", label, text))
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	body := strings.Join(lines, "\n\n")
-	if len(body) > TranscriptSeedLimit {
-		body = strings.ToValidUTF8(body[len(body)-TranscriptSeedLimit:], "")
-	}
-	return "You are resuming an existing conversation. The transcript so far is " +
-		"below; use it as context and do not repeat work already completed.\n\n" +
-		"--- transcript start ---\n" + body + "\n--- transcript end ---"
 }

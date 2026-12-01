@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -14,7 +13,6 @@ func TestDelegatedAgentsAndConversationRolesPostgres(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
 	auth := store.Auth()
 	slices := store.Slices()
-	agents := store.Agents()
 
 	ownerID, err := auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_alice_delegated", "alice@example.com")
 	if err != nil {
@@ -103,59 +101,4 @@ func TestDelegatedAgentsAndConversationRolesPostgres(t *testing.T) {
 	if len(members) != 1 || members[0].SubjectID != scoped.AgentSubjectID || members[0].Role != "contributor" {
 		t.Fatalf("slice members = %+v, want contributor %s", members, scoped.AgentSubjectID)
 	}
-
-	// Conversation roles default to contributor and enforce DB check constraint.
-	daemon, err := authRegisterTestDaemon(ctx, agents, ownerID, "alice", "devbox")
-	if err != nil {
-		t.Fatal(err)
-	}
-	convDefault, err := agents.CreateConversation(ctx, storage.ConversationInput{
-		DaemonID:  daemon.Id,
-		SubjectID: ownerID,
-		SliceID:   targetSlice.Id,
-		Account:   "alice",
-		SliceName: "app",
-		Title:     "default role",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation default: %v", err)
-	}
-	if convDefault.GetRole() != "contributor" {
-		t.Fatalf("default conversation role = %q, want contributor", convDefault.GetRole())
-	}
-	convReader, err := agents.CreateConversation(ctx, storage.ConversationInput{
-		DaemonID:  daemon.Id,
-		SubjectID: ownerID,
-		SliceID:   targetSlice.Id,
-		Account:   "alice",
-		SliceName: "app",
-		Title:     "reader role",
-		Role:      "reader",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation reader: %v", err)
-	}
-	if convReader.GetRole() != "reader" {
-		t.Fatalf("reader conversation role = %q, want reader", convReader.GetRole())
-	}
-	got, err := agents.GetConversation(ctx, convReader.Id)
-	if err != nil || got.GetRole() != "reader" {
-		t.Fatalf("GetConversation = %+v, %v", got, err)
-	}
-	listed, err := agents.ListConversations(ctx, storage.ConversationFilter{DaemonID: daemon.Id})
-	if err != nil || len(listed) != 2 {
-		t.Fatalf("ListConversations = %d, %v", len(listed), err)
-	}
-	if _, err := store.db.ExecContext(ctx, `update agent_conversations set role = 'admin' where id = $1`, convReader.Id); err == nil {
-		t.Fatal("expected agent_conversations_role_check constraint to reject role='admin'")
-	}
-}
-
-func authRegisterTestDaemon(ctx context.Context, agents storage.AgentStore, subjectID, account, name string) (*corev1.AgentDaemon, error) {
-	return agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
-		SubjectID: subjectID,
-		Account:   account,
-		Name:      name,
-		Runtime:   "codex",
-	})
 }

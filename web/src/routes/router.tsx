@@ -2,16 +2,13 @@ import {
   createRoute,
   createRouter,
   isNotFound,
-  lazyRouteComponent,
-  redirect
+  lazyRouteComponent
 } from "@tanstack/react-router";
 import { dehydrate, type DehydratedState } from "@tanstack/react-query";
 
-import { conversationsEnabled } from "../lib/features";
 import { changesetHead, readerHead, sliceHead } from "../lib/socialMeta";
 import { getPostMeta } from "./blog/postIndex";
 import { accountProfileQuery } from "../queries/accounts";
-import { conversationQuery } from "../queries/agents";
 import { authStatusQuery } from "../queries/auth";
 import { changesetsListQuery } from "../queries/changesets";
 import { globalRefQuery, sliceRefQuery } from "../queries/slices";
@@ -47,7 +44,6 @@ const lazyPages = {
   ChangesetsPage: lazyRouteComponent(() => import("./ChangesetsPage"), "ChangesetsPage"),
   ClaimsPage: lazyRouteComponent(() => import("./ClaimsPage"), "ClaimsPage"),
   CliLoginPage: lazyRouteComponent(() => import("./CliLoginPage"), "CliLoginPage"),
-  ConversationsPage: lazyRouteComponent(() => import("./ConversationsPage"), "ConversationsPage"),
   DocPage: lazyRouteComponent(() => import("./DocPage"), "DocPage"),
   HomePage: lazyRouteComponent(() => import("./HomePage"), "HomePage"),
   IndexPage: lazyRouteComponent(() => import("./IndexPage"), "IndexPage"),
@@ -59,7 +55,6 @@ const lazyPages = {
   ReaderPage: lazyRouteComponent(() => import("./ReaderPage"), "ReaderPage"),
   SecurityPage: lazyRouteComponent(() => import("./SecurityPage"), "SecurityPage"),
   SignupPage: lazyRouteComponent(() => import("./SignupPage"), "SignupPage"),
-  SliceAgentsPage: lazyRouteComponent(() => import("./SliceAgentsPage"), "SliceAgentsPage"),
   SliceCreatePage: lazyRouteComponent(() => import("./SliceCreatePage"), "SliceCreatePage"),
   SliceDetailPage: lazyRouteComponent(() => import("./SliceDetailPage"), "SliceDetailPage"),
   SliceSettingsPage: lazyRouteComponent(() => import("./SliceSettingsPage"), "SliceSettingsPage"),
@@ -116,14 +111,6 @@ const indexRoute = createRoute({
 
 const claimsRoute = createRoute({ getParentRoute: () => appRoute, path: "claims", component: lazyPages.ClaimsPage });
 const invitationsRoute = createRoute({ getParentRoute: () => appRoute, path: "invitations", component: lazyPages.InvitationsPage });
-const conversationsRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: "conversations",
-  beforeLoad: () => {
-    if (!conversationsEnabled) throw redirect({ replace: true, to: "/" });
-  },
-  component: lazyPages.ConversationsPage
-});
 
 const docRoute = createRoute({ getParentRoute: () => publicAppRoute, path: "doc", component: lazyPages.DocPage });
 const docSectionRoute = createRoute({ getParentRoute: () => publicAppRoute, path: "doc/$section", component: lazyPages.DocPage });
@@ -236,33 +223,6 @@ const sliceSettingsRoute = createRoute({
   component: lazyPages.SliceSettingsPage
 });
 
-const sliceAgentsRoute = createRoute({
-  getParentRoute: () => publicAppRoute,
-  path: "slices/$account/$slice/agents",
-  beforeLoad: ({ params }) => {
-    if (!conversationsEnabled) throw redirect({ params: { account: params.account, slice: params.slice }, replace: true, to: "/slices/$account/$slice" });
-  },
-  component: lazyPages.SliceAgentsPage
-});
-
-const sliceAgentConversationRoute = createRoute({
-  getParentRoute: () => publicAppRoute,
-  path: "slices/$account/$slice/agents/$conversationId",
-  beforeLoad: ({ params }) => {
-    if (!conversationsEnabled) throw redirect({ params: { account: params.account, slice: params.slice }, replace: true, to: "/slices/$account/$slice" });
-  },
-  loader: async ({ context, params }) => {
-    if (!import.meta.env.SSR || !params.conversationId) return;
-    try {
-      const { createServerApiClient } = await import("../api/serverApi");
-      await context.queryClient.ensureQueryData(conversationQuery(await createServerApiClient(), params.conversationId));
-    } catch {
-      // The component keeps the existing client-side load/error behavior.
-    }
-  },
-  component: lazyPages.SliceAgentsPage
-});
-
 const changesetsRoute = createRoute({
   getParentRoute: () => publicAppRoute,
   path: "changesets",
@@ -334,11 +294,11 @@ function blogPostHead(slug: string) {
 const routeTree = rootRoute.addChildren([
   indexRoute, loginRoute, loginFlowRoute, agentLoginRoute, signupRoute, signupFlowRoute, cliLoginRoute,
   readSliceRoute, readSlicePathRoute,
-  appRoute.addChildren([claimsRoute, invitationsRoute, conversationsRoute, slicesRoute, sliceCreateRoute, organizationCreateRoute, sliceSettingsRoute, accountSecretsRoute]),
+  appRoute.addChildren([claimsRoute, invitationsRoute, slicesRoute, sliceCreateRoute, organizationCreateRoute, sliceSettingsRoute, accountSecretsRoute]),
   publicAppRoute.addChildren([
     docRoute, docSectionRoute, blogsRoute, blogPostRoute,
     securityRoute, pricingRoute, changelogRoute, statusRoute, aboutRoute, privacyRoute, termsRoute,
-    accountRoute, sliceDetailRoute, sliceAgentsRoute, sliceAgentConversationRoute, changesetsRoute, changesetShortRoute
+    accountRoute, sliceDetailRoute, changesetsRoute, changesetShortRoute
   ])
 ]);
 

@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file proto/core/v1/agent.proto.
  */
 export const file_proto_core_v1_agent: GenFile = /*@__PURE__*/
-  fileDesc("Chlwcm90by9jb3JlL3YxL2FnZW50LnByb3RvEhBnaXRzbGljZS5jb3JlLnYxIsACCgtBZ2VudERhZW1vbhIKCgJpZBgBIAEoCRIPCgdhY2NvdW50GAIgASgJEgwKBG5hbWUYAyABKAkSDwoHcnVudGltZRgEIAEoCRIPCgd2ZXJzaW9uGAUgASgJEg4KBnN0YXR1cxgGIAEoCRIUCgxsYXN0X3NlZW5fYXQYByABKAkSEgoKY3JlYXRlZF9hdBgIIAEoCRIUCgxkaXNwbGF5X25hbWUYCSABKAkSLQoJY2lfc2xpY2VzGAogAygLMhouZ2l0c2xpY2UuY29yZS52MS5TbGljZVJlZhIMCgRtaW5lGAsgASgIEhIKCm1hbmFnZWFibGUYDSABKAgSLgoKZXhwb3NlZF90bxgMIAMoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEwoLY2lfYWNjb3VudHMYDiADKAkiPgoTUmVuYW1lRGFlbW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJIvABCgxDb252ZXJzYXRpb24SCgoCaWQYASABKAkSEQoJZGFlbW9uX2lkGAIgASgJEhAKCHNsaWNlX2lkGAMgASgJEikKBXNsaWNlGAQgASgLMhouZ2l0c2xpY2UuY29yZS52MS5TbGljZVJlZhINCgV0aXRsZRgFIAEoCRIOCgZzdGF0dXMYBiABKAkSGAoQd29ya3NwYWNlX3N1YmRpchgHIAEoCRISCgpjcmVhdGVkX2F0GAggASgJEhIKCnVwZGF0ZWRfYXQYCSABKAkSFQoNZGFlbW9uX29ubGluZRgKIAEoCBIMCgRyb2xlGAsgASgJIrsBChFDb252ZXJzYXRpb25FdmVudBIKCgJpZBgBIAEoCRIXCg9jb252ZXJzYXRpb25faWQYAiABKAkSCwoDc2VxGAMgASgDEgwKBHJvbGUYBCABKAkSDAoEdHlwZRgFIAEoCRIMCgR0ZXh0GAYgASgJEhEKCWRhdGFfanNvbhgHIAEoCRISCgpjcmVhdGVkX2F0GAggASgJEg8KB2l0ZW1faWQYCSABKAkSEgoKY2xpZW50X3NlcRgKIAEoAyLRAgoNRGFlbW9uTWVzc2FnZRI0CghyZWdpc3RlchgBIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuUmVnaXN0ZXJEYWVtb25IABIwCgloZWFydGJlYXQYAiABKAsyGy5naXRzbGljZS5jb3JlLnYxLkhlYXJ0YmVhdEgAEi0KBWV2ZW50GAMgASgLMhwuZ2l0c2xpY2UuY29yZS52MS5BZ2VudEV2ZW50SAASOAoHc3RhcnRlZBgEIAEoCzIlLmdpdHNsaWNlLmNvcmUudjEuQ29udmVyc2F0aW9uU3RhcnRlZEgAEjgKDGNoZWNrX3VwZGF0ZRgFIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5VcGRhdGVIABIqCgZkZXRhY2gYBiABKAsyGC5naXRzbGljZS5jb3JlLnYxLkRldGFjaEgAQgkKB3BheWxvYWQiCAoGRGV0YWNoIqUBChJTdGFuZGJ5UG9sbFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSGgoSY29udGFpbmVyX3J1bnRpbWVzGAQgAygJEhcKD2FsbG93X2hvc3RfZXhlYxgFIAEoCBITCgtpbnN0YW5jZV9pZBgGIAEoCRIVCg1kb29yYmVsbF9vcGVuGAcgASgIIpwBChNTdGFuZGJ5UG9sbFJlc3BvbnNlEhEKCWRhZW1vbl9pZBgBIAEoCRIPCgdwZW5kaW5nGAIgASgIEhUKDXBvbGxfYWZ0ZXJfbXMYAyABKAMSFAoMZG9vcmJlbGxfdXJsGAQgASgJEhYKDmRvb3JiZWxsX3Rva2VuGAUgASgJEhwKFHNhZmV0eV9wb2xsX2FmdGVyX21zGAYgASgDIqUBCg5SZWdpc3RlckRhZW1vbhIMCgRuYW1lGAEgASgJEg8KB3J1bnRpbWUYAiABKAkSDwoHdmVyc2lvbhgDIAEoCRIaChJjb250YWluZXJfcnVudGltZXMYBCADKAkSFwoPYWxsb3dfaG9zdF9leGVjGAUgASgIEhMKC2luc3RhbmNlX2lkGAYgASgJEhkKEWNoZWNrX2NvbmN1cnJlbmN5GAcgASgFIgsKCUhlYXJ0YmVhdCKpAQoKQWdlbnRFdmVudBIXCg9jb252ZXJzYXRpb25faWQYASABKAkSDAoEcm9sZRgCIAEoCRIMCgR0eXBlGAMgASgJEgwKBHRleHQYBCABKAkSEQoJZGF0YV9qc29uGAUgASgJEg0KBWZpbmFsGAYgASgIEg8KB2l0ZW1faWQYByABKAkSEQoJZXBoZW1lcmFsGAggASgIEhIKCmNsaWVudF9zZXEYCSABKAMiSAoTQ29udmVyc2F0aW9uU3RhcnRlZBIXCg9jb252ZXJzYXRpb25faWQYASABKAkSGAoQd29ya3NwYWNlX3N1YmRpchgCIAEoCSLjBAoNU2VydmVyTWVzc2FnZRI4CgpyZWdpc3RlcmVkGAEgASgLMiIuZ2l0c2xpY2UuY29yZS52MS5EYWVtb25SZWdpc3RlcmVkSAASNAoFc3RhcnQYAiABKAsyIy5naXRzbGljZS5jb3JlLnYxLlN0YXJ0Q29udmVyc2F0aW9uSAASPAoMdXNlcl9tZXNzYWdlGAMgASgLMiQuZ2l0c2xpY2UuY29yZS52MS5EZWxpdmVyVXNlck1lc3NhZ2VIABI2CgZjYW5jZWwYBCABKAsyJC5naXRzbGljZS5jb3JlLnYxLkNhbmNlbENvbnZlcnNhdGlvbkgAEiYKBHBpbmcYBSABKAsyFi5naXRzbGljZS5jb3JlLnYxLlBpbmdIABIpCgNhY2sYBiABKAsyGi5naXRzbGljZS5jb3JlLnYxLkV2ZW50QWNrSAASMQoFY2xvc2UYByABKAsyIC5naXRzbGljZS5jb3JlLnYxLkNsb3NlV29ya3NwYWNlSAASOgoJcmVjb25jaWxlGAggASgLMiUuZ2l0c2xpY2UuY29yZS52MS5SZWNvbmNpbGVXb3Jrc3BhY2VzSAASMQoKcnVuX2NoZWNrcxgJIAEoCzIbLmdpdHNsaWNlLmNvcmUudjEuUnVuQ2hlY2tzSAASOAoMY2FuY2VsX2NoZWNrGAogASgLMiAuZ2l0c2xpY2UuY29yZS52MS5DYW5jZWxDaGVja1J1bkgAEjIKCWNoZWNrX2FjaxgLIAEoCzIdLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5BY2tIAEIJCgdwYXlsb2FkIjYKE1JlY29uY2lsZVdvcmtzcGFjZXMSHwoXYWN0aXZlX2NvbnZlcnNhdGlvbl9pZHMYASADKAkiQwoOQ2xvc2VXb3Jrc3BhY2USFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEhgKEGRlbGV0ZV93b3Jrc3BhY2UYAiABKAgiJQoQRGFlbW9uUmVnaXN0ZXJlZBIRCglkYWVtb25faWQYASABKAkimwEKEVN0YXJ0Q29udmVyc2F0aW9uEhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRIpCgVzbGljZRgCIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEAoIc2xpY2VfaWQYAyABKAkSEwoLc2VydmVyX2FkZHIYBCABKAkSDQoFdGl0bGUYBSABKAkSDAoEcm9sZRgGIAEoCSJIChJEZWxpdmVyVXNlck1lc3NhZ2USFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEgwKBHRleHQYAiABKAkSCwoDc2VxGAMgASgDIi0KEkNhbmNlbENvbnZlcnNhdGlvbhIXCg9jb252ZXJzYXRpb25faWQYASABKAkiBgoEUGluZyI9CghFdmVudEFjaxIXCg9jb252ZXJzYXRpb25faWQYASABKAkSGAoQYWNrZWRfY2xpZW50X3NlcRgCIAEoAyLQAQoJUnVuQ2hlY2tzEhQKDGNoYW5nZXNldF9pZBgBIAEoCRITCgtwYXRjaHNldF9pZBgCIAEoCRIWCg5yZXN1bHRfdHJlZV9pZBgDIAEoCRIpCgVzbGljZRgEIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEAoIc2xpY2VfaWQYBSABKAkSEwoLc2VydmVyX2FkZHIYBiABKAkSLgoGY2hlY2tzGAcgAygLMh4uZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1blNwZWMiwAMKDENoZWNrUnVuU3BlYxIOCgZydW5faWQYASABKAkSDAoEbmFtZRgCIAEoCRIPCgdjb21tYW5kGAMgASgJEg0KBWltYWdlGAQgASgJEhMKC3dvcmtpbmdfZGlyGAUgASgJEhkKEW1hdGVyaWFsaXplX3BhdGhzGAYgAygJEjQKA2VudhgHIAMoCzInLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5TcGVjLkVudkVudHJ5Eg8KB25ldHdvcmsYCCABKAgSEgoKdGltZW91dF9tcxgJIAEoAxINCgVzZXR1cBgKIAMoCRINCgVjYWNoZRgLIAMoCRIOCgZtZW1vcnkYDCABKAkSDAoEY3B1cxgNIAEoCRIwCgVidWlsZBgOIAEoCzIhLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tJbWFnZUJ1aWxkEjkKCHNlcnZpY2VzGA8gAygLMicuZ2l0c2xpY2UuY29yZS52MS5DaGVja1NlcnZpY2VDb250YWluZXISEgoKc2VjcmV0X2VudhgQIAMoCRoqCghFbnZFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIl4KD0NoZWNrSW1hZ2VCdWlsZBITCgtjb250ZXh0X2RpchgBIAEoCRISCgpkb2NrZXJmaWxlGAIgASgJEg4KBmlucHV0cxgDIAMoCRISCgp0aW1lb3V0X21zGAQgASgDItgBChVDaGVja1NlcnZpY2VDb250YWluZXISDAoEbmFtZRgBIAEoCRINCgVpbWFnZRgCIAEoCRI9CgNlbnYYAyADKAsyMC5naXRzbGljZS5jb3JlLnYxLkNoZWNrU2VydmljZUNvbnRhaW5lci5FbnZFbnRyeRINCgVyZWFkeRgEIAEoCRIYChByZWFkeV90aW1lb3V0X21zGAUgASgDEg4KBm1lbW9yeRgGIAEoCRoqCghFbnZFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIiAKDkNhbmNlbENoZWNrUnVuEg4KBnJ1bl9pZBgBIAEoCSI3CgtDaGVja1J1bkFjaxIOCgZydW5faWQYASABKAkSGAoQYWNrZWRfY2xpZW50X3NlcRgCIAEoAyKaAQoOQ2hlY2tSdW5VcGRhdGUSDgoGcnVuX2lkGAEgASgJEg4KBnN0YXR1cxgCIAEoCRIRCglleGl0X2NvZGUYAyABKAUSEQoJbG9nX2NodW5rGAQgASgJEg4KBnN0cmVhbRgFIAEoCRISCgpjbGllbnRfc2VxGAYgASgDEg0KBWZpbmFsGAcgASgIEg8KB3N1bW1hcnkYCCABKAkiQwoSTGlzdERhZW1vbnNSZXF1ZXN0Ei0KCWZvcl9zbGljZRgBIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYiUwoTRXhwb3NlRGFlbW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSKQoFc2xpY2UYAiABKAsyGi5naXRzbGljZS5jb3JlLnYxLlNsaWNlUmVmIlUKFVVuZXhwb3NlRGFlbW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSKQoFc2xpY2UYAiABKAsyGi5naXRzbGljZS5jb3JlLnYxLlNsaWNlUmVmIkUKE0xpc3REYWVtb25zUmVzcG9uc2USLgoHZGFlbW9ucxgBIAMoCzIdLmdpdHNsaWNlLmNvcmUudjEuQWdlbnREYWVtb24idgoZQ3JlYXRlQ29udmVyc2F0aW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSKQoFc2xpY2UYAiABKAsyGi5naXRzbGljZS5jb3JlLnYxLlNsaWNlUmVmEg0KBXRpdGxlGAMgASgJEgwKBHJvbGUYBCABKAkiWAoYTGlzdENvbnZlcnNhdGlvbnNSZXF1ZXN0EikKBXNsaWNlGAEgASgLMhouZ2l0c2xpY2UuY29yZS52MS5TbGljZVJlZhIRCglkYWVtb25faWQYAiABKAkiUgoZTGlzdENvbnZlcnNhdGlvbnNSZXNwb25zZRI1Cg1jb252ZXJzYXRpb25zGAEgAygLMh4uZ2l0c2xpY2UuY29yZS52MS5Db252ZXJzYXRpb24iMQoWR2V0Q29udmVyc2F0aW9uUmVxdWVzdBIXCg9jb252ZXJzYXRpb25faWQYASABKAkiQAoXU2VuZEFnZW50TWVzc2FnZVJlcXVlc3QSFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEgwKBHRleHQYAiABKAkiTgoYU2VuZEFnZW50TWVzc2FnZVJlc3BvbnNlEjIKBWV2ZW50GAEgASgLMiMuZ2l0c2xpY2UuY29yZS52MS5Db252ZXJzYXRpb25FdmVudCJHChlTdHJlYW1Db252ZXJzYXRpb25SZXF1ZXN0EhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRIRCglhZnRlcl9zZXEYAiABKAMibQocR2V0Q29udmVyc2F0aW9uRXZlbnRzUmVxdWVzdBIXCg9jb252ZXJzYXRpb25faWQYASABKAkSEQoJYWZ0ZXJfc2VxGAIgASgDEhIKCmJlZm9yZV9zZXEYAyABKAMSDQoFbGltaXQYBCABKAMiigEKHUdldENvbnZlcnNhdGlvbkV2ZW50c1Jlc3BvbnNlEjQKDGNvbnZlcnNhdGlvbhgBIAEoCzIeLmdpdHNsaWNlLmNvcmUudjEuQ29udmVyc2F0aW9uEjMKBmV2ZW50cxgCIAMoCzIjLmdpdHNsaWNlLmNvcmUudjEuQ29udmVyc2F0aW9uRXZlbnQiMwoYQ2xvc2VDb252ZXJzYXRpb25SZXF1ZXN0EhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCTL7CQoMQWdlbnRTZXJ2aWNlEk8KB0Nvbm5lY3QSHy5naXRzbGljZS5jb3JlLnYxLkRhZW1vbk1lc3NhZ2UaHy5naXRzbGljZS5jb3JlLnYxLlNlcnZlck1lc3NhZ2UoATABEloKC1N0YW5kYnlQb2xsEiQuZ2l0c2xpY2UuY29yZS52MS5TdGFuZGJ5UG9sbFJlcXVlc3QaJS5naXRzbGljZS5jb3JlLnYxLlN0YW5kYnlQb2xsUmVzcG9uc2USWgoLTGlzdERhZW1vbnMSJC5naXRzbGljZS5jb3JlLnYxLkxpc3REYWVtb25zUmVxdWVzdBolLmdpdHNsaWNlLmNvcmUudjEuTGlzdERhZW1vbnNSZXNwb25zZRJUCgxSZW5hbWVEYWVtb24SJS5naXRzbGljZS5jb3JlLnYxLlJlbmFtZURhZW1vblJlcXVlc3QaHS5naXRzbGljZS5jb3JlLnYxLkFnZW50RGFlbW9uElQKDEV4cG9zZURhZW1vbhIlLmdpdHNsaWNlLmNvcmUudjEuRXhwb3NlRGFlbW9uUmVxdWVzdBodLmdpdHNsaWNlLmNvcmUudjEuQWdlbnREYWVtb24SWAoOVW5leHBvc2VEYWVtb24SJy5naXRzbGljZS5jb3JlLnYxLlVuZXhwb3NlRGFlbW9uUmVxdWVzdBodLmdpdHNsaWNlLmNvcmUudjEuQWdlbnREYWVtb24SYQoSQ3JlYXRlQ29udmVyc2F0aW9uEisuZ2l0c2xpY2UuY29yZS52MS5DcmVhdGVDb252ZXJzYXRpb25SZXF1ZXN0Gh4uZ2l0c2xpY2UuY29yZS52MS5Db252ZXJzYXRpb24SbAoRTGlzdENvbnZlcnNhdGlvbnMSKi5naXRzbGljZS5jb3JlLnYxLkxpc3RDb252ZXJzYXRpb25zUmVxdWVzdBorLmdpdHNsaWNlLmNvcmUudjEuTGlzdENvbnZlcnNhdGlvbnNSZXNwb25zZRJbCg9HZXRDb252ZXJzYXRpb24SKC5naXRzbGljZS5jb3JlLnYxLkdldENvbnZlcnNhdGlvblJlcXVlc3QaHi5naXRzbGljZS5jb3JlLnYxLkNvbnZlcnNhdGlvbhJpChBTZW5kQWdlbnRNZXNzYWdlEikuZ2l0c2xpY2UuY29yZS52MS5TZW5kQWdlbnRNZXNzYWdlUmVxdWVzdBoqLmdpdHNsaWNlLmNvcmUudjEuU2VuZEFnZW50TWVzc2FnZVJlc3BvbnNlEmgKElN0cmVhbUNvbnZlcnNhdGlvbhIrLmdpdHNsaWNlLmNvcmUudjEuU3RyZWFtQ29udmVyc2F0aW9uUmVxdWVzdBojLmdpdHNsaWNlLmNvcmUudjEuQ29udmVyc2F0aW9uRXZlbnQwARJ4ChVHZXRDb252ZXJzYXRpb25FdmVudHMSLi5naXRzbGljZS5jb3JlLnYxLkdldENvbnZlcnNhdGlvbkV2ZW50c1JlcXVlc3QaLy5naXRzbGljZS5jb3JlLnYxLkdldENvbnZlcnNhdGlvbkV2ZW50c1Jlc3BvbnNlEl8KEUNsb3NlQ29udmVyc2F0aW9uEiouZ2l0c2xpY2UuY29yZS52MS5DbG9zZUNvbnZlcnNhdGlvblJlcXVlc3QaHi5naXRzbGljZS5jb3JlLnYxLkNvbnZlcnNhdGlvbkIrWilnaXRzbGljZS5pby9naXRzbGljZS9wcm90by9jb3JlL3YxO2NvcmV2MWIGcHJvdG8z", [file_proto_core_v1_common]);
+  fileDesc("Chlwcm90by9jb3JlL3YxL2FnZW50LnByb3RvEhBnaXRzbGljZS5jb3JlLnYxIsACCgtBZ2VudERhZW1vbhIKCgJpZBgBIAEoCRIPCgdhY2NvdW50GAIgASgJEgwKBG5hbWUYAyABKAkSDwoHcnVudGltZRgEIAEoCRIPCgd2ZXJzaW9uGAUgASgJEg4KBnN0YXR1cxgGIAEoCRIUCgxsYXN0X3NlZW5fYXQYByABKAkSEgoKY3JlYXRlZF9hdBgIIAEoCRIUCgxkaXNwbGF5X25hbWUYCSABKAkSLQoJY2lfc2xpY2VzGAogAygLMhouZ2l0c2xpY2UuY29yZS52MS5TbGljZVJlZhIMCgRtaW5lGAsgASgIEhIKCm1hbmFnZWFibGUYDSABKAgSLgoKZXhwb3NlZF90bxgMIAMoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEwoLY2lfYWNjb3VudHMYDiADKAkiPgoTUmVuYW1lRGFlbW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJIoQCCg1EYWVtb25NZXNzYWdlEjQKCHJlZ2lzdGVyGAEgASgLMiAuZ2l0c2xpY2UuY29yZS52MS5SZWdpc3RlckRhZW1vbkgAEjAKCWhlYXJ0YmVhdBgCIAEoCzIbLmdpdHNsaWNlLmNvcmUudjEuSGVhcnRiZWF0SAASOAoMY2hlY2tfdXBkYXRlGAUgASgLMiAuZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1blVwZGF0ZUgAEioKBmRldGFjaBgGIAEoCzIYLmdpdHNsaWNlLmNvcmUudjEuRGV0YWNoSABCCQoHcGF5bG9hZEoECAMQBEoECAQQBVIFZXZlbnRSB3N0YXJ0ZWQiCAoGRGV0YWNoIqUBChJTdGFuZGJ5UG9sbFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSGgoSY29udGFpbmVyX3J1bnRpbWVzGAQgAygJEhcKD2FsbG93X2hvc3RfZXhlYxgFIAEoCBITCgtpbnN0YW5jZV9pZBgGIAEoCRIVCg1kb29yYmVsbF9vcGVuGAcgASgIIpwBChNTdGFuZGJ5UG9sbFJlc3BvbnNlEhEKCWRhZW1vbl9pZBgBIAEoCRIPCgdwZW5kaW5nGAIgASgIEhUKDXBvbGxfYWZ0ZXJfbXMYAyABKAMSFAoMZG9vcmJlbGxfdXJsGAQgASgJEhYKDmRvb3JiZWxsX3Rva2VuGAUgASgJEhwKFHNhZmV0eV9wb2xsX2FmdGVyX21zGAYgASgDIqUBCg5SZWdpc3RlckRhZW1vbhIMCgRuYW1lGAEgASgJEg8KB3J1bnRpbWUYAiABKAkSDwoHdmVyc2lvbhgDIAEoCRIaChJjb250YWluZXJfcnVudGltZXMYBCADKAkSFwoPYWxsb3dfaG9zdF9leGVjGAUgASgIEhMKC2luc3RhbmNlX2lkGAYgASgJEhkKEWNoZWNrX2NvbmN1cnJlbmN5GAcgASgFIgsKCUhlYXJ0YmVhdCL1AgoNU2VydmVyTWVzc2FnZRI4CgpyZWdpc3RlcmVkGAEgASgLMiIuZ2l0c2xpY2UuY29yZS52MS5EYWVtb25SZWdpc3RlcmVkSAASJgoEcGluZxgFIAEoCzIWLmdpdHNsaWNlLmNvcmUudjEuUGluZ0gAEjEKCnJ1bl9jaGVja3MYCSABKAsyGy5naXRzbGljZS5jb3JlLnYxLlJ1bkNoZWNrc0gAEjgKDGNhbmNlbF9jaGVjaxgKIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuQ2FuY2VsQ2hlY2tSdW5IABIyCgljaGVja19hY2sYCyABKAsyHS5naXRzbGljZS5jb3JlLnYxLkNoZWNrUnVuQWNrSABCCQoHcGF5bG9hZEoECAIQA0oECAMQBEoECAQQBUoECAYQB0oECAcQCEoECAgQCVIFc3RhcnRSDHVzZXJfbWVzc2FnZVIGY2FuY2VsUgNhY2tSBWNsb3NlUglyZWNvbmNpbGUiJQoQRGFlbW9uUmVnaXN0ZXJlZBIRCglkYWVtb25faWQYASABKAkiBgoEUGluZyLQAQoJUnVuQ2hlY2tzEhQKDGNoYW5nZXNldF9pZBgBIAEoCRITCgtwYXRjaHNldF9pZBgCIAEoCRIWCg5yZXN1bHRfdHJlZV9pZBgDIAEoCRIpCgVzbGljZRgEIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEAoIc2xpY2VfaWQYBSABKAkSEwoLc2VydmVyX2FkZHIYBiABKAkSLgoGY2hlY2tzGAcgAygLMh4uZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1blNwZWMiwAMKDENoZWNrUnVuU3BlYxIOCgZydW5faWQYASABKAkSDAoEbmFtZRgCIAEoCRIPCgdjb21tYW5kGAMgASgJEg0KBWltYWdlGAQgASgJEhMKC3dvcmtpbmdfZGlyGAUgASgJEhkKEW1hdGVyaWFsaXplX3BhdGhzGAYgAygJEjQKA2VudhgHIAMoCzInLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5TcGVjLkVudkVudHJ5Eg8KB25ldHdvcmsYCCABKAgSEgoKdGltZW91dF9tcxgJIAEoAxINCgVzZXR1cBgKIAMoCRINCgVjYWNoZRgLIAMoCRIOCgZtZW1vcnkYDCABKAkSDAoEY3B1cxgNIAEoCRIwCgVidWlsZBgOIAEoCzIhLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tJbWFnZUJ1aWxkEjkKCHNlcnZpY2VzGA8gAygLMicuZ2l0c2xpY2UuY29yZS52MS5DaGVja1NlcnZpY2VDb250YWluZXISEgoKc2VjcmV0X2VudhgQIAMoCRoqCghFbnZFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIl4KD0NoZWNrSW1hZ2VCdWlsZBITCgtjb250ZXh0X2RpchgBIAEoCRISCgpkb2NrZXJmaWxlGAIgASgJEg4KBmlucHV0cxgDIAMoCRISCgp0aW1lb3V0X21zGAQgASgDItgBChVDaGVja1NlcnZpY2VDb250YWluZXISDAoEbmFtZRgBIAEoCRINCgVpbWFnZRgCIAEoCRI9CgNlbnYYAyADKAsyMC5naXRzbGljZS5jb3JlLnYxLkNoZWNrU2VydmljZUNvbnRhaW5lci5FbnZFbnRyeRINCgVyZWFkeRgEIAEoCRIYChByZWFkeV90aW1lb3V0X21zGAUgASgDEg4KBm1lbW9yeRgGIAEoCRoqCghFbnZFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIiAKDkNhbmNlbENoZWNrUnVuEg4KBnJ1bl9pZBgBIAEoCSI3CgtDaGVja1J1bkFjaxIOCgZydW5faWQYASABKAkSGAoQYWNrZWRfY2xpZW50X3NlcRgCIAEoAyKaAQoOQ2hlY2tSdW5VcGRhdGUSDgoGcnVuX2lkGAEgASgJEg4KBnN0YXR1cxgCIAEoCRIRCglleGl0X2NvZGUYAyABKAUSEQoJbG9nX2NodW5rGAQgASgJEg4KBnN0cmVhbRgFIAEoCRISCgpjbGllbnRfc2VxGAYgASgDEg0KBWZpbmFsGAcgASgIEg8KB3N1bW1hcnkYCCABKAkiQwoSTGlzdERhZW1vbnNSZXF1ZXN0Ei0KCWZvcl9zbGljZRgBIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYiUwoTRXhwb3NlRGFlbW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSKQoFc2xpY2UYAiABKAsyGi5naXRzbGljZS5jb3JlLnYxLlNsaWNlUmVmIlUKFVVuZXhwb3NlRGFlbW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSKQoFc2xpY2UYAiABKAsyGi5naXRzbGljZS5jb3JlLnYxLlNsaWNlUmVmIkUKE0xpc3REYWVtb25zUmVzcG9uc2USLgoHZGFlbW9ucxgBIAMoCzIdLmdpdHNsaWNlLmNvcmUudjEuQWdlbnREYWVtb24ynQQKDEFnZW50U2VydmljZRJPCgdDb25uZWN0Eh8uZ2l0c2xpY2UuY29yZS52MS5EYWVtb25NZXNzYWdlGh8uZ2l0c2xpY2UuY29yZS52MS5TZXJ2ZXJNZXNzYWdlKAEwARJaCgtTdGFuZGJ5UG9sbBIkLmdpdHNsaWNlLmNvcmUudjEuU3RhbmRieVBvbGxSZXF1ZXN0GiUuZ2l0c2xpY2UuY29yZS52MS5TdGFuZGJ5UG9sbFJlc3BvbnNlEloKC0xpc3REYWVtb25zEiQuZ2l0c2xpY2UuY29yZS52MS5MaXN0RGFlbW9uc1JlcXVlc3QaJS5naXRzbGljZS5jb3JlLnYxLkxpc3REYWVtb25zUmVzcG9uc2USVAoMUmVuYW1lRGFlbW9uEiUuZ2l0c2xpY2UuY29yZS52MS5SZW5hbWVEYWVtb25SZXF1ZXN0Gh0uZ2l0c2xpY2UuY29yZS52MS5BZ2VudERhZW1vbhJUCgxFeHBvc2VEYWVtb24SJS5naXRzbGljZS5jb3JlLnYxLkV4cG9zZURhZW1vblJlcXVlc3QaHS5naXRzbGljZS5jb3JlLnYxLkFnZW50RGFlbW9uElgKDlVuZXhwb3NlRGFlbW9uEicuZ2l0c2xpY2UuY29yZS52MS5VbmV4cG9zZURhZW1vblJlcXVlc3QaHS5naXRzbGljZS5jb3JlLnYxLkFnZW50RGFlbW9uQitaKWdpdHNsaWNlLmlvL2dpdHNsaWNlL3Byb3RvL2NvcmUvdjE7Y29yZXYxYgZwcm90bzM", [file_proto_core_v1_common]);
 
 /**
  * @generated from message gitslice.core.v1.AgentDaemon
@@ -34,7 +34,7 @@ export type AgentDaemon = Message<"gitslice.core.v1.AgentDaemon"> & {
   name: string;
 
   /**
-   * e.g. "codex"
+   * e.g. "automation" or "ci"
    *
    * @generated from field: string runtime = 4;
    */
@@ -79,10 +79,7 @@ export type AgentDaemon = Message<"gitslice.core.v1.AgentDaemon"> & {
   ciSlices: SliceRef[];
 
   /**
-   * mine is true when the caller registered the daemon. Only those can host the
-   * caller's conversations; the others are listed because the caller
-   * administers their account (to rename them, or make them a slice's CI
-   * daemon).
+   * mine is true when the caller registered the daemon.
    *
    * @generated from field: bool mine = 11;
    */
@@ -147,162 +144,6 @@ export const RenameDaemonRequestSchema: GenMessage<RenameDaemonRequest> = /*@__P
   messageDesc(file_proto_core_v1_agent, 1);
 
 /**
- * @generated from message gitslice.core.v1.Conversation
- */
-export type Conversation = Message<"gitslice.core.v1.Conversation"> & {
-  /**
-   * @generated from field: string id = 1;
-   */
-  id: string;
-
-  /**
-   * @generated from field: string daemon_id = 2;
-   */
-  daemonId: string;
-
-  /**
-   * @generated from field: string slice_id = 3;
-   */
-  sliceId: string;
-
-  /**
-   * @generated from field: gitslice.core.v1.SliceRef slice = 4;
-   */
-  slice?: SliceRef | undefined;
-
-  /**
-   * @generated from field: string title = 5;
-   */
-  title: string;
-
-  /**
-   * "active" | "inactive"
-   *
-   * @generated from field: string status = 6;
-   */
-  status: string;
-
-  /**
-   * @generated from field: string workspace_subdir = 7;
-   */
-  workspaceSubdir: string;
-
-  /**
-   * @generated from field: string created_at = 8;
-   */
-  createdAt: string;
-
-  /**
-   * @generated from field: string updated_at = 9;
-   */
-  updatedAt: string;
-
-  /**
-   * daemon_online is a read-time annotation (not persisted) set by the server
-   * from the live daemon hub: true when this conversation's daemon currently
-   * holds a Connect stream and can serve messages. Web uses it to disable the
-   * composer ("show but disable") when the agent is offline.
-   *
-   * @generated from field: bool daemon_online = 10;
-   */
-  daemonOnline: boolean;
-
-  /**
-   * role is the conversation's effective slice capability: "reader",
-   * "contributor" (default), or "writer".
-   *
-   * @generated from field: string role = 11;
-   */
-  role: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.Conversation.
- * Use `create(ConversationSchema)` to create a new message.
- */
-export const ConversationSchema: GenMessage<Conversation> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 2);
-
-/**
- * ConversationEvent is one persisted, ordered entry in a conversation. It covers
- * both user input and streamed agent output.
- *
- * @generated from message gitslice.core.v1.ConversationEvent
- */
-export type ConversationEvent = Message<"gitslice.core.v1.ConversationEvent"> & {
-  /**
-   * @generated from field: string id = 1;
-   */
-  id: string;
-
-  /**
-   * @generated from field: string conversation_id = 2;
-   */
-  conversationId: string;
-
-  /**
-   * @generated from field: int64 seq = 3;
-   */
-  seq: bigint;
-
-  /**
-   * "user" | "agent" | "system"
-   *
-   * @generated from field: string role = 4;
-   */
-  role: string;
-
-  /**
-   * "message" | "reasoning" | "tool_call" | "tool_output" | "status" | "error" | "message_delta" | "reasoning_delta" | "delta"
-   *
-   * @generated from field: string type = 5;
-   */
-  type: string;
-
-  /**
-   * @generated from field: string text = 6;
-   */
-  text: string;
-
-  /**
-   * optional structured payload
-   *
-   * @generated from field: string data_json = 7;
-   */
-  dataJson: string;
-
-  /**
-   * @generated from field: string created_at = 8;
-   */
-  createdAt: string;
-
-  /**
-   * item_id ties streamed deltas to the persisted final event for the same
-   * runtime item, so clients can coalesce token streams into a single message.
-   * It is persisted for replay when the daemon supplies it.
-   *
-   * @generated from field: string item_id = 9;
-   */
-  itemId: string;
-
-  /**
-   * client_seq is the daemon's per-conversation sequence for this event (0 for
-   * server-origin or legacy events). Persisted so AppendEvent can dedup resends
-   * on (conversation_id, client_seq).
-   *
-   * @generated from field: int64 client_seq = 10;
-   */
-  clientSeq: bigint;
-};
-
-/**
- * Describes the message gitslice.core.v1.ConversationEvent.
- * Use `create(ConversationEventSchema)` to create a new message.
- */
-export const ConversationEventSchema: GenMessage<ConversationEvent> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 3);
-
-/**
  * @generated from message gitslice.core.v1.DaemonMessage
  */
 export type DaemonMessage = Message<"gitslice.core.v1.DaemonMessage"> & {
@@ -323,18 +164,6 @@ export type DaemonMessage = Message<"gitslice.core.v1.DaemonMessage"> & {
     case: "heartbeat";
   } | {
     /**
-     * @generated from field: gitslice.core.v1.AgentEvent event = 3;
-     */
-    value: AgentEvent;
-    case: "event";
-  } | {
-    /**
-     * @generated from field: gitslice.core.v1.ConversationStarted started = 4;
-     */
-    value: ConversationStarted;
-    case: "started";
-  } | {
-    /**
      * @generated from field: gitslice.core.v1.CheckRunUpdate check_update = 5;
      */
     value: CheckRunUpdate;
@@ -342,8 +171,7 @@ export type DaemonMessage = Message<"gitslice.core.v1.DaemonMessage"> & {
   } | {
     /**
      * detach ends the stream on purpose: the daemon stays registered and
-     * online, and polls with StandbyPoll until work is waiting. Only a
-     * checks-only daemon (runtime "ci") with nothing running may detach.
+     * online, and polls with StandbyPoll until work is waiting.
      *
      * @generated from field: gitslice.core.v1.Detach detach = 6;
      */
@@ -357,7 +185,7 @@ export type DaemonMessage = Message<"gitslice.core.v1.DaemonMessage"> & {
  * Use `create(DaemonMessageSchema)` to create a new message.
  */
 export const DaemonMessageSchema: GenMessage<DaemonMessage> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 4);
+  messageDesc(file_proto_core_v1_agent, 2);
 
 /**
  * @generated from message gitslice.core.v1.Detach
@@ -370,7 +198,7 @@ export type Detach = Message<"gitslice.core.v1.Detach"> & {
  * Use `create(DetachSchema)` to create a new message.
  */
 export const DetachSchema: GenMessage<Detach> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 5);
+  messageDesc(file_proto_core_v1_agent, 3);
 
 /**
  * @generated from message gitslice.core.v1.StandbyPollRequest
@@ -423,7 +251,7 @@ export type StandbyPollRequest = Message<"gitslice.core.v1.StandbyPollRequest"> 
  * Use `create(StandbyPollRequestSchema)` to create a new message.
  */
 export const StandbyPollRequestSchema: GenMessage<StandbyPollRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 6);
+  messageDesc(file_proto_core_v1_agent, 4);
 
 /**
  * @generated from message gitslice.core.v1.StandbyPollResponse
@@ -475,7 +303,7 @@ export type StandbyPollResponse = Message<"gitslice.core.v1.StandbyPollResponse"
  * Use `create(StandbyPollResponseSchema)` to create a new message.
  */
 export const StandbyPollResponseSchema: GenMessage<StandbyPollResponse> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 7);
+  messageDesc(file_proto_core_v1_agent, 5);
 
 /**
  * @generated from message gitslice.core.v1.RegisterDaemon
@@ -529,7 +357,7 @@ export type RegisterDaemon = Message<"gitslice.core.v1.RegisterDaemon"> & {
  * Use `create(RegisterDaemonSchema)` to create a new message.
  */
 export const RegisterDaemonSchema: GenMessage<RegisterDaemon> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 8);
+  messageDesc(file_proto_core_v1_agent, 6);
 
 /**
  * @generated from message gitslice.core.v1.Heartbeat
@@ -542,103 +370,7 @@ export type Heartbeat = Message<"gitslice.core.v1.Heartbeat"> & {
  * Use `create(HeartbeatSchema)` to create a new message.
  */
 export const HeartbeatSchema: GenMessage<Heartbeat> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 9);
-
-/**
- * AgentEvent is a single chunk of agent output for a conversation. final marks
- * the end of an agent turn.
- *
- * @generated from message gitslice.core.v1.AgentEvent
- */
-export type AgentEvent = Message<"gitslice.core.v1.AgentEvent"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * usually "agent" or "system"
-   *
-   * @generated from field: string role = 2;
-   */
-  role: string;
-
-  /**
-   * "message" | "reasoning" | "tool_call" | "tool_output" | "status" | "error" | "message_delta" | "reasoning_delta" | "delta"
-   *
-   * @generated from field: string type = 3;
-   */
-  type: string;
-
-  /**
-   * @generated from field: string text = 4;
-   */
-  text: string;
-
-  /**
-   * @generated from field: string data_json = 5;
-   */
-  dataJson: string;
-
-  /**
-   * @generated from field: bool final = 6;
-   */
-  final: boolean;
-
-  /**
-   * item_id correlates streamed deltas with their finalized event.
-   *
-   * @generated from field: string item_id = 7;
-   */
-  itemId: string;
-
-  /**
-   * ephemeral marks a runtime token delta. The server still persists the delta;
-   * clients use type + item_id to coalesce it with the finalized event.
-   *
-   * @generated from field: bool ephemeral = 8;
-   */
-  ephemeral: boolean;
-
-  /**
-   * client_seq is a per-conversation monotonic sequence assigned by the daemon.
-   * The server dedups on (conversation_id, client_seq) and acks it so the daemon
-   * can resend unacked events after a Connect reconnect without duplicating them.
-   * 0 means unsequenced (server-origin or legacy events) and is never deduped.
-   *
-   * @generated from field: int64 client_seq = 9;
-   */
-  clientSeq: bigint;
-};
-
-/**
- * Describes the message gitslice.core.v1.AgentEvent.
- * Use `create(AgentEventSchema)` to create a new message.
- */
-export const AgentEventSchema: GenMessage<AgentEvent> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 10);
-
-/**
- * @generated from message gitslice.core.v1.ConversationStarted
- */
-export type ConversationStarted = Message<"gitslice.core.v1.ConversationStarted"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * @generated from field: string workspace_subdir = 2;
-   */
-  workspaceSubdir: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.ConversationStarted.
- * Use `create(ConversationStartedSchema)` to create a new message.
- */
-export const ConversationStartedSchema: GenMessage<ConversationStarted> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 11);
+  messageDesc(file_proto_core_v1_agent, 7);
 
 /**
  * @generated from message gitslice.core.v1.ServerMessage
@@ -655,46 +387,10 @@ export type ServerMessage = Message<"gitslice.core.v1.ServerMessage"> & {
     case: "registered";
   } | {
     /**
-     * @generated from field: gitslice.core.v1.StartConversation start = 2;
-     */
-    value: StartConversation;
-    case: "start";
-  } | {
-    /**
-     * @generated from field: gitslice.core.v1.DeliverUserMessage user_message = 3;
-     */
-    value: DeliverUserMessage;
-    case: "userMessage";
-  } | {
-    /**
-     * @generated from field: gitslice.core.v1.CancelConversation cancel = 4;
-     */
-    value: CancelConversation;
-    case: "cancel";
-  } | {
-    /**
      * @generated from field: gitslice.core.v1.Ping ping = 5;
      */
     value: Ping;
     case: "ping";
-  } | {
-    /**
-     * @generated from field: gitslice.core.v1.EventAck ack = 6;
-     */
-    value: EventAck;
-    case: "ack";
-  } | {
-    /**
-     * @generated from field: gitslice.core.v1.CloseWorkspace close = 7;
-     */
-    value: CloseWorkspace;
-    case: "close";
-  } | {
-    /**
-     * @generated from field: gitslice.core.v1.ReconcileWorkspaces reconcile = 8;
-     */
-    value: ReconcileWorkspaces;
-    case: "reconcile";
   } | {
     /**
      * @generated from field: gitslice.core.v1.RunChecks run_checks = 9;
@@ -721,60 +417,7 @@ export type ServerMessage = Message<"gitslice.core.v1.ServerMessage"> & {
  * Use `create(ServerMessageSchema)` to create a new message.
  */
 export const ServerMessageSchema: GenMessage<ServerMessage> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 12);
-
-/**
- * ReconcileWorkspaces is sent right after a daemon registers, following the
- * StartConversation replay. It carries the full set of conversation ids that are
- * currently active for this daemon. The daemon removes the on-disk workspace of
- * any conversation it holds locally that is NOT in this set — reaping
- * conversations that were closed while the daemon was offline (the live
- * CloseWorkspace push was missed).
- *
- * @generated from message gitslice.core.v1.ReconcileWorkspaces
- */
-export type ReconcileWorkspaces = Message<"gitslice.core.v1.ReconcileWorkspaces"> & {
-  /**
-   * @generated from field: repeated string active_conversation_ids = 1;
-   */
-  activeConversationIds: string[];
-};
-
-/**
- * Describes the message gitslice.core.v1.ReconcileWorkspaces.
- * Use `create(ReconcileWorkspacesSchema)` to create a new message.
- */
-export const ReconcileWorkspacesSchema: GenMessage<ReconcileWorkspaces> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 13);
-
-/**
- * CloseWorkspace tells the daemon to stop a conversation and remove its on-disk
- * workspace. Sent when the user closes a conversation while the daemon is
- * online. The daemon cancels any running turn, closes the runtime session,
- * drops the conversation, and removes (or archives) conversations/<id>/.
- *
- * @generated from message gitslice.core.v1.CloseWorkspace
- */
-export type CloseWorkspace = Message<"gitslice.core.v1.CloseWorkspace"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * delete_workspace removes the workspace dir; false archives it instead.
-   *
-   * @generated from field: bool delete_workspace = 2;
-   */
-  deleteWorkspace: boolean;
-};
-
-/**
- * Describes the message gitslice.core.v1.CloseWorkspace.
- * Use `create(CloseWorkspaceSchema)` to create a new message.
- */
-export const CloseWorkspaceSchema: GenMessage<CloseWorkspace> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 14);
+  messageDesc(file_proto_core_v1_agent, 8);
 
 /**
  * @generated from message gitslice.core.v1.DaemonRegistered
@@ -791,99 +434,7 @@ export type DaemonRegistered = Message<"gitslice.core.v1.DaemonRegistered"> & {
  * Use `create(DaemonRegisteredSchema)` to create a new message.
  */
 export const DaemonRegisteredSchema: GenMessage<DaemonRegistered> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 15);
-
-/**
- * @generated from message gitslice.core.v1.StartConversation
- */
-export type StartConversation = Message<"gitslice.core.v1.StartConversation"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * @generated from field: gitslice.core.v1.SliceRef slice = 2;
-   */
-  slice?: SliceRef | undefined;
-
-  /**
-   * @generated from field: string slice_id = 3;
-   */
-  sliceId: string;
-
-  /**
-   * server address the daemon should hydrate the workspace from
-   *
-   * @generated from field: string server_addr = 4;
-   */
-  serverAddr: string;
-
-  /**
-   * @generated from field: string title = 5;
-   */
-  title: string;
-
-  /**
-   * @generated from field: string role = 6;
-   */
-  role: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.StartConversation.
- * Use `create(StartConversationSchema)` to create a new message.
- */
-export const StartConversationSchema: GenMessage<StartConversation> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 16);
-
-/**
- * @generated from message gitslice.core.v1.DeliverUserMessage
- */
-export type DeliverUserMessage = Message<"gitslice.core.v1.DeliverUserMessage"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * @generated from field: string text = 2;
-   */
-  text: string;
-
-  /**
-   * seq is the persisted conversation event seq of this user message. The
-   * daemon dedups redelivered messages on it. 0 means unsequenced (legacy
-   * server); the daemon always runs those.
-   *
-   * @generated from field: int64 seq = 3;
-   */
-  seq: bigint;
-};
-
-/**
- * Describes the message gitslice.core.v1.DeliverUserMessage.
- * Use `create(DeliverUserMessageSchema)` to create a new message.
- */
-export const DeliverUserMessageSchema: GenMessage<DeliverUserMessage> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 17);
-
-/**
- * @generated from message gitslice.core.v1.CancelConversation
- */
-export type CancelConversation = Message<"gitslice.core.v1.CancelConversation"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.CancelConversation.
- * Use `create(CancelConversationSchema)` to create a new message.
- */
-export const CancelConversationSchema: GenMessage<CancelConversation> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 18);
+  messageDesc(file_proto_core_v1_agent, 9);
 
 /**
  * @generated from message gitslice.core.v1.Ping
@@ -896,33 +447,7 @@ export type Ping = Message<"gitslice.core.v1.Ping"> & {
  * Use `create(PingSchema)` to create a new message.
  */
 export const PingSchema: GenMessage<Ping> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 19);
-
-/**
- * EventAck tells the daemon the server has durably persisted (or already had)
- * every agent event for this conversation up to acked_client_seq, so the daemon
- * can drop those from its resend buffer.
- *
- * @generated from message gitslice.core.v1.EventAck
- */
-export type EventAck = Message<"gitslice.core.v1.EventAck"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * @generated from field: int64 acked_client_seq = 2;
-   */
-  ackedClientSeq: bigint;
-};
-
-/**
- * Describes the message gitslice.core.v1.EventAck.
- * Use `create(EventAckSchema)` to create a new message.
- */
-export const EventAckSchema: GenMessage<EventAck> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 20);
+  messageDesc(file_proto_core_v1_agent, 10);
 
 /**
  * @generated from message gitslice.core.v1.RunChecks
@@ -969,7 +494,7 @@ export type RunChecks = Message<"gitslice.core.v1.RunChecks"> & {
  * Use `create(RunChecksSchema)` to create a new message.
  */
 export const RunChecksSchema: GenMessage<RunChecks> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 21);
+  messageDesc(file_proto_core_v1_agent, 11);
 
 /**
  * @generated from message gitslice.core.v1.CheckRunSpec
@@ -1069,7 +594,7 @@ export type CheckRunSpec = Message<"gitslice.core.v1.CheckRunSpec"> & {
  * Use `create(CheckRunSpecSchema)` to create a new message.
  */
 export const CheckRunSpecSchema: GenMessage<CheckRunSpec> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 22);
+  messageDesc(file_proto_core_v1_agent, 12);
 
 /**
  * @generated from message gitslice.core.v1.CheckImageBuild
@@ -1104,7 +629,7 @@ export type CheckImageBuild = Message<"gitslice.core.v1.CheckImageBuild"> & {
  * Use `create(CheckImageBuildSchema)` to create a new message.
  */
 export const CheckImageBuildSchema: GenMessage<CheckImageBuild> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 23);
+  messageDesc(file_proto_core_v1_agent, 13);
 
 /**
  * @generated from message gitslice.core.v1.CheckServiceContainer
@@ -1150,7 +675,7 @@ export type CheckServiceContainer = Message<"gitslice.core.v1.CheckServiceContai
  * Use `create(CheckServiceContainerSchema)` to create a new message.
  */
 export const CheckServiceContainerSchema: GenMessage<CheckServiceContainer> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 24);
+  messageDesc(file_proto_core_v1_agent, 14);
 
 /**
  * @generated from message gitslice.core.v1.CancelCheckRun
@@ -1167,7 +692,7 @@ export type CancelCheckRun = Message<"gitslice.core.v1.CancelCheckRun"> & {
  * Use `create(CancelCheckRunSchema)` to create a new message.
  */
 export const CancelCheckRunSchema: GenMessage<CancelCheckRun> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 25);
+  messageDesc(file_proto_core_v1_agent, 15);
 
 /**
  * @generated from message gitslice.core.v1.CheckRunAck
@@ -1189,7 +714,7 @@ export type CheckRunAck = Message<"gitslice.core.v1.CheckRunAck"> & {
  * Use `create(CheckRunAckSchema)` to create a new message.
  */
 export const CheckRunAckSchema: GenMessage<CheckRunAck> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 26);
+  messageDesc(file_proto_core_v1_agent, 16);
 
 /**
  * @generated from message gitslice.core.v1.CheckRunUpdate
@@ -1241,7 +766,7 @@ export type CheckRunUpdate = Message<"gitslice.core.v1.CheckRunUpdate"> & {
  * Use `create(CheckRunUpdateSchema)` to create a new message.
  */
 export const CheckRunUpdateSchema: GenMessage<CheckRunUpdate> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 27);
+  messageDesc(file_proto_core_v1_agent, 17);
 
 /**
  * @generated from message gitslice.core.v1.ListDaemonsRequest
@@ -1262,7 +787,7 @@ export type ListDaemonsRequest = Message<"gitslice.core.v1.ListDaemonsRequest"> 
  * Use `create(ListDaemonsRequestSchema)` to create a new message.
  */
 export const ListDaemonsRequestSchema: GenMessage<ListDaemonsRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 28);
+  messageDesc(file_proto_core_v1_agent, 18);
 
 /**
  * @generated from message gitslice.core.v1.ExposeDaemonRequest
@@ -1284,7 +809,7 @@ export type ExposeDaemonRequest = Message<"gitslice.core.v1.ExposeDaemonRequest"
  * Use `create(ExposeDaemonRequestSchema)` to create a new message.
  */
 export const ExposeDaemonRequestSchema: GenMessage<ExposeDaemonRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 29);
+  messageDesc(file_proto_core_v1_agent, 19);
 
 /**
  * @generated from message gitslice.core.v1.UnexposeDaemonRequest
@@ -1306,7 +831,7 @@ export type UnexposeDaemonRequest = Message<"gitslice.core.v1.UnexposeDaemonRequ
  * Use `create(UnexposeDaemonRequestSchema)` to create a new message.
  */
 export const UnexposeDaemonRequestSchema: GenMessage<UnexposeDaemonRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 30);
+  messageDesc(file_proto_core_v1_agent, 20);
 
 /**
  * @generated from message gitslice.core.v1.ListDaemonsResponse
@@ -1323,245 +848,12 @@ export type ListDaemonsResponse = Message<"gitslice.core.v1.ListDaemonsResponse"
  * Use `create(ListDaemonsResponseSchema)` to create a new message.
  */
 export const ListDaemonsResponseSchema: GenMessage<ListDaemonsResponse> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 31);
+  messageDesc(file_proto_core_v1_agent, 21);
 
 /**
- * @generated from message gitslice.core.v1.CreateConversationRequest
- */
-export type CreateConversationRequest = Message<"gitslice.core.v1.CreateConversationRequest"> & {
-  /**
-   * @generated from field: string daemon_id = 1;
-   */
-  daemonId: string;
-
-  /**
-   * @generated from field: gitslice.core.v1.SliceRef slice = 2;
-   */
-  slice?: SliceRef | undefined;
-
-  /**
-   * @generated from field: string title = 3;
-   */
-  title: string;
-
-  /**
-   * Optional conversation role ceiling: "reader", "contributor" (default), or
-   * "writer". Creator's effective role on slice must be >= this role.
-   *
-   * @generated from field: string role = 4;
-   */
-  role: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.CreateConversationRequest.
- * Use `create(CreateConversationRequestSchema)` to create a new message.
- */
-export const CreateConversationRequestSchema: GenMessage<CreateConversationRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 32);
-
-/**
- * @generated from message gitslice.core.v1.ListConversationsRequest
- */
-export type ListConversationsRequest = Message<"gitslice.core.v1.ListConversationsRequest"> & {
-  /**
-   * @generated from field: gitslice.core.v1.SliceRef slice = 1;
-   */
-  slice?: SliceRef | undefined;
-
-  /**
-   * @generated from field: string daemon_id = 2;
-   */
-  daemonId: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.ListConversationsRequest.
- * Use `create(ListConversationsRequestSchema)` to create a new message.
- */
-export const ListConversationsRequestSchema: GenMessage<ListConversationsRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 33);
-
-/**
- * @generated from message gitslice.core.v1.ListConversationsResponse
- */
-export type ListConversationsResponse = Message<"gitslice.core.v1.ListConversationsResponse"> & {
-  /**
-   * @generated from field: repeated gitslice.core.v1.Conversation conversations = 1;
-   */
-  conversations: Conversation[];
-};
-
-/**
- * Describes the message gitslice.core.v1.ListConversationsResponse.
- * Use `create(ListConversationsResponseSchema)` to create a new message.
- */
-export const ListConversationsResponseSchema: GenMessage<ListConversationsResponse> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 34);
-
-/**
- * @generated from message gitslice.core.v1.GetConversationRequest
- */
-export type GetConversationRequest = Message<"gitslice.core.v1.GetConversationRequest"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.GetConversationRequest.
- * Use `create(GetConversationRequestSchema)` to create a new message.
- */
-export const GetConversationRequestSchema: GenMessage<GetConversationRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 35);
-
-/**
- * @generated from message gitslice.core.v1.SendAgentMessageRequest
- */
-export type SendAgentMessageRequest = Message<"gitslice.core.v1.SendAgentMessageRequest"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * @generated from field: string text = 2;
-   */
-  text: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.SendAgentMessageRequest.
- * Use `create(SendAgentMessageRequestSchema)` to create a new message.
- */
-export const SendAgentMessageRequestSchema: GenMessage<SendAgentMessageRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 36);
-
-/**
- * @generated from message gitslice.core.v1.SendAgentMessageResponse
- */
-export type SendAgentMessageResponse = Message<"gitslice.core.v1.SendAgentMessageResponse"> & {
-  /**
-   * @generated from field: gitslice.core.v1.ConversationEvent event = 1;
-   */
-  event?: ConversationEvent | undefined;
-};
-
-/**
- * Describes the message gitslice.core.v1.SendAgentMessageResponse.
- * Use `create(SendAgentMessageResponseSchema)` to create a new message.
- */
-export const SendAgentMessageResponseSchema: GenMessage<SendAgentMessageResponse> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 37);
-
-/**
- * @generated from message gitslice.core.v1.StreamConversationRequest
- */
-export type StreamConversationRequest = Message<"gitslice.core.v1.StreamConversationRequest"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * @generated from field: int64 after_seq = 2;
-   */
-  afterSeq: bigint;
-};
-
-/**
- * Describes the message gitslice.core.v1.StreamConversationRequest.
- * Use `create(StreamConversationRequestSchema)` to create a new message.
- */
-export const StreamConversationRequestSchema: GenMessage<StreamConversationRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 38);
-
-/**
- * @generated from message gitslice.core.v1.GetConversationEventsRequest
- */
-export type GetConversationEventsRequest = Message<"gitslice.core.v1.GetConversationEventsRequest"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-
-  /**
-   * Returns events with after_seq < seq <= before_seq. before_seq <= 0 means no
-   * upper bound.
-   *
-   * @generated from field: int64 after_seq = 2;
-   */
-  afterSeq: bigint;
-
-  /**
-   * @generated from field: int64 before_seq = 3;
-   */
-  beforeSeq: bigint;
-
-  /**
-   * When > 0, return only the newest `limit` events within the (after_seq,
-   * before_seq] window, still ordered ascending by seq. <= 0 means no limit
-   * (the whole window). Used to tail-load a long transcript: the client opens
-   * with the last N events and pages older ones in by lowering before_seq.
-   *
-   * @generated from field: int64 limit = 4;
-   */
-  limit: bigint;
-};
-
-/**
- * Describes the message gitslice.core.v1.GetConversationEventsRequest.
- * Use `create(GetConversationEventsRequestSchema)` to create a new message.
- */
-export const GetConversationEventsRequestSchema: GenMessage<GetConversationEventsRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 39);
-
-/**
- * @generated from message gitslice.core.v1.GetConversationEventsResponse
- */
-export type GetConversationEventsResponse = Message<"gitslice.core.v1.GetConversationEventsResponse"> & {
-  /**
-   * @generated from field: gitslice.core.v1.Conversation conversation = 1;
-   */
-  conversation?: Conversation | undefined;
-
-  /**
-   * @generated from field: repeated gitslice.core.v1.ConversationEvent events = 2;
-   */
-  events: ConversationEvent[];
-};
-
-/**
- * Describes the message gitslice.core.v1.GetConversationEventsResponse.
- * Use `create(GetConversationEventsResponseSchema)` to create a new message.
- */
-export const GetConversationEventsResponseSchema: GenMessage<GetConversationEventsResponse> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 40);
-
-/**
- * @generated from message gitslice.core.v1.CloseConversationRequest
- */
-export type CloseConversationRequest = Message<"gitslice.core.v1.CloseConversationRequest"> & {
-  /**
-   * @generated from field: string conversation_id = 1;
-   */
-  conversationId: string;
-};
-
-/**
- * Describes the message gitslice.core.v1.CloseConversationRequest.
- * Use `create(CloseConversationRequestSchema)` to create a new message.
- */
-export const CloseConversationRequestSchema: GenMessage<CloseConversationRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 41);
-
-/**
- * AgentService powers the "bring your own agent" feature. A user runs a long
- * lived agent daemon on their own machine (`gs agent start`) that holds a single
- * persistent bidirectional Connect stream to the server. The server relays
- * conversation traffic between the browser (unary + StreamConversation) and the
- * daemon (Connect), keyed by conversation id. See design/16_bring_your_own_agent.md.
+ * AgentService manages remote automation/CI daemons (`gs agent start`).
+ * A daemon holds a bidirectional stream (`Connect`) or detaches to poll
+ * (`StandbyPoll`) while executing slice checks and automation jobs.
  *
  * @generated from service gitslice.core.v1.AgentService
  */
@@ -1578,11 +870,10 @@ export const AgentService: GenService<{
     output: typeof ServerMessageSchema;
   },
   /**
-   * StandbyPoll is how a checks-only daemon that has detached from Connect
-   * stays registered and finds out whether work is waiting for it. A daemon
-   * that holds Connect open keeps a Cloud Run instance busy around the clock;
-   * one that detaches when idle and polls costs almost nothing, and lets the
-   * server scale to zero (design/31_ci_daemon.md).
+   * StandbyPoll is how a daemon that has detached from Connect stays registered
+   * and finds out whether work is waiting for it. A daemon that holds Connect
+   * open keeps a scale-to-zero instance busy around the clock; one that detaches
+   * when idle and polls costs almost nothing (design/31_ci_daemon.md).
    *
    * @generated from rpc gitslice.core.v1.AgentService.StandbyPoll
    */
@@ -1592,7 +883,6 @@ export const AgentService: GenService<{
     output: typeof StandbyPollResponseSchema;
   },
   /**
-   * Web-facing RPCs (surfaced through ConnectRPC and grpc-gateway).
    * ListDaemons lists the daemons the caller registered and those registered
    * under accounts the caller owns or administers (an agent's daemons, once its
    * owner has claimed it).
@@ -1638,69 +928,6 @@ export const AgentService: GenService<{
     methodKind: "unary";
     input: typeof UnexposeDaemonRequestSchema;
     output: typeof AgentDaemonSchema;
-  },
-  /**
-   * @generated from rpc gitslice.core.v1.AgentService.CreateConversation
-   */
-  createConversation: {
-    methodKind: "unary";
-    input: typeof CreateConversationRequestSchema;
-    output: typeof ConversationSchema;
-  },
-  /**
-   * @generated from rpc gitslice.core.v1.AgentService.ListConversations
-   */
-  listConversations: {
-    methodKind: "unary";
-    input: typeof ListConversationsRequestSchema;
-    output: typeof ListConversationsResponseSchema;
-  },
-  /**
-   * @generated from rpc gitslice.core.v1.AgentService.GetConversation
-   */
-  getConversation: {
-    methodKind: "unary";
-    input: typeof GetConversationRequestSchema;
-    output: typeof ConversationSchema;
-  },
-  /**
-   * @generated from rpc gitslice.core.v1.AgentService.SendAgentMessage
-   */
-  sendAgentMessage: {
-    methodKind: "unary";
-    input: typeof SendAgentMessageRequestSchema;
-    output: typeof SendAgentMessageResponseSchema;
-  },
-  /**
-   * @generated from rpc gitslice.core.v1.AgentService.StreamConversation
-   */
-  streamConversation: {
-    methodKind: "server_streaming";
-    input: typeof StreamConversationRequestSchema;
-    output: typeof ConversationEventSchema;
-  },
-  /**
-   * GetConversationEvents returns a bounded slice of a conversation's persisted
-   * events. Used to show the exchange that produced a given patchset.
-   *
-   * @generated from rpc gitslice.core.v1.AgentService.GetConversationEvents
-   */
-  getConversationEvents: {
-    methodKind: "unary";
-    input: typeof GetConversationEventsRequestSchema;
-    output: typeof GetConversationEventsResponseSchema;
-  },
-  /**
-   * CloseConversation marks a conversation inactive and, when its daemon is
-   * online, tells the daemon to tear down and delete the on-disk workspace. The
-   * persisted event transcript is kept. Returns the updated Conversation.
-   *
-   * @generated from rpc gitslice.core.v1.AgentService.CloseConversation
-   */
-  closeConversation: {
-    methodKind: "unary";
-    input: typeof CloseConversationRequestSchema;
-    output: typeof ConversationSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_proto_core_v1_agent, 0);

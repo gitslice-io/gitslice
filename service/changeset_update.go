@@ -367,11 +367,9 @@ func (s *ChangesetService) recordBundledCheckRuns(ctx context.Context, cs *corev
 	return accepted
 }
 
-// applyAuthoringConversation stamps the agent conversation that produced a
-// patchset, recording the conversation's current latest event seq as the cutoff
-// so the patchset's exchange is the events in (prevCutoff, seq]. The conversation
-// must belong to the same slice as the changeset.
-func (s *ChangesetService) applyAuthoringConversation(ctx context.Context, patchset *corev1.Patchset, sliceID, conversationID string, attr *storage.ActorAttribution) error {
+// applyAuthoringConversation validates API-key conversation binding metadata
+// when present on the request or scoped key principal.
+func (s *ChangesetService) applyAuthoringConversation(ctx context.Context, patchset *corev1.Patchset, _ string, conversationID string, attr *storage.ActorAttribution) error {
 	conversationID = strings.TrimSpace(conversationID)
 	if p, ok := authctx.PrincipalFrom(ctx); ok && strings.TrimSpace(p.ConversationID) != "" {
 		boundConv := strings.TrimSpace(p.ConversationID)
@@ -383,27 +381,12 @@ func (s *ChangesetService) applyAuthoringConversation(ctx context.Context, patch
 	if conversationID == "" && attr != nil && attr.ConversationID != "" {
 		conversationID = attr.ConversationID
 	}
-	if conversationID == "" || s.Agents == nil {
+	if conversationID == "" {
 		return nil
 	}
-	conv, err := s.Agents.GetConversation(ctx, conversationID)
-	if err != nil {
-		return grpcError(err)
-	}
-	if conv.SliceId != sliceID {
-		return status.Error(codes.InvalidArgument, "conversation does not belong to the changeset slice")
-	}
-	seq, err := s.Agents.LatestEventSeq(ctx, conversationID)
-	if err != nil {
-		return grpcError(err)
-	}
 	patchset.AuthoringConversationId = conversationID
-	patchset.AuthoringConversationSeq = seq
 	if attr != nil {
-		attr.ConversationID = conv.GetId()
-		if attr.DaemonID == "" && strings.TrimSpace(conv.GetDaemonId()) != "" {
-			attr.DaemonID = strings.TrimSpace(conv.GetDaemonId())
-		}
+		attr.ConversationID = conversationID
 	}
 	return nil
 }

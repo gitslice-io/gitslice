@@ -398,7 +398,7 @@ func TestIsStreamingHTTPRequestAndNonStreamingDeadlines(t *testing.T) {
 		},
 		{
 			name:          "connect streaming envelope content-type is streaming",
-			path:          "/gitslice.core.v1.AgentService/StreamConversation",
+			path:          "/gitslice.core.v1.CheckService/StreamCheckRun",
 			headers:       map[string]string{"Content-Type": "application/connect+json"},
 			wantStreaming: true,
 		},

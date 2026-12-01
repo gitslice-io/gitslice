@@ -79,8 +79,6 @@ export interface ChangesetDetailSearch {
   to?: string;
   // The file the diff scrolls to.
   file?: string;
-  // The conversation drawer is open.
-  conversation?: true;
   // A changed file read in full, and the side of it.
   view?: string;
   side?: DiffSide;
@@ -98,7 +96,6 @@ export function validateChangesetDetailSearch(search: Record<string, unknown>): 
     ...(from ? { from } : {}),
     ...(to ? { to } : {}),
     ...(file ? { file } : {}),
-    ...(flag(search.conversation) ? { conversation: true as const } : {}),
     ...(view ? { view } : {}),
     ...(side ? { side } : {}),
     ...(search.diff === "split" ? { diff: "split" as const } : {})

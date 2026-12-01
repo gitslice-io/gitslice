@@ -1,29 +1,24 @@
-// Package agenthub implements the in-memory relay between connected agent
-// daemons and live conversation stream subscribers. It holds no durable state:
-// every conversation event is persisted in storage, and the hub only routes
-// live traffic (design/16_bring_your_own_agent.md).
+// Package agenthub tracks live remote daemon connections (multiple processes
+// per daemon). It holds no durable state; daemon registration and check runs
+// live in storage.
 package agenthub
 
 import (
 	"sync"
 
-	"gitslice.io/gitslice/internal/pubsub"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// Hub tracks live daemon connections (multiple processes per daemon) and fans
-// out live conversation events via pubsub.Hub.
+// Hub tracks live daemon connections (multiple processes per daemon).
 type Hub struct {
 	mu      sync.Mutex
 	daemons map[string][]*DaemonConn
-	events  *pubsub.Hub[*corev1.ConversationEvent]
 }
 
 // New constructs an empty agent Hub.
 func New() *Hub {
 	return &Hub{
 		daemons: map[string][]*DaemonConn{},
-		events:  pubsub.NewHub[*corev1.ConversationEvent](256),
 	}
 }
 
@@ -148,14 +143,4 @@ func (h *Hub) OnlineDaemonIDs() []string {
 		ids = append(ids, id)
 	}
 	return ids
-}
-
-// Subscribe registers a live listener for a conversation's events.
-func (h *Hub) Subscribe(conversationID string) (<-chan *corev1.ConversationEvent, func()) {
-	return h.events.Subscribe(conversationID)
-}
-
-// Publish fans an event out to all live subscribers of a conversation.
-func (h *Hub) Publish(conversationID string, ev *corev1.ConversationEvent) {
-	h.events.Publish(conversationID, ev)
 }

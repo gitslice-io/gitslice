@@ -19,19 +19,12 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	AgentService_Connect_FullMethodName               = "/gitslice.core.v1.AgentService/Connect"
-	AgentService_StandbyPoll_FullMethodName           = "/gitslice.core.v1.AgentService/StandbyPoll"
-	AgentService_ListDaemons_FullMethodName           = "/gitslice.core.v1.AgentService/ListDaemons"
-	AgentService_RenameDaemon_FullMethodName          = "/gitslice.core.v1.AgentService/RenameDaemon"
-	AgentService_ExposeDaemon_FullMethodName          = "/gitslice.core.v1.AgentService/ExposeDaemon"
-	AgentService_UnexposeDaemon_FullMethodName        = "/gitslice.core.v1.AgentService/UnexposeDaemon"
-	AgentService_CreateConversation_FullMethodName    = "/gitslice.core.v1.AgentService/CreateConversation"
-	AgentService_ListConversations_FullMethodName     = "/gitslice.core.v1.AgentService/ListConversations"
-	AgentService_GetConversation_FullMethodName       = "/gitslice.core.v1.AgentService/GetConversation"
-	AgentService_SendAgentMessage_FullMethodName      = "/gitslice.core.v1.AgentService/SendAgentMessage"
-	AgentService_StreamConversation_FullMethodName    = "/gitslice.core.v1.AgentService/StreamConversation"
-	AgentService_GetConversationEvents_FullMethodName = "/gitslice.core.v1.AgentService/GetConversationEvents"
-	AgentService_CloseConversation_FullMethodName     = "/gitslice.core.v1.AgentService/CloseConversation"
+	AgentService_Connect_FullMethodName        = "/gitslice.core.v1.AgentService/Connect"
+	AgentService_StandbyPoll_FullMethodName    = "/gitslice.core.v1.AgentService/StandbyPoll"
+	AgentService_ListDaemons_FullMethodName    = "/gitslice.core.v1.AgentService/ListDaemons"
+	AgentService_RenameDaemon_FullMethodName   = "/gitslice.core.v1.AgentService/RenameDaemon"
+	AgentService_ExposeDaemon_FullMethodName   = "/gitslice.core.v1.AgentService/ExposeDaemon"
+	AgentService_UnexposeDaemon_FullMethodName = "/gitslice.core.v1.AgentService/UnexposeDaemon"
 )
 
 // AgentServiceClient is the client API for AgentService service.
@@ -41,13 +34,11 @@ type AgentServiceClient interface {
 	// Connect is the daemon's long-lived bidirectional channel. The first message
 	// the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
 	Connect(ctx context.Context, opts ...grpc.CallOption) (AgentService_ConnectClient, error)
-	// StandbyPoll is how a checks-only daemon that has detached from Connect
-	// stays registered and finds out whether work is waiting for it. A daemon
-	// that holds Connect open keeps a Cloud Run instance busy around the clock;
-	// one that detaches when idle and polls costs almost nothing, and lets the
-	// server scale to zero (design/31_ci_daemon.md).
+	// StandbyPoll is how a daemon that has detached from Connect stays registered
+	// and finds out whether work is waiting for it. A daemon that holds Connect
+	// open keeps a scale-to-zero instance busy around the clock; one that detaches
+	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(ctx context.Context, in *StandbyPollRequest, opts ...grpc.CallOption) (*StandbyPollResponse, error)
-	// Web-facing RPCs (surfaced through ConnectRPC and grpc-gateway).
 	// ListDaemons lists the daemons the caller registered and those registered
 	// under accounts the caller owns or administers (an agent's daemons, once its
 	// owner has claimed it).
@@ -63,18 +54,6 @@ type AgentServiceClient interface {
 	// UnexposeDaemon takes the slice back off the list. A slice that still names
 	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(ctx context.Context, in *UnexposeDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	CreateConversation(ctx context.Context, in *CreateConversationRequest, opts ...grpc.CallOption) (*Conversation, error)
-	ListConversations(ctx context.Context, in *ListConversationsRequest, opts ...grpc.CallOption) (*ListConversationsResponse, error)
-	GetConversation(ctx context.Context, in *GetConversationRequest, opts ...grpc.CallOption) (*Conversation, error)
-	SendAgentMessage(ctx context.Context, in *SendAgentMessageRequest, opts ...grpc.CallOption) (*SendAgentMessageResponse, error)
-	StreamConversation(ctx context.Context, in *StreamConversationRequest, opts ...grpc.CallOption) (AgentService_StreamConversationClient, error)
-	// GetConversationEvents returns a bounded slice of a conversation's persisted
-	// events. Used to show the exchange that produced a given patchset.
-	GetConversationEvents(ctx context.Context, in *GetConversationEventsRequest, opts ...grpc.CallOption) (*GetConversationEventsResponse, error)
-	// CloseConversation marks a conversation inactive and, when its daemon is
-	// online, tells the daemon to tear down and delete the on-disk workspace. The
-	// persisted event transcript is kept. Returns the updated Conversation.
-	CloseConversation(ctx context.Context, in *CloseConversationRequest, opts ...grpc.CallOption) (*Conversation, error)
 }
 
 type agentServiceClient struct {
@@ -161,92 +140,6 @@ func (c *agentServiceClient) UnexposeDaemon(ctx context.Context, in *UnexposeDae
 	return out, nil
 }
 
-func (c *agentServiceClient) CreateConversation(ctx context.Context, in *CreateConversationRequest, opts ...grpc.CallOption) (*Conversation, error) {
-	out := new(Conversation)
-	err := c.cc.Invoke(ctx, AgentService_CreateConversation_FullMethodName, in, out, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *agentServiceClient) ListConversations(ctx context.Context, in *ListConversationsRequest, opts ...grpc.CallOption) (*ListConversationsResponse, error) {
-	out := new(ListConversationsResponse)
-	err := c.cc.Invoke(ctx, AgentService_ListConversations_FullMethodName, in, out, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *agentServiceClient) GetConversation(ctx context.Context, in *GetConversationRequest, opts ...grpc.CallOption) (*Conversation, error) {
-	out := new(Conversation)
-	err := c.cc.Invoke(ctx, AgentService_GetConversation_FullMethodName, in, out, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *agentServiceClient) SendAgentMessage(ctx context.Context, in *SendAgentMessageRequest, opts ...grpc.CallOption) (*SendAgentMessageResponse, error) {
-	out := new(SendAgentMessageResponse)
-	err := c.cc.Invoke(ctx, AgentService_SendAgentMessage_FullMethodName, in, out, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *agentServiceClient) StreamConversation(ctx context.Context, in *StreamConversationRequest, opts ...grpc.CallOption) (AgentService_StreamConversationClient, error) {
-	stream, err := c.cc.NewStream(ctx, &AgentService_ServiceDesc.Streams[1], AgentService_StreamConversation_FullMethodName, opts...)
-	if err != nil {
-		return nil, err
-	}
-	x := &agentServiceStreamConversationClient{stream}
-	if err := x.ClientStream.SendMsg(in); err != nil {
-		return nil, err
-	}
-	if err := x.ClientStream.CloseSend(); err != nil {
-		return nil, err
-	}
-	return x, nil
-}
-
-type AgentService_StreamConversationClient interface {
-	Recv() (*ConversationEvent, error)
-	grpc.ClientStream
-}
-
-type agentServiceStreamConversationClient struct {
-	grpc.ClientStream
-}
-
-func (x *agentServiceStreamConversationClient) Recv() (*ConversationEvent, error) {
-	m := new(ConversationEvent)
-	if err := x.ClientStream.RecvMsg(m); err != nil {
-		return nil, err
-	}
-	return m, nil
-}
-
-func (c *agentServiceClient) GetConversationEvents(ctx context.Context, in *GetConversationEventsRequest, opts ...grpc.CallOption) (*GetConversationEventsResponse, error) {
-	out := new(GetConversationEventsResponse)
-	err := c.cc.Invoke(ctx, AgentService_GetConversationEvents_FullMethodName, in, out, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *agentServiceClient) CloseConversation(ctx context.Context, in *CloseConversationRequest, opts ...grpc.CallOption) (*Conversation, error) {
-	out := new(Conversation)
-	err := c.cc.Invoke(ctx, AgentService_CloseConversation_FullMethodName, in, out, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // AgentServiceServer is the server API for AgentService service.
 // All implementations should embed UnimplementedAgentServiceServer
 // for forward compatibility
@@ -254,13 +147,11 @@ type AgentServiceServer interface {
 	// Connect is the daemon's long-lived bidirectional channel. The first message
 	// the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
 	Connect(AgentService_ConnectServer) error
-	// StandbyPoll is how a checks-only daemon that has detached from Connect
-	// stays registered and finds out whether work is waiting for it. A daemon
-	// that holds Connect open keeps a Cloud Run instance busy around the clock;
-	// one that detaches when idle and polls costs almost nothing, and lets the
-	// server scale to zero (design/31_ci_daemon.md).
+	// StandbyPoll is how a daemon that has detached from Connect stays registered
+	// and finds out whether work is waiting for it. A daemon that holds Connect
+	// open keeps a scale-to-zero instance busy around the clock; one that detaches
+	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(context.Context, *StandbyPollRequest) (*StandbyPollResponse, error)
-	// Web-facing RPCs (surfaced through ConnectRPC and grpc-gateway).
 	// ListDaemons lists the daemons the caller registered and those registered
 	// under accounts the caller owns or administers (an agent's daemons, once its
 	// owner has claimed it).
@@ -276,18 +167,6 @@ type AgentServiceServer interface {
 	// UnexposeDaemon takes the slice back off the list. A slice that still names
 	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *UnexposeDaemonRequest) (*AgentDaemon, error)
-	CreateConversation(context.Context, *CreateConversationRequest) (*Conversation, error)
-	ListConversations(context.Context, *ListConversationsRequest) (*ListConversationsResponse, error)
-	GetConversation(context.Context, *GetConversationRequest) (*Conversation, error)
-	SendAgentMessage(context.Context, *SendAgentMessageRequest) (*SendAgentMessageResponse, error)
-	StreamConversation(*StreamConversationRequest, AgentService_StreamConversationServer) error
-	// GetConversationEvents returns a bounded slice of a conversation's persisted
-	// events. Used to show the exchange that produced a given patchset.
-	GetConversationEvents(context.Context, *GetConversationEventsRequest) (*GetConversationEventsResponse, error)
-	// CloseConversation marks a conversation inactive and, when its daemon is
-	// online, tells the daemon to tear down and delete the on-disk workspace. The
-	// persisted event transcript is kept. Returns the updated Conversation.
-	CloseConversation(context.Context, *CloseConversationRequest) (*Conversation, error)
 }
 
 // UnimplementedAgentServiceServer should be embedded to have forward compatible implementations.
@@ -311,27 +190,6 @@ func (UnimplementedAgentServiceServer) ExposeDaemon(context.Context, *ExposeDaem
 }
 func (UnimplementedAgentServiceServer) UnexposeDaemon(context.Context, *UnexposeDaemonRequest) (*AgentDaemon, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UnexposeDaemon not implemented")
-}
-func (UnimplementedAgentServiceServer) CreateConversation(context.Context, *CreateConversationRequest) (*Conversation, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CreateConversation not implemented")
-}
-func (UnimplementedAgentServiceServer) ListConversations(context.Context, *ListConversationsRequest) (*ListConversationsResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListConversations not implemented")
-}
-func (UnimplementedAgentServiceServer) GetConversation(context.Context, *GetConversationRequest) (*Conversation, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetConversation not implemented")
-}
-func (UnimplementedAgentServiceServer) SendAgentMessage(context.Context, *SendAgentMessageRequest) (*SendAgentMessageResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SendAgentMessage not implemented")
-}
-func (UnimplementedAgentServiceServer) StreamConversation(*StreamConversationRequest, AgentService_StreamConversationServer) error {
-	return status.Errorf(codes.Unimplemented, "method StreamConversation not implemented")
-}
-func (UnimplementedAgentServiceServer) GetConversationEvents(context.Context, *GetConversationEventsRequest) (*GetConversationEventsResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetConversationEvents not implemented")
-}
-func (UnimplementedAgentServiceServer) CloseConversation(context.Context, *CloseConversationRequest) (*Conversation, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CloseConversation not implemented")
 }
 
 // UnsafeAgentServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -461,135 +319,6 @@ func _AgentService_UnexposeDaemon_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
-func _AgentService_CreateConversation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CreateConversationRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AgentServiceServer).CreateConversation(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: AgentService_CreateConversation_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AgentServiceServer).CreateConversation(ctx, req.(*CreateConversationRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _AgentService_ListConversations_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListConversationsRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AgentServiceServer).ListConversations(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: AgentService_ListConversations_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AgentServiceServer).ListConversations(ctx, req.(*ListConversationsRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _AgentService_GetConversation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetConversationRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AgentServiceServer).GetConversation(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: AgentService_GetConversation_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AgentServiceServer).GetConversation(ctx, req.(*GetConversationRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _AgentService_SendAgentMessage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SendAgentMessageRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AgentServiceServer).SendAgentMessage(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: AgentService_SendAgentMessage_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AgentServiceServer).SendAgentMessage(ctx, req.(*SendAgentMessageRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _AgentService_StreamConversation_Handler(srv interface{}, stream grpc.ServerStream) error {
-	m := new(StreamConversationRequest)
-	if err := stream.RecvMsg(m); err != nil {
-		return err
-	}
-	return srv.(AgentServiceServer).StreamConversation(m, &agentServiceStreamConversationServer{stream})
-}
-
-type AgentService_StreamConversationServer interface {
-	Send(*ConversationEvent) error
-	grpc.ServerStream
-}
-
-type agentServiceStreamConversationServer struct {
-	grpc.ServerStream
-}
-
-func (x *agentServiceStreamConversationServer) Send(m *ConversationEvent) error {
-	return x.ServerStream.SendMsg(m)
-}
-
-func _AgentService_GetConversationEvents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetConversationEventsRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AgentServiceServer).GetConversationEvents(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: AgentService_GetConversationEvents_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AgentServiceServer).GetConversationEvents(ctx, req.(*GetConversationEventsRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _AgentService_CloseConversation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CloseConversationRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AgentServiceServer).CloseConversation(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: AgentService_CloseConversation_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AgentServiceServer).CloseConversation(ctx, req.(*CloseConversationRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 // AgentService_ServiceDesc is the grpc.ServiceDesc for AgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -617,30 +346,6 @@ var AgentService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "UnexposeDaemon",
 			Handler:    _AgentService_UnexposeDaemon_Handler,
 		},
-		{
-			MethodName: "CreateConversation",
-			Handler:    _AgentService_CreateConversation_Handler,
-		},
-		{
-			MethodName: "ListConversations",
-			Handler:    _AgentService_ListConversations_Handler,
-		},
-		{
-			MethodName: "GetConversation",
-			Handler:    _AgentService_GetConversation_Handler,
-		},
-		{
-			MethodName: "SendAgentMessage",
-			Handler:    _AgentService_SendAgentMessage_Handler,
-		},
-		{
-			MethodName: "GetConversationEvents",
-			Handler:    _AgentService_GetConversationEvents_Handler,
-		},
-		{
-			MethodName: "CloseConversation",
-			Handler:    _AgentService_CloseConversation_Handler,
-		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
@@ -648,11 +353,6 @@ var AgentService_ServiceDesc = grpc.ServiceDesc{
 			Handler:       _AgentService_Connect_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
-		},
-		{
-			StreamName:    "StreamConversation",
-			Handler:       _AgentService_StreamConversation_Handler,
-			ServerStreams: true,
 		},
 	},
 	Metadata: "proto/core/v1/agent.proto",

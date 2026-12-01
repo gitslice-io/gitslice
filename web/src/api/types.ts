@@ -140,18 +140,10 @@ export type ListCheckRunsRequest = NormalizedRequest<CheckProto.ListCheckRunsReq
 export type ListCheckRunsResponse = NormalizedMessage<CheckProto.ListCheckRunsResponse>;
 export type StreamCheckRunRequest = NormalizedRequest<CheckProto.StreamCheckRunRequest>;
 
-// Agents & conversations
+// Agents
 export type AgentDaemon = NormalizedMessage<AgentProto.AgentDaemon>;
-export type Conversation = NormalizedMessage<AgentProto.Conversation>;
-export type ConversationEvent = NormalizedMessage<AgentProto.ConversationEvent>;
 export type ListDaemonsRequest = NormalizedRequest<AgentProto.ListDaemonsRequest>;
 export type ListDaemonsResponse = NormalizedMessage<AgentProto.ListDaemonsResponse>;
-export type CreateConversationRequest = NormalizedRequest<AgentProto.CreateConversationRequest>;
-export type ListConversationsRequest = NormalizedRequest<AgentProto.ListConversationsRequest>;
-export type ListConversationsResponse = NormalizedMessage<AgentProto.ListConversationsResponse>;
-export type GetConversationEventsRequest = NormalizedRequest<AgentProto.GetConversationEventsRequest>;
-export type GetConversationEventsResponse = NormalizedMessage<AgentProto.GetConversationEventsResponse>;
-export type StreamConversationRequest = NormalizedRequest<AgentProto.StreamConversationRequest>;
 
 // Secrets
 export type SecretScope = NormalizedMessage<SecretProto.SecretScope>;

@@ -78,44 +78,6 @@ func TestRunnerGetenvOverridesAndHidesHostCredentials(t *testing.T) {
 	}
 }
 
-// The daemon's child Runner carries the conversation's identity and nothing of
-// the host's.
-func TestAgentDaemonChildRunnerIsScopedToConversation(t *testing.T) {
-	t.Setenv("GS_TOKEN", "host-daemon-token")
-	hostHome := t.TempDir()
-	runHome := t.TempDir()
-	workdir := filepath.Join(t.TempDir(), "conversations", "conv-1")
-	r := Runner{Home: hostHome, Insecure: true}
-	cfg := UserConfig{ServerAddr: "127.0.0.1:9090", Token: "host-daemon-token"}
-	child := r.agentChildRunner(cfg, workdir, map[string]string{"HOME": runHome, "GS_TOKEN": "child-token"}, nil)
-	if child.Dir != workdir || child.Home != runHome {
-		t.Fatalf("child Dir/Home = %q/%q, want %q/%q", child.Dir, child.Home, workdir, runHome)
-	}
-	if !child.Insecure {
-		t.Fatal("child Runner lost the daemon's Insecure setting")
-	}
-	if got := child.Getenv("GS_TOKEN"); got != "child-token" {
-		t.Fatalf("child GS_TOKEN = %q, want child-token", got)
-	}
-	if got := child.envServerAddrOverride(); got != "127.0.0.1:9090" {
-		t.Fatalf("child server address = %q, want the daemon's", got)
-	}
-	gotCfg, ok, err := child.readEnvUserConfig()
-	if err != nil || !ok || gotCfg.Token != "child-token" || gotCfg.ServerAddr != "127.0.0.1:9090" {
-		t.Fatalf("child readEnvUserConfig = %+v ok=%v err=%v", gotCfg, ok, err)
-	}
-	if r.Home != hostHome || r.Env != nil {
-		t.Fatalf("daemon Runner was modified: %+v", r)
-	}
-	plain := r.agentChildRunner(cfg, workdir, nil, nil)
-	if got := plain.Getenv("GS_TOKEN"); got != "host-daemon-token" {
-		t.Fatalf("child without overrides GS_TOKEN = %q, want the daemon's", got)
-	}
-	if plain.Home != hostHome {
-		t.Fatalf("child without overrides Home = %q, want %q", plain.Home, hostHome)
-	}
-}
-
 // --insecure belongs to one run: concurrent Runners never see each other's.
 func TestInsecureIsPerRunNotProcessGlobal(t *testing.T) {
 	t.Setenv("GS_INSECURE", "")

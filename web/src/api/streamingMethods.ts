@@ -7,6 +7,5 @@ export const SERVER_STREAMING_METHODS: ReadonlySet<string> = new Set([
   "checkout",
   "importGitRepositoryStream",
   "readBlobStream",
-  "streamCheckRun",
-  "streamConversation"
+  "streamCheckRun"
 ]);

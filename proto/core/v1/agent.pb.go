@@ -26,7 +26,7 @@ type AgentDaemon struct {
 	Id         string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Account    string                 `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
 	Name       string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Runtime    string                 `protobuf:"bytes,4,opt,name=runtime,proto3" json:"runtime,omitempty"` // e.g. "codex"
+	Runtime    string                 `protobuf:"bytes,4,opt,name=runtime,proto3" json:"runtime,omitempty"` // e.g. "automation" or "ci"
 	Version    string                 `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
 	Status     string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"` // "online" | "offline"
 	LastSeenAt string                 `protobuf:"bytes,7,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
@@ -37,10 +37,7 @@ type AgentDaemon struct {
 	// ci_slices are the slices that use this daemon as their CI daemon, among
 	// those the caller can read.
 	CiSlices []*SliceRef `protobuf:"bytes,10,rep,name=ci_slices,json=ciSlices,proto3" json:"ci_slices,omitempty"`
-	// mine is true when the caller registered the daemon. Only those can host the
-	// caller's conversations; the others are listed because the caller
-	// administers their account (to rename them, or make them a slice's CI
-	// daemon).
+	// mine is true when the caller registered the daemon.
 	Mine bool `protobuf:"varint,11,opt,name=mine,proto3" json:"mine,omitempty"`
 	// manageable is true when the caller may rename the daemon and choose which
 	// slices it is exposed to: they registered it, or own or administer its
@@ -238,268 +235,12 @@ func (x *RenameDaemonRequest) GetDisplayName() string {
 	return ""
 }
 
-type Conversation struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	DaemonId        string                 `protobuf:"bytes,2,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
-	SliceId         string                 `protobuf:"bytes,3,opt,name=slice_id,json=sliceId,proto3" json:"slice_id,omitempty"`
-	Slice           *SliceRef              `protobuf:"bytes,4,opt,name=slice,proto3" json:"slice,omitempty"`
-	Title           string                 `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
-	Status          string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"` // "active" | "inactive"
-	WorkspaceSubdir string                 `protobuf:"bytes,7,opt,name=workspace_subdir,json=workspaceSubdir,proto3" json:"workspace_subdir,omitempty"`
-	CreatedAt       string                 `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt       string                 `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	// daemon_online is a read-time annotation (not persisted) set by the server
-	// from the live daemon hub: true when this conversation's daemon currently
-	// holds a Connect stream and can serve messages. Web uses it to disable the
-	// composer ("show but disable") when the agent is offline.
-	DaemonOnline bool `protobuf:"varint,10,opt,name=daemon_online,json=daemonOnline,proto3" json:"daemon_online,omitempty"`
-	// role is the conversation's effective slice capability: "reader",
-	// "contributor" (default), or "writer".
-	Role          string `protobuf:"bytes,11,opt,name=role,proto3" json:"role,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *Conversation) Reset() {
-	*x = Conversation{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Conversation) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Conversation) ProtoMessage() {}
-
-func (x *Conversation) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Conversation.ProtoReflect.Descriptor instead.
-func (*Conversation) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *Conversation) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *Conversation) GetDaemonId() string {
-	if x != nil {
-		return x.DaemonId
-	}
-	return ""
-}
-
-func (x *Conversation) GetSliceId() string {
-	if x != nil {
-		return x.SliceId
-	}
-	return ""
-}
-
-func (x *Conversation) GetSlice() *SliceRef {
-	if x != nil {
-		return x.Slice
-	}
-	return nil
-}
-
-func (x *Conversation) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *Conversation) GetStatus() string {
-	if x != nil {
-		return x.Status
-	}
-	return ""
-}
-
-func (x *Conversation) GetWorkspaceSubdir() string {
-	if x != nil {
-		return x.WorkspaceSubdir
-	}
-	return ""
-}
-
-func (x *Conversation) GetCreatedAt() string {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return ""
-}
-
-func (x *Conversation) GetUpdatedAt() string {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return ""
-}
-
-func (x *Conversation) GetDaemonOnline() bool {
-	if x != nil {
-		return x.DaemonOnline
-	}
-	return false
-}
-
-func (x *Conversation) GetRole() string {
-	if x != nil {
-		return x.Role
-	}
-	return ""
-}
-
-// ConversationEvent is one persisted, ordered entry in a conversation. It covers
-// both user input and streamed agent output.
-type ConversationEvent struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	ConversationId string                 `protobuf:"bytes,2,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	Seq            int64                  `protobuf:"varint,3,opt,name=seq,proto3" json:"seq,omitempty"`
-	Role           string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"` // "user" | "agent" | "system"
-	Type           string                 `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"` // "message" | "reasoning" | "tool_call" | "tool_output" | "status" | "error" | "message_delta" | "reasoning_delta" | "delta"
-	Text           string                 `protobuf:"bytes,6,opt,name=text,proto3" json:"text,omitempty"`
-	DataJson       string                 `protobuf:"bytes,7,opt,name=data_json,json=dataJson,proto3" json:"data_json,omitempty"` // optional structured payload
-	CreatedAt      string                 `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	// item_id ties streamed deltas to the persisted final event for the same
-	// runtime item, so clients can coalesce token streams into a single message.
-	// It is persisted for replay when the daemon supplies it.
-	ItemId string `protobuf:"bytes,9,opt,name=item_id,json=itemId,proto3" json:"item_id,omitempty"`
-	// client_seq is the daemon's per-conversation sequence for this event (0 for
-	// server-origin or legacy events). Persisted so AppendEvent can dedup resends
-	// on (conversation_id, client_seq).
-	ClientSeq     int64 `protobuf:"varint,10,opt,name=client_seq,json=clientSeq,proto3" json:"client_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ConversationEvent) Reset() {
-	*x = ConversationEvent{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ConversationEvent) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ConversationEvent) ProtoMessage() {}
-
-func (x *ConversationEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ConversationEvent.ProtoReflect.Descriptor instead.
-func (*ConversationEvent) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *ConversationEvent) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *ConversationEvent) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *ConversationEvent) GetSeq() int64 {
-	if x != nil {
-		return x.Seq
-	}
-	return 0
-}
-
-func (x *ConversationEvent) GetRole() string {
-	if x != nil {
-		return x.Role
-	}
-	return ""
-}
-
-func (x *ConversationEvent) GetType() string {
-	if x != nil {
-		return x.Type
-	}
-	return ""
-}
-
-func (x *ConversationEvent) GetText() string {
-	if x != nil {
-		return x.Text
-	}
-	return ""
-}
-
-func (x *ConversationEvent) GetDataJson() string {
-	if x != nil {
-		return x.DataJson
-	}
-	return ""
-}
-
-func (x *ConversationEvent) GetCreatedAt() string {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return ""
-}
-
-func (x *ConversationEvent) GetItemId() string {
-	if x != nil {
-		return x.ItemId
-	}
-	return ""
-}
-
-func (x *ConversationEvent) GetClientSeq() int64 {
-	if x != nil {
-		return x.ClientSeq
-	}
-	return 0
-}
-
 type DaemonMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Payload:
 	//
 	//	*DaemonMessage_Register
 	//	*DaemonMessage_Heartbeat
-	//	*DaemonMessage_Event
-	//	*DaemonMessage_Started
 	//	*DaemonMessage_CheckUpdate
 	//	*DaemonMessage_Detach
 	Payload       isDaemonMessage_Payload `protobuf_oneof:"payload"`
@@ -509,7 +250,7 @@ type DaemonMessage struct {
 
 func (x *DaemonMessage) Reset() {
 	*x = DaemonMessage{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[4]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -521,7 +262,7 @@ func (x *DaemonMessage) String() string {
 func (*DaemonMessage) ProtoMessage() {}
 
 func (x *DaemonMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[4]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -534,7 +275,7 @@ func (x *DaemonMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DaemonMessage.ProtoReflect.Descriptor instead.
 func (*DaemonMessage) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *DaemonMessage) GetPayload() isDaemonMessage_Payload {
@@ -557,24 +298,6 @@ func (x *DaemonMessage) GetHeartbeat() *Heartbeat {
 	if x != nil {
 		if x, ok := x.Payload.(*DaemonMessage_Heartbeat); ok {
 			return x.Heartbeat
-		}
-	}
-	return nil
-}
-
-func (x *DaemonMessage) GetEvent() *AgentEvent {
-	if x != nil {
-		if x, ok := x.Payload.(*DaemonMessage_Event); ok {
-			return x.Event
-		}
-	}
-	return nil
-}
-
-func (x *DaemonMessage) GetStarted() *ConversationStarted {
-	if x != nil {
-		if x, ok := x.Payload.(*DaemonMessage_Started); ok {
-			return x.Started
 		}
 	}
 	return nil
@@ -610,32 +333,19 @@ type DaemonMessage_Heartbeat struct {
 	Heartbeat *Heartbeat `protobuf:"bytes,2,opt,name=heartbeat,proto3,oneof"`
 }
 
-type DaemonMessage_Event struct {
-	Event *AgentEvent `protobuf:"bytes,3,opt,name=event,proto3,oneof"`
-}
-
-type DaemonMessage_Started struct {
-	Started *ConversationStarted `protobuf:"bytes,4,opt,name=started,proto3,oneof"`
-}
-
 type DaemonMessage_CheckUpdate struct {
 	CheckUpdate *CheckRunUpdate `protobuf:"bytes,5,opt,name=check_update,json=checkUpdate,proto3,oneof"`
 }
 
 type DaemonMessage_Detach struct {
 	// detach ends the stream on purpose: the daemon stays registered and
-	// online, and polls with StandbyPoll until work is waiting. Only a
-	// checks-only daemon (runtime "ci") with nothing running may detach.
+	// online, and polls with StandbyPoll until work is waiting.
 	Detach *Detach `protobuf:"bytes,6,opt,name=detach,proto3,oneof"`
 }
 
 func (*DaemonMessage_Register) isDaemonMessage_Payload() {}
 
 func (*DaemonMessage_Heartbeat) isDaemonMessage_Payload() {}
-
-func (*DaemonMessage_Event) isDaemonMessage_Payload() {}
-
-func (*DaemonMessage_Started) isDaemonMessage_Payload() {}
 
 func (*DaemonMessage_CheckUpdate) isDaemonMessage_Payload() {}
 
@@ -649,7 +359,7 @@ type Detach struct {
 
 func (x *Detach) Reset() {
 	*x = Detach{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[5]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -661,7 +371,7 @@ func (x *Detach) String() string {
 func (*Detach) ProtoMessage() {}
 
 func (x *Detach) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[5]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -674,7 +384,7 @@ func (x *Detach) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Detach.ProtoReflect.Descriptor instead.
 func (*Detach) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{3}
 }
 
 type StandbyPollRequest struct {
@@ -696,7 +406,7 @@ type StandbyPollRequest struct {
 
 func (x *StandbyPollRequest) Reset() {
 	*x = StandbyPollRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[6]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -708,7 +418,7 @@ func (x *StandbyPollRequest) String() string {
 func (*StandbyPollRequest) ProtoMessage() {}
 
 func (x *StandbyPollRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[6]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -721,7 +431,7 @@ func (x *StandbyPollRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StandbyPollRequest.ProtoReflect.Descriptor instead.
 func (*StandbyPollRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *StandbyPollRequest) GetName() string {
@@ -794,7 +504,7 @@ type StandbyPollResponse struct {
 
 func (x *StandbyPollResponse) Reset() {
 	*x = StandbyPollResponse{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[7]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -806,7 +516,7 @@ func (x *StandbyPollResponse) String() string {
 func (*StandbyPollResponse) ProtoMessage() {}
 
 func (x *StandbyPollResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[7]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -819,7 +529,7 @@ func (x *StandbyPollResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StandbyPollResponse.ProtoReflect.Descriptor instead.
 func (*StandbyPollResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *StandbyPollResponse) GetDaemonId() string {
@@ -884,7 +594,7 @@ type RegisterDaemon struct {
 
 func (x *RegisterDaemon) Reset() {
 	*x = RegisterDaemon{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[8]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -896,7 +606,7 @@ func (x *RegisterDaemon) String() string {
 func (*RegisterDaemon) ProtoMessage() {}
 
 func (x *RegisterDaemon) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[8]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -909,7 +619,7 @@ func (x *RegisterDaemon) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterDaemon.ProtoReflect.Descriptor instead.
 func (*RegisterDaemon) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *RegisterDaemon) GetName() string {
@@ -969,7 +679,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[9]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -981,7 +691,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[9]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -994,176 +704,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{9}
-}
-
-// AgentEvent is a single chunk of agent output for a conversation. final marks
-// the end of an agent turn.
-type AgentEvent struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	Role           string                 `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"` // usually "agent" or "system"
-	Type           string                 `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"` // "message" | "reasoning" | "tool_call" | "tool_output" | "status" | "error" | "message_delta" | "reasoning_delta" | "delta"
-	Text           string                 `protobuf:"bytes,4,opt,name=text,proto3" json:"text,omitempty"`
-	DataJson       string                 `protobuf:"bytes,5,opt,name=data_json,json=dataJson,proto3" json:"data_json,omitempty"`
-	Final          bool                   `protobuf:"varint,6,opt,name=final,proto3" json:"final,omitempty"`
-	// item_id correlates streamed deltas with their finalized event.
-	ItemId string `protobuf:"bytes,7,opt,name=item_id,json=itemId,proto3" json:"item_id,omitempty"`
-	// ephemeral marks a runtime token delta. The server still persists the delta;
-	// clients use type + item_id to coalesce it with the finalized event.
-	Ephemeral bool `protobuf:"varint,8,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"`
-	// client_seq is a per-conversation monotonic sequence assigned by the daemon.
-	// The server dedups on (conversation_id, client_seq) and acks it so the daemon
-	// can resend unacked events after a Connect reconnect without duplicating them.
-	// 0 means unsequenced (server-origin or legacy events) and is never deduped.
-	ClientSeq     int64 `protobuf:"varint,9,opt,name=client_seq,json=clientSeq,proto3" json:"client_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *AgentEvent) Reset() {
-	*x = AgentEvent{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[10]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AgentEvent) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AgentEvent) ProtoMessage() {}
-
-func (x *AgentEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[10]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AgentEvent.ProtoReflect.Descriptor instead.
-func (*AgentEvent) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *AgentEvent) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *AgentEvent) GetRole() string {
-	if x != nil {
-		return x.Role
-	}
-	return ""
-}
-
-func (x *AgentEvent) GetType() string {
-	if x != nil {
-		return x.Type
-	}
-	return ""
-}
-
-func (x *AgentEvent) GetText() string {
-	if x != nil {
-		return x.Text
-	}
-	return ""
-}
-
-func (x *AgentEvent) GetDataJson() string {
-	if x != nil {
-		return x.DataJson
-	}
-	return ""
-}
-
-func (x *AgentEvent) GetFinal() bool {
-	if x != nil {
-		return x.Final
-	}
-	return false
-}
-
-func (x *AgentEvent) GetItemId() string {
-	if x != nil {
-		return x.ItemId
-	}
-	return ""
-}
-
-func (x *AgentEvent) GetEphemeral() bool {
-	if x != nil {
-		return x.Ephemeral
-	}
-	return false
-}
-
-func (x *AgentEvent) GetClientSeq() int64 {
-	if x != nil {
-		return x.ClientSeq
-	}
-	return 0
-}
-
-type ConversationStarted struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId  string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	WorkspaceSubdir string                 `protobuf:"bytes,2,opt,name=workspace_subdir,json=workspaceSubdir,proto3" json:"workspace_subdir,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
-}
-
-func (x *ConversationStarted) Reset() {
-	*x = ConversationStarted{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[11]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ConversationStarted) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ConversationStarted) ProtoMessage() {}
-
-func (x *ConversationStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[11]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ConversationStarted.ProtoReflect.Descriptor instead.
-func (*ConversationStarted) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{11}
-}
-
-func (x *ConversationStarted) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *ConversationStarted) GetWorkspaceSubdir() string {
-	if x != nil {
-		return x.WorkspaceSubdir
-	}
-	return ""
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 type ServerMessage struct {
@@ -1171,13 +712,7 @@ type ServerMessage struct {
 	// Types that are valid to be assigned to Payload:
 	//
 	//	*ServerMessage_Registered
-	//	*ServerMessage_Start
-	//	*ServerMessage_UserMessage
-	//	*ServerMessage_Cancel
 	//	*ServerMessage_Ping
-	//	*ServerMessage_Ack
-	//	*ServerMessage_Close
-	//	*ServerMessage_Reconcile
 	//	*ServerMessage_RunChecks
 	//	*ServerMessage_CancelCheck
 	//	*ServerMessage_CheckAck
@@ -1188,7 +723,7 @@ type ServerMessage struct {
 
 func (x *ServerMessage) Reset() {
 	*x = ServerMessage{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[12]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1200,7 +735,7 @@ func (x *ServerMessage) String() string {
 func (*ServerMessage) ProtoMessage() {}
 
 func (x *ServerMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[12]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1213,7 +748,7 @@ func (x *ServerMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerMessage.ProtoReflect.Descriptor instead.
 func (*ServerMessage) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{12}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ServerMessage) GetPayload() isServerMessage_Payload {
@@ -1232,64 +767,10 @@ func (x *ServerMessage) GetRegistered() *DaemonRegistered {
 	return nil
 }
 
-func (x *ServerMessage) GetStart() *StartConversation {
-	if x != nil {
-		if x, ok := x.Payload.(*ServerMessage_Start); ok {
-			return x.Start
-		}
-	}
-	return nil
-}
-
-func (x *ServerMessage) GetUserMessage() *DeliverUserMessage {
-	if x != nil {
-		if x, ok := x.Payload.(*ServerMessage_UserMessage); ok {
-			return x.UserMessage
-		}
-	}
-	return nil
-}
-
-func (x *ServerMessage) GetCancel() *CancelConversation {
-	if x != nil {
-		if x, ok := x.Payload.(*ServerMessage_Cancel); ok {
-			return x.Cancel
-		}
-	}
-	return nil
-}
-
 func (x *ServerMessage) GetPing() *Ping {
 	if x != nil {
 		if x, ok := x.Payload.(*ServerMessage_Ping); ok {
 			return x.Ping
-		}
-	}
-	return nil
-}
-
-func (x *ServerMessage) GetAck() *EventAck {
-	if x != nil {
-		if x, ok := x.Payload.(*ServerMessage_Ack); ok {
-			return x.Ack
-		}
-	}
-	return nil
-}
-
-func (x *ServerMessage) GetClose() *CloseWorkspace {
-	if x != nil {
-		if x, ok := x.Payload.(*ServerMessage_Close); ok {
-			return x.Close
-		}
-	}
-	return nil
-}
-
-func (x *ServerMessage) GetReconcile() *ReconcileWorkspaces {
-	if x != nil {
-		if x, ok := x.Payload.(*ServerMessage_Reconcile); ok {
-			return x.Reconcile
 		}
 	}
 	return nil
@@ -1330,32 +811,8 @@ type ServerMessage_Registered struct {
 	Registered *DaemonRegistered `protobuf:"bytes,1,opt,name=registered,proto3,oneof"`
 }
 
-type ServerMessage_Start struct {
-	Start *StartConversation `protobuf:"bytes,2,opt,name=start,proto3,oneof"`
-}
-
-type ServerMessage_UserMessage struct {
-	UserMessage *DeliverUserMessage `protobuf:"bytes,3,opt,name=user_message,json=userMessage,proto3,oneof"`
-}
-
-type ServerMessage_Cancel struct {
-	Cancel *CancelConversation `protobuf:"bytes,4,opt,name=cancel,proto3,oneof"`
-}
-
 type ServerMessage_Ping struct {
 	Ping *Ping `protobuf:"bytes,5,opt,name=ping,proto3,oneof"`
-}
-
-type ServerMessage_Ack struct {
-	Ack *EventAck `protobuf:"bytes,6,opt,name=ack,proto3,oneof"`
-}
-
-type ServerMessage_Close struct {
-	Close *CloseWorkspace `protobuf:"bytes,7,opt,name=close,proto3,oneof"`
-}
-
-type ServerMessage_Reconcile struct {
-	Reconcile *ReconcileWorkspaces `protobuf:"bytes,8,opt,name=reconcile,proto3,oneof"`
 }
 
 type ServerMessage_RunChecks struct {
@@ -1372,132 +829,13 @@ type ServerMessage_CheckAck struct {
 
 func (*ServerMessage_Registered) isServerMessage_Payload() {}
 
-func (*ServerMessage_Start) isServerMessage_Payload() {}
-
-func (*ServerMessage_UserMessage) isServerMessage_Payload() {}
-
-func (*ServerMessage_Cancel) isServerMessage_Payload() {}
-
 func (*ServerMessage_Ping) isServerMessage_Payload() {}
-
-func (*ServerMessage_Ack) isServerMessage_Payload() {}
-
-func (*ServerMessage_Close) isServerMessage_Payload() {}
-
-func (*ServerMessage_Reconcile) isServerMessage_Payload() {}
 
 func (*ServerMessage_RunChecks) isServerMessage_Payload() {}
 
 func (*ServerMessage_CancelCheck) isServerMessage_Payload() {}
 
 func (*ServerMessage_CheckAck) isServerMessage_Payload() {}
-
-// ReconcileWorkspaces is sent right after a daemon registers, following the
-// StartConversation replay. It carries the full set of conversation ids that are
-// currently active for this daemon. The daemon removes the on-disk workspace of
-// any conversation it holds locally that is NOT in this set — reaping
-// conversations that were closed while the daemon was offline (the live
-// CloseWorkspace push was missed).
-type ReconcileWorkspaces struct {
-	state                 protoimpl.MessageState `protogen:"open.v1"`
-	ActiveConversationIds []string               `protobuf:"bytes,1,rep,name=active_conversation_ids,json=activeConversationIds,proto3" json:"active_conversation_ids,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
-}
-
-func (x *ReconcileWorkspaces) Reset() {
-	*x = ReconcileWorkspaces{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[13]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReconcileWorkspaces) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReconcileWorkspaces) ProtoMessage() {}
-
-func (x *ReconcileWorkspaces) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[13]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReconcileWorkspaces.ProtoReflect.Descriptor instead.
-func (*ReconcileWorkspaces) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{13}
-}
-
-func (x *ReconcileWorkspaces) GetActiveConversationIds() []string {
-	if x != nil {
-		return x.ActiveConversationIds
-	}
-	return nil
-}
-
-// CloseWorkspace tells the daemon to stop a conversation and remove its on-disk
-// workspace. Sent when the user closes a conversation while the daemon is
-// online. The daemon cancels any running turn, closes the runtime session,
-// drops the conversation, and removes (or archives) conversations/<id>/.
-type CloseWorkspace struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	// delete_workspace removes the workspace dir; false archives it instead.
-	DeleteWorkspace bool `protobuf:"varint,2,opt,name=delete_workspace,json=deleteWorkspace,proto3" json:"delete_workspace,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
-}
-
-func (x *CloseWorkspace) Reset() {
-	*x = CloseWorkspace{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[14]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CloseWorkspace) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CloseWorkspace) ProtoMessage() {}
-
-func (x *CloseWorkspace) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[14]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CloseWorkspace.ProtoReflect.Descriptor instead.
-func (*CloseWorkspace) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{14}
-}
-
-func (x *CloseWorkspace) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *CloseWorkspace) GetDeleteWorkspace() bool {
-	if x != nil {
-		return x.DeleteWorkspace
-	}
-	return false
-}
 
 type DaemonRegistered struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1508,7 +846,7 @@ type DaemonRegistered struct {
 
 func (x *DaemonRegistered) Reset() {
 	*x = DaemonRegistered{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[15]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1520,7 +858,7 @@ func (x *DaemonRegistered) String() string {
 func (*DaemonRegistered) ProtoMessage() {}
 
 func (x *DaemonRegistered) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[15]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1533,203 +871,12 @@ func (x *DaemonRegistered) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DaemonRegistered.ProtoReflect.Descriptor instead.
 func (*DaemonRegistered) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{15}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *DaemonRegistered) GetDaemonId() string {
 	if x != nil {
 		return x.DaemonId
-	}
-	return ""
-}
-
-type StartConversation struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	Slice          *SliceRef              `protobuf:"bytes,2,opt,name=slice,proto3" json:"slice,omitempty"`
-	SliceId        string                 `protobuf:"bytes,3,opt,name=slice_id,json=sliceId,proto3" json:"slice_id,omitempty"`
-	ServerAddr     string                 `protobuf:"bytes,4,opt,name=server_addr,json=serverAddr,proto3" json:"server_addr,omitempty"` // server address the daemon should hydrate the workspace from
-	Title          string                 `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
-	Role           string                 `protobuf:"bytes,6,opt,name=role,proto3" json:"role,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *StartConversation) Reset() {
-	*x = StartConversation{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[16]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StartConversation) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StartConversation) ProtoMessage() {}
-
-func (x *StartConversation) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[16]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StartConversation.ProtoReflect.Descriptor instead.
-func (*StartConversation) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{16}
-}
-
-func (x *StartConversation) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *StartConversation) GetSlice() *SliceRef {
-	if x != nil {
-		return x.Slice
-	}
-	return nil
-}
-
-func (x *StartConversation) GetSliceId() string {
-	if x != nil {
-		return x.SliceId
-	}
-	return ""
-}
-
-func (x *StartConversation) GetServerAddr() string {
-	if x != nil {
-		return x.ServerAddr
-	}
-	return ""
-}
-
-func (x *StartConversation) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *StartConversation) GetRole() string {
-	if x != nil {
-		return x.Role
-	}
-	return ""
-}
-
-type DeliverUserMessage struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	Text           string                 `protobuf:"bytes,2,opt,name=text,proto3" json:"text,omitempty"`
-	// seq is the persisted conversation event seq of this user message. The
-	// daemon dedups redelivered messages on it. 0 means unsequenced (legacy
-	// server); the daemon always runs those.
-	Seq           int64 `protobuf:"varint,3,opt,name=seq,proto3" json:"seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DeliverUserMessage) Reset() {
-	*x = DeliverUserMessage{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[17]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DeliverUserMessage) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DeliverUserMessage) ProtoMessage() {}
-
-func (x *DeliverUserMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[17]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DeliverUserMessage.ProtoReflect.Descriptor instead.
-func (*DeliverUserMessage) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{17}
-}
-
-func (x *DeliverUserMessage) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *DeliverUserMessage) GetText() string {
-	if x != nil {
-		return x.Text
-	}
-	return ""
-}
-
-func (x *DeliverUserMessage) GetSeq() int64 {
-	if x != nil {
-		return x.Seq
-	}
-	return 0
-}
-
-type CancelConversation struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *CancelConversation) Reset() {
-	*x = CancelConversation{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[18]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CancelConversation) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CancelConversation) ProtoMessage() {}
-
-func (x *CancelConversation) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[18]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CancelConversation.ProtoReflect.Descriptor instead.
-func (*CancelConversation) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{18}
-}
-
-func (x *CancelConversation) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
 	}
 	return ""
 }
@@ -1742,7 +889,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[19]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1754,7 +901,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[19]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1767,62 +914,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{19}
-}
-
-// EventAck tells the daemon the server has durably persisted (or already had)
-// every agent event for this conversation up to acked_client_seq, so the daemon
-// can drop those from its resend buffer.
-type EventAck struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	AckedClientSeq int64                  `protobuf:"varint,2,opt,name=acked_client_seq,json=ackedClientSeq,proto3" json:"acked_client_seq,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *EventAck) Reset() {
-	*x = EventAck{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[20]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *EventAck) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*EventAck) ProtoMessage() {}
-
-func (x *EventAck) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[20]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use EventAck.ProtoReflect.Descriptor instead.
-func (*EventAck) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{20}
-}
-
-func (x *EventAck) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *EventAck) GetAckedClientSeq() int64 {
-	if x != nil {
-		return x.AckedClientSeq
-	}
-	return 0
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 type RunChecks struct {
@@ -1840,7 +932,7 @@ type RunChecks struct {
 
 func (x *RunChecks) Reset() {
 	*x = RunChecks{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[21]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1852,7 +944,7 @@ func (x *RunChecks) String() string {
 func (*RunChecks) ProtoMessage() {}
 
 func (x *RunChecks) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[21]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1865,7 +957,7 @@ func (x *RunChecks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunChecks.ProtoReflect.Descriptor instead.
 func (*RunChecks) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{21}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RunChecks) GetChangesetId() string {
@@ -1946,7 +1038,7 @@ type CheckRunSpec struct {
 
 func (x *CheckRunSpec) Reset() {
 	*x = CheckRunSpec{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[22]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1958,7 +1050,7 @@ func (x *CheckRunSpec) String() string {
 func (*CheckRunSpec) ProtoMessage() {}
 
 func (x *CheckRunSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[22]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1971,7 +1063,7 @@ func (x *CheckRunSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRunSpec.ProtoReflect.Descriptor instead.
 func (*CheckRunSpec) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{22}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CheckRunSpec) GetRunId() string {
@@ -2100,7 +1192,7 @@ type CheckImageBuild struct {
 
 func (x *CheckImageBuild) Reset() {
 	*x = CheckImageBuild{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[23]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2112,7 +1204,7 @@ func (x *CheckImageBuild) String() string {
 func (*CheckImageBuild) ProtoMessage() {}
 
 func (x *CheckImageBuild) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[23]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2125,7 +1217,7 @@ func (x *CheckImageBuild) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckImageBuild.ProtoReflect.Descriptor instead.
 func (*CheckImageBuild) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{23}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *CheckImageBuild) GetContextDir() string {
@@ -2172,7 +1264,7 @@ type CheckServiceContainer struct {
 
 func (x *CheckServiceContainer) Reset() {
 	*x = CheckServiceContainer{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[24]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2184,7 +1276,7 @@ func (x *CheckServiceContainer) String() string {
 func (*CheckServiceContainer) ProtoMessage() {}
 
 func (x *CheckServiceContainer) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[24]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2197,7 +1289,7 @@ func (x *CheckServiceContainer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckServiceContainer.ProtoReflect.Descriptor instead.
 func (*CheckServiceContainer) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{24}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *CheckServiceContainer) GetName() string {
@@ -2251,7 +1343,7 @@ type CancelCheckRun struct {
 
 func (x *CancelCheckRun) Reset() {
 	*x = CancelCheckRun{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[25]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2263,7 +1355,7 @@ func (x *CancelCheckRun) String() string {
 func (*CancelCheckRun) ProtoMessage() {}
 
 func (x *CancelCheckRun) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[25]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2276,7 +1368,7 @@ func (x *CancelCheckRun) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelCheckRun.ProtoReflect.Descriptor instead.
 func (*CancelCheckRun) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{25}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *CancelCheckRun) GetRunId() string {
@@ -2296,7 +1388,7 @@ type CheckRunAck struct {
 
 func (x *CheckRunAck) Reset() {
 	*x = CheckRunAck{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[26]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2308,7 +1400,7 @@ func (x *CheckRunAck) String() string {
 func (*CheckRunAck) ProtoMessage() {}
 
 func (x *CheckRunAck) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[26]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2321,7 +1413,7 @@ func (x *CheckRunAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRunAck.ProtoReflect.Descriptor instead.
 func (*CheckRunAck) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{26}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CheckRunAck) GetRunId() string {
@@ -2354,7 +1446,7 @@ type CheckRunUpdate struct {
 
 func (x *CheckRunUpdate) Reset() {
 	*x = CheckRunUpdate{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[27]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2366,7 +1458,7 @@ func (x *CheckRunUpdate) String() string {
 func (*CheckRunUpdate) ProtoMessage() {}
 
 func (x *CheckRunUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[27]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2379,7 +1471,7 @@ func (x *CheckRunUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRunUpdate.ProtoReflect.Descriptor instead.
 func (*CheckRunUpdate) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{27}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CheckRunUpdate) GetRunId() string {
@@ -2450,7 +1542,7 @@ type ListDaemonsRequest struct {
 
 func (x *ListDaemonsRequest) Reset() {
 	*x = ListDaemonsRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[28]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2462,7 +1554,7 @@ func (x *ListDaemonsRequest) String() string {
 func (*ListDaemonsRequest) ProtoMessage() {}
 
 func (x *ListDaemonsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[28]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2475,7 +1567,7 @@ func (x *ListDaemonsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDaemonsRequest.ProtoReflect.Descriptor instead.
 func (*ListDaemonsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{28}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListDaemonsRequest) GetForSlice() *SliceRef {
@@ -2495,7 +1587,7 @@ type ExposeDaemonRequest struct {
 
 func (x *ExposeDaemonRequest) Reset() {
 	*x = ExposeDaemonRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[29]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2507,7 +1599,7 @@ func (x *ExposeDaemonRequest) String() string {
 func (*ExposeDaemonRequest) ProtoMessage() {}
 
 func (x *ExposeDaemonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[29]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2520,7 +1612,7 @@ func (x *ExposeDaemonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExposeDaemonRequest.ProtoReflect.Descriptor instead.
 func (*ExposeDaemonRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{29}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ExposeDaemonRequest) GetDaemonId() string {
@@ -2547,7 +1639,7 @@ type UnexposeDaemonRequest struct {
 
 func (x *UnexposeDaemonRequest) Reset() {
 	*x = UnexposeDaemonRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[30]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2559,7 +1651,7 @@ func (x *UnexposeDaemonRequest) String() string {
 func (*UnexposeDaemonRequest) ProtoMessage() {}
 
 func (x *UnexposeDaemonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[30]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2572,7 +1664,7 @@ func (x *UnexposeDaemonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnexposeDaemonRequest.ProtoReflect.Descriptor instead.
 func (*UnexposeDaemonRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{30}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *UnexposeDaemonRequest) GetDaemonId() string {
@@ -2598,7 +1690,7 @@ type ListDaemonsResponse struct {
 
 func (x *ListDaemonsResponse) Reset() {
 	*x = ListDaemonsResponse{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[31]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2610,7 +1702,7 @@ func (x *ListDaemonsResponse) String() string {
 func (*ListDaemonsResponse) ProtoMessage() {}
 
 func (x *ListDaemonsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[31]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2623,7 +1715,7 @@ func (x *ListDaemonsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDaemonsResponse.ProtoReflect.Descriptor instead.
 func (*ListDaemonsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{31}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListDaemonsResponse) GetDaemons() []*AgentDaemon {
@@ -2631,534 +1723,6 @@ func (x *ListDaemonsResponse) GetDaemons() []*AgentDaemon {
 		return x.Daemons
 	}
 	return nil
-}
-
-type CreateConversationRequest struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	DaemonId string                 `protobuf:"bytes,1,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
-	Slice    *SliceRef              `protobuf:"bytes,2,opt,name=slice,proto3" json:"slice,omitempty"`
-	Title    string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
-	// Optional conversation role ceiling: "reader", "contributor" (default), or
-	// "writer". Creator's effective role on slice must be >= this role.
-	Role          string `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CreateConversationRequest) Reset() {
-	*x = CreateConversationRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[32]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CreateConversationRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CreateConversationRequest) ProtoMessage() {}
-
-func (x *CreateConversationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[32]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CreateConversationRequest.ProtoReflect.Descriptor instead.
-func (*CreateConversationRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{32}
-}
-
-func (x *CreateConversationRequest) GetDaemonId() string {
-	if x != nil {
-		return x.DaemonId
-	}
-	return ""
-}
-
-func (x *CreateConversationRequest) GetSlice() *SliceRef {
-	if x != nil {
-		return x.Slice
-	}
-	return nil
-}
-
-func (x *CreateConversationRequest) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *CreateConversationRequest) GetRole() string {
-	if x != nil {
-		return x.Role
-	}
-	return ""
-}
-
-type ListConversationsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Slice         *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
-	DaemonId      string                 `protobuf:"bytes,2,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListConversationsRequest) Reset() {
-	*x = ListConversationsRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[33]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListConversationsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListConversationsRequest) ProtoMessage() {}
-
-func (x *ListConversationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[33]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListConversationsRequest.ProtoReflect.Descriptor instead.
-func (*ListConversationsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{33}
-}
-
-func (x *ListConversationsRequest) GetSlice() *SliceRef {
-	if x != nil {
-		return x.Slice
-	}
-	return nil
-}
-
-func (x *ListConversationsRequest) GetDaemonId() string {
-	if x != nil {
-		return x.DaemonId
-	}
-	return ""
-}
-
-type ListConversationsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Conversations []*Conversation        `protobuf:"bytes,1,rep,name=conversations,proto3" json:"conversations,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListConversationsResponse) Reset() {
-	*x = ListConversationsResponse{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[34]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListConversationsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListConversationsResponse) ProtoMessage() {}
-
-func (x *ListConversationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[34]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListConversationsResponse.ProtoReflect.Descriptor instead.
-func (*ListConversationsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{34}
-}
-
-func (x *ListConversationsResponse) GetConversations() []*Conversation {
-	if x != nil {
-		return x.Conversations
-	}
-	return nil
-}
-
-type GetConversationRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *GetConversationRequest) Reset() {
-	*x = GetConversationRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[35]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetConversationRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetConversationRequest) ProtoMessage() {}
-
-func (x *GetConversationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[35]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetConversationRequest.ProtoReflect.Descriptor instead.
-func (*GetConversationRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{35}
-}
-
-func (x *GetConversationRequest) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-type SendAgentMessageRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	Text           string                 `protobuf:"bytes,2,opt,name=text,proto3" json:"text,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *SendAgentMessageRequest) Reset() {
-	*x = SendAgentMessageRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[36]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SendAgentMessageRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SendAgentMessageRequest) ProtoMessage() {}
-
-func (x *SendAgentMessageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[36]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SendAgentMessageRequest.ProtoReflect.Descriptor instead.
-func (*SendAgentMessageRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{36}
-}
-
-func (x *SendAgentMessageRequest) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *SendAgentMessageRequest) GetText() string {
-	if x != nil {
-		return x.Text
-	}
-	return ""
-}
-
-type SendAgentMessageResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Event         *ConversationEvent     `protobuf:"bytes,1,opt,name=event,proto3" json:"event,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SendAgentMessageResponse) Reset() {
-	*x = SendAgentMessageResponse{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[37]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SendAgentMessageResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SendAgentMessageResponse) ProtoMessage() {}
-
-func (x *SendAgentMessageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[37]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SendAgentMessageResponse.ProtoReflect.Descriptor instead.
-func (*SendAgentMessageResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{37}
-}
-
-func (x *SendAgentMessageResponse) GetEvent() *ConversationEvent {
-	if x != nil {
-		return x.Event
-	}
-	return nil
-}
-
-type StreamConversationRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	AfterSeq       int64                  `protobuf:"varint,2,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *StreamConversationRequest) Reset() {
-	*x = StreamConversationRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[38]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StreamConversationRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StreamConversationRequest) ProtoMessage() {}
-
-func (x *StreamConversationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[38]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StreamConversationRequest.ProtoReflect.Descriptor instead.
-func (*StreamConversationRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{38}
-}
-
-func (x *StreamConversationRequest) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *StreamConversationRequest) GetAfterSeq() int64 {
-	if x != nil {
-		return x.AfterSeq
-	}
-	return 0
-}
-
-type GetConversationEventsRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	// Returns events with after_seq < seq <= before_seq. before_seq <= 0 means no
-	// upper bound.
-	AfterSeq  int64 `protobuf:"varint,2,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`
-	BeforeSeq int64 `protobuf:"varint,3,opt,name=before_seq,json=beforeSeq,proto3" json:"before_seq,omitempty"`
-	// When > 0, return only the newest `limit` events within the (after_seq,
-	// before_seq] window, still ordered ascending by seq. <= 0 means no limit
-	// (the whole window). Used to tail-load a long transcript: the client opens
-	// with the last N events and pages older ones in by lowering before_seq.
-	Limit         int64 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetConversationEventsRequest) Reset() {
-	*x = GetConversationEventsRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[39]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetConversationEventsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetConversationEventsRequest) ProtoMessage() {}
-
-func (x *GetConversationEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[39]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetConversationEventsRequest.ProtoReflect.Descriptor instead.
-func (*GetConversationEventsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{39}
-}
-
-func (x *GetConversationEventsRequest) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
-}
-
-func (x *GetConversationEventsRequest) GetAfterSeq() int64 {
-	if x != nil {
-		return x.AfterSeq
-	}
-	return 0
-}
-
-func (x *GetConversationEventsRequest) GetBeforeSeq() int64 {
-	if x != nil {
-		return x.BeforeSeq
-	}
-	return 0
-}
-
-func (x *GetConversationEventsRequest) GetLimit() int64 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-type GetConversationEventsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Conversation  *Conversation          `protobuf:"bytes,1,opt,name=conversation,proto3" json:"conversation,omitempty"`
-	Events        []*ConversationEvent   `protobuf:"bytes,2,rep,name=events,proto3" json:"events,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetConversationEventsResponse) Reset() {
-	*x = GetConversationEventsResponse{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[40]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetConversationEventsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetConversationEventsResponse) ProtoMessage() {}
-
-func (x *GetConversationEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[40]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetConversationEventsResponse.ProtoReflect.Descriptor instead.
-func (*GetConversationEventsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{40}
-}
-
-func (x *GetConversationEventsResponse) GetConversation() *Conversation {
-	if x != nil {
-		return x.Conversation
-	}
-	return nil
-}
-
-func (x *GetConversationEventsResponse) GetEvents() []*ConversationEvent {
-	if x != nil {
-		return x.Events
-	}
-	return nil
-}
-
-type CloseConversationRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *CloseConversationRequest) Reset() {
-	*x = CloseConversationRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[41]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CloseConversationRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CloseConversationRequest) ProtoMessage() {}
-
-func (x *CloseConversationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[41]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CloseConversationRequest.ProtoReflect.Descriptor instead.
-func (*CloseConversationRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{41}
-}
-
-func (x *CloseConversationRequest) GetConversationId() string {
-	if x != nil {
-		return x.ConversationId
-	}
-	return ""
 }
 
 var File_proto_core_v1_agent_proto protoreflect.FileDescriptor
@@ -3190,44 +1754,13 @@ const file_proto_core_v1_agent_proto_rawDesc = "" +
 	"ciAccounts\"U\n" +
 	"\x13RenameDaemonRequest\x12\x1b\n" +
 	"\tdaemon_id\x18\x01 \x01(\tR\bdaemonId\x12!\n" +
-	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\"\xd8\x02\n" +
-	"\fConversation\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
-	"\tdaemon_id\x18\x02 \x01(\tR\bdaemonId\x12\x19\n" +
-	"\bslice_id\x18\x03 \x01(\tR\asliceId\x120\n" +
-	"\x05slice\x18\x04 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x14\n" +
-	"\x05title\x18\x05 \x01(\tR\x05title\x12\x16\n" +
-	"\x06status\x18\x06 \x01(\tR\x06status\x12)\n" +
-	"\x10workspace_subdir\x18\a \x01(\tR\x0fworkspaceSubdir\x12\x1d\n" +
-	"\n" +
-	"created_at\x18\b \x01(\tR\tcreatedAt\x12\x1d\n" +
-	"\n" +
-	"updated_at\x18\t \x01(\tR\tupdatedAt\x12#\n" +
-	"\rdaemon_online\x18\n" +
-	" \x01(\bR\fdaemonOnline\x12\x12\n" +
-	"\x04role\x18\v \x01(\tR\x04role\"\x8e\x02\n" +
-	"\x11ConversationEvent\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12'\n" +
-	"\x0fconversation_id\x18\x02 \x01(\tR\x0econversationId\x12\x10\n" +
-	"\x03seq\x18\x03 \x01(\x03R\x03seq\x12\x12\n" +
-	"\x04role\x18\x04 \x01(\tR\x04role\x12\x12\n" +
-	"\x04type\x18\x05 \x01(\tR\x04type\x12\x12\n" +
-	"\x04text\x18\x06 \x01(\tR\x04text\x12\x1b\n" +
-	"\tdata_json\x18\a \x01(\tR\bdataJson\x12\x1d\n" +
-	"\n" +
-	"created_at\x18\b \x01(\tR\tcreatedAt\x12\x17\n" +
-	"\aitem_id\x18\t \x01(\tR\x06itemId\x12\x1d\n" +
-	"\n" +
-	"client_seq\x18\n" +
-	" \x01(\x03R\tclientSeq\"\x8b\x03\n" +
+	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\"\xae\x02\n" +
 	"\rDaemonMessage\x12>\n" +
 	"\bregister\x18\x01 \x01(\v2 .gitslice.core.v1.RegisterDaemonH\x00R\bregister\x12;\n" +
-	"\theartbeat\x18\x02 \x01(\v2\x1b.gitslice.core.v1.HeartbeatH\x00R\theartbeat\x124\n" +
-	"\x05event\x18\x03 \x01(\v2\x1c.gitslice.core.v1.AgentEventH\x00R\x05event\x12A\n" +
-	"\astarted\x18\x04 \x01(\v2%.gitslice.core.v1.ConversationStartedH\x00R\astarted\x12E\n" +
+	"\theartbeat\x18\x02 \x01(\v2\x1b.gitslice.core.v1.HeartbeatH\x00R\theartbeat\x12E\n" +
 	"\fcheck_update\x18\x05 \x01(\v2 .gitslice.core.v1.CheckRunUpdateH\x00R\vcheckUpdate\x122\n" +
 	"\x06detach\x18\x06 \x01(\v2\x18.gitslice.core.v1.DetachH\x00R\x06detachB\t\n" +
-	"\apayload\"\b\n" +
+	"\apayloadJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05R\x05eventR\astarted\"\b\n" +
 	"\x06Detach\"\xf9\x01\n" +
 	"\x12StandbyPollRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
@@ -3254,64 +1787,21 @@ const file_proto_core_v1_agent_proto_rawDesc = "" +
 	"\vinstance_id\x18\x06 \x01(\tR\n" +
 	"instanceId\x12+\n" +
 	"\x11check_concurrency\x18\a \x01(\x05R\x10checkConcurrency\"\v\n" +
-	"\tHeartbeat\"\xfa\x01\n" +
-	"\n" +
-	"AgentEvent\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x12\n" +
-	"\x04role\x18\x02 \x01(\tR\x04role\x12\x12\n" +
-	"\x04type\x18\x03 \x01(\tR\x04type\x12\x12\n" +
-	"\x04text\x18\x04 \x01(\tR\x04text\x12\x1b\n" +
-	"\tdata_json\x18\x05 \x01(\tR\bdataJson\x12\x14\n" +
-	"\x05final\x18\x06 \x01(\bR\x05final\x12\x17\n" +
-	"\aitem_id\x18\a \x01(\tR\x06itemId\x12\x1c\n" +
-	"\tephemeral\x18\b \x01(\bR\tephemeral\x12\x1d\n" +
-	"\n" +
-	"client_seq\x18\t \x01(\x03R\tclientSeq\"i\n" +
-	"\x13ConversationStarted\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12)\n" +
-	"\x10workspace_subdir\x18\x02 \x01(\tR\x0fworkspaceSubdir\"\xca\x05\n" +
+	"\tHeartbeat\"\xa9\x03\n" +
 	"\rServerMessage\x12D\n" +
 	"\n" +
 	"registered\x18\x01 \x01(\v2\".gitslice.core.v1.DaemonRegisteredH\x00R\n" +
-	"registered\x12;\n" +
-	"\x05start\x18\x02 \x01(\v2#.gitslice.core.v1.StartConversationH\x00R\x05start\x12I\n" +
-	"\fuser_message\x18\x03 \x01(\v2$.gitslice.core.v1.DeliverUserMessageH\x00R\vuserMessage\x12>\n" +
-	"\x06cancel\x18\x04 \x01(\v2$.gitslice.core.v1.CancelConversationH\x00R\x06cancel\x12,\n" +
-	"\x04ping\x18\x05 \x01(\v2\x16.gitslice.core.v1.PingH\x00R\x04ping\x12.\n" +
-	"\x03ack\x18\x06 \x01(\v2\x1a.gitslice.core.v1.EventAckH\x00R\x03ack\x128\n" +
-	"\x05close\x18\a \x01(\v2 .gitslice.core.v1.CloseWorkspaceH\x00R\x05close\x12E\n" +
-	"\treconcile\x18\b \x01(\v2%.gitslice.core.v1.ReconcileWorkspacesH\x00R\treconcile\x12<\n" +
+	"registered\x12,\n" +
+	"\x04ping\x18\x05 \x01(\v2\x16.gitslice.core.v1.PingH\x00R\x04ping\x12<\n" +
 	"\n" +
 	"run_checks\x18\t \x01(\v2\x1b.gitslice.core.v1.RunChecksH\x00R\trunChecks\x12E\n" +
 	"\fcancel_check\x18\n" +
 	" \x01(\v2 .gitslice.core.v1.CancelCheckRunH\x00R\vcancelCheck\x12<\n" +
 	"\tcheck_ack\x18\v \x01(\v2\x1d.gitslice.core.v1.CheckRunAckH\x00R\bcheckAckB\t\n" +
-	"\apayload\"M\n" +
-	"\x13ReconcileWorkspaces\x126\n" +
-	"\x17active_conversation_ids\x18\x01 \x03(\tR\x15activeConversationIds\"d\n" +
-	"\x0eCloseWorkspace\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12)\n" +
-	"\x10delete_workspace\x18\x02 \x01(\bR\x0fdeleteWorkspace\"/\n" +
+	"\apayloadJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x06\x10\aJ\x04\b\a\x10\bJ\x04\b\b\x10\tR\x05startR\fuser_messageR\x06cancelR\x03ackR\x05closeR\treconcile\"/\n" +
 	"\x10DaemonRegistered\x12\x1b\n" +
-	"\tdaemon_id\x18\x01 \x01(\tR\bdaemonId\"\xd4\x01\n" +
-	"\x11StartConversation\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x120\n" +
-	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x19\n" +
-	"\bslice_id\x18\x03 \x01(\tR\asliceId\x12\x1f\n" +
-	"\vserver_addr\x18\x04 \x01(\tR\n" +
-	"serverAddr\x12\x14\n" +
-	"\x05title\x18\x05 \x01(\tR\x05title\x12\x12\n" +
-	"\x04role\x18\x06 \x01(\tR\x04role\"c\n" +
-	"\x12DeliverUserMessage\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x12\n" +
-	"\x04text\x18\x02 \x01(\tR\x04text\x12\x10\n" +
-	"\x03seq\x18\x03 \x01(\x03R\x03seq\"=\n" +
-	"\x12CancelConversation\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\"\x06\n" +
-	"\x04Ping\"]\n" +
-	"\bEventAck\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12(\n" +
-	"\x10acked_client_seq\x18\x02 \x01(\x03R\x0eackedClientSeq\"\x9b\x02\n" +
+	"\tdaemon_id\x18\x01 \x01(\tR\bdaemonId\"\x06\n" +
+	"\x04Ping\"\x9b\x02\n" +
 	"\tRunChecks\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
 	"\vpatchset_id\x18\x02 \x01(\tR\n" +
@@ -3389,52 +1879,14 @@ const file_proto_core_v1_agent_proto_rawDesc = "" +
 	"\tdaemon_id\x18\x01 \x01(\tR\bdaemonId\x120\n" +
 	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"N\n" +
 	"\x13ListDaemonsResponse\x127\n" +
-	"\adaemons\x18\x01 \x03(\v2\x1d.gitslice.core.v1.AgentDaemonR\adaemons\"\x94\x01\n" +
-	"\x19CreateConversationRequest\x12\x1b\n" +
-	"\tdaemon_id\x18\x01 \x01(\tR\bdaemonId\x120\n" +
-	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x14\n" +
-	"\x05title\x18\x03 \x01(\tR\x05title\x12\x12\n" +
-	"\x04role\x18\x04 \x01(\tR\x04role\"i\n" +
-	"\x18ListConversationsRequest\x120\n" +
-	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x1b\n" +
-	"\tdaemon_id\x18\x02 \x01(\tR\bdaemonId\"a\n" +
-	"\x19ListConversationsResponse\x12D\n" +
-	"\rconversations\x18\x01 \x03(\v2\x1e.gitslice.core.v1.ConversationR\rconversations\"A\n" +
-	"\x16GetConversationRequest\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\"V\n" +
-	"\x17SendAgentMessageRequest\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x12\n" +
-	"\x04text\x18\x02 \x01(\tR\x04text\"U\n" +
-	"\x18SendAgentMessageResponse\x129\n" +
-	"\x05event\x18\x01 \x01(\v2#.gitslice.core.v1.ConversationEventR\x05event\"a\n" +
-	"\x19StreamConversationRequest\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x1b\n" +
-	"\tafter_seq\x18\x02 \x01(\x03R\bafterSeq\"\x99\x01\n" +
-	"\x1cGetConversationEventsRequest\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x1b\n" +
-	"\tafter_seq\x18\x02 \x01(\x03R\bafterSeq\x12\x1d\n" +
-	"\n" +
-	"before_seq\x18\x03 \x01(\x03R\tbeforeSeq\x12\x14\n" +
-	"\x05limit\x18\x04 \x01(\x03R\x05limit\"\xa0\x01\n" +
-	"\x1dGetConversationEventsResponse\x12B\n" +
-	"\fconversation\x18\x01 \x01(\v2\x1e.gitslice.core.v1.ConversationR\fconversation\x12;\n" +
-	"\x06events\x18\x02 \x03(\v2#.gitslice.core.v1.ConversationEventR\x06events\"C\n" +
-	"\x18CloseConversationRequest\x12'\n" +
-	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId2\xfb\t\n" +
+	"\adaemons\x18\x01 \x03(\v2\x1d.gitslice.core.v1.AgentDaemonR\adaemons2\x9d\x04\n" +
 	"\fAgentService\x12O\n" +
 	"\aConnect\x12\x1f.gitslice.core.v1.DaemonMessage\x1a\x1f.gitslice.core.v1.ServerMessage(\x010\x01\x12Z\n" +
 	"\vStandbyPoll\x12$.gitslice.core.v1.StandbyPollRequest\x1a%.gitslice.core.v1.StandbyPollResponse\x12Z\n" +
 	"\vListDaemons\x12$.gitslice.core.v1.ListDaemonsRequest\x1a%.gitslice.core.v1.ListDaemonsResponse\x12T\n" +
 	"\fRenameDaemon\x12%.gitslice.core.v1.RenameDaemonRequest\x1a\x1d.gitslice.core.v1.AgentDaemon\x12T\n" +
 	"\fExposeDaemon\x12%.gitslice.core.v1.ExposeDaemonRequest\x1a\x1d.gitslice.core.v1.AgentDaemon\x12X\n" +
-	"\x0eUnexposeDaemon\x12'.gitslice.core.v1.UnexposeDaemonRequest\x1a\x1d.gitslice.core.v1.AgentDaemon\x12a\n" +
-	"\x12CreateConversation\x12+.gitslice.core.v1.CreateConversationRequest\x1a\x1e.gitslice.core.v1.Conversation\x12l\n" +
-	"\x11ListConversations\x12*.gitslice.core.v1.ListConversationsRequest\x1a+.gitslice.core.v1.ListConversationsResponse\x12[\n" +
-	"\x0fGetConversation\x12(.gitslice.core.v1.GetConversationRequest\x1a\x1e.gitslice.core.v1.Conversation\x12i\n" +
-	"\x10SendAgentMessage\x12).gitslice.core.v1.SendAgentMessageRequest\x1a*.gitslice.core.v1.SendAgentMessageResponse\x12h\n" +
-	"\x12StreamConversation\x12+.gitslice.core.v1.StreamConversationRequest\x1a#.gitslice.core.v1.ConversationEvent0\x01\x12x\n" +
-	"\x15GetConversationEvents\x12..gitslice.core.v1.GetConversationEventsRequest\x1a/.gitslice.core.v1.GetConversationEventsResponse\x12_\n" +
-	"\x11CloseConversation\x12*.gitslice.core.v1.CloseConversationRequest\x1a\x1e.gitslice.core.v1.ConversationB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\x0eUnexposeDaemon\x12'.gitslice.core.v1.UnexposeDaemonRequest\x1a\x1d.gitslice.core.v1.AgentDaemonB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_agent_proto_rawDescOnce sync.Once
@@ -3448,123 +1900,73 @@ func file_proto_core_v1_agent_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_agent_proto_rawDescData
 }
 
-var file_proto_core_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
+var file_proto_core_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_proto_core_v1_agent_proto_goTypes = []any{
-	(*AgentDaemon)(nil),                   // 0: gitslice.core.v1.AgentDaemon
-	(*RenameDaemonRequest)(nil),           // 1: gitslice.core.v1.RenameDaemonRequest
-	(*Conversation)(nil),                  // 2: gitslice.core.v1.Conversation
-	(*ConversationEvent)(nil),             // 3: gitslice.core.v1.ConversationEvent
-	(*DaemonMessage)(nil),                 // 4: gitslice.core.v1.DaemonMessage
-	(*Detach)(nil),                        // 5: gitslice.core.v1.Detach
-	(*StandbyPollRequest)(nil),            // 6: gitslice.core.v1.StandbyPollRequest
-	(*StandbyPollResponse)(nil),           // 7: gitslice.core.v1.StandbyPollResponse
-	(*RegisterDaemon)(nil),                // 8: gitslice.core.v1.RegisterDaemon
-	(*Heartbeat)(nil),                     // 9: gitslice.core.v1.Heartbeat
-	(*AgentEvent)(nil),                    // 10: gitslice.core.v1.AgentEvent
-	(*ConversationStarted)(nil),           // 11: gitslice.core.v1.ConversationStarted
-	(*ServerMessage)(nil),                 // 12: gitslice.core.v1.ServerMessage
-	(*ReconcileWorkspaces)(nil),           // 13: gitslice.core.v1.ReconcileWorkspaces
-	(*CloseWorkspace)(nil),                // 14: gitslice.core.v1.CloseWorkspace
-	(*DaemonRegistered)(nil),              // 15: gitslice.core.v1.DaemonRegistered
-	(*StartConversation)(nil),             // 16: gitslice.core.v1.StartConversation
-	(*DeliverUserMessage)(nil),            // 17: gitslice.core.v1.DeliverUserMessage
-	(*CancelConversation)(nil),            // 18: gitslice.core.v1.CancelConversation
-	(*Ping)(nil),                          // 19: gitslice.core.v1.Ping
-	(*EventAck)(nil),                      // 20: gitslice.core.v1.EventAck
-	(*RunChecks)(nil),                     // 21: gitslice.core.v1.RunChecks
-	(*CheckRunSpec)(nil),                  // 22: gitslice.core.v1.CheckRunSpec
-	(*CheckImageBuild)(nil),               // 23: gitslice.core.v1.CheckImageBuild
-	(*CheckServiceContainer)(nil),         // 24: gitslice.core.v1.CheckServiceContainer
-	(*CancelCheckRun)(nil),                // 25: gitslice.core.v1.CancelCheckRun
-	(*CheckRunAck)(nil),                   // 26: gitslice.core.v1.CheckRunAck
-	(*CheckRunUpdate)(nil),                // 27: gitslice.core.v1.CheckRunUpdate
-	(*ListDaemonsRequest)(nil),            // 28: gitslice.core.v1.ListDaemonsRequest
-	(*ExposeDaemonRequest)(nil),           // 29: gitslice.core.v1.ExposeDaemonRequest
-	(*UnexposeDaemonRequest)(nil),         // 30: gitslice.core.v1.UnexposeDaemonRequest
-	(*ListDaemonsResponse)(nil),           // 31: gitslice.core.v1.ListDaemonsResponse
-	(*CreateConversationRequest)(nil),     // 32: gitslice.core.v1.CreateConversationRequest
-	(*ListConversationsRequest)(nil),      // 33: gitslice.core.v1.ListConversationsRequest
-	(*ListConversationsResponse)(nil),     // 34: gitslice.core.v1.ListConversationsResponse
-	(*GetConversationRequest)(nil),        // 35: gitslice.core.v1.GetConversationRequest
-	(*SendAgentMessageRequest)(nil),       // 36: gitslice.core.v1.SendAgentMessageRequest
-	(*SendAgentMessageResponse)(nil),      // 37: gitslice.core.v1.SendAgentMessageResponse
-	(*StreamConversationRequest)(nil),     // 38: gitslice.core.v1.StreamConversationRequest
-	(*GetConversationEventsRequest)(nil),  // 39: gitslice.core.v1.GetConversationEventsRequest
-	(*GetConversationEventsResponse)(nil), // 40: gitslice.core.v1.GetConversationEventsResponse
-	(*CloseConversationRequest)(nil),      // 41: gitslice.core.v1.CloseConversationRequest
-	nil,                                   // 42: gitslice.core.v1.CheckRunSpec.EnvEntry
-	nil,                                   // 43: gitslice.core.v1.CheckServiceContainer.EnvEntry
-	(*SliceRef)(nil),                      // 44: gitslice.core.v1.SliceRef
+	(*AgentDaemon)(nil),           // 0: gitslice.core.v1.AgentDaemon
+	(*RenameDaemonRequest)(nil),   // 1: gitslice.core.v1.RenameDaemonRequest
+	(*DaemonMessage)(nil),         // 2: gitslice.core.v1.DaemonMessage
+	(*Detach)(nil),                // 3: gitslice.core.v1.Detach
+	(*StandbyPollRequest)(nil),    // 4: gitslice.core.v1.StandbyPollRequest
+	(*StandbyPollResponse)(nil),   // 5: gitslice.core.v1.StandbyPollResponse
+	(*RegisterDaemon)(nil),        // 6: gitslice.core.v1.RegisterDaemon
+	(*Heartbeat)(nil),             // 7: gitslice.core.v1.Heartbeat
+	(*ServerMessage)(nil),         // 8: gitslice.core.v1.ServerMessage
+	(*DaemonRegistered)(nil),      // 9: gitslice.core.v1.DaemonRegistered
+	(*Ping)(nil),                  // 10: gitslice.core.v1.Ping
+	(*RunChecks)(nil),             // 11: gitslice.core.v1.RunChecks
+	(*CheckRunSpec)(nil),          // 12: gitslice.core.v1.CheckRunSpec
+	(*CheckImageBuild)(nil),       // 13: gitslice.core.v1.CheckImageBuild
+	(*CheckServiceContainer)(nil), // 14: gitslice.core.v1.CheckServiceContainer
+	(*CancelCheckRun)(nil),        // 15: gitslice.core.v1.CancelCheckRun
+	(*CheckRunAck)(nil),           // 16: gitslice.core.v1.CheckRunAck
+	(*CheckRunUpdate)(nil),        // 17: gitslice.core.v1.CheckRunUpdate
+	(*ListDaemonsRequest)(nil),    // 18: gitslice.core.v1.ListDaemonsRequest
+	(*ExposeDaemonRequest)(nil),   // 19: gitslice.core.v1.ExposeDaemonRequest
+	(*UnexposeDaemonRequest)(nil), // 20: gitslice.core.v1.UnexposeDaemonRequest
+	(*ListDaemonsResponse)(nil),   // 21: gitslice.core.v1.ListDaemonsResponse
+	nil,                           // 22: gitslice.core.v1.CheckRunSpec.EnvEntry
+	nil,                           // 23: gitslice.core.v1.CheckServiceContainer.EnvEntry
+	(*SliceRef)(nil),              // 24: gitslice.core.v1.SliceRef
 }
 var file_proto_core_v1_agent_proto_depIdxs = []int32{
-	44, // 0: gitslice.core.v1.AgentDaemon.ci_slices:type_name -> gitslice.core.v1.SliceRef
-	44, // 1: gitslice.core.v1.AgentDaemon.exposed_to:type_name -> gitslice.core.v1.SliceRef
-	44, // 2: gitslice.core.v1.Conversation.slice:type_name -> gitslice.core.v1.SliceRef
-	8,  // 3: gitslice.core.v1.DaemonMessage.register:type_name -> gitslice.core.v1.RegisterDaemon
-	9,  // 4: gitslice.core.v1.DaemonMessage.heartbeat:type_name -> gitslice.core.v1.Heartbeat
-	10, // 5: gitslice.core.v1.DaemonMessage.event:type_name -> gitslice.core.v1.AgentEvent
-	11, // 6: gitslice.core.v1.DaemonMessage.started:type_name -> gitslice.core.v1.ConversationStarted
-	27, // 7: gitslice.core.v1.DaemonMessage.check_update:type_name -> gitslice.core.v1.CheckRunUpdate
-	5,  // 8: gitslice.core.v1.DaemonMessage.detach:type_name -> gitslice.core.v1.Detach
-	15, // 9: gitslice.core.v1.ServerMessage.registered:type_name -> gitslice.core.v1.DaemonRegistered
-	16, // 10: gitslice.core.v1.ServerMessage.start:type_name -> gitslice.core.v1.StartConversation
-	17, // 11: gitslice.core.v1.ServerMessage.user_message:type_name -> gitslice.core.v1.DeliverUserMessage
-	18, // 12: gitslice.core.v1.ServerMessage.cancel:type_name -> gitslice.core.v1.CancelConversation
-	19, // 13: gitslice.core.v1.ServerMessage.ping:type_name -> gitslice.core.v1.Ping
-	20, // 14: gitslice.core.v1.ServerMessage.ack:type_name -> gitslice.core.v1.EventAck
-	14, // 15: gitslice.core.v1.ServerMessage.close:type_name -> gitslice.core.v1.CloseWorkspace
-	13, // 16: gitslice.core.v1.ServerMessage.reconcile:type_name -> gitslice.core.v1.ReconcileWorkspaces
-	21, // 17: gitslice.core.v1.ServerMessage.run_checks:type_name -> gitslice.core.v1.RunChecks
-	25, // 18: gitslice.core.v1.ServerMessage.cancel_check:type_name -> gitslice.core.v1.CancelCheckRun
-	26, // 19: gitslice.core.v1.ServerMessage.check_ack:type_name -> gitslice.core.v1.CheckRunAck
-	44, // 20: gitslice.core.v1.StartConversation.slice:type_name -> gitslice.core.v1.SliceRef
-	44, // 21: gitslice.core.v1.RunChecks.slice:type_name -> gitslice.core.v1.SliceRef
-	22, // 22: gitslice.core.v1.RunChecks.checks:type_name -> gitslice.core.v1.CheckRunSpec
-	42, // 23: gitslice.core.v1.CheckRunSpec.env:type_name -> gitslice.core.v1.CheckRunSpec.EnvEntry
-	23, // 24: gitslice.core.v1.CheckRunSpec.build:type_name -> gitslice.core.v1.CheckImageBuild
-	24, // 25: gitslice.core.v1.CheckRunSpec.services:type_name -> gitslice.core.v1.CheckServiceContainer
-	43, // 26: gitslice.core.v1.CheckServiceContainer.env:type_name -> gitslice.core.v1.CheckServiceContainer.EnvEntry
-	44, // 27: gitslice.core.v1.ListDaemonsRequest.for_slice:type_name -> gitslice.core.v1.SliceRef
-	44, // 28: gitslice.core.v1.ExposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	44, // 29: gitslice.core.v1.UnexposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 30: gitslice.core.v1.ListDaemonsResponse.daemons:type_name -> gitslice.core.v1.AgentDaemon
-	44, // 31: gitslice.core.v1.CreateConversationRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	44, // 32: gitslice.core.v1.ListConversationsRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	2,  // 33: gitslice.core.v1.ListConversationsResponse.conversations:type_name -> gitslice.core.v1.Conversation
-	3,  // 34: gitslice.core.v1.SendAgentMessageResponse.event:type_name -> gitslice.core.v1.ConversationEvent
-	2,  // 35: gitslice.core.v1.GetConversationEventsResponse.conversation:type_name -> gitslice.core.v1.Conversation
-	3,  // 36: gitslice.core.v1.GetConversationEventsResponse.events:type_name -> gitslice.core.v1.ConversationEvent
-	4,  // 37: gitslice.core.v1.AgentService.Connect:input_type -> gitslice.core.v1.DaemonMessage
-	6,  // 38: gitslice.core.v1.AgentService.StandbyPoll:input_type -> gitslice.core.v1.StandbyPollRequest
-	28, // 39: gitslice.core.v1.AgentService.ListDaemons:input_type -> gitslice.core.v1.ListDaemonsRequest
-	1,  // 40: gitslice.core.v1.AgentService.RenameDaemon:input_type -> gitslice.core.v1.RenameDaemonRequest
-	29, // 41: gitslice.core.v1.AgentService.ExposeDaemon:input_type -> gitslice.core.v1.ExposeDaemonRequest
-	30, // 42: gitslice.core.v1.AgentService.UnexposeDaemon:input_type -> gitslice.core.v1.UnexposeDaemonRequest
-	32, // 43: gitslice.core.v1.AgentService.CreateConversation:input_type -> gitslice.core.v1.CreateConversationRequest
-	33, // 44: gitslice.core.v1.AgentService.ListConversations:input_type -> gitslice.core.v1.ListConversationsRequest
-	35, // 45: gitslice.core.v1.AgentService.GetConversation:input_type -> gitslice.core.v1.GetConversationRequest
-	36, // 46: gitslice.core.v1.AgentService.SendAgentMessage:input_type -> gitslice.core.v1.SendAgentMessageRequest
-	38, // 47: gitslice.core.v1.AgentService.StreamConversation:input_type -> gitslice.core.v1.StreamConversationRequest
-	39, // 48: gitslice.core.v1.AgentService.GetConversationEvents:input_type -> gitslice.core.v1.GetConversationEventsRequest
-	41, // 49: gitslice.core.v1.AgentService.CloseConversation:input_type -> gitslice.core.v1.CloseConversationRequest
-	12, // 50: gitslice.core.v1.AgentService.Connect:output_type -> gitslice.core.v1.ServerMessage
-	7,  // 51: gitslice.core.v1.AgentService.StandbyPoll:output_type -> gitslice.core.v1.StandbyPollResponse
-	31, // 52: gitslice.core.v1.AgentService.ListDaemons:output_type -> gitslice.core.v1.ListDaemonsResponse
-	0,  // 53: gitslice.core.v1.AgentService.RenameDaemon:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 54: gitslice.core.v1.AgentService.ExposeDaemon:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 55: gitslice.core.v1.AgentService.UnexposeDaemon:output_type -> gitslice.core.v1.AgentDaemon
-	2,  // 56: gitslice.core.v1.AgentService.CreateConversation:output_type -> gitslice.core.v1.Conversation
-	34, // 57: gitslice.core.v1.AgentService.ListConversations:output_type -> gitslice.core.v1.ListConversationsResponse
-	2,  // 58: gitslice.core.v1.AgentService.GetConversation:output_type -> gitslice.core.v1.Conversation
-	37, // 59: gitslice.core.v1.AgentService.SendAgentMessage:output_type -> gitslice.core.v1.SendAgentMessageResponse
-	3,  // 60: gitslice.core.v1.AgentService.StreamConversation:output_type -> gitslice.core.v1.ConversationEvent
-	40, // 61: gitslice.core.v1.AgentService.GetConversationEvents:output_type -> gitslice.core.v1.GetConversationEventsResponse
-	2,  // 62: gitslice.core.v1.AgentService.CloseConversation:output_type -> gitslice.core.v1.Conversation
-	50, // [50:63] is the sub-list for method output_type
-	37, // [37:50] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	24, // 0: gitslice.core.v1.AgentDaemon.ci_slices:type_name -> gitslice.core.v1.SliceRef
+	24, // 1: gitslice.core.v1.AgentDaemon.exposed_to:type_name -> gitslice.core.v1.SliceRef
+	6,  // 2: gitslice.core.v1.DaemonMessage.register:type_name -> gitslice.core.v1.RegisterDaemon
+	7,  // 3: gitslice.core.v1.DaemonMessage.heartbeat:type_name -> gitslice.core.v1.Heartbeat
+	17, // 4: gitslice.core.v1.DaemonMessage.check_update:type_name -> gitslice.core.v1.CheckRunUpdate
+	3,  // 5: gitslice.core.v1.DaemonMessage.detach:type_name -> gitslice.core.v1.Detach
+	9,  // 6: gitslice.core.v1.ServerMessage.registered:type_name -> gitslice.core.v1.DaemonRegistered
+	10, // 7: gitslice.core.v1.ServerMessage.ping:type_name -> gitslice.core.v1.Ping
+	11, // 8: gitslice.core.v1.ServerMessage.run_checks:type_name -> gitslice.core.v1.RunChecks
+	15, // 9: gitslice.core.v1.ServerMessage.cancel_check:type_name -> gitslice.core.v1.CancelCheckRun
+	16, // 10: gitslice.core.v1.ServerMessage.check_ack:type_name -> gitslice.core.v1.CheckRunAck
+	24, // 11: gitslice.core.v1.RunChecks.slice:type_name -> gitslice.core.v1.SliceRef
+	12, // 12: gitslice.core.v1.RunChecks.checks:type_name -> gitslice.core.v1.CheckRunSpec
+	22, // 13: gitslice.core.v1.CheckRunSpec.env:type_name -> gitslice.core.v1.CheckRunSpec.EnvEntry
+	13, // 14: gitslice.core.v1.CheckRunSpec.build:type_name -> gitslice.core.v1.CheckImageBuild
+	14, // 15: gitslice.core.v1.CheckRunSpec.services:type_name -> gitslice.core.v1.CheckServiceContainer
+	23, // 16: gitslice.core.v1.CheckServiceContainer.env:type_name -> gitslice.core.v1.CheckServiceContainer.EnvEntry
+	24, // 17: gitslice.core.v1.ListDaemonsRequest.for_slice:type_name -> gitslice.core.v1.SliceRef
+	24, // 18: gitslice.core.v1.ExposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	24, // 19: gitslice.core.v1.UnexposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	0,  // 20: gitslice.core.v1.ListDaemonsResponse.daemons:type_name -> gitslice.core.v1.AgentDaemon
+	2,  // 21: gitslice.core.v1.AgentService.Connect:input_type -> gitslice.core.v1.DaemonMessage
+	4,  // 22: gitslice.core.v1.AgentService.StandbyPoll:input_type -> gitslice.core.v1.StandbyPollRequest
+	18, // 23: gitslice.core.v1.AgentService.ListDaemons:input_type -> gitslice.core.v1.ListDaemonsRequest
+	1,  // 24: gitslice.core.v1.AgentService.RenameDaemon:input_type -> gitslice.core.v1.RenameDaemonRequest
+	19, // 25: gitslice.core.v1.AgentService.ExposeDaemon:input_type -> gitslice.core.v1.ExposeDaemonRequest
+	20, // 26: gitslice.core.v1.AgentService.UnexposeDaemon:input_type -> gitslice.core.v1.UnexposeDaemonRequest
+	8,  // 27: gitslice.core.v1.AgentService.Connect:output_type -> gitslice.core.v1.ServerMessage
+	5,  // 28: gitslice.core.v1.AgentService.StandbyPoll:output_type -> gitslice.core.v1.StandbyPollResponse
+	21, // 29: gitslice.core.v1.AgentService.ListDaemons:output_type -> gitslice.core.v1.ListDaemonsResponse
+	0,  // 30: gitslice.core.v1.AgentService.RenameDaemon:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 31: gitslice.core.v1.AgentService.ExposeDaemon:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 32: gitslice.core.v1.AgentService.UnexposeDaemon:output_type -> gitslice.core.v1.AgentDaemon
+	27, // [27:33] is the sub-list for method output_type
+	21, // [21:27] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_agent_proto_init() }
@@ -3573,23 +1975,15 @@ func file_proto_core_v1_agent_proto_init() {
 		return
 	}
 	file_proto_core_v1_common_proto_init()
-	file_proto_core_v1_agent_proto_msgTypes[4].OneofWrappers = []any{
+	file_proto_core_v1_agent_proto_msgTypes[2].OneofWrappers = []any{
 		(*DaemonMessage_Register)(nil),
 		(*DaemonMessage_Heartbeat)(nil),
-		(*DaemonMessage_Event)(nil),
-		(*DaemonMessage_Started)(nil),
 		(*DaemonMessage_CheckUpdate)(nil),
 		(*DaemonMessage_Detach)(nil),
 	}
-	file_proto_core_v1_agent_proto_msgTypes[12].OneofWrappers = []any{
+	file_proto_core_v1_agent_proto_msgTypes[8].OneofWrappers = []any{
 		(*ServerMessage_Registered)(nil),
-		(*ServerMessage_Start)(nil),
-		(*ServerMessage_UserMessage)(nil),
-		(*ServerMessage_Cancel)(nil),
 		(*ServerMessage_Ping)(nil),
-		(*ServerMessage_Ack)(nil),
-		(*ServerMessage_Close)(nil),
-		(*ServerMessage_Reconcile)(nil),
 		(*ServerMessage_RunChecks)(nil),
 		(*ServerMessage_CancelCheck)(nil),
 		(*ServerMessage_CheckAck)(nil),
@@ -3600,7 +1994,7 @@ func file_proto_core_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_agent_proto_rawDesc), len(file_proto_core_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   44,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

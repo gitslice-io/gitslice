@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { canHostConversations } from "./daemons";
+import { daemonName } from "./daemons";
 
-describe("canHostConversations", () => {
-  it("excludes CI-only daemons while preserving the ownership rule", () => {
-    expect(canHostConversations({ mine: true, runtime: "ci" })).toBe(false);
-    expect(canHostConversations({ mine: true, runtime: "codex" })).toBe(true);
-    expect(canHostConversations({ mine: false, runtime: "codex" })).toBe(false);
+describe("daemonName", () => {
+  it("prefers displayName, then name, then id, then fallback", () => {
+    expect(daemonName({ id: "d1", name: "runner-1", displayName: "Prod Runner" })).toBe("Prod Runner");
+    expect(daemonName({ id: "d1", name: "runner-1" })).toBe("runner-1");
+    expect(daemonName({ id: "d1" })).toBe("d1");
+    expect(daemonName(undefined, "unknown")).toBe("unknown");
   });
 });

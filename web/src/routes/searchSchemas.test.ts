@@ -38,12 +38,11 @@ describe("validateChangesetDetailSearch", () => {
         from: "ps_1",
         to: "ps_2",
         file: "/a/b.go",
-        conversation: "1",
         view: "/a/b.go",
         side: "original",
         diff: "split"
       })
-    ).toEqual({ from: "ps_1", to: "ps_2", file: "/a/b.go", conversation: true, view: "/a/b.go", side: "original", diff: "split" });
+    ).toEqual({ from: "ps_1", to: "ps_2", file: "/a/b.go", view: "/a/b.go", side: "original", diff: "split" });
   });
 
   it("ignores unknown sides and diff modes", () => {

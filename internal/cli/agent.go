@@ -1,14 +1,11 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -20,13 +17,9 @@ import (
 
 type agentStartOptions struct {
 	Name        string
-	Runtime     string
-	RuntimeSet  bool
 	Automation  bool
 	CI          bool
-	Slices      []string
 	IdleTimeout time.Duration
-	Lazy        bool
 	DetachAfter time.Duration
 	DetachSet   bool
 }
@@ -73,33 +66,28 @@ type agentStatusOutput struct {
 }
 
 func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
-	start := agentStartOptions{Runtime: agentd.DefaultRuntimeName}
+	start := agentStartOptions{}
 	agentCmd := &cobra.Command{
 		Use:   "agent",
-		Short: "Run and inspect local BYOA agent daemons",
+		Short: "Run and inspect local automation/CI agent daemons",
 		RunE:  requireSubcommand("agent"),
 	}
 	markSchemaGroup(agentCmd)
 	startCmd := &cobra.Command{
 		Use:   "start",
-		Short: "Start a local agent daemon",
-		Args:  noArgs("gs agent start [--name NAME] [--runtime codex] [--slice account/slice]... [--automation]"),
+		Short: "Start a local automation/CI agent daemon",
+		Args:  noArgs("gs agent start [--name NAME] [--automation] [--detach-after DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			start.RuntimeSet = cmd.Flags().Changed("runtime")
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			return r.runAgentStart(cmd.Context(), *opts, start)
 		},
 	}
 	startCmd.Flags().StringVar(&start.Name, "name", start.Name, "name the daemon registers with; starting again with the same name finds the same daemon, with the slices that use it and the name gs agent rename gave it")
-	startCmd.Flags().StringVar(&start.Runtime, "runtime", start.Runtime, "agent runtime")
-	startCmd.Flags().StringArrayVar(&start.Slices, "slice", nil, "limit agent conversations to a slice (<account>/<slice>); repeatable")
-	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much conversation inactivity (0 = never)")
-	startCmd.Flags().BoolVar(&start.Lazy, "lazy", start.Lazy, "mount each conversation's workspace lazily (gs mount) instead of checking it out; falls back to a checkout without FUSE")
-	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "automation agents (--automation): detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
-	startCmd.Flags().BoolVar(&start.Automation, "automation", false, "run as an automation agent (checks and automation jobs): no interactive runtime, any directory")
+	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
+	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
+	startCmd.Flags().BoolVar(&start.Automation, "automation", false, "run as an automation agent (checks and automation jobs; default)")
 	startCmd.Flags().BoolVar(&start.CI, "ci", false, "deprecated alias for --automation")
 	_ = startCmd.Flags().MarkHidden("idle-timeout")
-	_ = startCmd.Flags().MarkHidden("lazy")
 
 	statusSlice := ""
 	statusCmd := &cobra.Command{
@@ -177,27 +165,11 @@ You can rename the daemons you started and those of agents you own.`,
 }
 
 func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agentStartOptions) error {
-	automationMode := in.Automation || in.CI
-	if automationMode && in.Lazy {
-		return userError("invalid_args", "--automation cannot be used with --lazy", "Run automation agents without --lazy.")
-	}
-	if automationMode && in.RuntimeSet {
-		return userError("invalid_args", "--automation cannot be used with --runtime", "Automation agents always register runtime automation.")
-	}
-	if automationMode && len(in.Slices) > 0 {
-		return userError("invalid_args", "--automation cannot be used with --slice", "Automation agents select work via gs agent expose / gs slice set-ci-daemon or runs_on.")
-	}
-	allowedSlices, err := normalizeDaemonAllowedSlices(in.Slices)
-	if err != nil {
-		return err
-	}
-	if automationMode {
-		checks := r.agentDoctorChecks(ctx, true)
-		if !opts.Quiet {
-			for _, check := range checks {
-				if check.Status != "ok" {
-					fmt.Fprintf(r.stderr(), "%s  %s  %s\n", check.Status, check.Name, check.Detail)
-				}
+	checks := r.agentDoctorChecks(ctx, true)
+	if !opts.Quiet {
+		for _, check := range checks {
+			if check.Status != "ok" {
+				fmt.Fprintf(r.stderr(), "%s  %s  %s\n", check.Status, check.Name, check.Detail)
 			}
 		}
 	}
@@ -214,26 +186,10 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	if err != nil {
 		return err
 	}
-	if !automationMode {
-		if err := r.requireAgentWorkspaceDir(); err != nil {
-			return err
-		}
-	}
 
 	runtimeName := agentd.AutomationRuntimeName
 	if !in.Automation && in.CI {
 		runtimeName = agentd.CIRuntimeName
-	}
-	var runtime agentd.Runtime
-	if !automationMode {
-		runtimeName = strings.TrimSpace(in.Runtime)
-		if runtimeName == "" {
-			runtimeName = agentd.DefaultRuntimeName
-		}
-		runtime, err = agentd.RuntimeForName(runtimeName, cliVersionInfo().Version)
-		if err != nil {
-			return err
-		}
 	}
 
 	root := r.cwd()
@@ -241,7 +197,7 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 		root = abs
 	}
 
-	detachAfter, err := agentd.DetachAfterFor(automationMode, in.DetachSet, in.DetachAfter)
+	detachAfter, err := agentd.DetachAfterFor(true, in.DetachSet, in.DetachAfter)
 	if err != nil {
 		return err
 	}
@@ -250,14 +206,11 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	defer stopSignals()
 
 	daemon := agentd.NewDaemon(signalCtx, r.agentHost(cfg, opts))
-	daemon.Runtime = runtime
 	daemon.WorkingDir = root
-	daemon.Lazy = in.Lazy
 	daemon.Name = in.Name
-	daemon.AllowedSlices = allowedSlices
 	daemon.DetachAfter = detachAfter
 	daemon.Quiet = opts.Quiet
-	return daemon.Run(signalCtx, runtimeName, idleTimeout, automationMode)
+	return daemon.Run(signalCtx, runtimeName, idleTimeout, true)
 }
 
 func (r Runner) agentHost(cfg UserConfig, opts commandOptions) agentd.HostCallbacks {
@@ -276,22 +229,7 @@ func (r Runner) agentHost(cfg UserConfig, opts commandOptions) agentd.HostCallba
 		UsesNonLoopbackTLS:  serverUsesNonLoopbackTLS,
 		InsecureFromContext: insecureFromContext,
 		EnvServerAddr:       envServerAddrOverride,
-		WorkspaceInit: func(ctx context.Context, workdir, conversationID, sliceRef string, envOverrides map[string]string) (string, error) {
-			var stderr bytes.Buffer
-			child := r.agentChildRunner(cfg, workdir, envOverrides, io.Discard)
-			child.Stderr = io.MultiWriter(&stderr, r.stderr())
-			err := child.runWorkspaceInit(ctx, commandOptions{Format: "text", Quiet: true}, sliceRef, conversationID)
-			return strings.TrimSpace(stderr.String()), err
-		},
-		CaptureChangeset: func(ctx context.Context, workdir string, envOverrides map[string]string, title string) (bool, string, error) {
-			child := r.agentChildRunner(cfg, workdir, envOverrides, io.Discard)
-			res, err := child.captureChangeset(ctx, commandOptions{Format: "text", Verbose: true}, title, false)
-			if err != nil {
-				return false, "", err
-			}
-			return res.Outcome == captureCaptured, res.Summary(), nil
-		},
-		ObjectCache: r.objectCache,
+		ObjectCache:         r.objectCache,
 		FetchCheckBatch: func(ctx context.Context, rf agentd.BatchReadClient, cache *clientcache.ObjectCache, rootTreeID string, targets []agentd.BatchReadTarget, workers int) error {
 			readTargets := make([]remoteReadTarget, len(targets))
 			for i, t := range targets {
@@ -323,55 +261,6 @@ func (r Runner) agentHost(cfg UserConfig, opts commandOptions) agentd.HostCallba
 	}
 }
 
-// agentChildRunner scopes a Runner to a conversation's directory and identity
-// while hiding the host's own credentials.
-func (r Runner) agentChildRunner(cfg UserConfig, dir string, envOverrides map[string]string, stdout io.Writer) Runner {
-	env := map[string]string{}
-	if addr := strings.TrimSpace(cfg.ServerAddr); addr != "" {
-		env["GS_SERVER_ADDR"] = addr
-		env["GITSLICE_SERVER_ADDR"] = addr
-	}
-	if len(envOverrides) == 0 {
-		if token := strings.TrimSpace(cfg.Token); token != "" {
-			env["GS_TOKEN"] = token
-		}
-	}
-	for key, value := range envOverrides {
-		env[key] = value
-	}
-	child := r
-	child.Dir = dir
-	child.Stdout = stdout
-	child.Stderr = r.stderr()
-	child.Stdin = strings.NewReader("")
-	child.Env = env
-	if home := strings.TrimSpace(env["HOME"]); home != "" {
-		child.Home = home
-	}
-	return child
-}
-
-func normalizeDaemonAllowedSlices(values []string) ([]string, error) {
-	if len(values) == 0 {
-		return nil, nil
-	}
-	seen := make(map[string]struct{}, len(values))
-	out := make([]string, 0, len(values))
-	for _, raw := range values {
-		ref, err := parseSliceRef(raw)
-		if err != nil {
-			return nil, err
-		}
-		key := agentd.CanonicalSliceKey(ref.GetAccount(), ref.GetSlice())
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, key)
-	}
-	return out, nil
-}
-
 func (r Runner) agentDoctorCommand(opts *commandOptions) *cobra.Command {
 	automation := false
 	ci := false
@@ -380,7 +269,7 @@ func (r Runner) agentDoctorCommand(opts *commandOptions) *cobra.Command {
 		Short: "Check whether this machine can run an agent daemon",
 		Args:  noArgs("gs agent doctor [--automation] [--json]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return r.runAgentDoctor(cmd.Context(), *opts, automation || ci)
+			return r.runAgentDoctor(cmd.Context(), *opts, true)
 		},
 	}
 	cmd.Flags().BoolVar(&automation, "automation", false, "check an automation agent daemon")
@@ -414,19 +303,18 @@ func (r Runner) agentDoctorChecks(ctx context.Context, ci bool) []agentd.DoctorC
 }
 
 func (r Runner) agentInstallCommand(opts *commandOptions) *cobra.Command {
-	in := agentd.InstallOptions{}
+	in := agentd.InstallOptions{Automation: true}
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install an agent daemon as a user service",
-		Args:  noArgs("gs agent install [--automation] [--name NAME] [--slice account/slice]... [--print]"),
+		Short: "Install an automation/CI agent daemon as a user service",
+		Args:  noArgs("gs agent install [--automation] [--name NAME] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return r.runAgentInstall(cmd.Context(), *opts, in)
 		},
 	}
-	cmd.Flags().BoolVar(&in.Automation, "automation", false, "install an automation agent daemon")
+	cmd.Flags().BoolVar(&in.Automation, "automation", true, "install an automation agent daemon")
 	cmd.Flags().BoolVar(&in.CI, "ci", false, "deprecated alias for --automation")
 	cmd.Flags().StringVar(&in.Name, "name", "", "daemon name (defaults to this machine name)")
-	cmd.Flags().StringArrayVar(&in.Slices, "slice", nil, "limit agent conversations to a slice (<account>/<slice>); repeatable")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
 	return cmd
 }
@@ -447,31 +335,13 @@ func (r Runner) agentUninstallCommand(opts *commandOptions) *cobra.Command {
 }
 
 func (r Runner) runAgentInstall(ctx context.Context, opts commandOptions, in agentd.InstallOptions) error {
-	automationMode := in.Automation || in.CI
-	if automationMode && len(in.Slices) > 0 {
-		return userError("invalid_args", "--automation cannot be used with --slice", "Automation agents select work via gs agent expose / gs slice set-ci-daemon or runs_on.")
-	}
-	allowedSlices, err := normalizeDaemonAllowedSlices(in.Slices)
+	workingDir, err := filepath.Abs(r.homeDir())
 	if err != nil {
 		return err
 	}
-	workingDir, err := r.agentServiceWorkingDir(automationMode)
-	if err != nil {
-		return err
-	}
-	return agentd.InstallService(ctx, agentd.MergeServiceProbes(r.AgentService), r.homeDir(), workingDir, in, allowedSlices, opts.Quiet, r.stdout())
+	return agentd.InstallService(ctx, agentd.MergeServiceProbes(r.AgentService), r.homeDir(), workingDir, in, nil, opts.Quiet, r.stdout())
 }
 
 func (r Runner) runAgentUninstall(ctx context.Context, opts commandOptions, requestedName string) error {
 	return agentd.UninstallService(ctx, agentd.MergeServiceProbes(r.AgentService), r.homeDir(), requestedName, opts.Quiet, r.stdout())
-}
-
-func (r Runner) agentServiceWorkingDir(ci bool) (string, error) {
-	if ci {
-		return filepath.Abs(r.homeDir())
-	}
-	if err := r.requireAgentWorkspaceDir(); err != nil {
-		return "", err
-	}
-	return filepath.Abs(r.cwd())
 }

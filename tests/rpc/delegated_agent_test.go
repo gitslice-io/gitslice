@@ -13,17 +13,14 @@ func TestRPCDelegatedAgentAndConversationRolesWithPostgres(t *testing.T) {
 	ts := startRPCServer(t)
 	aliceToken := ts.loginViaGRPC(t, "alice")
 	bobToken := ts.loginViaGRPC(t, "bobby")
-	outsiderToken := ts.loginViaGRPC(t, "outsider")
 
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
 
 	aliceCtx := grpcAuthContext(aliceToken)
 	bobCtx := grpcAuthContext(bobToken)
-	outsiderCtx := grpcAuthContext(outsiderToken)
 	auth := corev1.NewAuthServiceClient(conn)
 	slices := corev1.NewSliceServiceClient(conn)
-	agents := corev1.NewAgentServiceClient(conn)
 	clients := newTestCoreClients(conn)
 
 	// Non-owner bob cannot create a delegated agent on acme/payment.
@@ -72,69 +69,5 @@ func TestRPCDelegatedAgentAndConversationRolesWithPostgres(t *testing.T) {
 		t.Fatal("expected reader delegated agent CreateChangeset to fail")
 	} else {
 		assertGRPCCode(t, err, codes.PermissionDenied)
-	}
-
-	// Conversation roles persist across Postgres RPCs and enforce slice permissions.
-	stream, err := agents.Connect(aliceCtx)
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	if err := stream.Send(&corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{
-		Name: "rpc-role-daemon", Runtime: "codex",
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	regMsg, err := stream.Recv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemonID := regMsg.GetRegistered().GetDaemonId()
-	defer func() { _ = stream.CloseSend() }()
-
-	conv, err := agents.CreateConversation(aliceCtx, &corev1.CreateConversationRequest{
-		DaemonId: daemonID,
-		Slice:    &corev1.SliceRef{Account: "acme", Slice: "payment"},
-		Title:    "audit payment",
-		Role:     "reader",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation reader: %v", err)
-	}
-	if conv.GetRole() != "reader" {
-		t.Fatalf("conv.Role = %q, want reader", conv.GetRole())
-	}
-	var startPush *corev1.StartConversation
-	for i := 0; i < 8; i++ {
-		msg, err := stream.Recv()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if startPush = msg.GetStart(); startPush != nil {
-			break
-		}
-	}
-	if startPush == nil || startPush.GetRole() != "reader" {
-		t.Fatalf("StartConversation = %#v, want role reader", startPush)
-	}
-
-	if _, err := agents.SendAgentMessage(outsiderCtx, &corev1.SendAgentMessageRequest{
-		ConversationId: conv.Id,
-		Text:           "unauthorized",
-	}); err == nil {
-		t.Fatal("expected outsider SendAgentMessage to fail")
-	} else {
-		assertGRPCCode(t, err, codes.PermissionDenied)
-	}
-	if _, err := agents.CloseConversation(outsiderCtx, &corev1.CloseConversationRequest{
-		ConversationId: conv.Id,
-	}); err == nil {
-		t.Fatal("expected outsider CloseConversation to fail")
-	} else {
-		assertGRPCCode(t, err, codes.PermissionDenied)
-	}
-	if _, err := agents.CloseConversation(aliceCtx, &corev1.CloseConversationRequest{
-		ConversationId: conv.Id,
-	}); err != nil {
-		t.Fatalf("alice CloseConversation: %v", err)
 	}
 }

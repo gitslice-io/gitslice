@@ -46,8 +46,6 @@ export const selectionMock = {
   current: defaultSelection()
 };
 
-export const featuresMock = { conversationsEnabled: false };
-
 export function makeRouterLink({ children }: { children: ReactNode }) {
   return <a href="#">{children}</a>;
 }
@@ -74,7 +72,6 @@ export function resetSlicePagesHooks() {
 }
 
 export function cleanupSlicePagesHooks(consoleError: { mockRestore(): void }) {
-  featuresMock.conversationsEnabled = false;
   selectionMock.current = defaultSelection();
   cleanup();
   consoleError.mockRestore();
@@ -150,7 +147,6 @@ export function makeSlicePagesApi() {
       entry: { kind: "ENTRY_KIND_DIRECTORY", path: "/nic" }
     }),
     readFile: vi.fn().mockResolvedValue({ data: btoa("hi\n") }),
-    listConversations: vi.fn().mockResolvedValue({ conversations: [] }),
     listDaemons: vi.fn().mockResolvedValue({ daemons: [] }),
     getAccountCIDaemons: vi.fn().mockResolvedValue({ account: "nic", daemonIds: [], daemonNames: [] }),
     setAccountCIDaemon: vi.fn().mockResolvedValue({ account: "nic", daemonIds: [], daemonNames: [] }),

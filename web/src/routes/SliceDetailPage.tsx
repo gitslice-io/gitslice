@@ -314,7 +314,6 @@ export function SliceDetailPage() {
               canConfigure={canConfigure}
               commitId={commitId}
               gitUrl={gitCloneHint.url}
-              isSignedIn={isSignedIn}
               onOpenFinder={() => setFinderOpen(true)}
               onOpenTags={openTags}
               sliceLabel={sliceLabel}

@@ -259,20 +259,6 @@ func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changes
 	return out, nil
 }
 
-func (s *ChangesetStore) PatchsetsByConversation(ctx context.Context, conversationID string) ([]*corev1.Patchset, error) {
-	if conversationID == "" {
-		return nil, nil
-	}
-	return querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.Patchset, error) {
-		return scanPatchset(rows)
-	}, `
-		select `+patchsetSelectColumns+`
-		from patchsets
-		where authoring_conversation_id = $1
-		order by authoring_conversation_seq
-	`, conversationID)
-}
-
 // AuthoringSlicesForTree returns the distinct authoring slices of changesets
 // whose patchsets reference rootTreeID as a result_tree_id or base_tree_id.
 func (s *ChangesetStore) AuthoringSlicesForTree(ctx context.Context, rootTreeID string) ([]*corev1.SliceRef, error) {

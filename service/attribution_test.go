@@ -63,18 +63,7 @@ func TestAuditAttributionAcrossMutationsAndControllerDelegation(t *testing.T) {
 	if _, err := mem.Agents.RenameDaemon(context.Background(), daemon.GetId(), "my-ci"); err != nil {
 		t.Fatal(err)
 	}
-	conv, err := mem.Agents.CreateConversation(context.Background(), storage.ConversationInput{
-		DaemonID:  daemon.GetId(),
-		SubjectID: nicID,
-		SliceID:   slice.GetId(),
-		Account:   sliceRef.GetAccount(),
-		SliceName: sliceRef.GetSlice(),
-		Title:     "Fix header",
-		Role:      "contributor",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	const convID = "conv_audit_1"
 
 	agentRunCtx := authctx.WithPrincipal(context.Background(), authctx.Principal{
 		SubjectID:           agentID,
@@ -85,7 +74,7 @@ func TestAuditAttributionAcrossMutationsAndControllerDelegation(t *testing.T) {
 		SliceIDs:            []string{slice.GetId()},
 		MaxRole:             "contributor",
 		DaemonID:            daemon.GetId(),
-		ConversationID:      conv.GetId(),
+		ConversationID:      convID,
 	})
 
 	// 1. Agent creates changeset and uploads patchset 1.
@@ -103,7 +92,7 @@ func TestAuditAttributionAcrossMutationsAndControllerDelegation(t *testing.T) {
 		cs.GetAttribution().GetControllerUsername() != "nico" ||
 		cs.GetAttribution().GetKeyId() != "key_agent_child" ||
 		cs.GetAttribution().GetDaemonName() != "my-ci" ||
-		cs.GetAttribution().GetConversationId() != conv.GetId() {
+		cs.GetAttribution().GetConversationId() != convID {
 		t.Fatalf("unexpected CreateChangeset attribution: %+v", cs.GetAttribution())
 	}
 
@@ -138,7 +127,7 @@ func TestAuditAttributionAcrossMutationsAndControllerDelegation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateChangeset ps1: %v", err)
 	}
-	if got := storage.FormatActorAttribution(ps1.GetAttribution(), ps1.GetAuthor()); got != "web-agent (for nico) via my-ci, conversation "+conv.GetId() {
+	if got := storage.FormatActorAttribution(ps1.GetAttribution(), ps1.GetAuthor()); got != "web-agent (for nico) via my-ci, conversation "+convID {
 		t.Fatalf("ps1 formatted attribution = %q", got)
 	}
 

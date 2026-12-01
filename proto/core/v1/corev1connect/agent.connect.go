@@ -50,27 +50,6 @@ const (
 	// AgentServiceUnexposeDaemonProcedure is the fully-qualified name of the AgentService's
 	// UnexposeDaemon RPC.
 	AgentServiceUnexposeDaemonProcedure = "/gitslice.core.v1.AgentService/UnexposeDaemon"
-	// AgentServiceCreateConversationProcedure is the fully-qualified name of the AgentService's
-	// CreateConversation RPC.
-	AgentServiceCreateConversationProcedure = "/gitslice.core.v1.AgentService/CreateConversation"
-	// AgentServiceListConversationsProcedure is the fully-qualified name of the AgentService's
-	// ListConversations RPC.
-	AgentServiceListConversationsProcedure = "/gitslice.core.v1.AgentService/ListConversations"
-	// AgentServiceGetConversationProcedure is the fully-qualified name of the AgentService's
-	// GetConversation RPC.
-	AgentServiceGetConversationProcedure = "/gitslice.core.v1.AgentService/GetConversation"
-	// AgentServiceSendAgentMessageProcedure is the fully-qualified name of the AgentService's
-	// SendAgentMessage RPC.
-	AgentServiceSendAgentMessageProcedure = "/gitslice.core.v1.AgentService/SendAgentMessage"
-	// AgentServiceStreamConversationProcedure is the fully-qualified name of the AgentService's
-	// StreamConversation RPC.
-	AgentServiceStreamConversationProcedure = "/gitslice.core.v1.AgentService/StreamConversation"
-	// AgentServiceGetConversationEventsProcedure is the fully-qualified name of the AgentService's
-	// GetConversationEvents RPC.
-	AgentServiceGetConversationEventsProcedure = "/gitslice.core.v1.AgentService/GetConversationEvents"
-	// AgentServiceCloseConversationProcedure is the fully-qualified name of the AgentService's
-	// CloseConversation RPC.
-	AgentServiceCloseConversationProcedure = "/gitslice.core.v1.AgentService/CloseConversation"
 )
 
 // AgentServiceClient is a client for the gitslice.core.v1.AgentService service.
@@ -78,13 +57,11 @@ type AgentServiceClient interface {
 	// Connect is the daemon's long-lived bidirectional channel. The first message
 	// the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
 	Connect(context.Context) *connect.BidiStreamForClient[v1.DaemonMessage, v1.ServerMessage]
-	// StandbyPoll is how a checks-only daemon that has detached from Connect
-	// stays registered and finds out whether work is waiting for it. A daemon
-	// that holds Connect open keeps a Cloud Run instance busy around the clock;
-	// one that detaches when idle and polls costs almost nothing, and lets the
-	// server scale to zero (design/31_ci_daemon.md).
+	// StandbyPoll is how a daemon that has detached from Connect stays registered
+	// and finds out whether work is waiting for it. A daemon that holds Connect
+	// open keeps a scale-to-zero instance busy around the clock; one that detaches
+	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(context.Context, *connect.Request[v1.StandbyPollRequest]) (*connect.Response[v1.StandbyPollResponse], error)
-	// Web-facing RPCs (surfaced through ConnectRPC and grpc-gateway).
 	// ListDaemons lists the daemons the caller registered and those registered
 	// under accounts the caller owns or administers (an agent's daemons, once its
 	// owner has claimed it).
@@ -100,18 +77,6 @@ type AgentServiceClient interface {
 	// UnexposeDaemon takes the slice back off the list. A slice that still names
 	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	CreateConversation(context.Context, *connect.Request[v1.CreateConversationRequest]) (*connect.Response[v1.Conversation], error)
-	ListConversations(context.Context, *connect.Request[v1.ListConversationsRequest]) (*connect.Response[v1.ListConversationsResponse], error)
-	GetConversation(context.Context, *connect.Request[v1.GetConversationRequest]) (*connect.Response[v1.Conversation], error)
-	SendAgentMessage(context.Context, *connect.Request[v1.SendAgentMessageRequest]) (*connect.Response[v1.SendAgentMessageResponse], error)
-	StreamConversation(context.Context, *connect.Request[v1.StreamConversationRequest]) (*connect.ServerStreamForClient[v1.ConversationEvent], error)
-	// GetConversationEvents returns a bounded slice of a conversation's persisted
-	// events. Used to show the exchange that produced a given patchset.
-	GetConversationEvents(context.Context, *connect.Request[v1.GetConversationEventsRequest]) (*connect.Response[v1.GetConversationEventsResponse], error)
-	// CloseConversation marks a conversation inactive and, when its daemon is
-	// online, tells the daemon to tear down and delete the on-disk workspace. The
-	// persisted event transcript is kept. Returns the updated Conversation.
-	CloseConversation(context.Context, *connect.Request[v1.CloseConversationRequest]) (*connect.Response[v1.Conversation], error)
 }
 
 // NewAgentServiceClient constructs a client for the gitslice.core.v1.AgentService service. By
@@ -161,66 +126,17 @@ func NewAgentServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(agentServiceMethods.ByName("UnexposeDaemon")),
 			connect.WithClientOptions(opts...),
 		),
-		createConversation: connect.NewClient[v1.CreateConversationRequest, v1.Conversation](
-			httpClient,
-			baseURL+AgentServiceCreateConversationProcedure,
-			connect.WithSchema(agentServiceMethods.ByName("CreateConversation")),
-			connect.WithClientOptions(opts...),
-		),
-		listConversations: connect.NewClient[v1.ListConversationsRequest, v1.ListConversationsResponse](
-			httpClient,
-			baseURL+AgentServiceListConversationsProcedure,
-			connect.WithSchema(agentServiceMethods.ByName("ListConversations")),
-			connect.WithClientOptions(opts...),
-		),
-		getConversation: connect.NewClient[v1.GetConversationRequest, v1.Conversation](
-			httpClient,
-			baseURL+AgentServiceGetConversationProcedure,
-			connect.WithSchema(agentServiceMethods.ByName("GetConversation")),
-			connect.WithClientOptions(opts...),
-		),
-		sendAgentMessage: connect.NewClient[v1.SendAgentMessageRequest, v1.SendAgentMessageResponse](
-			httpClient,
-			baseURL+AgentServiceSendAgentMessageProcedure,
-			connect.WithSchema(agentServiceMethods.ByName("SendAgentMessage")),
-			connect.WithClientOptions(opts...),
-		),
-		streamConversation: connect.NewClient[v1.StreamConversationRequest, v1.ConversationEvent](
-			httpClient,
-			baseURL+AgentServiceStreamConversationProcedure,
-			connect.WithSchema(agentServiceMethods.ByName("StreamConversation")),
-			connect.WithClientOptions(opts...),
-		),
-		getConversationEvents: connect.NewClient[v1.GetConversationEventsRequest, v1.GetConversationEventsResponse](
-			httpClient,
-			baseURL+AgentServiceGetConversationEventsProcedure,
-			connect.WithSchema(agentServiceMethods.ByName("GetConversationEvents")),
-			connect.WithClientOptions(opts...),
-		),
-		closeConversation: connect.NewClient[v1.CloseConversationRequest, v1.Conversation](
-			httpClient,
-			baseURL+AgentServiceCloseConversationProcedure,
-			connect.WithSchema(agentServiceMethods.ByName("CloseConversation")),
-			connect.WithClientOptions(opts...),
-		),
 	}
 }
 
 // agentServiceClient implements AgentServiceClient.
 type agentServiceClient struct {
-	connect               *connect.Client[v1.DaemonMessage, v1.ServerMessage]
-	standbyPoll           *connect.Client[v1.StandbyPollRequest, v1.StandbyPollResponse]
-	listDaemons           *connect.Client[v1.ListDaemonsRequest, v1.ListDaemonsResponse]
-	renameDaemon          *connect.Client[v1.RenameDaemonRequest, v1.AgentDaemon]
-	exposeDaemon          *connect.Client[v1.ExposeDaemonRequest, v1.AgentDaemon]
-	unexposeDaemon        *connect.Client[v1.UnexposeDaemonRequest, v1.AgentDaemon]
-	createConversation    *connect.Client[v1.CreateConversationRequest, v1.Conversation]
-	listConversations     *connect.Client[v1.ListConversationsRequest, v1.ListConversationsResponse]
-	getConversation       *connect.Client[v1.GetConversationRequest, v1.Conversation]
-	sendAgentMessage      *connect.Client[v1.SendAgentMessageRequest, v1.SendAgentMessageResponse]
-	streamConversation    *connect.Client[v1.StreamConversationRequest, v1.ConversationEvent]
-	getConversationEvents *connect.Client[v1.GetConversationEventsRequest, v1.GetConversationEventsResponse]
-	closeConversation     *connect.Client[v1.CloseConversationRequest, v1.Conversation]
+	connect        *connect.Client[v1.DaemonMessage, v1.ServerMessage]
+	standbyPoll    *connect.Client[v1.StandbyPollRequest, v1.StandbyPollResponse]
+	listDaemons    *connect.Client[v1.ListDaemonsRequest, v1.ListDaemonsResponse]
+	renameDaemon   *connect.Client[v1.RenameDaemonRequest, v1.AgentDaemon]
+	exposeDaemon   *connect.Client[v1.ExposeDaemonRequest, v1.AgentDaemon]
+	unexposeDaemon *connect.Client[v1.UnexposeDaemonRequest, v1.AgentDaemon]
 }
 
 // Connect calls gitslice.core.v1.AgentService.Connect.
@@ -253,53 +169,16 @@ func (c *agentServiceClient) UnexposeDaemon(ctx context.Context, req *connect.Re
 	return c.unexposeDaemon.CallUnary(ctx, req)
 }
 
-// CreateConversation calls gitslice.core.v1.AgentService.CreateConversation.
-func (c *agentServiceClient) CreateConversation(ctx context.Context, req *connect.Request[v1.CreateConversationRequest]) (*connect.Response[v1.Conversation], error) {
-	return c.createConversation.CallUnary(ctx, req)
-}
-
-// ListConversations calls gitslice.core.v1.AgentService.ListConversations.
-func (c *agentServiceClient) ListConversations(ctx context.Context, req *connect.Request[v1.ListConversationsRequest]) (*connect.Response[v1.ListConversationsResponse], error) {
-	return c.listConversations.CallUnary(ctx, req)
-}
-
-// GetConversation calls gitslice.core.v1.AgentService.GetConversation.
-func (c *agentServiceClient) GetConversation(ctx context.Context, req *connect.Request[v1.GetConversationRequest]) (*connect.Response[v1.Conversation], error) {
-	return c.getConversation.CallUnary(ctx, req)
-}
-
-// SendAgentMessage calls gitslice.core.v1.AgentService.SendAgentMessage.
-func (c *agentServiceClient) SendAgentMessage(ctx context.Context, req *connect.Request[v1.SendAgentMessageRequest]) (*connect.Response[v1.SendAgentMessageResponse], error) {
-	return c.sendAgentMessage.CallUnary(ctx, req)
-}
-
-// StreamConversation calls gitslice.core.v1.AgentService.StreamConversation.
-func (c *agentServiceClient) StreamConversation(ctx context.Context, req *connect.Request[v1.StreamConversationRequest]) (*connect.ServerStreamForClient[v1.ConversationEvent], error) {
-	return c.streamConversation.CallServerStream(ctx, req)
-}
-
-// GetConversationEvents calls gitslice.core.v1.AgentService.GetConversationEvents.
-func (c *agentServiceClient) GetConversationEvents(ctx context.Context, req *connect.Request[v1.GetConversationEventsRequest]) (*connect.Response[v1.GetConversationEventsResponse], error) {
-	return c.getConversationEvents.CallUnary(ctx, req)
-}
-
-// CloseConversation calls gitslice.core.v1.AgentService.CloseConversation.
-func (c *agentServiceClient) CloseConversation(ctx context.Context, req *connect.Request[v1.CloseConversationRequest]) (*connect.Response[v1.Conversation], error) {
-	return c.closeConversation.CallUnary(ctx, req)
-}
-
 // AgentServiceHandler is an implementation of the gitslice.core.v1.AgentService service.
 type AgentServiceHandler interface {
 	// Connect is the daemon's long-lived bidirectional channel. The first message
 	// the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
 	Connect(context.Context, *connect.BidiStream[v1.DaemonMessage, v1.ServerMessage]) error
-	// StandbyPoll is how a checks-only daemon that has detached from Connect
-	// stays registered and finds out whether work is waiting for it. A daemon
-	// that holds Connect open keeps a Cloud Run instance busy around the clock;
-	// one that detaches when idle and polls costs almost nothing, and lets the
-	// server scale to zero (design/31_ci_daemon.md).
+	// StandbyPoll is how a daemon that has detached from Connect stays registered
+	// and finds out whether work is waiting for it. A daemon that holds Connect
+	// open keeps a scale-to-zero instance busy around the clock; one that detaches
+	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(context.Context, *connect.Request[v1.StandbyPollRequest]) (*connect.Response[v1.StandbyPollResponse], error)
-	// Web-facing RPCs (surfaced through ConnectRPC and grpc-gateway).
 	// ListDaemons lists the daemons the caller registered and those registered
 	// under accounts the caller owns or administers (an agent's daemons, once its
 	// owner has claimed it).
@@ -315,18 +194,6 @@ type AgentServiceHandler interface {
 	// UnexposeDaemon takes the slice back off the list. A slice that still names
 	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	CreateConversation(context.Context, *connect.Request[v1.CreateConversationRequest]) (*connect.Response[v1.Conversation], error)
-	ListConversations(context.Context, *connect.Request[v1.ListConversationsRequest]) (*connect.Response[v1.ListConversationsResponse], error)
-	GetConversation(context.Context, *connect.Request[v1.GetConversationRequest]) (*connect.Response[v1.Conversation], error)
-	SendAgentMessage(context.Context, *connect.Request[v1.SendAgentMessageRequest]) (*connect.Response[v1.SendAgentMessageResponse], error)
-	StreamConversation(context.Context, *connect.Request[v1.StreamConversationRequest], *connect.ServerStream[v1.ConversationEvent]) error
-	// GetConversationEvents returns a bounded slice of a conversation's persisted
-	// events. Used to show the exchange that produced a given patchset.
-	GetConversationEvents(context.Context, *connect.Request[v1.GetConversationEventsRequest]) (*connect.Response[v1.GetConversationEventsResponse], error)
-	// CloseConversation marks a conversation inactive and, when its daemon is
-	// online, tells the daemon to tear down and delete the on-disk workspace. The
-	// persisted event transcript is kept. Returns the updated Conversation.
-	CloseConversation(context.Context, *connect.Request[v1.CloseConversationRequest]) (*connect.Response[v1.Conversation], error)
 }
 
 // NewAgentServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -372,48 +239,6 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(agentServiceMethods.ByName("UnexposeDaemon")),
 		connect.WithHandlerOptions(opts...),
 	)
-	agentServiceCreateConversationHandler := connect.NewUnaryHandler(
-		AgentServiceCreateConversationProcedure,
-		svc.CreateConversation,
-		connect.WithSchema(agentServiceMethods.ByName("CreateConversation")),
-		connect.WithHandlerOptions(opts...),
-	)
-	agentServiceListConversationsHandler := connect.NewUnaryHandler(
-		AgentServiceListConversationsProcedure,
-		svc.ListConversations,
-		connect.WithSchema(agentServiceMethods.ByName("ListConversations")),
-		connect.WithHandlerOptions(opts...),
-	)
-	agentServiceGetConversationHandler := connect.NewUnaryHandler(
-		AgentServiceGetConversationProcedure,
-		svc.GetConversation,
-		connect.WithSchema(agentServiceMethods.ByName("GetConversation")),
-		connect.WithHandlerOptions(opts...),
-	)
-	agentServiceSendAgentMessageHandler := connect.NewUnaryHandler(
-		AgentServiceSendAgentMessageProcedure,
-		svc.SendAgentMessage,
-		connect.WithSchema(agentServiceMethods.ByName("SendAgentMessage")),
-		connect.WithHandlerOptions(opts...),
-	)
-	agentServiceStreamConversationHandler := connect.NewServerStreamHandler(
-		AgentServiceStreamConversationProcedure,
-		svc.StreamConversation,
-		connect.WithSchema(agentServiceMethods.ByName("StreamConversation")),
-		connect.WithHandlerOptions(opts...),
-	)
-	agentServiceGetConversationEventsHandler := connect.NewUnaryHandler(
-		AgentServiceGetConversationEventsProcedure,
-		svc.GetConversationEvents,
-		connect.WithSchema(agentServiceMethods.ByName("GetConversationEvents")),
-		connect.WithHandlerOptions(opts...),
-	)
-	agentServiceCloseConversationHandler := connect.NewUnaryHandler(
-		AgentServiceCloseConversationProcedure,
-		svc.CloseConversation,
-		connect.WithSchema(agentServiceMethods.ByName("CloseConversation")),
-		connect.WithHandlerOptions(opts...),
-	)
 	return "/gitslice.core.v1.AgentService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AgentServiceConnectProcedure:
@@ -428,20 +253,6 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 			agentServiceExposeDaemonHandler.ServeHTTP(w, r)
 		case AgentServiceUnexposeDaemonProcedure:
 			agentServiceUnexposeDaemonHandler.ServeHTTP(w, r)
-		case AgentServiceCreateConversationProcedure:
-			agentServiceCreateConversationHandler.ServeHTTP(w, r)
-		case AgentServiceListConversationsProcedure:
-			agentServiceListConversationsHandler.ServeHTTP(w, r)
-		case AgentServiceGetConversationProcedure:
-			agentServiceGetConversationHandler.ServeHTTP(w, r)
-		case AgentServiceSendAgentMessageProcedure:
-			agentServiceSendAgentMessageHandler.ServeHTTP(w, r)
-		case AgentServiceStreamConversationProcedure:
-			agentServiceStreamConversationHandler.ServeHTTP(w, r)
-		case AgentServiceGetConversationEventsProcedure:
-			agentServiceGetConversationEventsHandler.ServeHTTP(w, r)
-		case AgentServiceCloseConversationProcedure:
-			agentServiceCloseConversationHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -473,32 +284,4 @@ func (UnimplementedAgentServiceHandler) ExposeDaemon(context.Context, *connect.R
 
 func (UnimplementedAgentServiceHandler) UnexposeDaemon(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.UnexposeDaemon is not implemented"))
-}
-
-func (UnimplementedAgentServiceHandler) CreateConversation(context.Context, *connect.Request[v1.CreateConversationRequest]) (*connect.Response[v1.Conversation], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.CreateConversation is not implemented"))
-}
-
-func (UnimplementedAgentServiceHandler) ListConversations(context.Context, *connect.Request[v1.ListConversationsRequest]) (*connect.Response[v1.ListConversationsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.ListConversations is not implemented"))
-}
-
-func (UnimplementedAgentServiceHandler) GetConversation(context.Context, *connect.Request[v1.GetConversationRequest]) (*connect.Response[v1.Conversation], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.GetConversation is not implemented"))
-}
-
-func (UnimplementedAgentServiceHandler) SendAgentMessage(context.Context, *connect.Request[v1.SendAgentMessageRequest]) (*connect.Response[v1.SendAgentMessageResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.SendAgentMessage is not implemented"))
-}
-
-func (UnimplementedAgentServiceHandler) StreamConversation(context.Context, *connect.Request[v1.StreamConversationRequest], *connect.ServerStream[v1.ConversationEvent]) error {
-	return connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.StreamConversation is not implemented"))
-}
-
-func (UnimplementedAgentServiceHandler) GetConversationEvents(context.Context, *connect.Request[v1.GetConversationEventsRequest]) (*connect.Response[v1.GetConversationEventsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.GetConversationEvents is not implemented"))
-}
-
-func (UnimplementedAgentServiceHandler) CloseConversation(context.Context, *connect.Request[v1.CloseConversationRequest]) (*connect.Response[v1.Conversation], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.CloseConversation is not implemented"))
 }

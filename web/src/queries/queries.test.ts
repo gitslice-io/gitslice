@@ -7,8 +7,6 @@ import { accountProfileQuery, accountSlicesQuery } from "./accounts";
 import {
   agentDaemonsKey,
   agentDaemonsQuery,
-  sliceConversationsKeyPrefix,
-  sliceConversationsQuery,
   sliceDaemonsQuery
 } from "./agents";
 import {
@@ -53,7 +51,6 @@ describe("query options", () => {
   it("unwraps list responses, so the cache holds the arrays", async () => {
     const api = {
       listDaemons: vi.fn().mockResolvedValue({ daemons: [{ id: "d1" }] }),
-      listConversations: vi.fn().mockResolvedValue({ conversations: [{ id: "c1" }] }),
       listCheckRuns: vi.fn().mockResolvedValue({ runs: [{ id: "r1" }] }),
       listAutomationRuns: vi.fn().mockResolvedValue({}),
       listAutomationRunLogs: vi.fn().mockResolvedValue({ logs: [{ seq: "1", chunk: "ok\n" }] }),
@@ -63,7 +60,6 @@ describe("query options", () => {
       listSliceSecrets: vi.fn().mockResolvedValue({ secrets: [{ name: "TOKEN" }] })
     } as unknown as ApiClient;
     await expect(run(agentDaemonsQuery(api))).resolves.toEqual([{ id: "d1" }]);
-    await expect(run(sliceConversationsQuery(api, { account: "a", slice: "s" }))).resolves.toEqual([{ id: "c1" }]);
     await expect(run(checkRunsQuery(api, "cs_1", "ps_1"))).resolves.toEqual([{ id: "r1" }]);
     await expect(run(triggerRunsQuery(api, "cs_1"))).resolves.toEqual([]);
     expect(api.listAutomationRuns).toHaveBeenCalledWith({ changesetId: "cs_1", limit: 50 });
@@ -78,7 +74,6 @@ describe("query options", () => {
 
   it("keeps keys the callers invalidate by prefix", () => {
     const slice = { account: "acme", slice: "shop" };
-    expect(sliceConversationsQuery({} as ApiClient, slice).queryKey.slice(0, 1)).toEqual(sliceConversationsKeyPrefix);
     expect(sliceDaemonsQuery({} as ApiClient, slice).queryKey.slice(0, 1)).toEqual(agentDaemonsKey);
     expect(checkRunsQuery({} as ApiClient, "cs_1", "ps_2").queryKey).toEqual([...checkRunsKeyPrefix("cs_1"), "ps_2"]);
     expect(triggerRunLogsQuery({} as ApiClient, "run_7").queryKey).toEqual(["triggerRunLogs", "run_7"]);
@@ -149,8 +144,8 @@ describe("query options", () => {
     await expect(run(globalRefQuery(api))).rejects.toThrow(/commit id/);
 
     const client = new QueryClient();
-    const options = sliceConversationsQuery({} as ApiClient, { account: "acme", slice: "shop" });
-    client.setQueryData(options.queryKey, [{ id: "c1" }]);
-    expect(client.getQueryData(options.queryKey)).toEqual([{ id: "c1" }]);
+    const options = sliceDaemonsQuery({} as ApiClient, { account: "acme", slice: "shop" });
+    client.setQueryData(options.queryKey, [{ id: "d1" }]);
+    expect(client.getQueryData(options.queryKey)).toEqual([{ id: "d1" }]);
   });
 });

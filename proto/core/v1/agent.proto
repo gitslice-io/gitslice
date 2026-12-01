@@ -6,24 +6,20 @@ import "proto/core/v1/common.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
-// AgentService powers the "bring your own agent" feature. A user runs a long
-// lived agent daemon on their own machine (`gs agent start`) that holds a single
-// persistent bidirectional Connect stream to the server. The server relays
-// conversation traffic between the browser (unary + StreamConversation) and the
-// daemon (Connect), keyed by conversation id. See design/16_bring_your_own_agent.md.
+// AgentService manages remote automation/CI daemons (`gs agent start`).
+// A daemon holds a bidirectional stream (`Connect`) or detaches to poll
+// (`StandbyPoll`) while executing slice checks and automation jobs.
 service AgentService {
   // Connect is the daemon's long-lived bidirectional channel. The first message
   // the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
   rpc Connect(stream DaemonMessage) returns (stream ServerMessage);
 
-  // StandbyPoll is how a checks-only daemon that has detached from Connect
-  // stays registered and finds out whether work is waiting for it. A daemon
-  // that holds Connect open keeps a Cloud Run instance busy around the clock;
-  // one that detaches when idle and polls costs almost nothing, and lets the
-  // server scale to zero (design/31_ci_daemon.md).
+  // StandbyPoll is how a daemon that has detached from Connect stays registered
+  // and finds out whether work is waiting for it. A daemon that holds Connect
+  // open keeps a scale-to-zero instance busy around the clock; one that detaches
+  // when idle and polls costs almost nothing (design/31_ci_daemon.md).
   rpc StandbyPoll(StandbyPollRequest) returns (StandbyPollResponse);
 
-  // Web-facing RPCs (surfaced through ConnectRPC and grpc-gateway).
   // ListDaemons lists the daemons the caller registered and those registered
   // under accounts the caller owns or administers (an agent's daemons, once its
   // owner has claimed it).
@@ -39,25 +35,13 @@ service AgentService {
   // UnexposeDaemon takes the slice back off the list. A slice that still names
   // the daemon has its checks refused until it names another.
   rpc UnexposeDaemon(UnexposeDaemonRequest) returns (AgentDaemon);
-  rpc CreateConversation(CreateConversationRequest) returns (Conversation);
-  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse);
-  rpc GetConversation(GetConversationRequest) returns (Conversation);
-  rpc SendAgentMessage(SendAgentMessageRequest) returns (SendAgentMessageResponse);
-  rpc StreamConversation(StreamConversationRequest) returns (stream ConversationEvent);
-  // GetConversationEvents returns a bounded slice of a conversation's persisted
-  // events. Used to show the exchange that produced a given patchset.
-  rpc GetConversationEvents(GetConversationEventsRequest) returns (GetConversationEventsResponse);
-  // CloseConversation marks a conversation inactive and, when its daemon is
-  // online, tells the daemon to tear down and delete the on-disk workspace. The
-  // persisted event transcript is kept. Returns the updated Conversation.
-  rpc CloseConversation(CloseConversationRequest) returns (Conversation);
 }
 
 message AgentDaemon {
   string id = 1;
   string account = 2;
   string name = 3;
-  string runtime = 4; // e.g. "codex"
+  string runtime = 4; // e.g. "automation" or "ci"
   string version = 5;
   string status = 6; // "online" | "offline"
   string last_seen_at = 7;
@@ -68,10 +52,7 @@ message AgentDaemon {
   // ci_slices are the slices that use this daemon as their CI daemon, among
   // those the caller can read.
   repeated SliceRef ci_slices = 10;
-  // mine is true when the caller registered the daemon. Only those can host the
-  // caller's conversations; the others are listed because the caller
-  // administers their account (to rename them, or make them a slice's CI
-  // daemon).
+  // mine is true when the caller registered the daemon.
   bool mine = 11;
   // manageable is true when the caller may rename the daemon and choose which
   // slices it is exposed to: they registered it, or own or administer its
@@ -92,59 +73,18 @@ message RenameDaemonRequest {
   string display_name = 2;
 }
 
-message Conversation {
-  string id = 1;
-  string daemon_id = 2;
-  string slice_id = 3;
-  SliceRef slice = 4;
-  string title = 5;
-  string status = 6; // "active" | "inactive"
-  string workspace_subdir = 7;
-  string created_at = 8;
-  string updated_at = 9;
-  // daemon_online is a read-time annotation (not persisted) set by the server
-  // from the live daemon hub: true when this conversation's daemon currently
-  // holds a Connect stream and can serve messages. Web uses it to disable the
-  // composer ("show but disable") when the agent is offline.
-  bool daemon_online = 10;
-  // role is the conversation's effective slice capability: "reader",
-  // "contributor" (default), or "writer".
-  string role = 11;
-}
-
-// ConversationEvent is one persisted, ordered entry in a conversation. It covers
-// both user input and streamed agent output.
-message ConversationEvent {
-  string id = 1;
-  string conversation_id = 2;
-  int64 seq = 3;
-  string role = 4; // "user" | "agent" | "system"
-  string type = 5; // "message" | "reasoning" | "tool_call" | "tool_output" | "status" | "error" | "message_delta" | "reasoning_delta" | "delta"
-  string text = 6;
-  string data_json = 7; // optional structured payload
-  string created_at = 8;
-  // item_id ties streamed deltas to the persisted final event for the same
-  // runtime item, so clients can coalesce token streams into a single message.
-  // It is persisted for replay when the daemon supplies it.
-  string item_id = 9;
-  // client_seq is the daemon's per-conversation sequence for this event (0 for
-  // server-origin or legacy events). Persisted so AppendEvent can dedup resends
-  // on (conversation_id, client_seq).
-  int64 client_seq = 10;
-}
-
 // ---- Daemon <-> server stream payloads ----
 
 message DaemonMessage {
+  reserved 3, 4;
+  reserved "event", "started";
+
   oneof payload {
     RegisterDaemon register = 1;
     Heartbeat heartbeat = 2;
-    AgentEvent event = 3;
-    ConversationStarted started = 4;
     CheckRunUpdate check_update = 5;
     // detach ends the stream on purpose: the daemon stays registered and
-    // online, and polls with StandbyPoll until work is waiting. Only a
-    // checks-only daemon (runtime "ci") with nothing running may detach.
+    // online, and polls with StandbyPoll until work is waiting.
     Detach detach = 6;
   }
 }
@@ -198,103 +138,24 @@ message RegisterDaemon {
 
 message Heartbeat {}
 
-// AgentEvent is a single chunk of agent output for a conversation. final marks
-// the end of an agent turn.
-message AgentEvent {
-  string conversation_id = 1;
-  string role = 2; // usually "agent" or "system"
-  string type = 3; // "message" | "reasoning" | "tool_call" | "tool_output" | "status" | "error" | "message_delta" | "reasoning_delta" | "delta"
-  string text = 4;
-  string data_json = 5;
-  bool final = 6;
-  // item_id correlates streamed deltas with their finalized event.
-  string item_id = 7;
-  // ephemeral marks a runtime token delta. The server still persists the delta;
-  // clients use type + item_id to coalesce it with the finalized event.
-  bool ephemeral = 8;
-  // client_seq is a per-conversation monotonic sequence assigned by the daemon.
-  // The server dedups on (conversation_id, client_seq) and acks it so the daemon
-  // can resend unacked events after a Connect reconnect without duplicating them.
-  // 0 means unsequenced (server-origin or legacy events) and is never deduped.
-  int64 client_seq = 9;
-}
-
-message ConversationStarted {
-  string conversation_id = 1;
-  string workspace_subdir = 2;
-}
-
 message ServerMessage {
+  reserved 2, 3, 4, 6, 7, 8;
+  reserved "start", "user_message", "cancel", "ack", "close", "reconcile";
+
   oneof payload {
     DaemonRegistered registered = 1;
-    StartConversation start = 2;
-    DeliverUserMessage user_message = 3;
-    CancelConversation cancel = 4;
     Ping ping = 5;
-    EventAck ack = 6;
-    CloseWorkspace close = 7;
-    ReconcileWorkspaces reconcile = 8;
     RunChecks run_checks = 9;
     CancelCheckRun cancel_check = 10;
     CheckRunAck check_ack = 11;
   }
 }
 
-// ReconcileWorkspaces is sent right after a daemon registers, following the
-// StartConversation replay. It carries the full set of conversation ids that are
-// currently active for this daemon. The daemon removes the on-disk workspace of
-// any conversation it holds locally that is NOT in this set — reaping
-// conversations that were closed while the daemon was offline (the live
-// CloseWorkspace push was missed).
-message ReconcileWorkspaces {
-  repeated string active_conversation_ids = 1;
-}
-
-// CloseWorkspace tells the daemon to stop a conversation and remove its on-disk
-// workspace. Sent when the user closes a conversation while the daemon is
-// online. The daemon cancels any running turn, closes the runtime session,
-// drops the conversation, and removes (or archives) conversations/<id>/.
-message CloseWorkspace {
-  string conversation_id = 1;
-  // delete_workspace removes the workspace dir; false archives it instead.
-  bool delete_workspace = 2;
-}
-
 message DaemonRegistered {
   string daemon_id = 1;
 }
 
-message StartConversation {
-  string conversation_id = 1;
-  SliceRef slice = 2;
-  string slice_id = 3;
-  string server_addr = 4; // server address the daemon should hydrate the workspace from
-  string title = 5;
-  string role = 6;
-}
-
-message DeliverUserMessage {
-  string conversation_id = 1;
-  string text = 2;
-  // seq is the persisted conversation event seq of this user message. The
-  // daemon dedups redelivered messages on it. 0 means unsequenced (legacy
-  // server); the daemon always runs those.
-  int64 seq = 3;
-}
-
-message CancelConversation {
-  string conversation_id = 1;
-}
-
 message Ping {}
-
-// EventAck tells the daemon the server has durably persisted (or already had)
-// every agent event for this conversation up to acked_client_seq, so the daemon
-// can drop those from its resend buffer.
-message EventAck {
-  string conversation_id = 1;
-  int64 acked_client_seq = 2;
-}
 
 message RunChecks {
   string changeset_id = 1;
@@ -391,62 +252,4 @@ message UnexposeDaemonRequest {
 
 message ListDaemonsResponse {
   repeated AgentDaemon daemons = 1;
-}
-
-message CreateConversationRequest {
-  string daemon_id = 1;
-  SliceRef slice = 2;
-  string title = 3;
-  // Optional conversation role ceiling: "reader", "contributor" (default), or
-  // "writer". Creator's effective role on slice must be >= this role.
-  string role = 4;
-}
-
-message ListConversationsRequest {
-  SliceRef slice = 1;
-  string daemon_id = 2;
-}
-
-message ListConversationsResponse {
-  repeated Conversation conversations = 1;
-}
-
-message GetConversationRequest {
-  string conversation_id = 1;
-}
-
-message SendAgentMessageRequest {
-  string conversation_id = 1;
-  string text = 2;
-}
-
-message SendAgentMessageResponse {
-  ConversationEvent event = 1;
-}
-
-message StreamConversationRequest {
-  string conversation_id = 1;
-  int64 after_seq = 2;
-}
-
-message GetConversationEventsRequest {
-  string conversation_id = 1;
-  // Returns events with after_seq < seq <= before_seq. before_seq <= 0 means no
-  // upper bound.
-  int64 after_seq = 2;
-  int64 before_seq = 3;
-  // When > 0, return only the newest `limit` events within the (after_seq,
-  // before_seq] window, still ordered ascending by seq. <= 0 means no limit
-  // (the whole window). Used to tail-load a long transcript: the client opens
-  // with the last N events and pages older ones in by lowering before_seq.
-  int64 limit = 4;
-}
-
-message GetConversationEventsResponse {
-  Conversation conversation = 1;
-  repeated ConversationEvent events = 2;
-}
-
-message CloseConversationRequest {
-  string conversation_id = 1;
 }

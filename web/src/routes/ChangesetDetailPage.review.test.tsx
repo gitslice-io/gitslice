@@ -15,15 +15,6 @@ import {
   selectionMock
 } from "./changesetDetailTestHelpers";
 
-vi.mock("../lib/features", async () => {
-  const { featuresMock } = await import("./changesetDetailTestHelpers");
-  return {
-    get conversationsEnabled() {
-      return featuresMock.conversationsEnabled;
-    }
-  };
-});
-
 vi.mock("../api/useApi", async () => {
   const { apiMock } = await import("./changesetDetailTestHelpers");
   return {

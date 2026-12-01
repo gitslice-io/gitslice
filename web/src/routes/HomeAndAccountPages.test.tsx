@@ -12,7 +12,6 @@ import {
   authMock,
   cleanupSlicePagesHooks,
   expectHealthy,
-  featuresMock,
   flushAsync,
   makeSlicePagesApi,
   renderSliceRoute,
@@ -20,15 +19,6 @@ import {
   routerMock,
   selectionMock
 } from "./slicePagesTestHelpers";
-
-vi.mock("../lib/features", async () => {
-  const { featuresMock } = await import("./slicePagesTestHelpers");
-  return {
-    get conversationsEnabled() {
-      return featuresMock.conversationsEnabled;
-    }
-  };
-});
 
 vi.mock("../api/useApi", async () => {
   const { apiMock } = await import("./slicePagesTestHelpers");
@@ -74,20 +64,25 @@ describe("home, account, and organization route pages", () => {
     expectHealthy(consoleError);
   });
 
-  it("offers no conversations on Home while they are not offered and shows a single Manage account link", async () => {
+  it("shows Manage account and accepts organization invitations on Home", async () => {
     authMock.current = { isLoaded: true, isSignedIn: true };
+    const setActiveAccount = vi.fn();
+    selectionMock.current = {
+      ...selectionMock.current,
+      setActiveAccount
+    };
     const api = makeSlicePagesApi();
-    api.listConversations = vi.fn().mockResolvedValue({
-      conversations: [{ id: "c1", title: "Personal chat", slice: { account: "nic", slice: "home" }, createdAt: "2026-10-01T00:00:00Z" }]
-    });
+    api.listMyInvitations = vi.fn().mockResolvedValue({ invitations: [{ account: "labs", role: "reader", invitedBy: "boss" }] });
     apiMock.current = api;
     renderSliceRoute(<HomePage />);
     await waitFor(() => expect(api.listSlices).toHaveBeenCalled());
-    expect(screen.queryByRole("button", { name: "New conversation" })).toBeNull();
-    expect(screen.queryByText("Personal chat")).toBeNull();
-    expect(api.listConversations).not.toHaveBeenCalled();
     expect(screen.getByRole("link", { name: "Manage account" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Account & runners" })).not.toBeInTheDocument();
+
+    const invitations = await screen.findByRole("region", { name: "You are invited to an organization" });
+    fireEvent.click(within(invitations).getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(api.respondToInvitation).toHaveBeenCalledWith({ account: "labs", accept: true }));
+    await waitFor(() => expect(setActiveAccount).toHaveBeenCalledWith("labs"));
   });
 
   it("sends Home in an organization's context to its profile page", () => {
@@ -105,42 +100,6 @@ describe("home, account, and organization route pages", () => {
 
     expect(routerMock.navigate).toHaveBeenCalledWith({ to: "/accounts/$account", params: { account: "acme" }, replace: true });
     expect(screen.queryByRole("heading", { name: "acme · Organization" })).not.toBeInTheDocument();
-  });
-
-  it("scopes Home to the active organization and offers invitations", async () => {
-    authMock.current = { isLoaded: true, isSignedIn: true };
-    const setActiveAccount = vi.fn();
-    const acme = { account: "acme", kind: "organization", role: "writer" };
-    selectionMock.current = {
-      ...selectionMock.current,
-      accounts: ["nic", "acme"],
-      activeAccount: "acme",
-      activeMembership: acme,
-      memberships: [...selectionMock.current.memberships, acme],
-      setActiveAccount
-    };
-    featuresMock.conversationsEnabled = true;
-    const api = makeSlicePagesApi();
-    api.listConversations = vi.fn().mockResolvedValue({
-      conversations: [
-        { id: "c1", title: "Personal chat", slice: { account: "nic", slice: "home" }, createdAt: "2026-10-01T00:00:00Z" },
-        { id: "c2", title: "Team chat", slice: { account: "acme", slice: "payment" }, createdAt: "2026-10-02T00:00:00Z" }
-      ]
-    });
-    api.listMyInvitations = vi.fn().mockResolvedValue({ invitations: [{ account: "labs", role: "reader", invitedBy: "boss" }] });
-    apiMock.current = api;
-    renderSliceRoute(<HomePage />);
-
-    expect(await screen.findByText("Team chat")).toBeInTheDocument();
-    expect(screen.queryByText("Personal chat")).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "acme · Organization" })).toBeInTheDocument();
-    expect(api.listPendingClaims).not.toHaveBeenCalled();
-    expect(api.listSlices).toHaveBeenCalledWith(expect.objectContaining({ account: "acme" }));
-
-    const invitations = await screen.findByRole("region", { name: "You are invited to an organization" });
-    fireEvent.click(within(invitations).getByRole("button", { name: "Accept" }));
-    await waitFor(() => expect(api.respondToInvitation).toHaveBeenCalledWith({ account: "labs", accept: true }));
-    await waitFor(() => expect(setActiveAccount).toHaveBeenCalledWith("labs"));
   });
 
   it("creates an organization and switches to it", async () => {

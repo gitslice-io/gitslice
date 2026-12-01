@@ -22,11 +22,9 @@ import { type DiffFile } from "../components/diff/parseDiff";
 import { MobileDetailsProvider } from "../components/MobileDetails";
 import { PageHeader } from "../components/PageHeader";
 import { cn } from "../lib/cn";
-import { conversationsEnabled } from "../lib/features";
 import { shortChangesetId } from "../lib/objectId";
 import { useChangesetPermissions } from "../lib/permissions";
 import { changesetPageTitle } from "../lib/socialMeta";
-import { useMediaQuery } from "../lib/useMediaQuery";
 import {
   changesetQuery as changesetQuery_,
   dependentChangesetsQuery,
@@ -36,7 +34,6 @@ import {
 import { useSelection } from "../state/selection";
 import {
   ChangesetSkeleton,
-  ConversationDrawer,
   HeaderCard,
   PageMessage,
   PatchsetComparePanel,
@@ -77,8 +74,6 @@ export function ChangesetDetailPage() {
   const router = useRouter();
   const search = useSearch({ from: "/publicApp/cs/$id" });
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const conversationOpen = conversationsEnabled && Boolean(search.conversation);
-  const isWide = useMediaQuery("(min-width: 1280px)");
 
   const changesetQuery = useQuery({
     ...changesetQuery_(api, changesetId),
@@ -183,52 +178,6 @@ export function ChangesetDetailPage() {
     (value: string) => updateCompareSearch({ to: value }),
     [updateCompareSearch]
   );
-
-  const conversationOpenedInAppRef = useRef(false);
-  useEffect(() => {
-    if (!conversationOpen) {
-      conversationOpenedInAppRef.current = false;
-    }
-  }, [conversationOpen]);
-
-  const openConversation = useCallback(() => {
-    conversationOpenedInAppRef.current = true;
-    void navigate({
-      params: { id: changesetId },
-      search: (prev) => ({
-        ...prev,
-        conversation: true
-      }),
-      to: "/cs/$id"
-    });
-  }, [changesetId, navigate]);
-  const closeConversation = useCallback(() => {
-    if (!conversationOpen) {
-      return;
-    }
-    if (conversationOpenedInAppRef.current) {
-      conversationOpenedInAppRef.current = false;
-      router.history.back();
-      return;
-    }
-    void navigate({
-      params: { id: changesetId },
-      replace: true,
-      search: (prev) => {
-        const next = { ...prev };
-        delete next.conversation;
-        return next;
-      },
-      to: "/cs/$id"
-    });
-  }, [changesetId, conversationOpen, navigate, router.history]);
-  const toggleConversation = useCallback(() => {
-    if (conversationOpen) {
-      closeConversation();
-      return;
-    }
-    openConversation();
-  }, [closeConversation, conversationOpen, openConversation]);
 
   const [viewedFile, setViewedFile] = useState<FileVersionTarget>();
   const fileViewPath = search.view ?? "";
@@ -447,12 +396,10 @@ export function ChangesetDetailPage() {
           onSaveInfo={changesetPermissions.canEditInfo ? saveInfo : undefined}
           patchsetCompare={
             <PatchsetComparePanel
-              conversationOpen={conversationOpen}
               currentPatchsetId={changeset.currentPatchsetId}
               fromPatchset={fromPatchset}
               onFromPatchsetChange={handleFromPatchsetChange}
               onToPatchsetChange={handleToPatchsetChange}
-              onToggleConversation={conversationsEnabled ? toggleConversation : undefined}
               patchsets={patchsets}
               toPatchset={selectedToPatchset}
             />
@@ -470,35 +417,22 @@ export function ChangesetDetailPage() {
           terminal={terminal}
         />
 
-        <div className={cn(isWide && conversationOpen && "flex items-start gap-3")}>
-          <div className={cn(isWide && conversationOpen && "min-w-0 flex-1")}>
-            <DiffViewer
-              diffResponse={diffQuery.data}
-              error={diffQuery.error}
-              fileStates={fileStates}
-              focusFilePath={search.file}
-              isError={diffQuery.isError}
-              isLoading={!usesLazyFileDiffs && diffQuery.isPending}
-              key={comparisonKey}
-              onFileNeeded={requestFileDiff}
-              onFileRetry={retryFileDiff}
-              onViewFile={openFileView}
-              onViewModeChange={setDiffViewMode}
-              pathPrefix={pathPrefix}
-              viewedScope={canonicalChangesetId}
-              viewMode={diffViewMode}
-            />
-          </div>
-          <ConversationDrawer
-            docked={isWide}
-            enabled={conversationsEnabled && Boolean(isLoaded)}
-            fromPatchsetId={fromPatchset}
-            onClose={closeConversation}
-            open={conversationOpen}
-            patchsets={patchsets}
-            selectedPatchsetId={selectedToPatchset}
-          />
-        </div>
+        <DiffViewer
+          diffResponse={diffQuery.data}
+          error={diffQuery.error}
+          fileStates={fileStates}
+          focusFilePath={search.file}
+          isError={diffQuery.isError}
+          isLoading={!usesLazyFileDiffs && diffQuery.isPending}
+          key={comparisonKey}
+          onFileNeeded={requestFileDiff}
+          onFileRetry={retryFileDiff}
+          onViewFile={openFileView}
+          onViewModeChange={setDiffViewMode}
+          pathPrefix={pathPrefix}
+          viewedScope={canonicalChangesetId}
+          viewMode={diffViewMode}
+        />
         <FileVersionDrawer
           api={api}
           changedLabel={selectedFromPatchset ? `Patchset ${selectedToPatchsetMetadata?.number ?? ""}` : "Changed"}

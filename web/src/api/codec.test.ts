@@ -5,19 +5,17 @@ import { SetAccountAvatarRequestSchema } from "../gen/proto/core/v1/auth_pb";
 import { UploadBlobChunkSchema } from "../gen/proto/core/v1/blob_pb";
 import { ListChangesetsRequestSchema, CreatePathIntentRequestSchema } from "../gen/proto/core/v1/changeset_pb";
 import { EntryKind } from "../gen/proto/core/v1/common_pb";
-import { ListDirectoryResponseSchema, ListCommitsRequestSchema } from "../gen/proto/core/v1/repository_pb";
-import { GetConversationEventsRequestSchema } from "../gen/proto/core/v1/agent_pb";
+import { ListDirectoryResponseSchema, ListCommitsRequestSchema, ReadFileRequestSchema } from "../gen/proto/core/v1/repository_pb";
 import { decodeMessage, encodeMessage } from "./codec";
 
 // The codec reads what each field is from the descriptors, never from its name.
 
 describe("encodeMessage", () => {
-  it("makes int64 fields bigint and leaves a same-named int32 as a number", () => {
-    // limit: int32 here, int64 there.
+  it("makes int64 fields bigint and leaves int32 fields as numbers", () => {
     expect(encodeMessage(ListCommitsRequestSchema, { limit: 50 })).toEqual({ limit: 50 });
-    expect(encodeMessage(GetConversationEventsRequestSchema, { limit: 200, afterSeq: "7" })).toEqual({
-      limit: 200n,
-      afterSeq: 7n
+    expect(encodeMessage(ReadFileRequestSchema, { offset: 200, length: "7" })).toEqual({
+      offset: 200n,
+      length: 7n
     });
     expect(encodeMessage(CreatePathIntentRequestSchema, { ttlSeconds: 3600.9, pattern: "a/**" })).toEqual({
       ttlSeconds: 3600n,

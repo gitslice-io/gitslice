@@ -163,24 +163,6 @@ type AgentDaemonInput struct {
 	Version   string
 }
 
-// ConversationInput is the creation payload for an agent conversation.
-type ConversationInput struct {
-	DaemonID  string
-	SubjectID string
-	SliceID   string
-	Account   string
-	SliceName string
-	Title     string
-	Role      string
-}
-
-// ConversationFilter narrows ListConversations. Empty fields are ignored.
-type ConversationFilter struct {
-	SliceID   string
-	DaemonID  string
-	SubjectID string
-}
-
 // CheckRunInput is the creation payload for a persisted CI/self-check run.
 type CheckRunInput struct {
 	ChangesetID     string

@@ -5,7 +5,6 @@ import { useEffect, useState } from "react";
 import { useAppAuth } from "../auth/AppAuthProvider";
 import { cn } from "../lib/cn";
 import { clerkUiInDocument, reloadForClerkUi } from "../lib/clerkUi";
-import { conversationsEnabled } from "../lib/features";
 import { useHomeTarget } from "../state/homeTarget";
 import { useSelection } from "../state/selection";
 import { AccountSwitcher } from "./AccountSwitcher";
@@ -15,17 +14,13 @@ import { InvitationsNotice } from "./InvitationsNotice";
 import { BrandMark } from "./BrandMark";
 import { ThemeToggle } from "./ThemeToggle";
 
-const allNavItems = [
+const navItems = [
   { label: "Home", to: "/", section: "slices" },
-  { label: "Conversations", to: "/conversations", section: "conversations" },
   { label: "Docs", to: "/doc", section: "doc" },
   { label: "Blog", to: "/blogs", section: "blog" }
 ] as const;
 
-// Conversations are not offered for now (lib/features).
-const navItems = allNavItems.filter((item) => item.section !== "conversations" || conversationsEnabled);
-
-type NavSection = (typeof allNavItems)[number]["section"];
+type NavSection = (typeof navItems)[number]["section"];
 
 function NavIcon({ section }: { section: NavSection }) {
   const common = {
@@ -38,14 +33,6 @@ function NavIcon({ section }: { section: NavSection }) {
     strokeWidth: 1.8,
     viewBox: "0 0 24 24"
   };
-
-  if (section === "conversations") {
-    return (
-      <svg {...common}>
-        <path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7A8.38 8.38 0 0 1 4 11.5 8.5 8.5 0 0 1 12.5 3 8.38 8.38 0 0 1 21 11.5z" />
-      </svg>
-    );
-  }
 
   if (section === "doc") {
     return (
@@ -97,13 +84,11 @@ export function TopBar() {
   const isSlicesActive = pathname === "/" || pathname === "/slices";
   const isDocActive = pathname.startsWith("/doc");
   const isBlogActive = pathname.startsWith("/blogs");
-  const isConversationsActive = pathname.startsWith("/conversations");
 
   const isActive = (section: string) =>
     (section === "slices" && isSlicesActive) ||
     (section === "doc" && isDocActive) ||
-    (section === "blog" && isBlogActive) ||
-    (section === "conversations" && isConversationsActive);
+    (section === "blog" && isBlogActive);
 
   return (
     <header className="relative z-[35] border-b border-slate-200 bg-white/95 px-2.5 backdrop-blur transition-colors duration-200 dark:border-zinc-800 dark:bg-zinc-950/90 sm:px-4 md:px-6">

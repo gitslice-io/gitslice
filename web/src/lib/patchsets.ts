@@ -66,44 +66,6 @@ export function shortCommit(commitId: string) {
   return shortHash(commitId);
 }
 
-export function patchsetConversationRange(
-  patchsets: Patchset[],
-  selectedPatchsetId: string,
-  fromPatchsetId?: string
-): { conversationId: string; afterSeq: number; beforeSeq: number } | null {
-  const selected = patchsets.find((patchset) => patchset.id === selectedPatchsetId);
-  const conversationId = selected?.authoringConversationId ?? "";
-  if (!selected || !conversationId) {
-    return null;
-  }
-  const beforeSeq = Number(selected.authoringConversationSeq ?? 0);
-
-  if (fromPatchsetId !== undefined) {
-    if (!fromPatchsetId) {
-      return { conversationId, afterSeq: 0, beforeSeq };
-    }
-    const from = patchsets.find((patchset) => patchset.id === fromPatchsetId);
-    const afterSeq =
-      from && from.authoringConversationId === conversationId
-        ? Number(from.authoringConversationSeq ?? 0)
-        : 0;
-    return { conversationId, afterSeq, beforeSeq };
-  }
-
-  const selectedNumber = Number(selected.number ?? 0);
-  let afterSeq = 0;
-  for (const patchset of patchsets) {
-    if (patchset.authoringConversationId !== conversationId) {
-      continue;
-    }
-    const number = Number(patchset.number ?? 0);
-    if (number < selectedNumber) {
-      afterSeq = Math.max(afterSeq, Number(patchset.authoringConversationSeq ?? 0));
-    }
-  }
-  return { conversationId, afterSeq, beforeSeq };
-}
-
 export function timelineIndexForValue(
   steps: TimelineStep[],
   value: string,

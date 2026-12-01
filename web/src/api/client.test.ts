@@ -32,7 +32,7 @@ describe("createApiClient integer request encoding", () => {
     expect(requestBody(fetchMock, 1)).toMatchObject({ limit: 200 });
   });
 
-  it("encodes the conversation event limit as an int64 string", async () => {
+  it("encodes int64 request fields as decimal strings", async () => {
     const fetchMock = mockFetch();
     const api = createApiClient({
       baseUrl: "https://api.test",
@@ -40,12 +40,13 @@ describe("createApiClient integer request encoding", () => {
       getToken: async () => null
     });
 
-    await api.getConversationEvents({
-      conversationId: "conversation_1",
-      limit: 200
+    await api.readFile({
+      path: "/acme/payment/main.go",
+      offset: 100,
+      length: 200
     });
 
-    expect(requestBody(fetchMock, 0)).toMatchObject({ limit: "200" });
+    expect(requestBody(fetchMock, 0)).toMatchObject({ offset: "100", length: "200" });
   });
 });
 
