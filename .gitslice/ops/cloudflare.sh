@@ -17,25 +17,51 @@ CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
 export npm_config_cache="$CACHE_ROOT/npm"
 mkdir -p "$npm_config_cache"
 
+# copy_tree <src> <dst> copies directory <src> to <dst> without ever nesting
+# <src> inside a partially created <dst>. Prefers hardlinks when <src> and
+# <dst> share a filesystem (fast ~0.2s hits) and cleans up <dst> before falling
+# back to a regular archive copy across filesystems (e.g. tmpfs <-> disk).
+copy_tree() {
+  local src="$1" dst="$2"
+  local dst_parent src_dev dst_dev
+  dst_parent="$(dirname "$dst")"
+  mkdir -p "$dst_parent"
+  rm -rf "$dst"
+  src_dev="$(stat -c '%d' "$src" 2>/dev/null || stat -f '%d' "$src" 2>/dev/null || true)"
+  dst_dev="$(stat -c '%d' "$dst_parent" 2>/dev/null || stat -f '%d' "$dst_parent" 2>/dev/null || true)"
+  if [ -n "$src_dev" ] && [ "$src_dev" = "$dst_dev" ]; then
+    if cp -al "$src" "$dst" 2>/dev/null; then
+      return 0
+    fi
+    rm -rf "$dst"
+  fi
+  cp -a "$src" "$dst"
+}
+
 # ensure_node_modules <dir> <cache_name> populates <dir>/node_modules from a
-# lockfile-keyed local cache on the VM runner (hardlinked for ~0.2s warm hits),
-# falling back to `npm ci --prefer-offline` on a lockfile change.
+# lockfile-keyed local cache on the VM runner, falling back to
+# `npm ci --prefer-offline` on a lockfile change or invalid cache entry.
 ensure_node_modules() {
   local dir="$1" name="$2"
   local lock_hash cache_nm tmp_nm
   lock_hash="$(sha256sum "$dir/package-lock.json" | awk '{print substr($1,1,16)}')"
   cache_nm="$CACHE_ROOT/nm-${name}-${lock_hash}"
   if [ -d "$cache_nm" ]; then
-    echo "[cache] node_modules hit ($name/$lock_hash)"
-    rm -rf "$dir/node_modules"
-    cp -al "$cache_nm" "$dir/node_modules" 2>/dev/null || cp -a "$cache_nm" "$dir/node_modules"
-    return 0
+    if [ -f "$cache_nm/.package-lock.json" ]; then
+      echo "[cache] node_modules hit ($name/$lock_hash)"
+      if copy_tree "$cache_nm" "$dir/node_modules" && [ -f "$dir/node_modules/.package-lock.json" ]; then
+        return 0
+      fi
+      echo "[cache] node_modules restore failed ($name/$lock_hash); rebuilding"
+    else
+      echo "[cache] node_modules invalid ($name/$lock_hash); rebuilding"
+    fi
+    rm -rf "$cache_nm" "$dir/node_modules"
   fi
   echo "[cache] node_modules miss ($name/$lock_hash); running npm ci"
   (cd "$dir" && npm ci --prefer-offline --no-audit --no-fund --loglevel=error)
   tmp_nm="$CACHE_ROOT/.nm-${name}-${lock_hash}.$$"
-  rm -rf "$tmp_nm"
-  if cp -al "$dir/node_modules" "$tmp_nm" 2>/dev/null || cp -a "$dir/node_modules" "$tmp_nm"; then
+  if copy_tree "$dir/node_modules" "$tmp_nm" && [ -f "$tmp_nm/.package-lock.json" ]; then
     if [ ! -d "$cache_nm" ]; then
       mv "$tmp_nm" "$cache_nm" || rm -rf "$tmp_nm"
     else
@@ -43,6 +69,8 @@ ensure_node_modules() {
     fi
     # Keep only the 2 newest cached lockfile versions per app.
     ls -dt "$CACHE_ROOT"/nm-"${name}"-* 2>/dev/null | tail -n +3 | xargs -r rm -rf
+  else
+    rm -rf "$tmp_nm"
   fi
 }
 

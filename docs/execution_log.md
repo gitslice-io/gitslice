@@ -10239,3 +10239,32 @@ Verification:
 cd web && npx vitest run src/routes/ReaderPage.test.tsx src/lib/readerRoutes.test.ts src/routes/loaders/loaders.test.ts src/server/pageCache.test.ts src/routes/slice-detail/EditableFileView.test.tsx src/routes/routerChunks.test.ts src/proseDark.test.ts src/routes/SliceDetailPage.test.tsx src/routes/SliceDetailReadme.test.tsx
 cd web && npm run build
 ```
+
+
+## 2026-12-01 — fix deploy-web node_modules cache nesting in `.gitslice/ops/cloudflare.sh`
+
+Request:
+
+- Diagnose and fix why `gitslice/deploy-web` failed with
+  `copy-vendor: node_modules/mermaid/dist/mermaid.esm.min.mjs is missing` on a
+  warm `node_modules` cache hit.
+
+Root cause & fix:
+
+- `ensure_node_modules` previously ran `cp -al "$src" "$dst" 2>/dev/null || cp -a "$src" "$dst"`.
+  When checkout and `$CACHE_ROOT` live on different filesystems, `cp -al` creates
+  `$dst` and then fails with `EXDEV`, causing the `cp -a` fallback to copy `$src`
+  *inside* the already-created `$dst` (double-nesting `node_modules` in both the
+  cache and the restored directory).
+- Added `copy_tree` in `.gitslice/ops/cloudflare.sh` to check whether source and
+  destination share a filesystem before trying `cp -al`, and always `rm -rf "$dst"`
+  before falling back to `cp -a`.
+- Validated cache entries against `.package-lock.json` on both hit and save so
+  existing poisoned cache directories on the VM runner self-heal automatically.
+
+Verification:
+
+```bash
+bash -n .gitslice/ops/cloudflare.sh
+go test -count=1 ./internal/automations/...
+```
