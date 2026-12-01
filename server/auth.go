@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"gitslice.io/gitslice/internal/auth/clerk"
+	"gitslice.io/gitslice/internal/auth/oidc"
 	"gitslice.io/gitslice/internal/auth/servicetoken"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/storage"
@@ -18,22 +19,30 @@ import (
 type principalResolver func(ctx context.Context, token string) (*authctx.Principal, error)
 
 // newPrincipalResolver builds the token->principal resolver for the configured
-// auth provider. With AUTH_PROVIDER=clerk it verifies Clerk session JWTs and
-// JIT-provisions a subject; otherwise it resolves dev/fake session tokens and
-// API keys via AuthStore.AuthenticateToken.
+// auth provider.
 func newPrincipalResolver(auth storage.AuthStore, cfg Config) (principalResolver, error) {
+	resolve, _, err := newPrincipalResolverWithOIDC(auth, cfg)
+	return resolve, err
+}
+
+// newPrincipalResolverWithOIDC builds the token->principal resolver and, when
+// AUTH_PROVIDER=oidc, returns the initialized OIDC provider for browser login
+// endpoints (/auth/oidc/*).
+func newPrincipalResolverWithOIDC(auth storage.AuthStore, cfg Config) (principalResolver, *oidc.Provider, error) {
 	// Optional asymmetric-key service-token path for automated testing and
 	// service accounts. Disabled unless GITSLICE_SERVICE_JWT_PUBLIC_KEY is set.
 	serviceVerifier, err := servicetoken.NewVerifier(cfg.Auth.ServiceToken)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var primary principalResolver
-	if cfg.Auth.Provider == "clerk" {
+	var oidcProvider *oidc.Provider
+	switch cfg.Auth.Provider {
+	case "clerk":
 		clerkVerifier, err := clerk.NewVerifier(cfg.Auth.Clerk)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		primary = func(ctx context.Context, token string) (*authctx.Principal, error) {
 			if principal, err := auth.AuthenticateToken(ctx, token); err == nil {
@@ -55,14 +64,43 @@ func newPrincipalResolver(auth storage.AuthStore, cfg Config) (principalResolver
 				ControllerSubjectID: subjectID,
 			}, nil
 		}
-	} else {
+	case "oidc":
+		var err error
+		oidcProvider, err = oidc.NewProvider(cfg.Auth.OIDC)
+		if err != nil {
+			return nil, nil, err
+		}
+		primary = func(ctx context.Context, token string) (*authctx.Principal, error) {
+			if principal, err := auth.AuthenticateToken(ctx, token); err == nil {
+				return principal, nil
+			} else if !errors.Is(err, storage.ErrUnauthenticated) {
+				return nil, err
+			}
+			claims, err := oidcProvider.VerifyJWT(ctx, token)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", storage.ErrUnauthenticated, err)
+			}
+			subjectID, err := auth.EnsureExternalSubject(ctx, storage.ProviderOIDC, claims.ExternalID(), claims.Email)
+			if err != nil {
+				return nil, err
+			}
+			if claims.EmailVerified && claims.Email != "" {
+				_ = auth.SetVerifiedEmails(ctx, subjectID, storage.ProviderOIDC, []string{claims.Email})
+			}
+			return &authctx.Principal{
+				SubjectID:           subjectID,
+				SubjectKind:         "user",
+				ControllerSubjectID: subjectID,
+			}, nil
+		}
+	default:
 		primary = func(ctx context.Context, token string) (*authctx.Principal, error) {
 			return auth.AuthenticateToken(ctx, token)
 		}
 	}
 
 	if serviceVerifier == nil {
-		return primary, nil
+		return primary, oidcProvider, nil
 	}
 	// Try the strict service-token verifier first; a token not signed by the
 	// configured key simply falls through to the primary provider.
@@ -85,7 +123,7 @@ func newPrincipalResolver(auth storage.AuthStore, cfg Config) (principalResolver
 			}, nil
 		}
 		return primary(ctx, token)
-	}, nil
+	}, oidcProvider, nil
 }
 
 type contextServerStream struct {

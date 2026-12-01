@@ -226,7 +226,7 @@ func (e *Engine) sendHTTPOnce(ctx context.Context, run storage.AutomationRun) (i
 		})
 	}
 	target := expand(action.URL)
-	if _, err := outbound.ValidateURL(target, e.opts.AllowPrivateTargets); err != nil {
+	if _, err := e.opts.OutboundPolicy.ValidateURL(target); err != nil {
 		return 0, masker.Mask(err.Error()), true
 	}
 	headers := make(map[string]string, len(action.Headers)+4)

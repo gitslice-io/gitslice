@@ -1,0 +1,9 @@
+node_modules
+.output
+.vite
+.wrangler
+coverage
+dist
+*.log
+.env
+.env.*

@@ -5,21 +5,81 @@ import {
   toPublicAgentSession,
   type AgentSessionPublic
 } from "../lib/agentSession";
-import { hasSessionCookie } from "../lib/sessionCookie";
+import {
+  OIDC_AUTH_HEADER,
+  type OidcSessionPublic,
+  type OidcTokenResponseBody
+} from "../lib/oidcSession";
+import { getInternalApiBaseUrl, getPublicRuntimeConfig } from "../lib/runtimeConfig";
+import { hasOidcSessionCookie, hasSessionCookie } from "../lib/sessionCookie";
 import { createApiClient } from "./client";
-import { defaultApiBaseUrl } from "./rpcError";
 import type { ApiClient } from "./useApi";
 
-async function readServerAgentCookie() {
+async function readServerCookieHeader(): Promise<string> {
   const { getRequestHeader } = await import("@tanstack/react-start/server");
-  return readAgentSessionCookie(getRequestHeader("cookie") ?? "");
+  return getRequestHeader("cookie") ?? "";
+}
+
+async function readServerAgentCookie() {
+  return readAgentSessionCookie(await readServerCookieHeader());
+}
+
+async function readServerOidcSession(): Promise<OidcTokenResponseBody | null> {
+  const cookieHeader = await readServerCookieHeader();
+  if (!hasOidcSessionCookie(cookieHeader)) {
+    return null;
+  }
+  const base = getInternalApiBaseUrl();
+  if (!base) {
+    return null;
+  }
+  try {
+    const response = await fetch(`${base}/auth/oidc/token`, {
+      method: "POST",
+      redirect: "follow",
+      headers: {
+        cookie: cookieHeader,
+        [OIDC_AUTH_HEADER]: "1"
+      }
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const body = (await response.json()) as Partial<OidcTokenResponseBody>;
+    if (typeof body.token !== "string" || !body.token || !body.session?.subjectId) {
+      return null;
+    }
+    return { token: body.token, session: body.session };
+  } catch {
+    return null;
+  }
+}
+
+async function readServerClerkAuth() {
+  if (getPublicRuntimeConfig().authProvider !== "clerk") {
+    return { isAuthenticated: false as const, getToken: async () => null as string | null };
+  }
+  return auth();
+}
+
+// getServerOidcSession returns public metadata for an active OIDC web session
+// cookie during SSR (never the raw bearer token).
+export async function getServerOidcSession(): Promise<OidcSessionPublic | null> {
+  if (getPublicRuntimeConfig().authProvider !== "oidc") {
+    return null;
+  }
+  const resolved = await readServerOidcSession();
+  return resolved ? resolved.session : null;
 }
 
 // getServerAgentSession returns public metadata for an active agent web session
-// cookie during SSR, or null when unauthenticated or signed in via Clerk. Never
-// returns the raw bearer token.
+// cookie during SSR, or null when unauthenticated or signed in via human auth.
+// Never returns the raw bearer token.
 export async function getServerAgentSession(): Promise<AgentSessionPublic | null> {
-  if ((await auth()).isAuthenticated) {
+  if ((await readServerClerkAuth()).isAuthenticated) {
+    return null;
+  }
+  if (getPublicRuntimeConfig().authProvider === "oidc" && (await readServerOidcSession()) !== null) {
     return null;
   }
   const session = await readServerAgentCookie();
@@ -27,10 +87,15 @@ export async function getServerAgentSession(): Promise<AgentSessionPublic | null
 }
 
 export async function createServerApiClient(
-  baseUrl = defaultApiBaseUrl
+  baseUrl = getInternalApiBaseUrl()
 ): Promise<ApiClient> {
-  const authState = await auth();
-  const agentSession = authState.isAuthenticated ? null : await readServerAgentCookie();
+  const authState = await readServerClerkAuth();
+  const oidcSession =
+    !authState.isAuthenticated && getPublicRuntimeConfig().authProvider === "oidc"
+      ? await readServerOidcSession()
+      : null;
+  const agentSession =
+    authState.isAuthenticated || oidcSession ? null : await readServerAgentCookie();
 
   return createApiClient({
     baseUrl,
@@ -42,29 +107,31 @@ export async function createServerApiClient(
       if (authState.isAuthenticated) {
         return authState.getToken();
       }
+      if (oidcSession) {
+        return oidcSession.token;
+      }
       return agentSession?.token ?? null;
     }
   });
 }
 
 // isAnonymousRequest says the request being rendered has no session at all:
-// the server did not authenticate it and it carries no cookie of one. Only for
-// such a request is "not found" a settled answer to send as a 404; for anyone
-// who may be signed in (a session the server could not read, say) the page
-// decides in the browser, as it always did.
+// the server did not authenticate it and it carries no cookie of one.
 export async function isAnonymousRequest(): Promise<boolean> {
   if (await isServerSignedIn()) {
     return false;
   }
-  const { getRequestHeader } = await import("@tanstack/react-start/server");
-  return !hasSessionCookie(getRequestHeader("cookie") ?? "");
+  return !hasSessionCookie(await readServerCookieHeader());
 }
 
 // isServerSignedIn says whether the request being rendered is signed in (via
-// Clerk or an agent web session cookie), so the server render can prefetch what
-// only a signed-in viewer needs.
+// Clerk, OIDC, or an agent web session cookie), so the server render can
+// prefetch what only a signed-in viewer needs.
 export async function isServerSignedIn(): Promise<boolean> {
-  if ((await auth()).isAuthenticated) {
+  if ((await readServerClerkAuth()).isAuthenticated) {
+    return true;
+  }
+  if (getPublicRuntimeConfig().authProvider === "oidc" && (await readServerOidcSession()) !== null) {
     return true;
   }
   return (await readServerAgentCookie()) !== null;

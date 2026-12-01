@@ -34,6 +34,12 @@ func NewHTTPHandler(api http.Handler, gitHandler http.Handler, allowedOrigin str
 // ReadinessCheck reports whether the server is ready to accept traffic.
 type ReadinessCheck func(context.Context) error
 
+// httpHandlerOpts carries optional extra gateway mounts (readiness check, OIDC).
+type httpHandlerOpts struct {
+	readiness   ReadinessCheck
+	oidcHandler http.Handler
+}
+
 func newHTTPHandler(
 	api http.Handler,
 	gitHandler http.Handler,
@@ -42,6 +48,22 @@ func newHTTPHandler(
 	configured bool,
 	limiters *serverLimiters,
 	readiness ...ReadinessCheck,
+) http.Handler {
+	var opts httpHandlerOpts
+	if len(readiness) > 0 {
+		opts.readiness = readiness[0]
+	}
+	return newHTTPHandlerWithOpts(api, gitHandler, allowedOrigin, cfg, configured, limiters, opts)
+}
+
+func newHTTPHandlerWithOpts(
+	api http.Handler,
+	gitHandler http.Handler,
+	allowedOrigin string,
+	cfg Config,
+	configured bool,
+	limiters *serverLimiters,
+	opts httpHandlerOpts,
 ) http.Handler {
 	mux := http.NewServeMux()
 	livenessHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,10 +77,7 @@ func newHTTPHandler(
 			_, _ = w.Write([]byte("ok\n"))
 		}
 	})
-	var readyCheck ReadinessCheck
-	if len(readiness) > 0 {
-		readyCheck = readiness[0]
-	}
+	readyCheck := opts.readiness
 	readinessHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -93,6 +112,9 @@ func newHTTPHandler(
 
 	if gitHandler != nil {
 		mux.Handle("/git/", gitHandler)
+	}
+	if opts.oidcHandler != nil {
+		mux.Handle("/auth/oidc/", limiters.httpIPMiddleware()(opts.oidcHandler))
 	}
 
 	apiHandler := withMaxBody(api, rpclimits.MaxUnaryMessageBytes)

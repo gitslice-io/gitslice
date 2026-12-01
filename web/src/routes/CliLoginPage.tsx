@@ -34,7 +34,8 @@ export function CliLoginPage() {
   const code = params.get("code") ?? "";
   const callbackUrl = params.get("callback_url");
   const state = params.get("state") ?? "";
-  const isHumanSession = isLoaded && isSignedIn && authKind === "clerk";
+  const isHumanSession =
+    isLoaded && isSignedIn && (authKind === "clerk" || authKind === "oidc");
 
   const { mutate: completeCliLogin } = useMutation({
     mutationFn: (requestedCode: string) =>

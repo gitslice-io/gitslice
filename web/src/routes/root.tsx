@@ -22,6 +22,12 @@ import { clerkScriptPreload } from "../auth/clerkScript";
 import { RpcError } from "../api/rpcError";
 import type { AgentSessionPublic } from "../lib/agentSession";
 import { CLERK_UI_ATTRIBUTE, clerkUiInDocument, clerkUiWanted } from "../lib/clerkUi";
+import type { OidcSessionPublic } from "../lib/oidcSession";
+import {
+  getPublicRuntimeConfig,
+  serializeRuntimeConfigScript,
+  type PublicRuntimeConfig
+} from "../lib/runtimeConfig";
 import { SITE_DESCRIPTION } from "../lib/socialMeta";
 import { THEME_BOOTSTRAP_SCRIPT } from "../theme";
 
@@ -83,41 +89,58 @@ export const rootRoute = createRootRouteWithContext<RouterContext>()({
   // decides from the address and the cookies; the browser keeps to what the
   // document was served with.
   loader: async ({ location }) => {
+    const runtimeConfig = getPublicRuntimeConfig();
     if (import.meta.env.SSR) {
       const { getRequestHeader } = await import("@tanstack/react-start/server");
-      const { getServerAgentSession } = await import("../api/serverApi");
+      const { getServerAgentSession, getServerOidcSession } = await import("../api/serverApi");
       const cookieHeader = getRequestHeader("cookie") ?? "";
       return {
-        clerkUi: clerkUiWanted(location.pathname, cookieHeader),
+        runtimeConfig,
+        clerkUi:
+          runtimeConfig.authProvider === "clerk"
+            ? clerkUiWanted(location.pathname, cookieHeader)
+            : false,
+        oidcSession: await getServerOidcSession(),
         agentSession: await getServerAgentSession()
       };
     }
-    return { clerkUi: clerkUiInDocument(), agentSession: undefined as AgentSessionPublic | null | undefined };
+    return {
+      runtimeConfig,
+      clerkUi: runtimeConfig.authProvider === "clerk" ? clerkUiInDocument() : false,
+      oidcSession: undefined as OidcSessionPublic | null | undefined,
+      agentSession: undefined as AgentSessionPublic | null | undefined
+    };
   },
-  head: () => ({
-    meta: [
-      { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1.0" },
-      { name: "theme-color", content: "#f8fafc" },
-      { title: "Gitslice" },
-      // Defaults for link previews; a slice page sets its own (lib/socialMeta).
-      { name: "description", content: SITE_DESCRIPTION },
-      { property: "og:site_name", content: "Gitslice" },
-      { property: "og:title", content: "Gitslice" },
-      { property: "og:description", content: SITE_DESCRIPTION },
-      { name: "twitter:card", content: "summary" }
-    ],
-    links: [
-      { rel: "stylesheet", href: appCss },
-      // Start fetching Clerk's script with the page (auth/clerkScript).
-      ...[clerkScriptPreload(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY)].filter((link) => link !== undefined),
-      { rel: "icon", type: "image/png", sizes: "64x64", href: "/favicon.png" },
-      { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon.png" },
-      { rel: "manifest", href: "/site.webmanifest" },
-      // Plain-text guide for agents: install gs and sign up without a browser.
-      { rel: "alternate", type: "text/plain", title: "llms.txt", href: "/llms.txt" }
-    ]
-  }),
+  head: () => {
+    const runtime = getPublicRuntimeConfig();
+    const clerkPreload =
+      runtime.authProvider === "clerk"
+        ? [clerkScriptPreload(runtime.clerkPublishableKey)].filter((link) => link !== undefined)
+        : [];
+    return {
+      meta: [
+        { charSet: "utf-8" },
+        { name: "viewport", content: "width=device-width, initial-scale=1.0" },
+        { name: "theme-color", content: "#f8fafc" },
+        { title: "Gitslice" },
+        // Defaults for link previews; a slice page sets its own (lib/socialMeta).
+        { name: "description", content: SITE_DESCRIPTION },
+        { property: "og:site_name", content: "Gitslice" },
+        { property: "og:title", content: "Gitslice" },
+        { property: "og:description", content: SITE_DESCRIPTION },
+        { name: "twitter:card", content: "summary" }
+      ],
+      links: [
+        { rel: "stylesheet", href: appCss },
+        ...clerkPreload,
+        { rel: "icon", type: "image/png", sizes: "64x64", href: "/favicon.png" },
+        { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon.png" },
+        { rel: "manifest", href: "/site.webmanifest" },
+        // Plain-text guide for agents: install gs and sign up without a browser.
+        { rel: "alternate", type: "text/plain", title: "llms.txt", href: "/llms.txt" }
+      ]
+    };
+  },
   shellComponent: RootDocument,
   component: () => <Outlet />
 });
@@ -128,21 +151,36 @@ function RootDocument({ children }: { children: ReactNode }) {
     .context as RouterContext;
   const rootData = useRouterState({
     select: (state) => state.matches.find((match) => match.routeId === rootRoute.id)?.loaderData
-  }) as { clerkUi?: boolean; agentSession?: AgentSessionPublic | null } | undefined;
-  // Unknown (an error before the loader ran) means load it.
-  const clerkUi = rootData?.clerkUi ?? clerkUiInDocument();
+  }) as
+    | {
+        runtimeConfig?: PublicRuntimeConfig;
+        clerkUi?: boolean;
+        oidcSession?: OidcSessionPublic | null;
+        agentSession?: AgentSessionPublic | null;
+      }
+    | undefined;
+  const runtimeConfig = rootData?.runtimeConfig ?? getPublicRuntimeConfig();
+  // Unknown (an error before the loader ran) means load it when Clerk is active.
+  const clerkUi =
+    runtimeConfig.authProvider === "clerk" ? (rootData?.clerkUi ?? clerkUiInDocument()) : false;
 
   return (
     <html lang="en" suppressHydrationWarning {...{ [CLERK_UI_ATTRIBUTE]: clerkUi ? "1" : "0" }}>
       <head>
         <HeadContent />
+        <script
+          dangerouslySetInnerHTML={{ __html: serializeRuntimeConfigScript(runtimeConfig) }}
+        />
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP_SCRIPT }} />
       </head>
       <body>
         <PostHogProvider />
         <ClerkAuthProvider ui={clerkUi}>
           <QueryClientProvider client={queryClient}>
-            <AppAuthProvider initialAgentSession={rootData?.agentSession ?? null}>
+            <AppAuthProvider
+              initialAgentSession={rootData?.agentSession ?? null}
+              initialOidcSession={rootData?.oidcSession ?? null}
+            >
               <HydrationBoundary state={getDehydratedQueryState()}>
                 {children}
               </HydrationBoundary>

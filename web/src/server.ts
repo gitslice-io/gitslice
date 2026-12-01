@@ -1,10 +1,12 @@
 import handler, { createServerEntry } from "@tanstack/react-start/server-entry";
 
 import { handleIngestProxy } from "./analytics/ingestProxy";
+import { getInternalApiBaseUrl } from "./lib/runtimeConfig";
 import { handleAgentAuthRequest } from "./server/agentAuthHandler";
 import { gitProxyTarget } from "./server/gitProxy";
 import { llmsAliasResponse } from "./server/llmsAlias";
 import { handleMCPProxyRequest } from "./server/mcpProxy";
+import { handleOidcProxyRequest } from "./server/oidcProxy";
 import { apiSliceLookup, goImportResponse, sliceGoImportResponse } from "./server/goImport";
 import { servePage, type PageCacheStore } from "./server/pageCache";
 import { releaseResponse, type ReleaseBucket } from "./server/releases";
@@ -14,6 +16,16 @@ import { handleStatusRequest } from "./server/statusHandler";
 
 export default createServerEntry({
   async fetch(request) {
+    const reqUrl = new URL(request.url);
+    if (reqUrl.pathname === "/healthz" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(request.method === "GET" ? "ok\n" : null, {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }
+      });
+    }
+
+    const apiBaseUrl = getInternalApiBaseUrl();
+
     // Proxy first-party PostHog ingestion (`/ingest/*`) before the app handler.
     const ingestResponse = await handleIngestProxy(request);
     if (ingestResponse) {
@@ -21,19 +33,19 @@ export default createServerEntry({
     }
 
     // Hosted Streamable HTTP MCP endpoint (`/mcp`).
-    const mcpResponse = await handleMCPProxyRequest(
-      request,
-      import.meta.env.VITE_API_BASE_URL ?? ""
-    );
+    const mcpResponse = await handleMCPProxyRequest(request, apiBaseUrl);
     if (mcpResponse) {
       return mcpResponse;
     }
 
+    // Same-origin OIDC auth endpoints (`/auth/oidc/*`) proxied to gitslice-server.
+    const oidcResponse = await handleOidcProxyRequest(request, apiBaseUrl);
+    if (oidcResponse) {
+      return oidcResponse;
+    }
+
     // Same-origin agent web session endpoints (`/auth/agent/login`, `/token`, `/logout`).
-    const agentAuthResponse = await handleAgentAuthRequest(
-      request,
-      import.meta.env.VITE_API_BASE_URL ?? ""
-    );
+    const agentAuthResponse = await handleAgentAuthRequest(request, apiBaseUrl);
     if (agentAuthResponse) {
       return agentAuthResponse;
     }
@@ -49,10 +61,7 @@ export default createServerEntry({
     }
 
     // Same-origin live health probe (`/api/status`) for the Status page.
-    const statusResponse = await handleStatusRequest(
-      request,
-      import.meta.env.VITE_API_BASE_URL ?? ""
-    );
+    const statusResponse = await handleStatusRequest(request, apiBaseUrl);
     if (statusResponse) {
       return statusResponse;
     }
@@ -61,7 +70,7 @@ export default createServerEntry({
     // download URLs. Both are answered here, never by the app.
     const goImport =
       goImportResponse(request) ??
-      (await sliceGoImportResponse(request, apiSliceLookup(import.meta.env.VITE_API_BASE_URL ?? "")));
+      (await sliceGoImportResponse(request, apiSliceLookup(apiBaseUrl)));
     if (goImport) {
       return goImport;
     }
@@ -74,7 +83,7 @@ export default createServerEntry({
 
     // Link-preview images and account pictures, drawn by the API and cached
     // at the edge.
-    const socialImage = await socialImageResponse(request, import.meta.env.VITE_API_BASE_URL ?? "");
+    const socialImage = await socialImageResponse(request, apiBaseUrl);
     if (socialImage) {
       return socialImage;
     }

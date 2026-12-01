@@ -18,17 +18,27 @@ import {
   type AgentAuthResponseBody,
   type AgentSessionPublic
 } from "../lib/agentSession";
+import {
+  OIDC_AUTH_HEADER,
+  isOidcSessionExpired,
+  type OidcSessionPublic,
+  type OidcTokenResponseBody
+} from "../lib/oidcSession";
+import { getPublicRuntimeConfig, type WebAuthProvider } from "../lib/runtimeConfig";
 
-export type AuthKind = "clerk" | "agent" | null;
+export type AuthKind = "clerk" | "oidc" | "agent" | null;
 
 export interface AppAuthState {
   agentAccount: string | null;
   agentExpiresAt: string | null;
   agentKeyId: string | null;
   authKind: AuthKind;
+  authProvider?: WebAuthProvider;
   getToken: () => Promise<string | null>;
   isLoaded: boolean;
   isSignedIn: boolean;
+  oidcEmail?: string | null;
+  oidcName?: string | null;
   signInWithAgentKey: (apiKey: string) => Promise<AgentSessionPublic>;
   signOut: () => Promise<void>;
   userId: string | null;
@@ -39,6 +49,19 @@ export const AppAuthContext = createContext<AppAuthState | null>(null);
 interface AppAuthProviderProps {
   children: ReactNode;
   initialAgentSession?: AgentSessionPublic | null;
+  initialOidcSession?: OidcSessionPublic | null;
+}
+
+interface HumanAdapter {
+  authKind: "clerk" | "oidc" | null;
+  authProvider: WebAuthProvider;
+  getToken: () => Promise<string | null>;
+  isLoaded: boolean;
+  isSignedIn: boolean;
+  oidcEmail: string | null;
+  oidcName: string | null;
+  signOut: () => Promise<void>;
+  userId: string | null;
 }
 
 async function parseErrorMessage(response: Response, fallback: string): Promise<string> {
@@ -53,17 +76,163 @@ async function parseErrorMessage(response: Response, fallback: string): Promise<
   return fallback;
 }
 
-export function AppAuthProvider({
-  children,
-  initialAgentSession = null
-}: AppAuthProviderProps) {
+export function AppAuthProvider(props: AppAuthProviderProps) {
+  const provider = getPublicRuntimeConfig().authProvider;
+  if (provider === "oidc") {
+    return <OidcAppAuthProvider {...props} />;
+  }
+  return <ClerkAppAuthProvider {...props} />;
+}
+
+function ClerkAppAuthProvider({ children, initialAgentSession = null }: AppAuthProviderProps) {
   const clerk = useClerkAuth();
+  const signedIn = Boolean(clerk.isLoaded && clerk.isSignedIn);
+  const human = useMemo<HumanAdapter>(
+    () => ({
+      authKind: signedIn ? "clerk" : null,
+      authProvider: "clerk",
+      isLoaded: Boolean(clerk.isLoaded),
+      isSignedIn: signedIn,
+      userId: signedIn ? (clerk.userId ?? null) : null,
+      oidcEmail: null,
+      oidcName: null,
+      getToken: async () => (signedIn ? ((await clerk.getToken()) ?? null) : null),
+      signOut: async () => {
+        if (signedIn && typeof clerk.signOut === "function") {
+          await clerk.signOut();
+        }
+      }
+    }),
+    [clerk, signedIn]
+  );
+
+  return (
+    <UnifiedAuthProvider human={human} initialAgentSession={initialAgentSession}>
+      {children}
+    </UnifiedAuthProvider>
+  );
+}
+
+function OidcAppAuthProvider({
+  children,
+  initialAgentSession = null,
+  initialOidcSession = null
+}: AppAuthProviderProps) {
+  const [oidcSession, setOidcSession] = useState<OidcSessionPublic | null>(() =>
+    initialOidcSession && !isOidcSessionExpired(initialOidcSession.expiresAt)
+      ? initialOidcSession
+      : null
+  );
+  const [isLoaded, setIsLoaded] = useState<boolean>(
+    () => typeof window === "undefined" || initialOidcSession !== null
+  );
+  const tokenRef = useRef<string | null>(null);
+  const pendingRef = useRef<Promise<string | null> | null>(null);
+
+  const fetchOidcToken = useCallback(async (): Promise<string | null> => {
+    if (tokenRef.current && oidcSession && !isOidcSessionExpired(oidcSession.expiresAt)) {
+      return tokenRef.current;
+    }
+    if (pendingRef.current) {
+      return pendingRef.current;
+    }
+    let req: Promise<string | null> | null = null;
+    req = (async () => {
+      try {
+        const response = await fetch("/auth/oidc/token", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            [OIDC_AUTH_HEADER]: "1"
+          }
+        });
+        if (!response.ok) {
+          if (response.status === 401) {
+            tokenRef.current = null;
+            setOidcSession(null);
+          }
+          return null;
+        }
+        const body = (await response.json()) as OidcTokenResponseBody;
+        tokenRef.current = body.token;
+        if (body.session) {
+          setOidcSession(body.session);
+        }
+        return body.token;
+      } catch {
+        return null;
+      } finally {
+        if (pendingRef.current === req) {
+          pendingRef.current = null;
+        }
+        setIsLoaded(true);
+      }
+    })();
+    pendingRef.current = req;
+    return req;
+  }, [oidcSession]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || isLoaded) {
+      return;
+    }
+    void fetchOidcToken();
+  }, [fetchOidcToken, isLoaded]);
+
+  const signOutOidc = useCallback(async (): Promise<void> => {
+    tokenRef.current = null;
+    pendingRef.current = null;
+    setOidcSession(null);
+    try {
+      await fetch("/auth/oidc/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          [OIDC_AUTH_HEADER]: "1"
+        }
+      });
+    } catch {
+      // Local state is already cleared.
+    }
+  }, []);
+
+  const signedIn = Boolean(oidcSession && !isOidcSessionExpired(oidcSession.expiresAt));
+  const human = useMemo<HumanAdapter>(
+    () => ({
+      authKind: signedIn ? "oidc" : null,
+      authProvider: "oidc",
+      isLoaded,
+      isSignedIn: signedIn,
+      userId: signedIn && oidcSession ? oidcSession.subjectId : null,
+      oidcEmail: signedIn && oidcSession ? (oidcSession.email ?? null) : null,
+      oidcName: signedIn && oidcSession ? (oidcSession.name ?? null) : null,
+      getToken: fetchOidcToken,
+      signOut: signOutOidc
+    }),
+    [fetchOidcToken, isLoaded, oidcSession, signOutOidc, signedIn]
+  );
+
+  return (
+    <UnifiedAuthProvider human={human} initialAgentSession={initialAgentSession}>
+      {children}
+    </UnifiedAuthProvider>
+  );
+}
+
+function UnifiedAuthProvider({
+  children,
+  human,
+  initialAgentSession
+}: {
+  children: ReactNode;
+  human: HumanAdapter;
+  initialAgentSession: AgentSessionPublic | null;
+}) {
   const queryClient = useQueryClient();
-  const [agentSession, setAgentSession] = useState<AgentSessionPublic | null>(
-    () =>
-      initialAgentSession && !isAgentSessionExpired(initialAgentSession.expiresAt)
-        ? initialAgentSession
-        : null
+  const [agentSession, setAgentSession] = useState<AgentSessionPublic | null>(() =>
+    initialAgentSession && !isAgentSessionExpired(initialAgentSession.expiresAt)
+      ? initialAgentSession
+      : null
   );
   // Kept strictly in memory for the lifetime of this tab; the HttpOnly
   // `gs_agent_session` cookie restores it across reloads via POST /auth/agent/token.
@@ -192,11 +361,11 @@ export function AppAuthProvider({
     }
   }, [queryClient]);
 
-  const clerkSignedIn = Boolean(clerk.isLoaded && clerk.isSignedIn);
-  const agentActive = !clerkSignedIn && Boolean(agentSession);
+  const humanSignedIn = Boolean(human.isLoaded && human.isSignedIn);
+  const agentActive = !humanSignedIn && Boolean(agentSession);
 
   useEffect(() => {
-    if (clerkSignedIn && agentSession) {
+    if (humanSignedIn && agentSession) {
       sessionGenRef.current += 1;
       tokenAbortRef.current?.abort();
       tokenAbortRef.current = null;
@@ -204,17 +373,21 @@ export function AppAuthProvider({
       pendingTokenFetchRef.current = null;
       setAgentSession(null);
     }
-  }, [clerkSignedIn, agentSession]);
+  }, [humanSignedIn, agentSession]);
 
-  const activeAuthKind: AuthKind = clerkSignedIn ? "clerk" : agentActive ? "agent" : null;
-  const activeUserId = clerkSignedIn
-    ? (clerk.userId ?? null)
+  const activeAuthKind: AuthKind = humanSignedIn
+    ? human.authKind
+    : agentActive
+      ? "agent"
+      : null;
+  const activeUserId = humanSignedIn
+    ? human.userId
     : agentActive && agentSession
       ? agentSession.subjectId
       : null;
 
   useEffect(() => {
-    if (!clerk.isLoaded && !agentActive) {
+    if (!human.isLoaded && !agentActive) {
       return;
     }
     const prev = prevIdentityRef.current;
@@ -238,22 +411,22 @@ export function AppAuthProvider({
         }
       }
     }
-  }, [activeAuthKind, activeUserId, agentActive, clerk.isLoaded, queryClient]);
+  }, [activeAuthKind, activeUserId, agentActive, human.isLoaded, queryClient]);
 
   const getToken = useCallback(async (): Promise<string | null> => {
-    if (clerkSignedIn) {
-      return (await clerk.getToken()) ?? null;
+    if (humanSignedIn) {
+      return human.getToken();
     }
     if (agentActive) {
       return fetchAgentToken();
     }
     return null;
-  }, [agentActive, clerk, clerkSignedIn, fetchAgentToken]);
+  }, [agentActive, fetchAgentToken, human, humanSignedIn]);
 
   const signOut = useCallback(async (): Promise<void> => {
-    if (clerkSignedIn) {
+    if (humanSignedIn) {
       await queryClient.cancelQueries();
-      await clerk.signOut();
+      await human.signOut();
       queryClient.clear();
       if (typeof window !== "undefined") {
         window.localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
@@ -263,15 +436,18 @@ export function AppAuthProvider({
     if (agentActive) {
       await signOutAgent();
     }
-  }, [agentActive, clerk, clerkSignedIn, queryClient, signOutAgent]);
+  }, [agentActive, human, humanSignedIn, queryClient, signOutAgent]);
 
   const value = useMemo<AppAuthState>(() => {
-    if (clerkSignedIn) {
+    if (humanSignedIn) {
       return {
         isLoaded: true,
         isSignedIn: true,
-        authKind: "clerk",
-        userId: clerk.userId ?? null,
+        authKind: human.authKind,
+        authProvider: human.authProvider,
+        userId: human.userId,
+        oidcEmail: human.oidcEmail,
+        oidcName: human.oidcName,
         agentAccount: null,
         agentExpiresAt: null,
         agentKeyId: null,
@@ -285,7 +461,10 @@ export function AppAuthProvider({
         isLoaded: true,
         isSignedIn: true,
         authKind: "agent",
+        authProvider: human.authProvider,
         userId: agentSession.subjectId,
+        oidcEmail: null,
+        oidcName: null,
         agentAccount: agentSession.account || null,
         agentExpiresAt: agentSession.expiresAt ?? null,
         agentKeyId: agentSession.keyId ?? null,
@@ -295,10 +474,13 @@ export function AppAuthProvider({
       };
     }
     return {
-      isLoaded: clerk.isLoaded,
+      isLoaded: human.isLoaded,
       isSignedIn: false,
       authKind: null,
+      authProvider: human.authProvider,
       userId: null,
+      oidcEmail: null,
+      oidcName: null,
       agentAccount: null,
       agentExpiresAt: null,
       agentKeyId: null,
@@ -306,12 +488,12 @@ export function AppAuthProvider({
       signInWithAgentKey,
       signOut
     };
-  }, [agentActive, agentSession, clerk.isLoaded, clerk.userId, clerkSignedIn, getToken, signInWithAgentKey, signOut]);
+  }, [agentActive, agentSession, getToken, human, humanSignedIn, signInWithAgentKey, signOut]);
 
   return <AppAuthContext.Provider value={value}>{children}</AppAuthContext.Provider>;
 }
 
-// useAppAuth returns the unified session state across both human Clerk sessions
+// useAppAuth returns the unified session state across human (Clerk or OIDC)
 // and agent API-key web sessions. When rendered outside AppAuthProvider (for
 // example in isolated component unit tests that only mock Clerk), it falls back
 // cleanly to Clerk's useAuth().
@@ -326,11 +508,15 @@ export function useAppAuth(): AppAuthState {
     isLoaded: Boolean(clerk.isLoaded),
     isSignedIn,
     authKind: isSignedIn ? "clerk" : null,
+    authProvider: "clerk",
     userId: clerk.userId ?? null,
+    oidcEmail: null,
+    oidcName: null,
     agentAccount: null,
     agentExpiresAt: null,
     agentKeyId: null,
-    getToken: async () => (isSignedIn && typeof clerk.getToken === "function" ? (await clerk.getToken()) ?? null : null),
+    getToken: async () =>
+      isSignedIn && typeof clerk.getToken === "function" ? ((await clerk.getToken()) ?? null) : null,
     signInWithAgentKey: async () => {
       throw new Error("AppAuthProvider is required to sign in as an agent.");
     },

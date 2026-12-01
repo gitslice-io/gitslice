@@ -1,9 +1,6 @@
 import type { TreeEntry } from "../api/types";
 import { entryDisplayName, normalizeRepositoryPath } from "./repoPaths";
-
-interface GitCloneEnv extends ImportMetaEnv {
-  readonly VITE_GITSLICE_GIT_HTTP_BASE_URL?: string;
-}
+import { getPublicRuntimeConfig } from "./runtimeConfig";
 
 export interface DirectoryLoadResult {
   data: TreeEntry[];
@@ -32,11 +29,7 @@ export function pathSearchValue(value: unknown) {
 }
 
 export function buildGitCloneHint(account?: string, slug?: string, origin?: string) {
-  const gitEnv = import.meta.env as GitCloneEnv;
-  const envBase = (gitEnv.VITE_GITSLICE_GIT_HTTP_BASE_URL ?? "").replace(
-    /\/+$/,
-    ""
-  );
+  const envBase = getPublicRuntimeConfig().gitHttpBaseUrl;
   const baseUrl = (origin ?? "").replace(/\/+$/, "") || envBase;
   const clonePath = `/git/${encodeURIComponent(
     account || "account"

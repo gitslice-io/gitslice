@@ -1,4 +1,5 @@
 export const AGENT_SESSION_COOKIE = "gs_agent_session";
+export const OIDC_SESSION_COOKIE = "gs_oidc_session";
 
 // hasClerkSessionCookie says whether a Cookie header carries any sign of a
 // signed-in Clerk session: a session token, or a client cookie that is not the
@@ -33,8 +34,26 @@ export function hasAgentSessionCookie(cookieHeader: string): boolean {
   return false;
 }
 
+// hasOidcSessionCookie says whether a Cookie header carries a Gitslice OIDC
+// web session cookie.
+export function hasOidcSessionCookie(cookieHeader: string): boolean {
+  for (const part of cookieHeader.split(";")) {
+    const separator = part.indexOf("=");
+    const name = (separator < 0 ? part : part.slice(0, separator)).trim();
+    const value = separator < 0 ? "" : part.slice(separator + 1).trim();
+    if (name === OIDC_SESSION_COOKIE && value !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+
 // hasSessionCookie says whether a Cookie header carries any sign of a signed-in
-// session (Clerk or agent web session).
+// session (Clerk, OIDC, or agent web session).
 export function hasSessionCookie(cookieHeader: string): boolean {
-  return hasClerkSessionCookie(cookieHeader) || hasAgentSessionCookie(cookieHeader);
+  return (
+    hasClerkSessionCookie(cookieHeader) ||
+    hasOidcSessionCookie(cookieHeader) ||
+    hasAgentSessionCookie(cookieHeader)
+  );
 }

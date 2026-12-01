@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/internal/auth/clerk"
+	"gitslice.io/gitslice/internal/auth/oidc"
 	"gitslice.io/gitslice/internal/auth/servicetoken"
 	"gitslice.io/gitslice/internal/objectstore/r2"
+	"gitslice.io/gitslice/internal/outbound"
 	"gitslice.io/gitslice/internal/secretbox"
 )
 
@@ -77,6 +79,17 @@ type NetworkConfig struct {
 	// OutboundAllowPrivateTargets lets outbound requests use http and private
 	// or loopback addresses. It is only for tests and local development.
 	OutboundAllowPrivateTargets bool
+	// OutboundAllowlist permits specific internal hosts ("git.corp.internal"),
+	// wildcards ("*.corp.internal"), IPs, or CIDRs ("10.20.0.0/16") for
+	// self-hosted Git mirrors and webhooks while still refusing cloud metadata
+	// and link-local addresses (GITSLICE_OUTBOUND_ALLOWLIST).
+	OutboundAllowlist []string
+	// OutboundAllowInsecureHTTP allows http:// for explicitly allowlisted
+	// internal targets (GITSLICE_OUTBOUND_ALLOW_INSECURE_HTTP=1).
+	OutboundAllowInsecureHTTP bool
+	// OutboundUseProxy honors HTTP_PROXY/HTTPS_PROXY/NO_PROXY for outbound
+	// requests (GITSLICE_OUTBOUND_USE_PROXY=1).
+	OutboundUseProxy bool
 }
 
 type StorageConfig struct {
@@ -97,6 +110,7 @@ type StorageConfig struct {
 type AuthConfig struct {
 	Provider     string
 	Clerk        clerk.Config
+	OIDC         oidc.Config
 	ServiceToken servicetoken.Config
 	// AgentSignupEnabled turns on the unauthenticated AuthService/RegisterAgent
 	// RPC; AgentSignupPerHour caps registrations per client IP.
@@ -183,13 +197,16 @@ func ConfigFromEnv() Config {
 			WebBaseURL:                  os.Getenv("GITSLICE_WEB_BASE_URL"),
 			SelfURL:                     os.Getenv("GITSLICE_SELF_URL"),
 			OutboundAllowPrivateTargets: outboundPrivateTargets(),
+			OutboundAllowlist:           outbound.ParseAllowlist(os.Getenv("GITSLICE_OUTBOUND_ALLOWLIST")),
+			OutboundAllowInsecureHTTP:   envEnabled(os.Getenv("GITSLICE_OUTBOUND_ALLOW_INSECURE_HTTP")),
+			OutboundUseProxy:            envEnabled(os.Getenv("GITSLICE_OUTBOUND_USE_PROXY")),
 		},
 		Storage: StorageConfig{
 			DatabaseURL:        os.Getenv("GITSLICE_DATABASE_URL"),
 			RunMigrations:      os.Getenv("GITSLICE_RUN_MIGRATIONS") != "0",
 			ObjectStoreType:    os.Getenv("OBJECT_STORE_TYPE"),
 			ObjectStoreRoot:    os.Getenv("GITSLICE_OBJECT_STORE_ROOT"),
-			RequireR2:          os.Getenv("GITSLICE_REQUIRE_R2") == "1",
+			RequireR2:          os.Getenv("GITSLICE_REQUIRE_R2") == "1" || os.Getenv("GITSLICE_REQUIRE_DURABLE_STORE") == "1",
 			ObjectCacheBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_OBJECT_CACHE_BYTES"), 256<<20),
 			ObjectStoreLatency: millisecondsDuration(os.Getenv("GITSLICE_OBJECT_STORE_LATENCY_MS")),
 			R2:                 r2.ConfigFromEnv(),
@@ -201,6 +218,7 @@ func ConfigFromEnv() Config {
 		Auth: AuthConfig{
 			Provider:           os.Getenv("AUTH_PROVIDER"),
 			Clerk:              clerk.ConfigFromEnv(),
+			OIDC:               oidc.ConfigFromEnv(),
 			ServiceToken:       servicetoken.ConfigFromEnv(),
 			AgentSignupEnabled: envEnabled(os.Getenv("GITSLICE_AGENT_SIGNUP_ENABLED")),
 			AgentSignupPerHour: intValueOrDefault(os.Getenv("GITSLICE_AGENT_SIGNUP_PER_HOUR"), 5),
@@ -324,7 +342,21 @@ func firstNonEmptyEnv(keys ...string) string {
 }
 
 func (c Config) usesR2() bool {
-	return c.Storage.ObjectStoreType == "r2"
+	switch strings.ToLower(strings.TrimSpace(c.Storage.ObjectStoreType)) {
+	case "r2", "s3":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c Config) outboundPolicy() outbound.Policy {
+	return outbound.Policy{
+		AllowPrivate:      c.Network.OutboundAllowPrivateTargets,
+		Allowlist:         c.Network.OutboundAllowlist,
+		AllowInsecureHTTP: c.Network.OutboundAllowInsecureHTTP,
+		UseProxy:          c.Network.OutboundUseProxy,
+	}
 }
 
 func (c Config) Validate() error {
@@ -334,13 +366,16 @@ func (c Config) Validate() error {
 	if c.Storage.DatabaseURL == "" {
 		return fmt.Errorf("GITSLICE_DATABASE_URL is required")
 	}
-	// In production the object store must be durable R2. GITSLICE_REQUIRE_R2=1
-	// makes a non-R2 store a hard startup failure so a config slip can't silently
-	// route writes to the ephemeral filesystem store: those Puts "succeed" and
-	// then vanish on the next cold start, leaving Postgres refs pointing at tree
-	// objects that no longer exist (an "object not found" on read).
+	switch strings.ToLower(strings.TrimSpace(c.Storage.ObjectStoreType)) {
+	case "", "filesystem", "r2", "s3":
+	default:
+		return fmt.Errorf("OBJECT_STORE_TYPE %q must be \"s3\", \"r2\", or \"filesystem\"", c.Storage.ObjectStoreType)
+	}
+	// In production the object store must be durable S3/R2. GITSLICE_REQUIRE_DURABLE_STORE=1
+	// (or GITSLICE_REQUIRE_R2=1) makes a non-durable store a hard startup failure so a config
+	// slip can't silently route writes to the ephemeral filesystem store.
 	if c.Storage.RequireR2 && !c.usesR2() {
-		return fmt.Errorf("GITSLICE_REQUIRE_R2 is set but OBJECT_STORE_TYPE is %q, not \"r2\": refusing to start with a non-durable object store", c.Storage.ObjectStoreType)
+		return fmt.Errorf("GITSLICE_REQUIRE_R2 / GITSLICE_REQUIRE_DURABLE_STORE is set but OBJECT_STORE_TYPE is %q, not \"s3\" or \"r2\": refusing to start with a non-durable object store", c.Storage.ObjectStoreType)
 	}
 	if c.Integrations.RequireMetricsToken && strings.TrimSpace(c.Integrations.MetricsToken) == "" {
 		return fmt.Errorf("GITSLICE_REQUIRE_METRICS_TOKEN is set but GITSLICE_METRICS_TOKEN is empty")
@@ -357,6 +392,18 @@ func (c Config) Validate() error {
 	}
 	if _, err := parseTrustedProxies(c.RateLimit.TrustedProxyCIDRs); err != nil {
 		return err
+	}
+	if err := outbound.ValidatePolicy(c.outboundPolicy()); err != nil {
+		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Auth.Provider)) {
+	case "", "dev", "clerk":
+	case "oidc":
+		if err := c.Auth.OIDC.Validate(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("AUTH_PROVIDER %q must be \"clerk\", \"oidc\", or \"dev\"", c.Auth.Provider)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.RateLimit.Backend)) {
 	case "", "memory", "postgres":

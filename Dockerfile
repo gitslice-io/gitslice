@@ -33,7 +33,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 65532 nonroot \
- && useradd --uid 65532 --gid 65532 --home-dir /home/nonroot --create-home --shell /usr/sbin/nologin nonroot
+ && useradd --uid 65532 --gid 65532 --home-dir /home/nonroot --create-home --shell /usr/sbin/nologin nonroot \
+ && mkdir -p /var/cache/gitslice/git \
+ && chown -R 65532:65532 /var/cache/gitslice
 COPY --from=build /out/gitslice-server /usr/local/bin/gitslice-server
 
 USER 65532:65532

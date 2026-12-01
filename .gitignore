@@ -9,7 +9,7 @@ node_modules/
 # build artifacts and local deploy helpers
 /bin/
 /mirror
-/deploy/
+/deploy/docker-compose/.env
 /.tmp/
 
 # Local agent session transcripts (never commit)

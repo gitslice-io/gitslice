@@ -75,6 +75,8 @@ type Options struct {
 	TokenKey []byte
 	// AllowPrivateTargets lets http actions reach private addresses (tests).
 	AllowPrivateTargets bool
+	// OutboundPolicy configures explicit outbound host/CIDR allowlists and proxy/HTTP policy.
+	OutboundPolicy outbound.Policy
 	// Client sends http actions; DispatchClient posts runs (tests).
 	Client         *http.Client
 	DispatchClient *http.Client
@@ -162,9 +164,12 @@ func NewEngine(stores Stores, opts Options) *Engine {
 		key = make([]byte, 32)
 		_, _ = rand.Read(key)
 	}
+	if opts.AllowPrivateTargets {
+		opts.OutboundPolicy.AllowPrivate = true
+	}
 	client := opts.Client
 	if client == nil {
-		client = outbound.NewClient(opts.AllowPrivateTargets)
+		client = opts.OutboundPolicy.NewClient()
 	}
 	dispatch := opts.DispatchClient
 	if dispatch == nil {

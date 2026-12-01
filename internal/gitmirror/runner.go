@@ -127,6 +127,9 @@ type Runner struct {
 	// AllowPrivateTargets permits http URLs, local paths and non-public
 	// addresses (tests and local servers).
 	AllowPrivateTargets bool
+	// OutboundPolicy optionally specifies an explicit host/CIDR allowlist and
+	// TLS/proxy settings for self-hosted internal Git mirrors.
+	OutboundPolicy outbound.Policy
 	// Nudge asks the dispatcher to drain soon.
 	Nudge func()
 	// Now replaces the clock (tests).
@@ -703,8 +706,17 @@ func (r *Runner) ReleaseLeaseByRef(ctx context.Context, account, sliceSlug strin
 	_ = r.Mirrors.ReleaseGitMirrorLease(ctx, slice.GetId())
 }
 
+func (r *Runner) outboundPolicy() outbound.Policy {
+	p := r.OutboundPolicy
+	if r.AllowPrivateTargets {
+		p.AllowPrivate = true
+	}
+	return p
+}
+
 func (r *Runner) buildTarget(ctx context.Context, slice *corev1.Slice, mirror *storage.GitMirror) (Target, error) {
-	target := Target{URL: mirror.URL, Branch: mirror.Branch, Username: mirror.Username, AllowLocal: r.AllowPrivateTargets}
+	policy := r.outboundPolicy()
+	target := Target{URL: mirror.URL, Branch: mirror.Branch, Username: mirror.Username, AllowLocal: policy.AllowPrivate}
 	if mirror.TokenSecret != "" {
 		token, err := r.SecretAt(ctx, slice, mirror.TokenSecret)
 		if err != nil {
@@ -713,10 +725,10 @@ func (r *Runner) buildTarget(ctx context.Context, slice *corev1.Slice, mirror *s
 		target.Token = token
 	}
 	if u, err := url.Parse(mirror.URL); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
-		if !r.AllowPrivateTargets && u.Scheme != "https" {
+		if u.Scheme != "https" && !policy.AllowPrivate && !(policy.AllowInsecureHTTP && policy.HostAllowed(u.Hostname())) {
 			return Target{}, fmt.Errorf("the mirror URL must start with https://")
 		}
-		ip, err := outbound.ResolvePublic(ctx, u.Hostname(), r.AllowPrivateTargets)
+		ip, err := policy.Resolve(ctx, u.Hostname())
 		if err != nil {
 			return Target{}, fmt.Errorf("mirror host %s: %w", u.Hostname(), err)
 		}
@@ -729,7 +741,7 @@ func (r *Runner) buildTarget(ctx context.Context, slice *corev1.Slice, mirror *s
 			addr = "[" + addr + "]"
 		}
 		target.Resolve = u.Hostname() + ":" + port + ":" + addr
-	} else if !r.AllowPrivateTargets {
+	} else if !policy.AllowPrivate {
 		return Target{}, fmt.Errorf("the mirror URL must start with https://")
 	}
 	return target, nil
@@ -767,11 +779,12 @@ func (r *Runner) SecretAt(ctx context.Context, slice *corev1.Slice, name string)
 // ValidateURL checks a mirror URL as outbound URLs are checked; with private
 // targets allowed, an absolute local path is accepted too.
 func (r *Runner) ValidateURL(raw string) (string, error) {
+	policy := r.outboundPolicy()
 	raw = strings.TrimSpace(raw)
-	if r.AllowPrivateTargets && filepath.IsAbs(raw) {
+	if policy.AllowPrivate && filepath.IsAbs(raw) {
 		return raw, nil
 	}
-	return outbound.ValidateURL(raw, r.AllowPrivateTargets)
+	return policy.ValidateURL(raw)
 }
 
 // ValidateBranch normalizes and validates a mirror Git branch name.

@@ -134,6 +134,7 @@ type OwnedAgent struct {
 // SetVerifiedEmails sources.
 const (
 	ProviderClerk   = "clerk"
+	ProviderOIDC    = "oidc"
 	ProviderService = "service"
 )
 

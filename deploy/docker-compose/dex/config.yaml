@@ -1,0 +1,34 @@
+# Local Dex OIDC provider for self-hosted Gitslice PoC.
+# Pre-seeded static logins (password for both: "password"):
+#   - admin@example.com / password
+#   - dev@example.com   / password
+issuer: http://localhost:8080/dex
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+enablePasswordDB: true
+
+staticClients:
+  - id: gitslice-web
+    redirectURIs:
+      - http://localhost:8080/auth/oidc/callback
+    name: Gitslice Self-Hosted
+    secret: gitslice-local-oidc-secret
+
+staticPasswords:
+  # bcrypt hash of "password"
+  - email: admin@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: admin
+    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"
+  - email: dev@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: dev
+    userID: "19b9795c-ec99-5c84-a1ba-4de2772a6577"

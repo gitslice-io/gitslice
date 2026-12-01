@@ -98,6 +98,38 @@ func (s *AuthStore) PollCliLogin(ctx context.Context, code string) (string, stri
 	return "expired", "", "", nil
 }
 
+func (s *AuthStore) CreateSession(_ context.Context, subjectID string, ttl time.Duration) (string, time.Time, error) {
+	subjectID = strings.TrimSpace(subjectID)
+	if subjectID == "" {
+		return "", time.Time{}, storage.ErrInvalid
+	}
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	token, err := objectid.RandomID("websess")
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	if _, ok := s.b.subjects[subjectID]; !ok {
+		return "", time.Time{}, storage.ErrNotFound
+	}
+	s.b.sessions[token] = subjectID
+	return token, time.Now().UTC().Add(ttl), nil
+}
+
+func (s *AuthStore) RevokeSession(_ context.Context, token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	delete(s.b.sessions, token)
+	return nil
+}
+
 func (s *AuthStore) EnsureExternalSubject(ctx context.Context, provider, externalID, email string) (string, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

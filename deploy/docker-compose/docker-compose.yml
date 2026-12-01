@@ -1,0 +1,202 @@
+# Self-hosted Gitslice PoC stack (zero external SaaS dependencies).
+# Services:
+#   - postgres:        PostgreSQL 16 (metadata, sessions, cluster bus, rate limits)
+#   - s3:              VersityGW S3-compatible object storage (blob/tree store)
+#   - dex:             Local OIDC identity provider (admin@example.com / password)
+#   - migrate:         One-shot schema migration job (gitslice-server -migrate-only)
+#   - gitslice-server: Multi-replica-ready core gRPC + Connect + Git HTTP + OIDC server
+#   - gitslice-web:    Containerized TanStack Start / Nitro Node SSR frontend
+#   - caddy:           Single-host reverse proxy (Web + API + Git HTTP + Dex on :8080)
+#
+# Quick start:
+#   cd deploy/docker-compose
+#   cp .env.example .env
+#   docker compose up -d --build
+#   open http://localhost:8080
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gitslice}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gitslice}
+      POSTGRES_DB: ${POSTGRES_DB:-gitslice}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gitslice} -d ${POSTGRES_DB:-gitslice}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  s3:
+    image: versity/versitygw:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        mkdir -p "/data/${S3_BUCKET:-gitslice}"
+        exec versitygw --port :9000 posix --nometa /data
+    environment:
+      ROOT_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-gitslice}
+      ROOT_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-gitslice-s3-secret}
+      VGW_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-gitslice}
+    volumes:
+      - s3data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- --server-response http://127.0.0.1:9000/ 2>&1 | grep -q 'HTTP/'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  dex:
+    image: ghcr.io/dexidp/dex:v2.41.1
+    restart: unless-stopped
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./dex/config.yaml:/etc/dex/config.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5556/dex/.well-known/openid-configuration >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    command: ["-migrate-only"]
+    environment:
+      GITSLICE_DATABASE_URL: postgres://${POSTGRES_USER:-gitslice}:${POSTGRES_PASSWORD:-gitslice}@postgres:5432/${POSTGRES_DB:-gitslice}?sslmode=disable
+      OBJECT_STORE_TYPE: s3
+      GITSLICE_REQUIRE_DURABLE_STORE: "1"
+      S3_ENDPOINT: http://s3:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-gitslice}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-gitslice}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-gitslice-s3-secret}
+      S3_USE_PATH_STYLE: "true"
+      GITSLICE_SECRETS_KEY: ${GITSLICE_SECRETS_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+      GITSLICE_REQUIRE_SECRETS_KEY: "1"
+
+  gitslice-server:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      dex:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${GITSLICE_GRPC_PORT:-50051}:50051"
+    environment:
+      # Combined h2c (gRPC + Connect + Git HTTP + OIDC + /healthz + /readyz) on :50051
+      # plus HTTP/1.1 gateway on :8080 for internal proxy/SSR calls.
+      GITSLICE_GRPC_ADDR: 0.0.0.0:50051
+      GITSLICE_HTTP_ADDR: 0.0.0.0:8080
+      GITSLICE_RUN_MIGRATIONS: "0"
+      GITSLICE_DATABASE_URL: postgres://${POSTGRES_USER:-gitslice}:${POSTGRES_PASSWORD:-gitslice}@postgres:5432/${POSTGRES_DB:-gitslice}?sslmode=disable
+      # S3-compatible durable object storage (VersityGW in PoC; AWS S3 + IRSA in production).
+      OBJECT_STORE_TYPE: s3
+      GITSLICE_REQUIRE_DURABLE_STORE: "1"
+      S3_ENDPOINT: http://s3:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-gitslice}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-gitslice}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-gitslice-s3-secret}
+      S3_USE_PATH_STYLE: "true"
+      # Bounded Git projection cache.
+      GITSLICE_GIT_CACHE_ROOT: /var/cache/gitslice/git
+      GITSLICE_GIT_CACHE_MAX_BYTES: ${GITSLICE_GIT_CACHE_MAX_BYTES:-2147483648}
+      # Secrets encryption at rest.
+      GITSLICE_SECRETS_KEY: ${GITSLICE_SECRETS_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+      GITSLICE_REQUIRE_SECRETS_KEY: "1"
+      # Generic OIDC auth (server-owned flow; browser reaches Dex via Caddy at /dex,
+      # server calls Dex over the Docker network via OIDC_DISCOVERY_URL).
+      AUTH_PROVIDER: oidc
+      OIDC_ISSUER_URL: http://localhost:${GITSLICE_PORT:-8080}/dex
+      OIDC_DISCOVERY_URL: http://dex:5556/dex
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-gitslice-web}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-gitslice-local-oidc-secret}
+      OIDC_COOKIE_SECRET: ${OIDC_COOKIE_SECRET:-gitslice-local-cookie-signing-key}
+      OIDC_ALLOW_INSECURE_ISSUER: "1"
+      OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
+      OIDC_REQUIRED_GROUP: ${OIDC_REQUIRED_GROUP:-}
+      # Optional service-token JWT public key for automated CI / smoke tests.
+      GITSLICE_SERVICE_JWT_PUBLIC_KEY: ${GITSLICE_SERVICE_JWT_PUBLIC_KEY:-}
+      GITSLICE_SERVICE_JWT_ISSUER: ${GITSLICE_SERVICE_JWT_ISSUER:-}
+      GITSLICE_SERVICE_JWT_AUDIENCE: ${GITSLICE_SERVICE_JWT_AUDIENCE:-}
+      # Always-on High Availability defaults.
+      GITSLICE_IDLE_SLEEP: "0"
+      GITSLICE_CLUSTER_BUS: postgres
+      GITSLICE_RATELIMIT_BACKEND: postgres
+      GITSLICE_RATELIMIT_DISABLED: ${GITSLICE_RATELIMIT_DISABLED:-0}
+      GITSLICE_READYZ_CHECK_DB: "1"
+      GITSLICE_SHUTDOWN_DRAIN_DELAY: 2s
+      # Public URLs & CORS.
+      GITSLICE_WEB_BASE_URL: http://localhost:${GITSLICE_PORT:-8080}
+      GITSLICE_HTTP_ALLOWED_ORIGIN: http://localhost:${GITSLICE_PORT:-8080}
+      # Internal outbound allowlist for self-hosted Git mirrors / webhooks.
+      GITSLICE_OUTBOUND_ALLOWLIST: ${GITSLICE_OUTBOUND_ALLOWLIST:-}
+      GITSLICE_OUTBOUND_ALLOW_INSECURE_HTTP: ${GITSLICE_OUTBOUND_ALLOW_INSECURE_HTTP:-0}
+      GITSLICE_METRICS_TOKEN: ${GITSLICE_METRICS_TOKEN:-local-metrics-token}
+    volumes:
+      - gitcache:/var/cache/gitslice/git
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /readyz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  gitslice-web:
+    build:
+      context: ../../web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      gitslice-server:
+        condition: service_healthy
+    environment:
+      PUBLIC_API_BASE_URL: http://localhost:${GITSLICE_PORT:-8080}
+      INTERNAL_API_BASE_URL: http://gitslice-server:8080
+      PUBLIC_GITSLICE_GIT_HTTP_BASE_URL: http://localhost:${GITSLICE_PORT:-8080}
+      PUBLIC_AUTH_PROVIDER: oidc
+      PUBLIC_SELF_HOSTED: "1"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/healthz >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      gitslice-server:
+        condition: service_healthy
+      gitslice-web:
+        condition: service_healthy
+      dex:
+        condition: service_healthy
+    ports:
+      - "${GITSLICE_PORT:-8080}:8080"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+
+volumes:
+  pgdata:
+  s3data:
+  gitcache:

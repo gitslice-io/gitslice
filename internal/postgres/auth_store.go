@@ -111,6 +111,47 @@ func (s *AuthStore) AuthenticateToken(ctx context.Context, token string) (*authc
 	return &principal, nil
 }
 
+const webSessionTokenPrefix = "websess"
+
+// CreateSession mints a new revocable session token for subjectID stored in
+// the sessions table.
+func (s *AuthStore) CreateSession(ctx context.Context, subjectID string, ttl time.Duration) (string, time.Time, error) {
+	subjectID = strings.TrimSpace(subjectID)
+	if subjectID == "" {
+		return "", time.Time{}, ErrInvalid
+	}
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	token, sessionID, hashedToken, expiresAt, err := newSessionWithTTL(subjectID, webSessionTokenPrefix, ttl)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		insert into sessions(id, subject_id, token_hash, expires_at)
+		values ($1, $2, $3, $4)
+	`, sessionID, subjectID, hashedToken, expiresAt); err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expiresAt, nil
+}
+
+// RevokeSession marks the session matching token as revoked. Missing or
+// already-revoked tokens are ignored idempotently.
+func (s *AuthStore) RevokeSession(ctx context.Context, token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		update sessions
+		set revoked_at = now()
+		where token_hash = $1
+		  and revoked_at is null
+	`, tokenHash(token))
+	return err
+}
+
 func (s *AuthStore) SubjectForToken(ctx context.Context, token string) (*Subject, error) {
 	principal, err := s.AuthenticateToken(ctx, token)
 	if err != nil {

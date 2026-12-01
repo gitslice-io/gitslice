@@ -5,12 +5,14 @@ import { useEffect, useState } from "react";
 import { useAppAuth } from "../auth/AppAuthProvider";
 import { cn } from "../lib/cn";
 import { clerkUiInDocument, reloadForClerkUi } from "../lib/clerkUi";
+import { getPublicRuntimeConfig } from "../lib/runtimeConfig";
 import { useHomeTarget } from "../state/homeTarget";
 import { useSelection } from "../state/selection";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { AgentAccountMenu } from "./AgentAccountMenu";
 import { ClaimsNotice } from "./ClaimsNotice";
 import { InvitationsNotice } from "./InvitationsNotice";
+import { OidcAccountMenu } from "./OidcAccountMenu";
 import { BrandMark } from "./BrandMark";
 import { ThemeToggle } from "./ThemeToggle";
 
@@ -66,13 +68,14 @@ function NavIcon({ section }: { section: NavSection }) {
 export function TopBar() {
   const { account } = useSelection();
   const home = useHomeTarget();
-  const { authKind, isLoaded, isSignedIn } = useAppAuth();
+  const { authKind, authProvider, isLoaded, isSignedIn } = useAppAuth();
+  const { selfHosted } = getPublicRuntimeConfig();
   // A document served to a visitor with no Clerk session has no Clerk UI
   // (lib/clerkUi). If a Clerk session then appears in it (signed in from
   // another tab), the account button cannot draw: load the page again, signed
-  // in. Agent sessions use AgentAccountMenu and never need Clerk's UI script.
+  // in. OIDC and agent sessions never need Clerk's UI script.
   const [hasClerkUi] = useState(clerkUiInDocument);
-  const needsClerkUi = authKind === "clerk" && !hasClerkUi;
+  const needsClerkUi = authProvider === "clerk" && authKind === "clerk" && !hasClerkUi;
   useEffect(() => {
     if (isLoaded && needsClerkUi) {
       reloadForClerkUi();
@@ -106,8 +109,9 @@ export function TopBar() {
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
           <nav aria-label="Primary" className="flex items-center gap-0.5 sm:gap-1">
             {navItems
-              // The blog is for visitors; signed-in people work in the app.
-              .filter((item) => !(isSignedIn && item.section === "blog"))
+              // The blog is for visitors on gitslice.io; signed-in people and
+              // private self-hosted deployments work in the app.
+              .filter((item) => !((isSignedIn || selfHosted) && item.section === "blog"))
               .map((item) => (
               <Link
                 aria-current={isActive(item.section) ? "page" : undefined}
@@ -140,6 +144,8 @@ export function TopBar() {
             />
           ) : authKind === "agent" ? (
             <AgentAccountMenu />
+          ) : authKind === "oidc" ? (
+            <OidcAccountMenu />
           ) : isSignedIn ? (
             // Pin the avatar to the same 2rem box as the loading placeholder so
             // swapping from placeholder → UserButton (and Clerk's own internal

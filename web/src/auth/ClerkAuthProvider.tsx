@@ -2,6 +2,7 @@ import { ClerkProvider, useAuth } from "@clerk/tanstack-react-start";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { aliasUser, identifyUser, resetUser } from "../analytics/posthog";
+import { getPublicRuntimeConfig } from "../lib/runtimeConfig";
 
 interface ClerkAuthProviderProps {
   children: ReactNode;
@@ -11,7 +12,12 @@ interface ClerkAuthProviderProps {
 }
 
 export function ClerkAuthProvider({ children, ui = true }: ClerkAuthProviderProps) {
-  const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+  const runtime = getPublicRuntimeConfig();
+  if (runtime.authProvider !== "clerk") {
+    return <>{children}</>;
+  }
+
+  const publishableKey = runtime.clerkPublishableKey;
 
   if (!publishableKey) {
     return (

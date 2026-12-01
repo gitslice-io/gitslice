@@ -96,9 +96,12 @@ func (r Runner) startUpdateCheck(ctx context.Context, args []string) *updateChec
 }
 
 func lookupLatestReleaseTag(ctx context.Context, timeout time.Duration) string {
+	if selfupdate.Disabled() {
+		return ""
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	base := strings.TrimRight(firstNonEmpty(os.Getenv("GS_DOWNLOAD_BASE"), selfupdate.DefaultReleasesBase), "/")
+	base := selfupdate.ReleasesBaseURL()
 	baseURL, err := selfupdate.ValidateReleaseBaseURL(base)
 	if err != nil {
 		return ""
@@ -160,6 +163,9 @@ func (r Runner) latestKnownRelease(ctx context.Context) string {
 }
 
 func updateCheckDisabled() bool {
+	if selfupdate.Disabled() {
+		return true
+	}
 	v := strings.TrimSpace(os.Getenv("GS_NO_UPDATE_CHECK"))
 	return v != "" && v != "0"
 }

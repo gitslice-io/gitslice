@@ -15,6 +15,8 @@ type AuthStore interface {
 	StartCliLogin(ctx context.Context) (code string, expiresAt time.Time, err error)
 	CompleteCliLogin(ctx context.Context, code, subjectID string) error
 	PollCliLogin(ctx context.Context, code string) (status, token, subjectID string, err error)
+	CreateSession(ctx context.Context, subjectID string, ttl time.Duration) (token string, expiresAt time.Time, err error)
+	RevokeSession(ctx context.Context, token string) error
 	EnsureExternalSubject(ctx context.Context, provider, externalID, email string) (string, error)
 	ExternalIdentity(ctx context.Context, subjectID string) (provider, externalID string, err error)
 	SetVerifiedEmails(ctx context.Context, subjectID, source string, emails []string) error

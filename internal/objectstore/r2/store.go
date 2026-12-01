@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -25,13 +26,16 @@ import (
 	"gitslice.io/gitslice/internal/storage"
 )
 
+// Config configures an S3-compatible object store (AWS S3, Cloudflare R2,
+// MinIO, Ceph, or GCS S3-interop).
 type Config struct {
-	Endpoint        string // account-level R2 host, no bucket path, e.g. https://<acct>.r2.cloudflarestorage.com
-	Region          string // e.g. "auto"
+	Endpoint        string // optional custom S3 endpoint (e.g. R2, MinIO, Ceph); empty uses standard AWS S3
+	Region          string // e.g. "us-east-1" or "auto"
 	Bucket          string
 	Prefix          string // optional key prefix, joined with "/" (no leading/trailing slash needed)
-	AccessKeyID     string
+	AccessKeyID     string // optional; omit with SecretAccessKey to use AWS default credential chain (IRSA / IAM role)
 	SecretAccessKey string
+	SessionToken    string
 	UsePathStyle    bool
 }
 
@@ -41,17 +45,30 @@ type Store struct {
 	prefix string
 }
 
-// ConfigFromEnv reads R2_ENDPOINT, R2_REGION, R2_BUCKET, R2_PREFIX,
-// R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_USE_PATH_STYLE.
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// ConfigFromEnv reads generic S3_* env vars first, falling back to R2_* for
+// backwards compatibility: S3_ENDPOINT/R2_ENDPOINT, S3_REGION/R2_REGION/AWS_REGION,
+// S3_BUCKET/R2_BUCKET, S3_PREFIX/R2_PREFIX, S3_ACCESS_KEY_ID/R2_ACCESS_KEY_ID,
+// S3_SECRET_ACCESS_KEY/R2_SECRET_ACCESS_KEY, S3_SESSION_TOKEN, and
+// S3_USE_PATH_STYLE/R2_USE_PATH_STYLE.
 func ConfigFromEnv() Config {
-	usePathStyle, _ := strconv.ParseBool(os.Getenv("R2_USE_PATH_STYLE"))
+	usePathStyle, _ := strconv.ParseBool(firstEnv("S3_USE_PATH_STYLE", "R2_USE_PATH_STYLE"))
 	return Config{
-		Endpoint:        os.Getenv("R2_ENDPOINT"),
-		Region:          os.Getenv("R2_REGION"),
-		Bucket:          os.Getenv("R2_BUCKET"),
-		Prefix:          os.Getenv("R2_PREFIX"),
-		AccessKeyID:     os.Getenv("R2_ACCESS_KEY_ID"),
-		SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
+		Endpoint:        firstEnv("S3_ENDPOINT", "R2_ENDPOINT"),
+		Region:          firstEnv("S3_REGION", "R2_REGION", "AWS_REGION"),
+		Bucket:          firstEnv("S3_BUCKET", "R2_BUCKET"),
+		Prefix:          firstEnv("S3_PREFIX", "R2_PREFIX"),
+		AccessKeyID:     firstEnv("S3_ACCESS_KEY_ID", "R2_ACCESS_KEY_ID"),
+		SecretAccessKey: firstEnv("S3_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY"),
+		SessionToken:    firstEnv("S3_SESSION_TOKEN"),
 		UsePathStyle:    usePathStyle,
 	}
 }
@@ -62,34 +79,65 @@ func New(cfg Config) (*Store, error) {
 	cfg.Bucket = strings.TrimSpace(cfg.Bucket)
 	cfg.AccessKeyID = strings.TrimSpace(cfg.AccessKeyID)
 	cfg.SecretAccessKey = strings.TrimSpace(cfg.SecretAccessKey)
+	cfg.SessionToken = strings.TrimSpace(cfg.SessionToken)
 
-	if cfg.Endpoint == "" {
-		return nil, fmt.Errorf("r2 endpoint is required")
-	}
 	if cfg.Bucket == "" {
-		return nil, fmt.Errorf("r2 bucket is required")
+		return nil, fmt.Errorf("s3/r2 bucket is required")
 	}
-	if cfg.AccessKeyID == "" {
-		return nil, fmt.Errorf("r2 access key id is required")
-	}
-	if cfg.SecretAccessKey == "" {
-		return nil, fmt.Errorf("r2 secret access key is required")
-	}
-	if cfg.Region == "" {
-		cfg.Region = "auto"
+	hasKey := cfg.AccessKeyID != ""
+	hasSecret := cfg.SecretAccessKey != ""
+	if hasKey != hasSecret {
+		return nil, fmt.Errorf("both access key id and secret access key must be set, or omit both to use ambient AWS credentials")
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 256
 	transport.MaxIdleConnsPerHost = 128
 	transport.IdleConnTimeout = 90 * time.Second
-	awsCfg := aws.Config{
-		Region:      cfg.Region,
-		Credentials: credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
-		HTTPClient:  &http.Client{Transport: transport},
+	httpClient := &http.Client{Transport: transport}
+
+	var awsCfg aws.Config
+	if hasKey && hasSecret {
+		region := cfg.Region
+		if region == "" {
+			if cfg.Endpoint != "" {
+				region = "auto"
+			} else {
+				return nil, fmt.Errorf("s3 region is required when endpoint is unset")
+			}
+		}
+		awsCfg = aws.Config{
+			Region:      region,
+			Credentials: credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, cfg.SessionToken),
+			HTTPClient:  httpClient,
+		}
+	} else {
+		// Ambient AWS credential chain: IRSA (AWS_WEB_IDENTITY_TOKEN_FILE),
+		// EKS Pod Identity, EC2/ECS instance roles, shared config, or AWS_* env vars.
+		loadOpts := []func(*awsconfig.LoadOptions) error{
+			awsconfig.WithHTTPClient(httpClient),
+		}
+		if cfg.Region != "" {
+			loadOpts = append(loadOpts, awsconfig.WithRegion(cfg.Region))
+		}
+		loaded, err := awsconfig.LoadDefaultConfig(context.Background(), loadOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("load aws default config: %w", err)
+		}
+		if loaded.Region == "" {
+			if cfg.Endpoint != "" {
+				loaded.Region = "auto"
+			} else {
+				return nil, fmt.Errorf("s3 region is required when endpoint is unset")
+			}
+		}
+		awsCfg = loaded
 	}
+
 	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
-		o.EndpointResolver = s3.EndpointResolverFromURL(cfg.Endpoint)
+		if cfg.Endpoint != "" {
+			o.BaseEndpoint = aws.String(cfg.Endpoint)
+		}
 		o.UsePathStyle = cfg.UsePathStyle
 	})
 

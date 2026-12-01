@@ -219,3 +219,70 @@ func TestPutStreamsReadSeekerWithContentLengthAndCopyUsesCopyObject(t *testing.T
 		t.Fatalf("Copy(missing) error = %v, want storage.ErrNotFound", err)
 	}
 }
+
+func TestConfigFromEnvPrefersS3OverR2(t *testing.T) {
+	t.Setenv("R2_ENDPOINT", "https://r2.example.com")
+	t.Setenv("R2_REGION", "auto")
+	t.Setenv("R2_BUCKET", "r2-bucket")
+	t.Setenv("R2_PREFIX", "r2-prefix")
+	t.Setenv("R2_ACCESS_KEY_ID", "r2-key")
+	t.Setenv("R2_SECRET_ACCESS_KEY", "r2-secret")
+	t.Setenv("R2_USE_PATH_STYLE", "false")
+
+	gotR2 := ConfigFromEnv()
+	if gotR2.Bucket != "r2-bucket" || gotR2.Endpoint != "https://r2.example.com" || gotR2.AccessKeyID != "r2-key" || gotR2.UsePathStyle {
+		t.Fatalf("R2 fallback ConfigFromEnv() = %+v", gotR2)
+	}
+
+	t.Setenv("S3_ENDPOINT", "http://minio:9000")
+	t.Setenv("S3_REGION", "us-west-2")
+	t.Setenv("S3_BUCKET", "s3-bucket")
+	t.Setenv("S3_PREFIX", "s3-prefix")
+	t.Setenv("S3_ACCESS_KEY_ID", "s3-key")
+	t.Setenv("S3_SECRET_ACCESS_KEY", "s3-secret")
+	t.Setenv("S3_USE_PATH_STYLE", "true")
+
+	gotS3 := ConfigFromEnv()
+	if gotS3.Bucket != "s3-bucket" || gotS3.Region != "us-west-2" || gotS3.Endpoint != "http://minio:9000" ||
+		gotS3.Prefix != "s3-prefix" || gotS3.AccessKeyID != "s3-key" || gotS3.SecretAccessKey != "s3-secret" || !gotS3.UsePathStyle {
+		t.Fatalf("S3 ConfigFromEnv() = %+v", gotS3)
+	}
+}
+
+func TestNewSupportsAmbientCredentialsAndOptionalEndpoint(t *testing.T) {
+	if _, err := New(Config{Bucket: "b", AccessKeyID: "only-key"}); err == nil {
+		t.Fatal("expected error when only AccessKeyID is set")
+	}
+	if _, err := New(Config{Bucket: "b", AccessKeyID: "k", SecretAccessKey: "s"}); err == nil {
+		t.Fatal("expected error when both endpoint and region are unset")
+	}
+	// AWS S3 mode with optional endpoint and explicit region.
+	if _, err := New(Config{Bucket: "aws-bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"}); err != nil {
+		t.Fatalf("AWS S3 mode with static creds failed: %v", err)
+	}
+	// Ambient credentials path (AWS_* env vars / IRSA / IAM role).
+	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret")
+	t.Setenv("AWS_REGION", "us-west-2")
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:     srv.URL,
+		Bucket:       "ambient-bucket",
+		UsePathStyle: true,
+	})
+	if err != nil {
+		t.Fatalf("New(ambient) error = %v", err)
+	}
+	if err := store.Put(context.Background(), "blobs/hello", bytes.NewReader([]byte("hi"))); err != nil {
+		t.Fatalf("Put(ambient) error = %v", err)
+	}
+	if gotAuth == "" || !bytes.Contains([]byte(gotAuth), []byte("ambient-key")) {
+		t.Fatalf("expected ambient credentials in Authorization header, got %q", gotAuth)
+	}
+}

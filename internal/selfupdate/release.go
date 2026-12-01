@@ -26,6 +26,28 @@ const (
 	maxReleaseSigBytes  = 4096
 )
 
+// Disabled reports whether self-update and remote release lookups are turned
+// off via GS_DISABLE_SELF_UPDATE (for air-gapped / enterprise-managed hosts).
+func Disabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GS_DISABLE_SELF_UPDATE"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// ReleasesBaseURL returns the configured release mirror base URL, checking
+// GS_RELEASES_BASE_URL, then legacy GS_DOWNLOAD_BASE, then DefaultReleasesBase.
+func ReleasesBaseURL() string {
+	for _, key := range []string{"GS_RELEASES_BASE_URL", "GS_DOWNLOAD_BASE"} {
+		if v := strings.TrimRight(strings.TrimSpace(os.Getenv(key)), "/"); v != "" {
+			return v
+		}
+	}
+	return DefaultReleasesBase
+}
+
 var (
 	maxReleaseAssetBytes int64 = maxReleaseAsset
 	releaseTagPattern          = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)

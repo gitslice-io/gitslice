@@ -21,40 +21,45 @@ function initialLoginMode(): LoginMode {
 }
 
 export function LoginPage() {
-  const { authKind, isLoaded, isSignedIn } = useAppAuth();
+  const { authKind, authProvider, isLoaded, isSignedIn } = useAppAuth();
   const [mode, setMode] = useState<LoginMode>(initialLoginMode);
   // Read once: the page the user was on before being sent to sign in.
   const [returnTo] = useState(peekReturnTo);
+  const oidcError =
+    typeof window === "undefined"
+      ? null
+      : new URLSearchParams(window.location.search).get("error");
   const pendingCliLoginSearch =
     typeof window === "undefined"
       ? null
       : sessionStorage.getItem(CLI_LOGIN_SEARCH_STORAGE_KEY);
+  const isHumanAuth = authKind === "clerk" || authKind === "oidc";
 
   useEffect(() => {
-    if (!isLoaded || !isSignedIn || authKind !== "clerk" || !pendingCliLoginSearch) {
+    if (!isLoaded || !isSignedIn || !isHumanAuth || !pendingCliLoginSearch) {
       return;
     }
 
     sessionStorage.removeItem(CLI_LOGIN_SEARCH_STORAGE_KEY);
     window.location.replace(`/cli-login${pendingCliLoginSearch}`);
-  }, [authKind, isLoaded, isSignedIn, pendingCliLoginSearch]);
+  }, [isHumanAuth, isLoaded, isSignedIn, pendingCliLoginSearch]);
 
   useEffect(() => {
-    if (!isLoaded || !isSignedIn || (authKind === "clerk" && pendingCliLoginSearch) || !returnTo) {
+    if (!isLoaded || !isSignedIn || (isHumanAuth && pendingCliLoginSearch) || !returnTo) {
       return;
     }
     clearReturnTo();
     window.location.replace(returnTo);
-  }, [authKind, isLoaded, isSignedIn, pendingCliLoginSearch, returnTo]);
+  }, [isHumanAuth, isLoaded, isSignedIn, pendingCliLoginSearch, returnTo]);
 
   // Reached from a page that did not load Clerk's UI: load this one from the
-  // server, which includes it (lib/clerkUi). Agent sign-in does not need it.
-  const [needsUi] = useState(() => !clerkUiInDocument());
+  // server, which includes it (lib/clerkUi). OIDC and agent sign-in never need it.
+  const [needsUi] = useState(() => authProvider === "clerk" && !clerkUiInDocument());
   useEffect(() => {
-    if (mode === "human" && needsUi) {
+    if (authProvider === "clerk" && mode === "human" && needsUi) {
       reloadForClerkUi();
     }
-  }, [mode, needsUi]);
+  }, [authProvider, mode, needsUi]);
 
   if (mode === "human" && (!isLoaded || needsUi)) {
     return (
@@ -64,7 +69,7 @@ export function LoginPage() {
     );
   }
 
-  if (isSignedIn && authKind === "clerk" && pendingCliLoginSearch) {
+  if (isSignedIn && isHumanAuth && pendingCliLoginSearch) {
     return (
       <AuthFrame title="Authorizing CLI">
         <p className="text-sm text-slate-600">Returning to CLI login...</p>
@@ -134,6 +139,32 @@ export function LoginPage() {
             }
           }}
         />
+      ) : authProvider === "oidc" ? (
+        <div className="space-y-4">
+          {oidcError ? (
+            <div
+              className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+              role="alert"
+            >
+              {oidcError}
+            </div>
+          ) : null}
+          <p className="text-sm text-slate-600 dark:text-zinc-400">
+            Sign in with your organization&apos;s OpenID Connect identity provider.
+          </p>
+          <a
+            className="inline-flex w-full items-center justify-center rounded-md bg-zinc-950 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-800 active:scale-[0.98] dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
+            href={`/auth/oidc/login${
+              pendingCliLoginSearch
+                ? `?return_to=${encodeURIComponent(`/cli-login${pendingCliLoginSearch}`)}`
+                : returnTo
+                  ? `?return_to=${encodeURIComponent(returnTo)}`
+                  : ""
+            }`}
+          >
+            Sign in with SSO
+          </a>
+        </div>
       ) : (
         <SignIn
           appearance={{

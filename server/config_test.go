@@ -32,8 +32,10 @@ func TestValidateRequireR2(t *testing.T) {
 		errContains string
 	}{
 		{name: "require r2 with r2 store", requireR2: true, storeType: "r2", wantErr: false},
+		{name: "require r2 with s3 store", requireR2: true, storeType: "s3", wantErr: false},
 		{name: "require r2 with filesystem store", requireR2: true, storeType: "filesystem", storeRoot: "/tmp/x", wantErr: true, errContains: "GITSLICE_REQUIRE_R2"},
 		{name: "require r2 with empty store type", requireR2: true, storeType: "", wantErr: true, errContains: "GITSLICE_REQUIRE_R2"},
+		{name: "invalid store type", requireR2: false, storeType: "bogus", wantErr: true, errContains: "OBJECT_STORE_TYPE"},
 		{name: "no require, filesystem needs root", requireR2: false, storeType: "filesystem", storeRoot: "", wantErr: true, errContains: "GITSLICE_OBJECT_STORE_ROOT"},
 		{name: "no require, filesystem with root", requireR2: false, storeType: "filesystem", storeRoot: "/tmp/x", wantErr: false},
 	}
@@ -66,8 +68,13 @@ func TestConfigFromEnvReadsRequireR2(t *testing.T) {
 		t.Fatal("ConfigFromEnv() Storage.RequireR2 = false, want true when GITSLICE_REQUIRE_R2=1")
 	}
 	t.Setenv("GITSLICE_REQUIRE_R2", "0")
+	t.Setenv("GITSLICE_REQUIRE_DURABLE_STORE", "0")
 	if ConfigFromEnv().Storage.RequireR2 {
-		t.Fatal("ConfigFromEnv() Storage.RequireR2 = true, want false when GITSLICE_REQUIRE_R2=0")
+		t.Fatal("ConfigFromEnv() Storage.RequireR2 = true, want false when GITSLICE_REQUIRE_R2=0 and GITSLICE_REQUIRE_DURABLE_STORE=0")
+	}
+	t.Setenv("GITSLICE_REQUIRE_DURABLE_STORE", "1")
+	if !ConfigFromEnv().Storage.RequireR2 {
+		t.Fatal("ConfigFromEnv() Storage.RequireR2 = false, want true when GITSLICE_REQUIRE_DURABLE_STORE=1")
 	}
 }
 

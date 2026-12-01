@@ -3,6 +3,10 @@ import react from "@vitejs/plugin-react";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import { nitro } from "nitro/vite";
 
+const nitroPreset =
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+    ?.NITRO_PRESET || "cloudflare-module";
+
 export default defineConfig({
   // A new value for every build: cached pages never outlive the build whose
   // scripts they name (src/server/pageCache.ts).
@@ -21,11 +25,15 @@ export default defineConfig({
     }),
     react(),
     nitro({
-      preset: "cloudflare-module",
+      preset: nitroPreset,
       compatibilityDate: "2026-06-13",
-      cloudflare: {
-        deployConfig: false
-      }
+      ...(nitroPreset.indexOf("cloudflare") === 0
+        ? {
+            cloudflare: {
+              deployConfig: false
+            }
+          }
+        : {})
     })
   ],
   environments: {

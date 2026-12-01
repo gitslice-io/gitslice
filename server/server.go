@@ -211,7 +211,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	db := inf.db
 	objectStore := inf.objectStore
 
-	resolvePrincipal, err := newPrincipalResolver(db.Auth(), cfg)
+	resolvePrincipal, oidcProvider, err := newPrincipalResolverWithOIDC(db.Auth(), cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -263,6 +263,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		DispatchSecret:      cfg.Integrations.AutomationDispatchSecret,
 		TokenKey:            cfg.automationTokenKey(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
+		OutboundPolicy:      cfg.outboundPolicy(),
 	})
 	// Slice Git mirrors (design/35_git_mirrors.md): the dispatcher's drains
 	// queue and claim pushes; the projector (below) does them.
@@ -273,6 +274,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Events:              db.Events(),
 		Auth:                db.Auth(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
+		OutboundPolicy:      cfg.outboundPolicy(),
 		Nudge:               dispatcher.Nudge,
 	}
 	dispatcher.SetConsumers(automationEngine, gitMirrors)
@@ -385,7 +387,14 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	app.grpcServer, app.healthServer = newPrincipalGRPCServerWithHealth(resolvePrincipal, handlers, limiters)
 	apiHandler := newPrincipalConnectHandler(resolvePrincipal, handlers, limiters, cfg.webBaseURL())
 	gitHandler := limiters.httpIPMiddleware()(gitcompatHandler)
-	gatewayMux := newHTTPHandler(apiHandler, gitHandler, cfg.Network.HTTPAllowedOrigin, cfg, true, limiters, app.checkReady)
+	var oidcHandler http.Handler
+	if oidcProvider != nil {
+		oidcHandler = newOIDCHTTPHandler(oidcProvider, db.Auth(), cfg)
+	}
+	gatewayMux := newHTTPHandlerWithOpts(apiHandler, gitHandler, cfg.Network.HTTPAllowedOrigin, cfg, true, limiters, httpHandlerOpts{
+		readiness:   app.checkReady,
+		oidcHandler: oidcHandler,
+	})
 
 	lis, err := net.Listen("tcp", cfg.Network.GRPCAddr)
 	if err != nil {

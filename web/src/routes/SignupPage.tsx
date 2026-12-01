@@ -11,16 +11,20 @@ import { clerkUiInDocument, reloadForClerkUi } from "../lib/clerkUi";
  * gs auth register-agent). A new account then picks its username.
  */
 export function SignupPage() {
-  const { isLoaded, isSignedIn } = useAppAuth();
+  const { authProvider, isLoaded, isSignedIn } = useAppAuth();
 
   // Reached from a page that did not load Clerk's UI: load this one from the
-  // server, which includes it (lib/clerkUi).
-  const [needsUi] = useState(() => !clerkUiInDocument());
+  // server, which includes it (lib/clerkUi). OIDC JIT-provisions accounts on /login.
+  const [needsUi] = useState(() => authProvider === "clerk" && !clerkUiInDocument());
   useEffect(() => {
-    if (needsUi) {
+    if (authProvider === "clerk" && needsUi) {
       reloadForClerkUi();
     }
-  }, [needsUi]);
+  }, [authProvider, needsUi]);
+
+  if (authProvider === "oidc") {
+    return <Navigate replace to="/login" />;
+  }
 
   if (!isLoaded || needsUi) {
     return (

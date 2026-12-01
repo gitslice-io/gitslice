@@ -123,9 +123,13 @@ func (d *doctor) add(name, status, summary, hint string) {
 
 func (d *doctor) checkVersion(ctx context.Context) {
 	current := cliVersionInfo().Version
+	if selfupdate.Disabled() {
+		d.add("version", "ok", fmt.Sprintf("gs %s (self-update disabled)", current), "")
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, doctorStepTimeout)
 	defer cancel()
-	base := strings.TrimRight(firstNonEmpty(os.Getenv("GS_DOWNLOAD_BASE"), selfupdate.DefaultReleasesBase), "/")
+	base := selfupdate.ReleasesBaseURL()
 	latest, err := selfupdate.LatestReleaseTag(ctx, &http.Client{Timeout: doctorStepTimeout}, base)
 	switch {
 	case err != nil:

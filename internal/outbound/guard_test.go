@@ -78,11 +78,11 @@ func TestPublicAddress(t *testing.T) {
 func TestDialerRefusesPrivateAddresses(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer server.Close()
-	_, err := newClient(false).Get(server.URL)
+	_, err := NewClient(false).Get(server.URL)
 	if !isBlocked(err) {
 		t.Fatalf("GET %s error = %v, want the address refused", server.URL, err)
 	}
-	if _, err := newClient(true).Get(server.URL); err != nil {
+	if _, err := NewClient(true).Get(server.URL); err != nil {
 		t.Fatalf("GET with private targets allowed: %v", err)
 	}
 }
@@ -131,7 +131,7 @@ func TestPostSignedJSONAndRetryDelay(t *testing.T) {
 
 	payload := []byte(`{"hello":"world"}`)
 	res, err := PostSignedJSON(context.Background(), PostJSONRequest{
-		Client:           newClient(true),
+		Client:           NewClient(true),
 		URL:              srv.URL,
 		Body:             payload,
 		UserAgent:        "TestAgent/1.0",
@@ -147,5 +147,87 @@ func TestPostSignedJSONAndRetryDelay(t *testing.T) {
 	}
 	if !Verify("s3cr3t", payload, gotSig) || gotUA != "TestAgent/1.0" || gotCustom != "yes" || string(gotBody) != string(payload) {
 		t.Fatalf("headers/body mismatch: sig=%q ua=%q custom=%q body=%q", gotSig, gotUA, gotCustom, gotBody)
+	}
+}
+
+func TestOutboundPolicyAllowlistAndMetadataProtection(t *testing.T) {
+	policy := Policy{
+		Allowlist: ParseAllowlist("git.corp.internal, *.ghe.corp.com, 10.20.0.0/16, 169.254.0.0/16, fd00:ec2::254/128"),
+	}
+	if err := ValidatePolicy(policy); err != nil {
+		t.Fatalf("ValidatePolicy: %v", err)
+	}
+	if err := ValidatePolicy(Policy{Allowlist: []string{"bad*host.corp"}}); err == nil {
+		t.Fatal("expected ValidatePolicy to reject mid-label wildcard")
+	}
+
+	// Explicit internal hosts & CIDRs pass HTTPS validation.
+	for _, okURL := range []string{
+		"https://git.corp.internal/org/repo.git",
+		"https://east.ghe.corp.com/org/repo.git",
+		"https://10.20.1.5/hook",
+		"https://api.github.com/repos/a/b",
+	} {
+		if _, err := policy.ValidateURL(okURL); err != nil {
+			t.Errorf("ValidateURL(%q) = %v, want nil", okURL, err)
+		}
+	}
+
+	// Non-allowlisted internal hosts, HTTP without opt-in, and cloud metadata IPs are always refused.
+	for _, badURL := range []string{
+		"http://git.corp.internal/org/repo.git",
+		"https://other.corp.internal/org/repo.git",
+		"https://evil-ghe.corp.internal/org/repo.git",
+		"https://10.30.1.5/hook",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://[fe80::1]/meta",
+		"https://[fd00:ec2::254]/latest/meta-data/",
+	} {
+		if _, err := policy.ValidateURL(badURL); err == nil {
+			t.Errorf("ValidateURL(%q) succeeded, want error", badURL)
+		}
+	}
+	if policy.HostAllowed("evil-ghe.corp.com") || policy.HostAllowed("ghe.corp.com") {
+		t.Fatal("wildcard *.ghe.corp.com must not match evil-ghe.corp.com or bare ghe.corp.com")
+	}
+	if !policy.HostAllowed("east.ghe.corp.com") {
+		t.Fatal("wildcard *.ghe.corp.com should match east.ghe.corp.com")
+	}
+	if policy.ipAllowed("evil-ghe.corp.com", netip.MustParseAddr("10.99.0.1")) {
+		t.Fatal("non-allowlisted hostname resolving to private IP must be blocked")
+	}
+	if !policy.ipAllowed("east.ghe.corp.com", netip.MustParseAddr("10.99.0.1")) {
+		t.Fatal("allowlisted hostname resolving to private IP should be permitted")
+	}
+
+	// AllowInsecureHTTP permits http:// only for allowlisted hosts, not public/unlisted hosts.
+	httpPolicy := policy
+	httpPolicy.AllowInsecureHTTP = true
+	if _, err := httpPolicy.ValidateURL("http://git.corp.internal/org/repo.git"); err != nil {
+		t.Fatalf("httpPolicy.ValidateURL(allowlisted http) = %v, want nil", err)
+	}
+	if _, err := httpPolicy.ValidateURL("http://example.com/hook"); err == nil {
+		t.Fatal("httpPolicy.ValidateURL(non-allowlisted http) succeeded, want error")
+	}
+
+	// Even with a wildcard 0.0.0.0/0 allowlist, Resolve refuses cloud metadata IPs.
+	broad := Policy{Allowlist: []string{"0.0.0.0/0", "::/0"}}
+	for _, meta := range []string{"169.254.169.254", "fe80::1", "fd00:ec2::254", "0.0.0.0"} {
+		if _, err := broad.Resolve(context.Background(), meta); err == nil {
+			t.Errorf("broad.Resolve(%q) succeeded, want cloud metadata/link-local refused", meta)
+		}
+	}
+	if ip, err := policy.Resolve(context.Background(), "10.20.5.9"); err != nil || ip.String() != "10.20.5.9" {
+		t.Fatalf("policy.Resolve(10.20.5.9) = (%v, %v), want 10.20.5.9", ip, err)
+	}
+
+	// Client proxy setting respects UseProxy.
+	if c := policy.NewClient(); c.Transport.(*http.Transport).Proxy != nil {
+		t.Fatal("expected Proxy == nil when UseProxy is false")
+	}
+	proxyPolicy := policy
+	proxyPolicy.UseProxy = true
+	if c := proxyPolicy.NewClient(); c.Transport.(*http.Transport).Proxy == nil {
+		t.Fatal("expected Proxy != nil when UseProxy is true")
 	}
 }

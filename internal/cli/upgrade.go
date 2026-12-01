@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -56,6 +55,9 @@ type upgradeRequest struct {
 }
 
 func (r Runner) runUpgrade(ctx context.Context, opts commandOptions, req upgradeRequest) error {
+	if selfupdate.Disabled() {
+		return userError("self_update_disabled", "self-update is disabled by GS_DISABLE_SELF_UPDATE", "Unset GS_DISABLE_SELF_UPDATE or install gs through your internal package mirror.")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	requestedTag := strings.TrimSpace(req.version)
@@ -64,7 +66,7 @@ func (r Runner) runUpgrade(ctx context.Context, opts commandOptions, req upgrade
 			return userError("invalid_version", fmt.Sprintf("invalid release version %q: %v", requestedTag, err), "Pass a release tag such as v0.4.0.")
 		}
 	}
-	base := strings.TrimRight(firstNonEmpty(os.Getenv("GS_DOWNLOAD_BASE"), selfupdate.DefaultReleasesBase), "/")
+	base := selfupdate.ReleasesBaseURL()
 	baseURL, err := selfupdate.ValidateReleaseBaseURL(base)
 	if err != nil {
 		return userError("invalid_download_base", fmt.Sprintf("invalid release download base %q: %v", base, err), "Use an https:// release base URL.")

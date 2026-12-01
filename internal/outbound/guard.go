@@ -28,8 +28,164 @@ const maxURLLength = 2048
 // errBlockedAddress marks a request that went to a non-public address.
 var errBlockedAddress = errors.New("the target address is not a public internet address")
 
+// awsMetadataV6 is the AWS EC2 IPv6 Instance Metadata Service address.
+var awsMetadataV6 = netip.MustParseAddr("fd00:ec2::254")
+
 // SignatureHeader carries a SHA-256 HMAC signature of an outbound body.
 const SignatureHeader = "X-Gitslice-Signature-256"
+
+// Policy controls which outbound URLs and network addresses are permitted.
+// By default only public HTTPS targets are allowed and cloud metadata /
+// link-local addresses are always refused.
+type Policy struct {
+	// AllowPrivate permits http:// and any non-public address (dev/tests).
+	AllowPrivate bool
+	// Allowlist permits specific internal hosts ("git.corp.internal"),
+	// wildcard suffixes ("*.corp.internal"), IPs, or CIDRs ("10.20.0.0/16")
+	// while still refusing cloud metadata and link-local addresses.
+	Allowlist []string
+	// AllowInsecureHTTP permits http:// for explicitly allowlisted targets.
+	AllowInsecureHTTP bool
+	// UseProxy honors HTTP_PROXY/HTTPS_PROXY/NO_PROXY via http.ProxyFromEnvironment.
+	UseProxy bool
+}
+
+// ParseAllowlist splits a comma-, semicolon-, or whitespace-separated list of
+// outbound host/CIDR allowlist entries.
+func ParseAllowlist(raw string) []string {
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	var out []string
+	seen := make(map[string]struct{}, len(fields))
+	for _, f := range fields {
+		entry := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(f), "."))
+		if entry == "" {
+			continue
+		}
+		if _, dup := seen[entry]; dup {
+			continue
+		}
+		seen[entry] = struct{}{}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// ValidatePolicy verifies that every Allowlist entry is a valid IP, CIDR,
+// exact hostname, or "*.domain" wildcard.
+func ValidatePolicy(p Policy) error {
+	for _, raw := range p.Allowlist {
+		entry := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if entry == "" {
+			continue
+		}
+		if _, err := netip.ParsePrefix(entry); err == nil {
+			continue
+		}
+		if _, err := netip.ParseAddr(entry); err == nil {
+			continue
+		}
+		host := entry
+		if strings.HasPrefix(entry, "*.") {
+			host = strings.TrimPrefix(entry, "*.")
+			if host == "" || strings.Contains(host, "*") {
+				return fmt.Errorf("invalid outbound allowlist wildcard %q", raw)
+			}
+		} else if strings.Contains(entry, "*") {
+			return fmt.Errorf("invalid outbound allowlist pattern %q: wildcards must be \"*.domain\"", raw)
+		}
+		if strings.ContainsAny(host, "/:@? ") || strings.HasPrefix(host, ".") {
+			return fmt.Errorf("invalid outbound allowlist host %q", raw)
+		}
+	}
+	return nil
+}
+
+func isAlwaysBlockedAddress(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return true
+	}
+	u := ip.Unmap()
+	if !u.IsValid() || u.IsLinkLocalUnicast() || u.IsLinkLocalMulticast() ||
+		u.IsMulticast() || u.IsUnspecified() || u.IsInterfaceLocalMulticast() {
+		return true
+	}
+	return u == awsMetadataV6
+}
+
+func (p Policy) matchesIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	u := ip.Unmap()
+	for _, raw := range p.Allowlist {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			if prefix.Contains(ip) || prefix.Contains(u) {
+				return true
+			}
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			if addr.Unmap() == u {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p Policy) matchesHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return p.matchesIP(ip)
+	}
+	for _, raw := range p.Allowlist {
+		entry := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if entry == "" {
+			continue
+		}
+		if strings.HasPrefix(entry, "*.") {
+			suffix := entry[1:] // ".corp.internal"
+			if len(h) > len(suffix) && strings.HasSuffix(h, suffix) {
+				return true
+			}
+			continue
+		}
+		if h == entry {
+			return true
+		}
+	}
+	return false
+}
+
+// HostAllowed reports whether host matches the explicit allowlist (or AllowPrivate).
+func (p Policy) HostAllowed(host string) bool {
+	return p.AllowPrivate || p.matchesHost(host)
+}
+
+func (p Policy) ipAllowed(host string, ip netip.Addr) bool {
+	if p.AllowPrivate {
+		return true
+	}
+	if isAlwaysBlockedAddress(ip) {
+		return false
+	}
+	if publicAddress(ip) {
+		return true
+	}
+	if p.matchesIP(ip) {
+		return true
+	}
+	return p.matchesHost(host)
+}
 
 var blockedPrefixes = func() []netip.Prefix {
 	var out []netip.Prefix
@@ -84,6 +240,11 @@ func publicAddress(ip netip.Addr) bool {
 // ValidateURL checks an outbound URL. allowPrivate permits http and
 // non-public hosts (tests and local development).
 func ValidateURL(raw string, allowPrivate bool) (string, error) {
+	return (Policy{AllowPrivate: allowPrivate}).ValidateURL(raw)
+}
+
+// ValidateURL checks an outbound URL against policy p.
+func (p Policy) ValidateURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", errors.New("a URL is required")
@@ -95,12 +256,6 @@ func ValidateURL(raw string, allowPrivate bool) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("not a URL: %v", err)
 	}
-	switch {
-	case u.Scheme == "https":
-	case u.Scheme == "http" && allowPrivate:
-	default:
-		return "", errors.New("the URL must start with https://")
-	}
 	if u.User != nil {
 		return "", errors.New("put credentials in the secret or the query, not in the URL's user part")
 	}
@@ -108,13 +263,23 @@ func ValidateURL(raw string, allowPrivate bool) (string, error) {
 	if host == "" {
 		return "", errors.New("the URL has no host")
 	}
-	if !allowPrivate {
-		if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") ||
-			strings.HasSuffix(strings.ToLower(host), ".internal") {
-			return "", errBlockedAddress
-		}
-		if ip, err := netip.ParseAddr(host); err == nil && !publicAddress(ip) {
-			return "", errBlockedAddress
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && (p.AllowPrivate || (p.AllowInsecureHTTP && p.matchesHost(host))):
+	default:
+		return "", errors.New("the URL must start with https://")
+	}
+	if !p.AllowPrivate {
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if !p.ipAllowed(host, ip) {
+				return "", errBlockedAddress
+			}
+		} else if !p.matchesHost(host) {
+			lower := strings.ToLower(strings.TrimSuffix(host, "."))
+			if lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
+				strings.HasSuffix(lower, ".internal") {
+				return "", errBlockedAddress
+			}
 		}
 	}
 	u.Fragment = ""
@@ -124,27 +289,44 @@ func ValidateURL(raw string, allowPrivate bool) (string, error) {
 // NewClient returns an HTTP client that only dials public addresses unless
 // allowPrivate, follows no redirects, and has a 10 second request limit.
 func NewClient(allowPrivate bool) *http.Client {
-	return newClient(allowPrivate)
+	return (Policy{AllowPrivate: allowPrivate}).NewClient()
 }
 
-func newClient(allowPrivate bool) *http.Client {
+// NewClient returns an HTTP client enforcing policy p on every dial.
+func (p Policy) NewClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	if !allowPrivate {
+	dialContext := dialer.DialContext
+	if !p.AllowPrivate {
+		dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ip, err := p.Resolve(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
 		dialer.Control = func(network, address string, _ syscall.RawConn) error {
 			host, _, err := net.SplitHostPort(address)
 			if err != nil {
 				return err
 			}
 			ip, err := netip.ParseAddr(host)
-			if err != nil || !publicAddress(ip) {
+			if err != nil || isAlwaysBlockedAddress(ip) {
 				return errBlockedAddress
 			}
 			return nil
 		}
 	}
+	var proxyFn func(*http.Request) (*url.URL, error)
+	if p.UseProxy {
+		proxyFn = http.ProxyFromEnvironment
+	}
 	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
+		Proxy:                 proxyFn,
+		DialContext:           dialContext,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
 		MaxIdleConns:          16,
@@ -168,11 +350,18 @@ func isBlocked(err error) bool {
 // use NewClient's dialer (git, for Git mirrors) pin the connection to the
 // returned address.
 func ResolvePublic(ctx context.Context, host string, allowPrivate bool) (netip.Addr, error) {
+	return (Policy{AllowPrivate: allowPrivate}).Resolve(ctx, host)
+}
+
+// Resolve resolves host and returns a validated IP address under policy p,
+// refusing any address that violates p (and always refusing cloud metadata and
+// link-local addresses unless AllowPrivate).
+func (p Policy) Resolve(ctx context.Context, host string) (netip.Addr, error) {
 	if ip, err := netip.ParseAddr(host); err == nil {
-		if !allowPrivate && !publicAddress(ip) {
+		if !p.ipAllowed(host, ip) {
 			return netip.Addr{}, errBlockedAddress
 		}
-		return ip, nil
+		return ip.Unmap(), nil
 	}
 	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
@@ -182,7 +371,7 @@ func ResolvePublic(ctx context.Context, host string, allowPrivate bool) (netip.A
 		return netip.Addr{}, fmt.Errorf("resolve %s: no addresses", host)
 	}
 	for _, ip := range addrs {
-		if !allowPrivate && !publicAddress(ip) {
+		if !p.ipAllowed(host, ip) {
 			return netip.Addr{}, errBlockedAddress
 		}
 	}
