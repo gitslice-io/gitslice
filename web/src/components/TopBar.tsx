@@ -11,6 +11,7 @@ import { useSelection } from "../state/selection";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { AgentAccountMenu } from "./AgentAccountMenu";
 import { ClaimsNotice } from "./ClaimsNotice";
+import { InvitationsNotice } from "./InvitationsNotice";
 import { BrandMark } from "./BrandMark";
 import { ThemeToggle } from "./ThemeToggle";
 
@@ -143,6 +144,7 @@ export function TopBar() {
               </Link>
             ))}
           </nav>
+          <InvitationsNotice />
           <ClaimsNotice />
           <ThemeToggle />
           {account ? <AccountSwitcher /> : null}

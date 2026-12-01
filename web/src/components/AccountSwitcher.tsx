@@ -108,12 +108,7 @@ export function AccountSwitcher() {
     void navigate({ to: "/" });
   }
 
-  // Invitations are yours, so they show on your personal Home.
   function openInvitations() {
-    const personal = memberships.find((m) => m.kind === "personal")?.account;
-    if (personal && personal !== activeAccount) {
-      setActiveAccount(personal);
-    }
     setOpen(false);
   }
 
@@ -217,7 +212,7 @@ export function AccountSwitcher() {
                 className="block px-3 py-2 text-sm font-medium text-sky-700 transition hover:bg-slate-50 dark:text-sky-300 dark:hover:bg-zinc-950"
                 onClick={openInvitations}
                 role="menuitem"
-                to="/"
+                to="/invitations"
               >
                 {invitations.length === 1 ? "1 pending invitation" : `${invitations.length} pending invitations`}
               </Link>

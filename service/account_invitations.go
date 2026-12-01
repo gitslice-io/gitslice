@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -95,6 +96,45 @@ func (s *AuthService) ListMyInvitations(ctx context.Context, req *corev1.ListMyI
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	type inviteKey struct {
+		account   string
+		subjectID string
+	}
+	seen := make(map[inviteKey]struct{}, len(invitations))
+	for _, inv := range invitations {
+		seen[inviteKey{account: inv.Account, subjectID: inv.SubjectID}] = struct{}{}
+	}
+	// Also surface pending organization invitations addressed to agents the
+	// caller co-owns so owners can see and accept them in the Web UI.
+	if owned, ownedErr := s.Auth.ListOwnedAgents(ctx, subjectID); ownedErr == nil {
+		for _, agent := range owned {
+			agentID := strings.TrimSpace(agent.AgentSubjectID)
+			if agentID == "" || agentID == subjectID {
+				continue
+			}
+			agentInvites, err := s.Auth.ListSubjectInvitations(ctx, agentID)
+			if err != nil {
+				return nil, grpcError(err)
+			}
+			for _, inv := range agentInvites {
+				key := inviteKey{account: inv.Account, subjectID: inv.SubjectID}
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				invitations = append(invitations, inv)
+			}
+		}
+	}
+	sort.Slice(invitations, func(i, j int) bool {
+		if !invitations[i].CreatedAt.Equal(invitations[j].CreatedAt) {
+			return invitations[i].CreatedAt.After(invitations[j].CreatedAt)
+		}
+		if invitations[i].Account != invitations[j].Account {
+			return invitations[i].Account < invitations[j].Account
+		}
+		return invitations[i].SubjectID < invitations[j].SubjectID
+	})
 	out, err := s.invitationsProto(ctx, invitations)
 	if err != nil {
 		return nil, err
@@ -110,14 +150,42 @@ func (s *AuthService) RespondToInvitation(ctx context.Context, req *corev1.Respo
 	if err := requireUnrestrictedKey(ctx, subjectID); err != nil {
 		return nil, err
 	}
+	targetSubjectID := subjectID
+	if requested := strings.TrimSpace(req.GetUsername()); requested != "" {
+		normalized, err := storage.NormalizeSlug(strings.TrimPrefix(requested, "@"), "username")
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		usernames, err := s.Auth.UsernamesForSubjects(ctx, []string{subjectID})
+		if err != nil {
+			return nil, grpcError(err)
+		}
+		if usernames[subjectID] != normalized {
+			owned, err := s.Auth.ListOwnedAgents(ctx, subjectID)
+			if err != nil {
+				return nil, grpcError(err)
+			}
+			matched := ""
+			for _, agent := range owned {
+				if strings.EqualFold(strings.TrimSpace(agent.Account), normalized) {
+					matched = strings.TrimSpace(agent.AgentSubjectID)
+					break
+				}
+			}
+			if matched == "" {
+				return nil, status.Errorf(codes.PermissionDenied, "you can only respond to invitations for yourself or agents you own")
+			}
+			targetSubjectID = matched
+		}
+	}
 	account := strings.TrimSpace(req.GetAccount())
 	if !req.GetAccept() {
-		if err := s.Auth.DeleteAccountInvitation(ctx, account, subjectID); err != nil {
+		if err := s.Auth.DeleteAccountInvitation(ctx, account, targetSubjectID); err != nil {
 			return nil, invitationLookupError(err, account)
 		}
 		return &corev1.RespondToInvitationResponse{}, nil
 	}
-	role, err := s.Auth.AcceptAccountInvitation(ctx, account, subjectID)
+	role, err := s.Auth.AcceptAccountInvitation(ctx, account, targetSubjectID)
 	if err != nil {
 		return nil, invitationLookupError(err, account)
 	}

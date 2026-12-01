@@ -215,3 +215,95 @@ func TestAccountProfiles(t *testing.T) {
 		wantStatus(t, err, codes.InvalidArgument, what)
 	}
 }
+
+func TestListMyInvitationsAndRespondForOwnedAgent(t *testing.T) {
+	ctx := context.Background()
+	mem, h := newSliceMemberHandlers(t)
+
+	aliceID, err := mem.Auth.EnsureExternalSubject(ctx, "clerk", "ext_alice_inv", "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceCtx := subjectCtx(aliceID)
+	if _, err := mem.Auth.ChooseUsername(ctx, aliceID, "aliceowner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Auth.CreateOrganization(aliceCtx, &corev1.CreateOrganizationRequest{Slug: "acmeorg"}); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := mem.Auth.RegisterAgent(ctx, storage.RegisterAgentInput{
+		Username:    "antigravity-nic",
+		DisplayName: "Antigravity",
+		OwnerEmail:  "alice@example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Auth.SetVerifiedEmails(aliceCtx, aliceID, "clerk", []string{"alice@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Auth.AcceptClaim(ctx, aliceID, reg.SubjectID); err != nil {
+		t.Fatal(err)
+	}
+	bobID, err := mem.Auth.EnsureExternalSubject(ctx, "clerk", "ext_bob_inv", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Auth.ChooseUsername(ctx, bobID, "bobby"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.Auth.InviteAccountMember(aliceCtx, &corev1.InviteAccountMemberRequest{
+		Account:  "acmeorg",
+		Username: "antigravity-nic",
+		Role:     "admin",
+	}); err != nil {
+		t.Fatalf("InviteAccountMember(agent): %v", err)
+	}
+	if _, err := h.Auth.InviteAccountMember(aliceCtx, &corev1.InviteAccountMemberRequest{
+		Account:  "acmeorg",
+		Username: "bobby",
+		Role:     "writer",
+	}); err != nil {
+		t.Fatalf("InviteAccountMember(bobby): %v", err)
+	}
+
+	listed, err := h.Auth.ListMyInvitations(aliceCtx, &corev1.ListMyInvitationsRequest{})
+	if err != nil {
+		t.Fatalf("ListMyInvitations: %v", err)
+	}
+	if len(listed.GetInvitations()) != 1 {
+		t.Fatalf("ListMyInvitations = %+v, want 1 invitation for owned agent", listed.GetInvitations())
+	}
+	inv := listed.GetInvitations()[0]
+	if inv.GetAccount() != "acmeorg" || inv.GetUsername() != "antigravity-nic" || inv.GetRole() != "admin" {
+		t.Fatalf("invitation = %+v, want acmeorg/antigravity-nic/admin", inv)
+	}
+
+	_, err = h.Auth.RespondToInvitation(aliceCtx, &corev1.RespondToInvitationRequest{
+		Account:  "acmeorg",
+		Accept:   true,
+		Username: "bobby",
+	})
+	wantStatus(t, err, codes.PermissionDenied, "respond for unrelated user")
+
+	resp, err := h.Auth.RespondToInvitation(aliceCtx, &corev1.RespondToInvitationRequest{
+		Account:  "acmeorg",
+		Accept:   true,
+		Username: "antigravity-nic",
+	})
+	if err != nil {
+		t.Fatalf("RespondToInvitation(owned agent): %v", err)
+	}
+	if resp.GetMembership().GetAccount() != "acmeorg" || resp.GetMembership().GetRole() != "admin" {
+		t.Fatalf("membership = %+v, want acmeorg/admin", resp.GetMembership())
+	}
+	role, err := mem.Auth.AccountRole(ctx, reg.SubjectID, "acmeorg")
+	if err != nil || role != "admin" {
+		t.Fatalf("agent AccountRole(acmeorg) = (%q, %v), want admin", role, err)
+	}
+	listedAfter, err := h.Auth.ListMyInvitations(aliceCtx, &corev1.ListMyInvitationsRequest{})
+	if err != nil || len(listedAfter.GetInvitations()) != 0 {
+		t.Fatalf("ListMyInvitations after accept = (%+v, %v), want empty", listedAfter.GetInvitations(), err)
+	}
+}

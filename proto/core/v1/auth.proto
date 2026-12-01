@@ -361,6 +361,9 @@ message ListMyInvitationsResponse {
 message RespondToInvitationRequest {
   string account = 1;
   bool accept = 2;
+  // Optional invitee username when a human owner accepts or declines an
+  // organization invitation on behalf of one of their co-owned agents.
+  string username = 3;
 }
 
 message RespondToInvitationResponse {

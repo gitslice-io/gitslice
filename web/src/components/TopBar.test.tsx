@@ -21,6 +21,7 @@ vi.mock("../state/selection", () => ({ useSelection: () => ({ account: "" }) }))
 // The theme toggle and claims notice are not under test here.
 vi.mock("./ThemeToggle", () => ({ ThemeToggle: () => null }));
 vi.mock("./ClaimsNotice", () => ({ ClaimsNotice: () => null }));
+vi.mock("./InvitationsNotice", () => ({ InvitationsNotice: () => null }));
 
 import { TopBar } from "./TopBar";
 
