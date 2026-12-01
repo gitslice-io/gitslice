@@ -50,7 +50,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 		provenance = "self"
 	}
 	if strings.TrimSpace(in.AutomationRunID) != "" && strings.TrimSpace(in.DaemonID) == "" {
-		provenance = "trigger"
+		provenance = "automation"
 	}
 	now := nowRFC()
 	run := &corev1.CheckRun{

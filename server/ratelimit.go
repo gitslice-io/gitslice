@@ -23,9 +23,9 @@ const (
 	// bucket is not forgotten before it would have refilled anyway.
 	agentSignupBucketTTL = 2 * time.Hour
 
-	triggerAuthFailRPS   = 0.2
-	triggerAuthFailBurst = 10
-	triggerAuthFailTTL   = 15 * time.Minute
+	automationAuthFailRPS   = 0.2
+	automationAuthFailBurst = 10
+	automationAuthFailTTL   = 15 * time.Minute
 )
 
 var ratelimitRejectedTotal = metrics.NewCounter(
@@ -108,10 +108,10 @@ type serverLimiters struct {
 	// behind Cloudflare the client IP is often a shared edge address, and gs
 	// and CI daemons make many calls (lazy mounts, checkouts), which the much
 	// lower Git HTTP limit would throttle for everyone behind that edge.
-	grpcIP      ratelimit.QuotaLimiter
-	subject     ratelimit.QuotaLimiter
-	signup      ratelimit.QuotaLimiter
-	triggerFail ratelimit.QuotaLimiter
+	grpcIP         ratelimit.QuotaLimiter
+	subject        ratelimit.QuotaLimiter
+	signup         ratelimit.QuotaLimiter
+	automationFail ratelimit.QuotaLimiter
 }
 
 type limiterFactory func(prefix string, rps float64, burst int, ttl time.Duration) ratelimit.QuotaLimiter
@@ -142,12 +142,12 @@ func newServerLimitersWithFactory(cfg Config, factory limiterFactory) *serverLim
 		signupLimiter = makeLimiter("signup", float64(cfg.Auth.AgentSignupPerHour)/3600, cfg.Auth.AgentSignupPerHour, agentSignupBucketTTL)
 	}
 	return &serverLimiters{
-		proxies:     proxies,
-		ip:          makeLimiter("http_ip", cfg.RateLimit.HTTPPerIPRPS, serverRateLimitBurst(cfg.RateLimit.HTTPPerIPBurst), rateLimitBucketTTL),
-		grpcIP:      makeLimiter("grpc_ip", cfg.RateLimit.PerSubjectRPS, serverRateLimitBurst(cfg.RateLimit.PerSubjectBurst), rateLimitBucketTTL),
-		subject:     makeLimiter("subject", cfg.RateLimit.PerSubjectRPS, serverRateLimitBurst(cfg.RateLimit.PerSubjectBurst), rateLimitBucketTTL),
-		signup:      signupLimiter,
-		triggerFail: makeLimiter("trigger_fail", triggerAuthFailRPS, triggerAuthFailBurst, triggerAuthFailTTL),
+		proxies:        proxies,
+		ip:             makeLimiter("http_ip", cfg.RateLimit.HTTPPerIPRPS, serverRateLimitBurst(cfg.RateLimit.HTTPPerIPBurst), rateLimitBucketTTL),
+		grpcIP:         makeLimiter("grpc_ip", cfg.RateLimit.PerSubjectRPS, serverRateLimitBurst(cfg.RateLimit.PerSubjectBurst), rateLimitBucketTTL),
+		subject:        makeLimiter("subject", cfg.RateLimit.PerSubjectRPS, serverRateLimitBurst(cfg.RateLimit.PerSubjectBurst), rateLimitBucketTTL),
+		signup:         signupLimiter,
+		automationFail: makeLimiter("automation_fail", automationAuthFailRPS, automationAuthFailBurst, automationAuthFailTTL),
 	}
 }
 

@@ -1,8 +1,8 @@
 export { ChangesetSkeleton } from "./ChangesetSkeleton";
 export { ApprovalsCard, ApprovalStatusBadge } from "./ApprovalsCard";
-export { ReadinessStrip, summarizeChecksAndTriggers } from "./ReadinessStrip";
+export { ReadinessStrip, summarizeChecksAndAutomations } from "./ReadinessStrip";
 export { summarizeApprovals, type ApprovalSummary } from "./approvalSummary";
-export { TriggersChecksPanel } from "./TriggersChecksPanel";
+export { AutomationsChecksPanel } from "./AutomationsChecksPanel";
 export { CopyLinkButton } from "./CopyLinkButton";
 export { ErrorBox } from "./ErrorBox";
 export { PageMessage } from "./PageMessage";

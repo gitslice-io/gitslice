@@ -149,13 +149,14 @@ type IntegrationsConfig struct {
 	PostHogAPIKey       string
 	PostHogHost         string
 	PostHogEnvironment  string
-	// TriggerDispatchURL is the Cloudflare trigger dispatcher's origin
-	// (GITSLICE_TRIGGER_DISPATCH_URL), and TriggerDispatchSecret the key the
-	// server and the dispatcher share (GITSLICE_TRIGGER_DISPATCH_SECRET).
-	// Without both, http triggers run but worker triggers error
-	// (design/34_triggers.md).
-	TriggerDispatchURL    string
-	TriggerDispatchSecret string
+	// AutomationDispatchURL is the Cloudflare automation dispatcher's origin
+	// (GITSLICE_AUTOMATION_DISPATCH_URL, legacy GITSLICE_TRIGGER_DISPATCH_URL),
+	// and AutomationDispatchSecret the key the server and dispatcher share
+	// (GITSLICE_AUTOMATION_DISPATCH_SECRET, legacy GITSLICE_TRIGGER_DISPATCH_SECRET).
+	// Without both, http automations run but worker automations error
+	// (design/34_automations.md).
+	AutomationDispatchURL    string
+	AutomationDispatchSecret string
 	// CallbackBaseURL is an optional direct origin (e.g. https://api.gitslice.io)
 	// for wait_for_callback HTTP automations when TriggerDispatchURL is unset.
 	CallbackBaseURL string
@@ -233,17 +234,17 @@ func ConfigFromEnv() Config {
 			TrustedProxyCIDRs: splitList(os.Getenv("GITSLICE_TRUSTED_PROXIES")),
 		},
 		Integrations: IntegrationsConfig{
-			MetricsToken:          os.Getenv("GITSLICE_METRICS_TOKEN"),
-			RequireMetricsToken:   os.Getenv("GITSLICE_REQUIRE_METRICS_TOKEN") == "1",
-			PostHogAPIKey:         os.Getenv("GITSLICE_POSTHOG_API_KEY"),
-			PostHogHost:           os.Getenv("GITSLICE_POSTHOG_HOST"),
-			PostHogEnvironment:    os.Getenv("GITSLICE_POSTHOG_ENV"),
-			TriggerDispatchURL:    os.Getenv("GITSLICE_TRIGGER_DISPATCH_URL"),
-			TriggerDispatchSecret: os.Getenv("GITSLICE_TRIGGER_DISPATCH_SECRET"),
-			CallbackBaseURL:       os.Getenv("GITSLICE_CALLBACK_BASE_URL"),
-			DoorbellURL:           os.Getenv("GITSLICE_DOORBELL_URL"),
-			DoorbellSecret:        os.Getenv("GITSLICE_DOORBELL_SECRET"),
-			CIRunnerDaemons:       splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
+			MetricsToken:             os.Getenv("GITSLICE_METRICS_TOKEN"),
+			RequireMetricsToken:      os.Getenv("GITSLICE_REQUIRE_METRICS_TOKEN") == "1",
+			PostHogAPIKey:            os.Getenv("GITSLICE_POSTHOG_API_KEY"),
+			PostHogHost:              os.Getenv("GITSLICE_POSTHOG_HOST"),
+			PostHogEnvironment:       os.Getenv("GITSLICE_POSTHOG_ENV"),
+			AutomationDispatchURL:    firstNonEmptyEnv("GITSLICE_AUTOMATION_DISPATCH_URL", "GITSLICE_TRIGGER_DISPATCH_URL"),
+			AutomationDispatchSecret: firstNonEmptyEnv("GITSLICE_AUTOMATION_DISPATCH_SECRET", "GITSLICE_TRIGGER_DISPATCH_SECRET"),
+			CallbackBaseURL:          os.Getenv("GITSLICE_CALLBACK_BASE_URL"),
+			DoorbellURL:              os.Getenv("GITSLICE_DOORBELL_URL"),
+			DoorbellSecret:           os.Getenv("GITSLICE_DOORBELL_SECRET"),
+			CIRunnerDaemons:          splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
 		},
 		Cluster: clusterConfigFromEnv(),
 	}
@@ -303,7 +304,7 @@ func (c Config) internalKey() []byte {
 }
 
 // automationTokenKey derives a restart-stable HMAC key for automation run
-// tokens and callback URLs when GITSLICE_TRIGGER_DISPATCH_SECRET is unset.
+// tokens and callback URLs when GITSLICE_AUTOMATION_DISPATCH_SECRET is unset.
 func (c Config) automationTokenKey() []byte {
 	if c.Storage.SecretsKey == "" {
 		return nil
@@ -311,6 +312,15 @@ func (c Config) automationTokenKey() []byte {
 	mac := hmac.New(sha256.New, []byte(c.Storage.SecretsKey))
 	mac.Write([]byte("gitslice automation tokens v1"))
 	return mac.Sum(nil)
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func (c Config) usesR2() bool {

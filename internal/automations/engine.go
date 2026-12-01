@@ -20,10 +20,12 @@ const (
 	// DefaultRef is where definitions are read from when an event names no
 	// ref.
 	DefaultRef = "refs/global/main"
-	// ActorPrefix marks the subject of writes a trigger run makes, so the
-	// events they cause can be traced back to it: "trigger:<run id>".
-	ActorPrefix = "trigger:"
-	// MaxDepth stops chains of triggers set off by automations.
+	// ActorPrefix marks the subject of writes an automation run makes, so the
+	// events they cause can be traced back to it: "automation:<run id>".
+	ActorPrefix = "automation:"
+	// legacyActorPrefix is accepted when tracing parent depth on runs written before the rename.
+	legacyActorPrefix = "trigger:"
+	// MaxDepth stops chains of automations set off by automations.
 	MaxDepth = 3
 	// MaxActivePerAccount bounds an account's running and waiting runs.
 	MaxActivePerAccount = 20
@@ -32,7 +34,7 @@ const (
 	// RunLease is how long a started run may go without a sign of life.
 	RunLease = 2 * time.Minute
 
-	userAgent      = "Gitslice-Trigger/1.0"
+	userAgent      = "Gitslice-Automation/1.0"
 	dueBatch       = 50
 	postHold       = time.Minute
 	sendWorkers    = 8
@@ -80,10 +82,10 @@ type Options struct {
 	Templates TemplateLookup
 }
 
-// RunSpec is what a run keeps of its automation (trigger_runs.spec).
+// RunSpec is what a run keeps of its automation (automation_runs.spec).
 type RunSpec struct {
 	Name       string            `json:"name"`
-	Automation Automation        `json:"trigger"`
+	Automation Automation        `json:"automation"`
 	Depth      int               `json:"depth"`
 	Inputs     map[string]string `json:"inputs,omitempty"`
 	// DefinitionTree is the tree the automation and its script were read from
@@ -98,6 +100,24 @@ type RunSpec struct {
 	TemplateTreeID   string `json:"template_tree_id,omitempty"`
 }
 
+// UnmarshalJSON accepts both current "automation" and legacy "trigger" keys
+// so historical automation_runs.spec rows decode seamlessly.
+func (r *RunSpec) UnmarshalJSON(data []byte) error {
+	type alias RunSpec
+	var aux struct {
+		alias
+		LegacyTrigger *Automation `json:"trigger,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*r = RunSpec(aux.alias)
+	if r.Automation.Action.Kind == "" && aux.LegacyTrigger != nil {
+		r.Automation = *aux.LegacyTrigger
+	}
+	return nil
+}
+
 // LeaseFor is how long a started run may go without a sign of life. A bash
 // run's container may run quietly (a build, a poll) until its timeout, and
 // the dispatcher's watchdog ends it at its timeout, so its lease covers the
@@ -110,12 +130,12 @@ func LeaseFor(spec RunSpec) time.Duration {
 }
 
 // CheckLauncher runs checks.yaml checks on a changeset's CI daemon for a
-// check action, linked to the trigger run, and says how many runs it created.
+// check action, linked to the automation run, and says how many runs it created.
 type CheckLauncher interface {
-	LaunchTriggerChecks(ctx context.Context, changesetID, patchsetID string, names []string, triggerRunID string) (int, error)
+	LaunchAutomationChecks(ctx context.Context, changesetID, patchsetID string, names []string, automationRunID string) (int, error)
 }
 
-// Engine turns events into trigger runs and runs them (design/34).
+// Engine turns events into automation runs and runs them (design/34_automations.md).
 type Engine struct {
 	stores    Stores
 	opts      Options
@@ -319,13 +339,17 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 			break
 		}
 	}
-	depth, parentTrigger := 0, ""
-	if runID, ok := strings.CutPrefix(event.ActorSubjectID, ActorPrefix); ok {
+	depth, parentAutomation := 0, ""
+	runID, ok := strings.CutPrefix(event.ActorSubjectID, ActorPrefix)
+	if !ok {
+		runID, ok = strings.CutPrefix(event.ActorSubjectID, legacyActorPrefix)
+	}
+	if ok {
 		parent, err := e.stores.Automations.GetAutomationRun(ctx, runID)
 		if err == nil {
 			var spec RunSpec
 			_ = json.Unmarshal(parent.Spec, &spec)
-			depth, parentTrigger = spec.Depth+1, parent.Account+":"+parent.AutomationID
+			depth, parentAutomation = spec.Depth+1, parent.Account+":"+parent.AutomationID
 		}
 	}
 	if depth > MaxDepth {
@@ -368,7 +392,7 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 			})
 		}
 		for _, m := range matches {
-			if info.account+":"+m.ID == parentTrigger {
+			if info.account+":"+m.ID == parentAutomation {
 				continue // an automation never sets itself off
 			}
 			run, err := e.newRun(ctx, info, m, kind, eventID, headCommit, treeID, envelope, depth, event.ActorSubjectID, "", "", nil)

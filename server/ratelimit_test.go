@@ -417,7 +417,7 @@ func TestTriggerRunFailureRateLimiter(t *testing.T) {
 	unauthHandler := func(context.Context, any) (any, error) {
 		return nil, status.Error(codes.Unauthenticated, "invalid run token")
 	}
-	for i := 0; i < triggerAuthFailBurst; i++ {
+	for i := 0; i < automationAuthFailBurst; i++ {
 		_, err := inter(peerCtx, nil, info, unauthHandler)
 		if status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("auth failure #%d code = %v, want Unauthenticated", i, status.Code(err))
@@ -471,7 +471,7 @@ func TestTriggerRunFailureRateLimiter(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	client := corev1connect.NewAutomationRunServiceClient(srv.Client(), srv.URL)
-	for i := 0; i < triggerAuthFailBurst; i++ {
+	for i := 0; i < automationAuthFailBurst; i++ {
 		_, err := client.GetRunState(context.Background(), connect.NewRequest(&corev1.AutomationRunTokenRequest{
 			RunToken: "bad_token_guess",
 		}))

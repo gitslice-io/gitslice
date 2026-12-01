@@ -6,8 +6,8 @@ import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RpcError } from "../../api/rpcError";
-import { groupTriggersAndChecks } from "./automationGrouping";
-import { TriggersChecksPanel } from "./TriggersChecksPanel";
+import { groupAutomationsAndChecks } from "./automationGrouping";
+import { AutomationsChecksPanel } from "./AutomationsChecksPanel";
 
 const apiMock = vi.hoisted(() => ({
   current: {} as Record<string, unknown>
@@ -32,41 +32,41 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("groupTriggersAndChecks", () => {
-  it("nests checks under their parent trigger, collapses 0-check succeeded check triggers, and keeps standalone checks", () => {
-    const grouped = groupTriggersAndChecks(
+describe("groupAutomationsAndChecks", () => {
+  it("nests checks under their parent automation, collapses 0-check succeeded check automations, and keeps standalone checks", () => {
+    const grouped = groupAutomationsAndChecks(
       [
-        { id: "trun_web", automationId: "gitslice/web/ci", status: "succeeded", action: "check", patchsetId: "ps_1" },
-        { id: "trun_root", automationId: "gitslice/ci", status: "succeeded", action: "check", patchsetId: "ps_1" },
-        { id: "trun_hook", automationId: "gitslice/notify", status: "succeeded", action: "http", patchsetId: "ps_1" },
-        { id: "trun_err", automationId: "gitslice/broken", status: "errored", action: "check", patchsetId: "ps_1" },
-        { id: "trun_old", automationId: "gitslice/web/ci", status: "canceled", action: "check", patchsetId: "ps_0" }
+        { id: "arun_web", automationId: "gitslice/web/ci", status: "succeeded", action: "check", patchsetId: "ps_1" },
+        { id: "arun_root", automationId: "gitslice/ci", status: "succeeded", action: "check", patchsetId: "ps_1" },
+        { id: "arun_hook", automationId: "gitslice/notify", status: "succeeded", action: "http", patchsetId: "ps_1" },
+        { id: "arun_err", automationId: "gitslice/broken", status: "errored", action: "check", patchsetId: "ps_1" },
+        { id: "arun_old", automationId: "gitslice/web/ci", status: "canceled", action: "check", patchsetId: "ps_0" }
       ],
       [
-        { id: "chk_web", checkName: "gitslice/web/build", status: "passed", provenance: "ci", automationRunId: "trun_web" },
+        { id: "chk_web", checkName: "gitslice/web/build", status: "passed", provenance: "ci", automationRunId: "arun_web" },
         { id: "chk_solo", checkName: "manual/lint", status: "passed", provenance: "self" }
       ],
       "ps_1"
     );
 
-    expect(grouped.primaryTriggers.map((g) => g.trigger.id)).toEqual(["trun_err", "trun_web", "trun_hook"]);
-    expect(grouped.primaryTriggers.find((g) => g.trigger.id === "trun_web")?.checks.map((c) => c.id)).toEqual([
+    expect(grouped.primaryAutomations.map((g) => g.automation.id)).toEqual(["arun_err", "arun_web", "arun_hook"]);
+    expect(grouped.primaryAutomations.find((g) => g.automation.id === "arun_web")?.checks.map((c) => c.id)).toEqual([
       "chk_web"
     ]);
-    expect(grouped.skippedTriggers.map((t) => t.id)).toEqual(["trun_root"]);
+    expect(grouped.skippedAutomations.map((a) => a.id)).toEqual(["arun_root"]);
     expect(grouped.standaloneChecks.map((c) => c.id)).toEqual(["chk_solo"]);
   });
 });
 
-describe("TriggersChecksPanel", () => {
-  it("nests spawned checks inside their trigger and collapses 0-check no-op triggers", async () => {
+describe("AutomationsChecksPanel", () => {
+  it("nests spawned checks inside their automation and collapses 0-check no-op automations", async () => {
     const rerunCheck = vi.fn().mockResolvedValue({ id: "chk_new" });
-    const rerunAutomationRun = vi.fn().mockResolvedValue({ id: "trun_new" });
+    const rerunAutomationRun = vi.fn().mockResolvedValue({ id: "arun_new" });
     apiMock.current = {
       listAutomationRuns: vi.fn().mockResolvedValue({
         runs: [
           {
-            id: "trun_web",
+            id: "arun_web",
             automationId: "gitslice/web/ci",
             status: "succeeded",
             eventKind: "changeset.updated",
@@ -74,7 +74,7 @@ describe("TriggersChecksPanel", () => {
             patchsetId: "ps_1"
           },
           {
-            id: "trun_root",
+            id: "arun_root",
             automationId: "gitslice/ci",
             status: "succeeded",
             eventKind: "changeset.updated",
@@ -92,7 +92,7 @@ describe("TriggersChecksPanel", () => {
             provenance: "ci",
             daemonName: "Main CI",
             exitCode: 0,
-            automationRunId: "trun_web"
+            automationRunId: "arun_web"
           }
         ]
       }),
@@ -104,34 +104,34 @@ describe("TriggersChecksPanel", () => {
       })
     };
 
-    renderWithQuery(<TriggersChecksPanel changesetId="cs_1" patchsetId="ps_1" />);
+    renderWithQuery(<AutomationsChecksPanel changesetId="cs_1" patchsetId="ps_1" />);
 
     expect(await screen.findByText("gitslice/web/ci")).toBeInTheDocument();
     expect(screen.getByText("gitslice/web/build")).toBeInTheDocument();
-    expect(screen.getByText("1 trigger · 1 check")).toBeInTheDocument();
+    expect(screen.getByText("1 automation · 1 check")).toBeInTheDocument();
 
-    // Skipped 0-check trigger is summarized in a collapsed footer until expanded.
-    expect(screen.getByText(/1 skipped trigger/)).toBeInTheDocument();
+    // Skipped 0-check automation is summarized in a collapsed footer until expanded.
+    expect(screen.getByText(/1 skipped automation/)).toBeInTheDocument();
     expect(screen.queryByText("View log")).not.toBeInTheDocument();
 
     // Expand nested check logs inline.
     fireEvent.click(screen.getByRole("button", { name: "View logs" }));
     expect(await screen.findByText(/vite build ok/)).toBeInTheDocument();
 
-    // Expand skipped trigger footer to inspect gitslice/ci.
+    // Expand skipped automation footer to inspect gitslice/ci.
     fireEvent.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getByRole("button", { name: "View log" })).toBeInTheDocument();
 
-    // Rerun the nested CI check vs the trigger.
-    const webTriggerRow = screen.getByText("gitslice/web/ci").closest("li")!;
-    const rerunButtons = within(webTriggerRow).getAllByRole("button", { name: "Rerun" });
+    // Rerun the nested CI check vs the automation.
+    const webAutomationRow = screen.getByText("gitslice/web/ci").closest("li")!;
+    const rerunButtons = within(webAutomationRow).getAllByRole("button", { name: "Rerun" });
     fireEvent.click(rerunButtons[0]);
-    await waitFor(() => expect(rerunAutomationRun).toHaveBeenCalledWith({ runId: "trun_web" }));
+    await waitFor(() => expect(rerunAutomationRun).toHaveBeenCalledWith({ runId: "arun_web" }));
     fireEvent.click(rerunButtons[1]);
     await waitFor(() => expect(rerunCheck).toHaveBeenCalledWith({ runId: "chk_build" }));
   });
 
-  it("shows standalone checks under a Checks header when no triggers ran", async () => {
+  it("shows standalone checks under a Checks header when no automations ran", async () => {
     apiMock.current = {
       listAutomationRuns: vi.fn().mockResolvedValue({ runs: [] }),
       listCheckRuns: vi.fn().mockResolvedValue({
@@ -149,7 +149,7 @@ describe("TriggersChecksPanel", () => {
       streamCheckRun: vi.fn(async function* () {})
     };
 
-    renderWithQuery(<TriggersChecksPanel changesetId="cs_1" patchsetId="ps_1" />);
+    renderWithQuery(<AutomationsChecksPanel changesetId="cs_1" patchsetId="ps_1" />);
 
     expect(await screen.findByRole("heading", { name: "Checks" })).toBeInTheDocument();
     expect(screen.getByText("backend/test")).toBeInTheDocument();
@@ -161,14 +161,14 @@ describe("TriggersChecksPanel", () => {
     const listAutomationRuns = vi.fn();
     apiMock.current = { listCheckRuns, listAutomationRuns };
 
-    renderWithQuery(<TriggersChecksPanel changesetId="cs_1" patchsetId="ps_1" signedOut />);
+    renderWithQuery(<AutomationsChecksPanel changesetId="cs_1" patchsetId="ps_1" signedOut />);
 
     expect(screen.getByText("Sign in to see checks")).toBeInTheDocument();
     expect(listCheckRuns).not.toHaveBeenCalled();
     expect(listAutomationRuns).not.toHaveBeenCalled();
   });
 
-  it("still renders checks gracefully when trigger runs fail with 503", async () => {
+  it("still renders checks gracefully when automation runs fail with 503", async () => {
     apiMock.current = {
       listAutomationRuns: vi
         .fn()
@@ -180,7 +180,7 @@ describe("TriggersChecksPanel", () => {
       streamCheckRun: vi.fn(async function* () {})
     };
 
-    renderWithQuery(<TriggersChecksPanel changesetId="cs_1" patchsetId="ps_1" />);
+    renderWithQuery(<AutomationsChecksPanel changesetId="cs_1" patchsetId="ps_1" />);
     expect(await screen.findByText("unit")).toBeInTheDocument();
   });
 });

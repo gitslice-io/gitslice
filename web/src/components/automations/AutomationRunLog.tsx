@@ -7,7 +7,7 @@ import { cn } from "../../lib/cn";
 import { getErrorMessage } from "../../lib/errors";
 import { formatDuration } from "../../lib/time";
 import { automationRunStepsQuery } from "../../queries/automations";
-import { triggerRunLogsQuery } from "../../queries/checks";
+import { automationRunLogsQuery } from "../../queries/checks";
 
 const POLL_MS = 3500;
 const finalStatuses = new Set([
@@ -18,7 +18,7 @@ const finalStatuses = new Set([
   "timed_out",
 ]);
 
-export function isFinalTriggerStatus(status?: string) {
+export function isFinalAutomationStatus(status?: string) {
   return finalStatuses.has((status ?? "").toLowerCase());
 }
 
@@ -30,14 +30,14 @@ export function AutomationRunLog({ run }: { run: AutomationRun }) {
   const isPipeline = run.action === "steps";
   const [openStepId, setOpenStepId] = useState("");
   const logsQuery = useQuery({
-    ...triggerRunLogsQuery(api, runId),
+    ...automationRunLogsQuery(api, runId),
     enabled: Boolean(runId),
-    refetchInterval: isFinalTriggerStatus(run.status) ? false : POLL_MS,
+    refetchInterval: isFinalAutomationStatus(run.status) ? false : POLL_MS,
   });
   const stepsQuery = useQuery({
     ...automationRunStepsQuery(api, runId),
     enabled: Boolean(runId && isPipeline),
-    refetchInterval: isFinalTriggerStatus(run.status) ? false : POLL_MS,
+    refetchInterval: isFinalAutomationStatus(run.status) ? false : POLL_MS,
   });
   const text = (logsQuery.data ?? []).map((log) => log.chunk ?? "").join("");
   const outputs = Object.entries(run.outputs ?? {}).sort(([a], [b]) =>
@@ -107,7 +107,7 @@ export function AutomationRunLog({ run }: { run: AutomationRun }) {
                         <span className="font-mono font-semibold text-slate-100">
                           {label}
                         </span>
-                        <TriggerStatusBadge status={step.status} />
+                        <AutomationStatusBadge status={step.status} />
                         <span className="text-slate-400">{step.action}</span>
                         {stepDuration ? (
                           <span className="font-mono text-[11px] text-slate-400">
@@ -164,7 +164,7 @@ export function AutomationRunLog({ run }: { run: AutomationRun }) {
   );
 }
 
-export function TriggerStatusBadge({ status }: { status?: string }) {
+export function AutomationStatusBadge({ status }: { status?: string }) {
   const s = (status ?? "queued").toLowerCase();
   const tone =
     s === "succeeded"

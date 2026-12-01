@@ -13,26 +13,26 @@ import (
 	"gitslice.io/gitslice/internal/storage"
 )
 
-// AutomationStore keeps trigger runs (design/34_triggers.md).
+// AutomationStore keeps automation runs (design/34_automations.md).
 type AutomationStore struct {
 	db *sql.DB
 }
 
-const triggerRunColumns = `trigger_runs.id, accounts.slug, trigger_runs.trigger_id, trigger_runs.folder, trigger_runs.action,
-	trigger_runs.event_id, trigger_runs.event_kind, trigger_runs.triggered_by, trigger_runs.triggered_by_kind,
-	trigger_runs.changeset_id, trigger_runs.patchset_id, trigger_runs.commit_id,
-	trigger_runs.target_ref, trigger_runs.definition_commit_id, trigger_runs.spec, trigger_runs.payload, trigger_runs.state,
-	trigger_runs.status, trigger_runs.attempt, trigger_runs.max_attempts, trigger_runs.error, trigger_runs.response_status,
-	trigger_runs.lease_until, trigger_runs.next_attempt_at, trigger_runs.deadline, trigger_runs.created_at,
-	trigger_runs.started_at, trigger_runs.finished_at, trigger_runs.updated_at,
-	trigger_runs.concurrency_group, trigger_runs.details_url,
-	trigger_runs.template_id, trigger_runs.template_commit_id,
-	trigger_runs.parent_run_id, trigger_runs.step_index, trigger_runs.step_id, trigger_runs.outputs,
-	trigger_runs.runs_on`
+const automationRunColumns = `automation_runs.id, accounts.slug, automation_runs.automation_id, automation_runs.folder, automation_runs.action,
+	automation_runs.event_id, automation_runs.event_kind, automation_runs.triggered_by, automation_runs.triggered_by_kind,
+	automation_runs.changeset_id, automation_runs.patchset_id, automation_runs.commit_id,
+	automation_runs.target_ref, automation_runs.definition_commit_id, automation_runs.spec, automation_runs.payload, automation_runs.state,
+	automation_runs.status, automation_runs.attempt, automation_runs.max_attempts, automation_runs.error, automation_runs.response_status,
+	automation_runs.lease_until, automation_runs.next_attempt_at, automation_runs.deadline, automation_runs.created_at,
+	automation_runs.started_at, automation_runs.finished_at, automation_runs.updated_at,
+	automation_runs.concurrency_group, automation_runs.details_url,
+	automation_runs.template_id, automation_runs.template_commit_id,
+	automation_runs.parent_run_id, automation_runs.step_index, automation_runs.step_id, automation_runs.outputs,
+	automation_runs.runs_on`
 
-const triggerRunFrom = ` from trigger_runs join accounts on accounts.id = trigger_runs.account_id `
+const automationRunFrom = ` from automation_runs join accounts on accounts.id = automation_runs.account_id `
 
-func scanTriggerRun(row scanner) (*storage.AutomationRun, error) {
+func scanAutomationRun(row scanner) (*storage.AutomationRun, error) {
 	var run storage.AutomationRun
 	var state, outputsRaw []byte
 	var lease, started, finished, deadline sql.NullTime
@@ -68,7 +68,7 @@ func scanTriggerRun(row scanner) (*storage.AutomationRun, error) {
 
 func (s *AutomationStore) queryRuns(ctx context.Context, q dbtx, query string, args ...any) ([]storage.AutomationRun, error) {
 	return querySlice(ctx, q, func(rows *sql.Rows) (storage.AutomationRun, error) {
-		run, err := scanTriggerRun(rows)
+		run, err := scanAutomationRun(rows)
 		if err != nil {
 			return storage.AutomationRun{}, err
 		}
@@ -89,7 +89,7 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 	for _, run := range runs {
 		id := run.ID
 		if id == "" {
-			if id, err = objectid.RandomID("trun"); err != nil {
+			if id, err = objectid.RandomID("arun"); err != nil {
 				return nil, err
 			}
 		}
@@ -110,14 +110,14 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 			outputsJSON, _ = json.Marshal(run.Outputs)
 		}
 		res, err := tx.ExecContext(ctx, `
-			insert into trigger_runs(id, account_id, trigger_id, folder, action, event_id, event_kind, triggered_by, triggered_by_kind,
+			insert into automation_runs(id, account_id, automation_id, folder, action, event_id, event_kind, triggered_by, triggered_by_kind,
 				changeset_id, patchset_id, commit_id, target_ref, definition_commit_id, spec, payload, state, status, max_attempts, error, finished_at,
 				concurrency_group, details_url, template_id, template_commit_id, parent_run_id, step_index, step_id, outputs, runs_on)
 			select $1, accounts.id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
 				case when $18 in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out') then now() end,
 				$21, $22, $23, $24, $25, $26, $27, $28, $29
 			from accounts where accounts.slug = $2
-			on conflict (account_id, trigger_id, event_id) do nothing
+			on conflict (account_id, automation_id, event_id) do nothing
 		`, id, run.Account, run.AutomationID, run.Folder, run.Action, run.EventID, run.EventKind, run.TriggeredBy, run.TriggeredByKind,
 			run.ChangesetID, run.PatchsetID, run.CommitID, run.TargetRef, run.DefinitionCommitID, jsonOrEmpty(run.Spec), jsonOrEmpty(run.Payload), state, status, maxAttempts, run.Error,
 			run.ConcurrencyGroup, run.DetailsURL, run.TemplateID, run.TemplateCommitID, run.ParentRunID, run.StepIndex, run.StepID, jsonOrEmpty(outputsJSON), run.RunsOn)
@@ -134,7 +134,7 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`where trigger_runs.id = any($1) order by trigger_runs.trigger_id`, ids)
+	return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id = any($1) order by automation_runs.automation_id`, ids)
 }
 
 func jsonOrEmpty(data []byte) []byte {
@@ -145,7 +145,7 @@ func jsonOrEmpty(data []byte) []byte {
 }
 
 func (s *AutomationStore) GetAutomationRun(ctx context.Context, id string) (*storage.AutomationRun, error) {
-	return scanTriggerRun(s.db.QueryRowContext(ctx, `select `+triggerRunColumns+triggerRunFrom+`where trigger_runs.id = $1`, strings.TrimSpace(id)))
+	return scanAutomationRun(s.db.QueryRowContext(ctx, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id = $1`, strings.TrimSpace(id)))
 }
 
 func (s *AutomationStore) ListAutomationRuns(ctx context.Context, f storage.AutomationRunFilter) ([]storage.AutomationRun, error) {
@@ -154,33 +154,33 @@ func (s *AutomationStore) ListAutomationRuns(ctx context.Context, f storage.Auto
 		limit = 50
 	}
 	if f.ParentRunID != "" {
-		return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-			where trigger_runs.parent_run_id = $1
-			order by trigger_runs.step_index asc, trigger_runs.created_at asc, trigger_runs.id asc
+		return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
+			where automation_runs.parent_run_id = $1
+			order by automation_runs.step_index asc, automation_runs.created_at asc, automation_runs.id asc
 			limit $2`, f.ParentRunID, limit)
 	}
-	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-		where trigger_runs.parent_run_id = ''
+	return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
+		where automation_runs.parent_run_id = ''
 		  and ($1 = '' or accounts.slug = $1)
-		  and ($2 = '' or trigger_runs.trigger_id = $2)
-		  and ($3 = '' or trigger_runs.changeset_id = $3)
-		order by trigger_runs.created_at desc, trigger_runs.id desc
+		  and ($2 = '' or automation_runs.automation_id = $2)
+		  and ($3 = '' or automation_runs.changeset_id = $3)
+		order by automation_runs.created_at desc, automation_runs.id desc
 		limit $4`, f.Account, f.AutomationID, f.ChangesetID, limit)
 }
 
 func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*storage.AutomationRun, error) {
 	row := s.db.QueryRowContext(ctx, `
 		with claimed as (
-			update trigger_runs
+			update automation_runs
 			set status = 'running', attempt = attempt + 1, lease_until = now() + $2::interval,
 			    started_at = coalesce(started_at, now()), error = '', updated_at = now()
 			where id = $1 and status = 'queued'
 			returning *
 		)
-		select `+strings.ReplaceAll(triggerRunColumns, "trigger_runs.", "claimed.")+`
+		select `+strings.ReplaceAll(automationRunColumns, "automation_runs.", "claimed.")+`
 		from claimed join accounts on accounts.id = claimed.account_id
 	`, strings.TrimSpace(id), interval(lease))
-	run, err := scanTriggerRun(row)
+	run, err := scanAutomationRun(row)
 	if errors.Is(err, storage.ErrNotFound) {
 		if _, getErr := s.GetAutomationRun(ctx, id); getErr != nil {
 			return nil, getErr
@@ -192,7 +192,7 @@ func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lea
 
 func (s *AutomationStore) ExtendAutomationRunLease(ctx context.Context, id string, lease time.Duration) error {
 	res, err := s.db.ExecContext(ctx, `
-		update trigger_runs set lease_until = now() + $2::interval, updated_at = now()
+		update automation_runs set lease_until = now() + $2::interval, updated_at = now()
 		where id = $1 and status = 'running'
 	`, strings.TrimSpace(id), interval(lease))
 	if err != nil {
@@ -217,7 +217,7 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 	}
 	row := s.db.QueryRowContext(ctx, `
 		with updated as (
-			update trigger_runs
+			update automation_runs
 			set status = $3,
 			    error = $4,
 			    response_status = case when $5 <> 0 then $5 else response_status end,
@@ -229,10 +229,10 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 			where id = $1 and status = any($2)
 			returning *
 		)
-		select `+strings.ReplaceAll(triggerRunColumns, "trigger_runs.", "updated.")+`
+		select `+strings.ReplaceAll(automationRunColumns, "automation_runs.", "updated.")+`
 		from updated join accounts on accounts.id = updated.account_id
 	`, strings.TrimSpace(id), from, u.Status, u.Error, u.ResponseStatus, next, deadline, leaseUntil)
-	run, err := scanTriggerRun(row)
+	run, err := scanAutomationRun(row)
 	if errors.Is(err, storage.ErrNotFound) {
 		if _, getErr := s.GetAutomationRun(ctx, id); getErr != nil {
 			return nil, getErr
@@ -245,26 +245,26 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 func (s *AutomationStore) ClaimDueAutomationRuns(ctx context.Context, limit int, hold time.Duration) ([]storage.AutomationRun, error) {
 	return s.queryRuns(ctx, s.db, `
 		with due as (
-			select id from trigger_runs
+			select id from automation_runs
 			where status = 'queued' and runs_on = '' and next_attempt_at <= now()
 			order by next_attempt_at, created_at
 			limit $1
 			for update skip locked
 		), held as (
-			update trigger_runs set next_attempt_at = now() + $2::interval, updated_at = now()
+			update automation_runs set next_attempt_at = now() + $2::interval, updated_at = now()
 			where id in (select id from due)
 			returning *
 		)
-		select `+strings.ReplaceAll(triggerRunColumns, "trigger_runs.", "held.")+`
+		select `+strings.ReplaceAll(automationRunColumns, "automation_runs.", "held.")+`
 		from held join accounts on accounts.id = held.account_id
 		order by held.created_at`, limit, interval(hold))
 }
 
 func (s *AutomationStore) ExpiredAutomationRuns(ctx context.Context, limit int) ([]storage.AutomationRun, error) {
-	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-		where (trigger_runs.status = 'running' and (trigger_runs.lease_until is null or trigger_runs.lease_until < now()))
-		   or (trigger_runs.status = 'waiting' and trigger_runs.deadline < now())
-		order by trigger_runs.updated_at
+	return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
+		where (automation_runs.status = 'running' and (automation_runs.lease_until is null or automation_runs.lease_until < now()))
+		   or (automation_runs.status = 'waiting' and automation_runs.deadline < now())
+		order by automation_runs.updated_at
 		limit $1`, limit)
 }
 
@@ -272,35 +272,35 @@ func (s *AutomationStore) WaitingPipelineRuns(ctx context.Context, limit int) ([
 	if limit <= 0 {
 		limit = 50
 	}
-	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-		where trigger_runs.status = 'waiting'
-		  and trigger_runs.action = 'steps'
-		  and (trigger_runs.deadline is null or trigger_runs.deadline >= now())
-		order by trigger_runs.updated_at
+	return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
+		where automation_runs.status = 'waiting'
+		  and automation_runs.action = 'steps'
+		  and (automation_runs.deadline is null or automation_runs.deadline >= now())
+		order by automation_runs.updated_at
 		limit $1`, limit)
 }
 
-func (s *AutomationStore) OpenAutomationRuns(ctx context.Context, account, triggerID, changesetID string) ([]storage.AutomationRun, error) {
-	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-		where accounts.slug = $1 and trigger_runs.trigger_id = $2
-		  and ($3 = '' or trigger_runs.changeset_id = $3)
-		  and trigger_runs.status in ('queued', 'running', 'waiting')
-		order by trigger_runs.created_at`, account, triggerID, changesetID)
+func (s *AutomationStore) OpenAutomationRuns(ctx context.Context, account, automationID, changesetID string) ([]storage.AutomationRun, error) {
+	return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
+		where accounts.slug = $1 and automation_runs.automation_id = $2
+		  and ($3 = '' or automation_runs.changeset_id = $3)
+		  and automation_runs.status in ('queued', 'running', 'waiting')
+		order by automation_runs.created_at`, account, automationID, changesetID)
 }
 
 func (s *AutomationStore) OpenAutomationRunsInGroup(ctx context.Context, account, group string) ([]storage.AutomationRun, error) {
 	if group == "" {
 		return nil, nil
 	}
-	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-		where accounts.slug = $1 and trigger_runs.concurrency_group = $2
-		  and trigger_runs.status in ('queued', 'running', 'waiting')
-		order by trigger_runs.created_at`, account, group)
+	return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
+		where accounts.slug = $1 and automation_runs.concurrency_group = $2
+		  and automation_runs.status in ('queued', 'running', 'waiting')
+		order by automation_runs.created_at`, account, group)
 }
 
 func (s *AutomationStore) SetAutomationRunDetailsURL(ctx context.Context, id, url string) error {
 	res, err := s.db.ExecContext(ctx, `
-		update trigger_runs set details_url = $2, updated_at = now()
+		update automation_runs set details_url = $2, updated_at = now()
 		where id = $1 and status in ('queued', 'running', 'waiting')
 	`, strings.TrimSpace(id), url)
 	if err != nil {
@@ -314,7 +314,7 @@ func (s *AutomationStore) SetAutomationRunDetailsURL(ctx context.Context, id, ur
 
 func (s *AutomationStore) SetAutomationRunOutput(ctx context.Context, id, key, value string) error {
 	res, err := s.db.ExecContext(ctx, `
-		update trigger_runs
+		update automation_runs
 		set outputs = coalesce(outputs, '{}'::jsonb) || jsonb_build_object($2::text, $3::text),
 		    updated_at = now()
 		where id = $1 and status in ('queued', 'running', 'waiting')
@@ -331,8 +331,8 @@ func (s *AutomationStore) SetAutomationRunOutput(ctx context.Context, id, key, v
 func (s *AutomationStore) CountActiveAutomationRuns(ctx context.Context, account string) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `
-		select count(*) from trigger_runs join accounts on accounts.id = trigger_runs.account_id
-		where accounts.slug = $1 and trigger_runs.status in ('running', 'waiting')
+		select count(*) from automation_runs join accounts on accounts.id = automation_runs.account_id
+		where accounts.slug = $1 and automation_runs.status in ('running', 'waiting')
 	`, account).Scan(&n)
 	return n, err
 }
@@ -340,8 +340,8 @@ func (s *AutomationStore) CountActiveAutomationRuns(ctx context.Context, account
 func (s *AutomationStore) CountActiveAutomationRunsByAction(ctx context.Context, account, action string) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `
-		select count(*) from trigger_runs join accounts on accounts.id = trigger_runs.account_id
-		where accounts.slug = $1 and trigger_runs.action = $2 and trigger_runs.status in ('running', 'waiting')
+		select count(*) from automation_runs join accounts on accounts.id = automation_runs.account_id
+		where accounts.slug = $1 and automation_runs.action = $2 and automation_runs.status in ('running', 'waiting')
 	`, account, action).Scan(&n)
 	return n, err
 }
@@ -352,7 +352,7 @@ func (s *AutomationStore) SetAutomationRunState(ctx context.Context, id string, 
 		value = state
 	}
 	res, err := s.db.ExecContext(ctx, `
-		update trigger_runs set state = $2, updated_at = now()
+		update automation_runs set state = $2, updated_at = now()
 		where id = $1 and status in ('queued', 'running', 'waiting')
 	`, strings.TrimSpace(id), value)
 	if err != nil {
@@ -368,30 +368,30 @@ func (s *AutomationStore) AppendAutomationRunLog(ctx context.Context, id, stream
 	id = strings.TrimSpace(id)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("append trigger run log: %w", err)
+		return 0, fmt.Errorf("append automation run log: %w", err)
 	}
 	defer tx.Rollback()
 
 	var lockedID string
 	if err := tx.QueryRowContext(ctx, `
-		select id from trigger_runs where id = $1 for no key update
+		select id from automation_runs where id = $1 for no key update
 	`, id).Scan(&lockedID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, fmt.Errorf("append trigger run log: %w", storage.ErrNotFound)
+			return 0, fmt.Errorf("append automation run log: %w", storage.ErrNotFound)
 		}
-		return 0, fmt.Errorf("append trigger run log: %w", err)
+		return 0, fmt.Errorf("append automation run log: %w", err)
 	}
 
 	var seq int64
 	if err := tx.QueryRowContext(ctx, `
-		insert into trigger_run_logs(run_id, seq, stream, chunk)
-		select $1, coalesce(max(seq), 0) + 1, $2, $3 from trigger_run_logs where run_id = $1
+		insert into automation_run_logs(run_id, seq, stream, chunk)
+		select $1, coalesce(max(seq), 0) + 1, $2, $3 from automation_run_logs where run_id = $1
 		returning seq
 	`, id, stream, chunk).Scan(&seq); err != nil {
-		return 0, fmt.Errorf("append trigger run log: %w", err)
+		return 0, fmt.Errorf("append automation run log: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("append trigger run log: %w", err)
+		return 0, fmt.Errorf("append automation run log: %w", err)
 	}
 	return seq, nil
 }
@@ -401,7 +401,7 @@ func (s *AutomationStore) ListAutomationRunLogs(ctx context.Context, id string, 
 		limit = 1000
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		select run_id, seq, stream, chunk, created_at from trigger_run_logs
+		select run_id, seq, stream, chunk, created_at from automation_run_logs
 		where run_id = $1 and seq > $2 order by seq limit $3
 	`, strings.TrimSpace(id), afterSeq, limit)
 	if err != nil {
@@ -429,7 +429,7 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 
 func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.Time) error {
 	if _, err := s.db.ExecContext(ctx, `
-		delete from trigger_runs
+		delete from automation_runs
 		where status in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out') and finished_at < $1
 	`, before); err != nil {
 		return err

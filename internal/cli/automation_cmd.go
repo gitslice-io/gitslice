@@ -7,7 +7,7 @@ import (
 )
 
 // automationCommand shows folder automations and their runs, and runs manual
-// automations by hand (design/34_triggers.md).
+// automations by hand (design/34_automations.md).
 func (r Runner) automationCommand(opts *commandOptions) *cobra.Command {
 	autoCmd := &cobra.Command{
 		Use:     "automation",
@@ -174,7 +174,7 @@ Before an automation lands, try it in one of two ways:
 	return autoCmd
 }
 
-var triggerErrorHints = clibase.DomainErrorOverrides{
+var automationErrorHints = clibase.DomainErrorOverrides{
 	codes.Unimplemented: {
 		Message: "this server does not run automations",
 		Hint:    "Upgrade the server.",
@@ -182,5 +182,5 @@ var triggerErrorHints = clibase.DomainErrorOverrides{
 }
 
 func automationError(err error) error {
-	return clibase.WithDomainErrorHints(err, triggerErrorHints)
+	return clibase.WithDomainErrorHints(err, automationErrorHints)
 }

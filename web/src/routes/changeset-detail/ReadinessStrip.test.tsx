@@ -5,7 +5,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ReadinessStrip, summarizeChecksAndTriggers } from "./ReadinessStrip";
+import { ReadinessStrip, summarizeChecksAndAutomations } from "./ReadinessStrip";
 import { summarizeApprovals } from "./approvalSummary";
 
 const apiMock = vi.hoisted(() => ({
@@ -31,15 +31,15 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("summarizeChecksAndTriggers & ReadinessStrip", () => {
+describe("summarizeChecksAndAutomations & ReadinessStrip", () => {
   it("summarizes passed, running, failed, and signed-out states concisely", () => {
-    expect(summarizeChecksAndTriggers([], [], true)).toEqual({
+    expect(summarizeChecksAndAutomations([], [], true)).toEqual({
       label: "Sign in for checks",
       tone: "muted",
       live: false
     });
     expect(
-      summarizeChecksAndTriggers(
+      summarizeChecksAndAutomations(
         [
           { id: "c1", status: "passed" },
           { id: "c2", status: "passed" }
@@ -53,7 +53,7 @@ describe("summarizeChecksAndTriggers & ReadinessStrip", () => {
       live: false
     });
     expect(
-      summarizeChecksAndTriggers(
+      summarizeChecksAndAutomations(
         [
           { id: "c1", status: "passed" },
           { id: "c2", status: "running" }
@@ -67,7 +67,7 @@ describe("summarizeChecksAndTriggers & ReadinessStrip", () => {
       live: true
     });
     expect(
-      summarizeChecksAndTriggers(
+      summarizeChecksAndAutomations(
         [
           { id: "c1", status: "passed" },
           { id: "c2", status: "failed" }
@@ -81,18 +81,18 @@ describe("summarizeChecksAndTriggers & ReadinessStrip", () => {
       live: false
     });
     expect(
-      summarizeChecksAndTriggers(
+      summarizeChecksAndAutomations(
         [],
         [
           {
-            trigger: { id: "trun_to", automationId: "ci/build", status: "timed_out" },
+            automation: { id: "arun_to", automationId: "ci/build", status: "timed_out" },
             checks: []
           }
         ],
         false
       )
     ).toEqual({
-      label: "1 trigger failed",
+      label: "1 automation failed",
       tone: "failed",
       live: false
     });

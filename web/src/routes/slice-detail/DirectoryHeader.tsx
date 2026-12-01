@@ -158,7 +158,7 @@ export function DirectoryHeader({
     <button
       className="rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300 transition hover:bg-slate-50 dark:hover:bg-zinc-950 active:scale-[0.98]"
       onClick={onOpenPolicy}
-      title="Owners, checks, triggers, and secrets for this folder"
+      title="Owners, checks, automations, and secrets for this folder"
       type="button"
     >
       Policy

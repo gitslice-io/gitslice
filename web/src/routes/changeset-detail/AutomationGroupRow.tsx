@@ -1,45 +1,45 @@
 import type { AutomationRun, CheckRun } from "../../api/types";
 import type { useApi } from "../../api/useApi";
-import { AutomationRunLog, TriggerStatusBadge, isFinalTriggerStatus } from "../../components/automations/AutomationRunLog";
+import { AutomationRunLog, AutomationStatusBadge, isFinalAutomationStatus } from "../../components/automations/AutomationRunLog";
 import { Timestamp } from "../../components/Timestamp";
 import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { CheckRunItem } from "./CheckRunItem";
 
-export interface TriggerGroupRowProps {
+export interface AutomationGroupRowProps {
   api: ReturnType<typeof useApi>;
+  automation: AutomationRun;
   cancelPending: boolean;
   checks: CheckRun[];
-  onCancelTrigger: (runId: string) => void;
+  onCancelAutomation: (runId: string) => void;
+  onRerunAutomation: (runId: string) => void;
   onRerunCheck: (runId: string) => void;
-  onRerunTrigger: (runId: string) => void;
+  onToggleAutomationLog: (runId: string) => void;
   onToggleCheck: (runId: string) => void;
-  onToggleTriggerLog: (runId: string) => void;
+  openAutomationLogId: string;
   openCheckId: string;
-  openTriggerLogId: string;
+  rerunAutomationPending: boolean;
   rerunCheckPendingId: string;
-  rerunTriggerPending: boolean;
-  trigger: AutomationRun;
 }
 
-export function TriggerGroupRow({
+export function AutomationGroupRow({
   api,
+  automation,
   cancelPending,
   checks,
-  onCancelTrigger,
+  onCancelAutomation,
+  onRerunAutomation,
   onRerunCheck,
-  onRerunTrigger,
+  onToggleAutomationLog,
   onToggleCheck,
-  onToggleTriggerLog,
+  openAutomationLogId,
   openCheckId,
-  openTriggerLogId,
-  rerunCheckPendingId,
-  rerunTriggerPending,
-  trigger
-}: TriggerGroupRowProps) {
-  const id = trigger.id ?? "";
-  const logOpen = openTriggerLogId === id;
-  const final = isFinalTriggerStatus(trigger.status);
+  rerunAutomationPending,
+  rerunCheckPendingId
+}: AutomationGroupRowProps) {
+  const id = automation.id ?? "";
+  const logOpen = openAutomationLogId === id;
+  const final = isFinalAutomationStatus(automation.status);
 
   return (
     <li className={cn(logOpen && "bg-slate-50/70 dark:bg-zinc-950/60")}>
@@ -47,21 +47,21 @@ export function TriggerGroupRow({
         <button
           aria-expanded={logOpen}
           className="min-w-0 text-left"
-          onClick={() => onToggleTriggerLog(id)}
+          onClick={() => onToggleAutomationLog(id)}
           type="button"
         >
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate font-mono text-sm font-semibold text-zinc-950 dark:text-zinc-50">
-              {trigger.automationId}
+              {automation.automationId}
             </span>
-            <TriggerStatusBadge status={trigger.status} />
+            <AutomationStatusBadge status={automation.status} />
             <span className="text-xs text-slate-500 dark:text-zinc-400">
-              {trigger.eventKind} · {trigger.action} · <Timestamp relative value={trigger.createdAt} />
+              {automation.eventKind} · {automation.action} · <Timestamp relative value={automation.createdAt} />
             </span>
           </div>
-          {trigger.error ? (
+          {automation.error ? (
             <p className="mt-1 line-clamp-2 text-sm text-rose-700 dark:text-rose-300">
-              {trigger.error}
+              {automation.error}
             </p>
           ) : null}
         </button>
@@ -69,15 +69,15 @@ export function TriggerGroupRow({
         <div className="flex items-center gap-2 md:justify-end">
           <button
             className="text-xs font-medium text-slate-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-            onClick={() => onToggleTriggerLog(id)}
+            onClick={() => onToggleAutomationLog(id)}
             type="button"
           >
-            {logOpen ? "Hide log" : checks.length > 0 ? "Trigger log" : "View log"}
+            {logOpen ? "Hide log" : checks.length > 0 ? "Automation log" : "View log"}
           </button>
-          {final && trigger.action ? (
+          {final && automation.action ? (
             <Button
-              disabled={rerunTriggerPending}
-              onClick={() => onRerunTrigger(id)}
+              disabled={rerunAutomationPending}
+              onClick={() => onRerunAutomation(id)}
               size="xs"
             >
               Rerun
@@ -86,7 +86,7 @@ export function TriggerGroupRow({
           {!final ? (
             <Button
               disabled={cancelPending}
-              onClick={() => onCancelTrigger(id)}
+              onClick={() => onCancelAutomation(id)}
               size="xs"
             >
               Cancel
@@ -95,7 +95,7 @@ export function TriggerGroupRow({
         </div>
       </div>
 
-      {logOpen ? <AutomationRunLog run={trigger} /> : null}
+      {logOpen ? <AutomationRunLog run={automation} /> : null}
 
       {checks.length > 0 ? (
         <div className="px-3 pb-3 md:px-5">

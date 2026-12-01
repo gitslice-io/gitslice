@@ -112,8 +112,8 @@ func Generate() ([]byte, error) {
 	for _, svc := range services {
 		adapterExpr := fmt.Sprintf("connect%sAdapter{svc: handlers.%s}", svc.Name, svc.HandlerField)
 		if svc.Name == "AutomationRunService" {
-			fmt.Fprintf(&buf, "\ttriggerRunOpts := append(append([]connect.HandlerOption{}, opts...), connect.WithInterceptors(connectTriggerRunFailureInterceptor(limiters)))\n")
-			fmt.Fprintf(&buf, "\tmount(corev1connect.New%sHandler(%s, triggerRunOpts...))\n", svc.Name, adapterExpr)
+			fmt.Fprintf(&buf, "\tautomationRunOpts := append(append([]connect.HandlerOption{}, opts...), connect.WithInterceptors(connectAutomationRunFailureInterceptor(limiters)))\n")
+			fmt.Fprintf(&buf, "\tmount(corev1connect.New%sHandler(%s, automationRunOpts...))\n", svc.Name, adapterExpr)
 		} else {
 			fmt.Fprintf(&buf, "\tmount(corev1connect.New%sHandler(%s, opts...))\n", svc.Name, adapterExpr)
 		}

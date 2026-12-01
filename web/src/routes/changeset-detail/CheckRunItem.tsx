@@ -2,7 +2,7 @@ import type { CheckRun } from "../../api/types";
 import type { ApiClient } from "../../api/useApi";
 import { cn } from "../../lib/cn";
 import { formatRelativeTime } from "../../lib/time";
-import { CheckRunLogTail, TriggerCheckDetails } from "./CheckRunLogTail";
+import { CheckRunLogTail, AutomationCheckDetails } from "./CheckRunLogTail";
 import {
   checkStatusClass,
   checkStatusDotClass,
@@ -125,8 +125,8 @@ export function CheckRunItem({
         </div>
       </div>
       {selected ? (
-        run.automationRunId && run.provenance === "trigger" ? (
-          <TriggerCheckDetails run={run} />
+        run.automationRunId && (run.provenance === "automation" || run.provenance === "trigger") ? (
+          <AutomationCheckDetails run={run} />
         ) : (
           <CheckRunLogTail api={api} run={run} />
         )

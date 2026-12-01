@@ -11,7 +11,7 @@ import {
   changesetQuery,
   dependentChangesetsQuery
 } from "../../queries/changesets";
-import { checkRunsQuery, triggerRunsQuery } from "../../queries/checks";
+import { checkRunsQuery, automationRunsQuery } from "../../queries/checks";
 import { isTerminalCheckStatus } from "../../lib/checkStatus";
 import { sortedPatchsets } from "../../lib/patchsets";
 import { lookupOrNotFound } from "../layouts";
@@ -75,7 +75,7 @@ export async function prefetchChangesetDetailSSR({
   const authoringSlice = changeset.authoringSlice;
 
   const panels: Promise<unknown>[] = [
-    queryClient.prefetchQuery(triggerRunsQuery(api, canonicalChangesetId))
+    queryClient.prefetchQuery(automationRunsQuery(api, canonicalChangesetId))
   ];
   if (signedIn && toPatchset) {
     const checkRuns = checkRunsQuery(api, canonicalChangesetId, toPatchset);

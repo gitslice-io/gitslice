@@ -50,7 +50,7 @@ automations:
 	}
 	// Inside the workspace, gs auto run resolves the workspace's account and unqualified automation name.
 	out = runCLI(t, home, payment, "auto", "run", "hello", "--input", "reason=test")
-	if !strings.Contains(out, "queued run trun_") {
+	if !strings.Contains(out, "queued run arun_") {
 		t.Fatalf("auto run unqualified = %q", out)
 	}
 	runID := strings.Fields(out)[2]
@@ -146,7 +146,7 @@ automations:
 
 	// gs auto run on uses caller accepts inherited unbound input (env=prod).
 	runOut := runCLI(t, home, ws, "auto", "run", "notify-ops", "-i", "env=prod")
-	if !strings.Contains(runOut, "queued run trun_") {
+	if !strings.Contains(runOut, "queued run arun_") {
 		t.Fatalf("auto run notify-ops = %q", runOut)
 	}
 	usesRunID := strings.Fields(runOut)[2]
@@ -157,7 +157,7 @@ automations:
 
 	// gs auto run on pipeline starts parent run; gs auto show lists step(s).
 	pipeOut := runCLI(t, home, ws, "auto", "run", "release-pipe")
-	if !strings.Contains(pipeOut, "queued run trun_") {
+	if !strings.Contains(pipeOut, "queued run arun_") {
 		t.Fatalf("auto run release-pipe = %q", pipeOut)
 	}
 	pipeRunID := strings.Fields(pipeOut)[2]

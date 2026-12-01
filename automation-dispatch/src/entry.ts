@@ -32,7 +32,7 @@ export function appendLogLine(
   const text = rawText.length > maxLineChars ? rawText.slice(0, maxLineChars - 1) + "…" : rawText;
   if (buf.lines.length >= maxLines || buf.chars + text.length > maxTotalChars) {
     buf.truncated = true;
-    buf.lines.push({ stream: "stderr", text: "[gitslice: trigger console output truncated]" });
+    buf.lines.push({ stream: "stderr", text: "[gitslice: automation console output truncated]" });
     return;
   }
   buf.lines.push({ stream, text });
@@ -47,7 +47,7 @@ const APPEND_LOG_LINE_JS = `function appendLogLine(buf, stream, rawText) {
   const text = rawText.length > MAX_LINE_CHARS ? rawText.slice(0, MAX_LINE_CHARS - 1) + "…" : rawText;
   if (buf.lines.length >= MAX_LINES || buf.chars + text.length > MAX_TOTAL_CHARS) {
     buf.truncated = true;
-    buf.lines.push({ stream: "stderr", text: "[gitslice: trigger console output truncated]" });
+    buf.lines.push({ stream: "stderr", text: "[gitslice: automation console output truncated]" });
     return;
   }
   buf.lines.push({ stream, text });
@@ -113,13 +113,13 @@ function api(gs, run) {
     state: { get: () => gs.getState(), set: (value) => gs.setState(value) },
     secret(name) {
       const placeholder = run.secrets[name];
-      if (!placeholder) throw new Error("secret " + name + " is not listed in the trigger's secrets");
+      if (!placeholder) throw new Error("secret " + name + " is not listed in the automation's secrets");
       return placeholder;
     },
     revealSecret: (name) => gs.revealSecret(name),
     runToken: () => gs.runToken(),
     callbackUrl(data) {
-      if (!run.callbackUrl) throw new Error("this server has no callback URL for triggers");
+      if (!run.callbackUrl) throw new Error("this server has no callback URL for automations");
       if (!data) return run.callbackUrl;
       return run.callbackUrl + "?" + new URLSearchParams(Object.entries(data).map(([k, v]) => [k, String(v)]));
     },

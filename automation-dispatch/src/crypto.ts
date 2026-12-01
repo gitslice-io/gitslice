@@ -133,7 +133,7 @@ export async function openPlaceholders(key: CryptoKey, text: string, scope: stri
   for (const placeholder of new Set(found)) {
     const sealed = await unseal(key, placeholder, scope);
     if (!sealed) throw new PlaceholderError("a secret placeholder does not open");
-    if (sealed.code !== scope) throw new PlaceholderError("a secret placeholder belongs to another trigger");
+    if (sealed.code !== scope) throw new PlaceholderError("a secret placeholder belongs to another automation");
     if (sealed.exp < now) throw new PlaceholderError("a secret placeholder has expired");
     values.set(placeholder, sealed.v);
   }

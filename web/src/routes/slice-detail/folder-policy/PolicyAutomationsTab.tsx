@@ -9,33 +9,33 @@ import type {
   FolderPolicyProblem
 } from "../../../api/types";
 import type { ApiClient } from "../../../api/useApi";
-import { AutomationRunLog, isFinalTriggerStatus } from "../../../components/automations/AutomationRunLog";
+import { AutomationRunLog, isFinalAutomationStatus } from "../../../components/automations/AutomationRunLog";
 import { SliceNotice } from "../../../components/slices/SlicePageParts";
 import { Timestamp } from "../../../components/Timestamp";
 import { formatDuration } from "../../../lib/time";
 import { Button } from "../../../components/ui/Button";
 import { cn } from "../../../lib/cn";
 import { shortChangesetId } from "../../../lib/objectId";
-import { triggerRunsOfKey, triggerRunsOfQuery } from "../../../queries/automations";
+import { automationRunsOfKey, automationRunsOfQuery } from "../../../queries/automations";
 import { needsRunModal, RunAutomationModal } from "../RunAutomationModal";
 import { CheckCard, InheritanceBadge, ProblemNotices } from "./PolicyShared";
 
 export interface PolicyAutomationsTabProps {
   account: string;
   api: ApiClient;
+  automations: AutomationDefinition[];
   checks: FolderCheckDefinition[];
   folder: string;
   problems: FolderPolicyProblem[];
-  triggers: AutomationDefinition[];
 }
 
 export function PolicyAutomationsTab({
   account,
   api,
+  automations,
   checks,
   folder,
-  problems,
-  triggers
+  problems
 }: PolicyAutomationsTabProps) {
   return (
     <div className="grid min-w-0 gap-5 px-4 py-4">
@@ -81,14 +81,14 @@ export function PolicyAutomationsTab({
             automations.yaml docs
           </Link>
         </div>
-        {triggers.length === 0 ? (
+        {automations.length === 0 ? (
           <SliceNotice title="No automations apply here.">
             Add a <code>.gitslice/automations.yaml</code> to this folder or one above it.
           </SliceNotice>
         ) : (
           <div className="grid gap-3">
-            {triggers.map((trigger) => (
-              <TriggerCard account={account} api={api} folder={folder} key={trigger.id} trigger={trigger} />
+            {automations.map((automation) => (
+              <AutomationCard account={account} api={api} automation={automation} folder={folder} key={automation.id} />
             ))}
           </div>
         )}
@@ -97,29 +97,29 @@ export function PolicyAutomationsTab({
   );
 }
 
-function TriggerCard({
+function AutomationCard({
   account,
   api,
-  folder,
-  trigger
+  automation,
+  folder
 }: {
   account: string;
   api: ApiClient;
+  automation: AutomationDefinition;
   folder: string;
-  trigger: AutomationDefinition;
 }) {
   const queryClient = useQueryClient();
   const [openRun, setOpenRun] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
-  const runsKey = triggerRunsOfKey(account, trigger.id);
+  const runsKey = automationRunsOfKey(account, automation.id);
   const runsQuery = useQuery({
-    ...triggerRunsOfQuery(api, account, trigger.id),
-    enabled: Boolean(account && trigger.id),
-    refetchInterval: (query) => (query.state.data?.some((run) => !isFinalTriggerStatus(run.status)) ? 3500 : false)
+    ...automationRunsOfQuery(api, account, automation.id),
+    enabled: Boolean(account && automation.id),
+    refetchInterval: (query) => (query.state.data?.some((run) => !isFinalAutomationStatus(run.status)) ? 3500 : false)
   });
   const run = useMutation({
     mutationFn: (inputs?: Record<string, string>) =>
-      api.runAutomation(inputs && Object.keys(inputs).length > 0 ? { account, automationId: trigger.id, inputs } : { account, automationId: trigger.id }),
+      api.runAutomation(inputs && Object.keys(inputs).length > 0 ? { account, automationId: automation.id, inputs } : { account, automationId: automation.id }),
     onSuccess: (created) => {
       setModalOpen(false);
       if (created?.id) {
@@ -128,24 +128,24 @@ function TriggerCard({
       return queryClient.invalidateQueries({ queryKey: runsKey });
     }
   });
-  const stepCount = (trigger.steps ?? []).length;
+  const stepCount = (automation.steps ?? []).length;
   const what =
-    trigger.action === "http"
-      ? trigger.httpUrl
-      : trigger.action === "check"
-        ? (trigger.checks ?? []).join(", ")
-        : trigger.action === "uses"
-          ? trigger.uses?.ref ?? ""
-          : trigger.action === "steps"
+    automation.action === "http"
+      ? automation.httpUrl
+      : automation.action === "check"
+        ? (automation.checks ?? []).join(", ")
+        : automation.action === "uses"
+          ? automation.uses?.ref ?? ""
+          : automation.action === "steps"
             ? `${stepCount} step${stepCount === 1 ? "" : "s"}`
-            : trigger.action === "bash"
-              ? [trigger.bash?.runtime || "base", trigger.egress || "offline", trigger.bash?.script].filter(Boolean).join(" · ")
-              : trigger.worker;
-  const manual = (trigger.on ?? []).includes("manual");
+            : automation.action === "bash"
+              ? [automation.bash?.runtime || "base", automation.egress || "offline", automation.bash?.script].filter(Boolean).join(" · ")
+              : automation.worker;
+  const manual = (automation.on ?? []).includes("manual");
   const runs = runsQuery.data ?? [];
 
   function handleRunClick() {
-    if (needsRunModal(trigger)) {
+    if (needsRunModal(automation)) {
       run.reset();
       setModalOpen(true);
       return;
@@ -158,24 +158,24 @@ function TriggerCard({
       <div className="flex items-start justify-between gap-2 px-3 py-2.5">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <p className="break-all font-mono text-sm font-semibold text-zinc-950 dark:text-zinc-50">{trigger.id}</p>
-            <InheritanceBadge currentFolder={folder} sourceFolder={trigger.folder ?? ""} />
+            <p className="break-all font-mono text-sm font-semibold text-zinc-950 dark:text-zinc-50">{automation.id}</p>
+            <InheritanceBadge currentFolder={folder} sourceFolder={automation.folder ?? ""} />
           </div>
-          {trigger.description ? (
-            <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-300">{trigger.description}</p>
+          {automation.description ? (
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-300">{automation.description}</p>
           ) : null}
           <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-400">
-            on {(trigger.on ?? []).join(", ")} · {trigger.action}{" "}
+            on {(automation.on ?? []).join(", ")} · {automation.action}{" "}
             <span className="break-all font-mono">{what}</span>
           </p>
-          {(trigger.paths ?? []).length > 0 ? (
+          {(automation.paths ?? []).length > 0 ? (
             <p className="mt-0.5 break-all text-xs text-slate-500 dark:text-zinc-400">
-              paths {(trigger.paths ?? []).join(" ")}
+              paths {(automation.paths ?? []).join(" ")}
             </p>
           ) : null}
-          {trigger.action !== "check" && (trigger.checks ?? []).length > 0 ? (
+          {automation.action !== "check" && (automation.checks ?? []).length > 0 ? (
             <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
-              reports {(trigger.checks ?? []).join(", ")}
+              reports {(automation.checks ?? []).join(", ")}
             </p>
           ) : null}
         </div>
@@ -198,7 +198,7 @@ function TriggerCard({
         ) : (
           <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
             {runs.map((r) => (
-              <TriggerRunRow
+              <AutomationRunRow
                 key={r.id}
                 onToggle={() => setOpenRun(openRun === r.id ? "" : (r.id ?? ""))}
                 open={openRun === r.id}
@@ -209,7 +209,7 @@ function TriggerCard({
         )}
       </div>
       <RunAutomationModal
-        automation={trigger}
+        automation={automation}
         busy={run.isPending}
         error={run.error?.message}
         onClose={() => setModalOpen(false)}
@@ -220,7 +220,7 @@ function TriggerCard({
   );
 }
 
-function TriggerRunRow({ open, onToggle, run }: { open: boolean; onToggle(): void; run: AutomationRun }) {
+function AutomationRunRow({ open, onToggle, run }: { open: boolean; onToggle(): void; run: AutomationRun }) {
   const handle = shortChangesetId(run.changesetId ?? "");
   const status = (run.status ?? "").toLowerCase();
   const duration = formatDuration(
@@ -239,7 +239,7 @@ function TriggerRunRow({ open, onToggle, run }: { open: boolean; onToggle(): voi
                 ? "bg-emerald-500"
                 : status === "failed" || status === "errored" || status === "timed_out"
                   ? "bg-rose-500"
-                  : isFinalTriggerStatus(status)
+                  : isFinalAutomationStatus(status)
                     ? "bg-slate-400"
                     : "animate-pulse bg-amber-500"
             )}

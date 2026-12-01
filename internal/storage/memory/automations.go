@@ -57,7 +57,7 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 			continue
 		}
 		if run.ID == "" {
-			id, err := objectid.RandomID("trun")
+			id, err := objectid.RandomID("arun")
 			if err != nil {
 				return nil, err
 			}

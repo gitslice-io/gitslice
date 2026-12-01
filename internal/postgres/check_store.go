@@ -87,7 +87,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 			durationExpr = "0"
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
-			insert into check_runs(id, changeset_id, patchset_id, check_name, daemon_id, provenance, attempt, status, started_at, finished_at, duration_ms, trigger_run_id)
+			insert into check_runs(id, changeset_id, patchset_id, check_name, daemon_id, provenance, attempt, status, started_at, finished_at, duration_ms, automation_run_id)
 			values ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, %s, %s, %s, nullif($9, ''))
 		`, startedExpr, finishedExpr, durationExpr), runID, changesetID, patchsetID, checkName, daemonID, provenance, attempt, status, strings.TrimSpace(in.AutomationRunID)); err != nil {
 			return "", err
@@ -113,7 +113,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 }
 
 const checkRunSelectColumns = `id, changeset_id, patchset_id, check_name, coalesce(daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = check_runs.daemon_id), ''), provenance,
-		       attempt, status, exit_code, summary, started_at, finished_at, duration_ms, created_at, coalesce(trigger_run_id, ''), details_url, annotations`
+		       attempt, status, exit_code, summary, started_at, finished_at, duration_ms, created_at, coalesce(automation_run_id, ''), details_url, annotations`
 
 func (s *CheckStore) GetCheckRun(ctx context.Context, runID string) (*corev1.CheckRun, error) {
 	row := s.db.QueryRowContext(ctx, `
@@ -395,10 +395,10 @@ func scanCheckRun(row scanner) (*corev1.CheckRun, error) {
 	}
 	run.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 	if run.AutomationRunId != "" && run.DaemonId == "" {
-		// A trigger reported it itself. Stored as ci, so the provenance
-		// column's check stays as it is. A check a trigger launched on a
+		// An automation reported it itself. Stored as ci, so the provenance
+		// column's check stays as it is. A check an automation launched on a
 		// daemon stays ci.
-		run.Provenance = "trigger"
+		run.Provenance = "automation"
 	}
 	run.Annotations = storage.CheckAnnotationsProto(annotations)
 	return &run, nil
@@ -539,7 +539,7 @@ func scanCheckRunLog(row scanner) (*corev1.CheckRunLog, error) {
 
 func normalizeCheckRunProvenance(provenance string) string {
 	provenance = strings.ToLower(strings.TrimSpace(provenance))
-	if provenance == "ci" || provenance == "trigger" {
+	if provenance == "ci" || provenance == "automation" || provenance == "trigger" {
 		return "ci"
 	}
 	return "self"

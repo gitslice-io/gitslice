@@ -72,9 +72,9 @@ export interface AutomationRun {
 
 const scopeEncoder = new TextEncoder();
 
-// triggerScope binds isolate reuse and sealed secret placeholders to a single
+// automationScope binds isolate reuse and sealed secret placeholders to a single
 // tenant account, folder, and script code hash.
-export function triggerScope(start: Pick<StartResponse, "codeHash"> & { run?: Pick<AutomationRun, "account" | "folder"> }): string {
+export function automationScope(start: Pick<StartResponse, "codeHash"> & { run?: Pick<AutomationRun, "account" | "folder"> }): string {
   return `${start.run?.account ?? ""}:${start.run?.folder ?? ""}:${start.codeHash}`;
 }
 
@@ -85,7 +85,7 @@ export async function loaderIsolateKey(scope: string, network: readonly string[]
   const normalizedNet = [...network].map((entry) => entry.trim().toLowerCase()).sort().join(",");
   const digest = await crypto.subtle.digest("SHA-256", scopeEncoder.encode(`${scope}\0${normalizedNet}`));
   const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `trigger-${hex}`;
+  return `automation-${hex}`;
 }
 
 export interface StartResponse {
@@ -169,16 +169,6 @@ export interface ApiRetryOptions {
 
 const DEFAULT_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000] as const;
 
-const RETRYABLE_RPC_METHODS = new Set([
-  "StartRun",
-  "FinishRun",
-  "AppendRunLog",
-  "SetRunOutput",
-  "SetRunDetailsUrl",
-  "SetRunState",
-  "GetRunState",
-]);
-
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status === 502 || status === 503 || status === 504;
 }
@@ -227,7 +217,7 @@ export class Api {
       `${this.base}/gitslice.core.v1.AutomationRunService/${method}`,
       {
         method: "POST",
-        headers: { "content-type": "application/json", "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+        headers: { "content-type": "application/json", "user-agent": "Gitslice-Automation-Dispatch/1.0" },
         body: JSON.stringify(body),
       },
       true,
@@ -246,7 +236,7 @@ export class Api {
         method: "GET",
         headers: {
           authorization: `Bearer ${runToken}`,
-          "user-agent": "Gitslice-Trigger-Dispatch/1.0",
+          "user-agent": "Gitslice-Automation-Dispatch/1.0",
         },
       },
       true,
@@ -259,7 +249,7 @@ export class Api {
       `${this.base}/automation-artifacts${qs}`,
       {
         method: "GET",
-        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Automation-Dispatch/1.0" },
       },
       true,
     );
@@ -271,7 +261,7 @@ export class Api {
       `${this.base}/automation-artifacts/${encodeURIComponent(name)}${qs}`,
       {
         method: "GET",
-        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Automation-Dispatch/1.0" },
       },
       true,
     );
@@ -283,7 +273,7 @@ export class Api {
       headers: {
         authorization: `Bearer ${runToken}`,
         "content-type": "application/octet-stream",
-        "user-agent": "Gitslice-Trigger-Dispatch/1.0",
+        "user-agent": "Gitslice-Automation-Dispatch/1.0",
       },
       body,
     });
@@ -294,7 +284,7 @@ export class Api {
       `${this.base}/automation-cache/plan`,
       {
         method: "GET",
-        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Automation-Dispatch/1.0" },
       },
       true,
     );
@@ -305,7 +295,7 @@ export class Api {
       `${this.base}/automation-cache${queryString}`,
       {
         method: "GET",
-        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Trigger-Dispatch/1.0" },
+        headers: { authorization: `Bearer ${runToken}`, "user-agent": "Gitslice-Automation-Dispatch/1.0" },
       },
       true,
     );
@@ -317,7 +307,7 @@ export class Api {
       headers: {
         authorization: `Bearer ${runToken}`,
         "content-type": "application/gzip",
-        "user-agent": "Gitslice-Trigger-Dispatch/1.0",
+        "user-agent": "Gitslice-Automation-Dispatch/1.0",
       },
       body,
     });
@@ -330,7 +320,7 @@ export class Api {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "user-agent": "Gitslice-Trigger-Dispatch/1.0",
+          "user-agent": "Gitslice-Automation-Dispatch/1.0",
         },
         body,
       },

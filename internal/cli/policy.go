@@ -84,7 +84,7 @@ func (r Runner) policyCommand(opts *commandOptions) *cobra.Command {
 }
 
 func (r Runner) runFolderPolicy(ctx context.Context, opts commandOptions, rawFolder, ref string) error {
-	folder, err := r.triggerFolder(rawFolder)
+	folder, err := r.workspaceFolder(rawFolder)
 	if err != nil {
 		return err
 	}

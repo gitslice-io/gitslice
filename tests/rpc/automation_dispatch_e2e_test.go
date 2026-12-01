@@ -30,14 +30,14 @@ func TestRPCTriggerDispatchE2E(t *testing.T) {
 		t.Skip("set GITSLICE_TRIGGER_E2E=1 to run the dispatcher end to end")
 	}
 	_, file, _, _ := runtime.Caller(0)
-	dispatchDir := filepath.Join(filepath.Dir(file), "..", "..", "trigger-dispatch")
+	dispatchDir := filepath.Join(filepath.Dir(file), "..", "..", "automation-dispatch")
 	dispatchAddr := freeAddr(t)
 	dispatchURL := "http://" + dispatchAddr
 	const secret = "e2e-dispatch-secret"
 
 	ts := startRPCServerWith(t, func(cfg *server.Config) {
-		cfg.Integrations.TriggerDispatchURL = dispatchURL
-		cfg.Integrations.TriggerDispatchSecret = secret
+		cfg.Integrations.AutomationDispatchURL = dispatchURL
+		cfg.Integrations.AutomationDispatchSecret = secret
 	})
 	port := dispatchAddr[strings.LastIndex(dispatchAddr, ":")+1:]
 	wrangler := exec.Command("npx", "wrangler", "dev", "--port", port, "--ip", "127.0.0.1",

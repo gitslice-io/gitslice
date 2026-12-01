@@ -316,7 +316,7 @@ type recordingCheckCanceler struct {
 	canceled []*corev1.CheckRun
 }
 
-func (r *recordingCheckCanceler) LaunchTriggerChecks(context.Context, string, string, []string, string) (int, error) {
+func (r *recordingCheckCanceler) LaunchAutomationChecks(context.Context, string, string, []string, string) (int, error) {
 	return 0, nil
 }
 

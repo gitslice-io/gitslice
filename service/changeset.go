@@ -417,7 +417,7 @@ func (s *ChangesetService) isRequiredCheckOwnedByCIOrAutomation(ctx context.Cont
 	if s.Checks != nil && cs != nil && patchset != nil {
 		if runs, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); err == nil {
 			for _, run := range runs {
-				if strings.TrimSpace(run.GetCheckName()) == checkName && (run.GetProvenance() == "ci" || run.GetProvenance() == "trigger") {
+				if strings.TrimSpace(run.GetCheckName()) == checkName && (run.GetProvenance() == "ci" || run.GetProvenance() == "automation" || run.GetProvenance() == "trigger") {
 					return true
 				}
 			}

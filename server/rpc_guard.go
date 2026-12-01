@@ -83,7 +83,7 @@ func (g *rpcGuard) admit(ctx context.Context, transport, method, ipKey, authHead
 	}
 	if isAutomationRunMethod(method) {
 		if isUnary {
-			if err := g.peekTriggerRunFailure(transport, ipKey); err != nil {
+			if err := g.peekAutomationRunFailure(transport, ipKey); err != nil {
 				return nil, err
 			}
 			ctx = withClientIPKey(ctx, ipKey)
@@ -136,28 +136,28 @@ func (g *rpcGuard) checkAgentSignup(transport, method, ipKey string) error {
 	return status.Error(codes.ResourceExhausted, "agent sign-up rate limit exceeded")
 }
 
-func (g *rpcGuard) peekTriggerRunFailure(transport, ipKey string) error {
-	if g.limiters == nil || g.limiters.triggerFail == nil {
+func (g *rpcGuard) peekAutomationRunFailure(transport, ipKey string) error {
+	if g.limiters == nil || g.limiters.automationFail == nil {
 		return nil
 	}
-	if g.limiters.triggerFail.Peek(ipKey) {
+	if g.limiters.automationFail.Peek(ipKey) {
 		return nil
 	}
 	ratelimitRejectedTotal.Inc(metrics.Labels{"transport": transport})
-	return status.Error(codes.ResourceExhausted, "trigger run authentication failure rate limit exceeded")
+	return status.Error(codes.ResourceExhausted, "automation run authentication failure rate limit exceeded")
 }
 
-// recordTriggerRunFailure charges the trigger-run auth-failure budget when an
+// recordAutomationRunFailure charges the automation-run auth-failure budget when an
 // AutomationRunService call fails authentication/authorization.
-func (g *rpcGuard) recordTriggerRunFailure(transport, ipKey string, code codes.Code) error {
-	if g.limiters == nil || g.limiters.triggerFail == nil || ipKey == "" || !isAuthFailureCode(code) {
+func (g *rpcGuard) recordAutomationRunFailure(transport, ipKey string, code codes.Code) error {
+	if g.limiters == nil || g.limiters.automationFail == nil || ipKey == "" || !isAuthFailureCode(code) {
 		return nil
 	}
-	if g.limiters.triggerFail.Allow(ipKey) {
+	if g.limiters.automationFail.Allow(ipKey) {
 		return nil
 	}
 	ratelimitRejectedTotal.Inc(metrics.Labels{"transport": transport})
-	return status.Error(codes.ResourceExhausted, "trigger run authentication failure rate limit exceeded")
+	return status.Error(codes.ResourceExhausted, "automation run authentication failure rate limit exceeded")
 }
 
 func (g *rpcGuard) authenticate(ctx context.Context, authHeader string) (context.Context, error) {
@@ -224,7 +224,7 @@ func (g *rpcGuard) grpcUnaryInterceptor() grpc.UnaryServerInterceptor {
 		}
 		resp, err := handler(ctx, req)
 		if isAutomationRunMethod(info.FullMethod) {
-			if limitErr := g.recordTriggerRunFailure("grpc", ipKey, status.Code(err)); limitErr != nil {
+			if limitErr := g.recordAutomationRunFailure("grpc", ipKey, status.Code(err)); limitErr != nil {
 				return nil, limitErr
 			}
 		}

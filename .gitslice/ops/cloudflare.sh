@@ -6,7 +6,7 @@
 # local node_modules and npm caches under $HOME/.cache/gitslice-deploy.
 #
 # Rebuilding the 5 BashRunner Docker images (changes under cmd/gs-exec/ or
-# trigger-dispatch/containers/*.Dockerfile) runs via deploy-dispatcher-images
+# automation-dispatch/containers/*.Dockerfile) runs via deploy-dispatcher-images
 # on Cloud Build, which has a Docker daemon.
 set -euo pipefail
 
@@ -131,9 +131,9 @@ case "$op" in
     ;;
 
   deploy-dispatcher)
-    ensure_node_modules trigger-dispatch trigger-dispatch
+    ensure_node_modules automation-dispatch automation-dispatch
     # The images as built and pushed before, pinned by digest: no build.
-    deploy_config trigger-dispatch '
+    deploy_config automation-dispatch '
       const lock = JSON.parse(fs.readFileSync(dir + "/containers/images.lock.json", "utf8"));
       for (const c of cfg.containers ?? []) {
         c.images = Object.fromEntries(Object.keys(c.images ?? {}).map((name) => {
@@ -142,7 +142,7 @@ case "$op" in
         }));
       }'
     echo "deploying the dispatcher from VM runner"
-    upload_and_deploy trigger-dispatch
+    upload_and_deploy automation-dispatch
     ;;
 
   deploy-doorbell)

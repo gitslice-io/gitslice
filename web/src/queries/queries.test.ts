@@ -22,8 +22,8 @@ import { changesetDiffQuery, changesetQuery } from "./changesets";
 import {
   checkRunsKeyPrefix,
   checkRunsQuery,
-  triggerRunLogsQuery,
-  triggerRunsQuery
+  automationRunLogsQuery,
+  automationRunsQuery
 } from "./checks";
 import {
   accountSecretsQuery,
@@ -61,9 +61,9 @@ describe("query options", () => {
     } as unknown as ApiClient;
     await expect(run(agentDaemonsQuery(api))).resolves.toEqual([{ id: "d1" }]);
     await expect(run(checkRunsQuery(api, "cs_1", "ps_1"))).resolves.toEqual([{ id: "r1" }]);
-    await expect(run(triggerRunsQuery(api, "cs_1"))).resolves.toEqual([]);
+    await expect(run(automationRunsQuery(api, "cs_1"))).resolves.toEqual([]);
     expect(api.listAutomationRuns).toHaveBeenCalledWith({ changesetId: "cs_1", limit: 50 });
-    await expect(run(triggerRunLogsQuery(api, "run_1"))).resolves.toEqual([{ seq: "1", chunk: "ok\n" }]);
+    await expect(run(automationRunLogsQuery(api, "run_1"))).resolves.toEqual([{ seq: "1", chunk: "ok\n" }]);
     expect(api.listAutomationRunLogs).toHaveBeenCalledWith({ runId: "run_1", afterSeq: "0" });
     await expect(run(sharedSlicesQuery(api))).resolves.toEqual([{ role: "writer" }]);
     await expect(run(sharedSlicesQuery({}))).resolves.toEqual([]);
@@ -76,7 +76,7 @@ describe("query options", () => {
     const slice = { account: "acme", slice: "shop" };
     expect(sliceDaemonsQuery({} as ApiClient, slice).queryKey.slice(0, 1)).toEqual(agentDaemonsKey);
     expect(checkRunsQuery({} as ApiClient, "cs_1", "ps_2").queryKey).toEqual([...checkRunsKeyPrefix("cs_1"), "ps_2"]);
-    expect(triggerRunLogsQuery({} as ApiClient, "run_7").queryKey).toEqual(["triggerRunLogs", "run_7"]);
+    expect(automationRunLogsQuery({} as ApiClient, "run_7").queryKey).toEqual(["automationRunLogs", "run_7"]);
     expect(authStatusQuery({} as ApiClient).queryKey).toEqual(["authStatus"]);
     expect(pendingClaimsQuery({} as ApiClient).queryKey).toEqual(pendingClaimsKey);
     expect(ownedAgentsQuery({} as ApiClient).queryKey).toEqual(ownedAgentsKey);

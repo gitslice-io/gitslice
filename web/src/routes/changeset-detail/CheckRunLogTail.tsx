@@ -141,9 +141,9 @@ export function CheckRunLogTail({
   );
 }
 
-// TriggerCheckDetails shows what a trigger reported on a check: its
-// annotations and the log of the trigger run that reported it.
-export function TriggerCheckDetails({ run }: { run: CheckRun }) {
+// AutomationCheckDetails shows what an automation reported on a check: its
+// annotations and the log of the automation run that reported it.
+export function AutomationCheckDetails({ run }: { run: CheckRun }) {
   const annotations = run.annotations ?? [];
   return (
     <div className="border-t border-slate-100 dark:border-zinc-800">

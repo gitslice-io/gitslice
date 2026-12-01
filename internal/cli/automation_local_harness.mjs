@@ -1,6 +1,6 @@
-// The harness of `gs automation run --local` (internal/cli/trigger_local.go).
+// The harness of `gs automation run --local` (internal/cli/automation_local.go).
 // It runs a worker automation's script with node against a stand-in gs, the
-// way the trigger dispatcher would (trigger-dispatch/src/entry.ts): onEvent
+// way the automation dispatcher would (automation-dispatch/src/entry.ts): onEvent
 // once, then onCallback for each --callback body. Its configuration arrives
 // as JSON on stdin. fetch follows the dispatcher's gate: https only, hosts
 // in the automation's network, and secrets opened only where they cannot
@@ -39,8 +39,8 @@ globalThis.fetch = async (input, init = {}) => {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (raw.trimStart().startsWith(PREFIX)) throw new TypeError(cfg.wholeUrlMessage);
   const url = new URL(raw);
-  if (url.protocol !== "https:") throw new TypeError(`trigger scripts may only use https (${url.protocol})`);
-  if (url.username || url.password) throw new TypeError("trigger scripts may not send URL credentials");
+  if (url.protocol !== "https:") throw new TypeError(`automation scripts may only use https (${url.protocol})`);
+  if (url.username || url.password) throw new TypeError("automation scripts may not send URL credentials");
   if (!hostAllowed(url.hostname, network)) throw new TypeError(`${url.hostname} is not in the automation's network`);
   const target = new URL(openSecrets(raw));
   if (target.origin !== url.origin) throw new TypeError("secret placeholders may not change the request origin");
@@ -72,16 +72,16 @@ function checkObject(c) {
 
 const gs = {
   secret(name) {
-    if (!listed.has(name)) throw new Error("secret " + name + " is not listed in the trigger's secrets");
+    if (!listed.has(name)) throw new Error("secret " + name + " is not listed in the automation's secrets");
     return PREFIX + name;
   },
   async revealSecret(name) {
-    if (!reveal.has(name)) throw new Error(`secret ${name} is not in the trigger's reveal`);
+    if (!reveal.has(name)) throw new Error(`secret ${name} is not in the automation's reveal`);
     if (!(name in values)) throw new Error(`secret ${name} has no local value: pass --secret ${name}=...`);
     return values[name];
   },
   async runToken() {
-    if (!reveal.has("RUN_TOKEN")) throw new Error("RUN_TOKEN is not in the trigger's reveal");
+    if (!reveal.has("RUN_TOKEN")) throw new Error("RUN_TOKEN is not in the automation's reveal");
     return "local-run-token";
   },
   callbackUrl(data) {

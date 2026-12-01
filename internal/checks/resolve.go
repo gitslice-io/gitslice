@@ -281,7 +281,7 @@ func (plan *Plan) addCheck(dir, localName string, check Check, services map[stri
 		plan.Errored = append(plan.Errored, ErroredCheck{Name: name, Reason: err.Error()})
 		return
 	}
-	if check.StartedBy == StartedByTrigger {
+	if check.StartedBy == StartedByAutomation || check.StartedBy == StartedByTrigger {
 		plan.Triggered = append(plan.Triggered, spec)
 		return
 	}

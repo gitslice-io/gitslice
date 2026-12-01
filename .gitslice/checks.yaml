@@ -10,8 +10,8 @@ defaults:
   required: true
   timeout: "20m"
   # Started by the ci automation in .gitslice/automations.yaml, not by every
-  # patchset (design/34_triggers.md).
-  started_by: trigger
+  # patchset (design/34_automations.md).
+  started_by: automation
   build:
     dockerfile: ci/Dockerfile
     inputs: [go.mod, go.sum]

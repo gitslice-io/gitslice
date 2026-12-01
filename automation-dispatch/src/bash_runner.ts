@@ -4,7 +4,7 @@
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 
-import { Api, ApiError, triggerScope, type StartResponse } from "./api.ts";
+import { Api, ApiError, automationScope, type StartResponse } from "./api.ts";
 import {
   handleBridgeRequest,
   prepareBashRun,
@@ -99,7 +99,7 @@ export class BashRunner extends DurableObject<Env> {
     }
     if (this.canceled) return;
 
-    const scope = triggerScope(start);
+    const scope = automationScope(start);
     const prepared = await prepareBashRun(this.env.DISPATCH_SECRET, start, scope);
     if (this.canceled) return;
     const nonce = randomHex(32);

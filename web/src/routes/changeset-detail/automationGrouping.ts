@@ -1,83 +1,85 @@
 import type { CheckRun, AutomationRun } from "../../api/types";
 import { sortCheckRuns } from "../../lib/checkStatus";
 
-export interface TriggerGroup {
+export interface AutomationGroup {
   checks: CheckRun[];
-  trigger: AutomationRun;
+  automation: AutomationRun;
 }
 
 export interface GroupedAutomation {
-  primaryTriggers: TriggerGroup[];
-  skippedTriggers: AutomationRun[];
+  primaryAutomations: AutomationGroup[];
+  skippedAutomations: AutomationRun[];
   standaloneChecks: CheckRun[];
 }
 
-const finalTriggerStatuses = new Set(["succeeded", "failed", "errored", "canceled", "timed_out"]);
+const finalAutomationStatuses = new Set(["succeeded", "failed", "errored", "canceled", "timed_out"]);
 
-function triggerPriority(status?: string): number {
+function automationPriority(status?: string): number {
   const s = (status ?? "queued").toLowerCase();
   if (s === "failed" || s === "errored" || s === "timed_out") return 0;
-  if (!finalTriggerStatuses.has(s)) return 1;
+  if (!finalAutomationStatuses.has(s)) return 1;
   if (s === "succeeded") return 2;
   return 3;
 }
 
 /**
- * Groups a patchset's trigger runs and check runs into a Triggers-first view:
- * - Checks whose automationRunId matches a trigger run are nested under that trigger.
- * - `action: "check"` triggers that succeeded with 0 spawned checks (e.g. ancestor
- *   folder triggers whose path filters matched nothing) are separated into
- *   `skippedTriggers` so they can be collapsed cleanly.
- * - Any check without a matching trigger run stays in `standaloneChecks`.
+ * Groups a patchset's automation runs and check runs into an Automations-first view:
+ * - Checks whose automationRunId matches an automation run are nested under that automation.
+ * - `action: "check"` automations that succeeded with 0 spawned checks (e.g. ancestor
+ *   folder automations whose path filters matched nothing) are separated into
+ *   `skippedAutomations` so they can be collapsed cleanly.
+ * - Any check without a matching automation run stays in `standaloneChecks`.
  */
-export function groupTriggersAndChecks(
-  triggerRuns: AutomationRun[],
+export function groupAutomationsAndChecks(
+  automationRuns: AutomationRun[],
   checkRuns: CheckRun[],
   patchsetId: string
 ): GroupedAutomation {
-  const relevantTriggers = triggerRuns.filter(
+  const relevantAutomations = automationRuns.filter(
     (run) => !run.patchsetId || run.patchsetId === patchsetId
   );
-  const triggerIds = new Set(
-    relevantTriggers.map((run) => run.id ?? "").filter(Boolean)
+  const automationIds = new Set(
+    relevantAutomations.map((run) => run.id ?? "").filter(Boolean)
   );
 
-  const checksByTrigger = new Map<string, CheckRun[]>();
+  const checksByAutomation = new Map<string, CheckRun[]>();
   const standaloneChecks: CheckRun[] = [];
 
   for (const check of checkRuns) {
     const parentId = check.automationRunId ?? "";
-    if (parentId && triggerIds.has(parentId)) {
-      const bucket = checksByTrigger.get(parentId) ?? [];
+    if (parentId && automationIds.has(parentId)) {
+      const bucket = checksByAutomation.get(parentId) ?? [];
       bucket.push(check);
-      checksByTrigger.set(parentId, bucket);
+      checksByAutomation.set(parentId, bucket);
     } else {
       standaloneChecks.push(check);
     }
   }
 
-  const primaryTriggers: TriggerGroup[] = [];
-  const skippedTriggers: AutomationRun[] = [];
+  const primaryAutomations: AutomationGroup[] = [];
+  const skippedAutomations: AutomationRun[] = [];
 
-  for (const trigger of relevantTriggers) {
-    const id = trigger.id ?? "";
-    const checks = sortCheckRuns(checksByTrigger.get(id) ?? []);
-    const status = (trigger.status ?? "").toLowerCase();
-    const isNoopCheckTrigger =
-      trigger.action === "check" && status === "succeeded" && checks.length === 0;
+  for (const automation of relevantAutomations) {
+    const id = automation.id ?? "";
+    const checks = sortCheckRuns(checksByAutomation.get(id) ?? []);
+    const status = (automation.status ?? "").toLowerCase();
+    const isNoopCheckAutomation =
+      automation.action === "check" && status === "succeeded" && checks.length === 0;
 
-    if (isNoopCheckTrigger) {
-      skippedTriggers.push(trigger);
+    if (isNoopCheckAutomation) {
+      skippedAutomations.push(automation);
     } else {
-      primaryTriggers.push({ trigger, checks });
+      primaryAutomations.push({ automation, checks });
     }
   }
 
-  primaryTriggers.sort((a, b) => triggerPriority(a.trigger.status) - triggerPriority(b.trigger.status));
+  primaryAutomations.sort(
+    (a, b) => automationPriority(a.automation.status) - automationPriority(b.automation.status)
+  );
 
   return {
-    primaryTriggers,
-    skippedTriggers,
+    primaryAutomations,
+    skippedAutomations,
     standaloneChecks: sortCheckRuns(standaloneChecks)
   };
 }

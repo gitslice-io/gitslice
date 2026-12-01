@@ -49,7 +49,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			if !sf.set() {
 				folder, err := clibase.WorkspaceFolder(app.Cwd(), "")
 				if err != nil {
-					return clibase.UserError("scope_required", "choose the folders it applies to with --path (or run inside a workspace folder)", "A secret reaches the CI checks and triggers defined in its folders and below them; --path /<account> applies it to the whole account.")
+					return clibase.UserError("scope_required", "choose the folders it applies to with --path (or run inside a workspace folder)", "A secret reaches the CI checks and automations defined in its folders and below them; --path /<account> applies it to the whole account.")
 				}
 				sf.paths = []string{folder}
 				if strings.TrimSpace(targetAccount) == "" {

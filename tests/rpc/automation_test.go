@@ -78,8 +78,8 @@ func TestRPCTriggers(t *testing.T) {
 
 	ts := startRPCServerWith(t, func(cfg *server.Config) {
 		cfg.Network.OutboundAllowPrivateTargets = true
-		cfg.Integrations.TriggerDispatchURL = dispatch.URL
-		cfg.Integrations.TriggerDispatchSecret = testDispatchSecret
+		cfg.Integrations.AutomationDispatchURL = dispatch.URL
+		cfg.Integrations.AutomationDispatchSecret = testDispatchSecret
 	})
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -171,7 +171,7 @@ automations:
 	if err != nil {
 		t.Fatalf("CreateCheck: %v", err)
 	}
-	if check.CheckName != "payment/ci" || check.Provenance != "trigger" || check.AutomationRunId != runID {
+	if check.CheckName != "payment/ci" || check.Provenance != "automation" || check.AutomationRunId != runID {
 		t.Fatalf("CreateCheck = %v", check)
 	}
 	if _, err := runClient.CreateCheck(context.Background(), &corev1.CreateAutomationCheckRequest{RunToken: runToken, Name: "other"}); status.Code(err) != codes.PermissionDenied {

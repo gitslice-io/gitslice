@@ -42,7 +42,7 @@ export const gitQuestions = [
   {
     question: "What replaces a pull request?",
     answer:
-      "A changeset. It is scoped to one authoring slice, holds immutable patchsets as you iterate, shows inline diffs, check runs, and trigger logs, and is the unit submit validation accepts or rejects."
+      "A changeset. It is scoped to one authoring slice, holds immutable patchsets as you iterate, shows inline diffs, check runs, and automation logs, and is the unit submit validation accepts or rejects."
   },
   {
     question: "Where is main?",

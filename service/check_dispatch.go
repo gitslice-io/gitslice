@@ -295,12 +295,12 @@ func (d *checkDispatcher) sendRuns(ctx context.Context, conn *agenthub.DaemonCon
 	return true
 }
 
-// LaunchTriggerChecks runs checks.yaml checks that a trigger's check action
-// names (design/34_triggers.md) on the changeset's slice CI daemon, for the
-// patchset, linked to the trigger run. A check whose paths do not match the
+// LaunchAutomationChecks runs checks.yaml checks that an automation's check action
+// names (design/34_automations.md) on the changeset's slice CI daemon, for the
+// patchset, linked to the automation run. A check whose paths do not match the
 // patchset is skipped, and one that already has a run on the patchset is
 // left alone. It returns how many runs it created.
-func (d *checkDispatcher) LaunchTriggerChecks(ctx context.Context, changesetID, patchsetID string, names []string, triggerRunID string) (int, error) {
+func (d *checkDispatcher) LaunchAutomationChecks(ctx context.Context, changesetID, patchsetID string, names []string, automationRunID string) (int, error) {
 	if d == nil || d.Checks == nil {
 		return 0, fmt.Errorf("check dispatcher is not configured")
 	}
@@ -350,7 +350,7 @@ func (d *checkDispatcher) LaunchTriggerChecks(ctx context.Context, changesetID, 
 			problems = append(problems, name+": not defined in a checks.yaml on the patchset's paths")
 		}
 	}
-	created, err := d.sendChecks(ctx, cs, slice, patchset, specs, triggerRunID)
+	created, err := d.sendChecks(ctx, cs, slice, patchset, specs, automationRunID)
 	if err != nil {
 		return created, err
 	}

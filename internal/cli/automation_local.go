@@ -16,17 +16,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-//go:embed trigger_local_harness.mjs
+//go:embed automation_local_harness.mjs
 var localAutomationHarness string
 
 // localWholeURLSecretMessage matches the dispatcher's
-// (trigger-dispatch/src/entry.ts WHOLE_URL_SECRET_MESSAGE).
+// (automation-dispatch/src/entry.ts WHOLE_URL_SECRET_MESSAGE).
 const localWholeURLSecretMessage = "a secret cannot be the whole URL of a fetch: the gate opens secrets only where they cannot change the request's origin. " +
 	"Write the scheme and host in the script and put the secret in the path, query or a header, " +
 	"such as fetch(`https://api.example.com/hook?${gs.secret(\"HOOK_QUERY\")}`)."
 
 // localAutomationsFile is the part of .gitslice/automations.yaml a local
-// run needs. The server's parser (internal/triggers) stays out of gs.
+// run needs. The server's parser (internal/automations) stays out of gs.
 type localAutomationsFile struct {
 	Automations map[string]localAutomation `yaml:"automations"`
 }

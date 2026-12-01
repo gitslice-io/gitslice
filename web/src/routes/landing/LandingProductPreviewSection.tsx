@@ -230,7 +230,7 @@ export function LandingProductPreviewSection() {
 
               <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs text-slate-200 dark:border-zinc-800">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                  Pipeline run · trun_534b3739 (succeeded)
+                  Pipeline run · arun_534b3739 (succeeded)
                 </p>
                 <ol className="mt-3 space-y-2">
                   <li className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-zinc-900 px-3 py-2">

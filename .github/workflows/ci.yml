@@ -86,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        worker: [agents, trigger-dispatch, doorbell]
+        worker: [agents, automation-dispatch, doorbell]
 
     defaults:
       run:

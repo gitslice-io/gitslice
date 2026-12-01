@@ -258,9 +258,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Checks:      stores.Checks,
 	}, automations.Options{
 		Tree:                service.TreeFiles{Repository: db.Repository(), Objects: objectStore},
-		DispatchURL:         cfg.Integrations.TriggerDispatchURL,
+		DispatchURL:         cfg.Integrations.AutomationDispatchURL,
 		CallbackBaseURL:     cfg.Integrations.CallbackBaseURL,
-		DispatchSecret:      cfg.Integrations.TriggerDispatchSecret,
+		DispatchSecret:      cfg.Integrations.AutomationDispatchSecret,
 		TokenKey:            cfg.automationTokenKey(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
 	})

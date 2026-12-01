@@ -45,7 +45,10 @@ export function safeDetailsUrl(url?: string) {
 
 export function normalizeProvenance(provenance?: string) {
   const normalized = (provenance || "").toLowerCase();
-  if (normalized === "self" || normalized === "ci" || normalized === "trigger") {
+  if (normalized === "trigger") {
+    return "automation";
+  }
+  if (normalized === "self" || normalized === "ci" || normalized === "automation") {
     return normalized;
   }
   return normalized || "unknown";

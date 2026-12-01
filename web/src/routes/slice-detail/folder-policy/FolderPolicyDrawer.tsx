@@ -66,7 +66,7 @@ export function FolderPolicyDrawer({
   const policy = policyQuery.data;
   const account = policy?.account || folder.split("/").filter(Boolean)[0] || "";
   const checks = policy?.checks ?? [];
-  const triggers = policy?.automations ?? [];
+  const automations = policy?.automations ?? [];
   const secrets = policy?.secrets ?? [];
   const ownerRules = policy?.ownerRules ?? [];
   const problems = policy?.problems ?? [];
@@ -119,7 +119,7 @@ export function FolderPolicyDrawer({
     }
   }
 
-  const automationCount = triggers.length + checks.length;
+  const automationCount = automations.length + checks.length;
   const tabMeta: { id: PolicyTab; label: string; count?: number }[] = [
     { id: "automation", label: "Automation", count: policy ? automationCount : undefined },
     { id: "secrets", label: "Secrets", count: policy ? secrets.length : undefined },
@@ -211,7 +211,7 @@ export function FolderPolicyDrawer({
                 checks={checks}
                 folder={folder}
                 problems={automationProblems}
-                triggers={triggers}
+                automations={automations}
               />
             </div>
 

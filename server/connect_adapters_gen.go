@@ -26,8 +26,8 @@ var streamingProcedures = map[string]bool{
 func mountConnectServices(mount func(string, http.Handler), handlers *service.Handlers, limiters *serverLimiters, opts ...connect.HandlerOption) {
 	mount(corev1connect.NewAgentServiceHandler(connectAgentServiceAdapter{svc: handlers.Agent}, opts...))
 	mount(corev1connect.NewAuthServiceHandler(connectAuthServiceAdapter{svc: handlers.Auth}, opts...))
-	triggerRunOpts := append(append([]connect.HandlerOption{}, opts...), connect.WithInterceptors(connectTriggerRunFailureInterceptor(limiters)))
-	mount(corev1connect.NewAutomationRunServiceHandler(connectAutomationRunServiceAdapter{svc: handlers.AutomationRun}, triggerRunOpts...))
+	automationRunOpts := append(append([]connect.HandlerOption{}, opts...), connect.WithInterceptors(connectAutomationRunFailureInterceptor(limiters)))
+	mount(corev1connect.NewAutomationRunServiceHandler(connectAutomationRunServiceAdapter{svc: handlers.AutomationRun}, automationRunOpts...))
 	mount(corev1connect.NewAutomationServiceHandler(connectAutomationServiceAdapter{svc: handlers.Automation}, opts...))
 	mount(corev1connect.NewBlobServiceHandler(connectBlobServiceAdapter{svc: handlers.Blob}, opts...))
 	mount(corev1connect.NewChangesetServiceHandler(connectChangesetServiceAdapter{svc: handlers.Changeset}, opts...))

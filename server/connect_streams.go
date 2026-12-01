@@ -118,14 +118,14 @@ func (s connectBidiStream[Req, Resp]) Recv() (*Req, error) {
 	return msg, nil
 }
 
-func connectTriggerRunFailureInterceptor(limiters *serverLimiters) connect.UnaryInterceptorFunc {
+func connectAutomationRunFailureInterceptor(limiters *serverLimiters) connect.UnaryInterceptorFunc {
 	guard := newRPCGuard(nil, limiters)
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			resp, err := next(ctx, req)
 			if err != nil {
 				if ipKey, ok := clientIPKeyFromContext(ctx); ok {
-					if limitErr := guard.recordTriggerRunFailure("http", ipKey, connectStatusCode(err)); limitErr != nil {
+					if limitErr := guard.recordAutomationRunFailure("http", ipKey, connectStatusCode(err)); limitErr != nil {
 						return nil, connectError(limitErr)
 					}
 				}

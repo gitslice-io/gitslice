@@ -96,9 +96,9 @@ func TestSecretCreateDefaultsToWorkspaceFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	rIn := Runner{Dir: sub}
-	folder, err := rIn.triggerFolder("")
+	folder, err := rIn.workspaceFolder("")
 	if err != nil {
-		t.Fatalf("triggerFolder inside workspace: %v", err)
+		t.Fatalf("workspaceFolder inside workspace: %v", err)
 	}
 	if folder != "/acme/web" {
 		t.Fatalf("folder = %q, want /acme/web", folder)

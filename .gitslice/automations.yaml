@@ -99,9 +99,9 @@ automations:
   # persistent local npm/node_modules caches. Each Worker has its own
   # concurrency_group so unrelated deploys never block each other.
   deploy-dispatcher:
-    description: Deploy the automation dispatcher Worker (triggers.gitslice.io) from main, reusing its pinned container images (on each landing that changes trigger-dispatch/, or by hand)
+    description: Deploy the automation dispatcher Worker from main, reusing its pinned container images (on each landing that changes automation-dispatch/, or by hand)
     on: [push, manual]
-    paths: [trigger-dispatch/src/**, trigger-dispatch/wrangler.jsonc, trigger-dispatch/package.json, trigger-dispatch/package-lock.json, trigger-dispatch/containers/images.lock.json]
+    paths: [automation-dispatch/src/**, automation-dispatch/wrangler.jsonc, automation-dispatch/package.json, automation-dispatch/package-lock.json, automation-dispatch/containers/images.lock.json]
     manual:
       roles: [admin, writer]
       confirm: "Deploy the automation dispatcher to production?"
@@ -119,7 +119,7 @@ automations:
   deploy-dispatcher-images:
     description: Rebuild cmd/gs-exec and the 5 Cloudflare BashRunner container images via Cloud Build (Docker) and deploy triggers.gitslice.io
     on: [push, manual]
-    paths: [cmd/gs-exec/**, trigger-dispatch/containers/*.Dockerfile]
+    paths: [cmd/gs-exec/**, automation-dispatch/containers/*.Dockerfile]
     manual:
       roles: [admin, writer]
       confirm: "Rebuild all BashRunner container images and deploy triggers.gitslice.io from main?"

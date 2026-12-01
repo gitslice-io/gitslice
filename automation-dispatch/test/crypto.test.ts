@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
 
-import { loaderIsolateKey, triggerScope } from "../src/api.ts";
+import { loaderIsolateKey, automationScope } from "../src/api.ts";
 import { openPlaceholders, PlaceholderError, seal, sealKey, sign, verifyDispatch } from "../src/crypto.ts";
 import {
   appendLogLine,
@@ -35,9 +35,9 @@ test("sealKey caches derived CryptoKey per secret", async () => {
 
 test("placeholders open only for their tenant/folder/script scope and before expiry", async () => {
   const key = await sealKey("secret");
-  const scopeA = triggerScope({ codeHash: "abc", run: { account: "acme", folder: "/billing" } });
-  const scopeB = triggerScope({ codeHash: "abc", run: { account: "evil", folder: "/billing" } });
-  const scopeFolderB = triggerScope({ codeHash: "abc", run: { account: "acme", folder: "/other" } });
+  const scopeA = automationScope({ codeHash: "abc", run: { account: "acme", folder: "/billing" } });
+  const scopeB = automationScope({ codeHash: "abc", run: { account: "evil", folder: "/billing" } });
+  const scopeFolderB = automationScope({ codeHash: "abc", run: { account: "acme", folder: "/other" } });
   assert.notEqual(scopeA, scopeB);
   assert.notEqual(scopeA, scopeFolderB);
   assert.notEqual(await loaderIsolateKey(scopeA, ["api.github.com"]), await loaderIsolateKey(scopeB, ["api.github.com"]));

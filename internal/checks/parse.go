@@ -549,7 +549,7 @@ func parseStartedBy(owner, value, fallback string) (string, error) {
 	case StartedByPatchset:
 		return StartedByPatchset, nil
 	case StartedByAutomation, StartedByTrigger:
-		return StartedByTrigger, nil
+		return StartedByAutomation, nil
 	}
 	return "", fmt.Errorf("%s started_by %q (use patchset or automation)", owner, value)
 }

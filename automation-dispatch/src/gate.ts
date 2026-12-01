@@ -84,13 +84,13 @@ export async function prepareGateRequest(
     throw new GatePolicyError("invalid outbound URL");
   }
   if (url.protocol !== "https:") {
-    throw new GatePolicyError(`trigger scripts may only use https (${url.protocol})`);
+    throw new GatePolicyError(`automation scripts may only use https (${url.protocol})`);
   }
   if (url.username !== "" || url.password !== "") {
-    throw new GatePolicyError("trigger scripts may not send URL credentials");
+    throw new GatePolicyError("automation scripts may not send URL credentials");
   }
   if (!hostAllowed(url.hostname, network)) {
-    throw new GatePolicyError(`${url.hostname} is not in the trigger's network`);
+    throw new GatePolicyError(`${url.hostname} is not in the automation's network`);
   }
 
   const target = await openPlaceholders(key, request.url, scope);
@@ -101,16 +101,16 @@ export async function prepareGateRequest(
     throw new GatePolicyError("secret placeholder produced an invalid URL");
   }
   if (finalUrl.protocol !== "https:") {
-    throw new GatePolicyError(`trigger scripts may only use https (${finalUrl.protocol})`);
+    throw new GatePolicyError(`automation scripts may only use https (${finalUrl.protocol})`);
   }
   if (finalUrl.username !== "" || finalUrl.password !== "") {
-    throw new GatePolicyError("trigger scripts may not send URL credentials");
+    throw new GatePolicyError("automation scripts may not send URL credentials");
   }
   if (finalUrl.origin !== url.origin) {
     throw new GatePolicyError("secret placeholders may not change the request origin");
   }
   if (!hostAllowed(finalUrl.hostname, network)) {
-    throw new GatePolicyError(`${finalUrl.hostname} is not in the trigger's network`);
+    throw new GatePolicyError(`${finalUrl.hostname} is not in the automation's network`);
   }
 
   const headers = new Headers();

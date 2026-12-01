@@ -13,9 +13,9 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// triggerFolder reads a folder argument: canonical (/acme/x), or a folder of
+// workspaceFolder reads a folder argument: canonical (/acme/x), or a folder of
 // the workspace (default: the current directory).
-func (r Runner) triggerFolder(raw string) (string, error) {
+func (r Runner) workspaceFolder(raw string) (string, error) {
 	return clibase.WorkspaceFolder(r.cwd(), raw)
 }
 
@@ -23,7 +23,7 @@ func (r Runner) triggerFolder(raw string) (string, error) {
 // current workspace subfolder, or — when invoked from the workspace root of a
 // single-path slice — that slice's included path.
 func (r Runner) automationFolder(raw string) (string, error) {
-	folder, err := r.triggerFolder(raw)
+	folder, err := r.workspaceFolder(raw)
 	if err == nil {
 		return folder, nil
 	}

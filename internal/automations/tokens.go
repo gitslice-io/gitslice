@@ -30,13 +30,17 @@ func (e *Engine) CheckDispatcherKey(key string) bool {
 // RunToken is a run's bearer token: good for that run until expires.
 func (e *Engine) RunToken(runID string, expires time.Time) string {
 	exp := strconv.FormatInt(expires.Unix(), 10)
-	return "gstr_" + runID + "." + exp + "." + e.sign("run-token", runID, exp)
+	return "gsar_" + runID + "." + exp + "." + e.sign("run-token", runID, exp)
 }
 
 // ParseRunToken returns the run a token is for, if it is genuine and has
-// not expired.
+// not expired. Accepts both current "gsar_" and legacy "gstr_" prefixes.
 func (e *Engine) ParseRunToken(token string) (string, error) {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(token), "gstr_")
+	trimmed := strings.TrimSpace(token)
+	rest, ok := strings.CutPrefix(trimmed, "gsar_")
+	if !ok {
+		rest, ok = strings.CutPrefix(trimmed, "gstr_")
+	}
 	parts := strings.Split(rest, ".")
 	if !ok || len(parts) != 3 {
 		return "", errors.New("not a run token")

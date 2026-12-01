@@ -50,8 +50,8 @@ vet: ## Run go vet across all Go packages.
 test: ## Run the default Go test suite.
 	$(GO) test $(GO_PACKAGES)
 
-workers-test: ## Run unit tests for all Cloudflare Workers (agents, trigger-dispatch, doorbell).
-	@for dir in agents trigger-dispatch doorbell; do \
+workers-test: ## Run unit tests for all Cloudflare Workers (agents, automation-dispatch, doorbell).
+	@for dir in agents automation-dispatch doorbell; do \
 		printf '==> testing %s\n' "$$dir"; \
 		(cd "$$dir" && npm test) || exit 1; \
 	done

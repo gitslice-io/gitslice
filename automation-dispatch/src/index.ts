@@ -12,7 +12,7 @@ import {
   ApiError,
   loaderIsolateKey,
   normalizeAnnotations,
-  triggerScope,
+  automationScope,
   type Annotation,
   type CheckRun,
   type DiffChangesetOptions,
@@ -146,7 +146,7 @@ class Gs extends RpcTarget {
 
   async revealSecret(name: string): Promise<string> {
     if (!(this.start.reveal ?? []).includes(name)) {
-      throw new Error(`secret ${name} is not in the trigger's reveal`);
+      throw new Error(`secret ${name} is not in the automation's reveal`);
     }
     const value = this.start.secrets?.[name];
     if (value === undefined) throw new Error(`no secret ${name}`);
@@ -155,7 +155,7 @@ class Gs extends RpcTarget {
 
   async runToken(): Promise<string> {
     if (!(this.start.reveal ?? []).includes("RUN_TOKEN")) {
-      throw new Error("RUN_TOKEN is not in the trigger's reveal");
+      throw new Error("RUN_TOKEN is not in the automation's reveal");
     }
     return this.start.runToken;
   }
@@ -240,7 +240,7 @@ interface CallbackRequest {
 // execute calls the script once and tells the server how the call ended.
 async function execute(env: Env, ctx: ExecutionContext, api: Api, start: StartResponse, kind: "event" | "callback", request?: CallbackRequest): Promise<{ status: number; body: string } | null> {
   const gs = new Gs(api, start);
-  const scope = triggerScope(start);
+  const scope = automationScope(start);
   const run: RunContext = { runId: start.run.id, secrets: await placeholders(env, start, scope), callbackUrl: start.callbackUrl ?? "" };
   let outcome = "succeeded";
   let error = "";
@@ -376,7 +376,7 @@ export default {
       ctx.waitUntil(stub.cancelRun());
       return new Response(null, { status: 202 });
     }
-    const cb = url.pathname.match(/^\/cb\/(trun_[A-Za-z0-9]+)\/([0-9a-f]{32})$/);
+    const cb = url.pathname.match(/^\/cb\/((?:a|t)run_[A-Za-z0-9]+)\/([0-9a-f]{32})$/);
     if (cb) {
       return callback(env, ctx, request, cb[1], cb[2]);
     }

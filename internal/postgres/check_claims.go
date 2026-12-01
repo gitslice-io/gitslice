@@ -15,7 +15,7 @@ import (
 // to, and lapses unless that process keeps showing signs of life.
 
 const checkRunColumns = `id, changeset_id, patchset_id, check_name, coalesce(daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = check_runs.daemon_id), ''), provenance,
-		       attempt, status, exit_code, summary, started_at, finished_at, duration_ms, created_at, coalesce(trigger_run_id, ''), details_url, annotations`
+		       attempt, status, exit_code, summary, started_at, finished_at, duration_ms, created_at, coalesce(automation_run_id, ''), details_url, annotations`
 
 func leaseInterval(lease time.Duration) string {
 	if lease <= 0 {

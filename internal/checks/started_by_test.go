@@ -24,7 +24,7 @@ checks:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if file.Checks["unit"].StartedBy != StartedByTrigger || file.Checks["lint"].StartedBy != StartedByPatchset {
+	if file.Checks["unit"].StartedBy != StartedByAutomation || file.Checks["lint"].StartedBy != StartedByPatchset {
 		t.Fatalf("started_by = %q, %q", file.Checks["unit"].StartedBy, file.Checks["lint"].StartedBy)
 	}
 	if _, err := Parse([]byte("version: 1\nchecks:\n  a:\n    run: x\n    started_by: someone\n")); err == nil {

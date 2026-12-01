@@ -54,7 +54,7 @@ type AutomationService struct {
 
 func (s *AutomationService) ready() error {
 	if s == nil || s.Automations == nil || s.Engine == nil {
-		return status.Error(codes.Unavailable, "triggers are not enabled on this server")
+		return status.Error(codes.Unavailable, "automations are not enabled on this server")
 	}
 	return nil
 }
@@ -230,15 +230,15 @@ func (s *AutomationService) RunAutomation(ctx context.Context, req *corev1.RunAu
 		return nil, err
 	}
 	account := strings.TrimSpace(req.GetAccount())
-	triggerID := strings.TrimSpace(req.GetAutomationId())
-	if account == "" || triggerID == "" {
-		return nil, status.Error(codes.InvalidArgument, "account and trigger_id are required")
+	automationID := strings.TrimSpace(req.GetAutomationId())
+	if account == "" || automationID == "" {
+		return nil, status.Error(codes.InvalidArgument, "account and automation_id are required")
 	}
 	ref := strings.TrimSpace(req.GetRef())
 	if err := requireDefaultTargetRef(ref); err != nil {
 		return nil, err
 	}
-	folder := automations.FolderOf(account, triggerID)
+	folder := automations.FolderOf(account, automationID)
 	if err := s.ensureAutomationFolderAccess(ctx, subjectID, account, folder, authz.ActionUseSecrets); err != nil {
 		return nil, err
 	}
@@ -266,7 +266,7 @@ func (s *AutomationService) RunAutomation(ctx context.Context, req *corev1.RunAu
 			return nil, status.Errorf(codes.FailedPrecondition, "changeset %s has no result tree for its current patchset", storage.ShortChangesetID(cs.GetId()))
 		}
 	}
-	match, _, err := s.Engine.ResolveManual(ctx, account, triggerID, ref, definitionTree)
+	match, _, err := s.Engine.ResolveManual(ctx, account, automationID, ref, definitionTree)
 	if err != nil {
 		return nil, grpcError(err)
 	}
@@ -275,7 +275,7 @@ func (s *AutomationService) RunAutomation(ctx context.Context, req *corev1.RunAu
 		// exfiltrate secrets or execute arbitrary commands on a host; require
 		// an account admin.
 		if err := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin); err != nil {
-			return nil, status.Errorf(codes.PermissionDenied, "automation %s lists secrets or targets a self-hosted runner; only an account admin can run it from an unlanded changeset", triggerID)
+			return nil, status.Errorf(codes.PermissionDenied, "automation %s lists secrets or targets a self-hosted runner; only an account admin can run it from an unlanded changeset", automationID)
 		}
 	}
 	if match.Folder != folder {
@@ -285,12 +285,12 @@ func (s *AutomationService) RunAutomation(ctx context.Context, req *corev1.RunAu
 	}
 	if match.Automation.Manual != nil && !match.Automation.Manual.AllowsWriter() {
 		if err := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin); err != nil {
-			return nil, status.Errorf(codes.PermissionDenied, "automation %s requires an account admin to run manually", triggerID)
+			return nil, status.Errorf(codes.PermissionDenied, "automation %s requires an account admin to run manually", automationID)
 		}
 	}
 	triggeredBy, triggeredByKind := s.resolveActor(ctx, subjectID)
 	if match.Automation.Manual != nil && match.Automation.Manual.RequireHuman && triggeredByKind == "agent" {
-		return nil, status.Errorf(codes.PermissionDenied, "automation %s requires a human actor to run manually", triggerID)
+		return nil, status.Errorf(codes.PermissionDenied, "automation %s requires a human actor to run manually", automationID)
 	}
 	envelope := map[string]any{"created_at": time.Now().UTC().Format(time.RFC3339)}
 	if triggeredBy != "" {
@@ -308,7 +308,7 @@ func (s *AutomationService) RunAutomation(ctx context.Context, req *corev1.RunAu
 		envelope["definition"] = map[string]any{"changeset_id": strings.TrimSpace(req.GetChangesetId()), "patchset_id": definitionPatchset}
 	}
 	body, _ := json.Marshal(envelope)
-	run, err := s.Engine.NewManualRun(ctx, account, triggerID, ref, strings.TrimSpace(req.GetChangesetId()), definitionTree, req.GetInputs(), subjectID, triggeredBy, triggeredByKind, body)
+	run, err := s.Engine.NewManualRun(ctx, account, automationID, ref, strings.TrimSpace(req.GetChangesetId()), definitionTree, req.GetInputs(), subjectID, triggeredBy, triggeredByKind, body)
 	if err != nil {
 		return nil, grpcError(err)
 	}

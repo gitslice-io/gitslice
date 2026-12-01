@@ -160,14 +160,14 @@ func (s *AutomationStore) ListQueuedRunnerRuns(ctx context.Context, account, run
 	account = strings.TrimSpace(account)
 	runsOn = strings.TrimSpace(runsOn)
 	if runsOn == "" {
-		return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-			where accounts.slug = $1 and trigger_runs.runs_on <> '' and trigger_runs.status = 'queued'
-			order by trigger_runs.created_at asc, trigger_runs.id asc
+		return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
+			where accounts.slug = $1 and automation_runs.runs_on <> '' and automation_runs.status = 'queued'
+			order by automation_runs.created_at asc, automation_runs.id asc
 			limit $2`, account, limit)
 	}
-	return s.queryRuns(ctx, s.db, `select `+triggerRunColumns+triggerRunFrom+`
-		where accounts.slug = $1 and trigger_runs.runs_on = $2 and trigger_runs.status = 'queued'
-		order by trigger_runs.created_at asc, trigger_runs.id asc
+	return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
+		where accounts.slug = $1 and automation_runs.runs_on = $2 and automation_runs.status = 'queued'
+		order by automation_runs.created_at asc, automation_runs.id asc
 		limit $3`, account, runsOn, limit)
 }
 

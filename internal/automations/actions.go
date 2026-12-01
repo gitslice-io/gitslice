@@ -105,7 +105,7 @@ func (e *Engine) launch(ctx context.Context, queued storage.AutomationRun) {
 	for _, name := range spec.Automation.Action.Check {
 		names = append(names, CheckID(run.AutomationID, name))
 	}
-	created, err := e.launcher.LaunchTriggerChecks(ctx, run.ChangesetID, run.PatchsetID, names, run.ID)
+	created, err := e.launcher.LaunchAutomationChecks(ctx, run.ChangesetID, run.PatchsetID, names, run.ID)
 	switch {
 	case err != nil && created == 0:
 		fail(err.Error())

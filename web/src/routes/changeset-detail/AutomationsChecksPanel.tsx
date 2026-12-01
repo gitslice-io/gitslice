@@ -5,21 +5,21 @@ import { RpcError, isDefiniteClientError, isUnauthenticatedError } from "../../a
 import { useApi } from "../../api/useApi";
 import { cn } from "../../lib/cn";
 import {
+  automationRunsKey,
+  automationRunsQuery,
   checkRunsKeyPrefix,
-  checkRunsQuery,
-  triggerRunsKey,
-  triggerRunsQuery
+  checkRunsQuery
 } from "../../queries/checks";
-import { groupTriggersAndChecks } from "./automationGrouping";
+import { groupAutomationsAndChecks } from "./automationGrouping";
 import { CheckRunItem } from "./CheckRunItem";
 import { isTerminalCheckStatus } from "../../lib/checkStatus";
 import { errorMessage } from "./status";
-import { isFinalTriggerStatus } from "../../components/automations/AutomationRunLog";
-import { TriggerGroupRow } from "./TriggerGroupRow";
+import { isFinalAutomationStatus } from "../../components/automations/AutomationRunLog";
+import { AutomationGroupRow } from "./AutomationGroupRow";
 
 const POLL_MS = 3500;
 
-interface TriggersChecksPanelProps {
+interface AutomationsChecksPanelProps {
   changesetId: string;
   embedded?: boolean;
   patchsetId: string;
@@ -30,7 +30,7 @@ function SignInNotice({ embedded = false }: { embedded?: boolean }) {
   if (embedded) {
     return (
       <div className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs text-slate-500 dark:text-zinc-400 md:px-5">
-        <span className="font-semibold uppercase tracking-normal">Triggers &amp; Checks</span>
+        <span className="font-semibold uppercase tracking-normal">Automations &amp; Checks</span>
         <span>Sign in to see checks</span>
       </div>
     );
@@ -39,7 +39,7 @@ function SignInNotice({ embedded = false }: { embedded?: boolean }) {
     <section className="mt-3 rounded-lg border border-dashed border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-3 md:px-5">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
-          Triggers &amp; Checks
+          Automations &amp; Checks
         </h2>
         <span className="text-xs text-slate-500 dark:text-zinc-400">Sign in to see checks</span>
       </div>
@@ -47,23 +47,23 @@ function SignInNotice({ embedded = false }: { embedded?: boolean }) {
   );
 }
 
-export function TriggersChecksPanel({
+export function AutomationsChecksPanel({
   changesetId,
   embedded = false,
   patchsetId,
   signedOut = false
-}: TriggersChecksPanelProps) {
+}: AutomationsChecksPanelProps) {
   const api = useApi();
   const queryClient = useQueryClient();
   const [openCheckId, setOpenCheckId] = useState("");
-  const [openTriggerLogId, setOpenTriggerLogId] = useState("");
+  const [openAutomationLogId, setOpenAutomationLogId] = useState("");
   const [showSkipped, setShowSkipped] = useState(false);
 
   const checkQueryOpts = useMemo(
     () => checkRunsQuery(api, changesetId, patchsetId),
     [api, changesetId, patchsetId]
   );
-  const triggersKey = useMemo(() => triggerRunsKey(changesetId), [changesetId]);
+  const automationsKey = useMemo(() => automationRunsKey(changesetId), [changesetId]);
 
   const checksQuery = useQuery({
     ...checkQueryOpts,
@@ -73,8 +73,8 @@ export function TriggersChecksPanel({
       query.state.data?.some((run) => !isTerminalCheckStatus(run.status)) ? POLL_MS : false
   });
 
-  const triggersQuery = useQuery({
-    ...triggerRunsQuery(api, changesetId),
+  const automationsQuery = useQuery({
+    ...automationRunsQuery(api, changesetId),
     enabled: Boolean(changesetId) && !signedOut,
     retry: (failures, error) =>
       !isDefiniteClientError(error) &&
@@ -82,56 +82,56 @@ export function TriggersChecksPanel({
       !(error instanceof RpcError && error.status === 503) &&
       failures < 3,
     refetchInterval: (query) =>
-      query.state.data?.some((run) => !isFinalTriggerStatus(run.status)) ? POLL_MS : false
+      query.state.data?.some((run) => !isFinalAutomationStatus(run.status)) ? POLL_MS : false
   });
 
   const refreshAll = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: checkQueryOpts.queryKey }),
       queryClient.invalidateQueries({ queryKey: checkRunsKeyPrefix(changesetId) }),
-      queryClient.invalidateQueries({ queryKey: triggersKey })
+      queryClient.invalidateQueries({ queryKey: automationsKey })
     ]);
 
   const rerunCheckMutation = useMutation({
     mutationFn: (runId: string) => {
       const run = (checksQuery.data ?? []).find((r) => r.id === runId);
-      return run?.automationRunId && run.provenance === "trigger"
+      return run?.automationRunId && (run.provenance === "automation" || run.provenance === "trigger")
         ? api.rerunAutomationRun({ runId: run.automationRunId })
         : api.rerunCheck({ runId });
     },
     onSuccess: refreshAll
   });
 
-  const rerunTriggerMutation = useMutation({
+  const rerunAutomationMutation = useMutation({
     mutationFn: (runId: string) => api.rerunAutomationRun({ runId }),
     onSuccess: refreshAll
   });
 
-  const cancelTriggerMutation = useMutation({
+  const cancelAutomationMutation = useMutation({
     mutationFn: (runId: string) => api.cancelAutomationRun({ runId }),
     onSuccess: refreshAll
   });
 
   const checkRuns = checksQuery.data ?? [];
-  const triggerRuns = triggersQuery.isError ? [] : (triggersQuery.data ?? []);
+  const automationRuns = automationsQuery.isError ? [] : (automationsQuery.data ?? []);
 
   const grouped = useMemo(
-    () => groupTriggersAndChecks(triggerRuns, checkRuns, patchsetId),
-    [triggerRuns, checkRuns, patchsetId]
+    () => groupAutomationsAndChecks(automationRuns, checkRuns, patchsetId),
+    [automationRuns, checkRuns, patchsetId]
   );
 
   const { reset: resetRerunCheck } = rerunCheckMutation;
-  const { reset: resetRerunTrigger } = rerunTriggerMutation;
-  const { reset: resetCancelTrigger } = cancelTriggerMutation;
+  const { reset: resetRerunAutomation } = rerunAutomationMutation;
+  const { reset: resetCancelAutomation } = cancelAutomationMutation;
 
   useEffect(() => {
     setOpenCheckId("");
-    setOpenTriggerLogId("");
+    setOpenAutomationLogId("");
     setShowSkipped(false);
     resetRerunCheck();
-    resetRerunTrigger();
-    resetCancelTrigger();
-  }, [changesetId, patchsetId, resetRerunCheck, resetRerunTrigger, resetCancelTrigger]);
+    resetRerunAutomation();
+    resetCancelAutomation();
+  }, [changesetId, patchsetId, resetRerunCheck, resetRerunAutomation, resetCancelAutomation]);
 
   useEffect(() => {
     if (openCheckId && !checkRuns.some((run) => run.id === openCheckId)) {
@@ -151,19 +151,19 @@ export function TriggersChecksPanel({
     return <SignInNotice embedded={embedded} />;
   }
 
-  const totalTriggers = grouped.primaryTriggers.length + grouped.skippedTriggers.length;
+  const totalAutomations = grouped.primaryAutomations.length + grouped.skippedAutomations.length;
   const totalChecks = checkRuns.length;
 
   if (
     checksQuery.isPending &&
-    (triggersQuery.isPending || triggersQuery.isError) &&
-    totalTriggers === 0 &&
+    (automationsQuery.isPending || automationsQuery.isError) &&
+    totalAutomations === 0 &&
     totalChecks === 0
   ) {
     return null;
   }
 
-  if (checksQuery.isError && totalTriggers === 0) {
+  if (checksQuery.isError && totalAutomations === 0) {
     if (embedded) {
       return (
         <div className="bg-rose-50/70 dark:bg-rose-950/25 px-3 py-2.5 text-xs text-rose-900 dark:text-rose-200 md:px-5">
@@ -179,7 +179,7 @@ export function TriggersChecksPanel({
     );
   }
 
-  if (totalTriggers === 0 && totalChecks === 0) {
+  if (totalAutomations === 0 && totalChecks === 0) {
     if (embedded) {
       return null;
     }
@@ -197,17 +197,17 @@ export function TriggersChecksPanel({
 
   const hasLive =
     checkRuns.some((run) => !isTerminalCheckStatus(run.status)) ||
-    grouped.primaryTriggers.some(({ trigger }) => !isFinalTriggerStatus(trigger.status));
+    grouped.primaryAutomations.some(({ automation }) => !isFinalAutomationStatus(automation.status));
 
   const actionError =
-    rerunCheckMutation.error ?? rerunTriggerMutation.error ?? cancelTriggerMutation.error;
-  const hasTriggers = totalTriggers > 0;
-  const heading = hasTriggers ? "Triggers" : "Checks";
+    rerunCheckMutation.error ?? rerunAutomationMutation.error ?? cancelAutomationMutation.error;
+  const hasAutomations = totalAutomations > 0;
+  const heading = hasAutomations ? "Automations" : "Checks";
 
   const summaryParts: string[] = [];
-  if (grouped.primaryTriggers.length > 0) {
+  if (grouped.primaryAutomations.length > 0) {
     summaryParts.push(
-      `${grouped.primaryTriggers.length} trigger${grouped.primaryTriggers.length === 1 ? "" : "s"}`
+      `${grouped.primaryAutomations.length} automation${grouped.primaryAutomations.length === 1 ? "" : "s"}`
     );
   }
   if (totalChecks > 0) {
@@ -216,8 +216,8 @@ export function TriggersChecksPanel({
 
   const toggleCheck = (runId: string) =>
     setOpenCheckId((current) => (current === runId ? "" : runId));
-  const toggleTriggerLog = (runId: string) =>
-    setOpenTriggerLogId((current) => (current === runId ? "" : runId));
+  const toggleAutomationLog = (runId: string) =>
+    setOpenAutomationLogId((current) => (current === runId ? "" : runId));
 
   const panelBody = (
     <>
@@ -256,34 +256,34 @@ export function TriggersChecksPanel({
         </p>
       ) : null}
 
-      {grouped.primaryTriggers.length > 0 ? (
+      {grouped.primaryAutomations.length > 0 ? (
         <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
-          {grouped.primaryTriggers.map(({ trigger, checks }) => (
-            <TriggerGroupRow
+          {grouped.primaryAutomations.map(({ automation, checks }) => (
+            <AutomationGroupRow
               api={api}
-              cancelPending={cancelTriggerMutation.isPending}
+              automation={automation}
+              cancelPending={cancelAutomationMutation.isPending}
               checks={checks}
-              key={trigger.id ?? trigger.automationId}
-              onCancelTrigger={(id) => cancelTriggerMutation.mutate(id)}
+              key={automation.id ?? automation.automationId}
+              onCancelAutomation={(id) => cancelAutomationMutation.mutate(id)}
+              onRerunAutomation={(id) => rerunAutomationMutation.mutate(id)}
               onRerunCheck={(id) => rerunCheckMutation.mutate(id)}
-              onRerunTrigger={(id) => rerunTriggerMutation.mutate(id)}
+              onToggleAutomationLog={toggleAutomationLog}
               onToggleCheck={toggleCheck}
-              onToggleTriggerLog={toggleTriggerLog}
+              openAutomationLogId={openAutomationLogId}
               openCheckId={openCheckId}
-              openTriggerLogId={openTriggerLogId}
+              rerunAutomationPending={rerunAutomationMutation.isPending}
               rerunCheckPendingId={
                 rerunCheckMutation.isPending ? rerunCheckMutation.variables ?? "" : ""
               }
-              rerunTriggerPending={rerunTriggerMutation.isPending}
-              trigger={trigger}
             />
           ))}
         </ul>
       ) : null}
 
       {grouped.standaloneChecks.length > 0 ? (
-        <div className={cn(grouped.primaryTriggers.length > 0 && "border-t border-slate-100 dark:border-zinc-800")}>
-          {hasTriggers ? (
+        <div className={cn(grouped.primaryAutomations.length > 0 && "border-t border-slate-100 dark:border-zinc-800")}>
+          {hasAutomations ? (
             <div className="border-b border-slate-100 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/50 px-3 py-1.5 md:px-5">
               <h3 className="text-[11px] font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
                 Other checks
@@ -309,14 +309,14 @@ export function TriggersChecksPanel({
         </div>
       ) : null}
 
-      {grouped.skippedTriggers.length > 0 ? (
+      {grouped.skippedAutomations.length > 0 ? (
         <div className="border-t border-slate-100 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/40">
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 md:px-5">
             <span className="text-xs text-slate-500 dark:text-zinc-400">
-              {grouped.skippedTriggers.length} skipped trigger
-              {grouped.skippedTriggers.length === 1 ? "" : "s"} (
+              {grouped.skippedAutomations.length} skipped automation
+              {grouped.skippedAutomations.length === 1 ? "" : "s"} (
               <span className="font-mono">
-                {grouped.skippedTriggers.map((t) => t.automationId).filter(Boolean).join(", ")}
+                {grouped.skippedAutomations.map((a) => a.automationId).filter(Boolean).join(", ")}
               </span>
               ) — no matching checks
             </span>
@@ -331,22 +331,22 @@ export function TriggersChecksPanel({
           </div>
           {showSkipped ? (
             <ul className="divide-y divide-slate-100 border-t border-slate-100 dark:divide-zinc-800 dark:border-zinc-800">
-              {grouped.skippedTriggers.map((trigger) => (
-                <TriggerGroupRow
+              {grouped.skippedAutomations.map((automation) => (
+                <AutomationGroupRow
                   api={api}
-                  cancelPending={cancelTriggerMutation.isPending}
+                  automation={automation}
+                  cancelPending={cancelAutomationMutation.isPending}
                   checks={[]}
-                  key={trigger.id ?? trigger.automationId}
-                  onCancelTrigger={(id) => cancelTriggerMutation.mutate(id)}
+                  key={automation.id ?? automation.automationId}
+                  onCancelAutomation={(id) => cancelAutomationMutation.mutate(id)}
+                  onRerunAutomation={(id) => rerunAutomationMutation.mutate(id)}
                   onRerunCheck={(id) => rerunCheckMutation.mutate(id)}
-                  onRerunTrigger={(id) => rerunTriggerMutation.mutate(id)}
+                  onToggleAutomationLog={toggleAutomationLog}
                   onToggleCheck={toggleCheck}
-                  onToggleTriggerLog={toggleTriggerLog}
+                  openAutomationLogId={openAutomationLogId}
                   openCheckId={openCheckId}
-                  openTriggerLogId={openTriggerLogId}
+                  rerunAutomationPending={rerunAutomationMutation.isPending}
                   rerunCheckPendingId=""
-                  rerunTriggerPending={rerunTriggerMutation.isPending}
-                  trigger={trigger}
                 />
               ))}
             </ul>

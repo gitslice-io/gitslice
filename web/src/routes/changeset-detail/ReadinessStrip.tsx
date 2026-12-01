@@ -5,13 +5,13 @@ import { RpcError, isDefiniteClientError, isUnauthenticatedError } from "../../a
 import type { CheckRun, AutomationRun } from "../../api/types";
 import { useApi } from "../../api/useApi";
 import { cn } from "../../lib/cn";
-import { checkRunsQuery, triggerRunsQuery } from "../../queries/checks";
+import { checkRunsQuery, automationRunsQuery } from "../../queries/checks";
 import { ApprovalsCard } from "./ApprovalsCard";
 import type { ApprovalSummary } from "./approvalSummary";
-import { groupTriggersAndChecks } from "./automationGrouping";
+import { groupAutomationsAndChecks } from "./automationGrouping";
 import { isTerminalCheckStatus } from "../../lib/checkStatus";
-import { isFinalTriggerStatus } from "../../components/automations/AutomationRunLog";
-import { TriggersChecksPanel } from "./TriggersChecksPanel";
+import { isFinalAutomationStatus } from "../../components/automations/AutomationRunLog";
+import { AutomationsChecksPanel } from "./AutomationsChecksPanel";
 
 const POLL_MS = 3500;
 
@@ -21,9 +21,9 @@ interface ChecksSummary {
   live: boolean;
 }
 
-export function summarizeChecksAndTriggers(
+export function summarizeChecksAndAutomations(
   checkRuns: readonly CheckRun[],
-  primaryTriggers: readonly { trigger: AutomationRun; checks: CheckRun[] }[],
+  primaryAutomations: readonly { automation: AutomationRun; checks: CheckRun[] }[],
   signedOut: boolean
 ): ChecksSummary | null {
   if (signedOut) {
@@ -31,8 +31,8 @@ export function summarizeChecksAndTriggers(
   }
 
   const totalChecks = checkRuns.length;
-  const totalTriggers = primaryTriggers.length;
-  if (totalChecks === 0 && totalTriggers === 0) {
+  const totalAutomations = primaryAutomations.length;
+  if (totalChecks === 0 && totalAutomations === 0) {
     return null;
   }
 
@@ -40,20 +40,20 @@ export function summarizeChecksAndTriggers(
     const s = (run.status ?? "").toLowerCase();
     return s === "failed" || s === "errored" || s === "timed_out" || s === "canceled";
   }).length;
-  const failedTriggers = primaryTriggers.filter(({ trigger }) => {
-    const s = (trigger.status ?? "").toLowerCase();
+  const failedAutomations = primaryAutomations.filter(({ automation }) => {
+    const s = (automation.status ?? "").toLowerCase();
     return s === "failed" || s === "errored" || s === "timed_out" || s === "canceled";
   }).length;
   const runningChecks = checkRuns.filter((run) => !isTerminalCheckStatus(run.status)).length;
-  const runningTriggers = primaryTriggers.filter(
-    ({ trigger }) => !isFinalTriggerStatus(trigger.status)
+  const runningAutomations = primaryAutomations.filter(
+    ({ automation }) => !isFinalAutomationStatus(automation.status)
   ).length;
   const passedChecks = checkRuns.filter((run) => {
     const s = (run.status ?? "").toLowerCase();
     return s === "passed" || s === "succeeded";
   }).length;
 
-  const live = runningChecks > 0 || runningTriggers > 0;
+  const live = runningChecks > 0 || runningAutomations > 0;
 
   if (failedChecks > 0) {
     return {
@@ -62,9 +62,9 @@ export function summarizeChecksAndTriggers(
       live
     };
   }
-  if (failedTriggers > 0) {
+  if (failedAutomations > 0) {
     return {
-      label: `${failedTriggers} trigger${failedTriggers === 1 ? "" : "s"} failed`,
+      label: `${failedAutomations} automation${failedAutomations === 1 ? "" : "s"} failed`,
       tone: "failed",
       live
     };
@@ -77,7 +77,7 @@ export function summarizeChecksAndTriggers(
         live: true
       };
     }
-    return { label: "Triggers running", tone: "running", live: true };
+    return { label: "Automations running", tone: "running", live: true };
   }
   if (totalChecks > 0) {
     return {
@@ -87,7 +87,7 @@ export function summarizeChecksAndTriggers(
     };
   }
   return {
-    label: `${totalTriggers} trigger${totalTriggers === 1 ? "" : "s"} succeeded`,
+    label: `${totalAutomations} automation${totalAutomations === 1 ? "" : "s"} succeeded`,
     tone: "passed",
     live: false
   };
@@ -114,8 +114,8 @@ export function ReadinessStrip({
     () => checkRunsQuery(api, changesetId, patchsetId),
     [api, changesetId, patchsetId]
   );
-  const triggerQueryOpts = useMemo(
-    () => triggerRunsQuery(api, changesetId),
+  const automationQueryOpts = useMemo(
+    () => automationRunsQuery(api, changesetId),
     [api, changesetId]
   );
 
@@ -127,8 +127,8 @@ export function ReadinessStrip({
       query.state.data?.some((run) => !isTerminalCheckStatus(run.status)) ? POLL_MS : false
   });
 
-  const triggersQuery = useQuery({
-    ...triggerQueryOpts,
+  const automationsQuery = useQuery({
+    ...automationQueryOpts,
     enabled: Boolean(changesetId) && !signedOut,
     retry: (failures, error) =>
       !isDefiniteClientError(error) &&
@@ -136,21 +136,21 @@ export function ReadinessStrip({
       !(error instanceof RpcError && error.status === 503) &&
       failures < 3,
     refetchInterval: (query) =>
-      query.state.data?.some((run) => !isFinalTriggerStatus(run.status)) ? POLL_MS : false
+      query.state.data?.some((run) => !isFinalAutomationStatus(run.status)) ? POLL_MS : false
   });
 
   const checkRuns = checksQuery.data ?? [];
-  const triggerRuns = triggersQuery.isError ? [] : (triggersQuery.data ?? []);
+  const automationRuns = automationsQuery.isError ? [] : (automationsQuery.data ?? []);
   const grouped = useMemo(
-    () => groupTriggersAndChecks(triggerRuns, checkRuns, patchsetId),
-    [triggerRuns, checkRuns, patchsetId]
+    () => groupAutomationsAndChecks(automationRuns, checkRuns, patchsetId),
+    [automationRuns, checkRuns, patchsetId]
   );
 
   const checksSignedOut =
     signedOut || (checksQuery.isError && isUnauthenticatedError(checksQuery.error));
-  const checksSummary = summarizeChecksAndTriggers(
+  const checksSummary = summarizeChecksAndAutomations(
     checkRuns,
-    grouped.primaryTriggers,
+    grouped.primaryAutomations,
     checksSignedOut
   );
 
@@ -162,8 +162,8 @@ export function ReadinessStrip({
     (checksSignedOut ||
       checksQuery.isError ||
       checkRuns.length > 0 ||
-      grouped.primaryTriggers.length > 0 ||
-      grouped.skippedTriggers.length > 0);
+      grouped.primaryAutomations.length > 0 ||
+      grouped.skippedAutomations.length > 0);
 
   if (!showApprovals && !showChecks) {
     return null;
@@ -247,7 +247,7 @@ export function ReadinessStrip({
         ) : null}
         {showChecks ? (
           <div className={cn(showApprovals && "border-t border-slate-100 dark:border-zinc-800")}>
-            <TriggersChecksPanel
+            <AutomationsChecksPanel
               changesetId={changesetId}
               embedded
               patchsetId={patchsetId}

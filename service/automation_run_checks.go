@@ -15,7 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-var triggerCheckStatuses = map[string]bool{
+var automationCheckStatuses = map[string]bool{
 	"queued":   true,
 	"running":  true,
 	"passed":   true,
@@ -41,7 +41,7 @@ func (s *AutomationRunService) CreateCheck(ctx context.Context, req *corev1.Crea
 		listed = listed || check == name
 	}
 	if !listed {
-		return nil, status.Errorf(codes.PermissionDenied, "trigger %s does not list check %q in checks", run.AutomationID, name)
+		return nil, status.Errorf(codes.PermissionDenied, "automation %s does not list check %q in checks", run.AutomationID, name)
 	}
 	if run.ChangesetID == "" || run.PatchsetID == "" {
 		return nil, status.Errorf(codes.FailedPrecondition, "a %s event has no changeset to report checks on", run.EventKind)
@@ -50,7 +50,7 @@ func (s *AutomationRunService) CreateCheck(ctx context.Context, req *corev1.Crea
 	if want == "" {
 		want = "queued"
 	}
-	if !triggerCheckStatuses[want] {
+	if !automationCheckStatuses[want] {
 		return nil, status.Errorf(codes.InvalidArgument, "check status %q", want)
 	}
 	initial := want
@@ -60,7 +60,7 @@ func (s *AutomationRunService) CreateCheck(ctx context.Context, req *corev1.Crea
 	}
 	check, err := s.Checks.CreateCheckRun(call.ctx, storage.CheckRunInput{
 		ChangesetID: run.ChangesetID, PatchsetID: run.PatchsetID, CheckName: automations.CheckID(run.AutomationID, name),
-		Provenance: "trigger", Status: initial, AutomationRunID: run.ID,
+		Provenance: "automation", Status: initial, AutomationRunID: run.ID,
 	})
 	if err != nil {
 		return nil, grpcError(err)
@@ -79,7 +79,7 @@ func (s *AutomationRunService) UpdateCheck(ctx context.Context, req *corev1.Upda
 		return nil, status.Errorf(codes.NotFound, "run %s reported no check %s", call.run.ID, req.GetCheckRunId())
 	}
 	want := strings.TrimSpace(req.GetStatus())
-	if want != "" && !triggerCheckStatuses[want] {
+	if want != "" && !automationCheckStatuses[want] {
 		return nil, status.Errorf(codes.InvalidArgument, "check status %q", want)
 	}
 	var summary, url *string

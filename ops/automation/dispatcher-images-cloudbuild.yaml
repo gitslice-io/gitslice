@@ -23,7 +23,7 @@ steps:
     args: [clone, --depth=1, "${_GIT_URL}", /workspace/src]
 
   # Fan out after clone: build gs-exec, pull Artifact Registry layer caches,
-  # and run npm ci in trigger-dispatch concurrently.
+  # and run npm ci in automation-dispatch concurrently.
   - id: build-exec
     name: golang:1.24-bookworm
     waitFor: ['clone']
@@ -34,8 +34,8 @@ steps:
         set -euo pipefail
         cd "/workspace/src/${_MODULE_DIR}"
         CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
-          -o trigger-dispatch/containers/gs-exec ./cmd/gs-exec
-        ls -lh trigger-dispatch/containers/gs-exec
+          -o automation-dispatch/containers/gs-exec ./cmd/gs-exec
+        ls -lh automation-dispatch/containers/gs-exec
 
   - id: pull-cache
     name: gcr.io/cloud-builders/docker
@@ -59,7 +59,7 @@ steps:
       - -c
       - |
         set -euo pipefail
-        cd "/workspace/src/${_MODULE_DIR}/trigger-dispatch"
+        cd "/workspace/src/${_MODULE_DIR}/automation-dispatch"
         npm ci --no-audit --no-fund --loglevel=error
 
   # Pre-build all 5 BashRunner images in parallel with BuildKit inline cache
@@ -75,7 +75,7 @@ steps:
       - -c
       - |
         set -euo pipefail
-        cd "/workspace/src/${_MODULE_DIR}/trigger-dispatch"
+        cd "/workspace/src/${_MODULE_DIR}/automation-dispatch"
         AR_PREFIX="${_AR_HOST}/$PROJECT_ID/${_AR_REPO}"
         pids=()
         names=(base node python go cloud)
@@ -144,7 +144,7 @@ steps:
         docker buildx install
         docker version --format 'docker client={{.Client.Version}} server={{.Server.Version}}'
         docker buildx version
-        cd "/workspace/src/${_MODULE_DIR}/trigger-dispatch"
+        cd "/workspace/src/${_MODULE_DIR}/automation-dispatch"
         npx wrangler deploy 2>&1 | grep -v -i token
 
 timeout: 1800s

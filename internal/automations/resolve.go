@@ -131,9 +131,9 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 				}
 				continue
 			}
-			changes, ok, err := matchTrigger(root, folder, t, ev)
+			changes, ok, err := matchAutomation(root, folder, t, ev)
 			if err != nil {
-				problems = append(problems, Problem{Folder: folder, File: file, Name: name, Message: fmt.Sprintf("trigger %s: %v", name, err)})
+				problems = append(problems, Problem{Folder: folder, File: file, Name: name, Message: fmt.Sprintf("automation %s: %v", name, err)})
 				continue
 			}
 			if ok {
@@ -145,9 +145,9 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 	return matches, problems, nil
 }
 
-// matchTrigger says whether a trigger fires for the event, and for which of
+// matchAutomation says whether an automation fires for the event, and for which of
 // its changes.
-func matchTrigger(root, folder string, t Automation, ev Event) ([]Change, bool, error) {
+func matchAutomation(root, folder string, t Automation, ev Event) ([]Change, bool, error) {
 	if !contains(t.On, ev.Kind) {
 		return nil, false, nil
 	}
@@ -373,7 +373,7 @@ func CheckSkipped(ctx context.Context, tree TreeReader, rootTreeID, account, ref
 			if !contains(t.On, kind) {
 				continue
 			}
-			_, fires, err := matchTrigger(root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
+			_, fires, err := matchAutomation(root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
 			if err != nil {
 				return false, true, err
 			}
@@ -440,7 +440,7 @@ func RequiredForChanges(ctx context.Context, tree TreeReader, rootTreeID, accoun
 				if !contains(t.On, kind) {
 					continue
 				}
-				_, fires, err := matchTrigger(root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
+				_, fires, err := matchAutomation(root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
 				if err != nil {
 					return nil, err
 				}
