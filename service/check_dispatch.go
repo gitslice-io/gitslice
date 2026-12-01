@@ -11,6 +11,7 @@ import (
 
 	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/checks"
+	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/gitslicecfg"
 	"gitslice.io/gitslice/internal/keylock"
 	"gitslice.io/gitslice/internal/storage"
@@ -29,6 +30,7 @@ type checkDispatcher struct {
 	ObjectStore ObjectStore
 
 	hub        *agenthub.Hub
+	bus        clusterbus.Bus
 	serverAddr string
 
 	// wake tells a daemon waiting on standby that queued check runs are
@@ -137,10 +139,14 @@ func (d *checkDispatcher) sendChecks(ctx context.Context, cs *corev1.Changeset, 
 }
 
 // handOut sends the daemon's queued runs to its processes connected here,
-// and rings the doorbell for one waiting on standby. A process connected to
-// another server instance gets them from that instance's sweep.
+// notifies peer replicas holding connections for the daemon via the cluster
+// bus, and rings the doorbell for one waiting on standby.
 func (d *checkDispatcher) handOut(ctx context.Context, daemonID string) {
 	d.dispatchQueued(ctx, daemonID)
+	publishClusterSignal(ctx, d.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindDaemonCheckQueued,
+		Target: daemonID,
+	})
 	if d.wake == nil || d.Checks == nil {
 		return
 	}
@@ -434,12 +440,23 @@ func (d *checkDispatcher) cancelCheckRun(run *corev1.CheckRun) {
 	if d == nil || d.hub == nil || run == nil || strings.TrimSpace(run.GetDaemonId()) == "" || strings.TrimSpace(run.GetId()) == "" {
 		return
 	}
+	daemonID := strings.TrimSpace(run.GetDaemonId())
+	runID := strings.TrimSpace(run.GetId())
 	// Whichever process has it stops it; the others do not know the run.
-	for _, conn := range d.hub.Conns(strings.TrimSpace(run.GetDaemonId())) {
+	for _, conn := range d.hub.Conns(daemonID) {
 		conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_CancelCheck{CancelCheck: &corev1.CancelCheckRun{
-			RunId: run.GetId(),
+			RunId: runID,
 		}}})
 	}
+	publishClusterSignal(context.Background(), d.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindDaemonCheckCancel,
+		Target: daemonID,
+		Ref:    runID,
+	})
+	publishClusterSignal(context.Background(), d.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindCheckLog,
+		Target: runID,
+	})
 }
 
 func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, prior *corev1.CheckRun) (*corev1.CheckRun, error) {

@@ -9,6 +9,7 @@ import (
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/blame"
+	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/doorbell"
 	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/objectstore"
@@ -31,6 +32,9 @@ type Options struct {
 	AgentSignupEnabled bool
 	ClerkUsers         ClerkUserDirectory
 	ActivityGate       *activity.Gate
+	ClusterBus         clusterbus.Bus
+	LeaseCoordinator   storage.LeaseCoordinator
+	NodeID             string
 }
 
 // WorkerFunc is a blocking background loop that exits when ctx is canceled.
@@ -61,7 +65,9 @@ type Handlers struct {
 	Automation    *AutomationService
 	AutomationRun *AutomationRunService
 
-	gate *activity.Gate
+	gate   *activity.Gate
+	leases storage.LeaseCoordinator
+	nodeID string
 }
 
 type Stores struct {
@@ -103,6 +109,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Agents:      stores.Agents,
 		ObjectStore: objectStore,
 		hub:         hub,
+		bus:         opts.ClusterBus,
 	}
 	blobService := &BlobService{
 		Auth:        stores.Auth,
@@ -110,6 +117,8 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Slices:      stores.Slices,
 		ObjectStore: objectStore,
 		gate:        opts.ActivityGate,
+		leases:      opts.LeaseCoordinator,
+		nodeID:      opts.NodeID,
 	}
 	csCore := &changesetCore{
 		Auth:        stores.Auth,
@@ -178,6 +187,9 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			checkLogs:   checkLogs,
 			dispatcher:  checkDispatcher,
 			gate:        opts.ActivityGate,
+			bus:         opts.ClusterBus,
+			leases:      opts.LeaseCoordinator,
+			nodeID:      opts.NodeID,
 		},
 		Check: &CheckService{
 			Auth:       stores.Auth,
@@ -206,7 +218,9 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
 			ChangesetService: changesetSvc,
 		},
-		gate: opts.ActivityGate,
+		gate:   opts.ActivityGate,
+		leases: opts.LeaseCoordinator,
+		nodeID: opts.NodeID,
 	}
 	if opts.AutomationEngine != nil {
 		h.setAutomationEngine(opts.AutomationEngine)
@@ -235,7 +249,12 @@ func (h *Handlers) NewBlameWarmer(gate *activity.Gate) *blame.Warmer {
 	if h == nil || h.Repository == nil {
 		return nil
 	}
-	return h.Repository.NewBlameWarmer(h.resolveGate(gate))
+	w := h.Repository.NewBlameWarmer(h.resolveGate(gate))
+	if w != nil {
+		w.Coordinator = h.leases
+		w.Owner = h.nodeID
+	}
+	return w
 }
 
 // CheckDispatchSweeper runs periodic CI check dispatch sweeps and recovery.
@@ -289,6 +308,9 @@ func (h *Handlers) Workers(opts WorkerOptions) []WorkerFunc {
 	}
 	gate := h.resolveGate(opts.Gate)
 	var workers []WorkerFunc
+	if h.Agent != nil && h.Agent.bus != nil {
+		workers = append(workers, h.Agent.runClusterBus)
+	}
 	if sweeper := h.NewCheckDispatchSweeper(gate); sweeper != nil {
 		workers = append(workers, sweeper.Run)
 	}

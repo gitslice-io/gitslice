@@ -102,19 +102,25 @@ func (t trustedProxies) isTrusted(addr netip.Addr) bool {
 type serverLimiters struct {
 	proxies trustedProxies
 	// ip limits Git HTTP requests per client IP (GITSLICE_RATELIMIT_HTTP_*).
-	ip *ratelimit.Limiter
+	ip ratelimit.QuotaLimiter
 	// grpcIP limits gRPC calls per client IP before authentication, so a flood
 	// can't reach the subject resolver unchecked. It uses the per-subject rate:
 	// behind Cloudflare the client IP is often a shared edge address, and gs
 	// and CI daemons make many calls (lazy mounts, checkouts), which the much
 	// lower Git HTTP limit would throttle for everyone behind that edge.
-	grpcIP      *ratelimit.Limiter
-	subject     *ratelimit.Limiter
-	signup      *ratelimit.Limiter
-	triggerFail *ratelimit.Limiter
+	grpcIP      ratelimit.QuotaLimiter
+	subject     ratelimit.QuotaLimiter
+	signup      ratelimit.QuotaLimiter
+	triggerFail ratelimit.QuotaLimiter
 }
 
+type limiterFactory func(prefix string, rps float64, burst int, ttl time.Duration) ratelimit.QuotaLimiter
+
 func newServerLimiters(cfg Config) *serverLimiters {
+	return newServerLimitersWithFactory(cfg, nil)
+}
+
+func newServerLimitersWithFactory(cfg Config, factory limiterFactory) *serverLimiters {
 	proxies, err := parseTrustedProxies(cfg.RateLimit.TrustedProxyCIDRs)
 	if err != nil {
 		slog.Warn("ignoring invalid trusted proxy CIDRs in rate limiter; validate config before starting server", "error", err)
@@ -122,21 +128,26 @@ func newServerLimiters(cfg Config) *serverLimiters {
 	if cfg.RateLimit.Disabled {
 		return &serverLimiters{proxies: proxies}
 	}
-	var ipLimiter *ratelimit.Limiter
-	if cfg.RateLimit.HTTPPerIPRPS > 0 {
-		ipLimiter = ratelimit.New(cfg.RateLimit.HTTPPerIPRPS, serverRateLimitBurst(cfg.RateLimit.HTTPPerIPBurst), rateLimitBucketTTL)
+	makeLimiter := func(prefix string, rps float64, burst int, ttl time.Duration) ratelimit.QuotaLimiter {
+		if rps <= 0 {
+			return nil
+		}
+		if factory != nil {
+			return factory(prefix, rps, burst, ttl)
+		}
+		return ratelimit.New(rps, burst, ttl)
 	}
-	var grpcIPLimiter *ratelimit.Limiter
-	if cfg.RateLimit.PerSubjectRPS > 0 {
-		grpcIPLimiter = ratelimit.New(cfg.RateLimit.PerSubjectRPS, serverRateLimitBurst(cfg.RateLimit.PerSubjectBurst), rateLimitBucketTTL)
+	var signupLimiter ratelimit.QuotaLimiter
+	if cfg.Auth.AgentSignupPerHour > 0 {
+		signupLimiter = makeLimiter("signup", float64(cfg.Auth.AgentSignupPerHour)/3600, cfg.Auth.AgentSignupPerHour, agentSignupBucketTTL)
 	}
 	return &serverLimiters{
 		proxies:     proxies,
-		ip:          ipLimiter,
-		grpcIP:      grpcIPLimiter,
-		subject:     newGRPCRateLimiter(cfg),
-		signup:      newAgentSignupLimiter(cfg),
-		triggerFail: ratelimit.New(triggerAuthFailRPS, triggerAuthFailBurst, triggerAuthFailTTL),
+		ip:          makeLimiter("http_ip", cfg.RateLimit.HTTPPerIPRPS, serverRateLimitBurst(cfg.RateLimit.HTTPPerIPBurst), rateLimitBucketTTL),
+		grpcIP:      makeLimiter("grpc_ip", cfg.RateLimit.PerSubjectRPS, serverRateLimitBurst(cfg.RateLimit.PerSubjectBurst), rateLimitBucketTTL),
+		subject:     makeLimiter("subject", cfg.RateLimit.PerSubjectRPS, serverRateLimitBurst(cfg.RateLimit.PerSubjectBurst), rateLimitBucketTTL),
+		signup:      signupLimiter,
+		triggerFail: makeLimiter("trigger_fail", triggerAuthFailRPS, triggerAuthFailBurst, triggerAuthFailTTL),
 	}
 }
 

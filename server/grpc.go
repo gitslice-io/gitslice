@@ -79,6 +79,11 @@ func NewPrincipalGRPCServer(resolve principalResolver, handlers *service.Handler
 }
 
 func newPrincipalGRPCServer(resolve principalResolver, handlers *service.Handlers, limiters *serverLimiters) *grpc.Server {
+	srv, _ := newPrincipalGRPCServerWithHealth(resolve, handlers, limiters)
+	return srv
+}
+
+func newPrincipalGRPCServerWithHealth(resolve principalResolver, handlers *service.Handlers, limiters *serverLimiters) (*grpc.Server, *health.Server) {
 	guard := newRPCGuard(resolve, limiters)
 	grpcServer := grpc.NewServer(
 		grpc.MaxRecvMsgSize(rpclimits.MaxUnaryMessageBytes),
@@ -114,5 +119,5 @@ func newPrincipalGRPCServer(resolve principalResolver, handlers *service.Handler
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
 	healthv1.RegisterHealthServer(grpcServer, healthServer)
-	return grpcServer
+	return grpcServer, healthServer
 }

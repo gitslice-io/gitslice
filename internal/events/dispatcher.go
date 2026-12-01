@@ -45,6 +45,10 @@ type Options struct {
 	// Gate pauses timer-driven polls while the server is idle.
 	// Defaults to activity.Default when nil.
 	Gate *activity.Gate
+	// Coordinator serializes periodic event pruning across replicas when non-nil.
+	Coordinator storage.LeaseCoordinator
+	// Owner identifies this replica when acquiring singleton leases.
+	Owner string
 }
 
 // Mirrors queues Git mirror pushes for recorded events and runs due ones.
@@ -166,9 +170,11 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			if d.gate().Wait(ctx) != nil {
 				return
 			}
-			if err := d.stores.Events.PruneEvents(ctx, time.Now().Add(-historyKeep)); err != nil && ctx.Err() == nil {
-				slog.Warn("prune events", "error", err)
-			}
+			storage.WithLease(ctx, d.opts.Coordinator, "event_prune", d.opts.Owner, 2*time.Minute, func(leaseCtx context.Context) {
+				if err := d.stores.Events.PruneEvents(leaseCtx, time.Now().Add(-historyKeep)); err != nil && leaseCtx.Err() == nil {
+					slog.Warn("prune events", "error", err)
+				}
+			})
 			continue
 		case <-ticker.C:
 			// Retries wait for the server to be in use (internal/activity): an

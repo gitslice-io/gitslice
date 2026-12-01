@@ -34,8 +34,9 @@ const neverEnded = math.MinInt64
 
 // Gate counts requests in flight and remembers when the last one ended.
 type Gate struct {
-	idleAfter time.Duration
-	now       func() time.Time
+	idleAfter   time.Duration
+	alwaysAwake bool
+	now         func() time.Time
 
 	inFlight    atomic.Int64
 	lastEndNano atomic.Int64
@@ -57,6 +58,12 @@ func NewIdle(idleAfter time.Duration) *Gate {
 	g := &Gate{idleAfter: idleAfter, now: time.Now}
 	g.lastEndNano.Store(neverEnded)
 	return g
+}
+
+// NewAlwaysAwake returns a gate that never puts background loops to sleep
+// (used by always-on HA deployments where database scale-to-zero is off).
+func NewAlwaysAwake() *Gate {
+	return &Gate{alwaysAwake: true, now: time.Now}
 }
 
 // Default is the server's gate.
@@ -108,6 +115,9 @@ func (g *Gate) Begin() func() {
 // Awake reports whether a request is in flight or one ended within
 // idleAfter.
 func (g *Gate) Awake() bool {
+	if g.alwaysAwake {
+		return true
+	}
 	if g.inFlight.Load() > 0 {
 		return true
 	}

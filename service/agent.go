@@ -8,6 +8,7 @@ import (
 	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/authz"
+	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/doorbell"
 	"gitslice.io/gitslice/internal/pubsub"
 	"gitslice.io/gitslice/internal/storage"
@@ -36,6 +37,9 @@ type AgentService struct {
 	// doorbell wakes daemons waiting on standby (design/32 layer 1).
 	doorbell *doorbell.Client
 	gate     *activity.Gate
+	bus      clusterbus.Bus
+	leases   storage.LeaseCoordinator
+	nodeID   string
 }
 
 func (s *AgentService) activityGate() *activity.Gate {

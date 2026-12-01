@@ -10,6 +10,13 @@ import (
 // bound between TTL sweeps.
 const DefaultMaxEntries = 65536
 
+// QuotaLimiter is the minimal rate-limiting contract implemented by both the
+// in-process Limiter and distributed backends (such as PostgreSQL).
+type QuotaLimiter interface {
+	Allow(key string) bool
+	Peek(key string) bool
+}
+
 // Limiter enforces a per-key token-bucket rate limit with burst capacity and
 // bounded LRU key tracking. Zero or negative ratePerSec disables limiting
 // (Allow always true).

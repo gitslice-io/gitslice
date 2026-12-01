@@ -26,6 +26,7 @@ type DB struct {
 	blames        *BlameStore
 	mirrors       *GitMirrorStore
 	packedObjects *PackedObjectStore
+	leases        *LeaseStore
 }
 
 func Open(ctx context.Context, databaseURL string) (*DB, error) {
@@ -51,6 +52,17 @@ func Open(ctx context.Context, databaseURL string) (*DB, error) {
 
 func (d *DB) Close() error {
 	return d.db.Close()
+}
+
+// SQLDB exposes the underlying database pool for infrastructure helpers such
+// as cluster signaling and distributed rate limiting.
+func (d *DB) SQLDB() *sql.DB {
+	return d.db
+}
+
+// PingContext verifies database connectivity (used by readiness probes).
+func (d *DB) PingContext(ctx context.Context) error {
+	return d.db.PingContext(ctx)
 }
 
 func (d *DB) SetTreeStore(trees *treestore.Store) {
@@ -117,6 +129,11 @@ func (d *DB) PackedObjects() *PackedObjectStore {
 	return d.packedObjects
 }
 
+// Coordinator returns the Postgres-backed singleton worker lease coordinator.
+func (d *DB) Coordinator() *LeaseStore {
+	return d.leases
+}
+
 func (d *DB) initStores() {
 	d.auth = &AuthStore{db: d.db}
 	d.blobs = &BlobStore{db: d.db}
@@ -135,4 +152,5 @@ func (d *DB) initStores() {
 	d.blames = &BlameStore{db: d.db}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db}
+	d.leases = &LeaseStore{db: d.db}
 }

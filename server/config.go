@@ -24,6 +24,41 @@ type Config struct {
 	Workers      WorkersConfig
 	RateLimit    RateLimitConfig
 	Integrations IntegrationsConfig
+	Cluster      ClusterConfig
+}
+
+// ClusterConfig controls multi-replica High Availability behavior: cross-pod
+// signaling (PostgreSQL LISTEN/NOTIFY), always-on worker mode, readiness
+// probing, and Kubernetes-safe graceful draining.
+type ClusterConfig struct {
+	// NodeID identifies this server replica in cluster signals and singleton
+	// worker leases (GITSLICE_NODE_ID; randomly generated when empty).
+	NodeID string
+	// DisableIdleSleep keeps background loops awake without waiting for local
+	// HTTP traffic (GITSLICE_IDLE_SLEEP=0 or GITSLICE_DISABLE_IDLE_SLEEP=1).
+	// Recommended for always-on HA clusters; leave false for Neon scale-to-zero.
+	DisableIdleSleep bool
+	// BusMode selects the cross-replica signaling backend
+	// (GITSLICE_CLUSTER_BUS: "auto", "postgres", or "none"). In "auto" (default),
+	// PostgreSQL LISTEN/NOTIFY is enabled when DisableIdleSleep is true.
+	BusMode string
+	// BusDatabaseURL optionally supplies a direct (non-pooled) PostgreSQL URL
+	// for the dedicated LISTEN connection (GITSLICE_CLUSTER_BUS_DATABASE_URL).
+	// Falls back to Storage.DatabaseURL when empty.
+	BusDatabaseURL string
+	// BusChannel overrides the PostgreSQL LISTEN/NOTIFY channel name
+	// (GITSLICE_CLUSTER_BUS_CHANNEL; default "gitslice_cluster").
+	BusChannel string
+	// ReadyzCheckDB causes /readyz to verify PostgreSQL connectivity
+	// (GITSLICE_READYZ_CHECK_DB). Defaults to true when DisableIdleSleep is true.
+	ReadyzCheckDB bool
+	// ShutdownDrainDelay pauses after flipping /readyz to 503 and gRPC health
+	// to NOT_SERVING before stopping listeners (GITSLICE_SHUTDOWN_DRAIN_DELAY),
+	// allowing load balancers / Kubernetes Endpoints to stop routing new traffic.
+	ShutdownDrainDelay time.Duration
+	// ShutdownTimeout bounds graceful HTTP/gRPC draining after ShutdownDrainDelay
+	// (GITSLICE_SHUTDOWN_TIMEOUT; default 5s).
+	ShutdownTimeout time.Duration
 }
 
 type NetworkConfig struct {
@@ -54,6 +89,7 @@ type StorageConfig struct {
 	ObjectStoreLatency time.Duration
 	R2                 r2.Config
 	GitCacheRoot       string
+	GitCacheMaxBytes   int64
 	SecretsKey         string
 	RequireSecretsKey  bool
 }
@@ -93,7 +129,10 @@ type WorkersConfig struct {
 }
 
 type RateLimitConfig struct {
-	Disabled        bool
+	Disabled bool
+	// Backend selects "memory" (default, in-process) or "postgres" (shared across
+	// replicas via the UNLOGGED rate_limit_buckets table).
+	Backend         string
 	PerSubjectRPS   float64
 	PerSubjectBurst int
 	HTTPPerIPRPS    float64
@@ -154,6 +193,7 @@ func ConfigFromEnv() Config {
 			ObjectStoreLatency: millisecondsDuration(os.Getenv("GITSLICE_OBJECT_STORE_LATENCY_MS")),
 			R2:                 r2.ConfigFromEnv(),
 			GitCacheRoot:       os.Getenv("GITSLICE_GIT_CACHE_ROOT"),
+			GitCacheMaxBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_GIT_CACHE_MAX_BYTES"), 0),
 			SecretsKey:         os.Getenv("GITSLICE_SECRETS_KEY"),
 			RequireSecretsKey:  os.Getenv("GITSLICE_REQUIRE_SECRETS_KEY") == "1",
 		},
@@ -180,6 +220,7 @@ func ConfigFromEnv() Config {
 		},
 		RateLimit: RateLimitConfig{
 			Disabled: os.Getenv("GITSLICE_RATELIMIT_DISABLED") == "1",
+			Backend:  strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_RATELIMIT_BACKEND"))),
 			// Per-subject limits are an anti-abuse ceiling, not fairness throttling.
 			// They must sit well above a single authenticated user's legitimate bulk
 			// traffic (e.g. `gs import` uploads blobs concurrently, one unary/stream
@@ -204,6 +245,7 @@ func ConfigFromEnv() Config {
 			DoorbellSecret:        os.Getenv("GITSLICE_DOORBELL_SECRET"),
 			CIRunnerDaemons:       splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
 		},
+		Cluster: clusterConfigFromEnv(),
 	}
 }
 
@@ -305,6 +347,16 @@ func (c Config) Validate() error {
 	}
 	if _, err := parseTrustedProxies(c.RateLimit.TrustedProxyCIDRs); err != nil {
 		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(c.RateLimit.Backend)) {
+	case "", "memory", "postgres":
+	default:
+		return fmt.Errorf("GITSLICE_RATELIMIT_BACKEND %q must be \"memory\" or \"postgres\"", c.RateLimit.Backend)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
+	case "", "auto", "postgres", "none":
+	default:
+		return fmt.Errorf("GITSLICE_CLUSTER_BUS %q must be \"auto\", \"postgres\", or \"none\"", c.Cluster.BusMode)
 	}
 	// The filesystem object store needs a root; R2 supplies its own location.
 	if !c.usesR2() && c.Storage.ObjectStoreRoot == "" {
@@ -422,4 +474,67 @@ func feedbackAccount(value string) string {
 		return ""
 	}
 	return value
+}
+
+func clusterConfigFromEnv() ClusterConfig {
+	disableIdle := envEnabled(os.Getenv("GITSLICE_DISABLE_IDLE_SLEEP"))
+	if v, ok := os.LookupEnv("GITSLICE_IDLE_SLEEP"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "0", "false", "off", "no":
+			disableIdle = true
+		case "1", "true", "on", "yes":
+			disableIdle = false
+		}
+	}
+	readyzCheckDB := disableIdle
+	if v, ok := os.LookupEnv("GITSLICE_READYZ_CHECK_DB"); ok {
+		readyzCheckDB = envEnabled(v)
+	}
+	return ClusterConfig{
+		NodeID:             strings.TrimSpace(os.Getenv("GITSLICE_NODE_ID")),
+		DisableIdleSleep:   disableIdle,
+		BusMode:            strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_CLUSTER_BUS"))),
+		BusDatabaseURL:     strings.TrimSpace(os.Getenv("GITSLICE_CLUSTER_BUS_DATABASE_URL")),
+		BusChannel:         strings.TrimSpace(os.Getenv("GITSLICE_CLUSTER_BUS_CHANNEL")),
+		ReadyzCheckDB:      readyzCheckDB,
+		ShutdownDrainDelay: durationOrDefault(os.Getenv("GITSLICE_SHUTDOWN_DRAIN_DELAY"), 0),
+		ShutdownTimeout:    durationOrDefault(os.Getenv("GITSLICE_SHUTDOWN_TIMEOUT"), serverShutdownTimeout),
+	}
+}
+
+func (c Config) clusterBusEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
+	case "postgres":
+		return true
+	case "none":
+		return false
+	default: // "", "auto"
+		return c.Cluster.DisableIdleSleep
+	}
+}
+
+func (c Config) clusterBusDatabaseURL() string {
+	if url := strings.TrimSpace(c.Cluster.BusDatabaseURL); url != "" {
+		return url
+	}
+	return c.Storage.DatabaseURL
+}
+
+func (c Config) shutdownTimeout() time.Duration {
+	if c.Cluster.ShutdownTimeout > 0 {
+		return c.Cluster.ShutdownTimeout
+	}
+	return serverShutdownTimeout
+}
+
+func durationOrDefault(value string, fallback time.Duration) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d < 0 {
+		return fallback
+	}
+	return d
 }

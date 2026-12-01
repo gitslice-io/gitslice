@@ -33,6 +33,10 @@ type Warmer struct {
 	ShouldPause func() bool
 	// Interval overrides WarmInterval when positive.
 	Interval time.Duration
+	// Coordinator serializes warming passes across replicas when non-nil.
+	Coordinator storage.LeaseCoordinator
+	// Owner identifies this replica when acquiring the blame_warmer lease.
+	Owner string
 }
 
 // NewWarmer creates a standalone blame warmer worker.
@@ -81,7 +85,9 @@ func (w *Warmer) Run(ctx context.Context) {
 		if w.gate().Wait(ctx) != nil {
 			return
 		}
-		last = w.WarmOnce(ctx, last, retry)
+		storage.WithLease(ctx, w.Coordinator, "blame_warmer", w.Owner, 2*time.Minute, func(leaseCtx context.Context) {
+			last = w.WarmOnce(leaseCtx, last, retry)
+		})
 		timer.Reset(w.interval())
 	}
 }

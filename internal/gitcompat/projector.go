@@ -46,6 +46,11 @@ type Projector struct {
 	serveLocks       map[string]*refRWMutex
 	coverAsked       map[string]time.Time
 	fullFetches      map[string]bool
+
+	// Bounded disk cache eviction (cache_evict.go).
+	maxCacheBytes int64
+	lastAccess    map[string]time.Time
+	evictMu       sync.Mutex
 }
 
 const maxTrackedRepos = 4096
@@ -224,9 +229,11 @@ func (p *Projector) ensureResolved(ctx context.Context, account, sliceSlug strin
 			// Publish again on the next request.
 			p.setPublished(repoPath, "")
 		}
+		p.maybePruneCache(repoPath)
 	}()
 	unlock := p.acquireLock(repoPath)
 	defer unlock()
+	p.touchCache(repoPath)
 
 	if _, err := os.Stat(filepath.Join(repoPath, "HEAD")); errors.Is(err, os.ErrNotExist) {
 		// A cold instance: restore what an earlier one mirrored before

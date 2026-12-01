@@ -77,3 +77,26 @@ func (h *Hub[T]) Publish(topic string, item T) {
 		}
 	}
 }
+
+// PublishAll performs best-effort, non-blocking delivery of item to every
+// active subscriber across all topics. Used to wake streams after a cluster
+// bus reconnect so they catch up from durable storage.
+func (h *Hub[T]) PublishAll(item T) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	var chans []chan T
+	for _, subs := range h.subscribers {
+		for _, ch := range subs {
+			chans = append(chans, ch)
+		}
+	}
+	h.mu.Unlock()
+	for _, ch := range chans {
+		select {
+		case ch <- item:
+		default:
+		}
+	}
+}

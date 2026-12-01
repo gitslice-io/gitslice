@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitslice.io/gitslice/internal/activity"
@@ -14,6 +15,7 @@ import (
 	"gitslice.io/gitslice/internal/auth/clerk"
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/bgloop"
+	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/doorbell"
 	"gitslice.io/gitslice/internal/events"
 	"gitslice.io/gitslice/internal/gitcompat"
@@ -25,10 +27,13 @@ import (
 	"gitslice.io/gitslice/internal/objectstore/packed"
 	"gitslice.io/gitslice/internal/objectstore/r2"
 	"gitslice.io/gitslice/internal/postgres"
+	"gitslice.io/gitslice/internal/ratelimit"
 	"gitslice.io/gitslice/internal/secretbox"
 	"gitslice.io/gitslice/internal/treestore"
 	"gitslice.io/gitslice/service"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 	// Registers gzip and zstd, so clients can compress batch calls (ReadFiles,
 	// UploadBlobs, ImportGitCommitBatch) and their responses.
 	_ "gitslice.io/gitslice/internal/grpccomp"
@@ -118,10 +123,15 @@ func (g *workerGroup) Wait() {
 // background workers, and network listeners/servers.
 type App struct {
 	cfg      Config
+	nodeID   string
 	infra    *infra
 	tracker  analytics.Client
 	gate     *activity.Gate
 	limiters *serverLimiters
+	draining atomic.Bool
+
+	readyMu       sync.Mutex
+	lastReadyOKAt time.Time
 
 	dispatcher  *events.Dispatcher
 	indexWorker *indexworker.Worker
@@ -129,6 +139,7 @@ type App struct {
 	handlers    *service.Handlers
 
 	grpcServer     *grpc.Server
+	healthServer   *health.Server
 	combinedServer *http.Server
 	combinedLis    net.Listener
 	gatewayServer  *http.Server
@@ -162,13 +173,23 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	nodeID := cfg.Cluster.NodeID
+	if nodeID == "" {
+		nodeID = clusterbus.NewNodeID()
+	}
+	gate := activity.NewIdle(activity.IdleAfter)
+	if cfg.Cluster.DisableIdleSleep {
+		gate = activity.NewAlwaysAwake()
+	}
 	app := &App{
-		cfg:   cfg,
-		infra: inf,
+		cfg:    cfg,
+		nodeID: nodeID,
+		infra:  inf,
 		// Start background database loops idle until real user traffic arrives,
 		// so a cold-booted instance poked only by health checks or metrics
-		// scrapes lets Neon stay scaled to zero.
-		gate: activity.NewIdle(activity.IdleAfter),
+		// scrapes lets Neon stay scaled to zero. Always-on HA deployments set
+		// GITSLICE_IDLE_SLEEP=0 to use an always-awake gate.
+		gate: gate,
 	}
 	ok := false
 	defer func() {
@@ -212,8 +233,10 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Checks:     db.Checks(),
 		Auth:       db.Auth(),
 	}, events.Options{
-		WebBaseURL: cfg.webBaseURL(),
-		Gate:       app.gate,
+		WebBaseURL:  cfg.webBaseURL(),
+		Gate:        app.gate,
+		Coordinator: db.Coordinator(),
+		Owner:       nodeID,
 	})
 	stores := service.Stores{
 		Auth:        db.Auth(),
@@ -288,6 +311,17 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	if users := clerk.NewUserClient(cfg.Auth.Clerk.SecretKey); users != nil {
 		clerkUsers = users
 	}
+	var bus clusterbus.Bus
+	if cfg.clusterBusEnabled() {
+		pgBus, err := clusterbus.NewPostgres(db.SQLDB(), cfg.clusterBusDatabaseURL(), clusterbus.PostgresOptions{
+			Channel: cfg.Cluster.BusChannel,
+			Origin:  nodeID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		bus = pgBus
+	}
 	handlers := service.New(stores, objectStore, tracker, service.Options{
 		AutomationEngine:   automationEngine,
 		Doorbell:           dbell,
@@ -298,6 +332,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		AgentSignupEnabled: cfg.Auth.AgentSignupEnabled,
 		ClerkUsers:         clerkUsers,
 		ActivityGate:       app.gate,
+		ClusterBus:         bus,
+		LeaseCoordinator:   db.Coordinator(),
+		NodeID:             nodeID,
 	})
 	app.handlers = handlers
 
@@ -309,6 +346,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	}, objectStore, cfg.gitCacheRoot())
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Storage.GitCacheMaxBytes > 0 {
+		projector.SetMaxCacheBytes(cfg.Storage.GitCacheMaxBytes)
 	}
 	gitcompatHandler := gitcompat.NewHandlerWithPrincipal(gitcompat.PrincipalResolver(resolvePrincipal), projector, handlers.Blob, handlers.Changeset)
 	// Covers (internal/gitcompat/cover.go) are built in a request the server
@@ -334,12 +374,18 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	gitMirrors.SetChangesetPusher(service.GitMirrorChangesetPusher(projector.PushChangesetMirror, projector.DeleteChangesetMirrorRef))
 	gitcompatHandler.SetMirrorRunner(gitMirrors.Run)
 
-	limiters := newServerLimiters(cfg)
+	var rateFactory limiterFactory
+	if cfg.RateLimit.Backend == "postgres" {
+		rateFactory = func(prefix string, rps float64, burst int, ttl time.Duration) ratelimit.QuotaLimiter {
+			return db.NewRateLimiter(prefix, rps, burst, ttl)
+		}
+	}
+	limiters := newServerLimitersWithFactory(cfg, rateFactory)
 	app.limiters = limiters
-	app.grpcServer = newPrincipalGRPCServer(resolvePrincipal, handlers, limiters)
+	app.grpcServer, app.healthServer = newPrincipalGRPCServerWithHealth(resolvePrincipal, handlers, limiters)
 	apiHandler := newPrincipalConnectHandler(resolvePrincipal, handlers, limiters, cfg.webBaseURL())
 	gitHandler := limiters.httpIPMiddleware()(gitcompatHandler)
-	gatewayMux := newHTTPHandler(apiHandler, gitHandler, cfg.Network.HTTPAllowedOrigin, cfg, true, limiters)
+	gatewayMux := newHTTPHandler(apiHandler, gitHandler, cfg.Network.HTTPAllowedOrigin, cfg, true, limiters, app.checkReady)
 
 	lis, err := net.Listen("tcp", cfg.Network.GRPCAddr)
 	if err != nil {
@@ -445,13 +491,54 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 }
 
+var errServerDraining = errors.New("server is draining")
+
+const (
+	readyzPingTimeout = 2 * time.Second
+	readyzCacheTTL    = time.Second
+)
+
+func (a *App) checkReady(ctx context.Context) error {
+	if a.draining.Load() {
+		return errServerDraining
+	}
+	if !a.cfg.Cluster.ReadyzCheckDB || a.infra == nil || a.infra.db == nil {
+		return nil
+	}
+	a.readyMu.Lock()
+	if !a.lastReadyOKAt.IsZero() && time.Since(a.lastReadyOKAt) < readyzCacheTTL {
+		a.readyMu.Unlock()
+		return nil
+	}
+	a.readyMu.Unlock()
+
+	pingCtx, cancel := context.WithTimeout(ctx, readyzPingTimeout)
+	defer cancel()
+	if err := a.infra.db.PingContext(pingCtx); err != nil {
+		slog.Warn("readiness db ping failed", "error", err)
+		return err
+	}
+	a.readyMu.Lock()
+	a.lastReadyOKAt = time.Now()
+	a.readyMu.Unlock()
+	return nil
+}
+
 // Shutdown drains HTTP/gRPC servers, cancels background workers, and waits for
 // every worker goroutine to exit before returning.
 func (a *App) Shutdown() {
 	a.shutdownOnce.Do(func() {
+		a.draining.Store(true)
+		if a.healthServer != nil {
+			a.healthServer.SetServingStatus("", healthv1.HealthCheckResponse_NOT_SERVING)
+		}
+		if delay := a.cfg.Cluster.ShutdownDrainDelay; delay > 0 {
+			slog.Info("gitslice server draining before closing listeners", "delay", delay)
+			time.Sleep(delay)
+		}
 		// Bound the HTTP drain: long-lived AgentService.Connect streams would
 		// otherwise keep the combined server from ever going idle.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), a.cfg.shutdownTimeout())
 		defer cancel()
 		if a.combinedServer != nil {
 			_ = a.combinedServer.Shutdown(shutdownCtx)

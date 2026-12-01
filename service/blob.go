@@ -24,7 +24,9 @@ type BlobService struct {
 	Slices      storage.SliceStore
 	ObjectStore ObjectStore
 
-	gate *activity.Gate
+	gate   *activity.Gate
+	leases storage.LeaseCoordinator
+	nodeID string
 }
 
 func (s *BlobService) activityGate() *activity.Gate {

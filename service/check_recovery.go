@@ -10,6 +10,7 @@ import (
 	"gitslice.io/gitslice/internal/activity"
 	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/checks"
+	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/model"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -59,7 +60,9 @@ func (s *AgentService) runCheckDispatchSweepWithGate(ctx context.Context, gate *
 			}
 			s.runCheckDispatchSweepOnce(ctx, now)
 			if tick%checkRecoverEvery == 0 {
-				s.dispatcher.recoverCheckRuns(ctx)
+				storage.WithLease(ctx, s.leases, "check_recovery", s.nodeID, 2*time.Minute, func(leaseCtx context.Context) {
+					s.dispatcher.recoverCheckRuns(leaseCtx)
+				})
 			}
 		}
 	}
@@ -378,6 +381,12 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 			}
 			s.checkLogs.Publish(update.RunId, log)
 		}
+		if inserted {
+			publishClusterSignal(ctx, s.bus, clusterbus.Signal{
+				Kind:   clusterbus.KindCheckLog,
+				Target: update.RunId,
+			})
+		}
 	}
 	if update.Status != "" {
 		if _, err := s.Checks.UpdateCheckRunStatus(ctx, update.RunId, update.Status, update.ExitCode, update.Summary); err != nil {
@@ -389,6 +398,10 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
 		}
+		publishClusterSignal(ctx, s.bus, clusterbus.Signal{
+			Kind:   clusterbus.KindCheckLog,
+			Target: update.RunId,
+		})
 	} else if update.Final {
 		if _, err := s.Checks.UpdateCheckRunStatus(ctx, update.RunId, "errored", update.ExitCode, update.Summary); err != nil {
 			if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrInvalid) || errors.Is(err, storage.ErrConflict) {
@@ -399,6 +412,10 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
 		}
+		publishClusterSignal(ctx, s.bus, clusterbus.Signal{
+			Kind:   clusterbus.KindCheckLog,
+			Target: update.RunId,
+		})
 	}
 	ack()
 }

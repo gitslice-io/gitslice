@@ -9,6 +9,7 @@ import (
 
 	"gitslice.io/gitslice/internal/activity"
 	"gitslice.io/gitslice/internal/objectid"
+	"gitslice.io/gitslice/internal/storage"
 )
 
 const (
@@ -73,14 +74,20 @@ func (s *BlobService) runGitBlobBackfillWithGate(ctx context.Context, gate *acti
 		if gate.Wait(ctx) != nil {
 			return
 		}
-		done, failed, err := s.BackfillGitBlobIDs(ctx, gitBlobBackfillBatch, gitBlobBackfillConcurrency)
-		total += done
-		if err != nil {
-			slog.Warn("git id backfill failed", "error", err)
-		}
-		if done > 0 {
-			slog.Info("git id backfill progress", "recorded", done, "unreadable", failed, "total", total)
-			continue // more may be waiting
+		var done, failed int
+		var err error
+		ran := storage.WithLease(ctx, s.leases, "git_blob_backfill", s.nodeID, 2*time.Minute, func(leaseCtx context.Context) {
+			done, failed, err = s.BackfillGitBlobIDs(leaseCtx, gitBlobBackfillBatch, gitBlobBackfillConcurrency)
+		})
+		if ran {
+			total += done
+			if err != nil {
+				slog.Warn("git id backfill failed", "error", err)
+			}
+			if done > 0 {
+				slog.Info("git id backfill progress", "recorded", done, "unreadable", failed, "total", total)
+				continue // more may be waiting
+			}
 		}
 		select {
 		case <-ctx.Done():

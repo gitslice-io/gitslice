@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"log/slog"
@@ -30,6 +31,9 @@ func NewHTTPHandler(api http.Handler, gitHandler http.Handler, allowedOrigin str
 	return newHTTPHandler(api, gitHandler, allowedOrigin, cfg, configured, newServerLimiters(cfg))
 }
 
+// ReadinessCheck reports whether the server is ready to accept traffic.
+type ReadinessCheck func(context.Context) error
+
 func newHTTPHandler(
 	api http.Handler,
 	gitHandler http.Handler,
@@ -37,9 +41,10 @@ func newHTTPHandler(
 	cfg Config,
 	configured bool,
 	limiters *serverLimiters,
+	readiness ...ReadinessCheck,
 ) http.Handler {
 	mux := http.NewServeMux()
-	probeHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	livenessHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -50,8 +55,33 @@ func newHTTPHandler(
 			_, _ = w.Write([]byte("ok\n"))
 		}
 	})
-	mux.Handle("/healthz", probeHandler)
-	mux.Handle("/readyz", probeHandler)
+	var readyCheck ReadinessCheck
+	if len(readiness) > 0 {
+		readyCheck = readiness[0]
+	}
+	readinessHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if readyCheck != nil {
+			if err := readyCheck(r.Context()); err != nil {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte("not ready\n"))
+				}
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte("ok\n"))
+		}
+	})
+	mux.Handle("/healthz", livenessHandler)
+	mux.Handle("/readyz", readinessHandler)
 
 	metricsHandler := metrics.Handler()
 	if token := strings.TrimSpace(cfg.Integrations.MetricsToken); token != "" {
