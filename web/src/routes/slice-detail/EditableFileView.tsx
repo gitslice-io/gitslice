@@ -19,11 +19,13 @@ import { BinaryViewer } from "../../components/source/BinaryViewer";
 import { SourceCodeViewer, type BlameControl } from "../../components/source/SourceCodeViewer";
 import { binaryKindFromPath } from "../../components/source/sourceUtils";
 import { SlicePanel } from "../../components/slices/SlicePageParts";
-import { Button } from "../../components/ui/Button";
+import { Button, buttonClassName } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CopyButton";
 import { useMobileDetailsClass } from "../../components/MobileDetails";
 import { cn } from "../../lib/cn";
 import { shortHash } from "../../lib/objectId";
+import { readerHref } from "../../lib/readerRoutes";
+import { toSliceRouteParams } from "../../lib/sliceRoutes";
 import { copyMoveMenuItems, useCopyMove } from "./CopyMove";
 import { canModifyPath, joinRepositoryPath } from "./DirectoryHeader";
 
@@ -31,6 +33,8 @@ const TOP_LEVEL_SLICE_FOLDER_TITLE =
   "Top-level slice folders are managed in the slice definition (Settings).";
 
 interface EditableFileViewProps {
+  // Pinned commit (?at=), preserved in the reader link.
+  at?: string;
   // Blame's state, kept in the page's address so it survives a visit to a
   // commit's changeset and back.
   blame?: BlameControl;
@@ -40,6 +44,7 @@ interface EditableFileViewProps {
   includedPaths: string[];
   onOpenHistory(): void;
   onOpenPolicy?(): void;
+  onOpenReader?(): void;
   onSelectPath?(path: string): void;
   onStageEdit?: (edit: PendingEdit) => void;
   pendingEdits: PendingEdit[];
@@ -48,6 +53,7 @@ interface EditableFileViewProps {
 }
 
 export function EditableFileView({
+  at,
   blame,
   commitId,
   fileContent,
@@ -55,6 +61,7 @@ export function EditableFileView({
   includedPaths,
   onOpenHistory,
   onOpenPolicy,
+  onOpenReader,
   onSelectPath,
   onStageEdit,
   pendingEdits,
@@ -116,10 +123,12 @@ export function EditableFileView({
     setRenameError("");
   }
 
-  // The file's actions. Blame is here, not a button of its own; History has a
-  // button on a wider screen and an item here on a phone, which leaves the
-  // path room beside the menu.
+  // The file's actions. Blame is here, not a button of its own; History and
+  // Reader have buttons on a wider screen and items here on a phone, which
+  // leaves the path room beside the menu.
   const canBlame = !isBinary && Boolean(sliceRef?.account && sliceRef?.slice && onSelectPath);
+  const sliceParams = toSliceRouteParams(sliceRef);
+  const readerUrl = sliceParams ? readerHref(sliceParams, selectedPath, at) : "";
   const menuItems: ActionMenuItem[] = [
     ...(canBlame && blame
       ? [
@@ -127,6 +136,31 @@ export function EditableFileView({
             checked: blame.on,
             label: "Blame",
             onSelect: () => blame.onChange(!blame.on, "")
+          }
+        ]
+      : []),
+    ...(readerUrl
+      ? [
+          {
+            label: "Reader",
+            onSelect: () => {
+              if (onOpenReader) {
+                onOpenReader();
+              } else if (typeof window !== "undefined") {
+                window.location.assign(readerUrl);
+              }
+            },
+            phoneOnly: true
+          },
+          {
+            label: "Copy reader link",
+            onSelect: () => {
+              const fullUrl =
+                typeof window !== "undefined"
+                  ? `${window.location.origin}${readerUrl}`
+                  : readerUrl;
+              void navigator.clipboard?.writeText(fullUrl);
+            }
           }
         ]
       : []),
@@ -205,6 +239,34 @@ export function EditableFileView({
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              {readerUrl ? (
+                <a
+                  className={buttonClassName({
+                    className: "py-1.5 font-semibold max-sm:hidden",
+                    size: "sm",
+                    variant: "secondary"
+                  })}
+                  href={readerUrl}
+                  onClick={(event) => {
+                    if (
+                      !onOpenReader ||
+                      event.defaultPrevented ||
+                      event.button !== 0 ||
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.shiftKey ||
+                      event.altKey
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    onOpenReader();
+                  }}
+                  title="Open distraction-free reader view"
+                >
+                  Reader
+                </a>
+              ) : null}
               {onOpenPolicy ? (
                 <Button
                   className="py-1.5 font-semibold max-sm:hidden"

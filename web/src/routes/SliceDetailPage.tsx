@@ -25,6 +25,7 @@ import {
 import { cn } from "../lib/cn";
 import { shortChangesetId } from "../lib/objectId";
 import { useSlicePermissions } from "../lib/permissions";
+import { readerSplatFromPath } from "../lib/readerRoutes";
 import { sliceBreadcrumbItems } from "../lib/sliceRoutes";
 import { useSelection } from "../state/selection";
 import { CopyMoveProvider } from "./slice-detail/CopyMove";
@@ -213,8 +214,30 @@ export function SliceDetailPage() {
   );
   const sliceCrumbs = sliceBreadcrumbItems(sliceRef, accounts);
 
+  function openReaderPath(path: string) {
+    if (!sliceRouteParams) {
+      return;
+    }
+    const splat = readerSplatFromPath(path);
+    const nextSearch = at ? { at } : {};
+    if (splat) {
+      void navigate({
+        params: { ...sliceRouteParams, _splat: splat },
+        search: nextSearch,
+        to: "/read/$account/$slice/$"
+      });
+    } else {
+      void navigate({
+        params: sliceRouteParams,
+        search: nextSearch,
+        to: "/read/$account/$slice"
+      });
+    }
+  }
+
   const workspace = (
     <SliceSourceWorkspace
+      at={at}
       blame={{ at: blameAt, on: blameOn, onChange: setBlame }}
       commitError={latestQuery.error}
       commitId={commitId}
@@ -232,6 +255,7 @@ export function SliceDetailPage() {
       isPathLoading={pathQuery.isLoading}
       onOpenHistory={openHistory}
       onOpenPolicy={openPolicy}
+      onOpenReader={openReaderPath}
       onSelectPath={selectPath}
       onStageEdit={canEdit ? stagePendingEdit : undefined}
       pathError={pathQuery.error}

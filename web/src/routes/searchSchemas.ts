@@ -149,3 +149,13 @@ export function validateAccountSearch(search: Record<string, unknown>): AccountS
   }
   return {};
 }
+
+export interface ReaderSearch {
+  // The commit the page is read at; unset is the latest.
+  at?: string;
+}
+
+export function validateReaderSearch(search: Record<string, unknown>): ReaderSearch {
+  const at = text(search.at);
+  return at ? { at } : {};
+}

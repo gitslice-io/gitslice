@@ -8,6 +8,9 @@ import { THEME_CHANGE_EVENT } from "../../theme";
 const PROSE_CLASS =
   "prose prose-slate dark:prose-invert prose-sm max-w-none [&_:not(pre)>code]:[overflow-wrap:anywhere] prose-a:text-sky-700 dark:prose-a:text-sky-300 prose-a:underline prose-code:text-zinc-900 dark:prose-code:text-zinc-100 prose-code:before:content-none prose-code:after:content-none prose-pre:border prose-pre:border-slate-200 dark:prose-pre:border-zinc-800 prose-pre:bg-slate-50 dark:prose-pre:bg-zinc-950 prose-pre:text-zinc-900 dark:prose-pre:text-zinc-100";
 
+const READER_PROSE_CLASS =
+  "prose prose-slate dark:prose-invert max-w-none prose-headings:font-semibold prose-headings:tracking-tight prose-h1:text-3xl prose-h1:leading-tight sm:prose-h1:text-4xl prose-h2:mt-10 prose-h2:border-b prose-h2:border-slate-200 dark:prose-h2:border-zinc-800 prose-h2:pb-2 prose-p:leading-7 prose-a:text-sky-700 dark:prose-a:text-sky-300 prose-a:underline prose-a:underline-offset-2 prose-code:text-zinc-900 dark:prose-code:text-zinc-100 prose-code:before:content-none prose-code:after:content-none [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-slate-100 dark:[&_:not(pre)>code]:bg-zinc-800/80 [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:text-[0.875em] [&_:not(pre)>code]:font-normal [&_:not(pre)>code]:[overflow-wrap:anywhere] prose-pre:border prose-pre:border-slate-200 dark:prose-pre:border-zinc-800 prose-pre:bg-slate-50 dark:prose-pre:bg-zinc-900 prose-pre:text-zinc-900 dark:prose-pre:text-zinc-100";
+
 interface MarkdownRenderState {
   error: boolean;
   html: string | null;
@@ -34,9 +37,19 @@ interface MarkdownViewerProps {
     onOpenPath(path: string): void;
     loadImage?(path: string): Promise<string | null>;
   };
+  // "compact" fits inside code-browser panels; "reader" uses larger editorial
+  // typography for standalone /read/... pages.
+  variant?: "compact" | "reader";
 }
 
-export function MarkdownViewer({ source = "", html: serverHtml, links }: MarkdownViewerProps): JSX.Element {
+export function MarkdownViewer({
+  source = "",
+  html: serverHtml,
+  links,
+  variant = "compact"
+}: MarkdownViewerProps): JSX.Element {
+  const proseClass = variant === "reader" ? READER_PROSE_CLASS : PROSE_CLASS;
+  const wrapperClass = variant === "reader" ? "" : "p-4";
   const [rendered, setRendered] = useState<MarkdownRenderState>({
     error: false,
     html: serverHtml ?? null
@@ -205,9 +218,9 @@ export function MarkdownViewer({ source = "", html: serverHtml, links }: Markdow
 
   if (rendered.html !== null) {
     return (
-      <div className="p-4" onClick={followRelativeLink} ref={container}>
+      <div className={wrapperClass} onClick={followRelativeLink} ref={container}>
         <div
-          className={PROSE_CLASS}
+          className={proseClass}
           dangerouslySetInnerHTML={{ __html: rendered.html }}
         />
       </div>
@@ -220,8 +233,8 @@ export function MarkdownViewer({ source = "", html: serverHtml, links }: Markdow
   // below does not move; raw source in one unwrapped line did.
   if (!rendered.error) {
     return (
-      <div className="p-4">
-        <div className={PROSE_CLASS}>
+      <div className={wrapperClass}>
+        <div className={proseClass}>
           {source
             .split(/\n\s*\n/)
             .filter((paragraph) => paragraph.trim() !== "")

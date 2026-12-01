@@ -23,7 +23,9 @@ interface DirectoryHeaderProps {
   includedPaths: string[];
   onOpenHistory?: () => void;
   onOpenPolicy?: () => void;
+  onOpenReader?: () => void;
   onStageEdit?: (edit: PendingEdit) => void;
+  readerUrl?: string;
   selectedPath: string;
   // compact leaves out the commit line (it stays in the heading's tooltip), for
   // pages whose content, such as a README, should come first.
@@ -44,7 +46,9 @@ export function DirectoryHeader({
   includedPaths,
   onOpenHistory,
   onOpenPolicy,
+  onOpenReader,
   onStageEdit,
+  readerUrl,
   selectedPath,
   compact = false,
   actions,
@@ -126,6 +130,30 @@ export function DirectoryHeader({
       <ActionMenu items={menuItems} label="Directory actions" />
     ) : null;
   const rightActions = actions !== undefined ? actions : ownMenu;
+  const readerButton = readerUrl ? (
+    <a
+      className="rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300 transition hover:bg-slate-50 dark:hover:bg-zinc-950 active:scale-[0.98]"
+      href={readerUrl}
+      onClick={(event) => {
+        if (
+          !onOpenReader ||
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        event.preventDefault();
+        onOpenReader();
+      }}
+      title="Open distraction-free reader view"
+    >
+      Reader
+    </a>
+  ) : null;
   const policyButton = onOpenPolicy ? (
     <button
       className="rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300 transition hover:bg-slate-50 dark:hover:bg-zinc-950 active:scale-[0.98]"
@@ -166,8 +194,9 @@ export function DirectoryHeader({
             </p>
           )}
         </div>
-        {policyButton || historyButton || rightActions ? (
+        {readerButton || policyButton || historyButton || rightActions ? (
           <div className="flex shrink-0 items-center gap-2">
+            {readerButton}
             {policyButton}
             {historyButton}
             {rightActions}

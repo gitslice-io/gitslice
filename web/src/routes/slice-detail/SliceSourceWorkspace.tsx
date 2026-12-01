@@ -10,8 +10,11 @@ import { EditableFileView } from "./EditableFileView";
 import { SourceSkeleton } from "./skeletons";
 import type { BlameControl } from "../../components/source/SourceCodeViewer";
 import type { SliceRef, TreeEntry } from "../../api/types";
+import { readerHref } from "../../lib/readerRoutes";
+import { toSliceRouteParams } from "../../lib/sliceRoutes";
 
 interface SliceSourceWorkspaceProps {
+  at?: string;
   blame?: BlameControl;
   commitError: Error | null;
   commitId: string;
@@ -28,6 +31,7 @@ interface SliceSourceWorkspaceProps {
   isPathLoading: boolean;
   onOpenHistory(): void;
   onOpenPolicy?(): void;
+  onOpenReader?(path: string): void;
   onSelectPath(path: string): void;
   onStageEdit?: (edit: PendingEdit) => void;
   pathError: Error | null;
@@ -45,6 +49,7 @@ interface SliceSourceWorkspaceProps {
 }
 
 export function SliceSourceWorkspace({
+  at,
   blame,
   commitError,
   commitId,
@@ -62,6 +67,7 @@ export function SliceSourceWorkspace({
   isPathLoading,
   onOpenHistory,
   onOpenPolicy,
+  onOpenReader,
   onSelectPath,
   onStageEdit,
   pathError,
@@ -72,6 +78,10 @@ export function SliceSourceWorkspace({
   selectedPath,
   sliceRef
 }: SliceSourceWorkspaceProps) {
+  const sliceParams = toSliceRouteParams(sliceRef);
+  const directoryReaderUrl = sliceParams
+    ? readerHref(sliceParams, selectedPath, at)
+    : undefined;
   const skeleton = rootOnPhone ? (
     <div className="max-lg:hidden">
       <SourceSkeleton />
@@ -139,9 +149,11 @@ export function SliceSourceWorkspace({
           includedPaths={includedPaths}
           onOpenHistory={onOpenHistory}
           onOpenPolicy={onOpenPolicy}
+          onOpenReader={onOpenReader ? () => onOpenReader(selectedPath) : undefined}
           onSelectPath={onSelectPath}
           onStageEdit={onStageEdit}
           readme={readme}
+          readerUrl={directoryReaderUrl}
           selectedPath={selectedPath}
           sliceRef={sliceRef}
         />
@@ -157,7 +169,9 @@ export function SliceSourceWorkspace({
           includedPaths={includedPaths}
           onOpenHistory={onOpenHistory}
           onOpenPolicy={onOpenPolicy}
+          onOpenReader={onOpenReader ? () => onOpenReader(selectedPath) : undefined}
           onStageEdit={onStageEdit}
+          readerUrl={directoryReaderUrl}
           selectedPath={selectedPath}
         />
         <SliceDirectoryTable
@@ -184,8 +198,10 @@ export function SliceSourceWorkspace({
       );
     }
 
+    const filePath = entry.path ?? selectedPath;
     return (
       <EditableFileView
+        at={at}
         blame={blame}
         commitId={commitId}
         fileContent={fileContent}
@@ -193,10 +209,11 @@ export function SliceSourceWorkspace({
         includedPaths={includedPaths}
         onOpenHistory={onOpenHistory}
         onOpenPolicy={onOpenPolicy}
+        onOpenReader={onOpenReader ? () => onOpenReader(filePath) : undefined}
         onSelectPath={onSelectPath}
         onStageEdit={onStageEdit}
         pendingEdits={pendingEdits}
-        selectedPath={entry.path ?? selectedPath}
+        selectedPath={filePath}
         sliceRef={sliceRef}
       />
     );

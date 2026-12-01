@@ -25,7 +25,7 @@ const STORED_AT_HEADER = "x-gitslice-page-stored-at";
 // Shown on the response: "hit", "stale" (served, being refreshed) or "miss".
 export const PAGE_CACHE_HEADER = "x-gitslice-page-cache";
 
-const CACHEABLE_PATH = /^\/(?:slices\/[^/]+\/[^/]+|cs\/[^/]+|changesets|accounts\/[^/]+)\/?$/;
+const CACHEABLE_PATH = /^\/(?:slices\/[^/]+\/[^/]+|read\/[^/]+\/[^/]+(?:\/.*)?|cs\/[^/]+|changesets|accounts\/[^/]+)\/?$/;
 
 // pageCacheKey is the cache key for a request that may be served from the
 // page cache, or undefined for one that must be rendered for itself.

@@ -8,7 +8,7 @@ import {
 import { dehydrate, type DehydratedState } from "@tanstack/react-query";
 
 import { conversationsEnabled } from "../lib/features";
-import { changesetHead, sliceHead } from "../lib/socialMeta";
+import { changesetHead, readerHead, sliceHead } from "../lib/socialMeta";
 import { getPostMeta } from "./blog/postIndex";
 import { accountProfileQuery } from "../queries/accounts";
 import { conversationQuery } from "../queries/agents";
@@ -18,6 +18,7 @@ import { globalRefQuery, sliceRefQuery } from "../queries/slices";
 import { parseStatusTab } from "../lib/changesetFilters";
 import { appRoute, lookupOrNotFound, publicAppRoute } from "./layouts";
 import { loadChangesetDetail } from "./loaders/changesetDetailLoader";
+import { loadReaderPage } from "./loaders/readerLoader";
 import { loadSliceDetail } from "./loaders/sliceDetailLoader";
 import { AccountNotFound, ChangesetNotFound, PageNotFound, SliceNotFound } from "./NotFoundPage";
 import { createQueryClient, rootRoute, stripUndefined } from "./root";
@@ -25,6 +26,7 @@ import {
   validateAccountSearch,
   validateChangesetDetailSearch,
   validateChangesetsSearch,
+  validateReaderSearch,
   validateSliceCreateSearch,
   validateSliceDetailSearch
 } from "./searchSchemas";
@@ -53,6 +55,7 @@ const lazyPages = {
   NewOrganizationPage: lazyRouteComponent(() => import("./NewOrganizationPage"), "NewOrganizationPage"),
   PricingPage: lazyRouteComponent(() => import("./PricingPage"), "PricingPage"),
   PrivacyPage: lazyRouteComponent(() => import("./PrivacyPage"), "PrivacyPage"),
+  ReaderPage: lazyRouteComponent(() => import("./ReaderPage"), "ReaderPage"),
   SecurityPage: lazyRouteComponent(() => import("./SecurityPage"), "SecurityPage"),
   SignupPage: lazyRouteComponent(() => import("./SignupPage"), "SignupPage"),
   SliceAgentsPage: lazyRouteComponent(() => import("./SliceAgentsPage"), "SliceAgentsPage"),
@@ -69,6 +72,30 @@ const agentLoginRoute = createRoute({ getParentRoute: () => rootRoute, path: "/a
 const signupRoute = createRoute({ getParentRoute: () => rootRoute, path: "/signup", component: lazyPages.SignupPage });
 const signupFlowRoute = createRoute({ getParentRoute: () => rootRoute, path: "/signup/$", component: lazyPages.SignupPage });
 const cliLoginRoute = createRoute({ getParentRoute: () => rootRoute, path: "/cli-login", component: lazyPages.CliLoginPage });
+
+const readSliceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/read/$account/$slice",
+  validateSearch: validateReaderSearch,
+  loaderDeps: ({ search }) => ({ at: search.at ?? "" }),
+  loader: loadReaderPage,
+  notFoundComponent: SliceNotFound,
+  head: ({ loaderData, params }) =>
+    loaderData?.social ? readerHead(loaderData.social) : { meta: [{ title: `${params.account}/${params.slice} · Gitslice` }] },
+  component: lazyPages.ReaderPage
+});
+
+const readSlicePathRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/read/$account/$slice/$",
+  validateSearch: validateReaderSearch,
+  loaderDeps: ({ search }) => ({ at: search.at ?? "" }),
+  loader: loadReaderPage,
+  notFoundComponent: SliceNotFound,
+  head: ({ loaderData, params }) =>
+    loaderData?.social ? readerHead(loaderData.social) : { meta: [{ title: `${params.account}/${params.slice} · Gitslice` }] },
+  component: lazyPages.ReaderPage
+});
 
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -304,6 +331,7 @@ function blogPostHead(slug: string) {
 
 const routeTree = rootRoute.addChildren([
   indexRoute, loginRoute, loginFlowRoute, agentLoginRoute, signupRoute, signupFlowRoute, cliLoginRoute,
+  readSliceRoute, readSlicePathRoute,
   appRoute.addChildren([claimsRoute, conversationsRoute, slicesRoute, sliceCreateRoute, organizationCreateRoute, sliceSettingsRoute, accountSecretsRoute]),
   publicAppRoute.addChildren([
     docRoute, docSectionRoute, blogsRoute, blogPostRoute,

@@ -24,9 +24,11 @@ interface FolderWithReadmeProps {
   includedPaths: string[];
   onOpenHistory(): void;
   onOpenPolicy?(): void;
+  onOpenReader?(): void;
   onSelectPath(path: string): void;
   onStageEdit?: (edit: PendingEdit) => void;
   readme: TreeEntry;
+  readerUrl?: string;
   selectedPath: string;
   sliceRef: SliceRef | undefined;
 }
@@ -40,9 +42,11 @@ export function FolderWithReadme({
   includedPaths,
   onOpenHistory,
   onOpenPolicy,
+  onOpenReader,
   onSelectPath,
   onStageEdit,
   readme,
+  readerUrl,
   selectedPath,
   sliceRef
 }: FolderWithReadmeProps) {
@@ -55,7 +59,9 @@ export function FolderWithReadme({
         includedPaths={includedPaths}
         onOpenHistory={onOpenHistory}
         onOpenPolicy={onOpenPolicy}
+        onOpenReader={onOpenReader}
         onStageEdit={onStageEdit}
+        readerUrl={readerUrl}
         selectedPath={selectedPath}
       />
       <FolderReadme

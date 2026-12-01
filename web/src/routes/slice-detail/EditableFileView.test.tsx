@@ -142,5 +142,16 @@ describe("EditableFileView", () => {
       expect(screen.getByLabelText("Line numbers")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "3" })).toBeInTheDocument();
     });
+
+    it("offers a Reader link and Copy reader link menu item for slice files", () => {
+      render(text({ at: "commit_pinned" }));
+      const readerLink = screen.getByRole("link", { name: "Reader" });
+      expect(readerLink).toHaveAttribute(
+        "href",
+        "/read/acme/app/acme/app/main.go?at=commit_pinned"
+      );
+      fireEvent.click(screen.getByRole("button", { name: "File actions" }));
+      expect(screen.getByRole("menuitem", { name: "Copy reader link" })).toBeInTheDocument();
+    });
   });
 });

@@ -18,7 +18,15 @@ function get(path: string, headers: Record<string, string> = html, method = "GET
 
 describe("pageCacheKey", () => {
   it("covers the pages read from the API, and nothing else", () => {
-    for (const path of ["/slices/a/b", "/slices/a/b?path=%2Fx", "/cs/1234", "/changesets?slice=a:b", "/accounts/a"]) {
+    for (const path of [
+      "/slices/a/b",
+      "/slices/a/b?path=%2Fx",
+      "/read/a/b",
+      "/read/a/b/docs/PRIVACY.md",
+      "/cs/1234",
+      "/changesets?slice=a:b",
+      "/accounts/a"
+    ]) {
       expect(pageCacheKey(get(path), "b1"), path).toBeDefined();
     }
     for (const path of ["/", "/doc", "/login", "/slices/new", "/slices/a/b/settings", "/accounts/a/secrets", "/git/a/b.git", "/assets/x.js"]) {

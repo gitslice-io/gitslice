@@ -7,6 +7,7 @@ import { checkRunsQuery } from "../../queries/checks";
 import { sliceFileQueryKey, sliceRenderedFileQueryKey } from "../../queries/slices";
 import { stripUndefined } from "../root";
 import { changesetSocial, prefetchChangesetDetailSSR } from "./changesetDetailLoader";
+import { prefetchReaderSSR } from "./readerLoader";
 import { prefetchSliceDetailSSR, sliceSocial } from "./sliceDetailLoader";
 
 describe("stripUndefined", () => {
@@ -275,5 +276,89 @@ describe("prefetchChangesetDetailSSR", () => {
     });
     // Non-terminal check runs are removed from SSR cache so browser polling handles moving timestamps.
     expect(queryClient.getQueryData(checkRunsQuery(mockApi, "cs_abc", "ps_1").queryKey)).toBeUndefined();
+  });
+});
+
+describe("prefetchReaderSSR", () => {
+  it("renders a Markdown file via RenderFile and extracts document title and summary for social metadata", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ref = { account: "acct", slice: "docs" };
+    const mockApi = {
+      resolveSlice: vi.fn().mockResolvedValue({
+        ref,
+        description: "Slice desc",
+        definition: { includedPaths: ["/acct/docs"] }
+      }),
+      getRef: vi.fn().mockResolvedValue({ commitId: "c1" }),
+      resolvePath: vi.fn().mockResolvedValue({
+        entry: { kind: "ENTRY_KIND_FILE", path: "/acct/docs/PRIVACY.md", size: "120" }
+      }),
+      renderFile: vi.fn().mockResolvedValue({
+        html: "<h1>Privacy Policy</h1><p>We respect your privacy.</p>"
+      }),
+      readFile: vi.fn()
+    } as unknown as ApiClient;
+
+    const social = await prefetchReaderSSR({
+      queryClient,
+      api: mockApi,
+      account: "acct",
+      slice: "docs",
+      selectedPath: "/acct/docs/PRIVACY.md",
+      origin: "https://gitslice.io",
+      lookup: async (fn) => fn(),
+      budgetMs: 500
+    });
+
+    expect(social).toEqual({
+      account: "acct",
+      slice: "docs",
+      description: "Slice desc",
+      path: "/acct/docs/PRIVACY.md",
+      documentTitle: "Privacy Policy",
+      documentSummary: "We respect your privacy.",
+      origin: "https://gitslice.io"
+    });
+    expect(
+      queryClient.getQueryData(sliceRenderedFileQueryKey(ref, "c1", "/acct/docs/PRIVACY.md"))
+    ).toEqual({ html: "<h1>Privacy Policy</h1><p>We respect your privacy.</p>" });
+    expect(mockApi.readFile).not.toHaveBeenCalled();
+  });
+
+  it("prefetches folder README for directory reader links and respects ?at=", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ref = { account: "acct", slice: "docs" };
+    const mockApi = {
+      resolveSlice: vi.fn().mockResolvedValue({
+        ref,
+        definition: { includedPaths: ["/acct/docs"] }
+      }),
+      getRef: vi.fn(),
+      listDirectory: vi.fn().mockResolvedValue({
+        entries: [{ kind: "ENTRY_KIND_FILE", name: "README.md", path: "/acct/docs/README.md", size: "64" }]
+      }),
+      renderFile: vi.fn().mockResolvedValue({
+        html: "<h1>Docs Home</h1><p>Overview.</p>"
+      })
+    } as unknown as ApiClient;
+
+    const social = await prefetchReaderSSR({
+      queryClient,
+      api: mockApi,
+      account: "acct",
+      slice: "docs",
+      selectedPath: "/acct/docs",
+      at: "pinned_commit",
+      origin: "https://gitslice.io",
+      lookup: async (fn) => fn(),
+      budgetMs: 500
+    });
+
+    expect(mockApi.getRef).not.toHaveBeenCalled();
+    expect(social?.at).toBe("pinned_commit");
+    expect(social?.documentTitle).toBe("Docs Home");
+    expect(
+      queryClient.getQueryData(sliceRenderedFileQueryKey(ref, "pinned_commit", "/acct/docs/README.md"))
+    ).toEqual({ html: "<h1>Docs Home</h1><p>Overview.</p>" });
   });
 });

@@ -10202,3 +10202,40 @@ Verification:
 cd web && npx vitest run src/routes/blog && npm run build
 go test -count=1 ./internal/cli ./server
 ```
+
+
+## 2026-12-01 — distraction-free reader mode (`/read/`)
+
+Request:
+
+- Introduce a clean reader mode under `/read/` for sharing files and directories
+  (such as `PRIVACY.md` or folder READMEs) with minimal distractions and a
+  compact top header linking back to the Gitslice slice view.
+
+Decisions:
+
+- Added `/read/$account/$slice` and `/read/$account/$slice/$` directly under
+  `rootRoute` (outside `publicAppRoute`/`AppShell`) so reader pages omit the
+  full navigation bar, visitor banner, file tree, and site footer while keeping
+  a slim sticky header ("Open in Gitslice", "Copy link", pinned commit badge,
+  and theme toggle) and a quiet footer.
+- Reused the existing `RenderFile` RPC (`sliceRenderedFileQuery`) in
+  `web/src/routes/loaders/readerLoader.ts` and `web/src/routes/ReaderPage.tsx`
+  so Markdown files and folder READMEs arrive pre-rendered on SSR, extract
+  their first `<h1>` and `<p>` into `readerHead` Open Graph / title tags, and
+  fall back to `readFile` client-side rendering for oversized files or render
+  errors.
+- Supported directories by rendering their nested README (via
+  `findNestedReadme`) or a clean folder index whose links stay in `/read/...`,
+  plus non-Markdown files (images, binaries, code, tables, diagrams) and pinned
+  commits (`?at=<commit>`).
+- Added `/read/...` to `CACHEABLE_PATH` in `web/src/server/pageCache.ts` for
+  anonymous edge caching and added `Reader` / `Copy reader link` entry points
+  in `EditableFileView`, `DirectoryHeader`, and `FolderWithReadme`.
+
+Verification:
+
+```bash
+cd web && npx vitest run src/routes/ReaderPage.test.tsx src/lib/readerRoutes.test.ts src/routes/loaders/loaders.test.ts src/server/pageCache.test.ts src/routes/slice-detail/EditableFileView.test.tsx src/routes/routerChunks.test.ts src/proseDark.test.ts src/routes/SliceDetailPage.test.tsx src/routes/SliceDetailReadme.test.tsx
+cd web && npm run build
+```

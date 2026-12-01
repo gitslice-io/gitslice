@@ -2,6 +2,8 @@
 // Twitter card tags link previews read (Slack, X, Discord, LinkedIn...).
 // Crawlers do not run scripts, so these are in the server-rendered <head>.
 
+import { readerHref } from "./readerRoutes";
+
 export interface SliceSocial {
   account: string;
   slice: string;
@@ -58,6 +60,69 @@ export function sliceHead(social: SliceSocial): {
       { property: "og:image:alt", content: `${name} on Gitslice` },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "twitter:title", content: ogTitle },
+      { name: "twitter:description", content: description },
+      { name: "twitter:image", content: image }
+    ],
+    links: [{ rel: "canonical", href: url }]
+  };
+}
+
+export interface ReaderSocial {
+  account: string;
+  slice: string;
+  description: string;
+  // The repository path requested in the URL, or "" for the slice root.
+  path: string;
+  // First heading extracted from a rendered Markdown document, if any.
+  documentTitle?: string;
+  // First paragraph extracted from a rendered Markdown document, if any.
+  documentSummary?: string;
+  // Pinned commit (?at=), if any.
+  at?: string;
+  origin: string;
+}
+
+// What a shared /read/... link shows: the document's own title and summary
+// when rendered from Markdown, falling back to the filename and slice
+// description.
+export function readerHead(social: ReaderSocial): {
+  meta: HeadMeta[];
+  links: Array<{ rel: string; href: string }>;
+} {
+  const name = `${social.account}/${social.slice}`;
+  const relativePath = social.path.replace(/^\/+/, "");
+  const basename = relativePath.split("/").filter(Boolean).pop() ?? "";
+  const docTitle = social.documentTitle?.trim() ?? "";
+  const heading = docTitle || basename || name;
+  const pageTitle = heading === name
+    ? `${name} · Gitslice`
+    : `${clip(heading, 100)} · ${name} · Gitslice`;
+  const description = clip(
+    social.documentSummary?.trim() ||
+      social.description.trim() ||
+      (basename ? `${basename} from ${name} on Gitslice.` : `${name} on Gitslice.`)
+  );
+  const origin = social.origin.replace(/\/+$/, "");
+  const url = `${origin}${readerHref({ account: social.account, slice: social.slice }, social.path, social.at)}`;
+  const image = `${origin}/og/slices/${encodeURIComponent(social.account)}/${encodeURIComponent(social.slice)}.png?v=${shortHash(
+    `${name}\n${social.description}`
+  )}`;
+
+  return {
+    meta: [
+      { title: pageTitle },
+      { name: "description", content: description },
+      { property: "og:type", content: "article" },
+      { property: "og:site_name", content: "Gitslice" },
+      { property: "og:title", content: clip(heading, 100) },
+      { property: "og:description", content: description },
+      { property: "og:url", content: url },
+      { property: "og:image", content: image },
+      { property: "og:image:width", content: "1200" },
+      { property: "og:image:height", content: "630" },
+      { property: "og:image:alt", content: `${name} on Gitslice` },
+      { name: "twitter:card", content: "summary_large_image" },
+      { name: "twitter:title", content: clip(heading, 100) },
       { name: "twitter:description", content: description },
       { name: "twitter:image", content: image }
     ],
