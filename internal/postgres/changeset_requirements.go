@@ -296,8 +296,17 @@ func mergeCheckStatuses(statuses map[string]string, extra map[string]string) {
 	}
 	for checkName, status := range extra {
 		checkName = strings.TrimSpace(checkName)
+		if checkName == "" {
+			continue
+		}
+		// An empty status explicitly clears a stale result (for example,
+		// when a newer rerun attempt is currently queued or running).
+		if strings.TrimSpace(status) == "" {
+			delete(statuses, checkName)
+			continue
+		}
 		normalized, ok := storage.NormalizeCheckStatus(status)
-		if checkName == "" || !ok {
+		if !ok {
 			continue
 		}
 		statuses[checkName] = normalized

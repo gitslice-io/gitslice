@@ -143,8 +143,15 @@ func (s *ChangesetStore) submit(ctx context.Context, changesetID, expectedCurren
 	}
 	for checkName, status := range extraCheckStatuses {
 		checkName = strings.TrimSpace(checkName)
+		if checkName == "" {
+			continue
+		}
+		if strings.TrimSpace(status) == "" {
+			delete(checkStatuses, checkName)
+			continue
+		}
 		normalized, ok := storage.NormalizeCheckStatus(status)
-		if checkName == "" || !ok {
+		if !ok {
 			continue
 		}
 		checkStatuses[checkName] = normalized

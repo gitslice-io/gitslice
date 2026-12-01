@@ -143,7 +143,7 @@ func TestStackedChangesetsChildUsesParentPreviewAndSubmitOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if submitted.Status != "submitted" || len(submitted.Results) != 2 {
-		t.Fatalf("unexpected submit stack response: %#v", submitted)
+		t.Fatalf("unexpected submit stack response: status=%q results=%+v", submitted.Status, submitted.Results)
 	}
 	if submitted.Results[0].ChangesetId != root.Id || submitted.Results[0].Status != "pending_publish" {
 		t.Fatalf("unexpected root submit result: %#v", submitted.Results[0])

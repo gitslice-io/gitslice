@@ -68,6 +68,37 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 			extra[name] = storage.CheckStatusPass
 		}
 	}
+	// If a check has a newer queued/running rerun attempt on the current
+	// patchset, clear any stale failed result from an earlier attempt so
+	// SubmitChangeset reports "has no result" and `gs submit` waits instead
+	// of aborting immediately.
+	if s.Checks != nil && cs != nil && strings.TrimSpace(cs.GetCurrentPatchsetId()) != "" {
+		if runs, runErr := s.Checks.ListCheckRuns(ctx, cs.GetId(), cs.GetCurrentPatchsetId()); runErr == nil && len(runs) > 0 {
+			latest := map[string]*corev1.CheckRun{}
+			for _, run := range runs {
+				name := strings.TrimSpace(run.GetCheckName())
+				if name == "" {
+					continue
+				}
+				prev := latest[name]
+				if prev == nil || run.GetAttempt() > prev.GetAttempt() ||
+					(run.GetAttempt() == prev.GetAttempt() && run.GetCreatedAt() > prev.GetCreatedAt()) {
+					latest[name] = run
+				}
+			}
+			for name, run := range latest {
+				st := strings.ToLower(strings.TrimSpace(run.GetStatus()))
+				if st == "queued" || st == "running" {
+					if extra == nil {
+						extra = map[string]string{}
+					}
+					if _, set := extra[name]; !set {
+						extra[name] = ""
+					}
+				}
+			}
+		}
+	}
 	return submitExtraResult{
 		CheckStatuses:  extra,
 		RequiredChecks: folderRequired,

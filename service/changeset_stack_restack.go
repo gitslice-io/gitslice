@@ -313,7 +313,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		return nil
 	}
 	for idx, initialEntry := range entries {
-		if idx > 0 && len(advancedAncestors) > 0 {
+		if idx > 0 {
 			if err := refreshStackEntries(); err != nil {
 				return nil, err
 			}
@@ -358,14 +358,15 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 
 		parentSubmitted := false
 		parentPatchsetMismatch := false
-		if entry.ParentChangesetId != "" {
-			if parentEntry := entriesByID[entry.ParentChangesetId]; parentEntry != nil && parentEntry.Changeset != nil {
+		parentID := firstNonEmptyRestackString(entry.ParentChangesetId, initialEntry.ParentChangesetId)
+		if parentID != "" {
+			if parentEntry := entriesByID[parentID]; parentEntry != nil && parentEntry.Changeset != nil {
 				if parentEntry.Changeset.Status == "submitted" {
 					parentSubmitted = true
 				} else if cur := currentPatchset(cs); cur != nil && cur.GetBaseKind() == "patchset" && cur.GetBasePatchsetId() != parentEntry.Changeset.GetCurrentPatchsetId() {
 					parentPatchsetMismatch = true
 				}
-			} else if parentCS, parentErr := s.Changesets.Get(ctx, entry.ParentChangesetId); parentErr == nil {
+			} else if parentCS, parentErr := s.Changesets.Get(ctx, parentID); parentErr == nil {
 				if parentCS.Status == "submitted" {
 					parentSubmitted = true
 				} else if cur := currentPatchset(cs); cur != nil && cur.GetBaseKind() == "patchset" && cur.GetBasePatchsetId() != parentCS.GetCurrentPatchsetId() {
@@ -439,6 +440,40 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		}
 		merged := false
 		var mergedMessage string
+		if err != nil && parentID != "" && (isStaleBase(err) || strings.Contains(err.Error(), "NeedsBaseUpdate") || errors.Is(err, storage.ErrConflict) || status.Code(err) == codes.FailedPrecondition) {
+			// The parent changeset may have transitioned from pending_publish
+			// to submitted right between our loop's pre-check and submitPatchset:
+			// publish-time promotion clears child.parent_changeset_id, sets
+			// entry.state = 'needs_restack', and advances the target ref.
+			// Restack onto the newly landed parent and retry once instead of
+			// returning a transient partial stack status.
+			parentCS, parentErr := s.Changesets.Get(ctx, parentID)
+			if parentErr == nil && parentCS != nil && parentCS.GetStatus() == "submitted" {
+				restacked, restackErr := s.Restack(ctx, &corev1.RestackRequest{
+					StackId:          stack.Id,
+					StartChangesetId: entry.ChangesetId,
+				})
+				if restackErr == nil {
+					if rErr := refreshStackEntries(); rErr != nil {
+						return nil, rErr
+					}
+					if refreshedEntry := entriesByID[entry.ChangesetId]; refreshedEntry != nil {
+						entry = refreshedEntry
+					}
+					if refreshedCS, getErr := s.Changesets.Get(ctx, entry.ChangesetId); getErr == nil && refreshedCS != nil {
+						cs = refreshedCS
+						if cur := currentPatchset(cs); restacked.GetStatus() != "conflicts" && len(cur.GetConflicts()) == 0 {
+							advancedAncestors[entry.ChangesetId] = true
+							if retryExtra, extraErr := changesets.submitExtras(ctx, cs); extraErr == nil {
+								res, err = changesets.submitPatchset(ctx, entry.ChangesetId, cs.CurrentPatchsetId, retryExtra)
+							} else {
+								err = extraErr
+							}
+						}
+					}
+				}
+			}
+		}
 		if isStaleBase(err) && cs.GetParentChangesetId() == "" {
 			// A root of the tree goes onto the latest base like a changeset
 			// submitted alone (merge on submit); its dependents follow it by
