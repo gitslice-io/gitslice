@@ -135,6 +135,24 @@ func TestSkillInstallAndPrint(t *testing.T) {
 		}
 	})
 
+	t.Run("update and upgrade aliases work", func(t *testing.T) {
+		for _, alias := range []string{"update", "upgrade"} {
+			home := t.TempDir()
+			var stdout, stderr bytes.Buffer
+			r := Runner{Home: home, Stdout: &stdout, Stderr: &stderr}
+			if err := r.Run(context.Background(), []string{"skill", alias, "--json"}); err != nil {
+				t.Fatalf("skill %s: %v\n%s", alias, err, stderr.String())
+			}
+			var res skillInstallResult
+			if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Installed) != 1 {
+				t.Fatalf("skill %s installed = %v, want 1 path", alias, res.Installed)
+			}
+		}
+	})
+
 	t.Run("rejects non-skill HTTP responses", func(t *testing.T) {
 		badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("<html>not a skill</html>"))

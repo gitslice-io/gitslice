@@ -96,7 +96,7 @@ func TestUpgradeReplacesTheBinary(t *testing.T) {
 	t.Setenv("GS_DOWNLOAD_BASE", releaseServer(t, "v9.9.9", false))
 	path := oldBinary(t, "v1.2.3")
 	var out bytes.Buffer
-	r := Runner{Stdout: &out, Stderr: &out}
+	r := Runner{Home: t.TempDir(), Stdout: &out, Stderr: &out}
 
 	if err := r.runUpgrade(context.Background(), commandOptions{Format: "text"}, upgradeRequest{check: true, path: path}); err != nil {
 		t.Fatal(err)
@@ -143,7 +143,7 @@ func TestUpgradeLeavesTheOldBinaryOnFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("GS_DOWNLOAD_BASE", base)
 			path := oldBinary(t, "v1.2.3")
-			r := Runner{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
+			r := Runner{Home: t.TempDir(), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
 			if err := r.runUpgrade(context.Background(), commandOptions{Format: "text"}, upgradeRequest{path: path}); err == nil {
 				t.Fatal("the upgrade should fail")
 			}
@@ -161,7 +161,7 @@ func TestUpgradeSkipsWhenCurrent(t *testing.T) {
 	t.Setenv("GS_DOWNLOAD_BASE", releaseServer(t, "v9.9.9", false))
 	path := oldBinary(t, "v9.9.9")
 	var out bytes.Buffer
-	r := Runner{Stdout: &out, Stderr: &out}
+	r := Runner{Home: t.TempDir(), Stdout: &out, Stderr: &out}
 	if err := r.runUpgrade(context.Background(), commandOptions{Format: "text"}, upgradeRequest{path: path}); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestUpgradeSaysDowngradedAndReinstalled(t *testing.T) {
 	} {
 		path := oldBinary(t, tc.installed)
 		var out bytes.Buffer
-		r := Runner{Stdout: &out, Stderr: &out}
+		r := Runner{Home: t.TempDir(), Stdout: &out, Stderr: &out}
 		if err := r.runUpgrade(context.Background(), commandOptions{Format: "text"}, upgradeRequest{path: path, version: "v9.9.9", force: tc.force}); err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +213,7 @@ func TestUpgradeLeavesHomebrewInstallsToHomebrew(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	r := Runner{Stdout: &out, Stderr: &out}
+	r := Runner{Home: t.TempDir(), Stdout: &out, Stderr: &out}
 	err := r.runUpgrade(context.Background(), commandOptions{Format: "text"}, upgradeRequest{path: path})
 	if !isUserErrorCode(err, "installed_by_homebrew") || !strings.Contains(err.Error(), "brew uninstall gitslice") || !strings.Contains(err.Error(), "gitslice.io/install.sh") {
 		t.Fatalf("err = %v", err)
@@ -223,5 +223,59 @@ func TestUpgradeLeavesHomebrewInstallsToHomebrew(t *testing.T) {
 	}
 	if err := r.runUpgrade(context.Background(), commandOptions{Format: "text"}, upgradeRequest{path: path, check: true}); err != nil || !strings.Contains(out.String(), "v9.9.9 is available") {
 		t.Fatalf("check: %v\n%s", err, out.String())
+	}
+}
+
+func TestUpgradeRefreshesInstalledSkills(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake gs is a shell script")
+	}
+	const (
+		oldSkill = "---\nname: gitslice\n---\nold skill\n"
+		newSkill = "---\nname: gitslice\n---\nnew skill\n"
+	)
+	skillSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/SKILL.md" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(newSkill))
+	}))
+	t.Cleanup(skillSrv.Close)
+
+	t.Setenv("GS_DOWNLOAD_BASE", releaseServer(t, "v9.9.9", false))
+	t.Setenv("GS_WEB_URL", skillSrv.URL)
+
+	home := t.TempDir()
+	skillPath := filepath.Join(home, ".agents", "skills", "gitslice", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte(oldSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	path := oldBinary(t, "v9.9.9")
+	var out bytes.Buffer
+	r := Runner{Home: home, Stdout: &out, Stderr: &out}
+
+	// --check must not modify installed skills.
+	if err := r.runUpgrade(context.Background(), commandOptions{Format: "text"}, upgradeRequest{check: true, path: path}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(skillPath); string(got) != oldSkill {
+		t.Fatalf("--check modified skill: %q", got)
+	}
+
+	// Even when the binary is already up to date, gs upgrade refreshes outdated installed skills.
+	out.Reset()
+	if err := r.runUpgrade(context.Background(), commandOptions{Format: "text"}, upgradeRequest{path: path}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "updated gitslice skill ("+skillPath+")") {
+		t.Fatalf("expected skill update notice in upgrade output:\n%s", out.String())
+	}
+	if got, _ := os.ReadFile(skillPath); string(got) != newSkill {
+		t.Fatalf("skill not updated: %q", got)
 	}
 }

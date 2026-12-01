@@ -25,7 +25,8 @@ type upgradeOutput struct {
 	Upgraded bool   `json:"upgraded"`
 	// UpToDate is true when no newer release exists (or the requested one is
 	// already installed).
-	UpToDate bool `json:"up_to_date"`
+	UpToDate      bool     `json:"up_to_date"`
+	SkillsUpdated []string `json:"skills_updated,omitempty"`
 }
 
 func (r Runner) upgradeCommand(opts *commandOptions) *cobra.Command {
@@ -90,8 +91,12 @@ func (r Runner) runUpgrade(ctx context.Context, opts commandOptions, req upgrade
 	}
 	out.UpToDate = selfupdate.SameVersion(out.Current, out.Target) || (requestedTag == "" && selfupdate.NewerVersion(out.Current, latest))
 
-	if req.check || (out.UpToDate && !req.force) {
-		return r.writeUpgrade(opts, out, req.check)
+	if req.check {
+		return r.writeUpgrade(opts, out, true)
+	}
+	if out.UpToDate && !req.force {
+		out.SkillsUpdated = r.refreshSkillsAfterUpgrade(ctx)
+		return r.writeUpgrade(opts, out, false)
 	}
 	if strings.Contains(filepath.ToSlash(binary), "/Cellar/gitslice/") {
 		return userError("installed_by_homebrew", "this gs was installed with Homebrew ("+binary+"), which gs no longer supports", homebrewMoveHint)
@@ -106,7 +111,16 @@ func (r Runner) runUpgrade(ctx context.Context, opts commandOptions, req upgrade
 	}
 	out.Upgraded = true
 	out.UpToDate = selfupdate.SameVersion(out.Target, out.Latest)
+	out.SkillsUpdated = r.refreshSkillsAfterUpgrade(ctx)
 	return r.writeUpgrade(opts, out, false)
+}
+
+func (r Runner) refreshSkillsAfterUpgrade(ctx context.Context) []string {
+	updated, etag, ok := r.refreshInstalledSkills(ctx, defaultWebURL(), "", 10*time.Second)
+	if ok {
+		r.recordSkillCheckState(etag)
+	}
+	return updated
 }
 
 func (r Runner) writeUpgrade(opts commandOptions, out upgradeOutput, check bool) error {
@@ -131,6 +145,9 @@ func (r Runner) writeUpgrade(opts commandOptions, out upgradeOutput, check bool)
 		fmt.Fprintf(r.Stdout, "gs %s is installed; %s is available. Run %s.\n", out.Current, out.Latest, upgradeHint())
 	default:
 		fmt.Fprintf(r.Stdout, "gs %s is already installed\n", out.Current)
+	}
+	for _, p := range out.SkillsUpdated {
+		fmt.Fprintf(r.Stdout, "updated gitslice skill (%s)\n", p)
 	}
 	return nil
 }

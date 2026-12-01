@@ -10296,3 +10296,34 @@ gofmt -w internal/cli/skill.go internal/cli/onboard.go internal/cli/onboarding_t
 go test -count=1 ./internal/cli/...
 go build ./cmd/...
 ```
+
+
+## 2026-12-01 — automatic daily `SKILL.md` refresh & `gs upgrade` skill sync
+
+Request:
+
+- Support upgrading installed Gitslice `SKILL.md` files automatically via the
+  once-a-day CLI update check (Option A: silent auto-update of existing
+  installed skills) and during `gs upgrade`.
+
+Decisions:
+
+- Extended `internal/cli/update_notice.go` (`~/.gitslice/update-check.json`)
+  with `skill_checked_at` and `skill_etag`. Once per 24h, when at least one
+  user-level `skills/gitslice/SKILL.md` already exists, `gs` runs a
+  non-blocking conditional GET (`If-None-Match`) against `<web-url>/SKILL.md`
+  and atomically updates existing installed copies if the validated content
+  changed (without creating new harness directories or printing stderr noise).
+  Respects `GS_NO_UPDATE_CHECK=1`.
+- Extended `gs upgrade` (`internal/cli/upgrade.go`) to refresh already-installed
+  user-level `SKILL.md` files (reporting updated paths in `skills_updated` and
+  text output; skipped on `--check`).
+- Added `update` and `upgrade` aliases to `gs skill install` (`internal/cli/skill.go`).
+
+Verification:
+
+```bash
+gofmt -w internal/cli/skill.go internal/cli/update_notice.go internal/cli/upgrade.go internal/cli/update_notice_test.go internal/cli/upgrade_test.go internal/cli/onboarding_test.go
+go test -count=1 ./internal/cli/...
+go build ./cmd/...
+```

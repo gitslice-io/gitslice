@@ -13,10 +13,12 @@ import (
 )
 
 // Once a day, a command also looks up the latest gs release, and when it is
-// newer than this gs, says so on stderr after the command's own output. The
-// lookup runs alongside the command and is dropped if it is slow, so it never
-// holds a command up. Builds without a release version (source builds),
-// --json, --quiet and GS_NO_UPDATE_CHECK=1 skip it.
+// newer than this gs, says so on stderr after the command's own output. When
+// the user already has a Gitslice SKILL.md installed in a harness directory,
+// the same once-a-day pass silently refreshes it from <web-url>/SKILL.md using
+// conditional HTTP (ETag). Both lookups run alongside the command and are
+// dropped if slow, so they never hold a command up. GS_NO_UPDATE_CHECK=1 turns
+// both off.
 
 const (
 	updateCheckInterval = 24 * time.Hour
@@ -30,54 +32,107 @@ const (
 )
 
 type updateCheckState struct {
-	CheckedAt time.Time `json:"checked_at"`
-	Latest    string    `json:"latest"`
+	CheckedAt      time.Time `json:"checked_at"`
+	Latest         string    `json:"latest"`
+	SkillCheckedAt time.Time `json:"skill_checked_at,omitempty"`
+	SkillETag      string    `json:"skill_etag,omitempty"`
 }
 
 type updateCheck struct {
-	current string
-	result  chan string
+	current     string
+	wantRelease bool
+	result      chan string
 }
 
 func (r Runner) updateCheckPath() string {
 	return filepath.Join(r.homeDir(), ".gitslice", "update-check.json")
 }
 
-// startUpdateCheck begins the daily release lookup when one is due for the
-// command args run. It returns nil when no lookup is due.
+// startUpdateCheck begins the daily release lookup and/or silent skill refresh
+// when either is due for the command args run. It returns nil when nothing is
+// due.
 func (r Runner) startUpdateCheck(ctx context.Context, args []string) *updateCheck {
+	if updateCheckDisabled() {
+		return nil
+	}
 	current := cliVersionInfo().Version
-	if !updateNoticeWanted(args, current) {
-		return nil
-	}
 	var state updateCheckState
-	if err := readJSONFile(r.updateCheckPath(), &state); err == nil && time.Since(state.CheckedAt) < updateCheckInterval {
+	_ = readJSONFile(r.updateCheckPath(), &state)
+
+	wantRelease := updateNoticeWanted(args, current) && time.Since(state.CheckedAt) >= updateCheckInterval
+	wantSkill := skillAutoUpdateWanted(args) &&
+		time.Since(state.SkillCheckedAt) >= updateCheckInterval &&
+		len(r.installedUserSkillFiles()) > 0
+	if !wantRelease && !wantSkill {
 		return nil
 	}
-	check := &updateCheck{current: current, result: make(chan string, 1)}
+
+	check := &updateCheck{
+		current:     current,
+		wantRelease: wantRelease,
+		result:      make(chan string, 1),
+	}
 	go func() {
-		check.result <- r.lookUpLatestRelease(context.WithoutCancel(ctx), updateCheckTimeout)
+		bgCtx := context.WithoutCancel(ctx)
+		latest := ""
+		if wantRelease {
+			latest = lookupLatestReleaseTag(bgCtx, updateCheckTimeout)
+			state.CheckedAt = time.Now().UTC()
+			state.Latest = latest
+		}
+		if wantSkill {
+			_, newETag, ok := r.refreshInstalledSkills(bgCtx, defaultWebURL(), state.SkillETag, updateCheckTimeout)
+			// Record even failed attempts so an offline machine tries once a
+			// day rather than on every command.
+			state.SkillCheckedAt = time.Now().UTC()
+			if ok {
+				state.SkillETag = newETag
+			}
+		}
+		_ = r.writeUpdateCheckState(state)
+		check.result <- latest
 	}()
 	return check
+}
+
+func lookupLatestReleaseTag(ctx context.Context, timeout time.Duration) string {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	base := strings.TrimRight(firstNonEmpty(os.Getenv("GS_DOWNLOAD_BASE"), selfupdate.DefaultReleasesBase), "/")
+	baseURL, err := selfupdate.ValidateReleaseBaseURL(base)
+	if err != nil {
+		return ""
+	}
+	resolved, err := selfupdate.LatestReleaseTag(ctx, selfupdate.NewReleaseHTTPClient(timeout, baseURL), base)
+	if err != nil {
+		return ""
+	}
+	return resolved
 }
 
 // lookUpLatestRelease asks the release site for the latest release, within
 // timeout, and records the answer for the daily check. It returns "" when the
 // lookup fails.
 func (r Runner) lookUpLatestRelease(ctx context.Context, timeout time.Duration) string {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	base := strings.TrimRight(firstNonEmpty(os.Getenv("GS_DOWNLOAD_BASE"), selfupdate.DefaultReleasesBase), "/")
-	latest := ""
-	if baseURL, err := selfupdate.ValidateReleaseBaseURL(base); err == nil {
-		if resolved, err := selfupdate.LatestReleaseTag(ctx, selfupdate.NewReleaseHTTPClient(timeout, baseURL), base); err == nil {
-			latest = resolved
-		}
-	}
+	latest := lookupLatestReleaseTag(ctx, timeout)
+	var state updateCheckState
+	_ = readJSONFile(r.updateCheckPath(), &state)
 	// A failed lookup is recorded too, so an offline machine tries once a
 	// day rather than on every command.
-	_ = r.writeUpdateCheckState(updateCheckState{CheckedAt: time.Now().UTC(), Latest: latest})
+	state.CheckedAt = time.Now().UTC()
+	state.Latest = latest
+	_ = r.writeUpdateCheckState(state)
 	return latest
+}
+
+func (r Runner) recordSkillCheckState(etag string) {
+	var state updateCheckState
+	_ = readJSONFile(r.updateCheckPath(), &state)
+	state.SkillCheckedAt = time.Now().UTC()
+	if etag != "" {
+		state.SkillETag = etag
+	}
+	_ = r.writeUpdateCheckState(state)
 }
 
 func (r Runner) writeUpdateCheckState(state updateCheckState) error {
@@ -135,7 +190,8 @@ func homebrewInstalled() bool {
 	return strings.Contains(filepath.ToSlash(exe), "/Cellar/gitslice/")
 }
 
-// finish prints the notice if the lookup found a newer release.
+// finish waits briefly for the background check and prints the release notice
+// if a newer gs binary is available.
 func (c *updateCheck) finish(r Runner) {
 	if c == nil {
 		return
@@ -146,10 +202,23 @@ func (c *updateCheck) finish(r Runner) {
 	case <-time.After(updateCheckGrace):
 		return
 	}
-	if latest == "" || !selfupdate.NewerVersion(latest, c.current) {
+	if !c.wantRelease || latest == "" || !selfupdate.NewerVersion(latest, c.current) {
 		return
 	}
 	fmt.Fprintf(r.stderr(), "\ngs %s is available (this is %s). Run %s to install it.\n", latest, c.current, upgradeHint())
+}
+
+func skillAutoUpdateWanted(args []string) bool {
+	if updateCheckDisabled() {
+		return false
+	}
+	if i := aliasExpansionIndex(args); i >= 0 {
+		switch args[i] {
+		case "skill", "upgrade", "completion", "__complete", "__completeNoDesc", "help", "schema":
+			return false
+		}
+	}
+	return true
 }
 
 func updateNoticeWanted(args []string, current string) bool {
