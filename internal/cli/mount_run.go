@@ -311,6 +311,14 @@ func (r Runner) unmountLazyWorkspace(rec mountRecord) error {
 	if stillMounted && isMounted(rec.MountPath) {
 		return userError("unmount_failed", rec.MountPath+" is still mounted", "A program may be using it (lsof +D "+rec.MountPath+"); close it and try again.")
 	}
+	// Wait for the daemon or supervisor to finish closing the workspace and
+	// removing its control socket so an immediate gs mount can re-attach cleanly.
+	for i := 0; i < 100; i++ {
+		if _, err := r.callMountDaemon(rec.ID, mountControlRequest{Op: "status"}); err != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	return nil
 }
 

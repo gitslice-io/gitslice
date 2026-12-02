@@ -571,9 +571,9 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 	go func() {
 		defer s.done.Done()
 		w.Wait()
-		closeListener()
 		w.Close()
 		s.mu.Lock()
+		closeListener()
 		delete(s.workspaces, id)
 		if len(s.workspaces) == 0 {
 			s.idleSince = time.Now()

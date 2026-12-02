@@ -35,12 +35,14 @@ type readAhead struct {
 	aheadHi         int
 	window          int
 	inflightWorkers int
+	warmEpoch       uint64
 }
 
 func (a *readAhead) reset() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.manifest, a.order, a.index = nil, nil, nil
+	a.warmEpoch = 0
 	a.restart(-1)
 	a.active.Store(false)
 }
@@ -168,6 +170,9 @@ func (f *Fetcher) readAheadFetch(manifest *lazyfs.Manifest, paths []string, epoc
 	defer func() {
 		f.ahead.mu.Lock()
 		f.ahead.inflightWorkers--
+		if f.ahead.inflightWorkers == 0 && f.ahead.warmEpoch != 0 && f.ahead.warmEpoch == f.ahead.missEpoch.Load() {
+			f.ahead.active.Store(false)
+		}
 		f.ahead.mu.Unlock()
 	}()
 	type job struct {
@@ -201,8 +206,8 @@ func (f *Fetcher) readAheadFetch(manifest *lazyfs.Manifest, paths []string, epoc
 	}
 	if len(uncached) == 0 {
 		f.ahead.mu.Lock()
-		if f.ahead.inflightWorkers == 1 && f.ahead.missEpoch.Load() == epoch {
-			f.ahead.active.Store(false)
+		if f.ahead.missEpoch.Load() == epoch {
+			f.ahead.warmEpoch = epoch
 		}
 		f.ahead.mu.Unlock()
 		return
