@@ -54,7 +54,7 @@ test("validRingBody enforces 60s skew and required fields", () => {
 test("runner start.sh serializes config.json safely without JSON injection and sets 0600 permissions", () => {
   const dir = mkdtempSync(join(tmpdir(), "doorbell-cfg-"));
   try {
-    const startSh = fileURLToPath(new URL("../runner/start.sh", import.meta.url));
+    const startSh = fileURLToPath(new URL("../runner/start.sh", import.meta.url).href);
     const startContents = readFileSync(startSh, "utf8");
     assert.match(startContents, /export GITSLICE_CHECKS_REQUIRE_CONTAINER=1/);
     assert.match(startContents, /exec su-exec runner gs agent start/);
@@ -72,7 +72,7 @@ test("runner start.sh serializes config.json safely without JSON injection and s
           GITSLICE_SERVER_ADDR: addr,
           GITSLICE_RUNNER_TOKEN: tok,
           GITSLICE_RUNNER_SUBJECT: sub,
-        },
+        } as unknown as NodeJS.ProcessEnv,
       });
       const parsed = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
       assert.deepEqual(parsed, {

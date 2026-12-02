@@ -116,7 +116,7 @@ test("hubDashboard computes stats, caps events, evicts stale sockets, and parses
     pushedAt: 1000,
     landedAt: 4000,
     autoMerged: true,
-    review: { verdict: "approve", summary: "ok", comments: [], model: "m" },
+    review: { verdict: "approve", summary: "ok", concerns: [], model: "m", ms: 10 },
   });
   const s2 = makeSession({
     id: "s.2",
@@ -523,7 +523,7 @@ test("handleFixQueueMessage retries transient fixSession crashes and clears fixe
     },
   );
   assert.equal(acked, 0);
-  assert.deepEqual(retries, [{ delaySeconds: 5 }]);
+  assert.deepEqual(retries as unknown, [{ delaySeconds: 5 }]);
   assert.equal(original.fixedBy, "pending");
   assert.equal(original.status, "changes-requested");
 

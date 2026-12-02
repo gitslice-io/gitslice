@@ -48,8 +48,10 @@ jobs:
           set -o pipefail
           go test -json ./... | tee /tmp/go-unit.json | python3 -c '
           import json, sys
+          from collections import defaultdict
           passed = failed = skipped = 0
           pkgs = set()
+          outputs = defaultdict(list)
           for line in sys.stdin:
               line = line.strip()
               if not line.startswith("{"):
@@ -57,21 +59,31 @@ jobs:
                   continue
               ev = json.loads(line)
               act = ev.get("Action")
-              test = ev.get("Test")
-              if ev.get("Package"):
-                  pkgs.add(ev["Package"])
-              if test:
+              pkg = ev.get("Package", "")
+              test = ev.get("Test", "")
+              if pkg:
+                  pkgs.add(pkg)
+              key = (pkg, test)
+              if act == "output" and ev.get("Output"):
+                  outputs[key].append(ev["Output"])
+              elif test:
                   if act == "pass":
                       passed += 1
+                      outputs.pop(key, None)
                   elif act == "fail":
                       failed += 1
-                      pkg = ev.get("Package", "")
                       print(f"FAIL: {pkg}.{test}")
+                      for chunk in outputs.pop(key, []):
+                          sys.stdout.write(chunk)
                   elif act == "skip":
                       skipped += 1
-              elif act == "fail" and ev.get("Package"):
-                  pkg = ev["Package"]
+                      outputs.pop(key, None)
+              elif act == "fail" and pkg:
                   print(f"FAIL package: {pkg}")
+                  for chunk in outputs.pop(key, []):
+                      sys.stdout.write(chunk)
+              elif act == "pass" and pkg:
+                  outputs.pop(key, None)
           total = passed + failed
           rate = (100.0 * passed / total) if total else 100.0
           summary = f"### Go Unit Tests\n\n| Packages | Passed | Failed | Skipped | Pass Rate |\n| ---: | ---: | ---: | ---: | ---: |\n| {len(pkgs)} | {passed} | {failed} | {skipped} | **{rate:.1f}%** |\n"
@@ -99,7 +111,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -146,7 +158,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -198,7 +210,9 @@ jobs:
           set -o pipefail
           go test -count=1 -json ./internal/postgres ./tests/cli ./tests/rpc | python3 -c '
           import json, sys
+          from collections import defaultdict
           passed = failed = skipped = 0
+          outputs = defaultdict(list)
           for line in sys.stdin:
               line = line.strip()
               if not line.startswith("{"):
@@ -206,19 +220,29 @@ jobs:
                   continue
               ev = json.loads(line)
               act = ev.get("Action")
-              test = ev.get("Test")
-              if test:
+              pkg = ev.get("Package", "")
+              test = ev.get("Test", "")
+              key = (pkg, test)
+              if act == "output" and ev.get("Output"):
+                  outputs[key].append(ev["Output"])
+              elif test:
                   if act == "pass":
                       passed += 1
+                      outputs.pop(key, None)
                   elif act == "fail":
                       failed += 1
-                      pkg = ev.get("Package", "")
                       print(f"FAIL: {pkg}.{test}")
+                      for chunk in outputs.pop(key, []):
+                          sys.stdout.write(chunk)
                   elif act == "skip":
                       skipped += 1
-              elif act == "fail" and ev.get("Package"):
-                  pkg = ev["Package"]
+                      outputs.pop(key, None)
+              elif act == "fail" and pkg:
                   print(f"FAIL package: {pkg}")
+                  for chunk in outputs.pop(key, []):
+                      sys.stdout.write(chunk)
+              elif act == "pass" and pkg:
+                  outputs.pop(key, None)
           total = passed + failed
           rate = (100.0 * passed / total) if total else 100.0
           summary = f"### PostgreSQL, CLI & RPC E2E Tests\n\n| Passed | Failed | Skipped | Pass Rate |\n| ---: | ---: | ---: | ---: |\n| {passed} | {failed} | {skipped} | **{rate:.1f}%** |\n"

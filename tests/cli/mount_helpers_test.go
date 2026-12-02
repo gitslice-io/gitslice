@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/internal/cli"
+	"gitslice.io/gitslice/internal/mountd"
 )
 
 // isolateClientCache lets each home keep its own content cache even when the
@@ -40,20 +41,18 @@ func setMountRuntimeDir(t *testing.T) string {
 }
 
 // startMountSupervisor runs the mount supervisor (gs mountd) in this process,
-// with its sockets in a directory of its own, and waits for it to listen. The
-// returned channel reports when it ends.
+// with its sockets in the runner's isolated runtime directory, and waits for it
+// to listen. The returned channel reports when it ends.
 func startMountSupervisor(t *testing.T, home, cwd string) <-chan error {
 	t.Helper()
-	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
-	if runtimeDir == "" {
-		runtimeDir = setMountRuntimeDir(t)
-	} else {
-		_ = os.Chmod(runtimeDir, 0o700)
+	runtimeDir := mountd.RuntimeDir(home, home, nil, os.Getenv)
+	if home == "" || !strings.HasPrefix(runtimeDir, filepath.Clean(home)+string(filepath.Separator)) {
+		t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	var out strings.Builder
 	go func() {
-		var out strings.Builder
 		r := cli.Runner{Home: home, Dir: cwd, Stdout: &out, Stderr: &out}
 		done <- r.Run(ctx, []string{"mountd"})
 	}()
@@ -68,8 +67,12 @@ func startMountSupervisor(t *testing.T, home, cwd string) <-chan error {
 		if matches, _ := filepath.Glob(filepath.Join(runtimeDir, "gs-mountd-*.sock")); len(matches) > 0 {
 			return done
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case err := <-done:
+			t.Fatalf("the mount supervisor exited early: %v\n%s", err, out.String())
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
-	t.Fatal("the mount supervisor did not start listening")
+	t.Fatalf("the mount supervisor did not start listening in %s", runtimeDir)
 	return done
 }
