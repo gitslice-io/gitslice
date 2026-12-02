@@ -95,7 +95,7 @@ The canonical source is the public slice `gitslice/gitslice` on Gitslice
 it or open pull requests there.
 
 1. Work in a workspace: `gs init gitslice/gitslice` in an empty directory. The
-   module root is `gitslice/gitslice/` inside it.
+   module root is `gitslice/` inside it.
 2. Run the slice's checks with `gs ci`. The slice's CI daemon also runs the
    required checks on every patchset.
 3. Land changes as changesets with `gs create` and `gs submit`.

@@ -25,7 +25,7 @@ build:
     - BUILD=$BUILD_ID
     args:
     - -c
-    - "set -euo pipefail\n# Parse payload fields directly via cloud-sdk's python3 (avoids a separate container pull).\npython3 - <<'PY'\nimport json, os, shlex\npayload = json.loads(os.environ[\"PAYLOAD\"\
+    - "set -euo pipefail\n# Parse payload fields directly via cloud-sdk's Python (avoids a separate container pull).\nPY=\"$$(command -v python3 || gcloud info --format='value(basic.python_location)')\"\n\"$$PY\" - <<'PY'\nimport json, os, shlex\npayload = json.loads(os.environ[\"PAYLOAD\"\
       ])\ndef field(path):\n    v = payload\n    for k in path.split(\".\"):\n        v = v.get(k) if isinstance(v, dict) else None\n    return v if isinstance(v, str) else \"\"\nwith open(\"/workspace/op.env\"\
       , \"w\") as f:\n    for name, path in [(\"OP\", \"automation.id\"), (\"SENDER\", \"sender.username\"), (\"REVISION\", \"inputs.revision\"), (\"TAG\", \"tag.name\"), (\"CALLBACK\", \"callback\")]:\n\
       \        f.write(f\"{name}={shlex.quote(field(path))}\\n\")\nPY\n. /workspace/op.env\n# A run started by the worker (.gitslice/ops/runbook.js) passes its\n# callback URL: progress lines and the result\

@@ -158,7 +158,7 @@ public slice `gitslice/gitslice` on Gitslice itself:
 
 - Browse: https://gitslice.io/slices/gitslice/gitslice
 - Clone: `git clone https://gitslice.io/git/gitslice/gitslice.git`. Clones
-  keep the account-rooted layout, so the module is under `gitslice/gitslice/`.
+  keep the account-rooted layout, so the module is under `gitslice/`.
 - Contribute: `gs init gitslice/gitslice`, then `gs create` and `gs submit`.
   On Linux or macOS with FUSE, `gs init --lazy gitslice/gitslice <dir>` mounts
   it instead. Git users can push `HEAD:refs/changes/new` to create a

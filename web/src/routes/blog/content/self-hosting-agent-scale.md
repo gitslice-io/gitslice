@@ -120,8 +120,8 @@ You don't need to move your team off GitHub to try Gitslice with your coding age
 Install the `gs` CLI from the [Getting Started guide](/doc/start) (full command list in the [CLI Reference](/doc/cli)), check out the `gitslice/gitslice` slice, and start the Docker Compose stack:
 
 ```bash
-gs init gitslice/gitslice ./gitslice
-cd gitslice/gitslice/gitslice/deploy/docker-compose
+gs init gitslice/gitslice ./gitslice-src
+cd gitslice-src/gitslice/deploy/docker-compose
 cp .env.example .env
 docker compose up -d
 ```
@@ -129,7 +129,7 @@ docker compose up -d
 Or deploy multi-replica HA on Kubernetes with Helm:
 
 ```bash
-helm upgrade --install gitslice ./gitslice/gitslice/gitslice/deploy/helm/gitslice \
+helm upgrade --install gitslice ./gitslice-src/gitslice/deploy/helm/gitslice \
   --namespace gitslice --create-namespace \
   -f your-values.yaml
 ```

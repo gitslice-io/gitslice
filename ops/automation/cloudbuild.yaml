@@ -34,8 +34,9 @@ steps:
       - -c
       - |
         set -euo pipefail
-        # Parse payload fields directly via cloud-sdk's python3 (avoids a separate container pull).
-        python3 - <<'PY'
+        # Parse payload fields directly via cloud-sdk's Python (avoids a separate container pull).
+        PY="$$(command -v python3 || gcloud info --format='value(basic.python_location)')"
+        "$$PY" - <<'PY'
         import json, os, shlex
         payload = json.loads(os.environ["PAYLOAD"])
         def field(path):

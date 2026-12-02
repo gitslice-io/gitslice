@@ -70,7 +70,8 @@ cd ./work-<task>
 > edits remain).
 
 > **Path layout:** Files live under their projected repository path (for example,
-> `gs init gitslice/gitslice` puts files under `./gitslice/gitslice/`). Check
+> `gs init gitslice/gitslice` puts files under `./gitslice/`, and `gs init acme/app`
+> puts files under `./acme/app/`). Check
 > the `files are under ...` and `found agent guide: ...` lines printed by `gs init`
 > and always read any `AGENTS.md` inside the slice before making edits.
 
