@@ -21,6 +21,12 @@ func applyPublishPathHeadMutationsTx(ctx context.Context, tx *sql.Tx, mutations 
 			}
 			continue
 		}
+		if len(mutation.Rows) > 0 {
+			if err := upsertPathHeadsBatchTx(ctx, tx, mutation.Rows); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := upsertPathHeadsTx(ctx, tx, mutation.Heads, mutation.ChangesetID, mutation.PatchsetID); err != nil {
 			return err
 		}
@@ -134,21 +140,40 @@ func addPathHeadRefreshPath(seen map[string]bool, p string, recursiveSelf, inclu
 }
 
 func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, changesetID, patchsetID string, edits []*corev1.FileEdit) error {
-	paths := make([]string, 0, len(edits)*3)
+	writeSet := make(map[string]struct{}, len(edits)*2)
+	writePaths := make([]string, 0, len(edits)*2)
 	for _, edit := range edits {
-		paths = append(paths, edit.Path)
-		if edit.Op != "delete" {
-			for anc := path.Dir(edit.Path); anc != "" && anc != "/" && anc != "." && strings.Count(anc, "/") >= 2; anc = path.Dir(anc) {
-				paths = append(paths, anc)
-			}
-		}
+		writeSet[edit.Path] = struct{}{}
+		writePaths = append(writePaths, edit.Path)
 		if edit.Op == "rename" || edit.Op == "copy" {
-			paths = append(paths, edit.OldPath)
+			writeSet[edit.OldPath] = struct{}{}
+			writePaths = append(writePaths, edit.OldPath)
 		}
 	}
-	heads, err := getPathHeadsTx(ctx, tx, uniqueSortedStrings(paths))
+	ancestorPaths := make([]string, 0, len(edits)*2)
+	for _, edit := range edits {
+		if edit.Op == "delete" {
+			continue
+		}
+		for anc := path.Dir(edit.Path); anc != "" && anc != "/" && anc != "." && strings.Count(anc, "/") >= 2; anc = path.Dir(anc) {
+			if _, isWrite := writeSet[anc]; !isWrite {
+				ancestorPaths = append(ancestorPaths, anc)
+			}
+		}
+	}
+	// Existing ancestor directories are only checked for existence by
+	// ensureAncestorDirs and skipped when already present; locking them
+	// FOR SHARE avoids serializing disjoint file submits on a shared parent.
+	heads, err := getPathHeadsSharedTx(ctx, tx, uniqueSortedStrings(ancestorPaths))
 	if err != nil {
 		return err
+	}
+	writeHeads, err := getPathHeadsTx(ctx, tx, uniqueSortedStrings(writePaths))
+	if err != nil {
+		return err
+	}
+	for p, head := range writeHeads {
+		heads[p] = head
 	}
 	blobs, err := getBlobsTx(ctx, tx, blobIDsForEdits(edits))
 	if err != nil {
@@ -249,6 +274,76 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, changesetID, patchset
 		}
 	}
 	return flushDirty()
+}
+
+type publishPathHeadRow struct {
+	Head        PathHead
+	ChangesetID string
+	PatchsetID  string
+}
+
+func upsertPathHeadsBatchTx(ctx context.Context, tx *sql.Tx, rows []publishPathHeadRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	byPath := make(map[string]publishPathHeadRow, len(rows))
+	for _, row := range rows {
+		byPath[row.Head.Path] = row
+	}
+	normalized := make([]publishPathHeadRow, 0, len(byPath))
+	for _, row := range byPath {
+		normalized = append(normalized, row)
+	}
+	sort.Slice(normalized, func(i, j int) bool { return normalized[i].Head.Path < normalized[j].Head.Path })
+
+	paths := make([]string, 0, len(normalized))
+	exists := make([]bool, 0, len(normalized))
+	entryFingerprints := make([]string, 0, len(normalized))
+	blobIDs := make([]string, 0, len(normalized))
+	contentHashes := make([]string, 0, len(normalized))
+	modes := make([]int64, 0, len(normalized))
+	sizes := make([]int64, 0, len(normalized))
+	changesetIDs := make([]string, 0, len(normalized))
+	patchsetIDs := make([]string, 0, len(normalized))
+	for _, row := range normalized {
+		paths = append(paths, row.Head.Path)
+		exists = append(exists, row.Head.Exists)
+		entryFingerprints = append(entryFingerprints, row.Head.EntryFingerprint)
+		blobIDs = append(blobIDs, row.Head.BlobID)
+		contentHashes = append(contentHashes, row.Head.ContentHash)
+		modes = append(modes, int64(row.Head.Mode))
+		sizes = append(sizes, row.Head.Size)
+		changesetIDs = append(changesetIDs, row.ChangesetID)
+		patchsetIDs = append(patchsetIDs, row.PatchsetID)
+	}
+	_, err := tx.ExecContext(ctx, `
+		insert into path_heads(path, exists, entry_fingerprint, blob_id, content_hash, mode, size, accepted_changeset_id, accepted_patchset_id, updated_at)
+		select input.path,
+		       input.path_exists,
+		       input.entry_fingerprint,
+		       case when input.path_exists then input.blob_id end,
+		       case when input.path_exists then input.content_hash end,
+		       case when input.path_exists then input.mode::integer end,
+		       case when input.path_exists then input.size end,
+		       nullif(input.accepted_changeset_id, ''),
+		       nullif(input.accepted_patchset_id, ''),
+		       now()
+		from unnest(
+			$1::text[], $2::boolean[], $3::text[], $4::text[],
+			$5::text[], $6::bigint[], $7::bigint[], $8::text[], $9::text[]
+		) as input(path, path_exists, entry_fingerprint, blob_id, content_hash, mode, size, accepted_changeset_id, accepted_patchset_id)
+		on conflict (path) do update
+		set exists = excluded.exists,
+		    entry_fingerprint = excluded.entry_fingerprint,
+		    blob_id = excluded.blob_id,
+		    content_hash = excluded.content_hash,
+		    mode = excluded.mode,
+		    size = excluded.size,
+		    accepted_changeset_id = excluded.accepted_changeset_id,
+		    accepted_patchset_id = excluded.accepted_patchset_id,
+		    updated_at = now()
+	`, paths, exists, entryFingerprints, blobIDs, contentHashes, modes, sizes, changesetIDs, patchsetIDs)
+	return err
 }
 
 func upsertPathHeadTx(ctx context.Context, tx *sql.Tx, head PathHead, changesetID, patchsetID string) error {

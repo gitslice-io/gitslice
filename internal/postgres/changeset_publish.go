@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -108,6 +109,7 @@ type pendingPublishBuild struct {
 
 type publishPathHeadMutation struct {
 	Heads       []PathHead
+	Rows        []publishPathHeadRow
 	DeletePath  string
 	ChangesetID string
 	PatchsetID  string
@@ -275,41 +277,149 @@ func (s *ChangesetStore) claimPendingPublishBatch(ctx context.Context, limit int
 	}, nil
 }
 
+type publishChangesetFields struct {
+	AuthoringSliceID string
+	Author           string
+	Title            string
+	Description      string
+	Status           string
+	StackID          string
+	UpdatedAt        time.Time
+}
+
+type publishableEntry struct {
+	row       pendingPublishRow
+	cs        publishChangesetFields
+	patchset  *corev1.Patchset
+	treeEdits []treestore.FileEdit
+}
+
+func batchCanCoalescePathHeads(entries []publishableEntry) bool {
+	for _, entry := range entries {
+		for _, edit := range entry.patchset.FileEdits {
+			if edit == nil {
+				continue
+			}
+			switch edit.Op {
+			case "delete", "rename", "copy":
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// coalescedPathHeadMutationForBatch collapses ancestor/mkdir path_heads
+// refreshes across a batch of non-destructive (upsert/mkdir) patchsets into a
+// single read against the final root tree (which ApplyEditChain already cached
+// in memory) and a single bulk UPSERT. Without coalescing, publishing N
+// changesets under a shared directory reads N-1 uncached intermediate roots
+// from object storage only to overwrite the same directory rows in the same tx.
+func (s *ChangesetStore) coalescedPathHeadMutationForBatch(ctx context.Context, finalRootTreeID string, entries []publishableEntry) (publishPathHeadMutation, bool, error) {
+	type lastWriter struct {
+		changesetID string
+		patchsetID  string
+	}
+	writers := make(map[string]lastWriter)
+	for _, entry := range entries {
+		for _, target := range pathHeadRefreshTargetsForEdits(entry.patchset.FileEdits) {
+			if target.Recursive {
+				return publishPathHeadMutation{}, false, nil
+			}
+			writers[target.Path] = lastWriter{
+				changesetID: entry.row.ChangesetID,
+				patchsetID:  entry.row.PatchsetID,
+			}
+		}
+	}
+	if len(writers) == 0 {
+		return publishPathHeadMutation{}, true, nil
+	}
+	paths := make([]string, 0, len(writers))
+	for p := range writers {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	rows := make([]publishPathHeadRow, 0, len(paths))
+	for _, p := range paths {
+		entry, err := s.repository.getEntryFromTree(ctx, finalRootTreeID, p)
+		if errors.Is(err, ErrNotFound) {
+			return publishPathHeadMutation{}, false, nil
+		}
+		if err != nil {
+			return publishPathHeadMutation{}, false, err
+		}
+		w := writers[p]
+		rows = append(rows, publishPathHeadRow{
+			Head:        pathHeadFromTreeEntry(*entry),
+			ChangesetID: w.changesetID,
+			PatchsetID:  w.patchsetID,
+		})
+	}
+	return publishPathHeadMutation{Rows: rows}, true, nil
+}
+
 func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pendingPublishClaim) (*pendingPublishBuild, error) {
 	build := &pendingPublishBuild{
 		CurrentCommitID: claim.OriginalCommitID,
 		UpdatedBy:       "publisher",
 	}
 	baseTime := time.Now().UTC().Truncate(time.Microsecond)
-	type changesetFields struct {
-		AuthoringSliceID string
-		Author           string
-		Title            string
-		Description      string
-		Status           string
-		StackID          string
-		UpdatedAt        time.Time
+	changesetIDs := make([]string, 0, len(claim.Rows))
+	for _, row := range claim.Rows {
+		changesetIDs = append(changesetIDs, row.ChangesetID)
 	}
-	type publishableEntry struct {
-		row       pendingPublishRow
-		cs        changesetFields
-		patchset  *corev1.Patchset
-		treeEdits []treestore.FileEdit
+	changesetsByID := make(map[string]publishChangesetFields, len(claim.Rows))
+	csRows, err := s.db.QueryContext(ctx, `
+		select id, authoring_slice_id, author_subject_id, title, description, status, coalesce(stack_id, ''), updated_at
+		from changesets
+		where id = any($1)
+	`, uniqueSortedStrings(changesetIDs))
+	if err != nil {
+		return nil, err
 	}
+	for csRows.Next() {
+		var id string
+		var cs publishChangesetFields
+		if err := csRows.Scan(&id, &cs.AuthoringSliceID, &cs.Author, &cs.Title, &cs.Description, &cs.Status, &cs.StackID, &cs.UpdatedAt); err != nil {
+			_ = csRows.Close()
+			return nil, err
+		}
+		changesetsByID[id] = cs
+	}
+	if err := csRows.Close(); err != nil {
+		return nil, err
+	}
+
+	patchsetIDs := make([]string, 0, len(claim.Rows))
+	for _, row := range claim.Rows {
+		cs, ok := changesetsByID[row.ChangesetID]
+		if !ok {
+			return nil, ErrNotFound
+		}
+		if cs.Status == "pending_publish" {
+			patchsetIDs = append(patchsetIDs, row.PatchsetID)
+		}
+	}
+	patchsetsByID, err := getPatchsets(ctx, s.db, patchsetIDs)
+	if err != nil {
+		return nil, err
+	}
+	allBlobIDs := make([]string, 0, len(patchsetsByID))
+	for _, ps := range patchsetsByID {
+		allBlobIDs = append(allBlobIDs, blobIDsForEdits(ps.FileEdits)...)
+	}
+	blobsByID, err := getBlobs(ctx, s.db, uniqueSortedStrings(allBlobIDs))
+	if err != nil {
+		return nil, err
+	}
+
 	publishable := make([]publishableEntry, 0, len(claim.Rows))
 	editSets := make([][]treestore.FileEdit, 0, len(claim.Rows))
 	for _, row := range claim.Rows {
-		var cs changesetFields
-		err := s.db.QueryRowContext(ctx, `
-				select authoring_slice_id, author_subject_id, title, description, status, coalesce(stack_id, ''), updated_at
-				from changesets
-				where id = $1
-			`, row.ChangesetID).Scan(&cs.AuthoringSliceID, &cs.Author, &cs.Title, &cs.Description, &cs.Status, &cs.StackID, &cs.UpdatedAt)
-		if errors.Is(err, sql.ErrNoRows) {
+		cs, ok := changesetsByID[row.ChangesetID]
+		if !ok {
 			return nil, ErrNotFound
-		}
-		if err != nil {
-			return nil, err
 		}
 		if cs.Status != "pending_publish" {
 			build.FailedPending = append(build.FailedPending, failedPendingUpdate{
@@ -319,11 +429,11 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 			})
 			continue
 		}
-		patchset, err := getPatchset(ctx, s.db, row.PatchsetID)
-		if err != nil {
-			return nil, err
+		patchset, ok := patchsetsByID[row.PatchsetID]
+		if !ok {
+			return nil, ErrNotFound
 		}
-		treeEdits, err := treeEditsFromPatchset(ctx, s.db, patchset.FileEdits)
+		treeEdits, err := treeEditsFromPatchsetWithBlobs(patchset.FileEdits, blobsByID)
 		if errors.Is(err, ErrNotFound) {
 			build.FailedPending = append(build.FailedPending, failedPendingUpdate{
 				PendingID:     row.ID,
@@ -372,6 +482,19 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 		publishable = filtered
 		roots = filteredRoots
 	}
+	coalescedPathHeads := false
+	if len(publishable) > 0 && batchCanCoalescePathHeads(publishable) {
+		mutation, ok, err := s.coalescedPathHeadMutationForBatch(ctx, roots[len(roots)-1], publishable)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			if len(mutation.Rows) > 0 {
+				build.PathHeadMutations = append(build.PathHeadMutations, mutation)
+			}
+			coalescedPathHeads = true
+		}
+	}
 	for i, entry := range publishable {
 		row := entry.row
 		cs := entry.cs
@@ -408,11 +531,13 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 			CreatedAt:       now,
 			ChangedJSON:     changedJSON,
 		})
-		mutations, err := s.pathHeadMutationsForPatchsetRoot(ctx, rootTreeID, row.ChangesetID, row.PatchsetID, patchset.FileEdits)
-		if err != nil {
-			return nil, err
+		if !coalescedPathHeads {
+			mutations, err := s.pathHeadMutationsForPatchsetRoot(ctx, rootTreeID, row.ChangesetID, row.PatchsetID, patchset.FileEdits)
+			if err != nil {
+				return nil, err
+			}
+			build.PathHeadMutations = append(build.PathHeadMutations, mutations...)
 		}
-		build.PathHeadMutations = append(build.PathHeadMutations, mutations...)
 		build.OutboxPayloads = append(build.OutboxPayloads, commitPublishedPayload{
 			TargetRef:    claim.TargetRef,
 			CommitID:     commitID,

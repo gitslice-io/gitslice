@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/internal/keylock"
 	"gitslice.io/gitslice/internal/objectid"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/treestore"
@@ -20,6 +21,7 @@ type ChangesetStore struct {
 	repository       *RepositoryStore
 	slices           *SliceStore
 	onPendingPublish func()
+	sliceCreateLocks keylock.Locker
 }
 
 func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error) {
@@ -48,6 +50,17 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 	if err != nil {
 		return nil, err
 	}
+	// Resolve actor attribution before acquiring the per-slice create lock so
+	// read-only lookups never extend slice-lock hold time.
+	attr := resolveAttributionQuery(ctx, s.db, subjectID)
+	// Serialize per-slice numbering in-process so a burst of hundreds/thousands
+	// of concurrent CreateChangeset RPCs on the same slice queues in Go memory
+	// instead of pinning every connection in the Postgres pool on `slices FOR UPDATE`.
+	unlock, err := s.sliceCreateLocks.LockContext(ctx, slice.Id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		if err := lockSliceForChangesetNumber(ctx, tx, slice.Id); err != nil {
 			return err
@@ -57,7 +70,6 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 			return err
 		}
 		now := time.Now().UTC()
-		attr := resolveAttributionQuery(ctx, tx, subjectID)
 		_, err = tx.ExecContext(ctx, `
 			insert into changesets(
 				id, number, authoring_account, authoring_slice, authoring_slice_id, author_subject_id,

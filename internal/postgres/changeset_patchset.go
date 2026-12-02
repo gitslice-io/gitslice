@@ -306,6 +306,33 @@ func getPatchset(ctx context.Context, queryer dbtx, patchsetID string) (*corev1.
 	return scanPatchset(row)
 }
 
+func getPatchsets(ctx context.Context, queryer dbtx, patchsetIDs []string) (map[string]*corev1.Patchset, error) {
+	out := make(map[string]*corev1.Patchset, len(patchsetIDs))
+	if len(patchsetIDs) == 0 {
+		return out, nil
+	}
+	rows, err := queryer.QueryContext(ctx, `
+		select `+patchsetSelectColumns+`
+		from patchsets
+		where id = any($1)
+	`, uniqueSortedStrings(patchsetIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		ps, err := scanPatchset(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[ps.Id] = ps
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func scanPatchset(row scanner) (*corev1.Patchset, error) {
 	var patchset corev1.Patchset
 	var basePatchsetID, baseTreeID, resultTreeID, stackParentPatchsetID, authoringConversationID sql.NullString
@@ -363,6 +390,10 @@ func treeEditsFromPatchset(ctx context.Context, queryer dbtx, edits []*corev1.Fi
 	if err != nil {
 		return nil, err
 	}
+	return treeEditsFromPatchsetWithBlobs(edits, blobs)
+}
+
+func treeEditsFromPatchsetWithBlobs(edits []*corev1.FileEdit, blobs map[string]*corev1.BlobRecord) ([]treestore.FileEdit, error) {
 	out := make([]treestore.FileEdit, 0, len(edits))
 	for _, edit := range edits {
 		treeEdit := treestore.FileEdit{

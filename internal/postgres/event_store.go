@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 
 	"gitslice.io/gitslice/internal/objectid"
@@ -46,6 +48,45 @@ func appendEvent(ctx context.Context, db queryRower, event storage.Event) (*stor
 		return nil, err
 	}
 	return &event, nil
+}
+
+func appendEventsTx(ctx context.Context, tx *sql.Tx, events []storage.Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString(`
+		insert into webhook_events(id, kind, slice_id, actor_subject_id, changeset_id, patchset_id, commit_id,
+			target_ref, tag_name, check_run_id, changed_paths, data, created_at)
+		values `)
+	args := make([]any, 0, len(events)*12)
+	for i, event := range events {
+		if event.ID == "" {
+			id, err := objectid.RandomID("evt")
+			if err != nil {
+				return err
+			}
+			event.ID = id
+		}
+		paths, err := json.Marshal(nonNil(event.ChangedPaths))
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		base := len(args) + 1
+		b.WriteString(fmt.Sprintf(
+			"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, clock_timestamp())",
+			base, base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11,
+		))
+		args = append(args,
+			event.ID, event.Kind, event.SliceID, event.ActorSubjectID, event.ChangesetID, event.PatchsetID, event.CommitID,
+			event.TargetRef, event.TagName, event.CheckRunID, paths, event.Data,
+		)
+	}
+	_, err := tx.ExecContext(ctx, b.String(), args...)
+	return err
 }
 
 func (s *EventStore) ClaimEvents(ctx context.Context, limit int, lease time.Duration) ([]storage.Event, error) {

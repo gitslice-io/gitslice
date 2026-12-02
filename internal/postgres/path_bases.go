@@ -9,23 +9,63 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
+func isSharedAncestorPathBaseCheck(check string) bool {
+	return check == "ancestor_not_file" || check == "ancestor_dir_exists"
+}
+
 func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sql.Tx, targetRef, currentCommitID string, bases []*corev1.PathBase) error {
-	paths := make([]string, 0, len(bases))
+	exclusiveSet := make(map[string]struct{}, len(bases))
 	for _, base := range bases {
-		paths = append(paths, base.Path)
+		if !isSharedAncestorPathBaseCheck(base.Check) {
+			exclusiveSet[base.Path] = struct{}{}
+		}
 	}
-	paths = uniqueSortedStrings(paths)
-	heads, err := getPathHeadsTx(ctx, tx, paths)
+	sharedPaths := make([]string, 0, len(bases))
+	exclusivePaths := make([]string, 0, len(bases))
+	for _, base := range bases {
+		if _, excl := exclusiveSet[base.Path]; excl {
+			exclusivePaths = append(exclusivePaths, base.Path)
+		} else {
+			sharedPaths = append(sharedPaths, base.Path)
+		}
+	}
+	sharedPaths = uniqueSortedStrings(sharedPaths)
+	exclusivePaths = uniqueSortedStrings(exclusivePaths)
+
+	// Lock shared ancestor checks with FOR SHARE first (parent-before-child)
+	// so concurrent submits to disjoint files under the same parent directory
+	// do not serialize on the parent row, while still blocking any concurrent
+	// delete/replace (which locks the parent FOR UPDATE).
+	heads, err := getPathHeadsSharedTx(ctx, tx, sharedPaths)
 	if err != nil {
 		return err
 	}
-	missingPaths := make([]string, 0, len(paths)-len(heads))
-	for _, p := range paths {
+	exclusiveHeads, err := getPathHeadsTx(ctx, tx, exclusivePaths)
+	if err != nil {
+		return err
+	}
+	for p, head := range exclusiveHeads {
+		heads[p] = head
+	}
+
+	missingShared := make([]string, 0)
+	for _, p := range sharedPaths {
 		if _, ok := heads[p]; !ok {
-			missingPaths = append(missingPaths, p)
+			missingShared = append(missingShared, p)
 		}
 	}
-	if len(missingPaths) > 0 {
+	missingExclusive := make([]string, 0)
+	for _, p := range exclusivePaths {
+		if _, ok := heads[p]; !ok {
+			missingExclusive = append(missingExclusive, p)
+		}
+	}
+	if len(missingShared)+len(missingExclusive) > 0 {
+		missingPaths := make([]string, 0, len(missingShared)+len(missingExclusive))
+		missingPaths = append(missingPaths, missingShared...)
+		missingPaths = append(missingPaths, missingExclusive...)
+		missingPaths = uniqueSortedStrings(missingPaths)
+
 		initialHeads, err := s.initialAcceptedPathHeadsTx(ctx, tx, targetRef, currentCommitID, missingPaths)
 		if err != nil {
 			return err
@@ -33,11 +73,18 @@ func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sq
 		if err := insertInitialPathHeadsTx(ctx, tx, initialHeads); err != nil {
 			return err
 		}
-		initialized, err := getPathHeadsTx(ctx, tx, missingPaths)
+		initShared, err := getPathHeadsSharedTx(ctx, tx, missingShared)
 		if err != nil {
 			return err
 		}
-		for p, head := range initialized {
+		for p, head := range initShared {
+			heads[p] = head
+		}
+		initExclusive, err := getPathHeadsTx(ctx, tx, missingExclusive)
+		if err != nil {
+			return err
+		}
+		for p, head := range initExclusive {
 			heads[p] = head
 		}
 	}
@@ -182,6 +229,14 @@ func validateAcceptedPathBase(head PathHead, base *corev1.PathBase) error {
 }
 
 func getPathHeadsTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string]PathHead, error) {
+	return getPathHeadsLockedTx(ctx, tx, paths, "for update")
+}
+
+func getPathHeadsSharedTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string]PathHead, error) {
+	return getPathHeadsLockedTx(ctx, tx, paths, "for share")
+}
+
+func getPathHeadsLockedTx(ctx context.Context, tx *sql.Tx, paths []string, lockClause string) (map[string]PathHead, error) {
 	heads := make(map[string]PathHead, len(paths))
 	if len(paths) == 0 {
 		return heads, nil
@@ -191,8 +246,7 @@ func getPathHeadsTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string
 		from path_heads
 		where path = any($1)
 		order by path
-		for update
-	`, paths)
+		`+lockClause, paths)
 	if err != nil {
 		return nil, err
 	}

@@ -282,22 +282,24 @@ func insertCommitChangedPathsTx(ctx context.Context, tx *sql.Tx, targetRef, comm
 // changeset the batch published, in the publishing transaction, so an event
 // exists exactly when the commit does.
 func insertSubmittedEventsTx(ctx context.Context, tx *sql.Tx, build *pendingPublishBuild) error {
-	byCommit := map[string]commitPublishedPayload{}
+	if len(build.ChangesetUpdates) == 0 {
+		return nil
+	}
+	byCommit := make(map[string]commitPublishedPayload, len(build.OutboxPayloads))
 	for _, payload := range build.OutboxPayloads {
 		byCommit[payload.CommitID] = payload
 	}
+	events := make([]storage.Event, 0, len(build.ChangesetUpdates))
 	for _, update := range build.ChangesetUpdates {
 		published := byCommit[update.CommitID]
-		if _, err := appendEvent(ctx, tx, storage.Event{
+		events = append(events, storage.Event{
 			Kind:         storage.EventChangesetSubmitted,
 			ChangesetID:  update.ChangesetID,
 			PatchsetID:   published.PatchsetID,
 			CommitID:     update.CommitID,
 			TargetRef:    published.TargetRef,
 			ChangedPaths: published.ChangedPaths,
-		}); err != nil {
-			return err
-		}
+		})
 	}
-	return nil
+	return appendEventsTx(ctx, tx, events)
 }

@@ -222,6 +222,17 @@ func clearSubmittedPathIntentsTx(ctx context.Context, tx *sql.Tx, updates []subm
 		return err
 	}
 
+	type sliceAuthorKey struct {
+		sliceID string
+		author  string
+	}
+	type intentCheck struct {
+		mentioned    []string
+		changedPaths []string
+	}
+	checksByKey := make(map[sliceAuthorKey][]intentCheck)
+	sliceIDs := make([]string, 0, len(updates))
+	authors := make([]string, 0, len(updates))
 	for _, u := range updates {
 		if u.AuthoringSliceID == "" || u.Author == "" {
 			continue
@@ -230,37 +241,53 @@ func clearSubmittedPathIntentsTx(ctx context.Context, tx *sql.Tx, updates []subm
 		if len(mentioned) == 0 && len(u.ChangedPaths) == 0 {
 			continue
 		}
-		rows, err := tx.QueryContext(ctx, `
-			select id, pattern
-			from path_intents
-			where slice_id = $1
-			  and subject_id = $2
-			  and changeset_id is null
-		`, u.AuthoringSliceID, u.Author)
-		if err != nil {
+		key := sliceAuthorKey{sliceID: u.AuthoringSliceID, author: u.Author}
+		if _, exists := checksByKey[key]; !exists {
+			sliceIDs = append(sliceIDs, u.AuthoringSliceID)
+			authors = append(authors, u.Author)
+		}
+		checksByKey[key] = append(checksByKey[key], intentCheck{
+			mentioned:    mentioned,
+			changedPaths: u.ChangedPaths,
+		})
+	}
+	if len(checksByKey) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		select id, slice_id, subject_id, pattern
+		from path_intents
+		where slice_id = any($1)
+		  and subject_id = any($2)
+		  and changeset_id is null
+	`, uniqueSortedStrings(sliceIDs), uniqueSortedStrings(authors))
+	if err != nil {
+		return err
+	}
+	var toDelete []string
+	for rows.Next() {
+		var id, sliceID, author, pattern string
+		if err := rows.Scan(&id, &sliceID, &author, &pattern); err != nil {
+			_ = rows.Close()
 			return err
 		}
-		var toDelete []string
-		for rows.Next() {
-			var id, pattern string
-			if err := rows.Scan(&id, &pattern); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			if slices.Contains(mentioned, id) || len(intents.OverlappingPaths(pattern, u.ChangedPaths)) > 0 {
+		checks := checksByKey[sliceAuthorKey{sliceID: sliceID, author: author}]
+		for _, chk := range checks {
+			if slices.Contains(chk.mentioned, id) || len(intents.OverlappingPaths(pattern, chk.changedPaths)) > 0 {
 				toDelete = append(toDelete, id)
+				break
 			}
 		}
-		if err := rows.Close(); err != nil {
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(toDelete) > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			delete from path_intents
+			where id = any($1)
+		`, uniqueSortedStrings(toDelete)); err != nil {
 			return err
-		}
-		if len(toDelete) > 0 {
-			if _, err := tx.ExecContext(ctx, `
-				delete from path_intents
-				where id = any($1)
-			`, toDelete); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
