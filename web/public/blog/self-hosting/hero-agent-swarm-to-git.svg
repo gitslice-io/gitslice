@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-label="Gitslice self-hosted agent swarm interface syncing continuously to an existing Git repository">
+  <defs>
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --grid: rgba(15, 23, 42, 0.05);
+        --card: #ffffff;
+        --card-inset: #f8fafc;
+        --border: #e2e8f0;
+        --border-strong: #bae6fd;
+        --text: #09090b;
+        --text-body: #334155;
+        --text-muted: #64748b;
+        --sky: #0284c7;
+        --sky-soft: #f0f9ff;
+        --sky-border: #bae6fd;
+        --emerald: #059669;
+        --emerald-soft: #ecfdf5;
+        --emerald-border: #a7f3d0;
+        --amber: #d97706;
+        --amber-soft: #fffbeb;
+        --amber-border: #fde68a;
+        --track: #cbd5e1;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #09090b;
+          --grid: rgba(255, 255, 255, 0.04);
+          --card: #18181b;
+          --card-inset: #111114;
+          --border: rgba(255, 255, 255, 0.12);
+          --border-strong: rgba(56, 189, 248, 0.45);
+          --text: #fafafa;
+          --text-body: #e4e4e7;
+          --text-muted: #a1a1aa;
+          --sky: #38bdf8;
+          --sky-soft: rgba(14, 165, 233, 0.12);
+          --sky-border: rgba(56, 189, 248, 0.35);
+          --emerald: #34d399;
+          --emerald-soft: rgba(16, 185, 129, 0.12);
+          --emerald-border: rgba(52, 211, 153, 0.35);
+          --amber: #fbbf24;
+          --amber-soft: rgba(245, 158, 11, 0.12);
+          --amber-border: rgba(251, 191, 36, 0.35);
+          --track: #3f3f46;
+        }
+      }
+      .bg-rect { fill: var(--bg); stroke: var(--border); stroke-width: 1; }
+      .grid-lines { stroke: var(--grid); stroke-width: 1; }
+      .card { fill: var(--card); stroke: var(--border); stroke-width: 1.25; }
+      .card-accent { fill: var(--card); stroke: var(--border-strong); stroke-width: 1.75; }
+      .inset { fill: var(--card-inset); stroke: var(--border); stroke-width: 1; }
+      .banner { fill: var(--sky-soft); stroke: var(--sky-border); stroke-width: 1; }
+      .eyebrow { font: 600 10.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: var(--sky); letter-spacing: 1.4px; }
+      .title { font: 600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: var(--text); letter-spacing: -0.3px; }
+      .subtitle { font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: var(--text-muted); }
+      .label { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: var(--text); }
+      .label-sm { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: var(--text); }
+      .small { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: var(--text-muted); }
+      .mono { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: var(--sky); }
+      .mono-em { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: var(--emerald); }
+      .mono-am { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: var(--amber); }
+      .mono-muted { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: var(--text-body); }
+      .pill-sky { fill: var(--sky-soft); stroke: var(--sky-border); stroke-width: 1; }
+      .pill-em { fill: var(--emerald-soft); stroke: var(--emerald-border); stroke-width: 1; }
+      .pill-txt-sky { font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--sky); letter-spacing: 0.6px; }
+      .pill-txt-em { font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--emerald); letter-spacing: 0.6px; }
+      .flow-line { stroke: var(--track); stroke-width: 1.75; fill: none; }
+      .flow-anim { stroke: var(--sky); stroke-width: 2.25; fill: none; stroke-dasharray: 7 10; animation: dash 1.5s linear infinite; }
+      .flow-sync { stroke: var(--emerald); stroke-width: 2.25; fill: none; stroke-dasharray: 8 8; animation: dash 1.8s linear infinite; }
+      .flow-ci { stroke: var(--amber); stroke-width: 2; fill: none; stroke-dasharray: 6 8; animation: dashRev 2.2s linear infinite; }
+      .dot-sky { fill: var(--sky); animation: pulse 2.2s ease-in-out infinite; }
+      .dot-em { fill: var(--emerald); animation: pulse 2.2s ease-in-out 0.7s infinite; }
+      .dot-muted { fill: var(--text-muted); animation: pulse 2.2s ease-in-out 1.4s infinite; }
+      @keyframes dash { to { stroke-dashoffset: -34; } }
+      @keyframes dashRev { to { stroke-dashoffset: 28; } }
+      @keyframes pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .flow-anim, .flow-sync, .flow-ci, .dot-sky, .dot-em, .dot-muted { animation: none; }
+      }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="959" height="439" rx="16" class="bg-rect"/>
+  <g class="grid-lines">
+    <path d="M0 80 H960 M0 160 H960 M0 240 H960 M0 320 H960 M0 400 H960"/>
+    <path d="M160 0 V440 M320 0 V440 M480 0 V440 M640 0 V440 M800 0 V440"/>
+  </g>
+
+  <text x="32" y="34" class="eyebrow">AGENT-NATIVE INTERFACE</text>
+  <text x="32" y="56" class="title">Run 1,000+ Coding Agents in Front of Your Existing Git Repo</text>
+  <text x="32" y="74" class="subtitle">Scoped slices and lazy FUSE mounts for agents — continuous, zero-lock-in mirroring back to Git</text>
+
+  <!-- LEFT: Agent Swarm -->
+  <g transform="translate(28, 96)">
+    <rect width="232" height="296" rx="12" class="card"/>
+    <rect x="14" y="14" width="96" height="20" rx="6" class="pill-sky"/>
+    <text x="62" y="28" text-anchor="middle" class="pill-txt-sky">AGENT SWARM</text>
+    <text x="14" y="54" class="label">1,000 – 2,000 Agents</text>
+    <text x="14" y="70" class="small">Disjoint edits from same HEAD</text>
+
+    <g transform="translate(14, 86)">
+      <rect width="204" height="54" rx="8" class="inset"/>
+      <circle cx="15" cy="20" r="4" class="dot-sky"/>
+      <text x="26" y="24" class="label-sm">Coding Agents (MCP)</text>
+      <text x="14" y="42" class="mono">gs mcp · zero local clone</text>
+    </g>
+
+    <g transform="translate(14, 148)">
+      <rect width="204" height="54" rx="8" class="inset"/>
+      <circle cx="15" cy="20" r="4" class="dot-em"/>
+      <text x="26" y="24" class="label-sm">Sandboxes (Lazy FUSE)</text>
+      <text x="14" y="42" class="mono-em">gs init --lazy · 0.20s / 3 MiB</text>
+    </g>
+
+    <g transform="translate(14, 210)">
+      <rect width="204" height="54" rx="8" class="inset"/>
+      <circle cx="15" cy="20" r="4" class="dot-muted"/>
+      <text x="26" y="24" class="label-sm">Human Devs &amp; CLI</text>
+      <text x="14" y="42" class="mono-muted">gs create · gs diff · gs submit</text>
+    </g>
+
+    <text x="116" y="283" text-anchor="middle" class="small">Scoped RBAC per slice · API keys</text>
+  </g>
+
+  <!-- Arrows: Agents -> Gitslice -->
+  <path d="M260 202 H328" class="flow-line"/>
+  <path d="M260 202 H328" class="flow-anim"/>
+  <path d="M260 264 C294 264, 294 246, 328 246" class="flow-line"/>
+  <path d="M260 264 C294 264, 294 246, 328 246" class="flow-anim"/>
+  <path d="M260 326 C294 326, 294 290, 328 290" class="flow-line"/>
+  <path d="M260 326 C294 326, 294 290, 328 290" class="flow-anim"/>
+  <text x="294" y="189" text-anchor="middle" class="mono" style="font-size:10px">gRPC/h2c</text>
+
+  <!-- CENTER: Self-Hosted Gitslice HA Cluster -->
+  <g transform="translate(330, 88)">
+    <rect width="330" height="312" rx="14" class="card-accent"/>
+    <rect x="16" y="14" width="164" height="20" rx="6" class="pill-sky"/>
+    <text x="98" y="28" text-anchor="middle" class="pill-txt-sky">YOUR VPC / KUBERNETES</text>
+    <text x="16" y="54" class="label">Self-Hosted Gitslice HA Cluster</text>
+    <text x="16" y="70" class="small">Docker Compose or Helm · OIDC + Postgres + S3</text>
+
+    <g transform="translate(16, 84)">
+      <rect width="144" height="62" rx="8" class="inset"/>
+      <circle cx="14" cy="18" r="3.8" class="dot-em"/>
+      <text x="24" y="22" class="label-sm">gitslice-server #1</text>
+      <text x="12" y="39" class="small">Stateless gRPC + HTTP</text>
+      <text x="12" y="53" class="mono" style="font-size:10px">2 vCPU · 2 GiB cap</text>
+    </g>
+    <g transform="translate(170, 84)">
+      <rect width="144" height="62" rx="8" class="inset"/>
+      <circle cx="14" cy="18" r="3.8" class="dot-em"/>
+      <text x="24" y="22" class="label-sm">gitslice-server #2</text>
+      <text x="12" y="39" class="small">Automatic HA failover</text>
+      <text x="12" y="53" class="mono-em" style="font-size:10px">99.6% SIGKILL survival</text>
+    </g>
+
+    <g transform="translate(16, 156)">
+      <rect width="298" height="44" rx="8" class="banner"/>
+      <text x="149" y="18" text-anchor="middle" class="mono">Atomic Path-Level Concurrency</text>
+      <text x="149" y="34" text-anchor="middle" class="mono-em">297.9 commits/s e2e · 833.5/s burst admit</text>
+    </g>
+
+    <g transform="translate(16, 212)">
+      <rect width="94" height="84" rx="8" class="inset"/>
+      <text x="47" y="22" text-anchor="middle" class="label-sm">Any OIDC</text>
+      <text x="47" y="38" text-anchor="middle" class="small">Okta · Entra</text>
+      <text x="47" y="52" text-anchor="middle" class="small">Keycloak · Dex</text>
+      <text x="47" y="71" text-anchor="middle" class="mono-em" style="font-size:10px">19ms logout</text>
+    </g>
+
+    <g transform="translate(118, 212)">
+      <rect width="94" height="84" rx="8" class="inset"/>
+      <text x="47" y="22" text-anchor="middle" class="label-sm">Postgres 16</text>
+      <text x="47" y="38" text-anchor="middle" class="small">RDS · Cloud SQL</text>
+      <text x="47" y="52" text-anchor="middle" class="small">Self-managed</text>
+      <text x="47" y="71" text-anchor="middle" class="mono" style="font-size:10px">1.09 GiB DB</text>
+    </g>
+
+    <g transform="translate(220, 212)">
+      <rect width="94" height="84" rx="8" class="inset"/>
+      <text x="47" y="22" text-anchor="middle" class="label-sm">S3 / GCS</text>
+      <text x="47" y="38" text-anchor="middle" class="small">AWS · GCS</text>
+      <text x="47" y="52" text-anchor="middle" class="small">MinIO · Ceph</text>
+      <text x="47" y="71" text-anchor="middle" class="mono" style="font-size:10px">100+ GiB blobs</text>
+    </g>
+  </g>
+
+  <!-- Arrows: Gitslice <-> Existing Git Repo -->
+  <path d="M660 214 H726" class="flow-line"/>
+  <path d="M660 214 H726" class="flow-sync"/>
+  <text x="693" y="203" text-anchor="middle" class="mono-em" style="font-size:10px">git mirror</text>
+
+  <path d="M660 280 H726" class="flow-line"/>
+  <path d="M660 280 H726" class="flow-ci"/>
+  <text x="693" y="269" text-anchor="middle" class="mono-am">CI status</text>
+
+  <!-- RIGHT: Existing Git Repo -->
+  <g transform="translate(728, 96)">
+    <rect width="204" height="296" rx="12" class="card"/>
+    <rect x="14" y="14" width="128" height="20" rx="6" class="pill-em"/>
+    <text x="78" y="28" text-anchor="middle" class="pill-txt-em">EXISTING GIT REPO</text>
+    <text x="14" y="54" class="label">GitHub / GitLab / Git</text>
+    <text x="14" y="70" class="small">Zero lock-in, keep workflows</text>
+
+    <g transform="translate(14, 90)">
+      <rect width="176" height="62" rx="8" class="inset"/>
+      <text x="12" y="21" class="label-sm">Continuous Sync</text>
+      <text x="12" y="38" class="mono-em" style="font-size:10px">main &lt;-- landed commits</text>
+      <text x="12" y="52" class="mono-em" style="font-size:10px">gitslice/cs-* &lt;-- drafts</text>
+    </g>
+
+    <g transform="translate(14, 164)">
+      <rect width="176" height="58" rx="8" class="inset"/>
+      <text x="12" y="21" class="label-sm">GitHub Actions / CI</text>
+      <text x="12" y="37" class="small">Existing checks gate</text>
+      <text x="12" y="51" class="mono-am">gs submit</text>
+    </g>
+
+    <g transform="translate(14, 234)">
+      <rect width="176" height="46" rx="8" class="inset"/>
+      <text x="88" y="20" text-anchor="middle" class="mono" style="font-size:10.5px">gs migrate github</text>
+      <text x="88" y="36" text-anchor="middle" class="small">Reversible anytime</text>
+    </g>
+  </g>
+
+  <text x="480" y="424" text-anchor="middle" class="small">Measured on GCP (3-VM VPC + GCS S3-interop) &amp; PostgreSQL 16 · 100% self-hosted</text>
+</svg>

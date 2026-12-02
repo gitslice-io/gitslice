@@ -13,6 +13,14 @@ export interface BlogPost extends BlogPostMeta {
 
 export const blogPostIndex: BlogPostMeta[] = [
   {
+    slug: "self-hosting-agent-scale",
+    title: "Self-hosting Gitslice: give 2,000 coding agents an instant interface to your existing Git repo",
+    dek: "Run Gitslice in your own VPC or Kubernetes cluster with any OIDC provider, any S3-compatible store, and PostgreSQL — mounting a 100 GiB monorepo in 203 ms, landing 1,000–2,000 concurrent agents at up to 297.9 commits/s, and continuously mirroring every change back to Git.",
+    date: "2026-12-01",
+    readingMinutes: 5,
+    tags: ["self-hosting", "agents", "benchmarks"]
+  },
+  {
     slug: "github-actions-ci-gating",
     title: "Keep your GitHub Actions, try Gitslice with zero risk",
     dek: "Draft changeset mirroring pushes every open patchset to a temporary branch on GitHub, runs your existing GitHub Actions workflows, and gates gs submit on the result — so teams can adopt Gitslice in minutes without rewriting CI or leaving GitHub behind.",
@@ -87,6 +95,7 @@ export const blogPostIndex: BlogPostMeta[] = [
 ];
 
 const postMarkdownLoaders: Record<string, () => Promise<{ markdown: string }>> = {
+  "self-hosting-agent-scale": () => import("./content/self-hosting-agent-scale"),
   "github-actions-ci-gating": () => import("./content/github-actions-ci-gating"),
   "stacked-changesets": () => import("./content/stacked-changesets"),
   "folder-automations": () => import("./content/folder-automations"),
