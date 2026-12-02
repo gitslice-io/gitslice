@@ -44,7 +44,41 @@ jobs:
         run: go vet ./...
 
       - name: Run unit tests
-        run: go test ./...
+        run: |
+          set -o pipefail
+          go test -json ./... | tee /tmp/go-unit.json | python3 -c '
+          import json, sys
+          passed = failed = skipped = 0
+          pkgs = set()
+          for line in sys.stdin:
+              line = line.strip()
+              if not line.startswith("{"):
+                  print(line)
+                  continue
+              ev = json.loads(line)
+              act = ev.get("Action")
+              test = ev.get("Test")
+              if ev.get("Package"):
+                  pkgs.add(ev["Package"])
+              if test:
+                  if act == "pass":
+                      passed += 1
+                  elif act == "fail":
+                      failed += 1
+                      pkg = ev.get("Package", "")
+                      print(f"FAIL: {pkg}.{test}")
+                  elif act == "skip":
+                      skipped += 1
+              elif act == "fail" and ev.get("Package"):
+                  pkg = ev["Package"]
+                  print(f"FAIL package: {pkg}")
+          total = passed + failed
+          rate = (100.0 * passed / total) if total else 100.0
+          summary = f"### Go Unit Tests\n\n| Packages | Passed | Failed | Skipped | Pass Rate |\n| ---: | ---: | ---: | ---: | ---: |\n| {len(pkgs)} | {passed} | {failed} | {skipped} | **{rate:.1f}%** |\n"
+          print(f"Go unit tests: {passed}/{total} passed ({rate:.1f}%), {skipped} skipped across {len(pkgs)} packages")
+          with open(sys.argv[1], "a") as f:
+              f.write(summary)
+          ' "$GITHUB_STEP_SUMMARY"
 
       - name: Build commands
         run: go build ./cmd/...
@@ -78,7 +112,22 @@ jobs:
         run: npm run build
 
       - name: Run unit and render-smoke tests
-        run: npm test
+        run: |
+          set -o pipefail
+          npx vitest run --reporter=default --reporter=json --outputFile=/tmp/vitest.json
+          python3 -c '
+          import json, sys
+          data = json.load(open("/tmp/vitest.json"))
+          passed = data.get("numPassedTests", 0)
+          failed = data.get("numFailedTests", 0)
+          skipped = data.get("numPendingTests", 0)
+          suites = data.get("numTotalTestSuites", 0)
+          total = passed + failed
+          rate = (100.0 * passed / total) if total else 100.0
+          summary = f"### Web Tests (Vitest)\n\n| Suites | Passed | Failed | Skipped | Pass Rate |\n| ---: | ---: | ---: | ---: | ---: |\n| {suites} | {passed} | {failed} | {skipped} | **{rate:.1f}%** |\n"
+          with open(sys.argv[1], "a") as f:
+              f.write(summary)
+          ' "$GITHUB_STEP_SUMMARY"
 
   workers:
     name: Cloudflare Workers check and tests (${{ matrix.worker }})
@@ -144,11 +193,39 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run PostgreSQL storage tests
-        run: go test -count=1 ./internal/postgres -v
-
-      - name: Run CLI and RPC e2e tests
-        run: go test -count=1 ./tests/cli ./tests/rpc -v
+      - name: Run PostgreSQL, CLI, and RPC e2e tests
+        run: |
+          set -o pipefail
+          go test -count=1 -json ./internal/postgres ./tests/cli ./tests/rpc | python3 -c '
+          import json, sys
+          passed = failed = skipped = 0
+          for line in sys.stdin:
+              line = line.strip()
+              if not line.startswith("{"):
+                  print(line)
+                  continue
+              ev = json.loads(line)
+              act = ev.get("Action")
+              test = ev.get("Test")
+              if test:
+                  if act == "pass":
+                      passed += 1
+                  elif act == "fail":
+                      failed += 1
+                      pkg = ev.get("Package", "")
+                      print(f"FAIL: {pkg}.{test}")
+                  elif act == "skip":
+                      skipped += 1
+              elif act == "fail" and ev.get("Package"):
+                  pkg = ev["Package"]
+                  print(f"FAIL package: {pkg}")
+          total = passed + failed
+          rate = (100.0 * passed / total) if total else 100.0
+          summary = f"### PostgreSQL, CLI & RPC E2E Tests\n\n| Passed | Failed | Skipped | Pass Rate |\n| ---: | ---: | ---: | ---: |\n| {passed} | {failed} | {skipped} | **{rate:.1f}%** |\n"
+          print(f"E2E tests: {passed}/{total} passed ({rate:.1f}%), {skipped} skipped")
+          with open(sys.argv[1], "a") as f:
+              f.write(summary)
+          ' "$GITHUB_STEP_SUMMARY"
 
   load:
     name: Load tests
