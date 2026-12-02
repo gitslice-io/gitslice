@@ -19,7 +19,7 @@ substitutions:
   # replaced it) and every older one is published.
   _SINCE: v0.4.30
   _GIT_URL: https://gitslice.io/git/gitslice/gitslice.git
-  _MODULE_DIR: gitslice/gitslice
+  _MODULE_DIR: gitslice
   _BUCKET: gitslice-production
   _R2_ENDPOINT: https://02fa014ee5c259f9cb1e01cf224ae197.r2.cloudflarestorage.com
 

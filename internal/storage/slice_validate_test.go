@@ -28,7 +28,7 @@ func TestValidateSliceDefinition(t *testing.T) {
 	}{
 		{"bad visibility", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic/tools"}, Visibility: "account"}},
 		{"other account path", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/other/tools"}}},
-		{"non-home account root", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic"}}},
+		{"other account root", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/other"}}},
 		{"comma in path", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic/tools,/nic/docs"}}},
 		{"negative approvals", &corev1.SliceRef{Account: "nic", Slice: "tools"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic/tools"}, RequiredApprovals: -1}},
 	}
@@ -41,6 +41,10 @@ func TestValidateSliceDefinition(t *testing.T) {
 	homeDef, err := ValidateSliceDefinition(&corev1.SliceRef{Account: "nic", Slice: "home"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic"}})
 	if err != nil || len(homeDef.IncludedPaths) != 1 || homeDef.IncludedPaths[0] != "/nic" {
 		t.Fatalf("home slice root failed: %+v, err=%v", homeDef, err)
+	}
+	namedRootDef, err := ValidateSliceDefinition(&corev1.SliceRef{Account: "nic", Slice: "nic"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic"}})
+	if err != nil || len(namedRootDef.IncludedPaths) != 1 || namedRootDef.IncludedPaths[0] != "/nic" {
+		t.Fatalf("named slice account root failed: %+v, err=%v", namedRootDef, err)
 	}
 }
 

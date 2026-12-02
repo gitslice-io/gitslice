@@ -55,4 +55,4 @@ jobs:
       - name: Import new commits
         run: |
           "$RUNNER_TEMP/gs" import "${{ github.repository }}" --deep \
-            --mount /gitslice/gitslice --slice gitslice/gitslice --non-interactive
+            --mount /gitslice --slice gitslice/gitslice --non-interactive

@@ -6,7 +6,7 @@
 # via ops/runbook.js -> ops/automation/cloudbuild.yaml.
 substitutions:
   _GIT_URL: https://gitslice.io/git/gitslice/gitslice.git
-  _MODULE_DIR: gitslice/gitslice
+  _MODULE_DIR: gitslice
   _CF_ACCOUNT_ID: "02fa014ee5c259f9cb1e01cf224ae197"
   _AR_HOST: us-west1-docker.pkg.dev
   _AR_REPO: gitslice

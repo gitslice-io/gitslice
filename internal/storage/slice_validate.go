@@ -133,7 +133,7 @@ func canonicalSliceIncludedPath(ref *corev1.SliceRef, value string) (string, err
 	cleaned, err := paths.Canonical(value)
 	if err != nil {
 		accountRoot, rootErr := canonicalAccountRootPath(value)
-		if rootErr != nil || ref.Slice != "home" {
+		if rootErr != nil {
 			return "", fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
 		cleaned = accountRoot
@@ -141,9 +141,6 @@ func canonicalSliceIncludedPath(ref *corev1.SliceRef, value string) (string, err
 	segments := strings.Split(strings.Trim(cleaned, "/"), "/")
 	if len(segments) == 0 || segments[0] != ref.Account {
 		return "", fmt.Errorf("%w: included path %s must be under /%s", ErrInvalid, cleaned, ref.Account)
-	}
-	if len(segments) == 1 && ref.Slice != "home" {
-		return "", fmt.Errorf("%w: only home slices may include account root %s", ErrInvalid, cleaned)
 	}
 	return cleaned, nil
 }

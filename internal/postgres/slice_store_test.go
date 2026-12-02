@@ -32,8 +32,15 @@ func TestSliceDefinitionValidation(t *testing.T) {
 	if _, err := storage.ValidateSliceDefinition(ref, &corev1.SliceDefinition{IncludedPaths: []string{"/other/tools"}, Visibility: "private"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("outside account err = %v, want ErrInvalid", err)
 	}
-	if _, err := storage.ValidateSliceDefinition(ref, &corev1.SliceDefinition{IncludedPaths: []string{"/nic"}, Visibility: "private"}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("custom account-root err = %v, want ErrInvalid", err)
+	if _, err := storage.ValidateSliceDefinition(ref, &corev1.SliceDefinition{IncludedPaths: []string{"/other"}, Visibility: "private"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("other account-root err = %v, want ErrInvalid", err)
+	}
+	rootDef, err := storage.ValidateSliceDefinition(ref, &corev1.SliceDefinition{IncludedPaths: []string{"/nic"}, Visibility: "private"})
+	if err != nil {
+		t.Fatalf("own account-root err = %v, want nil", err)
+	}
+	if len(rootDef.IncludedPaths) != 1 || rootDef.IncludedPaths[0] != "/nic" {
+		t.Fatalf("own account-root included = %#v, want [/nic]", rootDef.IncludedPaths)
 	}
 	if _, err := storage.ValidateSliceDefinition(ref, &corev1.SliceDefinition{IncludedPaths: []string{"/nic/tools,/nic/docs"}, Visibility: "private"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("comma-separated include err = %v, want ErrInvalid", err)

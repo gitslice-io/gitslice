@@ -95,8 +95,8 @@ steps:
         server_build() {
           git clone -q --depth 1 -- https://gitslice.io/git/gitslice/gitslice.git /workspace/server
           tag="$$(git -C /workspace/server rev-parse --short=12 HEAD)"
-          id="$$(gcloud builds submit /workspace/server/gitslice/gitslice --async --region=global --project "$$PROJECT" \
-            --config /workspace/server/gitslice/gitslice/cloudbuild.yaml --substitutions="$$PROD_SUBS,_TAG=$$tag" --format='value(id)')"
+          id="$$(gcloud builds submit /workspace/server/gitslice --async --region=global --project "$$PROJECT" \
+            --config /workspace/server/gitslice/cloudbuild.yaml --substitutions="$$PROD_SUBS,_TAG=$$tag" --format='value(id)')"
           say "deploy build $$id of main at $$tag: https://console.cloud.google.com/cloud-build/builds/$$id?project=$$PROJECT"
           while :; do
             status="$$(gcloud builds describe "$$id" --region=global --project "$$PROJECT" --format='value(status)')"
@@ -112,7 +112,7 @@ steps:
         release_build() {
           git clone -q --depth 1 -- https://gitslice.io/git/gitslice/gitslice.git /workspace/src
           id="$$(gcloud builds submit --no-source --async --region=global --project "$$PROJECT" \
-            --config /workspace/src/gitslice/gitslice/ops/release/cloudbuild.yaml "$$@" --format='value(id)')"
+            --config /workspace/src/gitslice/ops/release/cloudbuild.yaml "$$@" --format='value(id)')"
           say "release build $$id: https://console.cloud.google.com/cloud-build/builds/$$id?project=$$PROJECT"
           while :; do
             status="$$(gcloud builds describe "$$id" --region=global --project "$$PROJECT" --format='value(status)')"
@@ -134,7 +134,7 @@ steps:
           git clone -q --depth 1 -- https://gitslice.io/git/gitslice/gitslice.git /workspace/dispatcher
           tag="$$(git -C /workspace/dispatcher rev-parse --short=12 HEAD)"
           id="$$(gcloud builds submit --no-source --async --region=global --project "$$PROJECT" \
-            --config /workspace/dispatcher/gitslice/gitslice/ops/automation/dispatcher-images-cloudbuild.yaml --format='value(id)')"
+            --config /workspace/dispatcher/gitslice/ops/automation/dispatcher-images-cloudbuild.yaml --format='value(id)')"
           say "dispatcher-images build $$id of main at $$tag: https://console.cloud.google.com/cloud-build/builds/$$id?project=$$PROJECT"
           while :; do
             status="$$(gcloud builds describe "$$id" --region=global --project "$$PROJECT" --format='value(status)')"
@@ -153,7 +153,7 @@ steps:
             while IFS= read -r l; do say "$$l"; done
         }
         case "$$OP" in
-          gitslice/deploy-server)
+          deploy-server|gitslice/deploy-server)
             server_build
             # A rollback pins traffic to one revision; a deploy sends it back
             # to the newest.
@@ -162,7 +162,7 @@ steps:
             say "deployed $$(gcloud run services describe "$$SERVICE" --region "$$REGION" --project "$$PROJECT" \
               --format='value(status.latestReadyRevisionName)'); /readyz answers"
             ;;
-          gitslice/rollback-server)
+          rollback-server|gitslice/rollback-server)
             if [[ ! "$$REVISION" =~ ^gitslice-prod-[0-9]{5}-[a-z0-9]{3}$ ]]; then
               say "revision must look like gitslice-prod-00147-xpj, got '$$REVISION'" >&2; exit 1
             fi
@@ -172,7 +172,7 @@ steps:
             ready
             say "all traffic on $$REVISION; /readyz answers. The next deploy-server moves it to the newest revision."
             ;;
-          gitslice/release)
+          release|gitslice/release)
             # tag.created: builds and publishes that tag (not again when it
             # is published already).
             if [[ ! "$$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$ ]]; then
@@ -183,11 +183,11 @@ steps:
             curl -fsS -o /dev/null "https://gitslice.io/releases/download/$$TAG/checksums.txt"
             say "https://gitslice.io/releases/download/$$TAG/ serves $$TAG"
             ;;
-          gitslice/publish-releases)
+          publish-releases|gitslice/publish-releases)
             # The daily reconcile, now: builds every vX.Y.Z tag not yet in R2.
             release_build
             ;;
-          gitslice/deploy-dispatcher-images)
+          deploy-dispatcher-images|gitslice/deploy-dispatcher-images)
             dispatcher_images_build
             ;;
           daily-deploy)
@@ -196,7 +196,7 @@ steps:
             # and leaves the traffic where it is, so a rollback stays.
             server_build
             ;;
-          gitslice/ops-selftest)
+          ops-selftest|gitslice/ops-selftest)
             say "ok"
             ;;
           *)
