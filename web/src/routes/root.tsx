@@ -133,7 +133,10 @@ export const rootRoute = createRootRouteWithContext<RouterContext>()({
       links: [
         { rel: "stylesheet", href: appCss },
         ...clerkPreload,
-        { rel: "icon", type: "image/png", sizes: "64x64", href: "/favicon.png" },
+        { rel: "icon", href: "/favicon.ico", sizes: "48x48" },
+        { rel: "icon", type: "image/png", sizes: "48x48", href: "/favicon-48.png" },
+        { rel: "icon", type: "image/png", sizes: "96x96", href: "/favicon-96.png" },
+        { rel: "icon", type: "image/png", sizes: "192x192", href: "/icon-192.png" },
         { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon.png" },
         { rel: "manifest", href: "/site.webmanifest" },
         // Plain-text guide for agents: install gs and sign up without a browser.

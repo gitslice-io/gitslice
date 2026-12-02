@@ -5,7 +5,13 @@
   Cache-Control: public, max-age=604800
 /blog/og/*
   Cache-Control: public, max-age=604800
+/favicon.ico
+  Cache-Control: public, max-age=604800
 /favicon.png
+  Cache-Control: public, max-age=604800
+/favicon-48.png
+  Cache-Control: public, max-age=604800
+/favicon-96.png
   Cache-Control: public, max-age=604800
 /apple-touch-icon.png
   Cache-Control: public, max-age=604800
