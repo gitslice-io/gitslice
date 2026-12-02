@@ -1,7 +1,7 @@
 {
   "name": "Gitslice",
   "short_name": "Gitslice",
-  "description": "A Git-compatible source graph built around native slices and changesets.",
+  "description": "Git-compatible version control for teams and coding agents. Instant lazy workspaces, path-scoped slices, conflict-free parallel landing, and GitHub mirroring.",
   "icons": [
     {
       "src": "/icon-192.png",

@@ -49,8 +49,93 @@ const BLOG_LIST_KEYWORDS = [
   "version control benchmarks"
 ];
 
+export const SITE_TITLE = "Gitslice — Version Control for Teams & Coding Agents";
+
 export const SITE_DESCRIPTION =
-  "Gitslice: slices of one repository, for people and agents.";
+  "Git-compatible version control for teams and coding agents. Instant lazy workspaces, path-scoped slices, conflict-free parallel landing, and GitHub mirroring.";
+
+const HOME_KEYWORDS = [
+  "Gitslice",
+  "Git-compatible version control",
+  "coding agents",
+  "AI agent source control",
+  "lazy workspaces",
+  "path-scoped slices",
+  "parallel landing",
+  "stacked changesets",
+  "GitHub mirroring",
+  "monorepo"
+];
+
+export function homeHead(origin = SITE_ORIGIN): {
+  meta: HeadMeta[];
+  links: Array<{ rel: string; href: string }>;
+  scripts: HeadScript[];
+} {
+  const base = origin.replace(/\/+$/, "");
+  const url = `${base}/`;
+  const image = `${base}/og/default.png`;
+  const imageAlt = "Gitslice — Git-compatible version control for teams and coding agents";
+
+  const structuredData = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        name: "Gitslice",
+        url,
+        description: SITE_DESCRIPTION
+      },
+      {
+        "@type": "SoftwareApplication",
+        name: "Gitslice",
+        url,
+        applicationCategory: "DeveloperApplication",
+        operatingSystem: "Linux, macOS, Windows",
+        license: "https://www.apache.org/licenses/LICENSE-2.0",
+        description: SITE_DESCRIPTION,
+        sameAs: ["https://github.com/gitslice-io/gitslice"],
+        publisher: {
+          "@type": "Organization",
+          name: "Gitslice",
+          url: base,
+          logo: {
+            "@type": "ImageObject",
+            url: `${base}/brand/gitslice-mark.png`
+          }
+        }
+      }
+    ]
+  };
+
+  return {
+    meta: [
+      { title: SITE_TITLE },
+      { name: "description", content: SITE_DESCRIPTION },
+      { name: "keywords", content: HOME_KEYWORDS.join(", ") },
+      { name: "robots", content: "index, follow, max-image-preview:large, max-snippet:-1" },
+      { property: "og:type", content: "website" },
+      { property: "og:site_name", content: "Gitslice" },
+      { property: "og:locale", content: "en_US" },
+      { property: "og:title", content: SITE_TITLE },
+      { property: "og:description", content: SITE_DESCRIPTION },
+      { property: "og:url", content: url },
+      { property: "og:image", content: image },
+      { property: "og:image:secure_url", content: image },
+      { property: "og:image:type", content: "image/png" },
+      { property: "og:image:width", content: "1200" },
+      { property: "og:image:height", content: "630" },
+      { property: "og:image:alt", content: imageAlt },
+      { name: "twitter:card", content: "summary_large_image" },
+      { name: "twitter:title", content: SITE_TITLE },
+      { name: "twitter:description", content: SITE_DESCRIPTION },
+      { name: "twitter:image", content: image },
+      { name: "twitter:image:alt", content: imageAlt }
+    ],
+    links: [{ rel: "canonical", href: url }],
+    scripts: [jsonLdScript(structuredData)]
+  };
+}
 
 export function sliceHead(social: SliceSocial): {
   meta: HeadMeta[];

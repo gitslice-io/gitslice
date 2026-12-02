@@ -127,12 +127,12 @@ export function LandingPage() {
             </h1>
 
             <p className="mt-6 max-w-xl text-pretty text-base leading-7 text-slate-600 dark:text-zinc-400 sm:text-lg sm:leading-8">
-              Gitslice is Git-compatible source infrastructure where every agent gets a focused
-              workspace for the task,{" "}
+              Git-compatible version control for teams and coding agents — with instant lazy
+              workspaces, path-scoped slices,{" "}
               <strong className="font-medium text-zinc-900 dark:text-zinc-100">
-                lands changes without stepping on each other
+                conflict-free parallel landing
               </strong>
-              , and the server — not the agent — enforces checks and approvals.
+              , server-enforced CI, and live GitHub mirroring.
             </p>
 
             <div className="mt-8 grid grid-cols-2 gap-3 sm:flex sm:flex-wrap">

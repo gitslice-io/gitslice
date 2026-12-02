@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-router";
 import { dehydrate, type DehydratedState } from "@tanstack/react-query";
 
-import { blogListHead, blogPostHead, changesetHead, readerHead, sliceHead } from "../lib/socialMeta";
+import { blogListHead, blogPostHead, changesetHead, homeHead, readerHead, sliceHead } from "../lib/socialMeta";
 import { blogPostIndex, getPostMeta } from "./blog/postIndex";
 import { accountProfileQuery } from "../queries/accounts";
 import { authStatusQuery } from "../queries/auth";
@@ -96,6 +96,7 @@ const readSlicePathRoute = createRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
+  head: () => homeHead(),
   loader: async ({ context }) => {
     if (!import.meta.env.SSR) return;
     try {

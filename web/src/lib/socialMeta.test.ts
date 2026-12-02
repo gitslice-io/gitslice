@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import { blogPostIndex } from "../routes/blog/postIndex";
-import { blogListHead, blogPostHead, changesetHead, changesetPageTitle, shortHash, sliceHead } from "./socialMeta";
+import {
+  SITE_DESCRIPTION,
+  SITE_TITLE,
+  blogListHead,
+  blogPostHead,
+  changesetHead,
+  changesetPageTitle,
+  homeHead,
+  shortHash,
+  sliceHead
+} from "./socialMeta";
 
 const base = {
   account: "sunny",
@@ -22,6 +32,31 @@ function title(head: { meta: ReturnType<typeof sliceHead>["meta"] }) {
   const found = head.meta.find((meta) => "title" in meta);
   return found && "title" in found ? found.title : undefined;
 }
+
+describe("homeHead", () => {
+  it("emits descriptive homepage title, snippet-sized description, OG card, canonical link, and JSON-LD", () => {
+    const head = homeHead();
+    expect(title(head)).toBe(SITE_TITLE);
+    expect(SITE_TITLE.length).toBeLessThanOrEqual(60);
+    expect(tag(head, "description")).toBe(SITE_DESCRIPTION);
+    expect(SITE_DESCRIPTION.length).toBeGreaterThanOrEqual(120);
+    expect(SITE_DESCRIPTION.length).toBeLessThanOrEqual(160);
+    expect(tag(head, "og:title")).toBe(SITE_TITLE);
+    expect(tag(head, "og:description")).toBe(SITE_DESCRIPTION);
+    expect(tag(head, "og:url")).toBe("https://gitslice.io/");
+    expect(tag(head, "og:image")).toBe("https://gitslice.io/og/default.png");
+    expect(tag(head, "twitter:card")).toBe("summary_large_image");
+    expect(tag(head, "twitter:image")).toBe("https://gitslice.io/og/default.png");
+    expect(head.links).toEqual([{ rel: "canonical", href: "https://gitslice.io/" }]);
+
+    expect(head.scripts).toHaveLength(1);
+    expect(head.scripts[0].type).toBe("application/ld+json");
+    const parsed = JSON.parse(head.scripts[0].children);
+    expect(parsed["@graph"][0]["@type"]).toBe("WebSite");
+    expect(parsed["@graph"][1]["@type"]).toBe("SoftwareApplication");
+    expect(parsed["@graph"][1].description).toBe(SITE_DESCRIPTION);
+  });
+});
 
 describe("sliceHead", () => {
   it("describes the slice like a GitHub repository page", () => {
