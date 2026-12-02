@@ -266,12 +266,12 @@ func linkMatchingIntentsForStore(ctx context.Context, store storage.PathIntentSt
 	if store == nil || sliceID == "" || authorSubjectID == "" || changesetID == "" {
 		return
 	}
-	active, err := store.ListPathIntents(ctx, sliceID, time.Now().UTC())
-	if err != nil || len(active) == 0 {
-		return
-	}
 	mentioned := intents.ExtractMentionedIntentIDs(title, description)
 	if len(mentioned) == 0 && len(changedPaths) == 0 {
+		return
+	}
+	active, err := store.ListPathIntents(ctx, sliceID, time.Now().UTC())
+	if err != nil || len(active) == 0 {
 		return
 	}
 	var matchIDs []string

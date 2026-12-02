@@ -49,10 +49,14 @@ func (b *bufferingObjectStore) Put(_ context.Context, key string, r io.Reader) e
 	if err != nil {
 		return err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.writes[key] = data
+	b.putBytes(key, data)
 	return nil
+}
+
+func (b *bufferingObjectStore) putBytes(key string, data []byte) {
+	b.mu.Lock()
+	b.writes[key] = data
+	b.mu.Unlock()
 }
 
 func (b *bufferingObjectStore) recordTreeWrite(treeID string) {

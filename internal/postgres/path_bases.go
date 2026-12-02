@@ -232,8 +232,14 @@ func getPathHeadsTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string
 	return getPathHeadsLockedTx(ctx, tx, paths, "for update")
 }
 
+// getPathHeadsSharedTx locks shared ancestor-directory rows with FOR KEY SHARE
+// rather than FOR SHARE. Every operation that deletes, replaces, or rolls back
+// a path's existence/kind acquires FOR UPDATE (which conflicts with FOR KEY
+// SHARE), whereas PublishPending's directory entry_fingerprint refresh only
+// updates non-key columns (FOR NO KEY UPDATE), which is compatible with FOR
+// KEY SHARE and therefore never starves behind concurrent SubmitChangeset waves.
 func getPathHeadsSharedTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string]PathHead, error) {
-	return getPathHeadsLockedTx(ctx, tx, paths, "for share")
+	return getPathHeadsLockedTx(ctx, tx, paths, "for key share")
 }
 
 func getPathHeadsLockedTx(ctx context.Context, tx *sql.Tx, paths []string, lockClause string) (map[string]PathHead, error) {

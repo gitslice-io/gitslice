@@ -204,6 +204,20 @@ func markPendingFailedTx(ctx context.Context, tx *sql.Tx, rows []failedPendingUp
 
 func reconcileFailedPathHeadsTx(ctx context.Context, tx *sql.Tx, rows []failedPathHeadReconcile) error {
 	for _, row := range rows {
+		// Take FOR UPDATE before rolling back existence/kind so concurrent
+		// SubmitChangeset ancestor checks (FOR KEY SHARE) serialize cleanly.
+		var lockedPath string
+		if err := tx.QueryRowContext(ctx, `
+			select path
+			from path_heads
+			where path = $1 and accepted_changeset_id = $2
+			for update
+		`, row.Head.Path, row.ChangesetID).Scan(&lockedPath); err != nil {
+			if err == sql.ErrNoRows {
+				continue
+			}
+			return err
+		}
 		var blobID, contentHash, mode, size any
 		if row.Head.Exists {
 			if row.Head.BlobID != "" {

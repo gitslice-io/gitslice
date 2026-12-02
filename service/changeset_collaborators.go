@@ -175,12 +175,17 @@ func requireTargetProposeAccess(ctx context.Context, auth storage.AuthStore, tar
 //     their own role and cs.Author's role, cs.Collaborators within their own
 //     slice role, or a slice/account admin (ActionActOnAnyChangeset).
 func (s *ChangesetService) authorizeChangesetForAction(ctx context.Context, subjectID string, cs *corev1.Changeset, action authz.Action) (*corev1.Changeset, error) {
+	cs, _, err := s.authorizeChangesetWithSliceForAction(ctx, subjectID, cs, action)
+	return cs, err
+}
+
+func (s *ChangesetService) authorizeChangesetWithSliceForAction(ctx context.Context, subjectID string, cs *corev1.Changeset, action authz.Action) (*corev1.Changeset, *corev1.Slice, error) {
 	if cs.AuthoringSlice == nil {
-		return nil, status.Error(codes.FailedPrecondition, "changeset has no authoring slice")
+		return nil, nil, status.Error(codes.FailedPrecondition, "changeset has no authoring slice")
 	}
 	slice, err := resolveAuthoringSlice(ctx, s.Slices, cs.AuthoringSlice, action)
 	if err != nil {
-		return nil, grpcError(err)
+		return nil, nil, grpcError(err)
 	}
 
 	subjectID = strings.TrimSpace(subjectID)
@@ -190,51 +195,51 @@ func (s *ChangesetService) authorizeChangesetForAction(ctx context.Context, subj
 		err := authorize(ctx, s.Auth, subjectID, slice, action)
 		if err != nil && status.Code(err) == codes.PermissionDenied && subjectID != "" {
 			if isCtrl, ctrlErr := isControllerOfSubject(ctx, s.Auth, subjectID, authorID); ctrlErr != nil {
-				return nil, grpcError(ctrlErr)
+				return nil, nil, grpcError(ctrlErr)
 			} else if isCtrl {
 				err = authorizeWithDelegation(ctx, s.Auth, subjectID, authorID, slice, action)
 			}
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		storage.PopulateChangesetHandles(cs)
-		return cs, nil
+		return cs, slice, nil
 	}
 
 	if subjectID == "" {
-		return nil, grpcError(storage.ErrUnauthenticated)
+		return nil, nil, grpcError(storage.ErrUnauthenticated)
 	}
 
 	// 1. Direct author.
 	if subjectID == authorID {
 		if err := authorize(ctx, s.Auth, subjectID, slice, action); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		storage.PopulateChangesetHandles(cs)
-		return cs, nil
+		return cs, slice, nil
 	}
 
 	// 2. Controller of cs.Author (acts with the higher of controller's role and cs.Author's role).
 	isCtrl, err := isControllerOfSubject(ctx, s.Auth, subjectID, authorID)
 	if err != nil {
-		return nil, grpcError(err)
+		return nil, nil, grpcError(err)
 	}
 	if isCtrl {
 		if err := authorizeWithDelegation(ctx, s.Auth, subjectID, authorID, slice, action); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		storage.PopulateChangesetHandles(cs)
-		return cs, nil
+		return cs, slice, nil
 	}
 
 	// 3. Explicit collaborator (acts within their own slice role).
 	if hasCollaboratorSubject(cs, subjectID) {
 		if err := authorize(ctx, s.Auth, subjectID, slice, action); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		storage.PopulateChangesetHandles(cs)
-		return cs, nil
+		return cs, slice, nil
 	}
 
 	// 4. Slice or account admin (ActionActOnAnyChangeset). Check admin role
@@ -242,21 +247,26 @@ func (s *ChangesetService) authorizeChangesetForAction(ctx context.Context, subj
 	// archived FailedPrecondition error from authorize rather than PermissionDenied.
 	if authz.New(s.Auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionActOnAnyChangeset) == nil {
 		if err := authorize(ctx, s.Auth, subjectID, slice, action); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		storage.PopulateChangesetHandles(cs)
-		return cs, nil
+		return cs, slice, nil
 	}
 
-	return nil, status.Errorf(codes.PermissionDenied, "only its author, the person an agent author works for, a collaborator or a slice admin may change, submit or abandon changeset %s; ask the author to add you (gs cs collaborators add %s <you>) or hand it over (gs cs handoff %s <you>)", changesetLabel(cs), changesetLabel(cs), changesetLabel(cs))
+	return nil, nil, status.Errorf(codes.PermissionDenied, "only its author, the person an agent author works for, a collaborator or a slice admin may change, submit or abandon changeset %s; ask the author to add you (gs cs collaborators add %s <you>) or hand it over (gs cs handoff %s <you>)", changesetLabel(cs), changesetLabel(cs), changesetLabel(cs))
 }
 
 func (s *ChangesetService) getChangesetForAction(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, error) {
+	cs, _, err := s.getChangesetWithSliceForAction(ctx, subjectID, changesetID, action)
+	return cs, err
+}
+
+func (s *ChangesetService) getChangesetWithSliceForAction(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, *corev1.Slice, error) {
 	cs, err := s.Changesets.Get(ctx, changesetID)
 	if err != nil {
-		return nil, grpcError(err)
+		return nil, nil, grpcError(err)
 	}
-	return s.authorizeChangesetForAction(ctx, subjectID, cs, action)
+	return s.authorizeChangesetWithSliceForAction(ctx, subjectID, cs, action)
 }
 
 func hasCollaboratorSubject(cs *corev1.Changeset, subjectID string) bool {

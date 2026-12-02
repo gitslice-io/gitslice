@@ -168,7 +168,7 @@ func (s *ChangesetStore) releasePendingPublishClaims(ctx context.Context, claim 
 	}
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if _, err := s.db.ExecContext(releaseCtx, `
+	if _, err := s.pubDB().ExecContext(releaseCtx, `
 		update pending_publish
 		set status = 'pending', claim_token = null, updated_at = now()
 		where id = any($1) and status = 'publishing' and claim_token = $2
@@ -178,7 +178,7 @@ func (s *ChangesetStore) releasePendingPublishClaims(ctx context.Context, claim 
 }
 
 func (s *ChangesetStore) reapStalePendingPublishClaims(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.pubDB().ExecContext(ctx, `
 		update pending_publish
 		set status = 'pending', claim_token = null, updated_at = now()
 		where status = 'publishing'
@@ -188,7 +188,7 @@ func (s *ChangesetStore) reapStalePendingPublishClaims(ctx context.Context) erro
 }
 
 func (s *ChangesetStore) claimPendingPublishBatch(ctx context.Context, limit int) (*pendingPublishClaim, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.pubDB().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +370,7 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 		changesetIDs = append(changesetIDs, row.ChangesetID)
 	}
 	changesetsByID := make(map[string]publishChangesetFields, len(claim.Rows))
-	csRows, err := s.db.QueryContext(ctx, `
+	csRows, err := s.pubDB().QueryContext(ctx, `
 		select id, authoring_slice_id, author_subject_id, title, description, status, coalesce(stack_id, ''), updated_at
 		from changesets
 		where id = any($1)
@@ -401,7 +401,7 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 			patchsetIDs = append(patchsetIDs, row.PatchsetID)
 		}
 	}
-	patchsetsByID, err := getPatchsets(ctx, s.db, patchsetIDs)
+	patchsetsByID, err := getPatchsets(ctx, s.pubDB(), patchsetIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +409,7 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 	for _, ps := range patchsetsByID {
 		allBlobIDs = append(allBlobIDs, blobIDsForEdits(ps.FileEdits)...)
 	}
-	blobsByID, err := getBlobs(ctx, s.db, uniqueSortedStrings(allBlobIDs))
+	blobsByID, err := getBlobs(ctx, s.pubDB(), uniqueSortedStrings(allBlobIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -580,7 +580,7 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 func (s *ChangesetStore) buildFailedPathHeadReconciles(ctx context.Context, rootTreeID string, failed []failedPendingUpdate) ([]failedPathHeadReconcile, error) {
 	var out []failedPathHeadReconcile
 	for _, item := range failed {
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := s.pubDB().QueryContext(ctx, `
 			select path
 			from path_heads
 			where accepted_changeset_id = $1
@@ -640,7 +640,7 @@ func isDeterministicPublishTreeError(err error) bool {
 }
 
 func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim *pendingPublishClaim, build *pendingPublishBuild) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.pubDB().BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
@@ -771,7 +771,7 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 
 func (s *ChangesetStore) PendingPublishDepth(ctx context.Context) (int, error) {
 	var depth int
-	err := s.db.QueryRowContext(ctx, `
+	err := s.pubDB().QueryRowContext(ctx, `
 		select count(*)
 		from pending_publish
 		where status = 'pending'

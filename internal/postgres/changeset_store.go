@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/keylock"
 	"gitslice.io/gitslice/internal/objectid"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/treestore"
@@ -17,11 +16,19 @@ import (
 
 type ChangesetStore struct {
 	db               *sql.DB
+	publishDB        *sql.DB
 	trees            *treestore.Store
 	repository       *RepositoryStore
 	slices           *SliceStore
 	onPendingPublish func()
-	sliceCreateLocks keylock.Locker
+	numberAlloc      sliceNumberAllocator
+}
+
+func (s *ChangesetStore) pubDB() *sql.DB {
+	if s.publishDB != nil {
+		return s.publishDB
+	}
+	return s.db
 }
 
 func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error) {
@@ -50,44 +57,65 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 	if err != nil {
 		return nil, err
 	}
-	// Resolve actor attribution before acquiring the per-slice create lock so
-	// read-only lookups never extend slice-lock hold time.
+	// Resolve actor attribution before allocating a changeset number so
+	// read-only lookups never delay batch allocation.
 	attr := resolveAttributionQuery(ctx, s.db, subjectID)
-	// Serialize per-slice numbering in-process so a burst of hundreds/thousands
-	// of concurrent CreateChangeset RPCs on the same slice queues in Go memory
-	// instead of pinning every connection in the Postgres pool on `slices FOR UPDATE`.
-	unlock, err := s.sliceCreateLocks.LockContext(ctx, slice.Id)
+	number, err := s.numberAlloc.Allocate(ctx, s.db, slice.Id)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		if err := lockSliceForChangesetNumber(ctx, tx, slice.Id); err != nil {
-			return err
-		}
-		number, err := nextChangesetNumberTx(ctx, tx, slice.Id)
-		if err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		_, err = tx.ExecContext(ctx, `
-			insert into changesets(
-				id, number, authoring_account, authoring_slice, authoring_slice_id, author_subject_id,
-				target_ref, base_commit_id, title, description, status, affected_paths,
-				current_patchset_number, created_at, updated_at,
-				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
-			)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'draft', $11, 0, $12, $12, $13, $14, $15, $16, $17)
-		`, id, number, req.AuthoringSlice.Account, req.AuthoringSlice.Slice, slice.Id, subjectID,
+	now := time.Now().UTC()
+	const insertChangesetSQL = `
+		insert into changesets(
+			id, number, authoring_account, authoring_slice, authoring_slice_id, author_subject_id,
+			target_ref, base_commit_id, title, description, status, affected_paths,
+			current_patchset_number, created_at, updated_at,
+			acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+		)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'draft', $11, 0, $12, $12, $13, $14, $15, $16, $17)
+	`
+	if req.StackId == "" {
+		// Non-stacked creates run as a single autocommit INSERT in parallel
+		// across the DB pool and construct the initial draft response directly,
+		// skipping the 4-query Get round-trip for an empty draft.
+		if _, err := s.db.ExecContext(ctx, insertChangesetSQL,
+			id, number, req.AuthoringSlice.Account, req.AuthoringSlice.Slice, slice.Id, subjectID,
 			targetRef, baseCommitID, title, description, jsonVal([]string{}), now,
-			attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID)
-		if err != nil {
+			attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID,
+		); err != nil {
+			return nil, err
+		}
+		createdAttr := attr
+		if createdAttr.ActingSubjectID == "" {
+			createdAttr.ActingSubjectID = subjectID
+		}
+		cs := &corev1.Changeset{
+			Id:                 id,
+			Number:             number,
+			AuthoringSlice:     &corev1.SliceRef{Account: req.AuthoringSlice.Account, Slice: req.AuthoringSlice.Slice},
+			Author:             subjectID,
+			TargetRef:          targetRef,
+			BaseCommitId:       baseCommitID,
+			Title:              title,
+			Description:        description,
+			Status:             "draft",
+			AffectedPaths:      []string{},
+			BaseKind:           "commit",
+			Attribution:        createdAttr.ToProto(),
+			SubmitRequirements: &corev1.SubmitRequirements{},
+		}
+		storage.PopulateChangesetHandles(cs)
+		return cs, nil
+	}
+	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, insertChangesetSQL,
+			id, number, req.AuthoringSlice.Account, req.AuthoringSlice.Slice, slice.Id, subjectID,
+			targetRef, baseCommitID, title, description, jsonVal([]string{}), now,
+			attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID,
+		); err != nil {
 			return err
 		}
-		if req.StackId != "" {
-			return attachStackEntryTx(ctx, tx, id, req.StackId, req.ParentChangesetId, req.ParentPatchsetId)
-		}
-		return nil
+		return attachStackEntryTx(ctx, tx, id, req.StackId, req.ParentChangesetId, req.ParentPatchsetId)
 	}); err != nil {
 		return nil, err
 	}
@@ -120,14 +148,17 @@ const changesetRowColumns = `c.id, c.authoring_account, c.authoring_slice, c.aut
 			       case when c.parent_changeset_id is null then 'commit' else 'patchset' end,
 			       c.stack_depth, c.sibling_order,
 			       c.acting_subject_id, c.controller_subject_id, c.key_id, c.daemon_id, c.conversation_id,
-			       c.submitted_by_subject_id, c.submitted_controller_subject_id, c.submitted_key_id, c.submitted_daemon_id, c.submitted_conversation_id`
+			       c.submitted_by_subject_id, c.submitted_controller_subject_id, c.submitted_key_id, c.submitted_daemon_id, c.submitted_conversation_id,
+			       coalesce((select json_agg(cc.subject_id order by cc.created_at asc, cc.subject_id asc) from changeset_collaborators cc where cc.changeset_id = c.id), '[]'::json),
+			       exists (select 1 from approvals a where a.changeset_id = c.id)`
 
-func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, error) {
+func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
 	var cs corev1.Changeset
 	var account, slice, currentPatchsetID, commitID, pendingPublishID sql.NullString
 	var stackID, parentChangesetID, parentPatchsetID sql.NullString
 	var stackOrder, stackDepth, siblingOrder sql.NullInt64
-	var submitRequirementsJSON []byte
+	var collaboratorsJSON, submitRequirementsJSON []byte
+	var hasApprovals bool
 	var createdAttr, submittedAttr storage.ActorAttribution
 	if err := row.Scan(&cs.Id, &account, &slice, &cs.Author, &cs.OriginalAuthor, &cs.TargetRef,
 		&cs.BaseCommitId, &cs.Title, &cs.Description, &cs.Status, jsonCol(&cs.AffectedPaths),
@@ -135,8 +166,18 @@ func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, error) {
 		&stackID, &stackOrder, &parentChangesetID, &parentPatchsetID, &cs.BaseKind, &stackDepth, &siblingOrder,
 		&createdAttr.ActingSubjectID, &createdAttr.ControllerSubjectID, &createdAttr.KeyID, &createdAttr.DaemonID, &createdAttr.ConversationID,
 		&submittedAttr.ActingSubjectID, &submittedAttr.ControllerSubjectID, &submittedAttr.KeyID, &submittedAttr.DaemonID, &submittedAttr.ConversationID,
+		&collaboratorsJSON, &hasApprovals,
 		&submitRequirementsJSON); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
+	}
+	if len(collaboratorsJSON) > 0 {
+		var collabs []string
+		if err := decodeJSON(collaboratorsJSON, &collabs); err != nil {
+			return nil, nil, false, err
+		}
+		if len(collabs) > 0 {
+			cs.Collaborators = collabs
+		}
 	}
 	if createdAttr.ActingSubjectID == "" && cs.OriginalAuthor != "" {
 		createdAttr.ActingSubjectID = cs.OriginalAuthor
@@ -157,7 +198,7 @@ func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, error) {
 	cs.ParentPatchsetId = parentPatchsetID.String
 	cs.StackDepth = stackDepth.Int64
 	cs.SiblingOrder = siblingOrder.Int64
-	return &cs, submitRequirementsJSON, nil
+	return &cs, submitRequirementsJSON, hasApprovals, nil
 }
 
 // listSummaries reads changesets without their patchsets, in one query, in the
@@ -176,7 +217,7 @@ func (s *ChangesetStore) listSummaries(ctx context.Context, ids []string) ([]*co
 	defer rows.Close()
 	byID := map[string]*corev1.Changeset{}
 	for rows.Next() {
-		cs, requirementsJSON, err := scanChangesetRow(rows)
+		cs, requirementsJSON, _, err := scanChangesetRow(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -192,14 +233,9 @@ func (s *ChangesetStore) listSummaries(ctx context.Context, ids []string) ([]*co
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	collaboratorsByCS, err := s.listCollaboratorsForChangesets(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
 	out := make([]*corev1.Changeset, 0, len(ids))
 	for _, id := range ids {
 		if cs := byID[id]; cs != nil {
-			cs.Collaborators = collaboratorsByCS[id]
 			out = append(out, cs)
 		}
 	}
@@ -293,27 +329,37 @@ func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*cor
 	}
 	defer rows.Close()
 	byID := make(map[string]*corev1.Changeset, len(ids))
+	patchsetCSIDs := make([]string, 0, len(ids))
+	approvalCSIDs := make([]string, 0)
 	for rows.Next() {
-		cs, _, err := scanChangesetRow(rows)
+		cs, _, hasApprovals, err := scanChangesetRow(rows)
 		if err != nil {
 			return nil, err
 		}
 		byID[cs.Id] = cs
+		if cs.CurrentPatchsetNumber > 0 || cs.CurrentPatchsetId != "" {
+			patchsetCSIDs = append(patchsetCSIDs, cs.Id)
+		}
+		if hasApprovals {
+			approvalCSIDs = append(approvalCSIDs, cs.Id)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	patchsetsByCS, err := s.listPatchsetsForChangesets(ctx, ids)
-	if err != nil {
-		return nil, err
+	var patchsetsByCS map[string][]*corev1.Patchset
+	if len(patchsetCSIDs) > 0 {
+		patchsetsByCS, err = s.listPatchsetsForChangesets(ctx, patchsetCSIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
-	collaboratorsByCS, err := s.listCollaboratorsForChangesets(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	approvalsByCS, err := s.listApprovalsForChangesets(ctx, ids)
-	if err != nil {
-		return nil, err
+	var approvalsByCS map[string][]*corev1.ChangesetApproval
+	if len(approvalCSIDs) > 0 {
+		approvalsByCS, err = s.listApprovalsForChangesets(ctx, approvalCSIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := make([]*corev1.Changeset, 0, len(ids))
 	for _, id := range ids {
@@ -322,7 +368,6 @@ func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*cor
 			continue
 		}
 		cs.Patchsets = patchsetsByCS[id]
-		cs.Collaborators = collaboratorsByCS[id]
 		cs.Approvals = approvalsByCS[id]
 		storage.PopulateChangesetHandles(cs)
 		if current := currentPatchset(cs); current != nil {
@@ -407,30 +452,6 @@ func hexPrefixUpperBound(prefix string) (string, bool) {
 
 func (s *ChangesetStore) selectChangesetIDs(ctx context.Context, query string, args ...any) ([]string, error) {
 	return querySlice(ctx, s.db, scanString, query, args...)
-}
-
-func lockSliceForChangesetNumber(ctx context.Context, tx *sql.Tx, sliceID string) error {
-	var id string
-	err := tx.QueryRowContext(ctx, `
-		select id
-		from slices
-		where id = $1
-		for update
-	`, sliceID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	return err
-}
-
-func nextChangesetNumberTx(ctx context.Context, tx *sql.Tx, sliceID string) (int64, error) {
-	var number int64
-	err := tx.QueryRowContext(ctx, `
-		select coalesce(max(number), 0) + 1
-		from changesets
-		where authoring_slice_id = $1
-	`, sliceID).Scan(&number)
-	return number, err
 }
 
 func nullString(value string) sql.NullString {

@@ -24,7 +24,8 @@ const sliceSelectColumns = `
 		coalesce(slices.ci_daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = slices.ci_daemon_id), ''),
 		slices.visibility, slices.included_paths, slices.required_approvals, slices.required_human_approvals, slices.approvers_group,
 		slices.archived_at is not null, slices.description, slices.merge_on_submit,
-		coalesce((select json_agg(json_build_array(p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)) order by p.position, p.added_at) from slice_ci_daemons p left join agent_daemons d on d.id = p.daemon_id where p.slice_id = slices.id), '[]'::json)`
+		coalesce((select json_agg(json_build_array(p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)) order by p.position, p.added_at) from slice_ci_daemons p left join agent_daemons d on d.id = p.daemon_id where p.slice_id = slices.id), '[]'::json),
+		coalesce((select json_agg(slug order by slug) from slice_aliases where slice_id = slices.id), '[]'::json)`
 
 func (s *SliceStore) Create(ctx context.Context, subjectID string, ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals int32) (*corev1.Slice, error) {
 	return s.CreateDefinition(ctx, subjectID, ref, &corev1.SliceDefinition{
@@ -135,7 +136,7 @@ func (s *SliceStore) Resolve(ctx context.Context, ref *corev1.SliceRef) (*corev1
 	if err != nil {
 		return nil, err
 	}
-	return s.withFormerNames(ctx, slice)
+	return slice, nil
 }
 
 func (s *SliceStore) Get(ctx context.Context, sliceID string) (*corev1.Slice, error) {
@@ -145,11 +146,7 @@ func (s *SliceStore) Get(ctx context.Context, sliceID string) (*corev1.Slice, er
 		join accounts on accounts.id = slices.account_id
 		where slices.id = $1
 	`, sliceID)
-	slice, err := scanSlice(row)
-	if err != nil {
-		return nil, err
-	}
-	return s.withFormerNames(ctx, slice)
+	return scanSlice(row)
 }
 
 // list lists an account's slices: all of them, or with publicOnly the public
@@ -470,9 +467,9 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 		archived, mergeOnSubmit                                                                         bool
 		version                                                                                         int64
 		requiredApprovals, requiredHumanApprovals                                                       int32
-		includedJSON, poolJSON                                                                          []byte
+		includedJSON, poolJSON, formerNamesJSON                                                         []byte
 	)
-	err := row.Scan(&id, &account, &slug, &version, &definitionHash, &ciDaemonID, &ciDaemonName, &visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &approvers, &archived, &description, &mergeOnSubmit, &poolJSON)
+	err := row.Scan(&id, &account, &slug, &version, &definitionHash, &ciDaemonID, &ciDaemonName, &visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &approvers, &archived, &description, &mergeOnSubmit, &poolJSON, &formerNamesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -487,6 +484,13 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 	if err := decodeJSON(poolJSON, &pool); err != nil {
 		return nil, err
 	}
+	var formerNames []string
+	if err := decodeJSON(formerNamesJSON, &formerNames); err != nil {
+		return nil, err
+	}
+	if len(formerNames) == 0 {
+		formerNames = nil
+	}
 	daemonIDs := make([]string, 0, len(pool))
 	daemonNames := make([]string, 0, len(pool))
 	for _, member := range pool {
@@ -496,6 +500,7 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 	return &corev1.Slice{
 		CiDaemonIds:    daemonIDs,
 		CiDaemonNames:  daemonNames,
+		FormerNames:    formerNames,
 		Id:             id,
 		Ref:            &corev1.SliceRef{Account: account, Slice: slug},
 		DefinitionHash: definitionHash,

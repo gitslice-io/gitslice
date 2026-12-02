@@ -14,10 +14,15 @@ import (
 	"gitslice.io/gitslice/internal/treestore"
 )
 
-const defaultDBMaxOpenConns = 64
+const (
+	defaultDBMaxOpenConns = 32
+	defaultDBMaxIdleConns = 16
+	publishPoolConns      = 2
+)
 
 type DB struct {
 	db            *sql.DB
+	publishDB     *sql.DB
 	auth          *AuthStore
 	blobs         *BlobStore
 	repository    *RepositoryStore
@@ -48,21 +53,53 @@ func Open(ctx context.Context, databaseURL string) (*DB, error) {
 			maxConns = parsed
 		}
 	}
-	db.SetMaxOpenConns(maxConns)
-	db.SetMaxIdleConns(maxConns)
+	frontendConns := maxConns
+	var publishDB *sql.DB
+	if maxConns >= publishPoolConns*2 {
+		frontendConns = maxConns - publishPoolConns
+		pdb, err := sql.Open("pgx", databaseURL)
+		if err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		pdb.SetMaxOpenConns(publishPoolConns)
+		pdb.SetMaxIdleConns(publishPoolConns)
+		pdb.SetConnMaxIdleTime(2 * time.Minute)
+		pdb.SetConnMaxLifetime(30 * time.Minute)
+		if err := pdb.PingContext(ctx); err != nil {
+			_ = pdb.Close()
+			_ = db.Close()
+			return nil, err
+		}
+		publishDB = pdb
+	}
+	db.SetMaxOpenConns(frontendConns)
+	db.SetMaxIdleConns(min(frontendConns, defaultDBMaxIdleConns))
 	db.SetConnMaxIdleTime(2 * time.Minute)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
+		if publishDB != nil {
+			_ = publishDB.Close()
+		}
 		_ = db.Close()
 		return nil, err
 	}
-	postgres := &DB{db: db}
+	postgres := &DB{db: db, publishDB: publishDB}
 	postgres.initStores()
 	return postgres, nil
 }
 
 func (d *DB) Close() error {
-	return d.db.Close()
+	var firstErr error
+	if d.publishDB != nil && d.publishDB != d.db {
+		if err := d.publishDB.Close(); err != nil {
+			firstErr = err
+		}
+	}
+	if err := d.db.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 // SQLDB exposes the underlying database pool for infrastructure helpers such
@@ -152,6 +189,7 @@ func (d *DB) initStores() {
 	d.slices = &SliceStore{db: d.db}
 	d.changesets = &ChangesetStore{
 		db:         d.db,
+		publishDB:  d.publishDB,
 		repository: d.repository,
 		slices:     d.slices,
 	}
@@ -162,6 +200,6 @@ func (d *DB) initStores() {
 	d.feedback = &FeedbackStore{db: d.db}
 	d.blames = &BlameStore{db: d.db}
 	d.mirrors = &GitMirrorStore{db: d.db}
-	d.packedObjects = &PackedObjectStore{db: d.db}
+	d.packedObjects = &PackedObjectStore{db: d.db, writeDB: d.publishDB}
 	d.leases = &LeaseStore{db: d.db}
 }

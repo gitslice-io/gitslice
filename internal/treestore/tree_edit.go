@@ -8,6 +8,19 @@ import (
 )
 
 func (s *Store) ApplyEdits(ctx context.Context, rootTreeID string, edits []FileEdit) (string, error) {
+	return s.applyEdits(ctx, rootTreeID, edits, true)
+}
+
+// ApplyDraftEdits applies edits for a provisional draft patchset without
+// inserting the draft's newly written nodes into the shared decoded-node LRU.
+// This prevents hundreds of concurrent draft updates from evicting the shared
+// base/HEAD tree nodes from s.nodes; if a caller later reads the draft tree,
+// decodeNode populates s.nodes on demand.
+func (s *Store) ApplyDraftEdits(ctx context.Context, rootTreeID string, edits []FileEdit) (string, error) {
+	return s.applyEdits(ctx, rootTreeID, edits, false)
+}
+
+func (s *Store) applyEdits(ctx context.Context, rootTreeID string, edits []FileEdit, cacheWritten bool) (string, error) {
 	buf := newBufferingObjectStore(s.objects)
 	buffered := &Store{
 		objects: buf,
@@ -22,7 +35,7 @@ func (s *Store) ApplyEdits(ctx context.Context, rootTreeID string, edits []FileE
 	if err := buf.flush(ctx); err != nil {
 		return "", err
 	}
-	if s.nodes != nil {
+	if cacheWritten && s.nodes != nil {
 		for id, node := range buffered.staged {
 			s.nodes.add(id, node)
 		}

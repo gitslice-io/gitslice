@@ -9,8 +9,11 @@ import (
 	"strings"
 )
 
+const defaultFilesystemIOConcurrency = 64
+
 type Store struct {
-	root string
+	root  string
+	ioSem chan struct{}
 }
 
 func New(root string) (*Store, error) {
@@ -20,7 +23,28 @@ func New(root string) (*Store, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{root: root}, nil
+	return &Store{
+		root:  root,
+		ioSem: make(chan struct{}, defaultFilesystemIOConcurrency),
+	}, nil
+}
+
+func (s *Store) acquireIO(ctx context.Context) error {
+	if s.ioSem == nil {
+		return nil
+	}
+	select {
+	case s.ioSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Store) releaseIO() {
+	if s.ioSem != nil {
+		<-s.ioSem
+	}
 }
 
 func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
@@ -28,15 +52,27 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
+	if err := s.acquireIO(ctx); err != nil {
+		return err
+	}
+	defer s.releaseIO()
+	return s.putTarget(ctx, target, r)
+}
+
+func (s *Store) putTarget(ctx context.Context, target string, r io.Reader) error {
 	if _, err := os.Stat(target); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return err
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if os.IsNotExist(err) {
+		if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+			return mkErr
+		}
+		tmp, err = os.CreateTemp(dir, ".tmp-*")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -66,6 +102,10 @@ func (s *Store) Copy(ctx context.Context, dstKey, srcKey string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.acquireIO(ctx); err != nil {
+		return err
+	}
+	defer s.releaseIO()
 	if dstPath == srcPath {
 		_, err := os.Stat(srcPath)
 		return err
@@ -89,7 +129,7 @@ func (s *Store) Copy(ctx context.Context, dstKey, srcKey string) error {
 		return err
 	}
 	defer f.Close()
-	return s.Put(ctx, dstKey, f)
+	return s.putTarget(ctx, dstPath, f)
 }
 
 func (s *Store) Get(_ context.Context, key string, offset, length int64) (io.ReadCloser, error) {

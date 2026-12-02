@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"gitslice.io/gitslice/internal/objectid"
 )
 
 // readNode returns a node its caller may change: writers edit the entries
@@ -83,36 +81,26 @@ func (s *Store) decodeNode(ctx context.Context, treeID string) (Node, error) {
 func (s *Store) writeNode(ctx context.Context, node Node) (string, error) {
 	node.Version = "gitslice.tree.v1"
 	sortEntries(node.Entries)
-	var idEntries []objectid.TreeEntry
-	if len(node.Entries) > 0 {
-		idEntries = make([]objectid.TreeEntry, 0, len(node.Entries))
+	treeID, payload := encodeTreeNodeAndID(node.Entries)
+	key := Key(treeID)
+	if buf, ok := s.objects.(*bufferingObjectStore); ok {
+		buf.putBytes(key, payload)
+		if s.staged != nil {
+			s.staged[treeID] = Node{
+				Version: node.Version,
+				Entries: append([]Entry(nil), node.Entries...),
+			}
+			buf.recordTreeWrite(treeID)
+		}
+		return treeID, nil
 	}
-	for _, entry := range node.Entries {
-		idEntries = append(idEntries, objectid.TreeEntry{
-			Name:        entry.Name,
-			Kind:        entry.Kind,
-			Mode:        entry.Mode,
-			TreeID:      entry.TreeID,
-			BlobID:      entry.BlobID,
-			Size:        entry.Size,
-			ContentHash: entry.ContentHash,
-		})
-	}
-	treeID := objectid.TreeID(idEntries)
-	payload, err := json.Marshal(node)
-	if err != nil {
-		return "", err
-	}
-	if err := s.objects.Put(ctx, Key(treeID), bytes.NewReader(payload)); err != nil {
+	if err := s.objects.Put(ctx, key, bytes.NewReader(payload)); err != nil {
 		return "", err
 	}
 	if s.staged != nil {
 		s.staged[treeID] = Node{
 			Version: node.Version,
 			Entries: append([]Entry(nil), node.Entries...),
-		}
-		if buf, ok := s.objects.(*bufferingObjectStore); ok {
-			buf.recordTreeWrite(treeID)
 		}
 	} else if s.nodes != nil {
 		s.nodes.add(treeID, Node{

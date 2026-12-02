@@ -49,6 +49,7 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 	}
 	patchset.BaseTreeId = baseTreeID
 	resultTreeID := baseTreeID
+	blobsVerified := false
 	if len(patchset.FileEdits) > 0 {
 		if s.trees == nil {
 			return nil, fmt.Errorf("tree store is not configured")
@@ -57,7 +58,8 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 		if err != nil {
 			return nil, err
 		}
-		resultTreeID, err = s.trees.ApplyEdits(ctx, baseTreeID, treeEdits)
+		blobsVerified = true
+		resultTreeID, err = s.trees.ApplyDraftEdits(ctx, baseTreeID, treeEdits)
 		if errors.Is(err, treestore.ErrNotFound) {
 			return nil, ErrConflict
 		}
@@ -115,7 +117,7 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 				return nil, fmt.Errorf("%w: parent patchset is no longer current", ErrConflict)
 			}
 		}
-		if len(patchset.FileEdits) > 0 {
+		if len(patchset.FileEdits) > 0 && !blobsVerified {
 			blobs, err := getBlobsTx(ctx, tx, blobIDsForEdits(patchset.FileEdits))
 			if err != nil {
 				return nil, err

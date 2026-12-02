@@ -15,9 +15,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/klauspost/compress/zstd"
@@ -149,36 +151,109 @@ func (s *Store) PutPack(ctx context.Context, packKey string, objects map[string]
 	}
 	sort.Strings(keys)
 
-	enc, err := s.getEncoder()
-	if err != nil {
-		return err
-	}
-	defer s.putEncoder(enc)
-
-	packBuf := make([]byte, 0, min(totalRaw/2, 8<<20))
-	scratch := make([]byte, 0, 64<<10)
+	var packBuf []byte
 	entries := make([]IndexedEntry, 0, len(keys))
 
-	for _, key := range keys {
-		raw := objects[key]
-		offset := int64(len(packBuf))
-		codec := CodecRaw
-		payload := raw
-		if len(raw) >= minZstdCompressSize {
-			compressed := enc.EncodeAll(raw, scratch[:0])
-			if len(compressed) < len(raw) {
-				codec = CodecZstd
-				payload = compressed
-			}
+	workers := min(runtime.GOMAXPROCS(0), len(keys))
+	if workers > 1 && len(keys) >= 8 && totalRaw >= 64<<10 {
+		type compressedObj struct {
+			payload []byte
+			codec   string
+			rawLen  int64
 		}
-		packBuf = append(packBuf, payload...)
-		entries = append(entries, IndexedEntry{
-			ObjectKey: key,
-			Offset:    offset,
-			Length:    int64(len(payload)),
-			Codec:     codec,
-			RawLength: int64(len(raw)),
-		})
+		results := make([]compressedObj, len(keys))
+		var nextIdx atomic.Int64
+		var errMu sync.Mutex
+		var firstErr error
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				enc, err := s.getEncoder()
+				if err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					errMu.Unlock()
+					return
+				}
+				defer s.putEncoder(enc)
+				for {
+					idx := int(nextIdx.Add(1) - 1)
+					if idx >= len(keys) {
+						return
+					}
+					raw := objects[keys[idx]]
+					codec := CodecRaw
+					payload := raw
+					if len(raw) >= minZstdCompressSize {
+						compressed := enc.EncodeAll(raw, nil)
+						if len(compressed) < len(raw) {
+							codec = CodecZstd
+							payload = compressed
+						}
+					}
+					results[idx] = compressedObj{
+						payload: payload,
+						codec:   codec,
+						rawLen:  int64(len(raw)),
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
+		}
+		totalPacked := 0
+		for i := range results {
+			totalPacked += len(results[i].payload)
+		}
+		packBuf = make([]byte, 0, totalPacked)
+		for i, key := range keys {
+			res := results[i]
+			offset := int64(len(packBuf))
+			packBuf = append(packBuf, res.payload...)
+			entries = append(entries, IndexedEntry{
+				ObjectKey: key,
+				Offset:    offset,
+				Length:    int64(len(res.payload)),
+				Codec:     res.codec,
+				RawLength: res.rawLen,
+			})
+		}
+	} else {
+		enc, err := s.getEncoder()
+		if err != nil {
+			return err
+		}
+		defer s.putEncoder(enc)
+
+		packBuf = make([]byte, 0, min(totalRaw/2, 8<<20))
+		scratch := make([]byte, 0, 64<<10)
+		for _, key := range keys {
+			raw := objects[key]
+			offset := int64(len(packBuf))
+			codec := CodecRaw
+			payload := raw
+			if len(raw) >= minZstdCompressSize {
+				compressed := enc.EncodeAll(raw, scratch[:0])
+				if len(compressed) < len(raw) {
+					codec = CodecZstd
+					payload = compressed
+				}
+			}
+			packBuf = append(packBuf, payload...)
+			entries = append(entries, IndexedEntry{
+				ObjectKey: key,
+				Offset:    offset,
+				Length:    int64(len(payload)),
+				Codec:     codec,
+				RawLength: int64(len(raw)),
+			})
+		}
 	}
 
 	if err := s.base.Put(ctx, packKey, bytes.NewReader(packBuf)); err != nil {

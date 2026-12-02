@@ -10,23 +10,6 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// withFormerNames fills in the names the slice had before it was renamed.
-func (s *SliceStore) withFormerNames(ctx context.Context, slice *corev1.Slice) (*corev1.Slice, error) {
-	rows, err := s.db.QueryContext(ctx, `select slug from slice_aliases where slice_id = $1 order by slug`, slice.Id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		slice.FormerNames = append(slice.FormerNames, name)
-	}
-	return slice, rows.Err()
-}
-
 // Rename gives the slice a new name. Its earlier name becomes an alias that
 // still resolves to it and that no other slice can take; the slice's own
 // earlier name can be taken back. The slice id, definition and changesets are
