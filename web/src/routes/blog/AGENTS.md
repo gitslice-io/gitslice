@@ -33,3 +33,14 @@ diagram. `renderPost.ts` renders posts on the server, so test a new post with
 `npx vitest run src/routes/blog`.
 Link to the docs (`/doc/...`) for reference material instead of repeating it.
 Escape backticks and `${` inside the template literal.
+
+## Thumbnails and SEO
+
+Every entry in `postIndex.ts` must include `category`, `keywords` (at least 5
+relevant search terms), `image` (`/blog/og/<slug>.png`), `imageAlt`, and
+`highlights`. After adding or editing a post's metadata, regenerate the
+1200×630 PNG social thumbnails with:
+
+```bash
+node --experimental-strip-types scripts/generate-blog-og.mjs
+```

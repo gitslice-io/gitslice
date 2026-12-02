@@ -6,8 +6,8 @@ import {
 } from "@tanstack/react-router";
 import { dehydrate, type DehydratedState } from "@tanstack/react-query";
 
-import { changesetHead, readerHead, sliceHead } from "../lib/socialMeta";
-import { getPostMeta } from "./blog/postIndex";
+import { blogListHead, blogPostHead, changesetHead, readerHead, sliceHead } from "../lib/socialMeta";
+import { blogPostIndex, getPostMeta } from "./blog/postIndex";
 import { accountProfileQuery } from "../queries/accounts";
 import { authStatusQuery } from "../queries/auth";
 import { changesetsListQuery } from "../queries/changesets";
@@ -114,7 +114,12 @@ const invitationsRoute = createRoute({ getParentRoute: () => appRoute, path: "in
 
 const docRoute = createRoute({ getParentRoute: () => publicAppRoute, path: "doc", component: lazyPages.DocPage });
 const docSectionRoute = createRoute({ getParentRoute: () => publicAppRoute, path: "doc/$section", component: lazyPages.DocPage });
-const blogsRoute = createRoute({ getParentRoute: () => publicAppRoute, path: "blogs", component: lazyPages.BlogListPage });
+const blogsRoute = createRoute({
+  getParentRoute: () => publicAppRoute,
+  path: "blogs",
+  head: () => blogListHead(blogPostIndex),
+  component: lazyPages.BlogListPage
+});
 const securityRoute = createRoute({
   getParentRoute: () => publicAppRoute,
   path: "security",
@@ -166,7 +171,7 @@ const blogPostRoute = createRoute({
     const { loadPostMarkdown } = await import("./blog/postIndex");
     return { markdown: (await loadPostMarkdown(params.slug)) ?? null };
   },
-  head: ({ params }) => blogPostHead(params.slug),
+  head: ({ params }) => blogPostHead(getPostMeta(params.slug)),
   component: lazyPages.BlogPostPage
 });
 const slicesRoute = createRoute({ getParentRoute: () => appRoute, path: "slices", component: lazyPages.HomePage });
@@ -263,29 +268,6 @@ function staticPageHead(title: string, description: string, path: string) {
       { property: "og:title", content: `${title} · Gitslice` },
       { property: "og:description", content: description },
       { property: "og:url", content: url }
-    ],
-    links: [{ rel: "canonical", href: url }]
-  };
-}
-
-function blogPostHead(slug: string) {
-  const post = getPostMeta(slug);
-  if (!post) {
-    return { meta: [{ title: "Blog · Gitslice" }] };
-  }
-  const url = `https://gitslice.io/blogs/${post.slug}`;
-  return {
-    meta: [
-      { title: `${post.title} · Gitslice` },
-      { name: "description", content: post.dek },
-      { property: "og:type", content: "article" },
-      { property: "og:title", content: post.title },
-      { property: "og:description", content: post.dek },
-      { property: "og:url", content: url },
-      { property: "article:published_time", content: post.date },
-      { name: "twitter:card", content: "summary" },
-      { name: "twitter:title", content: post.title },
-      { name: "twitter:description", content: post.dek }
     ],
     links: [{ rel: "canonical", href: url }]
   };

@@ -159,21 +159,27 @@ export function BlogPostPage() {
 
   return (
     <section className="mx-auto w-full max-w-3xl pb-16">
-      <Link
-        className="text-[0.8125rem] font-medium text-slate-500 transition hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-50"
-        to="/blogs"
-      >
-        ← Back to all posts
-      </Link>
+      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-[0.8125rem] font-medium text-slate-500 dark:text-zinc-400">
+        <Link className="transition hover:text-zinc-950 dark:hover:text-zinc-50" to="/blogs">
+          ← All posts
+        </Link>
+        <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">
+          /
+        </span>
+        <span className="text-slate-600 dark:text-zinc-300">{post.category}</span>
+      </nav>
 
       <article className="mt-8">
         <header>
-          <time
-            className="block text-[0.8125rem] font-medium tabular-nums text-slate-500 dark:text-zinc-400"
-            dateTime={post.date}
-          >
-            {formatPostDate(post.date)}
-          </time>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[0.8125rem] font-medium text-slate-500 dark:text-zinc-400">
+            <time className="tabular-nums" dateTime={post.date}>
+              {formatPostDate(post.date)}
+            </time>
+            <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">
+              ·
+            </span>
+            <span>{post.category}</span>
+          </div>
           <h1 className="mt-3 text-balance text-[clamp(1.875rem,5vw,3rem)] font-medium leading-[1.1] tracking-tight text-zinc-950 dark:text-zinc-50">
             {post.title}
           </h1>

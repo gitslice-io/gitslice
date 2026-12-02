@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { changesetHead, changesetPageTitle, shortHash, sliceHead } from "./socialMeta";
+import { blogPostIndex } from "../routes/blog/postIndex";
+import { blogListHead, blogPostHead, changesetHead, changesetPageTitle, shortHash, sliceHead } from "./socialMeta";
 
 const base = {
   account: "sunny",
@@ -129,5 +130,70 @@ describe("changesetPageTitle", () => {
   it("matches the head's title", () => {
     expect(changesetPageTitle("fix it", "a", "b")).toBe("fix it · a/b · Gitslice");
     expect(changesetPageTitle("", "", "")).toBe("Untitled changeset · Gitslice");
+  });
+});
+
+describe("blogPostHead", () => {
+  it("emits large-image social card, SEO keywords, article tags, and JSON-LD for every post", () => {
+    const post = blogPostIndex[0];
+    const head = blogPostHead(post);
+
+    expect(title(head)).toBe(`${post.title} · Gitslice`);
+    expect(tag(head, "description")).toBe(post.dek);
+    expect(tag(head, "keywords")).toContain("Gitslice");
+    expect(tag(head, "keywords")).toContain(post.keywords[1]);
+    expect(tag(head, "robots")).toContain("max-image-preview:large");
+    expect(tag(head, "og:type")).toBe("article");
+    expect(tag(head, "og:site_name")).toBe("Gitslice");
+    expect(tag(head, "og:url")).toBe(`https://gitslice.io/blogs/${post.slug}`);
+    expect(tag(head, "og:image")).toMatch(
+      new RegExp(`^https://gitslice\\.io/blog/og/${post.slug}\\.png\\?v=[0-9a-z]+$`)
+    );
+    expect(tag(head, "og:image:secure_url")).toBe(tag(head, "og:image"));
+    expect(tag(head, "og:image:type")).toBe("image/png");
+    expect(tag(head, "og:image:width")).toBe("1200");
+    expect(tag(head, "og:image:height")).toBe("630");
+    expect(tag(head, "og:image:alt")).toBe(post.imageAlt);
+    expect(tag(head, "article:published_time")).toBe(post.date);
+    expect(tag(head, "article:section")).toBe(post.category);
+    expect(tag(head, "twitter:card")).toBe("summary_large_image");
+    expect(tag(head, "twitter:image")).toBe(tag(head, "og:image"));
+    expect(tag(head, "twitter:image:alt")).toBe(post.imageAlt);
+    expect(head.links).toEqual([{ rel: "canonical", href: `https://gitslice.io/blogs/${post.slug}` }]);
+
+    const articleTags = head.meta
+      .filter((m) => "property" in m && m.property === "article:tag")
+      .map((m) => ("content" in m ? m.content : ""));
+    expect(articleTags).toEqual(post.tags);
+
+    expect(head.scripts).toHaveLength(1);
+    expect(head.scripts?.[0].type).toBe("application/ld+json");
+    const parsed = JSON.parse(head.scripts?.[0].children ?? "{}");
+    expect(parsed["@graph"][0]["@type"]).toBe("BlogPosting");
+    expect(parsed["@graph"][0].headline).toBe(post.title);
+    expect(parsed["@graph"][0].articleSection).toBe(post.category);
+    expect(parsed["@graph"][0].image.url).toBe(tag(head, "og:image"));
+    expect(parsed["@graph"][1]["@type"]).toBe("BreadcrumbList");
+  });
+
+  it("marks missing blog posts noindex", () => {
+    const head = blogPostHead(undefined);
+    expect(tag(head, "robots")).toBe("noindex, follow");
+  });
+});
+
+describe("blogListHead", () => {
+  it("emits index thumbnail, keywords, canonical link, and Blog JSON-LD", () => {
+    const head = blogListHead(blogPostIndex);
+    expect(title(head)).toBe("Blog · Gitslice");
+    expect(tag(head, "twitter:card")).toBe("summary_large_image");
+    expect(tag(head, "og:image")).toMatch(/^https:\/\/gitslice\.io\/blog\/og\/index\.png\?v=[0-9a-z]+$/);
+    expect(tag(head, "twitter:image")).toBe(tag(head, "og:image"));
+    expect(tag(head, "keywords")).toContain("Gitslice blog");
+    expect(head.links).toEqual([{ rel: "canonical", href: "https://gitslice.io/blogs" }]);
+
+    const parsed = JSON.parse(head.scripts[0].children);
+    expect(parsed["@type"]).toBe("Blog");
+    expect(parsed.blogPost).toHaveLength(blogPostIndex.length);
   });
 });
