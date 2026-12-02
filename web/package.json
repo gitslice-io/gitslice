@@ -9,6 +9,8 @@
     "prebuild": "node scripts/copy-vendor.mjs",
     "build": "tsc -b && vite build",
     "test": "vitest run",
+    "blog:new": "node scripts/new-blog-post.mjs",
+    "blog:og": "node scripts/generate-blog-og.mjs",
     "preview": "vite preview",
     "deploy:production": "bash scripts/deploy.sh production"
   },

@@ -1,5 +1,7 @@
 import { Marked, type Tokens } from "marked";
 
+import { renderVisualBlock, VISUAL_BLOCK_LANGS } from "./visualBlocks";
+
 // Blog posts are Markdown written in this slice, so they are rendered as they
 // are (no sanitizer), on the server as well as in the browser: the article is
 // in the page's HTML before any script runs.
@@ -87,6 +89,12 @@ export function renderPost(markdown: string): RenderedPost {
       },
       code({ text, lang }: Tokens.Code) {
         const info = codeInfo(lang);
+        if (VISUAL_BLOCK_LANGS.has(info.lang)) {
+          const rendered = renderVisualBlock(info.lang, text);
+          if (rendered) {
+            return rendered;
+          }
+        }
         const code = `<code class="language-${escapeHtml(info.lang || "text")}">${escapeHtml(text)}</code>`;
         if (info.lang === "mermaid") {
           return `<pre class="blog-mermaid">${code}</pre>\n`;

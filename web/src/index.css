@@ -366,3 +366,275 @@ dialog::backdrop {
 :root.dark .blog-article .blog-code .shiki span {
   background-color: transparent !important;
 }
+
+/* Declarative blog visual blocks (routes/blog/visualBlocks). */
+.blog-article .blog-visual {
+  margin: 1.75rem 0;
+  border: 1px solid rgb(226 232 240);
+  border-radius: 0.75rem;
+  background: rgb(248 250 252);
+  padding: 1.125rem 1.25rem;
+}
+
+.blog-article .blog-visual-header {
+  margin-bottom: 0.875rem;
+}
+
+.blog-article .blog-visual-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: rgb(9 9 11);
+}
+
+.blog-article .blog-visual-subtitle {
+  margin-top: 0.125rem;
+  font-size: 0.8125rem;
+  color: rgb(100 116 139);
+}
+
+.blog-article .blog-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
+}
+
+.blog-article .blog-metric-card {
+  border: 1px solid rgb(226 232 240);
+  border-top: 3px solid rgb(3 105 161);
+  border-radius: 0.5rem;
+  background: white;
+  padding: 0.875rem 1rem;
+}
+
+.blog-article .blog-metric-card.blog-accent-emerald { border-top-color: rgb(4 120 87); }
+.blog-article .blog-metric-card.blog-accent-violet { border-top-color: rgb(109 40 217); }
+.blog-article .blog-metric-card.blog-accent-amber { border-top-color: rgb(180 83 9); }
+.blog-article .blog-metric-card.blog-accent-rose { border-top-color: rgb(190 18 60); }
+
+.blog-article .blog-metric-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: rgb(100 116 139);
+}
+
+.blog-article .blog-metric-value {
+  margin-top: 0.25rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: rgb(9 9 11);
+}
+
+.blog-article .blog-metric-detail {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: rgb(71 85 105);
+}
+
+.blog-article .blog-barchart-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.blog-article .blog-bar-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.8125rem;
+}
+
+.blog-article .blog-bar-label {
+  font-weight: 500;
+  color: rgb(51 65 85);
+}
+
+.blog-article .blog-bar-highlight .blog-bar-label {
+  font-weight: 600;
+  color: rgb(9 9 11);
+}
+
+.blog-article .blog-bar-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgb(51 65 85);
+}
+
+.blog-article .blog-bar-highlight .blog-bar-value {
+  color: rgb(3 105 161);
+}
+
+.blog-article .blog-bar-track {
+  margin-top: 0.375rem;
+  height: 0.625rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(226 232 240);
+}
+
+.blog-article .blog-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: rgb(148 163 184);
+}
+
+.blog-article .blog-bar-highlight .blog-bar-fill {
+  background: rgb(3 105 161);
+}
+
+.blog-article .blog-bar-note {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: rgb(100 116 139);
+}
+
+.blog-article .blog-callout {
+  border-left-width: 3px;
+  border-left-color: rgb(3 105 161);
+}
+
+.blog-article .blog-callout-tip { border-left-color: rgb(4 120 87); }
+.blog-article .blog-callout-warning { border-left-color: rgb(180 83 9); }
+.blog-article .blog-callout-benchmark { border-left-color: rgb(109 40 217); }
+
+.blog-article .blog-callout-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.375rem;
+}
+
+.blog-article .blog-callout-badge {
+  border-radius: 999px;
+  background: rgb(224 242 254);
+  padding: 0.125rem 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: rgb(3 105 161);
+}
+
+.blog-article .blog-callout-tip .blog-callout-badge { background: rgb(209 250 229); color: rgb(4 120 87); }
+.blog-article .blog-callout-warning .blog-callout-badge { background: rgb(254 243 199); color: rgb(180 83 9); }
+.blog-article .blog-callout-benchmark .blog-callout-badge { background: rgb(237 233 254); color: rgb(109 40 217); }
+
+.blog-article .blog-callout-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: rgb(9 9 11);
+}
+
+.blog-article .blog-callout-body {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: rgb(51 65 85);
+}
+
+.blog-article .blog-compare-scroll {
+  overflow-x: auto;
+}
+
+.blog-article .blog-compare table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.blog-article .blog-compare th,
+.blog-article .blog-compare td {
+  border-bottom: 1px solid rgb(226 232 240);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  color: rgb(51 65 85);
+}
+
+.blog-article .blog-compare th {
+  font-weight: 600;
+  color: rgb(9 9 11);
+  background: white;
+}
+
+.blog-article .blog-compare tr:last-child td {
+  border-bottom: none;
+}
+
+:root.dark .blog-article .blog-visual {
+  border-color: rgb(39 39 42);
+  background: rgb(24 24 27);
+}
+
+:root.dark .blog-article .blog-visual-title,
+:root.dark .blog-article .blog-metric-value,
+:root.dark .blog-article .blog-bar-highlight .blog-bar-label,
+:root.dark .blog-article .blog-callout-title,
+:root.dark .blog-article .blog-compare th {
+  color: rgb(250 250 250);
+}
+
+:root.dark .blog-article .blog-visual-subtitle,
+:root.dark .blog-article .blog-metric-label,
+:root.dark .blog-article .blog-metric-detail,
+:root.dark .blog-article .blog-bar-note {
+  color: rgb(161 161 170);
+}
+
+:root.dark .blog-article .blog-metric-card,
+:root.dark .blog-article .blog-compare th {
+  border-color: rgb(39 39 42);
+  background: rgb(9 9 11);
+}
+
+:root.dark .blog-article .blog-bar-label,
+:root.dark .blog-article .blog-bar-value,
+:root.dark .blog-article .blog-callout-body,
+:root.dark .blog-article .blog-compare td {
+  color: rgb(212 212 216);
+}
+
+:root.dark .blog-article .blog-bar-highlight .blog-bar-value {
+  color: rgb(56 189 248);
+}
+
+:root.dark .blog-article .blog-bar-track {
+  background: rgb(39 39 42);
+}
+
+:root.dark .blog-article .blog-bar-fill {
+  background: rgb(113 113 122);
+}
+
+:root.dark .blog-article .blog-bar-highlight .blog-bar-fill {
+  background: rgb(56 189 248);
+}
+
+:root.dark .blog-article .blog-callout-badge {
+  background: rgba(56, 189, 248, 0.16);
+  color: rgb(125 211 252);
+}
+
+:root.dark .blog-article .blog-callout-tip .blog-callout-badge {
+  background: rgba(52, 211, 153, 0.16);
+  color: rgb(110 231 183);
+}
+
+:root.dark .blog-article .blog-callout-warning .blog-callout-badge {
+  background: rgba(251, 191, 36, 0.16);
+  color: rgb(252 211 77);
+}
+
+:root.dark .blog-article .blog-callout-benchmark .blog-callout-badge {
+  background: rgba(167, 139, 250, 0.16);
+  color: rgb(196 181 253);
+}
+
+:root.dark .blog-article .blog-compare th,
+:root.dark .blog-article .blog-compare td {
+  border-color: rgb(39 39 42);
+}

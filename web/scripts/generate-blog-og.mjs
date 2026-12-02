@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(__dirname, "..");
@@ -307,8 +308,33 @@ function renderCardHtml({ title, dek, category, date, readingMinutes, tags, high
 }
 
 async function loadPosts() {
-  const mod = await import("../src/routes/blog/postIndex.ts");
-  return mod.blogPostIndex;
+  const contentDir = path.join(webRoot, "src", "routes", "blog", "content");
+  const files = fs.readdirSync(contentDir).filter((name) => name.endsWith(".md"));
+  const posts = files.map((file) => {
+    const slug = file.replace(/\.md$/, "");
+    const raw = fs.readFileSync(path.join(contentDir, file), "utf8");
+    const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+    if (!match) {
+      throw new Error(`Blog post "${slug}" is missing YAML frontmatter.`);
+    }
+    const data = parseYaml(match[1]) ?? {};
+    const body = match[2] ?? "";
+    const words = body.replace(/```[\s\S]*?```/g, " ").trim().split(/\s+/).filter(Boolean).length;
+    return {
+      slug,
+      title: String(data.title ?? ""),
+      dek: String(data.dek ?? ""),
+      date: String(data.date ?? ""),
+      readingMinutes:
+        typeof data.readingMinutes === "number" && data.readingMinutes > 0
+          ? Math.round(data.readingMinutes)
+          : Math.max(1, Math.round(words / 220)),
+      category: String(data.category ?? "Engineering Blog"),
+      tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
+      highlights: Array.isArray(data.highlights) ? data.highlights.map(String) : []
+    };
+  });
+  return posts.sort((a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug));
 }
 
 function screenshotHtml(chromeBin, html, outputPath) {

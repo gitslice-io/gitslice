@@ -1,4 +1,32 @@
-export const markdown = `Most version-control platforms start by running Git servers and spend years layering monorepo permissions, sparse tooling, and review workflows around them. Gitslice makes a different bet: **we don't run a Git server underneath at all.**
+---
+title: A native source graph, with Git at the boundary
+dek: Gitslice does not run a Git server underneath. Inside, it is one content-addressed source graph
+  indexed for overlapping views and per-path concurrency, with Git projected at the edges.
+date: 2026-08-19
+readingMinutes: 6
+category: Architecture
+tags:
+  - architecture
+  - storage
+keywords:
+  - Gitslice
+  - native source graph
+  - content-addressed storage
+  - per-path concurrency
+  - overlapping slices
+  - Git projection
+  - monorepo architecture
+  - version control internals
+  - distributed VCS
+imageAlt: "Gitslice native source graph architecture: content-addressed storage, overlapping slices,
+  and Git at the boundary"
+highlights:
+  - Content-addressed
+  - Per-path concurrency
+  - Git at the boundary
+---
+
+Most version-control platforms start by running Git servers and spend years layering monorepo permissions, sparse tooling, and review workflows around them. Gitslice makes a different bet: **we don't run a Git server underneath at all.**
 
 Inside, Gitslice is a single **native, content-addressed source graph** backed by a queryable metadata index; Git is a **compatibility projection at the edge**. Standard Git clients see ordinary repositories, while everything underneath — overlapping team views, per-path access control, move-preserving history, and concurrent agent writes — operates directly on one unified graph.
 
@@ -10,9 +38,9 @@ One principle shapes the entire system:
 
 In practice, that gives teams and coding agents five guarantees out of the box:
 
-- **One global commit graph.** Accounts organize code under canonical paths such as \`/acme/payments/...\` inside a single shared history rather than juggling disconnected repositories.
+- **One global commit graph.** Accounts organize code under canonical paths such as `/acme/payments/...` inside a single shared history rather than juggling disconnected repositories.
 - **Content-addressed immutable history.** Blobs, trees, and commits are identified by cryptographic hashes rather than Git SHAs. Deterministic Git object IDs are generated at the edge when projecting a slice for Git clients.
-- **Queryable history and indexes.** Refs, slice definitions, changesets, and changed-path indexes are indexed alongside immutable snapshots, so questions like "which commits touched \`/acme/payments\`?" or "do two open changesets collide?" resolve directly without walking packfiles.
+- **Queryable history and indexes.** Refs, slice definitions, changesets, and changed-path indexes are indexed alongside immutable snapshots, so questions like "which commits touched `/acme/payments`?" or "do two open changesets collide?" resolve directly without walking packfiles.
 - **Slices as lightweight views.** A [slice](/doc/concepts) is a named projection over any set of paths — one service, a library plus its consumers, or an entire team directory. Slices can overlap freely without duplicating history.
 - **Validated changesets as the write model.** Humans and agents don't blindly force commits onto shared history; they propose reviewable changesets scoped to a slice, and the server validates path bases, required checks, and owners before advancing main.
 
@@ -26,7 +54,7 @@ Because the bottlenecks in a multi-team, agent-heavy codebase are coordination a
 - **Per-path concurrency instead of global locks.** Every changeset records the paths it touches and the base revisions it built against. Disjoint edits land concurrently without waiting on unrelated commits, while overlapping edits restack and re-check against required owners and tests.
 - **Global history across renames.** Slice logs come straight from an indexed history graph rather than walking a full monorepo DAG, and file history follows moves intact.
 
-Git still runs the developer ecosystem — editors, Go modules, CI tools, and existing workflows. So we maintain clean compatibility at the edge: deterministic \`git clone\`, Go module imports, \`gs import\`, and [Git mirrors](/doc/mirrors) (see [For Git Users](/doc/git-users)). Git stays welcome at the boundary; it simply doesn't dictate the storage model inside.
+Git still runs the developer ecosystem — editors, Go modules, CI tools, and existing workflows. So we maintain clean compatibility at the edge: deterministic `git clone`, Go module imports, `gs import`, and [Git mirrors](/doc/mirrors) (see [For Git Users](/doc/git-users)). Git stays welcome at the boundary; it simply doesn't dictate the storage model inside.
 
 ## 3. One graph, many workflows
 
@@ -54,4 +82,4 @@ Gitslice intentionally makes the opposite trade because **our index *is* the pro
 
 ## 5. The bet
 
-Version control is shifting from human teams isolated in separate repos to fleets of humans and agents building across shared codebases. We believe that future wants a single content-addressed source graph with a first-class metadata model — keeping Git at the boundary where your tools live, and keeping the graph inside where your coordination lives.`;
+Version control is shifting from human teams isolated in separate repos to fleets of humans and agents building across shared codebases. We believe that future wants a single content-addressed source graph with a first-class metadata model — keeping Git at the boundary where your tools live, and keeping the graph inside where your coordination lives.

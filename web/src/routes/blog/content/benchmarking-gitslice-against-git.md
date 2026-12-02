@@ -1,4 +1,33 @@
-export const markdown = `How fast is Gitslice compared with Git on the operations developers and coding agents wait on every day? Rather than guess, we built an open benchmark suite, ran it across both tools, eliminated the round trips that were costing us minutes, and measured again. This post has the numbers — including the ones where Git wins.
+---
+title: "Benchmarking Gitslice against Git: where we win, where we lose, and what 455 seconds taught us"
+dek: We timed import, commit, and checkout against Git on identical fixtures. Focused slice
+  checkouts already beat Git, bulk import is still 3x slower, and removing per-file round trips cut
+  a real-network checkout from 455 s to 2.7 s.
+date: 2026-10-15
+readingMinutes: 6
+category: Benchmarks
+tags:
+  - performance
+  - benchmarks
+keywords:
+  - Gitslice
+  - Git benchmark
+  - version control benchmarks
+  - slice checkout speed
+  - monorepo checkout
+  - network latency optimization
+  - Git vs Gitslice
+  - commit performance
+  - bulk import benchmark
+imageAlt: "Benchmarking Gitslice against Git: focused slice checkouts and cutting real-network
+  checkout from 455 s to 2.7 s"
+highlights:
+  - 455 s → 2.7 s checkout
+  - Beats Git on slices
+  - Reproducible suite
+---
+
+How fast is Gitslice compared with Git on the operations developers and coding agents wait on every day? Rather than guess, we built an open benchmark suite, ran it across both tools, eliminated the round trips that were costing us minutes, and measured again. This post has the numbers — including the ones where Git wins.
 
 ## 1. What we measured
 
@@ -6,10 +35,10 @@ Our benchmark harness runs four core workloads — matching the suite published 
 
 | Scenario | git | gs |
 |---|---|---|
-| Import a directory | \`init\`, \`add -A\`, \`commit\` | \`gs create --all --submit\` in a fresh workspace until published |
-| Commit one changed file | \`commit -a\` | \`gs create --all\` (recorded on the server) |
-| Full clone / checkout | \`clone --no-local\` | \`gs init <account>/home\` |
-| One directory | \`clone --filter=blob:none --sparse\`, then \`sparse-checkout set dir0000\` | \`gs init\` of a slice covering \`dir0000\` |
+| Import a directory | `init`, `add -A`, `commit` | `gs create --all --submit` in a fresh workspace until published |
+| Commit one changed file | `commit -a` | `gs create --all` (recorded on the server) |
+| Full clone / checkout | `clone --no-local` | `gs init <account>/home` |
+| One directory | `clone --filter=blob:none --sparse`, then `sparse-checkout set dir0000` | `gs init` of a slice covering `dir0000` |
 
 Every run starts with fresh state and empty client caches so nothing is deduplicated from earlier iterations, and every checked-out workspace is compared byte for byte with the source fixture. Before each timed operation, background indexing and disk flushes settle so neither tool inherits cleanup noise from the other.
 
@@ -45,14 +74,14 @@ Six targeted fixes cut local import times by roughly **4x** and checkouts by **1
 
 - **Batched transfers:** Clients read and upload files in parallel batches (up to 256 files or 4 MiB per request; up to 1,000 items server-side), paying authentication and slice checks once per batch.
 - **Recursive paginated listings:** Directory listings traverse subtrees in pages instead of issuing a separate round trip per directory.
-- **Streamed checkouts:** \`gs init\` receives slice metadata, head commit, file listing, and cold file contents gzip-compressed in a single stream.
+- **Streamed checkouts:** `gs init` receives slice metadata, head commit, file listing, and cold file contents gzip-compressed in a single stream.
 - **Immutable tree caching:** Server path resolution caches decoded directory nodes once per content ID so reading a 1,000-entry directory decodes it once.
 - **Short-lived token verification caching:** Verified session tokens reuse recent checks in memory while revoked API keys still take effect immediately.
-- **Workspace stat cache:** Like Git's index, \`gs\` tracks file size, modification time, and mode so \`gs status\` and \`gs create\` rehash only modified files.
+- **Workspace stat cache:** Like Git's index, `gs` tracks file size, modification time, and mode so `gs status` and `gs create` rehash only modified files.
 
 ## 5. Over a real network
 
-Loopback benchmarks hide latency — and over a real WAN link, round trips dwarf local CPU time. We timed \`gs init gitslice/gitslice\` (779 files, 9.8 MB) with an empty client cache from a machine roughly 200 ms from the API:
+Loopback benchmarks hide latency — and over a real WAN link, round trips dwarf local CPU time. We timed `gs init gitslice/gitslice` (779 files, 9.8 MB) with an empty client cache from a machine roughly 200 ms from the API:
 
 | Step | Time |
 |---|---:|
@@ -65,7 +94,7 @@ Loopback benchmarks hide latency — and over a real WAN link, round trips dwarf
 
 Tuning HTTP/2 flow control made a huge difference: gRPC's default 64 KiB stream window serialized 9.8 MB across more than 150 round trips. Opening 4 MiB stream and 16 MiB connection windows with gzip compression (shrinking 9.8 MB of source to 2.8 MB on the wire) removed nearly all of that stall.
 
-From the same machine, \`git clone --depth 1\` against GitHub finishes in 1.5 s. Cutting cold \`gs init\` from **455 s to 2.7 s** (**1.7 s** warm) brings full checkouts close to Git — and focused checkouts or [lazy mounts](/doc/lazy) pull ahead as soon as a repository outgrows a single task.
+From the same machine, `git clone --depth 1` against GitHub finishes in 1.5 s. Cutting cold `gs init` from **455 s to 2.7 s** (**1.7 s** warm) brings full checkouts close to Git — and focused checkouts or [lazy mounts](/doc/lazy) pull ahead as soon as a repository outgrows a single task.
 
 ## 6. Where we are still behind
 
@@ -75,10 +104,10 @@ Initial bulk imports and single-file commits remain 2x–3x slower locally than 
 
 The benchmark suite is open source in [gitslice/gitslice](https://gitslice.io/slices/gitslice/gitslice) and can be run locally against a test database:
 
-\`\`\`bash
-GITSLICE_TEST_DATABASE_URL=... GITSLICE_BENCH=1 \\
-  GITSLICE_BENCH_FILES_PER_DIR=100 GITSLICE_BENCH_RUNS=7 \\
+```bash
+GITSLICE_TEST_DATABASE_URL=... GITSLICE_BENCH=1 \
+  GITSLICE_BENCH_FILES_PER_DIR=100 GITSLICE_BENCH_RUNS=7 \
   go test ./tests/cli -run TestBenchmarkAgainstGit -v -timeout 60m
-\`\`\`
+```
 
-Run \`gs upgrade\` for v0.4.7+ streamed checkouts and batched transfers, and send any slow workload with \`gs feedback\`.`;
+Run `gs upgrade` for v0.4.7+ streamed checkouts and batched transfers, and send any slow workload with `gs feedback`.
