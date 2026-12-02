@@ -536,3 +536,34 @@ func TestPutMultipartAbortsOnPartOrReaderError(t *testing.T) {
 		t.Fatalf("abortCount after reader failure = %d, want 2", fake.abortCount)
 	}
 }
+
+func TestPutOmitsAcceptEncodingFromSigV4SignedHeaders(t *testing.T) {
+	var gotAuth, gotAcceptEnc string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotAcceptEnc = r.Header.Get("Accept-Encoding")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:        srv.URL,
+		Region:          "us-west1",
+		Bucket:          "gcs-interop-bucket",
+		AccessKeyID:     "GOOG1ETEST",
+		SecretAccessKey: "secret",
+		UsePathStyle:    true,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := store.Put(context.Background(), "trees/test.json", bytes.NewReader([]byte("{}"))); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	if strings.Contains(strings.ToLower(gotAuth), "accept-encoding") {
+		t.Fatalf("Accept-Encoding must not be in SigV4 SignedHeaders (breaks GCS S3-interop via GFE): %q", gotAuth)
+	}
+	if gotAcceptEnc == "identity" {
+		t.Fatalf("Accept-Encoding should be stripped before signing, got %q", gotAcceptEnc)
+	}
+}

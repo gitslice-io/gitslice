@@ -24,6 +24,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"gitslice.io/gitslice/internal/storage"
 )
@@ -155,6 +157,23 @@ func New(cfg Config) (*Store, error) {
 			o.BaseEndpoint = aws.String(cfg.Endpoint)
 		}
 		o.UsePathStyle = cfg.UsePathStyle
+		// Keep default checksum headers off unless required by the operation and
+		// strip Accept-Encoding before SigV4 signing so S3-compatible providers
+		// behind edge proxies (e.g. Google Cloud Storage S3-interop via GFE,
+		// which rewrites Accept-Encoding to "identity,gzip(gfe)") validate
+		// signatures cleanly.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+		o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
+			return stack.Finalize.Insert(middleware.FinalizeMiddlewareFunc("stripAcceptEncoding", func(
+				ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler,
+			) (middleware.FinalizeOutput, middleware.Metadata, error) {
+				if req, ok := in.Request.(*smithyhttp.Request); ok {
+					req.Header.Del("Accept-Encoding")
+				}
+				return next.HandleFinalize(ctx, in)
+			}), "Signing", middleware.Before)
+		})
 	})
 
 	partBytes := cfg.MultipartPartBytes
