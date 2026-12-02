@@ -122,8 +122,8 @@ opencode rules:
   - Submit only after the required checks pass; the slice's CI daemon runs
     them on every patchset.
   - Title changesets like commit subjects (`area: summary`).
-  - Deploys build from Gitslice `main` itself (the deployment runbooks in
-    `.gitslice/automations.yaml`; see `skills/deployment/SKILL.md`).
+  - Deploys build from Gitslice `main` itself (see the deployment runbooks in
+    `.gitslice/automations.yaml`).
 - **Verification of behavior**, not just compilation, when feasible.
 
 ## Don't
