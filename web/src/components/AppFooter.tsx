@@ -1,11 +1,14 @@
 import { Link } from "@tanstack/react-router";
 
+import { getPublicRuntimeConfig } from "../lib/runtimeConfig";
 import { BrandMark } from "./BrandMark";
 
 const footerLinkClass =
   "rounded px-1 py-0.5 text-xs text-slate-600 outline-none transition hover:text-zinc-950 focus-visible:ring-2 focus-visible:ring-sky-500 dark:text-zinc-400 dark:hover:text-zinc-100";
 
 export function AppFooter() {
+  const { selfHosted } = getPublicRuntimeConfig();
+
   return (
     <footer className="border-t border-slate-200/90 bg-white/80 px-3 py-5 text-xs text-slate-500 transition-colors duration-200 dark:border-zinc-800/90 dark:bg-zinc-950/80 dark:text-zinc-400 sm:px-4 md:px-6">
       <div className="mx-auto flex w-full max-w-[100rem] flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
@@ -35,6 +38,11 @@ export function AppFooter() {
           <Link className={footerLinkClass} to="/doc">
             Docs
           </Link>
+          {!selfHosted ? (
+            <Link className={footerLinkClass} to="/blogs">
+              Blog
+            </Link>
+          ) : null}
           <a className={footerLinkClass} href="/releases">
             CLI Releases
           </a>

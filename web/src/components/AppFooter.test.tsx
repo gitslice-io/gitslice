@@ -29,6 +29,7 @@ describe("AppFooter", () => {
     render(<AppFooter />);
     const nav = within(screen.getByRole("navigation", { name: "Footer" }));
     expect(nav.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "/doc");
+    expect(nav.getByRole("link", { name: "Blog" })).toHaveAttribute("href", "/blogs");
     expect(nav.getByRole("link", { name: "CLI Releases" })).toHaveAttribute("href", "/releases");
     expect(nav.getByRole("link", { name: "Changelog" })).toHaveAttribute("href", "/changelog");
     expect(nav.getByRole("link", { name: "Status" })).toHaveAttribute("href", "/status");
