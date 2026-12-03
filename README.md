@@ -6,7 +6,7 @@
 
 <h1 align="center">Gitslice</h1>
 
-<p align="center"><strong>Many agents. One codebase. Land in parallel.</strong></p>
+<p align="center"><strong>Shared-storage workspaces, sub-second cloud checkouts, and parallel landing for coding agents — works alongside GitHub PRs.</strong></p>
 
 <p align="center">
   <a href="https://github.com/gitslice-io/gitslice/actions/workflows/ci.yml"><img src="https://github.com/gitslice-io/gitslice/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
@@ -23,40 +23,62 @@
   <a href="https://gitslice.io/doc">Docs</a> ·
   <a href="#self-hosting">Self-Hosting</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="https://gitslice.io/blogs/self-hosting-agent-scale">Launch Post</a> ·
+  <a href="https://gitslice.io/blogs/cow-shared-storage-workspaces">CoW Benchmarks</a> ·
+  <a href="https://gitslice.io/blogs/slice-git-mirrors">GitHub Follower &amp; PRs</a> ·
   <a href="https://gitslice.io/llms.txt">For Agents</a> ·
   <a href="#install">Install</a>
 </p>
 
-Gitslice is open-source, Git-compatible source infrastructure built to sit in front of your existing Git repositories for fleets of coding agents and the teams who ship with them. Every agent gets an instant, focused workspace for its task, lands changes in parallel without stepping on other agents, and continuously mirrors landed commits and draft patchsets back to GitHub (or any Git host).
+Gitslice is open-source, Git-compatible source infrastructure built to sit alongside your existing GitHub repositories for teams running fleets of coding agents. Run 100 isolated agent workspaces on one laptop using **98% less disk with zero FUSE**, mount a 100 GiB monorepo in **~200 ms** inside ephemeral cloud sandboxes and CI runners, keep GitHub as your source of truth with **follower mode + auto-opened PRs** (including Git LFS & submodules), protect hot lockfiles with deterministic **recheck/regenerate rules**, and graduate to **0-retry parallel landing** when your merge queue saturates.
 
 <p align="center">
   <img src="web/public/blog/self-hosting/hero-agent-swarm-to-git.svg" alt="Gitslice agent swarm to Git architecture" width="100%" />
 </p>
 
+### Try alongside GitHub today (zero flag-day migration)
+
 ```console
-$ gs auth register-agent --username build-bot --email mira@orbit.dev
-$ gs init --lazy orbit/checkout work          # mounts in milliseconds, fetches files on read
-$ cd work && $EDITOR orbit/checkout/authorize.go
-$ gs create --all --message "Tighten authorization" --submit
-created 8b4ee46085 patchset 1
-waiting for required check "orbit/unit" to pass...
-submitted 8b4ee46085
+$ gs slice mirror set acme/app --mode follow --open-prs \
+    --url https://github.com/acme/app.git --token-secret GITHUB_TOKEN
+$ gs init acme/app ./agent-12                  # APFS/XFS CoW: 98% less disk, zero FUSE
+$ cd agent-12 && $EDITOR acme/app/authorize.go
+$ gs create --all -m "Tighten authorization"
+created 8b4ee46085 · opened GitHub PR #418 -> acme/app (runs your Actions & merge queue)
+```
+
+### Sub-second cold checkout for ephemeral cloud sandboxes & CI
+
+```console
+$ gs init --lazy orbit/monorepo /sandbox/work  # ~200 ms cold mount on ~3 MiB disk; streams on read
+$ gs checkpoint -m "tests green"               # instant local snapshot; gs fork / gs rewind
+$ gs create --all --message "Fix backoff" --submit
 ```
 
 ## Why Gitslice
 
-Git was built for humans who merge now and then. A fleet of coding agents lands continuously, and every landing moves the branch under every other agent.
+Most teams adopting coding agents don't hit merge-queue limits first — they fill laptop SSDs with full worktree copies, burn minutes cloning repos inside cold cloud containers, refuse a flag-day switch off GitHub PRs, and get bitten by clean text merges that corrupt lockfiles.
 
-1. **Land in parallel.** The server admits changes by the paths they touch. Agents editing different files never wait on each other, and agents editing the same file are merged on submit (`gs slice update --merge-on-submit on`) instead of looping on pull/rebase/push.
-2. **A workspace for the task, not the entire repo.** A slice is a repo-like view over one global source graph. On Linux and macOS, `gs init --lazy` mounts a 100 GiB monorepo in ~200 ms using ~3 MiB of client disk and fetches files on first read. `gs checkpoint`, `gs rewind`, and `gs fork` make local experimentation reversible.
-3. **The server decides what lands.** Every iteration is an immutable patchset gated by required checks and approvals on the server. Keep your existing GitHub Actions via draft changeset mirroring, or run folder-scoped CI checks on any machine with Docker (`gs agent start --ci`).
-4. **Built for agents.** Browserless registration (`gs auth register-agent`), native CLI (`gs`) and Model Context Protocol server (`gs mcp`) for zero-checkout work, and structured `GS_TRACE=<file>` diagnostics.
-5. **Zero lock-in, Git at the boundary.** `git clone https://gitslice.io/git/<account>/<slice>.git` reads any slice, `git push HEAD:refs/changes/new` creates a changeset, and continuous Git mirrors push every landing and tag back to GitHub with no force-pushes.
+1. **100 agent workspaces on one laptop — zero FUSE.** Standard `gs init` uses native **APFS `clonefile`** on macOS and **`FICLONE`** on Linux XFS/Btrfs plus CoW-shared binary metadata. On the 97,390-file Linux kernel, each workspace uses **36.5 MiB** on APFS (**98.1% less disk** than 1,912 MiB full copies) with **no macFUSE, no kernel extension, no reboot**, and native compiler read speed ([benchmarks](https://gitslice.io/blogs/cow-shared-storage-workspaces)).
+2. **Extreme fast checkout when cold start matters.** In ephemeral cloud agent sandboxes, autoscaled CI runners, and burst multi-agent fan-out (where there is no warm local disk cache), `gs init --lazy` mounts a **100 GiB monorepo in ~200 ms on ~3 MiB of disk** and streams only the files actually opened — without forcing agents to guess `git sparse-checkout` cones up front. `gs checkpoint`, `gs rewind`, and `gs fork` make speculative experimentation reversible.
+3. **Adopt alongside GitHub with zero workflow change.** Run any slice in **follower mode (`--mode follow --open-prs`)** so GitHub remains your source of truth. Webhooks and polling ingest `main` continuously — automatically hydrating **Git LFS** binaries and **submodules** — while draft changesets open real GitHub PRs (preserving untouched LFS pointers and `160000` submodule gitlinks) that go through your existing reviews, Actions, and merge queue ([Git mirrors guide](https://gitslice.io/blogs/slice-git-mirrors)).
+4. **Hot-file & lockfile safety + parallel landing.** A clean 3-way text merge of `package-lock.json`, `pnpm-lock.yaml`, or `Cargo.lock` can still be semantically wrong. Per-path `.gitslice/merge.yaml` rules enforce **`merge: recheck`**, **`merge: regenerate`** (automatically running your regenerator via CI daemon writeback or locally in `gs sync`), and **`recheck_on_base_change: true`**. When you outgrow a serialized merge queue, path-scoped parallel admission lets disjoint changes land with **0 push retries**.
+5. **Server-enforced gates & built for agents.** Browserless registration (`gs auth register-agent`), native CLI (`gs`) and zero-checkout stdio MCP (`gs mcp`), encrypted folder secrets, admin-approved `.gitslice/` policy files, and folder-scoped CI daemons (`gs agent start --ci`).
 
 ## Benchmarks
 
-All numbers below come from reproducible benchmarks in this repository ([launch post](https://gitslice.io/blogs/self-hosting-agent-scale) · [design/28_benchmarks.md](design/28_benchmarks.md)). Where Git is faster, we say so.
+All numbers below come from reproducible benchmarks in this repository ([CoW APFS/XFS post](https://gitslice.io/blogs/cow-shared-storage-workspaces) · [launch post](https://gitslice.io/blogs/self-hosting-agent-scale) · [design/28_benchmarks.md](design/28_benchmarks.md)). Where Git is faster, we say so.
+
+### Real-repository workspaces (Linux kernel — 97,390 files, ~1.9 GiB)
+
+Measured on an Apple M3 Pro MacBook Pro (dedicated APFS volume via `sync` + `df -k`, not `du` which overcounts clones) and Linux XFS (`reflink=1`, `df --output=used`), alongside cold cloud lazy mount:
+
+| Mode | Environment | Disk / workspace | Spin-up | Notes |
+| --- | --- | ---: | ---: | --- |
+| Standard full copy + JSON | macOS APFS · 97,390 files | 1,912 MiB | 144.7 s | 3 checkouts consume 5.6 GiB |
+| **`gs init` (APFS `clonefile` CoW)** | macOS APFS · 97,390 files | **36.5 MiB** | **39.7 s** | **98.1% less disk** (10 trees), **3.6× faster**, zero FUSE |
+| Standard full copy + JSON | Linux XFS · 97,390 files | 1,586 MiB | 50.4 s | Baseline full-tree copy |
+| **`gs init` (XFS `FICLONE` CoW)** | Linux XFS · 97,390 files | **46–55 MiB** | **9.6 s** | **97% less disk**, **5.2× faster**, native FS reads |
+| **`gs init --lazy` (FUSE mount)** | Cloud / CI · 100 GiB repo | **~3 MiB** | **203 ms** | Cold sandbox mount; streams only opened files |
 
 ### Agent swarm & 100 GiB monorepo scale
 
@@ -90,7 +112,7 @@ Agents each in their own workspace or clone, all landing at the same moment; tim
 
 Git's retries grow quadratically with agent count. Without merge-on-submit, agents on the same file are slower than Git (3.9 s and 35 retries at 8 agents), which is why `--merge-on-submit on` exists.
 
-### Opening a workspace (Ryujinx_Neo — 4,508 files, 58.6 MB)
+### Opening a workspace over WAN (Ryujinx_Neo — 4,508 files, 58.6 MB)
 
 Cold start over a real WAN link (35–195 ms RTT); seconds, median of 3 (range):
 
@@ -125,15 +147,20 @@ helm upgrade --install gitslice ./gitslice-src/gitslice/deploy/helm/gitslice \
   -f your-values.yaml
 ```
 
-### Keep your existing GitHub repo & Actions
+### Keep your existing GitHub repo, Actions & merge queue
+
+Start in **follower mode** (GitHub stays source of truth; webhooks/polling ingest `main` including Git LFS & submodules; draft changesets open real GitHub PRs and close automatically on merge):
 
 ```bash
-gs import https://github.com/<org>/<repo>.git --mount /<account>/<repo> --slice <account>/<repo>
 gs slice mirror set <account>/<repo> \
   --url https://github.com/<org>/<repo>.git \
+  --mode follow \
+  --open-prs \
   --token-secret GITHUB_MIRROR_TOKEN \
-  --mirror-changesets
+  --webhook-secret GITHUB_WEBHOOK_SECRET
 ```
+
+When you are ready to land natively on Gitslice and mirror out to GitHub, promote the same slice to push mode (`--mode push --mirror-changesets`).
 
 ## CI & Verification
 
@@ -147,36 +174,41 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 ## How It Works
 
 ```text
-  agent ── gs / gs mcp / git ──►  ┌─────────────── Gitslice server ───────────────┐
-  (a workspace of one slice)      │  changeset ─► admit by path ─► merge on submit │
-                                  │       │              │                         │
-                                  │   patchsets      required checks ◄── CI daemon │
-                                  │       │          and approvals    (any machine)│
-                                  │       ▼                                        │
-                                  │      one global source graph (Postgres +       │
-                                  │      S3 object store); slices are views of it  │
-                                  └──────────────────────┬─────────────────────────┘
-                                                         ▼
-                                         continuous mirror to GitHub / Git
+  laptop (APFS/XFS CoW · no FUSE) ──┐
+  cloud sandbox (--lazy · 200 ms) ──┼─► ┌─────────────── Gitslice server ───────────────┐
+  zero-checkout agent (gs mcp)   ───┘   │  changeset ─► hot-file rules (.gitslice/merge)│
+                                        │       │              │                         │
+                                        │   patchsets      required checks ◄── CI daemon │
+                                        │       │          and approvals    (any machine)│
+                                        │       ▼                                        │
+                                        │      one global source graph (Postgres +       │
+                                        │      S3 object store); slices are views of it  │
+                                        └──────────────────────┬─────────────────────────┘
+                                                               ▼
+                                          GitHub follower + auto-PRs (LFS & submodules)
+                                                or fast-forward push mirror
 ```
 
 - **Slice:** a named set of paths in the global graph, with its own visibility, required checks, and approvals.
 - **Changeset:** the unit of review and submit. Every iteration is an immutable **patchset**.
-- **Submit:** validates touched paths against head, enforces required checks and approvals, merges where enabled, and publishes atomically to the global graph.
-- **CI daemon:** runs folder-scoped checks in containers on any machine (`gs agent start --ci`) and reports results to the server.
+- **Hot-file rules (`.gitslice/merge.yaml`):** per-path `recheck`, CI/local `regenerate`, and `recheck_on_base_change` rules so lockfiles and generated files never land broken after a text merge.
+- **Submit:** validates touched paths against head, enforces required checks and approvals, merges or regenerates where configured, and publishes atomically to the global graph (or lands through a GitHub PR in follower mode).
+- **CI daemon:** runs folder-scoped checks and regenerators in containers on any machine (`gs agent start --ci`) and reports results to the server.
 
 ## Git, and What Else
 
 | | Git + a host | Gitslice |
 | --- | --- | --- |
+| 10–100 local agent worktrees | full copy per worktree (1.9 GiB × N) or manual sparse-checkout cones | **APFS/XFS CoW shares 98% of blocks automatically (no FUSE)** |
+| Cold cloud sandboxes & CI | minutes to clone gigabytes before reading file #1 | **`gs init --lazy` mounts 100 GiB in ~200 ms on ~3 MiB disk** |
+| Incremental adoption | flag-day switch required for most new VCS tools | **Follower mode + `--open-prs` keeps GitHub as source of truth (LFS & submodules included)** |
+| Hot lockfiles & generated files | clean 3-way text merge can still corrupt lockfiles | **Per-path `.gitslice/merge.yaml`: `recheck`, CI/local `regenerate`, `recheck_on_base_change`** |
 | Many writers on one branch | each push races; losers rebase and retry | disjoint paths land independently; same-file edits merge on submit |
-| Workspace for a task | clone, partial clone, or sparse checkout | a slice, or a lazy FUSE mount of one |
-| Rules for landing | branch protection and CI on the host | slice requirements enforced where the commit is made |
-| Agent identity | tokens issued by a person | agents register themselves; humans claim them |
-| Tooling for agents | a shell and `git` | `gs`, `gs mcp`, checkpoints, `GS_TRACE` |
+| Rules for landing | branch protection and CI on the host | slice & folder requirements enforced where the commit is made |
+| Agent identity & tooling | tokens issued by a person; shell + `git` | browserless agent signup, `gs`, `gs mcp`, checkpoints, `GS_TRACE` |
 | Small repo, one developer | **faster and simpler: use Git** | more machinery than you need |
 
-Gitslice is for teams and platforms where many agents (and humans) write concurrently; for a single developer on a small repo, plain Git is simpler.
+Gitslice is for teams and platforms running fleets of coding agents (and humans) on real repositories; for a single developer on a small repo, plain Git is simpler.
 
 ## Reusable Go Modules
 
@@ -212,8 +244,8 @@ Every change lands on Gitslice first and is continuously mirrored onto `main` he
 
 ## Learn More
 
-- **Start:** [gitslice.io/doc](https://gitslice.io/doc) · [Self-hosting blog post](https://gitslice.io/blogs/self-hosting-agent-scale) · [llms.txt](https://gitslice.io/llms.txt) (plain-text agent guide)
-- **Design docs:** [conflict resolution & merge on submit](design/07_conflict_resolution.md) · [lazy workspaces & checkpoints](design/30_lazy_workspaces.md) · [CLI & `gs mcp`](design/04_cli_design.md) · [continuous integration](design/17_continuous_integration.md) · [benchmarks](design/28_benchmarks.md)
+- **Start:** [gitslice.io/doc](https://gitslice.io/doc) · [CoW workspaces benchmark](https://gitslice.io/blogs/cow-shared-storage-workspaces) · [GitHub follower & PRs](https://gitslice.io/blogs/slice-git-mirrors) · [Self-hosting guide](https://gitslice.io/blogs/self-hosting-agent-scale) · [llms.txt](https://gitslice.io/llms.txt)
+- **Design docs:** [conflict resolution & merge.yaml](design/07_conflict_resolution.md) · [Git mirrors & follower mode](design/35_git_mirrors.md) · [lazy workspaces & checkpoints](design/30_lazy_workspaces.md) · [CLI & `gs mcp`](design/04_cli_design.md) · [continuous integration](design/17_continuous_integration.md) · [benchmarks](design/28_benchmarks.md)
 - **Feedback:** `gs feedback "what went wrong or would help"`
 
 ## License

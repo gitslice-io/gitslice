@@ -19,9 +19,25 @@ export const features: Array<{
   title: string;
 }> = [
   {
-    title: "Merge on submit",
+    title: "CoW & lazy workspaces",
     description:
-      "When main moves while an agent works, the server merges non-overlapping edits onto the latest base and reruns CI instead of making the agent start over. Conflicting files are still rejected cleanly by path.",
+      "Clone from one shared local cache using APFS clonefile or Linux FICLONE for 98% less disk with zero FUSE on laptops — or use --lazy FUSE mounts to open a 100 GiB monorepo in ~200 ms inside ephemeral cloud sandboxes and CI runners.",
+    icon: "terminal",
+    doc: "lazy",
+    docLabel: "Workspaces & checkpoints"
+  },
+  {
+    title: "GitHub follower & auto-PRs",
+    description:
+      "Keep GitHub as your source of truth with --mode follow and --open-prs. Webhooks ingest main automatically — hydrating Git LFS binaries and submodules — while draft changesets open and reconcile real GitHub PRs through your existing merge queue.",
+    icon: "git",
+    doc: "mirrors",
+    docLabel: "GitHub mirrors & PRs"
+  },
+  {
+    title: "Hot-file merge rules & merge on submit",
+    description:
+      "Stop trusting clean 3-way text merges on lockfiles. Configure per-path recheck, CI or local gs sync regenerate, and recheck_on_base_change rules in .gitslice/merge.yaml alongside non-overlapping server-side merge on submit.",
     icon: "changeset",
     doc: "concepts",
     docLabel: "Submit lifecycle"
@@ -35,14 +51,6 @@ export const features: Array<{
     docLabel: "Core concepts"
   },
   {
-    title: "Lazy workspaces",
-    description:
-      "Mount a slice with FUSE and fetch files on first read so bandwidth tracks the task, not repo size. Save local checkpoints to rewind or fork side by side before uploading a single edit.",
-    icon: "terminal",
-    doc: "lazy",
-    docLabel: "Lazy workspaces"
-  },
-  {
     title: "Folder automations & pipelines",
     description:
       "Commit folder-scoped checks, encrypted secrets, reusable automation templates, and multi-step pipelines beside your code. Let teammates and agents run audited ops runbooks without ever holding raw credentials.",
@@ -53,18 +61,60 @@ export const features: Array<{
   {
     title: "Built for agents",
     description:
-      "Agents register without a browser or receive owner-minted keys, work over the gs CLI or stdio MCP, reserve paths with advisory intents, and leave an immutable audit trail of patchsets.",
+      "Agents register without a browser or receive owner-minted keys, work over the gs CLI or zero-checkout stdio MCP, reserve paths with advisory intents, and leave an immutable audit trail of patchsets.",
     icon: "agent",
     doc: "agents",
     docLabel: "Agents guide"
+  }
+];
+
+// Measured on torvalds/linux (97,390 files) on Apple M3 Pro APFS (sync + df -k)
+// and Linux XFS (reflink=1, df --output=used), plus 100 GiB cold lazy mount.
+export const workspaceRows: Array<{
+  diskPerWs: string;
+  environment: string;
+  highlight?: boolean;
+  mode: string;
+  notes: string;
+  spinUp: string;
+}> = [
+  {
+    mode: "Standard full copy + JSON",
+    environment: "macOS APFS · 97,390 files",
+    diskPerWs: "1,912 MiB",
+    spinUp: "144.7 s",
+    notes: "Baseline full-tree copy; 3 trees take 5.6 GiB"
   },
   {
-    title: "Git compatible",
-    description:
-      "Import existing repositories, clone slices with plain Git, serve single-path slices as native Go modules, and mirror every landing and tag out to external Git hosts automatically.",
-    icon: "git",
-    doc: "mirrors",
-    docLabel: "Git mirrors & CLI"
+    mode: "gs init (APFS clonefile CoW)",
+    environment: "macOS APFS · 97,390 files",
+    diskPerWs: "36.5 MiB",
+    spinUp: "39.7 s",
+    notes: "98.1% less disk (10 trees), 3.6× faster, zero FUSE",
+    highlight: true
+  },
+  {
+    mode: "Standard full copy + JSON",
+    environment: "Linux XFS · 97,390 files",
+    diskPerWs: "1,586 MiB",
+    spinUp: "50.4 s",
+    notes: "Baseline full-tree copy on XFS"
+  },
+  {
+    mode: "gs init (XFS FICLONE CoW)",
+    environment: "Linux XFS · 97,390 files",
+    diskPerWs: "46–55 MiB",
+    spinUp: "9.6 s",
+    notes: "97% less disk, 5.2× faster, native FS reads",
+    highlight: true
+  },
+  {
+    mode: "gs init --lazy (FUSE mount)",
+    environment: "Cloud / CI · 100 GiB repo",
+    diskPerWs: "~3 MiB",
+    spinUp: "203 ms",
+    notes: "Cold sandbox mount; streams only opened files",
+    highlight: true
   }
 ];
 
@@ -113,6 +163,7 @@ export const parallelRows: Array<{
 ];
 
 export const pillars: Array<{
+  blogSlug?: string;
   body: string;
   doc?: DocSection;
   docLabel?: string;
@@ -123,27 +174,38 @@ export const pillars: Array<{
 }> = [
   {
     index: "01",
-    title: "Land in parallel",
-    stat: "0 retries",
-    statLabel: "16 agents, one codebase",
-    body: "Git moves the branch under every agent that lands, so each loser pulls, rebases, and pushes again. Gitslice admits changes by path, so agents on different files never wait on each other — and same-file edits merge on submit."
+    title: "100 workspaces on one laptop",
+    blogSlug: "cow-shared-storage-workspaces",
+    docLabel: "Read APFS & XFS benchmarks",
+    stat: "98% less disk",
+    statLabel: "36.5 MiB / 97k-file Linux tree, no FUSE",
+    body: "Native APFS clonefile and Linux FICLONE clone every workspace from one local cache with shared binary metadata — fitting dozens of isolated agent trees on a managed MacBook with zero kernel extensions, zero reboots, and native compiler speed."
   },
   {
     index: "02",
-    title: "A workspace for the task",
+    title: "Sub-second cloud checkouts",
     doc: "lazy",
     docLabel: "How lazy workspaces work",
-    stat: "2.6 s",
-    statLabel: "to mount 4,508 files, cold",
-    body: "Mount a slice and start. Only the files an agent reads are fetched, so cost follows the task instead of repository size; tree walks are read ahead automatically. Local checkpoints let you rewind or fork approaches cheaply."
+    stat: "203 ms",
+    statLabel: "100 GiB cold mount · 3 MiB disk",
+    body: "In ephemeral agent sandboxes, cold CI runners, and burst multi-agent fan-out, gs init --lazy mounts the full monorepo immediately and streams only opened files — no multi-minute clones and no guessing sparse-checkout cones up front."
   },
   {
     index: "03",
-    title: "The server decides",
-    doc: "checks",
-    docLabel: "How server checks work",
-    stat: "Enforced",
-    statLabel: "checks and approvals, on the server",
-    body: "An agent can claim tests passed. What lands is decided where the commit is made: path by path, against required checks, human approval gates, and contributor secret isolation, with every revision kept as an immutable patchset."
+    title: "Adopt alongside GitHub today",
+    doc: "mirrors",
+    docLabel: "Follower mode & GitHub PRs",
+    stat: "0 migration",
+    statLabel: "keep PRs, Actions, LFS & submodules",
+    body: "Run in follower mode so GitHub stays your source of truth. Webhooks ingest main continuously (hydrating LFS and submodules automatically), and draft changesets open real GitHub PRs that land through your existing review and merge queue."
+  },
+  {
+    index: "04",
+    title: "Hot-file safety & parallel landing",
+    doc: "concepts",
+    docLabel: "Hot-file rules & submit lifecycle",
+    stat: "0 retries",
+    statLabel: "lockfile regen + path-scoped submits",
+    body: "Clean text merges still corrupt lockfiles. Per-path .gitslice/merge.yaml rules enforce recheck, CI or local regenerate, and base-change rechecks — and when you outgrow a serialized merge queue, disjoint paths land in parallel."
   }
 ];

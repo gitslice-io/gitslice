@@ -88,37 +88,68 @@ describe("LandingPage", () => {
     expect(screen.getByRole("tabpanel", { name: "Zero-Lock-In Git Mirror" })).toBeVisible();
   });
 
-  it("leads with landing in parallel, not with slices", () => {
+  it("leads with 100-agent workspaces, zero migration, and all four core pillars", () => {
     render(<LandingPage />);
     expect(
-      screen.getByRole("heading", { level: 1, name: "Many agents. One codebase. Land in parallel." })
+      screen.getByRole("heading", {
+        level: 1,
+        name: "Workspaces that scale to 100 agents. Zero migration."
+      })
     ).toBeInTheDocument();
-    const pillars = within(screen.getByRole("region", { name: /Git was built for people/ }));
-    for (const title of ["Land in parallel", "A workspace for the task", "The server decides"]) {
+    const pillars = within(screen.getByRole("region", { name: /Built for how coding agents/ }));
+    for (const title of [
+      "100 workspaces on one laptop",
+      "Sub-second cloud checkouts",
+      "Adopt alongside GitHub today",
+      "Hot-file safety & parallel landing"
+    ]) {
       expect(pillars.getByRole("heading", { name: title })).toBeInTheDocument();
     }
-    // Slices are one feature among several, not the headline.
     expect(screen.getByRole("heading", { name: "Slices" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Merge on submit" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Hot-file merge rules & merge on submit" })
+    ).toBeInTheDocument();
   });
 
-  it("shows the measured parallel-landing table, with Git's retries next to Gitslice's", () => {
+  it("shows real-repo workspace benchmarks by default and switches to parallel landing benchmarks", () => {
     render(<LandingPage />);
+
+    // Tab 1 (default): Real-repository workspace benchmarks (Linux kernel APFS/XFS CoW + 100 GiB lazy mount).
+    const wsTable = within(
+      screen.getByRole("table", { name: /Linux kernel CoW workspaces/ })
+    );
+    const apfsRow = within(wsTable.getByRole("row", { name: /APFS clonefile CoW/ }));
+    expect(apfsRow.getByText("36.5 MiB")).toBeInTheDocument();
+    expect(apfsRow.getByText("39.7 s")).toBeInTheDocument();
+    const lazyRow = within(wsTable.getByRole("row", { name: /FUSE mount/ }));
+    expect(lazyRow.getByText("~3 MiB")).toBeInTheDocument();
+    expect(lazyRow.getByText("203 ms")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "CoW workspace benchmark" })).toHaveAttribute(
+      "href",
+      "/blogs/cow-shared-storage-workspaces"
+    );
+    expect(screen.getByRole("link", { name: "full benchmarks" })).toHaveAttribute(
+      "href",
+      "/slices/gitslice/gitslice"
+    );
+
+    // Tab 2: Parallel landing retries table (including honest disclosure where Git is faster).
+    const benchTablist = screen.getByRole("tablist", { name: "Benchmark views" });
+    const landingTab = within(benchTablist).getByRole("tab", {
+      name: "Parallel Landing (Git vs Gitslice)"
+    });
+    fireEvent.click(landingTab);
+    expect(landingTab).toHaveAttribute("aria-selected", "true");
+
     const table = within(screen.getByRole("table", { name: /retries/ }));
     const row16 = within(table.getByRole("row", { name: /own file 16/ }));
     expect(row16.getByText("120")).toBeInTheDocument();
     expect(row16.getByText("5.3 s")).toBeInTheDocument();
     expect(row16.getByText("2.4 s")).toBeInTheDocument();
     expect(row16.getByText("0")).toBeInTheDocument();
-    // Where Git is faster, the table says so: 8 agents on one file.
     const same8 = within(table.getByRole("row", { name: /One file.* 8 / }));
     expect(same8.getByText("1.4 s")).toBeInTheDocument();
     expect(same8.getByText("1.8 s")).toBeInTheDocument();
-    // The numbers are tied to their method, which says where Git is faster.
-    expect(screen.getByRole("link", { name: "full benchmarks" })).toHaveAttribute(
-      "href",
-      "/slices/gitslice/gitslice"
-    );
     expect(screen.getByText(/local directory/)).toBeInTheDocument();
   });
 
@@ -130,21 +161,21 @@ describe("LandingPage", () => {
   it("switches hero workflow tabs with pointer and keyboard navigation", () => {
     render(<LandingPage />);
     const tablist = screen.getByRole("tablist", { name: "Gitslice workflow examples" });
-    const cliTab = within(tablist).getByRole("tab", { name: "Agent CLI" });
-    const lazyTab = within(tablist).getByRole("tab", { name: "Lazy Mount" });
-    const mcpTab = within(tablist).getByRole("tab", { name: "MCP" });
+    const ghTab = within(tablist).getByRole("tab", { name: "Alongside GitHub" });
+    const lazyTab = within(tablist).getByRole("tab", { name: "Cloud & Lazy" });
+    const mcpTab = within(tablist).getByRole("tab", { name: "Parallel & MCP" });
 
-    expect(cliTab).toHaveAttribute("aria-selected", "true");
+    expect(ghTab).toHaveAttribute("aria-selected", "true");
     expect(lazyTab).toHaveAttribute("aria-selected", "false");
-    expect(screen.getByRole("tabpanel", { name: "Agent CLI" })).toBeVisible();
+    expect(screen.getByRole("tabpanel", { name: "Alongside GitHub" })).toBeVisible();
 
-    fireEvent.keyDown(cliTab, { key: "ArrowRight" });
+    fireEvent.keyDown(ghTab, { key: "ArrowRight" });
     expect(lazyTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tabpanel", { name: "Lazy Mount" })).toBeVisible();
+    expect(screen.getByRole("tabpanel", { name: "Cloud & Lazy" })).toBeVisible();
 
     fireEvent.click(mcpTab);
     expect(mcpTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tabpanel", { name: "MCP" })).toBeVisible();
+    expect(screen.getByRole("tabpanel", { name: "Parallel & MCP" })).toBeVisible();
   });
 
   it("copies the install command and agent prompt via accessible copy buttons", async () => {
@@ -178,10 +209,10 @@ describe("LandingPage", () => {
     expect(heroSection).toHaveClass("grid-cols-1");
     expect(heroSection?.firstElementChild).toHaveClass("min-w-0");
 
-    const benchmarkRegion = screen.getByRole("region", {
-      name: "Parallel landing benchmark results"
+    const wsBenchRegion = screen.getByRole("region", {
+      name: "Real-repository workspace benchmark results"
     });
-    expect(benchmarkRegion).toHaveClass("min-w-0", "overflow-x-auto");
-    expect(benchmarkRegion.parentElement).toHaveClass("grid-cols-1");
+    expect(wsBenchRegion).toHaveClass("min-w-0", "overflow-x-auto");
+    expect(wsBenchRegion.parentElement).toHaveClass("grid-cols-1");
   });
 });

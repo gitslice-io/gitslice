@@ -30,12 +30,13 @@ export function LandingCtaSection() {
               className="mt-3 text-balance text-2xl font-semibold tracking-[-0.03em] text-zinc-950 dark:text-white sm:text-3xl"
               id="cta-heading"
             >
-              Start with your home slice in minutes.
+              Try Gitslice alongside GitHub in minutes.
             </h2>
             <p className="mt-3 max-w-lg text-pretty text-sm leading-6 text-slate-600 dark:text-zinc-400">
-              Import an existing Git repo with <code className="font-mono text-xs">gs import</code>,
-              keep external Git mirrors up to date automatically, and enforce CI checks on your own
-              runners.
+              Follow an existing GitHub repo with{" "}
+              <code className="font-mono text-xs">--mode follow --open-prs</code>, run 98% smaller
+              CoW workspaces on macOS/Linux without FUSE, and keep your existing PR review and merge
+              queue.
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <Link

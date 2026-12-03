@@ -11,51 +11,38 @@ export function LandingTrustStrip() {
     >
       <div className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200/90 bg-white/90 p-5 shadow-sm dark:border-white/10 dark:bg-zinc-900/55 sm:grid-cols-2 lg:grid-cols-4 lg:gap-0 lg:divide-x lg:divide-slate-200/80 lg:p-0 dark:lg:divide-white/10">
         <div className="min-w-0 lg:p-6">
-          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
-            Apache 2.0 Open Source
-          </p>
-          <p className="mt-1.5 text-sm font-semibold text-zinc-950 dark:text-white">
-            Auditable &amp; self-hostable
-          </p>
-          <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-zinc-400">
-            Inspect the full server and CLI on{" "}
-            <Link
-              className="font-medium text-zinc-900 underline decoration-slate-300 underline-offset-2 hover:decoration-zinc-900 dark:text-zinc-200 dark:decoration-zinc-600"
-              params={LANDING_SOURCE_SLICE}
-              to="/slices/$account/$slice"
-            >
-              Gitslice
-            </Link>{" "}
-            or{" "}
-            <a
-              className="font-medium text-zinc-900 underline decoration-slate-300 underline-offset-2 hover:decoration-zinc-900 dark:text-zinc-200 dark:decoration-zinc-600"
-              href={GITHUB_MIRROR_URL}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              GitHub
-            </a>
-            .
-          </p>
-        </div>
-
-        <div className="min-w-0 lg:p-6">
           <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-emerald-700 dark:text-emerald-400">
-            Zero Lock-In
+            Zero Flag-Day Switch
           </p>
           <p className="mt-1.5 text-sm font-semibold text-zinc-950 dark:text-white">
-            Mirrors to GitHub in seconds
+            Keep GitHub as source of truth
           </p>
           <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-zinc-400">
-            Every landing and tag pushes automatically via fast-forward{" "}
+            Follower mode ingests <code className="font-mono text-[11px]">main</code> (with LFS
+            &amp; submodules) and opens real{" "}
             <Link
               className="font-medium text-zinc-900 underline decoration-slate-300 underline-offset-2 hover:decoration-zinc-900 dark:text-zinc-200 dark:decoration-zinc-600"
               params={{ section: "mirrors" }}
               to="/doc/$section"
             >
-              Git mirrors
+              GitHub PRs
             </Link>{" "}
-            and standard <code className="font-mono text-[11px]">git clone</code>.
+            through your merge queue.
+          </p>
+        </div>
+
+        <div className="min-w-0 lg:p-6">
+          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+            Zero FUSE on Laptops
+          </p>
+          <p className="mt-1.5 text-sm font-semibold text-zinc-950 dark:text-white">
+            APFS &amp; XFS CoW built in
+          </p>
+          <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-zinc-400">
+            Native <code className="font-mono text-[11px]">clonefile</code> and{" "}
+            <code className="font-mono text-[11px]">FICLONE</code> cut disk use 98% with no kernel
+            extension, no reboot, and optional{" "}
+            <code className="font-mono text-[11px]">--lazy</code> FUSE in cloud sandboxes.
           </p>
         </div>
 
@@ -79,14 +66,30 @@ export function LandingTrustStrip() {
 
         <div className="min-w-0 lg:p-6">
           <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-slate-600 dark:text-zinc-400">
-            Dogfooded in Production
+            Apache 2.0 Open Source
           </p>
           <p className="mt-1.5 text-sm font-semibold text-zinc-950 dark:text-white">
-            Built &amp; deployed on Gitslice
+            Self-hostable &amp; dogfooded
           </p>
           <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-zinc-400">
-            Our source tree, CI runners, GitHub mirror, and production deploys all run on Gitslice
-            itself.
+            Inspect the full server and CLI on{" "}
+            <Link
+              className="font-medium text-zinc-900 underline decoration-slate-300 underline-offset-2 hover:decoration-zinc-900 dark:text-zinc-200 dark:decoration-zinc-600"
+              params={LANDING_SOURCE_SLICE}
+              to="/slices/$account/$slice"
+            >
+              Gitslice
+            </Link>{" "}
+            or{" "}
+            <a
+              className="font-medium text-zinc-900 underline decoration-slate-300 underline-offset-2 hover:decoration-zinc-900 dark:text-zinc-200 dark:decoration-zinc-600"
+              href={GITHUB_MIRROR_URL}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              GitHub
+            </a>
+            .
           </p>
         </div>
       </div>

@@ -115,7 +115,7 @@ export function LandingPage() {
           <div className="min-w-0">
             <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-300">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
-              Source infrastructure for teams &amp; fleets of agents
+              Git-compatible source infrastructure for coding agents
             </div>
 
             <h1
@@ -123,16 +123,16 @@ export function LandingPage() {
               id="main-content"
               tabIndex={-1}
             >
-              Many agents. One codebase. Land in parallel.
+              Workspaces that scale to 100 agents. Zero migration.
             </h1>
 
             <p className="mt-6 max-w-xl text-pretty text-base leading-7 text-slate-600 dark:text-zinc-400 sm:text-lg sm:leading-8">
-              Git-compatible version control for teams and coding agents — with instant lazy
-              workspaces, path-scoped slices,{" "}
+              Run fleets of coding agents on your existing GitHub repo — with{" "}
               <strong className="font-medium text-zinc-900 dark:text-zinc-100">
-                conflict-free parallel landing
+                98% smaller CoW workspaces (no FUSE)
               </strong>
-              , server-enforced CI, and live GitHub mirroring.
+              , ~200&nbsp;ms cold mounts for cloud sandboxes, automatic GitHub PRs with LFS &amp;
+              submodules, and safe parallel landing when your merge queue saturates.
             </p>
 
             <div className="mt-8 grid grid-cols-2 gap-3 sm:flex sm:flex-wrap">
