@@ -33,18 +33,46 @@ esac
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 echo "==> backing up database $PGDATABASE at $STAMP"
 
-# Stream custom-format pg_dump directly into restic (encrypted client-side).
-sudo -u "$PGUSER" pg_dump --format=custom --no-owner --no-privileges "$PGDATABASE" \
-  | restic backup --stdin --stdin-filename "${PGDATABASE}.dump" --tag gitslice-pg
+retry_cmd() {
+  local max_attempts="$1"
+  shift
+  local attempt=1
+  local delay=15
+  while true; do
+    if "$@"; then
+      return 0
+    fi
+    if [ "$attempt" -ge "$max_attempts" ]; then
+      echo "ERROR: command failed after $attempt attempts: $*" >&2
+      return 1
+    fi
+    echo "WARN: attempt $attempt/$max_attempts failed; retrying in ${delay}s..." >&2
+    sleep "$delay"
+    attempt=$((attempt + 1))
+    delay=$((delay * 3))
+  done
+}
+
+run_dump_and_backup() {
+  # Stream custom-format pg_dump directly into restic (encrypted client-side).
+  sudo -u "$PGUSER" pg_dump --format=custom --no-owner --no-privileges "$PGDATABASE" \
+    | restic backup --retry-lock 2m --stdin --stdin-filename "${PGDATABASE}.dump" --tag gitslice-pg
+}
+
+run_retention() {
+  restic forget --retry-lock 2m \
+    --tag gitslice-pg \
+    --keep-hourly 24 \
+    --keep-daily 14 \
+    --keep-weekly 4 \
+    --keep-monthly 6 \
+    --prune
+}
+
+retry_cmd 3 run_dump_and_backup
 
 echo "==> applying retention policy"
-restic forget \
-  --tag gitslice-pg \
-  --keep-hourly 24 \
-  --keep-daily 14 \
-  --keep-weekly 4 \
-  --keep-monthly 6 \
-  --prune
+retry_cmd 3 run_retention
 
 if [ -n "${HEALTHCHECK_PING_URL:-}" ]; then
   curl -fsS --max-time 10 --retry 3 "$HEALTHCHECK_PING_URL" >/dev/null || true

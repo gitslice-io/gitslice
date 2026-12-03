@@ -10650,3 +10650,49 @@ env -u GITSLICE_TEST_DATABASE_URL go test ./...
 go build ./cmd/...
 cd web && npm ci && npm run blog:og && npx vitest run src/routes/blog src/lib/socialMeta.test.ts && npm run build
 ```
+
+
+## 2026-12-03 — single-VM production reliability hardening & blue/green loopback deploys
+
+Request:
+
+- Harden single-VM production reliability (`ops/vm/`) following upstream
+  datacenter network blackouts: add DB backup retries, prevent `needrestart`
+  from restarting PostgreSQL/server daemons mid-traffic, enable local DNS
+  caching with stale retention, bound `gitslice-automation-runner` resources
+  and route it over loopback, tune WAN TCP/Cloudflare Tunnel dead-peer
+  recovery, and replace `systemctl restart` server deploys with zero-downtime
+  blue/green loopback slot swaps.
+
+Decisions:
+
+- Added retry backoff and `Restart=on-failure` (`RestartSec=2min`,
+  `StartLimitBurst=4`) to `ops/vm/backup-db.sh` and
+  `ops/vm/systemd/gitslice-db-backup.service`.
+- Added `ops/vm/needrestart-gitslice.conf` (`/etc/needrestart/conf.d/99-gitslice.conf`)
+  so `unattended-upgrades` never restarts `postgresql`, `gitslice-server`,
+  `nginx`, `cloudflared`, or `gitslice-automation-runner` mid-traffic.
+- Added `ops/vm/resolved-gitslice.conf` (`systemd-resolved` stub with
+  `1.1.1.1`/`8.8.8.8` upstreams and `StaleRetentionSec=1d`) and IPv4 precedence
+  in `provision.sh`.
+- Updated `ops/vm/systemd/gitslice-automation-runner.service` to poll
+  `--server-url http://127.0.0.1:8080` and enforce `MemoryHigh=1536M`,
+  `MemoryMax=2560M`, `CPUQuota=200%`, `Nice=10`, and `OOMScoreAdjust=300`.
+- Added `ops/vm/modules-gitslice.conf` and `ops/vm/sysctl-gitslice.conf`
+  enabling `tcp_bbr` + `fq`, 60s TCP keepalives, `tcp_retries2=8`, and 7.5 MB
+  socket buffers while keeping `cloudflared` on `protocol: http2` (required for
+  multiplexed gRPC trailers).
+- Replaced single-port restarts with `ops/vm/systemd/gitslice-server@.service`
+  (`:8081` and `:8082` slots), dual `:8443` + `:8080` loopback routing in
+  `ops/vm/nginx-loopback.conf` via `/etc/gitslice/upstream-slot.conf`,
+  zero-downtime slot warmup/swap/drain in `ops/vm/activate.sh` and
+  `ops/vm/rollback.sh`, and active-slot service detection in
+  `ops/vm/monitoring/vm-metrics.py`.
+
+Verification:
+
+```bash
+bash -n ops/vm/activate.sh ops/vm/rollback.sh ops/vm/backup-db.sh ops/vm/provision.sh
+python3 -m py_compile ops/vm/monitoring/vm-metrics.py
+sudo /opt/gitslice/bin/vm-metrics.py --dry-run
+```

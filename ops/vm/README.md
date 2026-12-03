@@ -11,15 +11,19 @@ single Ubuntu 24.04 VM behind a Cloudflare Tunnel (see
 /etc/gitslice/
   server.env              # Production server env + secrets (0640 root:gitslice)
   backup.env              # Scoped R2 backup repo + restic password (0600 root:root)
+  active-slot             # Active blue/green loopback port ("8081" or "8082")
+  upstream-slot.conf      # Managed nginx upstream target for active slot
   tls/loopback.{crt,key}  # Local TLS cert for 127.0.0.1:8443 (cloudflared http2Origin)
 /opt/gitslice/
   bin/
-    activate.sh           # Atomic migrate -> symlink swap -> restart -> /readyz check
-    rollback.sh           # Switch current symlink back -> restart -> /readyz check
-    backup-db.sh          # Encrypted pg_dump -> restic -> Cloudflare R2
+    activate.sh           # Zero-downtime migrate -> idle slot warmup -> nginx reload -> drain old slot
+    rollback.sh           # Zero-downtime slot switch back to previous/target SHA -> nginx reload
+    backup-db.sh          # Retrying encrypted pg_dump -> restic -> off-site object store
     restore-db.sh         # Restore a restic snapshot into a target Postgres DB
   releases/<sha>/gitslice-server
   current -> /opt/gitslice/releases/<sha>
+  slot-8081 -> /opt/gitslice/releases/<sha>
+  slot-8082 -> /opt/gitslice/releases/<sha>
 /var/lib/gitslice/
   git-cache/              # Persistent Git projection cache
 ```

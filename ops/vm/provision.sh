@@ -108,6 +108,15 @@ if [ ! -f /etc/gitslice/tls/loopback.crt ] || [ ! -f /etc/gitslice/tls/loopback.
   chmod 0644 /etc/gitslice/tls/loopback.crt
 fi
 
+if [ ! -f /etc/gitslice/active-slot ]; then
+  echo "8081" > /etc/gitslice/active-slot
+  chmod 0644 /etc/gitslice/active-slot
+fi
+if [ ! -f /etc/gitslice/upstream-slot.conf ]; then
+  echo "server 127.0.0.1:8081 max_fails=0;" > /etc/gitslice/upstream-slot.conf
+  chmod 0644 /etc/gitslice/upstream-slot.conf
+fi
+
 install -o root -g root -m 0644 "$SCRIPT_DIR/nginx-loopback.conf" /etc/nginx/sites-available/gitslice-loopback.conf
 ln -sfn /etc/nginx/sites-available/gitslice-loopback.conf /etc/nginx/sites-enabled/gitslice-loopback.conf
 rm -f /etc/nginx/sites-enabled/default
@@ -122,6 +131,7 @@ install -o root -g root -m 0755 "$SCRIPT_DIR/backup-db.sh" /opt/gitslice/bin/bac
 install -o root -g root -m 0755 "$SCRIPT_DIR/restore-db.sh" /opt/gitslice/bin/restore-db.sh
 install -o root -g root -m 0755 "$SCRIPT_DIR/monitoring/vm-metrics.py" /opt/gitslice/bin/vm-metrics.py
 
+install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-server@.service" /etc/systemd/system/gitslice-server@.service
 install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-server.service" /etc/systemd/system/gitslice-server.service
 install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-automation-runner.service" /etc/systemd/system/gitslice-automation-runner.service
 install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-db-backup.service" /etc/systemd/system/gitslice-db-backup.service
@@ -130,6 +140,19 @@ install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-vm-metrics.service
 install -o root -g root -m 0644 "$SCRIPT_DIR/systemd/gitslice-vm-metrics.timer" /etc/systemd/system/gitslice-vm-metrics.timer
 install -o root -g root -m 0440 "$SCRIPT_DIR/systemd/gitslice-sudoers" /etc/sudoers.d/gitslice-deployer
 visudo -cf /etc/sudoers.d/gitslice-deployer
+
+step "Applying DNS stub cache, WAN TCP BBR tuning, and needrestart daemon exclusions"
+install -d -m 0755 /etc/systemd/resolved.conf.d /etc/needrestart/conf.d /etc/modules-load.d /etc/sysctl.d
+install -o root -g root -m 0644 "$SCRIPT_DIR/resolved-gitslice.conf" /etc/systemd/resolved.conf.d/99-gitslice.conf
+systemctl restart systemd-resolved
+ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+sed -i 's/^#precedence ::ffff:0:0\/96  100/precedence ::ffff:0:0\/96  100/' /etc/gai.conf || true
+
+install -o root -g root -m 0644 "$SCRIPT_DIR/needrestart-gitslice.conf" /etc/needrestart/conf.d/99-gitslice.conf
+install -o root -g root -m 0644 "$SCRIPT_DIR/modules-gitslice.conf" /etc/modules-load.d/99-gitslice.conf
+install -o root -g root -m 0644 "$SCRIPT_DIR/sysctl-gitslice.conf" /etc/sysctl.d/99-gitslice-network.conf
+modprobe tcp_bbr || true
+sysctl --system >/dev/null
 
 step "Capping systemd-journald disk usage (500M) and enabling fail2ban"
 install -d -m 0755 /etc/systemd/journald.conf.d

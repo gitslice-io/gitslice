@@ -35,6 +35,7 @@ NODE_ID = os.environ.get("GITSLICE_MONITOR_NODE_ID", "prod-vm")
 NAMESPACE = os.environ.get("GITSLICE_MONITOR_NAMESPACE", "gitslice")
 LOCATION = os.environ.get("GITSLICE_MONITOR_LOCATION", "global")
 READYZ_URL = os.environ.get("GITSLICE_READYZ_URL", "http://127.0.0.1:8080/readyz")
+ACTIVE_SLOT_PATH = os.environ.get("GITSLICE_ACTIVE_SLOT_FILE", "/etc/gitslice/active-slot")
 PG_DB = os.environ.get("GITSLICE_PG_DATABASE", "gitslice")
 GIT_CACHE_DIR = os.environ.get("GITSLICE_GIT_CACHE_ROOT", "/var/lib/gitslice/git-cache")
 DEPLOY_CACHE_DIR = os.environ.get("GITSLICE_DEPLOY_CACHE_DIR", "/var/lib/gitslice-deployer/.cache")
@@ -191,7 +192,16 @@ def dir_size_gib(path: str) -> float:
 
 
 def service_is_active(unit: str) -> int:
-    proc = subprocess.run(["systemctl", "is-active", "--quiet", unit], check=False)
+    target = unit
+    if unit == "gitslice-server":
+        try:
+            with open(ACTIVE_SLOT_PATH, "r", encoding="utf-8") as f:
+                slot = f.read().strip()
+            if slot in ("8081", "8082"):
+                target = f"gitslice-server@{slot}.service"
+        except OSError:
+            pass
+    proc = subprocess.run(["systemctl", "is-active", "--quiet", target], check=False)
     return 1 if proc.returncode == 0 else 0
 
 
