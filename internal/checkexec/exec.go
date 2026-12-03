@@ -203,7 +203,9 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 	if run.cacheDirs, err = checkCacheDirs(spec); err != nil {
 		return Result{}, err
 	}
-	run.workspaceTmpfs = workspaceStageTmpfs(rt, cachePaths)
+	if len(spec.CapturePaths) == 0 {
+		run.workspaceTmpfs = workspaceStageTmpfs(rt, cachePaths)
+	}
 	if len(spec.Services) > 0 {
 		services, note, result, err := startServices(ctx, rt, spec)
 		if err != nil {

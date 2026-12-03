@@ -69,6 +69,18 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 		return nil, err
 	}
 	if len(update.GetConflicts()) > 0 {
+		allRegen := true
+		for _, c := range update.GetConflicts() {
+			if c.GetConflictClass() != "restack_regenerate" {
+				allRegen = false
+				break
+			}
+		}
+		if allRegen {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"the base moved, and %s requires regeneration via .gitslice/merge.yaml; run gs sync to regenerate locally, then submit again",
+				conflictPathList(update.GetConflicts()))
+		}
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"the base moved, and merging the latest changes in conflicts at %s; run gs sync to merge them in your workspace, then submit again",
 			conflictPathList(update.GetConflicts()))
@@ -173,16 +185,32 @@ func conflictPathList(conflicts []*corev1.PatchsetConflict) string {
 }
 
 // acceptedExpectedPatchset is the patchset a submit asks for, allowing for a
-// merge the server made: a client that submitted patchset N and was told it
-// was merged keeps naming N while it waits for the merge's checks, and that
-// means the server's merge of N.
+// merge or regeneration the server made: a client that submitted patchset N
+// and was told it was merged keeps naming N while it waits for the merge's
+// (and any follow-up regeneration's) checks, and that means the server's latest
+// mechanical successor of N.
 func acceptedExpectedPatchset(cs *corev1.Changeset, expected string) string {
 	current := currentPatchset(cs)
-	if expected == "" || current == nil || expected == current.GetId() || current.GetKind() != storage.SubmitMergeKind {
+	if expected == "" || current == nil || expected == current.GetId() {
 		return expected
 	}
-	for i, patchset := range cs.GetPatchsets() {
-		if patchset.GetId() == current.GetId() && i > 0 && cs.GetPatchsets()[i-1].GetId() == expected {
+	isServerSuccessor := func(kind string) bool {
+		return kind == storage.SubmitMergeKind || kind == storage.SubmitRegenerateKind
+	}
+	if !isServerSuccessor(current.GetKind()) {
+		return expected
+	}
+	patchsets := cs.GetPatchsets()
+	idx := -1
+	for i := len(patchsets) - 1; i >= 0; i-- {
+		if patchsets[i].GetId() == current.GetId() {
+			idx = i
+			break
+		}
+	}
+	for idx > 0 && isServerSuccessor(patchsets[idx].GetKind()) {
+		idx--
+		if patchsets[idx].GetId() == expected {
 			return current.GetId()
 		}
 	}

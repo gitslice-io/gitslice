@@ -189,6 +189,10 @@ message CheckRunSpec {
   // secret_env names the env entries that hold secrets: the daemon replaces
   // their values with *** in the log and summary it sends back.
   repeated string secret_env = 16;
+  // capture_paths lists account-relative paths whose post-execution contents
+  // the daemon should return in CheckRunUpdate.captured_files on pass
+  // (used by merge: regenerate rules in .gitslice/merge.yaml).
+  repeated string capture_paths = 17;
 }
 
 message CheckImageBuild {
@@ -229,6 +233,17 @@ message CheckRunUpdate {
   int64 client_seq = 6;
   bool final = 7;
   string summary = 8;
+  // captured_files carries post-execution files requested via
+  // CheckRunSpec.capture_paths on terminal passing runs.
+  repeated CapturedCheckFile captured_files = 9;
+}
+
+message CapturedCheckFile {
+  // Account-relative logical path (matching CheckRunSpec.capture_paths).
+  string path = 1;
+  bytes content = 2;
+  uint32 mode = 3;
+  bool deleted = 4;
 }
 
 // ---- Web-facing request/response ----

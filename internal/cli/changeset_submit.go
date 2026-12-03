@@ -484,7 +484,10 @@ func displaySubmitBlockedReason(reason string) string {
 // submitted itself.
 func landedByServerMerge(cs *corev1.Changeset, submitted string) bool {
 	current := currentPatchset(cs)
-	return current != nil && submitted != "" && current.GetId() != submitted && current.GetKind() == model.SubmitMergeKind
+	if current == nil || submitted == "" || current.GetId() == submitted {
+		return false
+	}
+	return current.GetKind() == model.SubmitMergeKind || current.GetKind() == model.SubmitRegenerateKind
 }
 
 func landedPatchset(cs *corev1.Changeset, patchsetID string) *corev1.Patchset {
@@ -575,7 +578,7 @@ func (r Runner) patchLazyManifestForCleanSubmit(
 	if commitID == "" || oldCommitID == "" || commitID == oldCommitID || landed == nil || conn == nil {
 		return nil, false
 	}
-	if landed.GetKind() == model.SubmitMergeKind {
+	if landed.GetKind() == model.SubmitMergeKind || landed.GetKind() == model.SubmitRegenerateKind {
 		return nil, false
 	}
 	if baseCommit := landed.GetBaseCommitId(); baseCommit != "" && baseCommit != oldCommitID {

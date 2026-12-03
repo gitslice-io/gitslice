@@ -294,8 +294,12 @@ func MergeToProto(f *mergerules.File) *configv1.MergeFile {
 		out.Rules = make([]*configv1.MergeRule, 0, len(f.Rules))
 		for _, r := range f.Rules {
 			out.Rules = append(out.Rules, &configv1.MergeRule{
-				Paths: cloneStrings(r.Paths),
-				Merge: mergeStrategyToProto(r.Strategy),
+				Paths:               cloneStrings(r.Paths),
+				Merge:               mergeStrategyToProto(r.Strategy),
+				Recheck:             cloneStrings(r.Recheck),
+				Command:             r.Command,
+				Check:               r.Check,
+				RecheckOnBaseChange: r.RecheckOnBaseChange,
 			})
 		}
 	}
@@ -310,6 +314,10 @@ func mergeStrategyToProto(s mergerules.Strategy) configv1.MergeStrategy {
 		return configv1.MergeStrategy_MERGE_STRATEGY_NEWEST
 	case mergerules.Ours:
 		return configv1.MergeStrategy_MERGE_STRATEGY_OURS
+	case mergerules.Recheck:
+		return configv1.MergeStrategy_MERGE_STRATEGY_RECHECK
+	case mergerules.Regenerate:
+		return configv1.MergeStrategy_MERGE_STRATEGY_REGENERATE
 	default:
 		return configv1.MergeStrategy_MERGE_STRATEGY_UNSPECIFIED
 	}

@@ -187,6 +187,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			hub:         hub,
 			checkLogs:   checkLogs,
 			dispatcher:  checkDispatcher,
+			changesets:  changesetSvc,
 			gate:        opts.ActivityGate,
 			bus:         opts.ClusterBus,
 			leases:      opts.LeaseCoordinator,

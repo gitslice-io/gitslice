@@ -330,28 +330,43 @@ rules:
     merge: newest
   - paths: ["local.lock"]
     merge: ours
+  - paths: ["pnpm-lock.yaml"]
+    merge: recheck
+    recheck: ["lockfile-check"]
+    recheck_on_base_change: true
+  - paths: ["package-lock.json"]
+    merge: regenerate:regen-npm
+    command: "npm install --package-lock-only"
 `)
 
 	res := ValidateFile("web/.gitslice/merge.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid merge file, got issues: %+v", res.GetIssues())
 	}
-	if res.GetEntryCount() != 3 {
-		t.Fatalf("entry_count = %d, want 3", res.GetEntryCount())
+	if res.GetEntryCount() != 5 {
+		t.Fatalf("entry_count = %d, want 5", res.GetEntryCount())
 	}
 	pb := res.GetMerge()
-	if pb == nil || pb.GetVersion() != 1 || pb.GetDir() != "/web" || len(pb.GetRules()) != 3 {
+	if pb == nil || pb.GetVersion() != 1 || pb.GetDir() != "/web" || len(pb.GetRules()) != 5 {
 		t.Fatalf("merge proto = %+v", pb)
 	}
 	wantStrategies := []configv1.MergeStrategy{
 		configv1.MergeStrategy_MERGE_STRATEGY_UNION,
 		configv1.MergeStrategy_MERGE_STRATEGY_NEWEST,
 		configv1.MergeStrategy_MERGE_STRATEGY_OURS,
+		configv1.MergeStrategy_MERGE_STRATEGY_RECHECK,
+		configv1.MergeStrategy_MERGE_STRATEGY_REGENERATE,
 	}
 	for i, want := range wantStrategies {
 		if got := pb.GetRules()[i].GetMerge(); got != want {
 			t.Errorf("rules[%d].merge = %v, want %v", i, got, want)
 		}
+	}
+	if !pb.GetRules()[3].GetRecheckOnBaseChange() || len(pb.GetRules()[3].GetRecheck()) != 1 || pb.GetRules()[3].GetRecheck()[0] != "lockfile-check" {
+		t.Errorf("recheck rule proto = %+v", pb.GetRules()[3])
+	}
+	if pb.GetRules()[4].GetCheck() != "regen-npm" || pb.GetRules()[4].GetCommand() != "npm install --package-lock-only" {
+		t.Errorf("regenerate rule proto = %+v", pb.GetRules()[4])
 	}
 
 	assertProtoRoundTrip(t, pb)

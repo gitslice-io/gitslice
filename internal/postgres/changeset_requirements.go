@@ -202,9 +202,9 @@ func nonMechanicalPatchsetAuthorsTx(ctx context.Context, q dbtx, changesetID str
 		select distinct author_subject_id
 		from patchsets
 		where changeset_id = $1
-		  and coalesce(kind, '') not in ($2, $3)
+		  and coalesce(kind, '') not in ($2, $3, $4)
 		order by author_subject_id
-	`, changesetID, storage.SubmitMergeKind, storage.RestackKind)
+	`, changesetID, storage.SubmitMergeKind, storage.SubmitRegenerateKind, storage.RestackKind)
 }
 
 func querySubjectsByIDs(ctx context.Context, q dbtx, subjectIDs []string) (map[string]storage.Subject, error) {

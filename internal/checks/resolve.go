@@ -68,6 +68,10 @@ type CheckSpec struct {
 	// slice it runs for. Caches and built images of different scopes are
 	// kept apart.
 	Scope string
+	// CapturePaths lists account-relative logical paths whose post-execution
+	// contents should be captured and returned to the server on pass
+	// (populated for merge: regenerate check runs).
+	CapturePaths []string
 }
 
 // ImageBuild is a Build resolved against the tree: ContextDir is a logical

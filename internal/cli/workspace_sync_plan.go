@@ -8,6 +8,7 @@ import (
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/internal/mergerules"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -23,13 +24,16 @@ type mergedWorkspaceFile struct {
 }
 
 type workspaceSyncPlan struct {
-	RemoteUpserts []remoteWorkspaceFile
-	RemoteDeletes []string
-	MergedFiles   []mergedWorkspaceFile
-	UpdatedPaths  []string
-	LocalPaths    []string
-	MergedPaths   []string
-	Conflicts     []WorkspaceConflict
+	RemoteUpserts     []remoteWorkspaceFile
+	RemoteDeletes     []string
+	MergedFiles       []mergedWorkspaceFile
+	UpdatedPaths      []string
+	LocalPaths        []string
+	MergedPaths       []string
+	RecheckPaths      []string
+	RecheckChecks     []string
+	RegenerateTargets []syncRegenerateTarget
+	Conflicts         []WorkspaceConflict
 }
 
 func buildWorkspaceSyncPlan(oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile) workspaceSyncPlan {
@@ -94,6 +98,10 @@ func normalizeWorkspaceSyncMergeStrategy(strategy string) (string, error) {
 }
 
 func (r Runner) applyWorkspaceSyncMergeStrategy(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID, strategy string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, plan *workspaceSyncPlan) error {
+	return r.applyWorkspaceSyncMergeStrategyWithOptions(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, strategy, false, base, current, remote, plan)
+}
+
+func (r Runner) applyWorkspaceSyncMergeStrategyWithOptions(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID, strategy string, noRegenerate bool, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, plan *workspaceSyncPlan) error {
 	if len(plan.Conflicts) == 0 {
 		return nil
 	}
@@ -115,30 +123,69 @@ func (r Runner) applyWorkspaceSyncMergeStrategy(ctx context.Context, repo corev1
 			plan.UpdatedPaths = appendUniqueString(plan.UpdatedPaths, conflict.Path)
 			plan.LocalPaths = removeStringValue(plan.LocalPaths, conflict.Path)
 		case workspaceSyncMergeLine:
+			matched, hasRule, err := r.lookupSyncMergeRule(ctx, repo, cache, newBaseCommitID, remote, conflict.Path)
+			if err != nil {
+				return err
+			}
+			// merge: regenerate NEVER trusts a 3-way text merge (even a
+			// textually clean one). Start from upstream's version and run the
+			// configured local command once the tree is updated on disk.
+			if hasRule && matched.Rule.Strategy == mergerules.Regenerate {
+				recordSyncRecheck(plan, conflict.Path, matched.Rule.Recheck)
+				if !noRegenerate && matched.Rule.Command != "" {
+					remoteFile, remoteOK := remote[conflict.Path]
+					if remoteOK {
+						plan.RemoteUpserts = append(plan.RemoteUpserts, remoteFile)
+					} else {
+						plan.RemoteDeletes = append(plan.RemoteDeletes, conflict.Path)
+					}
+					plan.UpdatedPaths = appendUniqueString(plan.UpdatedPaths, conflict.Path)
+					plan.RegenerateTargets = append(plan.RegenerateTargets, syncRegenerateTarget{
+						Path:    conflict.Path,
+						RuleDir: matched.Dir,
+						Command: matched.Rule.Command,
+						Check:   matched.Rule.Check,
+					})
+					continue
+				}
+				conflict.ConflictClass = "sync_regenerate"
+				remaining = append(remaining, conflict)
+				continue
+			}
+
 			merged, ok, err := r.tryLineMergeWorkspaceConflict(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict)
 			if err != nil {
 				return err
 			}
 			if !ok {
-				// A rule in .gitslice/merge.yaml (read from the new base)
-				// may resolve what the line merge could not.
-				resolved, err := r.applySyncMergeRule(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict, plan)
-				if err != nil {
-					return err
+				if hasRule {
+					resolved, err := r.applyMatchedSyncMergeRule(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict, matched, plan)
+					if err != nil {
+						return err
+					}
+					if resolved {
+						continue
+					}
 				}
-				if !resolved {
-					remaining = append(remaining, conflict)
-				}
+				remaining = append(remaining, conflict)
 				continue
 			}
 			plan.MergedFiles = append(plan.MergedFiles, merged)
 			plan.MergedPaths = appendUniqueString(plan.MergedPaths, conflict.Path)
+			if hasRule {
+				if matched.Rule.Strategy == mergerules.Recheck {
+					plan.RecheckPaths = appendUniqueString(plan.RecheckPaths, conflict.Path)
+				}
+				recordSyncRecheck(plan, conflict.Path, matched.Rule.Recheck)
+			}
 		}
 	}
 	plan.Conflicts = remaining
 	sort.Strings(plan.LocalPaths)
 	sort.Strings(plan.UpdatedPaths)
 	sort.Strings(plan.MergedPaths)
+	sort.Strings(plan.RecheckPaths)
+	sort.Strings(plan.RecheckChecks)
 	return nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"gitslice.io/gitslice/internal/activity"
@@ -257,12 +258,19 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 		}
 		return nil, nil
 	}
-	plan, err := d.resolveCheckPlan(ctx, slice, patchset)
+	mergeEval, _ := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
+	plan, err := d.resolveCheckPlanWithPaths(ctx, slice, patchset, mergeEval.AllRegeneratePaths())
 	if err != nil {
 		return nil, err
 	}
 	byName := map[string]checks.CheckSpec{}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
 	for _, spec := range append(append([]checks.CheckSpec(nil), plan.Runnable...), plan.Triggered...) {
+		if canonPaths := mergeEval.RegenerateByCheck[spec.Name]; len(canonPaths) > 0 {
+			logical := logicalPathsForAccount(account, canonPaths)
+			spec.CapturePaths = logical
+			spec.MaterializePaths = ensureMaterializePaths(spec.MaterializePaths, logical)
+		}
 		byName[spec.Name] = spec
 	}
 	var queued []checks.CheckSpec
@@ -402,6 +410,11 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 			Kind:   clusterbus.KindCheckLog,
 			Target: update.RunId,
 		})
+		if update.Status == "passed" && len(update.GetCapturedFiles()) > 0 {
+			if wbErr := s.applyRegeneratedCheckFiles(ctx, run, update.GetCapturedFiles()); wbErr != nil {
+				slog.Warn("failed to write back regenerated check files", "run_id", run.Id, "changeset_id", run.ChangesetId, "patchset_id", run.PatchsetId, "check", run.CheckName, "error", wbErr)
+			}
+		}
 	} else if update.Final {
 		if _, err := s.Checks.UpdateCheckRunStatus(ctx, update.RunId, "errored", update.ExitCode, update.Summary); err != nil {
 			if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrInvalid) || errors.Is(err, storage.ErrConflict) {

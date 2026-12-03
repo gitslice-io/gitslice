@@ -73,6 +73,7 @@ func CheckSpecFromProto(spec *corev1.CheckRunSpec) checks.CheckSpec {
 		Timeout:          timeout,
 		Build:            checkImageBuildFromProto(spec.GetBuild()),
 		Services:         checkServicesFromProto(spec.GetServices()),
+		CapturePaths:     append([]string(nil), spec.GetCapturePaths()...),
 	}
 }
 

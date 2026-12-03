@@ -107,7 +107,7 @@ export const commandGroups: CommandGroup[] = [
         "gs init --lazy <account>/<slice> [dir]",
         "Mount a slice on demand with FUSE (Linux and macOS). Fetches the listing up front and file contents on first read; supports --prefetch <glob> and --read-only."
       ],
-      ["gs sync", "Sync the workspace to the latest remote base commit and advance open stack entries (--merge line|manual|ours|theirs)."],
+      ["gs sync", "Sync the workspace to the latest remote base commit and advance open stack entries (--merge line|manual|ours|theirs, --no-regenerate)."],
       ["gs status", "Show pending local workspace edits against the base snapshot."],
       ["gs diff [--against <changeset>]", "Inspect pending workspace edits, commit/patchset diffs (-U N), or compare overlapping paths against another open changeset (--against)."],
       [

@@ -1031,7 +1031,11 @@ type CheckRunSpec struct {
 	Services []*CheckServiceContainer `protobuf:"bytes,15,rep,name=services,proto3" json:"services,omitempty"`
 	// secret_env names the env entries that hold secrets: the daemon replaces
 	// their values with *** in the log and summary it sends back.
-	SecretEnv     []string `protobuf:"bytes,16,rep,name=secret_env,json=secretEnv,proto3" json:"secret_env,omitempty"`
+	SecretEnv []string `protobuf:"bytes,16,rep,name=secret_env,json=secretEnv,proto3" json:"secret_env,omitempty"`
+	// capture_paths lists account-relative paths whose post-execution contents
+	// the daemon should return in CheckRunUpdate.captured_files on pass
+	// (used by merge: regenerate rules in .gitslice/merge.yaml).
+	CapturePaths  []string `protobuf:"bytes,17,rep,name=capture_paths,json=capturePaths,proto3" json:"capture_paths,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1174,6 +1178,13 @@ func (x *CheckRunSpec) GetServices() []*CheckServiceContainer {
 func (x *CheckRunSpec) GetSecretEnv() []string {
 	if x != nil {
 		return x.SecretEnv
+	}
+	return nil
+}
+
+func (x *CheckRunSpec) GetCapturePaths() []string {
+	if x != nil {
+		return x.CapturePaths
 	}
 	return nil
 }
@@ -1431,15 +1442,18 @@ func (x *CheckRunAck) GetAckedClientSeq() int64 {
 }
 
 type CheckRunUpdate struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	ExitCode      int32                  `protobuf:"varint,3,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
-	LogChunk      string                 `protobuf:"bytes,4,opt,name=log_chunk,json=logChunk,proto3" json:"log_chunk,omitempty"`
-	Stream        string                 `protobuf:"bytes,5,opt,name=stream,proto3" json:"stream,omitempty"`
-	ClientSeq     int64                  `protobuf:"varint,6,opt,name=client_seq,json=clientSeq,proto3" json:"client_seq,omitempty"`
-	Final         bool                   `protobuf:"varint,7,opt,name=final,proto3" json:"final,omitempty"`
-	Summary       string                 `protobuf:"bytes,8,opt,name=summary,proto3" json:"summary,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RunId     string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	Status    string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	ExitCode  int32                  `protobuf:"varint,3,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	LogChunk  string                 `protobuf:"bytes,4,opt,name=log_chunk,json=logChunk,proto3" json:"log_chunk,omitempty"`
+	Stream    string                 `protobuf:"bytes,5,opt,name=stream,proto3" json:"stream,omitempty"`
+	ClientSeq int64                  `protobuf:"varint,6,opt,name=client_seq,json=clientSeq,proto3" json:"client_seq,omitempty"`
+	Final     bool                   `protobuf:"varint,7,opt,name=final,proto3" json:"final,omitempty"`
+	Summary   string                 `protobuf:"bytes,8,opt,name=summary,proto3" json:"summary,omitempty"`
+	// captured_files carries post-execution files requested via
+	// CheckRunSpec.capture_paths on terminal passing runs.
+	CapturedFiles []*CapturedCheckFile `protobuf:"bytes,9,rep,name=captured_files,json=capturedFiles,proto3" json:"captured_files,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1530,6 +1544,82 @@ func (x *CheckRunUpdate) GetSummary() string {
 	return ""
 }
 
+func (x *CheckRunUpdate) GetCapturedFiles() []*CapturedCheckFile {
+	if x != nil {
+		return x.CapturedFiles
+	}
+	return nil
+}
+
+type CapturedCheckFile struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Account-relative logical path (matching CheckRunSpec.capture_paths).
+	Path          string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Content       []byte `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	Mode          uint32 `protobuf:"varint,3,opt,name=mode,proto3" json:"mode,omitempty"`
+	Deleted       bool   `protobuf:"varint,4,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CapturedCheckFile) Reset() {
+	*x = CapturedCheckFile{}
+	mi := &file_proto_core_v1_agent_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CapturedCheckFile) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CapturedCheckFile) ProtoMessage() {}
+
+func (x *CapturedCheckFile) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_agent_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CapturedCheckFile.ProtoReflect.Descriptor instead.
+func (*CapturedCheckFile) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *CapturedCheckFile) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *CapturedCheckFile) GetContent() []byte {
+	if x != nil {
+		return x.Content
+	}
+	return nil
+}
+
+func (x *CapturedCheckFile) GetMode() uint32 {
+	if x != nil {
+		return x.Mode
+	}
+	return 0
+}
+
+func (x *CapturedCheckFile) GetDeleted() bool {
+	if x != nil {
+		return x.Deleted
+	}
+	return false
+}
+
 type ListDaemonsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// for_slice lists, besides the daemons the caller manages, the daemons
@@ -1542,7 +1632,7 @@ type ListDaemonsRequest struct {
 
 func (x *ListDaemonsRequest) Reset() {
 	*x = ListDaemonsRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[18]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1554,7 +1644,7 @@ func (x *ListDaemonsRequest) String() string {
 func (*ListDaemonsRequest) ProtoMessage() {}
 
 func (x *ListDaemonsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[18]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1567,7 +1657,7 @@ func (x *ListDaemonsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDaemonsRequest.ProtoReflect.Descriptor instead.
 func (*ListDaemonsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{18}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListDaemonsRequest) GetForSlice() *SliceRef {
@@ -1587,7 +1677,7 @@ type ExposeDaemonRequest struct {
 
 func (x *ExposeDaemonRequest) Reset() {
 	*x = ExposeDaemonRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[19]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1599,7 +1689,7 @@ func (x *ExposeDaemonRequest) String() string {
 func (*ExposeDaemonRequest) ProtoMessage() {}
 
 func (x *ExposeDaemonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[19]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1612,7 +1702,7 @@ func (x *ExposeDaemonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExposeDaemonRequest.ProtoReflect.Descriptor instead.
 func (*ExposeDaemonRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{19}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ExposeDaemonRequest) GetDaemonId() string {
@@ -1639,7 +1729,7 @@ type UnexposeDaemonRequest struct {
 
 func (x *UnexposeDaemonRequest) Reset() {
 	*x = UnexposeDaemonRequest{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[20]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1651,7 +1741,7 @@ func (x *UnexposeDaemonRequest) String() string {
 func (*UnexposeDaemonRequest) ProtoMessage() {}
 
 func (x *UnexposeDaemonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[20]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1664,7 +1754,7 @@ func (x *UnexposeDaemonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnexposeDaemonRequest.ProtoReflect.Descriptor instead.
 func (*UnexposeDaemonRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{20}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *UnexposeDaemonRequest) GetDaemonId() string {
@@ -1690,7 +1780,7 @@ type ListDaemonsResponse struct {
 
 func (x *ListDaemonsResponse) Reset() {
 	*x = ListDaemonsResponse{}
-	mi := &file_proto_core_v1_agent_proto_msgTypes[21]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1702,7 +1792,7 @@ func (x *ListDaemonsResponse) String() string {
 func (*ListDaemonsResponse) ProtoMessage() {}
 
 func (x *ListDaemonsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_agent_proto_msgTypes[21]
+	mi := &file_proto_core_v1_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1715,7 +1805,7 @@ func (x *ListDaemonsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDaemonsResponse.ProtoReflect.Descriptor instead.
 func (*ListDaemonsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{21}
+	return file_proto_core_v1_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ListDaemonsResponse) GetDaemons() []*AgentDaemon {
@@ -1811,7 +1901,7 @@ const file_proto_core_v1_agent_proto_rawDesc = "" +
 	"\bslice_id\x18\x05 \x01(\tR\asliceId\x12\x1f\n" +
 	"\vserver_addr\x18\x06 \x01(\tR\n" +
 	"serverAddr\x126\n" +
-	"\x06checks\x18\a \x03(\v2\x1e.gitslice.core.v1.CheckRunSpecR\x06checks\"\xd8\x04\n" +
+	"\x06checks\x18\a \x03(\v2\x1e.gitslice.core.v1.CheckRunSpecR\x06checks\"\xfd\x04\n" +
 	"\fCheckRunSpec\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
@@ -1832,7 +1922,8 @@ const file_proto_core_v1_agent_proto_rawDesc = "" +
 	"\x05build\x18\x0e \x01(\v2!.gitslice.core.v1.CheckImageBuildR\x05build\x12C\n" +
 	"\bservices\x18\x0f \x03(\v2'.gitslice.core.v1.CheckServiceContainerR\bservices\x12\x1d\n" +
 	"\n" +
-	"secret_env\x18\x10 \x03(\tR\tsecretEnv\x1a6\n" +
+	"secret_env\x18\x10 \x03(\tR\tsecretEnv\x12#\n" +
+	"\rcapture_paths\x18\x11 \x03(\tR\fcapturePaths\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x89\x01\n" +
@@ -1859,7 +1950,7 @@ const file_proto_core_v1_agent_proto_rawDesc = "" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\"N\n" +
 	"\vCheckRunAck\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12(\n" +
-	"\x10acked_client_seq\x18\x02 \x01(\x03R\x0eackedClientSeq\"\xe0\x01\n" +
+	"\x10acked_client_seq\x18\x02 \x01(\x03R\x0eackedClientSeq\"\xac\x02\n" +
 	"\x0eCheckRunUpdate\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1b\n" +
@@ -1869,7 +1960,13 @@ const file_proto_core_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"client_seq\x18\x06 \x01(\x03R\tclientSeq\x12\x14\n" +
 	"\x05final\x18\a \x01(\bR\x05final\x12\x18\n" +
-	"\asummary\x18\b \x01(\tR\asummary\"M\n" +
+	"\asummary\x18\b \x01(\tR\asummary\x12J\n" +
+	"\x0ecaptured_files\x18\t \x03(\v2#.gitslice.core.v1.CapturedCheckFileR\rcapturedFiles\"o\n" +
+	"\x11CapturedCheckFile\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
+	"\acontent\x18\x02 \x01(\fR\acontent\x12\x12\n" +
+	"\x04mode\x18\x03 \x01(\rR\x04mode\x12\x18\n" +
+	"\adeleted\x18\x04 \x01(\bR\adeleted\"M\n" +
 	"\x12ListDaemonsRequest\x127\n" +
 	"\tfor_slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\bforSlice\"d\n" +
 	"\x13ExposeDaemonRequest\x12\x1b\n" +
@@ -1900,7 +1997,7 @@ func file_proto_core_v1_agent_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_agent_proto_rawDescData
 }
 
-var file_proto_core_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_proto_core_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_proto_core_v1_agent_proto_goTypes = []any{
 	(*AgentDaemon)(nil),           // 0: gitslice.core.v1.AgentDaemon
 	(*RenameDaemonRequest)(nil),   // 1: gitslice.core.v1.RenameDaemonRequest
@@ -1920,17 +2017,18 @@ var file_proto_core_v1_agent_proto_goTypes = []any{
 	(*CancelCheckRun)(nil),        // 15: gitslice.core.v1.CancelCheckRun
 	(*CheckRunAck)(nil),           // 16: gitslice.core.v1.CheckRunAck
 	(*CheckRunUpdate)(nil),        // 17: gitslice.core.v1.CheckRunUpdate
-	(*ListDaemonsRequest)(nil),    // 18: gitslice.core.v1.ListDaemonsRequest
-	(*ExposeDaemonRequest)(nil),   // 19: gitslice.core.v1.ExposeDaemonRequest
-	(*UnexposeDaemonRequest)(nil), // 20: gitslice.core.v1.UnexposeDaemonRequest
-	(*ListDaemonsResponse)(nil),   // 21: gitslice.core.v1.ListDaemonsResponse
-	nil,                           // 22: gitslice.core.v1.CheckRunSpec.EnvEntry
-	nil,                           // 23: gitslice.core.v1.CheckServiceContainer.EnvEntry
-	(*SliceRef)(nil),              // 24: gitslice.core.v1.SliceRef
+	(*CapturedCheckFile)(nil),     // 18: gitslice.core.v1.CapturedCheckFile
+	(*ListDaemonsRequest)(nil),    // 19: gitslice.core.v1.ListDaemonsRequest
+	(*ExposeDaemonRequest)(nil),   // 20: gitslice.core.v1.ExposeDaemonRequest
+	(*UnexposeDaemonRequest)(nil), // 21: gitslice.core.v1.UnexposeDaemonRequest
+	(*ListDaemonsResponse)(nil),   // 22: gitslice.core.v1.ListDaemonsResponse
+	nil,                           // 23: gitslice.core.v1.CheckRunSpec.EnvEntry
+	nil,                           // 24: gitslice.core.v1.CheckServiceContainer.EnvEntry
+	(*SliceRef)(nil),              // 25: gitslice.core.v1.SliceRef
 }
 var file_proto_core_v1_agent_proto_depIdxs = []int32{
-	24, // 0: gitslice.core.v1.AgentDaemon.ci_slices:type_name -> gitslice.core.v1.SliceRef
-	24, // 1: gitslice.core.v1.AgentDaemon.exposed_to:type_name -> gitslice.core.v1.SliceRef
+	25, // 0: gitslice.core.v1.AgentDaemon.ci_slices:type_name -> gitslice.core.v1.SliceRef
+	25, // 1: gitslice.core.v1.AgentDaemon.exposed_to:type_name -> gitslice.core.v1.SliceRef
 	6,  // 2: gitslice.core.v1.DaemonMessage.register:type_name -> gitslice.core.v1.RegisterDaemon
 	7,  // 3: gitslice.core.v1.DaemonMessage.heartbeat:type_name -> gitslice.core.v1.Heartbeat
 	17, // 4: gitslice.core.v1.DaemonMessage.check_update:type_name -> gitslice.core.v1.CheckRunUpdate
@@ -1940,33 +2038,34 @@ var file_proto_core_v1_agent_proto_depIdxs = []int32{
 	11, // 8: gitslice.core.v1.ServerMessage.run_checks:type_name -> gitslice.core.v1.RunChecks
 	15, // 9: gitslice.core.v1.ServerMessage.cancel_check:type_name -> gitslice.core.v1.CancelCheckRun
 	16, // 10: gitslice.core.v1.ServerMessage.check_ack:type_name -> gitslice.core.v1.CheckRunAck
-	24, // 11: gitslice.core.v1.RunChecks.slice:type_name -> gitslice.core.v1.SliceRef
+	25, // 11: gitslice.core.v1.RunChecks.slice:type_name -> gitslice.core.v1.SliceRef
 	12, // 12: gitslice.core.v1.RunChecks.checks:type_name -> gitslice.core.v1.CheckRunSpec
-	22, // 13: gitslice.core.v1.CheckRunSpec.env:type_name -> gitslice.core.v1.CheckRunSpec.EnvEntry
+	23, // 13: gitslice.core.v1.CheckRunSpec.env:type_name -> gitslice.core.v1.CheckRunSpec.EnvEntry
 	13, // 14: gitslice.core.v1.CheckRunSpec.build:type_name -> gitslice.core.v1.CheckImageBuild
 	14, // 15: gitslice.core.v1.CheckRunSpec.services:type_name -> gitslice.core.v1.CheckServiceContainer
-	23, // 16: gitslice.core.v1.CheckServiceContainer.env:type_name -> gitslice.core.v1.CheckServiceContainer.EnvEntry
-	24, // 17: gitslice.core.v1.ListDaemonsRequest.for_slice:type_name -> gitslice.core.v1.SliceRef
-	24, // 18: gitslice.core.v1.ExposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	24, // 19: gitslice.core.v1.UnexposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 20: gitslice.core.v1.ListDaemonsResponse.daemons:type_name -> gitslice.core.v1.AgentDaemon
-	2,  // 21: gitslice.core.v1.AgentService.Connect:input_type -> gitslice.core.v1.DaemonMessage
-	4,  // 22: gitslice.core.v1.AgentService.StandbyPoll:input_type -> gitslice.core.v1.StandbyPollRequest
-	18, // 23: gitslice.core.v1.AgentService.ListDaemons:input_type -> gitslice.core.v1.ListDaemonsRequest
-	1,  // 24: gitslice.core.v1.AgentService.RenameDaemon:input_type -> gitslice.core.v1.RenameDaemonRequest
-	19, // 25: gitslice.core.v1.AgentService.ExposeDaemon:input_type -> gitslice.core.v1.ExposeDaemonRequest
-	20, // 26: gitslice.core.v1.AgentService.UnexposeDaemon:input_type -> gitslice.core.v1.UnexposeDaemonRequest
-	8,  // 27: gitslice.core.v1.AgentService.Connect:output_type -> gitslice.core.v1.ServerMessage
-	5,  // 28: gitslice.core.v1.AgentService.StandbyPoll:output_type -> gitslice.core.v1.StandbyPollResponse
-	21, // 29: gitslice.core.v1.AgentService.ListDaemons:output_type -> gitslice.core.v1.ListDaemonsResponse
-	0,  // 30: gitslice.core.v1.AgentService.RenameDaemon:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 31: gitslice.core.v1.AgentService.ExposeDaemon:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 32: gitslice.core.v1.AgentService.UnexposeDaemon:output_type -> gitslice.core.v1.AgentDaemon
-	27, // [27:33] is the sub-list for method output_type
-	21, // [21:27] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	24, // 16: gitslice.core.v1.CheckServiceContainer.env:type_name -> gitslice.core.v1.CheckServiceContainer.EnvEntry
+	18, // 17: gitslice.core.v1.CheckRunUpdate.captured_files:type_name -> gitslice.core.v1.CapturedCheckFile
+	25, // 18: gitslice.core.v1.ListDaemonsRequest.for_slice:type_name -> gitslice.core.v1.SliceRef
+	25, // 19: gitslice.core.v1.ExposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	25, // 20: gitslice.core.v1.UnexposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	0,  // 21: gitslice.core.v1.ListDaemonsResponse.daemons:type_name -> gitslice.core.v1.AgentDaemon
+	2,  // 22: gitslice.core.v1.AgentService.Connect:input_type -> gitslice.core.v1.DaemonMessage
+	4,  // 23: gitslice.core.v1.AgentService.StandbyPoll:input_type -> gitslice.core.v1.StandbyPollRequest
+	19, // 24: gitslice.core.v1.AgentService.ListDaemons:input_type -> gitslice.core.v1.ListDaemonsRequest
+	1,  // 25: gitslice.core.v1.AgentService.RenameDaemon:input_type -> gitslice.core.v1.RenameDaemonRequest
+	20, // 26: gitslice.core.v1.AgentService.ExposeDaemon:input_type -> gitslice.core.v1.ExposeDaemonRequest
+	21, // 27: gitslice.core.v1.AgentService.UnexposeDaemon:input_type -> gitslice.core.v1.UnexposeDaemonRequest
+	8,  // 28: gitslice.core.v1.AgentService.Connect:output_type -> gitslice.core.v1.ServerMessage
+	5,  // 29: gitslice.core.v1.AgentService.StandbyPoll:output_type -> gitslice.core.v1.StandbyPollResponse
+	22, // 30: gitslice.core.v1.AgentService.ListDaemons:output_type -> gitslice.core.v1.ListDaemonsResponse
+	0,  // 31: gitslice.core.v1.AgentService.RenameDaemon:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 32: gitslice.core.v1.AgentService.ExposeDaemon:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 33: gitslice.core.v1.AgentService.UnexposeDaemon:output_type -> gitslice.core.v1.AgentDaemon
+	28, // [28:34] is the sub-list for method output_type
+	22, // [22:28] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_agent_proto_init() }
@@ -1994,7 +2093,7 @@ func file_proto_core_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_agent_proto_rawDesc), len(file_proto_core_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   24,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

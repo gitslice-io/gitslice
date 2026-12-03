@@ -4,12 +4,14 @@ package gitslice.config.v1;
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
-// MergeStrategy is how a conflicting path is resolved.
+// MergeStrategy is how a conflicting or hot path is resolved.
 enum MergeStrategy {
   MERGE_STRATEGY_UNSPECIFIED = 0;
   MERGE_STRATEGY_UNION = 1;
   MERGE_STRATEGY_NEWEST = 2;
   MERGE_STRATEGY_OURS = 3;
+  MERGE_STRATEGY_RECHECK = 4;
+  MERGE_STRATEGY_REGENERATE = 5;
 }
 
 // MergeFile is the canonical schema for .gitslice/merge.yaml.
@@ -19,8 +21,12 @@ message MergeFile {
   repeated MergeRule rules = 3;
 }
 
-// MergeRule maps path globs to a conflict resolution strategy.
+// MergeRule maps path globs to a conflict resolution / hot-file strategy.
 message MergeRule {
   repeated string paths = 1;
   MergeStrategy merge = 2;
+  repeated string recheck = 3;
+  string command = 4;
+  string check = 5;
+  bool recheck_on_base_change = 6;
 }

@@ -20,6 +20,7 @@ const (
 	CheckStatusPass            = "pass"
 	CheckStatusFail            = "fail"
 	SubmitMergeKind            = "submit_merge"
+	SubmitRegenerateKind       = "submit_regenerate"
 	RestackKind                = "restack"
 
 	maxEmailBytes = 254

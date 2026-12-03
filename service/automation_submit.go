@@ -52,6 +52,22 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 	if err != nil {
 		return submitExtraResult{}, grpcError(err)
 	}
+	mergeRequired, err := s.mergeRuleRequiredChecks(ctx, cs, currentPatchset(cs), folderRequired)
+	if err != nil {
+		return submitExtraResult{}, grpcError(err)
+	}
+	if len(mergeRequired) > 0 {
+		seen := make(map[string]struct{}, len(folderRequired)+len(mergeRequired))
+		for _, n := range folderRequired {
+			seen[n] = struct{}{}
+		}
+		for _, n := range mergeRequired {
+			if _, ok := seen[n]; !ok {
+				seen[n] = struct{}{}
+				folderRequired = append(folderRequired, n)
+			}
+		}
+	}
 	var extra map[string]string
 	skipped, err := s.skippedAutomationChecks(ctx, cs, folderRequired)
 	if err != nil {

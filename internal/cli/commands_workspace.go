@@ -91,15 +91,20 @@ matching files in the background; --read-only refuses writes.`,
 		},
 	}
 	workspaceSyncMerge := defaultWorkspaceSyncMergeStrategy
+	workspaceSyncNoRegen := false
 	workspaceSyncCmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Sync the workspace to the latest remote base",
 		Args:  noArgs("gs workspace sync"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runWorkspaceSync(cmd.Context(), *opts, workspaceSyncMerge)
+			return r.runWorkspaceSyncWithOptions(cmd.Context(), *opts, workspaceSyncOptions{
+				MergeStrategy: workspaceSyncMerge,
+				NoRegenerate:  workspaceSyncNoRegen,
+			})
 		},
 	}
 	workspaceSyncCmd.Flags().StringVar(&workspaceSyncMerge, "merge", defaultWorkspaceSyncMergeStrategy, "merge strategy for same-path changes: line, manual, ours, or theirs")
+	workspaceSyncCmd.Flags().BoolVar(&workspaceSyncNoRegen, "no-regenerate", false, "skip running merge: regenerate commands from .gitslice/merge.yaml")
 	workspaceDeleteForce := false
 	workspaceDeleteCmd := &cobra.Command{
 		Use:     "delete [dir]",
@@ -127,15 +132,20 @@ Pass the workspace's own directory, not a folder inside it.`,
 	workspaceCmd.AddCommand(workspaceInitCmd, workspaceHydrateCmd, workspaceSyncCmd, workspaceDeleteCmd)
 
 	syncMerge := defaultWorkspaceSyncMergeStrategy
+	syncNoRegen := false
 	syncCmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Sync the workspace to the latest remote base",
 		Args:  noArgs("gs sync"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runWorkspaceSync(cmd.Context(), *opts, syncMerge)
+			return r.runWorkspaceSyncWithOptions(cmd.Context(), *opts, workspaceSyncOptions{
+				MergeStrategy: syncMerge,
+				NoRegenerate:  syncNoRegen,
+			})
 		},
 	}
 	syncCmd.Flags().StringVar(&syncMerge, "merge", defaultWorkspaceSyncMergeStrategy, "merge strategy for same-path changes: line, manual, ours, or theirs")
+	syncCmd.Flags().BoolVar(&syncNoRegen, "no-regenerate", false, "skip running merge: regenerate commands from .gitslice/merge.yaml")
 
 	return []*cobra.Command{initCmd, workspaceCmd, syncCmd}
 }

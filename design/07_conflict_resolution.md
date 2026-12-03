@@ -355,16 +355,24 @@ workspace's base as it was, for `gs sync` to bring the merge in cleanly.
 
 ### 7.5 Merge Rules For Lockfiles And Generated Files
 
-Some files merge badly line by line but have an obvious resolution: `go.sum`
-is a set of lines, and a lockfile or generated file should take the newest
-version. A folder can configure this in `.gitslice/merge.yaml`:
+Some files merge badly line by line, or can produce a textually "clean" 3-way
+merge that is still semantically wrong (lockfiles, generated code, schemas).
+A folder can configure per-path rules in `.gitslice/merge.yaml`:
 
 ```yaml
 version: 1
 rules:
   - paths: ["go.sum", "**/go.sum"]
     merge: union      # the new base's lines, minus those the change removed, plus those it added
-  - paths: ["**/package-lock.json", "**/*.pb.go"]
+  - paths: ["**/pnpm-lock.yaml"]
+    merge: recheck    # never blindly trust a clean text merge; require checks on the merged tree
+    recheck: ["lockfile-check"]
+  - paths: ["**/package-lock.json"]
+    merge: regenerate:regen-lockfile   # or `merge: regenerate` + `check: regen-lockfile`
+    command: "npm install --package-lock-only"   # runs locally on `gs sync` (skip with --no-regenerate)
+    recheck: ["lockfile-check"]
+    recheck_on_base_change: true       # if this hot file moved on base, rebase & re-check before submit
+  - paths: ["**/*.pb.go"]
     merge: newest     # the new base's version
   - paths: ["docs/generated/**"]
     merge: ours       # the change's version
@@ -373,15 +381,43 @@ rules:
 - Patterns are doublestar globs relative to the folder holding `.gitslice`.
   The nearest `merge.yaml` above a path decides, and in it the first matching
   rule wins.
-- Rules apply only where a line merge would leave conflict markers, both on
-  the server (restacking a dependency tree, merge on submit) and in `gs sync`.
 - They are read from the new base, which has landed: a change cannot set the
   rules of its own merge.
-- `regenerate:<check>` (take the newest, then rebuild the file with a check)
-  is not supported: nothing writes a check's output back into a change yet.
-  Use `newest` with a check that fails when the file is stale.
+- `union`, `newest`, and `ours` apply when a line merge would leave conflict
+  markers, both on the server (restacking a dependency tree, merge on submit)
+  and in `gs sync`. Any `recheck: [...]` checks listed on a rule are required
+  and dispatched whenever a matching path is merged (even on a clean text merge).
+- `recheck` never blindly trusts a clean 3-way text merge: overlapping edits
+  still conflict, and a clean text merge requires the rule's `recheck` checks
+  (or slice/folder required checks; submit blocks if zero checks are configured)
+  to pass on the post-merge patchset. In `gs sync`, it surfaces `recheck_paths`
+  and `recheck_checks` in output.
+- `regenerate` (or shorthand `regenerate:<check>`) **never** trusts a 3-way
+  text merge — even one without conflict markers. It starts from the new base's
+  version and regenerates the matched path(s):
+  - **Server (`merge_on_submit` / restack):** When `check` is set and the slice
+    has a CI daemon defining that check in `.gitslice/checks.yaml` (including
+    `started_by: trigger`), the server creates the `submit_merge` patchset and
+    dispatches the check with `capture_paths`. When the check passes, the
+    daemon returns the regenerated file contents in `CheckRunUpdate.captured_files`
+    and the server — after strictly validating every path against the landed
+    `merge.yaml` — writes back a mechanical `submit_regenerate` patchset, which
+    then runs normal and `recheck` checks before submit. Without a CI check/daemon,
+    the server returns a `restack_regenerate` conflict directing the author to
+    run `gs sync`.
+  - **Local (`gs sync`):** When `command` is set (and `--no-regenerate` is not
+    passed), `gs sync` applies the updated tree, runs `command` in the rule's
+    folder, and uploads the regenerated file contents into the sync patchset.
+- `recheck_on_base_change: true` marks hot dependency files (or folder globs
+  like `**`): if any matching file changed on the target ref between a
+  patchset's `base_commit_id` and `HEAD`, `SubmitChangeset` treats the base as
+  stale (`stale_path_base`) even if the changeset did not touch that file —
+  triggering `merge_on_submit` rebase + CI re-run (or prompting `gs sync`)
+  without invalidating unrelated slices when the global root hash moves.
 
-Code: `internal/mergerules`; `service/restack_merge.go` (server);
+Code: `internal/mergerules`; `service/merge_rules_eval.go`,
+`service/merge_regenerate_writeback.go`, `service/restack_merge.go` (server);
+`internal/agentd/daemon_checks.go` (CI daemon capture);
 `internal/cli/sync_merge_rules.go` (`gs sync`).
 
 ## 8. Interaction With Overlapping Slices

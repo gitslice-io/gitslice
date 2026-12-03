@@ -30,6 +30,7 @@ type AgentService struct {
 	hub        *agenthub.Hub
 	checkLogs  *pubsub.Hub[*corev1.CheckRunLog]
 	dispatcher *checkDispatcher
+	changesets *ChangesetService
 	serverAddr string
 	// doorbell wakes daemons waiting on standby (design/32 layer 1).
 	doorbell *doorbell.Client

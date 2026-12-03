@@ -4,12 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 
 	"gitslice.io/gitslice/internal/checkexec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+)
+
+const (
+	maxCapturedCheckFileBytes  = 8 << 20
+	maxCapturedCheckTotalBytes = 16 << 20
 )
 
 func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
@@ -149,7 +157,106 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, repo RepoClient, spec
 	if result.Log != "" {
 		emitLog(&seq, result.Log)
 	}
-	emitTerminal(&seq, result.Status, result.ExitCode, OneLineSummary(result.Summary))
+	var captured []*corev1.CapturedCheckFile
+	if result.Status == "passed" && len(spec.GetCapturePaths()) > 0 {
+		var capErr error
+		captured, capErr = captureCheckOutputs(tempDir, spec.GetCapturePaths())
+		if capErr != nil {
+			emitLog(&seq, "capture regenerated outputs failed: "+capErr.Error())
+			emitTerminal(&seq, "errored", -1, OneLineSummary("capture regenerated outputs failed: "+capErr.Error()))
+			return
+		}
+	}
+	d.emitCheckRunTerminalWithFiles(spec.GetRunId(), &seq, result.Status, result.ExitCode, masker.Mask(OneLineSummary(result.Summary)), captured)
+}
+
+func captureCheckOutputs(workspaceRoot string, capturePaths []string) ([]*corev1.CapturedCheckFile, error) {
+	if len(capturePaths) == 0 {
+		return nil, nil
+	}
+	absRoot, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	var out []*corev1.CapturedCheckFile
+	var total int64
+	seen := map[string]struct{}{}
+	for _, raw := range capturePaths {
+		logical := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(raw)), "/")
+		if logical == "" || logical == "." || strings.HasPrefix(logical, "..") {
+			return nil, fmt.Errorf("invalid capture path %q", raw)
+		}
+		if _, dup := seen[logical]; dup {
+			continue
+		}
+		seen[logical] = struct{}{}
+
+		candidate := filepath.Join(realRoot, filepath.FromSlash(logical))
+		rel, err := filepath.Rel(realRoot, candidate)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return nil, fmt.Errorf("capture path %q escapes workspace", raw)
+		}
+
+		info, err := os.Lstat(candidate)
+		if errors.Is(err, os.ErrNotExist) {
+			out = append(out, &corev1.CapturedCheckFile{
+				Path:    logical,
+				Deleted: true,
+			})
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("stat captured path %q: %w", logical, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("captured path %q is a symlink (not permitted)", logical)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("captured path %q is not a regular file", logical)
+		}
+		// Ensure no parent directory component is a symlink escaping realRoot.
+		parentReal, err := filepath.EvalSymlinks(filepath.Dir(candidate))
+		if err != nil {
+			return nil, fmt.Errorf("resolve parent of %q: %w", logical, err)
+		}
+		parentRel, err := filepath.Rel(realRoot, parentReal)
+		if err != nil || parentRel == ".." || strings.HasPrefix(parentRel, ".."+string(os.PathSeparator)) {
+			return nil, fmt.Errorf("captured path %q parent escapes workspace", logical)
+		}
+		if info.Size() > maxCapturedCheckFileBytes {
+			return nil, fmt.Errorf("captured file %q exceeds %d MiB limit", logical, maxCapturedCheckFileBytes>>20)
+		}
+		f, err := os.Open(candidate)
+		if err != nil {
+			return nil, fmt.Errorf("open captured path %q: %w", logical, err)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, maxCapturedCheckFileBytes+1))
+		_ = f.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("read captured path %q: %w", logical, readErr)
+		}
+		if int64(len(data)) > maxCapturedCheckFileBytes {
+			return nil, fmt.Errorf("captured file %q exceeds %d MiB limit", logical, maxCapturedCheckFileBytes>>20)
+		}
+		total += int64(len(data))
+		if total > maxCapturedCheckTotalBytes {
+			return nil, fmt.Errorf("captured files exceed %d MiB total limit", maxCapturedCheckTotalBytes>>20)
+		}
+		mode := uint32(0o100644)
+		if info.Mode()&0o111 != 0 {
+			mode = 0o100755
+		}
+		out = append(out, &corev1.CapturedCheckFile{
+			Path:    logical,
+			Content: data,
+			Mode:    mode,
+		})
+	}
+	return out, nil
 }
 
 func (d *Daemon) materializeCheckTree(ctx context.Context, repo RepoClient, rootTreeID string, paths []string, destRoot string) error {

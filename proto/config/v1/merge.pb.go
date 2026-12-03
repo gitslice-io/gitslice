@@ -21,7 +21,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// MergeStrategy is how a conflicting path is resolved.
+// MergeStrategy is how a conflicting or hot path is resolved.
 type MergeStrategy int32
 
 const (
@@ -29,6 +29,8 @@ const (
 	MergeStrategy_MERGE_STRATEGY_UNION       MergeStrategy = 1
 	MergeStrategy_MERGE_STRATEGY_NEWEST      MergeStrategy = 2
 	MergeStrategy_MERGE_STRATEGY_OURS        MergeStrategy = 3
+	MergeStrategy_MERGE_STRATEGY_RECHECK     MergeStrategy = 4
+	MergeStrategy_MERGE_STRATEGY_REGENERATE  MergeStrategy = 5
 )
 
 // Enum value maps for MergeStrategy.
@@ -38,12 +40,16 @@ var (
 		1: "MERGE_STRATEGY_UNION",
 		2: "MERGE_STRATEGY_NEWEST",
 		3: "MERGE_STRATEGY_OURS",
+		4: "MERGE_STRATEGY_RECHECK",
+		5: "MERGE_STRATEGY_REGENERATE",
 	}
 	MergeStrategy_value = map[string]int32{
 		"MERGE_STRATEGY_UNSPECIFIED": 0,
 		"MERGE_STRATEGY_UNION":       1,
 		"MERGE_STRATEGY_NEWEST":      2,
 		"MERGE_STRATEGY_OURS":        3,
+		"MERGE_STRATEGY_RECHECK":     4,
+		"MERGE_STRATEGY_REGENERATE":  5,
 	}
 )
 
@@ -135,13 +141,17 @@ func (x *MergeFile) GetRules() []*MergeRule {
 	return nil
 }
 
-// MergeRule maps path globs to a conflict resolution strategy.
+// MergeRule maps path globs to a conflict resolution / hot-file strategy.
 type MergeRule struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Paths         []string               `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
-	Merge         MergeStrategy          `protobuf:"varint,2,opt,name=merge,proto3,enum=gitslice.config.v1.MergeStrategy" json:"merge,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Paths               []string               `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
+	Merge               MergeStrategy          `protobuf:"varint,2,opt,name=merge,proto3,enum=gitslice.config.v1.MergeStrategy" json:"merge,omitempty"`
+	Recheck             []string               `protobuf:"bytes,3,rep,name=recheck,proto3" json:"recheck,omitempty"`
+	Command             string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
+	Check               string                 `protobuf:"bytes,5,opt,name=check,proto3" json:"check,omitempty"`
+	RecheckOnBaseChange bool                   `protobuf:"varint,6,opt,name=recheck_on_base_change,json=recheckOnBaseChange,proto3" json:"recheck_on_base_change,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *MergeRule) Reset() {
@@ -188,6 +198,34 @@ func (x *MergeRule) GetMerge() MergeStrategy {
 	return MergeStrategy_MERGE_STRATEGY_UNSPECIFIED
 }
 
+func (x *MergeRule) GetRecheck() []string {
+	if x != nil {
+		return x.Recheck
+	}
+	return nil
+}
+
+func (x *MergeRule) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *MergeRule) GetCheck() string {
+	if x != nil {
+		return x.Check
+	}
+	return ""
+}
+
+func (x *MergeRule) GetRecheckOnBaseChange() bool {
+	if x != nil {
+		return x.RecheckOnBaseChange
+	}
+	return false
+}
+
 var File_proto_config_v1_merge_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_merge_proto_rawDesc = "" +
@@ -196,15 +234,21 @@ const file_proto_config_v1_merge_proto_rawDesc = "" +
 	"\tMergeFile\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x10\n" +
 	"\x03dir\x18\x02 \x01(\tR\x03dir\x123\n" +
-	"\x05rules\x18\x03 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rules\"Z\n" +
+	"\x05rules\x18\x03 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rules\"\xd9\x01\n" +
 	"\tMergeRule\x12\x14\n" +
 	"\x05paths\x18\x01 \x03(\tR\x05paths\x127\n" +
-	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyR\x05merge*}\n" +
+	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyR\x05merge\x12\x18\n" +
+	"\arecheck\x18\x03 \x03(\tR\arecheck\x12\x18\n" +
+	"\acommand\x18\x04 \x01(\tR\acommand\x12\x14\n" +
+	"\x05check\x18\x05 \x01(\tR\x05check\x123\n" +
+	"\x16recheck_on_base_change\x18\x06 \x01(\bR\x13recheckOnBaseChange*\xb8\x01\n" +
 	"\rMergeStrategy\x12\x1e\n" +
 	"\x1aMERGE_STRATEGY_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14MERGE_STRATEGY_UNION\x10\x01\x12\x19\n" +
 	"\x15MERGE_STRATEGY_NEWEST\x10\x02\x12\x17\n" +
-	"\x13MERGE_STRATEGY_OURS\x10\x03B/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
+	"\x13MERGE_STRATEGY_OURS\x10\x03\x12\x1a\n" +
+	"\x16MERGE_STRATEGY_RECHECK\x10\x04\x12\x1d\n" +
+	"\x19MERGE_STRATEGY_REGENERATE\x10\x05B/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
 
 var (
 	file_proto_config_v1_merge_proto_rawDescOnce sync.Once

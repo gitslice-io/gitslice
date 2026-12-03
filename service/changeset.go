@@ -240,7 +240,15 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	ctx, _ = withCapturedAttribution(ctx, s.Auth, subjectID)
 	emitSubmitted := cs.Status != "pending_publish" && cs.Status != "submitted"
 	expectedPatchset := acceptedExpectedPatchset(cs, req.ExpectedCurrentPatchsetId)
-	res, err := s.submitPatchset(ctx, cs.Id, expectedPatchset, extra)
+	var res *corev1.SubmitChangesetResponse
+	if expectedPatchset == "" || expectedPatchset == cs.GetCurrentPatchsetId() {
+		if headCommitID, headErr := s.submitHeadCommitID(ctx, cs); headErr == nil {
+			err = s.checkHotBaseChanges(ctx, cs, headCommitID)
+		}
+	}
+	if err == nil {
+		res, err = s.submitPatchset(ctx, cs.Id, expectedPatchset, extra)
+	}
 	if isStaleBase(err) {
 		if mergedRes, mergedErr, applied := s.mergeAndSubmit(ctx, cs, expectedPatchset); applied {
 			if mergedErr != nil {

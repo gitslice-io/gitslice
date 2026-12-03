@@ -59,6 +59,10 @@ func (d *checkDispatcher) checkResolver(account string) *gitslicecfg.Resolver[*c
 }
 
 func (d *checkDispatcher) resolveCheckPlan(ctx context.Context, slice *corev1.Slice, patchset *corev1.Patchset) (*checks.Plan, error) {
+	return d.resolveCheckPlanWithPaths(ctx, slice, patchset, nil)
+}
+
+func (d *checkDispatcher) resolveCheckPlanWithPaths(ctx context.Context, slice *corev1.Slice, patchset *corev1.Patchset, extraPaths []string) (*checks.Plan, error) {
 	if d == nil {
 		return nil, fmt.Errorf("check dispatcher is not configured")
 	}
@@ -71,11 +75,28 @@ func (d *checkDispatcher) resolveCheckPlan(ctx context.Context, slice *corev1.Sl
 	if strings.TrimSpace(patchset.ResultTreeId) == "" {
 		return nil, fmt.Errorf("patchset result tree is required")
 	}
+	changed := patchset.ChangedPaths
+	if len(extraPaths) > 0 {
+		seen := make(map[string]struct{}, len(changed)+len(extraPaths))
+		merged := make([]string, 0, len(changed)+len(extraPaths))
+		for _, p := range changed {
+			seen[p] = struct{}{}
+			merged = append(merged, p)
+		}
+		for _, p := range extraPaths {
+			if _, ok := seen[p]; ok {
+				continue
+			}
+			seen[p] = struct{}{}
+			merged = append(merged, p)
+		}
+		changed = merged
+	}
 	return checks.ResolveWithResolver(
 		ctx,
 		d.checkResolver(slice.Ref.Account),
 		patchset.ResultTreeId,
-		logicalPathsForAccount(slice.Ref.Account, patchset.ChangedPaths),
+		logicalPathsForAccount(slice.Ref.Account, changed),
 		logicalPathsForAccount(slice.Ref.Account, slice.Definition.IncludedPaths),
 		nil,
 	)
@@ -99,6 +120,7 @@ func checkRunSpecFromPlan(runID string, spec checks.CheckSpec, secrets map[strin
 		Build:            checkImageBuildToProto(spec.Build),
 		Services:         checkServicesToProto(spec.Services),
 		SecretEnv:        sortedKeys(secrets),
+		CapturePaths:     append([]string(nil), spec.CapturePaths...),
 	}
 }
 

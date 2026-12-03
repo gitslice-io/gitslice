@@ -284,7 +284,7 @@ When scanning and uploading workspace edits (`gs create`, `gs modify`, `gs fs up
 
 `gs sync` advances the workspace to the latest accepted `refs/global/main` head (or restacks the workspace's dependency tree via `ChangesetStackService.Restack` when an active draft changeset is part of a dependency tree).
 
-Sync compares base `B`, local `L`, and remote `R`, defaulting to `--merge line` (with `manual`, `ours`, and `theirs` also supported) and applying `.gitslice/merge.yaml` rules where configured (see [07_conflict_resolution.md](07_conflict_resolution.md#75-merge-rules-for-lockfiles-and-generated-files)):
+Sync compares base `B`, local `L`, and remote `R`, defaulting to `--merge line` (with `manual`, `ours`, and `theirs` also supported) and applying `.gitslice/merge.yaml` rules where configured (including local `merge: regenerate` commands unless `--no-regenerate` is passed; see [07_conflict_resolution.md](07_conflict_resolution.md#75-merge-rules-for-lockfiles-and-generated-files)):
 
 - Non-conflicting remote updates are applied in place; non-conflicting local edits are preserved; non-overlapping text edits are three-way merged.
 - Remaining conflicts are materialized (conflict markers for text files, preserved local content plus side metadata in `.gs/conflicts.json` for binary/delete-modify/directory conflicts) and `gs sync` exits with code `3`.

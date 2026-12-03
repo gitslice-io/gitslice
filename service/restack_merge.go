@@ -76,8 +76,8 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 		return s.restackContent(ctx, base.GetContentHash())
 	})
 	account := cs.GetAuthoringSlice().GetAccount()
-	rules := func(p string) (mergerules.Strategy, bool, error) {
-		return mergerules.LookupWithResolver(ctx, ruleResolver, newBaseTreeID, account, p)
+	rules := func(p string) (mergerules.MatchedRule, bool, error) {
+		return mergerules.LookupRuleWithResolver(ctx, ruleResolver, newBaseTreeID, account, p)
 	}
 
 	edits := make([]*corev1.FileEdit, 0, len(patchset.GetFileEdits()))
@@ -118,7 +118,7 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 				edits = append(edits, edit)
 				continue
 			}
-			merged, class, err := s.mergeUpstream(ctx, cs, edit, oldBases[p], newBases[p], rules)
+			merged, class, err := s.mergeUpstream(ctx, cs, newBaseCommitID, newBaseTreeID, edit, oldBases[p], newBases[p], rules)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -134,13 +134,48 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 // mergeUpstream merges an edit of a file with the file's upstream change.
 // class is empty for a clean merge, else the conflict's class; the returned
 // edit is what the patchset keeps (the merge, or the patchset's own version).
-func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Changeset, edit *corev1.FileEdit, old, upstream *corev1.PathBase, rules func(string) (mergerules.Strategy, bool, error)) (*corev1.FileEdit, string, error) {
+func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Changeset, newBaseCommitID, newBaseTreeID string, edit *corev1.FileEdit, old, upstream *corev1.PathBase, rules func(string) (mergerules.MatchedRule, bool, error)) (*corev1.FileEdit, string, error) {
 	if upstream.GetExists() && upstream.GetEntryKind() == "file" && upstream.GetContentHash() == edit.GetContentHash() {
 		return edit, "", nil // the same change landed upstream
 	}
 	if !old.GetExists() || old.GetEntryKind() != "file" || !upstream.GetExists() || upstream.GetEntryKind() != "file" {
 		return edit, "restack_add_delete", nil
 	}
+
+	var matched mergerules.MatchedRule
+	var hasRule bool
+	if rules != nil {
+		var err error
+		matched, hasRule, err = rules(edit.GetPath())
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
+	// merge: regenerate NEVER trusts a 3-way text merge (even a textually clean
+	// one). When a CI daemon can run the configured regenerator check, start
+	// from upstream's version as a clean placeholder so the check regenerates
+	// and writes back the file into a submit_regenerate patchset. Otherwise,
+	// fail explicitly so the author regenerates locally via gs sync.
+	if hasRule && matched.Rule.Strategy == mergerules.Regenerate {
+		if matched.Rule.Check != "" && s.canRunRegenerateCheck(ctx, cs, newBaseCommitID, newBaseTreeID, edit.GetPath(), matched.Rule.Check) {
+			theirs, ok, err := s.restackContent(ctx, upstream.GetContentHash())
+			if err != nil {
+				return nil, "", err
+			}
+			if ok {
+				stored, err := s.blobs().uploadBlobs(ctx, cs.GetAuthoringSlice(), []*corev1.UploadBlobsEntry{{Data: theirs}})
+				if err != nil {
+					return nil, "", err
+				}
+				out := cloneFileEdits([]*corev1.FileEdit{edit})[0]
+				out.BlobId, out.ContentHash = stored[0].GetBlobId(), stored[0].GetContentHash()
+				return out, "", nil
+			}
+		}
+		return edit, "restack_regenerate", nil
+	}
+
 	base, ok, err := s.restackContent(ctx, old.GetContentHash())
 	if err != nil || !ok {
 		return edit, "restack_binary", err
@@ -154,21 +189,17 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 		return edit, "restack_binary", err
 	}
 	merged, clean := diffutil.Merge3(base, ours, theirs, "changeset", "upstream")
-	if !clean && rules != nil {
+	if !clean && hasRule {
 		// A merge rule for the path resolves what the line merge could not.
-		strategy, ok, err := rules(edit.GetPath())
-		if err != nil {
-			return nil, "", err
-		}
-		if ok {
-			switch strategy {
-			case mergerules.Union:
-				merged, clean = mergerules.MergeUnion(base, ours, theirs), true
-			case mergerules.Newest:
-				merged, clean = theirs, true
-			case mergerules.Ours:
-				return edit, "", nil
-			}
+		switch matched.Rule.Strategy {
+		case mergerules.Union:
+			merged, clean = mergerules.MergeUnion(base, ours, theirs), true
+		case mergerules.Newest:
+			merged, clean = theirs, true
+		case mergerules.Ours:
+			return edit, "", nil
+		case mergerules.Recheck:
+			// Overlapping edits still conflict; author must resolve & re-check.
 		}
 	}
 	stored, err := s.blobs().uploadBlobs(ctx, cs.GetAuthoringSlice(), []*corev1.UploadBlobsEntry{{Data: merged}})

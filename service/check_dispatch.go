@@ -68,7 +68,11 @@ func (d *checkDispatcher) dispatchCIChecks(ctx context.Context, cs *corev1.Chang
 			return
 		}
 	}
-	plan, err := d.resolveCheckPlan(ctx, slice, patchset)
+	mergeEval, mergeEvalErr := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
+	if mergeEvalErr != nil {
+		slog.Warn("failed to evaluate merge.yaml rules for check dispatch", "changeset_id", cs.GetId(), "patchset_id", patchset.GetId(), "error", mergeEvalErr)
+	}
+	plan, err := d.resolveCheckPlanWithPaths(ctx, slice, patchset, mergeEval.AllRegeneratePaths())
 	if err != nil {
 		slog.Warn("failed to resolve check plan for dispatch", "changeset_id", cs.GetId(), "patchset_id", patchset.GetId(), "error", err)
 		return
@@ -77,24 +81,67 @@ func (d *checkDispatcher) dispatchCIChecks(ctx context.Context, cs *corev1.Chang
 	// or inherited from the account's CI runner pool.
 	pool, _ := d.effectiveCIDaemonPool(ctx, slice)
 	hasDaemon := len(pool) > 0
-	var runnable []checks.CheckSpec
-	for _, spec := range plan.Runnable {
-		if _, ok := reused[spec.Name]; ok {
-			continue
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	captureForCheck := func(spec *checks.CheckSpec) {
+		if spec == nil {
+			return
 		}
-		if spec.OutOfSlice {
+		canonPaths := mergeEval.RegenerateByCheck[spec.Name]
+		if len(canonPaths) == 0 {
+			return
+		}
+		logical := logicalPathsForAccount(account, canonPaths)
+		spec.CapturePaths = logical
+		spec.MaterializePaths = ensureMaterializePaths(spec.MaterializePaths, logical)
+	}
+	forced := map[string]struct{}{}
+	for _, name := range mergeEval.RecheckChecks {
+		forced[name] = struct{}{}
+	}
+	for _, name := range mergeEval.RegenerateCheckNames() {
+		forced[name] = struct{}{}
+	}
+
+	var runnable []checks.CheckSpec
+	added := map[string]struct{}{}
+	for _, spec := range plan.Runnable {
+		_, isForced := forced[spec.Name]
+		if !isForced {
+			if _, ok := reused[spec.Name]; ok {
+				continue
+			}
+		}
+		captureForCheck(&spec)
+		if spec.OutOfSlice || isForced {
 			runnable = append(runnable, spec)
+			added[spec.Name] = struct{}{}
 			continue
 		}
 		// Never let client-supplied bundled check runs suppress required CI checks
 		// on a slice configured with a CI daemon.
 		if hasDaemon && spec.Required {
 			runnable = append(runnable, spec)
+			added[spec.Name] = struct{}{}
 			continue
 		}
 		if _, ok := bundled[spec.Name]; !ok && hasDaemon {
 			runnable = append(runnable, spec)
+			added[spec.Name] = struct{}{}
 		}
+	}
+	// Dispatch any merge.yaml recheck/regenerate checks defined with
+	// started_by: trigger (present in plan.Triggered rather than plan.Runnable).
+	for name := range forced {
+		if _, ok := added[name]; ok {
+			continue
+		}
+		spec, ok := plan.Spec(name)
+		if !ok {
+			continue
+		}
+		captureForCheck(&spec)
+		runnable = append(runnable, spec)
+		added[name] = struct{}{}
 	}
 	if len(runnable) == 0 {
 		return

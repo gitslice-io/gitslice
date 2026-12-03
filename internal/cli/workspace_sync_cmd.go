@@ -39,8 +39,16 @@ type workspaceSyncOutput struct {
 	LandedStackID        string   `json:"landed_stack_id,omitempty"`
 	// BackupDir holds copies of the uncommitted edits a sync merged into,
 	// taken before it changed them (a checkout with no changeset).
-	BackupDir       string                 `json:"backup_dir,omitempty"`
-	OverlapWarnings []overlapWarningOutput `json:"overlap_warnings,omitempty"`
+	BackupDir        string                 `json:"backup_dir,omitempty"`
+	RegeneratedPaths []string               `json:"regenerated_paths,omitempty"`
+	RecheckPaths     []string               `json:"recheck_paths,omitempty"`
+	RecheckChecks    []string               `json:"recheck_checks,omitempty"`
+	OverlapWarnings  []overlapWarningOutput `json:"overlap_warnings,omitempty"`
+}
+
+type workspaceSyncOptions struct {
+	MergeStrategy string
+	NoRegenerate  bool
 }
 
 const (
@@ -55,7 +63,11 @@ const (
 )
 
 func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMergeStrategy string) error {
-	mergeStrategy, err := normalizeWorkspaceSyncMergeStrategy(rawMergeStrategy)
+	return r.runWorkspaceSyncWithOptions(ctx, opts, workspaceSyncOptions{MergeStrategy: rawMergeStrategy})
+}
+
+func (r Runner) runWorkspaceSyncWithOptions(ctx context.Context, opts commandOptions, syncOpts workspaceSyncOptions) error {
+	mergeStrategy, err := normalizeWorkspaceSyncMergeStrategy(syncOpts.MergeStrategy)
 	if err != nil {
 		return err
 	}
@@ -68,7 +80,7 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 		return err
 	}
 	if lazy != nil {
-		return r.runLazyWorkspaceSync(ctx, opts, cfg, mergeStrategy, lazy)
+		return r.runLazyWorkspaceSync(ctx, opts, cfg, mergeStrategy, syncOpts.NoRegenerate, lazy)
 	}
 	metaStore, err := r.openWorkspaceMetadataStore()
 	if err != nil {
@@ -100,7 +112,7 @@ func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMe
 	if err != nil {
 		return err
 	}
-	return r.runWorkspaceSyncWithDriver(ctx, callCtx, opts, conn, cfg, repo, metaStore, ws, state, base, oldBaseCommitID, newBaseCommitID, mergeStrategy, root, driver)
+	return r.runWorkspaceSyncWithDriver(ctx, callCtx, opts, conn, cfg, repo, metaStore, ws, state, base, oldBaseCommitID, newBaseCommitID, mergeStrategy, syncOpts.NoRegenerate, root, driver)
 }
 
 func sameStringSlice(a, b []string) bool {
@@ -115,7 +127,7 @@ func sameStringSlice(a, b []string) bool {
 	return true
 }
 
-func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, cfg UserConfig, mergeStrategy string, lazy *lazyWorkspace) error {
+func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, cfg UserConfig, mergeStrategy string, noRegenerate bool, lazy *lazyWorkspace) error {
 	ws, err := r.readWorkspaceConfig()
 	if err != nil {
 		return err
@@ -204,7 +216,7 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 	// directly without N-entry workingFiles/remoteFiles clones or O(N log N)
 	// full-tree path sorts.
 	if state.ActiveStackID == "" && oldBaseCommitID == lazy.baseCommit() {
-		return r.runLazyMovingSync(ctx, callCtx, opts, conn, cfg, repo, ws, state, lazy, oldBaseCommitID, newBaseCommitID, mergeStrategy)
+		return r.runLazyMovingSync(ctx, callCtx, opts, conn, cfg, repo, ws, state, lazy, oldBaseCommitID, newBaseCommitID, mergeStrategy, noRegenerate)
 	}
 
 	// Stack or mismatched-base fallback: reuse already-dialed connection,
@@ -226,7 +238,7 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 	}
 	metaStore := &WorkspaceMetadataStore{r: r, Config: ws, State: state, Snapshot: base}
 	driver := &lazyWorkspaceSyncDriver{r: r, lazy: lazy}
-	return r.runWorkspaceSyncWithDriver(ctx, callCtx, opts, conn, cfg, repo, metaStore, ws, state, base, oldBaseCommitID, newBaseCommitID, mergeStrategy, lazy.root, driver)
+	return r.runWorkspaceSyncWithDriver(ctx, callCtx, opts, conn, cfg, repo, metaStore, ws, state, base, oldBaseCommitID, newBaseCommitID, mergeStrategy, noRegenerate, lazy.root, driver)
 }
 
 func (r Runner) runLazyMovingSync(
@@ -239,6 +251,7 @@ func (r Runner) runLazyMovingSync(
 	state WorkspaceState,
 	lazy *lazyWorkspace,
 	oldBaseCommitID, newBaseCommitID, mergeStrategy string,
+	noRegenerate bool,
 ) error {
 	editsSnap, err := lazy.fetchEditsSnapshot()
 	if err != nil {
@@ -283,7 +296,7 @@ func (r Runner) runLazyMovingSync(
 	if err := prefetchSyncPlanBlobs(callCtx, repo, blobClient, sliceRef, cache, oldBaseCommitID, newBaseCommitID, planBase, remoteFiles, plan, true); err != nil {
 		return err
 	}
-	if err := r.applyWorkspaceSyncMergeStrategy(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, mergeStrategy, planBase, current, remoteFiles, &plan); err != nil {
+	if err := r.applyWorkspaceSyncMergeStrategyWithOptions(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, mergeStrategy, noRegenerate, planBase, current, remoteFiles, &plan); err != nil {
 		return err
 	}
 	if uncommitted && len(plan.Conflicts) > 0 {
@@ -309,6 +322,8 @@ func (r Runner) runLazyMovingSync(
 		ConflictPaths:        workspaceConflictPaths(plan.Conflicts),
 		ConflictCount:        len(plan.Conflicts),
 		MergeStrategy:        mergeStrategy,
+		RecheckPaths:         plan.RecheckPaths,
+		RecheckChecks:        plan.RecheckChecks,
 	}
 	if oldBaseCommitID == newBaseCommitID && len(plan.UpdatedPaths) == 0 && len(plan.Conflicts) == 0 {
 		output.Status = "up_to_date"
@@ -318,6 +333,22 @@ func (r Runner) runLazyMovingSync(
 	}
 
 	remoteSnapshot := manifestSnapshot(newManifest)
+	needsRegen := len(plan.RegenerateTargets) > 0 && len(plan.Conflicts) == 0
+	if needsRegen {
+		if err := r.syncLazyWorkspace(callCtx, repo, cache, lazy, newManifest, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, false); err != nil {
+			return err
+		}
+		regenerated, err := r.runSyncRegenerators(ctx, ws, lazy.root, plan.RegenerateTargets, &plan)
+		if err != nil {
+			return err
+		}
+		output.RegeneratedPaths = regenerated
+		output.MergedPaths = plan.MergedPaths
+		output.MergedPathCount = len(plan.MergedPaths)
+		output.LocalPaths = plan.LocalPaths
+		output.LocalPathCount = len(plan.LocalPaths)
+	}
+
 	var conflictUpdate *WorkspaceConflictState
 	if activeChangeset != nil && (oldBaseCommitID != newBaseCommitID || len(plan.Conflicts) > 0) {
 		edits, err := r.buildSyncChangesetEdits(callCtx, repo, blobClient, sliceRef, cache, "", oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, remoteSnapshot, plan)
@@ -354,8 +385,10 @@ func (r Runner) runLazyMovingSync(
 		conflictUpdate = &WorkspaceConflictState{}
 	}
 
-	if err := r.syncLazyWorkspace(callCtx, repo, cache, lazy, newManifest, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, false); err != nil {
-		return err
+	if !needsRegen {
+		if err := r.syncLazyWorkspace(callCtx, repo, cache, lazy, newManifest, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, false); err != nil {
+			return err
+		}
 	}
 
 	state.BaseCommitID = newBaseCommitID
@@ -533,7 +566,9 @@ func (r Runner) runWorkspaceSyncWithDriver(
 	ws WorkspaceConfig,
 	state WorkspaceState,
 	base BaseSnapshot,
-	oldBaseCommitID, newBaseCommitID, mergeStrategy, root string,
+	oldBaseCommitID, newBaseCommitID, mergeStrategy string,
+	noRegenerate bool,
+	root string,
 	driver workspaceSyncDriver,
 ) error {
 	current, err := driver.workingFiles(ctx, conn, cfg, ws, base)
@@ -627,7 +662,7 @@ func (r Runner) runWorkspaceSyncWithDriver(
 	if err := prefetchSyncPlanBlobs(callCtx, repo, blobClient, sliceRef, cache, oldBaseCommitID, newBaseCommitID, planBase, remoteFiles, plan, driver.isLazy()); err != nil {
 		return err
 	}
-	if err := r.applyWorkspaceSyncMergeStrategy(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, mergeStrategy, planBase, current, remoteFiles, &plan); err != nil {
+	if err := r.applyWorkspaceSyncMergeStrategyWithOptions(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, mergeStrategy, noRegenerate, planBase, current, remoteFiles, &plan); err != nil {
 		return err
 	}
 	if uncommitted && len(plan.Conflicts) > 0 {
@@ -656,12 +691,37 @@ func (r Runner) runWorkspaceSyncWithDriver(
 		MergeStrategy:        mergeStrategy,
 		LandedChangesetID:    landedChangesetID,
 		LandedStackID:        landedStackID,
+		RecheckPaths:         plan.RecheckPaths,
+		RecheckChecks:        plan.RecheckChecks,
 	}
 	if oldBaseCommitID == newBaseCommitID && len(plan.UpdatedPaths) == 0 && len(plan.Conflicts) == 0 {
 		output.Status = "up_to_date"
 	}
 	if len(plan.Conflicts) > 0 {
 		output.Status = "conflicts"
+	}
+
+	needsRegen := len(plan.RegenerateTargets) > 0 && len(plan.Conflicts) == 0 && activeStack == nil
+	if needsRegen {
+		if uncommitted {
+			backupDir, err := driver.backupUncommitted(localDirtyPaths)
+			if err != nil {
+				return err
+			}
+			output.BackupDir = backupDir
+		}
+		if err := driver.applySyncPlan(ctx, callCtx, repo, cache, ws, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, false, landedStack); err != nil {
+			return err
+		}
+		regenerated, err := r.runSyncRegenerators(ctx, ws, root, plan.RegenerateTargets, &plan)
+		if err != nil {
+			return err
+		}
+		output.RegeneratedPaths = regenerated
+		output.MergedPaths = plan.MergedPaths
+		output.MergedPathCount = len(plan.MergedPaths)
+		output.LocalPaths = plan.LocalPaths
+		output.LocalPathCount = len(plan.LocalPaths)
 	}
 
 	// Execute server-side changeset/stack sync RPCs before mutating the working
@@ -771,7 +831,7 @@ func (r Runner) runWorkspaceSyncWithDriver(
 				return err
 			}
 		}
-	} else {
+	} else if !needsRegen {
 		if uncommitted {
 			backupDir, err := driver.backupUncommitted(localDirtyPaths)
 			if err != nil {
@@ -968,6 +1028,15 @@ func (r Runner) writeWorkspaceSyncOutput(opts commandOptions, oldBaseCommitID, n
 	}
 	if output.MergedPathCount > 0 {
 		fmt.Fprintf(r.Stdout, "merged %d path(s) with %s strategy\n", output.MergedPathCount, output.MergeStrategy)
+	}
+	if len(output.RegeneratedPaths) > 0 {
+		fmt.Fprintf(r.Stdout, "regenerated %d path(s): %s\n", len(output.RegeneratedPaths), strings.Join(output.RegeneratedPaths, ", "))
+	}
+	if len(output.RecheckPaths) > 0 {
+		fmt.Fprintf(r.Stdout, "recheck required for %d merged hot path(s): %s\n", len(output.RecheckPaths), strings.Join(output.RecheckPaths, ", "))
+		if len(output.RecheckChecks) > 0 {
+			fmt.Fprintf(r.Stdout, "recheck checks: %s\n", strings.Join(output.RecheckChecks, ", "))
+		}
 	}
 	if output.BackupDir != "" {
 		fmt.Fprintf(r.Stdout, "your uncommitted edits were copied to %s first\n", output.BackupDir)

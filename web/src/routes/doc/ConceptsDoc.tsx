@@ -69,6 +69,17 @@ Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native
             non-overlapping stale changesets automatically as a new patchset (re-running checks and
             approvals).
           </BulletPoint>
+          <BulletPoint label="Hot-file merge rules (.gitslice/merge.yaml):">
+            For lockfiles and generated files where even a textually clean 3-way merge can be wrong,
+            configure per-path rules in <InlineCode>.gitslice/merge.yaml</InlineCode>:{" "}
+            <InlineCode>merge: recheck</InlineCode> requires verification checks on every merged
+            patchset, <InlineCode>merge: regenerate</InlineCode> skips text merge and runs your
+            regenerator command locally on <InlineCode>gs sync</InlineCode> (or via a CI check with
+            automatic patchset writeback on <InlineCode>merge_on_submit</InlineCode>), and{" "}
+            <InlineCode>recheck_on_base_change: true</InlineCode> forces a rebase and CI re-run
+            whenever that hot file moves on <InlineCode>main</InlineCode> without blocking unrelated
+            slices.
+          </BulletPoint>
           <BulletPoint label="Advisory path intents:">
             When multiple people or agents edit the same slice in parallel, reserve a path or glob
             with <InlineCode>gs intent &apos;src/billing/**&apos; --for 2h -m &quot;refactor billing&quot;</InlineCode>{" "}

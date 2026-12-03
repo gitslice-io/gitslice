@@ -71,17 +71,22 @@ func splitCheckRunLogChunks(log string, maxBytes int) []string {
 }
 
 func (d *Daemon) emitCheckRunTerminal(runID string, seq *int64, status string, exitCode int32, summary string) {
+	d.emitCheckRunTerminalWithFiles(runID, seq, status, exitCode, summary, nil)
+}
+
+func (d *Daemon) emitCheckRunTerminalWithFiles(runID string, seq *int64, status string, exitCode int32, summary string, captured []*corev1.CapturedCheckFile) {
 	if strings.TrimSpace(runID) == "" {
 		return
 	}
 	*seq++
 	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{
-		RunId:     runID,
-		Status:    status,
-		ExitCode:  exitCode,
-		ClientSeq: *seq,
-		Final:     true,
-		Summary:   summary,
+		RunId:         runID,
+		Status:        status,
+		ExitCode:      exitCode,
+		ClientSeq:     *seq,
+		Final:         true,
+		Summary:       summary,
+		CapturedFiles: captured,
 	})
 }
 
