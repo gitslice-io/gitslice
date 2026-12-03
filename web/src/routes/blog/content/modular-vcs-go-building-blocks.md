@@ -1,6 +1,6 @@
 ---
-title: "Building Your Own VCS? Save Your $5 Token Budget and Buy a Coffee Instead"
-dek: "Everyone from Anthropic, OpenAI, and Cursor to Jeff Dean is building a new version control system right now. We extracted Gitslice's VCS kernel into four Apache-2.0 Go modules — core, vfs, client, and client/fusefs — so you can skip vibe-coding Myers diff and FUSE mounts from scratch."
+title: "Everyone Is Building a VCS. Save Your $5 Token Budget and Buy a Coffee."
+dek: "One lab ditched Git at 30,000 merges/day, another rebuilt it for a petabyte a day, and a $1.2B seed startup built a VCS in week one. We split Gitslice's kernel into four Apache-2.0 Go modules so you can skip vibe-coding Merkle trees, blame, and FUSE mounts."
 date: 2026-12-02
 category: Architecture
 tags: [Go Modules, Architecture, Open Source]
@@ -12,47 +12,52 @@ keywords:
   - 3-way merge Go library
   - lazy FUSE workspace Go
   - coding agent workspaces
-imageAlt: "Gitslice's four reusable Go modules: save your $5 token budget and buy a coffee instead"
+imageAlt: "Everyone is building a VCS — Gitslice's four reusable Go modules let you save your $5 token budget and buy a coffee"
 highlights:
-  - Save Your $5 Token Budget
+  - "$1.2B Seed Round Optional"
   - 4 Standalone Go Modules
   - Parallel Landing + FUSE
 ---
 
-Look around the software industry right now. Anthropic is thinking beyond Git. OpenAI is building agent-scale code infrastructure. Cursor is reinventing how workspaces work. Jeff Dean is casually sketching next-generation version control ideas. And at least three people in your group chat started a weekend repo called `git2` last Sunday.
+In 2026, you can tell how serious an AI company is by how long it takes them to say *"forget it, we are writing our own version control system."*
 
-Apparently, writing your own version control system is the new writing your own JavaScript framework.
+- Have Codex pumping **nearly a petabyte of Git traffic a day** through your monorepo until reliability dips below 90%? You rip out the storage engine underneath `git push` and build **Pando**.
+- Have Claude crank your daily merged changes from 2,500 to **30,000 a day** (and 25 million CI checkouts) until your Git mirror fleet begs for mercy? Seven engineers ditch Git in five months, build **Scion** — server-side merges, changesets instead of branches, bounded local caches — and then politely inform the rest of us that it is internal-only.
+- Tired of autonomous background agents drowning human pull-request tabs? You launch **Origin**, an agent-first Git host baked straight into the editor.
+- Just raised a modest **$1.2 billion seed round** with 43 people at Discovery Loop? Naturally, on Day 3 — right after picking a Slack theme and before the office chairs arrive — you write a brand-new VCS, distributed filesystem, and cluster scheduler from scratch so your recursive self-improvement loops never have to stare at `.git/index.lock`.
 
-We love it — Git was designed in 2005 for humans emailing patches, not 2,000 coding agents mutating a monorepo at once. But before you fire up your coding agent and burn **$5 of API tokens** asking it to vibe-code an immutable Merkle tree, an off-by-one Myers diff, a 3-way merge engine, move-aware blame, a shared local blob cache, and a FUSE filesystem that silently deadlocks your laptop at 1:47 a.m. — **please keep the $5 and go buy yourself a decent coffee instead.**
+Meanwhile, the rest of us did *not* raise a $1.2 billion seed round. We have a laptop, a weekend, and a coding agent cheerfully incinerating our API credits.
+
+Before you burn **$5 of token budget** prompting an agent to vibe-code an immutable Merkle tree, an off-by-one Myers diff, a 3-way merge engine, rename-following blame, a shared local object cache, and a FUSE filesystem that turns your laptop into a space heater at 2 a.m. — **keep the $5 and go buy yourself a decent coffee.** (Or, if you live in San Francisco, 60% of a decent coffee.)
 
 We already suffered through all the edge cases so you do not have to. Today we are exposing Gitslice's own foundation as **four standalone, Apache-2.0 Go modules** with clean functional boundaries, plain Go interfaces, and zero database, gRPC, or Protobuf lock-in.
 
 ```metrics
 title: What $0 (and Four Go Modules) Buys You
 items:
+  - label: Seed Round Required
+    value: "$0"
+    detail: "$1.2B below the current market rate"
+    accent: emerald
   - label: Tokens Saved
     value: "$5+"
-    detail: Enough for an oat latte (or one nice pour-over)
-    accent: emerald
-  - label: Core Primitives
-    value: core
-    detail: Merkle trees, 3-way merge, zstd packfiles
+    detail: One pour-over (or 60% of an SF oat latte)
     accent: sky
-  - label: Versioned FS
-    value: vfs
-    detail: Parallel landing, slices, history, blame
+  - label: Server Kernel
+    value: core + vfs
+    detail: Merkle trees, 3-way merge, parallel landing, blame
     accent: amber
-  - label: Workspace + FUSE
-    value: client
-    detail: 4-method Remote, cache, lazyfs, optional fusefs
+  - label: Client + Mount
+    value: client + fusefs
+    detail: 4-method Remote, shared cache, lazy CoW mounts
     accent: violet
 ```
 
 ## 1. Functional Architecture (No Monolith Baggage)
 
-The usual trap when open-sourcing internal infrastructure is telling people *"just import our giant server module!"* — which immediately drags in AWS SDKs, database drivers, CLI frameworks, and 140 transitive dependencies into their `go.mod`. Nobody building a clean VCS wants that.
+Nothing screams *"reusable library"* quite like importing a VCS package and watching `go mod tidy` download half of AWS, a Postgres driver, a Markdown sanitizer, and a telemetry SDK just to hash a file. Nobody building a clean VCS wants that.
 
-Instead, we split the kernel along three functional layers plus an optional FUSE adapter, with a strictly acyclic dependency graph:
+We split Gitslice's kernel along three functional layers plus an optional FUSE adapter, with a strictly acyclic dependency graph:
 
 ```mermaid
 flowchart TB
@@ -87,9 +92,9 @@ rows:
 
 ## 2. Example 1: Merkle Trees and 3-Way Merge Without Off-by-One Tears (`core`)
 
-Asking an LLM to write Myers diff and a 3-way line merger from scratch is a rite of passage — right up until a file ends without a trailing newline, or two agents edit adjacent lines and silently drop a closing brace in production.
+Prompting an agent to implement Myers diff and a 3-way line merger from scratch is all fun and games until two agents edit adjacent lines of a file with no trailing newline and your *"clean merge"* quietly deletes a mutex unlock in production. Enjoy explaining that one in the postmortem.
 
-`gitslice.io/gitslice/core` gives you the battle-tested pure-Go primitives directly. Every tree mutation writes only changed nodes and returns a deterministic root tree ID, so comparing two snapshots with `DiffTree` runs in `O(changed subtrees)` instead of walking every file in your monorepo.
+`gitslice.io/gitslice/core` gives you the pure-Go primitives directly. Every tree mutation writes only changed nodes and returns a deterministic root tree ID, so comparing two snapshots with `DiffTree` runs in `O(changed subtrees)` instead of walking every file in your monorepo.
 
 ```go title=examples/core_demo.go
 package main
@@ -146,15 +151,17 @@ func main() {
 
 Need packfile compression over object storage? Wrap any `objectstore.Store` with `packed.New(base, index)` — callers keep using normal logical keys while reads issue byte-range requests and zstd-decompress transparently.
 
-## 3. Example 2: A Full Versioned File System in 5 Lines (`vfs`)
+## 3. Example 2: The "Built a VCS on Day 3" Server Layer in 5 Lines (`vfs`)
 
-Every custom VCS eventually hits the same wall: *"Okay, we have blobs and trees, now we need refs, atomic commits, path-scoped permissions, parallel landing when 50 agents push at the same second, commit logs that survive file renames, and line-level blame."* That's usually where the $5 token budget quietly becomes $500 and a month of debugging.
+If you squint at Scion, Pando, and every *"we built our own VCS in week one"* architecture post, they all converge on the exact same server-side wishlist: immutable snapshots, server-side merging so 50 agents do not play rebase roulette, path-scoped views so a billing agent cannot "helpfully refactor" authentication, move-aware commit history, and line-level blame.
+
+That is also the exact point where a $5 token budget quietly mutates into $500 and a minor existential crisis.
 
 `gitslice.io/gitslice/vfs` packages that entire middle layer behind plain Go structs:
 
 - **Disjoint concurrent edits** automatically rebase onto the latest head and land with zero retries.
-- **Same-file concurrent edits** run `diffutil.Merge3` when `AutoMerge: true` is enabled — clean merges land automatically, and genuine line collisions return a typed `*vfs.ConflictError` with base, ours, theirs, and conflict markers.
-- **Path-scoped `View` slices** strictly confine reads, diffs, history, blame, and writes to allowed path prefixes (so an agent working on `/apps/billing` cannot accidentally rewrite `/apps/auth`).
+- **Same-file concurrent edits** run `diffutil.Merge3` when `AutoMerge: true` is set — clean merges land automatically, and genuine line collisions return a typed `*vfs.ConflictError` containing base, ours, theirs, and conflict markers.
+- **Path-scoped `View` slices** strictly confine reads, diffs, history, blame, and writes to allowed path prefixes.
 - **Move-aware `Log` and `Blame`** follow file renames backwards and preserve original author attribution line by line.
 
 ```go title=examples/vfs_demo.go
@@ -238,12 +245,12 @@ func main() {
 ```callout
 type: tip
 title: Bring your own database in 9 methods total
-body: "`vfs.Open(objects, meta)` needs just **3 methods** on `objectstore.Store` (`Put`, `Get`, `Delete`) and **6 methods** on `vfs.MetaStore` (`GetRef`, `CompareAndSwapRef`, `PutCommit`, `GetCommit`, `GetCommits`, `FileChanges`). Implement the optional `BlameSnapshotStore` interface on your metadata store to cache blame snapshots across commits. That is it — spend the saved afternoon drinking that coffee."
+body: "`vfs.Open(objects, meta)` needs just **3 methods** on `objectstore.Store` (`Put`, `Get`, `Delete`) and **6 methods** on `vfs.MetaStore` (`GetRef`, `CompareAndSwapRef`, `PutCommit`, `GetCommit`, `GetCommits`, `FileChanges`). Implement the optional `BlameSnapshotStore` interface on your metadata store to cache blame snapshots across commits. Spend the rest of the afternoon drinking that coffee."
 ```
 
-## 4. Example 3: Workspaces and Lazy Mounts Without Fighting `fusermount3` (`client` + `client/fusefs`)
+## 4. Example 3: Local Workspaces Without Negotiating With a Haunted FUSE Mount (`client` + `client/fusefs`)
 
-Building the server side of a VCS is fun. Building the local client side — keeping a shared content-addressed cache across 40 concurrent agent workspaces, avoiding re-downloading unchanged files, 3-way merging on `sync`, and serving a 100 GiB repo lazily over FUSE without wedge bugs — is where enthusiasm goes to die.
+Writing the server half of a VCS feels like noble systems engineering. Writing the local client half — deduplicating blob fetches across 40 concurrent agent sandboxes, 3-way merging on `sync`, and keeping a FUSE mount from turning into a zombie directory that ignores `umount` until you reboot — feels like negotiating with a haunted printer.
 
 `gitslice.io/gitslice/client` decouples local workspaces from whatever transport protocol your server speaks behind a **4-method `client.Remote` interface**:
 
@@ -256,7 +263,7 @@ type Remote interface {
 }
 ```
 
-Wire those four methods to your gRPC server, HTTP API, or even an in-process `*vfs.FS`, and you get both materialized and lazy workspaces immediately:
+Wire those four methods to your gRPC server, HTTP API, or an in-process `*vfs.FS`, and you get both materialized and lazy workspaces right away:
 
 ### Materialized workspaces with shared caching and 3-way sync
 
@@ -277,7 +284,7 @@ commitRes, _ := wsA.Commit(ctx, "agent-a", "update billing", true)
 
 ### Lazy copy-on-write workspaces (pure Go or FUSE-mounted)
 
-When your repository is huge and cloning everything upfront burns both disk and wall-clock time, pair `client/fetcher` (single-flight deduplication + sibling-directory batching) with `client/lazyfs`:
+When your monorepo is huge and downloading 25 GB into every agent sandbox is lighting money on fire, pair `client/fetcher` (single-flight deduplication + sibling-directory batching) with `client/lazyfs`:
 
 ```go title=examples/lazy_demo.go
 head, _ := remote.Head(ctx, view)
@@ -316,6 +323,6 @@ go get gitslice.io/gitslice/client@latest
 go get gitslice.io/gitslice/client/fusefs@latest   # optional FUSE mount adapter
 ```
 
-So whether you are Anthropic, OpenAI, Cursor, Jeff Dean, or an engineer who woke up today convinced you can replace Git before lunch: take the boring, hard VCS plumbing off our hands, build the actually interesting part of your product, and go buy yourself a good cup of coffee with the tokens you just saved.
+So whether you just raised $1.2 billion and need a VCS before your office chairs arrive, you are watching autonomous agents turn `.git/index.lock` into a battle royale, or you simply woke up today convinced you can beat Linus Torvalds before lunch: let us handle the boring, gnarly VCS plumbing, build the part that actually makes your product special, and go buy yourself a good coffee with the tokens you just saved.
 
 And if you would rather not build a VCS at all — and just want parallel landing, stacked changesets, server-enforced CI checks, lazy mounts, and live GitHub mirroring out of the box — start with the [Gitslice Quickstart](/doc/start) or read the [Concepts guide](/doc/concepts).
