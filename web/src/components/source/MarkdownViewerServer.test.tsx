@@ -34,6 +34,16 @@ describe("MarkdownViewer with HTML the server rendered", () => {
     expect(onOpenPath).toHaveBeenCalledWith("/acme/app/docs/guide.md");
   });
 
+  it("keeps inline badge images horizontal in both compact and reader prose variants", () => {
+    const badges = '<p align="center"><a href="#a"><img alt="CI" src="https://example.com/ci.svg"></a> <a href="#b"><img alt="Go" src="https://example.com/go.svg"></a></p>';
+    for (const variant of ["compact", "reader"] as const) {
+      const html = renderToString(<MarkdownViewer html={badges} variant={variant} />);
+      expect(html).toContain("prose-img:inline-block");
+      expect(html).toContain("prose-img:my-1");
+      expect(html).toContain("prose-img:align-middle");
+    }
+  });
+
   it("loads a repository image the server marked, through the loader", async () => {
     const loadImage = vi.fn().mockResolvedValue("data:image/png;base64,eA==");
     render(
