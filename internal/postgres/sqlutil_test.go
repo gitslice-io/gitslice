@@ -1,14 +1,53 @@
 package postgres
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
+
+func TestRetryTxRetriesTransientErrors(t *testing.T) {
+	ctx := context.Background()
+
+	// Retries serialization failures (40001) and deadlocks (40P01) until success.
+	attempts := 0
+	out, err := retryTx(ctx, 4, time.Millisecond, func() (string, error) {
+		attempts++
+		switch attempts {
+		case 1:
+			return "", &pgconn.PgError{Code: "40001"}
+		case 2:
+			return "", &pgconn.PgError{Code: "40P01"}
+		default:
+			return "ok", nil
+		}
+	})
+	if err != nil || out != "ok" || attempts != 3 {
+		t.Fatalf("retryTx = (%q, %v) in %d attempts, want (ok, nil) in 3", out, err, attempts)
+	}
+
+	// Does not retry non-transient errors (e.g. unique violation 23505).
+	attempts = 0
+	uniqErr := &pgconn.PgError{Code: "23505"}
+	if !isUniqueViolation(uniqErr) || isRetryableTxError(uniqErr) {
+		t.Fatalf("unexpected classification for 23505")
+	}
+	_, err = retryTx(ctx, 4, time.Millisecond, func() (string, error) {
+		attempts++
+		return "", uniqErr
+	})
+	if !errors.Is(err, uniqErr) || attempts != 1 {
+		t.Fatalf("non-retryable err = %v after %d attempts, want 1 attempt", err, attempts)
+	}
+}
 
 func TestSQLUtilJSONColumnScanAndValue(t *testing.T) {
 	var list []string

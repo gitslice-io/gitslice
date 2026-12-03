@@ -3,70 +3,56 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
-	"fmt"
+	"time"
+
+	"gitslice.io/gitslice/internal/sqldb"
 )
 
-// dbtx abstracts query and statement execution across *sql.DB and *sql.Tx so
-// read and write helpers do not force callers to open unnecessary transactions.
-type dbtx interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
+const (
+	// subjectPersonalAccountSubquery resolves each subject's oldest owned
+	// personal account using standard window functions instead of LATERAL joins.
+	subjectPersonalAccountSubquery = `(
+		select subject_id, slug, display_name
+		from (
+			select pm.subject_id,
+			       pa.slug,
+			       pa.display_name,
+			       row_number() over (partition by pm.subject_id order by pm.created_at, pa.id) as rn
+			from account_memberships pm
+			join accounts pa on pa.id = pm.account_id
+			where pa.kind = 'personal'
+			  and not exists (
+				select 1 from agent_registrations r
+				where r.account_id = pa.id and r.subject_id <> pm.subject_id
+			  )
+		) ranked
+		where rn = 1
+	)`
+)
 
-// scanner abstracts *sql.Row and *sql.Rows for shared row-decoding helpers.
-type scanner interface {
-	Scan(dest ...any) error
-}
+type dbtx = sqldb.DBTX
+type scanner = sqldb.Scanner
+type jsonColumn[T any] = sqldb.JSONColumn[T]
 
 // inTx executes fn inside a database transaction, rolling back on error or
-// panic and committing when fn succeeds.
+// panic and retrying transient serialization or deadlock aborts via sqldb.InTx.
 func inTx[T any](ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) (T, error)) (T, error) {
-	var zero T
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return zero, err
-	}
-	defer tx.Rollback()
-	out, err := fn(tx)
-	if err != nil {
-		return zero, err
-	}
-	if err := tx.Commit(); err != nil {
-		return zero, err
-	}
-	return out, nil
+	return sqldb.InTx(ctx, db, defaultDialect, fn)
 }
 
 // execInTx executes a void transactional callback via inTx.
 func execInTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error {
-	_, err := inTx(ctx, db, func(tx *sql.Tx) (struct{}, error) {
-		return struct{}{}, fn(tx)
-	})
-	return err
+	return sqldb.ExecInTx(ctx, db, defaultDialect, fn)
+}
+
+func retryTx[T any](ctx context.Context, attempts int, baseWait time.Duration, run func() (T, error)) (T, error) {
+	return sqldb.RetryTx(ctx, defaultDialect, attempts, baseWait, run)
 }
 
 // querySlice executes query against q and scans every row via scan, closing
 // rows and checking rows.Err() automatically.
 func querySlice[T any](ctx context.Context, q dbtx, scan func(*sql.Rows) (T, error), query string, args ...any) ([]T, error) {
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []T
-	for rows.Next() {
-		item, err := scan(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return sqldb.QuerySlice(ctx, q, scan, query, args...)
 }
 
 func scanString(rows *sql.Rows) (string, error) {
@@ -75,42 +61,14 @@ func scanString(rows *sql.Rows) (string, error) {
 	return s, err
 }
 
-// jsonColumn adapts a typed Go value for JSON/JSONB SQL scanning and parameter
-// binding via sql.Scanner and driver.Valuer.
-type jsonColumn[T any] struct {
-	v *T
-}
-
 func jsonCol[T any](dst *T) jsonColumn[T] {
-	return jsonColumn[T]{v: dst}
+	return sqldb.JSONCol(dst)
 }
 
 func jsonVal[T any](val T) jsonColumn[T] {
-	return jsonColumn[T]{v: &val}
+	return sqldb.JSONVal(val)
 }
 
-func (c jsonColumn[T]) Scan(src any) error {
-	if c.v == nil {
-		return nil
-	}
-	var raw []byte
-	switch val := src.(type) {
-	case nil:
-		raw = []byte("null")
-	case []byte:
-		raw = val
-	case string:
-		raw = []byte(val)
-	default:
-		return fmt.Errorf("unsupported json column source %T", src)
-	}
-	return decodeJSON(raw, c.v)
-}
-
-func (c jsonColumn[T]) Value() (driver.Value, error) {
-	if c.v == nil {
-		var zero T
-		return encodeJSON(zero)
-	}
-	return encodeJSON(*c.v)
+func rowLockNoKeyUpdate() string {
+	return defaultDialect.RowLock(sqldb.RowLockNoKeyUpdate)
 }

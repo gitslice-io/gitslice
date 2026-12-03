@@ -335,8 +335,7 @@ func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, accountSlug, 
 			select commit_id
 			from refs
 			where name = $1
-			for no key update
-		`, DefaultTargetRef).Scan(&lockedCommitID)
+			`+rowLockNoKeyUpdate(), DefaultTargetRef).Scan(&lockedCommitID)
 		if errors.Is(err, sql.ErrNoRows) {
 			_, _ = tx.ExecContext(ctx, `rollback to savepoint account_root_ref_cas`)
 			return ErrNotFound
@@ -373,10 +372,10 @@ func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, accountSlug, 
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			insert into commits(id, parent_ids, root_tree_id, author_subject_id, message, created_at, changed_paths)
-			values ($1, $2, $3, $4, $5, $6, $7)
+			insert into commits(id, parent_ids, first_parent_id, root_tree_id, author_subject_id, message, created_at, changed_paths)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
 			on conflict (id) do nothing
-		`, commitID, parentJSON, newRootTreeID, subjectID, "Create account root "+accountRoot, now, changedJSON); err != nil {
+		`, commitID, parentJSON, nullString(currentCommitID), newRootTreeID, subjectID, "Create account root "+accountRoot, now, changedJSON); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `
@@ -417,7 +416,7 @@ func recordAccountRootEntityUpdateTx(ctx context.Context, tx *sql.Tx, baseCommit
 			from outbox
 			where processed_at is null
 			  and kind in ($1, $2)
-			  and payload->>'target_ref' = $3
+			  and target_ref = $3
 		)
 	`, outboxKindCommitPublished, outboxKindGitImportBatchPublished, DefaultTargetRef).Scan(&hasPendingOutbox); err != nil {
 		return err

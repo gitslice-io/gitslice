@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/intents"
 	"gitslice.io/gitslice/internal/storage"
@@ -89,8 +87,7 @@ func (s *ChangesetStore) CreatePathIntent(ctx context.Context, intent storage.Pa
 			&out.CreatedAt,
 		)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			if isForeignKeyViolation(err) {
 				return nil, ErrNotFound
 			}
 			return nil, err

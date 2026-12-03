@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 )
 
@@ -67,16 +68,16 @@ func insertPublishedCommitsTx(ctx context.Context, tx *sql.Tx, rows []publishCom
 	}
 	var b strings.Builder
 	b.WriteString(`
-		insert into commits(id, parent_ids, root_tree_id, author_subject_id, message, created_at, changed_paths)
+		insert into commits(id, parent_ids, first_parent_id, root_tree_id, author_subject_id, message, created_at, changed_paths)
 		values `)
-	args := make([]any, 0, len(rows)*7)
+	args := make([]any, 0, len(rows)*8)
 	for i, row := range rows {
 		if i > 0 {
 			b.WriteString(", ")
 		}
 		base := len(args) + 1
-		b.WriteString(fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d, $%d)", base, base+1, base+2, base+3, base+4, base+5, base+6))
-		args = append(args, row.ID, row.ParentIDsJSON, row.RootTreeID, row.AuthorSubjectID, row.Message, row.CreatedAt, row.ChangedJSON)
+		b.WriteString(fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)", base, base+1, base+2, base+3, base+4, base+5, base+6, base+7))
+		args = append(args, row.ID, row.ParentIDsJSON, nullString(row.FirstParentID), row.RootTreeID, row.AuthorSubjectID, row.Message, row.CreatedAt, row.ChangedJSON)
 	}
 	b.WriteString(" on conflict (id) do nothing")
 	_, err := tx.ExecContext(ctx, b.String(), args...)
@@ -89,9 +90,9 @@ func insertCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payloads []c
 	}
 	var b strings.Builder
 	b.WriteString(`
-		insert into outbox(kind, payload, created_at)
+		insert into outbox(kind, target_ref, payload, created_at)
 		values `)
-	args := make([]any, 0, len(payloads)*3)
+	args := make([]any, 0, len(payloads)*4)
 	for i, payload := range payloads {
 		raw, err := encodeJSON(payload)
 		if err != nil {
@@ -101,8 +102,8 @@ func insertCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payloads []c
 			b.WriteString(", ")
 		}
 		base := len(args) + 1
-		b.WriteString(fmt.Sprintf("($%d, $%d, $%d)", base, base+1, base+2))
-		args = append(args, outboxKindCommitPublished, raw, payload.CommittedAt)
+		b.WriteString(fmt.Sprintf("($%d, $%d, $%d, $%d)", base, base+1, base+2, base+3))
+		args = append(args, outboxKindCommitPublished, payload.TargetRef, raw, payload.CommittedAt)
 	}
 	_, err := tx.ExecContext(ctx, b.String(), args...)
 	return err
@@ -283,13 +284,20 @@ func insertCommitChangedPathsTx(ctx context.Context, tx *sql.Tx, targetRef, comm
 	if len(changedPaths) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
-		insert into commit_changed_paths(target_ref, commit_id, path, committed_at)
-		select $1, $2, p, $4
-		from unnest($3::text[]) as p
-		on conflict do nothing
-	`, targetRef, commitID, changedPaths, committedAt)
-	return err
+	return sqldb.ChunkSlice(changedPaths, 1000, func(chunk []string) error {
+		q := defaultDialect.UpsertDoNothingSQL(
+			"commit_changed_paths",
+			[]string{"target_ref", "commit_id", "path", "committed_at"},
+			nil,
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*4)
+		for _, p := range chunk {
+			args = append(args, targetRef, commitID, p, committedAt)
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 // insertSubmittedEventsTx records a changeset.submitted event for each

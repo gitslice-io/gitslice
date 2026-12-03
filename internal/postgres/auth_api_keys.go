@@ -253,33 +253,108 @@ func (s *AuthStore) loadActiveParentAPIKeyTx(ctx context.Context, tx *sql.Tx, pa
 	if err != nil {
 		return storage.APIKey{}, err
 	}
+	active, err := verifyActiveAPIKeyChain(ctx, tx, "", parentKeyID)
+	if err != nil {
+		return storage.APIKey{}, err
+	}
+	if !active {
+		return storage.APIKey{}, fmt.Errorf("%w: parent API key is revoked or expired", ErrUnauthenticated)
+	}
 	key, err := scanAPIKey(tx.QueryRowContext(ctx, `
-		with recursive chain as (
-			select k.*, 0 as depth, array[k.id] as visited
-			from api_keys k
-			where k.id = $1
-			  and k.revoked_at is null
-			  and (k.expires_at is null or k.expires_at > now())
-			union all
-			select p.*, c.depth + 1, c.visited || p.id
-			from api_keys p
-			join chain c on p.id = c.parent_key_id
-			where p.revoked_at is null
-			  and (p.expires_at is null or p.expires_at > now())
-			  and not (p.id = any(c.visited))
-		)
 		select id, subject_id, name, created_at, last_used_at, expires_at, revoked_at,
 		       slice_ids is not null, coalesce(to_json(slice_ids)::text, '[]'),
 		       coalesce(max_role, ''), coalesce(parent_key_id, ''),
 		       purpose, daemon_id, conversation_id
-		from chain
-		where depth = 0
-		  and exists (select 1 from chain root where root.parent_key_id is null)
+		from api_keys
+		where id = $1
 	`, parentKeyID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.APIKey{}, fmt.Errorf("%w: parent API key is revoked or expired", ErrUnauthenticated)
 	}
 	return key, err
+}
+
+// verifyActiveAPIKeyChain walks parent_key_id links upward in Go (avoiding
+// recursive CTEs and array operators) and returns true iff startParentID leads
+// to an active root key without cycles.
+func verifyActiveAPIKeyChain(ctx context.Context, q dbtx, childKeyID, startParentID string) (bool, error) {
+	now := time.Now().UTC()
+	visited := map[string]bool{}
+	if childKeyID != "" {
+		visited[childKeyID] = true
+	}
+	curr := startParentID
+	for curr != "" {
+		if visited[curr] {
+			return false, nil
+		}
+		visited[curr] = true
+		var nextParent sql.NullString
+		err := q.QueryRowContext(ctx, `
+			select parent_key_id
+			from api_keys
+			where id = $1
+			  and revoked_at is null
+			  and (expires_at is null or expires_at > $2)
+		`, curr, now).Scan(&nextParent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !nextParent.Valid || nextParent.String == "" {
+			return true, nil
+		}
+		curr = nextParent.String
+	}
+	return false, nil
+}
+
+// descendantAPIKeyIDsTx returns rootKeyID and all its descendant key IDs for
+// subjectID using a single query and Go-side BFS instead of a recursive CTE.
+func descendantAPIKeyIDsTx(ctx context.Context, tx *sql.Tx, subjectID, rootKeyID string) ([]string, bool, error) {
+	rows, err := tx.QueryContext(ctx, `
+		select id, coalesce(parent_key_id, '')
+		from api_keys
+		where subject_id = $1
+	`, subjectID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	exists := false
+	children := map[string][]string{}
+	for rows.Next() {
+		var id, parentID string
+		if err := rows.Scan(&id, &parentID); err != nil {
+			return nil, false, err
+		}
+		if id == rootKeyID {
+			exists = true
+		}
+		if parentID != "" {
+			children[parentID] = append(children[parentID], id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if !exists {
+		return nil, false, nil
+	}
+	visited := map[string]bool{rootKeyID: true}
+	queue := []string{rootKeyID}
+	for i := 0; i < len(queue); i++ {
+		for _, child := range children[queue[i]] {
+			if !visited[child] {
+				visited[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	return queue, true, nil
 }
 
 func (s *AuthStore) RevokeAPIKey(ctx context.Context, actorID, agentAccount, keyID string) (storage.APIKey, error) {
@@ -300,34 +375,29 @@ func (s *AuthStore) RevokeAPIKey(ctx context.Context, actorID, agentAccount, key
 				return storage.APIKey{}, err
 			}
 		}
+		descendants, found, err := descendantAPIKeyIDsTx(ctx, tx, subjectID, keyID)
+		if err != nil {
+			return storage.APIKey{}, err
+		}
+		if !found {
+			return storage.APIKey{}, fmt.Errorf("%w: no such API key for this agent", ErrNotFound)
+		}
+		now := time.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `
+			update api_keys
+			set revoked_at = coalesce(revoked_at, $2)
+			where id = any($1)
+		`, descendants, now); err != nil {
+			return storage.APIKey{}, err
+		}
 		key, err := scanAPIKey(tx.QueryRowContext(ctx, `
-			with recursive descendants as (
-				select id, array[id] as visited
-				from api_keys
-				where id = $1 and subject_id = $2
-				union all
-				select k.id, d.visited || k.id
-				from api_keys k
-				join descendants d on k.parent_key_id = d.id
-				where not (k.id = any(d.visited))
-			),
-			updated as (
-				update api_keys
-				set revoked_at = coalesce(revoked_at, now())
-				from descendants
-				where api_keys.id = descendants.id
-				returning api_keys.id, api_keys.subject_id, api_keys.name, api_keys.created_at,
-				          api_keys.last_used_at, api_keys.expires_at, api_keys.revoked_at,
-				          api_keys.slice_ids, api_keys.max_role, api_keys.parent_key_id,
-				          api_keys.purpose, api_keys.daemon_id, api_keys.conversation_id
-			)
 			select id, subject_id, name, created_at, last_used_at, expires_at, revoked_at,
 			       slice_ids is not null, coalesce(to_json(slice_ids)::text, '[]'),
 			       coalesce(max_role, ''), coalesce(parent_key_id, ''),
 			       purpose, daemon_id, conversation_id
-			from updated
+			from api_keys
 			where id = $1
-		`, keyID, subjectID))
+		`, keyID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return storage.APIKey{}, fmt.Errorf("%w: no such API key for this agent", ErrNotFound)
 		}
@@ -368,21 +438,16 @@ func (s *AuthStore) authorizeKeyRevokeByCallerKeyTx(ctx context.Context, tx *sql
 	if targetKeyID == callerKeyID {
 		return nil
 	}
-	var isDescendant bool
-	if err := tx.QueryRowContext(ctx, `
-		with recursive descendants as (
-			select id, array[id] as visited
-			from api_keys
-			where id = $1 and subject_id = $2
-			union all
-			select k.id, d.visited || k.id
-			from api_keys k
-			join descendants d on k.parent_key_id = d.id
-			where not (k.id = any(d.visited))
-		)
-		select exists(select 1 from descendants where id = $3)
-	`, callerKeyID, subjectID, targetKeyID).Scan(&isDescendant); err != nil {
+	descendants, _, err := descendantAPIKeyIDsTx(ctx, tx, subjectID, callerKeyID)
+	if err != nil {
 		return err
+	}
+	isDescendant := false
+	for _, id := range descendants {
+		if id == targetKeyID {
+			isDescendant = true
+			break
+		}
 	}
 	if !isDescendant {
 		return fmt.Errorf("%w: an attenuated or child API key can only revoke itself or its descendants", ErrUnauthorized)

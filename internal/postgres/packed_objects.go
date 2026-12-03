@@ -6,9 +6,10 @@ import (
 	"errors"
 
 	"gitslice.io/gitslice/core/objectstore/packed"
+	"gitslice.io/gitslice/internal/sqldb"
 )
 
-const packedObjectInsertChunkSize = 5000
+const packedObjectInsertChunkSize = 1000
 
 // PackedObjectStore persists the packed_objects byte-range index in Postgres.
 type PackedObjectStore struct {
@@ -43,32 +44,20 @@ func (s *PackedObjectStore) RecordPack(ctx context.Context, packKey string, entr
 	if len(entries) == 0 {
 		return nil
 	}
-	for start := 0; start < len(entries); start += packedObjectInsertChunkSize {
-		end := min(start+packedObjectInsertChunkSize, len(entries))
-		chunk := entries[start:end]
-		keys := make([]string, len(chunk))
-		offsets := make([]int64, len(chunk))
-		lengths := make([]int64, len(chunk))
-		codecs := make([]string, len(chunk))
-		rawLengths := make([]int64, len(chunk))
-		for i, entry := range chunk {
-			keys[i] = entry.ObjectKey
-			offsets[i] = entry.Offset
-			lengths[i] = entry.Length
-			codecs[i] = entry.Codec
-			rawLengths[i] = entry.RawLength
+	return sqldb.ChunkSlice(entries, packedObjectInsertChunkSize, func(chunk []packed.IndexedEntry) error {
+		q := defaultDialect.UpsertDoNothingSQL(
+			"packed_objects",
+			[]string{"object_key", "pack_key", "byte_offset", "byte_length", "codec", "raw_length"},
+			[]string{"object_key"},
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*6)
+		for _, entry := range chunk {
+			args = append(args, entry.ObjectKey, packKey, entry.Offset, entry.Length, entry.Codec, entry.RawLength)
 		}
-		if _, err := s.recordDB().ExecContext(ctx, `
-			insert into packed_objects(object_key, pack_key, byte_offset, byte_length, codec, raw_length)
-			select input.object_key, $1, input.byte_offset, input.byte_length, input.codec, input.raw_length
-			from unnest($2::text[], $3::bigint[], $4::bigint[], $5::text[], $6::bigint[])
-				as input(object_key, byte_offset, byte_length, codec, raw_length)
-			on conflict (object_key) do nothing
-		`, packKey, keys, offsets, lengths, codecs, rawLengths); err != nil {
-			return err
-		}
-	}
-	return nil
+		_, err := s.recordDB().ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func (s *PackedObjectStore) DeleteKey(ctx context.Context, objectKey string) error {

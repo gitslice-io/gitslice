@@ -10,6 +10,7 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/secretbox"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -431,12 +432,20 @@ func syncSliceIncludedPathsTx(ctx context.Context, tx *sql.Tx, sliceID string, p
 	if len(prefixes) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
-		insert into slice_included_paths(slice_id, prefix)
-		select $1, unnest($2::text[])
-		on conflict do nothing
-	`, sliceID, prefixes)
-	return err
+	return sqldb.ChunkSlice(prefixes, 1000, func(chunk []string) error {
+		q := defaultDialect.UpsertDoNothingSQL(
+			"slice_included_paths",
+			[]string{"slice_id", "prefix"},
+			nil,
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*2)
+		for _, prefix := range chunk {
+			args = append(args, sliceID, prefix)
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func scanSliceDefinitionVersion(row scanner) (*corev1.SliceDefinitionVersion, error) {

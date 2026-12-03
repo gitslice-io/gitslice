@@ -93,18 +93,20 @@ func (s *EventStore) ClaimEvents(ctx context.Context, limit int, lease time.Dura
 	if limit <= 0 {
 		limit = 50
 	}
+	now := time.Now().UTC()
+	leaseUntil := now.Add(lease)
 	rows, err := s.db.QueryContext(ctx, `
-		update webhook_events set lease_until = now() + ($2::bigint * interval '1 millisecond')
+		update webhook_events set lease_until = $2
 		where id in (
 			select id from webhook_events
-			where fanned_out_at is null and (lease_until is null or lease_until < now())
+			where fanned_out_at is null and (lease_until is null or lease_until < $3)
 			order by created_at, id
 			limit $1
 			for update skip locked
 		)
 		returning id, kind, slice_id, actor_subject_id, changeset_id, patchset_id, commit_id, target_ref,
 			tag_name, check_run_id, changed_paths, data, created_at
-	`, limit, lease.Milliseconds())
+	`, limit, leaseUntil, now)
 	if err != nil {
 		return nil, err
 	}

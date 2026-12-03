@@ -66,36 +66,84 @@ func (l *RateLimiter) Allow(key string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), pgRateLimitTimeout)
 	defer cancel()
 
-	var allowed bool
-	err := l.db.QueryRowContext(ctx, `
-		insert into rate_limit_buckets (bucket_key, tokens, last_refill, expires_at, last_allowed)
-		values ($1, $2::double precision - 1, now(), now() + make_interval(secs => $4), true)
-		on conflict (bucket_key) do update
-		set tokens = case
-				when (case when rate_limit_buckets.expires_at < now() then $2::double precision
-				           else least($2::double precision, rate_limit_buckets.tokens + greatest(0, extract(epoch from (now() - rate_limit_buckets.last_refill))) * $3::double precision)
-				      end) >= 1
-				then (case when rate_limit_buckets.expires_at < now() then $2::double precision
-				           else least($2::double precision, rate_limit_buckets.tokens + greatest(0, extract(epoch from (now() - rate_limit_buckets.last_refill))) * $3::double precision)
-				      end) - 1
-				else (case when rate_limit_buckets.expires_at < now() then $2::double precision
-				           else least($2::double precision, rate_limit_buckets.tokens + greatest(0, extract(epoch from (now() - rate_limit_buckets.last_refill))) * $3::double precision)
-				      end)
-			end,
-			last_allowed = (
-				case when rate_limit_buckets.expires_at < now() then $2::double precision
-				     else least($2::double precision, rate_limit_buckets.tokens + greatest(0, extract(epoch from (now() - rate_limit_buckets.last_refill))) * $3::double precision)
-				end
-			) >= 1,
-			last_refill = now(),
-			expires_at = now() + make_interval(secs => $4)
-		returning last_allowed
-	`, l.bucketKey(key), float64(l.burst), l.ratePerSec, l.ttl.Seconds()).Scan(&allowed)
+	keyName := l.bucketKey(key)
+	now := time.Now().UTC()
+	expiresAt := now.Add(l.ttl)
+	burst := float64(l.burst)
+
+	allowed, err := inTx(ctx, l.db, func(tx *sql.Tx) (bool, error) {
+		var (
+			tokens     float64
+			lastRefill time.Time
+			prevExpiry time.Time
+		)
+		err := tx.QueryRowContext(ctx, `
+			select tokens, last_refill, expires_at
+			from rate_limit_buckets
+			where bucket_key = $1
+			for update
+		`, keyName).Scan(&tokens, &lastRefill, &prevExpiry)
+		if errors.Is(err, sql.ErrNoRows) {
+			if _, insErr := tx.ExecContext(ctx, `
+				insert into rate_limit_buckets (bucket_key, tokens, last_refill, expires_at, last_allowed)
+				values ($1, $2, $3, $4, true)
+			`, keyName, burst-1, now, expiresAt); insErr != nil {
+				if isUniqueViolation(insErr) {
+					// Another replica inserted concurrently; re-read under lock.
+					if err := tx.QueryRowContext(ctx, `
+						select tokens, last_refill, expires_at
+						from rate_limit_buckets
+						where bucket_key = $1
+						for update
+					`, keyName).Scan(&tokens, &lastRefill, &prevExpiry); err != nil {
+						return false, err
+					}
+				} else {
+					return false, insErr
+				}
+			} else {
+				return true, nil
+			}
+		} else if err != nil {
+			return false, err
+		}
+
+		avail := l.refillTokens(tokens, lastRefill, prevExpiry, now)
+		grant := avail >= 1
+		nextTokens := avail
+		if grant {
+			nextTokens = avail - 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			update rate_limit_buckets
+			set tokens = $2, last_refill = $3, expires_at = $4, last_allowed = $5
+			where bucket_key = $1
+		`, keyName, nextTokens, now, expiresAt, grant); err != nil {
+			return false, err
+		}
+		return grant, nil
+	})
 	if err != nil {
 		slog.Warn("postgres rate limiter failed; using local fallback", "prefix", l.prefix, "error", err)
 		return l.fallback.Allow(key)
 	}
 	return allowed
+}
+
+func (l *RateLimiter) refillTokens(tokens float64, lastRefill, expiresAt, now time.Time) float64 {
+	burst := float64(l.burst)
+	if expiresAt.Before(now) {
+		return burst
+	}
+	elapsed := now.Sub(lastRefill).Seconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	avail := tokens + elapsed*l.ratePerSec
+	if avail > burst {
+		avail = burst
+	}
+	return avail
 }
 
 // Peek reports whether key currently has at least one token available without
@@ -111,15 +159,16 @@ func (l *RateLimiter) Peek(key string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), pgRateLimitTimeout)
 	defer cancel()
 
-	var avail float64
+	var (
+		tokens     float64
+		lastRefill time.Time
+		expiresAt  time.Time
+	)
 	err := l.db.QueryRowContext(ctx, `
-		select case
-			when expires_at < now() then $2::double precision
-			else least($2::double precision, tokens + greatest(0, extract(epoch from (now() - last_refill))) * $3::double precision)
-		end
+		select tokens, last_refill, expires_at
 		from rate_limit_buckets
 		where bucket_key = $1
-	`, l.bucketKey(key), float64(l.burst), l.ratePerSec).Scan(&avail)
+	`, l.bucketKey(key)).Scan(&tokens, &lastRefill, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l.burst >= 1
 	}
@@ -127,13 +176,12 @@ func (l *RateLimiter) Peek(key string) bool {
 		slog.Warn("postgres rate limiter peek failed; using local fallback", "prefix", l.prefix, "error", err)
 		return l.fallback.Peek(key)
 	}
-	return avail >= 1
+	return l.refillTokens(tokens, lastRefill, expiresAt, time.Now().UTC()) >= 1
 }
 
-// PruneExpiredRateLimits deletes expired bucket rows to keep the UNLOGGED table
-// compact.
+// PruneExpiredRateLimits deletes expired bucket rows to keep the table compact.
 func (d *DB) PruneExpiredRateLimits(ctx context.Context) error {
-	_, err := d.db.ExecContext(ctx, `delete from rate_limit_buckets where expires_at < now()`)
+	_, err := d.db.ExecContext(ctx, `delete from rate_limit_buckets where expires_at < $1`, time.Now().UTC())
 	return err
 }
 
@@ -149,6 +197,6 @@ func (l *RateLimiter) maybePruneExpired() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_, _ = l.db.ExecContext(ctx, `delete from rate_limit_buckets where expires_at < now()`)
+		_, _ = l.db.ExecContext(ctx, `delete from rate_limit_buckets where expires_at < $1`, time.Now().UTC())
 	}()
 }

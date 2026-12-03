@@ -17,6 +17,7 @@ import (
 	"gitslice.io/gitslice/internal/objectstore/r2"
 	"gitslice.io/gitslice/internal/outbound"
 	"gitslice.io/gitslice/internal/secretbox"
+	"gitslice.io/gitslice/internal/storage"
 )
 
 type Config struct {
@@ -93,6 +94,9 @@ type NetworkConfig struct {
 }
 
 type StorageConfig struct {
+	// DatabaseDriver selects the metadata storage backend driver
+	// (GITSLICE_DATABASE_DRIVER; defaults to "postgres").
+	DatabaseDriver     string
 	DatabaseURL        string
 	RunMigrations      bool
 	ObjectStoreType    string
@@ -202,6 +206,7 @@ func ConfigFromEnv() Config {
 			OutboundUseProxy:            envEnabled(os.Getenv("GITSLICE_OUTBOUND_USE_PROXY")),
 		},
 		Storage: StorageConfig{
+			DatabaseDriver:     strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_DATABASE_DRIVER"))),
 			DatabaseURL:        os.Getenv("GITSLICE_DATABASE_URL"),
 			RunMigrations:      os.Getenv("GITSLICE_RUN_MIGRATIONS") != "0",
 			ObjectStoreType:    os.Getenv("OBJECT_STORE_TYPE"),
@@ -366,6 +371,9 @@ func (c Config) Validate() error {
 	if c.Storage.DatabaseURL == "" {
 		return fmt.Errorf("GITSLICE_DATABASE_URL is required")
 	}
+	if !storage.HasDriver(c.Storage.DatabaseDriver) {
+		return fmt.Errorf("GITSLICE_DATABASE_DRIVER %q is not supported (available: %s)", c.Storage.DatabaseDriver, strings.Join(storage.RegisteredDrivers(), ", "))
+	}
 	switch strings.ToLower(strings.TrimSpace(c.Storage.ObjectStoreType)) {
 	case "", "filesystem", "r2", "s3":
 	default:
@@ -406,14 +414,14 @@ func (c Config) Validate() error {
 		return fmt.Errorf("AUTH_PROVIDER %q must be \"clerk\", \"oidc\", or \"dev\"", c.Auth.Provider)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.RateLimit.Backend)) {
-	case "", "memory", "postgres":
+	case "", "memory", "db", "postgres":
 	default:
-		return fmt.Errorf("GITSLICE_RATELIMIT_BACKEND %q must be \"memory\" or \"postgres\"", c.RateLimit.Backend)
+		return fmt.Errorf("GITSLICE_RATELIMIT_BACKEND %q must be \"memory\", \"db\", or \"postgres\"", c.RateLimit.Backend)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
-	case "", "auto", "postgres", "none":
+	case "", "auto", "db", "postgres", "none":
 	default:
-		return fmt.Errorf("GITSLICE_CLUSTER_BUS %q must be \"auto\", \"postgres\", or \"none\"", c.Cluster.BusMode)
+		return fmt.Errorf("GITSLICE_CLUSTER_BUS %q must be \"auto\", \"db\", \"postgres\", or \"none\"", c.Cluster.BusMode)
 	}
 	// The filesystem object store needs a root; R2 supplies its own location.
 	if !c.usesR2() && c.Storage.ObjectStoreRoot == "" {
@@ -561,12 +569,30 @@ func clusterConfigFromEnv() ClusterConfig {
 
 func (c Config) clusterBusEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
-	case "postgres":
+	case "db", "postgres":
 		return true
 	case "none":
 		return false
 	default: // "", "auto"
 		return c.Cluster.DisableIdleSleep
+	}
+}
+
+func (c Config) clusterBusRequired() bool {
+	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
+	case "db", "postgres":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c Config) usesDatabaseRateLimit() bool {
+	switch strings.ToLower(strings.TrimSpace(c.RateLimit.Backend)) {
+	case "db", "postgres":
+		return true
+	default:
+		return false
 	}
 }
 

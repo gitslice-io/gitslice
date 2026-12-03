@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -27,9 +28,9 @@ import (
 	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/indexworker"
 	"gitslice.io/gitslice/internal/objectstore/r2"
-	"gitslice.io/gitslice/internal/postgres"
 	"gitslice.io/gitslice/internal/ratelimit"
 	"gitslice.io/gitslice/internal/secretbox"
+	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/service"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
@@ -37,6 +38,8 @@ import (
 	// Registers gzip and zstd, so clients can compress batch calls (ReadFiles,
 	// UploadBlobs, ImportGitCommitBatch) and their responses.
 	_ "gitslice.io/gitslice/internal/grpccomp"
+	// Registers the built-in PostgreSQL storage backend driver.
+	_ "gitslice.io/gitslice/internal/postgres"
 	_ "google.golang.org/grpc/encoding/gzip"
 )
 
@@ -60,7 +63,7 @@ const (
 )
 
 type infra struct {
-	db          *postgres.DB
+	db          storage.Backend
 	objectStore service.ObjectStore
 	secrets     *secretbox.Box
 }
@@ -76,11 +79,11 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 	if secrets == nil {
 		slog.Warn("GITSLICE_SECRETS_KEY is unset; secret storage and signed self-requests are disabled (set GITSLICE_REQUIRE_SECRETS_KEY=1 in production)")
 	}
-	db, err := postgres.Open(ctx, cfg.Storage.DatabaseURL)
+	db, err := storage.Open(ctx, cfg.Storage.DatabaseDriver, cfg.Storage.DatabaseURL)
 	if err != nil {
 		return nil, err
 	}
-	db.Slices().Secrets = secrets
+	db.SetSecretsBox(secrets)
 	objectStore, err := newObjectStore(cfg)
 	if err != nil {
 		_ = db.Close()
@@ -316,14 +319,17 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	var bus clusterbus.Bus
 	if cfg.clusterBusEnabled() {
-		pgBus, err := clusterbus.NewPostgres(db.SQLDB(), cfg.clusterBusDatabaseURL(), clusterbus.PostgresOptions{
-			Channel: cfg.Cluster.BusChannel,
-			Origin:  nodeID,
-		})
-		if err != nil {
-			return nil, err
+		if provider, ok := db.(storage.ClusterBusProvider); ok {
+			dbBus, err := provider.NewClusterBus(cfg.clusterBusDatabaseURL(), cfg.Cluster.BusChannel, nodeID)
+			if err != nil {
+				return nil, err
+			}
+			bus = dbBus
+		} else if cfg.clusterBusRequired() {
+			return nil, fmt.Errorf("database driver %q does not support a native cluster bus; set GITSLICE_CLUSTER_BUS=none or configure an external bus", db.Driver())
+		} else {
+			slog.Info("database driver does not provide a native cluster bus; continuing with storage polling", "driver", db.Driver())
 		}
-		bus = pgBus
 	}
 	handlers := service.New(stores, objectStore, tracker, service.Options{
 		AutomationEngine:   automationEngine,
@@ -389,7 +395,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	gitcompatHandler.SetGitHubWebhookHandler(gitMirrors.HandleGitHubWebhook)
 
 	var rateFactory limiterFactory
-	if cfg.RateLimit.Backend == "postgres" {
+	if cfg.usesDatabaseRateLimit() {
 		rateFactory = func(prefix string, rps float64, burst int, ttl time.Duration) ratelimit.QuotaLimiter {
 			return db.NewRateLimiter(prefix, rps, burst, ttl)
 		}

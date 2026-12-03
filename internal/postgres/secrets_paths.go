@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/secretbox"
 	"gitslice.io/gitslice/internal/storage"
@@ -360,8 +358,7 @@ func insertSecretPathsTx(ctx context.Context, tx *sql.Tx, secretID, name string,
 // secretWriteError reports a unique-index violation, which a concurrent
 // write the checks did not see would cause, as a conflict.
 func secretWriteError(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: another secret of that name already applies to one of these folders", ErrConflict)
 	}
 	return err

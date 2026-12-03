@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -14,30 +15,13 @@ const defaultGCSampleLimit = 100
 
 // GCReport summarizes objects that are unreachable from live roots.
 // It is advisory only; nothing is deleted.
-type GCReport struct {
-	Roots                      GCRoots  `json:"roots"`
-	BlobCount                  int      `json:"blob_count"`
-	ReachableBlobCount         int      `json:"reachable_blob_count"`
-	ReachableTreeCount         int      `json:"reachable_tree_count"`
-	OrphanBlobs                []string `json:"orphan_blobs"`
-	OrphanBlobCount            int      `json:"orphan_blob_count"`
-	OrphanTreeNodes            []string `json:"orphan_tree_nodes"`
-	OrphanTreeCount            int      `json:"orphan_tree_count"`
-	TreeNodeEnumerationLimited bool     `json:"tree_node_enumeration_limited"`
-	AbandonedPatchsets         []string `json:"abandoned_patchsets"`
-	AbandonedPatchsetCount     int      `json:"abandoned_patchset_count"`
-	Notes                      []string `json:"notes,omitempty"`
-}
+type GCReport = storage.GCReport
 
-type GCRoots struct {
-	Refs           int `json:"refs"`
-	LiveChangesets int `json:"live_changesets"`
-	PendingPublish int `json:"pending_publish"`
-}
+// GCRoots counts live reachability roots inspected by ReportUnreachable.
+type GCRoots = storage.GCRoots
 
-type GCOptions struct {
-	SampleLimit int
-}
+// GCOptions configures advisory unreachable-object reporting.
+type GCOptions = storage.GCOptions
 
 type gcReachability struct {
 	blobIDs            map[string]bool

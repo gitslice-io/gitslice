@@ -50,47 +50,54 @@ func (s *SliceStore) listSortedKeyset(ctx context.Context, account, visibilityMo
 	if visibilityMode == "visible" {
 		sharedWith = strings.TrimSpace(subjectID)
 	}
-	sortTsCol := "slices.created_at"
+	sortTsExpr := "slices.created_at"
 	if sortOrder == storage.SliceSortActive {
-		sortTsCol = "act.active_at"
+		sortTsExpr = "coalesce(latest.last_submitted_at, slices.created_at)"
+	}
+	curIsHome := 0
+	if cur.IsHome {
+		curIsHome = 1
 	}
 	query := `
-		select ` + sliceSelectColumns + `,
-		       slices.created_at,
-		       act.active_at,
-		       act.sort_is_home,
-		       ` + sortTsCol + `
-		from slices
-		join accounts on accounts.id = slices.account_id
-		cross join lateral (
-			select coalesce((
-				select max(c.updated_at)
-				from changesets c
-				where c.authoring_slice_id = slices.id and c.status = 'submitted'
-			), slices.created_at) as active_at,
-			(slices.slug = 'home') as sort_is_home
-		) act
-		where accounts.slug = $1 and slices.deleted_at is null
-		  and ($4 or slices.archived_at is null)
-		  and (not $2 or slices.visibility = 'public' or ($3 <> '' and (
-			exists (select 1 from slice_members sm where sm.slice_id = slices.id and sm.subject_id = $3)
-			or exists (
-				select 1
-				from slice_group_members sgm
-				join account_group_members agm on agm.group_id = sgm.group_id
-				where sgm.slice_id = slices.id and agm.subject_id = $3
-			)
-		  )))
-		  and (
+		with candidates as (
+			select ` + sliceSelectColumns + `,
+			       slices.created_at as sort_created_at,
+			       coalesce(latest.last_submitted_at, slices.created_at) as active_at,
+			       case when slices.slug = 'home' then 1 else 0 end as sort_is_home,
+			       ` + sortTsExpr + ` as sort_ts,
+			       slices.slug as sort_slug
+			from slices
+			join accounts on accounts.id = slices.account_id
+			left join (
+				select authoring_slice_id, max(updated_at) as last_submitted_at
+				from changesets
+				where status = 'submitted'
+				group by authoring_slice_id
+			) latest on latest.authoring_slice_id = slices.id
+			where accounts.slug = $1 and slices.deleted_at is null
+			  and ($4 or slices.archived_at is null)
+			  and (not $2 or slices.visibility = 'public' or ($3 <> '' and (
+				exists (select 1 from slice_members sm where sm.slice_id = slices.id and sm.subject_id = $3)
+				or exists (
+					select 1
+					from slice_group_members sgm
+					join account_group_members agm on agm.group_id = sgm.group_id
+					where sgm.slice_id = slices.id and agm.subject_id = $3
+				)
+			  )))
+		)
+		select *
+		from candidates
+		where (
 			not $5
-			or (act.sort_is_home < $6)
-			or (act.sort_is_home = $6 and ` + sortTsCol + ` < $7)
-			or (act.sort_is_home = $6 and ` + sortTsCol + ` = $7 and slices.slug > $8)
-		  )
-		order by act.sort_is_home desc, ` + sortTsCol + ` desc, slices.slug asc
+			or (sort_is_home < $6)
+			or (sort_is_home = $6 and sort_ts < $7)
+			or (sort_is_home = $6 and sort_ts = $7 and sort_slug > $8)
+		)
+		order by sort_is_home desc, sort_ts desc, sort_slug asc
 		limit $9
 	`
-	rows, err := s.db.QueryContext(ctx, query, account, publicOnly, sharedWith, includeArchived, hasCur, cur.IsHome, cur.Ts, cur.Slug, limit+1)
+	rows, err := s.db.QueryContext(ctx, query, account, publicOnly, sharedWith, includeArchived, hasCur, curIsHome, cur.Ts, cur.Slug, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -104,15 +111,16 @@ func (s *SliceStore) listSortedKeyset(ctx context.Context, account, visibilityMo
 	var metas []rowMeta
 	for rows.Next() {
 		var createdAt, activeAt, sortTs time.Time
-		var isHome bool
-		slice, err := scanSlice(metaScanner{row: rows, dest: []any{&createdAt, &activeAt, &isHome, &sortTs}})
+		var isHomeInt int
+		var sortSlug string
+		slice, err := scanSlice(metaScanner{row: rows, dest: []any{&createdAt, &activeAt, &isHomeInt, &sortTs, &sortSlug}})
 		if err != nil {
 			return nil, "", err
 		}
 		slice.CreatedAt = formatTime(createdAt)
 		slice.LastActivityAt = formatTime(activeAt)
 		out = append(out, slice)
-		metas = append(metas, rowMeta{isHome: isHome, sortTs: sortTs, slug: slice.GetRef().GetSlice()})
+		metas = append(metas, rowMeta{isHome: isHomeInt == 1, sortTs: sortTs, slug: sortSlug})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", err

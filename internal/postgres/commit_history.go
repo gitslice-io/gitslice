@@ -3,13 +3,83 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
+
+const maxCommitWalkSteps = 1000000
+
+func loadCommitWithFirstParent(ctx context.Context, q dbtx, commitID string) (*corev1.Commit, string, error) {
+	var (
+		commit        corev1.Commit
+		parentJSON    []byte
+		changedJSON   []byte
+		firstParentID sql.NullString
+		createdAt     time.Time
+	)
+	err := q.QueryRowContext(ctx, `
+		select id, parent_ids, first_parent_id, root_tree_id, coalesce(author_subject_id, ''),
+		       message, created_at, changed_paths
+		from commits
+		where id = $1
+	`, commitID).Scan(
+		&commit.Id, &parentJSON, &firstParentID, &commit.RootTreeId,
+		&commit.Author, &commit.Message, &createdAt, &changedJSON,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	commit.CreatedAt = formatTime(createdAt)
+	if err := decodeJSON(parentJSON, &commit.ParentIds); err != nil {
+		return nil, "", err
+	}
+	if err := decodeJSON(changedJSON, &commit.ChangedPaths); err != nil {
+		return nil, "", err
+	}
+	nextID := firstParentID.String
+	if nextID == "" && len(commit.ParentIds) > 0 {
+		nextID = commit.ParentIds[0]
+	}
+	return &commit, nextID, nil
+}
+
+func loadFirstParentID(ctx context.Context, q dbtx, commitID string) (string, bool, error) {
+	var (
+		firstParentID sql.NullString
+		parentJSON    []byte
+	)
+	err := q.QueryRowContext(ctx, `
+		select first_parent_id, parent_ids
+		from commits
+		where id = $1
+	`, commitID).Scan(&firstParentID, &parentJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if firstParentID.Valid && firstParentID.String != "" {
+		return firstParentID.String, true, nil
+	}
+	var parentIDs []string
+	if err := decodeJSON(parentJSON, &parentIDs); err != nil {
+		return "", false, err
+	}
+	if len(parentIDs) > 0 {
+		return parentIDs[0], true, nil
+	}
+	return "", true, nil
+}
 
 func (s *RepositoryStore) ListCommitPage(ctx context.Context, refName string, limit int, pageToken string) (*CommitListPage, error) {
 	if refName == "" {
@@ -32,132 +102,57 @@ func (s *RepositoryStore) ListCommitPage(ctx context.Context, refName string, li
 	}
 
 	commits := make([]*corev1.Commit, 0, limit+1)
-	if cursor == nil {
-		rows, err := s.db.QueryContext(ctx, `
-			with recursive lineage(
-				id, parent_ids, root_tree_id, author_subject_id, message, created_at, changed_paths,
-				depth, path
-			) as (
-				select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
-				       c.message, c.created_at, c.changed_paths,
-				       0, array[c.id]
-				from commits c
-				where c.id = $1
-				union all
-				select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
-				       c.message, c.created_at, c.changed_paths,
-				       l.depth + 1, l.path || c.id
-				from lineage l
-				join commits c on c.id = l.parent_ids->>0
-				where jsonb_array_length(l.parent_ids) > 0
-				  and l.depth + 1 < $2
-				  and not (c.id = any(l.path))
-			)
-			select id, parent_ids, root_tree_id, author_subject_id, message, created_at, changed_paths
-			from lineage
-			order by depth
-		`, ref.CommitId, limit+1)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			commit, err := scanCommitRow(rows)
+	seen := map[string]bool{}
+	startID := ref.CommitId
+
+	if cursor != nil {
+		curr := ref.CommitId
+		foundCursor := false
+		var afterCursor string
+		for steps := 0; steps < maxCommitWalkSteps && curr != ""; steps++ {
+			if seen[curr] {
+				break
+			}
+			seen[curr] = true
+			nextID, exists, err := loadFirstParentID(ctx, s.db, curr)
 			if err != nil {
 				return nil, err
 			}
-			commits = append(commits, commit)
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		if len(commits) == 0 {
-			return nil, ErrNotFound
-		}
-	} else {
-		rows, err := s.db.QueryContext(ctx, `
-			with recursive reach(id, next_id, steps) as (
-				select c.id, c.parent_ids->>0, 1
-				from commits c
-				where c.id = $1
-				union all
-				select c.id, c.parent_ids->>0, r.steps + 1
-				from reach r
-				join commits c on c.id = r.next_id
-				where r.id <> $2
-				  and r.next_id is not null
-				  and r.steps < 1000000
-			),
-			cursor_hit as (
-				select id, next_id
-				from reach
-				where id = $2
-				limit 1
-			),
-			lineage(
-				id, parent_ids, root_tree_id, author_subject_id, message, created_at, changed_paths,
-				depth, path
-			) as (
-				select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
-				       c.message, c.created_at, c.changed_paths,
-				       0, array[ch.id, c.id]
-				from cursor_hit ch
-				join commits c on c.id = ch.next_id
-				union all
-				select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
-				       c.message, c.created_at, c.changed_paths,
-				       l.depth + 1, l.path || c.id
-				from lineage l
-				join commits c on c.id = l.parent_ids->>0
-				where jsonb_array_length(l.parent_ids) > 0
-				  and l.depth + 1 < $3
-				  and not (c.id = any(l.path))
-			)
-			select exists(select 1 from cursor_hit) as found_cursor,
-			       l.id, l.parent_ids, l.root_tree_id, l.author_subject_id, l.message, l.created_at, l.changed_paths
-			from (select 1) marker
-			left join lineage l on true
-			order by l.depth
-		`, ref.CommitId, cursor.CommitID, limit+1)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		foundCursor := false
-		for rows.Next() {
-			var rowFound bool
-			var id, rootTreeID, author, message sql.NullString
-			var parentJSON, changedJSON []byte
-			var createdAt sql.NullTime
-			if err := rows.Scan(&rowFound, &id, &parentJSON, &rootTreeID, &author, &message, &createdAt, &changedJSON); err != nil {
-				return nil, err
+			if !exists {
+				break
 			}
-			foundCursor = rowFound
-			if !id.Valid {
-				continue
+			if curr == cursor.CommitID {
+				foundCursor = true
+				afterCursor = nextID
+				break
 			}
-			var commit corev1.Commit
-			commit.Id = id.String
-			commit.RootTreeId = rootTreeID.String
-			commit.Author = author.String
-			commit.Message = message.String
-			if createdAt.Valid {
-				commit.CreatedAt = formatTime(createdAt.Time)
-			}
-			if err := decodeJSON(parentJSON, &commit.ParentIds); err != nil {
-				return nil, err
-			}
-			if err := decodeJSON(changedJSON, &commit.ChangedPaths); err != nil {
-				return nil, err
-			}
-			commits = append(commits, &commit)
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
+			curr = nextID
 		}
 		if !foundCursor {
 			return nil, fmt.Errorf("%w: page token is not in ref history", ErrInvalid)
 		}
+		startID = afterCursor
+		seen = map[string]bool{cursor.CommitID: true}
+	}
+
+	curr := startID
+	for len(commits) < limit+1 && curr != "" {
+		if seen[curr] {
+			break
+		}
+		seen[curr] = true
+		commit, nextID, err := loadCommitWithFirstParent(ctx, s.db, curr)
+		if errors.Is(err, ErrNotFound) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		commits = append(commits, commit)
+		curr = nextID
+	}
+	if cursor == nil && len(commits) == 0 {
+		return nil, ErrNotFound
 	}
 
 	nextToken := ""
@@ -247,88 +242,62 @@ func (s *RepositoryStore) ListCommitPageByPathPrefixes(ctx context.Context, refN
 	return &CommitListPage{Commits: commits, NextPageToken: nextToken}, nil
 }
 
-// ListCommitChain walks the first-parent chain of refName inside one query, so
-// the head and the commits come from a single snapshot. It reads only commit
-// rows (written in the publish transaction), never the derived path indexes,
-// which may lag the ref.
+// ListCommitChain walks the first-parent chain of refName inside one read-only
+// snapshot transaction, so the head and the commits come from a consistent
+// snapshot. It reads only commit rows (written in the publish transaction),
+// never the derived path indexes, which may lag the ref.
 func (s *RepositoryStore) ListCommitChain(ctx context.Context, refName, stopCommitID string, prefixes []string) (*storage.CommitChain, error) {
 	if refName == "" {
 		refName = DefaultTargetRef
 	}
 	prefixes = normalizeCommitPathPrefixes(prefixes)
-	prefixJSON, err := encodeJSON(prefixes)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		with recursive chain(id, depth) as (
-			select r.commit_id, 0
-			from refs r
-			where r.name = $1
-			union all
-			select c.parent_ids->>0, chain.depth + 1
-			from chain
-			join commits c on c.id = chain.id
-			where chain.id <> $2
-			  and jsonb_array_length(c.parent_ids) > 0
-		)
-		select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
-		       c.message, c.created_at, c.changed_paths,
-		       chain.depth = 0 as is_head,
-		       chain.id = $2 as is_stop
-		from chain
-		join commits c on c.id = chain.id
-		where chain.depth = 0
-		   or chain.id = $2
-		   or exists (
-			select 1
-			from jsonb_array_elements_text(c.changed_paths) changed(path)
-			cross join jsonb_array_elements_text($3::jsonb) prefix(path)
-			where changed.path = prefix.path
-			   or prefix.path = '/'
-			   or starts_with(changed.path, prefix.path || '/')
-			   or starts_with(prefix.path, changed.path || '/')
-		   )
-		order by chain.depth desc
-	`, refName, stopCommitID, string(prefixJSON))
+	defer func() { _ = tx.Rollback() }()
+
+	var headID string
+	err = tx.QueryRowContext(ctx, `select commit_id from refs where name = $1`, refName).Scan(&headID)
+	if errors.Is(err, sql.ErrNoRows) || headID == "" {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+
 	chain := &storage.CommitChain{}
 	var touching []*corev1.Commit
-	for rows.Next() {
-		var commit corev1.Commit
-		var parentJSON, changedJSON []byte
-		var createdAt time.Time
-		var isHead, isStop bool
-		if err := rows.Scan(&commit.Id, &parentJSON, &commit.RootTreeId, &commit.Author, &commit.Message, &createdAt, &changedJSON, &isHead, &isStop); err != nil {
+	seen := map[string]bool{}
+	curr := headID
+	for steps := 0; steps < maxCommitWalkSteps && curr != ""; steps++ {
+		if seen[curr] {
+			break
+		}
+		seen[curr] = true
+		commit, nextID, err := loadCommitWithFirstParent(ctx, tx, curr)
+		if errors.Is(err, ErrNotFound) {
+			break
+		}
+		if err != nil {
 			return nil, err
 		}
-		commit.CreatedAt = formatTime(createdAt)
-		if err := decodeJSON(parentJSON, &commit.ParentIds); err != nil {
-			return nil, err
-		}
-		if err := decodeJSON(changedJSON, &commit.ChangedPaths); err != nil {
-			return nil, err
-		}
-		if isHead {
+		if steps == 0 {
 			chain.HeadCommitID = commit.Id
 		}
-		if isStop && stopCommitID != "" {
+		if stopCommitID != "" && commit.Id == stopCommitID {
 			chain.FoundStop = true
-			continue
+			break
 		}
 		if commitTouchesPrefixes(commit.ChangedPaths, prefixes) {
-			touching = append(touching, &commit)
+			touching = append(touching, commit)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		curr = nextID
 	}
 	if chain.HeadCommitID == "" {
 		return nil, ErrNotFound
 	}
+	slices.Reverse(touching)
 	chain.Commits = touching
 	return chain, nil
 }
@@ -337,31 +306,23 @@ func (s *RepositoryStore) CommitAncestry(ctx context.Context, startCommitID stri
 	if limit <= 0 {
 		limit = 1 << 30
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		with recursive chain(id, depth) as (
-			select c.id, 0 from commits c where c.id = $1
-			union all
-			select c.parent_ids->>0, chain.depth + 1
-			from chain
-			join commits c on c.id = chain.id
-			where jsonb_array_length(c.parent_ids) > 0 and chain.depth + 1 < $2
-		)
-		select id from chain order by depth
-	`, startCommitID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	seen := map[string]bool{}
 	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+	curr := startCommitID
+	for len(out) < limit && curr != "" {
+		if seen[curr] {
+			break
+		}
+		seen[curr] = true
+		nextID, exists, err := loadFirstParentID(ctx, s.db, curr)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		if !exists {
+			break
+		}
+		out = append(out, curr)
+		curr = nextID
 	}
 	if len(out) == 0 {
 		return nil, ErrNotFound

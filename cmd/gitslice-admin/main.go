@@ -16,7 +16,8 @@ import (
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/model"
-	"gitslice.io/gitslice/internal/postgres"
+	_ "gitslice.io/gitslice/internal/postgres"
+	"gitslice.io/gitslice/internal/storage"
 )
 
 type adminError struct {
@@ -143,7 +144,7 @@ func runAdminRebuildIndexes(ctx context.Context, stdout io.Writer, jsonOutput bo
 	return nil
 }
 
-func openAdminStores(ctx context.Context) (*postgres.DB, *filesystem.Store, error) {
+func openAdminStores(ctx context.Context) (storage.Backend, *filesystem.Store, error) {
 	databaseURL := os.Getenv("GITSLICE_DATABASE_URL")
 	if databaseURL == "" {
 		return nil, nil, adminError{
@@ -160,7 +161,7 @@ func openAdminStores(ctx context.Context) (*postgres.DB, *filesystem.Store, erro
 			Hint:    "Set GITSLICE_OBJECT_STORE_ROOT to the filesystem object store root used by the server.",
 		}
 	}
-	db, err := postgres.Open(ctx, databaseURL)
+	db, err := storage.Open(ctx, os.Getenv("GITSLICE_DATABASE_DRIVER"), databaseURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -186,7 +187,7 @@ func runAdminGC(ctx context.Context, stdout io.Writer, jsonOutput bool, dryRun b
 		return err
 	}
 	defer db.Close()
-	report, err := db.ReportUnreachable(ctx, objectStore, postgres.GCOptions{SampleLimit: sampleLimit})
+	report, err := db.ReportUnreachable(ctx, objectStore, storage.GCOptions{SampleLimit: sampleLimit})
 	if err != nil {
 		return err
 	}
@@ -199,7 +200,7 @@ func runAdminGC(ctx context.Context, stdout io.Writer, jsonOutput bool, dryRun b
 	return nil
 }
 
-func printAdminGCReport(w io.Writer, report postgres.GCReport) {
+func printAdminGCReport(w io.Writer, report storage.GCReport) {
 	fmt.Fprintln(w, "storage lifecycle report (dry-run)")
 	fmt.Fprintf(w, "roots: refs=%d live_changesets=%d pending_publish=%d\n", report.Roots.Refs, report.Roots.LiveChangesets, report.Roots.PendingPublish)
 	fmt.Fprintf(w, "blobs: total=%d reachable=%d orphan=%d\n", report.BlobCount, report.ReachableBlobCount, report.OrphanBlobCount)

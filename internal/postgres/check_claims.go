@@ -17,11 +17,11 @@ import (
 const checkRunColumns = `id, changeset_id, patchset_id, check_name, coalesce(daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = check_runs.daemon_id), ''), provenance,
 		       attempt, status, exit_code, summary, started_at, finished_at, duration_ms, created_at, coalesce(automation_run_id, ''), details_url, annotations`
 
-func leaseInterval(lease time.Duration) string {
+func leaseDeadline(now time.Time, lease time.Duration) time.Time {
 	if lease <= 0 {
 		lease = storage.CheckRunLease
 	}
-	return interval(lease)
+	return now.Add(lease)
 }
 
 func (s *CheckStore) runsByID(ctx context.Context, ids []string) ([]*corev1.CheckRun, error) {
@@ -69,19 +69,21 @@ func (s *CheckStore) ClaimCheckRuns(ctx context.Context, daemonID, instance stri
 	if limit <= 0 {
 		limit = 1000
 	}
+	now := time.Now().UTC()
+	leaseUntil := leaseDeadline(now, lease)
 	ids, err := collectIDs(ctx, s, `
 		update check_runs
-		set claimed_by = $2, lease_expires_at = now() + $4::interval, updated_at = now()
+		set claimed_by = $2, lease_expires_at = $4, updated_at = $5
 		where id in (
 			select id from check_runs
 			where daemon_id = $1 and status = 'queued' and superseded_by_run_id is null
-			  and (claimed_by is null or lease_expires_at < now())
+			  and (claimed_by is null or lease_expires_at < $5)
 			order by created_at asc, id asc
 			limit $3
 			for update skip locked
 		)
 		returning id
-	`, daemonID, instance, limit, leaseInterval(lease))
+	`, daemonID, instance, limit, leaseUntil, now)
 	if err != nil {
 		return nil, err
 	}
@@ -100,21 +102,23 @@ func (s *CheckStore) ListClaimedCheckRuns(ctx context.Context, instance string) 
 }
 
 func (s *CheckStore) RenewCheckRunClaim(ctx context.Context, runID, instance string, lease time.Duration) error {
+	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 		update check_runs
-		set claimed_by = $2, lease_expires_at = now() + $3::interval
+		set claimed_by = $2, lease_expires_at = $3
 		where id = $1 and status in ('queued', 'running')
-		  and (claimed_by is null or claimed_by = $2 or lease_expires_at < now())
-	`, strings.TrimSpace(runID), strings.TrimSpace(instance), leaseInterval(lease))
+		  and (claimed_by is null or claimed_by = $2 or lease_expires_at < $4)
+	`, strings.TrimSpace(runID), strings.TrimSpace(instance), leaseDeadline(now, lease), now)
 	return err
 }
 
 func (s *CheckStore) RenewCheckRunClaims(ctx context.Context, instance string, lease time.Duration) error {
+	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 		update check_runs
-		set lease_expires_at = now() + $2::interval
+		set lease_expires_at = $2
 		where claimed_by = $1 and status in ('queued', 'running')
-	`, strings.TrimSpace(instance), leaseInterval(lease))
+	`, strings.TrimSpace(instance), leaseDeadline(now, lease))
 	return err
 }
 
@@ -154,13 +158,15 @@ func (s *CheckStore) TakeLapsedCheckRuns(ctx context.Context, limit int) ([]*cor
 	if limit <= 0 {
 		limit = 100
 	}
+	now := time.Now().UTC()
+	runningLease := now.Add(time.Minute)
 	ids, err := collectIDs(ctx, s, `
 		update check_runs
 		set claimed_by = null,
-		    lease_expires_at = case when status = 'running' then now() + interval '1 minute' else null end
+		    lease_expires_at = case when status = 'running' then cast($2 as timestamp with time zone) else null end
 		where id in (
 			select id from check_runs
-			where lease_expires_at < now()
+			where lease_expires_at < $3
 			  and status in ('queued', 'running')
 			  and superseded_by_run_id is null
 			order by lease_expires_at asc
@@ -168,7 +174,7 @@ func (s *CheckStore) TakeLapsedCheckRuns(ctx context.Context, limit int) ([]*cor
 			for update skip locked
 		)
 		returning id
-	`, limit)
+	`, limit, runningLease, now)
 	if err != nil {
 		return nil, err
 	}
@@ -176,17 +182,20 @@ func (s *CheckStore) TakeLapsedCheckRuns(ctx context.Context, limit int) ([]*cor
 }
 
 func (s *CheckStore) ListStrandedCheckRuns(ctx context.Context, minAge time.Duration) ([]*corev1.CheckRun, error) {
+	now := time.Now().UTC()
+	createdBefore := now.Add(-minAge)
+	staleBefore := now.Add(-storage.DaemonStaleAfter)
 	ids, err := collectIDs(ctx, s, `
 		select check_runs.id from check_runs
 		left join agent_daemons d on d.id = check_runs.daemon_id
 		where check_runs.status = 'queued' and check_runs.claimed_by is null
 		  and check_runs.superseded_by_run_id is null and check_runs.daemon_id is not null
-		  and check_runs.created_at < now() - $1::interval
+		  and check_runs.created_at < $1
 		  and (d.id is null or d.status <> 'online'
-		    or ((d.last_seen_at is null or d.last_seen_at < now() - $2::interval)
-		        and (d.standby_until is null or d.standby_until < now())))
+		    or ((d.last_seen_at is null or d.last_seen_at < $2)
+		        and (d.standby_until is null or d.standby_until < $3)))
 		limit 200
-	`, interval(minAge), interval(storage.DaemonStaleAfter))
+	`, createdBefore, staleBefore, now)
 	if err != nil {
 		return nil, err
 	}

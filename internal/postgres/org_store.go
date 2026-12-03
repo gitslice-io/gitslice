@@ -76,18 +76,7 @@ func (s *AuthStore) ListAccountMembers(ctx context.Context, accountSlug string) 
 		from account_memberships m
 		join accounts a on a.id = m.account_id
 		left join subjects s on s.id = m.subject_id
-		left join lateral (
-			select pa.slug, pa.display_name
-			from account_memberships pm
-			join accounts pa on pa.id = pm.account_id
-			where pa.kind = 'personal' and pm.subject_id = m.subject_id
-			  and not exists (
-				select 1 from agent_registrations r
-				where r.account_id = pa.id and r.subject_id <> pm.subject_id
-			  )
-			order by pm.created_at
-			limit 1
-		) p on true
+		left join `+subjectPersonalAccountSubquery+` p on p.subject_id = m.subject_id
 		where a.slug = $1
 		order by m.created_at, m.subject_id
 	`, strings.TrimSpace(accountSlug))
@@ -350,8 +339,9 @@ func (s *AuthStore) AcceptAccountInvitation(ctx context.Context, accountSlug, su
 
 func (s *AuthStore) DeleteAccountInvitation(ctx context.Context, accountSlug, subjectID string) error {
 	res, err := s.db.ExecContext(ctx, `
-		delete from account_invitations i using accounts a
-		where a.id = i.account_id and a.slug = $1 and i.subject_id = $2
+		delete from account_invitations
+		where account_id = (select id from accounts where slug = $1)
+		  and subject_id = $2
 	`, strings.TrimSpace(accountSlug), strings.TrimSpace(subjectID))
 	if err != nil {
 		return err

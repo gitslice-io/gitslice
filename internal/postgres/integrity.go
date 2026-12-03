@@ -12,11 +12,10 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/internal/storage"
 )
 
-type ObjectReader interface {
-	Get(context.Context, string, int64, int64) (io.ReadCloser, error)
-}
+type ObjectReader = storage.ObjectReader
 
 type IntegrityReport struct {
 	RefCount            int                `json:"ref_count"`

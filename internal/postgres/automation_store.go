@@ -169,17 +169,19 @@ func (s *AutomationStore) ListAutomationRuns(ctx context.Context, f storage.Auto
 }
 
 func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*storage.AutomationRun, error) {
+	now := time.Now().UTC()
+	leaseUntil := now.Add(lease)
 	row := s.db.QueryRowContext(ctx, `
 		with claimed as (
 			update automation_runs
-			set status = 'running', attempt = attempt + 1, lease_until = now() + $2::interval,
-			    started_at = coalesce(started_at, now()), error = '', updated_at = now()
+			set status = 'running', attempt = attempt + 1, lease_until = $2,
+			    started_at = coalesce(started_at, $3), error = '', updated_at = $3
 			where id = $1 and status = 'queued'
 			returning *
 		)
 		select `+strings.ReplaceAll(automationRunColumns, "automation_runs.", "claimed.")+`
 		from claimed join accounts on accounts.id = claimed.account_id
-	`, strings.TrimSpace(id), interval(lease))
+	`, strings.TrimSpace(id), leaseUntil, now)
 	run, err := scanAutomationRun(row)
 	if errors.Is(err, storage.ErrNotFound) {
 		if _, getErr := s.GetAutomationRun(ctx, id); getErr != nil {
@@ -191,10 +193,11 @@ func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lea
 }
 
 func (s *AutomationStore) ExtendAutomationRunLease(ctx context.Context, id string, lease time.Duration) error {
+	now := time.Now().UTC()
 	res, err := s.db.ExecContext(ctx, `
-		update automation_runs set lease_until = now() + $2::interval, updated_at = now()
+		update automation_runs set lease_until = $2, updated_at = $3
 		where id = $1 and status = 'running'
-	`, strings.TrimSpace(id), interval(lease))
+	`, strings.TrimSpace(id), now.Add(lease), now)
 	if err != nil {
 		return err
 	}
@@ -243,21 +246,23 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 }
 
 func (s *AutomationStore) ClaimDueAutomationRuns(ctx context.Context, limit int, hold time.Duration) ([]storage.AutomationRun, error) {
+	now := time.Now().UTC()
+	holdUntil := now.Add(hold)
 	return s.queryRuns(ctx, s.db, `
 		with due as (
 			select id from automation_runs
-			where status = 'queued' and runs_on = '' and next_attempt_at <= now()
+			where status = 'queued' and runs_on = '' and next_attempt_at <= $3
 			order by next_attempt_at, created_at
 			limit $1
 			for update skip locked
 		), held as (
-			update automation_runs set next_attempt_at = now() + $2::interval, updated_at = now()
+			update automation_runs set next_attempt_at = $2, updated_at = $3
 			where id in (select id from due)
 			returning *
 		)
 		select `+strings.ReplaceAll(automationRunColumns, "automation_runs.", "held.")+`
 		from held join accounts on accounts.id = held.account_id
-		order by held.created_at`, limit, interval(hold))
+		order by held.created_at`, limit, holdUntil, now)
 }
 
 func (s *AutomationStore) ExpiredAutomationRuns(ctx context.Context, limit int) ([]storage.AutomationRun, error) {
@@ -313,19 +318,42 @@ func (s *AutomationStore) SetAutomationRunDetailsURL(ctx context.Context, id, ur
 }
 
 func (s *AutomationStore) SetAutomationRunOutput(ctx context.Context, id, key, value string) error {
-	res, err := s.db.ExecContext(ctx, `
-		update automation_runs
-		set outputs = coalesce(outputs, '{}'::jsonb) || jsonb_build_object($2::text, $3::text),
-		    updated_at = now()
-		where id = $1 and status in ('queued', 'running', 'waiting')
-	`, strings.TrimSpace(id), key, value)
-	if err != nil {
+	runID := strings.TrimSpace(id)
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		var rawOutputs []byte
+		err := tx.QueryRowContext(ctx, `
+			select coalesce(outputs, '{}'::jsonb)
+			from automation_runs
+			where id = $1 and status in ('queued', 'running', 'waiting')
+			for update
+		`, runID).Scan(&rawOutputs)
+		if errors.Is(err, sql.ErrNoRows) {
+			return storage.ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		outputs := map[string]string{}
+		if len(rawOutputs) > 0 {
+			if err := json.Unmarshal(rawOutputs, &outputs); err != nil {
+				return err
+			}
+		}
+		if outputs == nil {
+			outputs = map[string]string{}
+		}
+		outputs[key] = value
+		encoded, err := json.Marshal(outputs)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			update automation_runs
+			set outputs = $2, updated_at = $3
+			where id = $1
+		`, runID, encoded, time.Now().UTC())
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return storage.ErrConflict
-	}
-	return nil
+	})
 }
 
 func (s *AutomationStore) CountActiveAutomationRuns(ctx context.Context, account string) (int, error) {
@@ -374,8 +402,7 @@ func (s *AutomationStore) AppendAutomationRunLog(ctx context.Context, id, stream
 
 	var lockedID string
 	if err := tx.QueryRowContext(ctx, `
-		select id from automation_runs where id = $1 for no key update
-	`, id).Scan(&lockedID); err != nil {
+		select id from automation_runs where id = $1 `+rowLockNoKeyUpdate(), id).Scan(&lockedID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, fmt.Errorf("append automation run log: %w", storage.ErrNotFound)
 		}
@@ -437,11 +464,6 @@ func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.T
 	if _, err := s.db.ExecContext(ctx, `delete from automation_artifacts where expires_at < now()`); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `delete from automation_caches where expires_at < now()`)
+	_, err := s.db.ExecContext(ctx, `delete from automation_caches where expires_at < $1`, time.Now().UTC())
 	return err
-}
-
-// interval renders a duration for a ::interval cast.
-func interval(d time.Duration) string {
-	return fmt.Sprintf("%d milliseconds", d.Milliseconds())
 }

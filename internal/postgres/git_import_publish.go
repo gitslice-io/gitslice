@@ -13,6 +13,7 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -165,6 +166,7 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 		}
 		commitInserts = append(commitInserts, publishCommitInsert{
 			ID:              commitID,
+			FirstParentID:   currentCommitID,
 			ParentIDsJSON:   parentJSON,
 			RootTreeID:      rootTreeID,
 			AuthorSubjectID: in.SubjectID,
@@ -215,8 +217,7 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 		select commit_id
 		from refs
 		where name = $1
-		for no key update
-	`, targetRef).Scan(&lockedCommitID)
+		`+rowLockNoKeyUpdate(), targetRef).Scan(&lockedCommitID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -523,28 +524,20 @@ func insertBatchCommitChangedPathsTx(ctx context.Context, tx *sql.Tx, targetRef 
 	if len(rows) == 0 {
 		return nil
 	}
-	const chunkSize = 10000
-	for start := 0; start < len(rows); start += chunkSize {
-		end := min(start+chunkSize, len(rows))
-		chunk := rows[start:end]
-		commitIDs := make([]string, len(chunk))
-		paths := make([]string, len(chunk))
-		times := make([]time.Time, len(chunk))
-		for i, row := range chunk {
-			commitIDs[i] = row.CommitID
-			paths[i] = row.Path
-			times[i] = row.CommittedAt
+	return sqldb.ChunkSlice(rows, 1000, func(chunk []batchCommitChangedPathRow) error {
+		q := defaultDialect.UpsertDoNothingSQL(
+			"commit_changed_paths",
+			[]string{"target_ref", "commit_id", "path", "committed_at"},
+			nil,
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*4)
+		for _, row := range chunk {
+			args = append(args, targetRef, row.CommitID, row.Path, row.CommittedAt)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into commit_changed_paths(target_ref, commit_id, path, committed_at)
-			select $1, input.commit_id, input.path, input.committed_at
-			from unnest($2::text[], $3::text[], $4::timestamptz[]) as input(commit_id, path, committed_at)
-			on conflict do nothing
-		`, targetRef, commitIDs, paths, times); err != nil {
-			return err
-		}
-	}
-	return nil
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func insertGitImportBatchOutboxTx(ctx context.Context, tx *sql.Tx, payload gitImportBatchOutboxPayload) error {
@@ -553,8 +546,8 @@ func insertGitImportBatchOutboxTx(ctx context.Context, tx *sql.Tx, payload gitIm
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
-		insert into outbox(kind, payload, created_at)
-		values ($1, $2, $3)
-	`, outboxKindGitImportBatchPublished, raw, payload.CommittedAt)
+		insert into outbox(kind, target_ref, payload, created_at)
+		values ($1, $2, $3, $4)
+	`, outboxKindGitImportBatchPublished, payload.TargetRef, raw, payload.CommittedAt)
 	return err
 }

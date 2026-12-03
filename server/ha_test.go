@@ -51,7 +51,24 @@ func TestHAConfigFromEnvAndValidation(t *testing.T) {
 		t.Fatalf("drain=%v timeout=%v", cfg.Cluster.ShutdownDrainDelay, cfg.shutdownTimeout())
 	}
 
+	// Backend-neutral aliases ("db") and explicit postgres driver pass validation.
+	dbAlias := cfg
+	dbAlias.Storage.DatabaseDriver = "postgres"
+	dbAlias.RateLimit.Backend = "db"
+	dbAlias.Cluster.BusMode = "db"
+	if err := dbAlias.Validate(); err != nil {
+		t.Fatalf("Validate with db aliases: %v", err)
+	}
+	if !dbAlias.usesDatabaseRateLimit() || !dbAlias.clusterBusEnabled() || !dbAlias.clusterBusRequired() {
+		t.Fatalf("expected db aliases to enable rate limit and cluster bus")
+	}
+
 	// Invalid values fail validation.
+	badDriver := cfg
+	badDriver.Storage.DatabaseDriver = "sqlite-unknown"
+	if err := badDriver.Validate(); err == nil {
+		t.Fatal("expected Validate error for unsupported GITSLICE_DATABASE_DRIVER")
+	}
 	badRate := cfg
 	badRate.RateLimit.Backend = "memcached"
 	if err := badRate.Validate(); err == nil {

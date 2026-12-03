@@ -7,8 +7,10 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -296,54 +298,40 @@ func upsertPathHeadsBatchTx(ctx context.Context, tx *sql.Tx, rows []publishPathH
 	}
 	sort.Slice(normalized, func(i, j int) bool { return normalized[i].Head.Path < normalized[j].Head.Path })
 
-	paths := make([]string, 0, len(normalized))
-	exists := make([]bool, 0, len(normalized))
-	entryFingerprints := make([]string, 0, len(normalized))
-	blobIDs := make([]string, 0, len(normalized))
-	contentHashes := make([]string, 0, len(normalized))
-	modes := make([]int64, 0, len(normalized))
-	sizes := make([]int64, 0, len(normalized))
-	changesetIDs := make([]string, 0, len(normalized))
-	patchsetIDs := make([]string, 0, len(normalized))
-	for _, row := range normalized {
-		paths = append(paths, row.Head.Path)
-		exists = append(exists, row.Head.Exists)
-		entryFingerprints = append(entryFingerprints, row.Head.EntryFingerprint)
-		blobIDs = append(blobIDs, row.Head.BlobID)
-		contentHashes = append(contentHashes, row.Head.ContentHash)
-		modes = append(modes, int64(row.Head.Mode))
-		sizes = append(sizes, row.Head.Size)
-		changesetIDs = append(changesetIDs, row.ChangesetID)
-		patchsetIDs = append(patchsetIDs, row.PatchsetID)
-	}
-	_, err := tx.ExecContext(ctx, `
-		insert into path_heads(path, exists, entry_fingerprint, blob_id, content_hash, mode, size, accepted_changeset_id, accepted_patchset_id, updated_at)
-		select input.path,
-		       input.path_exists,
-		       input.entry_fingerprint,
-		       case when input.path_exists then input.blob_id end,
-		       case when input.path_exists then input.content_hash end,
-		       case when input.path_exists then input.mode::integer end,
-		       case when input.path_exists then input.size end,
-		       nullif(input.accepted_changeset_id, ''),
-		       nullif(input.accepted_patchset_id, ''),
-		       now()
-		from unnest(
-			$1::text[], $2::boolean[], $3::text[], $4::text[],
-			$5::text[], $6::bigint[], $7::bigint[], $8::text[], $9::text[]
-		) as input(path, path_exists, entry_fingerprint, blob_id, content_hash, mode, size, accepted_changeset_id, accepted_patchset_id)
-		on conflict (path) do update
-		set exists = excluded.exists,
-		    entry_fingerprint = excluded.entry_fingerprint,
-		    blob_id = excluded.blob_id,
-		    content_hash = excluded.content_hash,
-		    mode = excluded.mode,
-		    size = excluded.size,
-		    accepted_changeset_id = excluded.accepted_changeset_id,
-		    accepted_patchset_id = excluded.accepted_patchset_id,
-		    updated_at = now()
-	`, paths, exists, entryFingerprints, blobIDs, contentHashes, modes, sizes, changesetIDs, patchsetIDs)
-	return err
+	now := time.Now().UTC()
+	return sqldb.ChunkSlice(normalized, 500, func(chunk []publishPathHeadRow) error {
+		q := defaultDialect.UpsertDoUpdateSQL(
+			"path_heads",
+			[]string{"path", "exists", "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
+			[]string{"path"},
+			[]string{"exists", "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*10)
+		for _, row := range chunk {
+			var blobID, contentHash, mode, size any
+			if row.Head.Exists {
+				blobID = row.Head.BlobID
+				contentHash = row.Head.ContentHash
+				mode = int32(row.Head.Mode)
+				size = row.Head.Size
+			}
+			args = append(args,
+				row.Head.Path,
+				row.Head.Exists,
+				row.Head.EntryFingerprint,
+				blobID,
+				contentHash,
+				mode,
+				size,
+				nullString(row.ChangesetID),
+				nullString(row.PatchsetID),
+				now,
+			)
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func upsertPathHeadTx(ctx context.Context, tx *sql.Tx, head PathHead, changesetID, patchsetID string) error {
@@ -355,36 +343,42 @@ func upsertPathHeadsTx(ctx context.Context, tx *sql.Tx, heads []PathHead, change
 	if len(heads) == 0 {
 		return nil
 	}
-	batch := newPathHeadBatch(heads)
-	_, err := tx.ExecContext(ctx, `
-		insert into path_heads(path, exists, entry_fingerprint, blob_id, content_hash, mode, size, accepted_changeset_id, accepted_patchset_id, updated_at)
-		select input.path,
-		       input.path_exists,
-		       input.entry_fingerprint,
-		       case when input.path_exists then input.blob_id end,
-		       case when input.path_exists then input.content_hash end,
-		       case when input.path_exists then input.mode::integer end,
-		       case when input.path_exists then input.size end,
-		       $8::text,
-		       $9::text,
-		       now()
-		from unnest(
-			$1::text[], $2::boolean[], $3::text[], $4::text[],
-			$5::text[], $6::bigint[], $7::bigint[]
-		) as input(path, path_exists, entry_fingerprint, blob_id, content_hash, mode, size)
-		on conflict (path) do update
-		set exists = excluded.exists,
-		    entry_fingerprint = excluded.entry_fingerprint,
-		    blob_id = excluded.blob_id,
-		    content_hash = excluded.content_hash,
-		    mode = excluded.mode,
-		    size = excluded.size,
-		    accepted_changeset_id = excluded.accepted_changeset_id,
-		    accepted_patchset_id = excluded.accepted_patchset_id,
-		    updated_at = now()
-	`, batch.paths, batch.exists, batch.entryFingerprints, batch.blobIDs, batch.contentHashes, batch.modes, batch.sizes,
-		nullString(changesetID), nullString(patchsetID))
-	return err
+	now := time.Now().UTC()
+	csID := nullString(changesetID)
+	psID := nullString(patchsetID)
+	return sqldb.ChunkSlice(heads, 500, func(chunk []PathHead) error {
+		q := defaultDialect.UpsertDoUpdateSQL(
+			"path_heads",
+			[]string{"path", "exists", "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
+			[]string{"path"},
+			[]string{"exists", "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*10)
+		for _, head := range chunk {
+			var blobID, contentHash, mode, size any
+			if head.Exists {
+				blobID = head.BlobID
+				contentHash = head.ContentHash
+				mode = int32(head.Mode)
+				size = head.Size
+			}
+			args = append(args,
+				head.Path,
+				head.Exists,
+				head.EntryFingerprint,
+				blobID,
+				contentHash,
+				mode,
+				size,
+				csID,
+				psID,
+				now,
+			)
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, exactPaths, deletePrefixes []string) (bool, error) {
@@ -472,26 +466,39 @@ func insertInitialPathHeadsTx(ctx context.Context, tx *sql.Tx, heads []PathHead)
 	if len(heads) == 0 {
 		return nil
 	}
-	batch := newPathHeadBatch(heads)
-	_, err := tx.ExecContext(ctx, `
-		insert into path_heads(path, exists, entry_fingerprint, blob_id, content_hash, mode, size, accepted_changeset_id, accepted_patchset_id, updated_at)
-		select input.path,
-		       input.path_exists,
-		       input.entry_fingerprint,
-		       case when input.path_exists then input.blob_id end,
-		       case when input.path_exists then input.content_hash end,
-		       case when input.path_exists then input.mode::integer end,
-		       case when input.path_exists then input.size end,
-		       null,
-		       null,
-		       now()
-		from unnest(
-			$1::text[], $2::boolean[], $3::text[], $4::text[],
-			$5::text[], $6::bigint[], $7::bigint[]
-		) as input(path, path_exists, entry_fingerprint, blob_id, content_hash, mode, size)
-		on conflict (path) do nothing
-	`, batch.paths, batch.exists, batch.entryFingerprints, batch.blobIDs, batch.contentHashes, batch.modes, batch.sizes)
-	return err
+	now := time.Now().UTC()
+	return sqldb.ChunkSlice(heads, 500, func(chunk []PathHead) error {
+		q := defaultDialect.UpsertDoNothingSQL(
+			"path_heads",
+			[]string{"path", "exists", "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
+			[]string{"path"},
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*10)
+		for _, head := range chunk {
+			var blobID, contentHash, mode, size any
+			if head.Exists {
+				blobID = head.BlobID
+				contentHash = head.ContentHash
+				mode = int32(head.Mode)
+				size = head.Size
+			}
+			args = append(args,
+				head.Path,
+				head.Exists,
+				head.EntryFingerprint,
+				blobID,
+				contentHash,
+				mode,
+				size,
+				nil,
+				nil,
+				now,
+			)
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 type pathHeadBatch struct {

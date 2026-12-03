@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -143,15 +144,25 @@ func normalizeHistoryEntityRefs(refs []HistoryEntityRef) []HistoryEntityRef {
 // 5,500-term OR with 11,000 parameters, which ran the database out of memory
 // (SQLSTATE 53200) and took the slice's history page down.
 func commitEntityRefWhere(refName string, refs []HistoryEntityRef) (string, []any) {
-	accounts := make([]string, 0, len(refs))
-	entities := make([]string, 0, len(refs))
+	if defaultDialect.SupportsArrayParams() {
+		accounts := make([]string, 0, len(refs))
+		entities := make([]string, 0, len(refs))
+		for _, ref := range refs {
+			accounts = append(accounts, ref.AccountID)
+			entities = append(entities, ref.EntityID)
+		}
+		return "ce.target_ref = $1 and (ce.account_id, ce.entity_id) in (" +
+				"select r.account_id, r.entity_id from unnest($2::text[], $3::text[]) as r(account_id, entity_id))",
+			[]any{refName, accounts, entities}
+	}
+	args := make([]any, 0, 1+len(refs)*2)
+	args = append(args, refName)
 	for _, ref := range refs {
-		accounts = append(accounts, ref.AccountID)
-		entities = append(entities, ref.EntityID)
+		args = append(args, ref.AccountID, ref.EntityID)
 	}
 	return "ce.target_ref = $1 and (ce.account_id, ce.entity_id) in (" +
-			"select r.account_id, r.entity_id from unnest($2::text[], $3::text[]) as r(account_id, entity_id))",
-		[]any{refName, accounts, entities}
+			sqldb.ValuesClause(2, len(refs), 2) + ")",
+		args
 }
 
 func shiftPostgresPlaceholders(query string, offset int) string {

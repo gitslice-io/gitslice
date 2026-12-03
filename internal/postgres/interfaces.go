@@ -1,13 +1,27 @@
 package postgres
 
-import "gitslice.io/gitslice/internal/storage"
+import (
+	"gitslice.io/gitslice/core/objectstore/packed"
+	"gitslice.io/gitslice/internal/ratelimit"
+	"gitslice.io/gitslice/internal/storage"
+)
 
 var (
-	_ storage.AuthStore       = (*AuthStore)(nil)
-	_ storage.BlobStore       = (*BlobStore)(nil)
-	_ storage.ChangesetStore  = (*ChangesetStore)(nil)
-	_ storage.RepositoryStore = (*RepositoryStore)(nil)
-	_ storage.SliceStore      = (*SliceStore)(nil)
-	_ storage.CheckStore      = (*CheckStore)(nil)
-	_ storage.AgentStore      = (*AgentStore)(nil)
+	_ storage.Backend               = (*backendAdapter)(nil)
+	_ storage.ClusterBusProvider    = (*backendAdapter)(nil)
+	_ storage.AuthStore             = (*AuthStore)(nil)
+	_ storage.BlobStore             = (*BlobStore)(nil)
+	_ storage.BackendChangesetStore = (*ChangesetStore)(nil)
+	_ storage.RepositoryStore       = (*RepositoryStore)(nil)
+	_ storage.SliceStore            = (*SliceStore)(nil)
+	_ storage.CheckStore            = (*CheckStore)(nil)
+	_ storage.AgentStore            = (*AgentStore)(nil)
+	_ storage.AutomationStore       = (*AutomationStore)(nil)
+	_ storage.EventStore            = (*EventStore)(nil)
+	_ storage.BlameStore            = (*BlameStore)(nil)
+	_ storage.GitMirrorStore        = (*GitMirrorStore)(nil)
+	_ storage.FeedbackStore         = (*FeedbackStore)(nil)
+	_ packed.Index                  = (*PackedObjectStore)(nil)
+	_ storage.LeaseCoordinator      = (*LeaseStore)(nil)
+	_ ratelimit.QuotaLimiter        = (*RateLimiter)(nil)
 )

@@ -32,18 +32,7 @@ const sliceMemberColumns = `
 
 const sliceMemberJoins = `
 	left join subjects s on s.id = sm.subject_id
-	left join lateral (
-		select pa.slug, pa.display_name
-		from account_memberships pm
-		join accounts pa on pa.id = pm.account_id
-		where pa.kind = 'personal' and pm.subject_id = sm.subject_id
-		  and not exists (
-			select 1 from agent_registrations r
-			where r.account_id = pa.id and r.subject_id <> pm.subject_id
-		  )
-		order by pm.created_at
-		limit 1
-	) p on true`
+	left join ` + subjectPersonalAccountSubquery + ` p on p.subject_id = sm.subject_id`
 
 func scanSliceMember(row scanner) (*storage.SliceMember, error) {
 	var m storage.SliceMember
@@ -107,24 +96,32 @@ func (s *SliceStore) ListShared(ctx context.Context, subjectID string) ([]storag
 	rows, err := s.db.QueryContext(ctx, `
 		select `+sliceSelectColumns+`, r.role
 		from (
-			select distinct on (slice_id) slice_id, role
+			select slice_id, role
 			from (
-				select sm.slice_id, sm.role
-				from slice_members sm
-				where sm.subject_id = $1
-				union all
-				select sgm.slice_id, sgm.role
-				from slice_group_members sgm
-				join account_group_members agm on agm.group_id = sgm.group_id
-				where agm.subject_id = $1
-			) combined
-			order by slice_id, case role
-				when 'admin' then 1
-				when 'writer' then 2
-				when 'contributor' then 3
-				when 'reader' then 4
-				else 5
-			end
+				select slice_id,
+				       role,
+				       row_number() over (
+					       partition by slice_id
+					       order by case role
+						       when 'admin' then 1
+						       when 'writer' then 2
+						       when 'contributor' then 3
+						       when 'reader' then 4
+						       else 5
+					       end
+				       ) as rn
+				from (
+					select sm.slice_id, sm.role
+					from slice_members sm
+					where sm.subject_id = $1
+					union all
+					select sgm.slice_id, sgm.role
+					from slice_group_members sgm
+					join account_group_members agm on agm.group_id = sgm.group_id
+					where agm.subject_id = $1
+				) combined
+			) ranked
+			where rn = 1
 		) r
 		join slices on slices.id = r.slice_id
 		join accounts on accounts.id = slices.account_id

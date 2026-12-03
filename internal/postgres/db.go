@@ -12,6 +12,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 )
 
 const (
@@ -21,6 +22,7 @@ const (
 )
 
 type DB struct {
+	dialect       sqldb.Dialect
 	db            *sql.DB
 	publishDB     *sql.DB
 	auth          *AuthStore
@@ -40,10 +42,20 @@ type DB struct {
 }
 
 func Open(ctx context.Context, databaseURL string) (*DB, error) {
+	return OpenWithDialect(ctx, defaultDialect, databaseURL)
+}
+
+// OpenWithDialect opens a metadata database using the supplied sqldb.Dialect
+// and its configured database/sql driver.
+func OpenWithDialect(ctx context.Context, dialect sqldb.Dialect, databaseURL string) (*DB, error) {
+	if dialect == nil {
+		dialect = defaultDialect
+	}
 	if databaseURL == "" {
 		return nil, fmt.Errorf("database URL is required")
 	}
-	db, err := sql.Open("pgx", databaseURL)
+	driverName := dialect.DriverName()
+	db, err := sql.Open(driverName, databaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +69,7 @@ func Open(ctx context.Context, databaseURL string) (*DB, error) {
 	var publishDB *sql.DB
 	if maxConns >= publishPoolConns*2 {
 		frontendConns = maxConns - publishPoolConns
-		pdb, err := sql.Open("pgx", databaseURL)
+		pdb, err := sql.Open(driverName, databaseURL)
 		if err != nil {
 			_ = db.Close()
 			return nil, err
@@ -84,9 +96,17 @@ func Open(ctx context.Context, databaseURL string) (*DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	postgres := &DB{db: db, publishDB: publishDB}
+	postgres := &DB{dialect: dialect, db: db, publishDB: publishDB}
 	postgres.initStores()
 	return postgres, nil
+}
+
+// Dialect returns the active SQL dialect configured for this DB instance.
+func (d *DB) Dialect() sqldb.Dialect {
+	if d == nil || d.dialect == nil {
+		return defaultDialect
+	}
+	return d.dialect
 }
 
 func (d *DB) Close() error {

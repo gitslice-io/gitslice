@@ -3,7 +3,6 @@ package postgres
 import (
 	"sync"
 	"testing"
-	"time"
 
 	"gitslice.io/gitslice/internal/storage"
 )
@@ -61,23 +60,18 @@ func TestMigrateConcurrentRunsApplyOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The advisory lock is transaction-scoped: none is left held afterwards.
-	// Poll briefly because PostgreSQL backend teardown on pooled connections
-	// after tx.Commit() can lag by a few milliseconds under CPU load.
-	var held int
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if err := store.db.QueryRowContext(ctx, `
-			select count(*) from pg_locks where locktype = 'advisory' and objid = $1
-		`, migrationAdvisoryLockKey).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		if held == 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	// The row lock on schema_migration_locks is transaction-scoped: once
+	// Migrate finishes, another transaction can lock it immediately without waiting.
+	lockTx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if held != 0 {
-		t.Fatalf("%d advisory locks still held after Migrate", held)
+	defer lockTx.Rollback()
+	var name string
+	if err := lockTx.QueryRowContext(ctx, `select name from schema_migration_locks where name = $1 for update nowait`, migrationLockName).Scan(&name); err != nil {
+		t.Fatalf("expected schema_migration_locks row to be unlocked after Migrate: %v", err)
+	}
+	if err := lockTx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 }

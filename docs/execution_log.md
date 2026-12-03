@@ -10363,7 +10363,6 @@ env -u GITSLICE_TEST_DATABASE_URL go test ./...
 go build ./cmd/...
 cd web && npx vitest run src/server/goImport.test.ts
 ```
-
 ## 2026-12-03 — Same-origin edge-cached public README images (`/repo-images/`)
 
 Request:
@@ -10403,4 +10402,98 @@ go vet ./...
 env -u GITSLICE_TEST_DATABASE_URL go test ./...
 go build ./cmd/...
 cd web && TZ=UTC npm test -- --run && npm run build
+```
+
+
+## 2026-12-03 — Multi-database readiness refactor (Phases 1–3 & Followups 1–2)
+
+Request:
+
+- Refactor Gitslice storage wiring, tests, and PostgreSQL internals to prepare
+  for adapting to additional distributed SQL databases (such as TiDB, MySQL 8,
+  and Google Cloud Spanner).
+
+Decisions:
+
+- **Phase 1 (Backend abstraction & driver registry):**
+  - Added `storage.Backend`, `storage.BackendChangesetStore`,
+    `storage.ClusterBusProvider`, `storage.GCReport`/`GCOptions`/`ObjectReader`,
+    and a driver registry (`storage.RegisterDriver`, `storage.Open`,
+    `storage.HasDriver`) in `internal/storage/backend.go`.
+  - Wrapped `*postgres.DB` with `backendAdapter` in `internal/postgres/backend.go`
+    (registering `"postgres"` on import) and added compile-time interface checks
+    for all 14 stores plus `Backend` and `ClusterBusProvider` in
+    `internal/postgres/interfaces.go`.
+  - Decoupled `server/server.go` and `cmd/gitslice-admin/main.go` from
+    `*postgres.DB` (only blank-importing `internal/postgres` for driver
+    registration), added `GITSLICE_DATABASE_DRIVER`, accepted backend-neutral
+    `"db"` aliases for `GITSLICE_RATELIMIT_BACKEND` and `GITSLICE_CLUSTER_BUS`,
+    and made native `LISTEN`/`NOTIFY` cluster bus startup degrade cleanly to
+    storage polling in `"auto"` mode when a backend does not implement
+    `ClusterBusProvider`.
+- **Phase 2 (Backend-agnostic storage conformance suite):**
+  - Added `internal/storage/storagetest` (`RunContractSuite`) exercising disjoint
+    concurrent submits + publish, overlapping path-head CAS conflicts, outbox
+    draining and derived-index rebuilds, concurrent check-run attempt numbering
+    and lease claims, secret longest-prefix resolution and uniqueness, group and
+    slice effective role resolution, path intents, worker lease coordination, and
+    distributed rate limiting.
+  - Wired the conformance suite into both `internal/storage/memory` and
+    `internal/postgres`.
+- **Phase 3 (Removing PostgreSQL-only runtime mechanics):**
+  - Centralized all `*pgconn.PgError` checks into `internal/postgres/errors.go`
+    (`isUniqueViolation`, `isForeignKeyViolation`, `isRetryableTxError`) and
+    added jittered exponential retry handling for transient serialization and
+    deadlock aborts (`40001` / `40P01`) in `inTx` (`internal/postgres/sqlutil.go`).
+  - Eliminated all SQL `make_interval`, `::interval`, `interval '...'`, and
+    `extract(epoch ...)` expressions across `coordination.go`,
+    `ratelimit_store.go`, `changeset_publish.go`, `check_store.go`,
+    `check_claims.go`, `git_mirror_store.go`, `automation_store.go`,
+    `event_store.go`, and `auth_store.go`, computing UTC deadlines and durations
+    in Go.
+  - Removed all 3 `pg_advisory_xact_lock` usages: `migrations.go` now locks a
+    row in `schema_migration_locks`, `check_store.go` locks the parent `patchsets`
+    row (`FOR UPDATE`), and `outbox.go` locks a sentinel row in `worker_leases`.
+  - Replaced all 4 `DISTINCT ON` queries, all 10 `LATERAL` joins (including
+    `rebuildCommitChangedPathsTx` / `rebuildEntityHistoryTx` recursive JSONB
+    walks), and `jsonb_build_object` updates with standard window functions
+    (`ROW_NUMBER() OVER`), shared CTEs, and Go-side JSON/graph processing.
+- **Followup 1 (Final engine-neutral SQL cleanups):**
+  - Added migration `0079_portable_columns.sql` promoting `outbox.target_ref`
+    and `commits.first_parent_id` to real columns, removing all `payload->>'target_ref'`,
+    `parent_ids->>0`, and `jsonb_array_*` queries.
+  - Replaced all 8 `WITH RECURSIVE` queries (in `commit_history.go`,
+    `auth_store.go`, and `auth_api_keys.go`) with Go-side graph walks (preserving
+    single-snapshot `RepeatableRead` reads in `ListCommitChain`) and replaced
+    both `DELETE ... USING` statements (`auth_groups.go`, `org_store.go`) with
+    portable subqueries.
+- **Followup 2 (`internal/sqldb` dialect layer):**
+  - Created `internal/sqldb` (`dialect.go`, `dialects.go`, `rebind.go`, `tx.go`)
+    providing `Dialect`, concrete `PostgresDialect`, `MySQLDialect` (covering
+    both MySQL 8.0 and TiDB), and `SpannerPGDialect`, lexer-aware `$N`→`?`
+    placeholder rebinding (`RebindQuestion`), chunked `VALUES` / `IN (...)`
+    builders, `UpsertDoNothingSQL` / `UpsertDoUpdateSQL`, `Runner`, and
+    dialect-driven `InTx`/`RetryTx`.
+  - Wired `internal/postgres` (`db.go`, `errors.go`, `sqlutil.go`) onto
+    `internal/sqldb`, added `OpenWithDialect`, routed all 5 `FOR NO KEY UPDATE`
+    locks through `Dialect.RowLock`, replaced all 18 bulk `UNNEST` write queries
+    across `blob_store.go`, `packed_objects.go`, `slice_store.go`,
+    `changeset_publish_tx.go`, `git_import_publish.go`, `path_heads.go`,
+    `entity_rows.go`, and `outbox.go` with chunked dialect upserts, and gated
+    `commitEntityRefWhere` on `Dialect.SupportsArrayParams()`.
+
+Learnings:
+
+- Replacing `now() + interval '1 minute'` with a bound `time.Time` inside
+  `CASE WHEN status = 'running' THEN $2 ELSE NULL END` in `check_claims.go`
+  triggered PostgreSQL SQLSTATE `42804` (`expression is of type text`); using
+  standard `CAST($2 AS timestamp with time zone)` resolved the type inference.
+
+Verification:
+
+```bash
+go vet ./...
+go build ./cmd/...
+env -u GITSLICE_TEST_DATABASE_URL go test ./...
+GITSLICE_TEST_DATABASE_URL="postgres://nic@localhost/gitslice_dev?sslmode=disable" go test -count=1 ./internal/postgres/... ./tests/rpc ./tests/cli
 ```

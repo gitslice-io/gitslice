@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/proto/core/v1"
 )
@@ -42,23 +43,22 @@ func (s *BlobStore) UpsertMany(ctx context.Context, blobs []storage.BlobUpsert) 
 		return nil
 	}
 	sort.Strings(ids)
-	hashes := make([]string, len(ids))
-	sizes := make([]int64, len(ids))
-	locations := make([]string, len(ids))
-	for i, id := range ids {
-		hashes[i], sizes[i], locations[i] = byID[id].ContentHash, byID[id].Size, byID[id].StorageLocation
-	}
-	_, err := s.db.ExecContext(ctx, `
-		insert into blobs(id, content_hash, size, storage_location, state)
-		select id, content_hash, size, storage_location, 'available'
-		from unnest($1::text[], $2::text[], $3::bigint[], $4::text[]) as b(id, content_hash, size, storage_location)
-		on conflict (id) do update
-		set content_hash = excluded.content_hash,
-		    size = excluded.size,
-		    storage_location = excluded.storage_location,
-		    state = excluded.state
-	`, ids, hashes, sizes, locations)
-	return err
+	return sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		q := defaultDialect.UpsertDoUpdateSQL(
+			"blobs",
+			[]string{"id", "content_hash", "size", "storage_location", "state"},
+			[]string{"id"},
+			[]string{"content_hash", "size", "storage_location", "state"},
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*5)
+		for _, id := range chunk {
+			b := byID[id]
+			args = append(args, id, b.ContentHash, b.Size, b.StorageLocation, "available")
+		}
+		_, err := s.db.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func (s *BlobStore) GetByIDs(ctx context.Context, blobIDs []string) (map[string]*corev1.BlobRecord, error) {
@@ -129,16 +129,24 @@ func (s *BlobStore) GetByContentHash(ctx context.Context, hashes []string) ([]*c
 // AssociateSlices records that the content hashes are referenced by the
 // slice. It is idempotent, and empty input is a no-op.
 func (s *BlobStore) AssociateSlices(ctx context.Context, sliceID string, contentHashes []string) error {
-	if len(contentHashes) == 0 {
+	unique := uniqueSortedStrings(contentHashes)
+	if len(unique) == 0 {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `
-		insert into blob_slices(content_hash, slice_id)
-		select distinct content_hash, $1
-		from unnest($2::text[]) as content_hash
-		on conflict (content_hash, slice_id) do nothing
-	`, sliceID, contentHashes)
-	return err
+	return sqldb.ChunkSlice(unique, 2000, func(chunk []string) error {
+		q := defaultDialect.UpsertDoNothingSQL(
+			"blob_slices",
+			[]string{"content_hash", "slice_id"},
+			[]string{"content_hash", "slice_id"},
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*2)
+		for _, h := range chunk {
+			args = append(args, h, sliceID)
+		}
+		_, err := s.db.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 // SliceAssociations reports which content hashes are associated with the
@@ -220,16 +228,17 @@ func (s *BlobStore) SetGitBlobIDs(ctx context.Context, ids map[string]string) er
 		hashes = append(hashes, contentHash)
 	}
 	sort.Strings(hashes)
-	gitIDs := make([]string, len(hashes))
-	for i, contentHash := range hashes {
-		gitIDs[i] = ids[contentHash]
-	}
-	_, err := s.db.ExecContext(ctx, `
-		update blobs set git_blob_id = v.git_blob_id
-		from unnest($1::text[], $2::text[]) as v(content_hash, git_blob_id)
-		where blobs.content_hash = v.content_hash
-	`, hashes, gitIDs)
-	return err
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		for _, contentHash := range hashes {
+			if _, err := tx.ExecContext(ctx, `
+				update blobs set git_blob_id = $2
+				where content_hash = $1
+			`, contentHash, ids[contentHash]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *BlobStore) GitBlobIDs(ctx context.Context, contentHashes []string) (map[string]string, error) {

@@ -51,24 +51,7 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 	// Delegated keys (with a parent_key_id) must have an unbroken, active,
 	// non-revoked ancestor chain all the way to a root key.
 	if parentKeyID.Valid {
-		var rootActive bool
-		err := s.db.QueryRowContext(ctx, `
-			with recursive chain as (
-				select p.id, p.parent_key_id, array[$1::text, p.id] as visited
-				from api_keys p
-				where p.id = $2
-				  and p.revoked_at is null
-				  and (p.expires_at is null or p.expires_at > now())
-				union all
-				select p.id, p.parent_key_id, c.visited || p.id
-				from api_keys p
-				join chain c on p.id = c.parent_key_id
-				where p.revoked_at is null
-				  and (p.expires_at is null or p.expires_at > now())
-				  and not (p.id = any(c.visited))
-			)
-			select exists (select 1 from chain where parent_key_id is null)
-		`, principal.KeyID, parentKeyID.String).Scan(&rootActive)
+		rootActive, err := verifyActiveAPIKeyChain(ctx, s.db, principal.KeyID, parentKeyID.String)
 		if err != nil {
 			return nil, err
 		}
@@ -85,13 +68,15 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 		}
 	}
 	if !lastUsedAt.Valid || time.Since(lastUsedAt.Time) >= apiKeyLastUsedGranularity {
+		now := time.Now().UTC()
+		staleBefore := now.Add(-apiKeyLastUsedGranularity)
 		// Best effort: a failed usage stamp must not fail authentication.
 		_, _ = s.db.ExecContext(ctx, `
 			update api_keys
-			set last_used_at = now()
+			set last_used_at = $2
 			where id = $1
-			  and (last_used_at is null or last_used_at < now() - $2::interval)
-		`, principal.KeyID, fmt.Sprintf("%d seconds", int(apiKeyLastUsedGranularity/time.Second)))
+			  and (last_used_at is null or last_used_at < $3)
+		`, principal.KeyID, now, staleBefore)
 	}
 	return &principal, nil
 }

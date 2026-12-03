@@ -77,9 +77,9 @@ func TestOutboxRetryCeilingDeadLettersBrokenRowAndGuardsMaterializedHead(t *test
 
 	// Insert a permanently malformed outbox row for DefaultTargetRef.
 	if _, err := store.db.ExecContext(ctx, `
-		insert into outbox(kind, payload, created_at)
-		values ($1, $2::jsonb, now())
-	`, outboxKindCommitPublished, `{"target_ref":"refs/global/main"}`); err != nil {
+		insert into outbox(kind, target_ref, payload, created_at)
+		values ($1, $2, $3::jsonb, now())
+	`, outboxKindCommitPublished, DefaultTargetRef, `{"target_ref":"refs/global/main"}`); err != nil {
 		t.Fatalf("insert broken outbox row: %v", err)
 	}
 

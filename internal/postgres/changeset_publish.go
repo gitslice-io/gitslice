@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/storage"
@@ -28,11 +26,7 @@ const (
 )
 
 func isRetryableSerializationError(err error) bool {
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return false
-	}
-	return pgErr.Code == "40001" || pgErr.Code == "40P01"
+	return isRetryableTxError(err)
 }
 
 type commitPublishedPayload struct {
@@ -48,6 +42,7 @@ type commitPublishedPayload struct {
 
 type publishCommitInsert struct {
 	ID              string
+	FirstParentID   string
 	ParentIDsJSON   []byte
 	RootTreeID      string
 	AuthorSubjectID string
@@ -178,12 +173,14 @@ func (s *ChangesetStore) releasePendingPublishClaims(ctx context.Context, claim 
 }
 
 func (s *ChangesetStore) reapStalePendingPublishClaims(ctx context.Context) error {
+	now := time.Now().UTC()
+	staleBefore := now.Add(-pendingPublishClaimTimeout)
 	_, err := s.pubDB().ExecContext(ctx, `
 		update pending_publish
-		set status = 'pending', claim_token = null, updated_at = now()
+		set status = 'pending', claim_token = null, updated_at = $1
 		where status = 'publishing'
-		  and updated_at < now() - ($1::bigint * interval '1 second')
-	`, int64(pendingPublishClaimTimeout/time.Second))
+		  and updated_at < $2
+	`, now, staleBefore)
 	return err
 }
 
@@ -524,6 +521,7 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 		}
 		build.CommitInserts = append(build.CommitInserts, publishCommitInsert{
 			ID:              commitID,
+			FirstParentID:   build.CurrentCommitID,
 			ParentIDsJSON:   parentJSON,
 			RootTreeID:      rootTreeID,
 			AuthorSubjectID: cs.Author,
@@ -669,8 +667,7 @@ func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim 
 		select commit_id
 		from refs
 		where name = $1
-		for no key update
-	`, claim.TargetRef).Scan(&lockedCommitID)
+		`+rowLockNoKeyUpdate(), claim.TargetRef).Scan(&lockedCommitID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
 	}

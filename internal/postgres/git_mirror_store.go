@@ -119,22 +119,24 @@ func (s *GitMirrorStore) ClaimDueGitMirrors(ctx context.Context, limit int, leas
 	if limit <= 0 {
 		limit = 10
 	}
+	now := time.Now().UTC()
+	leaseUntil := now.Add(lease)
 	rows, err := s.db.QueryContext(ctx, `
 		with due as (
 			select m.slice_id
 			from slice_git_mirrors m
 			join slices s on s.id = m.slice_id
-			where m.pending_seq > m.pushed_seq and m.next_attempt_at <= now()
-				and (m.lease_until is null or m.lease_until < now())
+			where m.pending_seq > m.pushed_seq and m.next_attempt_at <= $3
+				and (m.lease_until is null or m.lease_until < $3)
 				and s.deleted_at is null and s.archived_at is null
 			order by m.next_attempt_at
 			limit $1
 			for update of m skip locked
 		)
-		update slice_git_mirrors m set lease_until = now() + make_interval(secs => $2)
+		update slice_git_mirrors m set lease_until = $2
 		from due where m.slice_id = due.slice_id
 		returning m.slice_id
-	`, limit, lease.Seconds())
+	`, limit, leaseUntil, now)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +249,8 @@ func (s *GitMirrorStore) ClaimDueChangesetMirrors(ctx context.Context, limit int
 	if limit <= 0 {
 		limit = 10
 	}
+	now := time.Now().UTC()
+	leaseUntil := now.Add(lease)
 	rows, err := s.db.QueryContext(ctx, `
 		with due as (
 			select t.slice_id, t.changeset_id, a.slug as account_slug, s.slug as slice_slug
@@ -254,22 +258,22 @@ func (s *GitMirrorStore) ClaimDueChangesetMirrors(ctx context.Context, limit int
 			join slice_git_mirrors m on m.slice_id = t.slice_id
 			join slices s on s.id = m.slice_id
 			join accounts a on a.id = s.account_id
-			where t.pending_seq > t.pushed_seq and t.next_attempt_at <= now()
-				and (t.lease_until is null or t.lease_until < now())
+			where t.pending_seq > t.pushed_seq and t.next_attempt_at <= $3
+				and (t.lease_until is null or t.lease_until < $3)
 				and s.deleted_at is null and s.archived_at is null
 			order by t.next_attempt_at, t.slice_id, t.changeset_id
 			limit $1
 			for update of t skip locked
 		)
 		update git_mirror_changeset_refs t
-		set lease_until = now() + make_interval(secs => $2), updated_at = now()
+		set lease_until = $2, updated_at = $3
 		from due
 		where t.slice_id = due.slice_id and t.changeset_id = due.changeset_id
 		returning t.slice_id, due.account_slug, due.slice_slug, t.changeset_id, t.patchset_id, t.action, t.ref,
 			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
 			t.last_git_sha, t.last_patchset_id, t.last_error,
 			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
-	`, limit, lease.Seconds())
+	`, limit, leaseUntil, now)
 	if err != nil {
 		return nil, err
 	}

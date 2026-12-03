@@ -1,6 +1,13 @@
 package postgres
 
-import "gitslice.io/gitslice/internal/storage"
+import (
+	"errors"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"gitslice.io/gitslice/internal/sqldb"
+	"gitslice.io/gitslice/internal/storage"
+)
 
 var (
 	ErrConflict        = storage.ErrConflict
@@ -9,3 +16,34 @@ var (
 	ErrUnauthenticated = storage.ErrUnauthenticated
 	ErrUnauthorized    = storage.ErrUnauthorized
 )
+
+var defaultDialect = sqldb.NewPostgresDialect(classifyPgError)
+
+func classifyPgError(err error) sqldb.ErrorKind {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return sqldb.ErrKindNone
+	}
+	switch pgErr.Code {
+	case "23505":
+		return sqldb.ErrKindUniqueViolation
+	case "23503":
+		return sqldb.ErrKindForeignKeyViolation
+	case "40001", "40P01":
+		return sqldb.ErrKindRetryable
+	default:
+		return sqldb.ErrKindNone
+	}
+}
+
+func isUniqueViolation(err error) bool {
+	return defaultDialect.ClassifyError(err) == sqldb.ErrKindUniqueViolation
+}
+
+func isForeignKeyViolation(err error) bool {
+	return defaultDialect.ClassifyError(err) == sqldb.ErrKindForeignKeyViolation
+}
+
+func isRetryableTxError(err error) bool {
+	return defaultDialect.ClassifyError(err) == sqldb.ErrKindRetryable
+}

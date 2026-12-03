@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/postgres"
+	"gitslice.io/gitslice/internal/storage"
 )
 
 func TestAdminCommandsValidateFlagsAndConfig(t *testing.T) {
@@ -20,7 +20,7 @@ func TestAdminCommandsValidateFlagsAndConfig(t *testing.T) {
 	}
 
 	var reportOut bytes.Buffer
-	printAdminGCReport(&reportOut, postgres.GCReport{
+	printAdminGCReport(&reportOut, storage.GCReport{
 		BlobCount:          4,
 		ReachableBlobCount: 3,
 		OrphanBlobCount:    1,

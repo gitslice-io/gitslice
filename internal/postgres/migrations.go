@@ -8,20 +8,15 @@ import (
 	"strings"
 )
 
-const migrationAdvisoryLockKey int32 = 724942
+const migrationLockName = "default"
 
 func (d *DB) Migrate(ctx context.Context) error {
-	// Each migration runs in its own transaction, and takes a transaction-level
-	// advisory lock first, so two migrate runs never apply the same file twice.
-	// A transaction-level lock (not a session lock) is released by its commit or
-	// rollback, which also holds through a transaction-mode connection pooler
-	// such as Neon's, where a session lock can stay behind on a pooled backend.
-	if _, err := d.db.ExecContext(ctx, `
-		create table if not exists schema_migrations(
-			filename text primary key,
-			applied_at timestamptz not null default now()
-		)
-	`); err != nil {
+	// Each migration runs in its own transaction, serialized by a row lock on
+	// schema_migration_locks so two migrate runs never apply the same file twice.
+	// Using a standard row lock (rather than a PostgreSQL advisory lock) stays
+	// portable across distributed SQL engines and releases automatically on
+	// commit/rollback behind transaction-mode poolers.
+	if err := d.ensureMigrationTables(ctx); err != nil {
 		return err
 	}
 	for _, m := range loadMigrations() {
@@ -38,13 +33,37 @@ func (d *DB) Migrate(ctx context.Context) error {
 	return d.seedBootstrap(ctx)
 }
 
+func (d *DB) ensureMigrationTables(ctx context.Context) error {
+	ddls := []string{
+		`create table if not exists schema_migrations(
+			filename text primary key,
+			applied_at timestamptz not null default now()
+		)`,
+		`create table if not exists schema_migration_locks(
+			name text primary key
+		)`,
+	}
+	for _, stmt := range ddls {
+		if _, err := d.db.ExecContext(ctx, stmt); err != nil && !isUniqueViolation(err) {
+			return err
+		}
+	}
+	_, err := d.db.ExecContext(ctx, `
+		insert into schema_migration_locks(name)
+		values ($1)
+		on conflict (name) do nothing
+	`, migrationLockName)
+	return err
+}
+
 func (d *DB) applyMigration(ctx context.Context, m sqlMigration) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `select pg_advisory_xact_lock(hashtext(current_schema()), $1)`, migrationAdvisoryLockKey); err != nil {
+	var lockedName string
+	if err := tx.QueryRowContext(ctx, `select name from schema_migration_locks where name = $1 for update`, migrationLockName).Scan(&lockedName); err != nil {
 		return err
 	}
 	var applied bool

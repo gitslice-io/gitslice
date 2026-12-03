@@ -40,14 +40,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 	}
 
 	runID, err := inTx(ctx, s.db, func(tx *sql.Tx) (string, error) {
-		var advisoryLock int
-		if err := tx.QueryRowContext(ctx, `
-			select 1
-			from (select pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))) locked
-		`, patchsetID, checkName).Scan(&advisoryLock); err != nil {
-			return "", err
-		}
-		if err := requirePatchsetForChangeset(ctx, tx, changesetID, patchsetID); err != nil {
+		if err := lockPatchsetForChangesetTx(ctx, tx, changesetID, patchsetID); err != nil {
 			return "", err
 		}
 		attempts, err := querySlice(ctx, tx, func(rows *sql.Rows) (int32, error) {
@@ -187,24 +180,64 @@ func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, chan
 		if currentPatchsetID == "" {
 			summary = "changeset abandoned"
 		}
-		return querySlice(ctx, tx, func(rows *sql.Rows) (*corev1.CheckRun, error) {
-			return scanCheckRun(rows)
+		now := time.Now().UTC()
+		type openRun struct {
+			id        string
+			startedAt sql.NullTime
+		}
+		openRuns, err := querySlice(ctx, tx, func(rows *sql.Rows) (openRun, error) {
+			var r openRun
+			err := rows.Scan(&r.id, &r.startedAt)
+			return r, err
 		}, `
-			update check_runs
-			set status = 'canceled',
-			    exit_code = -1,
-			    summary = $3,
-			    claimed_by = null,
-			    lease_expires_at = null,
-			    started_at = coalesce(started_at, now()),
-			    finished_at = now(),
-			    duration_ms = greatest(0, floor(extract(epoch from (now() - coalesce(started_at, now()))) * 1000)::bigint),
-			    updated_at = now()
+			select id, started_at
+			from check_runs
 			where changeset_id = $1
 			  and ($2 = '' or patchset_id <> $2)
 			  and superseded_by_run_id is null
 			  and status in ('queued', 'running')
-			returning `+checkRunSelectColumns, changesetID, currentPatchsetID, summary)
+			for update
+		`, changesetID, currentPatchsetID)
+		if err != nil {
+			return nil, err
+		}
+		if len(openRuns) == 0 {
+			return nil, nil
+		}
+		canceledIDs := make([]string, 0, len(openRuns))
+		for _, r := range openRuns {
+			startedAt := now
+			if r.startedAt.Valid {
+				startedAt = r.startedAt.Time
+			}
+			durationMs := now.Sub(startedAt).Milliseconds()
+			if durationMs < 0 {
+				durationMs = 0
+			}
+			if _, err := tx.ExecContext(ctx, `
+				update check_runs
+				set status = 'canceled',
+				    exit_code = -1,
+				    summary = $2,
+				    claimed_by = null,
+				    lease_expires_at = null,
+				    started_at = $3,
+				    finished_at = $4,
+				    duration_ms = $5,
+				    updated_at = $4
+				where id = $1
+			`, r.id, summary, startedAt, now, durationMs); err != nil {
+				return nil, err
+			}
+			canceledIDs = append(canceledIDs, r.id)
+		}
+		return querySlice(ctx, tx, func(rows *sql.Rows) (*corev1.CheckRun, error) {
+			return scanCheckRun(rows)
+		}, `
+			select `+checkRunSelectColumns+`
+			from check_runs
+			where id = any($1)
+		`, canceledIDs)
 	})
 }
 
@@ -219,39 +252,82 @@ func (s *CheckStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 	}
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		var run struct {
-			ChangesetID string
-			PatchsetID  string
-			CheckName   string
+			ChangesetID     string
+			PatchsetID      string
+			CheckName       string
+			Status          string
+			SupersededByRun sql.NullString
+			StartedAt       sql.NullTime
+			FinishedAt      sql.NullTime
+			DurationMs      sql.NullInt64
+			ExitCode        sql.NullInt32
+			Summary         string
 		}
 		err := tx.QueryRowContext(ctx, `
-			update check_runs
-			set status = $2,
-			    exit_code = case when $3 then $4 else exit_code end,
-			    summary = case when $3 then $5 else summary end,
-			    started_at = case when $2 = 'running' or $3 then coalesce(started_at, now()) else started_at end,
-			    finished_at = case when $3 then now() else finished_at end,
-			    duration_ms = case
-			        when $3 then greatest(0, floor(extract(epoch from (now() - coalesce(started_at, now()))) * 1000)::bigint)
-			        else duration_ms
-			    end,
-			    updated_at = now()
+			select changeset_id, patchset_id, check_name, status, superseded_by_run_id,
+			       started_at, finished_at, duration_ms, exit_code, summary
+			from check_runs
 			where id = $1
-			  and status not in ('passed', 'failed', 'errored', 'skipped', 'canceled')
-			  and not (status = 'running' and $2 = 'queued')
-			  and (superseded_by_run_id is null or $2 = 'canceled')
-			returning changeset_id, patchset_id, check_name
-		`, runID, status, model.IsTerminalCheckRunStatus(status), exitCode, strings.TrimSpace(summary)).Scan(&run.ChangesetID, &run.PatchsetID, &run.CheckName)
+			for update
+		`, runID).Scan(
+			&run.ChangesetID,
+			&run.PatchsetID,
+			&run.CheckName,
+			&run.Status,
+			&run.SupersededByRun,
+			&run.StartedAt,
+			&run.FinishedAt,
+			&run.DurationMs,
+			&run.ExitCode,
+			&run.Summary,
+		)
 		if errors.Is(err, sql.ErrNoRows) {
-			var exists bool
-			if existsErr := tx.QueryRowContext(ctx, `select exists(select 1 from check_runs where id = $1)`, runID).Scan(&exists); existsErr != nil {
-				return existsErr
-			}
-			if exists {
-				return storage.ErrConflict
-			}
 			return storage.ErrNotFound
 		}
 		if err != nil {
+			return err
+		}
+		if model.IsTerminalCheckRunStatus(run.Status) ||
+			(run.Status == "running" && status == "queued") ||
+			(run.SupersededByRun.Valid && status != "canceled") {
+			return storage.ErrConflict
+		}
+
+		now := time.Now().UTC()
+		terminal := model.IsTerminalCheckRunStatus(status)
+		nextExitCode := run.ExitCode
+		nextSummary := run.Summary
+		nextStartedAt := run.StartedAt
+		nextFinishedAt := run.FinishedAt
+		nextDurationMs := run.DurationMs
+
+		if status == "running" || terminal {
+			if !nextStartedAt.Valid {
+				nextStartedAt = sql.NullTime{Time: now, Valid: true}
+			}
+		}
+		if terminal {
+			nextExitCode = sql.NullInt32{Int32: exitCode, Valid: true}
+			nextSummary = strings.TrimSpace(summary)
+			nextFinishedAt = sql.NullTime{Time: now, Valid: true}
+			dur := now.Sub(nextStartedAt.Time).Milliseconds()
+			if dur < 0 {
+				dur = 0
+			}
+			nextDurationMs = sql.NullInt64{Int64: dur, Valid: true}
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			update check_runs
+			set status = $2,
+			    exit_code = $3,
+			    summary = $4,
+			    started_at = $5,
+			    finished_at = $6,
+			    duration_ms = $7,
+			    updated_at = $8
+			where id = $1
+		`, runID, status, nextExitCode, nextSummary, nextStartedAt, nextFinishedAt, nextDurationMs, now); err != nil {
 			return err
 		}
 		if resultStatus, ok := model.TerminalCheckResultStatus(status); ok {
@@ -342,6 +418,23 @@ func requirePatchsetForChangeset(ctx context.Context, q dbtx, changesetID, patch
 		return storage.ErrNotFound
 	}
 	return nil
+}
+
+// lockPatchsetForChangesetTx serializes concurrent check-run creation for the
+// same patchset using a standard row lock on patchsets instead of a
+// PostgreSQL advisory lock.
+func lockPatchsetForChangesetTx(ctx context.Context, tx *sql.Tx, changesetID, patchsetID string) error {
+	var id string
+	err := tx.QueryRowContext(ctx, `
+		select id
+		from patchsets
+		where id = $1 and changeset_id = $2
+		for update
+	`, patchsetID, changesetID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return storage.ErrNotFound
+	}
+	return err
 }
 
 func checkRunReporterSubject(ctx context.Context, q dbtx, runID string) (string, error) {

@@ -239,13 +239,23 @@ func (s *SliceStore) SecretValuesAt(ctx context.Context, folder string) (map[str
 		ids = append(ids, m.id)
 		return m, nil
 	}, `
-		select distinct on (secret_paths.name)
-		       secrets.id, accounts.slug, secret_paths.name, secrets.value
-		from secret_paths
-		join secrets on secrets.id = secret_paths.secret_id
-		join accounts on accounts.id = secrets.account_id
-		where secret_paths.path = any($1)
-		order by secret_paths.name, length(secret_paths.path) desc
+		select id, account_slug, name, value
+		from (
+			select secrets.id,
+			       accounts.slug as account_slug,
+			       secret_paths.name,
+			       secrets.value,
+			       row_number() over (
+				       partition by secret_paths.name
+				       order by length(secret_paths.path) desc, secrets.id
+			       ) as rn
+			from secret_paths
+			join secrets on secrets.id = secret_paths.secret_id
+			join accounts on accounts.id = secrets.account_id
+			where secret_paths.path = any($1)
+		) ranked
+		where rn = 1
+		order by name
 	`, storage.SecretFolderAncestors(cleaned))
 	if err != nil {
 		return nil, err

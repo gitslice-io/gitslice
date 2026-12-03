@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/internal/sqldb"
 )
 
 func (s *ChangesetStore) ensurePathEntityTx(ctx context.Context, tx *sql.Tx, targetRef, baseCommitID, p string) (*pathEntity, error) {
@@ -71,39 +72,34 @@ func insertFSEntitiesTx(ctx context.Context, tx *sql.Tx, created []stagedEntityC
 	if len(created) == 0 {
 		return nil
 	}
-	accountIDs := make([]string, 0, len(created))
-	entityIDs := make([]string, 0, len(created))
-	kinds := make([]string, 0, len(created))
-	createdCommitIDs := make([]string, 0, len(created))
-	for _, item := range created {
-		accountIDs = append(accountIDs, item.entity.AccountID)
-		entityIDs = append(entityIDs, item.entity.EntityID)
-		kinds = append(kinds, item.entity.Kind)
-		createdCommitIDs = append(createdCommitIDs, item.createdCommitID)
+	type entityKey struct {
+		accountID string
+		entityID  string
 	}
-	_, err := tx.ExecContext(ctx, `
-		with input as (
-			select *
-			from unnest(
-				$1::text[], $2::text[], $3::text[], $4::text[]
-			) with ordinality as input(account_id, entity_id, kind, created_commit_id, ord)
-		),
-		deduped as (
-			select distinct on (account_id, entity_id)
-			       account_id, entity_id, kind, created_commit_id, ord
-			from input
-			order by account_id, entity_id, ord
+	seen := make(map[entityKey]struct{}, len(created))
+	deduped := make([]stagedEntityCreation, 0, len(created))
+	for _, item := range created {
+		k := entityKey{accountID: item.entity.AccountID, entityID: item.entity.EntityID}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		deduped = append(deduped, item)
+	}
+	return sqldb.ChunkSlice(deduped, 1000, func(chunk []stagedEntityCreation) error {
+		q := defaultDialect.UpsertDoNothingSQL(
+			"fs_entities",
+			[]string{"account_id", "entity_id", "kind", "created_commit_id"},
+			nil,
+			len(chunk),
 		)
-		insert into fs_entities(account_id, entity_id, kind, created_commit_id)
-		select deduped.account_id,
-		       deduped.entity_id,
-		       deduped.kind,
-		       case when deduped.created_commit_id <> '' then deduped.created_commit_id end
-		from deduped
-		order by deduped.ord
-		on conflict do nothing
-	`, accountIDs, entityIDs, kinds, createdCommitIDs)
-	return err
+		args := make([]any, 0, len(chunk)*4)
+		for _, item := range chunk {
+			args = append(args, item.entity.AccountID, item.entity.EntityID, item.entity.Kind, nullString(item.createdCommitID))
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func accountIDForPathTx(ctx context.Context, tx *sql.Tx, p string) (string, error) {
@@ -247,42 +243,26 @@ func upsertCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, targetRef stri
 	if len(entities) == 0 {
 		return nil
 	}
-	paths := make([]string, 0, len(entities))
-	accountIDs := make([]string, 0, len(entities))
-	entityIDs := make([]string, 0, len(entities))
-	kinds := make([]string, 0, len(entities))
-	contentHashes := make([]string, 0, len(entities))
-	modes := make([]int64, 0, len(entities))
-	for _, entity := range entities {
-		paths = append(paths, entity.Path)
-		accountIDs = append(accountIDs, entity.AccountID)
-		entityIDs = append(entityIDs, entity.EntityID)
-		kinds = append(kinds, entity.Kind)
-		contentHashes = append(contentHashes, entity.ContentHash)
-		modes = append(modes, int64(entity.Mode))
-	}
-	_, err := tx.ExecContext(ctx, `
-		insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
-		select $1::text,
-		       input.path,
-		       input.account_id,
-		       input.entity_id,
-		       input.kind,
-		       case when input.content_hash <> '' then input.content_hash end,
-		       case when input.mode > 0 then input.mode::integer end,
-		       now()
-		from unnest(
-			$2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[]
-		) as input(path, account_id, entity_id, kind, content_hash, mode)
-		on conflict (target_ref, path) do update
-		set account_id = excluded.account_id,
-		    entity_id = excluded.entity_id,
-		    kind = excluded.kind,
-		    content_hash = excluded.content_hash,
-		    mode = excluded.mode,
-		    updated_at = now()
-	`, targetRef, paths, accountIDs, entityIDs, kinds, contentHashes, modes)
-	return err
+	now := time.Now().UTC()
+	return sqldb.ChunkSlice(entities, 500, func(chunk []pathEntity) error {
+		q := defaultDialect.UpsertDoUpdateSQL(
+			"current_path_entities",
+			[]string{"target_ref", "path", "account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
+			[]string{"target_ref", "path"},
+			[]string{"account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*8)
+		for _, entity := range chunk {
+			var mode any
+			if entity.Mode > 0 {
+				mode = int32(entity.Mode)
+			}
+			args = append(args, targetRef, entity.Path, entity.AccountID, entity.EntityID, entity.Kind, nullString(entity.ContentHash), mode, now)
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func deleteCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, targetRef, p string, recursive bool) error {
@@ -374,27 +354,16 @@ func markEntityDeletedTx(ctx context.Context, tx *sql.Tx, entity pathEntity, com
 }
 
 func markEntitiesDeletedTx(ctx context.Context, tx *sql.Tx, deleted []stagedEntityDeletion) error {
-	if len(deleted) == 0 {
-		return nil
-	}
-	accountIDs := make([]string, 0, len(deleted))
-	entityIDs := make([]string, 0, len(deleted))
-	commitIDs := make([]string, 0, len(deleted))
 	for _, item := range deleted {
-		accountIDs = append(accountIDs, item.entity.AccountID)
-		entityIDs = append(entityIDs, item.entity.EntityID)
-		commitIDs = append(commitIDs, item.commitID)
+		if _, err := tx.ExecContext(ctx, `
+			update fs_entities
+			set deleted_commit_id = $3
+			where account_id = $1 and entity_id = $2
+		`, item.entity.AccountID, item.entity.EntityID, item.commitID); err != nil {
+			return err
+		}
 	}
-	_, err := tx.ExecContext(ctx, `
-		update fs_entities entity
-		set deleted_commit_id = input.commit_id
-		from unnest(
-			$1::text[], $2::text[], $3::text[]
-		) as input(account_id, entity_id, commit_id)
-		where entity.account_id = input.account_id
-		  and entity.entity_id = input.entity_id
-	`, accountIDs, entityIDs, commitIDs)
-	return err
+	return nil
 }
 
 func insertEntityChangeTx(ctx context.Context, tx *sql.Tx, targetRef, commitID string, change entityChange, committedAt time.Time) error {
@@ -433,73 +402,70 @@ func insertEntityChangesTx(ctx context.Context, tx *sql.Tx, targetRef, commitID 
 	if len(changes) == 0 {
 		return nil
 	}
-	accountIDs := make([]string, 0, len(changes))
-	entityIDs := make([]string, 0, len(changes))
-	kinds := make([]string, 0, len(changes))
-	paths := make([]string, 0, len(changes))
-	oldPaths := make([]string, 0, len(changes))
-	changeKinds := make([]string, 0, len(changes))
-	sources := make([]string, 0, len(changes))
-	confidences := make([]int64, 0, len(changes))
-	contentHashes := make([]string, 0, len(changes))
-	modes := make([]int64, 0, len(changes))
-	for _, change := range changes {
-		source := change.Source
-		if source == "" {
-			source = "explicit"
-		}
-		confidence := change.Confidence
-		if confidence == 0 {
-			confidence = 100
-		}
-		accountIDs = append(accountIDs, change.Entity.AccountID)
-		entityIDs = append(entityIDs, change.Entity.EntityID)
-		kinds = append(kinds, change.Entity.Kind)
-		paths = append(paths, change.Path)
-		oldPaths = append(oldPaths, change.OldPath)
-		changeKinds = append(changeKinds, change.ChangeKind)
-		sources = append(sources, source)
-		confidences = append(confidences, int64(confidence))
-		contentHashes = append(contentHashes, change.ContentHash)
-		modes = append(modes, int64(change.Mode))
+	type changeKey struct {
+		accountID  string
+		entityID   string
+		path       string
+		changeKind string
 	}
-	_, err := tx.ExecContext(ctx, `
-		with input as (
-			select *
-			from unnest(
-				$4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
-				$9::text[], $10::text[], $11::bigint[], $12::text[], $13::bigint[]
-			) with ordinality as input(account_id, entity_id, kind, path, old_path, change_kind, source, confidence, content_hash, mode, ord)
-		),
-		deduped as (
-			select distinct on (account_id, entity_id, path, change_kind)
-			       account_id, entity_id, kind, path, old_path, change_kind,
-			       source, confidence, content_hash, mode, ord
-			from input
-			order by account_id, entity_id, path, change_kind, ord
+	seen := make(map[changeKey]struct{}, len(changes))
+	deduped := make([]entityChange, 0, len(changes))
+	for _, change := range changes {
+		k := changeKey{
+			accountID:  change.Entity.AccountID,
+			entityID:   change.Entity.EntityID,
+			path:       change.Path,
+			changeKind: change.ChangeKind,
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		deduped = append(deduped, change)
+	}
+	return sqldb.ChunkSlice(deduped, 500, func(chunk []entityChange) error {
+		q := defaultDialect.UpsertDoNothingSQL(
+			"commit_entity_changes",
+			[]string{
+				"target_ref", "commit_id", "account_id", "entity_id", "kind", "path", "old_path",
+				"change_kind", "source", "confidence", "content_hash", "mode", "committed_at",
+			},
+			nil,
+			len(chunk),
 		)
-		insert into commit_entity_changes(
-			target_ref, commit_id, account_id, entity_id, kind, path, old_path,
-			change_kind, source, confidence, content_hash, mode, committed_at
-		)
-		select $1::text,
-		       $2::text,
-		       deduped.account_id,
-		       deduped.entity_id,
-		       deduped.kind,
-		       deduped.path,
-		       case when deduped.old_path <> '' then deduped.old_path end,
-		       deduped.change_kind,
-		       deduped.source,
-		       deduped.confidence::integer,
-		       case when deduped.content_hash <> '' then deduped.content_hash end,
-		       case when deduped.mode > 0 then deduped.mode::integer end,
-		       $3::timestamptz
-		from deduped
-		order by deduped.ord
-		on conflict do nothing
-	`, targetRef, commitID, committedAt, accountIDs, entityIDs, kinds, paths, oldPaths, changeKinds, sources, confidences, contentHashes, modes)
-	return err
+		args := make([]any, 0, len(chunk)*13)
+		for _, change := range chunk {
+			source := change.Source
+			if source == "" {
+				source = "explicit"
+			}
+			confidence := change.Confidence
+			if confidence == 0 {
+				confidence = 100
+			}
+			var mode any
+			if change.Mode > 0 {
+				mode = int32(change.Mode)
+			}
+			args = append(args,
+				targetRef,
+				commitID,
+				change.Entity.AccountID,
+				change.Entity.EntityID,
+				change.Entity.Kind,
+				change.Path,
+				nullString(change.OldPath),
+				change.ChangeKind,
+				source,
+				confidence,
+				nullString(change.ContentHash),
+				mode,
+				committedAt,
+			)
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func pathEntitiesFromMap(values map[string]pathEntity) []pathEntity {

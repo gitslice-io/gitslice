@@ -2,13 +2,73 @@ package postgres
 
 import (
 	"context"
+	"crypto/md5"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 )
+
+func importEntityID(kind, p string) string {
+	prefix := ""
+	if len(kind) > 0 {
+		prefix = kind[:1]
+	}
+	sum := md5.Sum([]byte(p))
+	return "ent_imp_" + prefix + "_" + hex.EncodeToString(sum[:])
+}
+
+func accountSlugFromPath(p string) string {
+	trimmed := strings.TrimLeft(p, "/")
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(trimmed, '/'); idx >= 0 {
+		return trimmed[:idx]
+	}
+	return trimmed
+}
+
+func loadAccountIDsByPathTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string]string, error) {
+	slugSet := map[string]struct{}{}
+	for _, p := range paths {
+		if slug := accountSlugFromPath(p); slug != "" {
+			slugSet[slug] = struct{}{}
+		}
+	}
+	if len(slugSet) == 0 {
+		return map[string]string{}, nil
+	}
+	slugs := make([]string, 0, len(slugSet))
+	for s := range slugSet {
+		slugs = append(slugs, s)
+	}
+	args := sqldb.AppendStrings(nil, slugs)
+	rows, err := tx.QueryContext(ctx, `
+		select slug, id
+		from accounts
+		where slug in (`+sqldb.InClause(1, len(slugs))+`)
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string, len(slugs))
+	for rows.Next() {
+		var slug, id string
+		if err := rows.Scan(&slug, &id); err != nil {
+			return nil, err
+		}
+		out[slug] = id
+	}
+	return out, rows.Err()
+}
 
 type outboxRowError struct {
 	id  int64
@@ -233,59 +293,75 @@ func (s *ChangesetStore) applyGitImportBatchPublishedOutboxTx(ctx context.Contex
 			return err
 		}
 	}
-	for start := 0; start < len(payload.Upserts); start += chunkSize {
-		end := min(start+chunkSize, len(payload.Upserts))
-		chunk := payload.Upserts[start:end]
-		paths := make([]string, len(chunk))
-		kinds := make([]string, len(chunk))
-		hashes := make([]sql.NullString, len(chunk))
-		modes := make([]sql.NullInt32, len(chunk))
-		for i, u := range chunk {
-			paths[i] = u.Path
-			kinds[i] = u.Kind
+	allPaths := make([]string, len(payload.Upserts))
+	for i, u := range payload.Upserts {
+		allPaths[i] = u.Path
+	}
+	accountIDs, err := loadAccountIDsByPathTx(ctx, tx, allPaths)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if err := sqldb.ChunkSlice(payload.Upserts, 500, func(chunk []gitImportBatchOutboxUpsert) error {
+		type resolvedRow struct {
+			accountID string
+			entityID  string
+			path      string
+			kind      string
+			hash      sql.NullString
+			mode      sql.NullInt32
+		}
+		resolved := make([]resolvedRow, 0, len(chunk))
+		for _, u := range chunk {
+			accountID := accountIDs[accountSlugFromPath(u.Path)]
+			if accountID == "" {
+				continue
+			}
+			r := resolvedRow{
+				accountID: accountID,
+				entityID:  importEntityID(u.Kind, u.Path),
+				path:      u.Path,
+				kind:      u.Kind,
+			}
 			if u.Kind == "file" && u.ContentHash != "" {
-				hashes[i] = sql.NullString{String: u.ContentHash, Valid: true}
+				r.hash = sql.NullString{String: u.ContentHash, Valid: true}
 			}
 			if u.Kind == "file" && u.Mode != 0 {
-				modes[i] = sql.NullInt32{Int32: int32(u.Mode), Valid: true}
+				r.mode = sql.NullInt32{Int32: int32(u.Mode), Valid: true}
 			}
+			resolved = append(resolved, r)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into fs_entities(account_id, entity_id, kind, created_commit_id, created_at)
-			select accounts.id,
-			       'ent_imp_' || left(input.kind, 1) || '_' || md5(input.path),
-			       input.kind,
-			       $1,
-			       $2
-			from unnest($3::text[], $4::text[]) as input(path, kind)
-			join accounts on accounts.slug = split_part(trim(leading '/' from input.path), '/', 1)
-			on conflict (account_id, entity_id) do nothing
-		`, payload.CommitID, payload.CommittedAt, paths, kinds); err != nil {
+		if len(resolved) == 0 {
+			return nil
+		}
+		fsQ := defaultDialect.UpsertDoNothingSQL(
+			"fs_entities",
+			[]string{"account_id", "entity_id", "kind", "created_commit_id", "created_at"},
+			[]string{"account_id", "entity_id"},
+			len(resolved),
+		)
+		fsArgs := make([]any, 0, len(resolved)*5)
+		for _, r := range resolved {
+			fsArgs = append(fsArgs, r.accountID, r.entityID, r.kind, payload.CommitID, payload.CommittedAt)
+		}
+		if _, err := tx.ExecContext(ctx, fsQ, fsArgs...); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
-			select $1,
-			       input.path,
-			       accounts.id,
-			       'ent_imp_' || left(input.kind, 1) || '_' || md5(input.path),
-			       input.kind,
-			       input.content_hash,
-			       input.mode,
-			       now()
-			from unnest($2::text[], $3::text[], $4::text[], $5::integer[])
-				as input(path, kind, content_hash, mode)
-			join accounts on accounts.slug = split_part(trim(leading '/' from input.path), '/', 1)
-			on conflict (target_ref, path) do update
-			set account_id = excluded.account_id,
-			    entity_id = excluded.entity_id,
-			    kind = excluded.kind,
-			    content_hash = excluded.content_hash,
-			    mode = excluded.mode,
-			    updated_at = now()
-		`, payload.TargetRef, paths, kinds, hashes, modes); err != nil {
-			return err
+		cpeQ := defaultDialect.UpsertDoUpdateSQL(
+			"current_path_entities",
+			[]string{"target_ref", "path", "account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
+			[]string{"target_ref", "path"},
+			[]string{"account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
+			len(resolved),
+		)
+		cpeArgs := make([]any, 0, len(resolved)*8)
+		for _, r := range resolved {
+			cpeArgs = append(cpeArgs, payload.TargetRef, r.path, r.accountID, r.entityID, r.kind, r.hash, r.mode, now)
 		}
+		_, err := tx.ExecContext(ctx, cpeQ, cpeArgs...)
+		return err
+	}); err != nil {
+		return err
 	}
 	hasEarlierPending, err := hasEarlierUnprocessedOutboxTx(ctx, tx, payload.TargetRef, rowID)
 	if err != nil {
@@ -309,7 +385,7 @@ func hasEarlierUnprocessedOutboxTx(ctx context.Context, tx *sql.Tx, targetRef st
 			where id < $1
 			  and processed_at is null
 			  and kind in ($2, $3)
-			  and payload->>'target_ref' = $4
+			  and target_ref = $4
 		)
 	`, rowID, outboxKindCommitPublished, outboxKindGitImportBatchPublished, targetRef).Scan(&exists)
 	return exists, err
@@ -405,7 +481,7 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 			    last_error = null
 			where processed_at is null
 			  and kind in ($2, $3)
-			  and payload->>'target_ref' = $1
+			  and target_ref = $1
 		`, targetRef, outboxKindCommitPublished, outboxKindGitImportBatchPublished); err != nil {
 			return err
 		}
@@ -436,56 +512,73 @@ func backfillCurrentEntitiesFromHeadTreeTx(ctx context.Context, tx *sql.Tx, s *C
 	if err != nil {
 		return err
 	}
-	const chunkSize = 2000
-	for start := 0; start < len(entries); start += chunkSize {
-		end := min(start+chunkSize, len(entries))
-		chunk := entries[start:end]
-		paths := make([]string, len(chunk))
-		kinds := make([]string, len(chunk))
-		hashes := make([]sql.NullString, len(chunk))
-		modes := make([]sql.NullInt32, len(chunk))
-		for i, e := range chunk {
-			paths[i] = e.Path
-			kinds[i] = e.Kind
+	allPaths := make([]string, len(entries))
+	for i, e := range entries {
+		allPaths[i] = e.Path
+	}
+	accountIDs, err := loadAccountIDsByPathTx(ctx, tx, allPaths)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	return sqldb.ChunkSlice(entries, 500, func(chunk []treestore.TreeEntry) error {
+		type resolvedRow struct {
+			accountID string
+			entityID  string
+			path      string
+			kind      string
+			hash      sql.NullString
+			mode      sql.NullInt32
+		}
+		resolved := make([]resolvedRow, 0, len(chunk))
+		for _, e := range chunk {
+			accountID := accountIDs[accountSlugFromPath(e.Path)]
+			if accountID == "" {
+				continue
+			}
+			r := resolvedRow{
+				accountID: accountID,
+				entityID:  importEntityID(e.Kind, e.Path),
+				path:      e.Path,
+				kind:      e.Kind,
+			}
 			if e.Kind == "file" && e.ContentHash != "" {
-				hashes[i] = sql.NullString{String: e.ContentHash, Valid: true}
+				r.hash = sql.NullString{String: e.ContentHash, Valid: true}
 			}
 			if e.Kind == "file" && e.Mode != 0 {
-				modes[i] = sql.NullInt32{Int32: int32(e.Mode), Valid: true}
+				r.mode = sql.NullInt32{Int32: int32(e.Mode), Valid: true}
 			}
+			resolved = append(resolved, r)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into fs_entities(account_id, entity_id, kind, created_commit_id, created_at)
-			select accounts.id,
-			       'ent_imp_' || left(input.kind, 1) || '_' || md5(input.path),
-			       input.kind,
-			       $1,
-			       $2
-			from unnest($3::text[], $4::text[]) as input(path, kind)
-			join accounts on accounts.slug = split_part(trim(leading '/' from input.path), '/', 1)
-			on conflict (account_id, entity_id) do nothing
-		`, commitID, committedAt, paths, kinds); err != nil {
+		if len(resolved) == 0 {
+			return nil
+		}
+		fsQ := defaultDialect.UpsertDoNothingSQL(
+			"fs_entities",
+			[]string{"account_id", "entity_id", "kind", "created_commit_id", "created_at"},
+			[]string{"account_id", "entity_id"},
+			len(resolved),
+		)
+		fsArgs := make([]any, 0, len(resolved)*5)
+		for _, r := range resolved {
+			fsArgs = append(fsArgs, r.accountID, r.entityID, r.kind, commitID, committedAt)
+		}
+		if _, err := tx.ExecContext(ctx, fsQ, fsArgs...); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
-			select $1,
-			       input.path,
-			       accounts.id,
-			       'ent_imp_' || left(input.kind, 1) || '_' || md5(input.path),
-			       input.kind,
-			       input.content_hash,
-			       input.mode,
-			       now()
-			from unnest($2::text[], $3::text[], $4::text[], $5::integer[])
-				as input(path, kind, content_hash, mode)
-			join accounts on accounts.slug = split_part(trim(leading '/' from input.path), '/', 1)
-			on conflict (target_ref, path) do nothing
-		`, targetRef, paths, kinds, hashes, modes); err != nil {
-			return err
+		cpeQ := defaultDialect.UpsertDoNothingSQL(
+			"current_path_entities",
+			[]string{"target_ref", "path", "account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
+			[]string{"target_ref", "path"},
+			len(resolved),
+		)
+		cpeArgs := make([]any, 0, len(resolved)*8)
+		for _, r := range resolved {
+			cpeArgs = append(cpeArgs, targetRef, r.path, r.accountID, r.entityID, r.kind, r.hash, r.mode, now)
 		}
-	}
-	return nil
+		_, err := tx.ExecContext(ctx, cpeQ, cpeArgs...)
+		return err
+	})
 }
 
 // setMaterializedHeadTx records, in the caller's transaction, the commit that
@@ -505,9 +598,24 @@ func setMaterializedHeadTx(ctx context.Context, tx *sql.Tx, targetRef, commitID 
 	return err
 }
 
+const outboxProcessorLockKey = "__tx_lock:outbox_processor"
+
 func lockOutboxProcessorTx(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `select pg_advisory_xact_lock(724943, 1)`)
-	return err
+	epoch := time.Unix(0, 0).UTC()
+	if _, err := tx.ExecContext(ctx, `
+		insert into worker_leases (name, owner, lease_until, updated_at)
+		values ($1, '', $2, $2)
+		on conflict (name) do nothing
+	`, outboxProcessorLockKey, epoch); err != nil {
+		return err
+	}
+	var name string
+	return tx.QueryRowContext(ctx, `
+		select name
+		from worker_leases
+		where name = $1
+		for update
+	`, outboxProcessorLockKey).Scan(&name)
 }
 
 func lockTargetOutboxRowsTx(ctx context.Context, tx *sql.Tx, targetRef string) error {
@@ -516,7 +624,7 @@ func lockTargetOutboxRowsTx(ctx context.Context, tx *sql.Tx, targetRef string) e
 		from outbox
 		where processed_at is null
 		  and kind in ($2, $3)
-		  and payload->>'target_ref' = $1
+		  and target_ref = $1
 		order by id
 		for update
 	`, targetRef, outboxKindCommitPublished, outboxKindGitImportBatchPublished)
@@ -552,50 +660,120 @@ func deleteOrphanEntitiesTx(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+type reachableCommit struct {
+	id           string
+	parentIDs    []string
+	changedPaths []string
+	createdAt    time.Time
+}
+
+// walkReachableCommitsTx traverses the commit graph reachable from targetRef in
+// Go rather than using PostgreSQL-only recursive array CTEs and LATERAL JSONB
+// unnesting.
+func walkReachableCommitsTx(ctx context.Context, tx *sql.Tx, targetRef string) ([]reachableCommit, error) {
+	var headID string
+	err := tx.QueryRowContext(ctx, `select commit_id from refs where name = $1`, targetRef).Scan(&headID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	visited := map[string]bool{headID: true}
+	frontier := []string{headID}
+	var out []reachableCommit
+	const batchSize = 512
+	for len(frontier) > 0 {
+		end := min(len(frontier), batchSize)
+		batch := frontier[:end]
+		frontier = frontier[end:]
+
+		rows, err := tx.QueryContext(ctx, `
+			select id, parent_ids, changed_paths, created_at
+			from commits
+			where id = any($1)
+		`, batch)
+		if err != nil {
+			return nil, err
+		}
+		var loaded []reachableCommit
+		for rows.Next() {
+			var c reachableCommit
+			var parentRaw, changedRaw []byte
+			if err := rows.Scan(&c.id, &parentRaw, &changedRaw, &c.createdAt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if err := decodeJSON(parentRaw, &c.parentIDs); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if err := decodeJSON(changedRaw, &c.changedPaths); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			loaded = append(loaded, c)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		for _, c := range loaded {
+			out = append(out, c)
+			for _, p := range c.parentIDs {
+				if p != "" && !visited[p] {
+					visited[p] = true
+					frontier = append(frontier, p)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
 func rebuildCommitChangedPathsTx(ctx context.Context, tx *sql.Tx, targetRef string) error {
-	_, err := tx.ExecContext(ctx, `
-		with recursive history(commit_id, seen) as (
-			select commit_id, array[commit_id]::text[]
-			from refs
-			where name = $1
-			union all
-			select parent.id, history.seen || parent.id
-			from history
-			join commits c on c.id = history.commit_id
-			cross join lateral jsonb_array_elements_text(c.parent_ids) as parent(id)
-			where not parent.id = any(history.seen)
-		)
-		insert into commit_changed_paths(target_ref, commit_id, path, committed_at)
-		select $1, c.id, changed.path, c.created_at
-		from history
-		join commits c on c.id = history.commit_id
-		cross join lateral jsonb_array_elements_text(c.changed_paths) as changed(path)
-		on conflict do nothing
-	`, targetRef)
-	return err
+	commits, err := walkReachableCommitsTx(ctx, tx, targetRef)
+	if err != nil {
+		return err
+	}
+	for _, c := range commits {
+		for _, p := range c.changedPaths {
+			if _, err := tx.ExecContext(ctx, `
+				insert into commit_changed_paths(target_ref, commit_id, path, committed_at)
+				values ($1, $2, $3, $4)
+				on conflict do nothing
+			`, targetRef, c.id, p, c.createdAt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func rebuildEntityHistoryTx(ctx context.Context, tx *sql.Tx, s *ChangesetStore, targetRef string) error {
+	reachable, err := walkReachableCommitsTx(ctx, tx, targetRef)
+	if err != nil {
+		return err
+	}
+	if len(reachable) == 0 {
+		return nil
+	}
+	commitIDs := make([]string, 0, len(reachable))
+	for _, c := range reachable {
+		commitIDs = append(commitIDs, c.id)
+	}
 	rows, err := tx.QueryContext(ctx, `
-		with recursive history(commit_id, seen) as (
-			select commit_id, array[commit_id]::text[]
-			from refs
-			where name = $1
-			union all
-			select parent.id, history.seen || parent.id
-			from history
-			join commits c on c.id = history.commit_id
-			cross join lateral jsonb_array_elements_text(c.parent_ids) as parent(id)
-			where not parent.id = any(history.seen)
-		)
 		select pending.base_ref_commit_id, pending.commit_id, pending.patchset_id, c.created_at
-		from history
-		join commits c on c.id = history.commit_id
-		join pending_publish pending on pending.commit_id = c.id
+		from pending_publish pending
+		join commits c on c.id = pending.commit_id
 		where pending.target_ref = $1
 		  and pending.status = 'published'
+		  and pending.commit_id = any($2)
 		order by c.created_at, pending.sequence
-	`, targetRef)
+	`, targetRef, commitIDs)
 	if err != nil {
 		return err
 	}

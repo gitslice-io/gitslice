@@ -8,37 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/storage"
 )
 
 const groupSubjectPersonalJoinSQL = `
 	left join subjects ms on ms.id = agm.subject_id
-	left join lateral (
-		select pa.slug, pa.display_name
-		from account_memberships pm
-		join accounts pa on pa.id = pm.account_id
-		where pa.kind = 'personal' and pm.subject_id = agm.subject_id
-		  and not exists (
-			select 1 from agent_registrations r
-			where r.account_id = pa.id and r.subject_id <> pm.subject_id
-		  )
-		order by pm.created_at
-		limit 1
-	) mp on true
-	left join lateral (
-		select pa.slug
-		from account_memberships pm
-		join accounts pa on pa.id = pm.account_id
-		where pa.kind = 'personal' and pm.subject_id = agm.added_by_subject_id
-		  and not exists (
-			select 1 from agent_registrations r
-			where r.account_id = pa.id and r.subject_id <> pm.subject_id
-		  )
-		order by pm.created_at
-		limit 1
-	) ab on true`
+	left join ` + subjectPersonalAccountSubquery + ` mp on mp.subject_id = agm.subject_id
+	left join ` + subjectPersonalAccountSubquery + ` ab on ab.subject_id = agm.added_by_subject_id`
 
 func (s *AuthStore) CreateGroup(ctx context.Context, accountSlug, name, description, createdBySubjectID string) (*storage.AccountGroup, error) {
 	accountSlug, err := storage.NormalizeGroupAccount(accountSlug)
@@ -67,8 +44,7 @@ func (s *AuthStore) CreateGroup(ctx context.Context, accountSlug, name, descript
 			insert into account_groups(id, account_id, name, description, created_by_subject_id, created_at, updated_at)
 			values ($1, $2, $3, $4, nullif($5, ''), now(), now())
 		`, groupID, accountID, name, description, createdBySubjectID); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if isUniqueViolation(err) {
 				return fmt.Errorf("%w: group %s already exists", ErrConflict, storage.FormatGroupHandle(accountSlug, name))
 			}
 			return err
@@ -94,18 +70,7 @@ func (s *AuthStore) GetGroup(ctx context.Context, accountSlug, name string) (*st
 		select g.id, a.slug, g.name, g.description, coalesce(cb.slug, g.created_by_subject_id, ''), g.created_at, g.updated_at
 		from account_groups g
 		join accounts a on a.id = g.account_id
-		left join lateral (
-			select pa.slug
-			from account_memberships pm
-			join accounts pa on pa.id = pm.account_id
-			where pa.kind = 'personal' and pm.subject_id = g.created_by_subject_id
-			  and not exists (
-				select 1 from agent_registrations r
-				where r.account_id = pa.id and r.subject_id <> pm.subject_id
-			  )
-			order by pm.created_at
-			limit 1
-		) cb on true
+		left join `+subjectPersonalAccountSubquery+` cb on cb.subject_id = g.created_by_subject_id
 		where a.slug = $1 and g.name = $2
 	`, accountSlug, name).Scan(&g.ID, &g.Account, &g.Name, &g.Description, &g.CreatedBy, &g.CreatedAt, &g.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -141,18 +106,7 @@ func (s *AuthStore) ListGroups(ctx context.Context, accountSlug string) ([]stora
 		       (select count(*) from account_group_members agm where agm.group_id = g.id)
 		from account_groups g
 		join accounts a on a.id = g.account_id
-		left join lateral (
-			select pa.slug
-			from account_memberships pm
-			join accounts pa on pa.id = pm.account_id
-			where pa.kind = 'personal' and pm.subject_id = g.created_by_subject_id
-			  and not exists (
-				select 1 from agent_registrations r
-				where r.account_id = pa.id and r.subject_id <> pm.subject_id
-			  )
-			order by pm.created_at
-			limit 1
-		) cb on true
+		left join `+subjectPersonalAccountSubquery+` cb on cb.subject_id = g.created_by_subject_id
 		where a.slug = $1
 		order by g.name
 	`, accountSlug)
@@ -193,9 +147,9 @@ func (s *AuthStore) DeleteGroup(ctx context.Context, accountSlug, name string) e
 		return err
 	}
 	res, err := s.db.ExecContext(ctx, `
-		delete from account_groups g
-		using accounts a
-		where g.account_id = a.id and a.slug = $1 and g.name = $2
+		delete from account_groups
+		where account_id = (select id from accounts where slug = $1)
+		  and name = $2
 	`, accountSlug, name)
 	if err != nil {
 		return err
