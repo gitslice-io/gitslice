@@ -554,6 +554,70 @@ func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error 
 	})
 }
 
+// MarkSubmittedFromExternal transitions a draft changeset to submitted once its
+// mirrored GitHub PR has been merged and ingested into the followed slice. It
+// returns (false, nil) if the changeset is already submitted or abandoned.
+func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changesetID, commitID string) (bool, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	commitID = strings.TrimSpace(commitID)
+	if changesetID == "" || commitID == "" {
+		return false, fmt.Errorf("%w: changeset_id and commit_id are required", ErrInvalid)
+	}
+	var transitioned bool
+	err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		var status, stackID, sliceID, authorSubjectID, title, description string
+		err := tx.QueryRowContext(ctx, `
+			select status, coalesce(stack_id, ''), authoring_slice_id, author_subject_id, title, description
+			from changesets
+			where id = $1
+			for update
+		`, changesetID).Scan(&status, &stackID, &sliceID, &authorSubjectID, &title, &description)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if status != "draft" {
+			return nil
+		}
+		res, err := tx.ExecContext(ctx, `
+			update changesets
+			set status = 'submitted',
+				commit_id = $2,
+				submit_blocked_reason = '',
+				updated_at = now()
+			where id = $1 and status = 'draft'
+		`, changesetID, commitID)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return nil
+		}
+		transitioned = true
+		if err := clearSubmittedPathIntentsTx(ctx, tx, []submittedChangesetUpdate{{
+			ChangesetID:      changesetID,
+			CommitID:         commitID,
+			AuthoringSliceID: sliceID,
+			Author:           authorSubjectID,
+			Title:            title,
+			Description:      description,
+		}}); err != nil {
+			return err
+		}
+		if err := refreshStackRootAndActiveTx(ctx, tx, stackID, ""); err != nil {
+			return err
+		}
+		return refreshClosedStackStatusTx(ctx, tx, stackID)
+	})
+	return transitioned, err
+}
+
 func currentPatchset(cs *corev1.Changeset) *corev1.Patchset {
 	if cs == nil || len(cs.Patchsets) == 0 {
 		return nil

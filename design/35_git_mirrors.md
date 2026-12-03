@@ -194,10 +194,20 @@ gs slice mirror set acme/app \
   incremental tree deltas via `PublishGitImportBatch`, preserving `Git-Commit`
   metadata and original authors. Force-pushes recover automatically via a
   snapshot diff.
-- **Draft changesets & PR branches still work.** Enabling `--mirror-changesets`
-  alongside `--mode follow` pushes draft changesets to
-  `refs/heads/gitslice/cs-<id>` so agents can work in lazy workspaces and land
-  through existing GitHub PRs and merge queues.
+- **Land through GitHub PRs (`--open-prs`).** Enabling `--open-prs` (migration
+  0078, implies `--mirror-changesets`) automatically opens and updates a GitHub
+  pull request (`internal/gitmirror/github_pr.go`) for every mirrored draft
+  changeset using the repository's `token_secret` (`Pull requests: Read and
+  write`). Updating patchsets or editing title/description updates the PR in
+  place; abandoning a changeset closes the PR and deletes the remote draft ref.
+  When the PR merges into the followed branch (via GitHub `pull_request`
+  webhook, `Gitslice-Changeset` commit trailer match, or poll-time GitHub API
+  check), `Runner.reconcileMergedPullRequests` calls
+  `ChangesetStore.MarkSubmittedFromExternal` to transition the Gitslice
+  changeset to `submitted` with the ingested native commit ID and enqueues
+  remote branch cleanup. Linked PR metadata (`ExternalPullRequest`) is hydrated
+  on `GetChangeset` / `ListChangesets`, shown in `gs cs show`, `gs slice mirror`,
+  and `HeaderCard.tsx`, and included in the follower submit-guard error.
 - **Git LFS & submodule hydration.** Follower mode detects Git LFS v1 pointers,
   resolves real binaries through the Git LFS Batch API (up to 256 MiB per object,
   obeying `internal/outbound` policy and skipping blobs already stored by SHA-256),

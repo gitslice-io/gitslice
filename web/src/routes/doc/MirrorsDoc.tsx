@@ -87,7 +87,10 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
           <li>
             Under Repository permissions, set{" "}
             <span className="font-semibold text-zinc-950 dark:text-zinc-50">Contents</span> to Read
-            and write. Leave all other permissions at No access.
+            and write. If you enable <InlineCode>--open-prs</InlineCode> (Land through GitHub), also
+            set{" "}
+            <span className="font-semibold text-zinc-950 dark:text-zinc-50">Pull requests</span> to
+            Read and write. Leave all other permissions at No access.
           </li>
           <li>
             Generate the token and store it with <InlineCode>gs slice secret set</InlineCode>. The
@@ -157,29 +160,37 @@ gs slice mirror set acme/app \\
   --token-secret GITHUB_TOKEN \\
   --webhook-secret GITHUB_WEBHOOK_SECRET \\
   --poll-interval 30 \\
-  --mirror-changesets
+  --open-prs
 
 gs slice mirror sync acme/app     # pull immediately`}</CommandBlock>
         <ul className="space-y-2.5">
           <BulletPoint label="Instant webhook + polling fallback:">
-            Point a GitHub <InlineCode>push</InlineCode> webhook at{" "}
+            Point a GitHub webhook (subscribed to <InlineCode>push</InlineCode> and{" "}
+            <InlineCode>pull_request</InlineCode> events) at{" "}
             <InlineCode>https://gitslice.io/git/webhooks/github/&lt;account&gt;/&lt;slice&gt;</InlineCode>{" "}
             using the secret stored in <InlineCode>--webhook-secret</InlineCode>. Gitslice verifies{" "}
             <InlineCode>X-Hub-Signature-256</InlineCode>, queues a sync whenever the followed branch
-            moves, and ignores pushes to other branches. Periodic polling (default 60s, configurable
-            via <InlineCode>--poll-interval</InlineCode>) checks the remote tip and recovers any
-            missed webhook with zero fetch traffic when unchanged.
+            moves or a mirrored PR merges, and ignores pushes to other branches. Periodic polling
+            (default 60s, configurable via <InlineCode>--poll-interval</InlineCode>) checks the
+            remote tip and recovers any missed webhook with zero fetch traffic when unchanged.
           </BulletPoint>
           <BulletPoint label="Direct submits to main are blocked:">
             While following, direct <InlineCode>gs submit</InlineCode> (and stack submits) onto the
             slice&apos;s paths are rejected so Gitslice never diverges from GitHub{" "}
-            <InlineCode>main</InlineCode>.
+            <InlineCode>main</InlineCode>. When <InlineCode>--open-prs</InlineCode> is enabled, the
+            rejection links directly to the open GitHub pull request.
           </BulletPoint>
-          <BulletPoint label="Draft PR branches keep working:">
-            Adding <InlineCode>--mirror-changesets</InlineCode> pushes draft changesets to{" "}
-            <InlineCode>refs/heads/gitslice/cs-&lt;id&gt;</InlineCode> so agents can work in{" "}
-            <DocLink section="lazy">lazy workspaces</DocLink> and land through GitHub PRs
-            and merge queues.
+          <BulletPoint label="Land through GitHub PRs (--open-prs):">
+            Enabling <InlineCode>--open-prs</InlineCode> (which implies{" "}
+            <InlineCode>--mirror-changesets</InlineCode>) pushes each draft changeset to{" "}
+            <InlineCode>refs/heads/gitslice/cs-&lt;id&gt;</InlineCode> and automatically opens and
+            updates a GitHub pull request with its title, description, and link back to Gitslice.
+            Your existing required checks and GitHub merge queue land the PR as usual; once merged
+            and ingested, Gitslice automatically marks the changeset{" "}
+            <InlineCode>submitted</InlineCode> and deletes the draft branch. Abandoning a changeset
+            automatically closes the PR. The linked PR badge appears in{" "}
+            <InlineCode>gs cs show</InlineCode>, <InlineCode>gs slice mirror</InlineCode>, and the
+            web UI.
           </BulletPoint>
           <BulletPoint label="Git LFS & submodules (automatic in follower mode):">
             Follower mode automatically detects Git LFS v1 pointer files, resolves real binaries via

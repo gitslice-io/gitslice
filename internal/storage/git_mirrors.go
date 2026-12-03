@@ -30,6 +30,13 @@ const (
 	GitMirrorChangesetActionDelete = "delete"
 )
 
+// Pull request states tracked on mirrored draft changesets.
+const (
+	GitMirrorPRStateOpen   = "open"
+	GitMirrorPRStateMerged = "merged"
+	GitMirrorPRStateClosed = "closed"
+)
+
 // GitMirror is a slice's Git mirror setting and push/follow sync state
 // (design/35_git_mirrors.md).
 type GitMirror struct {
@@ -47,6 +54,7 @@ type GitMirror struct {
 	PollIntervalSeconds int32  // 0 uses DefaultFollowPollInterval in follow mode
 	MirrorChangesets    bool
 	ChangesetRefPrefix  string
+	OpenPullRequests    bool
 	CreatedBy           string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
@@ -115,19 +123,32 @@ type GitMirrorChangesetTask struct {
 	Account string
 	Slice   string
 
-	ChangesetID    string
-	PatchsetID     string
-	Action         string // "push" or "delete"
-	Ref            string // e.g. refs/heads/gitslice/cs-<id>
-	PendingSeq     int64
-	PushedSeq      int64
-	NextAttemptAt  time.Time
-	LeaseUntil     time.Time
-	Failures       int
-	LastGitSHA     string
-	LastPatchsetID string
-	LastError      string
-	UpdatedAt      time.Time
+	ChangesetID      string
+	PatchsetID       string
+	Action           string // "push" or "delete"
+	Ref              string // e.g. refs/heads/gitslice/cs-<id>
+	PendingSeq       int64
+	PushedSeq        int64
+	NextAttemptAt    time.Time
+	LeaseUntil       time.Time
+	Failures         int
+	LastGitSHA       string
+	LastPatchsetID   string
+	LastError        string
+	PRNumber         int
+	PRURL            string
+	PRState          string // "", "open", "merged", "closed"
+	PRMergeCommitSHA string
+	UpdatedAt        time.Time
+}
+
+// GitMirrorChangesetPR updates external pull request metadata for a mirrored
+// draft changeset task.
+type GitMirrorChangesetPR struct {
+	Number         int
+	URL            string
+	State          string
+	MergeCommitSHA string
 }
 
 // Pending says whether the changeset mirror task has work waiting to run.
@@ -150,6 +171,15 @@ type GitMirrorChangesetStore interface {
 	ReleaseChangesetMirrorLease(ctx context.Context, sliceID, changesetID string) error
 	// ListChangesetMirrors returns all changeset mirror tasks for a slice.
 	ListChangesetMirrors(ctx context.Context, sliceID string) ([]GitMirrorChangesetTask, error)
+	// SetChangesetMirrorPR records or updates the linked external PR metadata
+	// for a mirrored draft changeset.
+	SetChangesetMirrorPR(ctx context.Context, sliceID, changesetID string, pr GitMirrorChangesetPR) error
+	// GetChangesetMirrorByChangeset returns the most recently updated mirror
+	// task for a changeset, or ErrNotFound.
+	GetChangesetMirrorByChangeset(ctx context.Context, changesetID string) (*GitMirrorChangesetTask, error)
+	// GetChangesetMirrorsByChangesets returns the most recently updated mirror
+	// task for each matching changeset ID.
+	GetChangesetMirrorsByChangesets(ctx context.Context, changesetIDs []string) (map[string]GitMirrorChangesetTask, error)
 }
 
 // GitMirrorPush is the outcome of one push.

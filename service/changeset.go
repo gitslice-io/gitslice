@@ -120,6 +120,7 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 	for _, cs := range changesets {
 		storage.PopulateChangesetHandles(cs)
 	}
+	s.populateExternalPRs(ctx, changesets...)
 	if err := s.resolveAuthors(ctx, changesets...); err != nil {
 		return nil, grpcError(err)
 	}
@@ -309,8 +310,17 @@ func (s *ChangesetService) UpdateChangesetInfo(ctx context.Context, req *corev1.
 	}
 	if slice, sliceErr := s.Slices.Resolve(ctx, updated.GetAuthoringSlice()); sliceErr == nil && slice != nil {
 		s.linkMatchingIntents(ctx, slice.GetId(), updated.GetAuthor(), updated.GetId(), updated.GetTitle(), updated.GetDescription(), updated.GetAffectedPaths())
+		// Keep auto-opened GitHub PR title/body in sync after title or description edits.
+		if s.gitMirrorRunner != nil && s.gitMirrorRunner.Mirrors != nil && updated.GetStatus() == "draft" {
+			if m, mErr := s.gitMirrorRunner.Mirrors.GetGitMirror(ctx, slice.GetId()); mErr == nil && m != nil && m.OpenPullRequests {
+				if enqErr := s.gitMirrorRunner.Mirrors.EnqueueChangesetMirror(ctx, slice.GetId(), updated.GetId(), updated.GetCurrentPatchsetId(), storage.GitMirrorChangesetActionPush); enqErr == nil {
+					s.gitMirrorRunner.Notify()
+				}
+			}
+		}
 	}
 	storage.PopulateChangesetHandles(updated)
+	s.populateExternalPRs(ctx, updated)
 	if err := s.resolveAuthors(ctx, updated); err != nil {
 		return nil, grpcError(err)
 	}
@@ -515,10 +525,57 @@ func (s *ChangesetService) getAuthorizedChangeset(ctx context.Context, subjectID
 		return nil, err
 	}
 	s.populateApprovalStatus(ctx, cs)
+	s.populateExternalPRs(ctx, cs)
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}
 	return cs, nil
+}
+
+func (s *ChangesetService) populateExternalPRs(ctx context.Context, changesets ...*corev1.Changeset) {
+	if s == nil || s.gitMirrorRunner == nil || s.gitMirrorRunner.Mirrors == nil || len(changesets) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(changesets))
+	for _, cs := range changesets {
+		if cs != nil && strings.TrimSpace(cs.GetId()) != "" {
+			ids = append(ids, cs.GetId())
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	tasks, err := s.gitMirrorRunner.Mirrors.GetChangesetMirrorsByChangesets(ctx, ids)
+	if err != nil || len(tasks) == 0 {
+		return
+	}
+	mirrorBranchBySlice := map[string]string{}
+	for _, cs := range changesets {
+		if cs == nil {
+			continue
+		}
+		task, ok := tasks[cs.GetId()]
+		if !ok || (task.PRNumber <= 0 && task.PRURL == "") {
+			continue
+		}
+		baseBranch, cached := mirrorBranchBySlice[task.SliceID]
+		if !cached {
+			if m, mErr := s.gitMirrorRunner.Mirrors.GetGitMirror(ctx, task.SliceID); mErr == nil && m != nil && m.Branch != "" {
+				baseBranch = m.Branch
+			} else {
+				baseBranch = "main"
+			}
+			mirrorBranchBySlice[task.SliceID] = baseBranch
+		}
+		cs.ExternalPr = &corev1.ExternalPullRequest{
+			Number:         int32(task.PRNumber),
+			Url:            task.PRURL,
+			State:          task.PRState,
+			HeadRef:        task.Ref,
+			BaseBranch:     baseBranch,
+			MergeCommitSha: task.PRMergeCommitSHA,
+		}
+	}
 }
 
 // getChangesetWithSliceAction checks slice-level capability without requiring

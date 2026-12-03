@@ -124,6 +124,14 @@ type Runner struct {
 	// ChangesetPusher pushes and deletes draft changeset refs when
 	// MirrorChangesets is enabled on a slice mirror.
 	ChangesetPusher ChangesetPusher
+	// PRClient optionally overrides the GitHub Pull Request API client (tests).
+	// When nil, a default REST client using OutboundPolicy is used.
+	PRClient GitHubPRClient
+	// GitHubAPIBaseURL optionally overrides the GitHub REST API base URL (tests / GHE).
+	GitHubAPIBaseURL string
+	// PublicBaseURL is the user-facing Gitslice web URL linked from PR descriptions
+	// (defaults to https://gitslice.io).
+	PublicBaseURL string
 	// Request asks for a sync where it gets CPU (a request the server sends
 	// itself); nil runs inside Drain.
 	Request func(account, slice string)
@@ -180,6 +188,20 @@ func (r *Runner) changesetPusher() ChangesetPusher {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.ChangesetPusher
+}
+
+func (r *Runner) prClient() GitHubPRClient {
+	r.mu.Lock()
+	c := r.PRClient
+	base := r.GitHubAPIBaseURL
+	r.mu.Unlock()
+	if c != nil {
+		return c
+	}
+	return &githubRESTClient{
+		policy:     r.outboundPolicy(),
+		apiBaseURL: base,
+	}
 }
 
 func (r *Runner) now() time.Time {
@@ -538,6 +560,32 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 
 	switch action {
 	case storage.GitMirrorChangesetActionDelete:
+		if mirror.OpenPullRequests && task.PRNumber > 0 && (task.PRState == "" || task.PRState == storage.GitMirrorPRStateOpen) {
+			if cs == nil && r.Changesets != nil {
+				if loaded, getErr := r.Changesets.Get(ctx, task.ChangesetID); getErr == nil {
+					cs = loaded
+				}
+			}
+			// Close the GitHub PR if the changeset was abandoned (or deleted).
+			// If it was already submitted (merged via GitHub), leave the merged PR alone.
+			if cs == nil || cs.GetStatus() == "abandoned" {
+				owner, repo := parseMirrorOwnerRepo(mirror.URL)
+				if owner != "" && repo != "" {
+					info, closeErr := r.prClient().ClosePullRequest(pushCtx, target, owner, repo, task.PRNumber)
+					if closeErr != nil {
+						return failTask(closeErr, task.PatchsetID)
+					}
+					if info != nil {
+						_ = r.Mirrors.SetChangesetMirrorPR(ctx, task.SliceID, task.ChangesetID, storage.GitMirrorChangesetPR{
+							Number:         info.Number,
+							URL:            info.URL,
+							State:          info.State,
+							MergeCommitSHA: info.MergeCommitSHA,
+						})
+					}
+				}
+			}
+		}
 		if err := cp.DeleteChangesetRef(pushCtx, account, sliceSlug, target, ref); err != nil {
 			return failTask(err, task.PatchsetID)
 		}
@@ -550,9 +598,15 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 	case storage.GitMirrorChangesetActionPush:
 		// Deduplicate back-to-back events for the same patchset (e.g.
 		// changeset.created immediately followed by changeset.updated for ps1):
-		// if this exact patchset was already mirrored to the same ref, ack
-		// PendingSeq without force-pushing or re-emitting changeset.mirrored.
+		// if this exact patchset was already mirrored to the same ref, skip
+		// force-pushing the Git ref, while still ensuring/updating the GitHub PR
+		// if OpenPullRequests is enabled (e.g. after title/description edits).
 		if task.LastPatchsetID != "" && task.LastPatchsetID == ps.GetId() && task.LastGitSHA != "" && task.Ref == ref {
+			if mirror.OpenPullRequests && task.PRState != storage.GitMirrorPRStateMerged {
+				if _, err := r.syncChangesetPR(pushCtx, mirror, target, task, cs, ps, task.Ref); err != nil {
+					return failTask(err, ps.GetId())
+				}
+			}
 			if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, task.LastGitSHA, task.LastPatchsetID, task.Ref, "", r.now()); err != nil {
 				return err
 			}
@@ -586,6 +640,13 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 				pushedRef = res.Ref
 			}
 		}
+		var prInfo *PullRequestInfo
+		if mirror.OpenPullRequests {
+			prInfo, err = r.syncChangesetPR(pushCtx, mirror, target, task, cs, ps, pushedRef)
+			if err != nil {
+				return failTask(err, ps.GetId())
+			}
+		}
 		if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, gitSHA, ps.GetId(), pushedRef, "", r.now()); err != nil {
 			return err
 		}
@@ -598,14 +659,20 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 			if branch == "" {
 				branch = "main"
 			}
-			dataBytes, _ := json.Marshal(map[string]string{
+			payload := map[string]any{
 				"git_sha":    gitSHA,
 				"ref":        pushedRef,
 				"remote_url": mirror.URL,
 				"branch":     branch,
 				"owner":      owner,
 				"repo":       repo,
-			})
+			}
+			if prInfo != nil && prInfo.Number > 0 {
+				payload["pr_number"] = prInfo.Number
+				payload["pr_url"] = prInfo.URL
+				payload["pr_state"] = prInfo.State
+			}
+			dataBytes, _ := json.Marshal(payload)
 			if _, err := r.Events.AppendEvent(ctx, storage.Event{
 				Kind:         storage.EventChangesetMirrored,
 				SliceID:      mirror.SliceID,
@@ -790,6 +857,7 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) (retErr err
 		if res.Imported > 0 || res.ForceReset {
 			slog.InfoContext(ctx, "git mirror followed", "slice", account+"/"+sliceSlug, "commits", res.Imported, "force_reset", res.ForceReset, "more_remaining", res.MoreRemaining, "head", res.Head)
 		}
+		r.reconcileMergedPullRequests(ctx, slice, mirror, res)
 		if res.MoreRemaining {
 			if err := r.Mirrors.MarkGitMirrorsPending(ctx, []string{slice.GetId()}, true); err != nil {
 				slog.WarnContext(ctx, "requeue follower git mirror", "slice", account+"/"+sliceSlug, "error", err)
@@ -881,12 +949,290 @@ func (r *Runner) HandleGitHubWebhook(ctx context.Context, account, sliceSlug, ev
 		}
 		r.Notify()
 		return WebhookOutcome{Action: "queued", Branch: branch}, nil
+	case "pull_request":
+		return r.handlePullRequestWebhook(ctx, slice, mirror, branch, body)
 	default:
 		return WebhookOutcome{
 			Action: "ignored",
 			Branch: branch,
 			Reason: "unsupported event " + eventType,
 		}, nil
+	}
+}
+
+func (r *Runner) syncChangesetPR(
+	ctx context.Context,
+	mirror *storage.GitMirror,
+	target Target,
+	task storage.GitMirrorChangesetTask,
+	cs *corev1.Changeset,
+	ps *corev1.Patchset,
+	pushedRef string,
+) (*PullRequestInfo, error) {
+	owner, repo := parseMirrorOwnerRepo(mirror.URL)
+	if owner == "" || repo == "" {
+		return nil, fmt.Errorf("cannot open GitHub pull request: could not parse owner/repo from %q", mirror.URL)
+	}
+	baseBranch := strings.TrimSpace(mirror.Branch)
+	if baseBranch == "" {
+		baseBranch = "main"
+	}
+	headBranch := strings.TrimPrefix(strings.TrimSpace(pushedRef), "refs/heads/")
+	var psNum int64
+	if ps != nil {
+		psNum = ps.GetNumber()
+	}
+	info, err := r.prClient().EnsurePullRequest(ctx, target, owner, repo, EnsurePRRequest{
+		ExistingNumber: task.PRNumber,
+		HeadBranch:     headBranch,
+		BaseBranch:     baseBranch,
+		Title:          FormatPullRequestTitle(cs),
+		Body:           FormatPullRequestBody(r.PublicBaseURL, cs, psNum),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if info != nil && (info.Number > 0 || info.URL != "") {
+		if setErr := r.Mirrors.SetChangesetMirrorPR(ctx, task.SliceID, task.ChangesetID, storage.GitMirrorChangesetPR{
+			Number:         info.Number,
+			URL:            info.URL,
+			State:          info.State,
+			MergeCommitSHA: info.MergeCommitSHA,
+		}); setErr != nil {
+			return info, setErr
+		}
+	}
+	return info, nil
+}
+
+func (r *Runner) handlePullRequestWebhook(ctx context.Context, slice *corev1.Slice, mirror *storage.GitMirror, branch string, body []byte) (WebhookOutcome, error) {
+	payload, ok := parseGitHubPullRequestWebhook(body)
+	if !ok {
+		return WebhookOutcome{
+			Action: "ignored",
+			Branch: branch,
+			Reason: "missing pull_request payload",
+		}, nil
+	}
+	baseRef := strings.TrimPrefix(strings.TrimSpace(payload.PullRequest.Base.Ref), "refs/heads/")
+	if baseRef != "" && baseRef != branch {
+		return WebhookOutcome{
+			Action: "ignored",
+			Branch: branch,
+			Reason: "pull request targets " + baseRef + ", not " + branch,
+		}, nil
+	}
+	tasks, err := r.Mirrors.ListChangesetMirrors(ctx, slice.GetId())
+	if err != nil {
+		return WebhookOutcome{}, err
+	}
+	headRef := strings.TrimSpace(payload.PullRequest.Head.Ref)
+	fullHeadRef := ""
+	if headRef != "" {
+		if strings.HasPrefix(headRef, "refs/heads/") {
+			fullHeadRef = headRef
+		} else {
+			fullHeadRef = "refs/heads/" + headRef
+		}
+	}
+	var matched *storage.GitMirrorChangesetTask
+	for i := range tasks {
+		t := &tasks[i]
+		if payload.PullRequest.Number > 0 && t.PRNumber == payload.PullRequest.Number {
+			matched = t
+			break
+		}
+		if fullHeadRef != "" && t.Ref == fullHeadRef {
+			matched = t
+			break
+		}
+	}
+	if matched == nil {
+		return WebhookOutcome{
+			Action: "ignored",
+			Branch: branch,
+			Reason: "pull request does not match a mirrored changeset",
+		}, nil
+	}
+
+	prAction := strings.ToLower(strings.TrimSpace(payload.Action))
+	state := strings.ToLower(strings.TrimSpace(payload.PullRequest.State))
+	if payload.PullRequest.Merged {
+		state = storage.GitMirrorPRStateMerged
+	} else if prAction == "closed" {
+		state = storage.GitMirrorPRStateClosed
+	} else if prAction == "opened" || prAction == "reopened" || prAction == "synchronize" || prAction == "edited" {
+		state = storage.GitMirrorPRStateOpen
+	}
+
+	if err := r.Mirrors.SetChangesetMirrorPR(ctx, slice.GetId(), matched.ChangesetID, storage.GitMirrorChangesetPR{
+		Number:         payload.PullRequest.Number,
+		URL:            payload.PullRequest.HTMLURL,
+		State:          state,
+		MergeCommitSHA: payload.PullRequest.MergeCommitSHA,
+	}); err != nil {
+		return WebhookOutcome{}, err
+	}
+
+	if prAction == "closed" && payload.PullRequest.Merged {
+		if err := r.Mirrors.MarkGitMirrorsPending(ctx, []string{slice.GetId()}, true); err != nil {
+			return WebhookOutcome{}, err
+		}
+		r.Notify()
+		return WebhookOutcome{Action: "queued", Branch: branch}, nil
+	}
+	return WebhookOutcome{Action: "recorded", Branch: branch}, nil
+}
+
+// reconcileMergedPullRequests transitions mirrored draft changesets to
+// submitted once their GitHub PR merge commit has been ingested into Gitslice.
+// It works both with pull_request webhooks and in poll-only setups.
+func (r *Runner) reconcileMergedPullRequests(ctx context.Context, slice *corev1.Slice, mirror *storage.GitMirror, res *PullResult) {
+	if r == nil || r.Mirrors == nil || r.Changesets == nil || slice == nil || mirror == nil || res == nil {
+		return
+	}
+	tasks, err := r.Mirrors.ListChangesetMirrors(ctx, slice.GetId())
+	if err != nil || len(tasks) == 0 {
+		return
+	}
+
+	importedBySHA := make(map[string]ImportedCommit, len(res.ImportedCommits))
+	importedByChangesetID := make(map[string]ImportedCommit)
+	for _, ic := range res.ImportedCommits {
+		if ic.GitSHA != "" {
+			importedBySHA[ic.GitSHA] = ic
+		}
+		for _, csID := range ExtractChangesetIDsFromMessage(ic.FullMessage) {
+			importedByChangesetID[csID] = ic
+		}
+	}
+
+	var (
+		target      Target
+		targetReady bool
+		owner, repo = parseMirrorOwnerRepo(mirror.URL)
+	)
+	ensureTarget := func() (Target, bool) {
+		if targetReady {
+			return target, true
+		}
+		t, err := r.buildTarget(ctx, slice, mirror)
+		if err != nil {
+			slog.WarnContext(ctx, "reconcile merged PRs: build target", "slice", mirror.Account+"/"+mirror.Slice, "error", err)
+			return Target{}, false
+		}
+		target = t
+		targetReady = true
+		return target, true
+	}
+
+	for _, task := range tasks {
+		cs, err := r.Changesets.Get(ctx, task.ChangesetID)
+		if err != nil || cs == nil || cs.GetStatus() != "draft" {
+			continue
+		}
+
+		var (
+			merged         bool
+			mergeCommitSHA string
+			nativeCommitID string
+			prInfo         *PullRequestInfo
+		)
+
+		// 1. Direct trailer match on an ingested commit (covers squash/rebase/merge
+		//    even without webhooks or --open-prs).
+		if ic, ok := importedByChangesetID[task.ChangesetID]; ok && ic.NativeCommitID != "" {
+			merged = true
+			mergeCommitSHA = ic.GitSHA
+			nativeCommitID = ic.NativeCommitID
+		}
+
+		// 2. Already recorded as merged via pull_request webhook.
+		if !merged && task.PRState == storage.GitMirrorPRStateMerged {
+			mergeCommitSHA = task.PRMergeCommitSHA
+			if ic, ok := importedBySHA[mergeCommitSHA]; ok && ic.NativeCommitID != "" {
+				merged = true
+				nativeCommitID = ic.NativeCommitID
+			} else if mergeCommitSHA != "" && res.Head == mergeCommitSHA && res.NativeCommitID != "" {
+				merged = true
+				nativeCommitID = res.NativeCommitID
+			} else if res.Imported > 0 && res.NativeCommitID != "" {
+				merged = true
+				nativeCommitID = res.NativeCommitID
+			}
+		}
+
+		// 3. Poll-only fallback: when new commits arrived on the followed branch,
+		//    check open tracked PRs against GitHub API.
+		if !merged && mirror.OpenPullRequests && task.PRNumber > 0 && res.Imported > 0 && owner != "" && repo != "" &&
+			(task.PRState == "" || task.PRState == storage.GitMirrorPRStateOpen) {
+			if t, ok := ensureTarget(); ok {
+				checkCtx, cancel := context.WithTimeout(ctx, githubPRHTTPTimeout)
+				info, getErr := r.prClient().GetPullRequest(checkCtx, t, owner, repo, task.PRNumber)
+				cancel()
+				if getErr != nil {
+					slog.WarnContext(ctx, "reconcile PR status check failed", "slice", mirror.Account+"/"+mirror.Slice, "changeset", task.ChangesetID, "pr", task.PRNumber, "error", getErr)
+				} else if info != nil {
+					prInfo = info
+					if info.Merged {
+						merged = true
+						mergeCommitSHA = info.MergeCommitSHA
+						if ic, ok := importedBySHA[info.MergeCommitSHA]; ok && ic.NativeCommitID != "" {
+							nativeCommitID = ic.NativeCommitID
+						} else {
+							nativeCommitID = res.NativeCommitID
+						}
+					} else if info.State == storage.GitMirrorPRStateClosed {
+						_ = r.Mirrors.SetChangesetMirrorPR(ctx, slice.GetId(), task.ChangesetID, storage.GitMirrorChangesetPR{
+							Number: info.Number,
+							URL:    info.URL,
+							State:  storage.GitMirrorPRStateClosed,
+						})
+					}
+				}
+			}
+		}
+
+		if !merged || nativeCommitID == "" {
+			continue
+		}
+
+		prUpdate := storage.GitMirrorChangesetPR{
+			Number:         task.PRNumber,
+			URL:            task.PRURL,
+			State:          storage.GitMirrorPRStateMerged,
+			MergeCommitSHA: mergeCommitSHA,
+		}
+		if prInfo != nil {
+			if prInfo.Number > 0 {
+				prUpdate.Number = prInfo.Number
+			}
+			if prInfo.URL != "" {
+				prUpdate.URL = prInfo.URL
+			}
+		}
+		if err := r.Mirrors.SetChangesetMirrorPR(ctx, slice.GetId(), task.ChangesetID, prUpdate); err != nil {
+			slog.WarnContext(ctx, "record merged PR state", "slice", mirror.Account+"/"+mirror.Slice, "changeset", task.ChangesetID, "error", err)
+		}
+
+		transitioned, err := r.Changesets.MarkSubmittedFromExternal(ctx, task.ChangesetID, nativeCommitID)
+		if err != nil {
+			slog.WarnContext(ctx, "mark externally merged changeset submitted", "slice", mirror.Account+"/"+mirror.Slice, "changeset", task.ChangesetID, "commit", nativeCommitID, "error", err)
+			continue
+		}
+		if transitioned {
+			slog.InfoContext(ctx, "changeset marked submitted from GitHub PR merge",
+				"slice", mirror.Account+"/"+mirror.Slice,
+				"changeset", task.ChangesetID,
+				"pr", prUpdate.Number,
+				"git_sha", mergeCommitSHA,
+				"native_commit", nativeCommitID)
+			if err := r.Mirrors.EnqueueChangesetMirror(ctx, slice.GetId(), task.ChangesetID, task.PatchsetID, storage.GitMirrorChangesetActionDelete); err != nil {
+				slog.WarnContext(ctx, "enqueue merged draft ref cleanup", "slice", mirror.Account+"/"+mirror.Slice, "changeset", task.ChangesetID, "error", err)
+			} else {
+				r.Notify()
+			}
+		}
 	}
 }
 

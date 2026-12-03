@@ -69,6 +69,16 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 		if branch == "" {
 			branch = "main"
 		}
+		if m.OpenPullRequests {
+			if task, taskErr := c.gitMirrorRunner.Mirrors.GetChangesetMirrorByChangeset(ctx, cs.GetId()); taskErr == nil && task != nil && task.PRURL != "" {
+				return status.Errorf(codes.FailedPrecondition,
+					"direct submit is disabled because slice %s lands through GitHub; merge pull request #%d (%s) and Gitslice will mark this changeset submitted automatically",
+					label, task.PRNumber, task.PRURL)
+			}
+			return status.Errorf(codes.FailedPrecondition,
+				"direct submit is disabled because slice %s lands through GitHub (following %s@%s); merge the mirrored GitHub pull request and Gitslice will mark this changeset submitted automatically",
+				label, m.URL, branch)
+		}
 		return status.Errorf(codes.FailedPrecondition,
 			"direct submit is disabled because slice %s is in Git follower mode (following %s@%s); open a GitHub pull request instead, or switch the mirror mode to push to make Gitslice the source of truth",
 			label, m.URL, branch)

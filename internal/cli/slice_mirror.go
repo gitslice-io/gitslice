@@ -36,9 +36,9 @@ func (r Runner) sliceMirrorCommand(opts *commandOptions) *cobra.Command {
 	}
 	var url, branch, username, tokenSecret, mode, webhookSecret, changesetRefPrefix string
 	var pollInterval int32
-	var mirrorChangesets bool
+	var mirrorChangesets, openPRs bool
 	setCmd := &cobra.Command{
-		Use:   "set <slice|account:slice> --url <https-url> [--mode push|follow] [--token-secret NAME] [--branch main] [--username name] [--webhook-secret NAME] [--poll-interval SECONDS] [--mirror-changesets] [--changeset-ref-prefix PREFIX]",
+		Use:   "set <slice|account:slice> --url <https-url> [--mode push|follow] [--token-secret NAME] [--branch main] [--username name] [--webhook-secret NAME] [--poll-interval SECONDS] [--mirror-changesets] [--open-prs] [--changeset-ref-prefix PREFIX]",
 		Short: "Configure a slice's Git mirror (push Gitslice -> Git or follow Git -> Gitslice)",
 		Args:  exactArgs(1, "gs slice mirror set <slice|account:slice> --url https://github.com/acme/app.git --token-secret GITHUB_MIRROR_TOKEN"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -53,8 +53,9 @@ func (r Runner) sliceMirrorCommand(opts *commandOptions) *cobra.Command {
 				Mode:                mode,
 				WebhookSecret:       webhookSecret,
 				PollIntervalSeconds: pollInterval,
-				MirrorChangesets:    mirrorChangesets,
+				MirrorChangesets:    mirrorChangesets || openPRs,
 				ChangesetRefPrefix:  changesetRefPrefix,
+				OpenPullRequests:    openPRs,
 			})
 		},
 	}
@@ -66,6 +67,7 @@ func (r Runner) sliceMirrorCommand(opts *commandOptions) *cobra.Command {
 	setCmd.Flags().StringVar(&webhookSecret, "webhook-secret", "", "name of the account secret holding the GitHub webhook HMAC secret (follow mode)")
 	setCmd.Flags().Int32Var(&pollInterval, "poll-interval", 0, "polling interval in seconds in follow mode (default 60)")
 	setCmd.Flags().BoolVar(&mirrorChangesets, "mirror-changesets", false, "mirror draft changesets to ephemeral refs on the remote")
+	setCmd.Flags().BoolVar(&openPRs, "open-prs", false, "automatically open and update GitHub pull requests for draft changesets and mark them submitted on merge (implies --mirror-changesets)")
 	setCmd.Flags().StringVar(&changesetRefPrefix, "changeset-ref-prefix", "", "branch prefix for mirrored draft changesets (default "+defaultChangesetRefPrefix+")")
 	pushCmd := &cobra.Command{
 		Use:     "push <slice|account:slice>",
@@ -175,6 +177,7 @@ type sliceMirrorOutput struct {
 	PollIntervalSeconds    int32                        `json:"poll_interval_seconds,omitempty"`
 	MirrorChangesets       bool                         `json:"mirror_changesets"`
 	ChangesetRefPrefix     string                       `json:"changeset_ref_prefix,omitempty"`
+	OpenPullRequests       bool                         `json:"open_pull_requests"`
 	Root                   string                       `json:"root,omitempty"`
 	Pending                bool                         `json:"pending"`
 	LastAttemptAt          string                       `json:"last_attempt_at,omitempty"`
@@ -188,15 +191,19 @@ type sliceMirrorOutput struct {
 }
 
 type sliceMirrorChangesetOutput struct {
-	ChangesetID   string `json:"changeset_id"`
-	Action        string `json:"action,omitempty"`
-	Ref           string `json:"ref,omitempty"`
-	Pending       bool   `json:"pending"`
-	LastGitSHA    string `json:"last_git_sha,omitempty"`
-	LastError     string `json:"last_error,omitempty"`
-	Failures      int32  `json:"failures,omitempty"`
-	NextAttemptAt string `json:"next_attempt_at,omitempty"`
-	UpdatedAt     string `json:"updated_at,omitempty"`
+	ChangesetID      string `json:"changeset_id"`
+	Action           string `json:"action,omitempty"`
+	Ref              string `json:"ref,omitempty"`
+	Pending          bool   `json:"pending"`
+	LastGitSHA       string `json:"last_git_sha,omitempty"`
+	LastError        string `json:"last_error,omitempty"`
+	Failures         int32  `json:"failures,omitempty"`
+	NextAttemptAt    string `json:"next_attempt_at,omitempty"`
+	UpdatedAt        string `json:"updated_at,omitempty"`
+	PRNumber         int32  `json:"pr_number,omitempty"`
+	PRURL            string `json:"pr_url,omitempty"`
+	PRState          string `json:"pr_state,omitempty"`
+	PRMergeCommitSHA string `json:"pr_merge_commit_sha,omitempty"`
 }
 
 func (r Runner) writeSliceMirror(opts commandOptions, m *corev1.SliceGitMirror, note string) error {
@@ -205,7 +212,8 @@ func (r Runner) writeSliceMirror(opts commandOptions, m *corev1.SliceGitMirror, 
 		TokenSecret: m.GetTokenSecret(), Mode: m.GetMode(), WebhookSecret: m.GetWebhookSecret(),
 		WebhookPath: m.GetWebhookPath(), PollIntervalSeconds: m.GetPollIntervalSeconds(),
 		MirrorChangesets: m.GetMirrorChangesets(), ChangesetRefPrefix: m.GetChangesetRefPrefix(),
-		Root: m.GetRoot(), Pending: m.GetPending(),
+		OpenPullRequests: m.GetOpenPullRequests(),
+		Root:             m.GetRoot(), Pending: m.GetPending(),
 		LastAttemptAt: m.GetLastAttemptAt(), LastPushedAt: m.GetLastPushedAt(), LastPushedCommit: m.GetLastPushedCommit(),
 		LastPushedNativeCommit: m.GetLastPushedNativeCommit(), LastError: m.GetLastError(), NextAttemptAt: m.GetNextAttemptAt(),
 		Failures: m.GetFailures(),
@@ -215,15 +223,19 @@ func (r Runner) writeSliceMirror(opts commandOptions, m *corev1.SliceGitMirror, 
 			continue
 		}
 		out.ChangesetMirrors = append(out.ChangesetMirrors, sliceMirrorChangesetOutput{
-			ChangesetID:   task.GetChangesetId(),
-			Action:        task.GetAction(),
-			Ref:           task.GetRef(),
-			Pending:       task.GetPending(),
-			LastGitSHA:    task.GetLastGitSha(),
-			LastError:     task.GetLastError(),
-			Failures:      task.GetFailures(),
-			NextAttemptAt: task.GetNextAttemptAt(),
-			UpdatedAt:     task.GetUpdatedAt(),
+			ChangesetID:      task.GetChangesetId(),
+			Action:           task.GetAction(),
+			Ref:              task.GetRef(),
+			Pending:          task.GetPending(),
+			LastGitSHA:       task.GetLastGitSha(),
+			LastError:        task.GetLastError(),
+			Failures:         task.GetFailures(),
+			NextAttemptAt:    task.GetNextAttemptAt(),
+			UpdatedAt:        task.GetUpdatedAt(),
+			PRNumber:         task.GetPrNumber(),
+			PRURL:            task.GetPrUrl(),
+			PRState:          task.GetPrState(),
+			PRMergeCommitSHA: task.GetPrMergeCommitSha(),
 		})
 	}
 	if opts.JSONOutput() {
@@ -286,6 +298,9 @@ func writeSliceMirrorText(w io.Writer, m sliceMirrorOutput) {
 	} else if m.ChangesetRefPrefix != "" {
 		fmt.Fprintf(w, "drafts:  off (prefix %s)\n", m.ChangesetRefPrefix)
 	}
+	if m.OpenPullRequests {
+		fmt.Fprintln(w, "prs:     auto-opened on GitHub (land through GitHub PRs)")
+	}
 	switch {
 	case m.LastError != "" && m.NextAttemptAt != "":
 		fmt.Fprintf(w, "status:  failing (%d in a row); next try %s\n", m.Failures, m.NextAttemptAt)
@@ -324,7 +339,18 @@ func writeSliceMirrorText(w io.Writer, m sliceMirrorOutput) {
 			if task.LastGitSHA != "" {
 				sha = " " + shortMirrorCommit(task.LastGitSHA)
 			}
-			fmt.Fprintf(w, "  %s  %s%s  (%s)\n", task.ChangesetID, task.Ref, sha, state)
+			pr := ""
+			if task.PRNumber > 0 {
+				prState := task.PRState
+				if prState == "" {
+					prState = "open"
+				}
+				pr = fmt.Sprintf("  PR #%d (%s)", task.PRNumber, prState)
+				if task.PRURL != "" {
+					pr += " " + task.PRURL
+				}
+			}
+			fmt.Fprintf(w, "  %s  %s%s  (%s)%s\n", task.ChangesetID, task.Ref, sha, state, pr)
 		}
 	}
 }

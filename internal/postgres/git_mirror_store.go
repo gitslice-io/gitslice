@@ -18,7 +18,7 @@ type GitMirrorStore struct {
 
 const gitMirrorColumns = `m.slice_id, accounts.slug, slices.slug, m.url, m.branch, m.username, m.token_secret,
 	m.mode, m.webhook_secret, m.poll_interval_seconds,
-	m.mirror_changesets, m.changeset_ref_prefix, m.created_by,
+	m.mirror_changesets, m.changeset_ref_prefix, m.open_pull_requests, m.created_by,
 	m.created_at, m.updated_at, m.pending_seq, m.pushed_seq, m.next_attempt_at, m.lease_until, m.failures,
 	m.last_attempt_at, m.last_pushed_at, m.last_pushed_commit, m.last_pushed_native, m.last_error`
 
@@ -31,7 +31,7 @@ func scanGitMirror(row scanner) (*storage.GitMirror, error) {
 	var lease, attempted, pushed sql.NullTime
 	if err := row.Scan(&m.SliceID, &m.Account, &m.Slice, &m.URL, &m.Branch, &m.Username, &m.TokenSecret,
 		&m.Mode, &m.WebhookSecret, &m.PollIntervalSeconds,
-		&m.MirrorChangesets, &m.ChangesetRefPrefix, &m.CreatedBy,
+		&m.MirrorChangesets, &m.ChangesetRefPrefix, &m.OpenPullRequests, &m.CreatedBy,
 		&m.CreatedAt, &m.UpdatedAt, &m.PendingSeq, &m.PushedSeq, &m.NextAttemptAt, &lease, &m.Failures,
 		&attempted, &pushed, &m.LastPushedCommit, &m.LastPushedNative, &m.LastError); err != nil {
 		return nil, err
@@ -60,9 +60,9 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	if _, err := s.db.ExecContext(ctx, `
 		insert into slice_git_mirrors(
 			slice_id, url, branch, username, token_secret, mode, webhook_secret, poll_interval_seconds,
-			mirror_changesets, changeset_ref_prefix, created_by
+			mirror_changesets, changeset_ref_prefix, open_pull_requests, created_by
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		on conflict (slice_id) do update set
 			last_pushed_at = case when slice_git_mirrors.url <> excluded.url or slice_git_mirrors.branch <> excluded.branch then null else slice_git_mirrors.last_pushed_at end,
 			last_pushed_commit = case when slice_git_mirrors.url <> excluded.url or slice_git_mirrors.branch <> excluded.branch then '' else slice_git_mirrors.last_pushed_commit end,
@@ -71,9 +71,10 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 			token_secret = excluded.token_secret, mode = excluded.mode, webhook_secret = excluded.webhook_secret,
 			poll_interval_seconds = excluded.poll_interval_seconds,
 			mirror_changesets = excluded.mirror_changesets,
-			changeset_ref_prefix = excluded.changeset_ref_prefix, created_by = excluded.created_by, updated_at = now(),
+			changeset_ref_prefix = excluded.changeset_ref_prefix,
+			open_pull_requests = excluded.open_pull_requests, created_by = excluded.created_by, updated_at = now(),
 			pending_seq = slice_git_mirrors.pending_seq + 1, next_attempt_at = now(), lease_until = null, failures = 0, last_error = ''
-	`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.CreatedBy); err != nil {
+	`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, m.CreatedBy); err != nil {
 		return nil, err
 	}
 	return s.GetGitMirror(ctx, m.SliceID)
@@ -203,7 +204,9 @@ func scanGitMirrorChangesetTask(row scanner) (*storage.GitMirrorChangesetTask, e
 	if err := row.Scan(
 		&t.SliceID, &t.Account, &t.Slice, &t.ChangesetID, &t.PatchsetID, &t.Action, &t.Ref,
 		&t.PendingSeq, &t.PushedSeq, &t.NextAttemptAt, &lease, &t.Failures,
-		&t.LastGitSHA, &t.LastPatchsetID, &t.LastError, &t.UpdatedAt,
+		&t.LastGitSHA, &t.LastPatchsetID, &t.LastError,
+		&t.PRNumber, &t.PRURL, &t.PRState, &t.PRMergeCommitSHA,
+		&t.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -264,7 +267,8 @@ func (s *GitMirrorStore) ClaimDueChangesetMirrors(ctx context.Context, limit int
 		where t.slice_id = due.slice_id and t.changeset_id = due.changeset_id
 		returning t.slice_id, due.account_slug, due.slice_slug, t.changeset_id, t.patchset_id, t.action, t.ref,
 			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
-			t.last_git_sha, t.last_patchset_id, t.last_error, t.updated_at
+			t.last_git_sha, t.last_patchset_id, t.last_error,
+			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
 	`, limit, lease.Seconds())
 	if err != nil {
 		return nil, err
@@ -330,7 +334,8 @@ func (s *GitMirrorStore) ListChangesetMirrors(ctx context.Context, sliceID strin
 	rows, err := s.db.QueryContext(ctx, `
 		select t.slice_id, a.slug, s.slug, t.changeset_id, t.patchset_id, t.action, t.ref,
 			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
-			t.last_git_sha, t.last_patchset_id, t.last_error, t.updated_at
+			t.last_git_sha, t.last_patchset_id, t.last_error,
+			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
 		from git_mirror_changeset_refs t
 		join slices s on s.id = t.slice_id and s.deleted_at is null
 		join accounts a on a.id = s.account_id
@@ -348,6 +353,78 @@ func (s *GitMirrorStore) ListChangesetMirrors(ctx context.Context, sliceID strin
 			return nil, err
 		}
 		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
+func (s *GitMirrorStore) SetChangesetMirrorPR(ctx context.Context, sliceID, changesetID string, pr storage.GitMirrorChangesetPR) error {
+	sliceID = strings.TrimSpace(sliceID)
+	changesetID = strings.TrimSpace(changesetID)
+	if sliceID == "" || changesetID == "" {
+		return fmt.Errorf("%w: slice_id and changeset_id are required", ErrInvalid)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		update git_mirror_changeset_refs
+		set pr_number = case when $3 > 0 then $3 else pr_number end,
+			pr_url = case when $4 <> '' then $4 else pr_url end,
+			pr_state = case when $5 <> '' then $5 else pr_state end,
+			pr_merge_commit_sha = case when $6 <> '' then $6 else pr_merge_commit_sha end,
+			updated_at = now()
+		where slice_id = $1 and changeset_id = $2
+	`, sliceID, changesetID, pr.Number, strings.TrimSpace(pr.URL), strings.TrimSpace(pr.State), strings.TrimSpace(pr.MergeCommitSHA))
+	return err
+}
+
+func (s *GitMirrorStore) GetChangesetMirrorByChangeset(ctx context.Context, changesetID string) (*storage.GitMirrorChangesetTask, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	if changesetID == "" {
+		return nil, storage.ErrNotFound
+	}
+	t, err := scanGitMirrorChangesetTask(s.db.QueryRowContext(ctx, `
+		select t.slice_id, a.slug, s.slug, t.changeset_id, t.patchset_id, t.action, t.ref,
+			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
+			t.last_git_sha, t.last_patchset_id, t.last_error,
+			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
+		from git_mirror_changeset_refs t
+		join slices s on s.id = t.slice_id and s.deleted_at is null
+		join accounts a on a.id = s.account_id
+		where t.changeset_id = $1
+		order by t.updated_at desc
+		limit 1
+	`, changesetID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, storage.ErrNotFound
+	}
+	return t, err
+}
+
+func (s *GitMirrorStore) GetChangesetMirrorsByChangesets(ctx context.Context, changesetIDs []string) (map[string]storage.GitMirrorChangesetTask, error) {
+	out := make(map[string]storage.GitMirrorChangesetTask)
+	if len(changesetIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		select distinct on (t.changeset_id)
+			t.slice_id, a.slug, s.slug, t.changeset_id, t.patchset_id, t.action, t.ref,
+			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
+			t.last_git_sha, t.last_patchset_id, t.last_error,
+			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
+		from git_mirror_changeset_refs t
+		join slices s on s.id = t.slice_id and s.deleted_at is null
+		join accounts a on a.id = s.account_id
+		where t.changeset_id = any($1)
+		order by t.changeset_id, t.updated_at desc
+	`, changesetIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		t, err := scanGitMirrorChangesetTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[t.ChangesetID] = *t
 	}
 	return out, rows.Err()
 }

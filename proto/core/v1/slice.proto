@@ -345,6 +345,11 @@ message SliceGitMirror {
   // Relative HTTP path for incoming GitHub push webhooks when in follow mode
   // (e.g. "/git/webhooks/github/<account>/<slice>").
   string webhook_path = 23;
+  // When true, Gitslice automatically opens and updates a GitHub pull request
+  // for every mirrored draft changeset, closes it on abandon, and transitions
+  // the Gitslice changeset to submitted once the PR merges into the followed
+  // branch ("Land through GitHub").
+  bool open_pull_requests = 24;
 }
 
 message SliceGitMirrorChangesetStatus {
@@ -357,6 +362,10 @@ message SliceGitMirrorChangesetStatus {
   int32 failures = 7;
   string next_attempt_at = 8;
   string updated_at = 9;
+  int32 pr_number = 10;
+  string pr_url = 11;
+  string pr_state = 12;
+  string pr_merge_commit_sha = 13;
 }
 
 message GetSliceGitMirrorRequest {
@@ -374,6 +383,7 @@ message SetSliceGitMirrorRequest {
   string mode = 8;
   string webhook_secret = 9;
   int32 poll_interval_seconds = 10;
+  bool open_pull_requests = 11;
 }
 
 message DeleteSliceGitMirrorRequest {

@@ -88,6 +88,7 @@ type ChangesetStore interface {
 	PublishPending(ctx context.Context, limit int) (int, error)
 	PublishGitImportBatch(ctx context.Context, in GitImportBatchInput) ([]GitImportPublishedCommit, error)
 	PendingPublishDepth(ctx context.Context) (int, error)
+	MarkSubmittedFromExternal(ctx context.Context, changesetID, commitID string) (bool, error)
 	Abandon(ctx context.Context, changesetID string) error
 	UpdateInfo(ctx context.Context, changesetID string, title, description *string) (*corev1.Changeset, error)
 	AddCollaborator(ctx context.Context, changesetID, subjectID, addedBy string) (*corev1.Changeset, error)

@@ -175,6 +175,39 @@ export function HeaderCard({
                 {changesetLabel(changeset)}
               </span>
               <StatusBadge status={changeset.status} />
+              {changeset.externalPr && (changeset.externalPr.number || changeset.externalPr.url) ? (
+                changeset.externalPr.url ? (
+                  <a
+                    className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-medium text-zinc-800 transition hover:border-slate-300 hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:text-zinc-50 md:px-2 md:py-1"
+                    href={changeset.externalPr.url}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                    title={`GitHub Pull Request #${changeset.externalPr.number || ""} (${changeset.externalPr.state || "open"})`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "inline-block size-1.5 rounded-full",
+                        changeset.externalPr.state === "merged"
+                          ? "bg-purple-500"
+                          : changeset.externalPr.state === "closed"
+                            ? "bg-rose-500"
+                            : "bg-emerald-500"
+                      )}
+                    />
+                    <span>
+                      GitHub PR{changeset.externalPr.number ? ` #${changeset.externalPr.number}` : ""}
+                    </span>
+                    <span className="text-slate-500 dark:text-zinc-400">
+                      ({changeset.externalPr.state || "open"})
+                    </span>
+                  </a>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 md:px-2 md:py-1">
+                    GitHub PR #{changeset.externalPr.number} ({changeset.externalPr.state || "open"})
+                  </span>
+                )
+              ) : null}
               {approvalSummary && !terminal && !readiness ? (
                 <ApprovalStatusBadge
                   className={

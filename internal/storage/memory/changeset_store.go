@@ -563,6 +563,42 @@ func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error 
 	return nil
 }
 
+// MarkSubmittedFromExternal transitions a draft changeset to submitted once its
+// mirrored GitHub PR has been merged and ingested into the followed slice.
+func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changesetID, commitID string) (bool, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	commitID = strings.TrimSpace(commitID)
+	if changesetID == "" || commitID == "" {
+		return false, storage.ErrInvalid
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	resolved, err := s.b.resolveChangesetSelectorLocked(changesetID)
+	if err != nil {
+		return false, err
+	}
+	cs := s.b.changesets[resolved]
+	if cs == nil {
+		return false, storage.ErrNotFound
+	}
+	if cs.Status != "draft" {
+		return false, nil
+	}
+	cs.Status = "submitted"
+	cs.CommitId = commitID
+	cs.SubmitBlockedReason = ""
+	var changedPaths []string
+	if ps := currentPatchset(cs); ps != nil {
+		changedPaths = ps.ChangedPaths
+	}
+	s.b.clearSubmittedPathIntentsLocked(cs, changedPaths)
+	if stack := s.b.stacks[strings.TrimSpace(cs.StackId)]; stack != nil {
+		s.b.refreshStackRootAndActiveLocked(stack, "")
+	}
+	s.b.refreshStackStatusLocked(cs.StackId)
+	return true, nil
+}
+
 func patchsetRequirementKey(changesetID, patchsetID string) string {
 	return changesetID + "\x00" + patchsetID
 }

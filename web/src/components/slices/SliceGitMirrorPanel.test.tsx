@@ -65,7 +65,8 @@ describe("SliceGitMirrorPanel", () => {
       webhookSecret: "",
       pollIntervalSeconds: 0,
       mirrorChangesets: false,
-      changesetRefPrefix: ""
+      changesetRefPrefix: "",
+      openPullRequests: false
     });
     expect(await screen.findByText("Push pending")).toBeInTheDocument();
     expect(screen.getByText("/acme/app")).toBeInTheDocument();
@@ -110,7 +111,8 @@ describe("SliceGitMirrorPanel", () => {
       webhookSecret: "",
       pollIntervalSeconds: 0,
       mirrorChangesets: true,
-      changesetRefPrefix: "ci/cs-"
+      changesetRefPrefix: "ci/cs-",
+      openPullRequests: false
     });
     expect(await screen.findByText(/Draft changesets mirror to/i)).toBeInTheDocument();
     expect(screen.getAllByText(/refs\/heads\/ci\/cs-<id>/).length).toBeGreaterThanOrEqual(2);
@@ -211,7 +213,8 @@ describe("SliceGitMirrorPanel", () => {
       webhookSecret: "DEPLOY_KEY",
       pollIntervalSeconds: 30,
       mirrorChangesets: false,
-      changesetRefPrefix: ""
+      changesetRefPrefix: "",
+      openPullRequests: false
     });
     expect(await screen.findByText("Sync pending")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sync now" })).toBeInTheDocument();
@@ -224,5 +227,58 @@ describe("SliceGitMirrorPanel", () => {
     fireEvent.change(await screen.findByLabelText("Repository URL"), { target: { value: "https://x.example/a.git" } });
     fireEvent.click(screen.getByRole("button", { name: "Start mirroring" }));
     expect(await screen.findByText("url: the URL must start with https://")).toBeInTheDocument();
+  });
+
+  it("enables auto-opened GitHub pull requests and renders PR links on recent drafts", async () => {
+    const existing = {
+      slice,
+      url: "https://github.com/acme/app.git",
+      branch: "main",
+      mode: "follow",
+      tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mirrorChangesets: true,
+      openPullRequests: false,
+      changesetMirrors: [
+        {
+          changesetId: "cs_1122334455",
+          action: "push",
+          ref: "refs/heads/gitslice/cs-1122334455",
+          pending: false,
+          lastGitSha: "abcdef1234567890",
+          prNumber: 42,
+          prUrl: "https://github.com/acme/app/pull/42",
+          prState: "open"
+        }
+      ]
+    };
+    const updated = { ...existing, openPullRequests: true };
+    api.getSliceGitMirror.mockResolvedValue(existing);
+    api.setSliceGitMirror.mockResolvedValue(updated);
+    renderPanel();
+
+    const prLink = await screen.findByRole("link", { name: /PR #42 \(open\)/i });
+    expect(prLink).toHaveAttribute("href", "https://github.com/acme/app/pull/42");
+
+    const openPRCheckbox = screen.getByLabelText(/Auto-open GitHub Pull Requests/i);
+    expect(openPRCheckbox).not.toBeChecked();
+    fireEvent.click(openPRCheckbox);
+
+    api.getSliceGitMirror.mockResolvedValue(updated);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("Saved. Follower sync starts in a moment.")).toBeInTheDocument();
+    expect(api.setSliceGitMirror).toHaveBeenCalledWith({
+      slice,
+      url: "https://github.com/acme/app.git",
+      branch: "main",
+      username: "",
+      tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mode: "follow",
+      webhookSecret: "",
+      pollIntervalSeconds: 0,
+      mirrorChangesets: true,
+      changesetRefPrefix: "",
+      openPullRequests: true
+    });
   });
 });

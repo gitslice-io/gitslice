@@ -93,7 +93,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	}
 	current.URL, current.Branch, current.Username, current.TokenSecret, current.CreatedBy = m.URL, m.Branch, m.Username, m.TokenSecret, m.CreatedBy
 	current.Mode, current.WebhookSecret, current.PollIntervalSeconds = mode, m.WebhookSecret, m.PollIntervalSeconds
-	current.MirrorChangesets, current.ChangesetRefPrefix = m.MirrorChangesets, m.ChangesetRefPrefix
+	current.MirrorChangesets, current.ChangesetRefPrefix, current.OpenPullRequests = m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests
 	current.UpdatedAt = now
 	current.PendingSeq++
 	current.NextAttemptAt, current.LeaseUntil, current.Failures, current.LastError = now, time.Time{}, 0, ""
@@ -377,6 +377,92 @@ func (s *GitMirrorStore) ListChangesetMirrors(ctx context.Context, sliceID strin
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ChangesetID < out[j].ChangesetID })
+	return out, nil
+}
+
+func (s *GitMirrorStore) SetChangesetMirrorPR(ctx context.Context, sliceID, changesetID string, pr storage.GitMirrorChangesetPR) error {
+	sliceID = strings.TrimSpace(sliceID)
+	changesetID = strings.TrimSpace(changesetID)
+	if sliceID == "" || changesetID == "" {
+		return storage.ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.changesetTasks[changesetMirrorKey{sliceID: sliceID, changesetID: changesetID}]
+	if t == nil {
+		return nil
+	}
+	if pr.Number > 0 {
+		t.PRNumber = pr.Number
+	}
+	if url := strings.TrimSpace(pr.URL); url != "" {
+		t.PRURL = url
+	}
+	if state := strings.TrimSpace(pr.State); state != "" {
+		t.PRState = state
+	}
+	if sha := strings.TrimSpace(pr.MergeCommitSHA); sha != "" {
+		t.PRMergeCommitSHA = sha
+	}
+	t.UpdatedAt = s.now()
+	return nil
+}
+
+func (s *GitMirrorStore) GetChangesetMirrorByChangeset(ctx context.Context, changesetID string) (*storage.GitMirrorChangesetTask, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	if changesetID == "" {
+		return nil, storage.ErrNotFound
+	}
+	s.mu.Lock()
+	var best *storage.GitMirrorChangesetTask
+	for _, t := range s.changesetTasks {
+		if t.ChangesetID != changesetID {
+			continue
+		}
+		if best == nil || t.UpdatedAt.After(best.UpdatedAt) {
+			copied := *t
+			best = &copied
+		}
+	}
+	s.mu.Unlock()
+	if best == nil {
+		return nil, storage.ErrNotFound
+	}
+	named, ok := s.namedTask(*best)
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	return &named, nil
+}
+
+func (s *GitMirrorStore) GetChangesetMirrorsByChangesets(ctx context.Context, changesetIDs []string) (map[string]storage.GitMirrorChangesetTask, error) {
+	out := make(map[string]storage.GitMirrorChangesetTask)
+	if len(changesetIDs) == 0 {
+		return out, nil
+	}
+	want := make(map[string]struct{}, len(changesetIDs))
+	for _, id := range changesetIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			want[id] = struct{}{}
+		}
+	}
+	s.mu.Lock()
+	bestByID := make(map[string]storage.GitMirrorChangesetTask)
+	for _, t := range s.changesetTasks {
+		if _, ok := want[t.ChangesetID]; !ok {
+			continue
+		}
+		prev, exists := bestByID[t.ChangesetID]
+		if !exists || t.UpdatedAt.After(prev.UpdatedAt) {
+			bestByID[t.ChangesetID] = *t
+		}
+	}
+	s.mu.Unlock()
+	for id, t := range bestByID {
+		if named, ok := s.namedTask(t); ok {
+			out[id] = named
+		}
+	}
 	return out, nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/events"
@@ -376,5 +377,106 @@ automations:
 	}
 	if check.GetCheckName() != "payment/external-ci" || check.GetStatus() != "passed" || check.GetChangesetId() != cs.Id || check.GetPatchsetId() != ps.Id {
 		t.Fatalf("reported check = %+v", check)
+	}
+}
+
+func TestSliceGitMirrorOpenPullRequestsRPCAndChangesetHydration(t *testing.T) {
+	h, mirrors, _, _ := newGitMirrorHandlers(t)
+	ctx := subjectCtx("user_alice")
+	sliceRef := paymentRef
+
+	// open_pull_requests requires token_secret.
+	_, err := h.Slice.SetSliceGitMirror(ctx, &corev1.SetSliceGitMirrorRequest{
+		Slice:            sliceRef,
+		Url:              "https://github.com/acme/payment.git",
+		Mode:             "follow",
+		OpenPullRequests: true,
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("expected InvalidArgument without token_secret, got %v", err)
+	}
+
+	// Setting open_pull_requests with a token auto-enables mirror_changesets.
+	saved, err := h.Slice.SetSliceGitMirror(ctx, &corev1.SetSliceGitMirrorRequest{
+		Slice:            sliceRef,
+		Url:              "https://github.com/acme/payment.git",
+		Mode:             "follow",
+		TokenSecret:      "GITHUB_MIRROR_TOKEN",
+		OpenPullRequests: true,
+	})
+	if err != nil {
+		t.Fatalf("SetSliceGitMirror(open_pull_requests): %v", err)
+	}
+	if !saved.GetOpenPullRequests() || !saved.GetMirrorChangesets() {
+		t.Fatalf("expected open_pull_requests=true and mirror_changesets=true, got %+v", saved)
+	}
+
+	// Wire runner on Changeset service too so GetChangeset / ListChangesets / SubmitChangeset see PR metadata.
+	h.Changeset.gitMirrorRunner = mirrors
+	slice, err := h.Slice.Slices.Resolve(ctx, sliceRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refHead, err := h.Slice.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := h.Changeset.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		BaseCommitId:   refHead.CommitId,
+		Title:          "Land via GitHub PR",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := h.Changeset.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		BaseCommitId: refHead.CommitId,
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/payment/a.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/payment/a.go", BlobId: "b1", ContentHash: "sha256:h1", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mirrors.Mirrors.EnqueueChangesetMirror(ctx, slice.Id, cs.Id, ps.Id, storage.GitMirrorChangesetActionPush); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirrors.Mirrors.FinishChangesetMirror(ctx, slice.Id, cs.Id, 1, true, "abcdef123456", ps.Id, "refs/heads/gitslice/cs-1", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirrors.Mirrors.SetChangesetMirrorPR(ctx, slice.Id, cs.Id, storage.GitMirrorChangesetPR{
+		Number: 77,
+		URL:    "https://github.com/acme/payment/pull/77",
+		State:  storage.GitMirrorPRStateOpen,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gotCS, err := h.Changeset.GetChangeset(ctx, &corev1.GetChangesetRequest{ChangesetId: cs.Id})
+	if err != nil {
+		t.Fatalf("GetChangeset: %v", err)
+	}
+	if gotCS.GetExternalPr().GetNumber() != 77 || gotCS.GetExternalPr().GetUrl() != "https://github.com/acme/payment/pull/77" || gotCS.GetExternalPr().GetState() != "open" {
+		t.Fatalf("unexpected GetChangeset.ExternalPr: %+v", gotCS.GetExternalPr())
+	}
+
+	listed, err := h.Changeset.ListChangesets(ctx, &corev1.ListChangesetsRequest{AuthoringSlice: sliceRef})
+	if err != nil {
+		t.Fatalf("ListChangesets: %v", err)
+	}
+	foundPR := false
+	for _, item := range listed.GetChangesets() {
+		if item.GetId() == cs.Id && item.GetExternalPr().GetNumber() == 77 {
+			foundPR = true
+		}
+	}
+	if !foundPR {
+		t.Fatalf("ListChangesets did not hydrate ExternalPr for %s", cs.Id)
+	}
+
+	// Direct submit in Land-through-GitHub follower mode returns the PR URL.
+	_, err = h.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: cs.Id})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "https://github.com/acme/payment/pull/77") {
+		t.Fatalf("expected FailedPrecondition with PR URL, got %v", err)
 	}
 }

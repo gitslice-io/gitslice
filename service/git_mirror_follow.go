@@ -174,19 +174,33 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 	}
 
 	finalNative := state.LastNativeCommitID
+	var importedCommits []gitmirror.ImportedCommit
 	if len(published) > 0 {
 		finalNative = published[len(published)-1].NativeCommitID
 		if importID != "" {
 			_ = p.Repository.CompleteGitImport(ctx, importID, finalNative)
 		}
+		msgBySHA := make(map[string]string, len(specs))
+		for _, spec := range specs {
+			msgBySHA[spec.GitCommitID] = spec.FullMessage
+		}
+		importedCommits = make([]gitmirror.ImportedCommit, 0, len(published))
+		for _, pub := range published {
+			importedCommits = append(importedCommits, gitmirror.ImportedCommit{
+				GitSHA:         pub.GitCommitID,
+				NativeCommitID: pub.NativeCommitID,
+				FullMessage:    msgBySHA[pub.GitCommitID],
+			})
+		}
 	}
 	return &gitmirror.PullResult{
-		Head:           followRes.RemoteHead,
-		NativeCommitID: finalNative,
-		Imported:       len(published),
-		MoreRemaining:  followRes.MoreRemaining,
-		ForceReset:     followRes.ForceReset,
-		Subdir:         subdir,
+		Head:            followRes.RemoteHead,
+		NativeCommitID:  finalNative,
+		Imported:        len(published),
+		ImportedCommits: importedCommits,
+		MoreRemaining:   followRes.MoreRemaining,
+		ForceReset:      followRes.ForceReset,
+		Subdir:          subdir,
 	}, nil
 }
 

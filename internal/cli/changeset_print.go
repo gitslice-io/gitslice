@@ -64,6 +64,19 @@ func printChangesetDetails(w io.Writer, cs *corev1.Changeset, explain bool) {
 	if cs.CommitId != "" {
 		fmt.Fprintf(w, "commit: %s\n", cs.CommitId)
 	}
+	if pr := cs.GetExternalPr(); pr != nil && (pr.GetNumber() > 0 || pr.GetUrl() != "") {
+		state := pr.GetState()
+		if state == "" {
+			state = "open"
+		}
+		if pr.GetNumber() > 0 && pr.GetUrl() != "" {
+			fmt.Fprintf(w, "github_pr: #%d (%s) %s\n", pr.GetNumber(), state, pr.GetUrl())
+		} else if pr.GetUrl() != "" {
+			fmt.Fprintf(w, "github_pr: (%s) %s\n", state, pr.GetUrl())
+		} else {
+			fmt.Fprintf(w, "github_pr: #%d (%s)\n", pr.GetNumber(), state)
+		}
+	}
 	if len(cs.AffectedPaths) > 0 && !sameAsOnlyPatchsetPaths(cs) {
 		fmt.Fprintln(w, "affected_paths:")
 		printIndentedPaths(w, cs.AffectedPaths, "  ")

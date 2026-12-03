@@ -1748,9 +1748,14 @@ type SliceGitMirror struct {
 	PollIntervalSeconds int32 `protobuf:"varint,22,opt,name=poll_interval_seconds,json=pollIntervalSeconds,proto3" json:"poll_interval_seconds,omitempty"`
 	// Relative HTTP path for incoming GitHub push webhooks when in follow mode
 	// (e.g. "/git/webhooks/github/<account>/<slice>").
-	WebhookPath   string `protobuf:"bytes,23,opt,name=webhook_path,json=webhookPath,proto3" json:"webhook_path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	WebhookPath string `protobuf:"bytes,23,opt,name=webhook_path,json=webhookPath,proto3" json:"webhook_path,omitempty"`
+	// When true, Gitslice automatically opens and updates a GitHub pull request
+	// for every mirrored draft changeset, closes it on abandon, and transitions
+	// the Gitslice changeset to submitted once the PR merges into the followed
+	// branch ("Land through GitHub").
+	OpenPullRequests bool `protobuf:"varint,24,opt,name=open_pull_requests,json=openPullRequests,proto3" json:"open_pull_requests,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *SliceGitMirror) Reset() {
@@ -1944,19 +1949,30 @@ func (x *SliceGitMirror) GetWebhookPath() string {
 	return ""
 }
 
+func (x *SliceGitMirror) GetOpenPullRequests() bool {
+	if x != nil {
+		return x.OpenPullRequests
+	}
+	return false
+}
+
 type SliceGitMirrorChangesetStatus struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ChangesetId   string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
-	Action        string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
-	Ref           string                 `protobuf:"bytes,3,opt,name=ref,proto3" json:"ref,omitempty"`
-	Pending       bool                   `protobuf:"varint,4,opt,name=pending,proto3" json:"pending,omitempty"`
-	LastGitSha    string                 `protobuf:"bytes,5,opt,name=last_git_sha,json=lastGitSha,proto3" json:"last_git_sha,omitempty"`
-	LastError     string                 `protobuf:"bytes,6,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
-	Failures      int32                  `protobuf:"varint,7,opt,name=failures,proto3" json:"failures,omitempty"`
-	NextAttemptAt string                 `protobuf:"bytes,8,opt,name=next_attempt_at,json=nextAttemptAt,proto3" json:"next_attempt_at,omitempty"`
-	UpdatedAt     string                 `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId      string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	Action           string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
+	Ref              string                 `protobuf:"bytes,3,opt,name=ref,proto3" json:"ref,omitempty"`
+	Pending          bool                   `protobuf:"varint,4,opt,name=pending,proto3" json:"pending,omitempty"`
+	LastGitSha       string                 `protobuf:"bytes,5,opt,name=last_git_sha,json=lastGitSha,proto3" json:"last_git_sha,omitempty"`
+	LastError        string                 `protobuf:"bytes,6,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	Failures         int32                  `protobuf:"varint,7,opt,name=failures,proto3" json:"failures,omitempty"`
+	NextAttemptAt    string                 `protobuf:"bytes,8,opt,name=next_attempt_at,json=nextAttemptAt,proto3" json:"next_attempt_at,omitempty"`
+	UpdatedAt        string                 `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	PrNumber         int32                  `protobuf:"varint,10,opt,name=pr_number,json=prNumber,proto3" json:"pr_number,omitempty"`
+	PrUrl            string                 `protobuf:"bytes,11,opt,name=pr_url,json=prUrl,proto3" json:"pr_url,omitempty"`
+	PrState          string                 `protobuf:"bytes,12,opt,name=pr_state,json=prState,proto3" json:"pr_state,omitempty"`
+	PrMergeCommitSha string                 `protobuf:"bytes,13,opt,name=pr_merge_commit_sha,json=prMergeCommitSha,proto3" json:"pr_merge_commit_sha,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *SliceGitMirrorChangesetStatus) Reset() {
@@ -2052,6 +2068,34 @@ func (x *SliceGitMirrorChangesetStatus) GetUpdatedAt() string {
 	return ""
 }
 
+func (x *SliceGitMirrorChangesetStatus) GetPrNumber() int32 {
+	if x != nil {
+		return x.PrNumber
+	}
+	return 0
+}
+
+func (x *SliceGitMirrorChangesetStatus) GetPrUrl() string {
+	if x != nil {
+		return x.PrUrl
+	}
+	return ""
+}
+
+func (x *SliceGitMirrorChangesetStatus) GetPrState() string {
+	if x != nil {
+		return x.PrState
+	}
+	return ""
+}
+
+func (x *SliceGitMirrorChangesetStatus) GetPrMergeCommitSha() string {
+	if x != nil {
+		return x.PrMergeCommitSha
+	}
+	return ""
+}
+
 type GetSliceGitMirrorRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Slice         *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
@@ -2108,6 +2152,7 @@ type SetSliceGitMirrorRequest struct {
 	Mode                string                 `protobuf:"bytes,8,opt,name=mode,proto3" json:"mode,omitempty"`
 	WebhookSecret       string                 `protobuf:"bytes,9,opt,name=webhook_secret,json=webhookSecret,proto3" json:"webhook_secret,omitempty"`
 	PollIntervalSeconds int32                  `protobuf:"varint,10,opt,name=poll_interval_seconds,json=pollIntervalSeconds,proto3" json:"poll_interval_seconds,omitempty"`
+	OpenPullRequests    bool                   `protobuf:"varint,11,opt,name=open_pull_requests,json=openPullRequests,proto3" json:"open_pull_requests,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2210,6 +2255,13 @@ func (x *SetSliceGitMirrorRequest) GetPollIntervalSeconds() int32 {
 		return x.PollIntervalSeconds
 	}
 	return 0
+}
+
+func (x *SetSliceGitMirrorRequest) GetOpenPullRequests() bool {
+	if x != nil {
+		return x.OpenPullRequests
+	}
+	return false
 }
 
 type DeleteSliceGitMirrorRequest struct {
@@ -3272,7 +3324,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\bnew_name\x18\x02 \x01(\tR\anewName\"g\n" +
 	"\x17SetSliceArchivedRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x1a\n" +
-	"\barchived\x18\x02 \x01(\bR\barchived\"\x80\a\n" +
+	"\barchived\x18\x02 \x01(\bR\barchived\"\xae\a\n" +
 	"\x0eSliceGitMirror\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
@@ -3300,7 +3352,8 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\x04mode\x18\x14 \x01(\tR\x04mode\x12%\n" +
 	"\x0ewebhook_secret\x18\x15 \x01(\tR\rwebhookSecret\x122\n" +
 	"\x15poll_interval_seconds\x18\x16 \x01(\x05R\x13pollIntervalSeconds\x12!\n" +
-	"\fwebhook_path\x18\x17 \x01(\tR\vwebhookPath\"\xaa\x02\n" +
+	"\fwebhook_path\x18\x17 \x01(\tR\vwebhookPath\x12,\n" +
+	"\x12open_pull_requests\x18\x18 \x01(\bR\x10openPullRequests\"\xa8\x03\n" +
 	"\x1dSliceGitMirrorChangesetStatus\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12\x10\n" +
@@ -3313,9 +3366,14 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\bfailures\x18\a \x01(\x05R\bfailures\x12&\n" +
 	"\x0fnext_attempt_at\x18\b \x01(\tR\rnextAttemptAt\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\t \x01(\tR\tupdatedAt\"L\n" +
+	"updated_at\x18\t \x01(\tR\tupdatedAt\x12\x1b\n" +
+	"\tpr_number\x18\n" +
+	" \x01(\x05R\bprNumber\x12\x15\n" +
+	"\x06pr_url\x18\v \x01(\tR\x05prUrl\x12\x19\n" +
+	"\bpr_state\x18\f \x01(\tR\aprState\x12-\n" +
+	"\x13pr_merge_commit_sha\x18\r \x01(\tR\x10prMergeCommitSha\"L\n" +
 	"\x18GetSliceGitMirrorRequest\x120\n" +
-	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"\x83\x03\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"\xb1\x03\n" +
 	"\x18SetSliceGitMirrorRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
@@ -3327,7 +3385,8 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\x04mode\x18\b \x01(\tR\x04mode\x12%\n" +
 	"\x0ewebhook_secret\x18\t \x01(\tR\rwebhookSecret\x122\n" +
 	"\x15poll_interval_seconds\x18\n" +
-	" \x01(\x05R\x13pollIntervalSeconds\"O\n" +
+	" \x01(\x05R\x13pollIntervalSeconds\x12,\n" +
+	"\x12open_pull_requests\x18\v \x01(\bR\x10openPullRequests\"O\n" +
 	"\x1bDeleteSliceGitMirrorRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"M\n" +
 	"\x19PushSliceGitMirrorRequest\x120\n" +

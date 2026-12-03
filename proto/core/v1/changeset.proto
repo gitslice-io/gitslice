@@ -80,6 +80,19 @@ message Changeset {
   repeated ChangesetApproval approvals = 30;
   // Server-evaluated approval status for the current patchset (open changesets).
   ApprovalStatus approval_status = 31;
+  // Linked external pull request when the authoring slice mirrors changesets
+  // with GitHub pull request creation enabled ("Land through GitHub").
+  ExternalPullRequest external_pr = 32;
+}
+
+message ExternalPullRequest {
+  int32 number = 1;
+  string url = 2;
+  // "open", "merged", or "closed".
+  string state = 3;
+  string head_ref = 4;
+  string base_branch = 5;
+  string merge_commit_sha = 6;
 }
 
 message Patchset {

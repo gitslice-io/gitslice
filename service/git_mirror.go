@@ -108,6 +108,7 @@ func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.Slic
 		PollIntervalSeconds:    mirror.PollIntervalSeconds,
 		MirrorChangesets:       mirror.MirrorChangesets,
 		ChangesetRefPrefix:     mirror.ChangesetRefPrefix,
+		OpenPullRequests:       mirror.OpenPullRequests,
 		Pending:                mirror.Pending(),
 		LastAttemptAt:          formatTime(mirror.LastAttemptAt),
 		LastPushedAt:           formatTime(mirror.LastPushedAt),
@@ -219,7 +220,17 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	openPRs := req.GetOpenPullRequests()
+	mirrorChangesets := req.GetMirrorChangesets() || openPRs
 	secret := strings.TrimSpace(req.GetTokenSecret())
+	if openPRs {
+		if secret == "" {
+			return nil, status.Error(codes.InvalidArgument, "open_pull_requests requires token_secret (a GitHub token with Pull requests: Read and write)")
+		}
+		if owner, repo := gitmirror.ParseOwnerRepo(target); owner == "" || repo == "" {
+			return nil, status.Error(codes.InvalidArgument, "open_pull_requests requires an https repository URL with owner and repo (for example https://github.com/acme/app.git)")
+		}
+	}
 	if secret != "" {
 		if !storage.ValidSliceSecretName(secret) {
 			return nil, status.Errorf(codes.InvalidArgument, "token_secret %q must match ^[A-Z_][A-Z0-9_]*$", secret)
@@ -246,8 +257,9 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 		Mode:                mode,
 		WebhookSecret:       webhookSecret,
 		PollIntervalSeconds: pollInterval,
-		MirrorChangesets:    req.GetMirrorChangesets(),
+		MirrorChangesets:    mirrorChangesets,
 		ChangesetRefPrefix:  changesetRefPrefix,
+		OpenPullRequests:    openPRs,
 		CreatedBy:           subjectID,
 	})
 	if err != nil {
@@ -325,14 +337,18 @@ func gitMirrorChangesetStatusesProto(tasks []storage.GitMirrorChangesetTask, lim
 	out := make([]*corev1.SliceGitMirrorChangesetStatus, 0, len(sorted))
 	for _, task := range sorted {
 		item := &corev1.SliceGitMirrorChangesetStatus{
-			ChangesetId: task.ChangesetID,
-			Action:      task.Action,
-			Ref:         task.Ref,
-			Pending:     task.Pending(),
-			LastGitSha:  task.LastGitSHA,
-			LastError:   task.LastError,
-			Failures:    int32(task.Failures),
-			UpdatedAt:   formatTime(task.UpdatedAt),
+			ChangesetId:      task.ChangesetID,
+			Action:           task.Action,
+			Ref:              task.Ref,
+			Pending:          task.Pending(),
+			LastGitSha:       task.LastGitSHA,
+			LastError:        task.LastError,
+			Failures:         int32(task.Failures),
+			UpdatedAt:        formatTime(task.UpdatedAt),
+			PrNumber:         int32(task.PRNumber),
+			PrUrl:            task.PRURL,
+			PrState:          task.PRState,
+			PrMergeCommitSha: task.PRMergeCommitSHA,
 		}
 		if task.Failures > 0 && task.Pending() {
 			item.NextAttemptAt = formatTime(task.NextAttemptAt)

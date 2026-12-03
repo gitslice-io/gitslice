@@ -42,16 +42,25 @@ type FollowState struct {
 	AuthorSubjectID    string
 }
 
+// ImportedCommit pairs a Git commit ingested by a follower pull with its
+// corresponding native Gitslice commit ID and commit message.
+type ImportedCommit struct {
+	GitSHA         string
+	NativeCommitID string
+	FullMessage    string
+}
+
 // PullResult reports the outcome of one follower pull.
 type PullResult struct {
 	// Head is the remote Git commit SHA synced up to ("" when the remote branch
 	// does not exist yet), and NativeCommitID is the native commit it maps to.
-	Head           string
-	NativeCommitID string
-	Imported       int
-	MoreRemaining  bool
-	ForceReset     bool
-	Subdir         string
+	Head            string
+	NativeCommitID  string
+	Imported        int
+	ImportedCommits []ImportedCommit
+	MoreRemaining   bool
+	ForceReset      bool
+	Subdir          string
 }
 
 // PullFunc pulls new commits from target into a follower slice.
@@ -327,13 +336,32 @@ func VerifyGitHubWebhookSignature(secret, header string, body []byte) bool {
 
 // WebhookOutcome reports how HandleGitHubWebhook processed a webhook delivery.
 type WebhookOutcome struct {
-	Action string `json:"action"` // "ping", "queued", or "ignored"
+	Action string `json:"action"` // "ping", "queued", "recorded", or "ignored"
 	Branch string `json:"branch,omitempty"`
 	Reason string `json:"reason,omitempty"`
 }
 
 type githubPushPayload struct {
 	Ref string `json:"ref"`
+}
+
+type githubPullRequestWebhookPayload struct {
+	Action      string `json:"action"`
+	Number      int    `json:"number"`
+	PullRequest struct {
+		Number         int    `json:"number"`
+		HTMLURL        string `json:"html_url"`
+		State          string `json:"state"`
+		Merged         bool   `json:"merged"`
+		MergeCommitSHA string `json:"merge_commit_sha"`
+		Head           struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	} `json:"pull_request"`
 }
 
 func parseGitHubPushRef(body []byte) string {
@@ -345,4 +373,18 @@ func parseGitHubPushRef(body []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(p.Ref)
+}
+
+func parseGitHubPullRequestWebhook(body []byte) (githubPullRequestWebhookPayload, bool) {
+	if len(body) == 0 {
+		return githubPullRequestWebhookPayload{}, false
+	}
+	var p githubPullRequestWebhookPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		return githubPullRequestWebhookPayload{}, false
+	}
+	if p.PullRequest.Number == 0 && p.Number > 0 {
+		p.PullRequest.Number = p.Number
+	}
+	return p, p.PullRequest.Number > 0 || p.PullRequest.Head.Ref != ""
 }

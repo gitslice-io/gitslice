@@ -28,6 +28,7 @@ type Draft = {
   pollIntervalSeconds: string;
   mirrorChangesets: boolean;
   changesetRefPrefix: string;
+  openPullRequests: boolean;
 };
 
 function draftOf(mirror: SliceGitMirror | null): Draft {
@@ -39,8 +40,9 @@ function draftOf(mirror: SliceGitMirror | null): Draft {
     mode: mirror?.mode === "follow" ? "follow" : "push",
     webhookSecret: mirror?.webhookSecret ?? "",
     pollIntervalSeconds: mirror?.pollIntervalSeconds ? String(mirror.pollIntervalSeconds) : "",
-    mirrorChangesets: Boolean(mirror?.mirrorChangesets),
-    changesetRefPrefix: mirror?.changesetRefPrefix ?? ""
+    mirrorChangesets: Boolean(mirror?.mirrorChangesets || mirror?.openPullRequests),
+    changesetRefPrefix: mirror?.changesetRefPrefix ?? "",
+    openPullRequests: Boolean(mirror?.openPullRequests)
   };
 }
 
@@ -79,7 +81,8 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
     mirror?.webhookSecret,
     mirror?.pollIntervalSeconds,
     mirror?.mirrorChangesets,
-    mirror?.changesetRefPrefix
+    mirror?.changesetRefPrefix,
+    mirror?.openPullRequests
   ]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey });
@@ -90,6 +93,7 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
   const save = useMutation({
     mutationFn: () => {
       const parsedPoll = draft.pollIntervalSeconds.trim() ? Number.parseInt(draft.pollIntervalSeconds.trim(), 10) : 0;
+      const openPRs = draft.mirrorChangesets && draft.openPullRequests;
       return api.setSliceGitMirror({
         slice,
         url: draft.url.trim(),
@@ -99,8 +103,9 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
         mode: draft.mode,
         webhookSecret: draft.mode === "follow" ? draft.webhookSecret : "",
         pollIntervalSeconds: draft.mode === "follow" && Number.isFinite(parsedPoll) && parsedPoll > 0 ? parsedPoll : 0,
-        mirrorChangesets: draft.mirrorChangesets,
-        changesetRefPrefix: draft.mirrorChangesets ? draft.changesetRefPrefix.trim() : ""
+        mirrorChangesets: draft.mirrorChangesets || openPRs,
+        changesetRefPrefix: draft.mirrorChangesets ? draft.changesetRefPrefix.trim() : "",
+        openPullRequests: openPRs
       });
     },
     onSuccess: async (saved) => {
@@ -282,11 +287,12 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
                 </label>
                 <p className="text-xs text-slate-500 sm:col-span-2 dark:text-zinc-400">
                   Direct <code className="font-mono">gs submit</code> to <code className="font-mono">main</code> is
-                  blocked while following. Configure a GitHub <code className="font-mono">push</code> webhook to{" "}
+                  blocked while following. Configure a GitHub webhook for <code className="font-mono">push</code> (and{" "}
+                  <code className="font-mono">pull_request</code> when auto-opening PRs) pointing to{" "}
                   <code className="font-mono">
                     {mirror?.webhookPath || `/git/webhooks/github/${slice.account}/${slice.slice}`}
                   </code>{" "}
-                  for instant ingestion after every merge.
+                  for instant ingestion and automatic changeset completion on merge.
                 </p>
               </div>
             ) : null}
@@ -296,7 +302,13 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
                   checked={draft.mirrorChangesets}
                   className="mt-1 size-4 rounded border-slate-300 accent-zinc-900 dark:border-zinc-700 dark:accent-zinc-100"
                   disabled={busy}
-                  onChange={(event) => setDraft({ ...draft, mirrorChangesets: event.target.checked })}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      mirrorChangesets: event.target.checked,
+                      openPullRequests: event.target.checked ? draft.openPullRequests : false
+                    })
+                  }
                   type="checkbox"
                 />
                 <span>
@@ -313,18 +325,38 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
                 </span>
               </label>
               {draft.mirrorChangesets ? (
-                <label className={labelClass}>
-                  Changeset branch prefix
-                  <Input
-                    autoComplete="off"
-                    disabled={busy}
-                    monospace
-                    onChange={(event) => setDraft({ ...draft, changesetRefPrefix: event.target.value })}
-                    placeholder="gitslice/cs-"
-                    spellCheck={false}
-                    value={draft.changesetRefPrefix}
-                  />
-                </label>
+                <>
+                  <label className="flex items-start gap-2.5 pl-6 text-sm text-zinc-800 dark:text-zinc-200">
+                    <input
+                      checked={draft.openPullRequests}
+                      className="mt-1 size-4 rounded border-slate-300 accent-zinc-900 dark:border-zinc-700 dark:accent-zinc-100"
+                      disabled={busy}
+                      onChange={(event) => setDraft({ ...draft, openPullRequests: event.target.checked })}
+                      type="checkbox"
+                    />
+                    <span>
+                      <span className="font-medium">Auto-open GitHub Pull Requests (Land through GitHub)</span>
+                      <span className="mt-0.5 block text-xs text-slate-500 dark:text-zinc-400">
+                        Automatically open and update a GitHub PR for each draft changeset, close it on abandon,
+                        and mark the Gitslice changeset submitted once the PR merges into{" "}
+                        <code className="font-mono">{draft.branch.trim() || "main"}</code>. Requires a token with{" "}
+                        <span className="font-medium">Pull requests: Read and write</span>.
+                      </span>
+                    </span>
+                  </label>
+                  <label className={labelClass}>
+                    Changeset branch prefix
+                    <Input
+                      autoComplete="off"
+                      disabled={busy}
+                      monospace
+                      onChange={(event) => setDraft({ ...draft, changesetRefPrefix: event.target.value })}
+                      placeholder="gitslice/cs-"
+                      spellCheck={false}
+                      value={draft.changesetRefPrefix}
+                    />
+                  </label>
+                </>
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -425,7 +457,8 @@ function MirrorStatus({ mirror }: { mirror: SliceGitMirror }) {
       {mirror.mirrorChangesets ? (
         <p className="text-xs text-slate-500 dark:text-zinc-400">
           Draft changesets mirror to{" "}
-          <code className="font-mono">refs/heads/{mirror.changesetRefPrefix || "gitslice/cs-"}&lt;id&gt;</code>.
+          <code className="font-mono">refs/heads/{mirror.changesetRefPrefix || "gitslice/cs-"}&lt;id&gt;</code>
+          {mirror.openPullRequests ? " and automatically open GitHub Pull Requests." : "."}
         </p>
       ) : null}
       {failing ? (
@@ -479,6 +512,22 @@ function MirrorStatus({ mirror }: { mirror: SliceGitMirror }) {
                       <code className="font-mono text-slate-500 dark:text-zinc-400">
                         {task.lastGitSha.slice(0, 12)}
                       </code>
+                    ) : null}
+                    {task.prNumber ? (
+                      task.prUrl ? (
+                        <a
+                          className="font-mono text-sky-700 underline-offset-2 hover:underline dark:text-sky-400"
+                          href={task.prUrl}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                        >
+                          PR #{task.prNumber} ({task.prState || "open"})
+                        </a>
+                      ) : (
+                        <span className="font-mono text-slate-500 dark:text-zinc-400">
+                          PR #{task.prNumber} ({task.prState || "open"})
+                        </span>
+                      )
                     ) : null}
                   </div>
                   {taskFailing ? (
