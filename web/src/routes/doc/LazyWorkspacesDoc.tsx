@@ -59,6 +59,18 @@ export function LazyWorkspacesDoc() {
 
       <DocSectionCard title="Start">
         <p>
+          Want to try a large repo right away? Any signed-in user can mount the public ~97,000-file{" "}
+          <Link
+            className={linkClass}
+            params={{ account: "sandbox", slice: "linux" }}
+            to="/slices/$account/$slice"
+          >
+            sandbox/linux
+          </Link>{" "}
+          snapshot with <InlineCode>gs init --lazy sandbox/linux ~/linux-demo</InlineCode> and open
+          a draft changeset immediately.
+        </p>
+        <p>
           Requires Linux or macOS with FUSE (see Requirements below). Inside the mount, files sit at
           their full account-rooted path (for example, <InlineCode>acme/payments/charge.go</InlineCode>
           ). Pass <InlineCode>--read-only</InlineCode> for inspection or review mounts where writes

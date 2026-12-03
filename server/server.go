@@ -251,6 +251,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Automations: db.Automations(),
 	}
 	automationEngine := automations.NewEngine(automations.Stores{
+		Auth:        db.Auth(),
 		Automations: db.Automations(),
 		Changesets:  db.Changesets(),
 		Slices:      db.Slices(),

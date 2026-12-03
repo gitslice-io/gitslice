@@ -115,10 +115,19 @@ func TestOrganizationAccounts(t *testing.T) {
 	readerHome := t.TempDir()
 	readerWorkspace := t.TempDir()
 	writeCLIAuthConfig(t, readerHome, ts.addr, readerToken, readerSubject)
+	// On a public slice, any signed-in user may propose a draft changeset, but cannot submit.
 	runCLI(t, readerHome, readerWorkspace, "workspace", "init", "gitslice/gitslice")
-	writeWorkspaceFile(t, readerWorkspace, "NOPE.md", "readers cannot write\n")
-	if _, err := runCLIResult(readerHome, readerWorkspace, "cs", "create", "--title", "reader change"); err == nil {
-		t.Fatal("expected a reader to be unable to create a changeset")
+	writeWorkspaceFile(t, readerWorkspace, "PROPOSAL.md", "readers can propose on public slices\n")
+	runCLI(t, readerHome, readerWorkspace, "cs", "create", "--title", "reader proposal")
+	if _, err := runCLIResult(readerHome, readerWorkspace, "cs", "submit"); err == nil {
+		t.Fatal("expected a reader to be unable to submit a changeset")
+	}
+	// On a private slice, a reader cannot even create a changeset.
+	readerPrivateWorkspace := t.TempDir()
+	runCLI(t, readerHome, readerPrivateWorkspace, "workspace", "init", "gitslice/home")
+	writeWorkspaceFile(t, readerPrivateWorkspace, "gitslice/gitslice/NOPE.md", "readers cannot propose on private slices\n")
+	if _, err := runCLIResult(readerHome, readerPrivateWorkspace, "cs", "create", "--title", "reader private change"); err == nil {
+		t.Fatal("expected a reader to be unable to create a changeset on a private slice")
 	}
 
 	// Admins manage members but not owners; the last owner stays.

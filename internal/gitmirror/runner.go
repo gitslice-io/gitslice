@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/outbound"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -249,20 +250,46 @@ func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 	}
 }
 
+func changesetProposerSubject(event storage.Event, cs *corev1.Changeset, patchsetID string) string {
+	if actor := strings.TrimSpace(event.ActorSubjectID); actor != "" {
+		return actor
+	}
+	if cs != nil {
+		if patchsetID != "" {
+			for _, ps := range cs.GetPatchsets() {
+				if ps.GetId() == patchsetID {
+					if author := strings.TrimSpace(ps.GetAuthor()); author != "" {
+						return author
+					}
+				}
+			}
+		}
+		if author := strings.TrimSpace(cs.GetAuthor()); author != "" {
+			return author
+		}
+	}
+	return ""
+}
+
 func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event, action string) {
 	if event.ChangesetID == "" {
 		return
 	}
 	sliceID := event.SliceID
 	patchsetID := event.PatchsetID
-	if (sliceID == "" || (action == storage.GitMirrorChangesetActionPush && patchsetID == "")) && r.Changesets != nil {
-		cs, err := r.Changesets.Get(ctx, event.ChangesetID)
-		if err == nil && cs != nil {
+	var cs *corev1.Changeset
+	var slice *corev1.Slice
+	needAuthCheck := action == storage.GitMirrorChangesetActionPush && r.Auth != nil
+	if (needAuthCheck || sliceID == "" || (action == storage.GitMirrorChangesetActionPush && patchsetID == "")) && r.Changesets != nil {
+		loadedCS, err := r.Changesets.Get(ctx, event.ChangesetID)
+		if err == nil && loadedCS != nil {
+			cs = loadedCS
 			if patchsetID == "" {
 				patchsetID = cs.GetCurrentPatchsetId()
 			}
 			if sliceID == "" && cs.GetAuthoringSlice() != nil && r.Slices != nil {
-				if slice, serr := r.Slices.Resolve(ctx, cs.GetAuthoringSlice()); serr == nil && slice != nil {
+				if resolved, serr := r.Slices.Resolve(ctx, cs.GetAuthoringSlice()); serr == nil && resolved != nil {
+					slice = resolved
 					sliceID = slice.GetId()
 				}
 			}
@@ -270,6 +297,22 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 	}
 	if sliceID == "" {
 		return
+	}
+	if needAuthCheck {
+		if slice == nil && r.Slices != nil {
+			if resolved, serr := r.Slices.Get(ctx, sliceID); serr == nil {
+				slice = resolved
+			}
+		}
+		if slice == nil || cs == nil {
+			return
+		}
+		actor := changesetProposerSubject(event, cs, patchsetID)
+		allowed, err := authz.New(r.Auth).AllowsPublicSliceAutoCompute(ctx, actor, cs.GetAuthor(), slice)
+		if err != nil || !allowed {
+			slog.InfoContext(ctx, "skipping draft changeset git mirror push for external public-slice proposer", "event", event.ID, "slice", sliceID, "changeset", event.ChangesetID, "proposer", actor, "error", err)
+			return
+		}
 	}
 	mirror, err := r.Mirrors.GetGitMirror(ctx, sliceID)
 	if err != nil || !mirror.MirrorChangesets {

@@ -111,6 +111,12 @@ func (a Authorizer) authorize(ctx context.Context, subjectID string, slice *core
 			}
 		}
 	}
+	if !allowed && action == ActionPropose && visibility == "public" {
+		// Any signed-in subject may propose draft changesets on a public slice.
+		// CI/automation fan-out gates compute on HasExplicitCapability so public
+		// drafts remain unprivileged until a maintainer reviews or submits them.
+		allowed = true
+	}
 	if !allowed {
 		return storage.ErrUnauthorized
 	}
@@ -155,6 +161,61 @@ func (a Authorizer) authorizeDelegated(ctx context.Context, actorSubjectID, dele
 		return actorErr
 	}
 	return check(ctx, delegatedSubjectID, slice, action)
+}
+
+// HasExplicitCapability reports whether subjectID holds action on slice via
+// explicit account or slice membership (ignoring public-slice fallback).
+func (a Authorizer) HasExplicitCapability(ctx context.Context, subjectID string, slice *corev1.Slice, action Action) (bool, error) {
+	if !validAction(action) {
+		return false, storage.ErrInvalid
+	}
+	role, ok, err := a.EffectiveRole(ctx, subjectID, slice)
+	if err != nil || !ok {
+		return false, err
+	}
+	return roleAllows(role, action), nil
+}
+
+type subjectLookup interface {
+	SubjectsByIDs(ctx context.Context, subjectIDs []string) (map[string]storage.Subject, error)
+}
+
+// AllowsPublicSliceAutoCompute reports whether automatic CI checks, folder
+// automations, or draft branch mirrors should run for a draft changeset event.
+// Non-public slices already require explicit membership at propose time; public
+// slices require the actor (or the changeset author when the actor controls it)
+// to hold an explicit propose capability so external contributors do not
+// trigger maintainer compute until reviewed.
+func (a Authorizer) AllowsPublicSliceAutoCompute(ctx context.Context, actorSubjectID, changesetAuthorID string, slice *corev1.Slice) (bool, error) {
+	if slice == nil || slice.GetDefinition() == nil {
+		return false, storage.ErrInvalid
+	}
+	if !strings.EqualFold(strings.TrimSpace(slice.GetDefinition().GetVisibility()), "public") {
+		return true, nil
+	}
+	actor := strings.TrimSpace(actorSubjectID)
+	csAuthor := strings.TrimSpace(changesetAuthorID)
+	if actor == "" {
+		actor = csAuthor
+	}
+	if actor == "" {
+		return false, nil
+	}
+	if ok, err := a.HasExplicitCapability(ctx, actor, slice, ActionPropose); err != nil || ok {
+		return ok, err
+	}
+	if csAuthor != "" && csAuthor != actor {
+		if lookup, ok := a.Auth.(subjectLookup); ok {
+			subjects, err := lookup.SubjectsByIDs(ctx, []string{csAuthor})
+			if err != nil {
+				return false, err
+			}
+			if strings.TrimSpace(subjects[csAuthor].ControllerSubjectID) == actor {
+				return a.HasExplicitCapability(ctx, csAuthor, slice, ActionPropose)
+			}
+		}
+	}
+	return false, nil
 }
 
 // EffectiveRole returns the subject's higher role across the slice's account

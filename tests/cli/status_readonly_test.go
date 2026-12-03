@@ -23,7 +23,8 @@ func TestStatusWithoutWriteAccess(t *testing.T) {
 	runCLI(t, owner, ownerWS, "workspace", "init", "owner-agent/home")
 	writeWorkspaceFile(t, ownerWS, "owner-agent/docs/readme.md", "# docs\n")
 	runCLI(t, owner, ownerWS, "create", "--all", "--message", "docs", "--submit")
-	runCLI(t, owner, t.TempDir(), "slice", "create", "owner-agent/docs", "--visibility", "public")
+	runCLI(t, owner, t.TempDir(), "slice", "create", "owner-agent/docs", "--visibility", "private")
+	runCLI(t, owner, t.TempDir(), "slice", "share", "owner-agent/docs", "reader-agent", "--role", "reader")
 
 	readerWS := t.TempDir()
 	runCLI(t, reader, readerWS, "init", "owner-agent/docs")

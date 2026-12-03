@@ -309,7 +309,7 @@ describe("slice detail route page", () => {
     expect(screen.queryByLabelText("Create item")).not.toBeInTheDocument();
     cleanup();
 
-    // Someone else's public slice: read only.
+    // Someone else's public slice: signed-in users can propose edits, not configure settings.
     routerMock.params = { account: "gitslice", slice: "gitslice" };
     const api = makeSlicePagesApi();
     api.resolveSlice = vi.fn().mockResolvedValue({
@@ -318,6 +318,15 @@ describe("slice detail route page", () => {
       definition: { includedPaths: ["/gitslice/gitslice"], visibility: "public" }
     });
     apiMock.current = api;
+    renderSliceRoute(<SliceDetailPage />);
+    await waitFor(() => expect(api.resolveSlice).toHaveBeenCalled());
+    await flushAsync();
+    expect(screen.queryByText("Settings")).not.toBeInTheDocument();
+    expect(await screen.findByLabelText("Directory actions")).toBeInTheDocument();
+    cleanup();
+
+    // Signed-out viewer on a public slice: read only.
+    authMock.current = { isLoaded: true, isSignedIn: false };
     renderSliceRoute(<SliceDetailPage />);
     await waitFor(() => expect(api.resolveSlice).toHaveBeenCalled());
     await flushAsync();

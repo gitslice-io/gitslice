@@ -35,6 +35,7 @@ interface NormalizedSliceTarget {
   account: string;
   slice: string;
   archived: boolean;
+  visibility: string;
 }
 
 function isSliceRef(input: Slice | SliceRef): input is SliceRef {
@@ -43,21 +44,23 @@ function isSliceRef(input: Slice | SliceRef): input is SliceRef {
 
 function normalizeSliceTarget(input: Slice | SliceRef | undefined): NormalizedSliceTarget {
   if (!input) {
-    return { id: "", account: "", slice: "", archived: false };
+    return { id: "", account: "", slice: "", archived: false, visibility: "" };
   }
   if (isSliceRef(input)) {
     return {
       id: "",
       account: (input.account ?? "").trim(),
       slice: (input.slice ?? "").trim(),
-      archived: false
+      archived: false,
+      visibility: ""
     };
   }
   return {
     id: (input.id ?? "").trim(),
     account: (input.ref?.account ?? "").trim(),
     slice: (input.ref?.slice ?? "").trim(),
-    archived: Boolean(input.archived)
+    archived: Boolean(input.archived),
+    visibility: (input.definition?.visibility ?? "").trim().toLowerCase()
   };
 }
 
@@ -182,6 +185,7 @@ export function resolveSlicePermissions({
   const isAccountAdmin = canAdmin(accountMembership);
   const sliceAdmin = roleAllowsAdmin(role);
   const archived = target.archived;
+  const isPublic = target.visibility === "public";
   const submitAllowed = !archived && roleAllowsSubmit(role);
 
   return {
@@ -189,7 +193,7 @@ export function resolveSlicePermissions({
     accountRole: accountMembership?.role ?? "",
     sliceRole,
     archived,
-    canPropose: !archived && roleAllowsPropose(role),
+    canPropose: !archived && (roleAllowsPropose(role) || isPublic),
     canSubmit: submitAllowed,
     canWrite: submitAllowed,
     canReview: !archived && roleAllowsReview(role),
@@ -305,11 +309,16 @@ export function resolveChangesetPermissions({
   changeset,
   slice
 }: ResolveChangesetPermissionsInput): ChangesetPermissions {
+  const targetSlice: Slice | SliceRef | undefined = slice
+    ? isSliceRef(slice)
+      ? slice
+      : { ...slice, ref: slice.ref ?? changeset?.authoringSlice }
+    : changeset?.authoringSlice;
   const slicePerms = resolveSlicePermissions({
     isSignedIn,
     memberships,
     sharedSlices,
-    slice: slice ?? changeset?.authoringSlice
+    slice: targetSlice
   });
 
   if (!isSignedIn || !changeset) {

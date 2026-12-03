@@ -31,6 +31,7 @@ import {
   stackQuery as stackQuery_,
   type DependentChangeset
 } from "../queries/changesets";
+import { sliceRefQuery } from "../queries/slices";
 import { useSelection } from "../state/selection";
 import {
   ChangesetSkeleton,
@@ -84,7 +85,18 @@ export function ChangesetDetailPage() {
 
   const changeset = changesetQuery.data;
   const authoringSlice = changeset?.authoringSlice;
-  const changesetPermissions = useChangesetPermissions(changeset);
+  const authoringSliceQuery = useQuery({
+    ...sliceRefQuery(api, authoringSlice?.account ?? "", authoringSlice?.slice ?? ""),
+    enabled: Boolean(
+      isLoaded &&
+        authoringSlice?.account &&
+        authoringSlice?.slice &&
+        typeof api.resolveSlice === "function"
+    ),
+    staleTime: 60_000,
+    retry: false
+  });
+  const changesetPermissions = useChangesetPermissions(changeset, authoringSliceQuery.data);
 
   const pageTitle = changeset
     ? changesetPageTitle(changeset.title ?? "", authoringSlice?.account ?? "", authoringSlice?.slice ?? "")

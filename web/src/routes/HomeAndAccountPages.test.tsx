@@ -50,6 +50,7 @@ describe("home, account, and organization route pages", () => {
   let consoleError: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
+    window.localStorage.removeItem("gitslice.dismissedLazyStarter.v1");
     consoleError = resetSlicePagesHooks();
   });
 
@@ -62,6 +63,36 @@ describe("home, account, and organization route pages", () => {
     await waitFor(() => expect(apiMock.current.listSlices).toHaveBeenCalled());
     await flushAsync();
     expectHealthy(consoleError);
+  });
+
+  it("shows the 60s Linux lazy workspace starter card on personal Home, copies commands, and dismisses cleanly", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText }
+    });
+
+    renderSliceRoute(<HomePage />);
+    await waitFor(() => expect(apiMock.current.listSlices).toHaveBeenCalled());
+
+    const starter = screen.getByRole("region", {
+      name: "Try a lazy workspace on the Linux kernel in 60 seconds"
+    });
+    expect(within(starter).getByText(/gs init --lazy sandbox\/linux/)).toBeInTheDocument();
+
+    const copyBtn = within(starter).getByRole("button", { name: "Copy Linux lazy workspace commands" });
+    fireEvent.click(copyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining("gs init --lazy sandbox/linux ~/linux-demo")
+      );
+    });
+
+    fireEvent.click(within(starter).getByRole("button", { name: "Dismiss" }));
+    expect(
+      screen.queryByRole("region", { name: "Try a lazy workspace on the Linux kernel in 60 seconds" })
+    ).not.toBeInTheDocument();
+    expect(window.localStorage.getItem("gitslice.dismissedLazyStarter.v1")).toBe("1");
   });
 
   it("shows Manage account and accepts organization invitations on Home", async () => {

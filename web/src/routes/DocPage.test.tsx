@@ -31,6 +31,10 @@ describe("DocPage", () => {
     params.current = {};
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Start Here" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Try in 60 seconds: Linux kernel lazy workspace" })
+    ).toBeInTheDocument();
+    expect(screen.getByText(/gs init --lazy sandbox\/linux ~\/linux-demo/)).toBeInTheDocument();
     expect(screen.getByText(/gs init <you>\/home ~\/work\/home/)).toBeInTheDocument();
 
     const copyBtn = screen.getByRole("button", { name: "Copy install commands" });

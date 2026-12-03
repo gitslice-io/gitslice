@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"gitslice.io/gitslice/internal/agenthub"
+	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/gitslicecfg"
@@ -56,6 +57,16 @@ type checkDispatcher struct {
 func (d *checkDispatcher) dispatchCIChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, bundled, reused map[string]struct{}) {
 	if d == nil || d.Checks == nil || cs == nil || slice == nil || patchset == nil {
 		return
+	}
+	// Do not auto-enqueue CI runner execution for uninvited external proposers
+	// on public slices; maintainers can explicitly trigger/review instead.
+	if d.Auth != nil {
+		authorID := strings.TrimSpace(patchset.GetAuthor())
+		allowed, err := authz.New(d.Auth).AllowsPublicSliceAutoCompute(ctx, authorID, cs.GetAuthor(), slice)
+		if err != nil || !allowed {
+			slog.InfoContext(ctx, "skipping automatic CI dispatch for external public-slice proposer", "changeset_id", cs.GetId(), "patchset_id", patchset.GetId(), "author_id", authorID, "error", err)
+			return
+		}
 	}
 	plan, err := d.resolveCheckPlan(ctx, slice, patchset)
 	if err != nil {

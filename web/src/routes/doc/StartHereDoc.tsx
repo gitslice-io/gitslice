@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router";
+
 import {
   BulletPoint,
   CommandBlock,
@@ -9,6 +11,15 @@ import {
 } from "./DocParts";
 import { startSteps } from "./startHereData";
 
+const linkClass =
+  "font-medium text-zinc-950 underline decoration-slate-300 underline-offset-4 hover:decoration-zinc-950 dark:text-zinc-50 dark:decoration-zinc-600 dark:hover:decoration-zinc-50";
+
+const LINUX_STARTER_COMMANDS = `curl -fsSL https://gitslice.io/install.sh | sh && gs auth login
+gs init --lazy sandbox/linux ~/linux-demo
+cd ~/linux-demo
+echo "// hello from gitslice" >> sandbox/linux/init/main.c
+gs create --all -m "try lazy workspace on linux"`;
+
 export function StartHereDoc() {
   return (
     <div>
@@ -17,6 +28,33 @@ export function StartHereDoc() {
         title="Start Here"
         description="Get productive in five minutes. Gitslice gives you repository-like slices over a single global source graph, and changesets are how work is reviewed and landed."
       />
+
+      <DocSectionCard title="Try in 60 seconds: Linux kernel lazy workspace">
+        <p>
+          Mount ~97,000 Linux kernel files on demand from the public{" "}
+          <Link
+            className={linkClass}
+            params={{ account: "sandbox", slice: "linux" }}
+            to="/slices/$account/$slice"
+          >
+            sandbox/linux
+          </Link>{" "}
+          slice without cloning gigabytes, edit one file, and open a draft changeset. Any signed-in
+          user can propose draft changesets on public slices (only maintainers can submit).
+        </p>
+        <CommandBlock label="Linux lazy starter commands">{LINUX_STARTER_COMMANDS}</CommandBlock>
+        <p className="text-xs leading-5 text-slate-500 dark:text-zinc-400">
+          On Windows or environments without FUSE, use the scoped subsystem slice{" "}
+          <Link
+            className={linkClass}
+            params={{ account: "sandbox", slice: "linux-mm" }}
+            to="/slices/$account/$slice"
+          >
+            sandbox/linux-mm
+          </Link>{" "}
+          with <InlineCode>gs init sandbox/linux-mm ~/linux-mm</InlineCode>.
+        </p>
+      </DocSectionCard>
 
       <section className="mt-8 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
         <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">

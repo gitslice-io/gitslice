@@ -78,6 +78,37 @@ describe("resolveSlicePermissions", () => {
     expect(perms.canAdmin).toBe(true);
     expect(perms.isAccountAdmin).toBe(true);
   });
+
+  it("allows signed-in non-members to propose on active public slices without submit/review/admin", () => {
+    const publicSlice = {
+      id: "slice_sandbox_linux",
+      ref: { account: "sandbox", slice: "linux" },
+      definition: { visibility: "public" }
+    };
+    const signedInPerms = resolveSlicePermissions({
+      isSignedIn: true,
+      memberships: [{ account: "nic", kind: "personal", role: "owner" }],
+      slice: publicSlice
+    });
+    expect(signedInPerms.canPropose).toBe(true);
+    expect(signedInPerms.canSubmit).toBe(false);
+    expect(signedInPerms.canWrite).toBe(false);
+    expect(signedInPerms.canReview).toBe(false);
+    expect(signedInPerms.canAdmin).toBe(false);
+
+    const signedOutPerms = resolveSlicePermissions({
+      isSignedIn: false,
+      slice: publicSlice
+    });
+    expect(signedOutPerms.canPropose).toBe(false);
+
+    const archivedPublicPerms = resolveSlicePermissions({
+      isSignedIn: true,
+      memberships: [{ account: "nic", kind: "personal", role: "owner" }],
+      slice: { ...publicSlice, archived: true }
+    });
+    expect(archivedPublicPerms.canPropose).toBe(false);
+  });
 });
 
 describe("resolveChangesetPermissions", () => {
@@ -180,5 +211,47 @@ describe("resolveChangesetPermissions", () => {
     expect(perms.canEditInfo).toBe(false);
     expect(perms.canAbandon).toBe(false);
     expect(perms.canSubmit).toBe(false);
+  });
+
+  it("lets a signed-in external author edit info and abandon their own draft on a public slice without submit", () => {
+    const publicSlice = {
+      id: "slice_sandbox_linux",
+      ref: { account: "sandbox", slice: "linux" },
+      definition: { visibility: "public" }
+    };
+    const ownDraft = resolveChangesetPermissions({
+      isSignedIn: true,
+      account: "outsider",
+      subjectId: "user_outsider",
+      memberships: [{ account: "outsider", kind: "personal", role: "owner" }],
+      changeset: {
+        ...baseChangeset,
+        author: "outsider",
+        authoringSlice: { account: "sandbox", slice: "linux" }
+      },
+      slice: publicSlice
+    });
+    expect(ownDraft.isAuthor).toBe(true);
+    expect(ownDraft.canPropose).toBe(true);
+    expect(ownDraft.canEditInfo).toBe(true);
+    expect(ownDraft.canAbandon).toBe(true);
+    expect(ownDraft.canSubmit).toBe(false);
+    expect(ownDraft.canReview).toBe(false);
+
+    const otherDraft = resolveChangesetPermissions({
+      isSignedIn: true,
+      account: "outsider",
+      subjectId: "user_outsider",
+      memberships: [{ account: "outsider", kind: "personal", role: "owner" }],
+      changeset: {
+        ...baseChangeset,
+        author: "alice",
+        authoringSlice: { account: "sandbox", slice: "linux" }
+      },
+      slice: publicSlice
+    });
+    expect(otherDraft.isOwner).toBe(false);
+    expect(otherDraft.canEditInfo).toBe(false);
+    expect(otherDraft.canAbandon).toBe(false);
   });
 });

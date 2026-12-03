@@ -12,8 +12,10 @@ import (
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/outbound"
 	"gitslice.io/gitslice/internal/storage"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 const (
@@ -47,6 +49,7 @@ const (
 
 // Stores are what the engine reads and writes.
 type Stores struct {
+	Auth        storage.RoleLookupStore
 	Automations storage.AutomationStore
 	Changesets  storage.ChangesetStore
 	Slices      storage.SliceStore
@@ -229,14 +232,34 @@ type mirrorPayload struct {
 
 // eventInfo is what an event is about, for choosing automations.
 type eventInfo struct {
-	account     string
-	ref         string
-	changes     []Change
-	folders     []string
-	changesetID string
-	patchsetID  string
-	commitID    string
-	mirror      *mirrorPayload
+	account           string
+	ref               string
+	changes           []Change
+	folders           []string
+	changesetID       string
+	patchsetID        string
+	commitID          string
+	authorSubjectID   string
+	psAuthorSubjectID string
+	slice             *corev1.Slice
+	mirror            *mirrorPayload
+}
+
+func sliceMatchesRef(slice *corev1.Slice, ref *corev1.SliceRef) bool {
+	if slice == nil || slice.GetRef() == nil || ref == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(slice.GetRef().GetAccount()), strings.TrimSpace(ref.GetAccount())) &&
+		strings.EqualFold(strings.TrimSpace(slice.GetRef().GetSlice()), strings.TrimSpace(ref.GetSlice()))
+}
+
+func isDraftChangesetEvent(kind string) bool {
+	switch kind {
+	case storage.EventChangesetCreated, storage.EventChangesetUpdated, storage.EventChangesetAbandoned, "changeset.opened":
+		return true
+	default:
+		return false
+	}
 }
 
 func (e *Engine) describe(ctx context.Context, event storage.Event, entities storage.EventEntities) (*eventInfo, error) {
@@ -251,6 +274,16 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 			}
 		}
 		info.account = cs.GetAuthoringSlice().GetAccount()
+		info.authorSubjectID = strings.TrimSpace(cs.GetAuthor())
+		if ref := cs.GetAuthoringSlice(); ref != nil {
+			if entities.Slice != nil && sliceMatchesRef(entities.Slice, ref) {
+				info.slice = entities.Slice
+			} else if e.stores.Slices != nil {
+				if resolved, serr := e.stores.Slices.Resolve(ctx, ref); serr == nil {
+					info.slice = resolved
+				}
+			}
+		}
 		if info.ref == "" {
 			info.ref = cs.GetTargetRef()
 		}
@@ -264,6 +297,9 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 		for _, ps := range cs.GetPatchsets() {
 			if ps.GetId() == info.patchsetID {
 				info.changes = ChangesFromPatchset(ps)
+				if author := strings.TrimSpace(ps.GetAuthor()); author != "" {
+					info.psAuthorSubjectID = author
+				}
 			}
 		}
 		if len(info.changes) == 0 && len(event.ChangedPaths) > 0 {
@@ -281,6 +317,9 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 		}
 		info.account = slice.GetRef().GetAccount()
 		info.folders = slice.GetDefinition().GetIncludedPaths()
+		if info.slice == nil {
+			info.slice = slice
+		}
 	}
 	if event.Kind == storage.EventChangesetMirrored && event.Data != "" {
 		var m mirrorPayload
@@ -363,6 +402,22 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 	info, err := e.describe(ctx, event, entities)
 	if err != nil || info == nil {
 		return err
+	}
+	if isDraftChangesetEvent(event.Kind) &&
+		!strings.HasPrefix(event.ActorSubjectID, ActorPrefix) &&
+		!strings.HasPrefix(event.ActorSubjectID, legacyActorPrefix) &&
+		e.stores.Auth != nil &&
+		info.slice != nil {
+		actor := strings.TrimSpace(event.ActorSubjectID)
+		if actor == "" {
+			actor = info.psAuthorSubjectID
+		}
+		allowed, err := authz.New(e.stores.Auth).AllowsPublicSliceAutoCompute(ctx, actor, info.authorSubjectID, info.slice)
+		if err != nil || !allowed {
+			slog.InfoContext(ctx, "skipping automation fan-out for external public-slice proposer",
+				"event", event.ID, "kind", event.Kind, "changeset_id", info.changesetID, "actor", actor, "error", err)
+			return nil
+		}
 	}
 	kinds := []string{event.Kind}
 	if event.Kind == storage.EventChangesetSubmitted {

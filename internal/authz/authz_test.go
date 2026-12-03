@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -278,5 +279,122 @@ func TestEffectiveRoleCombinesAccountAndSliceRoles(t *testing.T) {
 	}
 	if role, ok, err := authorizer.EffectiveRole(ctx, "user_slice_contrib", slice); err != nil || !ok || role != "contributor" {
 		t.Fatalf("slice-only contributor EffectiveRole = (%q, %v, %v), want contributor", role, ok, err)
+	}
+}
+
+func TestAuthorizeProposeVisibilityAndExplicitCapability(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccountRole("user_admin", "acme", "admin")
+	mem.AddAccountRole("user_contrib", "acme", "contributor")
+	mem.AddAccountRole("user_reader", "acme", "reader")
+	authorizer := New(mem.Auth)
+
+	pub := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "open"}, []string{"/acme/open"}, "public")
+	priv := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "closed"}, []string{"/acme/closed"}, "private")
+
+	// Anonymous cannot propose even on a public slice.
+	if err := authorizer.Authorize(ctx, "", pub, ActionPropose); !errors.Is(err, storage.ErrUnauthenticated) {
+		t.Fatalf("anonymous ActionPropose on public = %v, want ErrUnauthenticated", err)
+	}
+
+	// Signed-in outsider can propose on active public slice, not on private slice.
+	if err := authorizer.Authorize(ctx, "user_outsider", pub, ActionPropose); err != nil {
+		t.Fatalf("outsider ActionPropose on public = %v, want nil", err)
+	}
+	if err := authorizer.Authorize(ctx, "user_outsider", priv, ActionPropose); !errors.Is(err, storage.ErrUnauthorized) {
+		t.Fatalf("outsider ActionPropose on private = %v, want ErrUnauthorized", err)
+	}
+
+	// Privileged actions remain denied to outsider on public slice.
+	for _, action := range []Action{ActionSubmit, ActionReview, ActionTag, ActionUseSecrets, ActionWrite, ActionAdmin} {
+		if err := authorizer.Authorize(ctx, "user_outsider", pub, action); !errors.Is(err, storage.ErrUnauthorized) {
+			t.Errorf("outsider %s on public = %v, want ErrUnauthorized", action, err)
+		}
+	}
+
+	// Scoped API keys cannot exceed MaxRole or escape HasSliceScope on a public slice.
+	readerKeyCtx := authctx.WithPrincipal(ctx, authctx.Principal{
+		SubjectID: "user_outsider",
+		KeyID:     "key_reader",
+		MaxRole:   "reader",
+	})
+	if err := authorizer.Authorize(readerKeyCtx, "user_outsider", pub, ActionPropose); !errors.Is(err, storage.ErrUnauthorized) {
+		t.Fatalf("reader-capped key ActionPropose on public = %v, want ErrUnauthorized", err)
+	}
+	otherSliceKeyCtx := authctx.WithPrincipal(ctx, authctx.Principal{
+		SubjectID:     "user_outsider",
+		KeyID:         "key_scoped",
+		HasSliceScope: true,
+		SliceIDs:      []string{priv.Id},
+	})
+	if err := authorizer.Authorize(otherSliceKeyCtx, "user_outsider", pub, ActionPropose); !errors.Is(err, storage.ErrUnauthorized) {
+		t.Fatalf("slice-scoped key ActionPropose on ungranted public slice = %v, want ErrUnauthorized", err)
+	}
+
+	// Archived public slice rejects ActionPropose.
+	archivedPub := authzTestSlice("public")
+	archivedPub.Id = pub.Id
+	archivedPub.Archived = true
+	if err := authorizer.Authorize(ctx, "user_outsider", archivedPub, ActionPropose); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("outsider ActionPropose on archived public = %v, want ErrConflict", err)
+	}
+
+	// HasExplicitCapability distinguishes members from uninvited public proposers.
+	for _, tc := range []struct {
+		subject string
+		want    bool
+	}{
+		{"", false},
+		{"user_outsider", false},
+		{"user_reader", false},
+		{"user_contrib", true},
+		{"user_admin", true},
+	} {
+		got, err := authorizer.HasExplicitCapability(ctx, tc.subject, pub, ActionPropose)
+		if err != nil {
+			t.Fatalf("HasExplicitCapability(%q) err = %v", tc.subject, err)
+		}
+		if got != tc.want {
+			t.Errorf("HasExplicitCapability(%q) = %v, want %v", tc.subject, got, tc.want)
+		}
+	}
+
+	// AllowsPublicSliceAutoCompute allows explicit members, non-public slices,
+	// and non-member controllers acting on behalf of a member agent, while
+	// blocking external public proposers.
+	ctrlID, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_ctrl", "ctrl@example.com")
+	if err != nil {
+		t.Fatalf("EnsureExternalSubject: %v", err)
+	}
+	agentRes, err := mem.Auth.CreateDelegatedAgent(ctx, storage.CreateDelegatedAgentInput{
+		ActorID:     ctrlID,
+		Username:    "agent-m",
+		DisplayName: "Agent M",
+	})
+	if err != nil {
+		t.Fatalf("CreateDelegatedAgent: %v", err)
+	}
+	mem.AddAccountRole(agentRes.AgentSubjectID, "acme", "writer")
+	for _, tc := range []struct {
+		name     string
+		actor    string
+		csAuthor string
+		slice    *corev1.Slice
+		want     bool
+	}{
+		{"outsider on public", "user_outsider", "user_outsider", pub, false},
+		{"outsider on private", "user_outsider", "user_outsider", priv, true},
+		{"contrib on public", "user_contrib", "user_contrib", pub, true},
+		{"controller of member agent on public", ctrlID, agentRes.AgentSubjectID, pub, true},
+		{"outsider pushing to member agent cs on public", "user_outsider", agentRes.AgentSubjectID, pub, false},
+	} {
+		got, err := authorizer.AllowsPublicSliceAutoCompute(ctx, tc.actor, tc.csAuthor, tc.slice)
+		if err != nil {
+			t.Fatalf("AllowsPublicSliceAutoCompute(%s) err = %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("AllowsPublicSliceAutoCompute(%s) = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
