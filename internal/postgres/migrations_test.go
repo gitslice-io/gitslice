@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"strings"
 	"sync"
 	"testing"
 
@@ -20,8 +21,8 @@ func TestMigrationsTrackedOncePreservesBlameSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A second Migrate (a restart or deploy) skips applied migrations, so
-	// 0042_clear_blame_snapshots.sql does not run again.
+	// A second Migrate (a restart or deploy) skips applied migrations and
+	// preserves existing data.
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -39,6 +40,47 @@ func TestMigrationsTrackedOncePreservesBlameSnapshots(t *testing.T) {
 	}
 	if want := len(loadMigrations()); applied != want {
 		t.Fatalf("schema_migrations has %d rows, want %d", applied, want)
+	}
+}
+
+func TestMigrateSkipsSquashedBaselineOnUpgradedLegacyDatabase(t *testing.T) {
+	ctx, store := newPostgresTestStore(t)
+
+	// Simulate an existing production DB that was upgraded through legacy
+	// 0001..0079 before the squash: 0079_portable_columns.sql is present,
+	// 0001_baseline.sql is not yet recorded.
+	if _, err := store.db.ExecContext(ctx, `delete from schema_migrations`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+		insert into schema_migrations(filename)
+		values ('0001_init.sql'), ($1)
+	`, legacySquashFinalMarker); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate on upgraded legacy DB failed: %v", err)
+	}
+	var recorded bool
+	if err := store.db.QueryRowContext(ctx, `select exists(select 1 from schema_migrations where filename = $1)`, baselineMigrationName).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if !recorded {
+		t.Fatalf("expected %s to be marked applied on upgraded legacy DB", baselineMigrationName)
+	}
+
+	// An incomplete legacy DB (pre-0079) must fail loudly instead of colliding
+	// with existing constraints.
+	if _, err := store.db.ExecContext(ctx, `delete from schema_migrations`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `insert into schema_migrations(filename) values ('0001_init.sql')`); err != nil {
+		t.Fatal(err)
+	}
+	err := store.Migrate(ctx)
+	if err == nil || !strings.Contains(err.Error(), legacySquashFinalMarker) {
+		t.Fatalf("expected legacy upgrade guard error mentioning %s, got %v", legacySquashFinalMarker, err)
 	}
 }
 

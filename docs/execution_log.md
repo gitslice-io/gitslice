@@ -10522,3 +10522,53 @@ env -u GITSLICE_TEST_DATABASE_URL go test ./...
 go build ./cmd/...
 cd web && npm run blog:og && npx vitest run src/routes/blog src/lib/socialMeta.test.ts && npm run build
 ```
+
+
+## 2026-12-03 — Squashed baseline schema and Redis Pub/Sub cluster bus
+
+Request:
+
+- Squash the 78 historical PostgreSQL migration files (`0001`–`0079`) into a
+  single canonical baseline schema and add a Redis/Valkey Pub/Sub implementation
+  of `clusterbus.Bus` so multi-replica HA works cleanly on databases without
+  PostgreSQL `LISTEN`/`NOTIFY`.
+
+Decisions:
+
+- **Squashed schema (`internal/postgres/migrations/0001_baseline.sql`):**
+  - Generated `0001_baseline.sql` from the exact schema produced by legacy
+    migrations `0001_init.sql` through `0079_portable_columns.sql` and verified
+    0-diff `pg_dump --schema-only` equivalence against PostgreSQL (all 65 live
+    tables, constraints, sequences, and indexes).
+  - Updated `internal/postgres/migrations.go` with a legacy upgrade guard:
+    existing databases that already recorded `0079_portable_columns.sql` mark
+    `0001_baseline.sql` applied without re-executing DDL, while incomplete
+    pre-0079 legacy databases fail loudly with an explicit upgrade error. Future
+    incremental migrations should start at `0080_<name>.sql`.
+  - Updated `migrations_test.go`, `controller_approvals_test.go`, and
+    `secrets_test.go` to cover idempotent baseline runs and upgraded vs.
+    incomplete legacy databases.
+- **Redis Pub/Sub `clusterbus` (`internal/clusterbus/redis.go`):**
+  - Implemented `clusterbus.RedisBus` (zero external dependencies, RESP2 over
+    TCP or `rediss://` TLS, ACL `AUTH` user/pass and legacy `AUTH pass`,
+    `SELECT` DB, mutex-guarded auto-redialing publisher, dedicated `SUBSCRIBE`
+    listener with keepalive `PING`, exponential reconnect backoff, and
+    `KindBusReconnected` emission).
+  - Added race-tested end-to-end tests in `internal/clusterbus/redis_test.go`
+    against an in-process RESP2 Pub/Sub server covering auth, DB selection,
+    no-self-echo delivery, keepalive pings, connection drops, reconnect
+    notifications, and publisher redialing.
+  - Wired `GITSLICE_CLUSTER_BUS=redis` and `GITSLICE_CLUSTER_BUS_REDIS_URL`
+    (with `GITSLICE_REDIS_URL` fallback and automatic selection in `auto` mode
+    when set) in `server/config.go` and `server/server.go`, closing the bus
+    cleanly in `App.Close()`.
+
+Verification:
+
+```bash
+go vet ./...
+go build ./cmd/...
+go test -race -count=1 ./internal/clusterbus/...
+env -u GITSLICE_TEST_DATABASE_URL go test ./...
+GITSLICE_TEST_DATABASE_URL="postgres://nic@localhost/gitslice_dev?sslmode=disable" go test -count=1 ./internal/postgres/... ./tests/rpc ./tests/cli
+```

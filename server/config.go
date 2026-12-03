@@ -14,6 +14,7 @@ import (
 	"gitslice.io/gitslice/internal/auth/clerk"
 	"gitslice.io/gitslice/internal/auth/oidc"
 	"gitslice.io/gitslice/internal/auth/servicetoken"
+	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/objectstore/r2"
 	"gitslice.io/gitslice/internal/outbound"
 	"gitslice.io/gitslice/internal/secretbox"
@@ -42,15 +43,22 @@ type ClusterConfig struct {
 	// Recommended for always-on HA clusters; leave false for Neon scale-to-zero.
 	DisableIdleSleep bool
 	// BusMode selects the cross-replica signaling backend
-	// (GITSLICE_CLUSTER_BUS: "auto", "postgres", or "none"). In "auto" (default),
-	// PostgreSQL LISTEN/NOTIFY is enabled when DisableIdleSleep is true.
+	// (GITSLICE_CLUSTER_BUS: "auto", "redis", "db", "postgres", or "none").
+	// In "auto" (default), Redis is used when BusRedisURL is set; otherwise
+	// the native DB bus (e.g. PostgreSQL LISTEN/NOTIFY) is enabled when
+	// DisableIdleSleep is true.
 	BusMode string
 	// BusDatabaseURL optionally supplies a direct (non-pooled) PostgreSQL URL
 	// for the dedicated LISTEN connection (GITSLICE_CLUSTER_BUS_DATABASE_URL).
 	// Falls back to Storage.DatabaseURL when empty.
 	BusDatabaseURL string
-	// BusChannel overrides the PostgreSQL LISTEN/NOTIFY channel name
-	// (GITSLICE_CLUSTER_BUS_CHANNEL; default "gitslice_cluster").
+	// BusRedisURL supplies the redis:// or rediss:// URL for Redis/Valkey
+	// Pub/Sub cross-replica signaling (GITSLICE_CLUSTER_BUS_REDIS_URL or
+	// GITSLICE_REDIS_URL).
+	BusRedisURL string
+	// BusChannel overrides the Pub/Sub or LISTEN/NOTIFY channel name
+	// (GITSLICE_CLUSTER_BUS_CHANNEL; defaults to "gitslice:cluster" for Redis
+	// and "gitslice_cluster" for PostgreSQL).
 	BusChannel string
 	// ReadyzCheckDB causes /readyz to verify PostgreSQL connectivity
 	// (GITSLICE_READYZ_CHECK_DB). Defaults to true when DisableIdleSleep is true.
@@ -419,9 +427,19 @@ func (c Config) Validate() error {
 		return fmt.Errorf("GITSLICE_RATELIMIT_BACKEND %q must be \"memory\", \"db\", or \"postgres\"", c.RateLimit.Backend)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
-	case "", "auto", "db", "postgres", "none":
+	case "", "auto", "db", "postgres", "redis", "none":
 	default:
-		return fmt.Errorf("GITSLICE_CLUSTER_BUS %q must be \"auto\", \"db\", \"postgres\", or \"none\"", c.Cluster.BusMode)
+		return fmt.Errorf("GITSLICE_CLUSTER_BUS %q must be \"auto\", \"redis\", \"db\", \"postgres\", or \"none\"", c.Cluster.BusMode)
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Cluster.BusMode), "redis") {
+		if strings.TrimSpace(c.Cluster.BusRedisURL) == "" {
+			return fmt.Errorf("GITSLICE_CLUSTER_BUS=redis requires GITSLICE_CLUSTER_BUS_REDIS_URL (or GITSLICE_REDIS_URL)")
+		}
+	}
+	if strings.TrimSpace(c.Cluster.BusRedisURL) != "" {
+		if err := clusterbus.ValidateRedisURL(c.Cluster.BusRedisURL); err != nil {
+			return fmt.Errorf("invalid GITSLICE_CLUSTER_BUS_REDIS_URL: %w", err)
+		}
 	}
 	// The filesystem object store needs a root; R2 supplies its own location.
 	if !c.usesR2() && c.Storage.ObjectStoreRoot == "" {
@@ -555,11 +573,16 @@ func clusterConfigFromEnv() ClusterConfig {
 	if v, ok := os.LookupEnv("GITSLICE_READYZ_CHECK_DB"); ok {
 		readyzCheckDB = envEnabled(v)
 	}
+	busRedisURL := strings.TrimSpace(os.Getenv("GITSLICE_CLUSTER_BUS_REDIS_URL"))
+	if busRedisURL == "" {
+		busRedisURL = strings.TrimSpace(os.Getenv("GITSLICE_REDIS_URL"))
+	}
 	return ClusterConfig{
 		NodeID:             strings.TrimSpace(os.Getenv("GITSLICE_NODE_ID")),
 		DisableIdleSleep:   disableIdle,
 		BusMode:            strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_CLUSTER_BUS"))),
 		BusDatabaseURL:     strings.TrimSpace(os.Getenv("GITSLICE_CLUSTER_BUS_DATABASE_URL")),
+		BusRedisURL:        busRedisURL,
 		BusChannel:         strings.TrimSpace(os.Getenv("GITSLICE_CLUSTER_BUS_CHANNEL")),
 		ReadyzCheckDB:      readyzCheckDB,
 		ShutdownDrainDelay: durationOrDefault(os.Getenv("GITSLICE_SHUTDOWN_DRAIN_DELAY"), 0),
@@ -569,12 +592,23 @@ func clusterConfigFromEnv() ClusterConfig {
 
 func (c Config) clusterBusEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
-	case "db", "postgres":
+	case "db", "postgres", "redis":
 		return true
 	case "none":
 		return false
 	default: // "", "auto"
-		return c.Cluster.DisableIdleSleep
+		return strings.TrimSpace(c.Cluster.BusRedisURL) != "" || c.Cluster.DisableIdleSleep
+	}
+}
+
+func (c Config) usesRedisClusterBus() bool {
+	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
+	case "redis":
+		return true
+	case "", "auto":
+		return strings.TrimSpace(c.Cluster.BusRedisURL) != ""
+	default:
+		return false
 	}
 }
 

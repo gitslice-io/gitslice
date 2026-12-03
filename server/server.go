@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -139,6 +140,7 @@ type App struct {
 	dispatcher  *events.Dispatcher
 	indexWorker *indexworker.Worker
 	pubRunner   *bgloop.Runner
+	busCloser   io.Closer
 	handlers    *service.Handlers
 
 	grpcServer     *grpc.Server
@@ -319,14 +321,24 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	var bus clusterbus.Bus
 	if cfg.clusterBusEnabled() {
-		if provider, ok := db.(storage.ClusterBusProvider); ok {
+		if cfg.usesRedisClusterBus() {
+			redisBus, err := clusterbus.NewRedis(cfg.Cluster.BusRedisURL, clusterbus.RedisOptions{
+				Channel: cfg.Cluster.BusChannel,
+				Origin:  nodeID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			bus = redisBus
+			app.busCloser = redisBus
+		} else if provider, ok := db.(storage.ClusterBusProvider); ok {
 			dbBus, err := provider.NewClusterBus(cfg.clusterBusDatabaseURL(), cfg.Cluster.BusChannel, nodeID)
 			if err != nil {
 				return nil, err
 			}
 			bus = dbBus
 		} else if cfg.clusterBusRequired() {
-			return nil, fmt.Errorf("database driver %q does not support a native cluster bus; set GITSLICE_CLUSTER_BUS=none or configure an external bus", db.Driver())
+			return nil, fmt.Errorf("database driver %q does not support a native cluster bus; set GITSLICE_CLUSTER_BUS=redis or GITSLICE_CLUSTER_BUS=none", db.Driver())
 		} else {
 			slog.Info("database driver does not provide a native cluster bus; continuing with storage polling", "driver", db.Driver())
 		}
@@ -609,6 +621,11 @@ func (a *App) Close() {
 		if a.tracker != nil {
 			if err := a.tracker.Close(); err != nil {
 				slog.Warn("failed to close analytics client", "error", err)
+			}
+		}
+		if a.busCloser != nil {
+			if err := a.busCloser.Close(); err != nil {
+				slog.Warn("failed to close cluster bus", "error", err)
 			}
 		}
 		if a.infra != nil {

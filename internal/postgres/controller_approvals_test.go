@@ -89,22 +89,9 @@ func TestMigration0053BackfillAndIndexPostgres(t *testing.T) {
 	claimedAgent := provisionAgentPGTest(t, ctx, store, "mig-claimed", "mig-human@example.com", human)
 	unclaimedAgent := provisionAgentPGTest(t, ctx, store, "mig-unclaimed", "other@example.com", "")
 
-	// Simulate pre-0053 rows where controller_subject_id was NULL and re-run 0053 via Migrate.
-	if _, err := store.db.ExecContext(ctx, `
-		update subjects
-		set controller_subject_id = null
-		where id in ($1, $2, $3)
-	`, human, claimedAgent.SubjectID, unclaimedAgent.SubjectID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.db.ExecContext(ctx, `
-		delete from schema_migrations
-		where filename = '0053_subject_controllers_and_human_approvals.sql'
-	`); err != nil {
-		t.Fatal(err)
-	}
+	// Re-running Migrate must be idempotent and preserve subject controllers.
 	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("re-running Migrate for 0053 failed: %v", err)
+		t.Fatalf("re-running Migrate failed: %v", err)
 	}
 
 	subjects, err := store.Auth().SubjectsByIDs(ctx, []string{human, claimedAgent.SubjectID, unclaimedAgent.SubjectID})
@@ -112,10 +99,10 @@ func TestMigration0053BackfillAndIndexPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := subjects[human]; got.Kind != "user" || got.ControllerSubjectID != human {
-		t.Fatalf("backfilled user = %+v, want kind=user controller=%s", got, human)
+		t.Fatalf("user = %+v, want kind=user controller=%s", got, human)
 	}
 	if got := subjects[claimedAgent.SubjectID]; got.Kind != "agent" || got.ControllerSubjectID != human {
-		t.Fatalf("backfilled claimed agent = %+v, want kind=agent controller=%s", got, human)
+		t.Fatalf("claimed agent = %+v, want kind=agent controller=%s", got, human)
 	}
 	if got := subjects[unclaimedAgent.SubjectID]; got.Kind != "agent" || got.ControllerSubjectID != "" {
 		t.Fatalf("unclaimed agent = %+v, want kind=agent controller=\"\"", got)

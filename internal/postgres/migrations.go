@@ -8,7 +8,15 @@ import (
 	"strings"
 )
 
-const migrationLockName = "default"
+const (
+	migrationLockName = "default"
+	// baselineMigrationName is the squashed schema equivalent to legacy
+	// migrations 0001_init.sql through 0079_portable_columns.sql. Add future
+	// incremental migrations starting at 0080_<name>.sql so they sort cleanly
+	// after both the squashed baseline and legacy migration records.
+	baselineMigrationName   = "0001_baseline.sql"
+	legacySquashFinalMarker = "0079_portable_columns.sql"
+)
 
 func (d *DB) Migrate(ctx context.Context) error {
 	// Each migration runs in its own transaction, serialized by a row lock on
@@ -72,6 +80,25 @@ func (d *DB) applyMigration(ctx context.Context, m sqlMigration) error {
 	}
 	if applied {
 		return nil
+	}
+	if m.filename == baselineMigrationName {
+		var hasLegacyFinal bool
+		if err := tx.QueryRowContext(ctx, `select exists(select 1 from schema_migrations where filename = $1)`, legacySquashFinalMarker).Scan(&hasLegacyFinal); err != nil {
+			return err
+		}
+		if hasLegacyFinal {
+			if _, err := tx.ExecContext(ctx, `insert into schema_migrations(filename) values ($1)`, m.filename); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+		var existingCount int
+		if err := tx.QueryRowContext(ctx, `select count(*) from schema_migrations`).Scan(&existingCount); err != nil {
+			return err
+		}
+		if existingCount > 0 {
+			return fmt.Errorf("database has %d legacy schema_migrations rows without %s; upgrade through %s before applying squashed %s", existingCount, legacySquashFinalMarker, legacySquashFinalMarker, baselineMigrationName)
+		}
 	}
 	for _, stmt := range m.statements {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {

@@ -304,45 +304,28 @@ func TestSecretsKeepPathsWhenSliceDeleted(t *testing.T) {
 	}
 }
 
-// TestSecretPathsMigration checks migration 0047: secrets written before
-// paths (all_slices, or listing slices) get paths once, and a later rescope
-// is not undone by the next start.
-func TestSecretPathsMigration(t *testing.T) {
+// TestSecretPathsRescopePersistsAcrossMigrate verifies that rescoped secret
+// paths survive subsequent Migrate() runs on restart.
+func TestSecretPathsRescopePersistsAcrossMigrate(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
-	for _, stmt := range []string{
-		`insert into secrets(id, account_id, name, value, all_slices) values ('sec_all', 'acct_acme', 'NPM_TOKEN', 'npm', true)`,
-		`insert into secrets(id, account_id, name, value) values ('sec_listed', 'acct_acme', 'DEPLOY_TOKEN', 'deploy')`,
-		`insert into secret_slices(secret_id, slice_id, name) values ('sec_listed', 'slice_acme_payment', 'DEPLOY_TOKEN')`,
-		`insert into secret_slices(secret_id, slice_id, name) values ('sec_listed', 'slice_acme_backend', 'DEPLOY_TOKEN')`,
-		`delete from schema_migrations where filename = '0047_secret_paths.sql'`,
-	} {
-		if _, err := store.db.ExecContext(ctx, stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	all, err := store.Slices().GetSecret(ctx, "sec_all")
+	store.Slices().Secrets = postgresTestSecretBox(t)
+
+	sec, err := store.Slices().CreateSecret(ctx, "acme", "DEPLOY_TOKEN", "deploy", []string{"/acme/payment", "/acme/backend"}, "user_alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed, err := store.Slices().GetSecret(ctx, "sec_listed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(all.Paths, []string{"/acme"}) || !reflect.DeepEqual(listed.Paths, []string{"/acme/backend", "/acme/payment", "/acme/payment/shared"}) {
-		t.Fatalf("after migration all = %v, listed = %v", all.Paths, listed.Paths)
-	}
-	if _, err := store.Slices().UpdateSecret(ctx, "sec_listed", nil, []string{"/acme/web"}, "user_alice"); err != nil {
+	if _, err := store.Slices().UpdateSecret(ctx, sec.ID, nil, []string{"/acme/web"}, "user_alice"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	listed, _ = store.Slices().GetSecret(ctx, "sec_listed")
-	if !reflect.DeepEqual(listed.Paths, []string{"/acme/web"}) {
-		t.Fatalf("after a second start listed = %v, want [/acme/web]", listed.Paths)
+	got, err := store.Slices().GetSecret(ctx, sec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Paths, []string{"/acme/web"}) {
+		t.Fatalf("after a second start paths = %v, want [/acme/web]", got.Paths)
 	}
 }
 

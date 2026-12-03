@@ -59,8 +59,41 @@ func TestHAConfigFromEnvAndValidation(t *testing.T) {
 	if err := dbAlias.Validate(); err != nil {
 		t.Fatalf("Validate with db aliases: %v", err)
 	}
-	if !dbAlias.usesDatabaseRateLimit() || !dbAlias.clusterBusEnabled() || !dbAlias.clusterBusRequired() {
-		t.Fatalf("expected db aliases to enable rate limit and cluster bus")
+	if !dbAlias.usesDatabaseRateLimit() || !dbAlias.clusterBusEnabled() || !dbAlias.clusterBusRequired() || dbAlias.usesRedisClusterBus() {
+		t.Fatalf("expected db aliases to enable db rate limit and native cluster bus")
+	}
+
+	// Redis cluster bus works explicitly and in auto mode when BusRedisURL is set.
+	redisCfg := cfg
+	redisCfg.Cluster.BusMode = "redis"
+	redisCfg.Cluster.BusRedisURL = "rediss://user:pass@redis.example.com:6380/1"
+	if err := redisCfg.Validate(); err != nil {
+		t.Fatalf("Validate with redis cluster bus: %v", err)
+	}
+	if !redisCfg.clusterBusEnabled() || !redisCfg.usesRedisClusterBus() {
+		t.Fatal("expected redis cluster bus to be active")
+	}
+	autoRedisCfg := cfg
+	autoRedisCfg.Cluster.DisableIdleSleep = false
+	autoRedisCfg.Cluster.BusMode = "auto"
+	autoRedisCfg.Cluster.BusRedisURL = "redis://127.0.0.1:6379"
+	if err := autoRedisCfg.Validate(); err != nil {
+		t.Fatalf("Validate with auto redis cluster bus: %v", err)
+	}
+	if !autoRedisCfg.clusterBusEnabled() || !autoRedisCfg.usesRedisClusterBus() {
+		t.Fatal("expected auto mode with BusRedisURL to select Redis bus")
+	}
+	missingRedisURL := cfg
+	missingRedisURL.Cluster.BusMode = "redis"
+	missingRedisURL.Cluster.BusRedisURL = ""
+	if err := missingRedisURL.Validate(); err == nil {
+		t.Fatal("expected Validate error for GITSLICE_CLUSTER_BUS=redis without URL")
+	}
+	badRedisURL := cfg
+	badRedisURL.Cluster.BusMode = "redis"
+	badRedisURL.Cluster.BusRedisURL = "http://not-redis:6379"
+	if err := badRedisURL.Validate(); err == nil {
+		t.Fatal("expected Validate error for invalid GITSLICE_CLUSTER_BUS_REDIS_URL")
 	}
 
 	// Invalid values fail validation.
