@@ -96,12 +96,16 @@ func (s *SliceService) mirrorRunner() *gitmirror.Runner {
 }
 
 func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.SliceGitMirror {
+	mode := mirror.EffectiveMode()
 	out := &corev1.SliceGitMirror{
 		Slice:                  &corev1.SliceRef{Account: slice.GetRef().GetAccount(), Slice: slice.GetRef().GetSlice()},
 		Url:                    mirror.URL,
 		Branch:                 mirror.Branch,
 		Username:               mirror.Username,
 		TokenSecret:            mirror.TokenSecret,
+		Mode:                   mode,
+		WebhookSecret:          mirror.WebhookSecret,
+		PollIntervalSeconds:    mirror.PollIntervalSeconds,
 		MirrorChangesets:       mirror.MirrorChangesets,
 		ChangesetRefPrefix:     mirror.ChangesetRefPrefix,
 		Pending:                mirror.Pending(),
@@ -113,6 +117,9 @@ func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.Slic
 		Failures:               int32(mirror.Failures),
 		CreatedBy:              mirror.CreatedBy,
 		UpdatedAt:              formatTime(mirror.UpdatedAt),
+	}
+	if mode == storage.GitMirrorModeFollow && slice.GetRef() != nil {
+		out.WebhookPath = gitmirror.WebhookPath(slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
 	}
 	if mirror.Failures > 0 && mirror.Pending() {
 		out.NextAttemptAt = formatTime(mirror.NextAttemptAt)
@@ -194,6 +201,20 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	mode, err := gitmirror.ValidateMode(req.GetMode())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	pollInterval, err := gitmirror.ValidatePollIntervalSeconds(req.GetPollIntervalSeconds())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if mode == storage.GitMirrorModeFollow {
+		subdir, subErr := gitcompat.MirrorSubdir(slice)
+		if subErr != nil || subdir == "" {
+			return nil, status.Error(codes.InvalidArgument, "follow mode requires a slice with a single root folder")
+		}
+	}
 	changesetRefPrefix, err := gitmirror.ValidateChangesetRefPrefix(req.GetChangesetRefPrefix())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -207,15 +228,27 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 			return nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 	}
+	webhookSecret := strings.TrimSpace(req.GetWebhookSecret())
+	if webhookSecret != "" {
+		if !storage.ValidSliceSecretName(webhookSecret) {
+			return nil, status.Errorf(codes.InvalidArgument, "webhook_secret %q must match ^[A-Z_][A-Z0-9_]*$", webhookSecret)
+		}
+		if _, err := runner.SecretAt(ctx, slice, webhookSecret); err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+	}
 	mirror, err := runner.Mirrors.PutGitMirror(ctx, storage.GitMirror{
-		SliceID:            slice.GetId(),
-		URL:                target,
-		Branch:             branch,
-		Username:           username,
-		TokenSecret:        secret,
-		MirrorChangesets:   req.GetMirrorChangesets(),
-		ChangesetRefPrefix: changesetRefPrefix,
-		CreatedBy:          subjectID,
+		SliceID:             slice.GetId(),
+		URL:                 target,
+		Branch:              branch,
+		Username:            username,
+		TokenSecret:         secret,
+		Mode:                mode,
+		WebhookSecret:       webhookSecret,
+		PollIntervalSeconds: pollInterval,
+		MirrorChangesets:    req.GetMirrorChangesets(),
+		ChangesetRefPrefix:  changesetRefPrefix,
+		CreatedBy:           subjectID,
 	})
 	if err != nil {
 		return nil, grpcError(err)

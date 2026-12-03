@@ -349,6 +349,9 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			})
 			continue
 		}
+		if err := s.requireNotFollowerProtected(ctx, cs); err != nil {
+			return nil, err
+		}
 
 		parentBlocked := (initialEntry.ParentChangesetId != "" && blockedAncestors[initialEntry.ParentChangesetId]) ||
 			(entry.ParentChangesetId != "" && blockedAncestors[entry.ParentChangesetId])

@@ -51,8 +51,10 @@ type Handler struct {
 	changesets ChangesetAPI
 	// internalKey signs the server's requests to itself (compact_http.go).
 	internalKey []byte
-	// mirrorRunner pushes a slice's Git mirror (mirror_http.go).
+	// mirrorRunner pushes or pulls a slice's Git mirror (internal_http.go).
 	mirrorRunner MirrorRunner
+	// githubWebhookHandler handles GitHub push webhooks for follower slices (webhook_http.go).
+	githubWebhookHandler GitHubWebhookHandler
 }
 
 type BlobAPI interface {
@@ -107,6 +109,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == mirrorPath {
 		h.serveMirror(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, githubWebhookPrefix) {
+		h.serveGitHubWebhook(w, r)
 		return
 	}
 	account, slice, suffix, err := parseGitPath(r.URL.Path)
@@ -543,6 +549,9 @@ func isReceivePackEndpoint(suffix string, r *http.Request) bool {
 }
 
 func gitHTTPOperation(r *http.Request) string {
+	if strings.HasPrefix(r.URL.Path, githubWebhookPrefix) {
+		return "github_webhook"
+	}
 	account, slice, suffix, err := parseGitPath(r.URL.Path)
 	if err != nil || account == "" || slice == "" {
 		return "unknown"

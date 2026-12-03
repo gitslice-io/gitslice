@@ -9,13 +9,28 @@ import (
 // draft changesets to a slice's Git mirror.
 const DefaultChangesetRefPrefix = "gitslice/cs-"
 
+// Git mirror modes.
+const (
+	// GitMirrorModePush pushes landings and tags from Gitslice to a remote Git repository (default).
+	GitMirrorModePush = "push"
+	// GitMirrorModeFollow continuously ingests commits from a remote Git repository into Gitslice.
+	GitMirrorModeFollow = "follow"
+)
+
+// Follower polling defaults and bounds.
+const (
+	DefaultFollowPollInterval = 60 * time.Second
+	MinFollowPollInterval     = 10 * time.Second
+	MaxFollowPollInterval     = 24 * time.Hour
+)
+
 // Actions for per-changeset Git mirror queue entries.
 const (
 	GitMirrorChangesetActionPush   = "push"
 	GitMirrorChangesetActionDelete = "delete"
 )
 
-// GitMirror is a slice's Git mirror setting and push state
+// GitMirror is a slice's Git mirror setting and push/follow sync state
 // (design/35_git_mirrors.md).
 type GitMirror struct {
 	SliceID string
@@ -23,23 +38,26 @@ type GitMirror struct {
 	Account string
 	Slice   string
 
-	URL                string
-	Branch             string
-	Username           string
-	TokenSecret        string
-	MirrorChangesets   bool
-	ChangesetRefPrefix string
-	CreatedBy          string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	URL                 string
+	Branch              string
+	Username            string
+	TokenSecret         string
+	Mode                string // "push" (default) or "follow"
+	WebhookSecret       string // slice secret name for GitHub webhook HMAC-SHA256
+	PollIntervalSeconds int32  // 0 uses DefaultFollowPollInterval in follow mode
+	MirrorChangesets    bool
+	ChangesetRefPrefix  string
+	CreatedBy           string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 
-	// PendingSeq grows whenever something needs pushing; PushedSeq is the
-	// PendingSeq the last good push started from. The mirror is pending while
+	// PendingSeq grows whenever something needs syncing; PushedSeq is the
+	// PendingSeq the last good sync started from. The mirror is pending while
 	// PendingSeq > PushedSeq.
 	PendingSeq int64
 	PushedSeq  int64
-	// NextAttemptAt is when a pending mirror may be pushed (retry backoff),
-	// and LeaseUntil when a claimed push lapses.
+	// NextAttemptAt is when a pending mirror may be synced (retry backoff),
+	// and LeaseUntil when a claimed sync lapses.
 	NextAttemptAt time.Time
 	LeaseUntil    time.Time
 	Failures      int
@@ -51,8 +69,34 @@ type GitMirror struct {
 	LastError        string
 }
 
-// Pending says whether the mirror has something to push.
+// Pending says whether the mirror has something to push or pull.
 func (m GitMirror) Pending() bool { return m.PendingSeq > m.PushedSeq }
+
+// EffectiveMode returns the normalized mirror mode ("push" when unset).
+func (m GitMirror) EffectiveMode() string {
+	if m.Mode == GitMirrorModeFollow {
+		return GitMirrorModeFollow
+	}
+	return GitMirrorModePush
+}
+
+// IsFollow reports whether this mirror follows an external Git repository.
+func (m GitMirror) IsFollow() bool { return m.EffectiveMode() == GitMirrorModeFollow }
+
+// EffectivePollInterval returns the polling interval for a follow-mode mirror.
+func (m GitMirror) EffectivePollInterval() time.Duration {
+	if m.PollIntervalSeconds <= 0 {
+		return DefaultFollowPollInterval
+	}
+	d := time.Duration(m.PollIntervalSeconds) * time.Second
+	if d < MinFollowPollInterval {
+		return MinFollowPollInterval
+	}
+	if d > MaxFollowPollInterval {
+		return MaxFollowPollInterval
+	}
+	return d
+}
 
 // EffectiveChangesetRefPrefix returns the configured prefix or
 // DefaultChangesetRefPrefix when unset.

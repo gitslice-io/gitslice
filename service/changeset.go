@@ -225,6 +225,9 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requireNotFollowerProtected(ctx, cs); err != nil {
+		return nil, err
+	}
 	if cs.Status != "pending_publish" && cs.Status != "submitted" {
 		if cur := currentPatchset(cs); cur != nil && (req.ExpectedCurrentPatchsetId == "" || cur.Id == req.ExpectedCurrentPatchsetId) && len(cur.Conflicts) == 0 && len(cur.FileEdits) == 0 && len(cur.ChangedPaths) == 0 {
 			return nil, status.Error(codes.FailedPrecondition, "changeset has no changes to submit")

@@ -75,6 +75,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	if m.Branch == "" {
 		m.Branch = "main"
 	}
+	mode := m.EffectiveMode()
 	now := s.now()
 	s.mu.Lock()
 	if s.mirrors == nil {
@@ -84,8 +85,14 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	if current == nil {
 		current = &storage.GitMirror{SliceID: m.SliceID, CreatedAt: now}
 		s.mirrors[m.SliceID] = current
+	} else if current.URL != m.URL || current.Branch != m.Branch {
+		// Target repository or branch changed; clear the previously synced head.
+		current.LastPushedCommit = ""
+		current.LastPushedNative = ""
+		current.LastPushedAt = time.Time{}
 	}
 	current.URL, current.Branch, current.Username, current.TokenSecret, current.CreatedBy = m.URL, m.Branch, m.Username, m.TokenSecret, m.CreatedBy
+	current.Mode, current.WebhookSecret, current.PollIntervalSeconds = mode, m.WebhookSecret, m.PollIntervalSeconds
 	current.MirrorChangesets, current.ChangesetRefPrefix = m.MirrorChangesets, m.ChangesetRefPrefix
 	current.UpdatedAt = now
 	current.PendingSeq++

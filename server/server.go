@@ -371,11 +371,20 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 			gitMirrors.ReleaseLeaseByRef(context.Background(), account, slice)
 		})
 	}
-	// Wire mirror pusher BEFORE any worker starts so dispatcher never observes
-	// a nil pusher.
+	// Wire mirror pusher, follower puller, and webhook handler BEFORE any worker
+	// starts so dispatcher never observes a nil handler.
 	gitMirrors.SetPusher(service.GitMirrorPusher(projector.PushMirror), mirrorRequest)
+	gitMirrors.SetPuller((&service.GitMirrorPuller{
+		Slices:      db.Slices(),
+		Repository:  db.Repository(),
+		Blobs:       db.Blobs(),
+		Changesets:  stores.Changesets,
+		ObjectStore: objectStore,
+		CacheRoot:   cfg.gitCacheRoot(),
+	}).Pull)
 	gitMirrors.SetChangesetPusher(service.GitMirrorChangesetPusher(projector.PushChangesetMirror, projector.DeleteChangesetMirrorRef))
 	gitcompatHandler.SetMirrorRunner(gitMirrors.Run)
+	gitcompatHandler.SetGitHubWebhookHandler(gitMirrors.HandleGitHubWebhook)
 
 	var rateFactory limiterFactory
 	if cfg.RateLimit.Backend == "postgres" {

@@ -168,3 +168,70 @@ func TestGitMirrorChangesetStore(t *testing.T) {
 		t.Fatalf("after DeleteGitMirror cascade: %+v, %v", listed, err)
 	}
 }
+
+func TestGitMirrorFollowModePersistenceAndPromotion(t *testing.T) {
+	ctx, store := newPostgresTestStore(t)
+	slice, err := store.Slices().Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "followed"}, []string{"/acme/followed"}, "private", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrors := store.GitMirrors()
+
+	m, err := mirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:             slice.Id,
+		URL:                 "https://github.com/acme/followed.git",
+		Branch:              "main",
+		Mode:                storage.GitMirrorModeFollow,
+		TokenSecret:         "GH_TOKEN",
+		WebhookSecret:       "GH_WEBHOOK",
+		PollIntervalSeconds: 45,
+		MirrorChangesets:    true,
+		CreatedBy:           "user_alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.IsFollow() || m.WebhookSecret != "GH_WEBHOOK" || m.PollIntervalSeconds != 45 || !m.MirrorChangesets {
+		t.Fatalf("put follow mirror = %+v", m)
+	}
+
+	if err := mirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{
+		Seq:    m.PendingSeq,
+		OK:     true,
+		Commit: "gitsha_synced",
+		Native: "sha256:native1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Promoting follow -> push on the same URL/branch preserves LastPushedCommit for seamless handoff.
+	promoted, err := mirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:     slice.Id,
+		URL:         "https://github.com/acme/followed.git",
+		Branch:      "main",
+		Mode:        storage.GitMirrorModePush,
+		TokenSecret: "GH_TOKEN",
+		CreatedBy:   "user_alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if promoted.IsFollow() || promoted.LastPushedCommit != "gitsha_synced" || promoted.LastPushedNative != "sha256:native1" {
+		t.Fatalf("promoted mirror lost synced commit: %+v", promoted)
+	}
+
+	// Changing URL or branch resets LastPushedCommit so a new repo starts clean.
+	repointed, err := mirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:   slice.Id,
+		URL:       "https://github.com/acme/other.git",
+		Branch:    "main",
+		Mode:      storage.GitMirrorModeFollow,
+		CreatedBy: "user_alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repointed.LastPushedCommit != "" || repointed.LastPushedNative != "" {
+		t.Fatalf("repointed mirror retained stale commit: %+v", repointed)
+	}
+}

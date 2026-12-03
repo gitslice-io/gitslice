@@ -1737,8 +1737,20 @@ type SliceGitMirror struct {
 	ChangesetRefPrefix string `protobuf:"bytes,18,opt,name=changeset_ref_prefix,json=changesetRefPrefix,proto3" json:"changeset_ref_prefix,omitempty"`
 	// Recent active or failing draft changeset mirror tasks for this slice.
 	ChangesetMirrors []*SliceGitMirrorChangesetStatus `protobuf:"bytes,19,rep,name=changeset_mirrors,json=changesetMirrors,proto3" json:"changeset_mirrors,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Mirror direction: "push" (default, Gitslice -> Git) or "follow"
+	// (Git -> Gitslice; GitHub/Git stays the source of truth for main and
+	// direct submits to main on this slice are blocked).
+	Mode string `protobuf:"bytes,20,opt,name=mode,proto3" json:"mode,omitempty"`
+	// Optional account secret name holding the HMAC-SHA256 secret used to
+	// verify GitHub push webhooks in follow mode.
+	WebhookSecret string `protobuf:"bytes,21,opt,name=webhook_secret,json=webhookSecret,proto3" json:"webhook_secret,omitempty"`
+	// Optional polling interval in seconds in follow mode (default 60s when 0).
+	PollIntervalSeconds int32 `protobuf:"varint,22,opt,name=poll_interval_seconds,json=pollIntervalSeconds,proto3" json:"poll_interval_seconds,omitempty"`
+	// Relative HTTP path for incoming GitHub push webhooks when in follow mode
+	// (e.g. "/git/webhooks/github/<account>/<slice>").
+	WebhookPath   string `protobuf:"bytes,23,opt,name=webhook_path,json=webhookPath,proto3" json:"webhook_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SliceGitMirror) Reset() {
@@ -1904,6 +1916,34 @@ func (x *SliceGitMirror) GetChangesetMirrors() []*SliceGitMirrorChangesetStatus 
 	return nil
 }
 
+func (x *SliceGitMirror) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *SliceGitMirror) GetWebhookSecret() string {
+	if x != nil {
+		return x.WebhookSecret
+	}
+	return ""
+}
+
+func (x *SliceGitMirror) GetPollIntervalSeconds() int32 {
+	if x != nil {
+		return x.PollIntervalSeconds
+	}
+	return 0
+}
+
+func (x *SliceGitMirror) GetWebhookPath() string {
+	if x != nil {
+		return x.WebhookPath
+	}
+	return ""
+}
+
 type SliceGitMirrorChangesetStatus struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ChangesetId   string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
@@ -2057,16 +2097,19 @@ func (x *GetSliceGitMirrorRequest) GetSlice() *SliceRef {
 }
 
 type SetSliceGitMirrorRequest struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Slice              *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
-	Url                string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
-	Branch             string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
-	Username           string                 `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
-	TokenSecret        string                 `protobuf:"bytes,5,opt,name=token_secret,json=tokenSecret,proto3" json:"token_secret,omitempty"`
-	MirrorChangesets   bool                   `protobuf:"varint,6,opt,name=mirror_changesets,json=mirrorChangesets,proto3" json:"mirror_changesets,omitempty"`
-	ChangesetRefPrefix string                 `protobuf:"bytes,7,opt,name=changeset_ref_prefix,json=changesetRefPrefix,proto3" json:"changeset_ref_prefix,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Slice               *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
+	Url                 string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	Branch              string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
+	Username            string                 `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
+	TokenSecret         string                 `protobuf:"bytes,5,opt,name=token_secret,json=tokenSecret,proto3" json:"token_secret,omitempty"`
+	MirrorChangesets    bool                   `protobuf:"varint,6,opt,name=mirror_changesets,json=mirrorChangesets,proto3" json:"mirror_changesets,omitempty"`
+	ChangesetRefPrefix  string                 `protobuf:"bytes,7,opt,name=changeset_ref_prefix,json=changesetRefPrefix,proto3" json:"changeset_ref_prefix,omitempty"`
+	Mode                string                 `protobuf:"bytes,8,opt,name=mode,proto3" json:"mode,omitempty"`
+	WebhookSecret       string                 `protobuf:"bytes,9,opt,name=webhook_secret,json=webhookSecret,proto3" json:"webhook_secret,omitempty"`
+	PollIntervalSeconds int32                  `protobuf:"varint,10,opt,name=poll_interval_seconds,json=pollIntervalSeconds,proto3" json:"poll_interval_seconds,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SetSliceGitMirrorRequest) Reset() {
@@ -2146,6 +2189,27 @@ func (x *SetSliceGitMirrorRequest) GetChangesetRefPrefix() string {
 		return x.ChangesetRefPrefix
 	}
 	return ""
+}
+
+func (x *SetSliceGitMirrorRequest) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *SetSliceGitMirrorRequest) GetWebhookSecret() string {
+	if x != nil {
+		return x.WebhookSecret
+	}
+	return ""
+}
+
+func (x *SetSliceGitMirrorRequest) GetPollIntervalSeconds() int32 {
+	if x != nil {
+		return x.PollIntervalSeconds
+	}
+	return 0
 }
 
 type DeleteSliceGitMirrorRequest struct {
@@ -3208,7 +3272,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\bnew_name\x18\x02 \x01(\tR\anewName\"g\n" +
 	"\x17SetSliceArchivedRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x1a\n" +
-	"\barchived\x18\x02 \x01(\bR\barchived\"\xee\x05\n" +
+	"\barchived\x18\x02 \x01(\bR\barchived\"\x80\a\n" +
 	"\x0eSliceGitMirror\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
@@ -3232,7 +3296,11 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"updated_at\x18\x10 \x01(\tR\tupdatedAt\x12+\n" +
 	"\x11mirror_changesets\x18\x11 \x01(\bR\x10mirrorChangesets\x120\n" +
 	"\x14changeset_ref_prefix\x18\x12 \x01(\tR\x12changesetRefPrefix\x12\\\n" +
-	"\x11changeset_mirrors\x18\x13 \x03(\v2/.gitslice.core.v1.SliceGitMirrorChangesetStatusR\x10changesetMirrors\"\xaa\x02\n" +
+	"\x11changeset_mirrors\x18\x13 \x03(\v2/.gitslice.core.v1.SliceGitMirrorChangesetStatusR\x10changesetMirrors\x12\x12\n" +
+	"\x04mode\x18\x14 \x01(\tR\x04mode\x12%\n" +
+	"\x0ewebhook_secret\x18\x15 \x01(\tR\rwebhookSecret\x122\n" +
+	"\x15poll_interval_seconds\x18\x16 \x01(\x05R\x13pollIntervalSeconds\x12!\n" +
+	"\fwebhook_path\x18\x17 \x01(\tR\vwebhookPath\"\xaa\x02\n" +
 	"\x1dSliceGitMirrorChangesetStatus\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12\x10\n" +
@@ -3247,7 +3315,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\t \x01(\tR\tupdatedAt\"L\n" +
 	"\x18GetSliceGitMirrorRequest\x120\n" +
-	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"\x94\x02\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"\x83\x03\n" +
 	"\x18SetSliceGitMirrorRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
@@ -3255,7 +3323,11 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\busername\x18\x04 \x01(\tR\busername\x12!\n" +
 	"\ftoken_secret\x18\x05 \x01(\tR\vtokenSecret\x12+\n" +
 	"\x11mirror_changesets\x18\x06 \x01(\bR\x10mirrorChangesets\x120\n" +
-	"\x14changeset_ref_prefix\x18\a \x01(\tR\x12changesetRefPrefix\"O\n" +
+	"\x14changeset_ref_prefix\x18\a \x01(\tR\x12changesetRefPrefix\x12\x12\n" +
+	"\x04mode\x18\b \x01(\tR\x04mode\x12%\n" +
+	"\x0ewebhook_secret\x18\t \x01(\tR\rwebhookSecret\x122\n" +
+	"\x15poll_interval_seconds\x18\n" +
+	" \x01(\x05R\x13pollIntervalSeconds\"O\n" +
 	"\x1bDeleteSliceGitMirrorRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"M\n" +
 	"\x19PushSliceGitMirrorRequest\x120\n" +

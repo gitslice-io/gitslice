@@ -49,7 +49,7 @@ describe("SliceGitMirrorPanel", () => {
 
     const url = await screen.findByLabelText("Repository URL");
     fireEvent.change(url, { target: { value: "https://github.com/acme/app.git" } });
-    await screen.findByRole("option", { name: "GITHUB_MIRROR_TOKEN" });
+    await screen.findAllByRole("option", { name: "GITHUB_MIRROR_TOKEN" });
     fireEvent.change(screen.getByLabelText("Token secret"), { target: { value: "GITHUB_MIRROR_TOKEN" } });
     api.getSliceGitMirror.mockResolvedValue(saved);
     fireEvent.click(screen.getByRole("button", { name: "Start mirroring" }));
@@ -61,6 +61,9 @@ describe("SliceGitMirrorPanel", () => {
       branch: "",
       username: "",
       tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mode: "push",
+      webhookSecret: "",
+      pollIntervalSeconds: 0,
       mirrorChangesets: false,
       changesetRefPrefix: ""
     });
@@ -103,6 +106,9 @@ describe("SliceGitMirrorPanel", () => {
       branch: "main",
       username: "",
       tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mode: "push",
+      webhookSecret: "",
+      pollIntervalSeconds: 0,
       mirrorChangesets: true,
       changesetRefPrefix: "ci/cs-"
     });
@@ -165,6 +171,50 @@ describe("SliceGitMirrorPanel", () => {
     expect(await screen.findByText("Recent draft changeset mirrors")).toBeInTheDocument();
     expect(screen.getByText(/refusing to update workflow without workflow scope/)).toBeInTheDocument();
     expect(screen.getByText("deadbeef1234")).toBeInTheDocument();
+  });
+
+  it("sets up follower mode with webhook secret and poll interval", async () => {
+    api.getSliceGitMirror.mockRejectedValue(new RpcError(404, { code: "not_found", message: "none" }));
+    const saved = {
+      slice,
+      url: "https://github.com/acme/app.git",
+      branch: "main",
+      mode: "follow",
+      tokenSecret: "GITHUB_MIRROR_TOKEN",
+      webhookSecret: "DEPLOY_KEY",
+      webhookPath: "/git/webhooks/github/acme/app",
+      pollIntervalSeconds: 30,
+      root: "/acme/app",
+      pending: true
+    };
+    api.setSliceGitMirror.mockResolvedValue(saved);
+    renderPanel();
+
+    fireEvent.change(await screen.findByLabelText("Sync direction"), { target: { value: "follow" } });
+    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: "https://github.com/acme/app.git" } });
+    await screen.findAllByRole("option", { name: "GITHUB_MIRROR_TOKEN" });
+    fireEvent.change(screen.getByLabelText("Token secret"), { target: { value: "GITHUB_MIRROR_TOKEN" } });
+    fireEvent.change(screen.getByLabelText("GitHub webhook secret (optional)"), { target: { value: "DEPLOY_KEY" } });
+    fireEvent.change(screen.getByLabelText("Poll interval (seconds)"), { target: { value: "30" } });
+
+    api.getSliceGitMirror.mockResolvedValue(saved);
+    fireEvent.click(screen.getByRole("button", { name: "Start following" }));
+
+    expect(await screen.findByText("Saved. Follower sync starts in a moment.")).toBeInTheDocument();
+    expect(api.setSliceGitMirror).toHaveBeenCalledWith({
+      slice,
+      url: "https://github.com/acme/app.git",
+      branch: "",
+      username: "",
+      tokenSecret: "GITHUB_MIRROR_TOKEN",
+      mode: "follow",
+      webhookSecret: "DEPLOY_KEY",
+      pollIntervalSeconds: 30,
+      mirrorChangesets: false,
+      changesetRefPrefix: ""
+    });
+    expect(await screen.findByText("Sync pending")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeInTheDocument();
   });
 
   it("shows why saving failed", async () => {

@@ -163,9 +163,47 @@ workflow. Switching:
 The ruleset "main is a Gitslice mirror" forbids deletion and non-fast-forward
 updates only, so the token's pushes are allowed.
 
+## Follower mode (`--mode follow`)
+
+Teams evaluating Gitslice alongside existing GitHub pull requests and merge
+queues can configure a mirror in **follower mode**:
+
+```
+gs slice secret set acme/app GITHUB_TOKEN < token.txt
+gs slice secret set acme/app GITHUB_WEBHOOK_SECRET < webhook.txt
+gs slice mirror set acme/app \
+    --mode follow \
+    --url https://github.com/acme/app.git \
+    --token-secret GITHUB_TOKEN \
+    --webhook-secret GITHUB_WEBHOOK_SECRET \
+    --mirror-changesets
+```
+
+- **Git stays source of truth for `main`.** Direct `gs submit` (and stack
+  submits) onto `refs/global/main` for paths covered by a follower slice are
+  blocked with `FailedPrecondition`.
+- **Instant wakeups + polling fallback.** GitHub `push` webhooks sent to
+  `POST /git/webhooks/github/<account>/<slice>` (verified with
+  `X-Hub-Signature-256` against `webhook_secret`) queue an immediate pull. A
+  periodic poll (`poll_interval_seconds`, default 60s) also checks `git
+  ls-remote` so missed webhooks self-heal with zero fetch traffic when `main`
+  has not moved.
+- **Incremental first-parent ingestion.** Initial sync fetches `--depth=1` and
+  applies a snapshot diff so large repositories onboard quickly. Subsequent
+  syncs replay `git rev-list --first-parent --reverse <last>..<head>` as
+  incremental tree deltas via `PublishGitImportBatch`, preserving `Git-Commit`
+  metadata and original authors. Force-pushes recover automatically via a
+  snapshot diff.
+- **Draft changesets & PR branches still work.** Enabling `--mirror-changesets`
+  alongside `--mode follow` pushes draft changesets to
+  `refs/heads/gitslice/cs-<id>` so agents can work in lazy workspaces and land
+  through existing GitHub PRs and merge queues.
+- **Zero-reimport promotion.** Switching `--mode follow` to `--mode push` keeps
+  the synced commit state and `Git-Commit` trailers, so Gitslice can take over
+  as source of truth without re-importing.
+
 ## Not in v1
 
 - Several mirrors per slice, or mirroring other targets than the default.
 - SSH remotes and GitHub App installations (a token per repository is
-  enough for a backup).
-- Pulling changes made on the mirror back into Gitslice.
+  enough).

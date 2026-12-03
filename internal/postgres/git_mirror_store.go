@@ -17,6 +17,7 @@ type GitMirrorStore struct {
 }
 
 const gitMirrorColumns = `m.slice_id, accounts.slug, slices.slug, m.url, m.branch, m.username, m.token_secret,
+	m.mode, m.webhook_secret, m.poll_interval_seconds,
 	m.mirror_changesets, m.changeset_ref_prefix, m.created_by,
 	m.created_at, m.updated_at, m.pending_seq, m.pushed_seq, m.next_attempt_at, m.lease_until, m.failures,
 	m.last_attempt_at, m.last_pushed_at, m.last_pushed_commit, m.last_pushed_native, m.last_error`
@@ -29,11 +30,13 @@ func scanGitMirror(row scanner) (*storage.GitMirror, error) {
 	var m storage.GitMirror
 	var lease, attempted, pushed sql.NullTime
 	if err := row.Scan(&m.SliceID, &m.Account, &m.Slice, &m.URL, &m.Branch, &m.Username, &m.TokenSecret,
+		&m.Mode, &m.WebhookSecret, &m.PollIntervalSeconds,
 		&m.MirrorChangesets, &m.ChangesetRefPrefix, &m.CreatedBy,
 		&m.CreatedAt, &m.UpdatedAt, &m.PendingSeq, &m.PushedSeq, &m.NextAttemptAt, &lease, &m.Failures,
 		&attempted, &pushed, &m.LastPushedCommit, &m.LastPushedNative, &m.LastError); err != nil {
 		return nil, err
 	}
+	m.Mode = m.EffectiveMode()
 	m.LeaseUntil, m.LastAttemptAt, m.LastPushedAt = lease.Time, attempted.Time, pushed.Time
 	return &m, nil
 }
@@ -53,15 +56,24 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	if m.Branch == "" {
 		m.Branch = "main"
 	}
+	mode := m.EffectiveMode()
 	if _, err := s.db.ExecContext(ctx, `
-		insert into slice_git_mirrors(slice_id, url, branch, username, token_secret, mirror_changesets, changeset_ref_prefix, created_by)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)
+		insert into slice_git_mirrors(
+			slice_id, url, branch, username, token_secret, mode, webhook_secret, poll_interval_seconds,
+			mirror_changesets, changeset_ref_prefix, created_by
+		)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (slice_id) do update set
+			last_pushed_at = case when slice_git_mirrors.url <> excluded.url or slice_git_mirrors.branch <> excluded.branch then null else slice_git_mirrors.last_pushed_at end,
+			last_pushed_commit = case when slice_git_mirrors.url <> excluded.url or slice_git_mirrors.branch <> excluded.branch then '' else slice_git_mirrors.last_pushed_commit end,
+			last_pushed_native = case when slice_git_mirrors.url <> excluded.url or slice_git_mirrors.branch <> excluded.branch then '' else slice_git_mirrors.last_pushed_native end,
 			url = excluded.url, branch = excluded.branch, username = excluded.username,
-			token_secret = excluded.token_secret, mirror_changesets = excluded.mirror_changesets,
+			token_secret = excluded.token_secret, mode = excluded.mode, webhook_secret = excluded.webhook_secret,
+			poll_interval_seconds = excluded.poll_interval_seconds,
+			mirror_changesets = excluded.mirror_changesets,
 			changeset_ref_prefix = excluded.changeset_ref_prefix, created_by = excluded.created_by, updated_at = now(),
 			pending_seq = slice_git_mirrors.pending_seq + 1, next_attempt_at = now(), lease_until = null, failures = 0, last_error = ''
-	`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, m.MirrorChangesets, m.ChangesetRefPrefix, m.CreatedBy); err != nil {
+	`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.CreatedBy); err != nil {
 		return nil, err
 	}
 	return s.GetGitMirror(ctx, m.SliceID)

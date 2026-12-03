@@ -121,18 +121,19 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		nodeID:      opts.NodeID,
 	}
 	csCore := &changesetCore{
-		Auth:        stores.Auth,
-		Blobs:       stores.Blobs,
-		Changesets:  stores.Changesets,
-		Repository:  stores.Repository,
-		Slices:      stores.Slices,
-		Agents:      stores.Agents,
-		Checks:      stores.Checks,
-		ObjectStore: objectStore,
-		Analytics:   analyticsClient,
-		validator:   validator,
-		dispatcher:  checkDispatcher,
-		blobService: blobService,
+		Auth:            stores.Auth,
+		Blobs:           stores.Blobs,
+		Changesets:      stores.Changesets,
+		Repository:      stores.Repository,
+		Slices:          stores.Slices,
+		Agents:          stores.Agents,
+		Checks:          stores.Checks,
+		ObjectStore:     objectStore,
+		Analytics:       analyticsClient,
+		validator:       validator,
+		dispatcher:      checkDispatcher,
+		blobService:     blobService,
+		gitMirrorRunner: opts.GitMirrors,
 	}
 	changesetSvc := &ChangesetService{changesetCore: csCore}
 	h := &Handlers{

@@ -23,6 +23,9 @@ type Draft = {
   branch: string;
   username: string;
   tokenSecret: string;
+  mode: "push" | "follow";
+  webhookSecret: string;
+  pollIntervalSeconds: string;
   mirrorChangesets: boolean;
   changesetRefPrefix: string;
 };
@@ -33,6 +36,9 @@ function draftOf(mirror: SliceGitMirror | null): Draft {
     branch: mirror?.branch ?? "",
     username: mirror?.username ?? "",
     tokenSecret: mirror?.tokenSecret ?? "",
+    mode: mirror?.mode === "follow" ? "follow" : "push",
+    webhookSecret: mirror?.webhookSecret ?? "",
+    pollIntervalSeconds: mirror?.pollIntervalSeconds ? String(mirror.pollIntervalSeconds) : "",
     mirrorChangesets: Boolean(mirror?.mirrorChangesets),
     changesetRefPrefix: mirror?.changesetRefPrefix ?? ""
   };
@@ -69,6 +75,9 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
     mirror?.branch,
     mirror?.username,
     mirror?.tokenSecret,
+    mirror?.mode,
+    mirror?.webhookSecret,
+    mirror?.pollIntervalSeconds,
     mirror?.mirrorChangesets,
     mirror?.changesetRefPrefix
   ]);
@@ -79,19 +88,28 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
     setError(getErrorMessage(err));
   };
   const save = useMutation({
-    mutationFn: () =>
-      api.setSliceGitMirror({
+    mutationFn: () => {
+      const parsedPoll = draft.pollIntervalSeconds.trim() ? Number.parseInt(draft.pollIntervalSeconds.trim(), 10) : 0;
+      return api.setSliceGitMirror({
         slice,
         url: draft.url.trim(),
         branch: draft.branch.trim(),
         username: draft.username.trim(),
         tokenSecret: draft.tokenSecret,
+        mode: draft.mode,
+        webhookSecret: draft.mode === "follow" ? draft.webhookSecret : "",
+        pollIntervalSeconds: draft.mode === "follow" && Number.isFinite(parsedPoll) && parsedPoll > 0 ? parsedPoll : 0,
         mirrorChangesets: draft.mirrorChangesets,
         changesetRefPrefix: draft.mirrorChangesets ? draft.changesetRefPrefix.trim() : ""
-      }),
+      });
+    },
     onSuccess: async (saved) => {
       setError("");
-      setMessage("Saved. The first push starts in a moment.");
+      setMessage(
+        saved.mode === "follow"
+          ? "Saved. Follower sync starts in a moment."
+          : "Saved. The first push starts in a moment."
+      );
       queryClient.setQueryData(queryKey, saved);
       await refresh();
     },
@@ -101,7 +119,7 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
     mutationFn: () => api.pushSliceGitMirror({ slice }),
     onSuccess: async (saved) => {
       setError("");
-      setMessage("Push queued.");
+      setMessage(saved.mode === "follow" ? "Sync queued." : "Push queued.");
       queryClient.setQueryData(queryKey, saved);
       await refresh();
     },
@@ -126,6 +144,10 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
   if (draft.tokenSecret && !secretNames.includes(draft.tokenSecret)) {
     secretNames.unshift(draft.tokenSecret);
   }
+  if (draft.webhookSecret && !secretNames.includes(draft.webhookSecret)) {
+    secretNames.unshift(draft.webhookSecret);
+  }
+  const isFollow = draft.mode === "follow";
   const changed = JSON.stringify(draft) !== JSON.stringify(draftOf(mirror));
 
   const submit = (event: FormEvent) => {
@@ -135,11 +157,12 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
 
   return (
     <SlicePanel>
-      <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Mirror to Git</h2>
+      <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Git mirror &amp; follower sync</h2>
       <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        Keep a copy of this slice in a Git repository elsewhere, such as GitHub. Every landing and
-        tag is pushed within moments, fast-forward only. For GitHub, add a fine-grained token with
-        Contents read and write on that one repository as a secret above, then choose it here.
+        Either push every landing from this slice to GitHub (Gitslice as source of truth) or follow
+        a GitHub branch continuously (GitHub stays source of truth, direct submits to{" "}
+        <code className="font-mono text-xs">main</code> are disabled, and agents can read via lazy
+        workspaces and optionally push draft PR branches).
       </p>
 
       {mirrorQuery.isLoading ? (
@@ -156,20 +179,35 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
         <>
           {mirror ? <MirrorStatus mirror={mirror} /> : null}
           <form className="mt-4 grid gap-3" onSubmit={submit}>
-            <label className={labelClass}>
-              Repository URL
-              <Input
-                autoComplete="off"
-                disabled={busy}
-                monospace
-                onChange={(event) => setDraft({ ...draft, url: event.target.value })}
-                placeholder="https://github.com/owner/repo.git"
-                required
-                spellCheck={false}
-                type="url"
-                value={draft.url}
-              />
-            </label>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className={labelClass}>
+                Sync direction
+                <Select
+                  disabled={busy}
+                  onChange={(event) =>
+                    setDraft({ ...draft, mode: event.target.value === "follow" ? "follow" : "push" })
+                  }
+                  value={draft.mode}
+                >
+                  <option value="push">Push (Gitslice → Git)</option>
+                  <option value="follow">Follow (Git → Gitslice)</option>
+                </Select>
+              </label>
+              <label className={cn(labelClass, "sm:col-span-2")}>
+                Repository URL
+                <Input
+                  autoComplete="off"
+                  disabled={busy}
+                  monospace
+                  onChange={(event) => setDraft({ ...draft, url: event.target.value })}
+                  placeholder="https://github.com/owner/repo.git"
+                  required
+                  spellCheck={false}
+                  type="url"
+                  value={draft.url}
+                />
+              </label>
+            </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <label className={labelClass}>
                 Token secret
@@ -178,7 +216,7 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
                   onChange={(event) => setDraft({ ...draft, tokenSecret: event.target.value })}
                   value={draft.tokenSecret}
                 >
-                  <option value="">None (public push)</option>
+                  <option value="">{isFollow ? "None (public repo)" : "None (public push)"}</option>
                   {secretNames.map((name) => (
                     <option key={name} value={name}>
                       {name}
@@ -211,6 +249,47 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
                 />
               </label>
             </div>
+            {isFollow ? (
+              <div className="grid gap-3 rounded-md border border-slate-200 px-3 py-2.5 sm:grid-cols-2 dark:border-zinc-800">
+                <label className={labelClass}>
+                  GitHub webhook secret (optional)
+                  <Select
+                    disabled={busy}
+                    onChange={(event) => setDraft({ ...draft, webhookSecret: event.target.value })}
+                    value={draft.webhookSecret}
+                  >
+                    <option value="">None (polling only)</option>
+                    {secretNames.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+                <label className={labelClass}>
+                  Poll interval (seconds)
+                  <Input
+                    autoComplete="off"
+                    disabled={busy}
+                    min={10}
+                    max={86400}
+                    monospace
+                    onChange={(event) => setDraft({ ...draft, pollIntervalSeconds: event.target.value })}
+                    placeholder="60"
+                    type="number"
+                    value={draft.pollIntervalSeconds}
+                  />
+                </label>
+                <p className="text-xs text-slate-500 sm:col-span-2 dark:text-zinc-400">
+                  Direct <code className="font-mono">gs submit</code> to <code className="font-mono">main</code> is
+                  blocked while following. Configure a GitHub <code className="font-mono">push</code> webhook to{" "}
+                  <code className="font-mono">
+                    {mirror?.webhookPath || `/git/webhooks/github/${slice.account}/${slice.slice}`}
+                  </code>{" "}
+                  for instant ingestion after every merge.
+                </p>
+              </div>
+            ) : null}
             <div className="grid gap-3 rounded-md border border-slate-200 px-3 py-2.5 dark:border-zinc-800">
               <label className="flex items-start gap-2.5 text-sm text-zinc-800 dark:text-zinc-200">
                 <input
@@ -250,12 +329,12 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button disabled={busy || !draft.url.trim() || (mirror !== null && !changed)} size="md" type="submit" variant="primary">
-                {save.isPending ? "Saving..." : mirror ? "Save changes" : "Start mirroring"}
+                {save.isPending ? "Saving..." : mirror ? "Save changes" : isFollow ? "Start following" : "Start mirroring"}
               </Button>
               {mirror ? (
                 <>
                   <Button disabled={busy} onClick={() => push.mutate()}>
-                    {push.isPending ? "Queuing..." : "Push now"}
+                    {push.isPending ? "Queuing..." : mirror.mode === "follow" ? "Sync now" : "Push now"}
                   </Button>
                   <Button disabled={busy} onClick={() => setRemoving(true)} variant="danger">
                     Stop mirroring
@@ -293,6 +372,7 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
 
 function MirrorStatus({ mirror }: { mirror: SliceGitMirror }) {
   const failing = Boolean(mirror.lastError);
+  const isFollow = mirror.mode === "follow";
   return (
     <div className="mt-4 grid gap-1 rounded-md border border-slate-200 px-3 py-2 text-sm dark:border-zinc-800">
       <p className="text-zinc-800 dark:text-zinc-200">
@@ -302,10 +382,21 @@ function MirrorStatus({ mirror }: { mirror: SliceGitMirror }) {
             failing ? "bg-rose-500" : mirror.pending ? "bg-amber-500" : "bg-emerald-500"
           )}
         />
-        <span className="font-medium">{failing ? "Push failing" : mirror.pending ? "Push pending" : "Up to date"}</span>
+        <span className="font-medium">
+          {failing
+            ? isFollow
+              ? "Sync failing"
+              : "Push failing"
+            : mirror.pending
+              ? isFollow
+                ? "Sync pending"
+                : "Push pending"
+              : "Up to date"}
+        </span>
+        {isFollow ? <span className="ml-1.5 text-xs text-slate-500 dark:text-zinc-400">(following Git)</span> : null}
         {mirror.lastPushedCommit ? (
           <>
-            {" · last pushed "}
+            {isFollow ? " · last synced " : " · last pushed "}
             <code className="font-mono text-xs">{mirror.lastPushedCommit.slice(0, 12)}</code>{" "}
             <Timestamp relative value={mirror.lastPushedAt} />
           </>
@@ -313,7 +404,22 @@ function MirrorStatus({ mirror }: { mirror: SliceGitMirror }) {
       </p>
       {mirror.root ? (
         <p className="text-xs text-slate-500 dark:text-zinc-400">
-          <code className="font-mono">{mirror.root}</code> becomes the repository root.
+          {isFollow ? (
+            <>
+              Remote repository root syncs into <code className="font-mono">{mirror.root}</code>.
+            </>
+          ) : (
+            <>
+              <code className="font-mono">{mirror.root}</code> becomes the repository root.
+            </>
+          )}
+        </p>
+      ) : null}
+      {isFollow && mirror.webhookPath ? (
+        <p className="text-xs text-slate-500 dark:text-zinc-400">
+          Webhook endpoint: <code className="font-mono">{mirror.webhookPath}</code>
+          {mirror.webhookSecret ? ` (secret ${mirror.webhookSecret})` : " (polling only)"} · poll every{" "}
+          {mirror.pollIntervalSeconds || 60}s.
         </p>
       ) : null}
       {mirror.mirrorChangesets ? (

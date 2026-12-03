@@ -34,36 +34,44 @@ func (r Runner) sliceMirrorCommand(opts *commandOptions) *cobra.Command {
 			return r.runSliceMirrorShow(cmd.Context(), *opts, args[0])
 		},
 	}
-	var url, branch, username, tokenSecret, changesetRefPrefix string
+	var url, branch, username, tokenSecret, mode, webhookSecret, changesetRefPrefix string
+	var pollInterval int32
 	var mirrorChangesets bool
 	setCmd := &cobra.Command{
-		Use:   "set <slice|account:slice> --url <https-url> [--token-secret NAME] [--branch main] [--username name] [--mirror-changesets] [--changeset-ref-prefix PREFIX]",
-		Short: "Mirror the slice to a Git repository, replacing any mirror it has",
+		Use:   "set <slice|account:slice> --url <https-url> [--mode push|follow] [--token-secret NAME] [--branch main] [--username name] [--webhook-secret NAME] [--poll-interval SECONDS] [--mirror-changesets] [--changeset-ref-prefix PREFIX]",
+		Short: "Configure a slice's Git mirror (push Gitslice -> Git or follow Git -> Gitslice)",
 		Args:  exactArgs(1, "gs slice mirror set <slice|account:slice> --url https://github.com/acme/app.git --token-secret GITHUB_MIRROR_TOKEN"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if url == "" {
 				return userError("invalid_args", "--url is required", "Pass the repository's https URL, such as --url https://github.com/acme/app.git.")
 			}
 			return r.runSliceMirrorSet(cmd.Context(), *opts, args[0], &corev1.SetSliceGitMirrorRequest{
-				Url:                url,
-				Branch:             branch,
-				Username:           username,
-				TokenSecret:        tokenSecret,
-				MirrorChangesets:   mirrorChangesets,
-				ChangesetRefPrefix: changesetRefPrefix,
+				Url:                 url,
+				Branch:              branch,
+				Username:            username,
+				TokenSecret:         tokenSecret,
+				Mode:                mode,
+				WebhookSecret:       webhookSecret,
+				PollIntervalSeconds: pollInterval,
+				MirrorChangesets:    mirrorChangesets,
+				ChangesetRefPrefix:  changesetRefPrefix,
 			})
 		},
 	}
 	setCmd.Flags().StringVar(&url, "url", "", "the repository's https URL")
-	setCmd.Flags().StringVar(&tokenSecret, "token-secret", "", "name of the account secret holding the access token (none: push without credentials)")
-	setCmd.Flags().StringVar(&branch, "branch", "", "remote branch that receives the slice's history (default main)")
+	setCmd.Flags().StringVar(&mode, "mode", "", "mirror direction: push (default, Gitslice -> Git) or follow (Git -> Gitslice)")
+	setCmd.Flags().StringVar(&tokenSecret, "token-secret", "", "name of the account secret holding the access token (none: sync without credentials)")
+	setCmd.Flags().StringVar(&branch, "branch", "", "remote branch to push to or follow (default main)")
 	setCmd.Flags().StringVar(&username, "username", "", "user name sent with the token (default x-access-token, for GitHub)")
+	setCmd.Flags().StringVar(&webhookSecret, "webhook-secret", "", "name of the account secret holding the GitHub webhook HMAC secret (follow mode)")
+	setCmd.Flags().Int32Var(&pollInterval, "poll-interval", 0, "polling interval in seconds in follow mode (default 60)")
 	setCmd.Flags().BoolVar(&mirrorChangesets, "mirror-changesets", false, "mirror draft changesets to ephemeral refs on the remote")
 	setCmd.Flags().StringVar(&changesetRefPrefix, "changeset-ref-prefix", "", "branch prefix for mirrored draft changesets (default "+defaultChangesetRefPrefix+")")
 	pushCmd := &cobra.Command{
-		Use:   "push <slice|account:slice>",
-		Short: "Push the slice's mirror now, without waiting for a retry",
-		Args:  exactArgs(1, "gs slice mirror push <slice|account:slice>"),
+		Use:     "push <slice|account:slice>",
+		Aliases: []string{"sync"},
+		Short:   "Push or sync the slice's mirror now, without waiting for a retry or poll",
+		Args:    exactArgs(1, "gs slice mirror push <slice|account:slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return r.runSliceMirrorPush(cmd.Context(), *opts, args[0])
 		},
@@ -106,12 +114,20 @@ func (r Runner) runSliceMirrorSet(ctx context.Context, opts commandOptions, slic
 		req.Slice = ref
 		mirror, err := s.Slice().SetSliceGitMirror(s.Ctx(), req)
 		if grpcstatus.Code(err) == codes.FailedPrecondition {
-			return userError("secret_not_found", grpcstatus.Convert(err).Message(), "Create the secret first, for example: gs slice secret set "+sliceRef+" "+req.TokenSecret+" < token.txt")
+			secretName := req.TokenSecret
+			if secretName == "" {
+				secretName = req.WebhookSecret
+			}
+			return userError("secret_not_found", grpcstatus.Convert(err).Message(), "Create the secret first, for example: gs slice secret set "+sliceRef+" "+secretName+" < token.txt")
 		}
 		if err != nil {
 			return err
 		}
-		return r.writeSliceMirror(opts, mirror, "mirror set; the first push starts in a moment")
+		note := "mirror set; the first push starts in a moment"
+		if mirror.GetMode() == "follow" {
+			note = "follower mirror set; initial sync starts in a moment"
+		}
+		return r.writeSliceMirror(opts, mirror, note)
 	})
 }
 
@@ -124,7 +140,11 @@ func (r Runner) runSliceMirrorPush(ctx context.Context, opts commandOptions, sli
 		if err != nil {
 			return err
 		}
-		return r.writeSliceMirror(opts, mirror, "push queued; run gs slice mirror "+sliceRef+" to see how it went")
+		note := "push queued; run gs slice mirror " + sliceRef + " to see how it went"
+		if mirror.GetMode() == "follow" {
+			note = "sync queued; run gs slice mirror " + sliceRef + " to see how it went"
+		}
+		return r.writeSliceMirror(opts, mirror, note)
 	})
 }
 
@@ -149,6 +169,10 @@ type sliceMirrorOutput struct {
 	Branch                 string                       `json:"branch"`
 	Username               string                       `json:"username,omitempty"`
 	TokenSecret            string                       `json:"token_secret,omitempty"`
+	Mode                   string                       `json:"mode,omitempty"`
+	WebhookSecret          string                       `json:"webhook_secret,omitempty"`
+	WebhookPath            string                       `json:"webhook_path,omitempty"`
+	PollIntervalSeconds    int32                        `json:"poll_interval_seconds,omitempty"`
 	MirrorChangesets       bool                         `json:"mirror_changesets"`
 	ChangesetRefPrefix     string                       `json:"changeset_ref_prefix,omitempty"`
 	Root                   string                       `json:"root,omitempty"`
@@ -178,7 +202,9 @@ type sliceMirrorChangesetOutput struct {
 func (r Runner) writeSliceMirror(opts commandOptions, m *corev1.SliceGitMirror, note string) error {
 	out := sliceMirrorOutput{
 		Slice: sliceRefLabel(m.GetSlice()), URL: m.GetUrl(), Branch: m.GetBranch(), Username: m.GetUsername(),
-		TokenSecret: m.GetTokenSecret(), MirrorChangesets: m.GetMirrorChangesets(), ChangesetRefPrefix: m.GetChangesetRefPrefix(),
+		TokenSecret: m.GetTokenSecret(), Mode: m.GetMode(), WebhookSecret: m.GetWebhookSecret(),
+		WebhookPath: m.GetWebhookPath(), PollIntervalSeconds: m.GetPollIntervalSeconds(),
+		MirrorChangesets: m.GetMirrorChangesets(), ChangesetRefPrefix: m.GetChangesetRefPrefix(),
 		Root: m.GetRoot(), Pending: m.GetPending(),
 		LastAttemptAt: m.GetLastAttemptAt(), LastPushedAt: m.GetLastPushedAt(), LastPushedCommit: m.GetLastPushedCommit(),
 		LastPushedNativeCommit: m.GetLastPushedNativeCommit(), LastError: m.GetLastError(), NextAttemptAt: m.GetNextAttemptAt(),
@@ -214,11 +240,24 @@ func (r Runner) writeSliceMirror(opts commandOptions, m *corev1.SliceGitMirror, 
 }
 
 func writeSliceMirrorText(w io.Writer, m sliceMirrorOutput) {
+	isFollow := m.Mode == "follow"
 	fmt.Fprintf(w, "mirror:  %s (branch %s)\n", m.URL, m.Branch)
-	if m.Root != "" {
-		fmt.Fprintf(w, "root:    %s becomes the repository root\n", m.Root)
+	if isFollow {
+		fmt.Fprintln(w, "mode:    follow (Git -> Gitslice; direct submit to main disabled)")
+	} else if m.Mode != "" {
+		fmt.Fprintf(w, "mode:    %s (Gitslice -> Git)\n", m.Mode)
 	}
-	token := "none (pushes without credentials)"
+	if m.Root != "" {
+		if isFollow {
+			fmt.Fprintf(w, "root:    remote root maps to %s\n", m.Root)
+		} else {
+			fmt.Fprintf(w, "root:    %s becomes the repository root\n", m.Root)
+		}
+	}
+	token := "none (syncs without credentials)"
+	if !isFollow {
+		token = "none (pushes without credentials)"
+	}
 	if m.TokenSecret != "" {
 		token = "secret " + m.TokenSecret
 		if m.Username != "" {
@@ -226,6 +265,18 @@ func writeSliceMirrorText(w io.Writer, m sliceMirrorOutput) {
 		}
 	}
 	fmt.Fprintf(w, "token:   %s\n", token)
+	if isFollow {
+		interval := m.PollIntervalSeconds
+		if interval <= 0 {
+			interval = 60
+		}
+		fmt.Fprintf(w, "poll:    every %ds\n", interval)
+		if m.WebhookSecret != "" {
+			fmt.Fprintf(w, "webhook: %s (secret %s)\n", m.WebhookPath, m.WebhookSecret)
+		} else if m.WebhookPath != "" {
+			fmt.Fprintf(w, "webhook: %s (set --webhook-secret to enable instant push wakeups)\n", m.WebhookPath)
+		}
+	}
 	if m.MirrorChangesets {
 		prefix := m.ChangesetRefPrefix
 		if prefix == "" {
@@ -239,12 +290,20 @@ func writeSliceMirrorText(w io.Writer, m sliceMirrorOutput) {
 	case m.LastError != "" && m.NextAttemptAt != "":
 		fmt.Fprintf(w, "status:  failing (%d in a row); next try %s\n", m.Failures, m.NextAttemptAt)
 	case m.Pending:
-		fmt.Fprintln(w, "status:  push pending")
+		if isFollow {
+			fmt.Fprintln(w, "status:  sync pending")
+		} else {
+			fmt.Fprintln(w, "status:  push pending")
+		}
 	default:
 		fmt.Fprintln(w, "status:  up to date")
 	}
 	if m.LastPushedCommit != "" {
-		fmt.Fprintf(w, "pushed:  %s at %s\n", shortMirrorCommit(m.LastPushedCommit), m.LastPushedAt)
+		verb := "pushed"
+		if isFollow {
+			verb = "synced"
+		}
+		fmt.Fprintf(w, "%s:  %s at %s\n", verb, shortMirrorCommit(m.LastPushedCommit), m.LastPushedAt)
 	}
 	if m.LastError != "" {
 		fmt.Fprintf(w, "error:   %s\n", m.LastError)
