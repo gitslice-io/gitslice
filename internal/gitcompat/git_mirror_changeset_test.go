@@ -3,6 +3,10 @@ package gitcompat
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -327,5 +331,182 @@ func TestPushChangesetMirrorEmptyRemoteAndEmptyTree(t *testing.T) {
 	tree := strings.TrimSpace(gitIn(t, remote, nil, "rev-parse", res.GitSHA+"^{tree}"))
 	if tree != emptyGitTree {
 		t.Fatalf("tree = %s, want empty tree %s", tree, emptyGitTree)
+	}
+}
+
+func TestPushChangesetMirrorPreservesParentLFSAndSubmodules(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "app"}, []string{"/acme/app"}, "private")
+
+	objStore, err := filesystem.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProjector(ProjectorStores{
+		Auth:       mem.Auth,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Blobs:      mem.Blobs,
+	}, objStore, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a remote bare repository whose main commit contains:
+	// - main.go (normal file)
+	// - assets/model.bin (LFS pointer, untouched by changeset)
+	// - assets/edited.bin (LFS pointer, replaced by changeset)
+	// - vendor/lib (160000 submodule gitlink)
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	gitIn(t, "", nil, "init", "-q", "--bare", "-b", "main", remote)
+
+	work := filepath.Join(t.TempDir(), "work")
+	gitIn(t, "", nil, "init", "-q", "-b", "main", work)
+	gitIn(t, work, nil, "config", "user.name", "Alice")
+	gitIn(t, work, nil, "config", "user.email", "alice@example.com")
+
+	realModel := []byte("real-lfs-model-binary-\x00\x01\x02\x03")
+	modelSum := sha256.Sum256(realModel)
+	modelPointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n",
+		hex.EncodeToString(modelSum[:]), len(realModel))
+
+	realEdited := []byte("old-lfs-binary-content")
+	editedSum := sha256.Sum256(realEdited)
+	editedPointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n",
+		hex.EncodeToString(editedSum[:]), len(realEdited))
+
+	if err := os.MkdirAll(filepath.Join(work, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "assets", "model.bin"), []byte(modelPointer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "assets", "edited.bin"), []byte(editedPointer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subSHA := "0123456789abcdef0123456789abcdef01234567"
+	gitIn(t, work, nil, "add", "main.go", "assets/model.bin", "assets/edited.bin")
+	gitIn(t, work, nil, "update-index", "--add", "--cacheinfo", "160000,"+subSHA+",vendor/lib")
+	gitIn(t, work, nil, "commit", "-q", "-m", "initial with lfs and submodule")
+	gitIn(t, work, nil, "remote", "add", "origin", remote)
+	gitIn(t, work, nil, "push", "-q", "origin", "main")
+	parentMainSHA := strings.TrimSpace(gitIn(t, remote, nil, "rev-parse", "refs/heads/main"))
+	parentModelBlobSHA := strings.TrimSpace(gitIn(t, remote, nil, "rev-parse", "refs/heads/main:assets/model.bin"))
+
+	// Seed the Gitslice native base commit as follower mode would have ingested it:
+	// LFS pointers hydrated to real binary bytes, and submodule files materialized
+	// under /acme/app/vendor/lib/.
+	_, mainHash := putTestBlob(t, ctx, mem, objStore, []byte("package main\n"))
+	_, modelHash := putTestBlob(t, ctx, mem, objStore, realModel)
+	_, editedHash := putTestBlob(t, ctx, mem, objStore, realEdited)
+	_, subUtilHash := putTestBlob(t, ctx, mem, objStore, []byte("package lib\n"))
+	mem.PutCommitWithFiles("sha256:follower_base", []storage.FileEntry{
+		{Path: "/acme/app/main.go", ContentHash: mainHash, Mode: 0o100644, Size: int64(len("package main\n"))},
+		{Path: "/acme/app/assets/model.bin", ContentHash: modelHash, Mode: 0o100644, Size: int64(len(realModel))},
+		{Path: "/acme/app/assets/edited.bin", ContentHash: editedHash, Mode: 0o100644, Size: int64(len(realEdited))},
+		{Path: "/acme/app/vendor/lib/util.go", ContentHash: subUtilHash, Mode: 0o100644, Size: int64(len("package lib\n"))},
+	}, []string{"/acme/app/main.go", "/acme/app/assets/model.bin", "/acme/app/assets/edited.bin", "/acme/app/vendor/lib/util.go"})
+
+	// Create a draft changeset editing main.go and replacing assets/edited.bin,
+	// leaving assets/model.bin and vendor/lib untouched.
+	cs, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "app"},
+		BaseCommitId:   "sha256:follower_base",
+		Title:          "Edit main.go without dirtying LFS or submodules",
+	})
+	if err != nil {
+		t.Fatalf("Create changeset: %v", err)
+	}
+	mainV2ID, mainV2Hash := putTestBlob(t, ctx, mem, objStore, []byte("package main // edited\n"))
+	editedV2 := []byte("brand-new-content\n")
+	editedV2ID, editedV2Hash := putTestBlob(t, ctx, mem, objStore, editedV2)
+	ps, err := mem.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		BaseCommitId: "sha256:follower_base",
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/app/main.go", "/acme/app/assets/edited.bin"},
+		FileEdits: []*corev1.FileEdit{
+			{Op: "update", Path: "/acme/app/main.go", BlobId: mainV2ID, ContentHash: mainV2Hash, Mode: 0o100644},
+			{Op: "update", Path: "/acme/app/assets/edited.bin", BlobId: editedV2ID, ContentHash: editedV2Hash, Mode: 0o100644},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddPatchset: %v", err)
+	}
+
+	target := MirrorTarget{URL: remote, Branch: "main", AllowLocal: true}
+	ref := "refs/heads/gitslice/cs-" + storage.ShortChangesetID(cs.Id)
+	res, err := p.PushChangesetMirror(ctx, "acme", "app", target, ChangesetMirrorSpec{
+		ChangesetID:    cs.Id,
+		PatchsetID:     ps.Id,
+		PatchsetNumber: ps.Number,
+		Title:          cs.Title,
+		BaseCommitID:   ps.BaseCommitId,
+		ResultTreeID:   ps.ResultTreeId,
+		Ref:            ref,
+		AuthorName:     "alice",
+		AuthorEmail:    "alice@example.com",
+	})
+	if err != nil {
+		t.Fatalf("PushChangesetMirror: %v", err)
+	}
+	if res.GitSHA == "" {
+		t.Fatalf("expected non-empty GitSHA, got %+v", res)
+	}
+	if gotParent := strings.TrimSpace(gitIn(t, remote, nil, "rev-parse", ref+"^")); gotParent != parentMainSHA {
+		t.Fatalf("parent = %s, want %s", gotParent, parentMainSHA)
+	}
+
+	// Inspect the pushed Git tree:
+	// - vendor/lib must remain a 160000 commit gitlink with subSHA (no vendor/lib/util.go)
+	// - assets/model.bin must keep the exact parent LFS pointer blob SHA
+	// - assets/edited.bin must contain the new content
+	// - main.go must contain the edited content
+	lsTree := gitIn(t, remote, nil, "ls-tree", "-r", ref)
+	entries := map[string][3]string{}
+	for _, line := range strings.Split(strings.TrimSpace(lsTree), "\n") {
+		if line == "" {
+			continue
+		}
+		meta, filePath, ok := strings.Cut(line, "\t")
+		if !ok {
+			t.Fatalf("unexpected ls-tree line: %q", line)
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 {
+			t.Fatalf("unexpected ls-tree meta: %q", line)
+		}
+		entries[filePath] = [3]string{fields[0], fields[1], fields[2]}
+	}
+	if _, leaked := entries["vendor/lib/util.go"]; leaked {
+		t.Fatalf("materialized submodule file leaked into Git tree:\n%s", lsTree)
+	}
+	gotSub, ok := entries["vendor/lib"]
+	if !ok || gotSub[0] != "160000" || gotSub[1] != "commit" || gotSub[2] != subSHA {
+		t.Fatalf("vendor/lib entry = %+v (ok=%v), want 160000 commit %s\nfull tree:\n%s", gotSub, ok, subSHA, lsTree)
+	}
+	gotModel, ok := entries["assets/model.bin"]
+	if !ok || gotModel[0] != "100644" || gotModel[2] != parentModelBlobSHA {
+		t.Fatalf("assets/model.bin = %+v, want preserved parent LFS pointer blob %s\nfull tree:\n%s", gotModel, parentModelBlobSHA, lsTree)
+	}
+	if gotPointer := gitIn(t, remote, nil, "cat-file", "blob", ref+":assets/model.bin"); gotPointer+"\n" != modelPointer {
+		t.Fatalf("assets/model.bin content = %q, want LFS pointer %q", gotPointer, modelPointer)
+	}
+	if gotMain := gitIn(t, remote, nil, "show", ref+":main.go"); gotMain != "package main // edited" {
+		t.Fatalf("main.go = %q", gotMain)
+	}
+	if gotEdited := gitIn(t, remote, nil, "show", ref+":assets/edited.bin"); gotEdited != "brand-new-content" {
+		t.Fatalf("assets/edited.bin = %q", gotEdited)
+	}
+
+	// Confirm git diff main...ref ONLY shows main.go and assets/edited.bin
+	// (NOT assets/model.bin and NOT vendor/lib).
+	diffNames := strings.TrimSpace(gitIn(t, remote, nil, "diff", "--name-only", "main..."+ref))
+	if diffNames != "assets/edited.bin\nmain.go" {
+		t.Fatalf("git diff --name-only main...%s = %q, want only assets/edited.bin and main.go", ref, diffNames)
 	}
 }

@@ -181,6 +181,18 @@ gs slice mirror sync acme/app     # pull immediately`}</CommandBlock>
             <DocLink section="lazy">lazy workspaces</DocLink> and land through GitHub PRs
             and merge queues.
           </BulletPoint>
+          <BulletPoint label="Git LFS & submodules (automatic in follower mode):">
+            Follower mode automatically detects Git LFS v1 pointer files, resolves real binaries via
+            the Git LFS Batch API (up to 256 MiB per object, reusing already-stored SHA-256 blobs),
+            and materializes pinned <InlineCode>.gitmodules</InlineCode> submodule trees (up to 4
+            levels deep) so builds reading through lazy workspaces work out of the box with no local{" "}
+            <InlineCode>git-lfs</InlineCode> or <InlineCode>git submodule update</InlineCode>. When{" "}
+            <InlineCode>--mirror-changesets</InlineCode> pushes draft PR branches back to GitHub,
+            untouched LFS pointers and <InlineCode>160000</InlineCode> submodule gitlinks are
+            preserved verbatim so PR diffs stay clean. For native Gitslice slices (without GitHub as
+            source of truth), commit binaries and vendored code directly as normal files — see{" "}
+            <DocLink section="git-users">For Git Users</DocLink>.
+          </BulletPoint>
           <BulletPoint label="Force-push recovery and promotion:">
             If the remote branch is force-pushed, Gitslice reconciles via a snapshot diff
             automatically. When you are ready to make Gitslice the source of truth, run{" "}

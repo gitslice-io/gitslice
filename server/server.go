@@ -375,12 +375,14 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	// starts so dispatcher never observes a nil handler.
 	gitMirrors.SetPusher(service.GitMirrorPusher(projector.PushMirror), mirrorRequest)
 	gitMirrors.SetPuller((&service.GitMirrorPuller{
-		Slices:      db.Slices(),
-		Repository:  db.Repository(),
-		Blobs:       db.Blobs(),
-		Changesets:  stores.Changesets,
-		ObjectStore: objectStore,
-		CacheRoot:   cfg.gitCacheRoot(),
+		Slices:              db.Slices(),
+		Repository:          db.Repository(),
+		Blobs:               db.Blobs(),
+		Changesets:          stores.Changesets,
+		ObjectStore:         objectStore,
+		CacheRoot:           cfg.gitCacheRoot(),
+		OutboundPolicy:      cfg.outboundPolicy(),
+		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
 	}).Pull)
 	gitMirrors.SetChangesetPusher(service.GitMirrorChangesetPusher(projector.PushChangesetMirror, projector.DeleteChangesetMirrorRef))
 	gitcompatHandler.SetMirrorRunner(gitMirrors.Run)

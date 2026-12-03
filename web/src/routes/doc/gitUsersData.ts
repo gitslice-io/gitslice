@@ -15,6 +15,8 @@ export const gitTranslations: Array<[string, string]> = [
   ["git tag", "gs tag create <name> / gs tag list"],
   ["git log / git blame", "gs log / gs blame <path>"],
   ["GitHub Actions / CI config", ".gitslice/checks.yaml and .gitslice/automations.yaml"],
+  ["Git LFS (large binaries)", "Commit binaries directly — Gitslice hydrates blobs on demand (up to 256 MiB per file)"],
+  ["Git submodules", "Normal folders + slices (or automatic materialization in Git follower mode)"],
   ["Clone URL", "https://gitslice.io/git/<account>/<slice>.git when Git HTTP is enabled"]
 ];
 
@@ -62,6 +64,16 @@ export const gitQuestions = [
   {
     question: "Can I still clone with Git or keep a GitHub backup?",
     answer:
-      "Yes. Read-only Git smart-HTTP cloning works via the Clone dropdown on any slice page (git clone https://gitslice.io/git/<account>/<slice>.git), and Git Mirrors automatically fast-forward pushes to GitHub or any Git host after every landing and tag."
+      "Yes. Read-only Git smart-HTTP cloning works via the Clone dropdown on any slice page (git clone https://gitslice.io/git/<account>/<slice>.git), and Git Mirrors support both push mode (Gitslice to GitHub) and follower mode (GitHub stays source of truth while Gitslice ingests main continuously)."
+  },
+  {
+    question: "How are Git LFS and large binary files handled?",
+    answer:
+      "In native Gitslice slices, you do not need Git LFS — commit binary files directly. Blobs live in a content-addressed object store and lazy workspaces only download files they actually open, so unread binaries cost zero disk space. Current limits are 256 MiB per file for streaming uploads (64 MiB for unary reads, 100 MiB for non-LFS Git imports). When following a GitHub repository with --mode follow, Gitslice automatically detects Git LFS pointer files, downloads the real binaries via the Git LFS Batch API (up to 256 MiB per object), and preserves untouched LFS pointers on mirrored draft PR branches."
+  },
+  {
+    question: "What about Git submodules?",
+    answer:
+      "In native Gitslice, commit shared or vendored code as normal folders and compose views with slices — giving atomic cross-folder commits without detached-HEAD submodule pointers. When following a GitHub repository in --mode follow, Gitslice automatically reads .gitmodules and materializes pinned submodule trees into the follower slice so builds work out of the box, while preserving untouched 160000 submodule gitlinks on mirrored draft PR branches."
   }
 ];

@@ -118,7 +118,7 @@ func (p *Projector) pushChangesetMirrorRepo(ctx context.Context, repoPath, work 
 		}
 	}
 
-	treeSHA, err := p.materializeChangesetTree(ctx, work, prefixes, subdir, spec.ResultTreeID)
+	treeSHA, err := p.materializeChangesetTree(ctx, work, prefixes, subdir, spec.ResultTreeID, parentSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -341,15 +341,120 @@ type materializedFile struct {
 	path        string
 	mode        string
 	contentHash string
+	fixedSHA    string // optional pre-existing Git object SHA (e.g. untouched LFS pointer blob)
+}
+
+type parentLFSPointer struct {
+	contentHash string
+	blobSHA     string
+}
+
+// inspectParentPreservedEntries reads any 160000 submodule gitlinks and Git LFS
+// pointer blobs from parentSHA so draft changeset PR branches pushed back to
+// GitHub never clobber untouched submodules or re-upload hydrated LFS binaries.
+func inspectParentPreservedEntries(ctx context.Context, work, parentSHA string) ([]gitmirror.Gitlink, map[string]parentLFSPointer) {
+	if parentSHA == "" {
+		return nil, nil
+	}
+	raw, err := gitOutput(ctx, work, []string{"GIT_DIR=" + work}, "ls-tree", "-r", "-z", "-l", "--full-tree", parentSHA)
+	if err != nil || raw == "" {
+		return nil, nil
+	}
+	var gitlinks []gitmirror.Gitlink
+	type smallBlob struct {
+		path string
+		sha  string
+	}
+	var smalls []smallBlob
+	for _, rec := range strings.Split(raw, "\x00") {
+		if rec == "" {
+			continue
+		}
+		meta, gitPath, ok := strings.Cut(rec, "\t")
+		if !ok || gitPath == "" {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) < 4 {
+			continue
+		}
+		mode, typ, sha, sizeStr := fields[0], fields[1], fields[2], fields[3]
+		if mode == "160000" && typ == "commit" {
+			gitlinks = append(gitlinks, gitmirror.Gitlink{
+				Path:      strings.Trim(gitPath, "/"),
+				CommitSHA: sha,
+			})
+			continue
+		}
+		if typ == "blob" && mode != "120000" && sizeStr != "-" {
+			var sz int64
+			if _, scanErr := fmt.Sscanf(sizeStr, "%d", &sz); scanErr == nil && sz > 0 && sz <= gitmirror.MaxLFSPointerBytes {
+				smalls = append(smalls, smallBlob{path: gitPath, sha: sha})
+			}
+		}
+	}
+	if len(smalls) == 0 {
+		return gitlinks, nil
+	}
+	var stdinBuf bytes.Buffer
+	for _, sb := range smalls {
+		stdinBuf.WriteString(sb.sha)
+		stdinBuf.WriteByte('\n')
+	}
+	batchOut, err := gitOutputInput(ctx, work, []string{"GIT_DIR=" + work}, stdinBuf.Bytes(), "cat-file", "--batch")
+	if err != nil {
+		return gitlinks, nil
+	}
+	lfsPointers := map[string]parentLFSPointer{}
+	rem := []byte(batchOut)
+	for _, sb := range smalls {
+		nl := bytes.IndexByte(rem, '\n')
+		if nl < 0 {
+			break
+		}
+		header := string(rem[:nl])
+		rem = rem[nl+1:]
+		fields := strings.Fields(header)
+		if len(fields) < 3 || fields[1] != "blob" {
+			continue
+		}
+		var sz int64
+		if _, scanErr := fmt.Sscanf(fields[2], "%d", &sz); scanErr != nil || sz < 0 || int64(len(rem)) < sz {
+			break
+		}
+		blobData := rem[:sz]
+		rem = rem[sz:]
+		if len(rem) > 0 && rem[0] == '\n' {
+			rem = rem[1:]
+		}
+		if ptr, ok := gitmirror.ParseLFSPointer(blobData); ok {
+			lfsPointers[sb.path] = parentLFSPointer{
+				contentHash: ptr.ContentHash(),
+				blobSHA:     sb.sha,
+			}
+		}
+	}
+	return gitlinks, lfsPointers
 }
 
 // materializeChangesetTree builds a Git tree object inside the bare work
 // repository from the Gitslice tree at resultTreeID scoped to prefixes/subdir,
-// without any working-tree checkout.
-func (p *Projector) materializeChangesetTree(ctx context.Context, work string, prefixes []string, subdir, resultTreeID string) (string, error) {
+// without any working-tree checkout. When parentSHA is set, untouched LFS
+// pointers and submodule gitlinks from parentSHA are preserved verbatim.
+func (p *Projector) materializeChangesetTree(ctx context.Context, work string, prefixes []string, subdir, resultTreeID, parentSHA string) (string, error) {
 	if p.repository == nil {
 		return "", errors.New("repository store is not configured")
 	}
+	parentGitlinks, parentLFS := inspectParentPreservedEntries(ctx, work, parentSHA)
+	isUnderSubmodule := func(gp string) bool {
+		for _, gl := range parentGitlinks {
+			if gp == gl.Path || strings.HasPrefix(gp, gl.Path+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
 	files := map[string]materializedFile{}
 	subdirPrefix := ""
 	if subdir != "" {
@@ -374,17 +479,21 @@ func (p *Projector) materializeChangesetTree(ctx context.Context, work string, p
 			} else {
 				gitPath = strings.TrimPrefix(entry.Path, "/")
 			}
-			if !projectablePath(gitPath) {
+			if !projectablePath(gitPath) || isUnderSubmodule(gitPath) {
 				continue
 			}
-			files[gitPath] = materializedFile{
+			mf := materializedFile{
 				path:        gitPath,
 				mode:        gitFileMode(entry.Mode),
 				contentHash: entry.ContentHash,
 			}
+			if ptr, ok := parentLFS[gitPath]; ok && ptr.contentHash == entry.ContentHash {
+				mf.fixedSHA = ptr.blobSHA
+			}
+			files[gitPath] = mf
 		}
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && len(parentGitlinks) == 0 {
 		out, err := gitOutputInput(ctx, work, []string{"GIT_DIR=" + work}, nil, "mktree")
 		if err != nil {
 			return "", fmt.Errorf("write empty git tree: %w", err)
@@ -394,6 +503,9 @@ func (p *Projector) materializeChangesetTree(ctx context.Context, work string, p
 
 	hashSet := map[string]struct{}{}
 	for _, f := range files {
+		if f.fixedSHA != "" {
+			continue
+		}
 		hashSet[f.contentHash] = struct{}{}
 	}
 	hashes := make([]string, 0, len(hashSet))
@@ -402,9 +514,13 @@ func (p *Projector) materializeChangesetTree(ctx context.Context, work string, p
 	}
 	sort.Strings(hashes)
 
-	blobSHAs, err := p.ensureWorkBlobs(ctx, work, hashes)
-	if err != nil {
-		return "", err
+	var blobSHAs map[string]string
+	if len(hashes) > 0 {
+		var err error
+		blobSHAs, err = p.ensureWorkBlobs(ctx, work, hashes)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	pathsSorted := make([]string, 0, len(files))
@@ -416,11 +532,17 @@ func (p *Projector) materializeChangesetTree(ctx context.Context, work string, p
 	var indexBuf bytes.Buffer
 	for _, gp := range pathsSorted {
 		f := files[gp]
-		sha := blobSHAs[f.contentHash]
+		sha := f.fixedSHA
+		if sha == "" {
+			sha = blobSHAs[f.contentHash]
+		}
 		if sha == "" {
 			return "", fmt.Errorf("missing git blob for %s (%s)", gp, f.contentHash)
 		}
 		fmt.Fprintf(&indexBuf, "%s %s\t%s\x00", f.mode, sha, gp)
+	}
+	for _, gl := range parentGitlinks {
+		fmt.Fprintf(&indexBuf, "160000 %s\t%s\x00", gl.CommitSHA, gl.Path)
 	}
 
 	idxDir, err := os.MkdirTemp(work, ".cs-index-*")

@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -13,22 +15,34 @@ import (
 	"gitslice.io/gitslice/internal/gitimport"
 	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/keylock"
+	"gitslice.io/gitslice/internal/outbound"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 // GitMirrorPuller ingests commits from a followed Git repository into a
-// Gitslice slice via gitmirror.FollowRepo + gitimport + PublishGitImportBatch.
+// Gitslice slice via gitmirror.FollowRepo + gitimport + PublishGitImportBatch,
+// automatically hydrating Git LFS objects and pinned Git submodules.
 type GitMirrorPuller struct {
-	Slices      storage.SliceStore
-	Repository  storage.RepositoryStore
-	Blobs       storage.BlobStore
-	Changesets  storage.ChangesetStore
-	ObjectStore ObjectStore
-	CacheRoot   string
-	MaxCommits  int
+	Slices              storage.SliceStore
+	Repository          storage.RepositoryStore
+	Blobs               storage.BlobStore
+	Changesets          storage.ChangesetStore
+	ObjectStore         ObjectStore
+	CacheRoot           string
+	MaxCommits          int
+	OutboundPolicy      outbound.Policy
+	AllowPrivateTargets bool
 
 	workLocks keylock.Locker
+}
+
+func (p *GitMirrorPuller) policy(target gitmirror.Target) outbound.Policy {
+	pol := p.OutboundPolicy
+	if p.AllowPrivateTargets || target.AllowLocal {
+		pol.AllowPrivate = true
+	}
+	return pol
 }
 
 // Pull implements gitmirror.PullFunc.
@@ -57,6 +71,7 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 	}
 
 	workDir := filepath.Join(p.CacheRoot, ".followers", account, sliceSlug+".git")
+	subCacheBase := filepath.Join(p.CacheRoot, ".followers", account, sliceSlug+".submodules")
 	unlock := p.workLocks.Lock(workDir)
 	defer unlock()
 
@@ -88,7 +103,7 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 	known := gitimport.KnownBlobs{}
 
 	if followRes.SnapshotOnly {
-		spec, curNative, noChanges, err := p.buildSnapshotCommitSpec(ctx, slice, workDir, mountPath, followRes.RemoteHead, known)
+		spec, curNative, noChanges, err := p.buildSnapshotCommitSpec(ctx, slice, workDir, subCacheBase, mountPath, target, followRes.RemoteHead, known)
 		if err != nil {
 			return nil, err
 		}
@@ -102,7 +117,7 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 		}
 		specs = []storage.GitImportCommitSpec{spec}
 	} else {
-		specs, err = p.buildIncrementalCommitSpecs(ctx, slice, workDir, mountPath, state.LastGitSHA, followRes.Commits, known)
+		specs, err = p.buildIncrementalCommitSpecs(ctx, slice, workDir, subCacheBase, mountPath, target, state.LastGitSHA, followRes.Commits, known)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +193,9 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 func (p *GitMirrorPuller) buildSnapshotCommitSpec(
 	ctx context.Context,
 	slice *corev1.Slice,
-	workDir, mountPath, commitSHA string,
+	workDir, subCacheBase, mountPath string,
+	target gitmirror.Target,
+	commitSHA string,
 	known gitimport.KnownBlobs,
 ) (storage.GitImportCommitSpec, string, bool, error) {
 	ref, err := p.Repository.GetRef(ctx, storage.DefaultTargetRef)
@@ -211,6 +228,13 @@ func (p *GitMirrorPuller) buildSnapshotCommitSpec(
 	if err := gitimport.StreamAndUploadBlobs(ctx, p.Blobs, p.ObjectStore, workDir, slice.GetId(), snapshot, blobIDs, known, nil); err != nil {
 		return storage.GitImportCommitSpec{}, "", false, fmt.Errorf("upload blobs for %s: %w", commitSHA, err)
 	}
+	if err := p.hydrateSnapshotLFS(ctx, slice.GetId(), workDir, commitSHA, target, snapshot, known); err != nil {
+		return storage.GitImportCommitSpec{}, "", false, fmt.Errorf("hydrate LFS for %s: %w", commitSHA, err)
+	}
+	if err := p.materializeSubmodules(ctx, slice, workDir, commitSHA, mountPath, target, subCacheBase, snapshot, known, 0, map[string]bool{}); err != nil {
+		return storage.GitImportCommitSpec{}, "", false, fmt.Errorf("materialize submodules for %s: %w", commitSHA, err)
+	}
+
 	edits := gitimport.DiffSnapshots(previous, snapshot)
 	if len(edits) == 0 {
 		return storage.GitImportCommitSpec{}, ref.GetCommitId(), true, nil
@@ -221,7 +245,9 @@ func (p *GitMirrorPuller) buildSnapshotCommitSpec(
 func (p *GitMirrorPuller) buildIncrementalCommitSpecs(
 	ctx context.Context,
 	slice *corev1.Slice,
-	workDir, mountPath, prevSHA string,
+	workDir, subCacheBase, mountPath string,
+	target gitmirror.Target,
+	prevSHA string,
 	commits []string,
 	known gitimport.KnownBlobs,
 ) ([]storage.GitImportCommitSpec, error) {
@@ -239,10 +265,22 @@ func (p *GitMirrorPuller) buildIncrementalCommitSpecs(
 		if err := gitimport.StreamAndUploadBlobs(ctx, p.Blobs, p.ObjectStore, workDir, slice.GetId(), snapshot, blobIDs, known, nil); err != nil {
 			return nil, fmt.Errorf("upload blobs for %s: %w", sha, err)
 		}
+		if err := p.hydrateSnapshotLFS(ctx, slice.GetId(), workDir, sha, target, snapshot, known); err != nil {
+			return nil, fmt.Errorf("hydrate LFS for %s: %w", sha, err)
+		}
 		edits, err := gitimport.DeltaEditsFromSnapshot(mountPath, deleted, upsertGitPaths, snapshot)
 		if err != nil {
 			return nil, fmt.Errorf("build edits for %s: %w", sha, err)
 		}
+
+		subEdits, err := p.incrementalSubmoduleEdits(ctx, slice, workDir, subCacheBase, mountPath, target, currentPrev, sha, known)
+		if err != nil {
+			return nil, fmt.Errorf("sync submodules for %s: %w", sha, err)
+		}
+		if len(subEdits) > 0 {
+			edits = mergeFollowFileEdits(edits, subEdits)
+		}
+
 		currentPrev = sha
 		if len(edits) == 0 {
 			continue
@@ -250,6 +288,321 @@ func (p *GitMirrorPuller) buildIncrementalCommitSpecs(
 		specs = append(specs, buildFollowCommitSpec(sha, i+1, meta, edits))
 	}
 	return specs, nil
+}
+
+// hydrateSnapshotLFS detects Git LFS pointer files in snapshot, resolves their
+// real binary objects via Git LFS Batch API (or local LFS store), and swaps the
+// snapshot entries to point at the hydrated Gitslice blobs.
+func (p *GitMirrorPuller) hydrateSnapshotLFS(
+	ctx context.Context,
+	sliceID, repoDir, commitSHA string,
+	target gitmirror.Target,
+	snapshot gitimport.Snapshot,
+	known gitimport.KnownBlobs,
+) error {
+	if len(snapshot) == 0 {
+		return nil
+	}
+	candidateIDs := make([]string, 0)
+	seenCand := map[string]struct{}{}
+	for _, f := range snapshot {
+		if f.GitBlobID == "" || f.Mode == 0o120000 || f.Size <= 0 || f.Size > gitmirror.MaxLFSPointerBytes {
+			continue
+		}
+		if _, dup := seenCand[f.GitBlobID]; dup {
+			continue
+		}
+		seenCand[f.GitBlobID] = struct{}{}
+		candidateIDs = append(candidateIDs, f.GitBlobID)
+	}
+	if len(candidateIDs) == 0 {
+		return nil
+	}
+	rawBlobs, err := gitimport.BlobContents(ctx, repoDir, candidateIDs)
+	if err != nil {
+		return err
+	}
+	pointersByGitBlob := map[string]gitmirror.LFSPointer{}
+	var pointers []gitmirror.LFSPointer
+	for gitBlobID, data := range rawBlobs {
+		if ptr, ok := gitmirror.ParseLFSPointer(data); ok {
+			pointersByGitBlob[gitBlobID] = ptr
+			pointers = append(pointers, ptr)
+		}
+	}
+	if len(pointers) == 0 {
+		return nil
+	}
+
+	var lfsConfigURL string
+	if cfgBytes, err := gitimport.OutputBytes(ctx, repoDir, "show", commitSHA+":.lfsconfig"); err == nil {
+		lfsConfigURL = gitmirror.ParseLFSConfigURL(cfgBytes)
+	}
+
+	hydrated, err := gitmirror.HydrateLFS(ctx, gitmirror.LFSHydrateConfig{
+		Target:       target,
+		LFSConfigURL: lfsConfigURL,
+		Policy:       p.policy(target),
+		SliceID:      sliceID,
+		Blobs:        p.Blobs,
+		Objects:      p.ObjectStore,
+	}, pointers)
+	if err != nil {
+		return err
+	}
+
+	for pathKey, f := range snapshot {
+		ptr, ok := pointersByGitBlob[f.GitBlobID]
+		if !ok {
+			continue
+		}
+		h, ok := hydrated[ptr.OID]
+		if !ok {
+			continue
+		}
+		f.BlobID = h.BlobID
+		f.ContentHash = h.ContentHash
+		f.Size = h.Size
+		snapshot[pathKey] = f
+		if known != nil {
+			known[f.GitBlobID] = gitimport.File{
+				BlobID:      h.BlobID,
+				ContentHash: h.ContentHash,
+				Size:        h.Size,
+			}
+		}
+	}
+	return nil
+}
+
+// materializeSubmodules recursively fetches pinned 160000 submodule commits and
+// merges their files (with LFS hydration) into snapshot under mountPath.
+func (p *GitMirrorPuller) materializeSubmodules(
+	ctx context.Context,
+	slice *corev1.Slice,
+	repoDir, commitSHA, mountPath string,
+	parentTarget gitmirror.Target,
+	subCacheBase string,
+	snapshot gitimport.Snapshot,
+	known gitimport.KnownBlobs,
+	depth int,
+	visited map[string]bool,
+) error {
+	if depth >= gitmirror.MaxSubmoduleDepth {
+		return nil
+	}
+	rawTree, err := gitimport.OutputBytes(ctx, repoDir, "ls-tree", "-r", "-z", "--full-tree", commitSHA)
+	if err != nil {
+		return err
+	}
+	gitlinks := gitmirror.ParseGitlinks(rawTree)
+	if len(gitlinks) == 0 {
+		return nil
+	}
+	modBytes, err := gitimport.OutputBytes(ctx, repoDir, "show", commitSHA+":.gitmodules")
+	if err != nil {
+		slog.WarnContext(ctx, "submodule entries present without .gitmodules; skipping", "commit", commitSHA, "count", len(gitlinks))
+		return nil
+	}
+	modURLs := gitmirror.ParseGitmodules(modBytes)
+	policy := p.policy(parentTarget)
+
+	for _, gl := range gitlinks {
+		rawURL := modURLs[gl.Path]
+		if rawURL == "" {
+			slog.WarnContext(ctx, "skipping submodule missing from .gitmodules", "path", gl.Path, "commit", gl.CommitSHA)
+			continue
+		}
+		subSnap, err := p.loadSubmoduleSnapshot(ctx, slice, parentTarget, policy, subCacheBase, mountPath, gl.Path, rawURL, gl.CommitSHA, known, depth+1, visited)
+		if err != nil {
+			return err
+		}
+		for k, v := range subSnap {
+			snapshot[k] = v
+		}
+	}
+	return nil
+}
+
+func (p *GitMirrorPuller) loadSubmoduleSnapshot(
+	ctx context.Context,
+	slice *corev1.Slice,
+	parentTarget gitmirror.Target,
+	policy outbound.Policy,
+	subCacheBase, mountPath, subRelPath, rawURL, commitSHA string,
+	known gitimport.KnownBlobs,
+	depth int,
+	visited map[string]bool,
+) (gitimport.Snapshot, error) {
+	subURL, err := gitmirror.ResolveSubmoduleURL(parentTarget.URL, rawURL, policy)
+	if err != nil {
+		return nil, fmt.Errorf("submodule %s: %w", subRelPath, err)
+	}
+	visitKey := subURL + "\x00" + commitSHA
+	if visited[visitKey] {
+		return nil, nil
+	}
+	visited[visitKey] = true
+	defer delete(visited, visitKey)
+
+	subTarget, err := gitmirror.SubmoduleTarget(ctx, parentTarget, subURL, policy)
+	if err != nil {
+		return nil, fmt.Errorf("submodule %s (%s): %w", subRelPath, subURL, err)
+	}
+	subWorkDir := gitmirror.SubmoduleCacheDir(subCacheBase, subURL)
+	unlock := p.workLocks.Lock(subWorkDir)
+	fetchErr := gitmirror.FetchSubmoduleCommit(ctx, subWorkDir, subTarget, commitSHA)
+	unlock()
+	if fetchErr != nil {
+		return nil, fmt.Errorf("submodule %s (%s@%s): %w", subRelPath, subURL, commitSHA, fetchErr)
+	}
+
+	subMountPath, err := paths.FromWorkspacePath(mountPath, subRelPath)
+	if err != nil {
+		return nil, err
+	}
+	subSnap, blobIDs, err := gitimport.SnapshotMetadata(ctx, subWorkDir, commitSHA, subMountPath)
+	if err != nil {
+		return nil, fmt.Errorf("read submodule %s tree %s: %w", subRelPath, commitSHA, err)
+	}
+	if err := gitimport.StreamAndUploadBlobs(ctx, p.Blobs, p.ObjectStore, subWorkDir, slice.GetId(), subSnap, blobIDs, known, nil); err != nil {
+		return nil, fmt.Errorf("upload submodule %s blobs: %w", subRelPath, err)
+	}
+	if err := p.hydrateSnapshotLFS(ctx, slice.GetId(), subWorkDir, commitSHA, subTarget, subSnap, known); err != nil {
+		return nil, fmt.Errorf("hydrate submodule %s LFS: %w", subRelPath, err)
+	}
+	if err := p.materializeSubmodules(ctx, slice, subWorkDir, commitSHA, subMountPath, subTarget, subCacheBase, subSnap, known, depth, visited); err != nil {
+		return nil, err
+	}
+	return subSnap, nil
+}
+
+type submoduleDelta struct {
+	path   string
+	oldSHA string
+	newSHA string
+}
+
+// parseSubmoduleDiffRaw parses `git diff-tree -r -z --no-commit-id --raw` output
+// and returns every added, updated, or deleted 160000 submodule entry.
+func parseSubmoduleDiffRaw(raw []byte) []submoduleDelta {
+	parts := bytes.Split(raw, []byte{0})
+	var out []submoduleDelta
+	for i := 0; i+1 < len(parts); i += 2 {
+		meta := strings.TrimSpace(string(parts[i]))
+		if !strings.HasPrefix(meta, ":") {
+			continue
+		}
+		fields := strings.Fields(meta[1:])
+		if len(fields) < 5 {
+			continue
+		}
+		oldMode, newMode, oldSHA, newSHA := fields[0], fields[1], fields[2], fields[3]
+		if oldMode != "160000" && newMode != "160000" {
+			continue
+		}
+		p := strings.Trim(string(parts[i+1]), "/")
+		if p == "" {
+			continue
+		}
+		delta := submoduleDelta{path: p}
+		if oldMode == "160000" {
+			delta.oldSHA = oldSHA
+		}
+		if newMode == "160000" {
+			delta.newSHA = newSHA
+		}
+		out = append(out, delta)
+	}
+	return out
+}
+
+func (p *GitMirrorPuller) incrementalSubmoduleEdits(
+	ctx context.Context,
+	slice *corev1.Slice,
+	workDir, subCacheBase, mountPath string,
+	parentTarget gitmirror.Target,
+	prevSHA, commitSHA string,
+	known gitimport.KnownBlobs,
+) ([]*corev1.FileEdit, error) {
+	rawDiff, err := gitimport.OutputBytes(ctx, workDir, "diff-tree", "-r", "-z", "--no-commit-id", "--raw", prevSHA, commitSHA)
+	if err != nil {
+		return nil, err
+	}
+	deltas := parseSubmoduleDiffRaw(rawDiff)
+	if len(deltas) == 0 {
+		return nil, nil
+	}
+
+	var oldMods, newMods map[string]string
+	if b, err := gitimport.OutputBytes(ctx, workDir, "show", prevSHA+":.gitmodules"); err == nil {
+		oldMods = gitmirror.ParseGitmodules(b)
+	}
+	if b, err := gitimport.OutputBytes(ctx, workDir, "show", commitSHA+":.gitmodules"); err == nil {
+		newMods = gitmirror.ParseGitmodules(b)
+	}
+	policy := p.policy(parentTarget)
+
+	var allEdits []*corev1.FileEdit
+	for _, d := range deltas {
+		oldSnap := gitimport.Snapshot{}
+		newSnap := gitimport.Snapshot{}
+		if d.oldSHA != "" {
+			rawURL := oldMods[d.path]
+			if rawURL == "" {
+				rawURL = newMods[d.path]
+			}
+			if rawURL != "" {
+				loaded, err := p.loadSubmoduleSnapshot(ctx, slice, parentTarget, policy, subCacheBase, mountPath, d.path, rawURL, d.oldSHA, known, 1, map[string]bool{})
+				if err != nil {
+					return nil, err
+				}
+				oldSnap = loaded
+			}
+		}
+		if d.newSHA != "" {
+			rawURL := newMods[d.path]
+			if rawURL == "" {
+				rawURL = oldMods[d.path]
+			}
+			if rawURL == "" {
+				slog.WarnContext(ctx, "skipping submodule update missing from .gitmodules", "path", d.path, "commit", d.newSHA)
+				continue
+			}
+			loaded, err := p.loadSubmoduleSnapshot(ctx, slice, parentTarget, policy, subCacheBase, mountPath, d.path, rawURL, d.newSHA, known, 1, map[string]bool{})
+			if err != nil {
+				return nil, err
+			}
+			newSnap = loaded
+		}
+		allEdits = append(allEdits, gitimport.DiffSnapshots(oldSnap, newSnap)...)
+	}
+	return allEdits, nil
+}
+
+func mergeFollowFileEdits(base, extra []*corev1.FileEdit) []*corev1.FileEdit {
+	byPath := make(map[string]*corev1.FileEdit, len(base)+len(extra))
+	for _, e := range base {
+		if e != nil && e.Path != "" {
+			byPath[e.Path] = e
+		}
+	}
+	for _, e := range extra {
+		if e != nil && e.Path != "" {
+			byPath[e.Path] = e
+		}
+	}
+	out := make([]*corev1.FileEdit, 0, len(byPath))
+	for _, e := range byPath {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Path == out[j].Path {
+			return out[i].Op < out[j].Op
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out
 }
 
 func buildFollowCommitSpec(sha string, pos int, meta gitimport.CommitMeta, edits []*corev1.FileEdit) storage.GitImportCommitSpec {

@@ -198,6 +198,15 @@ gs slice mirror set acme/app \
   alongside `--mode follow` pushes draft changesets to
   `refs/heads/gitslice/cs-<id>` so agents can work in lazy workspaces and land
   through existing GitHub PRs and merge queues.
+- **Git LFS & submodule hydration.** Follower mode detects Git LFS v1 pointers,
+  resolves real binaries through the Git LFS Batch API (up to 256 MiB per object,
+  obeying `internal/outbound` policy and skipping blobs already stored by SHA-256),
+  and recursively materializes pinned `.gitmodules` submodules (up to depth 4,
+  resolving relative and SSH URLs under `outbound.Policy` and forwarding parent
+  credentials only to the same host). When `--mirror-changesets` pushes a draft
+  PR branch back to GitHub, `materializeChangesetTree` preserves untouched LFS
+  pointers and `160000` submodule gitlinks from the remote parent commit so PR
+  diffs remain clean.
 - **Zero-reimport promotion.** Switching `--mode follow` to `--mode push` keeps
   the synced commit state and `Git-Commit` trailers, so Gitslice can take over
   as source of truth without re-importing.
