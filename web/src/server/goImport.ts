@@ -26,14 +26,14 @@ export const goModules: GoModule[] = [
     importPrefix: "gitslice.io/gitslice",
     vcs: "git",
     // Stage 2 of design/21_self_hosting.md: Gitslice serves its own module.
-    // The projected repository keeps the account-rooted layout, so the module
-    // root is the gitslice/gitslice subdirectory, and the projection publishes
-    // gitslice/gitslice/vX.Y.Z tags for it.
+    // The slice's included path is /gitslice, so the module root in the
+    // projected repository is the gitslice subdirectory, and the projection
+    // publishes gitslice/vX.Y.Z tags for it.
     repoURL: "https://gitslice.io/git/gitslice/gitslice.git",
-    subdir: "gitslice/gitslice",
+    subdir: "gitslice",
     // pkgsite already prepends go-import's subdir to {/dir} and {file} when
-    // expanding go-source templates, so repeating /gitslice/gitslice here would
-    // double the prefix.
+    // expanding go-source templates, so repeating /gitslice here would double
+    // the prefix.
     source: {
       home: "https://gitslice.io/slices/gitslice/gitslice",
       directory: "https://gitslice.io/slices/gitslice/gitslice?path={/dir}",

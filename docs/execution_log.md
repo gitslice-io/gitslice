@@ -10342,12 +10342,16 @@ Decisions:
   module root (`gitslice`), `cmd/gs`, `cmd/gitslice-server`,
   `cmd/gitslice-admin`, `cmd/gs-exec`, `server`, `service`, `proto/core/v1`,
   `proto/core/v1/corev1connect`, and `proto/config/v1`.
-- Fixed `web/src/server/goImport.ts` (`goModules` and `sliceGoImportResponse`)
-  so `go-source` uses `?path={/dir}` and `?path={/dir}/{file}#L{line}` instead
-  of prefixing `/${subdir}` again: `pkgsite` already prepends `go-import`'s
-  `subdir` into `{/dir}` and `{file}`, so the previous template doubled
-  `/gitslice/gitslice/gitslice/gitslice/...` in every `pkg.go.dev` source link.
-  Adding `#L{line}` also enables line-level links into `SourceCodeViewer`.
+- Fixed `web/src/server/goImport.ts` (`goModules` and `sliceGoImportResponse`):
+  - Updated `gitslice.io/gitslice`'s `subdir` from stale `"gitslice/gitslice"`
+    to `"gitslice"` to match the slice's `/gitslice` included path and
+    `refs/tags/gitslice/vX.Y.Z` projection tags (without this, `proxy.golang.org`
+    rejected `v0.4.36` with `unknown revision gitslice/gitslice/v0.4.36`).
+  - Changed `go-source` to use `?path={/dir}` and `?path={/dir}/{file}#L{line}`
+    instead of prefixing `/${subdir}` again: `pkgsite` already prepends
+    `go-import`'s `subdir` into `{/dir}` and `{file}`, so the previous template
+    doubled the prefix in every `pkg.go.dev` source link. Adding `#L{line}`
+    also enables line-level links into `SourceCodeViewer`.
 - Added the `pkg.go.dev` Go Reference badge to `README.md`.
 
 Verification:
