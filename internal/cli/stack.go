@@ -432,13 +432,8 @@ func (r Runner) writeSnapshotFile(ctx context.Context, blob corev1.BlobServiceCl
 	if err := ensureNotReservedGsPath(rel); err != nil {
 		return err
 	}
-	if cache.Exists(file.ContentHash) {
-		f, err := cache.Open(file.ContentHash)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, _, err = writeConfinedWorkspaceFile(root, rel, file.Mode, f)
+	if srcPath, _, ok := cache.Lookup(file.ContentHash); ok {
+		_, _, _, err := cloneConfinedWorkspaceFile(root, rel, file.Mode, srcPath)
 		return err
 	}
 	data, err := readBlobStreamBytes(authContext(ctx, cfg), blob, &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}, file.ContentHash, 0, 0)
@@ -451,6 +446,10 @@ func (r Runner) writeSnapshotFile(ctx context.Context, blob corev1.BlobServiceCl
 	}
 	if cached.ContentHash != file.ContentHash {
 		return fmt.Errorf("snapshot content hash mismatch for %s: got %s, want %s", file.Path, cached.ContentHash, file.ContentHash)
+	}
+	if srcPath, _, ok := cache.Lookup(file.ContentHash); ok {
+		_, _, _, err := cloneConfinedWorkspaceFile(root, rel, file.Mode, srcPath)
+		return err
 	}
 	_, _, err = writeConfinedWorkspaceFile(root, rel, file.Mode, bytes.NewReader(data))
 	return err

@@ -165,6 +165,17 @@ func removeWorkspaceFile(root string, ws WorkspaceConfig, current map[string]wor
 }
 
 func (r Runner) writeWorkspaceRemoteFile(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, root string, ws WorkspaceConfig, current map[string]workingFile, commitID string, file remoteWorkspaceFile) error {
+	rel, err := resolveConfinedWorkspaceRel(root, ws, current, file.Path)
+	if err != nil {
+		return err
+	}
+	mode := normalizedSnapshotMode(file.Mode)
+	if cache != nil && file.ContentHash != "" && !workspace.IsSymlinkMode(mode) {
+		if srcPath, _, ok := cache.Lookup(file.ContentHash); ok {
+			_, _, _, err = cloneConfinedWorkspaceFile(root, rel, mode, srcPath)
+			return err
+		}
+	}
 	data, exists, err := r.remoteFileBytes(ctx, repo, cache, commitID, file.BaseSnapshotFile, true)
 	if err != nil {
 		return err
@@ -172,11 +183,13 @@ func (r Runner) writeWorkspaceRemoteFile(ctx context.Context, repo corev1.Reposi
 	if !exists {
 		return nil
 	}
-	rel, err := resolveConfinedWorkspaceRel(root, ws, current, file.Path)
-	if err != nil {
-		return err
+	if cache != nil && file.ContentHash != "" && !workspace.IsSymlinkMode(mode) {
+		if srcPath, _, ok := cache.Lookup(file.ContentHash); ok {
+			_, _, _, err = cloneConfinedWorkspaceFile(root, rel, mode, srcPath)
+			return err
+		}
 	}
-	_, _, err = writeConfinedWorkspaceFile(root, rel, normalizedSnapshotMode(file.Mode), bytes.NewReader(data))
+	_, _, err = writeConfinedWorkspaceFile(root, rel, mode, bytes.NewReader(data))
 	return err
 }
 

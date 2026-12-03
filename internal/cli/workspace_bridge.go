@@ -53,6 +53,11 @@ func writeConfinedWorkspaceFile(root, rel string, mode uint32, r io.Reader) (str
 	return target, n, translateWorkspaceError(err)
 }
 
+func cloneConfinedWorkspaceFile(root, rel string, mode uint32, srcPath string) (string, int64, bool, error) {
+	target, n, cloned, err := workspace.CloneConfinedFile(root, rel, mode, srcPath)
+	return target, n, cloned, translateWorkspaceError(err)
+}
+
 func removeConfinedWorkspaceFile(root, rel string) error {
 	return translateWorkspaceError(workspace.RemoveConfinedFile(root, rel))
 }

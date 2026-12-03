@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/workspace"
 	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
+	"runtime"
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -163,24 +163,58 @@ const (
 	hydrateBatchWorkers = 4
 )
 
+var emptyBlobContentHash = objectid.RawContentHash(nil)
+
+type cachedHydrateJob struct {
+	entry   *corev1.TreeEntry
+	srcPath string
+	size    int64
+}
+
+func hydrateCloneWorkers() int {
+	n := runtime.GOMAXPROCS(0) * 2
+	if n < 4 {
+		return 4
+	}
+	if n > 16 {
+		return 16
+	}
+	return n
+}
+
+func lookupCachedEntry(cache *clientcache.ObjectCache, entry *corev1.TreeEntry) (string, int64, bool) {
+	if cache == nil || entry == nil || entry.ContentHash == "" {
+		return "", 0, false
+	}
+	srcPath, info, ok := cache.Lookup(entry.ContentHash)
+	if !ok {
+		return "", 0, false
+	}
+	size := info.Size()
+	if entry.Size > 0 && size != entry.Size {
+		return "", 0, false
+	}
+	if entry.Size == 0 && entry.ContentHash == emptyBlobContentHash && size != 0 {
+		return "", 0, false
+	}
+	return srcPath, size, true
+}
+
 // materialize writes the files hydratePath found. Files the client cache has
-// are copied from it and large files are streamed one by one; the rest are
-// fetched in batches (ReadFiles), a few batches at a time, so a checkout does
-// not pay a round trip per file (design/28_benchmarks.md).
+// are cloned copy-on-write (APFS clonefile / Linux FICLONE) when the
+// filesystem supports it, falling back to kernel/streamed copies; large misses
+// are streamed one by one into the cache and cloned; remaining misses are
+// fetched in batches (ReadFiles) and cloned from the cache.
 func (h *workspaceHydrator) materialize(ctx context.Context) error {
+	var hits []cachedHydrateJob
+	var largeMisses []*corev1.TreeEntry
 	misses := map[string][]*corev1.TreeEntry{}
 	var order []string
 	for _, entry := range h.pending {
 		if entry.ContentHash == "" {
 			return fmt.Errorf("file %s has no content hash", entry.Path)
 		}
-		if entry.Size > blobStreamThresholdBytes {
-			if err := h.writeLargeFile(ctx, entry); err != nil {
-				return err
-			}
-			continue
-		}
-		if data, ok, err := readVerifiedCachedBytes(h.cache, entry.ContentHash); err == nil && ok {
+		if srcPath, size, ok := lookupCachedEntry(h.cache, entry); ok {
 			// Content Checkout just brought is a miss, once per content, as
 			// a batch counts it.
 			if first, fetched := h.fetched[entry.ContentHash]; !fetched {
@@ -189,9 +223,11 @@ func (h *workspaceHydrator) materialize(ctx context.Context) error {
 				h.result.CacheMisses++
 				h.fetched[entry.ContentHash] = false
 			}
-			if err := h.writeFile(entry, data); err != nil {
-				return err
-			}
+			hits = append(hits, cachedHydrateJob{entry: entry, srcPath: srcPath, size: size})
+			continue
+		}
+		if entry.Size > blobStreamThresholdBytes {
+			largeMisses = append(largeMisses, entry)
 			continue
 		}
 		if _, seen := misses[entry.ContentHash]; !seen {
@@ -200,6 +236,50 @@ func (h *workspaceHydrator) materialize(ctx context.Context) error {
 		misses[entry.ContentHash] = append(misses[entry.ContentHash], entry)
 	}
 	h.pending = nil
+
+	if len(hits) > 0 {
+		// Materialize the first hit synchronously so the filesystem's CoW
+		// capability is detected once before fanning out across workers.
+		if err := h.cloneCachedFile(hits[0].entry, hits[0].srcPath, hits[0].size); err != nil {
+			return err
+		}
+		if len(hits) > 1 {
+			hitGroup, hitCtx := errgroup.WithContext(ctx)
+			workers := hydrateCloneWorkers()
+			if len(hits)-1 < workers {
+				workers = len(hits) - 1
+			}
+			jobs := make(chan cachedHydrateJob, workers*2)
+			for i := 0; i < workers; i++ {
+				hitGroup.Go(func() error {
+					for job := range jobs {
+						if err := h.cloneCachedFile(job.entry, job.srcPath, job.size); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			}
+		sendLoop:
+			for _, job := range hits[1:] {
+				select {
+				case <-hitCtx.Done():
+					break sendLoop
+				case jobs <- job:
+				}
+			}
+			close(jobs)
+			if err := hitGroup.Wait(); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, entry := range largeMisses {
+		if err := h.writeLargeFile(ctx, entry); err != nil {
+			return err
+		}
+	}
 
 	var batches [][]string
 	var batch []string
@@ -225,7 +305,8 @@ func (h *workspaceHydrator) materialize(ctx context.Context) error {
 }
 
 // fetchBatch reads one file per content hash through a TransferManager (which
-// caches and verifies it), and writes it to every path that has it.
+// caches and verifies it), and materializes it to every path that has it via
+// copy-on-write cloning from the cache.
 func (h *workspaceHydrator) fetchBatch(ctx context.Context, hashes []string, misses map[string][]*corev1.TreeEntry) error {
 	targets := make([]remoteReadTarget, len(hashes))
 	for i, hash := range hashes {
@@ -237,13 +318,21 @@ func (h *workspaceHydrator) fetchBatch(ctx context.Context, hashes []string, mis
 		return err
 	}
 	for _, hash := range hashes {
+		h.mu.Lock()
+		h.result.CacheMisses++
+		h.mu.Unlock()
+		if srcPath, info, ok := h.cache.Lookup(hash); ok {
+			for _, entry := range misses[hash] {
+				if err := h.cloneCachedFile(entry, srcPath, info.Size()); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		data, err := h.cache.Read(hash)
 		if err != nil {
 			return err
 		}
-		h.mu.Lock()
-		h.result.CacheMisses++
-		h.mu.Unlock()
 		for _, entry := range misses[hash] {
 			if err := h.writeFile(entry, data); err != nil {
 				return err
@@ -253,100 +342,49 @@ func (h *workspaceHydrator) fetchBatch(ctx context.Context, hashes []string, mis
 	return nil
 }
 
-func (h *workspaceHydrator) hydrateLargeFile(ctx context.Context, entry *corev1.TreeEntry, rel string, mode uint32) (int64, error) {
-	if h.cache.Exists(entry.ContentHash) {
+func (h *workspaceHydrator) hydrateLargeFile(ctx context.Context, entry *corev1.TreeEntry, rel string, mode uint32) (string, os.FileInfo, int64, bool, error) {
+	if srcPath, info, ok := h.cache.Lookup(entry.ContentHash); ok {
+		h.mu.Lock()
 		h.result.CacheHits++
-		return h.copyCachedFileToWorkspace(entry.ContentHash, rel, mode)
+		h.mu.Unlock()
+		target, dstInfo, cloned, err := h.writer.CloneFromFile(rel, mode, srcPath)
+		if err != nil {
+			return "", nil, 0, false, translateWorkspaceError(err)
+		}
+		return target, dstInfo, info.Size(), cloned, nil
 	}
 	stream, err := h.blob.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
 		Slice:       &corev1.SliceRef{Account: h.ws.Account, Slice: h.ws.Slice},
 		ContentHash: entry.ContentHash,
 	})
 	if err != nil {
-		return 0, err
+		return "", nil, 0, false, err
 	}
-	if workspace.IsSymlinkMode(mode) {
-		cached, err := h.cache.PutReader(newBlobStreamReader(stream))
-		if err != nil {
-			return 0, err
-		}
-		if cached.ContentHash != entry.ContentHash {
-			return 0, fmt.Errorf("hydrated content hash mismatch for %s: got %s, want %s", entry.Path, cached.ContentHash, entry.ContentHash)
-		}
-		h.result.CacheMisses++
-		return h.copyCachedFileToWorkspace(entry.ContentHash, rel, mode)
-	}
-
-	absRoot, err := filepath.Abs(h.root)
+	cached, err := h.cache.PutReader(newBlobStreamReader(stream))
 	if err != nil {
-		return 0, err
-	}
-	osRel, err := cleanConfinedRelPath(rel)
-	if err != nil {
-		return 0, err
-	}
-	osRoot, err := os.OpenRoot(absRoot)
-	if err != nil {
-		return 0, err
-	}
-	defer osRoot.Close()
-
-	parentRel := filepath.Dir(osRel)
-	if parentRel != "." {
-		if err := workspace.MkdirAllNoSymlinksInRoot(osRoot, parentRel); err != nil {
-			return 0, err
-		}
-	}
-	if info, lerr := osRoot.Lstat(osRel); lerr == nil {
-		if info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
-			return 0, fmt.Errorf("cannot overwrite directory %q with file", rel)
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			if err := osRoot.Remove(osRel); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return 0, err
-			}
-		}
-	} else if !errors.Is(lerr, os.ErrNotExist) {
-		return 0, lerr
-	}
-
-	fileMode := fs.FileMode(0o644)
-	if mode&0o111 != 0 {
-		fileMode = 0o755
-	}
-	wsFile, err := osRoot.OpenFile(osRel, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fileMode)
-	if err != nil {
-		return 0, err
-	}
-	cached, putErr := h.cache.PutReader(io.TeeReader(newBlobStreamReader(stream), wsFile))
-	chmodErr := wsFile.Chmod(fileMode)
-	closeErr := wsFile.Close()
-	if putErr != nil {
-		_ = osRoot.Remove(osRel)
-		return 0, putErr
-	}
-	if chmodErr != nil {
-		_ = osRoot.Remove(osRel)
-		return 0, chmodErr
-	}
-	if closeErr != nil {
-		_ = osRoot.Remove(osRel)
-		return 0, closeErr
+		return "", nil, 0, false, err
 	}
 	if cached.ContentHash != entry.ContentHash {
-		_ = osRoot.Remove(osRel)
-		return 0, fmt.Errorf("hydrated content hash mismatch for %s: got %s, want %s", entry.Path, cached.ContentHash, entry.ContentHash)
+		return "", nil, 0, false, fmt.Errorf("hydrated content hash mismatch for %s: got %s, want %s", entry.Path, cached.ContentHash, entry.ContentHash)
 	}
+	h.mu.Lock()
 	h.result.CacheMisses++
-	return cached.Size, nil
-}
-
-func (h *workspaceHydrator) copyCachedFileToWorkspace(contentHash, rel string, mode uint32) (int64, error) {
-	f, err := h.cache.Open(contentHash)
+	h.mu.Unlock()
+	if srcPath, _, ok := h.cache.Lookup(entry.ContentHash); ok {
+		target, dstInfo, cloned, err := h.writer.CloneFromFile(rel, mode, srcPath)
+		if err != nil {
+			return "", nil, 0, false, translateWorkspaceError(err)
+		}
+		return target, dstInfo, cached.Size, cloned, nil
+	}
+	f, err := h.cache.Open(entry.ContentHash)
 	if err != nil {
-		return 0, err
+		return "", nil, 0, false, err
 	}
 	defer f.Close()
-	_, n, err := writeConfinedWorkspaceFile(h.root, rel, mode, f)
-	return n, err
+	target, dstInfo, n, err := h.writer.WriteFromReader(rel, mode, f)
+	if err != nil {
+		return "", nil, 0, false, translateWorkspaceError(err)
+	}
+	return target, dstInfo, n, false, nil
 }

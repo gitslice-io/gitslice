@@ -109,7 +109,11 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 	for _, guide := range guides {
 		fmt.Fprintf(r.Stdout, "found agent guide: %s\n", guide)
 	}
-	fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es))\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses)
+	if hydrated.CowClones > 0 {
+		fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es)) [%d copy-on-write]\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses, hydrated.CowClones)
+	} else {
+		fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es))\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses)
+	}
 	return nil
 }
 
@@ -229,6 +233,10 @@ func (r Runner) runWorkspaceHydrate(ctx context.Context, opts commandOptions, re
 	if opts.Quiet {
 		return nil
 	}
-	fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es))\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses)
+	if hydrated.CowClones > 0 {
+		fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es)) [%d copy-on-write]\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses, hydrated.CowClones)
+	} else {
+		fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es))\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses)
+	}
 	return nil
 }

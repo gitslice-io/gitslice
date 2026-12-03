@@ -294,6 +294,21 @@ func (c *ObjectCache) Exists(contentHash string) bool {
 	return true
 }
 
+// Lookup returns the on-disk path and Lstat metadata of a cached regular file
+// if it exists, marking it as used (see Prune).
+func (c *ObjectCache) Lookup(contentHash string) (string, os.FileInfo, bool) {
+	p, err := c.Path(contentHash)
+	if err != nil {
+		return "", nil, false
+	}
+	info, err := os.Lstat(p)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", nil, false
+	}
+	touch(p, info)
+	return p, info, true
+}
+
 func (c *ObjectCache) Path(contentHash string) (string, error) {
 	digest, err := parseSHA256Digest(contentHash)
 	if err != nil {
