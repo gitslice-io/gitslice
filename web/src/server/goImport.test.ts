@@ -12,7 +12,9 @@ describe("goImportResponse", () => {
       expect(body).toContain(
         '<meta name="go-import" content="gitslice.io/gitslice git https://gitslice.io/git/gitslice/gitslice.git gitslice/gitslice">'
       );
-      expect(body).toContain('<meta name="go-source" content="gitslice.io/gitslice ');
+      expect(body).toContain(
+        '<meta name="go-source" content="gitslice.io/gitslice https://gitslice.io/slices/gitslice/gitslice https://gitslice.io/slices/gitslice/gitslice?path={/dir} https://gitslice.io/slices/gitslice/gitslice?path={/dir}/{file}#L{line}">'
+      );
     }
   });
 
@@ -75,7 +77,9 @@ describe("sliceGoImportResponse", () => {
       expect(body).toContain(
         '<meta name="go-import" content="gitslice.io/acme/payment git https://gitslice.io/git/acme/payment.git acme/payment">'
       );
-      expect(body).toContain("https://gitslice.io/slices/acme/payment?path=/acme/payment{/dir}/{file}");
+      expect(body).toContain(
+        '<meta name="go-source" content="gitslice.io/acme/payment https://gitslice.io/slices/acme/payment https://gitslice.io/slices/acme/payment?path={/dir} https://gitslice.io/slices/acme/payment?path={/dir}/{file}#L{line}">'
+      );
     }
   });
 

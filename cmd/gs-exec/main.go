@@ -1,3 +1,9 @@
+// Command gs-exec is the container entrypoint for Gitslice automation runs and
+// also serves as the gs-auto helper CLI inside automation containers.
+//
+// At startup it fetches a one-time [BootstrapPayload] from the container
+// bridge, materializes checkout and secret files, runs the configured script
+// while streaming logs and heartbeats, and uploads declared outputs.
 package main
 
 import (

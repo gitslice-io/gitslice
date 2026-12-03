@@ -1,3 +1,6 @@
+// Command gitslice-admin provides server storage administration and repair
+// operations for a Gitslice deployment, such as rebuilding derived indexes and
+// inspecting metadata stores.
 package main
 
 import (

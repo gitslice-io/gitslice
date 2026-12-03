@@ -10327,3 +10327,35 @@ gofmt -w internal/cli/skill.go internal/cli/update_notice.go internal/cli/upgrad
 go test -count=1 ./internal/cli/...
 go build ./cmd/...
 ```
+
+
+## 2026-12-02 — Go package docs and `pkg.go.dev` `go-source` link fix
+
+Request:
+
+- Populate Go documentation for `https://pkg.go.dev/gitslice.io/gitslice` and
+  fix broken source links on `pkg.go.dev`.
+
+Decisions:
+
+- Added package-level Go documentation (`doc.go` / package comments) for the
+  module root (`gitslice`), `cmd/gs`, `cmd/gitslice-server`,
+  `cmd/gitslice-admin`, `cmd/gs-exec`, `server`, `service`, `proto/core/v1`,
+  `proto/core/v1/corev1connect`, and `proto/config/v1`.
+- Fixed `web/src/server/goImport.ts` (`goModules` and `sliceGoImportResponse`)
+  so `go-source` uses `?path={/dir}` and `?path={/dir}/{file}#L{line}` instead
+  of prefixing `/${subdir}` again: `pkgsite` already prepends `go-import`'s
+  `subdir` into `{/dir}` and `{file}`, so the previous template doubled
+  `/gitslice/gitslice/gitslice/gitslice/...` in every `pkg.go.dev` source link.
+  Adding `#L{line}` also enables line-level links into `SourceCodeViewer`.
+- Added the `pkg.go.dev` Go Reference badge to `README.md`.
+
+Verification:
+
+```bash
+gofmt -l doc.go server/doc.go service/doc.go proto/core/v1/doc.go proto/core/v1/corev1connect/doc.go proto/config/v1/doc.go cmd/gs/main.go cmd/gitslice-server/main.go cmd/gitslice-admin/main.go cmd/gs-exec/main.go
+go vet ./...
+env -u GITSLICE_TEST_DATABASE_URL go test ./...
+go build ./cmd/...
+cd web && npx vitest run src/server/goImport.test.ts
+```

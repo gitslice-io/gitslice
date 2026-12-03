@@ -31,10 +31,13 @@ export const goModules: GoModule[] = [
     // gitslice/gitslice/vX.Y.Z tags for it.
     repoURL: "https://gitslice.io/git/gitslice/gitslice.git",
     subdir: "gitslice/gitslice",
+    // pkgsite already prepends go-import's subdir to {/dir} and {file} when
+    // expanding go-source templates, so repeating /gitslice/gitslice here would
+    // double the prefix.
     source: {
       home: "https://gitslice.io/slices/gitslice/gitslice",
-      directory: "https://gitslice.io/slices/gitslice/gitslice?path=/gitslice/gitslice{/dir}",
-      file: "https://gitslice.io/slices/gitslice/gitslice?path=/gitslice/gitslice{/dir}/{file}"
+      directory: "https://gitslice.io/slices/gitslice/gitslice?path={/dir}",
+      file: "https://gitslice.io/slices/gitslice/gitslice?path={/dir}/{file}#L{line}"
     }
   }
 ];
@@ -155,8 +158,8 @@ export async function sliceGoImportResponse(
       subdir,
       source: {
         home: sliceURL,
-        directory: `${sliceURL}?path=/${subdir}{/dir}`,
-        file: `${sliceURL}?path=/${subdir}{/dir}/{file}`
+        directory: `${sliceURL}?path={/dir}`,
+        file: `${sliceURL}?path={/dir}/{file}#L{line}`
       }
     },
     `go get ${importPrefix}@latest`

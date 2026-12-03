@@ -1,3 +1,9 @@
+// Command gitslice-server runs the Gitslice gRPC, Connect/HTTP JSON gateway,
+// and optional Git smart HTTP server.
+//
+// Configuration is read from environment variables via [server.ConfigFromEnv]
+// and can be overridden with command-line flags. Pass -migrate-only to run
+// PostgreSQL migrations and exit.
 package main
 
 import (

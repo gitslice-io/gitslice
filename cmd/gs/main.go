@@ -1,3 +1,9 @@
+// Command gs is the native Gitslice CLI for managing accounts, slices,
+// workspaces, changesets, CI checks, automations, and self-updates.
+//
+// Install with:
+//
+//	go install gitslice.io/gitslice/cmd/gs@latest
 package main
 
 import (
