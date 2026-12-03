@@ -1,10 +1,10 @@
 ---
 title: "Self-hosting Gitslice: give 2,000 coding agents an instant interface to your existing Git repo"
 dek: Run Gitslice in your own VPC or Kubernetes cluster with any OIDC provider, any S3-compatible
-  store, and PostgreSQL — mounting a 100 GiB monorepo in 203 ms, landing 1,000–2,000 concurrent
-  agents at up to 297.9 commits/s, and continuously mirroring every change back to Git.
+  store, and PostgreSQL, MySQL 8.0+, or TiDB — mounting a 100 GiB monorepo in 203 ms, landing
+  1,000–2,000 concurrent agents at up to 297.9 commits/s, and continuously mirroring back to Git.
 date: 2026-12-01
-readingMinutes: 5
+readingMinutes: 6
 category: Self-Hosting
 tags:
   - self-hosting
@@ -21,6 +21,9 @@ keywords:
   - OIDC authentication
   - S3 object storage
   - PostgreSQL
+  - MySQL
+  - TiDB
+  - Redis Pub/Sub
   - Git mirror
   - lazy workspace
   - concurrent commits benchmark
@@ -56,7 +59,8 @@ Gitslice runs as two stateless containers (`gitslice-server` and `gitslice-web`)
 | :--- | :--- | :--- |
 | **Identity (OIDC)** | Okta, Microsoft Entra ID, Keycloak, Google Workspace, Dex (`AUTH_PROVIDER=oidc`) | Browser login, CLI auth, revocable sessions, and **19.3 ms** instant cross-replica logout |
 | **Object Storage (S3)** | AWS S3, Google Cloud Storage (S3-interop), MinIO, VersityGW, Ceph RGW (`OBJECT_STORE_TYPE=s3`) | Content-addressed blobs & packed trees with streaming parallel multipart upload and server-side copy |
-| **Database** | PostgreSQL 16+ (RDS, Cloud SQL, self-managed) | Metadata, path-level conflict validation, rate limiting, and multi-replica HA coordination |
+| **Database** | PostgreSQL 16+, MySQL 8.0+, or TiDB (RDS, Aurora, Cloud SQL, TiDB Cloud, self-managed) | Metadata, path-level conflict validation, distributed rate limiting, and multi-replica HA coordination |
+| **Cluster Bus (optional)** | Built-in PostgreSQL `LISTEN/NOTIFY`, or Redis / Valkey Pub/Sub (`GITSLICE_CLUSTER_BUS=redis`) | Instant cross-replica logout revocation and worker wakeups across multiple replicas |
 | **Git Mirroring** | GitHub, GitLab, Bitbucket, or any Git remote | Continuous push of landed commits + draft changeset branches (`gitslice/cs-*`) for existing CI checks |
 
 ### Two ways to deploy today
@@ -109,9 +113,43 @@ We verified failover under active multi-agent traffic across two replicas behind
 - **Instant OIDC logout revocation:** Logging out on replica 1 invalidated the session on replica 2 in **`19.3 ms`**.
 - **Cross-replica read-after-write:** Blobs uploaded to replica 1 were immediately readable byte-for-byte from replica 2.
 
-Based on observed resource usage, running a full HA cluster for **50 developers + 100 active coding agents** on a **100 GiB monorepo** costs roughly **`$590–$780 / month`** on GCP or AWS (managed HA PostgreSQL + 2–3 server pods + S3/GCS + load balancer) — about **$6–$15 per seat**.
+Based on observed resource usage, running a full HA cluster for **50 developers + 100 active coding agents** on a **100 GiB monorepo** costs roughly **`$590–$780 / month`** on GCP or AWS (managed HA database + 2–3 server pods + S3/GCS + load balancer) — about **$6–$15 per seat**.
 
-## 4. Try it on your repo in 5 minutes
+## 4. Multi-database support: PostgreSQL, MySQL 8.0+, and TiDB
+
+Most organizations already standardize on a specific managed database fleet — whether that is Amazon RDS or Aurora for PostgreSQL, Aurora MySQL, Cloud SQL, or a distributed SQL cluster like TiDB. Gitslice ships with first-class support for **PostgreSQL 16+**, **MySQL 8.0+**, and **TiDB** in the same server binary, so you can plug into the database your team already operates and backs up.
+
+| Engine | Best Fit | Cross-Replica HA Signaling |
+| :--- | :--- | :--- |
+| **PostgreSQL 16+** | Default choice for single-region deployments (RDS, Aurora PostgreSQL, Cloud SQL, self-managed) | Built-in (`LISTEN/NOTIFY`), or optional Redis / Valkey Pub/Sub |
+| **MySQL 8.0+** | Teams standardized on MySQL, Aurora MySQL, or Cloud SQL for MySQL | Redis / Valkey Pub/Sub (`GITSLICE_CLUSTER_BUS=redis`), or automatic polling fallback |
+| **TiDB** | Horizontal write and storage scaling or multi-zone resilience beyond a single primary node (TiDB Cloud or self-managed) | Redis / Valkey Pub/Sub (`GITSLICE_CLUSTER_BUS=redis`), or automatic polling fallback |
+
+Switching engines requires only changing `GITSLICE_DATABASE_URL`. Gitslice automatically infers the driver from the URL scheme (`postgres://`, `mysql://`, or `tidb://`), sets UTC and strict SQL modes on every connection, and initializes the matching schema on startup:
+
+```bash
+# PostgreSQL (default — built-in cross-replica signaling)
+GITSLICE_DATABASE_URL="postgres://gitslice:secret@db.internal:5432/gitslice?sslmode=require"
+
+# MySQL 8.0+ (driver inferred automatically from mysql://)
+GITSLICE_DATABASE_URL="mysql://gitslice:secret@mysql.internal:3306/gitslice?sslmode=require"
+
+# TiDB (driver inferred automatically from tidb://, defaults to port 4000)
+GITSLICE_DATABASE_URL="tidb://gitslice:secret@gateway.tidbcloud.com:4000/gitslice?tls=true"
+
+# Optional: shared DB rate limiting + Redis/Valkey Pub/Sub for multi-replica HA
+GITSLICE_RATELIMIT_BACKEND=db
+GITSLICE_CLUSTER_BUS=redis
+GITSLICE_CLUSTER_BUS_REDIS_URL="rediss://redis.internal:6379/0"
+```
+
+```callout
+type: tip
+title: Native DSNs & CI parity
+body: If you pass a native MySQL DSN (`user:pass@tcp(host:3306)/gitslice`) instead of a URL scheme, set `GITSLICE_DATABASE_DRIVER=mysql` or `GITSLICE_DATABASE_DRIVER=tidb`. Every supported engine (PostgreSQL, MySQL 8.0, and TiDB) is continuously verified in CI against the same storage conformance suite covering concurrent disjoint submits, path-conflict rejection, secrets precedence, RBAC, and distributed rate limiting.
+```
+
+## 5. Try it on your repo in 5 minutes
 
 You don't need to move your team off GitHub to try Gitslice with your coding agents today.
 
