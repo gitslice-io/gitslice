@@ -375,8 +375,8 @@ func (fs *FS) reconcileEdits(
 		}
 
 		if concurrentChanged[e.path] {
-			if headExists && headPrev.ContentHash == finalHash {
-				// Identical content already landed concurrently.
+			if headExists && headPrev.ContentHash == finalHash && headPrev.Mode == finalMode {
+				// Identical content and mode already landed concurrently.
 				continue
 			}
 			if !autoMerge {
@@ -483,9 +483,9 @@ func normalizePrefixes(raw []string) ([]string, error) {
 	}
 	out := make([]string, 0, len(raw))
 	for _, p := range raw {
-		norm, err := paths.CanonicalPrefix(p)
+		norm, err := canonicalPath(p)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidPath, err)
+			return nil, err
 		}
 		out = append(out, norm)
 	}

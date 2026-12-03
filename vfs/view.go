@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -83,7 +84,7 @@ func (v *View) ListFiles(ctx context.Context, rev string) ([]treestore.FileEntry
 	for _, prefix := range v.prefixes {
 		entries, err := v.fs.ListFiles(ctx, rev, prefix)
 		if err != nil {
-			if err == ErrNotFound {
+			if errors.Is(err, ErrNotFound) {
 				continue
 			}
 			return nil, err

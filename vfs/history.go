@@ -182,10 +182,16 @@ func (r *vfsBlameReader) WalkFileHistory(ctx context.Context, startCommitID, p s
 		if err != nil {
 			return nil, false, err
 		}
+		matched := false
+		movedAway := false
 		for _, ch := range changes {
 			if ch.Path != curPath {
+				if ch.Kind == ChangeMoved && ch.PreviousPath == curPath {
+					movedAway = true
+				}
 				continue
 			}
+			matched = true
 			if ch.Kind == ChangeDeleted {
 				return steps, false, nil
 			}
@@ -212,10 +218,16 @@ func (r *vfsBlameReader) WalkFileHistory(ctx context.Context, startCommitID, p s
 				ContentHash:  entry.ContentHash,
 				Size:         entry.Size,
 			})
+			if ch.Kind == ChangeAdded {
+				return steps, false, nil
+			}
 			if ch.PreviousPath != "" {
 				curPath = ch.PreviousPath
 			}
 			break
+		}
+		if !matched && movedAway {
+			return steps, false, nil
 		}
 		if len(c.ParentIDs) == 0 {
 			break

@@ -166,6 +166,14 @@ func (p *ContentProvider) Open(ctx context.Context, hash string) (io.ReadCloser,
 			return nil, ctx.Err()
 		}
 	}
+	if p.cache.Exists(hash) {
+		p.mu.Unlock()
+		path, err := p.cache.Path(hash)
+		if err != nil {
+			return nil, err
+		}
+		return os.Open(path)
+	}
 	entry, ok := p.byHash[hash]
 	commitID := p.commitID
 	if !ok {

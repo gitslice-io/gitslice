@@ -121,6 +121,9 @@ func Init(ctx context.Context, dir string, remote client.Remote, objectCache *ca
 
 // Open opens an existing workspace previously created by Init.
 func Open(dir string, remote client.Remote, objectCache *cache.ObjectCache) (*Workspace, error) {
+	if remote == nil || objectCache == nil {
+		return nil, fmt.Errorf("workspace: remote and object cache are required")
+	}
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -420,7 +423,7 @@ func (w *Workspace) Sync(ctx context.Context, autoMerge bool) (SyncResult, error
 		if _, stillPresent := nextEntries[repoPath]; stillPresent {
 			continue
 		}
-		if _, isDirty := dirty[repoPath]; isDirty {
+		if ch, isDirty := dirty[repoPath]; isDirty && ch.Kind != ChangeDeleted {
 			res.Conflicts = append(res.Conflicts, repoPath)
 			continue
 		}

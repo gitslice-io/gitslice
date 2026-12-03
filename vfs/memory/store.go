@@ -117,9 +117,7 @@ func (s *MetaStore) CompareAndSwapRef(_ context.Context, name, expectedCommitID 
 	return nil
 }
 
-func (s *MetaStore) PutCommit(_ context.Context, commit vfs.Commit, changes []vfs.FileChange) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func cloneCommit(commit vfs.Commit) vfs.Commit {
 	c := commit
 	if len(commit.ParentIDs) > 0 {
 		c.ParentIDs = append([]string(nil), commit.ParentIDs...)
@@ -127,7 +125,13 @@ func (s *MetaStore) PutCommit(_ context.Context, commit vfs.Commit, changes []vf
 	if len(commit.ChangedPaths) > 0 {
 		c.ChangedPaths = append([]string(nil), commit.ChangedPaths...)
 	}
-	s.commits[commit.ID] = c
+	return c
+}
+
+func (s *MetaStore) PutCommit(_ context.Context, commit vfs.Commit, changes []vfs.FileChange) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commits[commit.ID] = cloneCommit(commit)
 	cp := make([]vfs.FileChange, len(changes))
 	copy(cp, changes)
 	s.changes[commit.ID] = cp
@@ -141,7 +145,7 @@ func (s *MetaStore) GetCommit(_ context.Context, id string) (vfs.Commit, error) 
 	if !ok {
 		return vfs.Commit{}, vfs.ErrNotFound
 	}
-	return c, nil
+	return cloneCommit(c), nil
 }
 
 func (s *MetaStore) GetCommits(_ context.Context, ids []string) (map[string]vfs.Commit, error) {
@@ -150,7 +154,7 @@ func (s *MetaStore) GetCommits(_ context.Context, ids []string) (map[string]vfs.
 	out := make(map[string]vfs.Commit, len(ids))
 	for _, id := range ids {
 		if c, ok := s.commits[id]; ok {
-			out[id] = c
+			out[id] = cloneCommit(c)
 		}
 	}
 	return out, nil
