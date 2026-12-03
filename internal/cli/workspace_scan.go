@@ -41,7 +41,7 @@ type workspaceScanCandidate struct {
 // recordStatCache records the scanned files' stats and hashes, leaving out
 // files modified too close to the scan to be trusted later. It writes the
 // cache only when something changed.
-func recordStatCache(root string, known workspace.StatCache, candidates []workspaceScanCandidate, objects []clientcache.Object, scanStarted time.Time) {
+func recordStatCache(root string, known workspace.StatCache, baseFiles map[string]BaseSnapshotFile, candidates []workspaceScanCandidate, objects []clientcache.Object, scanStarted time.Time) {
 	recordBefore := scanStarted.Add(-workspace.StatCacheClockSlack)
 	recorded := make(map[string]workspace.StatCacheEntry, len(candidates))
 	changed := false
@@ -56,7 +56,7 @@ func recordStatCache(root string, known workspace.StatCache, candidates []worksp
 		recorded[candidate.relPath] = entry
 	}
 	if changed || len(recorded) != len(known.Files) {
-		workspace.WriteStatCache(root, recorded)
+		workspace.WriteStatCacheWithBase(root, recorded, baseFiles)
 	}
 }
 
@@ -91,10 +91,14 @@ func (r Runner) scanWorkspaceFilesWithStats(ctx context.Context, ws WorkspaceCon
 	} else {
 		trackedSnapshots = tracked
 	}
+	var baseFiles map[string]BaseSnapshotFile
+	if len(trackedSnapshots) > 0 {
+		baseFiles = trackedSnapshots[0]
+	}
 	ignore := workspace.NewIgnore(root, ws, trackedSnapshots...)
 	candidates := []workspaceScanCandidate{}
 	walkStarted := time.Now()
-	known := workspace.ReadStatCache(root)
+	known := workspace.ReadStatCacheWithBase(root, baseFiles)
 	trackedDirs := trackedDirectories(trackedSnapshots...)
 	var nested []string
 	err = filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
@@ -219,7 +223,7 @@ func (r Runner) scanWorkspaceFilesWithStats(ctx context.Context, ws WorkspaceCon
 	for j, i := range toHash {
 		objects[i] = hashed[j]
 	}
-	recordStatCache(root, known, candidates, objects, walkStarted)
+	recordStatCache(root, known, baseFiles, candidates, objects, walkStarted)
 
 	files := make(map[string]workingFile, len(candidates))
 	for i, candidate := range candidates {

@@ -256,7 +256,7 @@ func TestAtomicJSONWritesTightenPermissionsAndCompactBaseSnapshot(t *testing.T) 
 		}
 	}
 
-	// writeBaseSnapshot writes compact JSON (single line + trailing newline).
+	// writeBaseSnapshot writes compact binary .gs/base_snapshot.bin and round-trips via readBaseSnapshot.
 	wsDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(wsDir, ".gs"), 0o755); err != nil {
 		t.Fatal(err)
@@ -265,20 +265,24 @@ func TestAtomicJSONWritesTightenPermissionsAndCompactBaseSnapshot(t *testing.T) 
 		t.Fatal(err)
 	}
 	r := Runner{Home: t.TempDir(), Dir: wsDir}
-	if err := r.writeBaseSnapshot(BaseSnapshot{
+	wantSnap := BaseSnapshot{
 		CommitID: "c1",
 		Files: map[string]BaseSnapshotFile{
 			"/acme/app/a.go": {Path: "/acme/app/a.go", RelPath: "acme/app/a.go", ContentHash: "h1", Mode: 0o100644, Size: 10},
 		},
-	}); err != nil {
+	}
+	if err := r.writeBaseSnapshot(wantSnap); err != nil {
 		t.Fatal(err)
 	}
-	rawSnap, err := os.ReadFile(filepath.Join(wsDir, ".gs", "base_snapshot.json"))
+	if _, err := os.Stat(filepath.Join(wsDir, ".gs", "base_snapshot.bin")); err != nil {
+		t.Fatalf("expected .gs/base_snapshot.bin: %v", err)
+	}
+	gotSnap, err := r.readBaseSnapshot()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("readBaseSnapshot: %v", err)
 	}
-	if strings.Count(strings.TrimSpace(string(rawSnap)), "\n") != 0 {
-		t.Fatalf("expected compact single-line base_snapshot.json, got:\n%s", string(rawSnap))
+	if gotSnap.CommitID != wantSnap.CommitID || len(gotSnap.Files) != 1 || gotSnap.Files["/acme/app/a.go"] != wantSnap.Files["/acme/app/a.go"] {
+		t.Fatalf("round-trip mismatch: got %+v, want %+v", gotSnap, wantSnap)
 	}
 }
 

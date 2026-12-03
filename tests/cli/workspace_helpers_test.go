@@ -190,9 +190,14 @@ func assertWorkspaceMetadataDoesNotContainToken(t *testing.T, workspace, token s
 	if token == "" {
 		t.Fatal("test setup produced empty token")
 	}
-	for _, rel := range []string{".gs/slice.json", ".gs/state.json", ".gs/base_snapshot.json"} {
+	for _, rel := range []string{".gs/slice.json", ".gs/state.json"} {
 		if _, err := os.Stat(filepath.Join(workspace, rel)); err != nil {
 			t.Fatalf("expected workspace metadata %s: %v", rel, err)
+		}
+	}
+	if _, binErr := os.Stat(filepath.Join(workspace, ".gs/base_snapshot.bin")); binErr != nil {
+		if _, jsonErr := os.Stat(filepath.Join(workspace, ".gs/base_snapshot.json")); jsonErr != nil {
+			t.Fatalf("expected workspace metadata .gs/base_snapshot.bin or .gs/base_snapshot.json: bin=%v json=%v", binErr, jsonErr)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".gs", "config.json")); !errors.Is(err, os.ErrNotExist) {

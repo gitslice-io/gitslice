@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	wsmeta "gitslice.io/gitslice/internal/workspace"
 )
 
 func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, sliceRef, agentConversationID string) error {
@@ -69,7 +71,7 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 	if err := writeJSONFile(filepath.Join(gsDir, "state.json"), WorkspaceState{BaseCommitID: commitID}, 0o644); err != nil {
 		return err
 	}
-	if err := writeCompactJSONFile(filepath.Join(gsDir, "base_snapshot.json"), BaseSnapshot{CommitID: commitID, Files: map[string]BaseSnapshotFile{}}, 0o644); err != nil {
+	if err := wsmeta.WriteBaseSnapshot(root, BaseSnapshot{CommitID: commitID, Files: map[string]BaseSnapshotFile{}}); err != nil {
 		return err
 	}
 	hydrated, err := r.hydrateListing(callCtx, conn, root, workspace, checkout, cache)

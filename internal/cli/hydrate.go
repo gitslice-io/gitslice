@@ -46,7 +46,7 @@ func (r Runner) hydrateWorkspacePaths(ctx context.Context, conn *grpc.ClientConn
 // can hydrate before writing .gs/slice.json.
 func (r Runner) hydrateListing(ctx context.Context, conn *grpc.ClientConn, root string, ws WorkspaceConfig, checkout *receivedCheckout, cache *clientcache.ObjectCache) (hydrateResult, error) {
 	entries := checkout.entries
-	return r.hydrateWithRoot(ctx, conn, root, ws, checkout.commitID, cache, func(h *workspaceHydrator) error {
+	return r.hydrateWithRoot(ctx, conn, root, ws, checkout.commitID, cache, true, func(h *workspaceHydrator) error {
 		h.fetched = checkout.fetched
 		for _, included := range ws.IncludedPaths {
 			prefix := strings.TrimSuffix(included, "/") + "/"
@@ -70,14 +70,15 @@ func (r Runner) hydrateWith(ctx context.Context, conn *grpc.ClientConn, ws Works
 	if err != nil {
 		return hydrateResult{}, err
 	}
-	return r.hydrateWithRoot(ctx, conn, root, ws, commitID, cache, add)
+	return r.hydrateWithRoot(ctx, conn, root, ws, commitID, cache, false, add)
 }
 
-func (r Runner) hydrateWithRoot(ctx context.Context, conn *grpc.ClientConn, root string, ws WorkspaceConfig, commitID string, cache *clientcache.ObjectCache, add func(*workspaceHydrator) error) (hydrateResult, error) {
-	var base BaseSnapshot
-	if err := readJSONFile(filepath.Join(root, ".gs", "base_snapshot.json"), &base); err != nil && !os.IsNotExist(err) {
+func (r Runner) hydrateWithRoot(ctx context.Context, conn *grpc.ClientConn, root string, ws WorkspaceConfig, commitID string, cache *clientcache.ObjectCache, fullSlice bool, add func(*workspaceHydrator) error) (hydrateResult, error) {
+	base, err := workspace.ReadBaseSnapshot(root)
+	if err != nil {
 		return hydrateResult{}, err
 	}
+	startedEmpty := len(base.Files) == 0
 	if base.CommitID == "" {
 		base.CommitID = commitID
 	}
@@ -110,19 +111,25 @@ func (r Runner) hydrateWithRoot(ctx context.Context, conn *grpc.ClientConn, root
 	if err := hydrator.materialize(ctx); err != nil {
 		return hydrateResult{}, err
 	}
+	cacheRoot, snapKey := "", ""
+	if fullSlice && startedEmpty && cache != nil {
+		cacheRoot = cache.Root()
+		snapKey = workspace.BaseSnapshotCacheKey(ws.SliceID, ws.DefinitionHash, hydrator.base.CommitID, len(hydrator.base.Files))
+	}
+	if err := workspace.WriteBaseSnapshotCached(root, hydrator.base, cacheRoot, snapKey); err != nil {
+		return hydrateResult{}, err
+	}
 	// The files just written need not be hashed by the next scan.
 	if len(hydrator.stats) > 0 {
-		cache := workspace.ReadStatCache(root)
-		for rel, entry := range hydrator.stats {
-			cache.Files[rel] = entry
+		if startedEmpty {
+			workspace.WriteStatCacheWithBase(root, hydrator.stats, hydrator.base.Files)
+		} else {
+			sc := workspace.ReadStatCacheWithBase(root, hydrator.base.Files)
+			for rel, entry := range hydrator.stats {
+				sc.Files[rel] = entry
+			}
+			workspace.WriteStatCacheWithBase(root, sc.Files, hydrator.base.Files)
 		}
-		workspace.WriteStatCache(root, cache.Files)
-	}
-	if err := os.MkdirAll(filepath.Join(root, ".gs"), 0o755); err != nil {
-		return hydrateResult{}, err
-	}
-	if err := writeCompactJSONFile(filepath.Join(root, ".gs", "base_snapshot.json"), hydrator.base, 0o644); err != nil {
-		return hydrateResult{}, err
 	}
 	return hydrator.result, nil
 }

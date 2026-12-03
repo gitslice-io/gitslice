@@ -241,38 +241,19 @@ func (r Runner) readWorkspaceState() (WorkspaceState, error) {
 }
 
 func (r Runner) readBaseSnapshot() (BaseSnapshot, error) {
-	var snapshot BaseSnapshot
 	root, err := r.workspaceRoot()
 	if err != nil {
-		return snapshot, err
+		return BaseSnapshot{}, err
 	}
-	err = readJSONFile(filepath.Join(root, ".gs", "base_snapshot.json"), &snapshot)
-	if errors.Is(err, os.ErrNotExist) {
-		snapshot.Files = map[string]BaseSnapshotFile{}
-		return snapshot, nil
-	}
-	if err != nil {
-		return snapshot, err
-	}
-	if snapshot.Files == nil {
-		snapshot.Files = map[string]BaseSnapshotFile{}
-	}
-	return snapshot, nil
+	return workspace.ReadBaseSnapshot(root)
 }
 
 func (r Runner) writeBaseSnapshot(snapshot BaseSnapshot) error {
-	if snapshot.Files == nil {
-		snapshot.Files = map[string]BaseSnapshotFile{}
-	}
 	root, err := r.workspaceRoot()
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(root, ".gs")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return writeCompactJSONFile(filepath.Join(dir, "base_snapshot.json"), snapshot, 0o644)
+	return workspace.WriteBaseSnapshot(root, snapshot)
 }
 
 func (r Runner) writeWorkspaceState(state WorkspaceState) error {
