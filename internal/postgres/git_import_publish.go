@@ -104,10 +104,10 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 ) ([]storage.GitImportPublishedCommit, error) {
 	var originalCommitID, originalRootTreeID string
 	err := s.db.QueryRowContext(ctx, `
-		select ref.commit_id, commit.root_tree_id
-		from refs ref
-		join commits commit on commit.id = ref.commit_id
-		where ref.name = $1
+		select r.commit_id, c.root_tree_id
+		from refs r
+		join commits c on c.id = r.commit_id
+		where r.name = $1
 	`, targetRef).Scan(&originalCommitID, &originalRootTreeID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -212,12 +212,13 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 	}
 	defer tx.Rollback()
 
+	dialect := dialectForDB(s.db)
 	var lockedCommitID string
 	err = tx.QueryRowContext(ctx, `
 		select commit_id
 		from refs
 		where name = $1
-		`+rowLockNoKeyUpdate(), targetRef).Scan(&lockedCommitID)
+		`+rowLockNoKeyUpdateDialect(dialect), targetRef).Scan(&lockedCommitID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -244,20 +245,20 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 	if hasProvisional {
 		return nil, ErrConflict
 	}
-	if err := insertPublishedCommitsTx(ctx, tx, commitInserts); err != nil {
+	if err := insertPublishedCommitsTx(ctx, tx, dialect, commitInserts); err != nil {
 		return nil, err
 	}
-	if err := insertBatchCommitChangedPathsTx(ctx, tx, targetRef, changedPathRows); err != nil {
+	if err := insertBatchCommitChangedPathsTx(ctx, tx, dialect, targetRef, changedPathRows); err != nil {
 		return nil, err
 	}
-	if err := applyPublishPathHeadMutationsTx(ctx, tx, pathHeadMutations); err != nil {
+	if err := applyPublishPathHeadMutationsTx(ctx, tx, dialect, pathHeadMutations); err != nil {
 		return nil, err
 	}
 	if err := insertGitImportBatchOutboxTx(ctx, tx, batchOutbox); err != nil {
 		return nil, err
 	}
 	if len(importRecords) > 0 {
-		if err := recordGitImportCommitsTx(ctx, tx, in.ImportID, importRecords); err != nil {
+		if err := recordGitImportCommitsTx(ctx, tx, dialect, in.ImportID, importRecords); err != nil {
 			return nil, err
 		}
 	}
@@ -382,20 +383,27 @@ func addImportPathHeadTarget(seen map[string]bool, p string, recursive bool) {
 	}
 }
 
-func recordGitImportCommitsTx(ctx context.Context, tx *sql.Tx, importID string, records []GitImportedCommitRecord) error {
+func recordGitImportCommitsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, importID string, records []GitImportedCommitRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	var b strings.Builder
-	b.WriteString(`
-		with upserted as (
-			insert into git_import_commits(
-				import_id, git_commit_id, native_commit_id, message, position, changed_path_count,
-				author_name, author_email, authored_at, full_message
-			)
-			values `)
-	args := make([]any, 0, len(records)*10+3)
-	for i, record := range records {
+	d = dialectOrDefault(d)
+	upsertSQL := upsertDoUpdateValuesSQL(
+		d,
+		"git_import_commits",
+		[]string{
+			"import_id", "git_commit_id", "native_commit_id", "message", "position", "changed_path_count",
+			"author_name", "author_email", "authored_at", "full_message",
+		},
+		[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$10"},
+		[]string{"import_id", "git_commit_id"},
+		[]string{
+			"native_commit_id", "message", "position", "changed_path_count",
+			"author_name", "author_email", "authored_at", "full_message",
+		},
+		nil,
+	)
+	for _, record := range records {
 		var authoredAt any
 		if record.AuthoredAt != "" {
 			parsed, err := time.Parse(time.RFC3339Nano, record.AuthoredAt)
@@ -404,40 +412,22 @@ func recordGitImportCommitsTx(ctx context.Context, tx *sql.Tx, importID string, 
 			}
 			authoredAt = parsed
 		}
-		if i > 0 {
-			b.WriteString(", ")
+		if _, err := tx.ExecContext(ctx, upsertSQL,
+			importID, record.GitCommitID, record.NativeCommitID, record.Message, record.Position, record.ChangedPathCount,
+			record.AuthorName, record.AuthorEmail, authoredAt, record.FullMessage,
+		); err != nil {
+			return err
 		}
-		base := len(args) + 1
-		b.WriteString(fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
-			base, base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9))
-		args = append(args, importID, record.GitCommitID, record.NativeCommitID, record.Message, record.Position, record.ChangedPathCount,
-			record.AuthorName, record.AuthorEmail, authoredAt, record.FullMessage)
 	}
 	last := records[len(records)-1]
-	lastGitIdx := len(args) + 1
-	lastNativeIdx := len(args) + 2
-	importIDIdx := len(args) + 3
-	args = append(args, last.GitCommitID, last.NativeCommitID, importID)
-	b.WriteString(fmt.Sprintf(`
-			on conflict (import_id, git_commit_id) do update
-			set native_commit_id = excluded.native_commit_id,
-			    message = excluded.message,
-			    position = excluded.position,
-			    changed_path_count = excluded.changed_path_count,
-			    author_name = excluded.author_name,
-			    author_email = excluded.author_email,
-			    authored_at = excluded.authored_at,
-			    full_message = excluded.full_message
-			returning (xmax = 0) as inserted
-		)
+	_, err := tx.ExecContext(ctx, `
 		update git_imports
-		set imported_count = git_imports.imported_count + coalesce((select count(*) from upserted where inserted), 0),
-		    last_git_commit_id = $%d,
-		    final_native_commit_id = $%d,
+		set imported_count = (select count(*) from git_import_commits where import_id = $3),
+		    last_git_commit_id = $1,
+		    final_native_commit_id = $2,
 		    updated_at = now()
-		where git_imports.id = $%d
-	`, lastGitIdx, lastNativeIdx, importIDIdx))
-	_, err := tx.ExecContext(ctx, b.String(), args...)
+		where id = $3
+	`, last.GitCommitID, last.NativeCommitID, importID)
 	return err
 }
 
@@ -520,12 +510,13 @@ func buildGitImportBatchOutboxPayload(targetRef, finalCommitID string, committed
 	return payload
 }
 
-func insertBatchCommitChangedPathsTx(ctx context.Context, tx *sql.Tx, targetRef string, rows []batchCommitChangedPathRow) error {
+func insertBatchCommitChangedPathsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, rows []batchCommitChangedPathRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	d = dialectOrDefault(d)
 	return sqldb.ChunkSlice(rows, 1000, func(chunk []batchCommitChangedPathRow) error {
-		q := defaultDialect.UpsertDoNothingSQL(
+		q := d.UpsertDoNothingSQL(
 			"commit_changed_paths",
 			[]string{"target_ref", "commit_id", "path", "committed_at"},
 			nil,

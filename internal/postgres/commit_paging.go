@@ -143,8 +143,8 @@ func normalizeHistoryEntityRefs(refs []HistoryEntityRef) []HistoryEntityRef {
 // entity, joined with OR: a slice of 5,500 files (a moved import) became a
 // 5,500-term OR with 11,000 parameters, which ran the database out of memory
 // (SQLSTATE 53200) and took the slice's history page down.
-func commitEntityRefWhere(refName string, refs []HistoryEntityRef) (string, []any) {
-	if defaultDialect.SupportsArrayParams() {
+func commitEntityRefWhere(d sqldb.Dialect, refName string, refs []HistoryEntityRef) (string, []any) {
+	if dialectOrDefault(d).SupportsArrayParams() {
 		accounts := make([]string, 0, len(refs))
 		entities := make([]string, 0, len(refs))
 		for _, ref := range refs {

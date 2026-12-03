@@ -60,7 +60,7 @@ func (s *SliceStore) listSortedKeyset(ctx context.Context, account, visibilityMo
 	}
 	query := `
 		with candidates as (
-			select ` + sliceSelectColumns + `,
+			select ` + sliceSelectColumnsFor(dialectForDB(s.db)) + `,
 			       slices.created_at as sort_created_at,
 			       coalesce(latest.last_submitted_at, slices.created_at) as active_at,
 			       case when slices.slug = 'home' then 1 else 0 end as sort_is_home,
@@ -130,6 +130,9 @@ func (s *SliceStore) listSortedKeyset(ctx context.Context, account, visibilityMo
 		out = out[:limit]
 		last := metas[limit-1]
 		next = storage.EncodeSliceCursor(last.isHome, last.sortTs, last.slug)
+	}
+	if err := s.hydrateSlices(ctx, out); err != nil {
+		return nil, "", err
 	}
 	return out, next, nil
 }

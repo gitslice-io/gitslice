@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -43,46 +44,50 @@ func (s *ChangesetStore) listApprovalsForChangesets(ctx context.Context, changes
 	if len(changesetIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		select changeset_id, patchset_id, subject_id, created_at,
-		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
-		from approvals
-		where changeset_id = any($1)
-		order by changeset_id asc, created_at asc, subject_id asc
-	`, changesetIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	err := sqldb.ChunkSlice(changesetIDs, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select changeset_id, patchset_id, subject_id, created_at,
+			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+			from approvals
+			where changeset_id in (`+inSQL+`)
+			order by changeset_id asc, created_at asc, subject_id asc
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
 
-	for rows.Next() {
-		var csID, patchsetID, subjectID string
-		var createdAt time.Time
-		var attr storage.ActorAttribution
-		if err := rows.Scan(
-			&csID,
-			&patchsetID,
-			&subjectID,
-			&createdAt,
-			&attr.ActingSubjectID,
-			&attr.ControllerSubjectID,
-			&attr.KeyID,
-			&attr.DaemonID,
-			&attr.ConversationID,
-		); err != nil {
-			return nil, err
+		for rows.Next() {
+			var csID, patchsetID, subjectID string
+			var createdAt time.Time
+			var attr storage.ActorAttribution
+			if err := rows.Scan(
+				&csID,
+				&patchsetID,
+				&subjectID,
+				&createdAt,
+				&attr.ActingSubjectID,
+				&attr.ControllerSubjectID,
+				&attr.KeyID,
+				&attr.DaemonID,
+				&attr.ConversationID,
+			); err != nil {
+				return err
+			}
+			if attr.ActingSubjectID == "" {
+				attr.ActingSubjectID = subjectID
+			}
+			out[csID] = append(out[csID], &corev1.ChangesetApproval{
+				PatchsetId:  patchsetID,
+				SubjectId:   subjectID,
+				CreatedAt:   formatTime(createdAt),
+				Attribution: attr.ToProto(),
+			})
 		}
-		if attr.ActingSubjectID == "" {
-			attr.ActingSubjectID = subjectID
-		}
-		out[csID] = append(out[csID], &corev1.ChangesetApproval{
-			PatchsetId:  patchsetID,
-			SubjectId:   subjectID,
-			CreatedAt:   formatTime(createdAt),
-			Attribution: attr.ToProto(),
-		})
-	}
-	return out, rows.Err()
+		return rows.Err()
+	})
+	return out, err
 }
 
 func scanChangesetApproval(row scanner) (*corev1.ChangesetApproval, error) {

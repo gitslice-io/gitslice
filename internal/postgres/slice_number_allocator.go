@@ -141,6 +141,31 @@ func (a *sliceNumberAllocator) drain(leaderCtx context.Context, db *sql.DB, slic
 }
 
 func reserveSliceChangesetNumbers(ctx context.Context, db *sql.DB, sliceID string, count int64) (int64, error) {
+	if isMySQLDB(db) {
+		return inTx(ctx, db, func(tx *sql.Tx) (int64, error) {
+			var base int64
+			err := tx.QueryRowContext(ctx, `
+				select next_changeset_number
+				from slices
+				where id = $1 and deleted_at is null
+				for update
+			`, sliceID).Scan(&base)
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, ErrNotFound
+			}
+			if err != nil {
+				return 0, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				update slices
+				set next_changeset_number = next_changeset_number + $2
+				where id = $1
+			`, sliceID, count); err != nil {
+				return 0, err
+			}
+			return base, nil
+		})
+	}
 	var base int64
 	err := db.QueryRowContext(ctx, `
 		update slices

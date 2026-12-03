@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -73,33 +74,37 @@ func (s *RepositoryStore) GetCommits(ctx context.Context, commitIDs []string) (m
 	if len(commitIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		select id, parent_ids, root_tree_id, coalesce(author_subject_id, ''),
-		       message, created_at, changed_paths
-		from commits
-		where id = any($1)
-	`, commitIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var commit corev1.Commit
-		var parentJSON, changedJSON []byte
-		var createdAt time.Time
-		if err := rows.Scan(&commit.Id, &parentJSON, &commit.RootTreeId, &commit.Author, &commit.Message, &createdAt, &changedJSON); err != nil {
-			return nil, err
+	err := sqldb.ChunkSlice(commitIDs, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select id, parent_ids, root_tree_id, coalesce(author_subject_id, ''),
+			       message, created_at, changed_paths
+			from commits
+			where id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
 		}
-		commit.CreatedAt = formatTime(createdAt)
-		if err := decodeJSON(parentJSON, &commit.ParentIds); err != nil {
-			return nil, err
+		defer rows.Close()
+		for rows.Next() {
+			var commit corev1.Commit
+			var parentJSON, changedJSON []byte
+			var createdAt time.Time
+			if err := rows.Scan(&commit.Id, &parentJSON, &commit.RootTreeId, &commit.Author, &commit.Message, &createdAt, &changedJSON); err != nil {
+				return err
+			}
+			commit.CreatedAt = formatTime(createdAt)
+			if err := decodeJSON(parentJSON, &commit.ParentIds); err != nil {
+				return err
+			}
+			if err := decodeJSON(changedJSON, &commit.ChangedPaths); err != nil {
+				return err
+			}
+			out[commit.Id] = &commit
 		}
-		if err := decodeJSON(changedJSON, &commit.ChangedPaths); err != nil {
-			return nil, err
-		}
-		out[commit.Id] = &commit
-	}
-	return out, rows.Err()
+		return rows.Err()
+	})
+	return out, err
 }
 
 func (s *RepositoryStore) GetFile(ctx context.Context, commitID, p string) (*FileEntry, error) {
@@ -217,22 +222,27 @@ func (s *RepositoryStore) FileChanges(ctx context.Context, refName string, commi
 	if len(commitIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		select commit_id, path, coalesce(old_path, ''), change_kind, coalesce(content_hash, '')
-		from commit_entity_changes
-		where target_ref = $1 and commit_id = any($2) and kind = 'file'
-	`, refName, commitIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var out []storage.FileChange
-	for rows.Next() {
-		var change storage.FileChange
-		if err := rows.Scan(&change.CommitID, &change.Path, &change.OldPath, &change.ChangeKind, &change.ContentHash); err != nil {
-			return nil, err
+	err := sqldb.ChunkSlice(commitIDs, 1000, func(chunk []string) error {
+		inSQL, inArgs := inClauseStrings(2, chunk)
+		args := append([]any{refName}, inArgs...)
+		rows, err := s.db.QueryContext(ctx, `
+			select commit_id, path, coalesce(old_path, ''), change_kind, coalesce(content_hash, '')
+			from commit_entity_changes
+			where target_ref = $1 and commit_id in (`+inSQL+`) and kind = 'file'
+		`, args...)
+		if err != nil {
+			return err
 		}
-		out = append(out, change)
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var change storage.FileChange
+			if err := rows.Scan(&change.CommitID, &change.Path, &change.OldPath, &change.ChangeKind, &change.ContentHash); err != nil {
+				return err
+			}
+			out = append(out, change)
+		}
+		return rows.Err()
+	})
+	return out, err
 }

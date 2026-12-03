@@ -17,7 +17,14 @@ var (
 	ErrUnauthorized    = storage.ErrUnauthorized
 )
 
-var defaultDialect = sqldb.NewPostgresDialect(classifyPgError)
+var defaultDialect = sqldb.NewPostgresDialect(classifyError)
+
+func classifyError(err error) sqldb.ErrorKind {
+	if kind := classifyPgError(err); kind != sqldb.ErrKindNone {
+		return kind
+	}
+	return classifyMySQLError(err)
+}
 
 func classifyPgError(err error) sqldb.ErrorKind {
 	var pgErr *pgconn.PgError
@@ -37,13 +44,13 @@ func classifyPgError(err error) sqldb.ErrorKind {
 }
 
 func isUniqueViolation(err error) bool {
-	return defaultDialect.ClassifyError(err) == sqldb.ErrKindUniqueViolation
+	return classifyError(err) == sqldb.ErrKindUniqueViolation
 }
 
 func isForeignKeyViolation(err error) bool {
-	return defaultDialect.ClassifyError(err) == sqldb.ErrKindForeignKeyViolation
+	return classifyError(err) == sqldb.ErrKindForeignKeyViolation
 }
 
 func isRetryableTxError(err error) bool {
-	return defaultDialect.ClassifyError(err) == sqldb.ErrKindRetryable
+	return classifyError(err) == sqldb.ErrKindRetryable
 }

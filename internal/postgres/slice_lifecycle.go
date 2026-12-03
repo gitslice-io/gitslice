@@ -22,7 +22,7 @@ func (s *SliceStore) Rename(ctx context.Context, sliceID, newName string) (*core
 			from slices
 			join accounts on accounts.id = slices.account_id
 			where slices.id = $1 and slices.deleted_at is null
-			for update of slices
+			for update
 		`, sliceID).Scan(&accountID, &account, &oldName)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -135,7 +135,7 @@ func (s *SliceStore) SetArchived(ctx context.Context, sliceID string, archived b
 // of them are still open (neither landed nor abandoned).
 func (s *SliceStore) ChangesetCounts(ctx context.Context, sliceID string) (total, open int, err error) {
 	err = s.db.QueryRowContext(ctx, `
-		select count(*), count(*) filter (where status not in ('submitted', 'abandoned'))
+		select count(*), coalesce(sum(case when status not in ('submitted', 'abandoned') then 1 else 0 end), 0)
 		from changesets
 		where authoring_slice_id = $1
 	`, sliceID).Scan(&total, &open)
@@ -186,22 +186,29 @@ func (s *SliceStore) ResolveRetired(ctx context.Context, ref *corev1.SliceRef) (
 	if err != nil {
 		return nil, err
 	}
+	cols := sliceSelectColumnsFor(dialectForDB(s.db))
 	row := s.db.QueryRowContext(ctx, `
-		select `+sliceSelectColumns+`
+		select `+cols+`
 		from slices
 		join accounts on accounts.id = slices.account_id
 		where accounts.slug = $1 and slices.slug = $2 and slices.deleted_at is not null
 	`, ref.Account, ref.Slice)
 	slice, err := scanSlice(row)
-	if !errors.Is(err, ErrNotFound) {
-		return slice, err
+	if errors.Is(err, ErrNotFound) {
+		row = s.db.QueryRowContext(ctx, `
+			select `+cols+`
+			from slice_aliases a
+			join accounts on accounts.id = a.account_id
+			join slices on slices.id = a.slice_id
+			where accounts.slug = $1 and a.slug = $2 and slices.deleted_at is not null
+		`, ref.Account, ref.Slice)
+		slice, err = scanSlice(row)
 	}
-	row = s.db.QueryRowContext(ctx, `
-		select `+sliceSelectColumns+`
-		from slice_aliases a
-		join accounts on accounts.id = a.account_id
-		join slices on slices.id = a.slice_id
-		where accounts.slug = $1 and a.slug = $2 and slices.deleted_at is not null
-	`, ref.Account, ref.Slice)
-	return scanSlice(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.hydrateSlices(ctx, []*corev1.Slice{slice}); err != nil {
+		return nil, err
+	}
+	return slice, nil
 }

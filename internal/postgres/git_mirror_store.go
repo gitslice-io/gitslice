@@ -20,7 +20,7 @@ const gitMirrorColumns = `m.slice_id, accounts.slug, slices.slug, m.url, m.branc
 	m.mode, m.webhook_secret, m.poll_interval_seconds,
 	m.mirror_changesets, m.changeset_ref_prefix, m.open_pull_requests, m.created_by,
 	m.created_at, m.updated_at, m.pending_seq, m.pushed_seq, m.next_attempt_at, m.lease_until, m.failures,
-	m.last_attempt_at, m.last_pushed_at, m.last_pushed_commit, m.last_pushed_native, m.last_error`
+	m.last_attempt_at, m.last_pushed_at, m.last_pushed_commit, m.last_pushed_native, coalesce(m.last_error, '')`
 
 const gitMirrorFrom = ` from slice_git_mirrors m
 	join slices on slices.id = m.slice_id and slices.deleted_at is null
@@ -57,24 +57,41 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 		m.Branch = "main"
 	}
 	mode := m.EffectiveMode()
-	if _, err := s.db.ExecContext(ctx, `
-		insert into slice_git_mirrors(
-			slice_id, url, branch, username, token_secret, mode, webhook_secret, poll_interval_seconds,
-			mirror_changesets, changeset_ref_prefix, open_pull_requests, created_by
-		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		on conflict (slice_id) do update set
-			last_pushed_at = case when slice_git_mirrors.url <> excluded.url or slice_git_mirrors.branch <> excluded.branch then null else slice_git_mirrors.last_pushed_at end,
-			last_pushed_commit = case when slice_git_mirrors.url <> excluded.url or slice_git_mirrors.branch <> excluded.branch then '' else slice_git_mirrors.last_pushed_commit end,
-			last_pushed_native = case when slice_git_mirrors.url <> excluded.url or slice_git_mirrors.branch <> excluded.branch then '' else slice_git_mirrors.last_pushed_native end,
-			url = excluded.url, branch = excluded.branch, username = excluded.username,
-			token_secret = excluded.token_secret, mode = excluded.mode, webhook_secret = excluded.webhook_secret,
-			poll_interval_seconds = excluded.poll_interval_seconds,
-			mirror_changesets = excluded.mirror_changesets,
-			changeset_ref_prefix = excluded.changeset_ref_prefix,
-			open_pull_requests = excluded.open_pull_requests, created_by = excluded.created_by, updated_at = now(),
-			pending_seq = slice_git_mirrors.pending_seq + 1, next_attempt_at = now(), lease_until = null, failures = 0, last_error = ''
-	`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, m.CreatedBy); err != nil {
+	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		var existingURL, existingBranch string
+		err := tx.QueryRowContext(ctx, `
+			select url, branch from slice_git_mirrors where slice_id = $1 for update
+		`, m.SliceID).Scan(&existingURL, &existingBranch)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err = tx.ExecContext(ctx, `
+				insert into slice_git_mirrors(
+					slice_id, url, branch, username, token_secret, mode, webhook_secret, poll_interval_seconds,
+					mirror_changesets, changeset_ref_prefix, open_pull_requests, created_by
+				)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, m.CreatedBy)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		targetChanged := existingURL != m.URL || existingBranch != m.Branch
+		_, err = tx.ExecContext(ctx, `
+			update slice_git_mirrors set
+				last_pushed_at = case when $13 then null else last_pushed_at end,
+				last_pushed_commit = case when $13 then '' else last_pushed_commit end,
+				last_pushed_native = case when $13 then '' else last_pushed_native end,
+				url = $2, branch = $3, username = $4,
+				token_secret = $5, mode = $6, webhook_secret = $7,
+				poll_interval_seconds = $8,
+				mirror_changesets = $9,
+				changeset_ref_prefix = $10,
+				open_pull_requests = $11, created_by = $12, updated_at = now(),
+				pending_seq = pending_seq + 1, next_attempt_at = now(), lease_until = null, failures = 0, last_error = ''
+			where slice_id = $1
+		`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, m.CreatedBy, targetChanged)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return s.GetGitMirror(ctx, m.SliceID)
@@ -106,12 +123,14 @@ func (s *GitMirrorStore) MarkGitMirrorsPending(ctx context.Context, sliceIDs []s
 	if len(sliceIDs) == 0 {
 		return nil
 	}
+	inSQL, inArgs := inClauseStrings(2, sliceIDs)
+	args := append([]any{now}, inArgs...)
 	_, err := s.db.ExecContext(ctx, `
 		update slice_git_mirrors set pending_seq = pending_seq + 1,
-			next_attempt_at = case when $2 then now() else next_attempt_at end,
-			failures = case when $2 then 0 else failures end
-		where slice_id = any($1)
-	`, sliceIDs, now)
+			next_attempt_at = case when $1 then now() else next_attempt_at end,
+			failures = case when $1 then 0 else failures end
+		where slice_id in (`+inSQL+`)
+	`, args...)
 	return err
 }
 
@@ -121,36 +140,33 @@ func (s *GitMirrorStore) ClaimDueGitMirrors(ctx context.Context, limit int, leas
 	}
 	now := time.Now().UTC()
 	leaseUntil := now.Add(lease)
-	rows, err := s.db.QueryContext(ctx, `
-		with due as (
+	ids, err := inTx(ctx, s.db, func(tx *sql.Tx) ([]string, error) {
+		ids, err := querySlice(ctx, tx, scanString, `
 			select m.slice_id
 			from slice_git_mirrors m
-			join slices s on s.id = m.slice_id
-			where m.pending_seq > m.pushed_seq and m.next_attempt_at <= $3
-				and (m.lease_until is null or m.lease_until < $3)
-				and s.deleted_at is null and s.archived_at is null
+			where m.pending_seq > m.pushed_seq and m.next_attempt_at <= $2
+				and (m.lease_until is null or m.lease_until < $2)
+				and exists (
+					select 1 from slices s
+					where s.id = m.slice_id and s.deleted_at is null and s.archived_at is null
+				)
 			order by m.next_attempt_at
 			limit $1
-			for update of m skip locked
-		)
-		update slice_git_mirrors m set lease_until = $2
-		from due where m.slice_id = due.slice_id
-		returning m.slice_id
-	`, limit, leaseUntil, now)
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			for update skip locked
+		`, limit, now)
+		if err != nil || len(ids) == 0 {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		inSQL, inArgs := inClauseStrings(2, ids)
+		updArgs := append([]any{leaseUntil}, inArgs...)
+		if _, err := tx.ExecContext(ctx, `
+			update slice_git_mirrors set lease_until = $1 where slice_id in (`+inSQL+`)
+		`, updArgs...); err != nil {
+			return nil, err
+		}
+		return ids, nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	var out []storage.GitMirror
@@ -227,22 +243,42 @@ func (s *GitMirrorStore) EnqueueChangesetMirror(ctx context.Context, sliceID, ch
 	if action != storage.GitMirrorChangesetActionPush && action != storage.GitMirrorChangesetActionDelete {
 		return fmt.Errorf("%w: action must be %q or %q", ErrInvalid, storage.GitMirrorChangesetActionPush, storage.GitMirrorChangesetActionDelete)
 	}
-	_, err := s.db.ExecContext(ctx, `
-		insert into git_mirror_changeset_refs(
-			slice_id, changeset_id, patchset_id, action, pending_seq, pushed_seq, next_attempt_at, updated_at
-		)
-		select m.slice_id, $2, $3, $4, 1, 0, now(), now()
-		from slice_git_mirrors m
-		where m.slice_id = $1
-		on conflict (slice_id, changeset_id) do update set
-			patchset_id = case when excluded.patchset_id <> '' then excluded.patchset_id else git_mirror_changeset_refs.patchset_id end,
-			action = excluded.action,
-			pending_seq = git_mirror_changeset_refs.pending_seq + 1,
-			next_attempt_at = now(),
-			failures = 0,
-			updated_at = now()
-	`, sliceID, changesetID, patchsetID, action)
-	return err
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		var mirrorExists bool
+		if err := tx.QueryRowContext(ctx, `select exists(select 1 from slice_git_mirrors where slice_id = $1)`, sliceID).Scan(&mirrorExists); err != nil {
+			return err
+		}
+		if !mirrorExists {
+			return nil
+		}
+		var existingPatchset string
+		err := tx.QueryRowContext(ctx, `
+			select patchset_id from git_mirror_changeset_refs where slice_id = $1 and changeset_id = $2 for update
+		`, sliceID, changesetID).Scan(&existingPatchset)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err = tx.ExecContext(ctx, `
+				insert into git_mirror_changeset_refs(
+					slice_id, changeset_id, patchset_id, action, pending_seq, pushed_seq, next_attempt_at, updated_at
+				)
+				values ($1, $2, $3, $4, 1, 0, now(), now())
+			`, sliceID, changesetID, patchsetID, action)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			update git_mirror_changeset_refs set
+				patchset_id = case when $3 <> '' then $3 else patchset_id end,
+				action = $4,
+				pending_seq = pending_seq + 1,
+				next_attempt_at = now(),
+				failures = 0,
+				updated_at = now()
+			where slice_id = $1 and changeset_id = $2
+		`, sliceID, changesetID, patchsetID, action)
+		return err
+	})
 }
 
 func (s *GitMirrorStore) ClaimDueChangesetMirrors(ctx context.Context, limit int, lease time.Duration) ([]storage.GitMirrorChangesetTask, error) {
@@ -251,42 +287,59 @@ func (s *GitMirrorStore) ClaimDueChangesetMirrors(ctx context.Context, limit int
 	}
 	now := time.Now().UTC()
 	leaseUntil := now.Add(lease)
-	rows, err := s.db.QueryContext(ctx, `
-		with due as (
-			select t.slice_id, t.changeset_id, a.slug as account_slug, s.slug as slice_slug
+	return inTx(ctx, s.db, func(tx *sql.Tx) ([]storage.GitMirrorChangesetTask, error) {
+		type key struct {
+			sliceID     string
+			changesetID string
+		}
+		keys, err := querySlice(ctx, tx, func(rows *sql.Rows) (key, error) {
+			var k key
+			err := rows.Scan(&k.sliceID, &k.changesetID)
+			return k, err
+		}, `
+			select t.slice_id, t.changeset_id
 			from git_mirror_changeset_refs t
-			join slice_git_mirrors m on m.slice_id = t.slice_id
-			join slices s on s.id = m.slice_id
-			join accounts a on a.id = s.account_id
-			where t.pending_seq > t.pushed_seq and t.next_attempt_at <= $3
-				and (t.lease_until is null or t.lease_until < $3)
-				and s.deleted_at is null and s.archived_at is null
+			where t.pending_seq > t.pushed_seq and t.next_attempt_at <= $2
+				and (t.lease_until is null or t.lease_until < $2)
+				and exists (
+					select 1
+					from slice_git_mirrors m
+					join slices s on s.id = m.slice_id
+					where m.slice_id = t.slice_id and s.deleted_at is null and s.archived_at is null
+				)
 			order by t.next_attempt_at, t.slice_id, t.changeset_id
 			limit $1
-			for update of t skip locked
-		)
-		update git_mirror_changeset_refs t
-		set lease_until = $2, updated_at = $3
-		from due
-		where t.slice_id = due.slice_id and t.changeset_id = due.changeset_id
-		returning t.slice_id, due.account_slug, due.slice_slug, t.changeset_id, t.patchset_id, t.action, t.ref,
-			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
-			t.last_git_sha, t.last_patchset_id, t.last_error,
-			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
-	`, limit, leaseUntil, now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []storage.GitMirrorChangesetTask
-	for rows.Next() {
-		t, err := scanGitMirrorChangesetTask(rows)
-		if err != nil {
+			for update skip locked
+		`, limit, now)
+		if err != nil || len(keys) == 0 {
 			return nil, err
 		}
-		out = append(out, *t)
-	}
-	return out, rows.Err()
+		out := make([]storage.GitMirrorChangesetTask, 0, len(keys))
+		for _, k := range keys {
+			if _, err := tx.ExecContext(ctx, `
+				update git_mirror_changeset_refs
+				set lease_until = $3, updated_at = $4
+				where slice_id = $1 and changeset_id = $2
+			`, k.sliceID, k.changesetID, leaseUntil, now); err != nil {
+				return nil, err
+			}
+			t, err := scanGitMirrorChangesetTask(tx.QueryRowContext(ctx, `
+				select t.slice_id, a.slug, s.slug, t.changeset_id, t.patchset_id, t.action, t.ref,
+					t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
+					t.last_git_sha, t.last_patchset_id, coalesce(t.last_error, ''),
+					t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
+				from git_mirror_changeset_refs t
+				join slices s on s.id = t.slice_id
+				join accounts a on a.id = s.account_id
+				where t.slice_id = $1 and t.changeset_id = $2
+			`, k.sliceID, k.changesetID))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, *t)
+		}
+		return out, nil
+	})
 }
 
 func (s *GitMirrorStore) FinishChangesetMirror(ctx context.Context, sliceID, changesetID string, seq int64, ok bool, gitSHA, patchsetID, ref, errMsg string, nextAttemptAt time.Time) error {
@@ -338,7 +391,7 @@ func (s *GitMirrorStore) ListChangesetMirrors(ctx context.Context, sliceID strin
 	rows, err := s.db.QueryContext(ctx, `
 		select t.slice_id, a.slug, s.slug, t.changeset_id, t.patchset_id, t.action, t.ref,
 			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
-			t.last_git_sha, t.last_patchset_id, t.last_error,
+			t.last_git_sha, t.last_patchset_id, coalesce(t.last_error, ''),
 			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
 		from git_mirror_changeset_refs t
 		join slices s on s.id = t.slice_id and s.deleted_at is null
@@ -387,7 +440,7 @@ func (s *GitMirrorStore) GetChangesetMirrorByChangeset(ctx context.Context, chan
 	t, err := scanGitMirrorChangesetTask(s.db.QueryRowContext(ctx, `
 		select t.slice_id, a.slug, s.slug, t.changeset_id, t.patchset_id, t.action, t.ref,
 			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
-			t.last_git_sha, t.last_patchset_id, t.last_error,
+			t.last_git_sha, t.last_patchset_id, coalesce(t.last_error, ''),
 			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
 		from git_mirror_changeset_refs t
 		join slices s on s.id = t.slice_id and s.deleted_at is null
@@ -407,18 +460,19 @@ func (s *GitMirrorStore) GetChangesetMirrorsByChangesets(ctx context.Context, ch
 	if len(changesetIDs) == 0 {
 		return out, nil
 	}
+	inSQL, inArgs := inClauseStrings(1, changesetIDs)
 	rows, err := s.db.QueryContext(ctx, `
-		select distinct on (t.changeset_id)
+		select
 			t.slice_id, a.slug, s.slug, t.changeset_id, t.patchset_id, t.action, t.ref,
 			t.pending_seq, t.pushed_seq, t.next_attempt_at, t.lease_until, t.failures,
-			t.last_git_sha, t.last_patchset_id, t.last_error,
+			t.last_git_sha, t.last_patchset_id, coalesce(t.last_error, ''),
 			t.pr_number, t.pr_url, t.pr_state, t.pr_merge_commit_sha, t.updated_at
 		from git_mirror_changeset_refs t
 		join slices s on s.id = t.slice_id and s.deleted_at is null
 		join accounts a on a.id = s.account_id
-		where t.changeset_id = any($1)
+		where t.changeset_id in (`+inSQL+`)
 		order by t.changeset_id, t.updated_at desc
-	`, changesetIDs)
+	`, inArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +482,9 @@ func (s *GitMirrorStore) GetChangesetMirrorsByChangesets(ctx context.Context, ch
 		if err != nil {
 			return nil, err
 		}
-		out[t.ChangesetID] = *t
+		if _, exists := out[t.ChangesetID]; !exists {
+			out[t.ChangesetID] = *t
+		}
 	}
 	return out, rows.Err()
 }

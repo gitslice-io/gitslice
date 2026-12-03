@@ -16,15 +16,18 @@ func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, s
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.db.ExecContext(ctx, `
-		insert into git_imports(
-			id, subject_id, source, mount_path, authoring_account, authoring_slice,
-			authoring_slice_id, target_ref, mode, status, total_commits, updated_at
-		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', $10, now())
-		on conflict (source, mount_path, authoring_slice_id, target_ref, mode) do update
-		set status = 'running', total_commits = $10, updated_at = now()
-	`, id, subjectID, source, mountPath, sliceRef.Account, sliceRef.Slice, sliceID, targetRef, mode, totalCommits)
+	_, err = s.db.ExecContext(ctx, upsertDoUpdateValuesSQL(
+		dialectForDB(s.db),
+		"git_imports",
+		[]string{
+			"id", "subject_id", "source", "mount_path", "authoring_account", "authoring_slice",
+			"authoring_slice_id", "target_ref", "mode", "status", "total_commits", "updated_at",
+		},
+		[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "'running'", "$10", "now()"},
+		[]string{"source", "mount_path", "authoring_slice_id", "target_ref", "mode"},
+		[]string{"total_commits"},
+		map[string]string{"status": "'running'", "updated_at": "now()"},
+	), id, subjectID, source, mountPath, sliceRef.Account, sliceRef.Slice, sliceID, targetRef, mode, totalCommits)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +85,7 @@ func (s *RepositoryStore) GetGitImportByID(ctx context.Context, importID string)
 }
 
 const gitImportCommitColumns = `import_id, git_commit_id, native_commit_id, message, position, changed_path_count,
-		author_name, author_email, authored_at, full_message`
+		author_name, author_email, authored_at, coalesce(full_message, '')`
 
 func scanGitImportCommit(rows *sql.Rows) (GitImportedCommitRecord, error) {
 	var row GitImportedCommitRecord
@@ -123,12 +126,14 @@ func (s *RepositoryStore) ListGitImportCommitsByGitIDs(ctx context.Context, impo
 	if importID == "" || len(gitCommitIDs) == 0 {
 		return nil, nil
 	}
+	inSQL, inArgs := inClauseStrings(2, gitCommitIDs)
+	args := append([]any{importID}, inArgs...)
 	rows, err := s.db.QueryContext(ctx, `
 		select `+gitImportCommitColumns+`
 		from git_import_commits
-		where import_id = $1 and git_commit_id = any($2)
+		where import_id = $1 and git_commit_id in (`+inSQL+`)
 		order by position
-	`, importID, gitCommitIDs)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -149,12 +154,13 @@ func (s *RepositoryStore) GitImportsForCommits(ctx context.Context, nativeCommit
 	if len(nativeCommitIDs) == 0 {
 		return out, nil
 	}
+	inSQL, inArgs := inClauseStrings(1, nativeCommitIDs)
 	rows, err := s.db.QueryContext(ctx, `
 		select `+gitImportCommitColumns+`
 		from git_import_commits
-		where native_commit_id = any($1)
+		where native_commit_id in (`+inSQL+`)
 		order by created_at
-	`, nativeCommitIDs)
+	`, inArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +180,8 @@ func (s *RepositoryStore) ChangesetsForCommits(ctx context.Context, commitIDs []
 	if len(commitIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `select commit_id, id from changesets where commit_id = any($1) and commit_id is not null`, commitIDs)
+	inSQL, inArgs := inClauseStrings(1, commitIDs)
+	rows, err := s.db.QueryContext(ctx, `select commit_id, id from changesets where commit_id in (`+inSQL+`) and commit_id is not null`, inArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -198,32 +205,35 @@ func (s *RepositoryStore) RecordGitImportCommit(ctx context.Context, record GitI
 		}
 		authoredAt = parsed
 	}
-	_, err := s.db.ExecContext(ctx, `
-		with upserted as (
-			insert into git_import_commits(import_id, git_commit_id, native_commit_id, message, position, changed_path_count,
-				author_name, author_email, authored_at, full_message)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			on conflict (import_id, git_commit_id) do update
-			set native_commit_id = excluded.native_commit_id,
-			    message = excluded.message,
-			    position = excluded.position,
-			    changed_path_count = excluded.changed_path_count,
-			    author_name = excluded.author_name,
-			    author_email = excluded.author_email,
-			    authored_at = excluded.authored_at,
-			    full_message = excluded.full_message
-			returning (xmax = 0) as inserted
-		)
-		update git_imports
-		set imported_count = git_imports.imported_count + case when upserted.inserted then 1 else 0 end,
-			last_git_commit_id = $2,
-			final_native_commit_id = $3,
-			updated_at = now()
-		from upserted
-		where git_imports.id = $1
-	`, record.ImportID, record.GitCommitID, record.NativeCommitID, record.Message, record.Position, record.ChangedPathCount,
-		record.AuthorName, record.AuthorEmail, authoredAt, record.FullMessage)
-	return err
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
+			dialectForDB(s.db),
+			"git_import_commits",
+			[]string{
+				"import_id", "git_commit_id", "native_commit_id", "message", "position", "changed_path_count",
+				"author_name", "author_email", "authored_at", "full_message",
+			},
+			[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$10"},
+			[]string{"import_id", "git_commit_id"},
+			[]string{
+				"native_commit_id", "message", "position", "changed_path_count",
+				"author_name", "author_email", "authored_at", "full_message",
+			},
+			nil,
+		), record.ImportID, record.GitCommitID, record.NativeCommitID, record.Message, record.Position, record.ChangedPathCount,
+			record.AuthorName, record.AuthorEmail, authoredAt, record.FullMessage); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			update git_imports
+			set imported_count = (select count(*) from git_import_commits where import_id = $1),
+			    last_git_commit_id = $2,
+			    final_native_commit_id = $3,
+			    updated_at = now()
+			where id = $1
+		`, record.ImportID, record.GitCommitID, record.NativeCommitID)
+		return err
+	})
 }
 
 func (s *RepositoryStore) CompleteGitImport(ctx context.Context, importID, finalNativeCommitID string) error {

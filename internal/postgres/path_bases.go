@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -32,11 +33,12 @@ func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sq
 	sharedPaths = uniqueSortedStrings(sharedPaths)
 	exclusivePaths = uniqueSortedStrings(exclusivePaths)
 
-	// Lock shared ancestor checks with FOR SHARE first (parent-before-child)
+	// Lock shared ancestor checks with FOR SHARE / FOR KEY SHARE first (parent-before-child)
 	// so concurrent submits to disjoint files under the same parent directory
 	// do not serialize on the parent row, while still blocking any concurrent
 	// delete/replace (which locks the parent FOR UPDATE).
-	heads, err := getPathHeadsSharedTx(ctx, tx, sharedPaths)
+	d := dialectForDB(s.db)
+	heads, err := getPathHeadsSharedTx(ctx, tx, d, sharedPaths)
 	if err != nil {
 		return err
 	}
@@ -70,10 +72,10 @@ func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sq
 		if err != nil {
 			return err
 		}
-		if err := insertInitialPathHeadsTx(ctx, tx, initialHeads); err != nil {
+		if err := insertInitialPathHeadsTx(ctx, tx, d, initialHeads); err != nil {
 			return err
 		}
-		initShared, err := getPathHeadsSharedTx(ctx, tx, missingShared)
+		initShared, err := getPathHeadsSharedTx(ctx, tx, d, missingShared)
 		if err != nil {
 			return err
 		}
@@ -125,6 +127,11 @@ func (s *ChangesetStore) initialAcceptedPathHeadsFromCurrentEntitiesTx(ctx conte
 		blobID      string
 		size        int64
 	}
+	if len(paths) == 0 {
+		return nil, true, nil
+	}
+	inSQL, inArgs := inClauseStrings(2, paths)
+	args := append([]any{targetRef}, inArgs...)
 	rows, err := tx.QueryContext(ctx, `
 		select h.commit_id,
 		       cpe.path,
@@ -134,10 +141,10 @@ func (s *ChangesetStore) initialAcceptedPathHeadsFromCurrentEntitiesTx(ctx conte
 		       coalesce(b.id, ''),
 		       coalesce(b.size, 0)
 		from ref_materialized_heads h
-		left join current_path_entities cpe on cpe.target_ref = h.target_ref and cpe.path = any($2)
+		left join current_path_entities cpe on cpe.target_ref = h.target_ref and cpe.path in (`+inSQL+`)
 		left join blobs b on b.content_hash = cpe.content_hash
 		where h.target_ref = $1
-	`, targetRef, paths)
+	`, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -238,8 +245,8 @@ func getPathHeadsTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string
 // SHARE), whereas PublishPending's directory entry_fingerprint refresh only
 // updates non-key columns (FOR NO KEY UPDATE), which is compatible with FOR
 // KEY SHARE and therefore never starves behind concurrent SubmitChangeset waves.
-func getPathHeadsSharedTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string]PathHead, error) {
-	return getPathHeadsLockedTx(ctx, tx, paths, "for key share")
+func getPathHeadsSharedTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, paths []string) (map[string]PathHead, error) {
+	return getPathHeadsLockedTx(ctx, tx, paths, dialectOrDefault(d).RowLock(sqldb.RowLockKeyShare))
 }
 
 func getPathHeadsLockedTx(ctx context.Context, tx *sql.Tx, paths []string, lockClause string) (map[string]PathHead, error) {
@@ -247,25 +254,26 @@ func getPathHeadsLockedTx(ctx context.Context, tx *sql.Tx, paths []string, lockC
 	if len(paths) == 0 {
 		return heads, nil
 	}
-	rows, err := tx.QueryContext(ctx, `
-		select path, exists, entry_fingerprint, blob_id, content_hash, mode, size
-		from path_heads
-		where path = any($1)
-		order by path
-		`+lockClause, paths)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		head, err := scanPathHead(rows)
+	err := sqldb.ChunkSlice(paths, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := tx.QueryContext(ctx, `
+			select path, "exists", entry_fingerprint, blob_id, content_hash, mode, size
+			from path_heads
+			where path in (`+inSQL+`)
+			order by path
+			`+lockClause, args...)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		heads[head.Path] = head
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return heads, nil
+		defer rows.Close()
+		for rows.Next() {
+			head, err := scanPathHead(rows)
+			if err != nil {
+				return err
+			}
+			heads[head.Path] = head
+		}
+		return rows.Err()
+	})
+	return heads, err
 }

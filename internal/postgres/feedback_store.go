@@ -18,7 +18,7 @@ type FeedbackStore struct {
 	db *sql.DB
 }
 
-const feedbackColumns = `id, subject_id, account, body, category, context, status, resolution, resolved_by, resolved_at, created_at`
+const feedbackColumns = `id, subject_id, account, body, category, context, status, coalesce(resolution, ''), resolved_by, resolved_at, created_at`
 
 func scanFeedback(row scanner) (*storage.Feedback, error) {
 	var f storage.Feedback
@@ -27,8 +27,12 @@ func scanFeedback(row scanner) (*storage.Feedback, error) {
 	if err := row.Scan(&f.ID, &f.SubjectID, &f.Account, &f.Body, &f.Category, &contextJSON, &f.Status, &f.Resolution, &f.ResolvedBy, &resolvedAt, &f.CreatedAt); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(contextJSON, &f.Context); err != nil {
-		return nil, err
+	if len(contextJSON) > 0 {
+		if err := json.Unmarshal(contextJSON, &f.Context); err != nil {
+			return nil, err
+		}
+	} else {
+		f.Context = map[string]string{}
 	}
 	if resolvedAt.Valid {
 		f.ResolvedAt = resolvedAt.Time
@@ -54,12 +58,13 @@ func (s *FeedbackStore) CreateFeedback(ctx context.Context, feedback storage.Fee
 	if err != nil {
 		return nil, err
 	}
-	row := s.db.QueryRowContext(ctx, `
+	if _, err := s.db.ExecContext(ctx, `
 		insert into feedback(id, subject_id, account, body, category, context, status)
 		values ($1, $2, $3, $4, $5, $6, $7)
-		returning `+feedbackColumns,
-		feedback.ID, feedback.SubjectID, feedback.Account, feedback.Body, feedback.Category, contextJSON, feedback.Status)
-	return scanFeedback(row)
+	`, feedback.ID, feedback.SubjectID, feedback.Account, feedback.Body, feedback.Category, contextJSON, feedback.Status); err != nil {
+		return nil, err
+	}
+	return s.GetFeedback(ctx, feedback.ID)
 }
 
 func (s *FeedbackStore) GetFeedback(ctx context.Context, id string) (*storage.Feedback, error) {
@@ -118,17 +123,25 @@ func (s *FeedbackStore) CountFeedbackSince(ctx context.Context, subjectID string
 }
 
 func (s *FeedbackStore) SetFeedbackStatus(ctx context.Context, id, status, resolution, resolvedBy string) (*storage.Feedback, error) {
-	f, err := scanFeedback(s.db.QueryRowContext(ctx, `
-		update feedback set
-			status = $2,
-			resolution = case when $3 = '' then resolution else $3 end,
-			resolved_by = case when $3 = '' then resolved_by else $4 end,
-			resolved_at = case when $3 = '' then resolved_at else now() end
-		where id = $1
-		returning `+feedbackColumns,
-		strings.TrimSpace(id), status, resolution, resolvedBy))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	return f, err
+	fbID := strings.TrimSpace(id)
+	return inTx(ctx, s.db, func(tx *sql.Tx) (*storage.Feedback, error) {
+		var existing string
+		if err := tx.QueryRowContext(ctx, `select id from feedback where id = $1 for update`, fbID).Scan(&existing); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			update feedback set
+				status = $2,
+				resolution = case when $3 = '' then resolution else $3 end,
+				resolved_by = case when $3 = '' then resolved_by else $4 end,
+				resolved_at = case when $3 = '' then resolved_at else now() end
+			where id = $1
+		`, fbID, status, resolution, resolvedBy); err != nil {
+			return nil, err
+		}
+		return scanFeedback(tx.QueryRowContext(ctx, `select `+feedbackColumns+` from feedback where id = $1`, fbID))
+	})
 }

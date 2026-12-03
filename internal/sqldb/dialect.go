@@ -28,6 +28,9 @@ const (
 	// transactions ("for update skip locked"). Callers should check
 	// Dialect.SupportsSkipLocked() before emitting this clause.
 	RowLockSkipLocked
+	// RowLockKeyShare acquires a shared row lock compatible with non-key updates
+	// ("for key share" on PostgreSQL, "for share" on MySQL/TiDB).
+	RowLockKeyShare
 )
 
 // Dialect encapsulates the SQL syntax, locking, upsert, placeholder, and error

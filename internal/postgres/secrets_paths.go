@@ -41,7 +41,7 @@ func (s *SliceStore) SetSliceSecret(ctx context.Context, sliceID, name, value, a
 	err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		accountID, err := lockSecretAccountTx(ctx, tx, `
 			select accounts.id from accounts join slices on slices.account_id = accounts.id
-			where slices.id = $1 and slices.deleted_at is null for update of accounts
+			where slices.id = $1 and slices.deleted_at is null for update
 		`, strings.TrimSpace(sliceID))
 		if err != nil {
 			return err
@@ -110,7 +110,7 @@ func (s *SliceStore) DeleteSliceSecret(ctx context.Context, sliceID, name, actor
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		if _, err := lockSecretAccountTx(ctx, tx, `
 			select accounts.id from accounts join slices on slices.account_id = accounts.id
-			where slices.id = $1 and slices.deleted_at is null for update of accounts
+			where slices.id = $1 and slices.deleted_at is null for update
 		`, strings.TrimSpace(sliceID)); err != nil {
 			return err
 		}
@@ -127,10 +127,15 @@ func (s *SliceStore) DeleteSliceSecret(ctx context.Context, sliceID, name, actor
 			for _, prefix := range prefixes {
 				ancestors = append(ancestors, storage.SecretFolderAncestors(prefix)...)
 			}
+			if len(ancestors) == 0 {
+				return nil
+			}
+			inSQL, inArgs := inClauseStrings(2, uniqueSortedStrings(ancestors))
+			args := append([]any{name}, inArgs...)
 			var otherID, otherPath string
 			err := tx.QueryRowContext(ctx, `
-				select secret_id, path from secret_paths where name = $1 and path = any($2) order by length(path) desc limit 1
-			`, name, ancestors).Scan(&otherID, &otherPath)
+				select secret_id, path from secret_paths where name = $1 and path in (`+inSQL+`) order by char_length(path) desc limit 1
+			`, args...).Scan(&otherID, &otherPath)
 			if err == nil {
 				return fmt.Errorf("%w: %s comes from secret %s on %s, a folder above this slice; delete it or change its folders with gs secret", ErrConflict, name, otherID, otherPath)
 			}
@@ -150,7 +155,9 @@ func (s *SliceStore) DeleteSliceSecret(ctx context.Context, sliceID, name, actor
 			if err := tx.QueryRowContext(ctx, `select value from secrets where id = $1`, secret.ID).Scan(&currentValue); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `delete from secret_paths where secret_id = $1 and path = any($2)`, secret.ID, prefixes); err != nil {
+			inSQL, inArgs := inClauseStrings(2, prefixes)
+			args := append([]any{secret.ID}, inArgs...)
+			if _, err := tx.ExecContext(ctx, `delete from secret_paths where secret_id = $1 and path in (`+inSQL+`)`, args...); err != nil {
 				return err
 			}
 			remainingPaths, err := secretPathsForIDTx(ctx, tx, secret.ID)
@@ -209,13 +216,18 @@ func (s *SliceStore) secretSliceTx(ctx context.Context, q dbtx, sliceID string) 
 // namedSecretsOnPathsTx returns the secrets named name with one of the
 // paths, each with all its paths.
 func namedSecretsOnPathsTx(ctx context.Context, q dbtx, name string, onPaths []string) ([]storage.Secret, error) {
+	if len(onPaths) == 0 {
+		return nil, nil
+	}
+	inSQL, inArgs := inClauseStrings(2, onPaths)
+	args := append([]any{name}, inArgs...)
 	rows, err := q.QueryContext(ctx, `
 		select secret_paths.secret_id, secret_paths.path
 		from secret_paths
 		where secret_paths.name = $1
-		  and secret_paths.secret_id in (select secret_id from secret_paths where name = $1 and path = any($2))
+		  and secret_paths.secret_id in (select secret_id from secret_paths where name = $1 and path in (`+inSQL+`))
 		order by secret_paths.secret_id, secret_paths.path
-	`, name, onPaths)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -308,13 +320,20 @@ func requireSecretRoomTx(ctx context.Context, tx *sql.Tx, accountID string) erro
 // secretPathConflictTx refuses paths that already have another secret named
 // name.
 func secretPathConflictTx(ctx context.Context, tx *sql.Tx, secretID, name string, secretPaths []string) error {
+	if len(secretPaths) == 0 {
+		return nil
+	}
+	inSQL, inArgs := inClauseStrings(1, secretPaths)
+	nameArg := len(secretPaths) + 1
+	idArg := len(secretPaths) + 2
+	args := append(inArgs, name, secretID)
 	var other, path string
-	err := tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, fmt.Sprintf(`
 		select secret_id, path from secret_paths
-		where path = any($1) and name = $2 and secret_id <> $3
+		where path in (%s) and name = $%d and secret_id <> $%d
 		order by path
 		limit 1
-	`, secretPaths, name, secretID).Scan(&other, &path)
+	`, inSQL, nameArg, idArg), args...).Scan(&other, &path)
 	if err == nil {
 		return fmt.Errorf("%w: %s already has secret %s named %s", ErrConflict, path, other, name)
 	}

@@ -9,6 +9,7 @@ import (
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/secretbox"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 )
 
@@ -76,7 +77,7 @@ func (s *SliceStore) UpdateSecret(ctx context.Context, secretID string, value *s
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		if _, err := lockSecretAccountTx(ctx, tx, `
 			select accounts.id from accounts join secrets on secrets.account_id = accounts.id
-			where secrets.id = $1 for update of accounts
+			where secrets.id = $1 for update
 		`, secretID); err != nil {
 			return err
 		}
@@ -206,14 +207,18 @@ func secretPathsQuery(ctx context.Context, q dbtx, secretIDs []string) (map[stri
 		return nil, nil
 	}
 	out := map[string][]string{}
-	_, err := querySlice(ctx, q, func(rows *sql.Rows) (struct{}, error) {
-		var secretID, path string
-		if err := rows.Scan(&secretID, &path); err != nil {
-			return struct{}{}, err
-		}
-		out[secretID] = append(out[secretID], path)
-		return struct{}{}, nil
-	}, `select secret_id, path from secret_paths where secret_id = any($1) order by path`, secretIDs)
+	err := sqldb.ChunkSlice(secretIDs, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		_, err := querySlice(ctx, q, func(rows *sql.Rows) (struct{}, error) {
+			var secretID, path string
+			if err := rows.Scan(&secretID, &path); err != nil {
+				return struct{}{}, err
+			}
+			out[secretID] = append(out[secretID], path)
+			return struct{}{}, nil
+		}, `select secret_id, path from secret_paths where secret_id in (`+inSQL+`) order by path`, args...)
+		return err
+	})
 	return out, err
 }
 
@@ -222,7 +227,11 @@ func (s *SliceStore) SecretValuesAt(ctx context.Context, folder string) (map[str
 	if err != nil {
 		return nil, fmt.Errorf("%w: folder %q: %v", ErrInvalid, folder, err)
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	ancestors := storage.SecretFolderAncestors(cleaned)
+	if len(ancestors) == 0 {
+		return map[string]string{}, nil
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: !isMySQLDB(s.db)})
 	if err != nil {
 		return nil, err
 	}
@@ -231,6 +240,7 @@ func (s *SliceStore) SecretValuesAt(ctx context.Context, folder string) (map[str
 		id, account, name, value string
 	}
 	var ids []string
+	inSQL, inArgs := inClauseStrings(1, ancestors)
 	matched, err := querySlice(ctx, tx, func(rows *sql.Rows) (matchedSecret, error) {
 		var m matchedSecret
 		if err := rows.Scan(&m.id, &m.account, &m.name, &m.value); err != nil {
@@ -247,16 +257,16 @@ func (s *SliceStore) SecretValuesAt(ctx context.Context, folder string) (map[str
 			       secrets.value,
 			       row_number() over (
 				       partition by secret_paths.name
-				       order by length(secret_paths.path) desc, secrets.id
+				       order by char_length(secret_paths.path) desc, secrets.id
 			       ) as rn
 			from secret_paths
 			join secrets on secrets.id = secret_paths.secret_id
 			join accounts on accounts.id = secrets.account_id
-			where secret_paths.path = any($1)
+			where secret_paths.path in (`+inSQL+`)
 		) ranked
 		where rn = 1
 		order by name
-	`, storage.SecretFolderAncestors(cleaned))
+	`, inArgs...)
 	if err != nil {
 		return nil, err
 	}

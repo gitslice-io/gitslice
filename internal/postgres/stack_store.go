@@ -301,15 +301,19 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 		`, req.StackId, entry.ChangesetID, nullString(newParentID), nullString(newParentPatchsetID)); err != nil {
 			return err
 		}
+		baseKind := "patchset"
+		if newParentID == "" {
+			baseKind = "commit"
+		}
 		if _, err := tx.ExecContext(ctx, `
 			update changesets
 			set parent_changeset_id = $3,
 			    parent_patchset_id = $4,
-			    base_kind = case when $3::text is null then 'commit' else 'patchset' end,
+			    base_kind = $5,
 			    sibling_order = -1,
 			    updated_at = now()
 			where stack_id = $1 and id = $2
-		`, req.StackId, entry.ChangesetID, nullString(newParentID), nullString(newParentPatchsetID)); err != nil {
+		`, req.StackId, entry.ChangesetID, nullString(newParentID), nullString(newParentPatchsetID), baseKind); err != nil {
 			return err
 		}
 		if err := markSubtreeNeedsRestackTx(ctx, tx, req.StackId, entry.ChangesetID); err != nil {
@@ -371,14 +375,16 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 		descendants := stackSubtreeChangesetIDs(entries, changesetID)
 		if !entry.ParentChangesetID.Valid {
 			var closedOtherCount int
+			inSQL, inArgs := inClauseStrings(2, descendants)
+			qArgs := append([]any{sourceID}, inArgs...)
 			if err := tx.QueryRowContext(ctx, `
 				select count(*)
 				from changeset_stack_entries e
 				join changesets c on c.id = e.changeset_id
 				where e.stack_id = $1
-				  and not (e.changeset_id = any($2))
+				  and e.changeset_id not in (`+inSQL+`)
 				  and c.status in ('submitted', 'abandoned')
-			`, sourceID, descendants).Scan(&closedOtherCount); err != nil {
+			`, qArgs...).Scan(&closedOtherCount); err != nil {
 				return "", err
 			}
 			if closedOtherCount == 0 {

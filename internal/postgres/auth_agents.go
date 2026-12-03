@@ -140,11 +140,14 @@ func (s *AuthStore) CreateDelegatedAgent(ctx context.Context, in storage.CreateD
 		}
 
 		accountID := signupAccountID(username)
-		res, err := tx.ExecContext(ctx, `
-			insert into accounts(id, slug, kind, created_at, updated_at)
-			values ($1, $2, 'personal', now(), now())
-			on conflict (slug) do nothing
-		`, accountID, username)
+		dialect := dialectForDB(s.db)
+		res, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+			dialect,
+			"accounts",
+			[]string{"id", "slug", "kind", "created_at", "updated_at"},
+			[]string{"$1", "$2", "'personal'", "now()", "now()"},
+			[]string{"slug"},
+		), accountID, username)
 		if err != nil {
 			return nil, err
 		}
@@ -157,11 +160,13 @@ func (s *AuthStore) CreateDelegatedAgent(ctx context.Context, in storage.CreateD
 		}
 
 		for _, memberID := range []string{agentSubjectID, actorID} {
-			if _, err := tx.ExecContext(ctx, `
-				insert into account_memberships(account_id, subject_id, role, created_at)
-				values ($1, $2, 'owner', now())
-				on conflict do nothing
-			`, accountID, memberID); err != nil {
+			if _, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+				dialect,
+				"account_memberships",
+				[]string{"account_id", "subject_id", "role", "created_at"},
+				[]string{"$1", "$2", "'owner'", "now()"},
+				nil,
+			), accountID, memberID); err != nil {
 				return nil, err
 			}
 		}
@@ -175,22 +180,24 @@ func (s *AuthStore) CreateDelegatedAgent(ctx context.Context, in storage.CreateD
 			return nil, err
 		}
 		if sliceID != "" {
-			if _, err := tx.ExecContext(ctx, `
-				insert into slice_members(slice_id, subject_id, role, added_by, created_at)
-				values ($1, $2, $3, $4, now())
-				on conflict (slice_id, subject_id)
-				do update set role = excluded.role, added_by = excluded.added_by
-			`, sliceID, agentSubjectID, sliceRole, actorID); err != nil {
+			if _, err := tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
+				dialect,
+				"slice_members",
+				[]string{"slice_id", "subject_id", "role", "added_by", "created_at"},
+				[]string{"$1", "$2", "$3", "$4", "now()"},
+				[]string{"slice_id", "subject_id"},
+				[]string{"role", "added_by"},
+				nil,
+			), sliceID, agentSubjectID, sliceRole, actorID); err != nil {
 				return nil, err
 			}
 		}
 
-		var keyCreatedAt time.Time
-		if err := tx.QueryRowContext(ctx, `
+		keyCreatedAt := time.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `
 			insert into api_keys(id, subject_id, name, token_hash, created_at)
-			values ($1, $2, 'default', $3, now())
-			returning created_at
-		`, keyID, agentSubjectID, hashedToken).Scan(&keyCreatedAt); err != nil {
+			values ($1, $2, 'default', $3, $4)
+		`, keyID, agentSubjectID, hashedToken, keyCreatedAt); err != nil {
 			return nil, err
 		}
 		return &storage.CreateDelegatedAgentResult{
@@ -240,7 +247,7 @@ func (s *AuthStore) resumeAgentRegistrationTx(ctx context.Context, tx *sql.Tx, t
 		from agent_registrations r
 		join accounts a on a.id = r.account_id
 		where r.registration_token_hash = $1
-		for update of r
+		for update
 	`, tokenHashValue).Scan(&subjectID, &account, &existingEmail, &claimedAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -405,7 +412,7 @@ func (s *AuthStore) AcceptClaim(ctx context.Context, subjectID, agentSubjectID s
 				select 1 from subject_emails e
 				where e.subject_id = $1 and e.email = r.owner_email
 			  )
-			for update of r
+			for update
 		`, subjectID, agentSubjectID).Scan(&accountID, &account)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", fmt.Errorf("%w: no pending claim for this agent", ErrNotFound)
@@ -413,11 +420,13 @@ func (s *AuthStore) AcceptClaim(ctx context.Context, subjectID, agentSubjectID s
 		if err != nil {
 			return "", err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into account_memberships(account_id, subject_id, role, created_at)
-			values ($1, $2, 'owner', now())
-			on conflict do nothing
-		`, accountID, subjectID); err != nil {
+		if _, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+			dialectForDB(s.db),
+			"account_memberships",
+			[]string{"account_id", "subject_id", "role", "created_at"},
+			[]string{"$1", "$2", "'owner'", "now()"},
+			nil,
+		), accountID, subjectID); err != nil {
 			return "", err
 		}
 		if _, err := tx.ExecContext(ctx, `

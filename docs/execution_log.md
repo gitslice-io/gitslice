@@ -1,5 +1,49 @@
 # Gitslice Execution Log
 
+## 2026-12-03: MySQL 8.0+ and TiDB Storage Backend Support
+
+Request:
+
+- add MySQL 8.0+ and TiDB metadata storage support to Gitslice by sharing the existing SQL store layer through `internal/sqldb.Dialect`, registering `"mysql"` and `"tidb"` drivers without duplicating store business logic.
+
+Implemented:
+
+- **Dialect & transparent driver wrapper (`internal/sqldb`):**
+  - added `RebindQuestionWithSlots` (replaces `$1..$N` with `?` while preserving single/double/backtick quotes and SQL comments, duplicating repeated arguments, and rewriting bare `now()` → `now(6)` for MySQL/TiDB microsecond timestamps) and `WrapQuestionRebindDriver` (handling both direct `ExecContext`/`QueryContext` and `driver.ErrSkip` → `PrepareContext` paths).
+  - added `RowLockKeyShare` (`for key share` on PostgreSQL, `for share` on MySQL 8.0, `for update` on TiDB/Spanner) and TiDB write-conflict error code `8002` in `ClassifyMySQLErrorCode`.
+- **MySQL / TiDB driver, DSN normalizer, and baseline schema (`internal/postgres`):**
+  - added `github.com/go-sql-driver/mysql v1.9.3`, registered the `"gitslice-mysql"` rebinding SQL driver, and registered `"mysql"` and `"tidb"` storage backends via `storage.RegisterDriver`.
+  - `NormalizeMySQLDSN` accepts `mysql://`, `tidb://` (defaulting to port `4000`), and native `go-sql-driver/mysql` DSNs while enforcing `parseTime=true`, `loc=UTC`, `multiStatements=false`, `collation=utf8mb4_bin`, `time_zone='+00:00'`, and strict `sql_mode` including `NO_BACKSLASH_ESCAPES,ANSI_QUOTES`.
+  - added `internal/postgres/migrations_mysql/0001_baseline.sql` (65 tables, 100 indexes, 100 foreign keys; all key lengths validated `<= 3072` bytes under `utf8mb4`; stored generated columns for partial unique indexes; `AUTO_INCREMENT` for `outbox.id` and `pending_publish.sequence`) and dialect-aware non-transactional migration locking (`GET_LOCK` + idempotent DDL already-exists handling).
+  - ported SQL queries across all stores in `internal/postgres/` for PostgreSQL, MySQL 8.0, and TiDB compatibility (replacing `= ANY($1)` with `IN (...)`, replacing `ON CONFLICT`/`RETURNING`/writable CTEs/`DISTINCT ON`/`xmax`/`clock_timestamp()`/table aliases in `DELETE`/`FOR UPDATE OF`, quoting `"exists"`, handling `api_keys.slice_ids` JSON array, and guarding nullable `LONGTEXT` columns with `coalesce`).
+  - only PostgreSQL exposes `storage.ClusterBusProvider` (`LISTEN/NOTIFY`); MySQL and TiDB deployments use Redis Pub/Sub (`GITSLICE_CLUSTER_BUS=redis`) or storage polling cleanly.
+- **Driver inference & server wiring (`internal/storage`, `server`):**
+  - added `storage.InferDriver` so `mysql://` and `tidb://` URLs automatically select the matching driver when `GITSLICE_DATABASE_DRIVER` is unset, and updated `server/config.go` to accept `"mysql"` and `"tidb"` for `GITSLICE_DATABASE_DRIVER` and `GITSLICE_RATELIMIT_BACKEND`.
+- **Tests & CI:**
+  - added `internal/sqldb/driver_wrap_test.go`, expanded `server/ha_test.go`, and added `internal/postgres/mysql_test.go` covering DSN normalization, driver registration, concurrent idempotent migrations, the full 9-part `storagetest.RunContractSuite`, and extended store coverage (`AgentStore`, `AutomationStore`, `EventStore`, `FeedbackStore`, `BlameStore`, `GitMirrorStore`, `AuthStore` orgs/invites/delegated agents/scoped keys, `SliceStore` sorted listing/tags, `ChangesetStore` stacks, and `PackedObjectStore`).
+  - wired `e2e-mysql` (`mysql:8.0`) and `e2e-tidb` (`pingcap/tidb:v8.5.1`) checks into `.gitslice/checks.yaml`, `.gitslice/automations.yaml`, and `.github/workflows/ci.yml`.
+
+Key learnings from live multi-engine testing:
+
+- **TiDB v8.5.1** rejects `START TRANSACTION READ ONLY` and `LOCK IN SHARE MODE` / `FOR SHARE` with `Error 1235` unless `tidb_enable_noop_functions=ON`; passing `ReadOnly: !isMySQLDB(db)` and falling back to `FOR UPDATE` on the `tidb` dialect resolved both without requiring custom server flags.
+- **TiDB v8.5.1** validates self-referencing foreign keys (`subjects.controller_subject_id -> subjects.id`) before the inserted row becomes visible; inserting `NULL` first and updating `controller_subject_id = id` in the same transaction works cleanly across all three engines.
+- **MySQL 8.0 / TiDB** forbid duplicate unqualified column names inside CTEs (`sliceSelectColumnsFor` now aliases `accounts.slug as account_slug`, `slices.slug as slice_slug`, etc.), whereas **PostgreSQL** cannot infer parameter types for untyped `$N` inside `concat(...)` or `case ... else null` timestamp expressions.
+
+Verification:
+
+```bash
+gofmt -w internal/sqldb/ internal/storage/ internal/postgres/ server/
+go vet ./...
+go build ./cmd/...
+env -u GITSLICE_TEST_DATABASE_URL go test -count=1 ./...
+go test -v -count=1 ./internal/sqldb/... ./internal/storage/... ./server
+GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@127.0.0.1:13306/gitslice_test" go test -v -count=1 ./internal/postgres -run 'TestNormalizeMySQLDSN|TestMySQL'
+GITSLICE_TEST_MYSQL_URL="tidb://root@127.0.0.1:14000/test" go test -v -count=1 ./internal/postgres -run 'TestNormalizeMySQLDSN|TestMySQL'
+GITSLICE_TEST_DATABASE_URL="postgres://nic@localhost/gitslice_dev?sslmode=disable" go test -count=1 ./internal/postgres/... ./tests/rpc ./tests/cli
+```
+
+Results: all checks passed across real PostgreSQL 14, MySQL 8.0 (Docker), and TiDB v8.5.1 (Docker `unistore`).
+
 ## 2026-06-27: Status Scanner Dotfile Handling
 
 Request:

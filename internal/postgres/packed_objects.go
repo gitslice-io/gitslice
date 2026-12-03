@@ -44,8 +44,9 @@ func (s *PackedObjectStore) RecordPack(ctx context.Context, packKey string, entr
 	if len(entries) == 0 {
 		return nil
 	}
+	d := dialectForDB(s.recordDB())
 	return sqldb.ChunkSlice(entries, packedObjectInsertChunkSize, func(chunk []packed.IndexedEntry) error {
-		q := defaultDialect.UpsertDoNothingSQL(
+		q := d.UpsertDoNothingSQL(
 			"packed_objects",
 			[]string{"object_key", "pack_key", "byte_offset", "byte_length", "codec", "raw_length"},
 			[]string{"object_key"},

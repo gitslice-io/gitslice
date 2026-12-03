@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/internal/storage"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 // Slice members (design/26_slice_members.md): a role on one slice, given to
@@ -66,11 +68,14 @@ func (s *SliceStore) SetMember(ctx context.Context, sliceID, subjectID, role, ad
 	if storage.SliceRoleRank(role) >= len(storage.SliceRoles) {
 		return nil, fmt.Errorf("%w: invalid slice role %q", ErrInvalid, role)
 	}
-	if _, err := s.db.ExecContext(ctx, `
-		insert into slice_members(slice_id, subject_id, role, added_by, created_at)
-		values ($1, $2, $3, $4, now())
-		on conflict (slice_id, subject_id) do update set role = excluded.role
-	`, strings.TrimSpace(sliceID), strings.TrimSpace(subjectID), role, addedBy); err != nil {
+	q := dialectForDB(s.db).UpsertDoUpdateSQL(
+		"slice_members",
+		[]string{"slice_id", "subject_id", "role", "added_by", "created_at"},
+		[]string{"slice_id", "subject_id"},
+		[]string{"role"},
+		1,
+	)
+	if _, err := s.db.ExecContext(ctx, q, strings.TrimSpace(sliceID), strings.TrimSpace(subjectID), role, addedBy, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 	m, err := scanSliceMember(s.db.QueryRowContext(ctx, `select `+sliceMemberColumns+` from slice_members sm`+sliceMemberJoins+`
@@ -94,7 +99,7 @@ func (s *SliceStore) RemoveMember(ctx context.Context, sliceID, subjectID string
 
 func (s *SliceStore) ListShared(ctx context.Context, subjectID string) ([]storage.SharedSlice, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		select `+sliceSelectColumns+`, r.role
+		select `+sliceSelectColumnsFor(dialectForDB(s.db))+`, r.role
 		from (
 			select slice_id, role
 			from (
@@ -141,7 +146,19 @@ func (s *SliceStore) ListShared(ctx context.Context, subjectID string) ([]storag
 		}
 		out = append(out, storage.SharedSlice{Slice: slice, Role: role})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 && isMySQLDB(s.db) {
+		slices := make([]*corev1.Slice, len(out))
+		for i := range out {
+			slices[i] = out[i].Slice
+		}
+		if err := s.hydrateSlices(ctx, slices); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 const sliceGroupMemberColumns = `
@@ -188,13 +205,15 @@ func (s *SliceStore) SetGroupMember(ctx context.Context, sliceID, groupID, role,
 	}
 	sliceID = strings.TrimSpace(sliceID)
 	groupID = strings.TrimSpace(groupID)
-	if _, err := s.db.ExecContext(ctx, `
-		insert into slice_group_members(slice_id, group_id, role, added_by, created_at, updated_at)
-		values ($1, $2, $3, $4, now(), now())
-		on conflict (slice_id, group_id) do update
-		set role = excluded.role,
-		    updated_at = now()
-	`, sliceID, groupID, role, addedBy); err != nil {
+	now := time.Now().UTC()
+	q := dialectForDB(s.db).UpsertDoUpdateSQL(
+		"slice_group_members",
+		[]string{"slice_id", "group_id", "role", "added_by", "created_at", "updated_at"},
+		[]string{"slice_id", "group_id"},
+		[]string{"role", "updated_at"},
+		1,
+	)
+	if _, err := s.db.ExecContext(ctx, q, sliceID, groupID, role, addedBy, now, now); err != nil {
 		return nil, err
 	}
 	m, err := scanSliceGroupMember(s.db.QueryRowContext(ctx, `

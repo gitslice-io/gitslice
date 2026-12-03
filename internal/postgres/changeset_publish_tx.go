@@ -15,12 +15,17 @@ func resetPendingPublishClaimsTx(ctx context.Context, tx *sql.Tx, pendingIDs []s
 	if len(pendingIDs) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
-		update pending_publish
-		set status = 'pending', claim_token = null, updated_at = now()
-		where id = any($1) and status = 'publishing' and claim_token = $2
-	`, pendingIDs, claimToken)
-	return err
+	return sqldb.ChunkSlice(pendingIDs, 1000, func(chunk []string) error {
+		inSQL, inArgs := inClauseStrings(1, chunk)
+		claimArg := len(chunk) + 1
+		args := append(inArgs, claimToken)
+		_, err := tx.ExecContext(ctx, fmt.Sprintf(`
+			update pending_publish
+			set status = 'pending', claim_token = null, updated_at = now()
+			where id in (%s) and status = 'publishing' and claim_token = $%d
+		`, inSQL, claimArg), args...)
+		return err
+	})
 }
 
 func lockPendingPublishChangesetsTx(ctx context.Context, tx *sql.Tx, updates []submittedChangesetUpdate) error {
@@ -30,13 +35,14 @@ func lockPendingPublishChangesetsTx(ctx context.Context, tx *sql.Tx, updates []s
 		changesetIDs = append(changesetIDs, update.ChangesetID)
 		updatesByID[update.ChangesetID] = update
 	}
+	inSQL, args := inClauseStrings(1, changesetIDs)
 	rows, err := tx.QueryContext(ctx, `
 		select id, status, updated_at
 		from changesets
-		where id = any($1)
+		where id in (`+inSQL+`)
 		order by id
 		for update
-	`, changesetIDs)
+	`, args...)
 	if err != nil {
 		return err
 	}
@@ -62,26 +68,25 @@ func lockPendingPublishChangesetsTx(ctx context.Context, tx *sql.Tx, updates []s
 	return nil
 }
 
-func insertPublishedCommitsTx(ctx context.Context, tx *sql.Tx, rows []publishCommitInsert) error {
+func insertPublishedCommitsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, rows []publishCommitInsert) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	var b strings.Builder
-	b.WriteString(`
-		insert into commits(id, parent_ids, first_parent_id, root_tree_id, author_subject_id, message, created_at, changed_paths)
-		values `)
-	args := make([]any, 0, len(rows)*8)
-	for i, row := range rows {
-		if i > 0 {
-			b.WriteString(", ")
+	d = dialectOrDefault(d)
+	return sqldb.ChunkSlice(rows, 500, func(chunk []publishCommitInsert) error {
+		q := d.UpsertDoNothingSQL(
+			"commits",
+			[]string{"id", "parent_ids", "first_parent_id", "root_tree_id", "author_subject_id", "message", "created_at", "changed_paths", "metadata"},
+			[]string{"id"},
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*9)
+		for _, row := range chunk {
+			args = append(args, row.ID, row.ParentIDsJSON, nullString(row.FirstParentID), row.RootTreeID, row.AuthorSubjectID, row.Message, row.CreatedAt, row.ChangedJSON, "{}")
 		}
-		base := len(args) + 1
-		b.WriteString(fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)", base, base+1, base+2, base+3, base+4, base+5, base+6, base+7))
-		args = append(args, row.ID, row.ParentIDsJSON, nullString(row.FirstParentID), row.RootTreeID, row.AuthorSubjectID, row.Message, row.CreatedAt, row.ChangedJSON)
-	}
-	b.WriteString(" on conflict (id) do nothing")
-	_, err := tx.ExecContext(ctx, b.String(), args...)
-	return err
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }
 
 func insertCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payloads []commitPublishedPayload) error {
@@ -109,8 +114,32 @@ func insertCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payloads []c
 	return err
 }
 
-func markPendingPublishedTx(ctx context.Context, tx *sql.Tx, rows []publishedPendingUpdate, claimToken string) error {
+func markPendingPublishedTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, rows []publishedPendingUpdate, claimToken string) error {
 	if len(rows) == 0 {
+		return nil
+	}
+	if isMySQLDialect(d) {
+		for _, row := range rows {
+			res, err := tx.ExecContext(ctx, `
+				update pending_publish
+				set status = 'published',
+				    commit_id = $2,
+				    claim_token = null,
+				    updated_at = now(),
+				    published_at = now()
+				where id = $1 and status = 'publishing' and claim_token = $3
+			`, row.PendingID, row.CommitID, claimToken)
+			if err != nil {
+				return err
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if affected != 1 {
+				return ErrConflict
+			}
+		}
 		return nil
 	}
 	var b strings.Builder
@@ -149,41 +178,64 @@ func markPendingPublishedTx(ctx context.Context, tx *sql.Tx, rows []publishedPen
 	return nil
 }
 
-func markPendingFailedTx(ctx context.Context, tx *sql.Tx, rows []failedPendingUpdate, claimToken string) error {
+func markPendingFailedTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, rows []failedPendingUpdate, claimToken string) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	var b strings.Builder
-	b.WriteString(`
-		update pending_publish as pending
-		set status = 'failed',
-		    error = failed.error,
-		    claim_token = null,
-		    updated_at = now()
-		from (values `)
-	args := make([]any, 0, len(rows)*2+1)
-	for i, row := range rows {
-		if i > 0 {
-			b.WriteString(", ")
+	if isMySQLDialect(d) {
+		for _, row := range rows {
+			res, err := tx.ExecContext(ctx, `
+				update pending_publish
+				set status = 'failed',
+				    error = $2,
+				    claim_token = null,
+				    updated_at = now()
+				where id = $1 and status = 'publishing' and claim_token = $3
+			`, row.PendingID, row.Error, claimToken)
+			if err != nil {
+				return err
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if affected != 1 {
+				return ErrConflict
+			}
 		}
-		base := len(args) + 1
-		b.WriteString(fmt.Sprintf("($%d, $%d)", base, base+1))
-		args = append(args, row.PendingID, row.Error)
-	}
-	args = append(args, claimToken)
-	b.WriteString(fmt.Sprintf(`
-		) as failed(id, error)
-		where pending.id = failed.id and pending.status = 'publishing' and pending.claim_token = $%d`, len(args)))
-	res, err := tx.ExecContext(ctx, b.String(), args...)
-	if err != nil {
-		return err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected != int64(len(rows)) {
-		return ErrConflict
+	} else {
+		var b strings.Builder
+		b.WriteString(`
+			update pending_publish as pending
+			set status = 'failed',
+			    error = failed.error,
+			    claim_token = null,
+			    updated_at = now()
+			from (values `)
+		args := make([]any, 0, len(rows)*2+1)
+		for i, row := range rows {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			base := len(args) + 1
+			b.WriteString(fmt.Sprintf("($%d, $%d)", base, base+1))
+			args = append(args, row.PendingID, row.Error)
+		}
+		args = append(args, claimToken)
+		b.WriteString(fmt.Sprintf(`
+			) as failed(id, error)
+			where pending.id = failed.id and pending.status = 'publishing' and pending.claim_token = $%d`, len(args)))
+		res, err := tx.ExecContext(ctx, b.String(), args...)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != int64(len(rows)) {
+			return ErrConflict
+		}
 	}
 	for _, row := range rows {
 		if !row.RevertToDraft || row.ChangesetID == "" {
@@ -236,7 +288,7 @@ func reconcileFailedPathHeadsTx(ctx context.Context, tx *sql.Tx, rows []failedPa
 		}
 		if _, err := tx.ExecContext(ctx, `
 			update path_heads
-			set exists = $3,
+			set "exists" = $3,
 			    entry_fingerprint = $4,
 			    blob_id = $5,
 			    content_hash = $6,
@@ -253,8 +305,22 @@ func reconcileFailedPathHeadsTx(ctx context.Context, tx *sql.Tx, rows []failedPa
 	return nil
 }
 
-func markChangesetsSubmittedTx(ctx context.Context, tx *sql.Tx, rows []submittedChangesetUpdate) error {
+func markChangesetsSubmittedTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, rows []submittedChangesetUpdate) error {
 	if len(rows) == 0 {
+		return nil
+	}
+	if isMySQLDialect(d) {
+		for _, row := range rows {
+			if _, err := tx.ExecContext(ctx, `
+				update changesets
+				set status = 'submitted',
+				    commit_id = $2,
+				    updated_at = now()
+				where id = $1
+			`, row.ChangesetID, row.CommitID); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	var b strings.Builder
@@ -280,12 +346,13 @@ func markChangesetsSubmittedTx(ctx context.Context, tx *sql.Tx, rows []submitted
 	return err
 }
 
-func insertCommitChangedPathsTx(ctx context.Context, tx *sql.Tx, targetRef, commitID string, changedPaths []string, committedAt time.Time) error {
+func insertCommitChangedPathsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, commitID string, changedPaths []string, committedAt time.Time) error {
 	if len(changedPaths) == 0 {
 		return nil
 	}
+	d = dialectOrDefault(d)
 	return sqldb.ChunkSlice(changedPaths, 1000, func(chunk []string) error {
-		q := defaultDialect.UpsertDoNothingSQL(
+		q := d.UpsertDoNothingSQL(
 			"commit_changed_paths",
 			[]string{"target_ref", "commit_id", "path", "committed_at"},
 			nil,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -62,14 +63,16 @@ func (s *SliceStore) ListByCIDaemon(ctx context.Context, daemonIDs []string) ([]
 	if len(daemonIDs) == 0 {
 		return nil, nil
 	}
+	d := dialectForDB(s.db)
+	inSQL, args := inClauseStrings(1, daemonIDs)
 	rows, err := s.db.QueryContext(ctx, `
-		select `+sliceSelectColumns+`
+		select `+sliceSelectColumnsFor(d)+`
 		from slices
 		join accounts on accounts.id = slices.account_id
-		where exists (select 1 from slice_ci_daemons p where p.slice_id = slices.id and p.daemon_id = any($1))
+		where exists (select 1 from slice_ci_daemons p where p.slice_id = slices.id and p.daemon_id in (`+inSQL+`))
 		  and slices.deleted_at is null
 		order by accounts.slug, slices.slug
-	`, daemonIDs)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +85,13 @@ func (s *SliceStore) ListByCIDaemon(ctx context.Context, daemonIDs []string) ([]
 		}
 		out = append(out, slice)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateSlices(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *SliceStore) AccountCIDaemons(ctx context.Context, account string) ([]string, []string, error) {
@@ -150,24 +159,28 @@ func (s *SliceStore) ListAccountsByCIDaemon(ctx context.Context, daemonIDs []str
 	if len(daemonIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		select p.daemon_id, a.slug
-		from account_ci_daemons p
-		join accounts a on a.id = p.account_id
-		where p.daemon_id = any($1)
-		order by a.slug
-	`, daemonIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := map[string][]string{}
-	for rows.Next() {
-		var daemonID, slug string
-		if err := rows.Scan(&daemonID, &slug); err != nil {
-			return nil, err
+	err := sqldb.ChunkSlice(daemonIDs, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select p.daemon_id, a.slug
+			from account_ci_daemons p
+			join accounts a on a.id = p.account_id
+			where p.daemon_id in (`+inSQL+`)
+			order by a.slug
+		`, args...)
+		if err != nil {
+			return err
 		}
-		out[daemonID] = append(out[daemonID], slug)
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var daemonID, slug string
+			if err := rows.Scan(&daemonID, &slug); err != nil {
+				return err
+			}
+			out[daemonID] = append(out[daemonID], slug)
+		}
+		return rows.Err()
+	})
+	return out, err
 }

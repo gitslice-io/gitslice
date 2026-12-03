@@ -70,7 +70,7 @@ func attachStackEntryTx(ctx context.Context, tx *sql.Tx, changesetID, stackID, p
 			from changesets c
 			join changeset_stack_entries e on e.stack_id = $1 and e.changeset_id = c.id
 			where c.id = $2
-			for update of c
+			for update
 		`, stackID, parentChangesetID).Scan(&parentStatus, &parentCurrentPatchsetID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: parent changeset is not in stack", ErrInvalid)
@@ -306,7 +306,7 @@ func lockStackEntryForMutationTx(ctx context.Context, tx *sql.Tx, stackID, chang
 		from changeset_stack_entries e
 		join changesets c on c.id = e.changeset_id
 		where e.stack_id = $1 and e.changeset_id = $2
-		for update of e, c
+		for update
 	`, stackID, changesetID).Scan(&entry.StackID, &entry.ChangesetID, &entry.ParentChangesetID, &entry.ParentPatchsetID,
 		&entry.SiblingOrder, &entry.DisplayOrder, &entry.Depth, &entry.State, &status)
 	if errors.Is(err, sql.ErrNoRows) {

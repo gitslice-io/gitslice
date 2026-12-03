@@ -106,7 +106,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 }
 
 const checkRunSelectColumns = `id, changeset_id, patchset_id, check_name, coalesce(daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = check_runs.daemon_id), ''), provenance,
-		       attempt, status, exit_code, summary, started_at, finished_at, duration_ms, created_at, coalesce(automation_run_id, ''), details_url, annotations`
+		       attempt, status, exit_code, coalesce(summary, ''), started_at, finished_at, duration_ms, created_at, coalesce(automation_run_id, ''), coalesce(details_url, ''), annotations`
 
 func (s *CheckStore) GetCheckRun(ctx context.Context, runID string) (*corev1.CheckRun, error) {
 	row := s.db.QueryRowContext(ctx, `
@@ -231,13 +231,14 @@ func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, chan
 			}
 			canceledIDs = append(canceledIDs, r.id)
 		}
+		inSQL, inArgs := inClauseStrings(1, canceledIDs)
 		return querySlice(ctx, tx, func(rows *sql.Rows) (*corev1.CheckRun, error) {
 			return scanCheckRun(rows)
 		}, `
 			select `+checkRunSelectColumns+`
 			from check_runs
-			where id = any($1)
-		`, canceledIDs)
+			where id in (`+inSQL+`)
+		`, inArgs...)
 	})
 }
 
@@ -265,7 +266,7 @@ func (s *CheckStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 		}
 		err := tx.QueryRowContext(ctx, `
 			select changeset_id, patchset_id, check_name, status, superseded_by_run_id,
-			       started_at, finished_at, duration_ms, exit_code, summary
+			       started_at, finished_at, duration_ms, exit_code, coalesce(summary, '')
 			from check_runs
 			where id = $1
 			for update
@@ -335,14 +336,15 @@ func (s *CheckStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 			if err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, `
-				insert into check_results(changeset_id, patchset_id, check_name, status, reported_by, created_at, updated_at)
-				values ($1, $2, $3, $4, $5, now(), now())
-				on conflict (changeset_id, patchset_id, check_name) do update
-				set status = excluded.status,
-				    reported_by = excluded.reported_by,
-				    updated_at = now()
-			`, run.ChangesetID, run.PatchsetID, run.CheckName, resultStatus, reportedBy)
+			_, err = tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
+				dialectForDB(s.db),
+				"check_results",
+				[]string{"changeset_id", "patchset_id", "check_name", "status", "reported_by", "created_at", "updated_at"},
+				[]string{"$1", "$2", "$3", "$4", "$5", "now()", "now()"},
+				[]string{"changeset_id", "patchset_id", "check_name"},
+				[]string{"status", "reported_by"},
+				map[string]string{"updated_at": "now()"},
+			), run.ChangesetID, run.PatchsetID, run.CheckName, resultStatus, reportedBy)
 			if err != nil {
 				return err
 			}
@@ -371,18 +373,18 @@ func (s *CheckStore) AppendCheckRunLog(ctx context.Context, runID string, seq in
 	if err != nil {
 		return false, err
 	}
-	var insertedID string
-	err = s.db.QueryRowContext(ctx, `
-		insert into check_run_logs(id, run_id, seq, stream, chunk)
-		values ($1, $2, $3, $4, $5)
-		on conflict (run_id, seq) do nothing
-		returning id
-	`, id, runID, seq, stream, chunk).Scan(&insertedID)
-	if err == nil {
-		return true, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	res, err := s.db.ExecContext(ctx, upsertDoNothingValuesSQL(
+		dialectForDB(s.db),
+		"check_run_logs",
+		[]string{"id", "run_id", "seq", "stream", "chunk"},
+		[]string{"$1", "$2", "$3", "$4", "$5"},
+		[]string{"run_id", "seq"},
+	), id, runID, seq, stream, chunk)
+	if err != nil {
 		return false, err
+	}
+	if n, err := res.RowsAffected(); err == nil && n > 0 {
+		return true, nil
 	}
 	var exists bool
 	if err := s.db.QueryRowContext(ctx, `select exists(select 1 from check_runs where id = $1)`, runID).Scan(&exists); err != nil {
@@ -545,35 +547,36 @@ func (s *CheckStore) AllowPatchsetSecrets(ctx context.Context, changesetID, patc
 	}
 
 	attr := resolveAttributionQuery(ctx, tx, allowedBySubjectID)
-	var out storage.PatchsetSecretAllowance
-	created := true
-	err = tx.QueryRowContext(ctx, `
-		insert into patchset_secret_allowances(
-			changeset_id, patchset_id, allowed_by_subject_id,
-			acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
-		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)
-		on conflict (changeset_id, patchset_id) do nothing
-		returning changeset_id, patchset_id, allowed_by_subject_id, created_at,
-		          acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
-	`, changesetID, patchsetID, allowedBySubjectID,
+	res, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+		dialectForDB(s.db),
+		"patchset_secret_allowances",
+		[]string{
+			"changeset_id", "patchset_id", "allowed_by_subject_id",
+			"acting_subject_id", "controller_subject_id", "key_id", "daemon_id", "conversation_id",
+		},
+		[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8"},
+		[]string{"changeset_id", "patchset_id"},
+	), changesetID, patchsetID, allowedBySubjectID,
 		attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID,
-	).Scan(
+	)
+	if err != nil {
+		return storage.PatchsetSecretAllowance{}, false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return storage.PatchsetSecretAllowance{}, false, err
+	}
+	created := affected > 0
+	var out storage.PatchsetSecretAllowance
+	err = tx.QueryRowContext(ctx, `
+		select changeset_id, patchset_id, allowed_by_subject_id, created_at,
+		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+		from patchset_secret_allowances
+		where changeset_id = $1 and patchset_id = $2
+	`, changesetID, patchsetID).Scan(
 		&out.ChangesetID, &out.PatchsetID, &out.AllowedBySubjectID, &out.CreatedAt,
 		&out.Attribution.ActingSubjectID, &out.Attribution.ControllerSubjectID, &out.Attribution.KeyID, &out.Attribution.DaemonID, &out.Attribution.ConversationID,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
-		created = false
-		err = tx.QueryRowContext(ctx, `
-			select changeset_id, patchset_id, allowed_by_subject_id, created_at,
-			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
-			from patchset_secret_allowances
-			where changeset_id = $1 and patchset_id = $2
-		`, changesetID, patchsetID).Scan(
-			&out.ChangesetID, &out.PatchsetID, &out.AllowedBySubjectID, &out.CreatedAt,
-			&out.Attribution.ActingSubjectID, &out.Attribution.ControllerSubjectID, &out.Attribution.KeyID, &out.Attribution.DaemonID, &out.Attribution.ConversationID,
-		)
-	}
 	if err != nil {
 		return storage.PatchsetSecretAllowance{}, false, err
 	}

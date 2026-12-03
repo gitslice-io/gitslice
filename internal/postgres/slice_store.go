@@ -20,13 +20,92 @@ type SliceStore struct {
 	Secrets *secretbox.Box
 }
 
-const sliceSelectColumns = `
-		slices.id, accounts.slug, slices.slug, slices.version, slices.definition_hash,
-		coalesce(slices.ci_daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = slices.ci_daemon_id), ''),
+func sliceSelectColumnsFor(d sqldb.Dialect) string {
+	poolExpr := `coalesce((select json_agg(json_build_array(p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)) order by p.position, p.added_at) from slice_ci_daemons p left join agent_daemons d on d.id = p.daemon_id where p.slice_id = slices.id), '[]'::json)`
+	aliasExpr := `coalesce((select json_agg(slug order by slug) from slice_aliases where slice_id = slices.id), '[]'::json)`
+	if isMySQLDialect(d) {
+		poolExpr = `'[]'`
+		aliasExpr = `'[]'`
+	}
+	return `
+		slices.id, accounts.slug as account_slug, slices.slug as slice_slug, slices.version, slices.definition_hash,
+		coalesce(slices.ci_daemon_id, '') as ci_daemon_id, coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = slices.ci_daemon_id), '') as ci_daemon_name,
 		slices.visibility, slices.included_paths, slices.required_approvals, slices.required_human_approvals, slices.approvers_group,
-		slices.archived_at is not null, slices.description, slices.merge_on_submit,
-		coalesce((select json_agg(json_build_array(p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)) order by p.position, p.added_at) from slice_ci_daemons p left join agent_daemons d on d.id = p.daemon_id where p.slice_id = slices.id), '[]'::json),
-		coalesce((select json_agg(slug order by slug) from slice_aliases where slice_id = slices.id), '[]'::json)`
+		(slices.archived_at is not null) as is_archived, coalesce(slices.description, '') as description, slices.merge_on_submit,
+		` + poolExpr + ` as ci_daemons_json,
+		` + aliasExpr + ` as aliases_json`
+}
+
+func (s *SliceStore) hydrateSlices(ctx context.Context, slices []*corev1.Slice) error {
+	if !isMySQLDB(s.db) || len(slices) == 0 {
+		return nil
+	}
+	byID := make(map[string]*corev1.Slice, len(slices))
+	ids := make([]string, 0, len(slices))
+	for _, sl := range slices {
+		if sl == nil || sl.Id == "" {
+			continue
+		}
+		if _, dup := byID[sl.Id]; dup {
+			continue
+		}
+		byID[sl.Id] = sl
+		ids = append(ids, sl.Id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select p.slice_id, p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)
+			from slice_ci_daemons p
+			left join agent_daemons d on d.id = p.daemon_id
+			where p.slice_id in (`+inSQL+`)
+			order by p.slice_id, p.position, p.added_at
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sliceID, daemonID, daemonName string
+			if err := rows.Scan(&sliceID, &daemonID, &daemonName); err != nil {
+				return err
+			}
+			if sl := byID[sliceID]; sl != nil {
+				sl.CiDaemonIds = append(sl.CiDaemonIds, daemonID)
+				sl.CiDaemonNames = append(sl.CiDaemonNames, daemonName)
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		return err
+	}
+	return sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select slice_id, slug
+			from slice_aliases
+			where slice_id in (`+inSQL+`)
+			order by slice_id, slug
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sliceID, slug string
+			if err := rows.Scan(&sliceID, &slug); err != nil {
+				return err
+			}
+			if sl := byID[sliceID]; sl != nil {
+				sl.FormerNames = append(sl.FormerNames, slug)
+			}
+		}
+		return rows.Err()
+	})
+}
 
 func (s *SliceStore) Create(ctx context.Context, subjectID string, ref *corev1.SliceRef, includedPaths []string, visibility string, requiredApprovals int32) (*corev1.Slice, error) {
 	return s.CreateDefinition(ctx, subjectID, ref, &corev1.SliceDefinition{
@@ -96,7 +175,7 @@ func (s *SliceStore) CreateDefinition(ctx context.Context, subjectID string, ref
 		if err := appendSliceDefinitionVersionTx(ctx, tx, id, 1, definitionHash, validated.Visibility, validated.IncludedPaths, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers, subjectID); err != nil {
 			return "", err
 		}
-		if err := syncSliceIncludedPathsTx(ctx, tx, id, validated.IncludedPaths); err != nil {
+		if err := syncSliceIncludedPathsTx(ctx, tx, dialectForDB(s.db), id, validated.IncludedPaths); err != nil {
 			return "", err
 		}
 		return id, nil
@@ -116,8 +195,9 @@ func (s *SliceStore) Resolve(ctx context.Context, ref *corev1.SliceRef) (*corev1
 	if err != nil {
 		return nil, err
 	}
+	cols := sliceSelectColumnsFor(dialectForDB(s.db))
 	row := s.db.QueryRowContext(ctx, `
-		select `+sliceSelectColumns+`
+		select `+cols+`
 		from slices
 		join accounts on accounts.id = slices.account_id
 		where accounts.slug = $1 and slices.slug = $2 and slices.deleted_at is null
@@ -126,7 +206,7 @@ func (s *SliceStore) Resolve(ctx context.Context, ref *corev1.SliceRef) (*corev1
 	if errors.Is(err, ErrNotFound) {
 		// A renamed slice still answers to its earlier names.
 		row = s.db.QueryRowContext(ctx, `
-			select `+sliceSelectColumns+`
+			select `+cols+`
 			from slice_aliases
 			join slices on slices.id = slice_aliases.slice_id
 			join accounts on accounts.id = slices.account_id
@@ -137,17 +217,27 @@ func (s *SliceStore) Resolve(ctx context.Context, ref *corev1.SliceRef) (*corev1
 	if err != nil {
 		return nil, err
 	}
+	if err := s.hydrateSlices(ctx, []*corev1.Slice{slice}); err != nil {
+		return nil, err
+	}
 	return slice, nil
 }
 
 func (s *SliceStore) Get(ctx context.Context, sliceID string) (*corev1.Slice, error) {
 	row := s.db.QueryRowContext(ctx, `
-		select `+sliceSelectColumns+`
+		select `+sliceSelectColumnsFor(dialectForDB(s.db))+`
 		from slices
 		join accounts on accounts.id = slices.account_id
 		where slices.id = $1
 	`, sliceID)
-	return scanSlice(row)
+	slice, err := scanSlice(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.hydrateSlices(ctx, []*corev1.Slice{slice}); err != nil {
+		return nil, err
+	}
+	return slice, nil
 }
 
 // list lists an account's slices: all of them, or with publicOnly the public
@@ -162,7 +252,7 @@ func (s *SliceStore) list(ctx context.Context, account, after string, limit int,
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		select `+sliceSelectColumns+`,
+		select `+sliceSelectColumnsFor(dialectForDB(s.db))+`,
 		       slices.created_at,
 		       coalesce((select max(c.updated_at) from changesets c
 		                 where c.authoring_slice_id = slices.id and c.status = 'submitted'), slices.created_at)
@@ -197,7 +287,13 @@ func (s *SliceStore) list(ctx context.Context, account, after string, limit int,
 		slice.LastActivityAt = formatTime(activeAt)
 		out = append(out, slice)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateSlices(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // timesScanner lets scanSlice read a slice row that has timestamps as more
@@ -281,7 +377,7 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 			    included_paths = $4,
 			    required_approvals = $5,
 			    required_human_approvals = $6,
-			    required_checks = '[]'::jsonb,
+			    required_checks = '[]',
 			    approvers_group = $7,
 			    updated_at = now()
 			where id = $8 and definition_hash = $9 and deleted_at is null
@@ -299,7 +395,7 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 		if err := appendSliceDefinitionVersionTx(ctx, tx, sliceID, nextVersion, nextHash, validated.Visibility, validated.IncludedPaths, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers, subjectID); err != nil {
 			return err
 		}
-		return syncSliceIncludedPathsTx(ctx, tx, sliceID, validated.IncludedPaths)
+		return syncSliceIncludedPathsTx(ctx, tx, dialectForDB(s.db), sliceID, validated.IncludedPaths)
 	}); err != nil {
 		return nil, err
 	}
@@ -366,26 +462,29 @@ func (s *SliceStore) CoveringIDsByPath(ctx context.Context, changedPaths []strin
 	if len(prefixes) == 0 {
 		return storage.AssembleCoverageByPath(changedPaths, nil), nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		select prefix, slice_id
-		from slice_included_paths
-		where prefix = any($1)
-		order by prefix, slice_id
-	`, prefixes)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	byPrefix := map[string][]string{}
-	for rows.Next() {
-		var prefix string
-		var sliceID string
-		if err := rows.Scan(&prefix, &sliceID); err != nil {
-			return nil, err
+	if err := sqldb.ChunkSlice(prefixes, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select prefix, slice_id
+			from slice_included_paths
+			where prefix in (`+inSQL+`)
+			order by prefix, slice_id
+		`, args...)
+		if err != nil {
+			return err
 		}
-		byPrefix[prefix] = append(byPrefix[prefix], sliceID)
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var prefix string
+			var sliceID string
+			if err := rows.Scan(&prefix, &sliceID); err != nil {
+				return err
+			}
+			byPrefix[prefix] = append(byPrefix[prefix], sliceID)
+		}
+		return rows.Err()
+	}); err != nil {
 		return nil, err
 	}
 	return storage.AssembleCoverageByPath(changedPaths, byPrefix), nil
@@ -425,15 +524,16 @@ func appendSliceDefinitionVersionTx(ctx context.Context, tx *sql.Tx, sliceID str
 	return err
 }
 
-func syncSliceIncludedPathsTx(ctx context.Context, tx *sql.Tx, sliceID string, prefixes []string) error {
+func syncSliceIncludedPathsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, sliceID string, prefixes []string) error {
 	if _, err := tx.ExecContext(ctx, `delete from slice_included_paths where slice_id = $1`, sliceID); err != nil {
 		return err
 	}
 	if len(prefixes) == 0 {
 		return nil
 	}
+	d = dialectOrDefault(d)
 	return sqldb.ChunkSlice(prefixes, 1000, func(chunk []string) error {
-		q := defaultDialect.UpsertDoNothingSQL(
+		q := d.UpsertDoNothingSQL(
 			"slice_included_paths",
 			[]string{"slice_id", "prefix"},
 			nil,

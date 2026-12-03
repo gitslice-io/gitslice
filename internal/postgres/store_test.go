@@ -11,6 +11,7 @@ import (
 
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 )
 
 func newPostgresTestStore(t *testing.T) (context.Context, *DB) {
@@ -56,31 +57,43 @@ func newPostgresTestStoreWithObjects(t *testing.T) (context.Context, *DB, *files
 // fixture lives here in test code.
 func seedStoreTestFixture(t *testing.T, ctx context.Context, store *DB) {
 	t.Helper()
-	if _, err := store.db.ExecContext(ctx, `
-		insert into subjects(id, kind, display_name, controller_subject_id, created_at)
-		values
-			('user_alice', 'user', 'Alice', 'user_alice', now()),
-			('user_bob', 'user', 'Bob', 'user_bob', now()),
-			('ci_bot', 'service_account', 'CI Bot', null, now())
-		on conflict (id) do nothing
-	`); err != nil {
+	d := store.Dialect()
+	now := time.Now().UTC()
+	if _, err := store.db.ExecContext(ctx, d.UpsertDoNothingSQL(
+		"subjects",
+		[]string{"id", "kind", "display_name", "created_at"},
+		[]string{"id"},
+		3,
+	),
+		"user_alice", "user", "Alice", now,
+		"user_bob", "user", "Bob", now,
+		"ci_bot", "service_account", "CI Bot", now,
+	); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.db.ExecContext(ctx, `
-		insert into accounts(id, slug, kind, created_at, updated_at)
-		values ('acct_acme', 'acme', 'org', now(), now())
-		on conflict (id) do nothing
+		update subjects set controller_subject_id = id where id in ('user_alice', 'user_bob') and controller_subject_id is null
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `
-		insert into account_memberships(account_id, subject_id, role, created_at)
-		values
-			('acct_acme', 'user_alice', 'admin', now()),
-			('acct_acme', 'user_bob', 'writer', now()),
-			('acct_acme', 'ci_bot', 'writer', now())
-		on conflict do nothing
-	`); err != nil {
+	if _, err := store.db.ExecContext(ctx, d.UpsertDoNothingSQL(
+		"accounts",
+		[]string{"id", "slug", "kind", "created_at", "updated_at"},
+		[]string{"id"},
+		1,
+	), "acct_acme", "acme", "org", now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, d.UpsertDoNothingSQL(
+		"account_memberships",
+		[]string{"account_id", "subject_id", "role", "created_at"},
+		[]string{"account_id", "subject_id", "role"},
+		3,
+	),
+		"acct_acme", "user_alice", "admin", now,
+		"acct_acme", "user_bob", "writer", now,
+		"acct_acme", "ci_bot", "writer", now,
+	); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := store.db.BeginTx(ctx, nil)
@@ -88,9 +101,9 @@ func seedStoreTestFixture(t *testing.T, ctx context.Context, store *DB) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	seedStoreTestSlice(t, ctx, tx, "slice_acme_payment", "payment", []string{"/acme/payment"})
-	seedStoreTestSlice(t, ctx, tx, "slice_acme_backend", "backend", []string{"/acme/backend", "/acme/payment/shared"})
-	if err := ensureAccountRootDirectoryTx(ctx, tx, "acme", "system", store.repository.trees); err != nil {
+	seedStoreTestSlice(t, ctx, tx, d, "slice_acme_payment", "payment", []string{"/acme/payment"})
+	seedStoreTestSlice(t, ctx, tx, d, "slice_acme_backend", "backend", []string{"/acme/backend", "/acme/payment/shared"})
+	if err := ensureAccountRootDirectoryTx(ctx, tx, d, "acme", "system", store.repository.trees); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -98,31 +111,31 @@ func seedStoreTestFixture(t *testing.T, ctx context.Context, store *DB) {
 	}
 }
 
-func seedStoreTestSlice(t *testing.T, ctx context.Context, tx *sql.Tx, id, slug string, included []string) {
+func seedStoreTestSlice(t *testing.T, ctx context.Context, tx *sql.Tx, d sqldb.Dialect, id, slug string, included []string) {
 	t.Helper()
 	includedJSON, err := encodeJSON(included)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hash := definitionHash(id, 1, included, "private", 0)
-	if _, err := tx.ExecContext(ctx, `
-		insert into slices(id, account_id, slug, version, definition_hash, visibility, included_paths, created_at, updated_at)
-		values ($1, 'acct_acme', $2, 1, $3, 'private', $4, now(), now())
-		on conflict (id) do nothing
-	`, id, slug, hash, includedJSON); err != nil {
+	now := time.Now().UTC()
+	if _, err := tx.ExecContext(ctx, d.UpsertDoNothingSQL(
+		"slices",
+		[]string{"id", "account_id", "slug", "version", "definition_hash", "visibility", "included_paths", "required_checks", "created_at", "updated_at"},
+		[]string{"id"},
+		1,
+	), id, "acct_acme", slug, 1, hash, "private", includedJSON, "[]", now, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.ExecContext(ctx, `
-		insert into slice_definition_versions(
-			slice_id, version, definition_hash, visibility, included_paths,
-			required_approvals, created_at, created_by
-		)
-		values ($1, 1, $2, 'private', $3, 0, now(), 'system')
-		on conflict do nothing
-	`, id, hash, includedJSON); err != nil {
+	if _, err := tx.ExecContext(ctx, d.UpsertDoNothingSQL(
+		"slice_definition_versions",
+		[]string{"slice_id", "version", "definition_hash", "visibility", "included_paths", "required_checks", "required_approvals", "created_at", "created_by"},
+		[]string{"slice_id", "version"},
+		1,
+	), id, 1, hash, "private", includedJSON, "[]", 0, now, "system"); err != nil {
 		t.Fatal(err)
 	}
-	if err := syncSliceIncludedPathsTx(ctx, tx, id, included); err != nil {
+	if err := syncSliceIncludedPathsTx(ctx, tx, d, id, included); err != nil {
 		t.Fatal(err)
 	}
 }

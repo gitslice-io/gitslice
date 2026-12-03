@@ -49,7 +49,7 @@ func advanceSingleSubmittedStackEntryTx(ctx context.Context, tx *sql.Tx, stackID
 		  and e.parent_changeset_id = $2
 		  and c.status not in ('submitted', 'abandoned')
 		order by e.sibling_order, e.changeset_id
-		for update of e, c
+		for update
 	`, stackID, submittedChangesetID)
 	if err != nil {
 		return err

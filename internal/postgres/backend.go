@@ -25,10 +25,15 @@ func OpenBackend(ctx context.Context, databaseURL string) (storage.Backend, erro
 	return db.Backend(), nil
 }
 
-// Backend wraps *DB so it satisfies storage.Backend and storage.ClusterBusProvider
-// without breaking callers that depend on concrete *postgres store types.
+// Backend wraps *DB so it satisfies storage.Backend (and, for PostgreSQL,
+// storage.ClusterBusProvider) without breaking callers that depend on concrete
+// *postgres store types.
 func (d *DB) Backend() storage.Backend {
-	return &backendAdapter{DB: d}
+	base := &backendAdapter{DB: d}
+	if d.Dialect().Name() == storage.DefaultDriver {
+		return &postgresBackendAdapter{backendAdapter: base}
+	}
+	return base
 }
 
 // SetSecretsBox configures the encryption box used by slice secret operations.
@@ -43,7 +48,11 @@ type backendAdapter struct {
 	*DB
 }
 
-func (b *backendAdapter) Driver() string { return storage.DefaultDriver }
+type postgresBackendAdapter struct {
+	*backendAdapter
+}
+
+func (b *backendAdapter) Driver() string { return b.DB.Dialect().Name() }
 
 func (b *backendAdapter) Auth() storage.AuthStore                   { return b.DB.Auth() }
 func (b *backendAdapter) Blobs() storage.BlobStore                  { return b.DB.Blobs() }
@@ -64,7 +73,7 @@ func (b *backendAdapter) NewRateLimiter(prefix string, ratePerSec float64, burst
 	return b.DB.NewRateLimiter(prefix, ratePerSec, burst, ttl)
 }
 
-func (b *backendAdapter) NewClusterBus(databaseURL, channel, origin string) (clusterbus.Bus, error) {
+func (b *postgresBackendAdapter) NewClusterBus(databaseURL, channel, origin string) (clusterbus.Bus, error) {
 	return clusterbus.NewPostgres(b.DB.SQLDB(), databaseURL, clusterbus.PostgresOptions{
 		Channel: channel,
 		Origin:  origin,

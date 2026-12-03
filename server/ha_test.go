@@ -51,7 +51,7 @@ func TestHAConfigFromEnvAndValidation(t *testing.T) {
 		t.Fatalf("drain=%v timeout=%v", cfg.Cluster.ShutdownDrainDelay, cfg.shutdownTimeout())
 	}
 
-	// Backend-neutral aliases ("db") and explicit postgres driver pass validation.
+	// Backend-neutral aliases ("db") and explicit postgres/mysql/tidb drivers pass validation.
 	dbAlias := cfg
 	dbAlias.Storage.DatabaseDriver = "postgres"
 	dbAlias.RateLimit.Backend = "db"
@@ -61,6 +61,29 @@ func TestHAConfigFromEnvAndValidation(t *testing.T) {
 	}
 	if !dbAlias.usesDatabaseRateLimit() || !dbAlias.clusterBusEnabled() || !dbAlias.clusterBusRequired() || dbAlias.usesRedisClusterBus() {
 		t.Fatalf("expected db aliases to enable db rate limit and native cluster bus")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		driver string
+		url    string
+		rate   string
+	}{
+		{name: "mysql_explicit", driver: "mysql", url: "mysql://user:pass@127.0.0.1:3306/gitslice", rate: "mysql"},
+		{name: "mysql_inferred", driver: "", url: "mysql://user:pass@127.0.0.1:3306/gitslice", rate: "db"},
+		{name: "tidb_explicit", driver: "tidb", url: "tidb://user:pass@127.0.0.1:4000/gitslice", rate: "tidb"},
+		{name: "tidb_inferred", driver: "", url: "tidb://user:pass@127.0.0.1:4000/gitslice", rate: "db"},
+	} {
+		mc := cfg
+		mc.Storage.DatabaseDriver = tc.driver
+		mc.Storage.DatabaseURL = tc.url
+		mc.RateLimit.Backend = tc.rate
+		if err := mc.Validate(); err != nil {
+			t.Fatalf("Validate(%s): %v", tc.name, err)
+		}
+		if !mc.usesDatabaseRateLimit() {
+			t.Fatalf("Validate(%s): expected usesDatabaseRateLimit=true", tc.name)
+		}
 	}
 
 	// Redis cluster bus works explicitly and in auto mode when BusRedisURL is set.

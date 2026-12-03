@@ -10,6 +10,7 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -137,20 +138,26 @@ func (s *ChangesetStore) Get(ctx context.Context, changesetID string) (*corev1.C
 	return items[0], nil
 }
 
-// changesetRowColumns are a changeset's own fields, read with the
+// changesetRowColumnsFor returns a changeset's own fields, read with the
 // pending_publish row joined as p. scanChangesetRow reads them, plus one more
 // column: the current patchset's submit requirements (or null).
-const changesetRowColumns = `c.id, c.authoring_account, c.authoring_slice, c.author_subject_id, coalesce(c.original_author_subject_id, ''), c.target_ref,
-			       c.base_commit_id, c.title, c.description, c.status, c.affected_paths,
+func changesetRowColumnsFor(d sqldb.Dialect) string {
+	collabExpr := `coalesce((select json_agg(cc.subject_id order by cc.created_at asc, cc.subject_id asc) from changeset_collaborators cc where cc.changeset_id = c.id), '[]'::json)`
+	if isMySQLDialect(d) {
+		collabExpr = `'[]'`
+	}
+	return `c.id, c.authoring_account, c.authoring_slice, c.author_subject_id, coalesce(c.original_author_subject_id, ''), c.target_ref,
+			       c.base_commit_id, c.title, coalesce(c.description, ''), c.status, c.affected_paths,
 			       coalesce(c.current_patchset_number, 0), c.current_patchset_id,
-			       c.commit_id, p.id, c.number, c.submit_blocked_reason,
+			       c.commit_id, p.id, c.number, coalesce(c.submit_blocked_reason, ''),
 			       c.stack_id, c.stack_order, c.parent_changeset_id, c.parent_patchset_id,
 			       case when c.parent_changeset_id is null then 'commit' else 'patchset' end,
 			       c.stack_depth, c.sibling_order,
 			       c.acting_subject_id, c.controller_subject_id, c.key_id, c.daemon_id, c.conversation_id,
 			       c.submitted_by_subject_id, c.submitted_controller_subject_id, c.submitted_key_id, c.submitted_daemon_id, c.submitted_conversation_id,
-			       coalesce((select json_agg(cc.subject_id order by cc.created_at asc, cc.subject_id asc) from changeset_collaborators cc where cc.changeset_id = c.id), '[]'::json),
+			       ` + collabExpr + `,
 			       exists (select 1 from approvals a where a.changeset_id = c.id)`
+}
 
 func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
 	var cs corev1.Changeset
@@ -204,34 +211,52 @@ func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
 // listSummaries reads changesets without their patchsets, in one query, in the
 // order of ids. Submit requirements come from each current patchset.
 func (s *ChangesetStore) listSummaries(ctx context.Context, ids []string) ([]*corev1.Changeset, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		select `+changesetRowColumns+`, cp.submit_requirements
-		from changesets c
-		left join pending_publish p on p.changeset_id = c.id and p.status <> 'failed'
-		left join patchsets cp on cp.id = c.current_patchset_id
-		where c.id = any($1)
-	`, ids)
-	if err != nil {
+	if len(ids) == 0 {
+		return []*corev1.Changeset{}, nil
+	}
+	d := dialectForDB(s.db)
+	byID := map[string]*corev1.Changeset{}
+	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select `+changesetRowColumnsFor(d)+`, cp.submit_requirements
+			from changesets c
+			left join pending_publish p on p.changeset_id = c.id and p.status <> 'failed'
+			left join patchsets cp on cp.id = c.current_patchset_id
+			where c.id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			cs, requirementsJSON, _, err := scanChangesetRow(rows)
+			if err != nil {
+				return err
+			}
+			cs.SubmitRequirements = &corev1.SubmitRequirements{}
+			if len(requirementsJSON) > 0 {
+				if err := decodeJSON(requirementsJSON, &cs.SubmitRequirements); err != nil {
+					return err
+				}
+			}
+			storage.PopulateChangesetHandles(cs)
+			byID[cs.Id] = cs
+		}
+		return rows.Err()
+	}); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	byID := map[string]*corev1.Changeset{}
-	for rows.Next() {
-		cs, requirementsJSON, _, err := scanChangesetRow(rows)
+	if isMySQLDialect(d) {
+		collabsByCS, err := s.listCollaboratorsForChangesets(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
-		cs.SubmitRequirements = &corev1.SubmitRequirements{}
-		if len(requirementsJSON) > 0 {
-			if err := decodeJSON(requirementsJSON, &cs.SubmitRequirements); err != nil {
-				return nil, err
+		for id, collabs := range collabsByCS {
+			if cs := byID[id]; cs != nil && len(collabs) > 0 {
+				cs.Collaborators = collabs
 			}
 		}
-		storage.PopulateChangesetHandles(cs)
-		byID[cs.Id] = cs
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	out := make([]*corev1.Changeset, 0, len(ids))
 	for _, id := range ids {
@@ -261,21 +286,26 @@ func (s *ChangesetStore) List(ctx context.Context, filter storage.ChangesetListF
 		where = append(where, "authoring_account = "+arg(filter.Slice.Account)+" and authoring_slice = "+arg(filter.Slice.Slice))
 	}
 	if len(filter.Statuses) > 0 {
-		where = append(where, "status = any("+arg(filter.Statuses)+"::text[])")
+		statusPlaceholders := make([]string, len(filter.Statuses))
+		for i, st := range filter.Statuses {
+			statusPlaceholders[i] = arg(st)
+		}
+		where = append(where, "status in ("+strings.Join(statusPlaceholders, ", ")+")")
 	}
 	if filter.FilterAuthor {
 		where = append(where, "author_subject_id = "+arg(filter.AuthorSubjectID))
 	}
 	if query := strings.TrimSpace(filter.Query); query != "" {
-		// strpos rather than like, so a % or _ in the text means itself.
-		where = append(where, "(strpos(lower(title), "+arg(strings.ToLower(query))+") > 0 or starts_with(id, "+arg("cs_"+strings.TrimPrefix(strings.ToLower(query), "cs_"))+"))")
+		// position() rather than like, so a % or _ in the title text means itself.
+		idPrefix := "cs_" + strings.TrimPrefix(strings.ToLower(query), "cs_")
+		where = append(where, "(position("+arg(strings.ToLower(query))+" in lower(title)) > 0 or id like "+arg(escapeLikePrefix(idPrefix)+"%")+" escape '\\')")
 	}
 	if filter.PageToken != "" {
 		updatedAt, id, err := decodeChangesetPageToken(filter.PageToken)
 		if err != nil {
 			return nil, "", err
 		}
-		where = append(where, "(updated_at, id) < ("+arg(updatedAt)+"::timestamptz, "+arg(id)+")")
+		where = append(where, "(updated_at, id) < ("+arg(updatedAt)+", "+arg(id)+")")
 	}
 	query := "select id, updated_at from changesets"
 	if len(where) > 0 {
@@ -318,37 +348,53 @@ func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*cor
 	if len(ids) == 0 {
 		return []*corev1.Changeset{}, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		select `+changesetRowColumns+`, null::jsonb
-		from changesets c
-		left join pending_publish p on p.changeset_id = c.id and p.status <> 'failed'
-		where c.id = any($1)
-	`, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	d := dialectForDB(s.db)
 	byID := make(map[string]*corev1.Changeset, len(ids))
 	patchsetCSIDs := make([]string, 0, len(ids))
 	approvalCSIDs := make([]string, 0)
-	for rows.Next() {
-		cs, _, hasApprovals, err := scanChangesetRow(rows)
+	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select `+changesetRowColumnsFor(d)+`, null
+			from changesets c
+			left join pending_publish p on p.changeset_id = c.id and p.status <> 'failed'
+			where c.id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			cs, _, hasApprovals, err := scanChangesetRow(rows)
+			if err != nil {
+				return err
+			}
+			byID[cs.Id] = cs
+			if cs.CurrentPatchsetNumber > 0 || cs.CurrentPatchsetId != "" {
+				patchsetCSIDs = append(patchsetCSIDs, cs.Id)
+			}
+			if hasApprovals {
+				approvalCSIDs = append(approvalCSIDs, cs.Id)
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	if isMySQLDialect(d) {
+		collabsByCS, err := s.listCollaboratorsForChangesets(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
-		byID[cs.Id] = cs
-		if cs.CurrentPatchsetNumber > 0 || cs.CurrentPatchsetId != "" {
-			patchsetCSIDs = append(patchsetCSIDs, cs.Id)
+		for id, collabs := range collabsByCS {
+			if cs := byID[id]; cs != nil && len(collabs) > 0 {
+				cs.Collaborators = collabs
+			}
 		}
-		if hasApprovals {
-			approvalCSIDs = append(approvalCSIDs, cs.Id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	var patchsetsByCS map[string][]*corev1.Patchset
 	if len(patchsetCSIDs) > 0 {
+		var err error
 		patchsetsByCS, err = s.listPatchsetsForChangesets(ctx, patchsetCSIDs)
 		if err != nil {
 			return nil, err
@@ -356,6 +402,7 @@ func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*cor
 	}
 	var approvalsByCS map[string][]*corev1.ChangesetApproval
 	if len(approvalCSIDs) > 0 {
+		var err error
 		approvalsByCS, err = s.listApprovalsForChangesets(ctx, approvalCSIDs)
 		if err != nil {
 			return nil, err
@@ -400,9 +447,9 @@ func (s *ChangesetStore) resolveChangesetSelector(ctx context.Context, selector 
 		if len(prefix) == len("cs_")+32 {
 			changesetMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where id = $1`, prefix)
 		} else if upper, ok := hexPrefixUpperBound(prefix); ok {
-			changesetMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where id >= $1 and id < $2 and starts_with(id, $1) order by id limit 2`, prefix, upper)
+			changesetMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where id >= $1 and id < $2 and id like $3 escape '\' order by id limit 2`, prefix, upper, escapeLikePrefix(prefix)+"%")
 		} else {
-			changesetMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where starts_with(id, $1) order by id limit 2`, prefix)
+			changesetMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where id like $1 escape '\' order by id limit 2`, escapeLikePrefix(prefix)+"%")
 		}
 		if err != nil {
 			return "", err
@@ -417,7 +464,7 @@ func (s *ChangesetStore) resolveChangesetSelector(ctx context.Context, selector 
 		if len(commitPrefix) == len("sha256:")+64 {
 			commitMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where commit_id = $1 order by id limit 2`, commitPrefix)
 		} else {
-			commitMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where commit_id like $1 || '%' order by id limit 2`, commitPrefix)
+			commitMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where commit_id like $1 order by id limit 2`, commitPrefix+"%")
 		}
 		if err != nil {
 			return "", err
@@ -467,7 +514,7 @@ func (s *ChangesetStore) UpdateInfo(ctx context.Context, changesetID string, tit
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		var currentTitle, currentDescription, status string
 		err := tx.QueryRowContext(ctx, `
-			select title, description, status from changesets where id = $1 for update
+			select title, coalesce(description, ''), status from changesets where id = $1 for update
 		`, changesetID).Scan(&currentTitle, &currentDescription, &status)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -502,7 +549,7 @@ func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error 
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		var status, stackID, sliceID, authorSubjectID, title, description string
 		err := tx.QueryRowContext(ctx, `
-			select status, coalesce(stack_id, ''), authoring_slice_id, author_subject_id, title, description
+			select status, coalesce(stack_id, ''), authoring_slice_id, author_subject_id, title, coalesce(description, '')
 			from changesets
 			where id = $1
 			for update
@@ -567,7 +614,7 @@ func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changese
 	err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		var status, stackID, sliceID, authorSubjectID, title, description string
 		err := tx.QueryRowContext(ctx, `
-			select status, coalesce(stack_id, ''), authoring_slice_id, author_subject_id, title, description
+			select status, coalesce(stack_id, ''), authoring_slice_id, author_subject_id, title, coalesce(description, '')
 			from changesets
 			where id = $1
 			for update

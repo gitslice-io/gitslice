@@ -118,6 +118,27 @@ func NormalizeDriver(name string) string {
 	return name
 }
 
+// InferDriver resolves the effective driver name from an explicit driver
+// setting or, when empty, from the database URL scheme (mysql://, tidb://,
+// postgres://, postgresql://), falling back to DefaultDriver.
+func InferDriver(driver, databaseURL string) string {
+	driver = strings.ToLower(strings.TrimSpace(driver))
+	if driver != "" {
+		return driver
+	}
+	lowerURL := strings.ToLower(strings.TrimSpace(databaseURL))
+	switch {
+	case strings.HasPrefix(lowerURL, "mysql://"):
+		return "mysql"
+	case strings.HasPrefix(lowerURL, "tidb://"):
+		return "tidb"
+	case strings.HasPrefix(lowerURL, "postgres://"), strings.HasPrefix(lowerURL, "postgresql://"):
+		return "postgres"
+	default:
+		return DefaultDriver
+	}
+}
+
 // RegisterDriver registers a storage backend opener by driver name.
 func RegisterDriver(name string, open OpenFunc) {
 	name = strings.ToLower(strings.TrimSpace(name))
@@ -154,9 +175,9 @@ func RegisteredDrivers() []string {
 }
 
 // Open opens a metadata storage backend using the named registered driver
-// (defaulting to DefaultDriver when driver is empty).
+// (or infers the driver from databaseURL when driver is empty).
 func Open(ctx context.Context, driver, databaseURL string) (Backend, error) {
-	name := NormalizeDriver(driver)
+	name := InferDriver(driver, databaseURL)
 	driversMu.RLock()
 	opener, ok := drivers[name]
 	driversMu.RUnlock()

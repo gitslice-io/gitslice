@@ -77,20 +77,19 @@ func (s *AuthStore) CreateAgentInvite(ctx context.Context, in storage.CreateAgen
 		if activeCount >= storage.MaxActiveAgentInvites {
 			return nil, fmt.Errorf("%w: too many active agent invites (limit %d)", storage.ErrResourceExhausted, storage.MaxActiveAgentInvites)
 		}
-		var createdAt time.Time
-		if err := tx.QueryRowContext(ctx, `
+		createdAt := time.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `
 			insert into agent_invites(
 				id, token_hash, created_by_subject_id,
 				slice_id, slice_account, slice_slug, slice_role,
 				suggested_username, expires_at, created_at
 			)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-			returning created_at
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, inviteID, hashed, actorID, sliceID,
 			strings.TrimSpace(in.SliceAccount),
 			strings.TrimSpace(in.SliceSlug),
-			sliceRole, suggested, expiresAt,
-		).Scan(&createdAt); err != nil {
+			sliceRole, suggested, expiresAt, createdAt,
+		); err != nil {
 			return nil, err
 		}
 		return &storage.CreateAgentInviteResult{
@@ -253,11 +252,14 @@ func (s *AuthStore) JoinAgentInvite(ctx context.Context, in storage.JoinAgentInv
 			return nil, err
 		}
 		accountID := signupAccountID(username)
-		res, err := tx.ExecContext(ctx, `
-			insert into accounts(id, slug, kind, created_at, updated_at)
-			values ($1, $2, 'personal', now(), now())
-			on conflict (slug) do nothing
-		`, accountID, username)
+		dialect := dialectForDB(s.db)
+		res, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+			dialect,
+			"accounts",
+			[]string{"id", "slug", "kind", "created_at", "updated_at"},
+			[]string{"$1", "$2", "'personal'", "now()", "now()"},
+			[]string{"slug"},
+		), accountID, username)
 		if err != nil {
 			return nil, err
 		}
@@ -269,11 +271,13 @@ func (s *AuthStore) JoinAgentInvite(ctx context.Context, in storage.JoinAgentInv
 			return nil, fmt.Errorf("%w: username %q is not available", ErrConflict, username)
 		}
 		for _, memberID := range []string{agentSubjectID, createdBy} {
-			if _, err := tx.ExecContext(ctx, `
-				insert into account_memberships(account_id, subject_id, role, created_at)
-				values ($1, $2, 'owner', now())
-				on conflict do nothing
-			`, accountID, memberID); err != nil {
+			if _, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+				dialect,
+				"account_memberships",
+				[]string{"account_id", "subject_id", "role", "created_at"},
+				[]string{"$1", "$2", "'owner'", "now()"},
+				nil,
+			), accountID, memberID); err != nil {
 				return nil, err
 			}
 		}
@@ -296,8 +300,7 @@ func (s *AuthStore) JoinAgentInvite(ctx context.Context, in storage.JoinAgentInv
 				select account_id, archived_at, deleted_at
 				from slices
 				where id = $1
-				for share
-			`, sliceID).Scan(&sliceAccountID, &archivedAt, &deletedAt)
+				`+rowLockShareFor(s.db), sliceID).Scan(&sliceAccountID, &archivedAt, &deletedAt)
 			if errors.Is(err, sql.ErrNoRows) || deletedAt.Valid || archivedAt.Valid {
 				return nil, fmt.Errorf("%w: invited slice is no longer active", ErrConflict)
 			}
@@ -319,12 +322,15 @@ func (s *AuthStore) JoinAgentInvite(ctx context.Context, in storage.JoinAgentInv
 			if !canManage {
 				return nil, fmt.Errorf("%w: invite creator no longer has permission to grant slice access", ErrUnauthorized)
 			}
-			if _, err := tx.ExecContext(ctx, `
-				insert into slice_members(slice_id, subject_id, role, added_by, created_at)
-				values ($1, $2, $3, $4, now())
-				on conflict (slice_id, subject_id)
-				do update set role = excluded.role, added_by = excluded.added_by
-			`, sliceID, agentSubjectID, sliceRole, createdBy); err != nil {
+			if _, err := tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
+				dialect,
+				"slice_members",
+				[]string{"slice_id", "subject_id", "role", "added_by", "created_at"},
+				[]string{"$1", "$2", "$3", "$4", "now()"},
+				[]string{"slice_id", "subject_id"},
+				[]string{"role", "added_by"},
+				nil,
+			), sliceID, agentSubjectID, sliceRole, createdBy); err != nil {
 				return nil, err
 			}
 		}

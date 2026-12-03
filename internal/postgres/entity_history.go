@@ -81,7 +81,7 @@ func (s *ChangesetStore) applyEntityHistoryTx(ctx context.Context, tx *sql.Tx, t
 			if err := stage.flushPathState(ctx, tx); err != nil {
 				return err
 			}
-			if err := copyCurrentPathEntitiesTx(ctx, tx, stage.targetRef, edit.OldPath, edit.Path, accountID, commitID); err != nil {
+			if err := copyCurrentPathEntitiesTx(ctx, tx, dialectForDB(s.db), stage.targetRef, edit.OldPath, edit.Path, accountID, commitID); err != nil {
 				return err
 			}
 			if err := stage.reloadCurrentPathEntities(ctx, tx); err != nil {
@@ -304,7 +304,7 @@ func (stage *entityHistoryStage) moveCurrentPathEntity(ctx context.Context, tx *
 		if err := stage.flushPathState(ctx, tx); err != nil {
 			return err
 		}
-		if err := moveCurrentPathEntityTx(ctx, tx, stage.targetRef, oldPath, newPath, entity); err != nil {
+		if err := moveCurrentPathEntityTx(ctx, tx, dialectForDB(stage.store.db), stage.targetRef, oldPath, newPath, entity); err != nil {
 			return err
 		}
 		return stage.reloadCurrentPathEntities(ctx, tx)
@@ -363,18 +363,19 @@ func (stage *entityHistoryStage) flush(ctx context.Context, tx *sql.Tx, commitID
 	if err := stage.flushPathState(ctx, tx); err != nil {
 		return err
 	}
-	if err := insertEntityChangesTx(ctx, tx, stage.targetRef, commitID, stage.changes, committedAt); err != nil {
+	if err := insertEntityChangesTx(ctx, tx, dialectForDB(stage.store.db), stage.targetRef, commitID, stage.changes, committedAt); err != nil {
 		return err
 	}
 	return markEntitiesDeletedTx(ctx, tx, stage.deleted)
 }
 
 func (stage *entityHistoryStage) flushPathState(ctx context.Context, tx *sql.Tx) error {
-	if err := insertFSEntitiesTx(ctx, tx, stage.created); err != nil {
+	d := dialectForDB(stage.store.db)
+	if err := insertFSEntitiesTx(ctx, tx, d, stage.created); err != nil {
 		return err
 	}
 	stage.created = nil
-	if err := upsertCurrentPathEntitiesTx(ctx, tx, stage.targetRef, pathEntitiesFromMap(stage.dirtyUpserts)); err != nil {
+	if err := upsertCurrentPathEntitiesTx(ctx, tx, d, stage.targetRef, pathEntitiesFromMap(stage.dirtyUpserts)); err != nil {
 		return err
 	}
 	if err := deleteCurrentPathEntitiesTx(ctx, tx, stage.targetRef, stringsFromSet(stage.dirtyDeletes)); err != nil {

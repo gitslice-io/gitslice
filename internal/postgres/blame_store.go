@@ -94,7 +94,8 @@ func (s *BlameStore) BlameSnapshots(ctx context.Context, commitIDs []string) (ma
 	if len(commitIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `select commit_id, path, data from blame_snapshots where commit_id = any($1)`, commitIDs)
+	inSQL, inArgs := inClauseStrings(1, commitIDs)
+	rows, err := s.db.QueryContext(ctx, `select commit_id, path, data from blame_snapshots where commit_id in (`+inSQL+`)`, inArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -123,9 +124,12 @@ func (s *BlameStore) PutBlameSnapshot(ctx context.Context, snapshot storage.Blam
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `
-		insert into blame_snapshots(commit_id, path, data) values ($1, $2, $3)
-		on conflict (commit_id, path) do nothing
-	`, snapshot.CommitID, snapshot.Path, data)
+	_, err = s.db.ExecContext(ctx, upsertDoNothingValuesSQL(
+		dialectForDB(s.db),
+		"blame_snapshots",
+		[]string{"commit_id", "path", "data"},
+		[]string{"$1", "$2", "$3"},
+		[]string{"commit_id", "path"},
+	), snapshot.CommitID, snapshot.Path, data)
 	return err
 }

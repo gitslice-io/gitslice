@@ -41,8 +41,7 @@ func (s *ChangesetStore) CreatePathIntent(ctx context.Context, intent storage.Pa
 				select status, authoring_slice_id
 				from changesets
 				where id = $1
-				for share
-			`, changesetID).Scan(&csStatus, &csSliceID)
+				`+rowLockShareFor(s.db), changesetID).Scan(&csStatus, &csSliceID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, ErrNotFound
 			}
@@ -57,12 +56,10 @@ func (s *ChangesetStore) CreatePathIntent(ctx context.Context, intent storage.Pa
 			}
 		}
 
-		var out storage.PathIntent
-		err := tx.QueryRowContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			insert into path_intents(
 				id, slice_id, account_slug, slice_slug, subject_id, pattern, message, changeset_id, expires_at, created_at
 			) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			returning id, slice_id, account_slug, slice_slug, subject_id, pattern, message, coalesce(changeset_id, ''), expires_at, created_at
 		`,
 			intent.ID,
 			intent.SliceID,
@@ -74,24 +71,14 @@ func (s *ChangesetStore) CreatePathIntent(ctx context.Context, intent storage.Pa
 			nullString(changesetID),
 			intent.ExpiresAt,
 			intent.CreatedAt,
-		).Scan(
-			&out.ID,
-			&out.SliceID,
-			&out.Account,
-			&out.Slice,
-			&out.SubjectID,
-			&out.Pattern,
-			&out.Message,
-			&out.ChangesetID,
-			&out.ExpiresAt,
-			&out.CreatedAt,
-		)
-		if err != nil {
+		); err != nil {
 			if isForeignKeyViolation(err) {
 				return nil, ErrNotFound
 			}
 			return nil, err
 		}
+		out := intent
+		out.ChangesetID = changesetID
 		out.ExpiresAt = out.ExpiresAt.UTC()
 		out.CreatedAt = out.CreatedAt.UTC()
 		return &out, nil
@@ -101,7 +88,7 @@ func (s *ChangesetStore) CreatePathIntent(ctx context.Context, intent storage.Pa
 func (s *ChangesetStore) GetPathIntent(ctx context.Context, intentID string) (*storage.PathIntent, error) {
 	var out storage.PathIntent
 	err := s.db.QueryRowContext(ctx, `
-		select id, slice_id, account_slug, slice_slug, subject_id, pattern, message, coalesce(changeset_id, ''), expires_at, created_at
+		select id, slice_id, account_slug, slice_slug, subject_id, pattern, coalesce(message, ''), coalesce(changeset_id, ''), expires_at, created_at
 		from path_intents
 		where id = $1
 	`, strings.TrimSpace(intentID)).Scan(
@@ -132,7 +119,7 @@ func (s *ChangesetStore) ListPathIntents(ctx context.Context, sliceID string, no
 		now = time.Now().UTC()
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		select id, slice_id, account_slug, slice_slug, subject_id, pattern, message, coalesce(changeset_id, ''), expires_at, created_at
+		select id, slice_id, account_slug, slice_slug, subject_id, pattern, coalesce(message, ''), coalesce(changeset_id, ''), expires_at, created_at
 		from path_intents
 		where slice_id = $1
 		  and expires_at > $2
@@ -192,15 +179,17 @@ func (s *ChangesetStore) LinkPathIntentsToChangeset(ctx context.Context, intentI
 	if len(intentIDs) == 0 || strings.TrimSpace(changesetID) == "" {
 		return nil
 	}
+	inSQL, inArgs := inClauseStrings(4, intentIDs)
+	args := append([]any{changesetID, subjectID, sliceID}, inArgs...)
 	_, err := s.db.ExecContext(ctx, `
 		update path_intents
 		set changeset_id = $1
-		where id = any($2)
-		  and subject_id = $3
-		  and slice_id = $4
+		where id in (`+inSQL+`)
+		  and subject_id = $2
+		  and slice_id = $3
 		  and changeset_id is null
 		  and expires_at > now()
-	`, changesetID, intentIDs, subjectID, sliceID)
+	`, args...)
 	return err
 }
 
@@ -212,10 +201,11 @@ func clearSubmittedPathIntentsTx(ctx context.Context, tx *sql.Tx, updates []subm
 	for _, u := range updates {
 		csIDs = append(csIDs, u.ChangesetID)
 	}
+	csInSQL, csInArgs := inClauseStrings(1, csIDs)
 	if _, err := tx.ExecContext(ctx, `
 		delete from path_intents
-		where changeset_id = any($1)
-	`, csIDs); err != nil {
+		where changeset_id in (`+csInSQL+`)
+	`, csInArgs...); err != nil {
 		return err
 	}
 
@@ -251,13 +241,18 @@ func clearSubmittedPathIntentsTx(ctx context.Context, tx *sql.Tx, updates []subm
 	if len(checksByKey) == 0 {
 		return nil
 	}
+	uniqSlices := uniqueSortedStrings(sliceIDs)
+	uniqAuthors := uniqueSortedStrings(authors)
+	sliceInSQL, sliceInArgs := inClauseStrings(1, uniqSlices)
+	authorInSQL, authorInArgs := inClauseStrings(1+len(uniqSlices), uniqAuthors)
+	qArgs := append(sliceInArgs, authorInArgs...)
 	rows, err := tx.QueryContext(ctx, `
 		select id, slice_id, subject_id, pattern
 		from path_intents
-		where slice_id = any($1)
-		  and subject_id = any($2)
+		where slice_id in (`+sliceInSQL+`)
+		  and subject_id in (`+authorInSQL+`)
 		  and changeset_id is null
-	`, uniqueSortedStrings(sliceIDs), uniqueSortedStrings(authors))
+	`, qArgs...)
 	if err != nil {
 		return err
 	}
@@ -280,10 +275,11 @@ func clearSubmittedPathIntentsTx(ctx context.Context, tx *sql.Tx, updates []subm
 		return err
 	}
 	if len(toDelete) > 0 {
+		delInSQL, delInArgs := inClauseStrings(1, uniqueSortedStrings(toDelete))
 		if _, err := tx.ExecContext(ctx, `
 			delete from path_intents
-			where id = any($1)
-		`, uniqueSortedStrings(toDelete)); err != nil {
+			where id in (`+delInSQL+`)
+		`, delInArgs...); err != nil {
 			return err
 		}
 	}
@@ -299,12 +295,14 @@ func clearAbandonedPathIntentsTx(ctx context.Context, tx *sql.Tx, changesetID, s
 	}
 	mentioned := intents.ExtractMentionedIntentIDs(title, description)
 	if len(mentioned) > 0 && sliceID != "" && authorSubjectID != "" {
+		inSQL, inArgs := inClauseStrings(3, mentioned)
+		args := append([]any{sliceID, authorSubjectID}, inArgs...)
 		if _, err := tx.ExecContext(ctx, `
 			delete from path_intents
 			where slice_id = $1
 			  and subject_id = $2
-			  and id = any($3)
-		`, sliceID, authorSubjectID, mentioned); err != nil {
+			  and id in (`+inSQL+`)
+		`, args...); err != nil {
 			return err
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/internal/authctx"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 )
 
@@ -40,7 +41,7 @@ func (s *AuthStore) agentKeyTargetTx(ctx context.Context, tx *sql.Tx, actorID, a
 			), '')
 			from subjects s
 			where s.id = $1
-			for update of s
+			for update
 		`, actorID).Scan(&subjectID, &account)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", "", fmt.Errorf("%w: subject not found", ErrNotFound)
@@ -71,7 +72,7 @@ func (s *AuthStore) agentKeyTargetTx(ctx context.Context, tx *sql.Tx, actorID, a
 			)
 		  )
 		limit 1
-		for update of s
+		for update
 	`, agentAccount, actorID).Scan(&subjectID, &account)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", fmt.Errorf("%w: no agent account you own or are signed in as", ErrNotFound)
@@ -79,11 +80,20 @@ func (s *AuthStore) agentKeyTargetTx(ctx context.Context, tx *sql.Tx, actorID, a
 	return subjectID, account, err
 }
 
-const apiKeyColumns = `
+func apiKeySliceIDsExpr(d sqldb.Dialect, prefix string) string {
+	if isMySQLDialect(d) {
+		return "coalesce(cast(" + prefix + "slice_ids as char), '[]')"
+	}
+	return "coalesce(to_json(" + prefix + "slice_ids)::text, '[]')"
+}
+
+func apiKeyColumnsFor(d sqldb.Dialect) string {
+	return `
 	id, subject_id, name, created_at, last_used_at, expires_at, revoked_at,
-	slice_ids is not null, coalesce(to_json(slice_ids)::text, '[]'),
+	slice_ids is not null, ` + apiKeySliceIDsExpr(d, "") + `,
 	coalesce(max_role, ''), coalesce(parent_key_id, ''),
 	purpose, daemon_id, conversation_id`
+}
 
 func scanAPIKey(row scanner) (storage.APIKey, error) {
 	var key storage.APIKey
@@ -134,7 +144,7 @@ func (s *AuthStore) ListAPIKeys(ctx context.Context, actorID, agentAccount strin
 		}
 		keys, err := querySlice(ctx, tx, func(rows *sql.Rows) (storage.APIKey, error) {
 			return scanAPIKey(rows)
-		}, `select `+apiKeyColumns+` from api_keys where subject_id = $1 order by created_at desc, id`, subjectID)
+		}, `select `+apiKeyColumnsFor(dialectForDB(s.db))+` from api_keys where subject_id = $1 order by created_at desc, id`, subjectID)
 		if err != nil {
 			return listResult{}, err
 		}
@@ -215,21 +225,52 @@ func (s *AuthStore) CreateAPIKey(ctx context.Context, in storage.CreateAPIKeyInp
 				sliceIDsArg = []string{}
 			}
 		}
-		key, err := scanAPIKey(tx.QueryRowContext(ctx, `
-			insert into api_keys(
-				id, subject_id, name, token_hash, created_at, expires_at,
-				slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id
-			)
-			values (
-				$1, $2, $3, $4, now(), $5,
-				case when $6::boolean then coalesce($7::text[], '{}'::text[]) else null end,
-				nullif($8, ''), nullif($9, ''), $10, $11, $12
-			)
-			returning `+apiKeyColumns,
-			keyID, subjectID, normalized.Name, hashed, expiresAt,
-			normalized.HasSliceScope, sliceIDsArg, normalized.MaxRole, normalized.ParentKeyID,
-			normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
-		))
+		d := dialectForDB(s.db)
+		var key storage.APIKey
+		if isMySQLDialect(d) {
+			var sliceIDsJSON any
+			if normalized.HasSliceScope {
+				encoded, err := encodeJSON(sliceIDsArg)
+				if err != nil {
+					return createResult{}, err
+				}
+				sliceIDsJSON = encoded
+			}
+			if _, err := tx.ExecContext(ctx, `
+				insert into api_keys(
+					id, subject_id, name, token_hash, created_at, expires_at,
+					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id
+				)
+				values (
+					$1, $2, $3, $4, now(), $5,
+					$6, nullif($7, ''), nullif($8, ''), $9, $10, $11
+				)
+			`, keyID, subjectID, normalized.Name, hashed, expiresAt,
+				sliceIDsJSON, normalized.MaxRole, normalized.ParentKeyID,
+				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
+			); err != nil {
+				return createResult{}, err
+			}
+			key, err = scanAPIKey(tx.QueryRowContext(ctx, `
+				select `+apiKeyColumnsFor(d)+` from api_keys where id = $1
+			`, keyID))
+		} else {
+			key, err = scanAPIKey(tx.QueryRowContext(ctx, `
+				insert into api_keys(
+					id, subject_id, name, token_hash, created_at, expires_at,
+					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id
+				)
+				values (
+					$1, $2, $3, $4, now(), $5,
+					case when $6::boolean then coalesce($7::text[], '{}'::text[]) else null end,
+					nullif($8, ''), nullif($9, ''), $10, $11, $12
+				)
+				returning `+apiKeyColumnsFor(d),
+				keyID, subjectID, normalized.Name, hashed, expiresAt,
+				normalized.HasSliceScope, sliceIDsArg, normalized.MaxRole, normalized.ParentKeyID,
+				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
+			))
+		}
 		if err != nil {
 			return createResult{}, err
 		}
@@ -261,10 +302,7 @@ func (s *AuthStore) loadActiveParentAPIKeyTx(ctx context.Context, tx *sql.Tx, pa
 		return storage.APIKey{}, fmt.Errorf("%w: parent API key is revoked or expired", ErrUnauthenticated)
 	}
 	key, err := scanAPIKey(tx.QueryRowContext(ctx, `
-		select id, subject_id, name, created_at, last_used_at, expires_at, revoked_at,
-		       slice_ids is not null, coalesce(to_json(slice_ids)::text, '[]'),
-		       coalesce(max_role, ''), coalesce(parent_key_id, ''),
-		       purpose, daemon_id, conversation_id
+		select `+apiKeyColumnsFor(dialectForDB(s.db))+`
 		from api_keys
 		where id = $1
 	`, parentKeyID))
@@ -383,18 +421,20 @@ func (s *AuthStore) RevokeAPIKey(ctx context.Context, actorID, agentAccount, key
 			return storage.APIKey{}, fmt.Errorf("%w: no such API key for this agent", ErrNotFound)
 		}
 		now := time.Now().UTC()
-		if _, err := tx.ExecContext(ctx, `
-			update api_keys
-			set revoked_at = coalesce(revoked_at, $2)
-			where id = any($1)
-		`, descendants, now); err != nil {
+		if err := sqldb.ChunkSlice(descendants, 1000, func(chunk []string) error {
+			inSQL, inArgs := inClauseStrings(2, chunk)
+			args := append([]any{now}, inArgs...)
+			_, err := tx.ExecContext(ctx, `
+				update api_keys
+				set revoked_at = coalesce(revoked_at, $1)
+				where id in (`+inSQL+`)
+			`, args...)
+			return err
+		}); err != nil {
 			return storage.APIKey{}, err
 		}
 		key, err := scanAPIKey(tx.QueryRowContext(ctx, `
-			select id, subject_id, name, created_at, last_used_at, expires_at, revoked_at,
-			       slice_ids is not null, coalesce(to_json(slice_ids)::text, '[]'),
-			       coalesce(max_role, ''), coalesce(parent_key_id, ''),
-			       purpose, daemon_id, conversation_id
+			select `+apiKeyColumnsFor(dialectForDB(s.db))+`
 			from api_keys
 			where id = $1
 		`, keyID))

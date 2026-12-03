@@ -103,7 +103,8 @@ type NetworkConfig struct {
 
 type StorageConfig struct {
 	// DatabaseDriver selects the metadata storage backend driver
-	// (GITSLICE_DATABASE_DRIVER; defaults to "postgres").
+	// (GITSLICE_DATABASE_DRIVER: "postgres", "mysql", or "tidb"; when empty,
+	// inferred from DatabaseURL scheme or defaults to "postgres").
 	DatabaseDriver     string
 	DatabaseURL        string
 	RunMigrations      bool
@@ -379,8 +380,9 @@ func (c Config) Validate() error {
 	if c.Storage.DatabaseURL == "" {
 		return fmt.Errorf("GITSLICE_DATABASE_URL is required")
 	}
-	if !storage.HasDriver(c.Storage.DatabaseDriver) {
-		return fmt.Errorf("GITSLICE_DATABASE_DRIVER %q is not supported (available: %s)", c.Storage.DatabaseDriver, strings.Join(storage.RegisteredDrivers(), ", "))
+	effectiveDriver := storage.InferDriver(c.Storage.DatabaseDriver, c.Storage.DatabaseURL)
+	if !storage.HasDriver(effectiveDriver) {
+		return fmt.Errorf("GITSLICE_DATABASE_DRIVER %q is not supported (available: %s)", effectiveDriver, strings.Join(storage.RegisteredDrivers(), ", "))
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Storage.ObjectStoreType)) {
 	case "", "filesystem", "r2", "s3":
@@ -422,9 +424,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("AUTH_PROVIDER %q must be \"clerk\", \"oidc\", or \"dev\"", c.Auth.Provider)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.RateLimit.Backend)) {
-	case "", "memory", "db", "postgres":
+	case "", "memory", "db", "postgres", "mysql", "tidb":
 	default:
-		return fmt.Errorf("GITSLICE_RATELIMIT_BACKEND %q must be \"memory\", \"db\", or \"postgres\"", c.RateLimit.Backend)
+		return fmt.Errorf("GITSLICE_RATELIMIT_BACKEND %q must be \"memory\", \"db\", \"postgres\", \"mysql\", or \"tidb\"", c.RateLimit.Backend)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Cluster.BusMode)) {
 	case "", "auto", "db", "postgres", "redis", "none":
@@ -623,7 +625,7 @@ func (c Config) clusterBusRequired() bool {
 
 func (c Config) usesDatabaseRateLimit() bool {
 	switch strings.ToLower(strings.TrimSpace(c.RateLimit.Backend)) {
-	case "db", "postgres":
+	case "db", "postgres", "mysql", "tidb":
 		return true
 	default:
 		return false

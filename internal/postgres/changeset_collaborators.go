@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -23,24 +24,28 @@ func (s *ChangesetStore) listCollaboratorsForChangesets(ctx context.Context, ids
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		select changeset_id, subject_id
-		from changeset_collaborators
-		where changeset_id = any($1)
-		order by changeset_id asc, created_at asc, subject_id asc
-	`, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var csID, subjectID string
-		if err := rows.Scan(&csID, &subjectID); err != nil {
-			return nil, err
+	err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select changeset_id, subject_id
+			from changeset_collaborators
+			where changeset_id in (`+inSQL+`)
+			order by changeset_id asc, created_at asc, subject_id asc
+		`, args...)
+		if err != nil {
+			return err
 		}
-		out[csID] = append(out[csID], subjectID)
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var csID, subjectID string
+			if err := rows.Scan(&csID, &subjectID); err != nil {
+				return err
+			}
+			out[csID] = append(out[csID], subjectID)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 func (s *ChangesetStore) AddCollaborator(ctx context.Context, changesetID, subjectID, addedBy string) (*corev1.Changeset, error) {
@@ -71,11 +76,13 @@ func (s *ChangesetStore) AddCollaborator(ctx context.Context, changesetID, subje
 			return err
 		}
 		if _, added := storage.ApplyCollaboratorAddition(authorSubjectID, nil, subjectID); added {
-			if _, err := tx.ExecContext(ctx, `
-				insert into changeset_collaborators(changeset_id, subject_id, added_by)
-				values ($1, $2, $3)
-				on conflict (changeset_id, subject_id) do nothing
-			`, changesetID, subjectID, addedBy); err != nil {
+			collabSQL := dialectForDB(s.db).UpsertDoNothingSQL(
+				"changeset_collaborators",
+				[]string{"changeset_id", "subject_id", "added_by"},
+				[]string{"changeset_id", "subject_id"},
+				1,
+			)
+			if _, err := tx.ExecContext(ctx, collabSQL, changesetID, subjectID, addedBy); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `

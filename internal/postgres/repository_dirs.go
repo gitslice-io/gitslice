@@ -10,6 +10,7 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -96,12 +97,13 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 		if err != nil {
 			return nil, err
 		}
+		d := dialectForDB(s.db)
 		var lockedCommitID string
 		err = tx.QueryRowContext(ctx, `
 			select commit_id
 			from refs
 			where name = $1
-			`+rowLockNoKeyUpdate(), DefaultTargetRef).Scan(&lockedCommitID)
+			`+rowLockNoKeyUpdateDialect(d), DefaultTargetRef).Scan(&lockedCommitID)
 		if errors.Is(err, sql.ErrNoRows) {
 			_ = tx.Rollback()
 			return nil, ErrNotFound
@@ -147,11 +149,13 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			_ = tx.Rollback()
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into commits(id, parent_ids, first_parent_id, root_tree_id, author_subject_id, message, created_at, changed_paths)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)
-			on conflict (id) do nothing
-		`, commitID, parentJSON, nullString(currentCommitID), newRootTreeID, subjectID, message, now, changedJSON); err != nil {
+		commitInsertSQL := d.UpsertDoNothingSQL(
+			"commits",
+			[]string{"id", "parent_ids", "first_parent_id", "root_tree_id", "author_subject_id", "message", "created_at", "changed_paths", "metadata"},
+			[]string{"id"},
+			1,
+		)
+		if _, err := tx.ExecContext(ctx, commitInsertSQL, commitID, parentJSON, nullString(currentCommitID), newRootTreeID, subjectID, message, now, changedJSON, "{}"); err != nil {
 			_ = tx.Rollback()
 			return nil, err
 		}
@@ -173,15 +177,15 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			_ = tx.Rollback()
 			continue
 		}
-		if err := insertCommitChangedPathsTx(ctx, tx, DefaultTargetRef, commitID, missing, now); err != nil {
+		if err := insertCommitChangedPathsTx(ctx, tx, d, DefaultTargetRef, commitID, missing, now); err != nil {
 			_ = tx.Rollback()
 			return nil, err
 		}
-		if err := upsertPathHeadsTx(ctx, tx, heads, "", ""); err != nil {
+		if err := upsertPathHeadsTx(ctx, tx, d, heads, "", ""); err != nil {
 			_ = tx.Rollback()
 			return nil, err
 		}
-		if err := recordDirectoriesEntityUpdatesTx(ctx, tx, currentCommitID, commitID, missing, fileEdits, now); err != nil {
+		if err := recordDirectoriesEntityUpdatesTx(ctx, tx, d, currentCommitID, commitID, missing, fileEdits, now); err != nil {
 			_ = tx.Rollback()
 			return nil, err
 		}
@@ -193,7 +197,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 	return nil, ErrConflict
 }
 
-func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, baseCommitID, commitID string, createdDirs []string, fileEdits []*corev1.FileEdit, committedAt time.Time) error {
+func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, baseCommitID, commitID string, createdDirs []string, fileEdits []*corev1.FileEdit, committedAt time.Time) error {
 	var hasPendingOutbox bool
 	if err := tx.QueryRowContext(ctx, `
 		select exists(
@@ -232,11 +236,12 @@ func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, baseCommi
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `
-				insert into fs_entities(account_id, entity_id, kind, created_commit_id)
-				values ($1, $2, 'directory', $3)
-				on conflict do nothing
-			`, accountID, entityID, commitID); err != nil {
+			if _, err := tx.ExecContext(ctx, dialectOrDefault(d).UpsertDoNothingSQL(
+				"fs_entities",
+				[]string{"account_id", "entity_id", "kind", "created_commit_id"},
+				[]string{"account_id", "entity_id"},
+				1,
+			), accountID, entityID, "directory", commitID); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -248,10 +253,10 @@ func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, baseCommi
 			EntityID:  entityID,
 			Kind:      "directory",
 		}
-		if err := upsertCurrentPathEntityTx(ctx, tx, DefaultTargetRef, entity); err != nil {
+		if err := upsertCurrentPathEntityTx(ctx, tx, d, DefaultTargetRef, entity); err != nil {
 			return err
 		}
-		if err := insertEntityChangeTx(ctx, tx, DefaultTargetRef, commitID, entityChange{
+		if err := insertEntityChangeTx(ctx, tx, d, DefaultTargetRef, commitID, entityChange{
 			Entity:     entity,
 			Path:       dirPath,
 			ChangeKind: "added",

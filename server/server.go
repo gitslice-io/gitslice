@@ -39,7 +39,7 @@ import (
 	// Registers gzip and zstd, so clients can compress batch calls (ReadFiles,
 	// UploadBlobs, ImportGitCommitBatch) and their responses.
 	_ "gitslice.io/gitslice/internal/grpccomp"
-	// Registers the built-in PostgreSQL storage backend driver.
+	// Registers the built-in SQL storage backend drivers (PostgreSQL, MySQL, TiDB).
 	_ "gitslice.io/gitslice/internal/postgres"
 	_ "google.golang.org/grpc/encoding/gzip"
 )

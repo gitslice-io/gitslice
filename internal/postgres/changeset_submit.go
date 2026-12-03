@@ -143,8 +143,7 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 			select state
 			from changeset_stack_entries
 			where stack_id = $1 and changeset_id = $2
-			for share
-		`, cs.StackID.String, cs.ID).Scan(&entryState)
+			`+rowLockShareFor(s.db), cs.StackID.String, cs.ID).Scan(&entryState)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -229,40 +228,75 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 		}
 		return nil, blockSubmitTx(ctx, tx, cs.ID, storage.SubmitBlockCodeStalePathBase, storage.StaleBaseReason)
 	}
-	if err := applyPathHeadEditsTx(ctx, tx, cs.ID, patchset.Id, patchset.FileEdits); err != nil {
+	d := dialectForDB(s.db)
+	if err := applyPathHeadEditsTx(ctx, tx, d, cs.ID, patchset.Id, patchset.FileEdits); err != nil {
 		return nil, err
 	}
 	pendingID, err := objectid.RandomID("pub")
 	if err != nil {
 		return nil, err
 	}
-	res, err := tx.ExecContext(ctx, `
-		insert into pending_publish(id, changeset_id, patchset_id, target_ref, base_ref_commit_id, status, created_at, updated_at)
-		values ($1, $2, $3, $4, $5, 'pending', now(), now())
-		on conflict (changeset_id) do update
-		set id = excluded.id,
-		    sequence = nextval(pg_get_serial_sequence('pending_publish', 'sequence')),
-		    patchset_id = excluded.patchset_id,
-		    target_ref = excluded.target_ref,
-		    base_ref_commit_id = excluded.base_ref_commit_id,
-		    status = 'pending',
-		    claim_token = null,
-		    commit_id = null,
-		    error = null,
-		    created_at = now(),
-		    updated_at = now(),
-		    published_at = null
-		where pending_publish.status = 'failed'
-	`, pendingID, cs.ID, patchset.Id, cs.TargetRef, currentCommitID)
-	if err != nil {
-		return nil, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	if affected == 0 {
-		return nil, ErrConflict
+	if isMySQLDialect(d) {
+		var existingStatus string
+		err := tx.QueryRowContext(ctx, `
+			select status
+			from pending_publish
+			where changeset_id = $1
+			for update
+		`, cs.ID).Scan(&existingStatus)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			// Insert new pending_publish row below.
+		case err != nil:
+			return nil, err
+		case existingStatus == "failed":
+			if _, err := tx.ExecContext(ctx, `
+				delete from pending_publish
+				where changeset_id = $1 and status = 'failed'
+			`, cs.ID); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, ErrConflict
+		}
+		if _, err := tx.ExecContext(ctx, `
+			insert into pending_publish(id, changeset_id, patchset_id, target_ref, base_ref_commit_id, status, created_at, updated_at)
+			values ($1, $2, $3, $4, $5, 'pending', now(), now())
+		`, pendingID, cs.ID, patchset.Id, cs.TargetRef, currentCommitID); err != nil {
+			if isUniqueViolation(err) {
+				return nil, ErrConflict
+			}
+			return nil, err
+		}
+	} else {
+		res, err := tx.ExecContext(ctx, `
+			insert into pending_publish(id, changeset_id, patchset_id, target_ref, base_ref_commit_id, status, created_at, updated_at)
+			values ($1, $2, $3, $4, $5, 'pending', now(), now())
+			on conflict (changeset_id) do update
+			set id = excluded.id,
+			    sequence = nextval(pg_get_serial_sequence('pending_publish', 'sequence')),
+			    patchset_id = excluded.patchset_id,
+			    target_ref = excluded.target_ref,
+			    base_ref_commit_id = excluded.base_ref_commit_id,
+			    status = 'pending',
+			    claim_token = null,
+			    commit_id = null,
+			    error = null,
+			    created_at = now(),
+			    updated_at = now(),
+			    published_at = null
+			where pending_publish.status = 'failed'
+		`, pendingID, cs.ID, patchset.Id, cs.TargetRef, currentCommitID)
+		if err != nil {
+			return nil, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if affected == 0 {
+			return nil, ErrConflict
+		}
 	}
 	submitAttr := resolveAttributionQuery(ctx, tx, "")
 	_, err = tx.ExecContext(ctx, `

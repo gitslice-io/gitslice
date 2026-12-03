@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -41,14 +43,13 @@ func (s *ChangesetStore) Approve(ctx context.Context, changesetID, subjectID str
 			return nil, ErrConflict
 		}
 		attr := resolveAttributionQuery(ctx, tx, subjectID)
-		_, err = tx.ExecContext(ctx, `
-			insert into approvals(
-				changeset_id, patchset_id, subject_id, created_at,
-				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
-			)
-			values ($1, $2, $3, now(), $4, $5, $6, $7, $8)
-			on conflict do nothing
-		`, changesetID, patchsetID, subjectID, attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID)
+		approveSQL := dialectForDB(s.db).UpsertDoNothingSQL(
+			"approvals",
+			[]string{"changeset_id", "patchset_id", "subject_id", "created_at", "acting_subject_id", "controller_subject_id", "key_id", "daemon_id", "conversation_id"},
+			[]string{"changeset_id", "patchset_id", "subject_id"},
+			1,
+		)
+		_, err = tx.ExecContext(ctx, approveSQL, changesetID, patchsetID, subjectID, time.Now().UTC(), attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID)
 		if err != nil {
 			return nil, err
 		}
@@ -76,6 +77,19 @@ func (s *ChangesetStore) Approve(ctx context.Context, changesetID, subjectID str
 func (s *ChangesetStore) CopyApprovals(ctx context.Context, changesetID, fromPatchsetID, toPatchsetID string) error {
 	if strings.TrimSpace(changesetID) == "" || strings.TrimSpace(fromPatchsetID) == "" || strings.TrimSpace(toPatchsetID) == "" || fromPatchsetID == toPatchsetID {
 		return nil
+	}
+	if isMySQLDB(s.db) {
+		_, err := s.db.ExecContext(ctx, `
+			insert ignore into approvals(
+				changeset_id, patchset_id, subject_id, created_at,
+				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+			)
+			select changeset_id, $3, subject_id, created_at,
+			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+			from approvals
+			where changeset_id = $1 and patchset_id = $2
+		`, changesetID, fromPatchsetID, toPatchsetID)
+		return err
 	}
 	_, err := s.db.ExecContext(ctx, `
 		insert into approvals(
@@ -128,14 +142,15 @@ func (s *ChangesetStore) ReportCheckResult(ctx context.Context, changesetID, sub
 		if changesetStatus != "draft" {
 			return nil, ErrConflict
 		}
-		_, err = tx.ExecContext(ctx, `
-			insert into check_results(changeset_id, patchset_id, check_name, status, reported_by, created_at, updated_at)
-			values ($1, $2, $3, $4, $5, now(), now())
-			on conflict (changeset_id, patchset_id, check_name) do update
-			set status = excluded.status,
-			    reported_by = excluded.reported_by,
-			    updated_at = now()
-		`, changesetID, patchsetID, checkName, resultStatus, subjectID)
+		now := time.Now().UTC()
+		checkSQL := dialectForDB(s.db).UpsertDoUpdateSQL(
+			"check_results",
+			[]string{"changeset_id", "patchset_id", "check_name", "status", "reported_by", "created_at", "updated_at"},
+			[]string{"changeset_id", "patchset_id", "check_name"},
+			[]string{"status", "reported_by", "updated_at"},
+			1,
+		)
+		_, err = tx.ExecContext(ctx, checkSQL, changesetID, patchsetID, checkName, resultStatus, subjectID, now, now)
 		if err != nil {
 			return nil, err
 		}
@@ -225,20 +240,27 @@ func querySubjectsByIDs(ctx context.Context, q dbtx, subjectIDs []string) (map[s
 	if len(ids) == 0 {
 		return out, nil
 	}
-	list, err := querySlice(ctx, q, func(rows *sql.Rows) (storage.Subject, error) {
-		var subj storage.Subject
-		err := rows.Scan(&subj.ID, &subj.Kind, &subj.ControllerSubjectID, &subj.DisplayName)
-		return subj, err
-	}, `
-		select id, kind, coalesce(controller_subject_id, ''), display_name
-		from subjects
-		where id = any($1)
-	`, ids)
+	err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		list, err := querySlice(ctx, q, func(rows *sql.Rows) (storage.Subject, error) {
+			var subj storage.Subject
+			err := rows.Scan(&subj.ID, &subj.Kind, &subj.ControllerSubjectID, &subj.DisplayName)
+			return subj, err
+		}, `
+			select id, kind, coalesce(controller_subject_id, ''), display_name
+			from subjects
+			where id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		for _, subj := range list {
+			out[subj.ID] = subj
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	for _, subj := range list {
-		out[subj.ID] = subj
 	}
 	return out, nil
 }
@@ -319,6 +341,12 @@ func mergeCheckStatuses(statuses map[string]string, extra map[string]string) {
 // requirements again. Without this, gs cs status kept reporting a check as
 // having no result after it had passed.
 func clearRequirementBlockTx(ctx context.Context, tx *sql.Tx, changesetID, patchsetID string) error {
+	codes := storage.RequirementBlockCodes()
+	if len(codes) == 0 {
+		return nil
+	}
+	inSQL, codeArgs := inClauseStrings(3, codes)
+	args := append([]any{changesetID, patchsetID}, codeArgs...)
 	_, err := tx.ExecContext(ctx, `
 		update changesets
 		set submit_blocked_reason = '',
@@ -326,8 +354,8 @@ func clearRequirementBlockTx(ctx context.Context, tx *sql.Tx, changesetID, patch
 		    updated_at = now()
 		where id = $1
 		  and current_patchset_id = $2
-		  and submit_blocked_code = any($3)
-	`, changesetID, patchsetID, storage.RequirementBlockCodes())
+		  and submit_blocked_code in (`+inSQL+`)
+	`, args...)
 	return err
 }
 

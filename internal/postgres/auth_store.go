@@ -27,7 +27,7 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 	err := s.db.QueryRowContext(ctx, `
 		select k.id, k.last_used_at, k.parent_key_id,
 		       k.slice_ids is not null,
-		       coalesce(to_json(k.slice_ids)::text, '[]'),
+		       `+apiKeySliceIDsExpr(dialectForDB(s.db), "k.")+`,
 		       coalesce(k.max_role, ''),
 		       k.purpose, k.daemon_id, k.conversation_id,
 		       subjects.id, subjects.kind, coalesce(subjects.controller_subject_id, '')
@@ -276,20 +276,35 @@ func (s *AuthStore) SetVerifiedEmails(ctx context.Context, subjectID, source str
 	}
 	normalized := storage.NormalizeEmails(emails)
 
+	d := dialectForDB(s.db)
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
-			delete from subject_emails
-			where subject_id = $1 and source = $2 and not (email = any($3))
-		`, subjectID, source, normalized); err != nil {
-			return err
-		}
-		for _, email := range normalized {
+		if len(normalized) == 0 {
 			if _, err := tx.ExecContext(ctx, `
-				insert into subject_emails(subject_id, email, source, verified_at)
-				values ($1, $2, $3, now())
-				on conflict (subject_id, email) do update
-				set source = excluded.source, verified_at = excluded.verified_at
-			`, subjectID, email, source); err != nil {
+				delete from subject_emails
+				where subject_id = $1 and source = $2
+			`, subjectID, source); err != nil {
+				return err
+			}
+		} else {
+			inSQL, inArgs := inClauseStrings(3, normalized)
+			delArgs := append([]any{subjectID, source}, inArgs...)
+			if _, err := tx.ExecContext(ctx, `
+				delete from subject_emails
+				where subject_id = $1 and source = $2 and email not in (`+inSQL+`)
+			`, delArgs...); err != nil {
+				return err
+			}
+		}
+		now := time.Now().UTC()
+		upsertSQL := d.UpsertDoUpdateSQL(
+			"subject_emails",
+			[]string{"subject_id", "email", "source", "verified_at"},
+			[]string{"subject_id", "email"},
+			[]string{"source", "verified_at"},
+			1,
+		)
+		for _, email := range normalized {
+			if _, err := tx.ExecContext(ctx, upsertSQL, subjectID, email, source, now); err != nil {
 				return err
 			}
 		}

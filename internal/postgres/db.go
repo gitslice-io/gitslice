@@ -96,6 +96,10 @@ func OpenWithDialect(ctx context.Context, dialect sqldb.Dialect, databaseURL str
 		_ = db.Close()
 		return nil, err
 	}
+	registerDBDialect(db, dialect)
+	if publishDB != nil {
+		registerDBDialect(publishDB, dialect)
+	}
 	postgres := &DB{dialect: dialect, db: db, publishDB: publishDB}
 	postgres.initStores()
 	return postgres, nil
@@ -112,10 +116,12 @@ func (d *DB) Dialect() sqldb.Dialect {
 func (d *DB) Close() error {
 	var firstErr error
 	if d.publishDB != nil && d.publishDB != d.db {
+		unregisterDBDialect(d.publishDB)
 		if err := d.publishDB.Close(); err != nil {
 			firstErr = err
 		}
 	}
+	unregisterDBDialect(d.db)
 	if err := d.db.Close(); err != nil && firstErr == nil {
 		firstErr = err
 	}

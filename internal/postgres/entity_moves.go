@@ -89,10 +89,11 @@ func (s *ChangesetStore) moveEntityTx(ctx context.Context, tx *sql.Tx, targetRef
 	if mode != 0 {
 		entity.Mode = mode
 	}
-	if err := moveCurrentPathEntityTx(ctx, tx, targetRef, oldPath, newPath, entity); err != nil {
+	d := dialectForDB(s.db)
+	if err := moveCurrentPathEntityTx(ctx, tx, d, targetRef, oldPath, newPath, entity); err != nil {
 		return err
 	}
-	return insertEntityChangeTx(ctx, tx, targetRef, commitID, entityChange{
+	return insertEntityChangeTx(ctx, tx, d, targetRef, commitID, entityChange{
 		Entity:      entity,
 		Path:        newPath,
 		OldPath:     oldPath,

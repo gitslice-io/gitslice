@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -15,7 +17,7 @@ import (
 // to, and lapses unless that process keeps showing signs of life.
 
 const checkRunColumns = `id, changeset_id, patchset_id, check_name, coalesce(daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = check_runs.daemon_id), ''), provenance,
-		       attempt, status, exit_code, summary, started_at, finished_at, duration_ms, created_at, coalesce(automation_run_id, ''), details_url, annotations`
+		       attempt, status, exit_code, coalesce(summary, ''), started_at, finished_at, duration_ms, created_at, coalesce(automation_run_id, ''), details_url, annotations`
 
 func leaseDeadline(now time.Time, lease time.Duration) time.Time {
 	if lease <= 0 {
@@ -28,24 +30,28 @@ func (s *CheckStore) runsByID(ctx context.Context, ids []string) ([]*corev1.Chec
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `select `+checkRunColumns+` from check_runs where id = any($1) order by created_at asc, id asc`, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var out []*corev1.CheckRun
-	for rows.Next() {
-		run, err := scanCheckRun(rows)
+	err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `select `+checkRunColumns+` from check_runs where id in (`+inSQL+`) order by created_at asc, id asc`, args...)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, run)
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			run, err := scanCheckRun(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, run)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
-func collectIDs(ctx context.Context, s *CheckStore, query string, args ...any) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+func collectIDsQuery(ctx context.Context, q dbtx, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +67,10 @@ func collectIDs(ctx context.Context, s *CheckStore, query string, args ...any) (
 	return ids, rows.Err()
 }
 
+func collectIDs(ctx context.Context, s *CheckStore, query string, args ...any) ([]string, error) {
+	return collectIDsQuery(ctx, s.db, query, args...)
+}
+
 func (s *CheckStore) ClaimCheckRuns(ctx context.Context, daemonID, instance string, limit int, lease time.Duration) ([]*corev1.CheckRun, error) {
 	daemonID, instance = strings.TrimSpace(daemonID), strings.TrimSpace(instance)
 	if daemonID == "" || instance == "" {
@@ -71,19 +81,29 @@ func (s *CheckStore) ClaimCheckRuns(ctx context.Context, daemonID, instance stri
 	}
 	now := time.Now().UTC()
 	leaseUntil := leaseDeadline(now, lease)
-	ids, err := collectIDs(ctx, s, `
-		update check_runs
-		set claimed_by = $2, lease_expires_at = $4, updated_at = $5
-		where id in (
+	ids, err := inTx(ctx, s.db, func(tx *sql.Tx) ([]string, error) {
+		claimed, err := collectIDsQuery(ctx, tx, `
 			select id from check_runs
 			where daemon_id = $1 and status = 'queued' and superseded_by_run_id is null
-			  and (claimed_by is null or lease_expires_at < $5)
+			  and (claimed_by is null or lease_expires_at < $2)
 			order by created_at asc, id asc
 			limit $3
 			for update skip locked
-		)
-		returning id
-	`, daemonID, instance, limit, leaseUntil, now)
+		`, daemonID, now, limit)
+		if err != nil || len(claimed) == 0 {
+			return claimed, err
+		}
+		inSQL, inArgs := inClauseStrings(4, claimed)
+		args := append([]any{instance, leaseUntil, now}, inArgs...)
+		if _, err := tx.ExecContext(ctx, `
+			update check_runs
+			set claimed_by = $1, lease_expires_at = $2, updated_at = $3
+			where id in (`+inSQL+`)
+		`, args...); err != nil {
+			return nil, err
+		}
+		return claimed, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -160,21 +180,62 @@ func (s *CheckStore) TakeLapsedCheckRuns(ctx context.Context, limit int) ([]*cor
 	}
 	now := time.Now().UTC()
 	runningLease := now.Add(time.Minute)
-	ids, err := collectIDs(ctx, s, `
-		update check_runs
-		set claimed_by = null,
-		    lease_expires_at = case when status = 'running' then cast($2 as timestamp with time zone) else null end
-		where id in (
-			select id from check_runs
-			where lease_expires_at < $3
+	ids, err := inTx(ctx, s.db, func(tx *sql.Tx) ([]string, error) {
+		rows, err := tx.QueryContext(ctx, `
+			select id, status from check_runs
+			where lease_expires_at < $1
 			  and status in ('queued', 'running')
 			  and superseded_by_run_id is null
 			order by lease_expires_at asc
-			limit $1
+			limit $2
 			for update skip locked
-		)
-		returning id
-	`, limit, runningLease, now)
+		`, now, limit)
+		if err != nil {
+			return nil, err
+		}
+		var lapsed, runningIDs, queuedIDs []string
+		for rows.Next() {
+			var id, status string
+			if err := rows.Scan(&id, &status); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			lapsed = append(lapsed, id)
+			if status == "running" {
+				runningIDs = append(runningIDs, id)
+			} else {
+				queuedIDs = append(queuedIDs, id)
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(runningIDs) > 0 {
+			inSQL, inArgs := inClauseStrings(2, runningIDs)
+			args := append([]any{runningLease}, inArgs...)
+			if _, err := tx.ExecContext(ctx, `
+				update check_runs
+				set claimed_by = null, lease_expires_at = $1
+				where id in (`+inSQL+`)
+			`, args...); err != nil {
+				return nil, err
+			}
+		}
+		if len(queuedIDs) > 0 {
+			inSQL, inArgs := inClauseStrings(1, queuedIDs)
+			if _, err := tx.ExecContext(ctx, `
+				update check_runs
+				set claimed_by = null, lease_expires_at = null
+				where id in (`+inSQL+`)
+			`, inArgs...); err != nil {
+				return nil, err
+			}
+		}
+		return lapsed, nil
+	})
 	if err != nil {
 		return nil, err
 	}

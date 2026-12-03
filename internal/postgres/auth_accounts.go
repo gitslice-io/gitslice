@@ -10,6 +10,7 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -25,10 +26,34 @@ func (s *AuthStore) EnsureExternalSubject(ctx context.Context, provider, externa
 		displayName = subjectID
 	}
 
+	d := dialectForDB(s.db)
 	// Record the provider identity and self-controller once; the conditional
 	// update keeps this a no-op write on the per-request hot path after the
 	// first sign-in.
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		prov := strings.TrimSpace(provider)
+		ext := strings.TrimSpace(externalID)
+		if isMySQLDialect(d) {
+			// Insert without self-referencing controller_subject_id first because TiDB
+			// checks self-referencing FKs before the row becomes visible; the UPDATE
+			// immediately below sets controller_subject_id = id in the same tx.
+			if _, err := tx.ExecContext(ctx, `
+				insert ignore into subjects(id, kind, external_provider, external_subject, display_name, created_at)
+				values ($1, 'user', nullif($3, ''), nullif($4, ''), $2, now())
+			`, subjectID, displayName, prov, ext); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `
+				update subjects
+				set external_provider = nullif($2, ''),
+				    external_subject = nullif($3, ''),
+				    controller_subject_id = coalesce(controller_subject_id, $1)
+				where id = $1
+				  and ((external_subject is null and nullif($3, '') is not null)
+				    or (kind = 'user' and controller_subject_id is null))
+			`, subjectID, prov, ext)
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `
 			insert into subjects(id, kind, external_provider, external_subject, display_name, controller_subject_id, created_at)
 			values ($1, 'user', nullif($3, ''), nullif($4, ''), $2, $1, now())
@@ -38,7 +63,7 @@ func (s *AuthStore) EnsureExternalSubject(ctx context.Context, provider, externa
 			    controller_subject_id = coalesce(subjects.controller_subject_id, excluded.controller_subject_id)
 			where (subjects.external_subject is null and excluded.external_subject is not null)
 			   or (subjects.kind = 'user' and subjects.controller_subject_id is null)
-		`, subjectID, displayName, strings.TrimSpace(provider), strings.TrimSpace(externalID))
+		`, subjectID, displayName, prov, ext)
 		return err
 	}); err != nil {
 		return "", err
@@ -53,6 +78,7 @@ func (s *AuthStore) EnsureExternalSubject(ctx context.Context, provider, externa
 func (s *AuthStore) provisionAccountForSubject(ctx context.Context, tx *sql.Tx, subjectID, username, displayName string) (accountID string, err error) {
 	accountID = signupAccountID(username)
 
+	d := dialectForDB(s.db)
 	var existingAccountID, existingKind string
 	err = tx.QueryRowContext(ctx, `
 		select id, kind
@@ -60,11 +86,14 @@ func (s *AuthStore) provisionAccountForSubject(ctx context.Context, tx *sql.Tx, 
 		where slug = $1
 	`, username).Scan(&existingAccountID, &existingKind)
 	if errors.Is(err, sql.ErrNoRows) {
-		res, insertErr := tx.ExecContext(ctx, `
-			insert into accounts(id, slug, kind, created_at, updated_at)
-			values ($1, $2, 'personal', now(), now())
-			on conflict (slug) do nothing
-		`, accountID, username)
+		now := time.Now().UTC()
+		acctSQL := d.UpsertDoNothingSQL(
+			"accounts",
+			[]string{"id", "slug", "kind", "created_at", "updated_at"},
+			[]string{"slug"},
+			1,
+		)
+		res, insertErr := tx.ExecContext(ctx, acctSQL, accountID, username, "personal", now, now)
 		if insertErr != nil {
 			return "", insertErr
 		}
@@ -107,11 +136,13 @@ func (s *AuthStore) provisionAccountForSubject(ctx context.Context, tx *sql.Tx, 
 		accountID = existingAccountID
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-		insert into account_memberships(account_id, subject_id, role, created_at)
-		values ($1, $2, 'admin', now())
-		on conflict do nothing
-	`, accountID, subjectID); err != nil {
+	memSQL := d.UpsertDoNothingSQL(
+		"account_memberships",
+		[]string{"account_id", "subject_id", "role", "created_at"},
+		[]string{"account_id", "subject_id", "role"},
+		1,
+	)
+	if _, err := tx.ExecContext(ctx, memSQL, accountID, subjectID, "admin", time.Now().UTC()); err != nil {
 		return "", err
 	}
 
@@ -206,27 +237,30 @@ func (s *AuthStore) UsernamesForSubjects(ctx context.Context, subjectIDs []strin
 		return map[string]string{}, nil
 	}
 
-	rows, err := s.db.QueryContext(ctx, `
-		select m.subject_id, a.slug
-		from account_memberships m
-		join accounts a on a.id = m.account_id
-		where a.kind = 'personal' and m.subject_id = any($1)
-		  and `+notOthersAgentAccountSQL+`
-	`, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	out := map[string]string{}
-	for rows.Next() {
-		var subjectID, slug string
-		if err := rows.Scan(&subjectID, &slug); err != nil {
-			return nil, err
+	err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select m.subject_id, a.slug
+			from account_memberships m
+			join accounts a on a.id = m.account_id
+			where a.kind = 'personal' and m.subject_id in (`+inSQL+`)
+			  and `+notOthersAgentAccountSQL+`
+		`, args...)
+		if err != nil {
+			return err
 		}
-		out[subjectID] = slug
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var subjectID, slug string
+			if err := rows.Scan(&subjectID, &slug); err != nil {
+				return err
+			}
+			out[subjectID] = slug
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 // provisionHomeTx creates an account's private home slice covering /<slug>
@@ -242,12 +276,16 @@ func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, 
 	if err != nil {
 		return err
 	}
+	d := dialectForDB(s.db)
+	now := time.Now().UTC()
 	candidateDefinitionHash := definitionHash(candidateSliceID, 1, homeIncludedPaths, "private", 0)
-	if _, err := tx.ExecContext(ctx, `
-		insert into slices(id, account_id, slug, version, definition_hash, visibility, included_paths, created_at, updated_at)
-		values ($1, $2, 'home', 1, $3, 'private', $4, now(), now())
-		on conflict (account_id, slug) do nothing
-	`, candidateSliceID, accountID, candidateDefinitionHash, homeIncludedJSON); err != nil {
+	sliceSQL := d.UpsertDoNothingSQL(
+		"slices",
+		[]string{"id", "account_id", "slug", "version", "definition_hash", "visibility", "included_paths", "required_checks", "created_at", "updated_at"},
+		[]string{"account_id", "slug"},
+		1,
+	)
+	if _, err := tx.ExecContext(ctx, sliceSQL, candidateSliceID, accountID, "home", 1, candidateDefinitionHash, "private", homeIncludedJSON, "[]", now, now); err != nil {
 		return err
 	}
 	var homeSliceID, homeDefinitionHash string
@@ -258,32 +296,26 @@ func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, 
 	`, accountID).Scan(&homeSliceID, &homeDefinitionHash); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		insert into slice_definition_versions(
-			slice_id,
-			version,
-			definition_hash,
-			visibility,
-			included_paths,
-			required_approvals,
-			created_at,
-			created_by
-		)
-		values ($1, 1, $2, 'private', $3, 0, now(), $4)
-		on conflict do nothing
-	`, homeSliceID, homeDefinitionHash, homeIncludedJSON, createdBy); err != nil {
+	verSQL := d.UpsertDoNothingSQL(
+		"slice_definition_versions",
+		[]string{"slice_id", "version", "definition_hash", "visibility", "included_paths", "required_checks", "required_approvals", "created_at", "created_by"},
+		[]string{"slice_id", "version"},
+		1,
+	)
+	if _, err := tx.ExecContext(ctx, verSQL, homeSliceID, 1, homeDefinitionHash, "private", homeIncludedJSON, "[]", 0, now, createdBy); err != nil {
 		return err
 	}
-	if err := syncSliceIncludedPathsTx(ctx, tx, homeSliceID, homeIncludedPaths); err != nil {
+	if err := syncSliceIncludedPathsTx(ctx, tx, d, homeSliceID, homeIncludedPaths); err != nil {
 		return err
 	}
-	if err := ensureAccountRootDirectoryTx(ctx, tx, slug, createdBy, s.trees); err != nil {
+	if err := ensureAccountRootDirectoryTx(ctx, tx, d, slug, createdBy, s.trees); err != nil {
 		return err
 	}
 	return nil
 }
 
-func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, accountSlug, subjectID string, trees *treestore.Store) error {
+func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, accountSlug, subjectID string, trees *treestore.Store) error {
+	d = dialectOrDefault(d)
 	accountSlug = strings.TrimSpace(accountSlug)
 	if accountSlug == "" {
 		return fmt.Errorf("%w: account slug is required", ErrInvalid)
@@ -335,7 +367,7 @@ func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, accountSlug, 
 			select commit_id
 			from refs
 			where name = $1
-			`+rowLockNoKeyUpdate(), DefaultTargetRef).Scan(&lockedCommitID)
+			`+rowLockNoKeyUpdateDialect(d), DefaultTargetRef).Scan(&lockedCommitID)
 		if errors.Is(err, sql.ErrNoRows) {
 			_, _ = tx.ExecContext(ctx, `rollback to savepoint account_root_ref_cas`)
 			return ErrNotFound
@@ -371,11 +403,13 @@ func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, accountSlug, 
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into commits(id, parent_ids, first_parent_id, root_tree_id, author_subject_id, message, created_at, changed_paths)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)
-			on conflict (id) do nothing
-		`, commitID, parentJSON, nullString(currentCommitID), newRootTreeID, subjectID, "Create account root "+accountRoot, now, changedJSON); err != nil {
+		commitSQL := d.UpsertDoNothingSQL(
+			"commits",
+			[]string{"id", "parent_ids", "first_parent_id", "root_tree_id", "author_subject_id", "message", "created_at", "changed_paths", "metadata"},
+			[]string{"id"},
+			1,
+		)
+		if _, err := tx.ExecContext(ctx, commitSQL, commitID, parentJSON, nullString(currentCommitID), newRootTreeID, subjectID, "Create account root "+accountRoot, now, changedJSON, "{}"); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `
@@ -393,13 +427,13 @@ func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, accountSlug, 
 		if affected == 0 {
 			return ErrConflict
 		}
-		if err := insertCommitChangedPathsTx(ctx, tx, DefaultTargetRef, commitID, []string{accountRoot}, now); err != nil {
+		if err := insertCommitChangedPathsTx(ctx, tx, d, DefaultTargetRef, commitID, []string{accountRoot}, now); err != nil {
 			return err
 		}
-		if err := upsertPathHeadTx(ctx, tx, pathHeadFromTreeEntry(treeEntryFromTree(*entry)), "", ""); err != nil {
+		if err := upsertPathHeadTx(ctx, tx, d, pathHeadFromTreeEntry(treeEntryFromTree(*entry)), "", ""); err != nil {
 			return err
 		}
-		if err := recordAccountRootEntityUpdateTx(ctx, tx, currentCommitID, commitID, accountRoot, now); err != nil {
+		if err := recordAccountRootEntityUpdateTx(ctx, tx, d, currentCommitID, commitID, accountRoot, now); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `release savepoint account_root_ref_cas`)
@@ -408,7 +442,8 @@ func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, accountSlug, 
 	return ErrConflict
 }
 
-func recordAccountRootEntityUpdateTx(ctx context.Context, tx *sql.Tx, baseCommitID, commitID, accountRoot string, committedAt time.Time) error {
+func recordAccountRootEntityUpdateTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, baseCommitID, commitID, accountRoot string, committedAt time.Time) error {
+	d = dialectOrDefault(d)
 	var hasPendingOutbox bool
 	if err := tx.QueryRowContext(ctx, `
 		select exists(
@@ -446,11 +481,12 @@ func recordAccountRootEntityUpdateTx(ctx context.Context, tx *sql.Tx, baseCommit
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into fs_entities(account_id, entity_id, kind, created_commit_id)
-			values ($1, $2, 'directory', $3)
-			on conflict do nothing
-		`, accountID, entityID, commitID); err != nil {
+		if _, err := tx.ExecContext(ctx, d.UpsertDoNothingSQL(
+			"fs_entities",
+			[]string{"account_id", "entity_id", "kind", "created_commit_id"},
+			[]string{"account_id", "entity_id"},
+			1,
+		), accountID, entityID, "directory", commitID); err != nil {
 			return err
 		}
 	} else if err != nil {
@@ -462,10 +498,10 @@ func recordAccountRootEntityUpdateTx(ctx context.Context, tx *sql.Tx, baseCommit
 		EntityID:  entityID,
 		Kind:      "directory",
 	}
-	if err := upsertCurrentPathEntityTx(ctx, tx, DefaultTargetRef, entity); err != nil {
+	if err := upsertCurrentPathEntityTx(ctx, tx, d, DefaultTargetRef, entity); err != nil {
 		return err
 	}
-	if err := insertEntityChangeTx(ctx, tx, DefaultTargetRef, commitID, entityChange{
+	if err := insertEntityChangeTx(ctx, tx, d, DefaultTargetRef, commitID, entityChange{
 		Entity:     entity,
 		Path:       accountRoot,
 		ChangeKind: "added",

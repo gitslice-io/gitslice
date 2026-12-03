@@ -25,7 +25,7 @@ func (s *EventStore) AppendEvent(ctx context.Context, event storage.Event) (*sto
 // appendEvent inserts an event with db or inside a transaction (the publisher
 // records changeset.submitted in the transaction that publishes). The table's
 // name is historical; it is the event log for triggers and Git mirrors.
-func appendEvent(ctx context.Context, db queryRower, event storage.Event) (*storage.Event, error) {
+func appendEvent(ctx context.Context, db dbtx, event storage.Event) (*storage.Event, error) {
 	if event.ID == "" {
 		id, err := objectid.RandomID("evt")
 		if err != nil {
@@ -37,13 +37,15 @@ func appendEvent(ctx context.Context, db queryRower, event storage.Event) (*stor
 	if err != nil {
 		return nil, err
 	}
-	err = db.QueryRowContext(ctx, `
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	}
+	_, err = db.ExecContext(ctx, `
 		insert into webhook_events(id, kind, slice_id, actor_subject_id, changeset_id, patchset_id, commit_id,
 			target_ref, tag_name, check_run_id, changed_paths, data, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp())
-		returning created_at
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`, event.ID, event.Kind, event.SliceID, event.ActorSubjectID, event.ChangesetID, event.PatchsetID, event.CommitID,
-		event.TargetRef, event.TagName, event.CheckRunID, paths, event.Data).Scan(&event.CreatedAt)
+		event.TargetRef, event.TagName, event.CheckRunID, paths, event.Data, event.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +61,8 @@ func appendEventsTx(ctx context.Context, tx *sql.Tx, events []storage.Event) err
 		insert into webhook_events(id, kind, slice_id, actor_subject_id, changeset_id, patchset_id, commit_id,
 			target_ref, tag_name, check_run_id, changed_paths, data, created_at)
 		values `)
-	args := make([]any, 0, len(events)*12)
+	args := make([]any, 0, len(events)*13)
+	baseTime := time.Now().UTC().Truncate(time.Microsecond)
 	for i, event := range events {
 		if event.ID == "" {
 			id, err := objectid.RandomID("evt")
@@ -72,17 +75,21 @@ func appendEventsTx(ctx context.Context, tx *sql.Tx, events []storage.Event) err
 		if err != nil {
 			return err
 		}
+		createdAt := event.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = baseTime.Add(time.Duration(i) * time.Microsecond)
+		}
 		if i > 0 {
 			b.WriteString(", ")
 		}
 		base := len(args) + 1
 		b.WriteString(fmt.Sprintf(
-			"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, clock_timestamp())",
-			base, base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11,
+			"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
+			base, base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11, base+12,
 		))
 		args = append(args,
 			event.ID, event.Kind, event.SliceID, event.ActorSubjectID, event.ChangesetID, event.PatchsetID, event.CommitID,
-			event.TargetRef, event.TagName, event.CheckRunID, paths, event.Data,
+			event.TargetRef, event.TagName, event.CheckRunID, paths, event.Data, createdAt,
 		)
 	}
 	_, err := tx.ExecContext(ctx, b.String(), args...)
@@ -95,40 +102,53 @@ func (s *EventStore) ClaimEvents(ctx context.Context, limit int, lease time.Dura
 	}
 	now := time.Now().UTC()
 	leaseUntil := now.Add(lease)
-	rows, err := s.db.QueryContext(ctx, `
-		update webhook_events set lease_until = $2
-		where id in (
-			select id from webhook_events
-			where fanned_out_at is null and (lease_until is null or lease_until < $3)
+	return inTx(ctx, s.db, func(tx *sql.Tx) ([]storage.Event, error) {
+		rows, err := tx.QueryContext(ctx, `
+			select id, kind, slice_id, actor_subject_id, changeset_id, patchset_id, commit_id, target_ref,
+				tag_name, check_run_id, changed_paths, data, created_at
+			from webhook_events
+			where fanned_out_at is null and (lease_until is null or lease_until < $2)
 			order by created_at, id
 			limit $1
 			for update skip locked
-		)
-		returning id, kind, slice_id, actor_subject_id, changeset_id, patchset_id, commit_id, target_ref,
-			tag_name, check_run_id, changed_paths, data, created_at
-	`, limit, leaseUntil, now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []storage.Event
-	for rows.Next() {
-		var event storage.Event
-		var paths []byte
-		if err := rows.Scan(&event.ID, &event.Kind, &event.SliceID, &event.ActorSubjectID, &event.ChangesetID, &event.PatchsetID, &event.CommitID,
-			&event.TargetRef, &event.TagName, &event.CheckRunID, &paths, &event.Data, &event.CreatedAt); err != nil {
+		`, limit, now)
+		if err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(paths, &event.ChangedPaths); err != nil {
+		defer rows.Close()
+		var out []storage.Event
+		var ids []string
+		for rows.Next() {
+			var event storage.Event
+			var paths []byte
+			if err := rows.Scan(&event.ID, &event.Kind, &event.SliceID, &event.ActorSubjectID, &event.ChangesetID, &event.PatchsetID, &event.CommitID,
+				&event.TargetRef, &event.TagName, &event.CheckRunID, &paths, &event.Data, &event.CreatedAt); err != nil {
+				return nil, err
+			}
+			if len(paths) > 0 {
+				if err := json.Unmarshal(paths, &event.ChangedPaths); err != nil {
+					return nil, err
+				}
+			}
+			out = append(out, event)
+			ids = append(ids, event.ID)
+		}
+		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		out = append(out, event)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	sortEventsOldestFirst(out)
-	return out, nil
+		if len(ids) == 0 {
+			return nil, nil
+		}
+		inSQL, inArgs := inClauseStrings(2, ids)
+		updArgs := append([]any{leaseUntil}, inArgs...)
+		if _, err := tx.ExecContext(ctx, `
+			update webhook_events set lease_until = $1 where id in (`+inSQL+`)
+		`, updArgs...); err != nil {
+			return nil, err
+		}
+		sortEventsOldestFirst(out)
+		return out, nil
+	})
 }
 
 func (s *EventStore) CompleteEvent(ctx context.Context, eventID string) error {

@@ -32,6 +32,8 @@ func (d *postgresDialect) RowLock(mode RowLockMode) string {
 		return "for no key update"
 	case RowLockSkipLocked:
 		return "for update skip locked"
+	case RowLockKeyShare:
+		return "for key share"
 	default:
 		return "for update"
 	}
@@ -53,21 +55,31 @@ func (d *postgresDialect) ClassifyError(err error) ErrorKind {
 }
 
 type mysqlDialect struct {
-	name     string
-	classify func(error) ErrorKind
+	name       string
+	driverName string
+	classify   func(error) ErrorKind
 }
 
 // NewMySQLDialect constructs a MySQL 8.0 / TiDB compatible dialect. Pass
 // name="tidb" or name="mysql".
 func NewMySQLDialect(name string, classify func(error) ErrorKind) Dialect {
+	return NewMySQLDialectWithDriver(name, "mysql", classify)
+}
+
+// NewMySQLDialectWithDriver constructs a MySQL 8.0 / TiDB compatible dialect
+// backed by a specific database/sql driver name (such as a rebinding wrapper).
+func NewMySQLDialectWithDriver(name, driverName string, classify func(error) ErrorKind) Dialect {
 	if strings.TrimSpace(name) == "" {
 		name = "mysql"
 	}
-	return &mysqlDialect{name: name, classify: classify}
+	if strings.TrimSpace(driverName) == "" {
+		driverName = "mysql"
+	}
+	return &mysqlDialect{name: name, driverName: driverName, classify: classify}
 }
 
 func (d *mysqlDialect) Name() string                   { return d.name }
-func (d *mysqlDialect) DriverName() string             { return "mysql" }
+func (d *mysqlDialect) DriverName() string             { return d.driverName }
 func (d *mysqlDialect) Placeholder(_ int) string       { return "?" }
 func (d *mysqlDialect) SupportsSkipLocked() bool       { return true }
 func (d *mysqlDialect) SupportsReturning() bool        { return false }
@@ -82,6 +94,13 @@ func (d *mysqlDialect) RowLock(mode RowLockMode) string {
 	switch mode {
 	case RowLockSkipLocked:
 		return "for update skip locked"
+	case RowLockKeyShare:
+		if d.name == "tidb" {
+			// TiDB rejects FOR SHARE / LOCK IN SHARE MODE with Error 1235 unless
+			// tidb_enable_noop_functions=ON; fall back to FOR UPDATE.
+			return "for update"
+		}
+		return "for share"
 	default:
 		// MySQL/TiDB do not support FOR NO KEY UPDATE.
 		return "for update"
@@ -139,6 +158,7 @@ func ClassifyMySQLErrorCode(code uint16) ErrorKind {
 		return ErrKindForeignKeyViolation
 	case 1205, // ER_LOCK_WAIT_TIMEOUT
 		1213, // ER_LOCK_DEADLOCK
+		8002, // TiDB SELECT FOR UPDATE write conflict
 		8028, // TiDB info schema changed
 		9007: // TiDB write conflict
 		return ErrKindRetryable

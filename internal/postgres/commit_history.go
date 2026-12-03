@@ -251,7 +251,7 @@ func (s *RepositoryStore) ListCommitChain(ctx context.Context, refName, stopComm
 		refName = DefaultTargetRef
 	}
 	prefixes = normalizeCommitPathPrefixes(prefixes)
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: !isMySQLDB(s.db)})
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +357,7 @@ func (s *RepositoryStore) ListCommitPageByEntityRefs(ctx context.Context, refNam
 	if len(refs) == 0 {
 		return &CommitListPage{}, nil
 	}
-	where, args := commitEntityRefWhere(refName, refs)
+	where, args := commitEntityRefWhere(dialectForDB(s.db), refName, refs)
 	cursorWhere := ""
 	if cursor != nil {
 		committedAt, err := cursor.CommittedAtTime()
@@ -436,7 +436,7 @@ func (s *RepositoryStore) ListCommitPageByEntityRefsOrPathPrefixes(ctx context.C
 	if err != nil {
 		return nil, err
 	}
-	entityWhere, args := commitEntityRefWhere(refName, refs)
+	entityWhere, args := commitEntityRefWhere(dialectForDB(s.db), refName, refs)
 	pathWhere, pathArgs := commitPathPrefixWhere(refName, prefixes)
 	pathOffset := len(args)
 	pathWhere = shiftPostgresPlaceholders(pathWhere, pathOffset)

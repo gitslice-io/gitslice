@@ -25,11 +25,12 @@ func (s *RepositoryStore) ResolveCommitCandidates(ctx context.Context, filter st
 	prefixes := normalizeCommitPathPrefixes(filter.PathPrefixes)
 	refs := normalizeHistoryEntityRefs(filter.EntityRefs)
 
+	d := dialectForDB(s.db)
 	sourceSQL := ""
 	var args []any
 	switch {
 	case len(refs) > 0 && filter.IncludePrefixesWithEntities && len(prefixes) > 0:
-		entityWhere, entityArgs := commitEntityRefWhere(refName, refs)
+		entityWhere, entityArgs := commitEntityRefWhere(d, refName, refs)
 		pathWhere, pathArgs := commitPathPrefixWhere(refName, prefixes)
 		pathWhere = shiftPostgresPlaceholders(pathWhere, len(entityArgs))
 		args = append(args, entityArgs...)
@@ -43,7 +44,7 @@ func (s *RepositoryStore) ResolveCommitCandidates(ctx context.Context, filter st
 			from commit_changed_paths cp
 			where ` + pathWhere
 	case len(refs) > 0:
-		where, whereArgs := commitEntityRefWhere(refName, refs)
+		where, whereArgs := commitEntityRefWhere(d, refName, refs)
 		args = whereArgs
 		sourceSQL = `
 			select ce.commit_id, ce.committed_at
@@ -69,7 +70,7 @@ func (s *RepositoryStore) ResolveCommitCandidates(ctx context.Context, filter st
 func (s *RepositoryStore) resolveCommitCandidatesFromSource(ctx context.Context, sourceSQL string, args []any, idPrefix string, limit int) ([]*corev1.Commit, error) {
 	prefixArg := len(args) + 1
 	limitArg := len(args) + 2
-	args = append(args, idPrefix, limit)
+	args = append(args, idPrefix+"%", limit)
 	rows, err := s.db.QueryContext(ctx, `
 		select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
 		       c.message, c.created_at, c.changed_paths, hits.committed_at
@@ -79,7 +80,7 @@ func (s *RepositoryStore) resolveCommitCandidatesFromSource(ctx context.Context,
 			group by source.commit_id
 		) hits
 		join commits c on c.id = hits.commit_id
-		where c.id like $`+fmt.Sprint(prefixArg)+` || '%'
+		where c.id like $`+fmt.Sprint(prefixArg)+`
 		order by hits.committed_at desc, c.id desc
 		limit $`+fmt.Sprint(limitArg)+`
 	`, args...)

@@ -9,15 +9,39 @@ import (
 // RebindQuestion converts PostgreSQL-style positional placeholders ($1, $2, ...)
 // into '?' placeholders and reorders/duplicates args accordingly for drivers
 // such as MySQL and TiDB. Single-quoted string literals, double-quoted
-// identifiers, line comments (--), and block comments (/* ... */) are preserved
-// untouched.
+// identifiers, backtick-quoted identifiers, line comments (--), and block
+// comments (/* ... */) are preserved untouched.
 func RebindQuestion(query string, args []any) (string, []any) {
 	if !strings.ContainsRune(query, '$') {
 		return query, args
 	}
+	rewritten, slots := RebindQuestionWithSlots(query, false)
+	if len(slots) == 0 {
+		return query, args
+	}
+	rebound := make([]any, 0, len(slots))
+	for _, idx := range slots {
+		if idx < 1 || idx > len(args) {
+			return query, args
+		}
+		rebound = append(rebound, args[idx-1])
+	}
+	return rewritten, rebound
+}
+
+// RebindQuestionWithSlots converts PostgreSQL-style positional placeholders
+// ($1, $2, ...) into '?' placeholders and returns the 1-based parameter slot
+// index for each emitted '?'. When rewriteNow is true, bare now() calls outside
+// string literals and comments are rewritten to now(6) so MySQL/TiDB preserve
+// microsecond timestamp precision matching PostgreSQL.
+func RebindQuestionWithSlots(query string, rewriteNow bool) (string, []int) {
+	hasDollar := strings.ContainsRune(query, '$')
+	if !hasDollar && !rewriteNow {
+		return query, nil
+	}
 	var out strings.Builder
-	out.Grow(len(query))
-	rebound := make([]any, 0, len(args))
+	out.Grow(len(query) + 8)
+	var slots []int
 	n := len(query)
 	for i := 0; i < n; {
 		c := query[i]
@@ -59,6 +83,25 @@ func RebindQuestion(query string, args []any) (string, []any) {
 			}
 			continue
 		}
+		// Backtick-quoted identifier (handles `` escapes).
+		if c == '`' {
+			out.WriteByte(c)
+			i++
+			for i < n {
+				out.WriteByte(query[i])
+				if query[i] == '`' {
+					if i+1 < n && query[i+1] == '`' {
+						out.WriteByte(query[i+1])
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
 		// Line comment.
 		if c == '-' && i+1 < n && query[i+1] == '-' {
 			for i < n && query[i] != '\n' {
@@ -89,17 +132,41 @@ func RebindQuestion(query string, args []any) (string, []any) {
 				j++
 			}
 			idx, err := strconv.Atoi(query[i+1 : j])
-			if err == nil && idx >= 1 && idx <= len(args) {
+			if err == nil && idx >= 1 {
 				out.WriteByte('?')
-				rebound = append(rebound, args[idx-1])
+				slots = append(slots, idx)
 				i = j
 				continue
+			}
+		}
+		// Bare now() -> now(6) for MySQL/TiDB microsecond precision.
+		if rewriteNow && (c == 'n' || c == 'N') && i+5 <= n &&
+			(i == 0 || (!isSQLIdentChar(query[i-1]) && query[i-1] != '.')) &&
+			strings.EqualFold(query[i:i+3], "now") {
+			j := i + 3
+			for j < n && (query[j] == ' ' || query[j] == '\t') {
+				j++
+			}
+			if j < n && query[j] == '(' {
+				k := j + 1
+				for k < n && (query[k] == ' ' || query[k] == '\t') {
+					k++
+				}
+				if k < n && query[k] == ')' {
+					out.WriteString("now(6)")
+					i = k + 1
+					continue
+				}
 			}
 		}
 		out.WriteByte(c)
 		i++
 	}
-	return out.String(), rebound
+	return out.String(), slots
+}
+
+func isSQLIdentChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
 }
 
 // InClause returns a comma-separated placeholder list "$start, $start+1, ..."

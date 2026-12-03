@@ -10,6 +10,7 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -102,8 +103,7 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 				select status, current_patchset_id
 				from changesets
 				where id = $1
-				for share
-			`, parentChangesetID.String).Scan(&parentStatus, &parentCurrentPatchsetID)
+				`+rowLockShareFor(s.db), parentChangesetID.String).Scan(&parentStatus, &parentCurrentPatchsetID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, ErrNotFound
 			}
@@ -244,21 +244,25 @@ func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changes
 	if len(changesetIDs) == 0 {
 		return out, nil
 	}
-	list, err := querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.Patchset, error) {
-		return scanPatchset(rows)
-	}, `
-		select `+patchsetSelectColumns+`
-		from patchsets
-		where changeset_id = any($1)
-		order by changeset_id, number
-	`, changesetIDs)
-	if err != nil {
-		return nil, err
-	}
-	for _, patchset := range list {
-		out[patchset.ChangesetId] = append(out[patchset.ChangesetId], patchset)
-	}
-	return out, nil
+	err := sqldb.ChunkSlice(changesetIDs, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		list, err := querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.Patchset, error) {
+			return scanPatchset(rows)
+		}, `
+			select `+patchsetSelectColumns+`
+			from patchsets
+			where changeset_id in (`+inSQL+`)
+			order by changeset_id, number
+		`, args...)
+		if err != nil {
+			return err
+		}
+		for _, patchset := range list {
+			out[patchset.ChangesetId] = append(out[patchset.ChangesetId], patchset)
+		}
+		return nil
+	})
+	return out, err
 }
 
 // AuthoringSlicesForTree returns the distinct authoring slices of changesets
@@ -313,26 +317,27 @@ func getPatchsets(ctx context.Context, queryer dbtx, patchsetIDs []string) (map[
 	if len(patchsetIDs) == 0 {
 		return out, nil
 	}
-	rows, err := queryer.QueryContext(ctx, `
-		select `+patchsetSelectColumns+`
-		from patchsets
-		where id = any($1)
-	`, uniqueSortedStrings(patchsetIDs))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		ps, err := scanPatchset(rows)
+	err := sqldb.ChunkSlice(uniqueSortedStrings(patchsetIDs), 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := queryer.QueryContext(ctx, `
+			select `+patchsetSelectColumns+`
+			from patchsets
+			where id in (`+inSQL+`)
+		`, args...)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out[ps.Id] = ps
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+		defer rows.Close()
+		for rows.Next() {
+			ps, err := scanPatchset(rows)
+			if err != nil {
+				return err
+			}
+			out[ps.Id] = ps
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 func scanPatchset(row scanner) (*corev1.Patchset, error) {
@@ -450,24 +455,25 @@ func getBlobs(ctx context.Context, queryer dbtx, blobIDs []string) (map[string]*
 	if len(blobIDs) == 0 {
 		return blobs, nil
 	}
-	rows, err := queryer.QueryContext(ctx, `
-		select id, content_hash, size
-		from blobs
-		where id = any($1) and state = 'available'
-	`, blobIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var blob corev1.BlobRecord
-		if err := rows.Scan(&blob.Id, &blob.ContentHash, &blob.Size); err != nil {
-			return nil, err
+	err := sqldb.ChunkSlice(blobIDs, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := queryer.QueryContext(ctx, `
+			select id, content_hash, size
+			from blobs
+			where id in (`+inSQL+`) and state = 'available'
+		`, args...)
+		if err != nil {
+			return err
 		}
-		blobs[blob.Id] = &blob
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return blobs, nil
+		defer rows.Close()
+		for rows.Next() {
+			var blob corev1.BlobRecord
+			if err := rows.Scan(&blob.Id, &blob.ContentHash, &blob.Size); err != nil {
+				return err
+			}
+			blobs[blob.Id] = &blob
+		}
+		return rows.Err()
+	})
+	return blobs, err
 }

@@ -35,18 +35,22 @@ func (d *DB) seedBootstrap(ctx context.Context) error {
 		CreatedAt:    now,
 		ChangedPaths: nil,
 	})
-	if _, err := tx.ExecContext(ctx, `
-		insert into commits(id, parent_ids, root_tree_id, author_subject_id, message, created_at, changed_paths)
-		values ($1, $2, $3, 'system', 'Initial empty tree', $4, $5)
-		on conflict (id) do nothing
-	`, initialCommitID, parentJSON, rootTreeID, now, changedJSON); err != nil {
+	commitSQL := d.Dialect().UpsertDoNothingSQL(
+		"commits",
+		[]string{"id", "parent_ids", "root_tree_id", "author_subject_id", "message", "created_at", "changed_paths", "metadata"},
+		[]string{"id"},
+		1,
+	)
+	if _, err := tx.ExecContext(ctx, commitSQL, initialCommitID, parentJSON, rootTreeID, "system", "Initial empty tree", now, changedJSON, "{}"); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		insert into refs(name, commit_id, version, updated_at, updated_by)
-		values ($1, $2, 1, now(), 'system')
-		on conflict (name) do nothing
-	`, DefaultTargetRef, initialCommitID); err != nil {
+	refSQL := d.Dialect().UpsertDoNothingSQL(
+		"refs",
+		[]string{"name", "commit_id", "version", "updated_at", "updated_by"},
+		[]string{"name"},
+		1,
+	)
+	if _, err := tx.ExecContext(ctx, refSQL, DefaultTargetRef, initialCommitID, 1, time.Now().UTC(), "system"); err != nil {
 		return err
 	}
 	return tx.Commit()

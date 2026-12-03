@@ -103,11 +103,12 @@ func (s *AgentStore) GetDaemonsByIDs(ctx context.Context, daemonIDs []string) (m
 	if len(ids) == 0 {
 		return map[string]*corev1.AgentDaemon{}, nil
 	}
+	inSQL, inArgs := inClauseStrings(1, ids)
 	rows, err := s.db.QueryContext(ctx, `
 		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until
 		from agent_daemons
-		where id = any($1)
-	`, ids)
+		where id in (`+inSQL+`)
+	`, inArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -139,23 +140,34 @@ func (s *AgentStore) DaemonSubject(ctx context.Context, daemonID string) (string
 // RenameDaemon sets the name a daemon is shown by; "" clears it. It fails with
 // storage.ErrConflict when another daemon of the account is shown by the name.
 func (s *AgentStore) RenameDaemon(ctx context.Context, daemonID, displayName string) (*corev1.AgentDaemon, error) {
-	res, err := s.db.ExecContext(ctx, `
-		update agent_daemons set label = $2
-		where id = $1
-		  and not exists (
-		    select 1 from agent_daemons other
-		    where other.account = agent_daemons.account and other.id <> agent_daemons.id
-		      and $2 <> '' and lower(coalesce(nullif(other.label, ''), other.name)) = lower($2)
-		  )
-	`, daemonID, displayName)
-	if err != nil {
-		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		if _, err := s.GetDaemon(ctx, daemonID); err != nil {
-			return nil, err
+	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		var account string
+		err := tx.QueryRowContext(ctx, `select account from agent_daemons where id = $1 for update`, daemonID).Scan(&account)
+		if errors.Is(err, sql.ErrNoRows) {
+			return storage.ErrNotFound
 		}
-		return nil, storage.ErrConflict
+		if err != nil {
+			return err
+		}
+		if displayName != "" {
+			var conflict bool
+			if err := tx.QueryRowContext(ctx, `
+				select exists (
+					select 1 from agent_daemons
+					where account = $1 and id <> $2
+					  and lower(coalesce(nullif(label, ''), name)) = lower($3)
+				)
+			`, account, daemonID, displayName).Scan(&conflict); err != nil {
+				return err
+			}
+			if conflict {
+				return storage.ErrConflict
+			}
+		}
+		_, err = tx.ExecContext(ctx, `update agent_daemons set label = $2 where id = $1`, daemonID, displayName)
+		return err
+	}); err != nil {
+		return nil, err
 	}
 	return s.GetDaemon(ctx, daemonID)
 }
@@ -181,11 +193,13 @@ func (s *AgentStore) ListDaemons(ctx context.Context, subjectID string) ([]*core
 }
 
 func (s *AgentStore) ExposeDaemon(ctx context.Context, daemonID, sliceID, exposedBy string) error {
-	_, err := s.db.ExecContext(ctx, `
-		insert into daemon_slice_exposures(daemon_id, slice_id, exposed_by)
-		values ($1, $2, $3)
-		on conflict (daemon_id, slice_id) do nothing
-	`, daemonID, sliceID, exposedBy)
+	_, err := s.db.ExecContext(ctx, upsertDoNothingValuesSQL(
+		dialectForDB(s.db),
+		"daemon_slice_exposures",
+		[]string{"daemon_id", "slice_id", "exposed_by"},
+		[]string{"$1", "$2", "$3"},
+		[]string{"daemon_id", "slice_id"},
+	), daemonID, sliceID, exposedBy)
 	return err
 }
 
@@ -207,9 +221,10 @@ func (s *AgentStore) ListDaemonExposures(ctx context.Context, daemonIDs []string
 	if len(daemonIDs) == 0 {
 		return out, nil
 	}
+	inSQL, inArgs := inClauseStrings(1, daemonIDs)
 	rows, err := s.db.QueryContext(ctx, `
-		select daemon_id, slice_id from daemon_slice_exposures where daemon_id = any($1) order by created_at, slice_id
-	`, daemonIDs)
+		select daemon_id, slice_id from daemon_slice_exposures where daemon_id in (`+inSQL+`) order by created_at, slice_id
+	`, inArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -252,10 +267,11 @@ func (s *AgentStore) ListDaemonsForAccounts(ctx context.Context, accounts []stri
 	if len(accounts) == 0 {
 		return nil, nil
 	}
+	inSQL, inArgs := inClauseStrings(1, accounts)
 	rows, err := s.db.QueryContext(ctx, `
 		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until
-		from agent_daemons where account = any($1) order by created_at asc
-	`, accounts)
+		from agent_daemons where account in (`+inSQL+`) order by created_at asc
+	`, inArgs...)
 	if err != nil {
 		return nil, err
 	}

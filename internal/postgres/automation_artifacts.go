@@ -23,27 +23,40 @@ func (s *AutomationStore) PutAutomationArtifact(ctx context.Context, artifact st
 	if expiresAt.IsZero() {
 		expiresAt = time.Now().UTC().Add(30 * 24 * time.Hour)
 	}
-	row := s.db.QueryRowContext(ctx, `
-		insert into automation_artifacts(id, account_id, run_id, root_run_id, folder, name, sha256, size_bytes, expires_at)
-		select $1, accounts.id, $3, $4, $5, $6, $7, $8, $9
-		from accounts where accounts.slug = $2
-		on conflict (root_run_id, name) do update
-		set run_id = excluded.run_id,
-		    sha256 = excluded.sha256,
-		    size_bytes = excluded.size_bytes,
-		    created_at = now(),
-		    expires_at = excluded.expires_at
-		returning id, run_id, root_run_id, folder, name, sha256, size_bytes, created_at, expires_at
-	`, id, artifact.Account, artifact.RunID, artifact.RootRunID, artifact.Folder, artifact.Name, artifact.SHA256, artifact.SizeBytes, expiresAt)
-	var out storage.AutomationArtifact
-	out.Account = artifact.Account
-	if err := row.Scan(&out.ID, &out.RunID, &out.RootRunID, &out.Folder, &out.Name, &out.SHA256, &out.SizeBytes, &out.CreatedAt, &out.ExpiresAt); err != nil {
+	return inTx(ctx, s.db, func(tx *sql.Tx) (*storage.AutomationArtifact, error) {
+		var accountID string
+		err := tx.QueryRowContext(ctx, `select id from accounts where slug = $1`, artifact.Account).Scan(&accountID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, storage.ErrNotFound
 		}
-		return nil, err
-	}
-	return &out, nil
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
+			dialectForDB(s.db),
+			"automation_artifacts",
+			[]string{"id", "account_id", "run_id", "root_run_id", "folder", "name", "sha256", "size_bytes", "expires_at"},
+			[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9"},
+			[]string{"root_run_id", "name"},
+			[]string{"run_id", "sha256", "size_bytes", "expires_at"},
+			map[string]string{"created_at": "now()"},
+		), id, accountID, artifact.RunID, artifact.RootRunID, artifact.Folder, artifact.Name, artifact.SHA256, artifact.SizeBytes, expiresAt); err != nil {
+			return nil, err
+		}
+		var out storage.AutomationArtifact
+		out.Account = artifact.Account
+		if err := tx.QueryRowContext(ctx, `
+			select id, run_id, root_run_id, folder, name, sha256, size_bytes, created_at, expires_at
+			from automation_artifacts
+			where root_run_id = $1 and name = $2
+		`, artifact.RootRunID, artifact.Name).Scan(&out.ID, &out.RunID, &out.RootRunID, &out.Folder, &out.Name, &out.SHA256, &out.SizeBytes, &out.CreatedAt, &out.ExpiresAt); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, storage.ErrNotFound
+			}
+			return nil, err
+		}
+		return &out, nil
+	})
 }
 
 func (s *AutomationStore) GetAutomationArtifact(ctx context.Context, rootRunID, name string) (*storage.AutomationArtifact, error) {
@@ -91,23 +104,26 @@ func (s *AutomationStore) PutAutomationCache(ctx context.Context, cache storage.
 	if expiresAt.IsZero() {
 		expiresAt = time.Now().UTC().Add(14 * 24 * time.Hour)
 	}
-	res, err := s.db.ExecContext(ctx, `
-		insert into automation_caches(account_id, folder, cache_key, sha256, size_bytes, updated_at, expires_at)
-		select accounts.id, $2, $3, $4, $5, now(), $6
-		from accounts where accounts.slug = $1
-		on conflict (account_id, folder, cache_key) do update
-		set sha256 = excluded.sha256,
-		    size_bytes = excluded.size_bytes,
-		    updated_at = now(),
-		    expires_at = excluded.expires_at
-	`, cache.Account, cache.Folder, cache.Key, cache.SHA256, cache.SizeBytes, expiresAt)
-	if err != nil {
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		var accountID string
+		err := tx.QueryRowContext(ctx, `select id from accounts where slug = $1`, cache.Account).Scan(&accountID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return storage.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
+			dialectForDB(s.db),
+			"automation_caches",
+			[]string{"account_id", "folder", "cache_key", "sha256", "size_bytes", "updated_at", "expires_at"},
+			[]string{"$1", "$2", "$3", "$4", "$5", "now()", "$6"},
+			[]string{"account_id", "folder", "cache_key"},
+			[]string{"sha256", "size_bytes", "expires_at"},
+			map[string]string{"updated_at": "now()"},
+		), accountID, cache.Folder, cache.Key, cache.SHA256, cache.SizeBytes, expiresAt)
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return storage.ErrNotFound
-	}
-	return nil
+	})
 }
 
 func (s *AutomationStore) LookupAutomationCache(ctx context.Context, account, folder, key string, restoreKeys []string) (*storage.AutomationCache, bool, error) {

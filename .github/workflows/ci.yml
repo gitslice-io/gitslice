@@ -258,6 +258,72 @@ jobs:
               f.write(summary)
           ' "$GITHUB_STEP_SUMMARY"
 
+  mysql:
+    name: MySQL 8.0 storage tests
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: gitslice
+          MYSQL_DATABASE: gitslice_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -P 3306 -uroot -pgitslice --silent"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      GITSLICE_TEST_MYSQL_URL: mysql://root:gitslice@127.0.0.1:3306/gitslice_test
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run MySQL 8.0 storage conformance and extended store tests
+        run: go test -v -count=1 ./internal/postgres -run 'TestNormalizeMySQLDSN|TestMySQL'
+
+  tidb:
+    name: TiDB storage tests
+    runs-on: ubuntu-latest
+
+    services:
+      tidb:
+        image: pingcap/tidb:v8.5.1
+        ports:
+          - 4000:4000
+          - 10080:10080
+        options: >-
+          --health-cmd "curl -sf http://127.0.0.1:10080/status"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      GITSLICE_TEST_MYSQL_URL: tidb://root@127.0.0.1:4000/test
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run TiDB storage conformance and extended store tests
+        run: go test -v -count=1 ./internal/postgres -run 'TestNormalizeMySQLDSN|TestMySQL'
+
   load:
     name: Load tests
     runs-on: ubuntu-latest

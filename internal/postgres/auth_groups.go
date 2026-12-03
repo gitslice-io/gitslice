@@ -67,7 +67,7 @@ func (s *AuthStore) GetGroup(ctx context.Context, accountSlug, name string) (*st
 	}
 	var g storage.AccountGroup
 	err = s.db.QueryRowContext(ctx, `
-		select g.id, a.slug, g.name, g.description, coalesce(cb.slug, g.created_by_subject_id, ''), g.created_at, g.updated_at
+		select g.id, a.slug, g.name, coalesce(g.description, ''), coalesce(cb.slug, g.created_by_subject_id, ''), g.created_at, g.updated_at
 		from account_groups g
 		join accounts a on a.id = g.account_id
 		left join `+subjectPersonalAccountSubquery+` cb on cb.subject_id = g.created_by_subject_id
@@ -102,7 +102,7 @@ func (s *AuthStore) ListGroups(ctx context.Context, accountSlug string) ([]stora
 		return nil, ErrNotFound
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		select g.id, a.slug, g.name, g.description, coalesce(cb.slug, g.created_by_subject_id, ''), g.created_at, g.updated_at,
+		select g.id, a.slug, g.name, coalesce(g.description, ''), coalesce(cb.slug, g.created_by_subject_id, ''), g.created_at, g.updated_at,
 		       (select count(*) from account_group_members agm where agm.group_id = g.id)
 		from account_groups g
 		join accounts a on a.id = g.account_id
@@ -196,11 +196,13 @@ func (s *AuthStore) AddGroupMember(ctx context.Context, accountSlug, name, subje
 		if !subjectExists {
 			return ErrNotFound
 		}
-		if _, err := tx.ExecContext(ctx, `
-			insert into account_group_members(group_id, subject_id, added_by_subject_id, created_at)
-			values ($1, $2, nullif($3, ''), now())
-			on conflict (group_id, subject_id) do nothing
-		`, groupID, subjectID, addedBySubjectID); err != nil {
+		if _, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+			dialectForDB(s.db),
+			"account_group_members",
+			[]string{"group_id", "subject_id", "added_by_subject_id", "created_at"},
+			[]string{"$1", "$2", "nullif($3, '')", "now()"},
+			[]string{"group_id", "subject_id"},
+		), groupID, subjectID, addedBySubjectID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/internal/storage"
 )
@@ -44,11 +45,14 @@ func (s *AuthStore) CreateOrganization(ctx context.Context, slug string, ownerSu
 	}
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		accountID := signupAccountID(slug)
-		res, err := tx.ExecContext(ctx, `
-			insert into accounts(id, slug, kind, created_by_subject_id, created_at, updated_at)
-			values ($1, $2, $3, nullif($4, ''), now(), now())
-			on conflict do nothing
-		`, accountID, slug, storage.AccountKindOrganization, strings.TrimSpace(createdBy))
+		dialect := dialectForDB(s.db)
+		res, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+			dialect,
+			"accounts",
+			[]string{"id", "slug", "kind", "created_by_subject_id", "created_at", "updated_at"},
+			[]string{"$1", "$2", "$3", "nullif($4, '')", "now()", "now()"},
+			nil,
+		), accountID, slug, storage.AccountKindOrganization, strings.TrimSpace(createdBy))
 		if err != nil {
 			return err
 		}
@@ -58,11 +62,13 @@ func (s *AuthStore) CreateOrganization(ctx context.Context, slug string, ownerSu
 			return fmt.Errorf("%w: account %q already exists", ErrConflict, slug)
 		}
 		for _, owner := range ownerSubjectIDs {
-			if _, err := tx.ExecContext(ctx, `
-				insert into account_memberships(account_id, subject_id, role, created_at)
-				values ($1, $2, 'owner', now())
-				on conflict do nothing
-			`, accountID, owner); err != nil {
+			if _, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+				dialect,
+				"account_memberships",
+				[]string{"account_id", "subject_id", "role", "created_at"},
+				[]string{"$1", "$2", "'owner'", "now()"},
+				nil,
+			), accountID, owner); err != nil {
 				return err
 			}
 		}
@@ -231,14 +237,17 @@ func (s *AuthStore) UpsertAccountInvitation(ctx context.Context, accountSlug, su
 	if kind != storage.AccountKindOrganization {
 		return nil, fmt.Errorf("%w: only organizations take invitations", ErrConflict)
 	}
-	invitation := storage.AccountInvitation{Account: strings.TrimSpace(accountSlug), SubjectID: subjectID, Role: role, InvitedBySubjectID: invitedBy}
-	err = s.db.QueryRowContext(ctx, `
-		insert into account_invitations(account_id, subject_id, role, invited_by_subject_id, created_at)
-		values ($1, $2, $3, $4, now())
-		on conflict (account_id, subject_id) do update
-		set role = excluded.role, invited_by_subject_id = excluded.invited_by_subject_id, created_at = excluded.created_at
-		returning created_at
-	`, accountID, subjectID, role, invitedBy).Scan(&invitation.CreatedAt)
+	now := time.Now().UTC()
+	invitation := storage.AccountInvitation{Account: strings.TrimSpace(accountSlug), SubjectID: subjectID, Role: role, InvitedBySubjectID: invitedBy, CreatedAt: now}
+	_, err = s.db.ExecContext(ctx, upsertDoUpdateValuesSQL(
+		dialectForDB(s.db),
+		"account_invitations",
+		[]string{"account_id", "subject_id", "role", "invited_by_subject_id", "created_at"},
+		[]string{"$1", "$2", "$3", "$4", "$5"},
+		[]string{"account_id", "subject_id"},
+		[]string{"role", "invited_by_subject_id", "created_at"},
+		nil,
+	), accountID, subjectID, role, invitedBy, now)
 	if err != nil {
 		return nil, err
 	}
@@ -313,12 +322,17 @@ func (s *AuthStore) AcceptAccountInvitation(ctx context.Context, accountSlug, su
 		}
 		var role string
 		err = tx.QueryRowContext(ctx, `
-			delete from account_invitations where account_id = $1 and subject_id = $2 returning role
+			select role from account_invitations where account_id = $1 and subject_id = $2 for update
 		`, accountID, subjectID).Scan(&role)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}
 		if err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			delete from account_invitations where account_id = $1 and subject_id = $2
+		`, accountID, subjectID); err != nil {
 			return "", err
 		}
 		if _, err := tx.ExecContext(ctx, `delete from account_memberships where account_id = $1 and subject_id = $2`, accountID, subjectID); err != nil {
@@ -357,7 +371,7 @@ func (s *AuthStore) DeleteAccountInvitation(ctx context.Context, accountSlug, su
 func (s *AuthStore) GetAccountProfile(ctx context.Context, accountSlug string) (*storage.AccountProfile, error) {
 	var profile storage.AccountProfile
 	err := s.db.QueryRowContext(ctx, `
-		select slug, kind, display_name, description, website, created_at, avatar_key from accounts where slug = $1
+		select slug, kind, display_name, coalesce(description, ''), website, created_at, avatar_key from accounts where slug = $1
 	`, strings.TrimSpace(accountSlug)).Scan(&profile.Account, &profile.Kind, &profile.DisplayName, &profile.Description, &profile.Website, &profile.CreatedAt, &profile.AvatarKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -384,14 +398,22 @@ func (s *AuthStore) UpdateAccountProfile(ctx context.Context, accountSlug string
 }
 
 func (s *AuthStore) SetAccountAvatar(ctx context.Context, accountSlug, avatarKey string) (string, error) {
-	var previous string
-	err := s.db.QueryRowContext(ctx, `
-		with old as (select id, avatar_key from accounts where slug = $1 for update)
-		update accounts a set avatar_key = $2, updated_at = now() from old where a.id = old.id
-		returning old.avatar_key
-	`, strings.TrimSpace(accountSlug), avatarKey).Scan(&previous)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return previous, err
+	return inTx(ctx, s.db, func(tx *sql.Tx) (string, error) {
+		var id, previous string
+		err := tx.QueryRowContext(ctx, `
+			select id, avatar_key from accounts where slug = $1 for update
+		`, strings.TrimSpace(accountSlug)).Scan(&id, &previous)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			update accounts set avatar_key = $2, updated_at = now() where id = $1
+		`, id, avatarKey); err != nil {
+			return "", err
+		}
+		return previous, nil
+	})
 }

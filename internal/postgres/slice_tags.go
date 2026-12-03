@@ -16,14 +16,16 @@ func (s *SliceStore) CreateTag(ctx context.Context, tag storage.SliceTag) (*stor
 	if attr.ActingSubjectID == "" {
 		attr = resolveAttributionQuery(ctx, s.db, tag.CreatedBy)
 	}
-	res, err := s.db.ExecContext(ctx, `
-		insert into slice_tags(
-			slice_id, name, commit_id, definition_version, message, created_by, created_at,
-			acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
-		)
-		values ($1, $2, $3, $4, $5, $6, now(), $7, $8, $9, $10, $11)
-		on conflict (slice_id, name) do nothing
-	`, tag.SliceID, tag.Name, tag.CommitID, tag.DefinitionVersion, tag.Message, tag.CreatedBy,
+	q := dialectForDB(s.db).UpsertDoNothingSQL(
+		"slice_tags",
+		[]string{
+			"slice_id", "name", "commit_id", "definition_version", "message", "created_by", "created_at",
+			"acting_subject_id", "controller_subject_id", "key_id", "daemon_id", "conversation_id",
+		},
+		[]string{"slice_id", "name"},
+		1,
+	)
+	res, err := s.db.ExecContext(ctx, q, tag.SliceID, tag.Name, tag.CommitID, tag.DefinitionVersion, tag.Message, tag.CreatedBy, time.Now().UTC(),
 		attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID)
 	if err != nil {
 		return nil, false, err

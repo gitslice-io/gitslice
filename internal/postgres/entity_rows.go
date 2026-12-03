@@ -38,7 +38,7 @@ func (s *ChangesetStore) ensurePathEntityTx(ctx context.Context, tx *sql.Tx, tar
 	if err != nil {
 		return nil, err
 	}
-	if err := upsertCurrentPathEntityTx(ctx, tx, targetRef, *entity); err != nil {
+	if err := upsertCurrentPathEntityTx(ctx, tx, dialectForDB(s.db), targetRef, *entity); err != nil {
 		return nil, err
 	}
 	return entity, nil
@@ -57,18 +57,20 @@ func (s *ChangesetStore) createEntityTx(ctx context.Context, tx *sql.Tx, commitI
 	if commitID != "" {
 		created = commitID
 	}
-	_, err = tx.ExecContext(ctx, `
-		insert into fs_entities(account_id, entity_id, kind, created_commit_id)
-		values ($1, $2, $3, $4)
-		on conflict do nothing
-	`, accountID, entityID, kind, created)
+	q := dialectForDB(s.db).UpsertDoNothingSQL(
+		"fs_entities",
+		[]string{"account_id", "entity_id", "kind", "created_commit_id"},
+		nil,
+		1,
+	)
+	_, err = tx.ExecContext(ctx, q, accountID, entityID, kind, created)
 	if err != nil {
 		return nil, err
 	}
 	return &pathEntity{Path: p, AccountID: accountID, EntityID: entityID, Kind: kind, ContentHash: contentHash, Mode: mode}, nil
 }
 
-func insertFSEntitiesTx(ctx context.Context, tx *sql.Tx, created []stagedEntityCreation) error {
+func insertFSEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, created []stagedEntityCreation) error {
 	if len(created) == 0 {
 		return nil
 	}
@@ -86,8 +88,9 @@ func insertFSEntitiesTx(ctx context.Context, tx *sql.Tx, created []stagedEntityC
 		seen[k] = struct{}{}
 		deduped = append(deduped, item)
 	}
+	d = dialectOrDefault(d)
 	return sqldb.ChunkSlice(deduped, 1000, func(chunk []stagedEntityCreation) error {
-		q := defaultDialect.UpsertDoNothingSQL(
+		q := d.UpsertDoNothingSQL(
 			"fs_entities",
 			[]string{"account_id", "entity_id", "kind", "created_commit_id"},
 			nil,
@@ -126,23 +129,27 @@ func accountIDsForPathsTx(ctx context.Context, tx *sql.Tx, paths []string) (map[
 	if len(slugs) == 0 {
 		return out, nil
 	}
-	rows, err := tx.QueryContext(ctx, `
-		select slug, id
-		from accounts
-		where slug = any($1)
-	`, slugs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var slug, accountID string
-		if err := rows.Scan(&slug, &accountID); err != nil {
-			return nil, err
+	err := sqldb.ChunkSlice(slugs, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := tx.QueryContext(ctx, `
+			select slug, id
+			from accounts
+			where slug in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
 		}
-		out[slug] = accountID
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var slug, accountID string
+			if err := rows.Scan(&slug, &accountID); err != nil {
+				return err
+			}
+			out[slug] = accountID
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 func accountSlugsForPaths(paths []string) []string {
@@ -169,29 +176,34 @@ func getCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, targetRef string,
 	if len(paths) == 0 {
 		return out, nil
 	}
-	rows, err := tx.QueryContext(ctx, `
-		select path, account_id, entity_id, kind, content_hash, mode
-		from current_path_entities
-		where target_ref = $1 and path = any($2)
-	`, targetRef, paths)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var entity pathEntity
-		var contentHash sql.NullString
-		var mode sql.NullInt64
-		if err := rows.Scan(&entity.Path, &entity.AccountID, &entity.EntityID, &entity.Kind, &contentHash, &mode); err != nil {
-			return nil, err
+	err := sqldb.ChunkSlice(paths, 1000, func(chunk []string) error {
+		inSQL, inArgs := inClauseStrings(2, chunk)
+		args := append([]any{targetRef}, inArgs...)
+		rows, err := tx.QueryContext(ctx, `
+			select path, account_id, entity_id, kind, content_hash, mode
+			from current_path_entities
+			where target_ref = $1 and path in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
 		}
-		entity.ContentHash = contentHash.String
-		if mode.Valid && mode.Int64 > 0 {
-			entity.Mode = uint32(mode.Int64)
+		defer rows.Close()
+		for rows.Next() {
+			var entity pathEntity
+			var contentHash sql.NullString
+			var mode sql.NullInt64
+			if err := rows.Scan(&entity.Path, &entity.AccountID, &entity.EntityID, &entity.Kind, &contentHash, &mode); err != nil {
+				return err
+			}
+			entity.ContentHash = contentHash.String
+			if mode.Valid && mode.Int64 > 0 {
+				entity.Mode = uint32(mode.Int64)
+			}
+			out[entity.Path] = entity
 		}
-		out[entity.Path] = entity
-	}
-	return out, rows.Err()
+		return rows.Err()
+	})
+	return out, err
 }
 
 func getCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, targetRef, p string) (*pathEntity, error) {
@@ -216,7 +228,7 @@ func getCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, targetRef, p string
 	return &entity, nil
 }
 
-func upsertCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, targetRef string, entity pathEntity) error {
+func upsertCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, entity pathEntity) error {
 	var mode any
 	if entity.Mode != 0 {
 		mode = int(entity.Mode)
@@ -225,27 +237,25 @@ func upsertCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, targetRef string
 	if entity.ContentHash != "" {
 		contentHash = entity.ContentHash
 	}
-	_, err := tx.ExecContext(ctx, `
-		insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
-		values ($1, $2, $3, $4, $5, $6, $7, now())
-		on conflict (target_ref, path) do update
-		set account_id = excluded.account_id,
-		    entity_id = excluded.entity_id,
-		    kind = excluded.kind,
-		    content_hash = excluded.content_hash,
-		    mode = excluded.mode,
-		    updated_at = now()
-	`, targetRef, entity.Path, entity.AccountID, entity.EntityID, entity.Kind, contentHash, mode)
+	q := dialectOrDefault(d).UpsertDoUpdateSQL(
+		"current_path_entities",
+		[]string{"target_ref", "path", "account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
+		[]string{"target_ref", "path"},
+		[]string{"account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
+		1,
+	)
+	_, err := tx.ExecContext(ctx, q, targetRef, entity.Path, entity.AccountID, entity.EntityID, entity.Kind, contentHash, mode, time.Now().UTC())
 	return err
 }
 
-func upsertCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, targetRef string, entities []pathEntity) error {
+func upsertCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, entities []pathEntity) error {
 	if len(entities) == 0 {
 		return nil
 	}
 	now := time.Now().UTC()
+	d = dialectOrDefault(d)
 	return sqldb.ChunkSlice(entities, 500, func(chunk []pathEntity) error {
-		q := defaultDialect.UpsertDoUpdateSQL(
+		q := d.UpsertDoUpdateSQL(
 			"current_path_entities",
 			[]string{"target_ref", "path", "account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
 			[]string{"target_ref", "path"},
@@ -286,18 +296,26 @@ func deleteCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, targetRef stri
 	if len(paths) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
-		delete from current_path_entities
-		where target_ref = $1 and path = any($2)
-	`, targetRef, paths)
-	return err
+	return sqldb.ChunkSlice(paths, 1000, func(chunk []string) error {
+		inSQL, inArgs := inClauseStrings(2, chunk)
+		args := append([]any{targetRef}, inArgs...)
+		_, err := tx.ExecContext(ctx, `
+			delete from current_path_entities
+			where target_ref = $1 and path in (`+inSQL+`)
+		`, args...)
+		return err
+	})
 }
 
-func moveCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, targetRef, oldPath, newPath string, entity pathEntity) error {
+func moveCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, oldPath, newPath string, entity pathEntity) error {
 	if entity.Kind == "directory" {
+		pathExpr := `$2 || substr(path, char_length($3) + 1)`
+		if isMySQLDialect(d) {
+			pathExpr = `concat($2, substr(path, char_length($3) + 1))`
+		}
 		_, err := tx.ExecContext(ctx, `
 			update current_path_entities
-			set path = $2 || substring(path from length($3) + 1),
+			set path = `+pathExpr+`,
 			    updated_at = now()
 			where target_ref = $1
 			  and path <> $3
@@ -310,38 +328,84 @@ func moveCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, targetRef, oldPath
 	if err := deleteCurrentPathEntityTx(ctx, tx, targetRef, oldPath, false); err != nil {
 		return err
 	}
-	return upsertCurrentPathEntityTx(ctx, tx, targetRef, entity)
+	return upsertCurrentPathEntityTx(ctx, tx, d, targetRef, entity)
 }
 
 // copyCurrentPathEntitiesTx copies the flat index rows at oldPath and under it
-// to newPath, each as a new entity of accountID created in commitID. It is
-// two set-based statements whatever the size of the copied folder, the same
-// work a folder rename does in moveCurrentPathEntityTx.
-func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, targetRef, oldPath, newPath, accountID, commitID string) error {
-	_, err := tx.ExecContext(ctx, `
-		with source as (
-			select $4 || substring(path from length($2) + 1) as path,
-			       'ent_' || md5(random()::text || clock_timestamp()::text || path) as entity_id,
-			       kind, content_hash, mode
-			from current_path_entities
-			where target_ref = $1
-			  and (path = $2 or path like $3 escape '\')
-		),
-		entities as (
-			insert into fs_entities(account_id, entity_id, kind, created_commit_id)
-			select $5, entity_id, kind, $6 from source
-		)
-		insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
-		select $1, path, $5, entity_id, kind, content_hash, mode, now() from source
-		on conflict (target_ref, path) do update
-		set account_id = excluded.account_id,
-		    entity_id = excluded.entity_id,
-		    kind = excluded.kind,
-		    content_hash = excluded.content_hash,
-		    mode = excluded.mode,
-		    updated_at = now()
-	`, targetRef, oldPath, likePrefixPattern(oldPath), newPath, accountID, commitID)
-	return err
+// to newPath, each as a new entity of accountID created in commitID.
+func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, oldPath, newPath, accountID, commitID string) error {
+	if !isMySQLDialect(d) {
+		_, err := tx.ExecContext(ctx, `
+			with source as (
+				select $4 || substring(path from length($2) + 1) as path,
+				       'ent_' || md5(random()::text || clock_timestamp()::text || path) as entity_id,
+				       kind, content_hash, mode
+				from current_path_entities
+				where target_ref = $1
+				  and (path = $2 or path like $3 escape '\')
+			),
+			entities as (
+				insert into fs_entities(account_id, entity_id, kind, created_commit_id)
+				select $5, entity_id, kind, $6 from source
+			)
+			insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
+			select $1, path, $5, entity_id, kind, content_hash, mode, now() from source
+			on conflict (target_ref, path) do update
+			set account_id = excluded.account_id,
+			    entity_id = excluded.entity_id,
+			    kind = excluded.kind,
+			    content_hash = excluded.content_hash,
+			    mode = excluded.mode,
+			    updated_at = now()
+		`, targetRef, oldPath, likePrefixPattern(oldPath), newPath, accountID, commitID)
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `
+		select path, kind, content_hash, mode
+		from current_path_entities
+		where target_ref = $1
+		  and (path = $2 or path like $3 escape '\')
+	`, targetRef, oldPath, likePrefixPattern(oldPath))
+	if err != nil {
+		return err
+	}
+	var created []stagedEntityCreation
+	var entities []pathEntity
+	for rows.Next() {
+		var p, kind string
+		var contentHash sql.NullString
+		var mode sql.NullInt64
+		if err := rows.Scan(&p, &kind, &contentHash, &mode); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		entID, err := objectid.RandomID("ent")
+		if err != nil {
+			_ = rows.Close()
+			return err
+		}
+		e := pathEntity{
+			Path:        newPath + strings.TrimPrefix(p, oldPath),
+			AccountID:   accountID,
+			EntityID:    entID,
+			Kind:        kind,
+			ContentHash: contentHash.String,
+		}
+		if mode.Valid && mode.Int64 > 0 {
+			e.Mode = uint32(mode.Int64)
+		}
+		created = append(created, stagedEntityCreation{entity: e, createdCommitID: commitID})
+		entities = append(entities, e)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if err := insertFSEntitiesTx(ctx, tx, d, created); err != nil {
+		return err
+	}
+	return upsertCurrentPathEntitiesTx(ctx, tx, d, targetRef, entities)
 }
 
 func markEntityDeletedTx(ctx context.Context, tx *sql.Tx, entity pathEntity, commitID string) error {
@@ -366,7 +430,7 @@ func markEntitiesDeletedTx(ctx context.Context, tx *sql.Tx, deleted []stagedEnti
 	return nil
 }
 
-func insertEntityChangeTx(ctx context.Context, tx *sql.Tx, targetRef, commitID string, change entityChange, committedAt time.Time) error {
+func insertEntityChangeTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, commitID string, change entityChange, committedAt time.Time) error {
 	source := change.Source
 	if source == "" {
 		source = "explicit"
@@ -387,18 +451,20 @@ func insertEntityChangeTx(ctx context.Context, tx *sql.Tx, targetRef, commitID s
 	if change.Mode != 0 {
 		mode = int(change.Mode)
 	}
-	_, err := tx.ExecContext(ctx, `
-		insert into commit_entity_changes(
-			target_ref, commit_id, account_id, entity_id, kind, path, old_path,
-			change_kind, source, confidence, content_hash, mode, committed_at
-		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-		on conflict do nothing
-	`, targetRef, commitID, change.Entity.AccountID, change.Entity.EntityID, change.Entity.Kind, change.Path, oldPath, change.ChangeKind, source, confidence, contentHash, mode, committedAt)
+	q := dialectOrDefault(d).UpsertDoNothingSQL(
+		"commit_entity_changes",
+		[]string{
+			"target_ref", "commit_id", "account_id", "entity_id", "kind", "path", "old_path",
+			"change_kind", "source", "confidence", "content_hash", "mode", "committed_at",
+		},
+		nil,
+		1,
+	)
+	_, err := tx.ExecContext(ctx, q, targetRef, commitID, change.Entity.AccountID, change.Entity.EntityID, change.Entity.Kind, change.Path, oldPath, change.ChangeKind, source, confidence, contentHash, mode, committedAt)
 	return err
 }
 
-func insertEntityChangesTx(ctx context.Context, tx *sql.Tx, targetRef, commitID string, changes []entityChange, committedAt time.Time) error {
+func insertEntityChangesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, commitID string, changes []entityChange, committedAt time.Time) error {
 	if len(changes) == 0 {
 		return nil
 	}
@@ -423,8 +489,9 @@ func insertEntityChangesTx(ctx context.Context, tx *sql.Tx, targetRef, commitID 
 		seen[k] = struct{}{}
 		deduped = append(deduped, change)
 	}
+	d = dialectOrDefault(d)
 	return sqldb.ChunkSlice(deduped, 500, func(chunk []entityChange) error {
-		q := defaultDialect.UpsertDoNothingSQL(
+		q := d.UpsertDoNothingSQL(
 			"commit_entity_changes",
 			[]string{
 				"target_ref", "commit_id", "account_id", "entity_id", "kind", "path", "old_path",

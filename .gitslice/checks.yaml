@@ -44,6 +44,19 @@ services:
     env:
       POSTGRES_HOST_AUTH_METHOD: trust
     ready: "pg_isready -U postgres -h 127.0.0.1"
+  mysql:
+    image: mysql:8.0
+    env:
+      MYSQL_ROOT_PASSWORD: gitslice
+      MYSQL_DATABASE: gitslice_test
+    ready: "mysqladmin ping -h 127.0.0.1 -P 3306 -uroot -pgitslice --silent"
+    ready_timeout: "90s"
+    memory: "2g"
+  tidb:
+    image: pingcap/tidb:v8.5.1
+    ready: "curl -sf http://127.0.0.1:10080/status"
+    ready_timeout: "90s"
+    memory: "2g"
 
 checks:
   gofmt:
@@ -58,10 +71,10 @@ checks:
 
   test:
     description: "Go unit tests across all Go modules"
-    # The e2e check runs the Postgres suites; without the database URL they
+    # The e2e checks run the database suites; without the database URLs they
     # skip here, as in GitHub's unit job, instead of running twice.
-    run: 'for dir in core vfs client client/fusefs .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL go test ./...) || exit 1; done'
-    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]
+    run: 'for dir in core vfs client client/fusefs .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL go test ./...) || exit 1; done'
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**", "internal/postgres/migrations_mysql/**"]
 
   build:
     description: "Build the gs CLI and server, and gs for macOS and Windows"
@@ -91,3 +104,15 @@ checks:
     services: [postgres]
     run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/rpc'
     paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]
+
+  e2e-mysql:
+    description: "MySQL 8.0 storage migration, conformance, and extended store tests"
+    services: [mysql]
+    run: 'GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@mysql:3306/gitslice_test" go test -count=1 ./internal/postgres -run "TestNormalizeMySQLDSN|TestMySQL"'
+    paths: ["internal/postgres/**", "internal/sqldb/**", "internal/storage/**", "go.mod", "go.sum"]
+
+  e2e-tidb:
+    description: "TiDB storage migration, conformance, and extended store tests"
+    services: [tidb]
+    run: 'GITSLICE_TEST_MYSQL_URL="tidb://root@tidb:4000/test" go test -count=1 ./internal/postgres -run "TestNormalizeMySQLDSN|TestMySQL"'
+    paths: ["internal/postgres/**", "internal/sqldb/**", "internal/storage/**", "go.mod", "go.sum"]
