@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
@@ -24,6 +25,7 @@ import (
 // output such as node_modules stays out of status, changesets and sync.
 type Ignore struct {
 	root        string
+	mu          sync.RWMutex
 	rules       map[string][]IgnoreRule // by workspace-relative directory, "" for the root
 	dirIgnored  map[string]bool         // memoized directory decisions
 	tracked     map[string]struct{}     // workspace-relative tracked files
@@ -70,9 +72,19 @@ func NewIgnore(root string, ws Config, tracked ...map[string]BaseSnapshotFile) *
 	return ig
 }
 
+// IsTrackedDir reports whether rel is an ancestor directory of at least one
+// tracked file. Safe for concurrent calls after construction.
+func (ig *Ignore) IsTrackedDir(rel string) bool {
+	if ig == nil {
+		return false
+	}
+	_, ok := ig.trackedDirs[rel]
+	return ok
+}
+
 // Skip reports whether the scan should leave out rel, a workspace-relative
 // slash path. Directories are skipped whole only when no tracked file lies
-// beneath them.
+// beneath them. Safe for concurrent calls.
 func (ig *Ignore) Skip(rel string, isDir bool) bool {
 	if ig == nil {
 		return false
@@ -90,11 +102,16 @@ func (ig *Ignore) Skip(rel string, isDir bool) bool {
 }
 
 func (ig *Ignore) directoryIgnored(dir string) bool {
-	if ignored, ok := ig.dirIgnored[dir]; ok {
+	ig.mu.RLock()
+	ignored, ok := ig.dirIgnored[dir]
+	ig.mu.RUnlock()
+	if ok {
 		return ignored
 	}
-	ignored := ig.ancestorIgnored(dir) || ig.matches(dir, true)
+	ignored = ig.ancestorIgnored(dir) || ig.matches(dir, true)
+	ig.mu.Lock()
 	ig.dirIgnored[dir] = ignored
+	ig.mu.Unlock()
 	return ignored
 }
 
@@ -135,7 +152,10 @@ func (ig *Ignore) matches(rel string, isDir bool) bool {
 }
 
 func (ig *Ignore) rulesFor(dir string) []IgnoreRule {
-	if rules, ok := ig.rules[dir]; ok {
+	ig.mu.RLock()
+	rules, ok := ig.rules[dir]
+	ig.mu.RUnlock()
+	if ok {
 		return rules
 	}
 	// A missing or unreadable .gitignore contributes no rules.
@@ -145,8 +165,10 @@ func (ig *Ignore) rulesFor(dir string) []IgnoreRule {
 	} else {
 		data, _ = os.ReadFile(filepath.Join(ig.root, filepath.FromSlash(dir), ".gitignore"))
 	}
-	rules := ParseGitignore(data)
+	rules = ParseGitignore(data)
+	ig.mu.Lock()
 	ig.rules[dir] = rules
+	ig.mu.Unlock()
 	return rules
 }
 

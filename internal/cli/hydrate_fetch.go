@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"sort"
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -168,10 +169,24 @@ var emptyBlobContentHash = objectid.RawContentHash(nil)
 type cachedHydrateJob struct {
 	entry   *corev1.TreeEntry
 	srcPath string
+	srcInfo os.FileInfo
 	size    int64
 }
 
 func hydrateCloneWorkers() int {
+	if runtime.GOOS == "darwin" {
+		// APFS uses a coarser per-volume catalog lock than XFS allocation
+		// groups; 4-8 workers saturates Apple Silicon NVMe without catalog
+		// lock thrashing.
+		n := runtime.GOMAXPROCS(0)
+		if n < 4 {
+			return 4
+		}
+		if n > 8 {
+			return 8
+		}
+		return n
+	}
 	n := runtime.GOMAXPROCS(0) * 2
 	if n < 4 {
 		return 4
@@ -182,22 +197,22 @@ func hydrateCloneWorkers() int {
 	return n
 }
 
-func lookupCachedEntry(cache *clientcache.ObjectCache, entry *corev1.TreeEntry) (string, int64, bool) {
+func lookupCachedEntry(cache *clientcache.ObjectCache, entry *corev1.TreeEntry) (string, os.FileInfo, int64, bool) {
 	if cache == nil || entry == nil || entry.ContentHash == "" {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	srcPath, info, ok := cache.Lookup(entry.ContentHash)
 	if !ok {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	size := info.Size()
 	if entry.Size > 0 && size != entry.Size {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	if entry.Size == 0 && entry.ContentHash == emptyBlobContentHash && size != 0 {
-		return "", 0, false
+		return "", nil, 0, false
 	}
-	return srcPath, size, true
+	return srcPath, info, size, true
 }
 
 // materialize writes the files hydratePath found. Files the client cache has
@@ -214,7 +229,7 @@ func (h *workspaceHydrator) materialize(ctx context.Context) error {
 		if entry.ContentHash == "" {
 			return fmt.Errorf("file %s has no content hash", entry.Path)
 		}
-		if srcPath, size, ok := lookupCachedEntry(h.cache, entry); ok {
+		if srcPath, srcInfo, size, ok := lookupCachedEntry(h.cache, entry); ok {
 			// Content Checkout just brought is a miss, once per content, as
 			// a batch counts it.
 			if first, fetched := h.fetched[entry.ContentHash]; !fetched {
@@ -223,7 +238,7 @@ func (h *workspaceHydrator) materialize(ctx context.Context) error {
 				h.result.CacheMisses++
 				h.fetched[entry.ContentHash] = false
 			}
-			hits = append(hits, cachedHydrateJob{entry: entry, srcPath: srcPath, size: size})
+			hits = append(hits, cachedHydrateJob{entry: entry, srcPath: srcPath, srcInfo: srcInfo, size: size})
 			continue
 		}
 		if entry.Size > blobStreamThresholdBytes {
@@ -238,37 +253,55 @@ func (h *workspaceHydrator) materialize(ctx context.Context) error {
 	h.pending = nil
 
 	if len(hits) > 0 {
+		// Sort by path so contiguous slices give each worker strong directory
+		// locality on APFS/XFS B-tree indexes.
+		sort.Slice(hits, func(i, j int) bool {
+			return hits[i].entry.Path < hits[j].entry.Path
+		})
 		// Materialize the first hit synchronously so the filesystem's CoW
 		// capability is detected once before fanning out across workers.
-		if err := h.cloneCachedFile(hits[0].entry, hits[0].srcPath, hits[0].size); err != nil {
+		if err := h.cloneCachedFile(hits[0].entry, hits[0].srcPath, hits[0].srcInfo, hits[0].size); err != nil {
 			return err
 		}
 		if len(hits) > 1 {
+			rem := hits[1:]
 			hitGroup, hitCtx := errgroup.WithContext(ctx)
 			workers := hydrateCloneWorkers()
-			if len(hits)-1 < workers {
-				workers = len(hits) - 1
+			if len(rem) < workers {
+				workers = len(rem)
 			}
-			jobs := make(chan cachedHydrateJob, workers*2)
-			for i := 0; i < workers; i++ {
+			// Partition into contiguous path ranges (zero channel overhead and
+			// minimal directory-lock contention between workers).
+			const recordFlushSize = 256
+			for wIdx := 0; wIdx < workers; wIdx++ {
+				start := (len(rem) * wIdx) / workers
+				end := (len(rem) * (wIdx + 1)) / workers
+				if start >= end {
+					continue
+				}
+				sliceJobs := rem[start:end]
 				hitGroup.Go(func() error {
-					for job := range jobs {
-						if err := h.cloneCachedFile(job.entry, job.srcPath, job.size); err != nil {
+					batch := make([]recordedHydrateFile, 0, recordFlushSize)
+					for _, job := range sliceJobs {
+						if err := hitCtx.Err(); err != nil {
 							return err
 						}
+						rec, err := h.cloneCachedFileRecord(job.entry, job.srcPath, job.srcInfo, job.size)
+						if err != nil {
+							return err
+						}
+						batch = append(batch, rec)
+						if len(batch) >= recordFlushSize {
+							h.recordFileBatch(batch)
+							batch = batch[:0]
+						}
+					}
+					if len(batch) > 0 {
+						h.recordFileBatch(batch)
 					}
 					return nil
 				})
 			}
-		sendLoop:
-			for _, job := range hits[1:] {
-				select {
-				case <-hitCtx.Done():
-					break sendLoop
-				case jobs <- job:
-				}
-			}
-			close(jobs)
 			if err := hitGroup.Wait(); err != nil {
 				return err
 			}
@@ -323,7 +356,7 @@ func (h *workspaceHydrator) fetchBatch(ctx context.Context, hashes []string, mis
 		h.mu.Unlock()
 		if srcPath, info, ok := h.cache.Lookup(hash); ok {
 			for _, entry := range misses[hash] {
-				if err := h.cloneCachedFile(entry, srcPath, info.Size()); err != nil {
+				if err := h.cloneCachedFile(entry, srcPath, info, info.Size()); err != nil {
 					return err
 				}
 			}

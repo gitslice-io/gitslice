@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	wsmeta "gitslice.io/gitslice/internal/workspace"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, sliceRef, agentConversationID string) error {
@@ -85,6 +86,16 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 	}
 	initCommitted = true
 	guides := r.discoverWorkspaceAgentGuides(slice.Definition.IncludedPaths)
+	var caseCollisions [][]string
+	if len(checkout.entries) > 1 && wsmeta.IsCaseInsensitiveDir(gsDir) {
+		filePaths := make([]string, 0, len(checkout.entries))
+		for _, entry := range checkout.entries {
+			if entry.GetKind() == corev1.EntryKind_ENTRY_KIND_FILE {
+				filePaths = append(filePaths, entry.GetPath())
+			}
+		}
+		caseCollisions = wsmeta.FindCaseCollisions(filePaths)
+	}
 	if opts.JSONOutput() {
 		payload := map[string]any{
 			"workspace":           ref.Account + ":" + ref.Slice,
@@ -98,6 +109,9 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 		}
 		if len(guides) > 0 {
 			payload["agent_guides"] = guides
+		}
+		if len(caseCollisions) > 0 {
+			payload["case_collisions"] = caseCollisions
 		}
 		return r.writeJSONOutput(opts, payload)
 	}
@@ -115,6 +129,13 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 		fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es)) [%d copy-on-write]\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses, hydrated.CowClones)
 	} else {
 		fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es))\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses)
+	}
+	if len(caseCollisions) > 0 {
+		examples := make([]string, 0, 3)
+		for i := 0; i < len(caseCollisions) && i < 3; i++ {
+			examples = append(examples, strings.Join(caseCollisions[i], " vs "))
+		}
+		fmt.Fprintf(r.stderr(), "warning: %d case-colliding path group(s) on this case-insensitive filesystem (e.g. %s); colliding files overwrite each other — use a case-sensitive volume or gs init --lazy if you need all colliding paths\n", len(caseCollisions), strings.Join(examples, "; "))
 	}
 	return nil
 }

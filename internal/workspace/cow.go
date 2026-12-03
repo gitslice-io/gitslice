@@ -24,6 +24,16 @@ type ConfinedWriter struct {
 	mu             sync.RWMutex
 	ensuredDirs    map[string]struct{}
 	cowUnsupported atomic.Bool
+	freshRoot      atomic.Bool
+}
+
+// SetFreshRoot tells the writer that the workspace root started empty, allowing
+// CloneFromFileWithInfo to skip per-file existence Lstat probes (concurrent
+// collisions are still handled atomically via EEXIST retry).
+func (w *ConfinedWriter) SetFreshRoot(fresh bool) {
+	if w != nil {
+		w.freshRoot.Store(fresh)
+	}
 }
 
 // NewConfinedWriter opens a confined writer rooted at root.
@@ -101,6 +111,13 @@ func (w *ConfinedWriter) EnsureDir(relDir string) (string, error) {
 // when supported by the underlying filesystem and falling back transparently
 // to a kernel/streamed copy otherwise.
 func (w *ConfinedWriter) CloneFromFile(rel string, mode uint32, srcPath string) (string, os.FileInfo, bool, error) {
+	return w.CloneFromFileWithInfo(rel, mode, srcPath, nil)
+}
+
+// CloneFromFileWithInfo behaves like CloneFromFile while reusing a caller-
+// provided os.FileInfo for srcPath (for example from ObjectCache.Lookup) to
+// avoid redundant stat syscalls on hot hydration paths.
+func (w *ConfinedWriter) CloneFromFileWithInfo(rel string, mode uint32, srcPath string, srcInfo os.FileInfo) (string, os.FileInfo, bool, error) {
 	osRel, err := CleanConfinedRelPath(rel)
 	if err != nil {
 		return "", nil, false, err
@@ -114,19 +131,21 @@ func (w *ConfinedWriter) CloneFromFile(rel string, mode uint32, srcPath string) 
 	absTarget := filepath.Join(w.absRoot, osRel)
 
 	dstExists := false
-	if info, err := w.osRoot.Lstat(osRel); err == nil {
-		if info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
-			return "", nil, false, fmt.Errorf("cannot overwrite directory %q with file", rel)
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			if err := w.osRoot.Remove(osRel); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", nil, false, err
+	if !w.freshRoot.Load() {
+		if info, err := w.osRoot.Lstat(osRel); err == nil {
+			if info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
+				return "", nil, false, fmt.Errorf("cannot overwrite directory %q with file", rel)
 			}
-		} else {
-			dstExists = true
+			if info.Mode()&fs.ModeSymlink != 0 {
+				if err := w.osRoot.Remove(osRel); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return "", nil, false, err
+				}
+			} else {
+				dstExists = true
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", nil, false, err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", nil, false, err
 	}
 
 	if IsSymlinkMode(mode) {
@@ -141,7 +160,7 @@ func (w *ConfinedWriter) CloneFromFile(rel string, mode uint32, srcPath string) 
 
 	fileMode := regularFileMode(mode)
 	if !w.cowUnsupported.Load() {
-		cloned, unsupported, info, err := cloneFileIntoRoot(w.osRoot, w.absRoot, osRel, absTarget, dstExists, fileMode, srcPath)
+		cloned, unsupported, info, err := cloneFileIntoRoot(w.osRoot, w.absRoot, osRel, absTarget, dstExists, fileMode, srcPath, srcInfo)
 		if unsupported {
 			w.cowUnsupported.Store(true)
 		}

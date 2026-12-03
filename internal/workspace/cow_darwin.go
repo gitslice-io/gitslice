@@ -9,30 +9,45 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+type clonedFileInfo struct {
+	name    string
+	size    int64
+	mode    fs.FileMode
+	modTime time.Time
+}
+
+func (c clonedFileInfo) Name() string       { return c.name }
+func (c clonedFileInfo) Size() int64        { return c.size }
+func (c clonedFileInfo) Mode() fs.FileMode  { return c.mode }
+func (c clonedFileInfo) ModTime() time.Time { return c.modTime }
+func (c clonedFileInfo) IsDir() bool        { return false }
+func (c clonedFileInfo) Sys() any           { return nil }
+
 // cloneFileIntoRoot attempts an APFS copy-on-write clone of srcPath into
-// osRoot/osRel using clonefile(2). When dstExists is true, it clones to a
-// sibling temp file and atomically renames over osRel so an EXDEV/ENOTSUP
-// fallback never clobbers the existing file.
-func cloneFileIntoRoot(osRoot *os.Root, absRoot, osRel, absTarget string, dstExists bool, fileMode fs.FileMode, srcPath string) (cloned bool, unsupported bool, info os.FileInfo, err error) {
-	linfo, err := os.Lstat(srcPath)
-	if err != nil {
-		return false, false, nil, err
+// osRoot/osRel using clonefile(2). The caller (ConfinedWriter.CloneFromFileWithInfo)
+// has already verified and memoized parentRel via EnsureDir, so this hot path
+// executes only clonefile(2) + fchmodat(AT_SYMLINK_NOFOLLOW) on the common path.
+// When dstExists is true or a concurrent creator races with EEXIST (for example,
+// case-colliding paths on case-insensitive APFS), it clones to a sibling temp
+// file, chmods it, and atomically renames over absTarget.
+func cloneFileIntoRoot(osRoot *os.Root, absRoot, osRel, absTarget string, dstExists bool, fileMode fs.FileMode, srcPath string, srcInfo os.FileInfo) (cloned bool, unsupported bool, info os.FileInfo, err error) {
+	if srcInfo == nil {
+		linfo, err := os.Lstat(srcPath)
+		if err != nil {
+			return false, false, nil, err
+		}
+		srcInfo = linfo
 	}
-	if !linfo.Mode().IsRegular() {
+	if !srcInfo.Mode().IsRegular() {
 		return false, false, nil, errors.New("cow source is not a regular file")
 	}
 
 	parentRel := filepath.Dir(osRel)
-	if parentRel != "." {
-		if err := EnsureNoAncestorSymlinksInRoot(osRoot, parentRel); err != nil {
-			return false, false, nil, err
-		}
-	}
-
 	cloneRel := osRel
 	cloneAbs := absTarget
 	useTemp := dstExists
@@ -73,30 +88,9 @@ func cloneFileIntoRoot(osRoot *os.Root, absRoot, osRel, absTarget string, dstExi
 		}
 	}
 
-	f, err := osRoot.Open(cloneRel)
-	if err != nil {
-		_ = osRoot.Remove(cloneRel)
-		return false, false, nil, err
-	}
-	cinfo, statErr := f.Stat()
-	if statErr != nil || !cinfo.Mode().IsRegular() {
-		_ = f.Close()
-		_ = osRoot.Remove(cloneRel)
-		if statErr != nil {
-			return false, false, nil, statErr
-		}
-		return false, false, nil, errors.New("cloned file is not a regular file")
-	}
 	// Cached objects are 0400 read-only; workspace files must be writable.
-	if err := f.Chmod(fileMode); err != nil {
-		_ = f.Close()
-		_ = osRoot.Remove(cloneRel)
-		return false, false, nil, err
-	}
-	if st, err := f.Stat(); err == nil {
-		info = st
-	}
-	if err := f.Close(); err != nil {
+	// Use AT_SYMLINK_NOFOLLOW so a racing symlink is never followed.
+	if err := unix.Fchmodat(unix.AT_FDCWD, cloneAbs, uint32(fileMode), unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		_ = osRoot.Remove(cloneRel)
 		return false, false, nil, err
 	}
@@ -106,6 +100,15 @@ func cloneFileIntoRoot(osRoot *os.Root, absRoot, osRel, absTarget string, dstExi
 			_ = osRoot.Remove(cloneRel)
 			return false, false, nil, err
 		}
+	}
+
+	// APFS clonefile(2) preserves the source file's exact size and mtime, and
+	// fchmodat does not modify either; synthesize FileInfo to avoid extra open/stat calls.
+	info = clonedFileInfo{
+		name:    filepath.Base(osRel),
+		size:    srcInfo.Size(),
+		mode:    fileMode,
+		modTime: srcInfo.ModTime(),
 	}
 	return true, false, info, nil
 }

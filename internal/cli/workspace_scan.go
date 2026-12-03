@@ -8,6 +8,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -96,90 +98,23 @@ func (r Runner) scanWorkspaceFilesWithStats(ctx context.Context, ws WorkspaceCon
 		baseFiles = trackedSnapshots[0]
 	}
 	ignore := workspace.NewIgnore(root, ws, trackedSnapshots...)
-	candidates := []workspaceScanCandidate{}
 	walkStarted := time.Now()
-	known := workspace.ReadStatCacheWithBase(root, baseFiles)
-	trackedDirs := trackedDirectories(trackedSnapshots...)
-	var nested []string
-	err = filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if p == root {
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		if shouldSkip(rel, entry) || ignore.Skip(rel, entry.IsDir()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() {
-			if !trackedDirs[rel] {
-				if gsInfo, err := os.Lstat(filepath.Join(p, ".gs")); err == nil && gsInfo.IsDir() {
-					if _, err := os.Stat(filepath.Join(p, ".gs", "slice.json")); err == nil {
-						// Another workspace's files belong to that workspace;
-						// adding them here would put a second copy of its slice
-						// under this one.
-						nested = append(nested, rel)
-						return filepath.SkipDir
-					}
-				}
-			}
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		globalPath, err := workspaceRelativePathToGlobalPath(ws, rel)
-		if err != nil {
-			return err
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			link, err := os.Readlink(p)
-			if err != nil {
-				return err
-			}
-			candidates = append(candidates, workspaceScanCandidate{
-				absPath:    p,
-				globalPath: globalPath,
-				relPath:    rel,
-				mode:       0o120000,
-				size:       int64(len(link)),
-				linkTarget: &link,
-			})
-			stats.ByteCount += int64(len(link))
-			return nil
-		}
-		mode := uint32(0o100644)
-		if info.Mode()&0o111 != 0 {
-			mode = 0o100755
-		}
-		candidates = append(candidates, workspaceScanCandidate{
-			absPath:    p,
-			globalPath: globalPath,
-			relPath:    rel,
-			mode:       mode,
-			size:       info.Size(),
-			modTime:    info.ModTime(),
-		})
-		stats.ByteCount += info.Size()
-		return nil
-	})
+	var known workspace.StatCache
+	var statCacheWG sync.WaitGroup
+	statCacheWG.Add(1)
+	go func() {
+		defer statCacheWG.Done()
+		known = workspace.ReadStatCacheWithBase(root, baseFiles)
+	}()
+	candidates, nested, byteCount, err := walkWorkspaceParallel(ctx, root, ws, ignore, concurrency)
+	statCacheWG.Wait()
 	stats.WalkDuration = time.Since(walkStarted)
 	stats.FileCount = len(candidates)
+	stats.ByteCount = byteCount
 	if err != nil {
 		return nil, stats, err
 	}
+	sort.Strings(nested)
 	for _, dir := range nested {
 		fmt.Fprintf(r.stderr(), "warning: skipping %s: it is another gs workspace (it has its own .gs); its files are not part of this one\n", dir)
 	}
@@ -319,6 +254,207 @@ func trackedDirectories(snapshots ...map[string]BaseSnapshotFile) map[string]boo
 		}
 	}
 	return dirs
+}
+
+func workspaceWalkWorkers(hint int) int {
+	n := hint
+	if n <= 0 {
+		n = runtime.GOMAXPROCS(0)
+	}
+	maxWorkers := 16
+	if runtime.GOOS == "darwin" {
+		maxWorkers = 8
+	}
+	if n < 2 {
+		return 2
+	}
+	if n > maxWorkers {
+		return maxWorkers
+	}
+	return n
+}
+
+func walkWorkspaceParallel(ctx context.Context, root string, ws WorkspaceConfig, ignore *workspace.Ignore, concurrency int) ([]workspaceScanCandidate, []string, int64, error) {
+	type dirTask struct {
+		absPath   string
+		relPrefix string
+	}
+	workers := workspaceWalkWorkers(concurrency)
+
+	var (
+		qmu      sync.Mutex
+		qcond    = sync.NewCond(&qmu)
+		queue    = []dirTask{{absPath: root, relPrefix: ""}}
+		inFlight = 1
+		firstErr error
+	)
+	stopCancel := context.AfterFunc(ctx, func() {
+		qmu.Lock()
+		qcond.Broadcast()
+		qmu.Unlock()
+	})
+	defer stopCancel()
+	setErr := func(err error) {
+		if err == nil {
+			return
+		}
+		qmu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		qcond.Broadcast()
+		qmu.Unlock()
+	}
+
+	var (
+		resMu         sync.Mutex
+		allCandidates []workspaceScanCandidate
+		allNested     []string
+		totalBytes    int64
+	)
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var (
+				localCandidates []workspaceScanCandidate
+				localNested     []string
+				localBytes      int64
+			)
+			for {
+				qmu.Lock()
+				for len(queue) == 0 && inFlight > 0 && firstErr == nil && ctx.Err() == nil {
+					qcond.Wait()
+				}
+				if firstErr != nil || ctx.Err() != nil || (len(queue) == 0 && inFlight == 0) {
+					qmu.Unlock()
+					break
+				}
+				task := queue[len(queue)-1]
+				queue = queue[:len(queue)-1]
+				qmu.Unlock()
+
+				entries, err := os.ReadDir(task.absPath)
+				if err != nil {
+					setErr(err)
+					qmu.Lock()
+					inFlight--
+					qcond.Broadcast()
+					qmu.Unlock()
+					break
+				}
+
+				var subdirs []dirTask
+				var walkErr error
+				for _, entry := range entries {
+					if err := ctx.Err(); err != nil {
+						walkErr = err
+						break
+					}
+					name := entry.Name()
+					rel := name
+					if task.relPrefix != "" {
+						rel = task.relPrefix + "/" + name
+					}
+					isDir := entry.IsDir()
+					if shouldSkip(rel, entry) || ignore.Skip(rel, isDir) {
+						continue
+					}
+					p := filepath.Join(task.absPath, name)
+					if isDir {
+						if !ignore.IsTrackedDir(rel) {
+							if gsInfo, err := os.Lstat(filepath.Join(p, ".gs")); err == nil && gsInfo.IsDir() {
+								if _, err := os.Stat(filepath.Join(p, ".gs", "slice.json")); err == nil {
+									localNested = append(localNested, rel)
+									continue
+								}
+							}
+						}
+						subdirs = append(subdirs, dirTask{absPath: p, relPrefix: rel})
+						continue
+					}
+					info, err := entry.Info()
+					if err != nil {
+						walkErr = err
+						break
+					}
+					globalPath, err := workspaceRelativePathToGlobalPath(ws, rel)
+					if err != nil {
+						walkErr = err
+						break
+					}
+					if info.Mode()&fs.ModeSymlink != 0 {
+						link, err := os.Readlink(p)
+						if err != nil {
+							walkErr = err
+							break
+						}
+						localCandidates = append(localCandidates, workspaceScanCandidate{
+							absPath:    p,
+							globalPath: globalPath,
+							relPath:    rel,
+							mode:       0o120000,
+							size:       int64(len(link)),
+							linkTarget: &link,
+						})
+						localBytes += int64(len(link))
+						continue
+					}
+					mode := uint32(0o100644)
+					if info.Mode()&0o111 != 0 {
+						mode = 0o100755
+					}
+					localCandidates = append(localCandidates, workspaceScanCandidate{
+						absPath:    p,
+						globalPath: globalPath,
+						relPath:    rel,
+						mode:       mode,
+						size:       info.Size(),
+						modTime:    info.ModTime(),
+					})
+					localBytes += info.Size()
+				}
+
+				if walkErr != nil {
+					setErr(walkErr)
+				}
+				qmu.Lock()
+				if walkErr == nil && len(subdirs) > 0 {
+					queue = append(queue, subdirs...)
+					inFlight += len(subdirs)
+				}
+				inFlight--
+				qcond.Broadcast()
+				qmu.Unlock()
+				if walkErr != nil {
+					break
+				}
+			}
+			if len(localCandidates) > 0 || len(localNested) > 0 {
+				resMu.Lock()
+				allCandidates = append(allCandidates, localCandidates...)
+				allNested = append(allNested, localNested...)
+				totalBytes += localBytes
+				resMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, nil, 0, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, 0, err
+	}
+	// Preserve filepath.WalkDir's lexicographic traversal order so callers
+	// relying on deterministic precedence (such as root-relative vs.
+	// slice-prefixed aliases) behave identically to a serial walk.
+	sort.Slice(allCandidates, func(i, j int) bool {
+		return allCandidates[i].relPath < allCandidates[j].relPath
+	})
+	return allCandidates, allNested, totalBytes, nil
 }
 
 func shouldSkip(rel string, _ fs.DirEntry) bool {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/internal/checkexec"
 )
 
 // The client object cache (~/.cache/gitslice) is shared by every workspace
@@ -216,7 +218,223 @@ func (r Runner) maybePruneObjectCache() {
 	}
 	now := time.Now()
 	_ = os.Chtimes(stamp, now, now)
-	_, _, _ = r.pruneObjectCache(-1, false)
+	res, limit, err := r.pruneObjectCache(-1, false)
+	if err == nil && limit > 0 {
+		_ = pruneAuxCaches(root, r.checkCacheDir(root), limit, res.Bytes-res.RemovedBytes, cacheMinAge, false)
+	}
+}
+
+type auxCacheSummary struct {
+	SnapshotsCount  int   `json:"snapshots"`
+	SnapshotsBytes  int64 `json:"snapshots_bytes"`
+	ListingsBytes   int64 `json:"listings_bytes"`
+	TreesCount      int   `json:"trees"`
+	CheckCacheBytes int64 `json:"check_cache_bytes"`
+}
+
+type auxPruneResult struct {
+	TreesRemoved      int   `json:"trees_removed,omitempty"`
+	SnapshotsRemoved  int   `json:"snapshots_removed,omitempty"`
+	CheckCacheRemoved int   `json:"check_cache_removed,omitempty"`
+	CheckCacheBytes   int64 `json:"check_cache_removed_bytes,omitempty"`
+}
+
+func (r Runner) checkCacheDir(cacheRoot string) string {
+	// Only inspect the real check-cache when using the default cache root (or
+	// when GITSLICE_CHECK_CACHE_DIR is explicitly set), so isolated test
+	// GS_CLIENT_CACHE_DIR rooms do not touch the user's host check-cache.
+	if strings.TrimSpace(os.Getenv("GS_CLIENT_CACHE_DIR")) != "" || strings.TrimSpace(os.Getenv("GITSLICE_CLIENT_CACHE_DIR")) != "" {
+		return filepath.Join(cacheRoot, "check-cache")
+	}
+	if dir, err := checkexec.CacheRoot(); err == nil && dir != "" {
+		return dir
+	}
+	return filepath.Join(cacheRoot, "check-cache")
+}
+
+func dirTreeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+func removeAllWritable(root string) error {
+	if err := os.RemoveAll(root); err == nil {
+		return nil
+	}
+	// Go module caches inside check-cache often mark directories 0555.
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
+	return os.RemoveAll(root)
+}
+
+func collectAuxCacheSummary(cacheRoot, checkCacheRoot string) auxCacheSummary {
+	var sum auxCacheSummary
+	if entries, err := os.ReadDir(filepath.Join(cacheRoot, "snapshots", "v1")); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".bin") {
+				continue
+			}
+			if info, err := e.Info(); err == nil {
+				sum.SnapshotsCount++
+				sum.SnapshotsBytes += info.Size()
+			}
+		}
+	}
+	sum.ListingsBytes = dirTreeBytes(filepath.Join(cacheRoot, "listings"))
+	if entries, err := os.ReadDir(filepath.Join(cacheRoot, "trees", "v1")); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".tmp-") {
+				sum.TreesCount++
+			}
+		}
+	}
+	if checkCacheRoot != "" {
+		if _, err := os.Stat(checkCacheRoot); err == nil {
+			sum.CheckCacheBytes = dirTreeBytes(checkCacheRoot)
+		}
+	}
+	return sum
+}
+
+const (
+	maxRetainedTreeTemplates = 4
+	maxRetainedSnapshots     = 8
+)
+
+func pruneAuxCaches(cacheRoot, checkCacheRoot string, maxBytes, objectBytesRemaining int64, minAge time.Duration, dryRun bool) auxPruneResult {
+	var res auxPruneResult
+	now := time.Now()
+
+	// 1. Prune oldest APFS tree templates beyond maxRetainedTreeTemplates.
+	treesDir := filepath.Join(cacheRoot, "trees", "v1")
+	if entries, err := os.ReadDir(treesDir); err == nil {
+		type tmplItem struct {
+			path    string
+			modTime time.Time
+		}
+		var items []tmplItem
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			p := filepath.Join(treesDir, e.Name())
+			if strings.HasPrefix(e.Name(), ".tmp-") {
+				if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > minAge {
+					if !dryRun {
+						_ = os.RemoveAll(p)
+					}
+				}
+				continue
+			}
+			mt := time.Time{}
+			if info, err := os.Stat(filepath.Join(p, "ready.json")); err == nil {
+				mt = info.ModTime()
+			} else if info, err := e.Info(); err == nil {
+				mt = info.ModTime()
+			}
+			items = append(items, tmplItem{path: p, modTime: mt})
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].modTime.After(items[j].modTime) })
+		for idx := maxRetainedTreeTemplates; idx < len(items); idx++ {
+			if now.Sub(items[idx].modTime) < minAge {
+				continue
+			}
+			res.TreesRemoved++
+			if !dryRun {
+				_ = os.RemoveAll(items[idx].path)
+			}
+		}
+	}
+
+	// 2. Prune oldest cached base snapshots beyond maxRetainedSnapshots.
+	snapsDir := filepath.Join(cacheRoot, "snapshots", "v1")
+	if entries, err := os.ReadDir(snapsDir); err == nil {
+		type snapItem struct {
+			path    string
+			modTime time.Time
+		}
+		var items []snapItem
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".bin") {
+				continue
+			}
+			if info, err := e.Info(); err == nil {
+				items = append(items, snapItem{path: filepath.Join(snapsDir, e.Name()), modTime: info.ModTime()})
+			}
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].modTime.After(items[j].modTime) })
+		for idx := maxRetainedSnapshots; idx < len(items); idx++ {
+			if now.Sub(items[idx].modTime) < minAge {
+				continue
+			}
+			res.SnapshotsRemoved++
+			if !dryRun {
+				_ = os.Remove(items[idx].path)
+			}
+		}
+	}
+
+	// 3. Prune oldest check-cache subdirectories when combined cache exceeds maxBytes.
+	if maxBytes > 0 && checkCacheRoot != "" {
+		if entries, err := os.ReadDir(checkCacheRoot); err == nil && len(entries) > 0 {
+			type checkItem struct {
+				path    string
+				modTime time.Time
+				bytes   int64
+			}
+			var items []checkItem
+			var totalCheckBytes int64
+			for _, e := range entries {
+				p := filepath.Join(checkCacheRoot, e.Name())
+				info, err := e.Info()
+				if err != nil {
+					continue
+				}
+				sz := info.Size()
+				if e.IsDir() {
+					sz = dirTreeBytes(p)
+				}
+				totalCheckBytes += sz
+				items = append(items, checkItem{path: p, modTime: info.ModTime(), bytes: sz})
+			}
+			// Oldest first.
+			sort.Slice(items, func(i, j int) bool { return items[i].modTime.Before(items[j].modTime) })
+			combined := objectBytesRemaining + totalCheckBytes
+			for _, item := range items {
+				if combined <= maxBytes {
+					break
+				}
+				if now.Sub(item.modTime) < minAge {
+					continue
+				}
+				res.CheckCacheRemoved++
+				res.CheckCacheBytes += item.bytes
+				combined -= item.bytes
+				if !dryRun {
+					_ = removeAllWritable(item.path)
+				}
+			}
+		}
+	}
+	return res
 }
 
 func (r Runner) runCacheStatus(opts commandOptions) error {
@@ -233,7 +451,21 @@ func (r Runner) runCacheStatus(opts commandOptions) error {
 		return err
 	}
 	pins := r.cachePins()
-	out := map[string]any{"path": cache.Root(), "objects": objects, "bytes": bytes, "max_bytes": limit, "pinned": len(pins)}
+	aux := collectAuxCacheSummary(cache.Root(), r.checkCacheDir(cache.Root()))
+	totalBytes := bytes + aux.SnapshotsBytes + aux.ListingsBytes + aux.CheckCacheBytes
+	out := map[string]any{
+		"path":              cache.Root(),
+		"objects":           objects,
+		"bytes":             bytes,
+		"max_bytes":         limit,
+		"pinned":            len(pins),
+		"snapshots":         aux.SnapshotsCount,
+		"snapshots_bytes":   aux.SnapshotsBytes,
+		"listings_bytes":    aux.ListingsBytes,
+		"trees":             aux.TreesCount,
+		"check_cache_bytes": aux.CheckCacheBytes,
+		"total_bytes":       totalBytes,
+	}
 	if opts.Format == "json" {
 		return r.writeJSONOutput(opts, out)
 	}
@@ -241,7 +473,20 @@ func (r Runner) runCacheStatus(opts commandOptions) error {
 	if limit > 0 {
 		max = humanBytes(limit)
 	}
-	fmt.Fprintf(r.Stdout, "cache: %s\nobjects: %d (%s)\nlimit: %s (GS_CACHE_MAX)\npinned: %d (checkpoints and sync conflicts; never pruned)\n", cache.Root(), objects, humanBytes(bytes), max, len(pins))
+	fmt.Fprintf(r.Stdout, "cache: %s\nobjects: %d (%s)\n", cache.Root(), objects, humanBytes(bytes))
+	if aux.SnapshotsCount > 0 {
+		fmt.Fprintf(r.Stdout, "snapshots: %d (%s)\n", aux.SnapshotsCount, humanBytes(aux.SnapshotsBytes))
+	}
+	if aux.TreesCount > 0 {
+		fmt.Fprintf(r.Stdout, "cow trees: %d (APFS templates; shares object blocks)\n", aux.TreesCount)
+	}
+	if aux.ListingsBytes > 0 {
+		fmt.Fprintf(r.Stdout, "listings: %s\n", humanBytes(aux.ListingsBytes))
+	}
+	if aux.CheckCacheBytes > 0 {
+		fmt.Fprintf(r.Stdout, "check-cache: %s\n", humanBytes(aux.CheckCacheBytes))
+	}
+	fmt.Fprintf(r.Stdout, "limit: %s (GS_CACHE_MAX)\npinned: %d (checkpoints and sync conflicts; never pruned)\n", max, len(pins))
 	return nil
 }
 
@@ -258,8 +503,22 @@ func (r Runner) runCachePrune(opts commandOptions, maxFlag string, dryRun bool) 
 	if err != nil {
 		return err
 	}
+	cacheRoot := r.objectCacheRoot()
+	aux := pruneAuxCaches(cacheRoot, r.checkCacheDir(cacheRoot), limit, res.Bytes-res.RemovedBytes, cacheMinAge, dryRun)
 	if opts.Format == "json" {
-		return r.writeJSONOutput(opts, map[string]any{"objects": res.Objects, "bytes": res.Bytes, "max_bytes": limit, "removed": res.Removed, "removed_bytes": res.RemovedBytes, "pinned": res.Kept, "dry_run": dryRun})
+		return r.writeJSONOutput(opts, map[string]any{
+			"objects":                   res.Objects,
+			"bytes":                     res.Bytes,
+			"max_bytes":                 limit,
+			"removed":                   res.Removed,
+			"removed_bytes":             res.RemovedBytes,
+			"pinned":                    res.Kept,
+			"dry_run":                   dryRun,
+			"trees_removed":             aux.TreesRemoved,
+			"snapshots_removed":         aux.SnapshotsRemoved,
+			"check_cache_removed":       aux.CheckCacheRemoved,
+			"check_cache_removed_bytes": aux.CheckCacheBytes,
+		})
 	}
 	verb := "removed"
 	if dryRun {
@@ -268,12 +527,23 @@ func (r Runner) runCachePrune(opts commandOptions, maxFlag string, dryRun bool) 
 	switch {
 	case limit <= 0:
 		fmt.Fprintf(r.Stdout, "cache limit is off; %d objects (%s) kept\n", res.Objects, humanBytes(res.Bytes))
-	case res.Bytes <= limit:
+	case res.Bytes <= limit && aux.CheckCacheRemoved == 0 && aux.TreesRemoved == 0 && aux.SnapshotsRemoved == 0:
 		fmt.Fprintf(r.Stdout, "cache is %s, under its %s limit; nothing to prune\n", humanBytes(res.Bytes), humanBytes(limit))
 	default:
-		fmt.Fprintf(r.Stdout, "%s %d objects (%s) of %s; limit %s\n", verb, res.Removed, humanBytes(res.RemovedBytes), humanBytes(res.Bytes), humanBytes(limit))
-		if left := res.Bytes - res.RemovedBytes; left > limit {
-			fmt.Fprintf(r.Stdout, "still %s: the rest was used in the last %s or is pinned\n", humanBytes(left), cacheMinAge)
+		if res.Removed > 0 || res.Bytes > limit {
+			fmt.Fprintf(r.Stdout, "%s %d objects (%s) of %s; limit %s\n", verb, res.Removed, humanBytes(res.RemovedBytes), humanBytes(res.Bytes), humanBytes(limit))
+			if left := res.Bytes - res.RemovedBytes; left > limit {
+				fmt.Fprintf(r.Stdout, "still %s: the rest was used in the last %s or is pinned\n", humanBytes(left), cacheMinAge)
+			}
+		}
+		if aux.CheckCacheRemoved > 0 {
+			fmt.Fprintf(r.Stdout, "%s %d check-cache dir(s) (%s)\n", verb, aux.CheckCacheRemoved, humanBytes(aux.CheckCacheBytes))
+		}
+		if aux.TreesRemoved > 0 {
+			fmt.Fprintf(r.Stdout, "%s %d old CoW tree template(s)\n", verb, aux.TreesRemoved)
+		}
+		if aux.SnapshotsRemoved > 0 {
+			fmt.Fprintf(r.Stdout, "%s %d old base snapshot(s)\n", verb, aux.SnapshotsRemoved)
 		}
 	}
 	return nil

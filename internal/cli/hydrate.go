@@ -20,10 +20,11 @@ import (
 )
 
 type hydrateResult struct {
-	FileCount   int `json:"file_count"`
-	CacheHits   int `json:"cache_hits"`
-	CacheMisses int `json:"cache_misses"`
-	CowClones   int `json:"cow_clones,omitempty"`
+	FileCount   int  `json:"file_count"`
+	CacheHits   int  `json:"cache_hits"`
+	CacheMisses int  `json:"cache_misses"`
+	CowClones   int  `json:"cow_clones,omitempty"`
+	TreeCloned  bool `json:"tree_cloned,omitempty"`
 }
 
 func (r Runner) hydrateWorkspacePaths(ctx context.Context, conn *grpc.ClientConn, ws WorkspaceConfig, commitID string, requested []string, cache *clientcache.ObjectCache) (hydrateResult, error) {
@@ -46,7 +47,25 @@ func (r Runner) hydrateWorkspacePaths(ctx context.Context, conn *grpc.ClientConn
 // can hydrate before writing .gs/slice.json.
 func (r Runner) hydrateListing(ctx context.Context, conn *grpc.ClientConn, root string, ws WorkspaceConfig, checkout *receivedCheckout, cache *clientcache.ObjectCache) (hydrateResult, error) {
 	entries := checkout.entries
-	return r.hydrateWithRoot(ctx, conn, root, ws, checkout.commitID, cache, true, func(h *workspaceHydrator) error {
+	fileCount := 0
+	for _, entry := range entries {
+		if entry.GetKind() == corev1.EntryKind_ENTRY_KIND_FILE {
+			fileCount++
+		}
+	}
+	treeKey := ""
+	if cache != nil && fileCount > 0 {
+		treeKey = workspace.TreeTemplateCacheKey(ws.SliceID, ws.DefinitionHash, checkout.commitID, fileCount)
+		if meta, ok, _ := workspace.TryCloneCachedTree(cache.Root(), treeKey, root); ok {
+			return hydrateResult{
+				FileCount:  meta.FileCount,
+				CacheHits:  meta.FileCount,
+				CowClones:  meta.CowClones,
+				TreeCloned: true,
+			}, nil
+		}
+	}
+	res, err := r.hydrateWithRoot(ctx, conn, root, ws, checkout.commitID, cache, true, func(h *workspaceHydrator) error {
 		h.fetched = checkout.fetched
 		for _, included := range ws.IncludedPaths {
 			prefix := strings.TrimSuffix(included, "/") + "/"
@@ -61,6 +80,19 @@ func (r Runner) hydrateListing(ctx context.Context, conn *grpc.ClientConn, root 
 		}
 		return h.addListed(entries)
 	})
+	if err != nil {
+		return res, err
+	}
+	if cache != nil && treeKey != "" && res.CowClones > 0 {
+		workspace.SaveCachedTree(cache.Root(), treeKey, root, workspace.TreeTemplateMeta{
+			SliceID:        ws.SliceID,
+			DefinitionHash: ws.DefinitionHash,
+			CommitID:       checkout.commitID,
+			FileCount:      res.FileCount,
+			CowClones:      res.CowClones,
+		})
+	}
+	return res, nil
 }
 
 // hydrateWith writes the files add queues (and those it lists below them),
@@ -90,6 +122,9 @@ func (r Runner) hydrateWithRoot(ctx context.Context, conn *grpc.ClientConn, root
 		return hydrateResult{}, translateWorkspaceError(err)
 	}
 	defer writer.Close()
+	if startedEmpty && fullSlice {
+		writer.SetFreshRoot(true)
+	}
 
 	repo := corev1.NewRepositoryServiceClient(conn)
 	hydrator := workspaceHydrator{
@@ -107,6 +142,14 @@ func (r Runner) hydrateWithRoot(ctx context.Context, conn *grpc.ClientConn, root
 	defer hydrator.progress.Finish()
 	if err := add(&hydrator); err != nil {
 		return hydrateResult{}, err
+	}
+	if n := len(hydrator.pending); n > 0 {
+		if len(hydrator.base.Files) == 0 {
+			hydrator.base.Files = make(map[string]BaseSnapshotFile, n)
+		}
+		if hydrator.stats == nil {
+			hydrator.stats = make(map[string]workspace.StatCacheEntry, n)
+		}
 	}
 	if err := hydrator.materialize(ctx); err != nil {
 		return hydrateResult{}, err
@@ -264,19 +307,81 @@ func (h *workspaceHydrator) writeFile(entry *corev1.TreeEntry, data []byte) erro
 	return nil
 }
 
-func (h *workspaceHydrator) cloneCachedFile(entry *corev1.TreeEntry, srcPath string, size int64) error {
+type recordedHydrateFile struct {
+	entry   *corev1.TreeEntry
+	rel     string
+	stat    workspace.StatCacheEntry
+	hasStat bool
+	mode    uint32
+	size    int64
+	cloned  bool
+}
+
+func (h *workspaceHydrator) cloneCachedFileRecord(entry *corev1.TreeEntry, srcPath string, srcInfo os.FileInfo, size int64) (recordedHydrateFile, error) {
 	rel, mode, err := h.fileRelAndMode(entry)
 	if err != nil {
-		return err
+		return recordedHydrateFile{}, err
 	}
-	target, info, cloned, err := h.writer.CloneFromFile(rel, mode, srcPath)
+	target, info, cloned, err := h.writer.CloneFromFileWithInfo(rel, mode, srcPath, srcInfo)
 	if err != nil {
-		return translateWorkspaceError(err)
+		return recordedHydrateFile{}, translateWorkspaceError(err)
+	}
+	if info == nil {
+		info, _ = os.Lstat(target)
 	}
 	if info != nil && info.Mode().IsRegular() {
 		size = info.Size()
 	}
-	h.recordFile(entry, rel, target, info, mode, size, cloned)
+	rec := recordedHydrateFile{
+		entry:  entry,
+		rel:    rel,
+		mode:   mode,
+		size:   size,
+		cloned: cloned,
+	}
+	if info != nil {
+		if stat, ok := workspace.StatCacheEntryFor(info, entry.ContentHash); ok {
+			rec.stat = stat
+			rec.hasStat = true
+		}
+	}
+	return rec, nil
+}
+
+func (h *workspaceHydrator) recordFileBatch(batch []recordedHydrateFile) {
+	if len(batch) == 0 {
+		return
+	}
+	h.mu.Lock()
+	if h.stats == nil {
+		h.stats = make(map[string]workspace.StatCacheEntry, len(batch))
+	}
+	for _, rec := range batch {
+		if rec.hasStat {
+			h.stats[rec.rel] = rec.stat
+		}
+		h.base.Files[rec.entry.Path] = BaseSnapshotFile{
+			Path:        rec.entry.Path,
+			RelPath:     rec.rel,
+			ContentHash: rec.entry.ContentHash,
+			Mode:        rec.mode,
+			Size:        rec.size,
+		}
+		h.result.FileCount++
+		if rec.cloned {
+			h.result.CowClones++
+		}
+	}
+	h.mu.Unlock()
+	h.progress.Add(len(batch))
+}
+
+func (h *workspaceHydrator) cloneCachedFile(entry *corev1.TreeEntry, srcPath string, srcInfo os.FileInfo, size int64) error {
+	rec, err := h.cloneCachedFileRecord(entry, srcPath, srcInfo, size)
+	if err != nil {
+		return err
+	}
+	h.recordFileBatch([]recordedHydrateFile{rec})
 	return nil
 }
 

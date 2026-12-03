@@ -17,18 +17,23 @@ import (
 // reflinks, it falls back immediately to copying through the already-open fds
 // (which uses copy_file_range in the kernel) and reports unsupported=true so
 // subsequent writes in the same ConfinedWriter skip the ioctl.
-func cloneFileIntoRoot(osRoot *os.Root, _, osRel, _ string, _ bool, fileMode fs.FileMode, srcPath string) (cloned bool, unsupported bool, info os.FileInfo, err error) {
+func cloneFileIntoRoot(osRoot *os.Root, _, osRel, _ string, _ bool, fileMode fs.FileMode, srcPath string, srcInfo os.FileInfo) (cloned bool, unsupported bool, info os.FileInfo, err error) {
+	if srcInfo != nil && !srcInfo.Mode().IsRegular() {
+		return false, false, nil, errors.New("cow source is not a regular file")
+	}
 	src, err := os.OpenFile(srcPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return false, false, nil, err
 	}
 	defer src.Close()
-	sinfo, err := src.Stat()
-	if err != nil {
-		return false, false, nil, err
-	}
-	if !sinfo.Mode().IsRegular() {
-		return false, false, nil, errors.New("cow source is not a regular file")
+	if srcInfo == nil {
+		sinfo, err := src.Stat()
+		if err != nil {
+			return false, false, nil, err
+		}
+		if !sinfo.Mode().IsRegular() {
+			return false, false, nil, errors.New("cow source is not a regular file")
+		}
 	}
 
 	dst, err := osRoot.OpenFile(osRel, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fileMode)

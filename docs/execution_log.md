@@ -10572,3 +10572,37 @@ go test -race -count=1 ./internal/clusterbus/...
 env -u GITSLICE_TEST_DATABASE_URL go test ./...
 GITSLICE_TEST_DATABASE_URL="postgres://nic@localhost/gitslice_dev?sslmode=disable" go test -count=1 ./internal/postgres/... ./tests/rpc ./tests/cli
 ```
+
+
+## 2026-12-03 — macOS APFS CoW hydration optimizations, tree templates, parallel `gs status`, and cache/doctor tooling
+
+Request:
+
+- Implement the performance and reliability improvements surfaced by the macOS APFS benchmark, re-benchmark on Apple M3 Pro (macOS 26.3.1, APFS), and update `cow-shared-storage-workspaces.md` with the improved numbers.
+
+Decisions & implementation:
+
+- **2-syscall macOS per-file CoW hydration (`internal/workspace/cow.go`, `cow_darwin.go`, `cow_linux.go`, `cow_other.go`, `internal/cli/hydrate_fetch.go`, `hydrate.go`):**
+  - Added `ConfinedWriter.SetFreshRoot(bool)` and `CloneFromFileWithInfo` so fresh `gs init` workspaces skip per-file `osRoot.Lstat`, redundant `os.Lstat(srcPath)`, redundant ancestor symlink re-walks (`EnsureDir` already verified & memoized ancestors), and `Open` + double `Fstat` + `Close` — replacing them with `unix.Clonefile` + `unix.Fchmodat(AT_SYMLINK_NOFOLLOW)` + synthesized `FileInfo` from cached stat metadata.
+  - Tuned `hydrateCloneWorkers()` on `darwin` to `4..8` workers, sorted hits by path into contiguous per-worker slices for APFS B-tree locality, pre-allocated `base.Files` / `stats`, and batched `recordFileBatch` writes.
+- **APFS directory-level CoW tree template cache (`internal/workspace/cow_tree.go`, `cow_tree_darwin.go`, `cow_tree_other.go`, `internal/cli/hydrate.go`):**
+  - Caches a CoW-backed clean directory template under `<cacheRoot>/trees/v1/<key>/` (0 extra data blocks) so subsequent `gs init` workspaces at the same `(slice, definition_hash, commit)` clone the full directory tree via one `unix.Clonefile` per top-level entry plus CoW-cloned `base_snapshot.bin` and `stat_cache.bin`. Bypassed by `GS_DISABLE_COW=1` or `GS_DISABLE_TREE_CLONE=1` with transparent fallback on `EXDEV`/`ENOTSUP`.
+- **Parallel `gs status` directory walk (`internal/workspace/ignore.go`, `internal/cli/workspace_scan.go`):**
+  - Added `sync.RWMutex` + `IsTrackedDir` to `workspace.Ignore` and replaced single-threaded `filepath.WalkDir` with `walkWorkspaceParallel`, overlapped with `.gs/stat_cache.bin` decoding.
+- **Case-insensitive collision warnings, `gs doctor` CoW check, and cache hygiene (`internal/workspace/case_sensitivity.go`, `cow_probe.go`, `internal/cli/workspace_init.go`, `doctor.go`, `doctor_cow.go`, `cache_prune.go`):**
+  - `gs init` detects case-colliding paths on case-insensitive volumes and emits a warning + JSON `case_collisions` field.
+  - `gs doctor` probes live CoW cloning between cache and workspace (`checkCoW`).
+  - `gs cache status` / `gs cache prune` / `maybePruneObjectCache` now report and prune `trees/v1/`, `snapshots/v1/`, `listings/`, and stale `check-cache/` directories (chmodding read-only Go mod caches before removal).
+- **Updated macOS APFS benchmark results (`web/src/routes/blog/content/cow-shared-storage-workspaces.md` & OG card):**
+  - `gitslice/gitslice` (20 ws): spin-up `1,374 ms` → `222 ms` (`6.2x` faster), `gs status` `26.9 ms` → `16.6 ms`, disk `0.83 MiB/ws`.
+  - `sandbox/linux` (97,390 files): spin-up `144.7 s` → `12.1 s` (`12x` faster; `16.4–17.5 s` per-file steady-state), 10 ws disk `356.1 MiB` (`35.6 MiB/ws`, `98.1%` less), parallel `gs status` `2.72 s` → `0.78 s` warm / `0.44 s` hot (`15.4 s` → `2.2 s` cold).
+
+Verification:
+
+```bash
+gofmt -w internal/workspace/*.go internal/cli/*.go
+env -u GITSLICE_TEST_DATABASE_URL go test -race ./internal/workspace ./internal/cli
+env -u GITSLICE_TEST_DATABASE_URL go test ./...
+go build ./cmd/...
+cd web && npm ci && npm run blog:og && npx vitest run src/routes/blog src/lib/socialMeta.test.ts && npm run build
+```
