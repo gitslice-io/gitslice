@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/objectid"
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )

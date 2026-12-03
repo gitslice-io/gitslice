@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"gitslice.io/gitslice/internal/objectid"
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/usernames"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )

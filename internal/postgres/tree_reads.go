@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"gitslice.io/gitslice/internal/treestore"
+	"gitslice.io/gitslice/core/treestore"
 )
 
 func (s *RepositoryStore) rootTreeIDForCommit(ctx context.Context, commitID string) (string, error) {

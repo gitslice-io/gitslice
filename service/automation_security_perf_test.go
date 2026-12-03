@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/activity"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/gitmirror"
-	"gitslice.io/gitslice/internal/objectstore"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"

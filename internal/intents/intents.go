@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/paths"
 )
 
 const (

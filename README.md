@@ -178,6 +178,19 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 
 Gitslice is for teams and platforms where many agents (and humans) write concurrently; for a single developer on a small repo, plain Git is simpler.
 
+## Reusable Go Modules
+
+Building your own version control system, versioned storage engine, or coding-agent sandbox? Gitslice's core engine is split into four standalone, Apache-2.0 Go modules with clean interfaces and no database, gRPC, or Protobuf lock-in:
+
+| Module | What It Provides |
+| :--- | :--- |
+| **`gitslice.io/gitslice/core`** | Content addressing (`objectid`), path algebra (`paths`), Myers diff & 3-way line merge (`diffutil`), `objectstore` (+ zstd `packed` bundles), and immutable Merkle `treestore` |
+| **`gitslice.io/gitslice/vfs`** | Versioned File System: refs, immutable commits, optimistic parallel landing (auto-rebase + 3-way merge), path-scoped `View` slices, move-aware `Log`, line-level `Blame`, and built-in `vfs/memory` |
+| **`gitslice.io/gitslice/client`** | Transport-agnostic 4-method `Remote` interface, shared local object `cache`, sibling-batched `fetcher`, materialized `workspace` (`Init`/`Status`/`Diff`/`Sync`/`Commit`), and FUSE-free copy-on-write `lazyfs` |
+| **`gitslice.io/gitslice/client/fusefs`** | Optional Linux/macOS FUSE mount adapter over `client/lazyfs` |
+
+See the [modular Go building blocks guide](https://gitslice.io/blogs/modular-vcs-go-building-blocks) for complete working examples.
+
 ## Install
 
 ```bash

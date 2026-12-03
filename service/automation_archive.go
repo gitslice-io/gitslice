@@ -13,9 +13,9 @@ import (
 	"sort"
 	"strings"
 
+	"gitslice.io/gitslice/core/objectstore"
+	gspaths "gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/automations"
-	"gitslice.io/gitslice/internal/objectstore"
-	gspaths "gitslice.io/gitslice/internal/paths"
 	"gitslice.io/gitslice/internal/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

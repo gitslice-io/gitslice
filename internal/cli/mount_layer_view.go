@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gitslice.io/gitslice/internal/lazyfs"
+	"gitslice.io/gitslice/client/lazyfs"
 	"gitslice.io/gitslice/internal/mountd"
 )
 

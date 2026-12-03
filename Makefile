@@ -26,8 +26,9 @@ LOAD_WORKERS ?= 8
 LOAD_STATUS_ITERATIONS ?= 4
 LOAD_TWO_SLICE_EDITS ?= 100
 
+GO_MODULES := core vfs client client/fusefs .
 GO_PACKAGES := ./...
-GO_FILES := $(shell find cmd internal ops server service tests -name '*.go' -type f)
+GO_FILES := $(shell find cmd core vfs client internal ops server service tests -name '*.go' -type f)
 PROTO_FILES := $(wildcard proto/core/v1/*.proto)
 CONFIG_PROTO_FILES := $(wildcard proto/config/v1/*.proto)
 
@@ -39,16 +40,16 @@ help: ## Show available targets.
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 deps: ## Download Go module dependencies.
-	$(GO) mod download
+	@for dir in $(GO_MODULES); do (cd "$$dir" && $(GO) mod download) || exit 1; done
 
 fmt: ## Format Go source files.
 	gofmt -w $(GO_FILES)
 
-vet: ## Run go vet across all Go packages.
-	$(GO) vet $(GO_PACKAGES)
+vet: ## Run go vet across all Go modules.
+	@for dir in $(GO_MODULES); do (cd "$$dir" && $(GO) vet $(GO_PACKAGES)) || exit 1; done
 
-test: ## Run the default Go test suite.
-	$(GO) test $(GO_PACKAGES)
+test: ## Run the default Go test suite across all Go modules.
+	@for dir in $(GO_MODULES); do (cd "$$dir" && $(GO) test $(GO_PACKAGES)) || exit 1; done
 
 workers-test: ## Run unit tests for all Cloudflare Workers (agents, automation-dispatch, doorbell).
 	@for dir in agents automation-dispatch doorbell; do \

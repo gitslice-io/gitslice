@@ -5,7 +5,7 @@ import (
 	"gitslice.io/gitslice/internal/workspace"
 	"strings"
 
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

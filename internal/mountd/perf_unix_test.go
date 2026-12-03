@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/lazyfs"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/client/lazyfs"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"

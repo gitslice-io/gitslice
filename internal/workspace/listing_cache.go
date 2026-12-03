@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gitslice.io/gitslice/internal/clientcache"
+	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"

@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"gitslice.io/gitslice/internal/objectid"
+	"gitslice.io/gitslice/core/objectid"
 )
 
 // seedBootstrap inserts the minimum state a fresh database needs to function: the

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/objectid"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/core/objectid"
 )
 
 func TestScanWorkspaceFilesIncludesUserDotPaths(t *testing.T) {

@@ -41,12 +41,19 @@ jobs:
           fi
 
       - name: Vet Go packages
-        run: go vet ./...
+        run: |
+          for dir in core vfs client client/fusefs .; do
+            (cd "$dir" && go vet ./...) || exit 1
+          done
 
       - name: Run unit tests
         run: |
           set -o pipefail
-          go test -json ./... | tee /tmp/go-unit.json | python3 -c '
+          (
+            for dir in core vfs client client/fusefs .; do
+              (cd "$dir" && go test -json ./...) || exit 1
+            done
+          ) | tee /tmp/go-unit.json | python3 -c '
           import json, sys
           from collections import defaultdict
           passed = failed = skipped = 0

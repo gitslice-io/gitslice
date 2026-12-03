@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 
-	"gitslice.io/gitslice/internal/lazyfs/fusefs"
+	"gitslice.io/gitslice/client/fusefs"
 )
 
 // checkFUSE tries a real mount when macFUSE is installed, since "installed"

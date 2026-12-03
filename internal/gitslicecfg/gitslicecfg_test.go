@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"gitslice.io/gitslice/internal/objectstore"
+	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

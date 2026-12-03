@@ -3,7 +3,7 @@ package service
 import (
 	"testing"
 
-	"gitslice.io/gitslice/internal/objectid"
+	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

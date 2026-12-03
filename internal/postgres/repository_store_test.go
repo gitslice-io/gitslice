@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"gitslice.io/gitslice/internal/treestore"
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/proto/core/v1"
 )
 

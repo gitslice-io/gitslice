@@ -3,7 +3,7 @@ package storage
 import (
 	"sort"
 
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/paths"
 )
 
 func CoverageAncestorPrefixes(p string) []string {

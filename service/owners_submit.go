@@ -7,8 +7,8 @@ import (
 	"io"
 	"strings"
 
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/automations"
-	"gitslice.io/gitslice/internal/objectstore"
 	"gitslice.io/gitslice/internal/owners"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"

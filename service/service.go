@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/activity"
 	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/analytics"
@@ -12,7 +13,6 @@ import (
 	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/doorbell"
 	"gitslice.io/gitslice/internal/gitmirror"
-	"gitslice.io/gitslice/internal/objectstore"
 	"gitslice.io/gitslice/internal/pubsub"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/automations"
-	"gitslice.io/gitslice/internal/objectid"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"

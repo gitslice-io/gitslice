@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"gitslice.io/gitslice/internal/lazyfs"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 // MaxRuntimeDirLen keeps "<runtimeDir>/gs-mount-<16hex>.sock" within macOS's

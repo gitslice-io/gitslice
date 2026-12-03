@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"gitslice.io/gitslice/internal/clientcache"
+	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"

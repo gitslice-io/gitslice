@@ -11,7 +11,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"gitslice.io/gitslice/internal/treestore"
+	"gitslice.io/gitslice/core/treestore"
 )
 
 const (

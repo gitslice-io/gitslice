@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"testing"
 
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/storage"
-	"gitslice.io/gitslice/internal/treestore"
 	"gitslice.io/gitslice/proto/core/v1"
 )
 

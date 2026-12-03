@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/lazyfs"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/client/lazyfs"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/model"
 	"gitslice.io/gitslice/internal/workspace"

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/objectid"
-	"gitslice.io/gitslice/internal/objectstore/filesystem"
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore/filesystem"
 )
 
 // historyRepo makes a projected repository whose history is n commits, written

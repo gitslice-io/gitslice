@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 
-	"gitslice.io/gitslice/internal/clientcache"
+	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/internal/mergerules"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )

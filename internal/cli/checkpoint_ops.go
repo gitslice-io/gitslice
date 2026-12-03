@@ -10,7 +10,7 @@ import (
 
 	"google.golang.org/grpc"
 
-	"gitslice.io/gitslice/internal/lazyfs"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 var forkMountRunner = func(r Runner, ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string) error {

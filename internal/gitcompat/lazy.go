@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"gitslice.io/gitslice/internal/objectstore"
+	"gitslice.io/gitslice/core/objectstore"
 )
 
 // lazyChunkCommits is how many commits one pack holds. After each chunk the

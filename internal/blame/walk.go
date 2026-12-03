@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"gitslice.io/gitslice/internal/diffutil"
+	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"

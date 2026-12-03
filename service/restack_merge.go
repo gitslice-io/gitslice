@@ -5,9 +5,9 @@ import (
 	"context"
 	"io"
 
-	"gitslice.io/gitslice/internal/diffutil"
+	"gitslice.io/gitslice/core/diffutil"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/mergerules"
-	"gitslice.io/gitslice/internal/objectstore"
 	"gitslice.io/gitslice/proto/core/v1"
 )
 

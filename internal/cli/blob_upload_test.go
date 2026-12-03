@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/objectid"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )

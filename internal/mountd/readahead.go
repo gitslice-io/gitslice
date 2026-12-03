@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gitslice.io/gitslice/internal/lazyfs"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 const (

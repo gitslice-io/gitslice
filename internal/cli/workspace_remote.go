@@ -6,7 +6,7 @@ import (
 	"gitslice.io/gitslice/internal/workspace"
 	"path/filepath"
 
-	"gitslice.io/gitslice/internal/clientcache"
+	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"

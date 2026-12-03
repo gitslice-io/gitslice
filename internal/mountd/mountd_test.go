@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/lazyfs"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 func TestMountTimeoutHintNamesTheMacFUSEApprovalSteps(t *testing.T) {

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/grpccomp"
-	"gitslice.io/gitslice/internal/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"

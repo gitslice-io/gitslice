@@ -16,6 +16,15 @@ RUN mkdir -p /home/ci /cache/go-build && chmod 1777 /home/ci /cache /cache/go-bu
 # Checks run without network, so every module they import is here.
 WORKDIR /deps
 COPY go.mod go.sum ./
-RUN go mod download && chmod -R a+rX "$(go env GOMODCACHE)"
+COPY core/go.mod core/go.sum ./core/
+COPY vfs/go.mod vfs/go.sum ./vfs/
+COPY client/go.mod client/go.sum ./client/
+COPY client/fusefs/go.mod client/fusefs/go.sum ./client/fusefs/
+RUN go mod download \
+ && (cd core && go mod download) \
+ && (cd vfs && go mod download) \
+ && (cd client && go mod download) \
+ && (cd client/fusefs && go mod download) \
+ && chmod -R a+rX "$(go env GOMODCACHE)"
 
 WORKDIR /workspace

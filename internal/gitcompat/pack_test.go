@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/objectid"
+	"gitslice.io/gitslice/core/objectid"
 )
 
 func gitIn(t *testing.T, repo string, stdin []byte, args ...string) string {

@@ -15,6 +15,10 @@ WORKDIR /src
 
 # Cache module downloads first.
 COPY go.mod go.sum ./
+COPY core/go.mod core/go.sum ./core/
+COPY vfs/go.mod vfs/go.sum ./vfs/
+COPY client/go.mod client/go.sum ./client/
+COPY client/fusefs/go.mod client/fusefs/go.sum ./client/fusefs/
 RUN go mod download
 
 COPY . .

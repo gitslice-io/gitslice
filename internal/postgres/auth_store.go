@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/storage"
-	"gitslice.io/gitslice/internal/treestore"
 )
 
 type AuthStore struct {

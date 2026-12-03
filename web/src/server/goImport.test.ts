@@ -4,7 +4,18 @@ import { apiSliceLookup, goImportResponse, goModules, sliceGoImportResponse, typ
 
 describe("goImportResponse", () => {
   it("serves the go-import tag for the module root and its packages", async () => {
-    for (const path of ["/gitslice", "/gitslice/", "/gitslice/cmd/gs"]) {
+    for (const path of [
+      "/gitslice",
+      "/gitslice/",
+      "/gitslice/cmd/gs",
+      "/gitslice/core",
+      "/gitslice/core/treestore",
+      "/gitslice/vfs",
+      "/gitslice/vfs/blame",
+      "/gitslice/client",
+      "/gitslice/client/workspace",
+      "/gitslice/client/fusefs"
+    ]) {
       const response = goImportResponse(new Request(`https://gitslice.io${path}?go-get=1`));
       expect(response?.status).toBe(200);
       expect(response?.headers.get("Content-Type")).toContain("text/html");

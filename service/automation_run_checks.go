@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	gspaths "gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/automations"
-	gspaths "gitslice.io/gitslice/internal/paths"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"

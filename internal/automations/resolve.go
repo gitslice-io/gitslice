@@ -10,7 +10,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 
-	gspaths "gitslice.io/gitslice/internal/paths"
+	gspaths "gitslice.io/gitslice/core/paths"
 )
 
 // ErrNotFound is what a TreeReader returns for a missing file.

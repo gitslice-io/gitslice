@@ -9,8 +9,8 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"gitslice.io/gitslice/internal/objectstore/filesystem"
-	"gitslice.io/gitslice/internal/treestore"
+	"gitslice.io/gitslice/core/objectstore/filesystem"
+	"gitslice.io/gitslice/core/treestore"
 )
 
 func newPostgresTestStore(t *testing.T) (context.Context, *DB) {

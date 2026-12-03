@@ -7,9 +7,9 @@ import (
 	"sort"
 	"testing"
 
-	"gitslice.io/gitslice/internal/objectid"
-	"gitslice.io/gitslice/internal/objectstore"
-	"gitslice.io/gitslice/internal/objectstore/filesystem"
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/objectstore/filesystem"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/storage"
 )
 

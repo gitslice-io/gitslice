@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	gspaths "gitslice.io/gitslice/internal/paths"
+	gspaths "gitslice.io/gitslice/core/paths"
 	"gopkg.in/yaml.v3"
 )
 

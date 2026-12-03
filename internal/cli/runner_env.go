@@ -4,8 +4,8 @@ import (
 	"io"
 	"os"
 
+	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/internal/agentd"
-	"gitslice.io/gitslice/internal/clientcache"
 )
 
 func (r Runner) stdin() io.Reader {

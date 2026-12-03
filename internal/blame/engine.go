@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gitslice.io/gitslice/internal/objectstore"
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"

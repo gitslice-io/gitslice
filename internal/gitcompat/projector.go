@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/authz"
-	"gitslice.io/gitslice/internal/objectstore"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/proto/core/v1"
 )

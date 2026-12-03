@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"gitslice.io/gitslice/internal/lazyfs"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string, foreground, debug bool, readOnly *bool, prefetch []string, agentConversationID string) (err error) {

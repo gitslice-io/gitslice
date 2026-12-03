@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )

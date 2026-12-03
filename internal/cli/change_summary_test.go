@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/clientcache"
+	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

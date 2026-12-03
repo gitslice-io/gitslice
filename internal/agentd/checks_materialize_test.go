@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/checkexec"
-	"gitslice.io/gitslice/internal/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

@@ -14,7 +14,17 @@ defaults:
   started_by: automation
   build:
     dockerfile: ci/Dockerfile
-    inputs: [go.mod, go.sum]
+    inputs:
+      - go.mod
+      - go.sum
+      - core/go.mod
+      - core/go.sum
+      - vfs/go.mod
+      - vfs/go.sum
+      - client/go.mod
+      - client/go.sum
+      - client/fusefs/go.mod
+      - client/fusefs/go.sum
   # Shared by every check here, so vet, test and build reuse each other's
   # compiled packages across runs.
   cache: ["/cache/go-build"]
@@ -42,16 +52,16 @@ checks:
     paths: ["**/*.go"]
 
   vet:
-    description: "go vet ./..."
-    run: "go vet ./..."
-    paths: ["**/*.go", "go.mod", "go.sum"]
+    description: "go vet across all Go modules"
+    run: 'for dir in . core vfs client client/fusefs; do (cd "$dir" && go vet ./...) || exit 1; done'
+    paths: ["**/*.go", "**/go.mod", "**/go.sum"]
 
   test:
-    description: "Go unit tests"
+    description: "Go unit tests across all Go modules"
     # The e2e check runs the Postgres suites; without the database URL they
     # skip here, as in GitHub's unit job, instead of running twice.
-    run: "env -u GITSLICE_TEST_DATABASE_URL go test ./..."
-    paths: ["**/*.go", "go.mod", "go.sum", "internal/postgres/migrations/**"]
+    run: 'for dir in core vfs client client/fusefs .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL go test ./...) || exit 1; done'
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]
 
   build:
     description: "Build the gs CLI and server, and gs for macOS and Windows"
@@ -60,7 +70,7 @@ checks:
     # without a function: v0.4.30 failed to build for Windows that way. One
     # arch per OS is enough, since build tags here are per OS.
     run: "go build ./cmd/... && for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done"
-    paths: ["**/*.go", "go.mod", "go.sum"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum"]
 
   e2e-postgres:
     description: "PostgreSQL storage end-to-end tests"
@@ -68,16 +78,16 @@ checks:
     # Set in the command, not under env: a slice secret of the same name
     # would win over env and point elsewhere.
     run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./internal/postgres'
-    paths: ["**/*.go", "go.mod", "go.sum", "internal/postgres/migrations/**"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]
 
   e2e-cli:
     description: "CLI end-to-end tests against PostgreSQL"
     services: [postgres]
     run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/cli'
-    paths: ["**/*.go", "go.mod", "go.sum", "internal/postgres/migrations/**"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]
 
   e2e-rpc:
     description: "RPC end-to-end tests against PostgreSQL"
     services: [postgres]
     run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/rpc'
-    paths: ["**/*.go", "go.mod", "go.sum", "internal/postgres/migrations/**"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]

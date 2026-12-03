@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/intents"
-	"gitslice.io/gitslice/internal/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

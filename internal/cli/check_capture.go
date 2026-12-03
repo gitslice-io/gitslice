@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	gspaths "gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/checkexec"
 	"gitslice.io/gitslice/internal/checks"
-	gspaths "gitslice.io/gitslice/internal/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

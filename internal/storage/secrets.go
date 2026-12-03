@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/model"
-	"gitslice.io/gitslice/internal/paths"
 )
 
 // Secret limits (design/33_secrets.md).

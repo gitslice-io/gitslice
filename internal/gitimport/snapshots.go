@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"gitslice.io/gitslice/internal/objectid"
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

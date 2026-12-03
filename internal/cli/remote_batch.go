@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sync"
 
-	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/diffutil"
-	"gitslice.io/gitslice/internal/objectid"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/core/diffutil"
+	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"

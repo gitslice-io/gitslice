@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	gspaths "gitslice.io/gitslice/internal/paths"
+	gspaths "gitslice.io/gitslice/core/paths"
 )
 
 const logicalCanonicalBase = "/__gitslice_logical__/repo"

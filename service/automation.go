@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	gspaths "gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/gitslicecfg"
-	gspaths "gitslice.io/gitslice/internal/paths"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"

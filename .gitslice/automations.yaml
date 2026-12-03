@@ -210,7 +210,7 @@ automations:
   deploy-server-vm:
     description: Build static gitslice-server and activate on the production VM via @gitslice/prod-vm-runners
     on: [push, manual]
-    paths: [cmd/**, internal/**, proto/**, server/**, service/**, go.mod, go.sum, ops/vm/**]
+    paths: [cmd/**, core/**, vfs/**, client/**, internal/**, proto/**, server/**, service/**, "**/go.mod", "**/go.sum", ops/vm/**]
     manual:
       roles: [admin, writer]
     concurrency_group: prod-vm-server

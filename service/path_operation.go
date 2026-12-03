@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/analytics"
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/gitslicecfg"
-	"gitslice.io/gitslice/internal/paths"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"

@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/internal/cli/clibase"
-	"gitslice.io/gitslice/internal/diffutil"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

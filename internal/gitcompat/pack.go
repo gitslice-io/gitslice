@@ -16,7 +16,7 @@ import (
 	"strings"
 	"sync"
 
-	"gitslice.io/gitslice/internal/objectid"
+	"gitslice.io/gitslice/core/objectid"
 )
 
 // packBuilder writes a Git packfile of whole (not deltified) objects to a

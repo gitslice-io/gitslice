@@ -6,9 +6,9 @@ import (
 	"io"
 	"strings"
 
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/authz"
-	"gitslice.io/gitslice/internal/objectid"
-	"gitslice.io/gitslice/internal/objectstore"
 	"gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

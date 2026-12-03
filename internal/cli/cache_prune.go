@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/lazyfs"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 // The client object cache (~/.cache/gitslice) is shared by every workspace

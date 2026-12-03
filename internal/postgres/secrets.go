@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"gitslice.io/gitslice/internal/objectid"
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/secretbox"
 	"gitslice.io/gitslice/internal/storage"
 )

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/objectid"
+	"gitslice.io/gitslice/core/objectid"
 )
 
 type ObjectReader interface {

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/paths"
 )
 
 // MatchesPath reports whether a canonical filePath falls under pattern.

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/clientcache"
-	"gitslice.io/gitslice/internal/lazyfs"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 func refMultisetFileHash(p, contentHash string, mode uint32) (uint64, uint64) {

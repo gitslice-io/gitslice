@@ -10,8 +10,8 @@ import (
 
 	grpcstatus "google.golang.org/grpc/status"
 
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/model"
-	"gitslice.io/gitslice/internal/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

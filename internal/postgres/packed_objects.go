@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"gitslice.io/gitslice/internal/objectstore/packed"
+	"gitslice.io/gitslice/core/objectstore/packed"
 )
 
 const packedObjectInsertChunkSize = 5000

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/authctx"
-	"gitslice.io/gitslice/internal/objectid"
-	"gitslice.io/gitslice/internal/objectstore"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/service"

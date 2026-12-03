@@ -4,7 +4,7 @@ import (
 	"path"
 	"strings"
 
-	"gitslice.io/gitslice/internal/paths"
+	"gitslice.io/gitslice/core/paths"
 )
 
 // CleanGlobalPath normalizes a repository-global slash path.

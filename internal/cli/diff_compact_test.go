@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/diffutil"
+	"gitslice.io/gitslice/core/diffutil"
 )
 
 func numbered(n int) string {

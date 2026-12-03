@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/objectid"
-	"gitslice.io/gitslice/internal/treestore"
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/proto/core/v1"
 )
 

@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"gitslice.io/gitslice/internal/lazyfs"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 // A lazy workspace's ignored build output is not an edit that would be lost.

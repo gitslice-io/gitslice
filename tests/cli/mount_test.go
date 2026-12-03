@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/cli"
-	"gitslice.io/gitslice/internal/objectid"
-	"gitslice.io/gitslice/internal/objectstore"
 )
 
 func mounted(dir string) bool {

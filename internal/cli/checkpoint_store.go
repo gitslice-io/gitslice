@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/lazyfs"
+	"gitslice.io/gitslice/client/lazyfs"
 )
 
 // Checkpoints (design/30_lazy_workspaces.md, "Checkpoints") are a lazy

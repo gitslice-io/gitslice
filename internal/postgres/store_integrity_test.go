@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"gitslice.io/gitslice/internal/objectstore"
+	"gitslice.io/gitslice/core/objectstore"
 )
 
 func TestStorageIntegrityVerifierPassesAfterPublish(t *testing.T) {

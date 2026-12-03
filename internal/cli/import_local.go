@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/grpccomp"
 	"gitslice.io/gitslice/internal/model"
-	"gitslice.io/gitslice/internal/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	grpcstatus "google.golang.org/grpc/status"
