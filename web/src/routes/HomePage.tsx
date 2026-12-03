@@ -31,7 +31,7 @@ export function HomePage() {
     "rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-50";
 
   return (
-    <section className="mx-auto w-full max-w-[100rem]">
+    <section className="mx-auto w-full min-w-0 max-w-[100rem]">
       <PageHeader
         primaryAction={
           personal && activeAccount ? (
@@ -50,12 +50,12 @@ export function HomePage() {
           </h1>
         }
       />
-      <div className="mt-2 grid gap-8">
+      <div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-8">
         <PendingInvitations />
         {personal ? <PendingClaims /> : null}
-        {personal ? <LazyStarterCard /> : null}
         <SlicesList />
         {personal ? <SharedSlices /> : null}
+        {personal ? <LazyStarterCard /> : null}
       </div>
     </section>
   );

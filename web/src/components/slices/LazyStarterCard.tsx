@@ -49,7 +49,7 @@ function CopyableCodeBlock({ code, label }: { code: string; label: string }) {
   } as Record<string, string>;
 
   return (
-    <div className="doc-copyable mt-2">
+    <div className="doc-copyable mt-2 min-w-0 max-w-full">
       <span className="doc-copy-wrap inline-flex items-center">
         <button
           aria-label={`Copy ${label}`}
@@ -89,7 +89,7 @@ function CopyableCodeBlock({ code, label }: { code: string; label: string }) {
         />
       </span>
       <pre
-        className="min-w-0 flex-1 overflow-x-auto rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 pr-11 font-mono text-xs leading-5 text-slate-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+        className="min-w-0 max-w-full flex-1 overflow-x-auto rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 font-mono text-xs leading-5 text-slate-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 [@media(hover:hover)]:pr-11"
         tabIndex={0}
       >
         <code className="whitespace-pre" id={codeId}>
@@ -115,9 +115,9 @@ export function LazyStarterCard() {
   return (
     <section
       aria-label="Try a lazy workspace on the Linux kernel in 60 seconds"
-      className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm shadow-slate-200/50 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50 sm:p-5"
+      className="min-w-0 max-w-full overflow-hidden rounded-lg border border-slate-200 bg-white p-4 shadow-sm shadow-slate-200/50 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50 sm:p-5"
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-px text-[11px] font-semibold text-sky-700 dark:border-sky-900/60 dark:bg-sky-950/60 dark:text-sky-300">
@@ -132,39 +132,40 @@ export function LazyStarterCard() {
             open a draft changeset — any signed-in user can propose changesets on public slices.
           </p>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Link
-            className={buttonClassName({ size: "sm", variant: "secondary" })}
-            params={{ account: "sandbox", slice: "linux" }}
-            to="/slices/$account/$slice"
-          >
-            Browse sandbox/linux
-          </Link>
-          <Link
-            className={buttonClassName({ size: "sm", variant: "secondary" })}
-            params={{ account: "sandbox", slice: "linux-mm" }}
-            to="/slices/$account/$slice"
-          >
-            Browse sandbox/linux-mm
-          </Link>
-          <button
-            className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            onClick={handleDismiss}
-            type="button"
-          >
-            Dismiss
-          </button>
-        </div>
+        <button
+          className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+          onClick={handleDismiss}
+          type="button"
+        >
+          Dismiss
+        </button>
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Link
+          className={buttonClassName({ size: "sm", variant: "secondary" })}
+          params={{ account: "sandbox", slice: "linux" }}
+          to="/slices/$account/$slice"
+        >
+          Browse sandbox/linux
+        </Link>
+        <Link
+          className={buttonClassName({ size: "sm", variant: "secondary" })}
+          params={{ account: "sandbox", slice: "linux-mm" }}
+          to="/slices/$account/$slice"
+        >
+          Browse sandbox/linux-mm
+        </Link>
+      </div>
+
+      <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2">
+        <div className="min-w-0">
           <p className="text-xs font-semibold text-zinc-950 dark:text-zinc-100">
             1. Install &amp; sign in
           </p>
           <CopyableCodeBlock code={INSTALL_CMD} label="install and sign in command" />
         </div>
-        <div>
+        <div className="min-w-0">
           <p className="text-xs font-semibold text-zinc-950 dark:text-zinc-100">
             2. Mount Linux lazily &amp; create a draft changeset
           </p>
@@ -172,7 +173,7 @@ export function LazyStarterCard() {
         </div>
       </div>
 
-      <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-zinc-400">
+      <p className="mt-3 break-words text-xs leading-5 text-slate-500 dark:text-zinc-400">
         <code className="rounded bg-slate-50 px-1 py-0.5 font-mono text-slate-700 dark:bg-zinc-950 dark:text-zinc-300">
           gs init --lazy
         </code>{" "}
