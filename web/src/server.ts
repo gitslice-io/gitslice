@@ -81,8 +81,8 @@ export default createServerEntry({
       return release;
     }
 
-    // Link-preview images and account pictures, drawn by the API and cached
-    // at the edge.
+    // Link-preview images (/og/), account pictures (/avatars/), and public
+    // repository images (/repo-images/), served by the API and cached at the edge.
     const socialImage = await socialImageResponse(request, apiBaseUrl);
     if (socialImage) {
       return socialImage;

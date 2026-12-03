@@ -41,6 +41,15 @@ func newPrincipalConnectHandler(resolve principalResolver, handlers *service.Han
 	mux.Handle("/og/", limiters.httpIPMiddleware()(socialcard.NewHandler(slices)))
 	// Account pictures; public, like the profile they belong to (internal/avatar).
 	mux.Handle("/avatars/", limiters.httpIPMiddleware()(avatar.NewHandler(avatars)))
+	// Public repository images referenced by rendered READMEs; anonymous by
+	// design, immutable per commit, and cached at Cloudflare's edge.
+	mux.Handle("/repo-images/", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.Repository == nil {
+			http.NotFound(w, r)
+			return
+		}
+		handlers.Repository.ServePublicImageHTTP(w, r)
+	})))
 	// Bash automation checkout archive; authenticated by per-run bearer token.
 	mux.Handle("/automation-archive", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if handlers == nil || handlers.AutomationRun == nil {

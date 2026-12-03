@@ -45,6 +45,9 @@ func TestHTTPHandlerCORSAllowsConnectTimeoutMs(t *testing.T) {
 			t.Fatalf("Access-Control-Allow-Headers = %q, missing %q", allowHeaders, header)
 		}
 	}
+	if rec.Header().Get("Access-Control-Max-Age") != "86400" {
+		t.Fatalf("Access-Control-Max-Age = %q, want 86400", rec.Header().Get("Access-Control-Max-Age"))
+	}
 }
 
 func headerListContains(values, want string) bool {

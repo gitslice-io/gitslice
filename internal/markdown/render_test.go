@@ -182,3 +182,71 @@ func TestRenderKeepsPictureSourcesForTheTheme(t *testing.T) {
 		t.Errorf("a repository srcset was left for the page to request: %q", out)
 	}
 }
+
+func TestRenderEmitsDirectRepoImageURLsWhenProvided(t *testing.T) {
+	opts := Options{
+		Directory: "/acme/app/docs",
+		Root:      "/acme/app",
+		ImageURL: func(repoPath string) string {
+			if strings.HasSuffix(repoPath, ".txt") {
+				return ""
+			}
+			return "/repo-images/acme/app/sha256:abc" + repoPath
+		},
+	}
+
+	out := render(t, `![logo](logo.png) ![up](../img/up.svg) ![root](/img/root.png) ![doc](notes.txt)`, opts)
+	for _, want := range []string{
+		`src="/repo-images/acme/app/sha256:abc/acme/app/docs/logo.png"`,
+		`src="/repo-images/acme/app/sha256:abc/acme/app/img/up.svg"`,
+		`src="/repo-images/acme/app/sha256:abc/acme/app/img/root.png"`,
+		`data-repo-image="/acme/app/docs/notes.txt"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `data-repo-image="/acme/app/docs/logo.png"`) {
+		t.Errorf("direct image unexpectedly kept data-repo-image: %s", out)
+	}
+
+	// <picture> sources also receive direct URLs so the browser can preload them
+	// and the client theme resolver still switches between them without API calls.
+	picture := `<picture><source media="(prefers-color-scheme: dark)" srcset="logo-dark.png"><img src="logo.png" alt="Logo"></picture>`
+	picOut := render(t, picture, opts)
+	for _, want := range []string{
+		`<picture>`,
+		`srcset="/repo-images/acme/app/sha256:abc/acme/app/docs/logo-dark.png"`,
+		`src="/repo-images/acme/app/sha256:abc/acme/app/docs/logo.png"`,
+	} {
+		if !strings.Contains(picOut, want) {
+			t.Errorf("picture output lacks %q:\n%s", want, picOut)
+		}
+	}
+	if strings.Contains(picOut, "data-repo-srcset") || strings.Contains(picOut, "data-repo-image") {
+		t.Errorf("direct picture unexpectedly kept data-repo-* attributes: %s", picOut)
+	}
+
+	// Img without src whose srcset points into the repo gets direct src.
+	srcsetOnly := render(t, `<img srcset="hero.png 1x, hero@2x.png 2x" alt="Hero">`, opts)
+	if !strings.Contains(srcsetOnly, `src="/repo-images/acme/app/sha256:abc/acme/app/docs/hero.png"`) || strings.Contains(srcsetOnly, "srcset=") {
+		t.Errorf("expected repo srcset rewritten to direct src, got: %s", srcsetOnly)
+	}
+
+	// Unsafe URLs from a misbehaving callback fall back to data-repo-image.
+	unsafeOpts := Options{
+		Directory: "/acme/app",
+		ImageURL:  func(string) string { return "javascript:alert(1)" },
+	}
+	unsafeOut := render(t, `![logo](logo.png)`, unsafeOpts)
+	if strings.Contains(unsafeOut, "javascript:") || !strings.Contains(unsafeOut, `data-repo-image="/acme/app/logo.png"`) {
+		t.Errorf("unsafe ImageURL callback did not fall back safely: %s", unsafeOut)
+	}
+
+	// Author-supplied /repo-images/... in srcset without ImageURL is not treated
+	// as an external URL.
+	forged := render(t, `<picture><source srcset="/repo-images/victim/slice/c1/secret.png"><img src="logo.png"></picture>`, Options{Directory: "/acme/app"})
+	if strings.Contains(forged, "/repo-images/victim/") {
+		t.Errorf("forged /repo-images/ srcset survived: %s", forged)
+	}
+}

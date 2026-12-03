@@ -56,6 +56,35 @@ describe("socialImageResponse", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("proxies public repository images, caches them at the edge, and ignores query strings", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response("<svg/>", {
+          headers: {
+            "Content-Type": "image/svg+xml",
+            "Cache-Control": "public, max-age=86400, immutable",
+            "Content-Security-Policy": "default-src 'none'; sandbox"
+          }
+        })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const cache = memoryCache();
+    const base = "https://gitslice.io/repo-images/gitslice/gitslice/sha256:abc/gitslice/hero.svg";
+
+    const first = await socialImageResponse(new Request(`${base}?ignored=1`), "https://api.gitslice.io", cache);
+    expect(await first?.text()).toBe("<svg/>");
+    expect(first?.headers.get("Content-Type")).toBe("image/svg+xml");
+    expect(first?.headers.get("Content-Security-Policy")).toBe("default-src 'none'; sandbox");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.gitslice.io/repo-images/gitslice/gitslice/sha256:abc/gitslice/hero.svg",
+      { redirect: "follow" }
+    );
+
+    const second = await socialImageResponse(new Request(`${base}?other=2`), "https://api.gitslice.io", cache);
+    expect(await second?.text()).toBe("<svg/>");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not cache a failure, and refuses other methods", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("not found", { status: 404 })));
     const cache = memoryCache();

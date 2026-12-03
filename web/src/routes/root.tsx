@@ -83,6 +83,24 @@ export function stripUndefined<T>(value: T): T {
   return out as T;
 }
 
+// apiOriginPreconnect emits a <link rel="preconnect"> to the cross-origin API
+// host so TLS setup overlaps with HTML/JS download on first visit.
+function apiOriginPreconnect(apiBaseUrl: string) {
+  const trimmed = apiBaseUrl.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return undefined;
+    }
+    return { rel: "preconnect", href: parsed.origin, crossOrigin: "anonymous" as const };
+  } catch {
+    return undefined;
+  }
+}
+
 export const rootRoute = createRootRouteWithContext<RouterContext>()({
   // Whether this document asks Clerk for its UI script (lib/clerkUi), plus any
   // active agent web session metadata (never the bearer token). The server
@@ -117,6 +135,7 @@ export const rootRoute = createRootRouteWithContext<RouterContext>()({
       runtime.authProvider === "clerk"
         ? [clerkScriptPreload(runtime.clerkPublishableKey)].filter((link) => link !== undefined)
         : [];
+    const apiPreconnect = apiOriginPreconnect(runtime.apiBaseUrl);
     return {
       meta: [
         { charSet: "utf-8" },
@@ -132,6 +151,7 @@ export const rootRoute = createRootRouteWithContext<RouterContext>()({
       ],
       links: [
         { rel: "stylesheet", href: appCss },
+        ...(apiPreconnect ? [apiPreconnect] : []),
         ...clerkPreload,
         { rel: "icon", href: "/favicon.ico", sizes: "48x48" },
         { rel: "icon", type: "image/png", sizes: "48x48", href: "/favicon-48.png" },

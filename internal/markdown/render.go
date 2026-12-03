@@ -36,6 +36,13 @@ type Options struct {
 	// are relative to (the slice's included path holding the document); empty
 	// leaves such paths alone.
 	Root string
+	// ImageURL, when set, turns a resolved repository image path
+	// ("/acme/app/logo.png") into a direct same-origin URL under
+	// "/repo-images/..." so the browser can start fetching it immediately
+	// during HTML parsing without waiting for client JS. Returning "" falls
+	// back to data-repo-image / data-repo-srcset (used for private slices and
+	// non-image files).
+	ImageURL func(repoPath string) string
 }
 
 var converter = goldmark.New(
@@ -46,12 +53,14 @@ var converter = goldmark.New(
 )
 
 const (
-	safeRasterDataExpr = `data:image/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}`
-	safeSrcsetItemExpr = `(?:https?://[^\s,"'<>]+|` + safeRasterDataExpr + `)(?: \d+(?:\.\d+)?[wx])?`
+	safeRasterDataExpr   = `data:image/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}`
+	safeRepoImageURLExpr = `/repo-images/[^\s,"'<>]+`
+	safeSrcsetItemExpr   = `(?:https?://[^\s,"'<>]+|` + safeRasterDataExpr + `|` + safeRepoImageURLExpr + `)(?: \d+(?:\.\d+)?[wx])?`
 )
 
 var (
 	safeRasterDataURI       = regexp.MustCompile(`^` + safeRasterDataExpr + `$`)
+	safeRepoImageURLPattern = regexp.MustCompile(`^` + safeRepoImageURLExpr + `$`)
 	safeSrcsetPattern       = regexp.MustCompile(`^` + safeSrcsetItemExpr + `(?:, ` + safeSrcsetItemExpr + `)*$`)
 	srcsetDescriptorPattern = regexp.MustCompile(`^\d+(?:\.\d+)?[wx]$`)
 	schemePattern           = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
@@ -143,9 +152,14 @@ func rewriteImg(n *xhtml.Node, opts Options) {
 				removeAttr(n, "src")
 			}
 		} else if path, ok := RepoImage(opts.Directory, opts.Root, src); ok {
-			removeAttr(n, "src")
 			removeAttr(n, "srcset")
-			setAttr(n, "data-repo-image", path)
+			if direct := directRepoImageURL(opts, path); direct != "" {
+				removeAttr(n, "data-repo-image")
+				setAttr(n, "src", direct)
+			} else {
+				removeAttr(n, "src")
+				setAttr(n, "data-repo-image", path)
+			}
 			return
 		}
 	}
@@ -156,7 +170,12 @@ func rewriteImg(n *xhtml.Node, opts Options) {
 	repoPath, external := sanitizeSrcset(attr(n, "srcset"), opts)
 	if !hasAttr(n, "src") && repoPath != "" {
 		removeAttr(n, "srcset")
-		setAttr(n, "data-repo-image", repoPath)
+		if direct := directRepoImageURL(opts, repoPath); direct != "" {
+			removeAttr(n, "data-repo-image")
+			setAttr(n, "src", direct)
+		} else {
+			setAttr(n, "data-repo-image", repoPath)
+		}
 		return
 	}
 	if len(external) == 0 {
@@ -172,8 +191,13 @@ func rewriteSource(n *xhtml.Node, opts Options) {
 	}
 	repoPath, external := sanitizeSrcset(attr(n, "srcset"), opts)
 	if repoPath != "" {
-		removeAttr(n, "srcset")
-		setAttr(n, "data-repo-srcset", repoPath)
+		if direct := directRepoImageURL(opts, repoPath); direct != "" {
+			removeAttr(n, "data-repo-srcset")
+			setAttr(n, "srcset", direct)
+		} else {
+			removeAttr(n, "srcset")
+			setAttr(n, "data-repo-srcset", repoPath)
+		}
 		return
 	}
 	if len(external) == 0 {
@@ -181,6 +205,22 @@ func rewriteSource(n *xhtml.Node, opts Options) {
 		return
 	}
 	setAttr(n, "srcset", strings.Join(external, ", "))
+}
+
+func directRepoImageURL(opts Options, repoPath string) string {
+	if opts.ImageURL == nil {
+		return ""
+	}
+	u := strings.TrimSpace(opts.ImageURL(repoPath))
+	if !safeRepoImageURLPattern.MatchString(u) {
+		return ""
+	}
+	for i := 0; i < len(u); i++ {
+		if u[i] < 0x20 || u[i] == 0x7f {
+			return ""
+		}
+	}
+	return u
 }
 
 type srcsetCandidate struct {

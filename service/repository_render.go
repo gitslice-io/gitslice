@@ -30,6 +30,7 @@ func (s *RepositoryService) RenderFile(ctx context.Context, req *corev1.RenderFi
 		return nil, status.Errorf(codes.InvalidArgument, "%s is not a Markdown file", p)
 	}
 	root := ""
+	var imageURL func(string) string
 	if req.Slice != nil {
 		slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.Slice, authz.ActionRead)
 		if err != nil {
@@ -38,7 +39,18 @@ func (s *RepositoryService) RenderFile(ctx context.Context, req *corev1.RenderFi
 		if err := ensureRepositoryPathInSlice(slice, p); err != nil {
 			return nil, err
 		}
-		root = projectRootFor(slice.GetDefinition().GetIncludedPaths(), p)
+		included := slice.GetDefinition().GetIncludedPaths()
+		root = projectRootFor(included, p)
+		commitID := strings.TrimSpace(req.GetCommitId())
+		if isPublicActiveSlice(slice) && commitID != "" {
+			ref := slice.GetRef()
+			imageURL = func(repoPath string) string {
+				if !paths.InAnyPrefix(included, repoPath) || repoImageMIMEType(repoPath) == "" {
+					return ""
+				}
+				return buildPublicRepoImageURL(ref.GetAccount(), ref.GetSlice(), commitID, repoPath)
+			}
+		}
 	} else if err := s.ensureRepositoryPathRead(ctx, subjectID, p); err != nil {
 		return nil, err
 	}
@@ -53,7 +65,11 @@ func (s *RepositoryService) RenderFile(ctx context.Context, req *corev1.RenderFi
 	if err != nil {
 		return nil, err
 	}
-	html, err := markdown.Render(read.GetData(), markdown.Options{Directory: path.Dir(p), Root: root})
+	html, err := markdown.Render(read.GetData(), markdown.Options{
+		Directory: path.Dir(p),
+		Root:      root,
+		ImageURL:  imageURL,
+	})
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "rendering %s: %v", p, err)
 	}

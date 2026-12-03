@@ -10363,3 +10363,44 @@ env -u GITSLICE_TEST_DATABASE_URL go test ./...
 go build ./cmd/...
 cd web && npx vitest run src/server/goImport.test.ts
 ```
+
+## 2026-12-03 — Same-origin edge-cached public README images (`/repo-images/`)
+
+Request:
+
+- Eliminate the ~1 s post-HTML delay loading repository images on rendered public
+  README pages (such as `/slices/gitslice/gitslice`).
+
+Decisions:
+
+- Added anonymous, commit-pinned public image serving at
+  `GET /repo-images/{account}/{slice}/{commitId}/{repoPath...}`
+  (`service/repository_image.go`, mounted in `server/connect.go` alongside `/og/`
+  and `/avatars/` without auth middleware so private slices can never leak into
+  shared caches).
+- Restricted `/repo-images/` to allowlisted image extensions, active public
+  slices, and paths inside the slice's `included_paths`, with `ETag`/304
+  support, `Cache-Control: public, max-age=86400, immutable`,
+  `X-Content-Type-Options: nosniff`, and
+  `Content-Security-Policy: default-src 'none'; sandbox` (safe for SVGs).
+- Extended `internal/markdown.Options` with an optional `ImageURL` callback and
+  wired `RepositoryService.RenderFile` to emit direct `/repo-images/...` URLs
+  for active public slices (including `<picture><source srcset>`), while keeping
+  `data-repo-image` / `data-repo-srcset` for private slices, non-image paths,
+  and paths outside the slice.
+- Extended `web/src/server/socialImage.ts` to proxy `/repo-images/` on the same
+  origin and cache `200` responses in Cloudflare's edge cache (ignoring query
+  strings since paths are already commit-pinned).
+- Added `Access-Control-Max-Age: 86400` to `withCORS` (`server/gateway.go`) and
+  a `<link rel="preconnect">` hint for `apiBaseUrl` (`web/src/routes/root.tsx`)
+  to trim cross-origin Connect RPC latency on private slices and interactive
+  pages.
+
+Verification:
+
+```bash
+go vet ./...
+env -u GITSLICE_TEST_DATABASE_URL go test ./...
+go build ./cmd/...
+cd web && TZ=UTC npm test -- --run && npm run build
+```

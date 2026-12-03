@@ -55,6 +55,27 @@ describe("MarkdownViewer with HTML the server rendered", () => {
     await waitFor(() => expect(screen.getByRole("img", { name: "logo" })).toHaveAttribute("src", "data:image/png;base64,eA=="));
     expect(loadImage).toHaveBeenCalledWith("/acme/app/logo.png");
   });
+
+  it("keeps direct public /repo-images/ URLs in SSR and browser without calling loadImage", () => {
+    const loadImage = vi.fn().mockResolvedValue("data:image/png;base64,eA==");
+    const directHtml = '<p><img alt="Hero" src="/repo-images/gitslice/gitslice/sha256:abc/gitslice/hero.svg"></p>';
+
+    expect(renderToString(<MarkdownViewer html={directHtml} />)).toContain(
+      'src="/repo-images/gitslice/gitslice/sha256:abc/gitslice/hero.svg"'
+    );
+
+    render(
+      <MarkdownViewer
+        html={directHtml}
+        links={{ directory: "/gitslice", loadImage, onOpenPath: vi.fn() }}
+      />
+    );
+    expect(screen.getByRole("img", { name: "Hero" })).toHaveAttribute(
+      "src",
+      "/repo-images/gitslice/gitslice/sha256:abc/gitslice/hero.svg"
+    );
+    expect(loadImage).not.toHaveBeenCalled();
+  });
 });
 
 describe("resolvePictures with server-rendered sources", () => {
@@ -71,5 +92,12 @@ describe("resolvePictures with server-rendered sources", () => {
     const html = resolvePictures(picture, false);
     expect(html).toContain('data-repo-image="/acme/app/logo.png"');
     expect(html).not.toContain("logo-dark");
+  });
+
+  it("switches direct /repo-images/ picture sources without data-repo-image", () => {
+    const directPicture =
+      '<picture><source media="(prefers-color-scheme: dark)" srcset="/repo-images/acme/app/c1/acme/app/logo-dark.png"><img alt="Logo" src="/repo-images/acme/app/c1/acme/app/logo.png"></picture>';
+    expect(resolvePictures(directPicture, true)).toContain('src="/repo-images/acme/app/c1/acme/app/logo-dark.png"');
+    expect(resolvePictures(directPicture, false)).toContain('src="/repo-images/acme/app/c1/acme/app/logo.png"');
   });
 });
