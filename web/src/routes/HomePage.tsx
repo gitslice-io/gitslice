@@ -3,7 +3,6 @@ import { useEffect } from "react";
 
 import { accountHomeIsProfile, kindLabel } from "../lib/accounts";
 import { PageHeader } from "../components/PageHeader";
-import { LazyStarterCard } from "../components/slices/LazyStarterCard";
 import { PendingClaims } from "../components/slices/PendingClaims";
 import { PendingInvitations } from "../components/slices/PendingInvitations";
 import { SlicesList } from "../components/slices/SlicesList";
@@ -55,7 +54,6 @@ export function HomePage() {
         {personal ? <PendingClaims /> : null}
         <SlicesList />
         {personal ? <SharedSlices /> : null}
-        {personal ? <LazyStarterCard /> : null}
       </div>
     </section>
   );

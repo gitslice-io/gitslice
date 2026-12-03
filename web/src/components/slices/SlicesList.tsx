@@ -43,9 +43,27 @@ export function SlicesList() {
   const slices = slicesQuery.data ?? [];
   const homeSlice = slices.find((slice) => isHomeSlice(slice));
   const viewSlices = homeSlice ? slices.filter((slice) => slice !== homeSlice) : slices;
+  const showEmptyStarterLink =
+    isPersonalContext &&
+    slicesQuery.isSuccess &&
+    viewSlices.length === 0 &&
+    !homeSlice?.lastActivityAt &&
+    (selection.memberships?.length ?? 1) <= 1;
 
   return (
     <div className="grid gap-8">
+      {showEmptyStarterLink ? (
+        <p className="text-xs leading-5 text-slate-600 dark:text-zinc-400">
+          New to Gitslice?{" "}
+          <Link
+            className="font-medium text-zinc-950 underline decoration-slate-300 underline-offset-4 hover:decoration-zinc-950 dark:text-zinc-50 dark:decoration-zinc-600 dark:hover:decoration-zinc-50"
+            to="/doc"
+          >
+            Try a 60-second lazy workspace on the Linux kernel →
+          </Link>
+        </p>
+      ) : null}
+
       {homeSlice && effectiveAccount ? (
         <MonorepoCard account={effectiveAccount} homeSlice={homeSlice} />
       ) : null}

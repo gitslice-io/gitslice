@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RpcError } from "../api/rpcError";
@@ -50,7 +50,6 @@ describe("home, account, and organization route pages", () => {
   let consoleError: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    window.localStorage.removeItem("gitslice.dismissedLazyStarter.v1");
     consoleError = resetSlicePagesHooks();
   });
 
@@ -65,34 +64,33 @@ describe("home, account, and organization route pages", () => {
     expectHealthy(consoleError);
   });
 
-  it("shows the 60s Linux lazy workspace starter card on personal Home, copies commands, and dismisses cleanly", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText }
-    });
-
+  it("shows a single-line starter link to /docs only for empty personal accounts", async () => {
     renderSliceRoute(<HomePage />);
-    await waitFor(() => expect(apiMock.current.listSlices).toHaveBeenCalled());
-
-    const starter = screen.getByRole("region", {
-      name: "Try a lazy workspace on the Linux kernel in 60 seconds"
-    });
-    expect(within(starter).getByText(/gs init --lazy sandbox\/linux/)).toBeInTheDocument();
-
-    const copyBtn = within(starter).getByRole("button", { name: "Copy Linux lazy workspace commands" });
-    fireEvent.click(copyBtn);
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(
-        expect.stringContaining("gs init --lazy sandbox/linux ~/linux-demo")
-      );
-    });
-
-    fireEvent.click(within(starter).getByRole("button", { name: "Dismiss" }));
     expect(
-      screen.queryByRole("region", { name: "Try a lazy workspace on the Linux kernel in 60 seconds" })
+      await screen.findByRole("link", { name: "Try a 60-second lazy workspace on the Linux kernel →" })
+    ).toBeInTheDocument();
+    cleanup();
+
+    // Hidden once the home slice has activity.
+    const activeApi = makeSlicePagesApi();
+    activeApi.listSlices = vi.fn().mockResolvedValue({
+      slices: [
+        {
+          id: "slice_nic_home",
+          ref: { account: "nic", slice: "home" },
+          definition: { includedPaths: ["/nic"], visibility: "private" },
+          lastActivityAt: "2026-12-03T05:00:00Z"
+        }
+      ],
+      nextCursor: ""
+    });
+    apiMock.current = activeApi;
+    renderSliceRoute(<HomePage />);
+    await waitFor(() => expect(activeApi.listSlices).toHaveBeenCalled());
+    await flushAsync();
+    expect(
+      screen.queryByRole("link", { name: "Try a 60-second lazy workspace on the Linux kernel →" })
     ).not.toBeInTheDocument();
-    expect(window.localStorage.getItem("gitslice.dismissedLazyStarter.v1")).toBe("1");
   });
 
   it("shows Manage account and accepts organization invitations on Home", async () => {
