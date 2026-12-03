@@ -215,3 +215,55 @@ func TestConfinedWriterDisableCowAndConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestConfinedWriterConcurrentCaseCollisionClone(t *testing.T) {
+	base := t.TempDir()
+	srcUpper := filepath.Join(base, "src-upper")
+	srcLower := filepath.Join(base, "src-lower")
+	if err := os.WriteFile(srcUpper, bytes.Repeat([]byte("UPPER\n"), 512), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcLower, bytes.Repeat([]byte("lower\n"), 512), 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := filepath.Join(base, "ws")
+	w, err := NewConfinedWriter(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	// Simulate Linux-kernel style case-colliding paths (e.g. ipt_TTL.h vs ipt_ttl.h)
+	// cloned concurrently from 0400 read-only cache objects. On case-insensitive APFS,
+	// clonefile(2) returns EEXIST for the racing peer while the winner's clone may
+	// still be 0400 before chmod; the retry must stay atomic and never fail EACCES.
+	for round := 0; round < 32; round++ {
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		start := make(chan struct{})
+		for _, tc := range []struct {
+			rel string
+			src string
+		}{
+			{fmt.Sprintf("netfilter/r%02d/ipt_TTL.h", round), srcUpper},
+			{fmt.Sprintf("netfilter/r%02d/ipt_ttl.h", round), srcLower},
+		} {
+			tc := tc
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if _, _, _, err := w.CloneFromFile(tc.rel, 0o100644, tc.src); err != nil {
+					errs <- err
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("round %d concurrent case-collision clone failed: %v", round, err)
+		}
+	}
+}

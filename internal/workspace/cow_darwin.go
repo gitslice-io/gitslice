@@ -36,7 +36,7 @@ func cloneFileIntoRoot(osRoot *os.Root, absRoot, osRel, absTarget string, dstExi
 	cloneRel := osRel
 	cloneAbs := absTarget
 	useTemp := dstExists
-	if useTemp {
+	makeTemp := func() {
 		var suffix [8]byte
 		_, _ = rand.Read(suffix[:])
 		tmpBase := ".gs-cow-" + hex.EncodeToString(suffix[:])
@@ -47,16 +47,30 @@ func cloneFileIntoRoot(osRoot *os.Root, absRoot, osRel, absTarget string, dstExi
 		}
 		cloneAbs = filepath.Join(absRoot, cloneRel)
 	}
+	if useTemp {
+		makeTemp()
+	}
 
 	if err := unix.Clonefile(srcPath, cloneAbs, unix.CLONE_NOFOLLOW); err != nil {
 		if isCowUnsupportedErr(err) {
 			return false, true, nil, nil
 		}
-		// If a concurrent creator raced on !dstExists, retry via temp+rename or fall back.
+		// If a concurrent creator raced on !dstExists (for example, two
+		// case-colliding paths on case-insensitive APFS), retry via a temp
+		// clone + chmod + atomic rename instead of falling back to O_WRONLY
+		// over a momentarily 0400 sibling clone.
 		if errors.Is(err, unix.EEXIST) && !useTemp {
-			return false, false, nil, nil
+			useTemp = true
+			makeTemp()
+			if retryErr := unix.Clonefile(srcPath, cloneAbs, unix.CLONE_NOFOLLOW); retryErr != nil {
+				if isCowUnsupportedErr(retryErr) {
+					return false, true, nil, nil
+				}
+				return false, false, nil, retryErr
+			}
+		} else {
+			return false, false, nil, err
 		}
-		return false, false, nil, err
 	}
 
 	f, err := osRoot.Open(cloneRel)

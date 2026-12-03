@@ -1,6 +1,6 @@
 ---
-title: "100 Agent Workspaces on One Laptop Without FUSE: Copy-on-Write Hydration in Gitslice"
-dek: "Every coding agent worktree copies your repository again until a laptop SSD runs dry. Gitslice now uses APFS clonefile and Linux reflinks plus shared binary metadata to cut disk use by up to 97% — no FUSE required."
+title: "100 Agent Workspaces on One Laptop Without FUSE (or a 4 TB SSD Upgrade)"
+dek: "Ten coding agent worktrees should not trigger macOS's 'startup disk is almost full' panic modal. Gitslice uses APFS clonefile and Linux reflinks to cut disk use up to 98% — zero FUSE, zero reboots."
 date: 2026-12-03
 category: Performance
 tags:
@@ -9,56 +9,59 @@ tags:
   - Benchmarks
 keywords:
   - copy-on-write workspaces
-  - APFS clonefile
+  - APFS clonefile benchmark
+  - macOS Apple Silicon M3 Pro APFS
   - Linux FICLONE reflink
   - coding agent worktrees
   - macOS workspaces without FUSE
   - monorepo disk usage
   - Gitslice benchmarks
   - Linux kernel checkout benchmark
-imageAlt: "Copy-on-write workspaces in Gitslice: 97% less disk, 5.2x faster spin-up on the Linux kernel, and zero FUSE required"
+imageAlt: "Copy-on-write workspaces in Gitslice: 98% less disk on macOS APFS, 97% less on Linux XFS, 5.5 GiB for 100 Linux kernel trees, and zero FUSE required"
 highlights:
-  - 97% Less Disk
+  - 98% Less Disk on APFS
   - Zero FUSE / No Reboot
-  - 5.2x Faster Spin-Up
+  - 3.6x–5.2x Faster Spin-Up
 ---
 
-When a team starts running five, twenty, or a hundred coding agents in parallel on a 70,000-to-100,000-file repository, the first thing that breaks is often not your merge queue — it is the laptop SSD.
+Running five, twenty, or a hundred coding agents in parallel feels like the future right up until macOS slides in that cheerful little notification: *"Your startup disk is almost full."*
 
-Each traditional worktree writes another full copy of every tracked file. On a 1.9 GiB repository like the Linux kernel, ten parallel agent workspaces burn nearly 19 GiB of disk; a hundred workspaces eat a 256 GiB drive before a single build cache is created. [Lazy workspaces](/doc/lazy) solve this by fetching files on demand over FUSE, but on managed corporate MacBooks, installing macFUSE — with its system extension approval and reboot — is frequently a non-starter.
+Your merge queue did not buckle. Your CI did not flake. What broke was your laptop SSD — the one Apple priced like oceanfront real estate in Malibu — because every traditional worktree quietly writes another byte-for-byte copy of every tracked file in your repo. On a 1.9 GiB repository like the Linux kernel, ten parallel agent workspaces burn nearly 19 GiB of disk before a single build cache or `node_modules` folder even shows up to finish the job. A hundred workspaces will flatten a 256 GB laptop in minutes.
 
-Today, standard `gs init`, `gs sync`, and `gs workspace hydrate` workspaces automatically use **copy-on-write (CoW) reflinks** from your shared local cache plus **CoW-shared binary workspace metadata**. Every agent gets an isolated, writable, native local directory with zero kernel extensions, zero reboots, and no FUSE layer in front of your compiler.
+[Lazy workspaces](/doc/lazy) solve this by fetching files on demand over FUSE, which is awesome — unless your laptop is a managed corporate MacBook. On a managed Mac, installing macFUSE means approving a system extension, rebooting into Recovery Mode, and filing an IT ticket that will be lovingly triaged sometime next fiscal year.
+
+Today, standard `gs init`, `gs sync`, and `gs workspace hydrate` workspaces automatically use **copy-on-write (CoW) reflinks** from your shared local cache plus **CoW-shared binary workspace metadata**. Every agent gets a real, isolated, writable local directory on your native filesystem — with zero kernel extensions, zero reboots, zero IT tickets, and no FUSE layer sitting in front of your compiler.
 
 ```metrics
-title: Measured on 97,390 Linux Kernel Files (XFS reflink)
+title: Measured on 97,390 Linux Kernel Files (macOS APFS & Linux XFS)
 items:
-  - label: Disk per Workspace
+  - label: Disk / Workspace (APFS)
+    value: "36.5 MiB"
+    detail: Down from 1,912 MiB across 10 trees (98.1% less)
+    accent: emerald
+  - label: Disk / Workspace (XFS)
     value: "46–55 MiB"
     detail: Down from 1,586 MiB (97% less disk)
-    accent: emerald
-  - label: Workspace Spin-Up
-    value: "9.6 s"
-    detail: Down from 50.4 s (5.2x faster)
     accent: sky
-  - label: Unique .gs Metadata
-    value: "896 KiB"
-    detail: Down from 47.3 MiB of JSON (53x smaller)
-    accent: violet
-  - label: gs status Latency
-    value: "1.28 s"
-    detail: Down from 3.25 s (2.5x faster)
+  - label: Spin-Up Speedup
+    value: "3.6x–5.2x"
+    detail: 39.7 s on APFS (from 144.7 s); 9.6 s on XFS (from 50.4 s)
     accent: amber
+  - label: Unique .gs Metadata
+    value: "0.9–1.2 MiB"
+    detail: Down from 47.2 MiB of JSON (41x–53x smaller)
+    accent: violet
 ```
 
-## 1. How copy-on-write workspaces work
+## 1. How copy-on-write workspaces work (without upsetting IT)
 
-Every Gitslice workspace on your machine already shares a single content-addressed local object cache. Previously, creating a new workspace read each cached file into memory and wrote a separate byte-for-byte copy into the workspace directory.
+Every Gitslice workspace on your machine already shares a single content-addressed local object cache. Previously, creating a new workspace read every cached file into memory and wrote a brand-new byte-for-byte copy into the workspace directory — faithfully telling your NVMe SSD to store the exact same 97,390 files over and over again like a photocopier with a stuck button.
 
-Now, `gs` clones files straight from the shared local cache using native filesystem reflinks:
+Now, `gs` clones files straight out of the shared local cache using native filesystem reflinks:
 
-- **macOS (APFS):** Uses `clonefile(2)` natively — built into stock macOS with no macFUSE, no kernel extension, and no reboot.
+- **macOS (APFS):** Uses `clonefile(2)` natively — built into stock macOS since High Sierra with no macFUSE, no kernel extension, and no reboot.
 - **Linux (XFS with `reflink=1`, Btrfs, bcachefs):** Uses the `FICLONE` ioctl.
-- **Other filesystems (ext4, tmpfs, cross-device mounts, Windows):** Detects unsupported filesystems on the first file and falls back automatically to fast kernel/streamed copies with zero configuration.
+- **Other filesystems (ext4, tmpfs, cross-device mounts, Windows):** Probes on the first file, realizes reflinks are not available, and falls back transparently to fast kernel/streamed copies with zero configuration.
 
 ```mermaid
 flowchart LR
@@ -72,45 +75,51 @@ flowchart LR
   Cache -- "APFS clonefile / Linux FICLONE\n(0 extra data blocks)" --> WN
 ```
 
-Every cloned file has its own inode and writable permissions (`0644` or `0755`), **never a hardlink**. When an agent edits a file in Workspace 1, the filesystem allocates new blocks only for the modified file. The shared cache and every other workspace remain untouched.
+Every cloned file gets its own inode and writable permissions (`0644` or `0755`), **never a hardlink**. (Nothing ruins a Friday afternoon quite like Agent #7 running a formatter and silently mutating Agents #1 through #6 plus your local cache.) The moment an agent edits a file in Workspace 1, the filesystem allocates new blocks only for that modified file. The shared cache and every other workspace stay completely untouched.
 
-## 2. Cutting the hidden tax: per-workspace metadata
+## 2. The sneaky 47 MiB JSON tax hiding in `.gs/`
 
-Once file data was deduplicated with reflinks, something surprising showed up in our first Linux kernel benchmark: 97,390 files of source code dropped from **1,586 MiB** per workspace to **93 MiB**, and roughly half of that remaining 93 MiB was not even filesystem inodes — it was **47.3 MiB of plain JSON metadata** inside `.gs/` (`base_snapshot.json` and `stat_cache.json`).
+Once we turned on reflinks and ran our first Linux kernel benchmark, we popped the champagne a little too early. Yes, 97,390 files of C source code dropped from **1,586–1,912 MiB** per workspace down to under **100 MiB** — and then we looked closely at what was left.
 
-We eliminated that overhead in two steps:
+Roughly *half* of the remaining disk usage was not even filesystem inodes. It was **47.2 MiB of plain JSON metadata** sitting inside `.gs/` (`base_snapshot.json` and `stat_cache.json`) in every single workspace. Nothing says "elite systems engineering" quite like saving 1.8 GiB with kernel reflinks and then setting 47 MiB on fire with repeated quotes and curly braces.
 
-1. **CoW-shared binary base snapshots (`.gs/base_snapshot.bin`):** Instead of serializing every workspace's base tree into ~28 MiB of JSON, `gs` writes a compact zstd-compressed, prefix-coded binary snapshot once into the shared cache and CoW-clones it into each workspace at the same slice and commit. For 97,390 files, the snapshot shrinks from **28 MiB to 4.2 MiB** — and workspaces 2 through 100 share those exact extents (**0 extra data blocks** and zero re-encoding).
-2. **Base-elided binary stat cache (`.gs/stat_cache.bin`):** Right after `gs init` — and for 99.9% of files during day-to-day work — a file's content hash matches its base snapshot entry. The binary stat cache stores sorted prefix-coded paths, sizes, and delta-encoded modification times, omitting redundant 32-byte hashes whenever they match the base snapshot. For 97,390 Linux kernel files, the per-workspace stat cache drops from **19 MiB to 896 KiB** (**21x smaller**).
+We fixed that in two steps:
 
-Existing workspaces with legacy JSON metadata continue to work seamlessly and upgrade automatically on their next sync or scan.
+1. **CoW-shared binary base snapshots (`.gs/base_snapshot.bin`):** Instead of serializing every workspace's base tree into ~28–30 MB of JSON, `gs` writes one compact zstd-compressed, prefix-coded binary snapshot into the shared cache and CoW-clones it into each workspace at the same slice and commit. For 97,390 files, the snapshot shrinks from **29.7 MB to 4.14 MiB** — and workspaces 2 through 100 share those exact extents (**0 extra data blocks** and zero re-encoding).
+2. **Base-elided binary stat cache (`.gs/stat_cache.bin`):** Right after `gs init` — and for 99.9% of files during normal work — a file's content hash is identical to its base snapshot entry. The binary stat cache stores sorted prefix-coded paths, sizes, and delta-encoded modification times, skipping redundant 32-byte hashes whenever they match the base snapshot. For 97,390 Linux kernel files, the unique per-workspace stat cache drops from **19.8 MB to 896 KiB on Linux and 1.16 MiB on macOS** (**17x–21x smaller**).
 
-## 3. Benchmarks on real repositories
+Existing workspaces with legacy JSON metadata keep working without a hiccup and upgrade automatically on their next sync or scan.
 
-Synthetic random-byte fixtures hide directory structure, path prefix compression, and real file-size distributions. We ran every measurement below on a loopback **XFS (`reflink=1`)** volume with `sync` and `df --output=used` measuring actual allocated filesystem blocks (not apparent `du` sizes), against two real repositories:
+## 3. Benchmarks on a real MacBook Pro (Apple M3 Pro, APFS) — and Linux XFS
 
-1. **`gitslice/gitslice`** — 2,142 files (~25 MiB per checkout), 20 warm workspaces.
+Synthetic random-byte fixtures are great for hiding ugly real-world details like nested directory trees, 100,000 tiny header files, and actual path-prefix compression. We benchmarked two real repositories on both **macOS APFS** (an Apple M3 Pro MacBook Pro with 18 GiB RAM running macOS 26.3.1) and **Linux XFS (`reflink=1`)**:
+
+1. **`gitslice/gitslice`** — ~2,150 files (~25 MiB per checkout), 20 warm workspaces.
 2. **`sandbox/linux`** (a real shallow import of `torvalds/linux`) — **97,390 files** (~1.9 GiB per checkout), 3 and 10 warm workspaces.
 
+One quick macOS measuring tip before you look at the numbers: **do not trust `du` on APFS clones.** macOS `du` happily counts every cloned file's full size in every workspace, as if `clonefile(2)` were a rumor it refuses to believe. To measure actual allocated blocks with zero background noise from Spotlight, browser caches, or OS updates, we ran our macOS benchmarks on a dedicated APFS volume with Spotlight disabled and measured `sync` + `df -k` deltas (matching our loopback XFS `df --output=used` methodology on Linux).
+
+*(Fun real-world aside: when we first tried running the pre-CoW standard-copy baseline on this MacBook Pro, the laptop only had ~6 GiB free while macOS was preparing a system update in the background. Three standard Linux kernel checkouts literally would not fit on the SSD without clearing 17 GiB of old build caches first — while ten APFS CoW Linux kernel workspaces fit with gigabytes to spare. Sometimes a benchmark writes its own punchline.)*
+
 ```bar-chart
-title: Actual Disk Added for 3 Full Linux Kernel Workspaces (97,390 Files Each)
-subtitle: Measured via df allocated blocks on XFS (reflink=1); lower is better
+title: macOS APFS — Actual Disk Added for 3 Full Linux Kernel Workspaces (97,390 Files Each)
+subtitle: Measured via sync + df -k on an Apple M3 Pro (macOS 26.3.1, APFS); lower is better
 unit: MiB
 scale: linear
 items:
-  - label: Standard full copy (before)
-    value: 4759
-    display: "4,759 MiB (1,586 MiB / ws)"
-    note: 3x full data copies + 3x 47.3 MiB JSON metadata
-  - label: CoW reflinks + JSON metadata
-    value: 280
-    display: "280 MiB (93 MiB / ws)"
-    note: 94.1% less disk; metadata still ~47 MiB / ws
-  - label: CoW reflinks + shared binary metadata
-    value: 140
-    display: "140 MiB (46 MiB / ws)"
+  - label: Pre-CoW standard copy + JSON metadata
+    value: 5735
+    display: "5,735 MiB (1,912 MiB / ws)"
+    note: 3x full data copies + 3x 47.2 MiB JSON metadata
+  - label: Parallel copy + binary meta (GS_DISABLE_COW=1)
+    value: 5643
+    display: "5,643 MiB (1,881 MiB / ws)"
+    note: Binary metadata saves ~31 MiB / ws; file data still eats 5.6 GiB
+  - label: APFS clonefile + shared binary metadata
+    value: 127
+    display: "127 MiB (42.5 MiB / ws)"
     highlight: true
-    note: "97.1% less disk (34x smaller) — mostly raw XFS inodes"
+    note: "97.8% less disk (45x smaller) — drops to 36.5 MiB / ws across 10 workspaces"
 ```
 
 ```bar-chart
@@ -119,27 +128,58 @@ subtitle: Average wall-clock time per gs init sandbox/linux workspace; lower is 
 unit: s
 scale: linear
 items:
-  - label: Standard full copy (before)
+  - label: macOS APFS — Pre-CoW standard copy + JSON
+    value: 144.7
+    display: "144.7 s / workspace"
+    note: Serial copy + re-hash + 47.2 MiB JSON write (isolated APFS volume)
+  - label: macOS APFS — Parallel copy, no CoW (GS_DISABLE_COW=1)
+    value: 56.9
+    display: "56.9 s / workspace"
+    note: "Starts at 27.6 s on ws 1, slows to 76.9 s by ws 3 under 5.6 GiB write pressure"
+  - label: macOS APFS — clonefile + shared binary meta
+    value: 39.7
+    display: "39.7 s / workspace"
+    highlight: true
+    note: "3.6x faster than before — steady ~35–42 s across 10 workspaces (median 39.0 s)"
+  - label: Linux XFS — Pre-CoW standard copy + JSON
     value: 50.4
     display: "50.4 s / workspace"
-    note: Serial copy, full re-hash, 47 MiB JSON write
-  - label: CoW reflinks + shared binary metadata
+    note: Serial copy + full re-hash + 47.3 MiB JSON write
+  - label: Linux XFS — FICLONE + shared binary meta
     value: 9.6
     display: "9.6 s / workspace"
     highlight: true
-    note: "5.2x faster — parallel CoW + shared snapshot clone"
+    note: "5.2x faster — parallel FICLONE + shared snapshot clone"
 ```
 
-Here is the full side-by-side breakdown across both repositories:
+Look closely at that `GS_DISABLE_COW=1` run on macOS — it revealed something sneaky that single-workspace benchmarks completely miss. Workspace 1 finished in **27.6 s** while the SSD's write buffer was fresh. By Workspace 2 it slowed to **66.1 s**, and by Workspace 3 it crawled to **76.9 s** after dumping 5.6 GiB of redundant copies onto the drive. With APFS `clonefile(2)`, each workspace writes almost zero data blocks, so spin-up stayed steady all the way through Workspace 10 (median **39.0 s** on the isolated APFS volume).
+
+Here is the full macOS APFS breakdown:
 
 ```compare
-title: Real-Repository Benchmark Summary (XFS reflink=1)
-columns: [Workload, Metric, Before (Standard Copy), After (CoW + Binary Meta), Improvement]
+title: macOS APFS Benchmark Summary (Apple M3 Pro, macOS 26.3.1)
+columns: [Workload, Metric, Before (Standard Copy), After (APFS CoW + Binary Meta), Improvement]
+rows:
+  - ["gitslice/gitslice (2,159 files, 20 ws)", "Actual disk added", "497.9 MiB (24.9 MiB/ws)", "16.1 MiB (0.81 MiB/ws)", "31x smaller (96.8% less)"]
+  - ["gitslice/gitslice (2,159 files, 20 ws)", "Avg spin-up / ws (over WAN)", "1,374 ms", "915 ms", "1.5x faster (RTT-bound)"]
+  - ["gitslice/gitslice (2,159 files)", "gs status (avg)", "26.9 ms", "20.9 ms (20.2 ms median)", "1.3x faster"]
+  - ["sandbox/linux (97,390 files, 3 ws)", "Actual disk added", "5,735 MiB (1,912 MiB/ws)", "127.4 MiB (42.5 MiB/ws)", "45x smaller (97.8% less)"]
+  - ["sandbox/linux (97,390 files, 10 ws)", "Actual disk added (19 GiB apparent)", "~19,117 MiB est.", "364.5 MiB (36.5 MiB/ws)", "52x smaller (98.1% less)"]
+  - ["sandbox/linux (97,390 files, 3 ws)", "Avg spin-up / workspace", "144.7 s", "39.7 s (39.0 s 10-ws median)", "3.6x faster"]
+  - ["sandbox/linux (97,390 files)", "Unique .gs metadata / ws", "47.2 MiB", "1.16 MiB (+ 0 B shared snapshot)", "41x smaller"]
+  - ["sandbox/linux (97,390 files)", "gs status (warm)", "2.72 s", "1.04 s (0.84 s hot)", "2.6x faster"]
+```
+
+And here is the Linux XFS (`reflink=1`) breakdown side by side — with a surprise twist: **APFS actually beat XFS on per-workspace disk overhead** (**0.81 MiB/ws** vs **1.3 MiB/ws** on `gitslice/gitslice`, and **36.5 MiB/ws** vs **54.8 MiB/ws** across ten Linux kernel workspaces):
+
+```compare
+title: Linux XFS (reflink=1) Benchmark Summary
+columns: [Workload, Metric, Before (Standard Copy), After (XFS CoW + Binary Meta), Improvement]
 rows:
   - ["gitslice/gitslice (2,142 files, 20 ws)", "Actual disk added", "498 MiB (24.9 MiB/ws)", "26 MiB (1.3 MiB/ws)", "19x smaller (95% less)"]
   - ["gitslice/gitslice (2,142 files, 20 ws)", "Avg spin-up / workspace", "664 ms", "196 ms", "3.4x faster"]
   - ["gitslice/gitslice (2,142 files)", "gs status", "73 ms", "39 ms", "1.9x faster"]
-  - ["sandbox/linux (97,390 files, 3 ws)", "Actual disk added", "4,759 MiB (1,586 MiB/ws)", "140 MiB (46 MiB/ws)", "34x smaller (97% less)"]
+  - ["sandbox/linux (97,390 files, 3 ws)", "Actual disk added", "4,759 MiB (1,586 MiB/ws)", "140 MiB (46 MiB/ws)", "34x smaller (97.1% less)"]
   - ["sandbox/linux (97,390 files, 10 ws)", "Actual disk added (19 GiB apparent)", "~15,860 MiB est.", "548 MiB (54.8 MiB/ws)", "29x smaller (96.5% less)"]
   - ["sandbox/linux (97,390 files, 3 ws)", "Avg spin-up / workspace", "50.4 s", "9.6 s", "5.2x faster"]
   - ["sandbox/linux (97,390 files)", "Unique .gs metadata / ws", "47.3 MiB", "896 KiB (+ 0 B shared snapshot)", "53x smaller"]
@@ -148,15 +188,24 @@ rows:
 
 ```callout
 type: benchmark
-title: What 100 Full Linux Kernel Workspaces Cost
-body: "Ten full Linux workspaces (973,900 files, **19 GiB** apparent size) consumed just **548 MiB** of additional disk beyond the single **1.9 GiB** shared cache. Extrapolated to **100 full Linux workspaces** (190 GiB apparent), total disk usage stays around **7.4 GiB** instead of **~160 GiB** — with native local filesystem reads for every build."
+title: What 100 Full Linux Kernel Workspaces Cost on One Laptop
+body: "On macOS APFS, ten full Linux workspaces (973,900 files, **~19 GiB** apparent size) added just **364.5 MiB** beyond the single **1.9 GiB** shared cache. Extrapolated to **100 full Linux kernel workspaces** (190 GiB apparent), total disk usage lands around **5.5 GiB** instead of **~189 GiB** (and around **7.4 GiB** instead of **~160 GiB** on Linux XFS) — with native local filesystem reads for every compiler and test runner."
 ```
 
-We verified kernel-level extent sharing directly with `filefrag -v`: both checked-out source files (such as `sandbox/linux/MAINTAINERS`) and `.gs/base_snapshot.bin` carry the `shared` extent flag across workspaces, and appending to a file in Workspace 1 left the identical file in Workspace 2 bit-for-bit unchanged.
+Because we trust kernels more than vibes, we verified physical extent sharing directly on both operating systems:
+
+- **On macOS APFS (`fcntl(F_LOG2PHYS_EXT)`):** Across two `sandbox/linux` workspaces, `sandbox/linux/MAINTAINERS` had distinct inodes (`664437` vs `768173`, both `nlink=1`) pointing to the **exact same physical byte offset (`173,309,952`)**. Writing to Workspace 1 immediately allocated a new offset (`2,400,083,968`) for Workspace 1 while Workspace 2 stayed pinned at `173,309,952`, bit-for-bit unchanged. We verified the exact same single-offset sharing across the local cache and workspaces for `.gs/base_snapshot.bin`.
+- **On Linux XFS (`filefrag -v`):** Both checked-out source files and `.gs/base_snapshot.bin` carry the `shared` extent flag across workspaces, and modifying Workspace 1 leaves Workspace 2 untouched.
+
+```callout
+type: note
+title: Bonus Bug Caught by Actually Running This on a Mac
+body: "Running 10 parallel Linux kernel checkouts on stock case-insensitive APFS immediately tripped a classic Linux-on-Mac landmine: the Linux kernel ships both `ipt_TTL.h` and `ipt_ttl.h` in the same directory. When two hydration workers cloned them in the same millisecond, the loser hit `EEXIST` on `clonefile(2)` and fell back to `O_WRONLY` while the winner's freshly cloned file still carried the cache's `0400` read-only mode for a few microseconds — triggering `permission denied`. `gs` now retries `EEXIST` via a temp clone + `chmod` + atomic `rename`, so case-colliding repos stay copy-on-write and hydrate cleanly on stock Macs."
+```
 
 ## 4. CoW workspaces vs. lazy FUSE mounts
 
-You now have two complementary workspace modes depending on your machine and repo size:
+You now have two complementary workspace modes depending on your machine, your IT department's mood, and your repo size:
 
 ```compare
 title: Choosing Between CoW Workspaces and Lazy Mounts
@@ -164,15 +213,15 @@ columns: [Capability, Standard Workspace (CoW), Lazy Workspace (gs init --lazy)]
 rows:
   - ["macOS setup", "Zero setup (stock APFS)", "Requires macFUSE + reboot"]
   - ["Linux setup", "Zero setup on XFS/Btrfs (auto-fallback on ext4)", "Requires FUSE3"]
-  - ["Disk for 100 workspaces (100k files)", "1x cache + filesystem inodes (~7 GiB for Linux)", "Near-zero until files are read"]
-  - ["First-file spin-up on 100k files", "~9.6 s warm (materializes all entries)", "~4.6 s cold (virtual tree)"]
+  - ["Disk for 100 workspaces (100k files)", "1x cache + filesystem metadata (~5.5 GiB APFS / ~7.4 GiB XFS)", "Near-zero until files are read"]
+  - ["First-file spin-up on 100k files", "~9.6 s XFS / ~39 s APFS warm (materializes all entries)", "~4.6 s cold (virtual tree)"]
   - ["Compiler / build read overhead", "Native local filesystem (zero FUSE overhead)", "FUSE daemon + cache pass-through"]
   - ["Best fit", "Managed MacBooks, 10–100k file repos, heavy full-tree builds", "Multi-hundred-thousand-file monorepos where tasks touch <5% of files"]
 ```
 
-## 5. Try it in 60 seconds
+## 5. Try it in 60 seconds (no IT ticket required)
 
-CoW cloning is **on by default** — no flags to remember. Upgrade `gs` and initialize two workspaces on any APFS Mac or XFS/Btrfs Linux machine (you can test right away on the public `sandbox/linux` slice):
+CoW cloning is **on by default** — no flags to memorize, no config files to edit. Upgrade `gs` and initialize two workspaces on any APFS Mac or XFS/Btrfs Linux box (you can test immediately on the public `sandbox/linux` slice):
 
 ```bash
 gs upgrade
@@ -182,7 +231,7 @@ mkdir -p ~/cow-demo/ws-1 ~/cow-demo/ws-2
 (cd ~/cow-demo/ws-2 && gs init sandbox/linux)
 ```
 
-When reflinks are active, `gs init` reports the cloned count directly:
+When reflinks are active, `gs init` prints the cloned count right in the hydration summary:
 
 ```text
 hydrated 97390 file(s) through cache (97390 hit(s), 0 miss(es)) [97284 copy-on-write]
@@ -190,8 +239,9 @@ hydrated 97390 file(s) through cache (97390 hit(s), 0 miss(es)) [97284 copy-on-w
 
 *(The remaining 106 entries in the Linux kernel are symbolic links, which are materialized as validated relative symlinks rather than cloned files.)*
 
-A few practical notes:
+A few practical notes before you spin up your own 100-agent swarm:
 
-- **Keep cache and workspaces on the same volume.** Both APFS `clonefile` and Linux `FICLONE` require source and destination on the same filesystem. If your workspaces live on a secondary disk, point `GS_CLIENT_CACHE_DIR` at a directory on that same volume so reflinks engage.
-- **Want to A/B test on your own repo?** Run with `GS_DISABLE_COW=1` to compare standard copies against CoW on the exact same machine and repository.
-- **Need even smaller footprints?** Combine CoW workspaces with path-scoped slices ([Start Here](/doc/start)) or [lazy workspaces](/doc/lazy), and see the [CLI reference](/doc/cli) and [agent guide](/doc/agents) for orchestrating many parallel agent workspaces.
+- **Check `df -h`, not `du -sh`, on macOS.** Finder and `du` report the *apparent* size of APFS clones, which makes it look like CoW did nothing even when your free space barely moved. Watch `df -h` (after `sync`) to see what APFS actually allocated.
+- **Keep your cache and workspaces on the same volume.** Both APFS `clonefile` and Linux `FICLONE` require source and destination on the same filesystem. If your workspaces live on a secondary drive, point `GS_CLIENT_CACHE_DIR` at a directory on that same volume so reflinks kick in.
+- **Want to A/B test on your own repo?** Run with `GS_DISABLE_COW=1` to compare standard copies against CoW on the exact same machine and repository (just make sure you have more than 6 GiB free first).
+- **Need an even smaller footprint?** Combine CoW workspaces with path-scoped slices ([Start Here](/doc/start)) or [lazy workspaces](/doc/lazy), and see the [CLI reference](/doc/cli) and [agent guide](/doc/agents) for orchestrating parallel agent workspaces without melting your SSD.

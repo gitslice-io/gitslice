@@ -10497,3 +10497,28 @@ go build ./cmd/...
 env -u GITSLICE_TEST_DATABASE_URL go test ./...
 GITSLICE_TEST_DATABASE_URL="postgres://nic@localhost/gitslice_dev?sslmode=disable" go test -count=1 ./internal/postgres/... ./tests/rpc ./tests/cli
 ```
+
+
+## 2026-12-03 — macOS APFS CoW benchmarks, blog rewrite, and case-insensitive `clonefile` race fix
+
+Request:
+
+- Run the copy-on-write workspace benchmarks on macOS APFS (Apple M3 Pro, macOS 26.3.1), update `cow-shared-storage-workspaces.md` with the macOS results, and rewrite the post in a more human, humorous voice.
+
+Decisions & findings:
+
+- Fixed a real macOS concurrency race in `internal/workspace/cow_darwin.go` caught while hydrating `sandbox/linux` on default case-insensitive APFS: when two workers concurrently cloned case-colliding paths (e.g. `ipt_TTL.h` and `ipt_ttl.h`) from `0400` cache objects, the racing peer hit `EEXIST` and previously fell back to `copyFromFile` (`O_WRONLY`), failing with `EACCES` before the winner ran `f.Chmod(0o644)`. `cloneFileIntoRoot` now retries `EEXIST` via a temp `clonefile`, `Chmod`, and atomic `os.Rename`. Added `TestConfinedWriterConcurrentCaseCollisionClone` in `internal/workspace/cow_test.go`.
+- Measured real APFS allocated block deltas (`sync` + `df -k` on an isolated APFS volume with Spotlight disabled) and verified kernel-level extent sharing and CoW write divergence via `fcntl(F_LOG2PHYS_EXT)`:
+  - `gitslice/gitslice` (2,159 files, 20 ws): 497.9 MiB → 16.1 MiB (0.81 MiB/ws, 31x smaller / 96.8% less disk); `gs status` 26.9 ms → 20.9 ms.
+  - `sandbox/linux` (97,390 files): 3 ws 5,735 MiB → 127.4 MiB (42.5 MiB/ws, 45x smaller / 97.8% less disk); 10 ws ~19.1 GiB → 364.5 MiB (36.5 MiB/ws, 52x smaller / 98.1% less disk); spin-up 144.7 s → 39.7 s (3.6x faster); warm `gs status` 2.72 s → 1.04 s (2.6x faster).
+- Rewrote `web/src/routes/blog/content/cow-shared-storage-workspaces.md` with both macOS APFS and Linux XFS benchmark data and regenerated `web/public/blog/og/cow-shared-storage-workspaces.png`.
+
+Verification:
+
+```bash
+gofmt -w internal/workspace/cow_darwin.go internal/workspace/cow_test.go
+go test -race -count=5 -v ./internal/workspace -run TestConfinedWriterConcurrentCaseCollisionClone
+env -u GITSLICE_TEST_DATABASE_URL go test ./...
+go build ./cmd/...
+cd web && npm run blog:og && npx vitest run src/routes/blog src/lib/socialMeta.test.ts && npm run build
+```
