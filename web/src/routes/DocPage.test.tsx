@@ -120,6 +120,9 @@ describe("DocPage", () => {
     expect(screen.getByText(/gs slice mirror set acme\/app --url https:\/\/github.com\/acme\/app.git/)).toBeInTheDocument();
     expect(screen.getByText("Git mirror & follower sync")).toBeInTheDocument();
     expect(screen.getByText("Folder policy & secrets")).toBeInTheDocument();
+    expect(
+      screen.getByText("https://gitslice.io/git/webhooks/github/<account>/<slice>")
+    ).toHaveClass("[overflow-wrap:anywhere]");
     expect(screen.getByRole("heading", { level: 2, name: "It never force-pushes" })).toBeInTheDocument();
     expect(screen.getByText(/after 1 minute,\s+5 minutes, 30 minutes/)).toBeInTheDocument();
   });

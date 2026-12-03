@@ -83,7 +83,7 @@ export function DocPage() {
         </nav>
       </aside>
 
-      <article className="min-w-0 max-w-3xl" ref={articleRef}>
+      <article className="min-w-0 w-full max-w-3xl" ref={articleRef}>
         <MobileDocToc items={meta.toc} />
         <Suspense fallback={<div aria-hidden className="min-h-32" />}>
           <ActiveSection />

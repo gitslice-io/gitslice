@@ -117,7 +117,7 @@ gs doctor`}</CommandBlock>
             {group.commands.map(([command, description]) => (
               <div className="py-3 first:pt-0 last:pb-0" key={command}>
                 <dt>
-                  <code className="inline-block rounded bg-slate-100 px-2 py-0.5 font-mono text-[0.8125rem] text-zinc-950 dark:bg-zinc-800/90 dark:text-zinc-100">
+                  <code className="inline-block max-w-full rounded bg-slate-100 px-2 py-0.5 font-mono text-[0.8125rem] text-zinc-950 [overflow-wrap:anywhere] dark:bg-zinc-800/90 dark:text-zinc-100">
                     {command}
                   </code>
                 </dt>

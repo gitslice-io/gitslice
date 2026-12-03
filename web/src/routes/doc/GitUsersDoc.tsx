@@ -58,13 +58,13 @@ gs submit`}</CommandBlock>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           {gitQuestions.map((item) => (
             <article
-              className="rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+              className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
               key={item.question}
             >
               <h2 className="text-[0.9375rem] font-semibold text-zinc-950 dark:text-zinc-50">
                 {item.question}
               </h2>
-              <p className="mt-1.5 text-sm leading-6 text-slate-600 dark:text-zinc-400">
+              <p className="mt-1.5 text-sm leading-6 text-slate-600 [overflow-wrap:anywhere] dark:text-zinc-400">
                 {item.answer}
               </p>
             </article>

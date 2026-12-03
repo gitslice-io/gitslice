@@ -254,7 +254,7 @@ export function PageHeader({
 }
 
 export const inlineCode =
-  "rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.8125rem] text-zinc-900 dark:bg-zinc-800/90 dark:text-zinc-200";
+  "rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.8125rem] text-zinc-900 [overflow-wrap:anywhere] dark:bg-zinc-800/90 dark:text-zinc-200";
 
 export function InlineCode({ children }: { children: string }) {
   return <code className={inlineCode}>{children}</code>;
@@ -292,7 +292,7 @@ export function DocSectionCard({
           </a>
         ) : null}
       </div>
-      <div className="mt-3.5 space-y-3.5 text-[0.9375rem] leading-7 text-slate-700 dark:text-zinc-300">
+      <div className="mt-3.5 min-w-0 space-y-3.5 text-[0.9375rem] leading-7 text-slate-700 [overflow-wrap:break-word] dark:text-zinc-300">
         {children}
       </div>
     </section>
