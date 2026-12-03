@@ -17,7 +17,7 @@ export function MirrorsDoc() {
       <PageHeader
         eyebrow="Gitslice docs"
         title="Git Mirrors"
-        description="Automatically push a slice to GitHub or any other Git host as a live backup or public read-only copy. Gitslice pushes after every landing and tag — no workflow or runner to maintain."
+        description="Push a slice to GitHub on every landing and tag, or run in follower mode so GitHub stays the source of truth while Gitslice continuously ingests main for lazy workspaces and draft PR branches."
       />
 
       <DocSectionCard title="Set up a mirror">
@@ -142,6 +142,54 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
         </ul>
       </DocSectionCard>
 
+      <DocSectionCard title="Follower mode (GitHub as source of truth)">
+        <p>
+          To try Gitslice alongside an existing GitHub pull request workflow and merge queue without
+          switching your source of truth, set <InlineCode>--mode follow</InlineCode> on a
+          single-folder slice:
+        </p>
+        <CommandBlock label="set up follower mode commands">{`gs slice secret set acme/app GITHUB_TOKEN < token.txt
+gs slice secret set acme/app GITHUB_WEBHOOK_SECRET < webhook.txt
+
+gs slice mirror set acme/app \\
+  --mode follow \\
+  --url https://github.com/acme/app.git \\
+  --token-secret GITHUB_TOKEN \\
+  --webhook-secret GITHUB_WEBHOOK_SECRET \\
+  --poll-interval 30 \\
+  --mirror-changesets
+
+gs slice mirror sync acme/app     # pull immediately`}</CommandBlock>
+        <ul className="space-y-2.5">
+          <BulletPoint label="Instant webhook + polling fallback:">
+            Point a GitHub <InlineCode>push</InlineCode> webhook at{" "}
+            <InlineCode>https://gitslice.io/git/webhooks/github/&lt;account&gt;/&lt;slice&gt;</InlineCode>{" "}
+            using the secret stored in <InlineCode>--webhook-secret</InlineCode>. Gitslice verifies{" "}
+            <InlineCode>X-Hub-Signature-256</InlineCode>, queues a sync whenever the followed branch
+            moves, and ignores pushes to other branches. Periodic polling (default 60s, configurable
+            via <InlineCode>--poll-interval</InlineCode>) checks the remote tip and recovers any
+            missed webhook with zero fetch traffic when unchanged.
+          </BulletPoint>
+          <BulletPoint label="Direct submits to main are blocked:">
+            While following, direct <InlineCode>gs submit</InlineCode> (and stack submits) onto the
+            slice&apos;s paths are rejected so Gitslice never diverges from GitHub{" "}
+            <InlineCode>main</InlineCode>.
+          </BulletPoint>
+          <BulletPoint label="Draft PR branches keep working:">
+            Adding <InlineCode>--mirror-changesets</InlineCode> pushes draft changesets to{" "}
+            <InlineCode>refs/heads/gitslice/cs-&lt;id&gt;</InlineCode> so agents can work in{" "}
+            <DocLink section="lazy">lazy workspaces</DocLink> and land through GitHub PRs
+            and merge queues.
+          </BulletPoint>
+          <BulletPoint label="Force-push recovery and promotion:">
+            If the remote branch is force-pushed, Gitslice reconciles via a snapshot diff
+            automatically. When you are ready to make Gitslice the source of truth, run{" "}
+            <InlineCode>gs slice mirror set ... --mode push</InlineCode> — Gitslice preserves the
+            synced commit state and resumes pushing without re-importing.
+          </BulletPoint>
+        </ul>
+      </DocSectionCard>
+
       <DocSectionCard title="It never force-pushes">
         <p>
           The mirror only fast-forwards the remote branch. If someone commits directly to the remote
@@ -193,7 +241,11 @@ gs slice mirror push acme/app`}</CommandBlock>
         <ul className="list-disc space-y-2 pl-5">
           <li>One mirror per slice, tracking the slice&apos;s default target branch only.</li>
           <li>SSH remotes and GitHub App installations are not supported yet.</li>
-          <li>Mirroring is one-way; commits made directly on the remote are not synced back automatically.</li>
+          <li>
+            Each mirror runs in one direction at a time (<InlineCode>push</InlineCode> or{" "}
+            <InlineCode>follow</InlineCode>), though <InlineCode>--mirror-changesets</InlineCode>{" "}
+            can push draft PR branches in follower mode.
+          </li>
         </ul>
       </DocSectionCard>
 
