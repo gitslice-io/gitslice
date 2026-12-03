@@ -7,13 +7,18 @@ import { shortChangesetId } from "../../lib/objectId";
 import type { ChangesetSocial } from "../../lib/socialMeta";
 import {
   changesetDiffQuery,
+  changesetDiffStatsQuery,
   changesetKey,
   changesetQuery,
   dependentChangesetsQuery
 } from "../../queries/changesets";
 import { checkRunsQuery, automationRunsQuery } from "../../queries/checks";
 import { isTerminalCheckStatus } from "../../lib/checkStatus";
-import { sortedPatchsets } from "../../lib/patchsets";
+import {
+  changedPathsForDiff,
+  FULL_DIFF_PATH_LIMIT,
+  sortedPatchsets
+} from "../../lib/patchsets";
 import { lookupOrNotFound } from "../layouts";
 
 export function changesetSocial(
@@ -92,11 +97,20 @@ export async function prefetchChangesetDetailSSR({
     );
   }
 
+  const selectedFromPatchset = patchsets.find((patchset) => patchset.id === fromPatchset);
+  const selectedToPatchset = patchsets.find((patchset) => patchset.id === toPatchset);
+  const usesLazyFileDiffs =
+    changedPathsForDiff(selectedFromPatchset, selectedToPatchset).length > FULL_DIFF_PATH_LIMIT;
+
   await Promise.all([
     Promise.allSettled(panels),
-    queryClient.ensureQueryData(
-      changesetDiffQuery(api, canonicalChangesetId, fromPatchset, toPatchset)
-    ),
+    usesLazyFileDiffs
+      ? queryClient.ensureQueryData(
+          changesetDiffStatsQuery(api, canonicalChangesetId, fromPatchset, toPatchset)
+        )
+      : queryClient.ensureQueryData(
+          changesetDiffQuery(api, canonicalChangesetId, fromPatchset, toPatchset)
+        ),
     authoringSlice?.account && authoringSlice?.slice
       ? queryClient.ensureQueryData(
           dependentChangesetsQuery(api, authoringSlice, changeset.id ?? "")

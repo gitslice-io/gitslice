@@ -16,8 +16,11 @@ interface FilePickerSheetProps {
   files: DiffFile[];
   onClose(): void;
   onSelectFile(id: string): void;
+  statsKnownCount?: number;
   totalAdditions: number;
   totalDeletions: number;
+  unloadedIds?: ReadonlySet<string>;
+  viewedIds?: ReadonlySet<string>;
 }
 
 export function MobileFileSwitcher({
@@ -90,10 +93,15 @@ export function FilePickerSheet({
   files,
   onClose,
   onSelectFile,
+  statsKnownCount,
   totalAdditions,
-  totalDeletions
+  totalDeletions,
+  unloadedIds,
+  viewedIds
 }: FilePickerSheetProps) {
   const [entered, setEntered] = useState(false);
+  const unknownCount = unloadedIds?.size ?? 0;
+  const knownCount = statsKnownCount ?? files.length - unknownCount;
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -160,18 +168,25 @@ export function FilePickerSheet({
         role="dialog"
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-3">
-          <div className="flex min-w-0 items-baseline gap-2">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <h2
               className="truncate text-sm font-semibold text-zinc-950 dark:text-zinc-50"
               id="diff-file-picker-title"
             >
               Files changed
             </h2>
-            <div className="flex shrink-0 gap-1.5 font-mono text-xs">
-              <span className="text-emerald-700 dark:text-emerald-300">+{totalAdditions}</span>
-              <span className="text-slate-300 dark:text-zinc-500">/</span>
-              <span className="text-rose-700 dark:text-rose-300">-{totalDeletions}</span>
-            </div>
+            {knownCount > 0 ? (
+              <div className="flex shrink-0 items-baseline gap-1.5 font-mono text-xs tabular-nums">
+                <span className="text-emerald-700 dark:text-emerald-300">+{totalAdditions}</span>
+                <span className="text-slate-300 dark:text-zinc-500">/</span>
+                <span className="text-rose-700 dark:text-rose-300">-{totalDeletions}</span>
+                {unknownCount > 0 ? (
+                  <span className="font-sans text-[11px] text-slate-400 dark:text-zinc-500">
+                    ({knownCount}/{files.length} loaded)
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           <button
             aria-label="Close file picker"
@@ -200,6 +215,8 @@ export function FilePickerSheet({
             files={files}
             onSelect={handleSelectFile}
             scrollClassName="max-h-none overflow-visible"
+            unloadedIds={unloadedIds}
+            viewedIds={viewedIds}
           />
         </div>
       </div>

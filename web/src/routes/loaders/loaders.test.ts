@@ -277,6 +277,45 @@ describe("prefetchChangesetDetailSSR", () => {
     // Non-terminal check runs are removed from SSR cache so browser polling handles moving timestamps.
     expect(queryClient.getQueryData(checkRunsQuery(mockApi, "cs_abc", "ps_1").queryKey)).toBeUndefined();
   });
+
+  it("prefetches stats_only diff for large changesets above FULL_DIFF_PATH_LIMIT", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const fileEdits = Array.from({ length: 25 }, (_, i) => ({
+      op: "upsert",
+      path: `/acct/sl/file_${i}.go`
+    }));
+    const mockCs: Changeset = {
+      id: "cs_large",
+      title: "Large",
+      patchsets: [{ id: "ps_1", fileEdits }],
+      currentPatchsetId: "ps_1",
+      authoringSlice: { account: "acct", slice: "sl" }
+    };
+    const mockApi = {
+      getChangeset: vi.fn().mockResolvedValue(mockCs),
+      diffChangeset: vi.fn().mockResolvedValue({ changedPaths: [], diff: "", fileStats: [] }),
+      listAutomationRuns: vi.fn().mockResolvedValue({ runs: [] }),
+      listCheckRuns: vi.fn().mockResolvedValue({ runs: [] }),
+      resolveSlice: vi.fn().mockResolvedValue({ ref: { account: "acct", slice: "sl" } }),
+      listChangesets: vi.fn().mockResolvedValue({ changesets: [] })
+    } as unknown as ApiClient;
+
+    await prefetchChangesetDetailSSR({
+      queryClient,
+      api: mockApi,
+      signedIn: false,
+      changesetId: "cs_large",
+      origin: "https://example.com",
+      lookup: async (fn) => fn()
+    });
+
+    expect(mockApi.diffChangeset).toHaveBeenCalledWith({
+      changesetId: "cs_large",
+      fromPatchset: undefined,
+      statsOnly: true,
+      toPatchset: "ps_1"
+    });
+  });
 });
 
 describe("prefetchReaderSSR", () => {

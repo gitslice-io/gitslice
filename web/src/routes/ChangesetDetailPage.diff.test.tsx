@@ -236,7 +236,10 @@ describe("changeset detail diff controls and lazy fetching", () => {
     let eleventhAttempts = 0;
     api.getChangeset = vi.fn().mockResolvedValue(detail);
     api.diffChangeset = vi.fn().mockImplementation(
-      async (request: { paths?: string[] }) => {
+      async (request: { paths?: string[]; statsOnly?: boolean }) => {
+        if (request.statsOnly) {
+          return { changedPaths: paths, diff: "", fileStats: [] };
+        }
         const path = request.paths?.[0];
         if (!path) {
           throw new Error("full diff should not be requested");
@@ -254,13 +257,19 @@ describe("changeset detail diff controls and lazy fetching", () => {
 
     renderChangesetRoute(<ChangesetDetailPage />);
 
-    await waitFor(() => expect(api.diffChangeset).toHaveBeenCalledTimes(10));
+    const fileDiffCalls = () =>
+      api.diffChangeset.mock.calls.filter(([request]) => !request.statsOnly);
+
+    await waitFor(() => expect(fileDiffCalls()).toHaveLength(10));
+    expect(fileDiffCalls().map(([request]) => request.paths)).toEqual(
+      paths.slice(0, 10).map((path) => [path])
+    );
     expect(
-      api.diffChangeset.mock.calls.map(([request]) => request.paths)
-    ).toEqual(paths.slice(0, 10).map((path) => [path]));
-    expect(
-      api.diffChangeset.mock.calls.some(([request]) => !request.paths?.length)
+      fileDiffCalls().some(([request]) => !request.paths?.length)
     ).toBe(false);
+    expect(
+      api.diffChangeset.mock.calls.some(([request]) => request.statsOnly === true)
+    ).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: `Need ${eleventhPath}` }));
 
@@ -269,7 +278,7 @@ describe("changeset detail diff controls and lazy fetching", () => {
         screen.getByRole("button", { name: `Retry ${eleventhPath}` })
       ).toBeInTheDocument()
     );
-    expect(api.diffChangeset).toHaveBeenCalledTimes(11);
+    expect(fileDiffCalls()).toHaveLength(11);
 
     fireEvent.click(
       screen.getByRole("button", { name: `Retry ${eleventhPath}` })
@@ -278,7 +287,7 @@ describe("changeset detail diff controls and lazy fetching", () => {
     await waitFor(() =>
       expect(screen.getByTestId("file-state-10")).toHaveTextContent("loaded")
     );
-    expect(api.diffChangeset).toHaveBeenCalledTimes(12);
+    expect(fileDiffCalls()).toHaveLength(12);
     expect(api.diffChangeset).toHaveBeenLastCalledWith({
       changesetId: "cs_large",
       fromPatchset: undefined,
@@ -302,7 +311,10 @@ describe("changeset detail diff controls and lazy fetching", () => {
     }));
     api.getChangeset = vi.fn().mockResolvedValue(detail);
     api.diffChangeset = vi.fn().mockImplementation(
-      async (request: { paths?: string[] }) => {
+      async (request: { paths?: string[]; statsOnly?: boolean }) => {
+        if (request.statsOnly) {
+          return { changedPaths: paths, diff: "", fileStats: [] };
+        }
         const path = request.paths?.[0];
         if (!path) {
           throw new Error("full diff should not be requested");
@@ -317,7 +329,11 @@ describe("changeset detail diff controls and lazy fetching", () => {
 
     renderChangesetRoute(<ChangesetDetailPage />);
 
-    await waitFor(() => expect(api.diffChangeset).toHaveBeenCalledTimes(10));
+    await waitFor(() =>
+      expect(
+        api.diffChangeset.mock.calls.filter(([request]) => !request.statsOnly)
+      ).toHaveLength(10)
+    );
     expect(
       api.diffChangeset.mock.calls.some(([request]) => request.paths?.[0] === paths[10])
     ).toBe(false);
@@ -343,7 +359,10 @@ describe("changeset detail diff controls and lazy fetching", () => {
     const eleventhPath = paths[10];
     api.getChangeset = vi.fn().mockResolvedValue(detail);
     api.diffChangeset = vi.fn().mockImplementation(
-      async (request: { paths?: string[] }) => {
+      async (request: { paths?: string[]; statsOnly?: boolean }) => {
+        if (request.statsOnly) {
+          return { changedPaths: paths, diff: "", fileStats: [] };
+        }
         const path = request.paths?.[0];
         if (!path) {
           throw new Error("full diff should not be requested");
@@ -358,7 +377,11 @@ describe("changeset detail diff controls and lazy fetching", () => {
 
     renderChangesetRoute(<ChangesetDetailPage />);
 
-    await waitFor(() => expect(api.diffChangeset).toHaveBeenCalledTimes(10));
+    await waitFor(() =>
+      expect(
+        api.diffChangeset.mock.calls.filter(([request]) => !request.statsOnly)
+      ).toHaveLength(10)
+    );
 
     fireEvent.click(screen.getByRole("button", { name: `Need ${eleventhPath}` }));
 
@@ -367,7 +390,9 @@ describe("changeset detail diff controls and lazy fetching", () => {
     );
 
     expect(screen.getByTestId("file-state-10")).toHaveTextContent("kind=added");
-    expect(api.diffChangeset).toHaveBeenCalledTimes(11);
+    expect(
+      api.diffChangeset.mock.calls.filter(([request]) => !request.statsOnly)
+    ).toHaveLength(11);
     expect(api.diffChangeset).toHaveBeenLastCalledWith({
       changesetId: "cs_large",
       fromPatchset: undefined,

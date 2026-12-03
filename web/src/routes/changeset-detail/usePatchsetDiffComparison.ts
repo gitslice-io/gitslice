@@ -4,15 +4,20 @@ import { useCallback, useMemo, useState } from "react";
 import type { Changeset, Patchset } from "../../api/types";
 import type { ApiClient } from "../../api/useApi";
 import type { DiffViewerFileState } from "../../components/diff/DiffViewer";
-import { changesetDiffQuery, changesetFileDiffKey } from "../../queries/changesets";
+import type { FileChangeKind } from "../../components/diff/parseDiff";
+import {
+  changesetDiffQuery,
+  changesetDiffStatsQuery,
+  changesetFileDiffKey
+} from "../../queries/changesets";
 import {
   changedPathsForDiff,
   diffFileForResponse,
   fileMetadataForPath
 } from "./diffFiles";
-import { sortedPatchsets } from "../../lib/patchsets";
+import { FULL_DIFF_PATH_LIMIT, sortedPatchsets } from "../../lib/patchsets";
 
-export const FULL_DIFF_PATH_LIMIT = 20;
+export { FULL_DIFF_PATH_LIMIT };
 export const EAGER_FILE_DIFF_COUNT = 10;
 
 export interface UsePatchsetDiffComparisonOptions {
@@ -115,6 +120,38 @@ export function usePatchsetDiffComparison({
     ...changesetDiffQuery(api, canonicalChangesetId, fromPatchset, selectedToPatchset)
   });
 
+  const diffStatsQuery = useQuery({
+    enabled: Boolean(changeset && canonicalChangesetId && usesLazyFileDiffs),
+    retry: false,
+    ...changesetDiffStatsQuery(api, canonicalChangesetId, fromPatchset, selectedToPatchset)
+  });
+
+  const statsByPath = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        additions: number;
+        binary: boolean;
+        changeKind?: FileChangeKind;
+        deletions: number;
+        oldPath?: string;
+      }
+    >();
+    for (const stat of diffStatsQuery.data?.fileStats ?? []) {
+      if (!stat.path) {
+        continue;
+      }
+      map.set(stat.path, {
+        additions: stat.additions ?? 0,
+        binary: Boolean(stat.binary),
+        changeKind: parseStatChangeKind(stat.changeKind),
+        deletions: stat.deletions ?? 0,
+        oldPath: stat.oldPath || undefined
+      });
+    }
+    return map;
+  }, [diffStatsQuery.data?.fileStats]);
+
   const fileDiffQueries = useQueries({
     queries: usesLazyFileDiffs
       ? changedPaths.map((path, index) => ({
@@ -159,10 +196,25 @@ export function usePatchsetDiffComparison({
     return changedPaths.map((path, index) => {
       const query = fileDiffQueries[index];
       const metadata = fileMetadataByPath.get(path) ?? {};
+      const stat = statsByPath.get(path);
+      const mergedMetadata = {
+        ...metadata,
+        ...(stat?.changeKind ? { changeKind: stat.changeKind } : {}),
+        ...(stat?.oldPath ? { oldPath: stat.oldPath } : {}),
+        ...(stat
+          ? {
+              stats: {
+                additions: stat.additions,
+                binary: stat.binary,
+                deletions: stat.deletions
+              }
+            }
+          : {})
+      };
 
       if (query?.data) {
         return {
-          ...metadata,
+          ...mergedMetadata,
           file: query.data.file,
           path,
           status: "loaded"
@@ -170,18 +222,18 @@ export function usePatchsetDiffComparison({
       }
       if (query?.isError) {
         return {
-          ...metadata,
+          ...mergedMetadata,
           error: query.error,
           path,
           status: "error"
         };
       }
       if (query?.isFetching) {
-        return { ...metadata, path, status: "loading" };
+        return { ...mergedMetadata, path, status: "loading" };
       }
-      return { ...metadata, path, status: "pending" };
+      return { ...mergedMetadata, path, status: "pending" };
     });
-  }, [changedPaths, fileMetadataByPath, fileDiffQueries, usesLazyFileDiffs]);
+  }, [changedPaths, fileMetadataByPath, fileDiffQueries, statsByPath, usesLazyFileDiffs]);
 
   const retryFileDiff = useCallback(
     (path: string) => {
@@ -209,4 +261,16 @@ export function usePatchsetDiffComparison({
     requestFileDiff,
     retryFileDiff
   };
+}
+
+function parseStatChangeKind(kind: string | undefined): FileChangeKind | undefined {
+  switch (kind) {
+    case "added":
+    case "deleted":
+    case "modified":
+    case "renamed":
+      return kind;
+    default:
+      return undefined;
+  }
 }

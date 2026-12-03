@@ -38,12 +38,19 @@ export type DiffFileLoadStatus =
   | "error"
   | "pending";
 
+export interface DiffFileStats {
+  additions: number;
+  binary?: boolean;
+  deletions: number;
+}
+
 export interface DiffViewerFileState {
   changeKind?: FileChangeKind;
   error?: unknown;
   file?: DiffFile;
   oldPath?: string;
   path: string;
+  stats?: DiffFileStats;
   status: DiffFileLoadStatus;
 }
 
@@ -110,16 +117,16 @@ export function DiffViewer({
   const changedPathCount =
     fileStates?.length ?? diffResponse?.changedPaths?.length ?? 0;
   const changedCount = changedPathCount > 0 ? changedPathCount : files.length;
-  const unloadedIds = useMemo(() => {
+  const unknownStatIds = useMemo(() => {
     const ids = new Set<string>();
     for (const state of fileStates ?? []) {
-      if (state.status !== "loaded") {
+      if (state.status !== "loaded" && state.stats === undefined) {
         ids.add(diffFileId(state.path));
       }
     }
     return ids;
   }, [fileStates]);
-  const loadedFileCount = files.length - unloadedIds.size;
+  const statsKnownCount = files.length - unknownStatIds.size;
   const totalAdditions = files.reduce((total, file) => total + file.additions, 0);
   const totalDeletions = files.reduce((total, file) => total + file.deletions, 0);
   const hasTextualDiff =
@@ -151,20 +158,20 @@ export function DiffViewer({
                 <span className="text-xs text-slate-500 dark:text-zinc-400">
                   {isLoading ? "Loading…" : `${changedCount} changed`}
                 </span>
-                {!isLoading && loadedFileCount > 0 ? (
+                {!isLoading && statsKnownCount > 0 ? (
                   <span
                     className="flex items-baseline gap-1.5 font-mono text-xs tabular-nums"
                     title={
-                      unloadedIds.size > 0
-                        ? `Line totals reflect ${loadedFileCount} of ${files.length} loaded files; remaining diffs load as you scroll.`
+                      unknownStatIds.size > 0
+                        ? `Line totals reflect ${statsKnownCount} of ${files.length} files; remaining stats are loading.`
                         : undefined
                     }
                   >
                     <span className="text-emerald-700 dark:text-emerald-300">+{totalAdditions}</span>
                     <span className="text-rose-700 dark:text-rose-300">-{totalDeletions}</span>
-                    {unloadedIds.size > 0 ? (
+                    {unknownStatIds.size > 0 ? (
                       <span className="font-sans text-[11px] text-slate-400 dark:text-zinc-500">
-                        ({loadedFileCount}/{files.length} loaded)
+                        ({statsKnownCount}/{files.length} loaded)
                       </span>
                     ) : null}
                   </span>
@@ -215,7 +222,7 @@ export function DiffViewer({
                 activeId={activeId}
                 files={files}
                 onSelect={selectFile}
-                unloadedIds={unloadedIds}
+                unloadedIds={unknownStatIds}
                 viewedIds={viewedIds}
               />
             </aside>
@@ -257,8 +264,11 @@ export function DiffViewer({
           files={files}
           onClose={closeFilePicker}
           onSelectFile={selectFile}
+          statsKnownCount={statsKnownCount}
           totalAdditions={totalAdditions}
           totalDeletions={totalDeletions}
+          unloadedIds={unknownStatIds}
+          viewedIds={viewedIds}
         />
       ) : null}
     </>
@@ -296,9 +306,9 @@ function ViewModeToggle({
 
 function navigationFileForState(state: DiffViewerFileState): DiffFile {
   return {
-    additions: state.file?.additions ?? 0,
+    additions: state.file?.additions ?? state.stats?.additions ?? 0,
     changeKind: state.file?.changeKind ?? state.changeKind ?? "pending",
-    deletions: state.file?.deletions ?? 0,
+    deletions: state.file?.deletions ?? state.stats?.deletions ?? 0,
     id: diffFileId(state.path),
     lines: state.file?.lines ?? [],
     oldPath: state.file?.oldPath ?? state.oldPath,

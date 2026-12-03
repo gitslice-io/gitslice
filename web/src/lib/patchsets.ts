@@ -3,6 +3,23 @@ import { shortHash, shortPatchsetId } from "./objectId";
 
 export { shortPatchsetId };
 
+export const FULL_DIFF_PATH_LIMIT = 20;
+
+export function changedPathsForDiff(from?: Patchset, to?: Patchset) {
+  const paths = new Set<string>();
+  [from, to].forEach((patchset) => {
+    patchset?.fileEdits?.forEach((edit) => {
+      if (edit.path) {
+        paths.add(edit.path);
+      }
+      if (edit.oldPath) {
+        paths.add(edit.oldPath);
+      }
+    });
+  });
+  return Array.from(paths).sort();
+}
+
 export type TimelineHandle = "from" | "to";
 
 export interface TimelineStep {

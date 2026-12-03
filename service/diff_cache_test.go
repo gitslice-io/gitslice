@@ -186,15 +186,206 @@ func TestDiffChangesetPathsAndCache(t *testing.T) {
 	}
 }
 
+func TestDiffChangesetStatsOnlyAndCache(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
+	mem.PutSlice(sliceRef, []string{"/acme/payment"}, "private")
+
+	// Seed a base commit with two files so we can test modify, delete, add, and binary.
+	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedCS, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "seed base",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modBaseBlob, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+		Data:  []byte("line 1\nline 2\nline 3\n"),
+		Slice: sliceRef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delBaseBlob, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+		Data:  []byte("gone 1\ngone 2\n"),
+		Slice: sliceRef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  seedCS.Id,
+		BaseCommitId: ref.CommitId,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "add", Path: "/acme/payment/mod.txt", BlobId: modBaseBlob.BlobId, ContentHash: modBaseBlob.ContentHash, Mode: 0o100644},
+			{Op: "add", Path: "/acme/payment/del.txt", BlobId: delBaseBlob.BlobId, ContentHash: delBaseBlob.ContentHash, Mode: 0o100644},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: seedCS.Id}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	baseRef, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   baseRef.CommitId,
+		Title:          "stats test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addBlob, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+		Data:  []byte("new 1\nnew 2\nnew 3\nnew 4\n"),
+		Slice: sliceRef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modBlob, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+		Data:  []byte("line 1\nline two\nline 3\nline 4\n"),
+		Slice: sliceRef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binBlob, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+		Data:  []byte{0x89, 'P', 'N', 'G', 0x00, 0x01, 0x02},
+		Slice: sliceRef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps1, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  cs.Id,
+		BaseCommitId: baseRef.CommitId,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/acme/payment/add.txt", BlobId: addBlob.BlobId, ContentHash: addBlob.ContentHash, Mode: 0o100644},
+			{Op: "upsert", Path: "/acme/payment/mod.txt", BlobId: modBlob.BlobId, ContentHash: modBlob.ContentHash, Mode: 0o100644},
+			{Op: "delete", Path: "/acme/payment/del.txt"},
+			{Op: "upsert", Path: "/acme/payment/img.png", BlobId: binBlob.BlobId, ContentHash: binBlob.ContentHash, Mode: 0o100644},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	countingStore := &countingDiffCacheStore{ObjectStore: mem.Objects}
+	handlers.Changeset.ObjectStore = countingStore
+
+	// Filtered stats_only skips the full stats cache.
+	filtered, err := handlers.Changeset.DiffChangeset(ctx, &corev1.DiffChangesetRequest{
+		ChangesetId: cs.Id,
+		Patchset:    ps1.Id,
+		Paths:       []string{"/acme/payment/mod.txt"},
+		StatsOnly:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filtered.Diff != "" {
+		t.Fatalf("filtered stats_only Diff = %q, want empty", filtered.Diff)
+	}
+	if len(filtered.ChangedPaths) != 4 {
+		t.Fatalf("filtered ChangedPaths len = %d, want 4", len(filtered.ChangedPaths))
+	}
+	if len(filtered.FileStats) != 1 || filtered.FileStats[0].Path != "/acme/payment/mod.txt" || filtered.FileStats[0].Additions != 2 || filtered.FileStats[0].Deletions != 1 || filtered.FileStats[0].ChangeKind != "modified" {
+		t.Fatalf("unexpected filtered FileStats: %+v", filtered.FileStats)
+	}
+	if countingStore.statsCacheGets.Load() != 0 || countingStore.statsCachePuts.Load() != 0 {
+		t.Fatalf("filtered stats_only touched cache: gets=%d puts=%d", countingStore.statsCacheGets.Load(), countingStore.statsCachePuts.Load())
+	}
+
+	// Unfiltered stats_only computes and caches all 4 file stats.
+	resp, err := handlers.Changeset.DiffChangeset(ctx, &corev1.DiffChangesetRequest{
+		ChangesetId: cs.Id,
+		Patchset:    ps1.Id,
+		StatsOnly:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Diff != "" {
+		t.Fatalf("stats_only Diff = %q, want empty", resp.Diff)
+	}
+	byPath := map[string]*corev1.DiffFileStat{}
+	for _, st := range resp.FileStats {
+		byPath[st.Path] = st
+	}
+	want := map[string]struct {
+		kind   string
+		add    int32
+		del    int32
+		binary bool
+	}{
+		"/acme/payment/add.txt": {kind: "added", add: 4, del: 0, binary: false},
+		"/acme/payment/mod.txt": {kind: "modified", add: 2, del: 1, binary: false},
+		"/acme/payment/del.txt": {kind: "deleted", add: 0, del: 2, binary: false},
+		"/acme/payment/img.png": {kind: "added", add: 0, del: 0, binary: true},
+	}
+	if len(byPath) != len(want) {
+		t.Fatalf("FileStats count = %d, want %d", len(byPath), len(want))
+	}
+	for p, w := range want {
+		got := byPath[p]
+		if got == nil {
+			t.Fatalf("missing stat for %s", p)
+		}
+		if got.ChangeKind != w.kind || got.Additions != w.add || got.Deletions != w.del || got.Binary != w.binary {
+			t.Fatalf("%s: got %+v, want kind=%s +%d -%d binary=%v", p, got, w.kind, w.add, w.del, w.binary)
+		}
+	}
+	if countingStore.statsCacheGets.Load() != 1 || countingStore.statsCachePuts.Load() != 1 {
+		t.Fatalf("first stats_only cache counts = gets:%d puts:%d, want 1/1", countingStore.statsCacheGets.Load(), countingStore.statsCachePuts.Load())
+	}
+
+	// Second call hits the cache without putting again.
+	cached, err := handlers.Changeset.DiffChangeset(ctx, &corev1.DiffChangesetRequest{
+		ChangesetId: cs.Id,
+		Patchset:    ps1.Id,
+		StatsOnly:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cached.FileStats) != 4 {
+		t.Fatalf("cached FileStats count = %d, want 4", len(cached.FileStats))
+	}
+	if countingStore.statsCacheGets.Load() != 2 || countingStore.statsCachePuts.Load() != 1 {
+		t.Fatalf("second stats_only cache counts = gets:%d puts:%d, want 2/1", countingStore.statsCacheGets.Load(), countingStore.statsCachePuts.Load())
+	}
+}
+
 type countingDiffCacheStore struct {
 	ObjectStore
-	cacheGets atomic.Int64
-	cachePuts atomic.Int64
+	cacheGets      atomic.Int64
+	cachePuts      atomic.Int64
+	statsCacheGets atomic.Int64
+	statsCachePuts atomic.Int64
 }
 
 func (s *countingDiffCacheStore) Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
 	if strings.HasPrefix(key, "cache/diff/") {
 		s.cacheGets.Add(1)
+	}
+	if strings.HasPrefix(key, "cache/diff-stats/") {
+		s.statsCacheGets.Add(1)
 	}
 	return s.ObjectStore.Get(ctx, key, offset, length)
 }
@@ -202,6 +393,9 @@ func (s *countingDiffCacheStore) Get(ctx context.Context, key string, offset, le
 func (s *countingDiffCacheStore) Put(ctx context.Context, key string, r io.Reader) error {
 	if strings.HasPrefix(key, "cache/diff/") {
 		s.cachePuts.Add(1)
+	}
+	if strings.HasPrefix(key, "cache/diff-stats/") {
+		s.statsCachePuts.Add(1)
 	}
 	return s.ObjectStore.Put(ctx, key, r)
 }

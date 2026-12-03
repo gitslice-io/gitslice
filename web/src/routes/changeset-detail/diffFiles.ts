@@ -5,24 +5,10 @@ import {
   type DiffFile,
   type FileChangeKind
 } from "../../components/diff/parseDiff";
+export { changedPathsForDiff } from "../../lib/patchsets";
 
 export function samePath(a: string, b: string) {
   return a.replace(/^\/+/, "") === b.replace(/^\/+/, "");
-}
-
-export function changedPathsForDiff(from?: Patchset, to?: Patchset) {
-  const paths = new Set<string>();
-  [from, to].forEach((patchset) => {
-    patchset?.fileEdits?.forEach((edit) => {
-      if (edit.path) {
-        paths.add(edit.path);
-      }
-      if (edit.oldPath) {
-        paths.add(edit.oldPath);
-      }
-    });
-  });
-  return Array.from(paths).sort();
 }
 
 export function fileMetadataForPath(

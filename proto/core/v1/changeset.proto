@@ -282,6 +282,20 @@ message DiffChangesetRequest {
   // the response always lists ALL changed paths for the selected patchset
   // pair, so clients can enumerate files without fetching their diffs.
   repeated string paths = 5;
+  // stats_only returns per-file diff stats in file_stats without rendering
+  // unified diff text (diff is left empty). Clients use this to populate totals
+  // and the file tree for large changesets while lazily fetching per-file diffs.
+  bool stats_only = 6;
+}
+
+message DiffFileStat {
+  string path = 1;
+  // "added", "modified", "deleted", or "renamed".
+  string change_kind = 2;
+  int32 additions = 3;
+  int32 deletions = 4;
+  bool binary = 5;
+  string old_path = 6;
 }
 
 message DiffChangesetResponse {
@@ -293,6 +307,7 @@ message DiffChangesetResponse {
   string changeset_handle = 6;
   string from_patchset_handle = 7;
   string to_patchset_handle = 8;
+  repeated DiffFileStat file_stats = 9;
 }
 
 message BundledCheckRun {

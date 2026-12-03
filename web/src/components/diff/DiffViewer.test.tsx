@@ -290,4 +290,100 @@ describe("DiffViewer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onFileRetry).toHaveBeenCalledWith(path);
   });
+
+  it("shows ellipsis instead of +0 -0 in the mobile file picker for pending files without stats", () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn().mockReturnValue({
+        addEventListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn()
+      }),
+      writable: true
+    });
+    const loadedFile = parseDiff(
+      [
+        "diff --git a/src/a.ts b/src/a.ts",
+        "--- a/src/a.ts",
+        "+++ b/src/a.ts",
+        "@@ -1 +1,2 @@",
+        "-old",
+        "+new 1",
+        "+new 2",
+        ""
+      ].join("\n"),
+      ["src/a.ts"]
+    )[0];
+
+    render(
+      <DiffViewer
+        error={null}
+        fileStates={[
+          { file: loadedFile, path: "src/a.ts", status: "loaded" },
+          { path: "src/b.ts", status: "pending" }
+        ]}
+        isError={false}
+        isLoading={false}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Open file picker/ }));
+    const dialog = screen.getByRole("dialog", { name: "Files changed" });
+    expect(within(dialog).getByText("(1/2 loaded)")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Diff not loaded yet")).toBeInTheDocument();
+    expect(within(dialog).queryByText("+0")).not.toBeInTheDocument();
+  });
+
+  it("displays server-provided line stats and full totals for pending files in desktop and mobile views", () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn().mockReturnValue({
+        addEventListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn()
+      }),
+      writable: true
+    });
+    const loadedFile = parseDiff(
+      [
+        "diff --git a/src/a.ts b/src/a.ts",
+        "--- a/src/a.ts",
+        "+++ b/src/a.ts",
+        "@@ -1 +1,2 @@",
+        "-old",
+        "+new 1",
+        "+new 2",
+        ""
+      ].join("\n"),
+      ["src/a.ts"]
+    )[0];
+
+    render(
+      <DiffViewer
+        error={null}
+        fileStates={[
+          { file: loadedFile, path: "src/a.ts", status: "loaded" },
+          {
+            changeKind: "added",
+            path: "src/b.ts",
+            stats: { additions: 42, deletions: 0 },
+            status: "pending"
+          }
+        ]}
+        isError={false}
+        isLoading={false}
+      />
+    );
+
+    // Total reflects both the loaded file (+2 -1) and the pending file with stats (+42 -0).
+    expect(screen.getByText("+44")).toBeInTheDocument();
+    expect(screen.queryByText(/loaded\)/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Diff not loaded yet")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Open file picker/ }));
+    const dialog = screen.getByRole("dialog", { name: "Files changed" });
+    expect(within(dialog).getByText("+44")).toBeInTheDocument();
+    expect(within(dialog).getByText("+42")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/loaded\)/)).not.toBeInTheDocument();
+  });
 });

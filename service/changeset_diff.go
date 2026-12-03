@@ -35,7 +35,7 @@ func (s *ChangesetService) DiffChangeset(ctx context.Context, req *corev1.DiffCh
 	if toSelector == "" {
 		toSelector = req.ToPatchset
 	}
-	return s.diffLoadedChangeset(ctx, cs, req.FromPatchset, toSelector, req.Paths, "", maxDiffOutputBytes)
+	return s.diffLoadedChangeset(ctx, cs, req.FromPatchset, toSelector, req.Paths, "", maxDiffOutputBytes, req.StatsOnly)
 }
 
 func (s *ChangesetService) diffLoadedChangeset(
@@ -45,6 +45,7 @@ func (s *ChangesetService) diffLoadedChangeset(
 	requestedPaths []string,
 	accountRoot string,
 	maxOutputBytes int,
+	statsOnly bool,
 ) (*corev1.DiffChangesetResponse, error) {
 	if maxOutputBytes <= 0 {
 		maxOutputBytes = maxDiffOutputBytes
@@ -83,15 +84,6 @@ func (s *ChangesetService) diffLoadedChangeset(
 	}
 
 	diffPaths := paths
-	fullDiff := len(requestedPaths) == 0 && accountRoot == "" && maxOutputBytes == maxDiffOutputBytes
-	cacheKey := ""
-	if fullDiff {
-		cacheKey = diffCacheKey(cs.Id, fromID, toPatchset.Id)
-		if diff, ok := s.readDiffCache(ctx, cacheKey); ok {
-			response.Diff = diff
-			return response, nil
-		}
-	}
 	if len(requestedPaths) > 0 {
 		requested := make(map[string]struct{}, len(requestedPaths))
 		for _, p := range requestedPaths {
@@ -102,6 +94,50 @@ func (s *ChangesetService) diffLoadedChangeset(
 			if _, ok := requested[p]; ok {
 				diffPaths = append(diffPaths, p)
 			}
+		}
+	}
+
+	if statsOnly {
+		fullStats := len(requestedPaths) == 0 && accountRoot == ""
+		statsKey := ""
+		if fullStats {
+			statsKey = diffStatsCacheKey(cs.Id, fromID, toPatchset.Id)
+			if stats, ok := s.readDiffStatsCache(ctx, statsKey); ok {
+				response.FileStats = stats
+				return response, nil
+			}
+		}
+		stats := make([]*corev1.DiffFileStat, len(diffPaths))
+		group, groupCtx := errgroup.WithContext(ctx)
+		group.SetLimit(diffFileConcurrency)
+		for i, p := range diffPaths {
+			i, p := i, p
+			group.Go(func() error {
+				stat, err := s.diffSinglePathStat(groupCtx, fromPatchset, toPatchset, p)
+				if err != nil {
+					return err
+				}
+				stats[i] = stat
+				return nil
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return nil, err
+		}
+		response.FileStats = stats
+		if fullStats {
+			s.writeDiffStatsCache(ctx, statsKey, stats)
+		}
+		return response, nil
+	}
+
+	fullDiff := len(requestedPaths) == 0 && accountRoot == "" && maxOutputBytes == maxDiffOutputBytes
+	cacheKey := ""
+	if fullDiff {
+		cacheKey = diffCacheKey(cs.Id, fromID, toPatchset.Id)
+		if diff, ok := s.readDiffCache(ctx, cacheKey); ok {
+			response.Diff = diff
+			return response, nil
 		}
 	}
 
@@ -226,6 +262,47 @@ func (s *ChangesetService) diffSinglePath(ctx context.Context, from, to *corev1.
 	}
 	fmt.Fprintf(&b, "Diff too large to render: a/%s and b/%s differ (exceeds %d MiB per-file diff limit)\n", label, label, maxDiffFileBytes>>20)
 	return b.String(), nil
+}
+
+func (s *ChangesetService) diffSinglePathStat(ctx context.Context, from, to *corev1.Patchset, p string) (*corev1.DiffFileStat, error) {
+	oldSide, newSide, err := s.diffPathSides(ctx, from, to, p)
+	if err != nil {
+		return nil, err
+	}
+	stat := &corev1.DiffFileStat{
+		Path:       p,
+		ChangeKind: diffChangeKind(oldSide.file.Exists, newSide.file.Exists),
+	}
+	if oldSide.file.Exists && newSide.file.Exists && oldSide.contentHash != "" && oldSide.contentHash == newSide.contentHash {
+		return stat, nil
+	}
+	if oldSide.oversized || newSide.oversized {
+		stat.Binary = (oldSide.file.Exists && oldSide.binary) || (newSide.file.Exists && newSide.binary)
+		return stat, nil
+	}
+	var oldData, newData []byte
+	if oldSide.file.Exists {
+		oldData = oldSide.file.Data
+	}
+	if newSide.file.Exists {
+		newData = newSide.file.Data
+	}
+	added, removed, binary := diffutil.LineStats(oldData, newData)
+	stat.Additions = int32(added)
+	stat.Deletions = int32(removed)
+	stat.Binary = binary
+	return stat, nil
+}
+
+func diffChangeKind(oldExists, newExists bool) string {
+	switch {
+	case !oldExists && newExists:
+		return "added"
+	case oldExists && !newExists:
+		return "deleted"
+	default:
+		return "modified"
+	}
 }
 
 func (s *ChangesetService) diffPathSides(ctx context.Context, from, to *corev1.Patchset, p string) (diffSide, diffSide, error) {

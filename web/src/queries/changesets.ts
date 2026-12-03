@@ -54,6 +54,28 @@ export function changesetDiffQuery(
   });
 }
 
+// Per-file line stats and change kinds for a patchset comparison without
+// fetching unified diff bodies. Used for large changesets that load file diffs
+// lazily.
+export function changesetDiffStatsQuery(
+  api: Pick<ApiClient, "diffChangeset">,
+  changesetId: string,
+  fromPatchset: string,
+  toPatchset: string
+) {
+  return queryOptions({
+    queryKey: ["changesetDiffStats", changesetId, fromPatchset, toPatchset] as const,
+    queryFn: () =>
+      api.diffChangeset({
+        changesetId,
+        fromPatchset: fromPatchset || undefined,
+        statsOnly: true,
+        toPatchset: toPatchset || undefined
+      }),
+    staleTime: Infinity
+  });
+}
+
 // The changesets stacked directly on one: the slice's recent changesets whose
 // parent it is. Only their ids and titles are kept. The list it is read from
 // is 200 changesets with their paths and descriptions (about 400 KB); cached

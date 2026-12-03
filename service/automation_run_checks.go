@@ -376,7 +376,7 @@ func (s *AutomationRunService) DiffChangeset(ctx context.Context, req *corev1.Au
 		}
 	}
 	accountRoot := "/" + strings.Trim(call.run.Account, "/")
-	return diffSvc.diffLoadedChangeset(ctx, cs, req.GetFromPatchset(), toSelector, requestedPaths, accountRoot, maxTriggerDiffBytes)
+	return diffSvc.diffLoadedChangeset(ctx, cs, req.GetFromPatchset(), toSelector, requestedPaths, accountRoot, maxTriggerDiffBytes, false)
 }
 
 func truncate(s string, n int) string {

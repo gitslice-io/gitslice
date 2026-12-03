@@ -125,7 +125,7 @@ export function DiffFilePanel({
         </div>
         <div className="flex shrink-0 items-center justify-between gap-2 pl-6 sm:justify-end sm:pl-0">
           <div className="flex items-center gap-2">
-            {status === "loaded" && (file.additions > 0 || file.deletions > 0) ? (
+            {(status === "loaded" || fileState?.stats !== undefined) && (file.additions > 0 || file.deletions > 0) ? (
               <div className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
                 {file.additions > 0 ? (
                   <span className="font-medium text-emerald-700 dark:text-emerald-300">
