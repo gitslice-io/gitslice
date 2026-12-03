@@ -5,7 +5,6 @@ import {
   DocSectionCard,
   DocTable,
   InlineCode,
-  NextDocCard,
   PageHeader
 } from "./DocParts";
 
@@ -16,7 +15,7 @@ const accessRows: Array<[string, string]> = [
   ],
   [
     "Slice writers and slice admins",
-    "List secret names that apply in the slice (gs slice secret ls). Their changesets' checks receive secret values, and they can allow contributor patchsets via gs check allow, but they cannot read raw values out."
+    "List secret names that apply in the slice (gs slice secret ls). Their changesets' checks receive secret values (except edits under .gitslice/, which require an account admin), and they can allow contributor patchsets via gs check allow, but they cannot read raw values out."
   ],
   [
     "Slice contributors",
@@ -29,12 +28,12 @@ export function SecretsDoc() {
   return (
     <div>
       <PageHeader
-        eyebrow="Gitslice docs"
+        description="Store tokens, API keys, and passwords encrypted in Gitslice and scope them to folders for CI checks, automations, Git mirrors, and local env files without ever committing credentials."
+        section="secrets"
         title="Secrets"
-        description="Store tokens, API keys, and passwords encrypted in Gitslice and scope them to folders — for CI checks, automations, Git mirrors, and local env files — without ever committing credentials."
       />
 
-      <DocSectionCard title="How secrets work">
+      <DocSectionCard id="how-secrets-work" title="How secrets work">
         <ul className="space-y-2.5">
           <BulletPoint label="Folder-scoped under an account:">
             A secret belongs to a personal or organization account and applies to the folders you
@@ -67,7 +66,7 @@ export function SecretsDoc() {
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="Add and manage secrets">
+      <DocSectionCard id="manage-secrets" title="Add and manage secrets">
         <p>
           In the web app, open{" "}
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Policy → Secrets</span> on
@@ -75,9 +74,10 @@ export function SecretsDoc() {
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Secrets</span> on your
           account page to manage every folder secret in one place. From the CLI, pipe the value via
           stdin (omitting <InlineCode>--path</InlineCode> inside a workspace defaults to the current
-          folder):
+          folder; <InlineCode>update</InlineCode> and <InlineCode>rm</InlineCode> accept either a
+          secret ID or name):
         </p>
-        <CommandBlock label="secret management commands">{`# inside a workspace folder, defaults to the current folder
+        <CommandBlock label="secret management commands" lang="bash">{`# inside a workspace folder, defaults to the current folder
 printf %s "$TOKEN" | gs secret create WEB_TOKEN
 
 # scope to specific folders in your active account (pass --account for another)
@@ -86,10 +86,10 @@ printf %s "$TOKEN" | gs secret create DEPLOY_TOKEN --path /acme/api --path /acme
 # scope to the whole account monorepo
 printf %s "$NPM_TOKEN" | gs secret create NPM_TOKEN --path /acme
 
-gs secret ls                                       # names, folders, last updater
-gs secret update <secret-id> --add-path /acme/web  # or --remove-path, --path
-printf %s "$NEW" | gs secret update <secret-id> --value
-gs secret rm <secret-id>`}</CommandBlock>
+gs secret ls                                            # names, folders, last updater
+gs secret update <secret-id|NAME> --add-path /acme/web  # or --remove-path, --path
+printf %s "$NEW" | gs secret update <secret-id|NAME> --value
+gs secret rm <secret-id|NAME>`}</CommandBlock>
         <p>
           Secret names follow environment variable rules: uppercase letters, digits, and{" "}
           <InlineCode>_</InlineCode>, not starting with a digit. Values can be up to 48 KiB (large
@@ -98,12 +98,12 @@ gs secret rm <secret-id>`}</CommandBlock>
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="One slice at a time">
+      <DocSectionCard id="slice-secrets" title="One slice at a time">
         <p>
           <InlineCode>gs slice secret</InlineCode> operates strictly on a slice&apos;s included
           folders so you never accidentally alter a secret shared with other folders:
         </p>
-        <CommandBlock label="slice-scoped secret commands">{`gs slice secret ls acme/api                      # names that apply in the slice
+        <CommandBlock label="slice-scoped secret commands" lang="bash">{`gs slice secret ls acme/api                      # names that apply in the slice
 printf %s "$TOKEN" | gs slice secret set acme/api CI_TOKEN
 gs slice secret rm acme/api CI_TOKEN             # detach the slice's folders from the secret`}</CommandBlock>
         <p>
@@ -114,7 +114,7 @@ gs slice secret rm acme/api CI_TOKEN             # detach the slice's folders fr
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="Who can see what">
+      <DocSectionCard id="access-model" title="Who can see what">
         <DocTable
           ariaLabel="Secret access by role"
           head={["Who", "What they can do"]}
@@ -131,15 +131,17 @@ gs slice secret rm acme/api CI_TOKEN             # detach the slice's folders fr
           Attach secrets only to folders whose writers you trust, and assign external collaborators
           or autonomous agents the <InlineCode>contributor</InlineCode> role so their patchsets run
           secretless until explicitly allowed with <InlineCode>gs check allow</InlineCode>.
+          Changesets that edit <InlineCode>.gitslice/</InlineCode> files also run without secrets
+          until an account owner or admin approves them.
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="Fill a local env file">
+      <DocSectionCard id="local-env" title="Fill a local env file">
         <p>
           When local tasks such as manual deploys need the same secrets, commit a template file with
           public config written out and secret values marked as placeholders:
         </p>
-        <CommandBlock label="env.prod.template example">{`# env.prod.template
+        <CommandBlock label="env.prod.template example" lang="dotenv" title="env.prod.template">{`# env.prod.template
 PUBLIC_API_BASE_URL=https://api.example.com
 CLOUDFLARE_API_TOKEN=gitslice-secret:CLOUDFLARE_API_TOKEN
 R2_SECRET_ACCESS_KEY=gitslice-secret:R2_SECRET_ACCESS_KEY`}</CommandBlock>
@@ -148,7 +150,7 @@ R2_SECRET_ACCESS_KEY=gitslice-secret:R2_SECRET_ACCESS_KEY`}</CommandBlock>
           resolved from the template&apos;s folder automatically; outside a workspace, pass{" "}
           <InlineCode>--path</InlineCode>:
         </p>
-        <CommandBlock label="fill local env file commands">{`gs secret env acme/api/env.prod.template -o .env.prod    # inside a workspace
+        <CommandBlock label="fill local env file commands" lang="bash">{`gs secret env acme/api/env.prod.template -o .env.prod    # inside a workspace
 gs secret env env.prod.template --path /acme/api -o .env.prod`}</CommandBlock>
         <ul className="space-y-2">
           <li>
@@ -172,24 +174,11 @@ gs secret env env.prod.template --path /acme/api -o .env.prod`}</CommandBlock>
           </li>
         </ul>
         <p>
-          Gitslice deploys its own web app using this pattern — see{" "}
+          Gitslice deploys its own web app using this pattern; see{" "}
           <InlineCode>env.prod.template</InlineCode> in the{" "}
           <InlineCode>gitslice/gitslice</InlineCode> slice.
         </p>
       </DocSectionCard>
-
-      <section className="mt-8 grid gap-4 md:grid-cols-2">
-        <NextDocCard
-          description="Define the checks that consume these secrets and run a CI daemon."
-          section="checks"
-          title="CI Checks"
-        />
-        <NextDocCard
-          description="Use folder secrets to sign webhooks, call external APIs, or run secure bash runbooks."
-          section="automations"
-          title="Automations"
-        />
-      </section>
     </div>
   );
 }

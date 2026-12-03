@@ -1,129 +1,252 @@
-import { useEffect, useId, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 
 import { ensureCopyCommandListener } from "../../lib/copyCommand";
-import { docSections, docPath, type DocSection } from "./docData";
+import {
+  docPath,
+  getAdjacentDocSections,
+  getDocSectionMeta,
+  type DocSection,
+  type DocSectionMeta
+} from "./docData";
+
+export type DocCodeLanguage = "bash" | "yaml" | "json" | "javascript" | "dotenv" | "text";
+
+const LANGUAGE_LABELS: Record<DocCodeLanguage, string> = {
+  bash: "sh",
+  yaml: "yaml",
+  json: "json",
+  javascript: "js",
+  dotenv: "env",
+  text: "text"
+};
+
+// Cache highlighted inner <code> HTML across doc route switches so returning to
+// a page renders syntax colors synchronously without re-tokenizing.
+const highlightCache = new Map<string, string>();
+
+export function extractShikiCodeInnerHtml(shikiHtml: string): string | null {
+  const startMatch = /<code[^>]*>/.exec(shikiHtml);
+  const endIndex = shikiHtml.lastIndexOf("</code>");
+  if (!startMatch || endIndex === -1) {
+    return null;
+  }
+  return shikiHtml.slice(startMatch.index + startMatch[0].length, endIndex);
+}
 
 export function CommandBlock({
   children,
-  label = "command"
+  label = "command",
+  lang = "bash",
+  title
 }: {
   children: string;
   label?: string;
+  lang?: DocCodeLanguage;
+  title?: string;
 }) {
   const codeId = useId();
+  const cacheKey = `${lang}\0${children}`;
+  const [highlighted, setHighlighted] = useState<string | null>(() =>
+    lang === "text" ? null : (highlightCache.get(cacheKey) ?? null)
+  );
 
   useEffect(() => {
     ensureCopyCommandListener();
   }, []);
+
+  useEffect(() => {
+    if (lang === "text") {
+      setHighlighted(null);
+      return;
+    }
+    const cached = highlightCache.get(cacheKey);
+    if (cached !== undefined) {
+      setHighlighted(cached);
+      return;
+    }
+
+    let active = true;
+    void import("../../components/source/highlight")
+      .then(({ highlightToHtml }) => highlightToHtml(children, lang))
+      .then((html) => {
+        const inner = extractShikiCodeInnerHtml(html);
+        if (inner !== null) {
+          highlightCache.set(cacheKey, inner);
+          if (active) {
+            setHighlighted(inner);
+          }
+        }
+      })
+      .catch(() => {
+        // Keep plain text fallback if highlighting fails to load.
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [cacheKey, children, lang]);
 
   const commandAttrs = {
     command: "--copy",
     commandfor: codeId
   } as Record<string, string>;
 
+  const headerLabel = title ?? (lang !== "text" ? LANGUAGE_LABELS[lang] : undefined);
+
   return (
-    <div className="doc-copyable mt-3">
-      <span className="doc-copy-wrap inline-flex items-center">
-        <button
-          aria-label={`Copy ${label}`}
-          className="doc-copy-button group inline-flex min-h-6 min-w-6 items-center justify-center rounded border border-slate-200 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 px-1.5 py-1 text-slate-600 dark:text-zinc-300 shadow-sm hover:border-slate-300 dark:hover:border-zinc-600 hover:text-zinc-950 dark:hover:text-zinc-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
-          type="button"
-          {...commandAttrs}
-        >
-          <svg
-            aria-hidden="true"
-            className="h-3.5 w-3.5 group-data-[copied]:hidden"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="1.75"
-            viewBox="0 0 24 24"
+    <figure className="doc-code mt-4 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/70 px-3.5 py-1.5 dark:border-zinc-800/90 dark:bg-zinc-900/60">
+        <span className="min-w-0 truncate font-mono text-xs text-slate-500 dark:text-zinc-400">
+          {headerLabel ?? "plain"}
+        </span>
+        <span className="doc-copy-wrap relative inline-flex shrink-0 items-center">
+          <button
+            aria-label={`Copy ${label}`}
+            className="doc-copy-button group inline-flex min-h-6 min-w-6 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-slate-600 transition-[color,background-color] duration-150 hover:bg-slate-200/70 hover:text-zinc-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
+            type="button"
+            {...commandAttrs}
           >
-            <rect height="14" rx="2" width="14" x="8" y="8" />
-            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-          </svg>
-          <svg
-            aria-hidden="true"
-            className="hidden h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 group-data-[copied]:block"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="2"
-            viewBox="0 0 24 24"
-          >
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-        </button>
-        <span
-          className="doc-copy-tip absolute right-0 top-full z-10 mt-1 whitespace-nowrap rounded bg-zinc-950 dark:bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-white dark:text-zinc-950 shadow"
-          role="status"
-        />
-      </span>
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5 group-data-[copied]:hidden"
+              fill="none"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="1.75"
+              viewBox="0 0 24 24"
+            >
+              <rect height="14" rx="2" width="14" x="8" y="8" />
+              <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+            </svg>
+            <svg
+              aria-hidden="true"
+              className="hidden h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 group-data-[copied]:block"
+              fill="none"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="2"
+              viewBox="0 0 24 24"
+            >
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+            <span aria-hidden="true" className="hidden sm:inline group-data-[copied]:hidden">
+              Copy
+            </span>
+            <span aria-hidden="true" className="hidden text-emerald-700 dark:text-emerald-400 sm:group-data-[copied]:inline">
+              Copied
+            </span>
+          </button>
+          <span
+            className="doc-copy-tip absolute right-0 top-full z-10 mt-1.5 whitespace-nowrap rounded bg-zinc-950 px-2 py-0.5 text-xs font-medium text-white shadow dark:bg-zinc-100 dark:text-zinc-950"
+            role="status"
+          />
+        </span>
+      </div>
       <pre
-        className="min-w-0 flex-1 overflow-x-auto rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 px-3 py-2.5 pr-11 font-mono text-xs leading-5 text-slate-700 dark:text-zinc-300"
+        className="doc-code-pre shiki m-0 overflow-x-auto px-4 py-3 font-mono text-[0.8125rem] leading-6 text-slate-800 dark:text-zinc-200"
+        data-language={lang}
         tabIndex={0}
       >
-        <code className="whitespace-pre" id={codeId}>
-          {children}
-        </code>
+        {highlighted !== null ? (
+          <code
+            className="block whitespace-pre"
+            dangerouslySetInnerHTML={{ __html: highlighted }}
+            id={codeId}
+          />
+        ) : (
+          <code className="block whitespace-pre" id={codeId}>
+            {children}
+          </code>
+        )}
       </pre>
-    </div>
+    </figure>
   );
 }
 
-export function SectionLink({
+export function SidebarSectionLink({
   active,
   section
 }: {
   active: boolean;
-  section: (typeof docSections)[number];
+  section: DocSectionMeta;
 }) {
   return (
     <Link
       aria-current={active ? "page" : undefined}
       data-doc-active={active ? "true" : undefined}
       className={[
-        "block shrink-0 whitespace-nowrap rounded-md border px-3 py-1.5 text-left transition active:scale-[0.98] lg:whitespace-normal lg:px-4 lg:py-3",
+        "-ml-px block border-l-2 py-1.5 pl-3 pr-2.5 text-[0.875rem] leading-5 transition-[color,background-color,border-color] duration-150",
         active
-          ? "border-zinc-950 dark:border-zinc-100 bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950"
-          : "border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-950 hover:text-zinc-950 dark:hover:text-zinc-50"
+          ? "rounded-r-md border-sky-600 bg-sky-50/90 font-semibold text-sky-950 dark:border-sky-400 dark:bg-sky-950/40 dark:text-sky-100"
+          : "border-transparent text-slate-600 hover:border-slate-300 hover:text-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-600 dark:hover:text-zinc-50"
       ].join(" ")}
       to={docPath(section.id)}
     >
-      <span className="block text-sm font-semibold">{section.title}</span>
-      <span
-        className={[
-          "mt-1 hidden text-xs leading-5 lg:block",
-          active ? "text-slate-300 dark:text-zinc-500" : "text-slate-500 dark:text-zinc-400"
-        ].join(" ")}
-      >
-        {section.description}
-      </span>
+      {section.title}
+    </Link>
+  );
+}
+
+export function MobileSectionPill({
+  active,
+  section
+}: {
+  active: boolean;
+  section: DocSectionMeta;
+}) {
+  return (
+    <Link
+      aria-current={active ? "page" : undefined}
+      data-doc-active={active ? "true" : undefined}
+      className={[
+        "block shrink-0 whitespace-nowrap rounded-md border px-3 py-1.5 text-[0.8125rem] font-medium transition-[color,background-color,border-color] duration-150",
+        active
+          ? "border-zinc-950 bg-zinc-950 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
+      ].join(" ")}
+      to={docPath(section.id)}
+    >
+      {section.title}
     </Link>
   );
 }
 
 export function PageHeader({
+  description,
   eyebrow,
-  title,
-  description
+  section,
+  title
 }: {
   description: string;
-  eyebrow: string;
+  eyebrow?: string;
+  section?: DocSection;
   title: string;
 }) {
+  const groupTitle = section ? getDocSectionMeta(section).groupTitle : eyebrow;
+
   return (
-    <header className="border-b border-slate-200 dark:border-zinc-800 pb-5">
-      <p className="text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
-        {eyebrow}
-      </p>
-      <h1 className="mt-2 text-xl font-semibold tracking-normal text-zinc-950 dark:text-zinc-50 sm:text-2xl">
+    <header className="border-b border-slate-200 pb-6 dark:border-zinc-800">
+      {groupTitle ? (
+        <nav
+          aria-label="Breadcrumb"
+          className="flex items-center gap-2 text-[0.8125rem] font-medium text-slate-500 dark:text-zinc-400"
+        >
+          <Link className="transition-colors duration-150 hover:text-zinc-950 dark:hover:text-zinc-50" to="/doc">
+            Docs
+          </Link>
+          <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">
+            /
+          </span>
+          <span className="text-slate-700 dark:text-zinc-300">{groupTitle}</span>
+        </nav>
+      ) : null}
+      <h1 className="mt-2.5 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 sm:text-3xl">
         {title}
       </h1>
-      <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600 dark:text-zinc-400">
+      <p className="mt-2.5 max-w-[65ch] text-[0.9375rem] leading-7 text-slate-600 dark:text-zinc-400">
         {description}
       </p>
     </header>
@@ -131,11 +254,14 @@ export function PageHeader({
 }
 
 export const inlineCode =
-  "rounded bg-slate-50 dark:bg-zinc-950 px-1.5 py-0.5 font-mono text-xs text-slate-700 dark:text-zinc-300";
+  "rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.8125rem] text-zinc-900 dark:bg-zinc-800/90 dark:text-zinc-200";
 
 export function InlineCode({ children }: { children: string }) {
   return <code className={inlineCode}>{children}</code>;
 }
+
+export const docTextLinkClass =
+  "font-medium text-zinc-950 underline decoration-slate-300 underline-offset-4 transition-[color,text-decoration-color] duration-150 hover:decoration-zinc-950 dark:text-zinc-50 dark:decoration-zinc-600 dark:hover:decoration-zinc-50";
 
 export function DocSectionCard({
   children,
@@ -148,11 +274,25 @@ export function DocSectionCard({
 }) {
   return (
     <section
-      className="mt-8 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5"
+      className="doc-section mt-9 scroll-mt-20 border-t border-slate-200/80 pt-8 outline-none first-of-type:mt-8 first-of-type:border-t-0 first-of-type:pt-0 dark:border-zinc-800/80"
       id={id}
+      tabIndex={id ? -1 : undefined}
     >
-      <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">{title}</h2>
-      <div className="mt-3 space-y-3 text-sm leading-6 text-slate-600 dark:text-zinc-400">
+      <div className="group flex items-baseline gap-2">
+        <h2 className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+          {title}
+        </h2>
+        {id ? (
+          <a
+            aria-label={`Link to ${title}`}
+            className="text-sm font-normal text-slate-400 opacity-0 transition-opacity duration-150 hover:text-sky-600 focus-visible:opacity-100 group-hover:opacity-100 dark:text-zinc-500 dark:hover:text-sky-400"
+            href={`#${id}`}
+          >
+            #
+          </a>
+        ) : null}
+      </div>
+      <div className="mt-3.5 space-y-3.5 text-[0.9375rem] leading-7 text-slate-700 dark:text-zinc-300">
         {children}
       </div>
     </section>
@@ -167,7 +307,7 @@ export function BulletPoint({
   label: ReactNode;
 }) {
   return (
-    <li>
+    <li className="leading-7">
       <span className="font-semibold text-zinc-950 dark:text-zinc-50">{label}</span> {children}
     </li>
   );
@@ -181,10 +321,7 @@ export function DocLink({
   section: DocSection;
 }) {
   return (
-    <Link
-      className="font-medium text-zinc-950 underline decoration-slate-300 underline-offset-4 hover:decoration-zinc-950 dark:text-zinc-50 dark:decoration-zinc-600 dark:hover:decoration-zinc-50"
-      to={docPath(section)}
-    >
+    <Link className={docTextLinkClass} to={docPath(section)}>
       {children}
     </Link>
   );
@@ -204,34 +341,34 @@ export function DocTable({
   return (
     <div
       aria-label={ariaLabel}
-      className="mt-4 overflow-x-auto"
+      className="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
       role="region"
       tabIndex={0}
     >
-      <table className="min-w-full divide-y divide-slate-200 dark:divide-zinc-800 text-left text-sm">
-        <thead className="bg-slate-50 dark:bg-zinc-950 text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
+      <table className="min-w-full divide-y divide-slate-200 text-left text-sm dark:divide-zinc-800">
+        <thead className="bg-slate-50 text-[0.8125rem] font-semibold text-slate-700 dark:bg-zinc-950 dark:text-zinc-300">
           <tr>
-            <th className="px-4 py-3" scope="col">
+            <th className="px-4 py-2.5" scope="col">
               {head[0]}
             </th>
-            <th className="px-4 py-3" scope="col">
+            <th className="px-4 py-2.5" scope="col">
               {head[1]}
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+        <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
           {rows.map(([first, second], index) => (
             <tr key={typeof first === "string" ? first : index}>
               <td
                 className={
                   firstColMono
-                    ? "whitespace-nowrap px-4 py-3 font-mono text-xs font-medium text-zinc-950 dark:text-zinc-50"
-                    : "whitespace-nowrap px-4 py-3 font-medium text-zinc-950 dark:text-zinc-50"
+                    ? "whitespace-nowrap px-4 py-3 align-top font-mono text-[0.8125rem] font-medium text-zinc-950 dark:text-zinc-50"
+                    : "whitespace-nowrap px-4 py-3 align-top font-medium text-zinc-950 dark:text-zinc-50"
                 }
               >
                 {first}
               </td>
-              <td className="px-4 py-3 text-slate-600 dark:text-zinc-400">{second}</td>
+              <td className="px-4 py-3 leading-6 text-slate-600 dark:text-zinc-400">{second}</td>
             </tr>
           ))}
         </tbody>
@@ -251,11 +388,54 @@ export function NextDocCard({
 }) {
   return (
     <Link
-      className="block rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 transition hover:bg-slate-50 dark:hover:bg-zinc-950 active:scale-[0.98]"
+      className="block rounded-lg border border-slate-200 bg-white p-4 transition-[background-color,border-color] duration-150 hover:border-slate-300 hover:bg-slate-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700 dark:hover:bg-zinc-900/80"
       to={docPath(section)}
     >
-      <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">{title}</h2>
-      <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-zinc-400">{description}</p>
+      <h2 className="text-[0.9375rem] font-semibold text-zinc-950 dark:text-zinc-50">{title}</h2>
+      <p className="mt-1.5 text-sm leading-6 text-slate-600 dark:text-zinc-400">{description}</p>
     </Link>
+  );
+}
+
+export function DocPager({ section }: { section: DocSection }) {
+  const { prev, next } = getAdjacentDocSections(section);
+  if (!prev && !next) {
+    return null;
+  }
+
+  return (
+    <nav
+      aria-label="Documentation pagination"
+      className="mt-12 grid gap-3 border-t border-slate-200 pt-6 sm:grid-cols-2 dark:border-zinc-800"
+    >
+      {prev ? (
+        <Link
+          className="group flex flex-col rounded-lg border border-slate-200 bg-white px-4 py-3.5 text-left transition-[border-color,background-color] duration-150 hover:border-slate-300 hover:bg-slate-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700 dark:hover:bg-zinc-900/80"
+          to={docPath(prev.id)}
+        >
+          <span className="text-[0.8125rem] text-slate-500 dark:text-zinc-400">
+            ← Previous · {prev.groupTitle}
+          </span>
+          <span className="mt-1 text-[0.9375rem] font-semibold text-zinc-950 group-hover:text-sky-700 dark:text-zinc-50 dark:group-hover:text-sky-300">
+            {prev.title}
+          </span>
+        </Link>
+      ) : (
+        <div />
+      )}
+      {next ? (
+        <Link
+          className="group flex flex-col rounded-lg border border-slate-200 bg-white px-4 py-3.5 text-right transition-[border-color,background-color] duration-150 hover:border-slate-300 hover:bg-slate-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700 dark:hover:bg-zinc-900/80"
+          to={docPath(next.id)}
+        >
+          <span className="text-[0.8125rem] text-slate-500 dark:text-zinc-400">
+            {next.groupTitle} · Next →
+          </span>
+          <span className="mt-1 text-[0.9375rem] font-semibold text-zinc-950 group-hover:text-sky-700 dark:text-zinc-50 dark:group-hover:text-sky-300">
+            {next.title}
+          </span>
+        </Link>
+      ) : null}
+    </nav>
   );
 }

@@ -6,62 +6,237 @@ export interface DocParams {
   section?: string;
 }
 
-export const docSections: Array<{
+export type DocGroupId = "get-started" | "workspaces-agents" | "delivery-security" | "reference";
+
+export interface DocTocItem {
+  depth?: 2 | 3;
+  id: string;
+  title: string;
+}
+
+export interface DocSectionMeta {
   description: string;
+  groupId: DocGroupId;
+  groupTitle: string;
   id: DocSection;
   title: string;
-}> = [
+  toc: DocTocItem[];
+}
+
+export interface DocNavGroup {
+  id: DocGroupId;
+  sections: DocSectionMeta[];
+  title: string;
+}
+
+export const docNavGroups: DocNavGroup[] = [
   {
-    id: "start",
-    title: "Start Here",
-    description: "Install gs, sign in, open your home slice, and land a first changeset."
+    id: "get-started",
+    title: "Get started",
+    sections: [
+      {
+        id: "start",
+        groupId: "get-started",
+        groupTitle: "Get started",
+        title: "Start Here",
+        description: "Install gs, sign in, open your home slice, and land a first changeset.",
+        toc: [
+          { id: "try-60s", title: "Try in 60 seconds" },
+          { id: "first-workflow", title: "First workflow" },
+          { id: "good-to-know", title: "Good to know up front" }
+        ]
+      },
+      {
+        id: "concepts",
+        groupId: "get-started",
+        groupTitle: "Get started",
+        title: "Concepts",
+        description: "Accounts, slices, workspaces, changesets, roles, and native commits.",
+        toc: [
+          { id: "core-primitives", title: "Core primitives" },
+          { id: "how-pieces-line-up", title: "How the pieces line up" },
+          { id: "submit-lifecycle", title: "Submit lifecycle" },
+          { id: "stacked-changesets", title: "Stacked changeset workflow" },
+          { id: "slice-roles", title: "Slice roles and approver groups" }
+        ]
+      },
+      {
+        id: "git-users",
+        groupId: "get-started",
+        groupTitle: "Get started",
+        title: "For Git Users",
+        description: "Map Git habits to Gitslice, import repos, and use slices as Go modules.",
+        toc: [
+          { id: "git-to-gitslice", title: "Git to Gitslice" },
+          { id: "daily-workflow", title: "Familiar workflow, native submit" },
+          { id: "faq", title: "Common questions" }
+        ]
+      }
+    ]
   },
   {
-    id: "concepts",
-    title: "Concepts",
-    description: "Accounts, slices, workspaces, changesets, roles, and native commits."
+    id: "workspaces-agents",
+    title: "Workspaces & agents",
+    sections: [
+      {
+        id: "lazy",
+        groupId: "workspaces-agents",
+        groupTitle: "Workspaces & agents",
+        title: "Lazy Workspaces",
+        description: "Mount a slice in seconds, fetch files on read, checkpoint, rewind, and fork.",
+        toc: [
+          { id: "when-to-use", title: "When to use one" },
+          { id: "start", title: "Start" },
+          { id: "fetching", title: "How files are fetched" },
+          { id: "edits", title: "Where your edits live" },
+          { id: "checkpoints", title: "Checkpoints, rewind and fork" },
+          { id: "requirements", title: "Requirements" },
+          { id: "troubleshooting", title: "Troubleshooting" }
+        ]
+      },
+      {
+        id: "agents",
+        groupId: "workspaces-agents",
+        groupTitle: "Workspaces & agents",
+        title: "Agents",
+        description: "Self-signup, delegated keys, safe contributor roles, MCP, and CI daemons.",
+        toc: [
+          { id: "agent-skill", title: "Install the Agent Skill" },
+          { id: "agent-invites", title: "Option 1: Single-use invite" },
+          { id: "agent-signup", title: "Option 2: Self-register" },
+          { id: "agent-owner-provision", title: "Option 3: Provision as owner" },
+          { id: "agent-web-login", title: "Sign in to the web UI" },
+          { id: "guardrails", title: "Keep agents safe" },
+          { id: "mcp", title: "MCP server" },
+          { id: "ci-daemon", title: "Run an automation daemon" }
+        ]
+      }
+    ]
   },
   {
-    id: "agents",
-    title: "Agents",
-    description: "Self-signup, delegated keys, safe contributor roles, MCP, and CI daemons."
+    id: "delivery-security",
+    title: "Delivery & security",
+    sections: [
+      {
+        id: "checks",
+        groupId: "delivery-security",
+        groupTitle: "Delivery & security",
+        title: "CI Checks",
+        description: "Folder-scoped build and test checks in source that run per patchset and gate submit.",
+        toc: [
+          { id: "how-it-works", title: "How it works" },
+          { id: "first-check", title: "Add your first check" },
+          { id: "checks-yaml", title: "The checks.yaml format" },
+          { id: "inspect-rerun", title: "Inspect, rerun, and allow" },
+          { id: "build-image", title: "Build check images" },
+          { id: "services", title: "Add services" },
+          { id: "ci-daemon", title: "Run a CI daemon" },
+          { id: "secrets", title: "Pass secrets to checks" }
+        ]
+      },
+      {
+        id: "secrets",
+        groupId: "delivery-security",
+        groupTitle: "Delivery & security",
+        title: "Secrets",
+        description: "Encrypted folder-scoped secrets for checks, automations, mirrors, and local env files.",
+        toc: [
+          { id: "how-secrets-work", title: "How secrets work" },
+          { id: "manage-secrets", title: "Add and manage secrets" },
+          { id: "slice-secrets", title: "One slice at a time" },
+          { id: "access-model", title: "Who can see what" },
+          { id: "local-env", title: "Fill a local env file" }
+        ]
+      },
+      {
+        id: "automations",
+        groupId: "delivery-security",
+        groupTitle: "Delivery & security",
+        title: "Automations",
+        description: "Run webhooks, JS workers, Cloudflare Container bash scripts, or CI checks on events or manually.",
+        toc: [
+          { id: "how-automations-work", title: "How automations work" },
+          { id: "automations-yaml", title: "Write an automations.yaml" },
+          { id: "bash-containers", title: "Bash containers" },
+          { id: "check-actions", title: "Start CI checks" },
+          { id: "worker-scripts", title: "Worker scripts" },
+          { id: "reusable-templates", title: "Reusable templates" },
+          { id: "official-templates", title: "Official catalog" },
+          { id: "pipelines", title: "Multi-step pipelines" },
+          { id: "inspect-run", title: "Inspect and run" },
+          { id: "try-before-landing", title: "Try before landing" }
+        ]
+      },
+      {
+        id: "mirrors",
+        groupId: "delivery-security",
+        groupTitle: "Delivery & security",
+        title: "Git Mirrors",
+        description: "Automatically push a slice to GitHub or follow GitHub main as source of truth.",
+        toc: [
+          { id: "setup", title: "Set up a mirror" },
+          { id: "github-token", title: "Create a GitHub token" },
+          { id: "what-is-pushed", title: "What is pushed" },
+          { id: "when-it-pushes", title: "When it pushes" },
+          { id: "follower-mode", title: "Follower mode" },
+          { id: "no-force-push", title: "It never force-pushes" },
+          { id: "token-rotation", title: "When the token expires" },
+          { id: "security", title: "Security" },
+          { id: "limitations", title: "Current limitations" },
+          { id: "example", title: "Example: Gitslice itself" }
+        ]
+      }
+    ]
   },
   {
-    id: "lazy",
-    title: "Lazy Workspaces",
-    description: "Mount a slice in seconds, fetch files on read, checkpoint, rewind, and fork."
-  },
-  {
-    id: "checks",
-    title: "CI Checks",
-    description: "Folder-scoped build and test checks in source that run per patchset and gate submit."
-  },
-  {
-    id: "secrets",
-    title: "Secrets",
-    description: "Encrypted folder-scoped secrets for checks, automations, mirrors, and local env files."
-  },
-  {
-    id: "automations",
-    title: "Automations",
-    description: "Run webhooks, JS workers, Cloudflare Container bash scripts, or CI checks on events or manually."
-  },
-  {
-    id: "mirrors",
-    title: "Git Mirrors",
-    description: "Automatically push a slice to GitHub or any Git host after every landing and tag."
-  },
-  {
-    id: "git-users",
-    title: "For Git Users",
-    description: "Map Git habits to Gitslice, import repos, and use slices as Go modules."
-  },
-  {
-    id: "cli",
-    title: "CLI Reference",
-    description: "Install options, global flags, and a complete command lookup for daily gs work."
+    id: "reference",
+    title: "Reference",
+    sections: [
+      {
+        id: "cli",
+        groupId: "reference",
+        groupTitle: "Reference",
+        title: "CLI Reference",
+        description: "Install options, global flags, and a complete command lookup for daily gs work.",
+        toc: [
+          { id: "install", title: "Install the gs CLI" },
+          { id: "global-flags", title: "Global flags" },
+          { id: "auth", title: "Auth & accounts" },
+          { id: "setup", title: "Setup & troubleshooting" },
+          { id: "workspace", title: "Workspace & lazy mounts" },
+          { id: "changesets", title: "Changesets & stacks" },
+          { id: "history", title: "History, browse & files" },
+          { id: "checks", title: "Folder policy & CI checks" },
+          { id: "slices", title: "Slices" },
+          { id: "secrets", title: "Secrets" },
+          { id: "automations", title: "Automations" },
+          { id: "mirrors", title: "Git mirrors" },
+          { id: "agents", title: "Agents & MCP" }
+        ]
+      }
+    ]
   }
 ];
+
+export const docSections: DocSectionMeta[] = docNavGroups.flatMap((group) => group.sections);
+
+export function getDocSectionMeta(section: DocSection): DocSectionMeta {
+  return docSections.find((item) => item.id === section) ?? docSections[0];
+}
+
+export function getAdjacentDocSections(section: DocSection): {
+  next?: DocSectionMeta;
+  prev?: DocSectionMeta;
+} {
+  const index = docSections.findIndex((item) => item.id === section);
+  if (index === -1) {
+    return {};
+  }
+  return {
+    prev: index > 0 ? docSections[index - 1] : undefined,
+    next: index < docSections.length - 1 ? docSections[index + 1] : undefined
+  };
+}
 
 export function docPath(section: DocSection) {
   return section === "start" ? "/doc" : `/doc/${section}`;

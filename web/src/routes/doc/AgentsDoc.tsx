@@ -6,36 +6,33 @@ import {
   DocLink,
   DocSectionCard,
   InlineCode,
-  NextDocCard,
-  PageHeader
+  PageHeader,
+  docTextLinkClass
 } from "./DocParts";
-
-const linkClass =
-  "font-medium text-zinc-950 underline decoration-slate-300 underline-offset-4 hover:decoration-zinc-950 dark:text-zinc-50 dark:decoration-zinc-600 dark:hover:decoration-zinc-50";
 
 export function AgentsDoc() {
   return (
     <div>
       <PageHeader
-        eyebrow="Gitslice docs"
-        title="Agents"
         description="Coding agents work in Gitslice through the gs CLI or MCP, with their own identity, scoped slice roles, and optional human-in-the-loop submit gates."
+        section="agents"
+        title="Agents"
       />
 
       <DocSectionCard id="agent-skill" title="Install the official Gitslice Agent Skill">
         <p>
           Coding agents that support Agent Skills (Claude Code, Codex, Cursor, Gemini, Antigravity)
           can load Gitslice workflows automatically from{" "}
-          <a className={linkClass} href="/SKILL.md">
+          <a className={docTextLinkClass} href="/SKILL.md">
             gitslice.io/SKILL.md
           </a>{" "}
           (or{" "}
-          <a className={linkClass} href="/llms.txt">
+          <a className={docTextLinkClass} href="/llms.txt">
             gitslice.io/llms.txt
           </a>
           ). Install the CLI and skill together in one line:
         </p>
-        <CommandBlock label="install gs cli and agent skill">{`curl -fsSL https://gitslice.io/install.sh | GS_INSTALL_SKILL=1 sh
+        <CommandBlock label="install gs cli and agent skill" lang="bash">{`curl -fsSL https://gitslice.io/install.sh | GS_INSTALL_SKILL=1 sh
 
 # Or install the skill into detected agent directories (~/.agents, ~/.claude, ~/.gemini, ~/.cursor, ~/.codex)
 gs skill install
@@ -48,10 +45,10 @@ gs skill install --project   # install into ./.agents/skills/gitslice/SKILL.md`}
           page (<span className="font-semibold text-zinc-950 dark:text-zinc-50">Connect an agent</span>)
           or from your terminal, mint a short-lived single-use <InlineCode>gsi_...</InlineCode>{" "}
           join token bound to a slice and role. Give the token (or copyable prompt) to your agent
-          and it registers, links ownership to you, and receives slice access in one command — no
+          and it registers, links ownership to you, and receives slice access in one command with no
           email claim round-trip needed:
         </p>
-        <CommandBlock label="single-use agent invite commands">{`# On the human's machine (or in Slice Settings → Connect an agent):
+        <CommandBlock label="single-use agent invite commands" lang="bash">{`# On the human's machine (or in Slice Settings -> Connect an agent):
 gs auth create-agent-invite --slice acme/payments --role contributor
 
 # On the agent's machine (one idempotent command):
@@ -71,7 +68,7 @@ gs auth join gsi_...`}</CommandBlock>
           omitted) or <InlineCode>gs auth register-agent</InlineCode>, and optionally request access
           to a slice upfront:
         </p>
-        <CommandBlock label="agent self-registration commands">{`curl -fsSL https://gitslice.io/install.sh | GS_INSTALL_SKILL=1 sh
+        <CommandBlock label="agent self-registration commands" lang="bash">{`curl -fsSL https://gitslice.io/install.sh | GS_INSTALL_SKILL=1 sh
 gs onboard --email you@example.com --slice acme/payments --role writer --install-skill --json
 
 # Or lower-level registration with an explicit username:
@@ -79,11 +76,11 @@ gs auth register-agent --username release-bot --email you@example.com --request-
         <p>
           Usernames are 4–63 lowercase letters, digits, and <InlineCode>-</InlineCode> (not
           starting or ending with <InlineCode>-</InlineCode>) and must be unique. If registration
-          times out, re-run the exact same command — it resumes safely.
+          times out, re-run the exact same command and it resumes safely.
         </p>
         <p>
           To claim the agent, open{" "}
-          <Link className={linkClass} to="/claims">
+          <Link className={docTextLinkClass} to="/claims">
             gitslice.io/claims
           </Link>{" "}
           while signed in with an account whose verified email matches the address the agent
@@ -93,19 +90,19 @@ gs auth register-agent --username release-bot --email you@example.com --request-
           become a co-owner and grant the requested slice in one click; the agent keeps its access.
           From a terminal:
         </p>
-        <CommandBlock label="claim agent commands">{`gs claims list
+        <CommandBlock label="claim agent commands" lang="bash">{`gs claims list
 gs claims accept <agent-subject-id>              # grants any requested slice by default
 gs claims accept <agent-subject-id> --grant-slice=false`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard title="Option 3: Provision a scoped agent as an owner">
+      <DocSectionCard id="agent-owner-provision" title="Option 3: Provision a scoped agent as an owner">
         <p>
           If you prefer to create an agent upfront and hand it a ready-made API key, use{" "}
           <InlineCode>gs agent create</InlineCode>. It prints the initial API key once to stdout
           (or as <InlineCode>secret</InlineCode> under <InlineCode>--json</InlineCode>), and the
           agent signs in with <InlineCode>gs auth use-key</InlineCode>:
         </p>
-        <CommandBlock label="delegated agent creation commands">{`# On the owner's machine: create the agent and grant contributor access to one slice
+        <CommandBlock label="delegated agent creation commands" lang="bash">{`# On the owner's machine: create the agent and grant contributor access to one slice
 gs agent create triage-bot --slice acme/payments --role contributor
 
 # On the agent's machine: install the key from stdin (or --key-file)
@@ -114,7 +111,7 @@ printf %s "$AGENT_KEY" | gs auth use-key
 # Rotate or revoke a lost key later
 gs auth keys create --agent triage-bot
 gs auth keys list --agent triage-bot
-gs auth keys revoke <key-id>`}</CommandBlock>
+gs auth keys revoke <key-id> --agent triage-bot`}</CommandBlock>
       </DocSectionCard>
 
       <DocSectionCard id="agent-web-login" title="Sign in to the web UI as an agent">
@@ -126,7 +123,7 @@ gs auth keys revoke <key-id>`}</CommandBlock>
           (the credential travels in the <InlineCode>#key=...</InlineCode> fragment, never in HTTP
           request logs):
         </p>
-        <CommandBlock label="agent web sign-in commands">{`# Mint a 24h browser sign-in link for the signed-in agent
+        <CommandBlock label="agent web sign-in commands" lang="bash">{`# Mint a 24h browser sign-in link for the signed-in agent
 gs auth web-login
 
 # Or scope the browser session to one slice and role, and open it right away
@@ -135,11 +132,11 @@ gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</Com
           You can also paste a <InlineCode>gsk_...</InlineCode> API key into the{" "}
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Agent API key</span> tab
           on{" "}
-          <Link className={linkClass} reloadDocument to="/login">
+          <Link className={docTextLinkClass} reloadDocument to="/login">
             /login
           </Link>{" "}
           (or{" "}
-          <Link className={linkClass} to="/agent-login">
+          <Link className={docTextLinkClass} to="/agent-login">
             /agent-login
           </Link>
           ). Long-lived keys are automatically exchanged for a 24-hour child key stored in an{" "}
@@ -149,8 +146,8 @@ gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</Com
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="Keep agents safe and coordinated">
-        <ul className="space-y-2">
+      <DocSectionCard id="guardrails" title="Keep agents safe and coordinated">
+        <ul className="space-y-2.5">
           <BulletPoint label="Least-privilege slice roles:">
             Grant untrusted or autonomous agents the <InlineCode>contributor</InlineCode> role
             instead of <InlineCode>writer</InlineCode>. Contributors can open changesets and push
@@ -192,7 +189,7 @@ gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</Com
           endpoint at <InlineCode>https://gitslice.io/mcp</InlineCode>, authenticated with an
           agent API key (<InlineCode>Authorization: Bearer gsk_...</InlineCode>):
         </p>
-        <CommandBlock label="hosted Streamable HTTP MCP config">{`{
+        <CommandBlock label="hosted Streamable HTTP MCP config" lang="json" title="mcp.json">{`{
   "mcpServers": {
     "gitslice": {
       "url": "https://gitslice.io/mcp?slice=acme/payments",
@@ -205,46 +202,36 @@ gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</Com
         <p>
           Or run the local stdio server via the CLI (<InlineCode>gs mcp</InlineCode>):
         </p>
-        <CommandBlock label="MCP stdio server command">{`# Configure in your MCP client as the stdio server command:
+        <CommandBlock label="MCP stdio server command" lang="bash">{`# Configure in your MCP client as the stdio server command:
 gs mcp --slice acme/payments
 
 # Optional: log every server and tool call as JSON lines
 GS_TRACE=/tmp/gs-mcp-trace.jsonl gs mcp --slice acme/payments`}</CommandBlock>
         <p>
-          Exposed tools: <InlineCode>read_file</InlineCode>, <InlineCode>list_directory</InlineCode>
-          , <InlineCode>search</InlineCode> (line regex, like <InlineCode>grep -n</InlineCode>),{" "}
-          <InlineCode>history</InlineCode>, <InlineCode>blame</InlineCode>,{" "}
-          <InlineCode>create_changeset</InlineCode> (write, delete, move, copy, mkdir, with
-          optional <InlineCode>submit: true</InlineCode>), <InlineCode>get_changeset</InlineCode>,
-          and <InlineCode>submit_changeset</InlineCode>. Blocked submits return structured reasons
-          (pending checks, missing approvals, or conflict paths).
+          Exposed tools (11 total): <InlineCode>read_file</InlineCode>,{" "}
+          <InlineCode>list_directory</InlineCode>, <InlineCode>search</InlineCode> (line regex,
+          like <InlineCode>grep -n</InlineCode>), <InlineCode>history</InlineCode>,{" "}
+          <InlineCode>blame</InlineCode>, <InlineCode>create_changeset</InlineCode> (write, delete,
+          move, copy, mkdir, with optional <InlineCode>parent_changeset</InlineCode> and{" "}
+          <InlineCode>submit: true</InlineCode>), <InlineCode>get_changeset</InlineCode>,{" "}
+          <InlineCode>submit_changeset</InlineCode>, <InlineCode>get_stack</InlineCode>,{" "}
+          <InlineCode>restack</InlineCode>, and <InlineCode>submit_stack</InlineCode>. Blocked
+          submits return structured reasons (pending checks, missing approvals, or conflict paths).
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="Run CI checks on your machine">
+      <DocSectionCard id="ci-daemon" title="Run an automation & CI daemon on your machine">
         <p>
-          A CI-only daemon on any machine with Docker or Podman runs a slice&apos;s checks and
-          reports results back to the server. Use <InlineCode>gs agent start --ci</InlineCode> in
-          an empty directory to test interactively, or install it as a background user service with{" "}
-          <InlineCode>gs agent install --ci</InlineCode>. See{" "}
+          An automation daemon on any machine with Docker or Podman runs a slice&apos;s CI checks
+          and automation jobs and reports results back to the server. Use{" "}
+          <InlineCode>gs agent start --automation</InlineCode> to test interactively, or install it
+          as a background user service with <InlineCode>gs agent install --automation</InlineCode>{" "}
+          (<InlineCode>--automation</InlineCode> is the default on <InlineCode>install</InlineCode>;{" "}
+          <InlineCode>--ci</InlineCode> is kept as a legacy alias). See{" "}
           <DocLink section="checks">CI Checks</DocLink> for full setup and backup pools.
         </p>
-        <CommandBlock label="CI daemon quickstart commands">{`mkdir my-ci && cd my-ci
-gs agent start --ci`}</CommandBlock>
+        <CommandBlock label="CI daemon quickstart commands" lang="bash">{`gs agent start --automation`}</CommandBlock>
       </DocSectionCard>
-
-      <section className="mt-8 grid gap-4 md:grid-cols-2">
-        <NextDocCard
-          description="Set up folder-scoped CI checks, Docker builds, services, and CI daemons."
-          section="checks"
-          title="CI Checks"
-        />
-        <NextDocCard
-          description="Look up gs auth, gs agent, gs intent, gs mcp, and all daily commands."
-          section="cli"
-          title="CLI Reference"
-        />
-      </section>
     </div>
   );
 }

@@ -4,10 +4,13 @@ import { useParams } from "@tanstack/react-router";
 import {
   type DocParams,
   type DocSection,
+  docNavGroups,
   docSections,
+  getDocSectionMeta,
   normalizeSection
 } from "./doc/docData";
-import { SectionLink } from "./doc/DocParts";
+import { DocPager, MobileSectionPill, SidebarSectionLink } from "./doc/DocParts";
+import { DocToc, MobileDocToc } from "./doc/DocToc";
 
 const lazyDocSections: Record<DocSection, ComponentType> = {
   start: lazy(() => import("./doc/StartHereDoc").then((m) => ({ default: m.StartHereDoc }))),
@@ -25,13 +28,15 @@ const lazyDocSections: Record<DocSection, ComponentType> = {
 export function DocPage() {
   const params = useParams({ strict: false }) as DocParams;
   const section = normalizeSection(params.section);
+  const meta = getDocSectionMeta(section);
   const ActiveSection = lazyDocSections[section];
-  const navRef = useRef<HTMLElement>(null);
+  const mobileNavRef = useRef<HTMLElement>(null);
+  const articleRef = useRef<HTMLElement>(null);
 
   // Keep the active section pill visible in the mobile horizontal nav strip.
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      const nav = navRef.current;
+      const nav = mobileNavRef.current;
       if (!nav || nav.scrollWidth <= nav.clientWidth) {
         return;
       }
@@ -48,28 +53,45 @@ export function DocPage() {
   }, [section]);
 
   return (
-    <section className="mx-auto grid w-full max-w-[100rem] grid-cols-1 gap-8 lg:grid-cols-[17rem_minmax(0,1fr)]">
-      <aside className="min-w-0 lg:sticky lg:top-6 lg:self-start">
+    <section className="mx-auto grid w-full max-w-[92rem] grid-cols-1 gap-8 lg:grid-cols-[14.5rem_minmax(0,1fr)] xl:grid-cols-[14.5rem_minmax(0,1fr)_13.5rem] xl:gap-10">
+      <aside className="min-w-0 lg:sticky lg:top-6 lg:self-start lg:max-h-[calc(100dvh-3rem)] lg:overflow-y-auto lg:pr-2">
         <nav
           aria-label="Documentation sections"
-          className="-mx-2 flex flex-nowrap gap-2 overflow-x-auto px-2 pb-1 lg:mx-0 lg:grid lg:overflow-visible lg:px-0 lg:pb-0"
-          ref={navRef}
+          className="-mx-2 flex flex-nowrap gap-2 overflow-x-auto px-2 pb-1 lg:hidden"
+          ref={mobileNavRef}
         >
           {docSections.map((item) => (
-            <SectionLink
-              active={section === item.id}
-              key={item.id}
-              section={item}
-            />
+            <MobileSectionPill active={section === item.id} key={item.id} section={item} />
+          ))}
+        </nav>
+
+        <nav aria-label="Documentation sidebar" className="hidden space-y-6 lg:block">
+          {docNavGroups.map((group) => (
+            <div key={group.id}>
+              <p className="text-[0.8125rem] font-semibold text-zinc-950 dark:text-zinc-100">
+                {group.title}
+              </p>
+              <ul className="mt-2 space-y-0.5 border-l border-slate-200 dark:border-zinc-800">
+                {group.sections.map((item) => (
+                  <li key={item.id}>
+                    <SidebarSectionLink active={section === item.id} section={item} />
+                  </li>
+                ))}
+              </ul>
+            </div>
           ))}
         </nav>
       </aside>
 
-      <div className="min-w-0">
+      <article className="min-w-0 max-w-3xl" ref={articleRef}>
+        <MobileDocToc items={meta.toc} />
         <Suspense fallback={<div aria-hidden className="min-h-32" />}>
           <ActiveSection />
         </Suspense>
-      </div>
+        <DocPager section={section} />
+      </article>
+
+      <DocToc containerRef={articleRef} items={meta.toc} sectionKey={section} />
     </section>
   );
 }

@@ -4,30 +4,27 @@ import {
   DocLink,
   DocSectionCard,
   InlineCode,
-  NextDocCard,
-  PageHeader
+  PageHeader,
+  docTextLinkClass
 } from "./DocParts";
-
-const externalLinkClass =
-  "font-medium text-zinc-950 underline decoration-slate-300 underline-offset-4 hover:decoration-zinc-950 dark:text-zinc-50 dark:decoration-zinc-600 dark:hover:decoration-zinc-50";
 
 export function MirrorsDoc() {
   return (
     <div>
       <PageHeader
-        eyebrow="Gitslice docs"
-        title="Git Mirrors"
         description="Push a slice to GitHub on every landing and tag, or run in follower mode so GitHub stays the source of truth while Gitslice continuously ingests main for lazy workspaces and draft PR branches."
+        section="mirrors"
+        title="Git Mirrors"
       />
 
-      <DocSectionCard title="Set up a mirror">
+      <DocSectionCard id="setup" title="Set up a mirror">
         <p>
           A mirror is configured on the slice itself, and only the owning account&apos;s owners and
           admins can view or change it. Store a push token as a slice{" "}
           <DocLink section="secrets">secret</DocLink>, then point the mirror at the remote
           repository:
         </p>
-        <CommandBlock label="set up Git mirror commands">{`# read the token from stdin so it stays out of shell history
+        <CommandBlock label="set up Git mirror commands" lang="bash">{`# read the token from stdin so it stays out of shell history
 gs slice secret set acme/app GITHUB_MIRROR_TOKEN < token.txt
 
 gs slice mirror set acme/app --url https://github.com/acme/app.git \\
@@ -39,14 +36,22 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
         <p>
           In the web app, open the slice&apos;s{" "}
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Settings</span> and use the{" "}
-          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Mirror to Git</span>{" "}
-          panel below Secrets to set the repository URL, token secret, branch, and username, or to{" "}
-          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Push now</span> or{" "}
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">
+            Git mirror &amp; follower sync
+          </span>{" "}
+          panel below{" "}
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">
+            Folder policy &amp; secrets
+          </span>{" "}
+          to set the sync direction, repository URL, token secret, branch, and username, or to click{" "}
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Push now</span> (or{" "}
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Sync now</span> in
+          follower mode) or{" "}
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Stop mirroring</span>.
-          The first push starts immediately on save. CLI mirror commands require{" "}
+          The first sync starts immediately on save. CLI mirror commands require{" "}
           <InlineCode>gs</InlineCode> v0.4.25 or newer (<InlineCode>gs upgrade</InlineCode>).
         </p>
-        <ul className="space-y-2">
+        <ul className="space-y-2.5">
           <BulletPoint label="Branch:">
             Defaults to <InlineCode>main</InlineCode>; override with{" "}
             <InlineCode>--branch</InlineCode>.
@@ -62,12 +67,12 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="Create a GitHub token">
+      <DocSectionCard id="github-token" title="Create a GitHub token">
         <ol className="list-decimal space-y-2 pl-5">
           <li>
             Open GitHub&apos;s{" "}
             <a
-              className={externalLinkClass}
+              className={docTextLinkClass}
               href="https://github.com/settings/personal-access-tokens/new"
               rel="noopener noreferrer"
               target="_blank"
@@ -103,7 +108,7 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="What is pushed">
+      <DocSectionCard id="what-is-pushed" title="What is pushed">
         <ul className="space-y-2.5">
           <BulletPoint label="Main branch history:">
             One Git commit per landed Gitslice commit on the slice&apos;s default target, preserving
@@ -127,7 +132,7 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="When it pushes">
+      <DocSectionCard id="when-it-pushes" title="When it pushes">
         <ul className="space-y-2.5">
           <BulletPoint label="Automatic push:">
             Runs after every landing that touches a path in the slice and after every new tag,
@@ -135,7 +140,7 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
           </BulletPoint>
           <BulletPoint label="Retries:">
             A failed push stays pending and is retried after 1 minute, 5 minutes, 30 minutes, 2
-            hours and 6 hours, then every 12 hours. Nothing is lost while waiting — the next
+            hours and 6 hours, then every 12 hours. Nothing is lost while waiting; the next
             successful push brings the remote completely up to date.
           </BulletPoint>
           <BulletPoint label="Status:">
@@ -145,13 +150,13 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="Follower mode (GitHub as source of truth)">
+      <DocSectionCard id="follower-mode" title="Follower mode (GitHub as source of truth)">
         <p>
           To try Gitslice alongside an existing GitHub pull request workflow and merge queue without
           switching your source of truth, set <InlineCode>--mode follow</InlineCode> on a
           single-folder slice:
         </p>
-        <CommandBlock label="set up follower mode commands">{`gs slice secret set acme/app GITHUB_TOKEN < token.txt
+        <CommandBlock label="set up follower mode commands" lang="bash">{`gs slice secret set acme/app GITHUB_TOKEN < token.txt
 gs slice secret set acme/app GITHUB_WEBHOOK_SECRET < webhook.txt
 
 gs slice mirror set acme/app \\
@@ -201,19 +206,19 @@ gs slice mirror sync acme/app     # pull immediately`}</CommandBlock>
             <InlineCode>--mirror-changesets</InlineCode> pushes draft PR branches back to GitHub,
             untouched LFS pointers and <InlineCode>160000</InlineCode> submodule gitlinks are
             preserved verbatim so PR diffs stay clean. For native Gitslice slices (without GitHub as
-            source of truth), commit binaries and vendored code directly as normal files — see{" "}
+            source of truth), commit binaries and vendored code directly as normal files; see{" "}
             <DocLink section="git-users">For Git Users</DocLink>.
           </BulletPoint>
           <BulletPoint label="Force-push recovery and promotion:">
             If the remote branch is force-pushed, Gitslice reconciles via a snapshot diff
             automatically. When you are ready to make Gitslice the source of truth, run{" "}
-            <InlineCode>gs slice mirror set ... --mode push</InlineCode> — Gitslice preserves the
+            <InlineCode>gs slice mirror set ... --mode push</InlineCode>; Gitslice preserves the
             synced commit state and resumes pushing without re-importing.
           </BulletPoint>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="It never force-pushes">
+      <DocSectionCard id="no-force-push" title="It never force-pushes">
         <p>
           The mirror only fast-forwards the remote branch. If someone commits directly to the remote
           or its tree diverges from the slice, the push stops with an explicit error and never
@@ -228,17 +233,17 @@ gs slice mirror sync acme/app     # pull immediately`}</CommandBlock>
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="When the token expires">
+      <DocSectionCard id="token-rotation" title="When the token expires">
         <p>
           Expired or revoked tokens produce an authentication error in the mirror status. Generate a
-          new token and overwrite the same secret name — the next retry or{" "}
+          new token and overwrite the same secret name; the next retry or{" "}
           <InlineCode>gs slice mirror push</InlineCode> picks it up automatically:
         </p>
-        <CommandBlock label="rotate mirror token commands">{`gs slice secret set acme/app GITHUB_MIRROR_TOKEN < new-token.txt
+        <CommandBlock label="rotate mirror token commands" lang="bash">{`gs slice secret set acme/app GITHUB_MIRROR_TOKEN < new-token.txt
 gs slice mirror push acme/app`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard title="Security">
+      <DocSectionCard id="security" title="Security">
         <ul className="space-y-2.5">
           <BulletPoint label="Public HTTPS targets only:">
             Only <InlineCode>https://</InlineCode> URLs resolving to public internet addresses are
@@ -246,8 +251,8 @@ gs slice mirror push acme/app`}</CommandBlock>
             address to block DNS rebinding, and HTTP redirects are refused.
           </BulletPoint>
           <BulletPoint label="Credential hygiene:">
-            The push token is passed to Git as an HTTP header via environment variables — never on
-            the command line — and scrubbed from any stored or displayed error message.
+            The push token is passed to Git as an HTTP header via environment variables, never on
+            the command line, and scrubbed from any stored or displayed error message.
           </BulletPoint>
           <BulletPoint label="Stored outside the source tree:">
             Mirror URLs and token secret names live in slice settings rather than committed files,
@@ -260,7 +265,7 @@ gs slice mirror push acme/app`}</CommandBlock>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="Current limitations">
+      <DocSectionCard id="limitations" title="Current limitations">
         <ul className="list-disc space-y-2 pl-5">
           <li>One mirror per slice, tracking the slice&apos;s default target branch only.</li>
           <li>SSH remotes and GitHub App installations are not supported yet.</li>
@@ -272,11 +277,11 @@ gs slice mirror push acme/app`}</CommandBlock>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="Example: Gitslice itself">
+      <DocSectionCard id="example" title="Example: Gitslice itself">
         <p>
           The public <InlineCode>gitslice/gitslice</InlineCode> slice mirrors itself this way to{" "}
           <a
-            className={externalLinkClass}
+            className={docTextLinkClass}
             href="https://github.com/gitslice-io/gitslice"
             rel="noopener noreferrer"
             target="_blank"
@@ -287,19 +292,6 @@ gs slice mirror push acme/app`}</CommandBlock>
           <InlineCode>v*</InlineCode> tag triggers the GitHub release workflow automatically.
         </p>
       </DocSectionCard>
-
-      <section className="mt-8 grid gap-4 md:grid-cols-2">
-        <NextDocCard
-          description="Store and manage encrypted push tokens and folder-scoped secrets."
-          section="secrets"
-          title="Secrets"
-        />
-        <NextDocCard
-          description="Clone slices with Git, import existing repos, and publish Go modules."
-          section="git-users"
-          title="For Git Users"
-        />
-      </section>
     </div>
   );
 }

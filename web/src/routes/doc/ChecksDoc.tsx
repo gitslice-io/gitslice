@@ -46,16 +46,16 @@ export function ChecksDoc() {
   return (
     <div>
       <PageHeader
-        eyebrow="Gitslice docs"
+        description="Define build, test, and lint commands directly in your source tree. Applicable checks run automatically on every patchset, report back to the changeset, and gate submit on machines you control."
+        section="checks"
         title="CI Checks"
-        description="Define build, test, and lint commands directly in your source tree. Applicable checks run automatically on every patchset, report back to the changeset, and gate submit — on machines you control."
       />
 
-      <DocSectionCard title="How it works">
+      <DocSectionCard id="how-it-works" title="How it works">
         <ul className="space-y-2.5">
           <BulletPoint label="Defined in source:">
             Checks live in <InlineCode>.gitslice/checks.yaml</InlineCode> files committed alongside
-            your code — one per folder — so check definitions evolve with the revision they test.
+            your code (one per folder) so check definitions evolve with the revision they test.
           </BulletPoint>
           <BulletPoint label="Folder-scoped and cascading:">
             For each path a patchset modifies, every <InlineCode>checks.yaml</InlineCode> from that
@@ -63,13 +63,13 @@ export function ChecksDoc() {
             only when files under <InlineCode>backend/</InlineCode> change, and an optional{" "}
             <InlineCode>paths</InlineCode> filter narrows it further.
           </BulletPoint>
-          <BulletPoint label="Per-patchset results &amp; tree-identical reuse:">
+          <BulletPoint label="Per-patchset results & tree-identical reuse:">
             Every new patchset runs its applicable checks and records pass/fail against that exact
             patchset, canceling open runs on superseded patchsets. When a stacked changeset restacks
             onto its newly landed base and produces the exact same cryptographic repository tree,
             passing check runs carry forward automatically without re-running CI.
           </BulletPoint>
-          <BulletPoint label="Enforced submit gates &amp; fast-fail diagnostics:">
+          <BulletPoint label="Enforced submit gates & fast-fail diagnostics:">
             Mark any check <InlineCode>required: true</InlineCode> in{" "}
             <InlineCode>.gitslice/checks.yaml</InlineCode> (evaluated against the target ref&apos;s
             landed tree so draft edits cannot weaken it) or list it on a slice.{" "}
@@ -85,35 +85,36 @@ export function ChecksDoc() {
         </ul>
       </DocSectionCard>
 
-      <section className="mt-8 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
-        <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">
-          Add your first check
-        </h2>
-        <ol className="mt-4 space-y-5">
+      <DocSectionCard id="first-check" title="Add your first check">
+        <ol className="mt-2 space-y-6">
           {quickstartSteps.map((step, index) => (
-            <li className="flex gap-3 text-sm leading-6" key={step.title}>
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-950 dark:bg-zinc-100 text-xs font-semibold text-white dark:text-zinc-950">
+            <li className="flex gap-3.5 text-[0.9375rem] leading-7" key={step.title}>
+              <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-950 text-xs font-semibold tabular-nums text-white dark:bg-zinc-100 dark:text-zinc-950">
                 {index + 1}
               </span>
               <div className="min-w-0 flex-1">
-                <h3 className="font-semibold text-zinc-950 dark:text-zinc-50">{step.title}</h3>
+                <h3 className="text-[0.9375rem] font-semibold text-zinc-950 dark:text-zinc-50">
+                  {step.title}
+                </h3>
                 <p className="mt-1 text-slate-600 dark:text-zinc-400">{step.description}</p>
                 {step.command ? (
-                  <CommandBlock label={step.label}>{step.command}</CommandBlock>
+                  <CommandBlock label={step.label} lang="bash">
+                    {step.command}
+                  </CommandBlock>
                 ) : null}
               </div>
             </li>
           ))}
         </ol>
-      </section>
+      </DocSectionCard>
 
-      <DocSectionCard title="The checks.yaml format">
+      <DocSectionCard id="checks-yaml" title="The checks.yaml format">
         <p>
           Place this file at <InlineCode>&lt;folder&gt;/.gitslice/checks.yaml</InlineCode>. A
-          check&apos;s qualified ID is its folder path plus its name — for example,{" "}
+          check&apos;s qualified ID is its folder path plus its name, such as{" "}
           <InlineCode>backend/test</InlineCode>.
         </p>
-        <CommandBlock label="checks.yaml example">{`version: 1
+        <CommandBlock label="checks.yaml example" lang="yaml" title=".gitslice/checks.yaml">{`version: 1
 
 # optional defaults applied to every check in this file
 defaults:
@@ -131,71 +132,82 @@ checks:
     run: "golangci-lint run"
   smoke:
     run: "./scripts/smoke.sh"
-    include: ["/go.mod", "/go.sum"]  # extra paths to make available
+    include: ["/go.mod", "/go.sum"]  # extra paths to make available (per-check only)
     network: true                    # allow outbound network (default: denied)`}</CommandBlock>
-        <ul className="space-y-2">
+        <ul className="space-y-2.5">
           <BulletPoint label={<InlineCode>run</InlineCode>}>
-            (required) — shell command executed via <InlineCode>sh -c</InlineCode> from the
+            (required): shell command executed via <InlineCode>sh -c</InlineCode> from the
             check&apos;s folder. Exit status 0 passes.
           </BulletPoint>
           <BulletPoint label={<InlineCode>required</InlineCode>}>
-            — set <InlineCode>required: true</InlineCode> on a check (or under{" "}
+            set <InlineCode>required: true</InlineCode> on a check (or under{" "}
             <InlineCode>defaults</InlineCode>) so <InlineCode>gs submit</InlineCode> blocks until it
             passes for any changeset touching matching paths, regardless of authoring slice.
-          </BulletPoint>
-          <BulletPoint label={<InlineCode>paths</InlineCode>}>
-            — globs relative to the folder (or <InlineCode>/</InlineCode>-rooted for account paths);
-            the check is skipped if no changed path matches.
           </BulletPoint>
           <BulletPoint
             label={
               <>
-                <InlineCode>image</InlineCode>, <InlineCode>env</InlineCode>,{" "}
-                <InlineCode>network</InlineCode>, <InlineCode>timeout</InlineCode>,{" "}
-                <InlineCode>working_dir</InlineCode>, <InlineCode>include</InlineCode>,{" "}
-                <InlineCode>cache</InlineCode>
+                <InlineCode>image</InlineCode>, <InlineCode>build</InlineCode>,{" "}
+                <InlineCode>env</InlineCode>, <InlineCode>network</InlineCode>,{" "}
+                <InlineCode>timeout</InlineCode>, <InlineCode>cache</InlineCode>,{" "}
+                <InlineCode>memory</InlineCode>, <InlineCode>cpus</InlineCode>
               </>
             }
           >
-            — optional per check or under <InlineCode>defaults</InlineCode>. Outbound network access
+            optional per check or under <InlineCode>defaults</InlineCode>. Outbound network access
             is denied by default unless <InlineCode>network: true</InlineCode> is set.
           </BulletPoint>
+          <BulletPoint
+            label={
+              <>
+                <InlineCode>paths</InlineCode>, <InlineCode>working_dir</InlineCode>,{" "}
+                <InlineCode>include</InlineCode>, <InlineCode>services</InlineCode>,{" "}
+                <InlineCode>description</InlineCode>
+              </>
+            }
+          >
+            per-check fields (not valid under <InlineCode>defaults</InlineCode>).{" "}
+            <InlineCode>paths</InlineCode> takes globs relative to the folder (or{" "}
+            <InlineCode>/</InlineCode>-rooted for account paths) and skips the check if no changed
+            path matches.
+          </BulletPoint>
           <BulletPoint label={<InlineCode>started_by: automation</InlineCode>}>
-            — prevents a check from starting automatically on every patchset so an{" "}
-            <InlineCode>automations.yaml</InlineCode> rule with a <InlineCode>check</InlineCode>{" "}
-            action controls when it runs (see <DocLink section="automations">Automations</DocLink>).
+            prevents a check from starting automatically on every patchset (valid per check or under{" "}
+            <InlineCode>defaults</InlineCode>) so an <InlineCode>automations.yaml</InlineCode> rule
+            with a <InlineCode>check</InlineCode> action controls when it runs (see{" "}
+            <DocLink section="automations">Automations</DocLink>).
           </BulletPoint>
           <BulletPoint label={<InlineCode>setup</InlineCode>}>
-            — change-independent commands run once to prepare the container image (such as
-            installing system packages or toolchains). The result is cached and reused across runs.
-            Keep workspace files out of <InlineCode>setup</InlineCode>; use{" "}
-            <InlineCode>cache</InlineCode> or <InlineCode>build</InlineCode> for language
-            dependencies like <InlineCode>go mod</InlineCode> or <InlineCode>npm</InlineCode>.
+            change-independent commands run once to prepare the container image (such as installing
+            system packages or toolchains). The result is cached and reused across runs. Keep
+            workspace files out of <InlineCode>setup</InlineCode>; use <InlineCode>cache</InlineCode>{" "}
+            or <InlineCode>build</InlineCode> for language dependencies like{" "}
+            <InlineCode>go mod</InlineCode> or <InlineCode>npm</InlineCode>.
           </BulletPoint>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="Inspect, rerun, and allow checks">
+      <DocSectionCard id="inspect-rerun" title="Inspect, rerun, and allow checks">
         <p>
           Run applicable checks locally against pending workspace edits with{" "}
           <InlineCode>gs ci</InlineCode> (with setup and run timing), or inspect and control remote
           patchset runs with <InlineCode>gs check</InlineCode>:
         </p>
-        <CommandBlock label="check inspection and rerun commands">{`gs ci                                 # run applicable checks locally against pending edits
+        <CommandBlock label="check inspection and rerun commands" lang="bash">{`gs ci                                 # run applicable checks locally against pending edits
 gs check list [changeset]             # latest run of each check on the current patchset
 gs check logs <check> --follow        # stream live logs until the check finishes
 gs check rerun <check>                # rerun a check on the current patchset
 gs check allow [changeset]            # allow a contributor patchset to run with secrets`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard title="Build the check image from your tree">
+      <DocSectionCard id="build-image" title="Build the check image from your tree">
         <p>
           Use <InlineCode>build</InlineCode> instead of <InlineCode>image</InlineCode> when the
           container environment itself belongs in source control. They are mutually exclusive. The
           daemon builds the image from the tree and reuses it until the Dockerfile or one of its
           declared inputs changes.
         </p>
-        <CommandBlock label="Dockerfile check build example">{[
+        <CommandBlock label="Dockerfile check build example" lang="yaml" title=".gitslice/checks.yaml">{[
           "defaults:",
           "  build:",
           "    dockerfile: ci/Dockerfile",
@@ -215,7 +227,7 @@ gs check allow [changeset]            # allow a contributor patchset to run with
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="Add services for a check">
+      <DocSectionCard id="services" title="Add services for a check">
         <p>
           Define a top-level <InlineCode>services</InlineCode> map for sidecar containers (such as
           Postgres or Redis), then list service names on any containerized check (
@@ -224,7 +236,7 @@ gs check allow [changeset]            # allow a contributor patchset to run with
           <InlineCode>ready</InlineCode>, <InlineCode>ready_timeout</InlineCode>, and{" "}
           <InlineCode>memory</InlineCode>.
         </p>
-        <CommandBlock label="check services example">{[
+        <CommandBlock label="check services example" lang="yaml" title=".gitslice/checks.yaml">{[
           "services:",
           "  postgres:",
           "    image: postgres:16-alpine",
@@ -255,16 +267,18 @@ gs check allow [changeset]            # allow a contributor patchset to run with
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="Run a CI daemon on any machine">
+      <DocSectionCard id="ci-daemon" title="Run a CI daemon on any machine">
         <p>
-          A CI-only daemon runs checks and nothing else. It needs only{" "}
-          <InlineCode>gs</InlineCode> and — when checks use <InlineCode>image</InlineCode> or{" "}
-          <InlineCode>build</InlineCode> — Docker or Podman.
+          An automation daemon runs CI checks and automation jobs on any machine you control. It
+          needs only <InlineCode>gs</InlineCode> and, when checks use <InlineCode>image</InlineCode>{" "}
+          or <InlineCode>build</InlineCode>, Docker or Podman. (<InlineCode>--automation</InlineCode>{" "}
+          is the default on <InlineCode>install</InlineCode>; <InlineCode>--ci</InlineCode> is kept
+          as a legacy alias.)
         </p>
-        <CommandBlock label="CI daemon installation commands">{[
+        <CommandBlock label="CI daemon installation commands" lang="bash">{[
           "gs auth login",
-          "gs agent doctor --ci",
-          "gs agent install --ci --name my-ci",
+          "gs agent doctor --automation",
+          "gs agent install --automation --name my-ci",
           "gs agent expose my-ci <account>/<slice>",
           "",
           "# A slice owner designates the exposed daemon and can add backups to the pool.",
@@ -281,22 +295,25 @@ gs check allow [changeset]            # allow a contributor patchset to run with
           <InlineCode>gs submit</InlineCode> report that checks will begin once a daemon reconnects.
         </p>
         <p>
-          An idle CI-only daemon detaches after two minutes and sleeps on a lightweight server wake
-          signal (doorbell) that wakes it as soon as a check is queued, polling once an hour as a
-          safety net (or every 30 seconds on deployments without wake signals). Pass{" "}
-          <InlineCode>--detach-after 0</InlineCode> to keep a persistent connection.
+          An idle automation daemon detaches after two minutes and sleeps on a lightweight server
+          wake signal (doorbell) that wakes it as soon as a check is queued, polling once an hour as
+          a safety net (or every 30 seconds on deployments without wake signals). When running
+          interactively with <InlineCode>gs agent start</InlineCode>, pass{" "}
+          <InlineCode>--detach-after 0</InlineCode> (or set{" "}
+          <InlineCode>GITSLICE_AGENT_DETACH_AFTER=0</InlineCode>) to keep a persistent connection.
         </p>
       </DocSectionCard>
 
-      <DocSectionCard title="Pass secrets to checks">
+      <DocSectionCard id="secrets" title="Pass secrets to checks">
         <p>
           Checks that need tokens or keys receive them as environment variables populated from
           account secrets. Account owners and admins attach secrets to the folders whose checks need
           them, and log output masks secret values as <InlineCode>***</InlineCode>. Patchsets opened
-          by <InlineCode>contributor</InlineCode>-role members run without secrets by default until
-          a slice writer or admin approves them with <InlineCode>gs check allow</InlineCode>.
+          by <InlineCode>contributor</InlineCode>-role members (or any non-admin editing{" "}
+          <InlineCode>.gitslice/</InlineCode>) run without secrets by default until approved with{" "}
+          <InlineCode>gs check allow</InlineCode>.
         </p>
-        <CommandBlock label="create secret for checks command">
+        <CommandBlock label="create secret for checks command" lang="bash">
           {'printf %s "$TOKEN" | gs secret create DEPLOY_TOKEN --path /acme/api --path /acme/worker'}
         </CommandBlock>
         <div className="mt-4">
@@ -307,19 +324,6 @@ gs check allow [changeset]            # allow a contributor patchset to run with
           />
         </div>
       </DocSectionCard>
-
-      <section className="mt-8 grid gap-4 md:grid-cols-2">
-        <NextDocCard
-          description="Control when checks run, run bash containers, or invoke manual runbooks with folder secrets."
-          section="automations"
-          title="Automations"
-        />
-        <NextDocCard
-          description="Configure coding agents with safe contributor roles, MCP, and CI daemons."
-          section="agents"
-          title="Agents"
-        />
-      </section>
     </div>
   );
 }

@@ -4,7 +4,6 @@ import {
   DocSectionCard,
   DocTable,
   InlineCode,
-  NextDocCard,
   PageHeader
 } from "./DocParts";
 import { conceptCards, lifecycleSteps, sliceRoles } from "./conceptsData";
@@ -13,33 +12,35 @@ export function ConceptsDoc() {
   return (
     <div>
       <PageHeader
-        eyebrow="Gitslice docs"
-        title="Concepts"
         description="Gitslice is native source storage first, Git compatibility second. These core nouns explain how paths, slices, workspaces, permissions, and landings fit together."
+        section="concepts"
+        title="Concepts"
       />
 
-      <section className="mt-8 grid gap-4 md:grid-cols-2">
-        {conceptCards.map((concept) => (
-          <article
-            className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5"
-            key={concept.title}
-          >
-            <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">
-              {concept.title}
-            </h2>
-            <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-              {concept.description}
-            </p>
-          </article>
-        ))}
-      </section>
+      <DocSectionCard id="core-primitives" title="Core primitives">
+        <div className="grid gap-4 md:grid-cols-2">
+          {conceptCards.map((concept) => (
+            <article
+              className="rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+              key={concept.title}
+            >
+              <h3 className="text-[0.9375rem] font-semibold text-zinc-950 dark:text-zinc-50">
+                {concept.title}
+              </h3>
+              <p className="mt-1.5 text-sm leading-6 text-slate-600 dark:text-zinc-400">
+                {concept.description}
+              </p>
+            </article>
+          ))}
+        </div>
+      </DocSectionCard>
 
-      <DocSectionCard title="How the pieces line up">
+      <DocSectionCard id="how-pieces-line-up" title="How the pieces line up">
         <p>
           One mental model covers every command: global paths live under an account, a slice picks
           the paths a person or agent needs, and a workspace checks out or mounts only that slice.
         </p>
-        <CommandBlock label="object hierarchy example">{`Global source graph:  /acme/services/payments/...
+        <CommandBlock label="object hierarchy example" lang="text" title="Source graph hierarchy">{`Global source graph:  /acme/services/payments/...
                       /acme/libs/money/...
 
 Slice acme/payments:  includes /acme/services/payments and /acme/libs/money
@@ -49,19 +50,19 @@ Workspace:            ~/work/payments/
 Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native commit on refs/global/main`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard title="Submit lifecycle">
+      <DocSectionCard id="submit-lifecycle" title="Submit lifecycle">
         <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
           {lifecycleSteps.map(([title, description]) => (
             <div
-              className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-4"
+              className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900"
               key={title}
             >
               <h3 className="font-semibold text-zinc-950 dark:text-zinc-50">{title}</h3>
-              <p className="mt-2 leading-6 text-slate-600 dark:text-zinc-400">{description}</p>
+              <p className="mt-1.5 leading-6 text-slate-600 dark:text-zinc-400">{description}</p>
             </div>
           ))}
         </div>
-        <ul className="mt-2 space-y-2">
+        <ul className="mt-2 space-y-2.5">
           <BulletPoint label="Moving bases:">
             By default, if <InlineCode>refs/global/main</InlineCode> advances while a changeset is
             open, run <InlineCode>gs sync</InlineCode> before submitting. Enable{" "}
@@ -89,14 +90,14 @@ Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="Stacked changeset workflow">
+      <DocSectionCard id="stacked-changesets" title="Stacked changeset workflow">
         <p>
           Running <InlineCode>gs create</InlineCode> while a draft changeset is active automatically
           stacks the new changeset on top of it (pass <InlineCode>--root</InlineCode> to start an
           independent stack or <InlineCode>--sibling</InlineCode> to branch beside the active
           changeset). Dependency relationships live on the server, not in local Git branch names:
         </p>
-        <CommandBlock label="stacked changeset commands">{`gs stack                                # inspect titles, check tallies, approvals, and links
+        <CommandBlock label="stacked changeset commands" lang="bash">{`gs stack                                # inspect titles, check tallies, approvals, and links
 gs up | gs down | gs top | gs bottom    # switch layers cleanly in the workspace
 gs cs diff [changeset]                  # diff only this layer against its parent changeset
 gs diff --against <other-cs>            # compare overlapping paths against another open changeset
@@ -105,7 +106,7 @@ gs reorder <cs1> <cs2> <cs3>            # reorder a chain from base to top in a 
 gs restack                              # replay dependents; stops at the first conflicted layer
 gs restack --continue                   # upload resolved conflict edits and resume upward
 gs submit                               # land base-to-active path, reusing tree-identical checks`}</CommandBlock>
-        <ul className="mt-2 space-y-2">
+        <ul className="mt-2 space-y-2.5">
           <BulletPoint label="Automatic promotion on partial landings:">
             When the bottom changeset of a stack lands, open children automatically advance onto the
             landed commit. Running <InlineCode>gs sync</InlineCode> updates the workspace to the
@@ -119,7 +120,7 @@ gs submit                               # land base-to-active path, reusing tree
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard title="Slice roles and approver groups">
+      <DocSectionCard id="slice-roles" title="Slice roles and approver groups">
         <p>
           Share any slice with a user, agent, or account group (<InlineCode>@account/name</InlineCode>
           ) without adding them to the owning account:
@@ -137,19 +138,6 @@ gs submit                               # land base-to-active path, reusing tree
           an account group (<InlineCode>--approvers @acme/reviewers</InlineCode>).
         </p>
       </DocSectionCard>
-
-      <section className="mt-8 grid gap-4 md:grid-cols-2">
-        <NextDocCard
-          description="Mount large slices on demand and use local checkpoints and forks."
-          section="lazy"
-          title="Lazy Workspaces"
-        />
-        <NextDocCard
-          description="Define folder-scoped CI checks that run on every patchset and gate submit."
-          section="checks"
-          title="Set up CI Checks"
-        />
-      </section>
     </div>
   );
 }

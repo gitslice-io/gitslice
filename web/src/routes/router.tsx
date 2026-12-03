@@ -8,6 +8,7 @@ import { dehydrate, type DehydratedState } from "@tanstack/react-query";
 
 import { blogListHead, blogPostHead, changesetHead, homeHead, readerHead, sliceHead } from "../lib/socialMeta";
 import { blogPostIndex, getPostMeta } from "./blog/postIndex";
+import { docPath, getDocSectionMeta, normalizeSection } from "./doc/docData";
 import { accountProfileQuery } from "../queries/accounts";
 import { authStatusQuery } from "../queries/auth";
 import { changesetsListQuery } from "../queries/changesets";
@@ -113,8 +114,25 @@ const indexRoute = createRoute({
 const claimsRoute = createRoute({ getParentRoute: () => appRoute, path: "claims", component: lazyPages.ClaimsPage });
 const invitationsRoute = createRoute({ getParentRoute: () => appRoute, path: "invitations", component: lazyPages.InvitationsPage });
 
-const docRoute = createRoute({ getParentRoute: () => publicAppRoute, path: "doc", component: lazyPages.DocPage });
-const docSectionRoute = createRoute({ getParentRoute: () => publicAppRoute, path: "doc/$section", component: lazyPages.DocPage });
+const docRoute = createRoute({
+  getParentRoute: () => publicAppRoute,
+  path: "doc",
+  head: () => {
+    const meta = getDocSectionMeta("start");
+    return staticPageHead(`${meta.title} · Docs`, meta.description, docPath(meta.id));
+  },
+  component: lazyPages.DocPage
+});
+const docSectionRoute = createRoute({
+  getParentRoute: () => publicAppRoute,
+  path: "doc/$section",
+  head: ({ params }) => {
+    const section = normalizeSection(params.section);
+    const meta = getDocSectionMeta(section);
+    return staticPageHead(`${meta.title} · Docs`, meta.description, docPath(section));
+  },
+  component: lazyPages.DocPage
+});
 const blogsRoute = createRoute({
   getParentRoute: () => publicAppRoute,
   path: "blogs",

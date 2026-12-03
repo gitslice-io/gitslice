@@ -91,71 +91,57 @@ dialog::backdrop {
   --clerk-color-text-secondary: #a1a1aa;
 }
 
-/* Docs command block copy button: stays in flow on touch devices (no hover),
-   and overlays top-right on hover-capable devices without hiding from keyboard
-   or assistive technologies (opacity only, never display/visibility/aria-hidden). */
-.doc-copyable {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-}
-
-.doc-copyable .doc-copy-wrap {
-  position: relative;
-  flex: none;
-  order: 1;
-}
-
-.doc-copyable .doc-copy-tip,
+/* Docs code blocks: Shiki syntax highlighting + accessible copy feedback +
+   horizontal scroll shadow affordance. */
+.doc-code .doc-copy-tip,
 .landing-copy-tip {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s ease;
 }
 
-.doc-copyable .doc-copy-button[data-copied] + .doc-copy-tip,
-.doc-copyable .doc-copy-button[data-failed] + .doc-copy-tip,
+.doc-code .doc-copy-button[data-copied] + .doc-copy-tip,
+.doc-code .doc-copy-button[data-failed] + .doc-copy-tip,
 .landing-copy-btn[data-copied] + .landing-copy-tip,
 .landing-copy-btn[data-failed] + .landing-copy-tip {
   opacity: 1;
 }
 
-@media (hover: hover) {
-  .doc-copyable {
-    display: block;
-    position: relative;
-  }
+.doc-code .shiki,
+.doc-code .shiki span,
+:root.dark .doc-code .shiki,
+:root.dark .doc-code .shiki span {
+  background-color: transparent !important;
+}
 
-  .doc-copyable .doc-copy-wrap {
-    position: absolute;
-    inset-block-start: 0.45rem;
-    inset-inline-end: 0.45rem;
-  }
+/* Docs right-rail table of contents scrollspy: native scroll-target-group when
+   available, with IntersectionObserver .target-current fallback via :is(). */
+.doc-toc-nav {
+  scroll-target-group: auto;
+}
 
-  .doc-copyable .doc-copy-button {
-    opacity: 0;
-    transition: opacity 0.15s ease;
-  }
+.doc-toc-link:is(:target-current, .target-current) {
+  border-left-color: #0284c7;
+  color: #09090b;
+  font-weight: 600;
+}
 
-  .doc-copyable:hover .doc-copy-button,
-  .doc-copyable:focus-within .doc-copy-button,
-  .doc-copyable .doc-copy-button:focus-visible,
-  .doc-copyable .doc-copy-button[data-copied],
-  .doc-copyable .doc-copy-button[data-failed] {
-    opacity: 1;
-  }
+:root.dark .doc-toc-link:is(:target-current, .target-current) {
+  border-left-color: #38bdf8;
+  color: #fafafa;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .doc-copyable .doc-copy-button,
-  .doc-copyable .doc-copy-tip,
+  .doc-code .doc-copy-button,
+  .doc-code .doc-copy-tip,
+  .doc-toc-link,
   .landing-copy-tip {
     transition-duration: 0.01ms;
   }
 }
 
 /* Horizontal scroll affordance for clipped code blocks in Docs and Markdown READMEs. */
-.doc-copyable pre,
+.doc-code pre,
 .prose pre {
   background-image:
     linear-gradient(to right, #f8fafc, #f8fafc),
@@ -169,7 +155,7 @@ dialog::backdrop {
   scrollbar-width: thin;
 }
 
-:root.dark .doc-copyable pre,
+:root.dark .doc-code pre,
 :root.dark .prose pre {
   background-image:
     linear-gradient(to right, #09090b, #09090b),

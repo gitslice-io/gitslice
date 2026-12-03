@@ -1,16 +1,30 @@
 import "@testing-library/jest-dom/vitest";
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { docNavGroups, docSections } from "./doc/docData";
 import { DocPage } from "./DocPage";
 
 const params = vi.hoisted(() => ({ current: {} as { section?: string } }));
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, to, ...rest }: { children: ReactNode; to?: string } & Record<string, unknown>) => (
-    <a {...rest} href={to ?? "#"}>{children}</a>
+  Link: ({
+    children,
+    params: _linkParams,
+    reloadDocument: _reloadDocument,
+    to,
+    ...rest
+  }: {
+    children: ReactNode;
+    params?: Record<string, string>;
+    reloadDocument?: boolean;
+    to?: string;
+  } & Record<string, unknown>) => (
+    <a {...rest} href={to ?? "#"}>
+      {children}
+    </a>
   ),
   useParams: () => params.current
 }));
@@ -21,7 +35,7 @@ describe("DocPage", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders Start Here by default and copies commands via the accessible copy button", async () => {
+  it("renders Start Here with grouped sidebar hierarchy, breadcrumb, TOC, and syntax-highlighted copyable code", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -37,6 +51,31 @@ describe("DocPage", () => {
     expect(screen.getByText(/gs init --lazy sandbox\/linux ~\/linux-demo/)).toBeInTheDocument();
     expect(screen.getByText(/gs init <you>\/home ~\/work\/home/)).toBeInTheDocument();
 
+    // Grouped sidebar hierarchy
+    const sidebar = screen.getByRole("navigation", { name: "Documentation sidebar" });
+    for (const group of docNavGroups) {
+      expect(within(sidebar).getByText(group.title)).toBeInTheDocument();
+    }
+
+    // Breadcrumb reflects hierarchy
+    const breadcrumb = screen.getByRole("navigation", { name: "Breadcrumb" });
+    expect(within(breadcrumb).getByText("Docs")).toBeInTheDocument();
+    expect(within(breadcrumb).getByText("Get started")).toBeInTheDocument();
+
+    // Pagination leads to Concepts next
+    const pager = screen.getByRole("navigation", { name: "Documentation pagination" });
+    expect(within(pager).getByRole("link", { name: /Concepts/ })).toHaveAttribute(
+      "href",
+      "/doc/concepts"
+    );
+
+    // Wait for Shiki syntax highlighting to populate token spans
+    await waitFor(() => {
+      const highlightedLines = document.querySelectorAll(".doc-code pre code .line");
+      expect(highlightedLines.length).toBeGreaterThan(0);
+    });
+
+    // Copy still produces exact raw command text after Shiki highlighting
     const copyBtn = screen.getByRole("button", { name: "Copy install commands" });
     fireEvent.click(copyBtn);
 
@@ -59,22 +98,28 @@ describe("DocPage", () => {
     expect(screen.getByText(/gs intent/)).toBeInTheDocument();
   });
 
-  it("documents Agents: self-signup, delegated creation, web sign-in, contributor guardrails, and MCP", async () => {
+  it("documents Agents: self-signup, delegated creation with --agent revoke, web sign-in, guardrails, and all 11 MCP tools", async () => {
     params.current = { section: "agents" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Agents" })).toBeInTheDocument();
     expect(screen.getByText(/gs auth register-agent --username release-bot/)).toBeInTheDocument();
     expect(screen.getByText(/gs agent create triage-bot --slice acme\/payments --role contributor/)).toBeInTheDocument();
+    expect(screen.getByText(/gs auth keys revoke <key-id> --agent triage-bot/)).toBeInTheDocument();
     expect(screen.getByText(/gs auth web-login --expires 2h --slice acme\/payments --role reader --open/)).toBeInTheDocument();
     expect(screen.getByText(/gs mcp --slice acme\/payments/)).toBeInTheDocument();
+    expect(screen.getByText("get_stack")).toBeInTheDocument();
+    expect(screen.getByText("restack")).toBeInTheDocument();
+    expect(screen.getByText("submit_stack")).toBeInTheDocument();
     expect(screen.getByText(/gs check allow <changeset>/)).toBeInTheDocument();
   });
 
-  it("documents Git mirrors: setup, token, retries and recovery", async () => {
+  it("documents Git mirrors: setup, updated Settings panel names, token, retries and recovery", async () => {
     params.current = { section: "mirrors" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Git Mirrors" })).toBeInTheDocument();
     expect(screen.getByText(/gs slice mirror set acme\/app --url https:\/\/github.com\/acme\/app.git/)).toBeInTheDocument();
+    expect(screen.getByText("Git mirror & follower sync")).toBeInTheDocument();
+    expect(screen.getByText("Folder policy & secrets")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "It never force-pushes" })).toBeInTheDocument();
     expect(screen.getByText(/after 1 minute,\s+5 minutes, 30 minutes/)).toBeInTheDocument();
   });
@@ -89,23 +134,28 @@ describe("DocPage", () => {
     expect(screen.getByText(/gitslice-secret:CLOUDFLARE_API_TOKEN/)).toBeInTheDocument();
   });
 
-  it("links the checks doc to the secrets doc and covers gs check commands", async () => {
+  it("links the checks doc to the secrets doc, separates per-check vs defaults fields, and covers gs check commands", async () => {
     params.current = { section: "checks" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 2, name: "Pass secrets to checks" })).toBeInTheDocument();
     expect(screen.getAllByText("Secrets").length).toBeGreaterThan(0);
     expect(screen.getByText(/gs check allow \[changeset\]/)).toBeInTheDocument();
+    expect(screen.getByText(/not valid under/i)).toBeInTheDocument();
   });
 
-  it("documents automations: http, worker, bash containers, check actions, manual inputs, and signatures", async () => {
+  it("documents automations: all 6 action types, collapse-queued, wait_for_callback, bash containers, and signatures", async () => {
     params.current = { section: "automations" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Automations" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "reveal" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "egress" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "required" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "gs.revealSecret(name)" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "gs.runToken()" })).toBeInTheDocument();
     expect(screen.getAllByText(/sha256=<hex>/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Bash automations on Cloudflare Containers/)).toBeInTheDocument();
+    expect(screen.getAllByText(/collapse-queued/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/wait_for_callback: true/).length).toBeGreaterThan(0);
   });
 
   it("documents Git migration, sync, and Go modules for Git users", async () => {
@@ -116,13 +166,16 @@ describe("DocPage", () => {
     expect(screen.getByRole("heading", { level: 2, name: "Can I use a slice as a Go module?" })).toBeInTheDocument();
   });
 
-  it("lists setup, sync, MCP, intent, and create --submit in the CLI reference", async () => {
+  it("lists accurate global flags (without --server) and setup, sync, MCP, intent, and create --submit in the CLI reference", async () => {
     params.current = { section: "cli" };
     render(<DocPage />);
     expect(await screen.findByText("gs doctor [account/slice]")).toBeInTheDocument();
     expect(screen.queryByText("brew install gitslice-io/tap/gitslice")).not.toBeInTheDocument();
+    expect(screen.queryByRole("cell", { name: "--server <host:port>" })).not.toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "--template <tmpl>" })).toBeInTheDocument();
     expect(screen.getByText('gs feedback "<message>" --category bug|idea|docs')).toBeInTheDocument();
-    expect(screen.getByText("gs completion bash|zsh|fish")).toBeInTheDocument();
+    expect(screen.getByText("gs completion bash|zsh|fish|powershell")).toBeInTheDocument();
+    expect(screen.getByText("gs validate [path...]")).toBeInTheDocument();
     expect(screen.getByText("gs create --all --message <title> --submit")).toBeInTheDocument();
     expect(screen.getByText("gs reorder <cs1> <cs2> [cs3...]")).toBeInTheDocument();
     expect(screen.getByText("gs restack [--continue]")).toBeInTheDocument();
@@ -131,7 +184,7 @@ describe("DocPage", () => {
     expect(screen.getByText("gs intent <glob> --for 2h -m <note>")).toBeInTheDocument();
   });
 
-  it("documents lazy workspaces: fetching, edits, checkpoints and requirements", async () => {
+  it("documents lazy workspaces: fetching, edits, checkpoints, --yes discard, and requirements", async () => {
     params.current = { section: "lazy" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Lazy Workspaces" })).toBeInTheDocument();
@@ -139,6 +192,7 @@ describe("DocPage", () => {
       expect(screen.getByRole("heading", { level: 2, name })).toBeInTheDocument();
     }
     expect(screen.getByText("GS_READAHEAD=off")).toBeInTheDocument();
+    expect(screen.getByText(/gs mount discard <dir> --yes/)).toBeInTheDocument();
     expect(screen.getByText(/gs fork 3 ~\/work\/payments-b/)).toBeInTheDocument();
   });
 
@@ -148,6 +202,24 @@ describe("DocPage", () => {
     expect(await screen.findByText("gs checkpoint [-m <message>]")).toBeInTheDocument();
     expect(screen.getByText("gs rewind [checkpoint]")).toBeInTheDocument();
     expect(screen.getByText("gs fork <checkpoint> <dir>")).toBeInTheDocument();
+  });
+
+  it("matches every right-rail TOC entry to an existing section element ID on every doc page", async () => {
+    for (const meta of docSections) {
+      cleanup();
+      params.current = { section: meta.id };
+      render(<DocPage />);
+      expect(await screen.findByRole("heading", { level: 1, name: meta.title })).toBeInTheDocument();
+
+      const tocNav = screen.getByRole("navigation", { name: "On this page" });
+      for (const item of meta.toc) {
+        const link = within(tocNav).getByRole("link", { name: item.title });
+        expect(link).toHaveAttribute("href", `#${item.id}`);
+        const target = document.getElementById(item.id);
+        expect(target, `missing #${item.id} on ${meta.id}`).not.toBeNull();
+        expect(target).toHaveAttribute("tabindex", "-1");
+      }
+    }
   });
 
   it("scrolls the active section pill into view when the mobile nav overflows horizontally", async () => {

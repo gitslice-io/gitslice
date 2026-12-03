@@ -9,8 +9,12 @@ export const globalFlags: Array<[string, string]> = [
   ["--json[=field,...]", "Emit structured JSON output (optionally selecting fields) for scripts and agents."],
   ["--jq <expr>", "Filter structured output directly with a jq expression."],
   ["--format <fmt>", "Output format: text, json, or command-specific formats."],
-  ["--server <host:port>", "Target a different Gitslice server (or set GS_SERVER_ADDR)."],
-  ["--non-interactive", "Fail instead of prompting for input in CI or scripts."]
+  ["--template <tmpl>", "Format structured output with a Go text/template string."],
+  ["--quiet", "Suppress non-essential progress and status messages."],
+  ["--non-interactive", "Fail instead of prompting for input in CI or scripts."],
+  ["--no-color", "Disable ANSI color output (also honors NO_COLOR)."],
+  ["--verbose / --debug / --trace", "Increase diagnostic logging verbosity."],
+  ["--insecure", "Allow plaintext gRPC to local development servers."]
 ];
 
 export const commandGroups: CommandGroup[] = [
@@ -18,7 +22,7 @@ export const commandGroups: CommandGroup[] = [
     id: "auth",
     title: "Auth & accounts",
     commands: [
-      ["gs auth login", "Sign in to an account in the browser."],
+      ["gs auth login [--server <host:port>]", "Sign in to an account in the browser (pass --server to target another deployment)."],
       ["gs auth status", "Show the active identity and session."],
       ["gs auth logout", "Clear local authentication credentials."],
       ["gs auth token", "Print an auth token for local tooling."],
@@ -44,7 +48,7 @@ export const commandGroups: CommandGroup[] = [
       ],
       [
         "gs auth keys create --agent <name>",
-        "Owners: mint a new API key for an agent (printed once); gs auth keys list and revoke manage keys."
+        "Owners: mint a new API key for an agent (printed once); gs auth keys list and revoke --agent <name> manage keys."
       ],
       [
         "gs auth use-key",
@@ -56,9 +60,9 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs claims list", "List agents registered with your verified email address (including any requested slice)."],
       ["gs claims accept <agent-id> [--grant-slice=true|false]", "Become a co-owner of an agent's account and optionally grant its requested slice."],
-      ["gs account create-org", "Create an organization account; gs account manages orgs, members, and active account."],
+      ["gs account create-org <slug>", "Create an organization account; gs account manages orgs, members, and active account."],
       [
-        "gs group create|add|rm|list|show",
+        "gs group create|add|rm|list|show|delete",
         "Manage account groups (@account/name) for slice sharing and --approvers policies."
       ]
     ]
@@ -72,6 +76,10 @@ export const commandGroups: CommandGroup[] = [
         "Install the official Gitslice SKILL.md into coding agent directories (gs skill print outputs it to stdout)."
       ],
       [
+        "gs validate [path...]",
+        "Validate .gitslice/{automations,checks,owners,merge}.yaml and standalone templates locally and against the server (alias: gs lint)."
+      ],
+      [
         "gs schema [command...]",
         "Emit machine-readable JSON schemas for all CLI commands or a filtered command prefix."
       ],
@@ -81,11 +89,16 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs context", "Show resolved CLI config, server, signed-in user, workspace, and active changeset."],
       [
+        "gs config list | get <key> | set <key> <value>",
+        "Inspect or update ~/.gitslice/config.json settings (such as server_addr)."
+      ],
+      ["gs alias list | set <name> <expansion> | delete <name>", "Create or manage custom gs command aliases."],
+      [
         "gs upgrade",
         "Install the latest release (--check only reports). gs also checks once a day when a newer release is out."
       ],
       [
-        "gs completion bash|zsh|fish",
+        "gs completion bash|zsh|fish|powershell",
         "Print a shell completion script; gs completion <shell> --help says how to load it."
       ],
       [
@@ -118,7 +131,7 @@ export const commandGroups: CommandGroup[] = [
       ["gs unmount <dir>", "Unmount a lazy workspace while keeping its edits."],
       [
         "gs mount list",
-        "List all lazy workspaces on this machine (gs mount status inspects fetches/errors; gs mount discard removes an unmounted one)."
+        "List all lazy workspaces on this machine (gs mount status inspects fetches/errors; gs mount discard <dir> --yes removes an unmounted one)."
       ],
       ["gs fetch [path...]", "Download a lazy workspace's files in parallel batches for full builds or offline work."],
       ["gs restore <path>... | --all", "Drop local edits in a lazy workspace so base content shows again."],
@@ -134,7 +147,7 @@ export const commandGroups: CommandGroup[] = [
         "gs fork <checkpoint> <dir>",
         "Mount a new lazy workspace showing a checkpoint on its original base to explore two approaches side by side."
       ],
-      ["gs cache status | prune", "Inspect or prune the shared local object cache (~/.cache/gitslice, bounded by GS_CACHE_MAX)."]
+      ["gs cache status | prune", "Inspect or prune the shared local object cache (~/.cache/gitslice on Linux, ~/Library/Caches/gitslice on macOS, bounded by GS_CACHE_MAX)."]
     ]
   },
   {
@@ -161,6 +174,7 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs cs list | show | status | link", "List slice changesets, inspect details, or print a verified web link."],
       ["gs cs approve | abandon | handoff", "Approve a patchset, abandon a draft, or hand off authorship."],
+      ["gs cs collaborators [list|add|rm]", "Inspect or manage collaborators on an open changeset."],
       [
         "gs stack | gs deps",
         "Show the dependency stack with titles, check tallies, approvals, and links (gs deps emits compact dependency tree output)."
@@ -200,9 +214,10 @@ export const commandGroups: CommandGroup[] = [
       ["gs show <commit|changeset>", "Inspect an accepted native commit or a changeset by ID or handle."],
       ["gs browse [--print] [path|slice]", "Open or print a verified web URL for a slice or file (warns if private)."],
       ["gs import <source> --mount <path>", "Import an existing Git repository into Gitslice (--mode shallow|deep)."],
+      ["gs migrate github <owner/repo>", "Guided migration wizard to import or follow a GitHub repository in Gitslice."],
       ["gs tag create <name> | list", "Create or list immutable slice tags (also used for Go module releases)."],
       ["gs shell", "Open the interactive server-backed file shell."],
-      ["gs fs ls | cat | mkdir", "List, read, or create paths directly on the server without a workspace."],
+      ["gs fs ls | cat | mkdir | touch | diff | mv | rm", "Inspect or manipulate paths directly on the server without a workspace."],
       ["gs fs upload <local> <path>", "Upload and land local files directly; prints the changeset link."],
       ["gs fs write <path> --text <t> --no-submit", "Open a direct server edit as a draft changeset for review."]
     ]
@@ -235,6 +250,7 @@ export const commandGroups: CommandGroup[] = [
     title: "Slices",
     commands: [
       ["gs slice list", "List slices in your account and slices shared with you."],
+      ["gs slice info | paths <slice>", "Inspect a slice's settings, visibility, or included folder paths."],
       ["gs slice create <account>/<slice>", "Create a new slice definition over one or more folders."],
       [
         "gs slice update <slice>",
@@ -246,7 +262,7 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs slice members <slice>", "List slice members; gs slice unshare and gs slice leave remove access."],
       ["gs slice rename <slice> <new-name>", "Rename a slice; the old name keeps resolving and remains reserved."],
-      ["gs slice archive <slice>", "Make a slice read-only and hide it from listings (gs slice unarchive restores it)."],
+      ["gs slice archive <slice> | delete <slice> --yes", "Archive a slice read-only (gs slice unarchive restores it) or permanently delete it."],
       [
         "gs slice set-ci-daemon <slice> <daemon-id>",
         "Designate a CI daemon for the slice (pass --add to add backup daemons to its pool)."
@@ -263,13 +279,13 @@ export const commandGroups: CommandGroup[] = [
         "Store an encrypted value (from stdin) for checks, automations, and mirrors under the folder (defaults to the current workspace folder)."
       ],
       ["gs secret ls", "List account secrets and their attached folders; raw values are never shown."],
-      ["gs secret update <secret-id>", "Rotate the value (--value) or change folders (--add-path, --remove-path)."],
-      ["gs secret rm <secret-id>", "Delete a secret from every folder it applies to."],
+      ["gs secret update <secret-id|NAME>", "Rotate the value (--value) or change folders (--add-path, --remove-path)."],
+      ["gs secret rm <secret-id|NAME>", "Delete a secret from every folder it applies to."],
       [
         "gs secret env <template> -o <file>",
         "Fill gitslice-secret: placeholders into a mode-0600 local env file (account owners and admins)."
       ],
-      ["gs slice secret ls | set | rm <slice>", "List or manage secrets scoped strictly to one slice's folders."]
+      ["gs slice secret ls <slice> | set <slice> <NAME> | rm <slice> <NAME>", "List or manage secrets scoped strictly to one slice's folders."]
     ]
   },
   {
@@ -291,11 +307,11 @@ export const commandGroups: CommandGroup[] = [
     title: "Git mirrors",
     commands: [
       [
-        "gs slice mirror set <slice> --url <https-url> --token-secret <NAME>",
-        "Push the slice to an external Git host after every landing and tag (owners and admins)."
+        "gs slice mirror set <slice> --url <https-url> --token-secret <NAME> [--mode push|follow]",
+        "Push the slice to an external Git host on every landing and tag, or follow GitHub main (--mode follow, --webhook-secret, --poll-interval, --mirror-changesets, --open-prs)."
       ],
-      ["gs slice mirror <slice>", "Show the mirror URL, last pushed commit, pending state, and any error."],
-      ["gs slice mirror push <slice>", "Trigger an immediate push instead of waiting for retry."],
+      ["gs slice mirror <slice>", "Show the mirror URL, direction, last synced commit, pending state, and any error."],
+      ["gs slice mirror push | sync <slice>", "Trigger an immediate mirror push or follower sync instead of waiting for retry or poll."],
       ["gs slice mirror rm <slice>", "Stop mirroring; the remote repository keeps its history."]
     ]
   },
@@ -311,9 +327,10 @@ export const commandGroups: CommandGroup[] = [
         "gs agent create <name> [--slice <slice> --role contributor]",
         "Create a delegated agent owned by you and print its API key once."
       ],
-      ["gs agent doctor --ci", "Verify Docker/Podman and host prerequisites for running a CI daemon."],
-      ["gs agent install --ci --name <name>", "Install a CI-only agent daemon as a background user service (gs agent uninstall removes it)."],
-      ["gs agent start [--ci]", "Run an agent daemon interactively in an empty directory."],
+      ["gs agent doctor --automation", "Verify Docker/Podman and host prerequisites for running an automation/CI daemon (legacy alias: --ci)."],
+      ["gs agent install --automation --name <name>", "Install an automation/CI daemon as a background user service (gs agent uninstall removes it)."],
+      ["gs agent start [--automation] [--detach-after 0]", "Run an automation/CI daemon interactively (default detaches after 2m when idle)."],
+      ["gs agent runner --account <account>", "Poll for self-hosted bash automation jobs targeting runs_on."],
       ["gs agent status", "List your daemons and owned agents' daemons, status, and assigned slices."],
       [
         "gs agent expose <daemon> <slice>",
