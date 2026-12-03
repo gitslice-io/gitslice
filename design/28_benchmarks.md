@@ -305,10 +305,132 @@ at 10,000 files. Nothing was slow by itself; everything was per file:
   (`server/subject_cache.go`). They are valid by signature and expiry alone,
   so this extends nothing. API keys and sessions are still checked against the
   database on every call, so revoking one takes effect at once.
-- Workspaces keep a stat cache (`.gs/stat_cache.json`), as Git's index does:
-  each file's size, modification time and mode with its content hash. A scan
-  reuses a hash only while all three match, the file was last modified before
-  the cache was written, and the client cache still holds the content; files
-  modified within 10 ms of a scan's start are not recorded. Checkout seeds it
-  with the files it writes, so the first commit after a checkout reads only
-  what changed.
+- Workspaces keep a stat cache (`.gs/stat_cache.bin`, legacy JSON fallback), as
+  Git's index does: each file's size, modification time and mode with its
+  content hash. A scan reuses a hash only while all three match, the file was
+  last modified before the cache was written, and the client cache still holds
+  the content; files modified within 10 ms of a scan's start are not recorded.
+  Checkout seeds it with the files it writes, so the first commit after a
+  checkout reads only what changed.
+
+## Customer-shape benchmarks (100k–1M files, hot lockfiles, builds through lazy mounts & CoW workspaces)
+
+Measured 2026-12-03 on a 4-vCPU, 3.8 GiB RAM Linux VM (`6.8.0-31-generic`, XFS
+`reflink=1`, local PostgreSQL 16, FUSE 3, Go 1.24.1). Raw JSON results live in
+`bench/results/customer_shape_scale.json`,
+`bench/results/customer_shape_hot_files.json`, and
+`bench/results/customer_shape_client.json`.
+
+### 1. Monorepo scale: 100,000 → 500,000 → 1,000,000 files
+
+Reproduce with:
+
+```bash
+GITSLICE_TEST_DATABASE_URL=... \
+  GITSLICE_LOAD_SCALE_FILES=100000,500000,1000000 \
+  GITSLICE_LOAD_REPORT_JSON=bench/results/customer_shape_scale.json \
+  go test -tags load -count=1 -v -timeout 30m ./tests/load -run TestLoadCustomerShape100kTo1MScale
+```
+
+Real PostgreSQL + packed object store + `treestore` + gRPC server. Each scale
+point seeds `N` files across `N/100` service packages, then measures 40 spread
+`ReadFile` calls, a 1,000-file slice-scoped `ListFiles`, and 24 concurrent
+end-to-end disjoint landings (8 workers, including publish).
+
+| Repo size | Directories | Batch seed | `ReadFile` p50 / p95 | 1,000-file slice `ListFiles` | 24 concurrent landings | Landing p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 files | 1,000 | 14.66 s | 1.01 ms / 2.28 ms | 2.45 ms | 44.6 /s (0.54 s) | 150 ms / 218 ms |
+| 500,000 files | 5,000 | 65.78 s | 0.94 ms / 3.10 ms | 1.94 ms | 19.0 /s (1.27 s) | 251 ms / 779 ms |
+| 1,000,000 files | 10,000 | 112.51 s | 1.70 ms / 5.52 ms | 2.98 ms | 11.4 /s (2.11 s) | 409 ms / 1,394 ms |
+
+Reads and slice-scoped listings stay single-digit milliseconds from 100k to 1M
+files because directory lookups only traverse the touched path's tree spine.
+
+### 2. High-velocity landings with 25% hot-lockfile contention & `.gitslice/merge.yaml` rules
+
+Reproduce with:
+
+```bash
+GITSLICE_TEST_DATABASE_URL=... \
+  GITSLICE_LOAD_HOT_REPO_FILES=100000 \
+  GITSLICE_LOAD_HOT_LANDINGS=160 \
+  GITSLICE_LOAD_HOT_CONCURRENCY=12 \
+  GITSLICE_LOAD_HOT_REPORT_JSON=bench/results/customer_shape_hot_files.json \
+  go test -tags load -count=1 -v -timeout 15m ./tests/load -run TestLoadCustomerShapeHotLockfileLandings
+```
+
+On a 100,000-file repository with a 1,000-line `pnpm-lock.yaml` and a
+`.gitslice/merge.yaml` rule (`merge: recheck`, `recheck: ["payment/lockfile-verify"]`),
+12 concurrent workers land 160 changesets starting from a shared base: **75%
+(120)** edit disjoint service files, while **25% (40)** also edit non-overlapping
+package stanzas of `pnpm-lock.yaml` (the case where a naive 3-way text merge
+succeeds silently).
+
+| Mode | Wall (160 landings) | Throughput | Disjoint p50 / p95 | Hot lockfile p50 / p95 | Disjoint retries | Hot client retries | Hot-file rechecks enforced | Silent unverified lockfile merges |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Strict base (`merge_on_submit=off`) | 6.08 s | 26.3 /s | 171 ms / 301 ms | 815 ms / 3,982 ms | 0 | 330 | 0 | 0 |
+| `merge_on_submit=on` + `merge.yaml` `recheck` | **5.31 s** | **30.1 /s** | **93 ms / 205 ms** | **739 ms / 2,807 ms** | **0** | **0** | **108** | **0** |
+
+Notes:
+- **Disjoint landings stay completely unaffected** (0 retries, 0 lockfile
+  rechecks, 93 ms p50) even during a 25% hot-lockfile burst.
+- **Zero silent text-merged lockfiles:** every overlapping lockfile merge
+  triggered `payment/lockfile-verify` via `.gitslice/merge.yaml` before
+  landing, and all 40 package bumps were verified present in the final
+  `pnpm-lock.yaml` plus full `VerifyIntegrity` across 326 commits and 4.4M tree
+  entries.
+- This measures the Gitslice server, merge-rule enforcement, and publish path
+  (the external check reports pass immediately in-test); real CI wall time for
+  the lockfile check adds linearly to the hot-file queue as expected.
+
+### 3. Real Go build reading through Lazy Mount (FUSE) vs. CoW workspace vs. Git
+
+Reproduce with `bench/customer_shape_bench.py`:
+
+```bash
+bench/customer_shape_bench.py --gs /path/to/gs --xfs-root /mnt/xfs \
+  --go-slice gitslice/gitslice --go-git /path/to/git-gitslice \
+  --linux-slice sandbox/linux --linux-git /path/to/git-linux \
+  --json bench/results/customer_shape_client.json
+```
+
+Building `go build -o /dev/null ./cmd/gs` on the real `gitslice/gitslice`
+monorepo (2,165 files) with isolated `GOCACHE` per cold run:
+
+| Workspace mode | Init | Unique disk / ws | Cold build (empty `GOCACHE`) | Warm build | `status` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `git worktree` | 0.25 s | 67.4 MiB | 35.6 s | 3.13 s | 0.566 s |
+| `gs init` (CoW on XFS `reflink=1`, no FUSE) | 0.59 s | **1.93 MiB** | 55.1 s | 3.92 s | 0.150 s |
+| `gs init --lazy` (FUSE, cold blob cache) | 0.31 s | **1.76 MiB** | **34.8 s** | — | **0.029 s** |
+| `gs init --lazy` (FUSE, warm blob cache) | 0.31 s | **1.76 MiB** | **29.4 s** | **1.50 s** | **0.029 s** |
+
+- With a cold blob cache, `go build ./cmd/gs` reading directly through the
+  lazy FUSE mount finished in **34.8 s** — matching local `git worktree`
+  (**35.6 s**), because Go's compiler CPU dominates over on-demand blob reads.
+- With the shared local blob cache warm, a clean `go build` through the lazy
+  mount took **29.4 s** and an incremental rebuild took **1.50 s**.
+
+### 4. Real 97,390-file Linux kernel tree (`sandbox/linux`, 1.55 GiB): 100 workspaces & subsystem read pass
+
+Measured on the exact same 97,390-file Linux kernel tree on XFS `reflink=1`.
+The subsystem read pass reads and hashes all 3,068 `.c` and `.h` files (27.7 MiB)
+under `mm/` + `include/linux/` (simulating preprocessing/compiling a subsystem):
+
+| Workspace mode | Tree visible | Init | Unique disk / ws | 100 workspaces | `status` | 3,068-file read pass (`mm/` + `include/linux/`) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `git worktree` (full) | All 97,390 files | 23.3 s | 2.39 GiB | **238.9 GiB** | 0.391 s | 0.112 s (248 MiB/s) |
+| `git sparse-checkout` (cone) | Only 3,068 files | 0.62 s | 24.0 MiB | 2.34 GiB | 0.196 s | 0.098 s (284 MiB/s) |
+| `gs init` (CoW `reflink=1`, no FUSE) | **All 97,390 files** | **8.17 s** | **58.2 MiB** | **5.68 GiB** | 1.502 s | 1.565 s (17.7 MiB/s, cold page cache) |
+| `gs init --lazy` (FUSE mount) | **All 97,390 files** | **1.93 s** (warm) / **2.41 s** (cold) | ~1–2 MiB per extra ws (shared cache) | ~0.2 GiB + shared cache | **0.029 s** | 2.263 s (warm cache); `mm/` 197 files: 1.35 s cold / 0.052 s warm |
+
+Where each mode wins:
+- **No FUSE allowed (laptops / macOS without macFUSE):** `gs init` CoW
+  shared-storage workspaces expose all 97,390 files locally at **58.2 MiB/ws**
+  (**5.68 GiB for 100 workspaces vs. 238.9 GiB for `git worktree`** — 42×
+  smaller), with **2.8× faster** spin-up and native local filesystem I/O.
+- **FUSE available (Linux CI / dev VMs):** `gs init --lazy` mounts all 97,390
+  files in **1.9–2.4 s** with **29 ms `gs status`** and handles full Go builds
+  at native compiler speeds.
+- **Git sparse-checkout** is fastest when the build only ever needs a static,
+  pre-known cone (`0.62 s` init, `0.10 s` reads), at the cost of hiding the
+  rest of the repository until rules are updated.
