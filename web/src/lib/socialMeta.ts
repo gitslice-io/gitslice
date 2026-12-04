@@ -54,6 +54,31 @@ export const SITE_TITLE = "Gitslice — Version Control for Teams & Coding Agent
 export const SITE_DESCRIPTION =
   "Git-compatible version control for teams and coding agents. Instant lazy workspaces, path-scoped slices, conflict-free parallel landing, and GitHub mirroring.";
 
+export const DEFAULT_OG_IMAGE_PATH = "/og-default.png";
+export const DEFAULT_OG_IMAGE_ALT =
+  "Gitslice — Git-compatible version control for teams and coding agents";
+
+export function defaultOgImageUrl(origin = SITE_ORIGIN): string {
+  const base = origin.replace(/\/+$/, "");
+  const version = shortHash(`${SITE_TITLE}\n${SITE_DESCRIPTION}`);
+  return `${base}${DEFAULT_OG_IMAGE_PATH}?v=${version}`;
+}
+
+export function defaultSocialImageMeta(origin = SITE_ORIGIN, alt = DEFAULT_OG_IMAGE_ALT): HeadMeta[] {
+  const image = defaultOgImageUrl(origin);
+  return [
+    { property: "og:image", content: image },
+    { property: "og:image:secure_url", content: image },
+    { property: "og:image:type", content: "image/png" },
+    { property: "og:image:width", content: "1200" },
+    { property: "og:image:height", content: "630" },
+    { property: "og:image:alt", content: alt },
+    { name: "twitter:card", content: "summary_large_image" },
+    { name: "twitter:image", content: image },
+    { name: "twitter:image:alt", content: alt }
+  ];
+}
+
 const HOME_KEYWORDS = [
   "Gitslice",
   "Git-compatible version control",
@@ -74,8 +99,8 @@ export function homeHead(origin = SITE_ORIGIN): {
 } {
   const base = origin.replace(/\/+$/, "");
   const url = `${base}/`;
-  const image = `${base}/og/default.png`;
-  const imageAlt = "Gitslice — Git-compatible version control for teams and coding agents";
+  const image = defaultOgImageUrl(base);
+  const imageAlt = DEFAULT_OG_IMAGE_ALT;
 
   const structuredData = {
     "@context": "https://schema.org",
@@ -134,6 +159,66 @@ export function homeHead(origin = SITE_ORIGIN): {
     ],
     links: [{ rel: "canonical", href: url }],
     scripts: [jsonLdScript(structuredData)]
+  };
+}
+
+export function staticPageHead(
+  title: string,
+  description: string,
+  path: string,
+  origin = SITE_ORIGIN
+): {
+  meta: HeadMeta[];
+  links: Array<{ rel: string; href: string }>;
+} {
+  const base = origin.replace(/\/+$/, "");
+  const fullTitle = `${title} · Gitslice`;
+  const url = `${base}${path}`;
+  return {
+    meta: [
+      { title: fullTitle },
+      { name: "description", content: description },
+      { property: "og:type", content: "website" },
+      { property: "og:site_name", content: "Gitslice" },
+      { property: "og:title", content: fullTitle },
+      { property: "og:description", content: description },
+      { property: "og:url", content: url },
+      { name: "twitter:title", content: fullTitle },
+      { name: "twitter:description", content: description },
+      ...defaultSocialImageMeta(base)
+    ],
+    links: [{ rel: "canonical", href: url }]
+  };
+}
+
+export function accountHead(
+  account: string,
+  origin = SITE_ORIGIN
+): {
+  meta: HeadMeta[];
+  links: Array<{ rel: string; href: string }>;
+} {
+  const clean = account.trim();
+  const title = clean ? `${clean} · Gitslice` : SITE_TITLE;
+  const description = clean
+    ? `Browse public slices, repositories, and activity for ${clean} on Gitslice.`
+    : SITE_DESCRIPTION;
+  const base = origin.replace(/\/+$/, "");
+  const url = clean ? `${base}/accounts/${encodeURIComponent(clean)}` : `${base}/`;
+  return {
+    meta: [
+      { title },
+      { name: "description", content: description },
+      { property: "og:type", content: "website" },
+      { property: "og:site_name", content: "Gitslice" },
+      { property: "og:title", content: title },
+      { property: "og:description", content: description },
+      { property: "og:url", content: url },
+      { name: "twitter:title", content: title },
+      { name: "twitter:description", content: description },
+      ...defaultSocialImageMeta(base)
+    ],
+    links: [{ rel: "canonical", href: url }]
   };
 }
 
@@ -283,10 +368,10 @@ export function changesetHead(social: ChangesetSocial): {
   const description = clip(intro ? `${facts} ${intro}` : facts);
   const origin = social.origin.replace(/\/+$/, "");
   const url = `${origin}/cs/${encodeURIComponent(social.handle)}`;
-  // The slice's card; the generic one when the changeset names no slice.
+  // The slice's card; the static default card when the changeset names no slice.
   const image = sliceName
     ? `${origin}/og/slices/${encodeURIComponent(social.account)}/${encodeURIComponent(social.slice)}.png`
-    : `${origin}/og/default.png`;
+    : defaultOgImageUrl(origin);
   const pageTitle = changesetPageTitle(title, social.account, social.slice);
 
   return {

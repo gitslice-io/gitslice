@@ -2,15 +2,19 @@ import { describe, expect, it } from "vitest";
 
 import { blogPostIndex } from "../routes/blog/postIndex";
 import {
+  DEFAULT_OG_IMAGE_PATH,
   SITE_DESCRIPTION,
   SITE_TITLE,
+  accountHead,
   blogListHead,
   blogPostHead,
   changesetHead,
   changesetPageTitle,
+  defaultOgImageUrl,
   homeHead,
   shortHash,
-  sliceHead
+  sliceHead,
+  staticPageHead
 } from "./socialMeta";
 
 const base = {
@@ -44,9 +48,11 @@ describe("homeHead", () => {
     expect(tag(head, "og:title")).toBe(SITE_TITLE);
     expect(tag(head, "og:description")).toBe(SITE_DESCRIPTION);
     expect(tag(head, "og:url")).toBe("https://gitslice.io/");
-    expect(tag(head, "og:image")).toBe("https://gitslice.io/og/default.png");
+    expect(DEFAULT_OG_IMAGE_PATH).toBe("/og-default.png");
+    expect(tag(head, "og:image")).toBe(defaultOgImageUrl());
+    expect(tag(head, "og:image")).toMatch(/^https:\/\/gitslice\.io\/og-default\.png\?v=[0-9a-z]+$/);
     expect(tag(head, "twitter:card")).toBe("summary_large_image");
-    expect(tag(head, "twitter:image")).toBe("https://gitslice.io/og/default.png");
+    expect(tag(head, "twitter:image")).toBe(defaultOgImageUrl());
     expect(head.links).toEqual([{ rel: "canonical", href: "https://gitslice.io/" }]);
 
     expect(head.scripts).toHaveLength(1);
@@ -151,7 +157,7 @@ describe("changesetHead", () => {
 
     const noSlice = changesetHead({ ...changeset, account: "", slice: "" });
     expect(tag(noSlice, "og:description")).toMatch(/^Landed changeset 97048df407 by sunny, 6 files changed\./);
-    expect(tag(noSlice, "og:image")).toBe("https://gitslice.io/og/default.png");
+    expect(tag(noSlice, "og:image")).toBe(defaultOgImageUrl());
     expect(title(noSlice)).toBe("web: show author pictures in changesets, history and blame · Gitslice");
   });
 
@@ -230,5 +236,26 @@ describe("blogListHead", () => {
     const parsed = JSON.parse(head.scripts[0].children);
     expect(parsed["@type"]).toBe("Blog");
     expect(parsed.blogPost).toHaveLength(blogPostIndex.length);
+  });
+});
+
+describe("staticPageHead and accountHead", () => {
+  it("emits summary_large_image and default OG thumbnail on doc and static pages", () => {
+    const head = staticPageHead("For Git Users · Docs", "Map Git habits to Gitslice.", "/doc/git-users");
+    expect(title(head)).toBe("For Git Users · Docs · Gitslice");
+    expect(tag(head, "og:url")).toBe("https://gitslice.io/doc/git-users");
+    expect(tag(head, "og:image")).toBe(defaultOgImageUrl());
+    expect(tag(head, "twitter:card")).toBe("summary_large_image");
+    expect(tag(head, "twitter:image")).toBe(defaultOgImageUrl());
+    expect(head.links).toEqual([{ rel: "canonical", href: "https://gitslice.io/doc/git-users" }]);
+  });
+
+  it("emits summary_large_image and account-specific metadata on account pages", () => {
+    const head = accountHead("gitslice");
+    expect(title(head)).toBe("gitslice · Gitslice");
+    expect(tag(head, "og:url")).toBe("https://gitslice.io/accounts/gitslice");
+    expect(tag(head, "og:image")).toBe(defaultOgImageUrl());
+    expect(tag(head, "twitter:card")).toBe("summary_large_image");
+    expect(tag(head, "twitter:image")).toBe(defaultOgImageUrl());
   });
 });

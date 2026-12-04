@@ -39,6 +39,8 @@ const forbiddenTexts = [
   "Couldn't load this page"
 ];
 const assetPattern = /(?:src|href)="(\/assets\/[^"?#]+)"/g;
+const ogImagePattern = /<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i;
+const twitterCardPattern = /<meta[^>]+name="twitter:card"[^>]+content="([^"]+)"/i;
 
 async function fetchWithRetry(url, attempts = 3) {
   let lastError;
@@ -59,6 +61,7 @@ async function fetchWithRetry(url, attempts = 3) {
 async function main() {
   console.log(`==> Post-deploy SSR + asset smoke check against ${baseURL} (${target})`);
   const assets = new Set();
+  const ogImages = new Set();
 
   for (const route of routes) {
     const url = `${baseURL}${route.path}`;
@@ -78,10 +81,33 @@ async function main() {
         throw new Error(`GET ${url} SSR HTML missing expected text "${want}"`);
       }
     }
+    if (target === "prod" && (route.path === "/" || route.path === "/doc/git-users")) {
+      const cardMatch = html.match(twitterCardPattern);
+      if (!cardMatch || cardMatch[1] !== "summary_large_image") {
+        throw new Error(`GET ${url} missing twitter:card=summary_large_image`);
+      }
+      const ogMatch = html.match(ogImagePattern);
+      if (!ogMatch || !ogMatch[1]) {
+        throw new Error(`GET ${url} missing og:image meta tag`);
+      }
+      ogImages.add(ogMatch[1]);
+    }
     for (const match of html.matchAll(assetPattern)) {
       assets.add(match[1]);
     }
     console.log(`  OK  ${route.path}`);
+  }
+
+  for (const imageUrl of ogImages) {
+    const res = await fetchWithRetry(imageUrl);
+    if (res.status !== 200) {
+      throw new Error(`GET OG image ${imageUrl} returned HTTP ${res.status}, expected 200`);
+    }
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    if (!contentType.includes("image/")) {
+      throw new Error(`OG image ${imageUrl} returned unexpected Content-Type "${contentType}"`);
+    }
+    console.log(`  OK  OG image ${imageUrl} (${contentType})`);
   }
 
   if (assets.size === 0) {

@@ -43,6 +43,7 @@ function findChrome() {
 
 // Match internal/socialcard/card.go accent palette.
 const CATEGORY_ACCENTS = {
+  "Git-Compatible": { solid: "#09090b", bg: "#f1f5f9", border: "#cbd5e1" },
   "Self-Hosting": { solid: "#0369a1", bg: "#f0f9ff", border: "#bae6fd" },
   "CI & GitHub": { solid: "#047857", bg: "#ecfdf5", border: "#a7f3d0" },
   Workflows: { solid: "#6d28d9", bg: "#f5f3ff", border: "#ddd6fe" },
@@ -78,14 +79,28 @@ function titleFontSize(title) {
   return 38;
 }
 
-function renderCardHtml({ title, dek, category, date, readingMinutes, tags, highlights, urlPath, brandDataUri }) {
+function renderCardHtml({
+  title,
+  dek,
+  category,
+  date,
+  readingMinutes,
+  tags,
+  highlights,
+  urlPath,
+  brandDataUri,
+  brandSection = "Blog",
+  footerMeta
+}) {
   const accent = CATEGORY_ACCENTS[category] ?? CATEGORY_ACCENTS["Engineering Blog"];
   const fontSize = titleFontSize(title);
-  const metaItems = [
-    date ? formatDate(date) : null,
-    readingMinutes ? `${readingMinutes} min read` : null,
-    ...(tags ?? []).slice(0, 2).map((t) => `#${t}`)
-  ].filter(Boolean);
+  const metaItems =
+    footerMeta ??
+    [
+      date ? formatDate(date) : null,
+      readingMinutes ? `${readingMinutes} min read` : null,
+      ...(tags ?? []).slice(0, 2).map((t) => `#${t}`)
+    ].filter(Boolean);
 
   const highlightHtml = (highlights ?? [])
     .slice(0, 3)
@@ -286,9 +301,13 @@ function renderCardHtml({ title, dek, category, date, readingMinutes, tags, high
     <div class="top">
       <div class="brand">
         <img src="${brandDataUri}" alt="" />
-        <span class="brand-name">Gitslice</span>
+        <span class="brand-name">Gitslice</span>${
+          brandSection
+            ? `
         <span class="brand-sep">/</span>
-        <span class="brand-section">Blog</span>
+        <span class="brand-section">${escapeHtml(brandSection)}</span>`
+            : ""
+        }
       </div>
       <div class="category">${escapeHtml(category)}</div>
     </div>
@@ -391,6 +410,21 @@ async function main() {
       urlPath: "gitslice.io/blogs"
     }))
   ];
+
+  const defaultCardPath = path.join(webRoot, "public", "og-default.png");
+  const defaultCardHtml = renderCardHtml({
+    title: "Version Control for Teams & Coding Agents",
+    dek: "Instant lazy workspaces, path-scoped slices, conflict-free parallel landing, and continuous GitHub mirroring.",
+    category: "Git-Compatible",
+    highlights: ["Instant lazy mounts", "Path-scoped slices", "GitHub mirroring"],
+    urlPath: "gitslice.io",
+    brandDataUri,
+    brandSection: "",
+    footerMeta: ["Open Source", "Self-Hostable", "Git-Compatible"]
+  });
+  screenshotHtml(chromeBin, defaultCardHtml, defaultCardPath);
+  const defaultSizeKb = (fs.statSync(defaultCardPath).size / 1024).toFixed(1);
+  console.log(`Generated ${path.relative(webRoot, defaultCardPath)} (${defaultSizeKb} KB)`);
 
   for (const card of cards) {
     const html = renderCardHtml({ ...card, brandDataUri });

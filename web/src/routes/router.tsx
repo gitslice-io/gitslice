@@ -6,7 +6,16 @@ import {
 } from "@tanstack/react-router";
 import { dehydrate, type DehydratedState } from "@tanstack/react-query";
 
-import { blogListHead, blogPostHead, changesetHead, homeHead, readerHead, sliceHead } from "../lib/socialMeta";
+import {
+  accountHead,
+  blogListHead,
+  blogPostHead,
+  changesetHead,
+  homeHead,
+  readerHead,
+  sliceHead,
+  staticPageHead
+} from "../lib/socialMeta";
 import { blogPostIndex, getPostMeta } from "./blog/postIndex";
 import { docPath, getDocSectionMeta, normalizeSection } from "./doc/docData";
 import { accountProfileQuery } from "../queries/accounts";
@@ -214,6 +223,7 @@ const accountRoute = createRoute({
     }
   },
   notFoundComponent: AccountNotFound,
+  head: ({ params }) => accountHead(params.account),
   component: lazyPages.AccountPage
 });
 
@@ -278,20 +288,6 @@ const changesetShortRoute = createRoute({
     loaderData?.social ? changesetHead(loaderData.social) : { meta: [{ title: `Changeset ${params.id} · Gitslice` }] },
   component: lazyPages.ChangesetDetailPage
 });
-
-function staticPageHead(title: string, description: string, path: string) {
-  const url = `https://gitslice.io${path}`;
-  return {
-    meta: [
-      { title: `${title} · Gitslice` },
-      { name: "description", content: description },
-      { property: "og:title", content: `${title} · Gitslice` },
-      { property: "og:description", content: description },
-      { property: "og:url", content: url }
-    ],
-    links: [{ rel: "canonical", href: url }]
-  };
-}
 
 const routeTree = rootRoute.addChildren([
   indexRoute, loginRoute, loginFlowRoute, agentLoginRoute, signupRoute, signupFlowRoute, cliLoginRoute,

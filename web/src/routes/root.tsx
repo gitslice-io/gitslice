@@ -28,7 +28,7 @@ import {
   serializeRuntimeConfigScript,
   type PublicRuntimeConfig
 } from "../lib/runtimeConfig";
-import { SITE_DESCRIPTION } from "../lib/socialMeta";
+import { SITE_DESCRIPTION, SITE_TITLE, defaultSocialImageMeta } from "../lib/socialMeta";
 import { THEME_BOOTSTRAP_SCRIPT } from "../theme";
 
 export interface RouterContext {
@@ -142,12 +142,15 @@ export const rootRoute = createRootRouteWithContext<RouterContext>()({
         { name: "viewport", content: "width=device-width, initial-scale=1.0" },
         { name: "theme-color", content: "#f8fafc" },
         { title: "Gitslice" },
-        // Defaults for link previews; a slice page sets its own (lib/socialMeta).
+        // Defaults for link previews; specific routes override these (lib/socialMeta).
         { name: "description", content: SITE_DESCRIPTION },
+        { property: "og:type", content: "website" },
         { property: "og:site_name", content: "Gitslice" },
-        { property: "og:title", content: "Gitslice" },
+        { property: "og:title", content: SITE_TITLE },
         { property: "og:description", content: SITE_DESCRIPTION },
-        { name: "twitter:card", content: "summary" }
+        { name: "twitter:title", content: SITE_TITLE },
+        { name: "twitter:description", content: SITE_DESCRIPTION },
+        ...defaultSocialImageMeta()
       ],
       links: [
         { rel: "stylesheet", href: appCss },
