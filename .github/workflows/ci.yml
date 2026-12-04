@@ -19,8 +19,94 @@ env:
   GOFLAGS: -mod=readonly
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      web: ${{ steps.filter.outputs.web }}
+      worker_agents: ${{ steps.filter.outputs.worker_agents }}
+      worker_automation_dispatch: ${{ steps.filter.outputs.worker_automation_dispatch }}
+      worker_doorbell: ${{ steps.filter.outputs.worker_doorbell }}
+      edge_cache: ${{ steps.filter.outputs.edge_cache }}
+      postgres: ${{ steps.filter.outputs.postgres }}
+      mysql: ${{ steps.filter.outputs.mysql }}
+      tidb: ${{ steps.filter.outputs.tidb }}
+      selfhost_e2e: ${{ steps.filter.outputs.selfhost_e2e }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Evaluate Gitslice CI path filters
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          FORCE_ALL=0
+          CHANGED_FILE_LIST="$(mktemp)"
+          trap 'rm -f "$CHANGED_FILE_LIST"' EXIT
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            FORCE_ALL=1
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            git diff --name-only "${PR_BASE_SHA}...${HEAD_SHA}" > "$CHANGED_FILE_LIST"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "main" ]; then
+            if [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+              git diff --name-only "$PUSH_BEFORE_SHA" "$HEAD_SHA" > "$CHANGED_FILE_LIST"
+            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              git diff --name-only HEAD~1 HEAD > "$CHANGED_FILE_LIST"
+            else
+              FORCE_ALL=1
+            fi
+          else
+            # Mirrored draft changeset branches (gitslice/cs-*) and feature branches:
+            # always diff the full branch against origin/main so patchset updates
+            # keep every check required by earlier edits in the same changeset.
+            git fetch --no-tags origin main >/dev/null 2>&1 || true
+            if BASE_SHA="$(git merge-base origin/main HEAD 2>/dev/null)" && [ -n "$BASE_SHA" ]; then
+              git diff --name-only "$BASE_SHA" HEAD > "$CHANGED_FILE_LIST"
+            else
+              FORCE_ALL=1
+            fi
+          fi
+
+          if [ "$FORCE_ALL" -eq 1 ]; then
+            RESULT="$(go run ./ops/ci/gh-path-filter --all --json --github-output "$GITHUB_OUTPUT")"
+          else
+            RESULT="$(go run ./ops/ci/gh-path-filter --json --github-output "$GITHUB_OUTPUT" < "$CHANGED_FILE_LIST")"
+          fi
+
+          echo "Changed files:"
+          cat "$CHANGED_FILE_LIST" || true
+          echo "Selected jobs:"
+          echo "$RESULT"
+          {
+            echo "### Path Filter (synced from \`.gitslice/checks.yaml\`)"
+            echo ""
+            echo '```json'
+            echo "$RESULT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   go:
     name: Go tests and build
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -108,6 +194,8 @@ jobs:
 
   web:
     name: Web build and tests
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
 
     defaults:
@@ -154,17 +242,15 @@ jobs:
               f.write(summary)
           ' "$GITHUB_STEP_SUMMARY"
 
-  workers:
-    name: Cloudflare Workers check and tests (${{ matrix.worker }})
+  worker-agents:
+    name: Cloudflare Workers check and tests (agents)
+    needs: changes
+    if: needs.changes.outputs.worker_agents == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        worker: [agents, automation-dispatch, doorbell]
 
     defaults:
       run:
-        working-directory: workers/${{ matrix.worker }}
+        working-directory: workers/agents
 
     steps:
       - name: Check out repository
@@ -180,7 +266,77 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: workers/${{ matrix.worker }}/pnpm-lock.yaml
+          cache-dependency-path: workers/agents/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check Worker
+        run: pnpm run check
+
+      - name: Run Worker tests
+        run: pnpm test
+
+  worker-automation-dispatch:
+    name: Cloudflare Workers check and tests (automation-dispatch)
+    needs: changes
+    if: needs.changes.outputs.worker_automation_dispatch == 'true'
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: workers/automation-dispatch
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.0
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: workers/automation-dispatch/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check Worker
+        run: pnpm run check
+
+      - name: Run Worker tests
+        run: pnpm test
+
+  worker-doorbell:
+    name: Cloudflare Workers check and tests (doorbell)
+    needs: changes
+    if: needs.changes.outputs.worker_doorbell == 'true'
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: workers/doorbell
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.0
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: workers/doorbell/pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -193,6 +349,8 @@ jobs:
 
   edge-cache:
     name: Edge cache Worker tests
+    needs: changes
+    if: needs.changes.outputs.edge_cache == 'true'
     runs-on: ubuntu-latest
 
     defaults:
@@ -213,6 +371,8 @@ jobs:
 
   postgres:
     name: PostgreSQL e2e tests
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     runs-on: ubuntu-latest
 
     services:
@@ -291,6 +451,8 @@ jobs:
 
   mysql:
     name: MySQL 8.0 storage tests
+    needs: changes
+    if: needs.changes.outputs.mysql == 'true'
     runs-on: ubuntu-latest
 
     services:
@@ -325,6 +487,8 @@ jobs:
 
   tidb:
     name: TiDB storage tests
+    needs: changes
+    if: needs.changes.outputs.tidb == 'true'
     runs-on: ubuntu-latest
 
     services:
@@ -396,6 +560,8 @@ jobs:
 
   selfhost-e2e:
     name: Self-hosted stack E2E (CLI + Web Playwright)
+    needs: changes
+    if: needs.changes.outputs.selfhost_e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 

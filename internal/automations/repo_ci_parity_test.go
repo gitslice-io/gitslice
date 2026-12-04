@@ -2,8 +2,10 @@ package automations
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -268,13 +270,19 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 		}
 	}
 
-	// 4. Folder-scoped JS/TS CI parity (web, workers/edge-cache, and every worker in ci.yml's workers matrix).
+	// 4. Folder-scoped JS/TS CI parity (web, workers/edge-cache, and every worker job in ci.yml).
 	folderSuites := []string{"web", filepath.Join("workers", "edge-cache")}
 	if workersJob, ok := wf.Jobs["workers"]; ok {
 		for _, w := range workersJob.Strategy.Matrix["worker"] {
 			folderSuites = append(folderSuites, filepath.Join("workers", w))
 		}
 	}
+	for jobID := range wf.Jobs {
+		if workerName, ok := strings.CutPrefix(jobID, "worker-"); ok && workerName != "" {
+			folderSuites = append(folderSuites, filepath.Join("workers", workerName))
+		}
+	}
+	sort.Strings(folderSuites)
 	for _, dir := range folderSuites {
 		checksPath := filepath.Join(root, dir, ".gitslice", "checks.yaml")
 		autoPath := filepath.Join(root, dir, ".gitslice", "automations.yaml")
@@ -327,15 +335,20 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 	// 5. Every non-manual job in .github/workflows/ci.yml must either be mirrored in
 	//    Gitslice CI or explicitly allowlisted as GitHub-only (gated by github-ci).
 	mirroredJobs := map[string]bool{
-		"go":         true,
-		"web":        true,
-		"workers":    true,
-		"edge-cache": true,
-		"postgres":   true,
-		"mysql":      true,
-		"tidb":       true,
+		"go":                         true,
+		"web":                        true,
+		"workers":                    true,
+		"worker-agents":              true,
+		"worker-automation-dispatch": true,
+		"worker-doorbell":            true,
+		"edge-cache":                 true,
+		"postgres":                   true,
+		"mysql":                      true,
+		"tidb":                       true,
 	}
 	githubOnlyAllowlist := map[string]bool{
+		// Path-filter orchestrator job synced from compiled proto/config/v1 checks via ops/ci/gh-path-filter.
+		"changes": true,
 		// Requires nested Docker Compose + Playwright Chromium; gated on every
 		// changeset via the github-ci automation in .gitslice/automations.yaml.
 		"selfhost-e2e": true,
@@ -436,5 +449,69 @@ func TestRepositoryGitHubCIMergeGateParity(t *testing.T) {
 	}
 	if bound.Inputs["check_name"] != "github-ci" {
 		t.Errorf("bound check_name = %q, want github-ci", bound.Inputs["check_name"])
+	}
+}
+
+// TestGitHubCIPathFilterSyncedWithGitsliceChecks verifies that
+// .github/workflows/ci.yml invokes the type-safe Go path filter
+// (ops/ci/gh-path-filter, backed by compiled proto/config/v1.ChecksFile and
+// internal/checks.ResolvePlan) and that its rules stay in sync with
+// .gitslice/checks.yaml.
+func TestGitHubCIPathFilterSyncedWithGitsliceChecks(t *testing.T) {
+	root := filepath.Clean("../..")
+	wf := loadRepoGitHubCIWorkflow(t, root)
+
+	changesJob, ok := wf.Jobs["changes"]
+	if !ok {
+		t.Fatal(".github/workflows/ci.yml missing 'changes' path-filter job")
+	}
+	var changesSteps string
+	for _, st := range changesJob.Steps {
+		changesSteps += "\n" + st.Run
+	}
+	if !strings.Contains(changesSteps, "go run ./ops/ci/gh-path-filter") {
+		t.Fatalf(".github/workflows/ci.yml changes job must invoke 'go run ./ops/ci/gh-path-filter'")
+	}
+
+	// Verify --dump-rules contains every path glob from root .gitslice/checks.yaml.
+	cmd := exec.Command("go", "run", "./ops/ci/gh-path-filter", "--repo-root", ".", "--dump-rules")
+	cmd.Dir = root
+	dumpOut, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("gh-path-filter --dump-rules failed: %v\n%s", err, dumpOut)
+	}
+	var rules map[string][]string
+	if err := json.Unmarshal(dumpOut, &rules); err != nil {
+		t.Fatalf("parse --dump-rules JSON: %v\n%s", err, dumpOut)
+	}
+
+	rootChecksRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "checks.yaml"))
+	if err != nil {
+		t.Fatalf("read .gitslice/checks.yaml: %v", err)
+	}
+	rootChecks, err := checks.Parse(rootChecksRaw)
+	if err != nil {
+		t.Fatalf("parse .gitslice/checks.yaml: %v", err)
+	}
+
+	checkGroups := map[string][]string{
+		"go":       {"gofmt", "vet", "test", "build"},
+		"postgres": {"e2e-postgres", "e2e-cli", "e2e-rpc"},
+		"mysql":    {"e2e-mysql"},
+		"tidb":     {"e2e-tidb"},
+	}
+	for jobKey, checkNames := range checkGroups {
+		gotPatterns := rules[jobKey]
+		for _, checkName := range checkNames {
+			chk, ok := rootChecks.Checks[checkName]
+			if !ok {
+				t.Fatalf("missing root check %q", checkName)
+			}
+			for _, pat := range chk.Paths {
+				if !slices.Contains(gotPatterns, pat) {
+					t.Errorf("gh-path-filter rule %q missing path %q from .gitslice/checks.yaml check %q (got %v)", jobKey, pat, checkName, gotPatterns)
+				}
+			}
+		}
 	}
 }

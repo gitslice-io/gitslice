@@ -304,7 +304,7 @@ automations:
       uses: /gitslice/automations/github-actions-ci
       with:
         check_name: github-ci
-        checks: "Go tests and build, Web build and tests, Cloudflare Workers check and tests (agents), Cloudflare Workers check and tests (automation-dispatch), Cloudflare Workers check and tests (doorbell), Edge cache Worker tests, PostgreSQL e2e tests, MySQL 8.0 storage tests, TiDB storage tests, Self-hosted stack E2E (CLI + Web Playwright)"
+        checks: "Detect changed paths, Go tests and build, Web build and tests, Cloudflare Workers check and tests (agents), Cloudflare Workers check and tests (automation-dispatch), Cloudflare Workers check and tests (doorbell), Edge cache Worker tests, PostgreSQL e2e tests, MySQL 8.0 storage tests, TiDB storage tests, Self-hosted stack E2E (CLI + Web Playwright)"
         poll_interval_seconds: "15"
         startup_timeout_seconds: "180"
         timeout_seconds: "840"
