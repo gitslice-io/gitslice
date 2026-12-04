@@ -22,7 +22,7 @@ export interface EdgeReadClaims {
 }
 
 export interface R2ObjectBodyLike {
-  body: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string | null;
+  body: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array<ArrayBuffer> | string | null;
   size: number;
   etag?: string;
   httpEtag?: string;
@@ -87,7 +87,7 @@ export function objectStorageKey(kind: "blobs" | "trees", id: string, prefix = "
   return cleanPrefix ? `${cleanPrefix}/${rel}` : rel;
 }
 
-function decodeBase64Url(input: string): Uint8Array | null {
+function decodeBase64Url(input: string): Uint8Array<ArrayBuffer> | null {
   if (!input || !/^[A-Za-z0-9_-]+$/.test(input)) {
     return null;
   }
@@ -95,7 +95,7 @@ function decodeBase64Url(input: string): Uint8Array | null {
   const std = padded.replace(/-/g, "+").replace(/_/g, "/");
   try {
     const bin = atob(std);
-    const out = new Uint8Array(bin.length);
+    const out = new Uint8Array(new ArrayBuffer(bin.length));
     for (let i = 0; i < bin.length; i++) {
       out[i] = bin.charCodeAt(i);
     }
@@ -105,14 +105,14 @@ function decodeBase64Url(input: string): Uint8Array | null {
   }
 }
 
-function decodeBase64Flexible(input: string): Uint8Array | null {
+function decodeBase64Flexible(input: string): Uint8Array<ArrayBuffer> | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
   const normalized = trimmed.replace(/-/g, "+").replace(/_/g, "/");
   const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
   try {
     const bin = atob(padded);
-    const out = new Uint8Array(bin.length);
+    const out = new Uint8Array(new ArrayBuffer(bin.length));
     for (let i = 0; i < bin.length; i++) {
       out[i] = bin.charCodeAt(i);
     }
@@ -131,7 +131,7 @@ export function encodeBase64Url(bytes: Uint8Array): string {
 }
 
 // Derive the exact same 32-byte HMAC-SHA256 subkey as Go's service.DeriveEdgeTokenKey.
-export async function deriveEdgeTokenKeyBytes(secretsKey: string): Promise<Uint8Array | null> {
+export async function deriveEdgeTokenKeyBytes(secretsKey: string): Promise<Uint8Array<ArrayBuffer> | null> {
   const trimmed = secretsKey.trim();
   if (!trimmed) return null;
   const masterKey = await crypto.subtle.importKey(
@@ -158,7 +158,7 @@ async function resolveVerifyKey(env: Env): Promise<CryptoKey | null> {
       if (oldest !== undefined) derivedKeyCache.delete(oldest);
     }
     cached = (async () => {
-      let rawKey: Uint8Array | null = null;
+      let rawKey: Uint8Array<ArrayBuffer> | null = null;
       if (b64) {
         rawKey = decodeBase64Flexible(b64);
       } else {
@@ -279,7 +279,7 @@ export async function verifyReadToken(
 
 // Helper for tests and tooling: signs a token in the exact gse1 format.
 export async function mintReadToken(
-  keyBytes: Uint8Array,
+  keyBytes: Uint8Array<ArrayBuffer>,
   claims: EdgeReadClaims,
 ): Promise<string> {
   const key = await crypto.subtle.importKey(

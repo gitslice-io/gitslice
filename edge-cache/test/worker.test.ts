@@ -26,9 +26,13 @@ class MemoryCache implements EdgeCacheLike {
   async put(request: RequestInfo | URL, response: Response): Promise<void> {
     const key = typeof request === "string" ? request : request instanceof URL ? request.toString() : request.url;
     const body = await response.arrayBuffer();
+    const headers: [string, string][] = [];
+    response.headers.forEach((value, name) => {
+      headers.push([name, value]);
+    });
     this.entries.set(key, {
       status: response.status,
-      headers: [...response.headers.entries()],
+      headers,
       body,
     });
   }

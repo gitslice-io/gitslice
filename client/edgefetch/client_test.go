@@ -551,3 +551,59 @@ func TestClient_SingleFlightLeaderCancelDoesNotFailPeers(t *testing.T) {
 		t.Fatalf("mintCalls = %d, want 1", got)
 	}
 }
+
+func TestClient_CompressedErrorAndMintBodies(t *testing.T) {
+	blobID := "sha256:" + strings.Repeat("2", 64)
+
+	// Zstd-compressed 200 MintToken + zstd-compressed 403 GetBlob error body.
+	srvZstd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/objects/token":
+			raw, _ := json.Marshal(mintTokenResponse{Token: "zstd-tok", TTLSeconds: 600})
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "zstd")
+			_, _ = w.Write(compressZstd(t, raw))
+		case "/v1/objects/blobs/" + blobID:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "zstd")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write(compressZstd(t, []byte(`{"error":"blob is not accessible with this token"}`)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srvZstd.Close()
+
+	cZstd, err := New(Config{EdgeBaseURL: srvZstd.URL, AuthToken: "jwt", Account: "sunny", Slice: "neo"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = cZstd.GetBlob(context.Background(), blobID)
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("zstd 403 err = %v, want ErrForbidden", err)
+	}
+	if !strings.Contains(err.Error(), "blob is not accessible with this token") {
+		t.Fatalf("zstd 403 error message not decoded cleanly: %q", err.Error())
+	}
+
+	// Gzip-compressed 401 MintToken error body.
+	srvGzip := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write(compressGzip(t, []byte(`{"error":"invalid bearer token"}`)))
+	}))
+	defer srvGzip.Close()
+
+	cGzip, err := New(Config{EdgeBaseURL: srvGzip.URL, AuthToken: "jwt", Account: "sunny", Slice: "neo"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = cGzip.GetBlob(context.Background(), blobID)
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("gzip 401 err = %v, want ErrUnauthorized", err)
+	}
+	if !strings.Contains(err.Error(), "invalid bearer token") {
+		t.Fatalf("gzip 401 error message not decoded cleanly: %q", err.Error())
+	}
+}

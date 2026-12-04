@@ -377,7 +377,7 @@ func (c *Client) mintToken(ctx context.Context) (string, time.Time, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		msg := readErrorSnippet(resp.Body)
+		msg := c.readDecodedErrorSnippet(resp)
 		switch resp.StatusCode {
 		case http.StatusUnauthorized:
 			return "", time.Time{}, fmt.Errorf("%w: %s", ErrUnauthorized, msg)
@@ -393,8 +393,12 @@ func (c *Client) mintToken(ctx context.Context) (string, time.Time, error) {
 		}
 	}
 
+	rawBody, err := c.decodeResponseBody("MintToken", resp, 64<<10)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	var out mintTokenResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
+	if err := json.Unmarshal(rawBody, &out); err != nil {
 		return "", time.Time{}, &FallbackError{Op: "MintToken", Reason: "invalid token response json", Err: err}
 	}
 	if strings.TrimSpace(out.Token) == "" {
@@ -686,7 +690,7 @@ func (c *Client) doBatchFetch(ctx context.Context, op, path string, ids []string
 
 func (c *Client) readAndDecodeBody(op string, resp *http.Response, maxBytes int64) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
-		msg := readErrorSnippet(resp.Body)
+		msg := c.readDecodedErrorSnippet(resp)
 		switch resp.StatusCode {
 		case http.StatusNotFound:
 			return nil, fmt.Errorf("%w: %s", ErrNotFound, msg)
@@ -703,7 +707,10 @@ func (c *Client) readAndDecodeBody(op string, resp *http.Response, maxBytes int6
 			return nil, fmt.Errorf("edgefetch %s: HTTP %d: %s", op, resp.StatusCode, msg)
 		}
 	}
+	return c.decodeResponseBody(op, resp, maxBytes)
+}
 
+func (c *Client) decodeResponseBody(op string, resp *http.Response, maxBytes int64) ([]byte, error) {
 	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
 	switch encoding {
 	case "", "identity":
@@ -736,6 +743,29 @@ func (c *Client) readAndDecodeBody(op string, resp *http.Response, maxBytes int6
 	default:
 		return nil, &FallbackError{Op: op, Reason: fmt.Sprintf("unsupported Content-Encoding %q", encoding), Err: ErrEdgeUnavailable}
 	}
+}
+
+func (c *Client) readDecodedErrorSnippet(resp *http.Response) string {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	decoded := raw
+	switch encoding {
+	case "gzip":
+		if gr, err := gzip.NewReader(bytes.NewReader(raw)); err == nil {
+			if b, err := io.ReadAll(io.LimitReader(gr, maxErrorBodyBytes)); err == nil {
+				decoded = b
+			}
+			_ = gr.Close()
+		}
+	case "zstd":
+		if dec, err := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderConcurrency(1)); err == nil {
+			if b, err := io.ReadAll(io.LimitReader(dec, maxErrorBodyBytes)); err == nil {
+				decoded = b
+			}
+			dec.Close()
+		}
+	}
+	return formatErrorSnippet(decoded)
 }
 
 func readBounded(r io.Reader, maxBytes int64, op string) ([]byte, error) {
@@ -902,8 +932,7 @@ func validateAndDedupeIDs(ids []string) ([]string, error) {
 	return out, nil
 }
 
-func readErrorSnippet(r io.Reader) string {
-	b, _ := io.ReadAll(io.LimitReader(r, maxErrorBodyBytes))
+func formatErrorSnippet(b []byte) string {
 	var parsed struct {
 		Error string `json:"error"`
 	}

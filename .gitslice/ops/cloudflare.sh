@@ -168,6 +168,12 @@ case "$op" in
     (cd doorbell && pnpm exec wrangler deploy -c wrangler.automation.json 2>&1 | grep -v -i token | tail -6)
     ;;
 
+  deploy-edge-cache)
+    ensure_node_modules edge-cache edge-cache
+    (cd edge-cache && pnpm exec wrangler deploy --message "gitslice automation $op" 2>&1 | grep -v -i token | tail -6)
+    curl -fsS -o /dev/null --retry 3 --retry-all-errors https://objects.gitslice.io/healthz && echo "https://objects.gitslice.io/healthz answers"
+    ;;
+
   deploy-web)
     deploy_web production https://gitslice.io
     ;;

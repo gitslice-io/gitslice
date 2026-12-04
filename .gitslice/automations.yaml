@@ -147,6 +147,23 @@ automations:
         env: {OP: deploy-doorbell}
         script: ops/cloudflare.sh
 
+  deploy-edge-cache:
+    description: Deploy the edge object cache Worker (objects.gitslice.io) from main
+    on: [manual]
+    manual:
+      roles: [admin, writer]
+      confirm: "Deploy the edge object cache Worker to objects.gitslice.io?"
+    secrets: [CLOUDFLARE_API_TOKEN]
+    concurrency_group: prod-edge-cache
+    concurrency: collapse-queued
+    timeout: 10m
+    action:
+      bash:
+        runs_on: ["@gitslice/prod-vm-runners"]
+        checkout: folder
+        env: {OP: deploy-edge-cache}
+        script: ops/cloudflare.sh
+
   # The web app deploys directly from the production VM runner with persistent
   # pnpm/node_modules caching (~30-45s on warm lockfile). There is no staging web app.
   deploy-web:
