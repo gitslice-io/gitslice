@@ -269,6 +269,21 @@ func (b *Backend) submitChangeset(ctx context.Context, raw json.RawMessage) (any
 	for key, value := range b.submit(ctx, cs.GetId(), cs.GetCurrentPatchsetId()) {
 		out[key] = value
 	}
+	if out["status"] == "submitted" {
+		revisions := len(cs.GetPatchsets())
+		for _, ps := range cs.GetPatchsets() {
+			if n := int(ps.GetNumber()); n > revisions {
+				revisions = n
+			}
+		}
+		if revisions >= 2 {
+			out["reflection_suggested"] = true
+			out["reflection_hint"] = fmt.Sprintf(
+				"changeset landed after %d patchsets; reflect on what changed during review/CI and offer to propose any reusable guardrail in AGENTS.md or .gitslice/hooks.yaml as a separate draft changeset.",
+				revisions,
+			)
+		}
+	}
 	return out, nil
 }
 

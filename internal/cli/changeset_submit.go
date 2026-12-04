@@ -171,11 +171,15 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 	}
 	handle := firstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
 	webURL := webResourceURL("/cs/" + handle)
+	reflectSuggested, reflectHint := false, ""
+	if status == "submitted" {
+		reflectSuggested, reflectHint = reflectionHintForChangeset(landedCS)
+	}
 	if opts.JSONOutput() {
 		// changeset and changeset_url name the changeset; commit_id is the
 		// native commit it landed as, which is not a changeset id and has no
 		// /cs/ page. Share changeset_url.
-		return r.writeJSONOutput(opts, map[string]any{
+		payload := map[string]any{
 			"changeset_id":      cs.Id,
 			"changeset":         handle,
 			"changeset_url":     webURL,
@@ -184,7 +188,12 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 			"new_ref_commit_id": refCommitID,
 			"status":            status,
 			"web_url":           webURL,
-		})
+		}
+		if reflectSuggested {
+			payload["reflection_suggested"] = true
+			payload["reflection_hint"] = reflectHint
+		}
+		return r.writeJSONOutput(opts, payload)
 	}
 	if opts.Quiet {
 		return nil
@@ -206,6 +215,9 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 	}
 	if commitID != "" {
 		fmt.Fprintf(r.Stdout, "landed as commit %s (a commit id, not a changeset id; share the view link)\n", commitID)
+	}
+	if reflectSuggested {
+		fmt.Fprintf(r.Stdout, "hint: %s\n", reflectHint)
 	}
 	return nil
 }
@@ -390,6 +402,11 @@ func (r Runner) runStackSubmitActivePath(ctx context.Context, opts commandOption
 	// gs create --submit: a script must not read it as landed.
 	if res.Status == "partial" {
 		return userError("submit_blocked", "could not submit every changeset", "Fix what blocks it (above), then run gs submit again.")
+	}
+	if !opts.Quiet && !opts.JSONOutput() {
+		if suggested, hint := r.stackReflectionHint(ctx, conn, cfg, res); suggested {
+			fmt.Fprintf(r.Stdout, "hint: %s\n", hint)
+		}
 	}
 	return nil
 }

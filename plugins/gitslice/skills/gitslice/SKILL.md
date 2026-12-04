@@ -179,3 +179,16 @@ Available MCP tools: `read_file`, `list_directory`, `codebase_map`, `search_code
   `gs slice share <account>/<slice> <username> --role writer|contributor|reader`
 - Report CLI/API friction directly to the Gitslice team:
   `gs feedback "<what happened>" --category bug|idea|docs`
+
+## 6. Session Reflection & Guardrails
+
+When the user corrects an architectural or tooling approach during a session, or
+when `gs submit` / `submit_changeset` prints a reflection hint after multiple
+patchsets or CI retries:
+
+- Briefly reflect on whether the takeaway is a generalizable engineering rule
+  (for example, preferring compiled proto types over ad-hoc text parsers, or
+  enforcing an invariant in CI/hooks) rather than a one-off typo.
+- Offer to open a **separate draft changeset** (`gs create --all`, never
+  auto-submitted) updating `AGENTS.md` / `CLAUDE.md` or `.gitslice/hooks.yaml`
+  so human owners can review and approve the new guardrail.

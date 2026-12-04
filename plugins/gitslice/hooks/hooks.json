@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'd=\"$PWD\"; while [ \"$d\" != \"/\" ] && [ ! -f \"$d/.gs/slice.json\" ]; do d=\"$(dirname \"$d\")\"; done; if [ -f \"$d/.gs/slice.json\" ] && command -v gs >/dev/null 2>&1; then gs status --local 2>/dev/null || true; fi'",
+            "command": "sh -c 'd=\"$PWD\"; while [ \"$d\" != \"/\" ] && [ ! -f \"$d/.gs/slice.json\" ]; do d=\"$(dirname \"$d\")\"; done; if [ -f \"$d/.gs/slice.json\" ] && command -v gs >/dev/null 2>&1; then gs status --local 2>/dev/null || true; echo \"Tip: if this session involved review corrections, multiple patchsets, or CI failures, consider offering a draft AGENTS.md or .gitslice/hooks.yaml guardrail update.\"; fi'",
             "timeout": 5
           }
         ]
