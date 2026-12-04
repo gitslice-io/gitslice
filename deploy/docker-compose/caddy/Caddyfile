@@ -16,8 +16,11 @@
 		reverse_proxy h2c://gitslice-server:50051
 	}
 
-	# Server-owned OIDC endpoints, Git smart-HTTP, health/readiness, metrics, MCP, social assets
+	# Server-owned OIDC endpoints, immutable object read data plane, Git smart-HTTP, health/readiness, metrics, MCP, social assets
 	handle /auth/oidc/* {
+		reverse_proxy gitslice-server:8080
+	}
+	handle /v1/objects/* {
 		reverse_proxy gitslice-server:8080
 	}
 	handle /git/* {

@@ -4,7 +4,7 @@ Gitslice can be self-hosted inside a private VPC or air-gapped network with **ze
 
 ## Architecture
 
-- **`gitslice-server`** (`Dockerfile`): Single static Go binary serving gRPC + Connect HTTP/2, Git smart-HTTP (`/git/*`), server-owned OIDC browser auth (`/auth/oidc/*`), `/healthz`, `/readyz`, and `/metrics`.
+- **`gitslice-server`** (`Dockerfile`): Single static Go binary serving gRPC + Connect HTTP/2, immutable object reads (`/v1/objects/*`), Git smart-HTTP (`/git/*`), server-owned OIDC browser auth (`/auth/oidc/*`), `/healthz`, `/readyz`, and `/metrics`.
 - **`gitslice-web`** (`web/Dockerfile`): Containerized TanStack Start / Nitro Node SSR frontend configured entirely via runtime environment variables (`PUBLIC_API_BASE_URL`, `INTERNAL_API_BASE_URL`, `PUBLIC_AUTH_PROVIDER=oidc`, `PUBLIC_SELF_HOSTED=1`).
 - **PostgreSQL 16+**: Source-of-truth metadata, revocable sessions, HA `LISTEN/NOTIFY` cluster bus (`GITSLICE_CLUSTER_BUS=postgres`), singleton worker leases, and distributed rate limiting (`GITSLICE_RATELIMIT_BACKEND=postgres`).
 - **S3-Compatible Object Storage**: AWS S3 (with IRSA / EKS Pod Identity / EC2 IAM roles), MinIO, Ceph, GCS S3-interop, or Cloudflare R2 (`OBJECT_STORE_TYPE=s3`, `GITSLICE_REQUIRE_DURABLE_STORE=1`).

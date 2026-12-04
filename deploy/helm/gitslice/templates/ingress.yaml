@@ -41,6 +41,13 @@ spec:
                 name: {{ include "gitslice.fullname" . }}-server
                 port:
                   name: http
+          - path: /v1/objects/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "gitslice.fullname" . }}-server
+                port:
+                  name: http
           - path: /git/
             pathType: Prefix
             backend:

@@ -6,7 +6,8 @@
 #   3. Full OIDC browser Authorization Code + PKCE login (Dex -> /auth/oidc/callback -> /auth/oidc/token)
 #   4. Containerized Web UI SSR rendering in self-hosted OIDC mode (no Clerk script)
 #   5. Authenticated Connect RPC (GetAuthStatus) using the OIDC-minted session token
-#   6. OIDC logout + immediate session revocation
+#   6. Single-host /v1/objects/* routing and auth through Caddy (not gitslice-web 404)
+#   7. OIDC logout + immediate session revocation across Connect RPC and /v1/objects/token
 set -euo pipefail
 
 BASE_URL="${1:-${BASE_URL:-http://localhost:8080}}"
@@ -78,7 +79,41 @@ AUTH_STATUS="$(curl -fsS -X POST \
 echo "GetAuthStatus: $AUTH_STATUS"
 echo "$AUTH_STATUS" | grep -q '"subjectId"'
 
-step "6. Logout via POST /auth/oidc/logout and verify immediate revocation"
+step "6. Verify single-host /v1/objects/* routing and authentication"
+OBJ_UNAUTH_BODY="$(mktemp)"
+OBJ_UNAUTH_CODE="$(curl -sS -o "$OBJ_UNAUTH_BODY" -w '%{http_code}' \
+  "${BASE_URL}/v1/objects/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000")"
+if [ "$OBJ_UNAUTH_CODE" != "401" ] || ! grep -q '"error"' "$OBJ_UNAUTH_BODY"; then
+  echo "FAIL: expected HTTP 401 JSON from /v1/objects/blobs/*, got HTTP $OBJ_UNAUTH_CODE ($(cat "$OBJ_UNAUTH_BODY"))" >&2
+  rm -f "$OBJ_UNAUTH_BODY"
+  exit 1
+fi
+rm -f "$OBJ_UNAUTH_BODY"
+
+TOKEN_UNAUTH_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H "Content-Type: application/json" \
+  -d '{}' \
+  "${BASE_URL}/v1/objects/token")"
+if [ "$TOKEN_UNAUTH_CODE" != "401" ]; then
+  echo "FAIL: expected HTTP 401 from unauthenticated /v1/objects/token, got HTTP $TOKEN_UNAUTH_CODE" >&2
+  exit 1
+fi
+
+TOKEN_AUTH_BODY="$(mktemp)"
+TOKEN_AUTH_CODE="$(curl -sS -o "$TOKEN_AUTH_BODY" -w '%{http_code}' -X POST \
+  -H "Authorization: Bearer ${SESSION_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{}' \
+  "${BASE_URL}/v1/objects/token")"
+if [ "$TOKEN_AUTH_CODE" != "400" ] || ! grep -q '"error"' "$TOKEN_AUTH_BODY"; then
+  echo "FAIL: expected HTTP 400 validation JSON from authenticated /v1/objects/token with empty scope, got HTTP $TOKEN_AUTH_CODE ($(cat "$TOKEN_AUTH_BODY"))" >&2
+  rm -f "$TOKEN_AUTH_BODY"
+  exit 1
+fi
+rm -f "$TOKEN_AUTH_BODY"
+echo "/v1/objects/* single-host routing & auth OK (unauth 401, auth validation 400)"
+
+step "7. Logout via POST /auth/oidc/logout and verify immediate revocation"
 curl -fsS -c "$COOKIE_JAR" -b "$COOKIE_JAR" -X POST \
   -H "X-Gitslice-OIDC-Auth: 1" \
   "${BASE_URL}/auth/oidc/logout" | grep -q '"ok":true'
@@ -89,9 +124,18 @@ REVOKED_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
   -d '{}' \
   "${BASE_URL}/gitslice.core.v1.AuthService/GetAuthStatus")"
 if [ "$REVOKED_CODE" = "200" ]; then
-  echo "FAIL: revoked session token still returned HTTP 200" >&2
+  echo "FAIL: revoked session token still returned HTTP 200 on Connect RPC" >&2
   exit 1
 fi
-echo "Session revocation verified (HTTP $REVOKED_CODE)"
+REVOKED_EDGE_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H "Authorization: Bearer ${SESSION_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{}' \
+  "${BASE_URL}/v1/objects/token")"
+if [ "$REVOKED_EDGE_CODE" != "401" ]; then
+  echo "FAIL: revoked session token returned HTTP $REVOKED_EDGE_CODE on /v1/objects/token (expected 401)" >&2
+  exit 1
+fi
+echo "Session revocation verified (Connect HTTP $REVOKED_CODE, /v1/objects/token HTTP $REVOKED_EDGE_CODE)"
 echo ""
 echo "ALL SELF-HOSTED SMOKE CHECKS PASSED!"
