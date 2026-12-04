@@ -192,6 +192,11 @@ gs init --lazy acme/backend ./agent-workspace
 gs mcp
 ```
 
+**Related reading:**
+- [Coding Agents in Large Codebases: Building the Harness Into Source Control](/blogs/agent-harnesses-in-large-codebases) — ancestor `AGENTS.md` / `CLAUDE.md` inheritance, `.gitslice/agent.yaml`, commit-exact MCP code search, and `protect_agent_harness` review gates.
+- [Gitslice vs. Git Worktrees](/doc/vs-worktrees) — side-by-side disk, checkout, lockfile contention, and macOS lazy-mount comparison (including when plain `git worktree` is simpler).
+- [Config Reference (`/doc/config`)](/doc/config) — complete YAML schema reference for `.gitslice/merge.yaml`, `checks.yaml`, `owners.yaml`, `hooks.yaml`, `agent.yaml`, and `automations.yaml`.
+
 **We'd love for you to try it — and push it to its limits.** Spin up the Docker Compose stack or Helm chart on your largest repo, point your coding agents at it, and let us know what works or what you'd like to see next:
 
 - **Email us directly:** [contact@gitslice.io](mailto:contact@gitslice.io) — happy to help with enterprise self-hosting architecture, SSO/OIDC setup, or large-repo migration.

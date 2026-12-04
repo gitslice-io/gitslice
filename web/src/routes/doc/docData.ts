@@ -72,6 +72,20 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "local-hooks", title: "Local hooks (.gitslice/hooks.yaml)" },
           { id: "faq", title: "Common questions" }
         ]
+      },
+      {
+        id: "vs-worktrees",
+        groupId: "get-started",
+        groupTitle: "Get started",
+        title: "vs. Git Worktrees",
+        description:
+          "Compare Git worktrees against Gitslice CoW slices, kext-less macOS lazy mounts, and parallel agent landing.",
+        toc: [
+          { id: "comparison", title: "Side-by-side comparison" },
+          { id: "benchmarks", title: "Measured benchmarks" },
+          { id: "when-git-worktree", title: "When plain git worktree is better" },
+          { id: "side-by-side", title: "Run alongside GitHub PRs" }
+        ]
       }
     ]
   },
@@ -276,6 +290,7 @@ export function normalizeSection(value: string | undefined): DocSection {
     value === "automations" ||
     value === "mirrors" ||
     value === "git-users" ||
+    value === "vs-worktrees" ||
     value === "config" ||
     value === "cli"
   ) {

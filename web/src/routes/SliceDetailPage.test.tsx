@@ -539,4 +539,35 @@ describe("slice detail route page", () => {
       expectHealthy(consoleError);
     });
   });
+
+  it("shows the quickstart strip to signed-out visitors on the slice root and hides it when signed in", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText }
+    });
+
+    authMock.current = { ...authMock.current, isLoaded: true, isSignedIn: false };
+    renderSliceRoute(<SliceDetailPage />);
+    await waitFor(() => expect(apiMock.current.resolveSlice).toHaveBeenCalled());
+    await flushAsync();
+
+    const banner = await screen.findByRole("region", { name: "Gitslice quickstart" });
+    expect(within(banner).getByRole("link", { name: "Read Docs" })).toBeInTheDocument();
+    expect(within(banner).getByRole("link", { name: "vs. Git Worktrees" })).toBeInTheDocument();
+
+    fireEvent.click(within(banner).getByRole("button", { name: "Copy install command" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("curl -fsSL https://gitslice.io/install.sh | sh")
+    );
+    expectHealthy(consoleError);
+
+    cleanup();
+    authMock.current = { ...authMock.current, isLoaded: true, isSignedIn: true };
+    renderSliceRoute(<SliceDetailPage />);
+    await waitFor(() => expect(apiMock.current.resolveSlice).toHaveBeenCalled());
+    await flushAsync();
+    expect(screen.queryByRole("region", { name: "Gitslice quickstart" })).toBeNull();
+    expectHealthy(consoleError);
+  });
 });

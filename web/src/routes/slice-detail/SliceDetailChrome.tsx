@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 
 import { MobileDetailsToggle } from "../../components/MobileDetails";
@@ -64,6 +65,72 @@ export function SliceHeaderActions({
       ) : null}
       <CheckoutMenu gitUrl={gitUrl} sliceRef={sliceLabel} />
     </>
+  );
+}
+
+const INSTALL_CLI_COMMAND = "curl -fsSL https://gitslice.io/install.sh | sh";
+
+// Compact quickstart strip shown to signed-out visitors landing on a public
+// slice root so they can copy the CLI install command or jump straight to docs.
+export function SignedOutQuickstartBanner({ sliceLabel }: { sliceLabel: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copyInstallCommand() {
+    try {
+      await navigator.clipboard.writeText(INSTALL_CLI_COMMAND);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted environments.
+    }
+  }
+
+  return (
+    <div
+      aria-label="Gitslice quickstart"
+      className="mb-3 flex flex-col gap-2.5 rounded-lg border border-slate-200 bg-slate-50/90 px-3.5 py-2.5 text-sm text-slate-700 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-300 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+      role="region"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span className="font-semibold text-zinc-950 dark:text-zinc-50">
+          Try <span className="font-mono text-xs sm:text-sm">{sliceLabel}</span> locally
+        </span>
+        <span className="hidden text-slate-400 dark:text-zinc-600 sm:inline" aria-hidden="true">
+          ·
+        </span>
+        <span className="text-xs text-slate-600 dark:text-zinc-400">
+          Shared-storage CoW &amp; lazy workspaces for teams and coding agents
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100">
+          <code className="truncate">{INSTALL_CLI_COMMAND}</code>
+          <button
+            aria-label="Copy install command"
+            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
+            onClick={() => void copyInstallCommand()}
+            type="button"
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
+        <Link
+          className={buttonClassName({
+            className: "border-slate-300 py-1 text-xs font-semibold dark:border-zinc-700"
+          })}
+          to="/doc"
+        >
+          Read Docs
+        </Link>
+        <Link
+          className="text-xs font-semibold text-slate-700 underline decoration-slate-300 underline-offset-4 hover:text-zinc-950 hover:decoration-zinc-500 dark:text-zinc-300 dark:decoration-zinc-700 dark:hover:text-zinc-50"
+          params={{ section: "vs-worktrees" }}
+          to="/doc/$section"
+        >
+          vs. Git Worktrees
+        </Link>
+      </div>
+    </div>
   );
 }
 

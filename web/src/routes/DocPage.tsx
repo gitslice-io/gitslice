@@ -22,6 +22,7 @@ const lazyDocSections: Record<DocSection, ComponentType> = {
   automations: lazy(() => import("./doc/AutomationsDoc").then((m) => ({ default: m.AutomationsDoc }))),
   mirrors: lazy(() => import("./doc/MirrorsDoc").then((m) => ({ default: m.MirrorsDoc }))),
   "git-users": lazy(() => import("./doc/GitUsersDoc").then((m) => ({ default: m.GitUsersDoc }))),
+  "vs-worktrees": lazy(() => import("./doc/VsWorktreesDoc").then((m) => ({ default: m.VsWorktreesDoc }))),
   config: lazy(() => import("./doc/ConfigReferenceDoc").then((m) => ({ default: m.ConfigReferenceDoc }))),
   cli: lazy(() => import("./doc/CliReferenceDoc").then((m) => ({ default: m.CliReferenceDoc })))
 };

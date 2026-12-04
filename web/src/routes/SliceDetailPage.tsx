@@ -38,6 +38,7 @@ import {
   CreatingChangesetOverlay,
   MobileFileBar,
   PinnedCommitBanner,
+  SignedOutQuickstartBanner,
   SliceHeaderActions
 } from "./slice-detail/SliceDetailChrome";
 import { SliceFolderNavigator } from "./slice-detail/SliceFolderNavigator";
@@ -279,6 +280,9 @@ export function SliceDetailPage() {
             name={selectedPath.split("/").filter(Boolean).pop() ?? selectedPath}
             onBack={() => selectPath("")}
           />
+        ) : null}
+        {isLoaded && !isSignedIn && !selectedPath ? (
+          <SignedOutQuickstartBanner sliceLabel={sliceLabel} />
         ) : null}
         {at ? (
           <PinnedCommitBanner

@@ -274,4 +274,15 @@ describe("DocPage", () => {
     // Centers the 120px pill inside the 360px strip: 1000 - (360 - 120) / 2 = 880.
     expect(nav.scrollLeft).toBe(880);
   });
+
+  it("documents Gitslice vs. Git Worktrees with benchmarks and honest trade-offs", async () => {
+    params.current = { section: "vs-worktrees" };
+    render(<DocPage />);
+    expect(await screen.findByRole("heading", { level: 1, name: "vs. Git Worktrees" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Side-by-side comparison" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Measured benchmarks" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "When plain git worktree is better" })).toBeInTheDocument();
+    expect(screen.getByText(/238\.93 GiB/)).toBeInTheDocument();
+    expect(screen.getByText(/kext-less local NFSv3 loopback/)).toBeInTheDocument();
+  });
 });

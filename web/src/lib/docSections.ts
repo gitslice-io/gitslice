@@ -8,5 +8,6 @@ export type DocSection =
   | "automations"
   | "mirrors"
   | "git-users"
+  | "vs-worktrees"
   | "config"
   | "cli";
