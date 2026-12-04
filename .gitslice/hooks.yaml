@@ -1,0 +1,43 @@
+# Local workspace hooks for gitslice/gitslice (validated by internal/hooks &
+# internal/configvalidate). Trust once per workspace with: gs hooks trust
+version: 1
+hooks:
+  - name: format-go
+    events: [pre-create, pre-modify]
+    paths: ["**/*.go"]
+    run: 'printf "%s\n" "$GS_CHANGED_FILES" | while IFS= read -r f; do [ -n "$f" ] || continue; p="${GS_WORKSPACE_ROOT:+$GS_WORKSPACE_ROOT/}$f"; if [ -f "$p" ]; then gofmt -w "$p" || exit 1; fi; done'
+    timeout: "30s"
+    autofix: true
+
+  - name: sql-migration-parity
+    events: [pre-create, pre-modify]
+    paths:
+      - "internal/postgres/migrations/**"
+      - "internal/postgres/migrations_mysql/**"
+    run: "go test -count=1 ./internal/postgres -run ^TestPostgresAndMySQLMigrationsParity$"
+    timeout: "60s"
+
+  - name: cli-doc-parity
+    events: [pre-create, pre-modify]
+    paths:
+      - "internal/cli/**"
+      - "web/src/routes/doc/cliReferenceData.ts"
+    run: "go test -count=1 ./internal/cli -run ^TestPublicCommandsAreDocumentedInCLIReference$"
+    timeout: "60s"
+
+  - name: config-doc-parity
+    events: [pre-create, pre-modify]
+    paths:
+      - "internal/configvalidate/**"
+      - "proto/config/v1/**"
+      - "web/src/routes/doc/**"
+    run: "go test -count=1 ./internal/configvalidate -run ^TestSupportedConfigsAreDocumentedInWebDocs$"
+    timeout: "60s"
+
+  - name: deploy-routing-parity
+    events: [pre-create, pre-modify]
+    paths:
+      - "deploy/docker-compose/caddy/Caddyfile"
+      - "deploy/helm/gitslice/templates/ingress.yaml"
+    run: "go test -count=1 ./server -run ^TestSelfHostedDeployRoutingConfigs$"
+    timeout: "60s"

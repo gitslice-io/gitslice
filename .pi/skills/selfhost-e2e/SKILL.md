@@ -1,0 +1,1 @@
+../../../.agents/skills/selfhost-e2e/SKILL.md

@@ -871,6 +871,12 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 				continue
 			}
 			assertProtoRoundTrip(t, f.GetChecks())
+		case configv1.ConfigKind_CONFIG_KIND_HOOKS:
+			if f.GetHooks() == nil {
+				t.Errorf("file %s missing parsed HooksFile", f.GetPath())
+				continue
+			}
+			assertProtoRoundTrip(t, f.GetHooks())
 		case configv1.ConfigKind_CONFIG_KIND_OWNERS:
 			if f.GetOwners() == nil {
 				t.Errorf("file %s missing parsed OwnersFile", f.GetPath())

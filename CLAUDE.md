@@ -12,7 +12,11 @@ writes; production builds and deploys from Gitslice, not from it. Never push to 
 requests there (`design/21_self_hosting.md`).
 
 See [AGENTS.md](AGENTS.md) for project architecture, rules, build/test commands,
-and design docs. This file governs *how the work is divided*.
+and design docs (plus subdirectory `AGENTS.md` guides in `web/`,
+`internal/postgres/`, `internal/cli/`, `deploy/`, and canonical on-demand skills
+in `.agents/skills/` symlinked into `.claude/skills/`, `.codex/skills/`,
+`.agent/skills/`, `.gemini/skills/`, `.opencode/skills/`, and `.pi/skills/`).
+This file governs *how the work is divided*.
 
 ## Core directive
 
@@ -59,7 +63,7 @@ Prompt-writing rules (this is where quality comes from):
   shapes, route/file conventions, the env/flags involved. Have the agent **read**
   the relevant existing files and design docs first.
 - Require the agent to **validate** before finishing: `gofmt`, `go build ./...`,
-  `go vet`, `go test ./...` for Go; `pnpm install --frozen-lockfile && pnpm run build` for `web/`.
+  `go vet`, `go test ./...` for Go; `pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm test` for `web/`.
 - Ask it to print a summary of files changed and confirm the checks passed.
 
 ## Delegating simple tasks to opencode (Z.AI)
@@ -115,9 +119,11 @@ opencode rules:
 ## The main agent always owns
 
 - **Final build, test and lint** in the workspace. Don't trust codex's word
-  alone: re-run. `gs ci` runs the slice's checks. For e2e tests, export the DB
-  URL directly (`GITSLICE_TEST_DATABASE_URL=...`), because the Makefile's
-  `-include env.local` does not parse quoted values.
+  alone: re-run. `gs ci` runs the slice's checks, `gs validate --local` checks
+  `.gitslice/*.yaml` configs, and `.gitslice/hooks.yaml` runs fast local
+  pre-create/pre-modify checks once trusted (`gs hooks trust`). For e2e tests,
+  export the DB URL directly (`GITSLICE_TEST_DATABASE_URL=...`), because the
+  Makefile's `-include env.local` does not parse quoted values.
 - **Changesets, submits and deploys.**
   - Submit only after the required checks pass; the slice's CI daemon runs
     them on every patchset.
@@ -131,3 +137,13 @@ opencode rules:
 - Don't hand codex an entire app with no contract — decompose and specify.
 - Don't run many parallel agents over the same files; they will clobber each other.
 - Don't skip the post-integration build/test because "codex said it passed."
+
+## Quarterly Maintenance
+
+Review this file, root `AGENTS.md`, subdirectory `AGENTS.md` guides,
+`.agents/skills/` (and multi-harness symlinks under `.claude/`, `.codex/`,
+`.agent/`, `.gemini/`, `.opencode/`, `.pi/`), `.claude/settings.json`, and
+`.gitslice/hooks.yaml` once a quarter:
+- Prune stale paths, commands, or workflows that no longer match the repo.
+- Keep root `AGENTS.md` lean (<180 lines) and subdirectory guides focused (<100 lines).
+- Re-run every documented verification command and parity test to confirm they still pass.
