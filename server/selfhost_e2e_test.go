@@ -349,6 +349,7 @@ func TestSelfHostedSingleHostEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newPrincipalResolverWithOIDC: %v", err)
 	}
+	gate := activity.NewAlwaysAwake()
 	handlers := service.New(service.Stores{
 		Auth:       mem.Auth,
 		Blobs:      mem.Blobs,
@@ -359,7 +360,20 @@ func TestSelfHostedSingleHostEndToEnd(t *testing.T) {
 		Checks:     mem.Checks,
 	}, objStore, nil, service.Options{
 		Derived:      derivedMgr,
-		ActivityGate: activity.NewAlwaysAwake(),
+		ActivityGate: gate,
+	})
+	t.Cleanup(func() { _ = handlers.Close(context.Background()) })
+
+	pubCtx, cancelPub := context.WithCancel(ctx)
+	pubRunner := newPublisherRunner(mem.Changesets, 16, 10*time.Millisecond, 50*time.Millisecond, nil, gate)
+	pubDone := make(chan struct{})
+	go func() {
+		defer close(pubDone)
+		pubRunner.Run(pubCtx)
+	}()
+	t.Cleanup(func() {
+		cancelPub()
+		<-pubDone
 	})
 
 	limiters := newServerLimitersWithFactory(cfg, nil)
@@ -535,6 +549,367 @@ func TestSelfHostedSingleHostEndToEnd(t *testing.T) {
 	statusCode, authStatusBytes := connectPost("/gitslice.core.v1.AuthService/GetAuthStatus", sessionToken, nil, map[string]any{})
 	if statusCode != http.StatusOK || !strings.Contains(string(authStatusBytes), adminSubject) {
 		t.Fatalf("GetAuthStatus = %d %s, want 200 with %q", statusCode, string(authStatusBytes), adminSubject)
+	}
+
+	// Step 3a: Core Gitslice operations end-to-end through the single-host proxy:
+	// ChooseUsername -> CreateSlice/ListSlices/GetSlice -> GetRef -> UploadBlob/GetBlobStatus ->
+	// CreateChangeset -> UpdateChangeset (add) -> DiffChangeset -> SubmitChangeset ->
+	// ReadFile/ListDirectory/ReadTrees/ListCommits/CreateTag/ListTags ->
+	// follow-up modify+delete changeset -> AbandonChangeset.
+	chooseCode, chooseBytes := connectPost("/gitslice.core.v1.AuthService/ChooseUsername", sessionToken, nil, map[string]any{
+		"username": "selfhost-admin",
+	})
+	if chooseCode != http.StatusOK || !strings.Contains(string(chooseBytes), `"selfhost-admin"`) {
+		t.Fatalf("ChooseUsername = %d %s", chooseCode, string(chooseBytes))
+	}
+
+	demoSliceRef := map[string]any{"account": "selfhost-admin", "slice": "demo"}
+	createSliceCode, createSliceBytes := connectPost("/gitslice.core.v1.SliceService/CreateSlice", sessionToken, nil, map[string]any{
+		"ref":           demoSliceRef,
+		"includedPaths": []string{"/selfhost-admin/demo"},
+		"visibility":    "private",
+		"description":   "Self-hosted core ops E2E slice",
+	})
+	if createSliceCode != http.StatusOK {
+		t.Fatalf("CreateSlice = %d %s", createSliceCode, string(createSliceBytes))
+	}
+	var createdSlice struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(createSliceBytes, &createdSlice); err != nil || createdSlice.ID == "" {
+		t.Fatalf("decode CreateSlice: err=%v body=%s", err, string(createSliceBytes))
+	}
+
+	listSlicesCode, listSlicesBytes := connectPost("/gitslice.core.v1.SliceService/ListSlices", sessionToken, nil, map[string]any{
+		"account": "selfhost-admin",
+	})
+	if listSlicesCode != http.StatusOK || !strings.Contains(string(listSlicesBytes), `"demo"`) {
+		t.Fatalf("ListSlices = %d %s", listSlicesCode, string(listSlicesBytes))
+	}
+	getSliceCode, getSliceBytes := connectPost("/gitslice.core.v1.SliceService/GetSlice", sessionToken, nil, map[string]any{
+		"sliceId": createdSlice.ID,
+	})
+	if getSliceCode != http.StatusOK || !strings.Contains(string(getSliceBytes), createdSlice.ID) {
+		t.Fatalf("GetSlice = %d %s", getSliceCode, string(getSliceBytes))
+	}
+
+	getRef := func() string {
+		code, raw := connectPost("/gitslice.core.v1.RepositoryService/GetRef", sessionToken, nil, map[string]any{})
+		if code != http.StatusOK {
+			t.Fatalf("GetRef = %d %s", code, string(raw))
+		}
+		var ref struct {
+			CommitID string `json:"commitId"`
+		}
+		if err := json.Unmarshal(raw, &ref); err != nil || ref.CommitID == "" {
+			t.Fatalf("decode GetRef: err=%v body=%s", err, string(raw))
+		}
+		return ref.CommitID
+	}
+
+	uploadBlob := func(payload []byte) (blobID, contentHash string) {
+		code, raw := connectPost("/gitslice.core.v1.BlobService/UploadBlob", sessionToken, nil, map[string]any{
+			"slice": demoSliceRef,
+			"data":  base64.StdEncoding.EncodeToString(payload),
+		})
+		if code != http.StatusOK {
+			t.Fatalf("UploadBlob = %d %s", code, string(raw))
+		}
+		var resp struct {
+			BlobID      string `json:"blobId"`
+			ContentHash string `json:"contentHash"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil || resp.BlobID == "" || resp.ContentHash == "" {
+			t.Fatalf("decode UploadBlob: err=%v body=%s", err, string(raw))
+		}
+		return resp.BlobID, resp.ContentHash
+	}
+
+	waitSubmitted := func(csID string) string {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			pubRunner.Nudge()
+			code, raw := connectPost("/gitslice.core.v1.ChangesetService/GetChangeset", sessionToken, nil, map[string]any{
+				"changesetId": csID,
+			})
+			if code != http.StatusOK {
+				t.Fatalf("GetChangeset(%s) = %d %s", csID, code, string(raw))
+			}
+			var cs struct {
+				Status   string `json:"status"`
+				CommitID string `json:"commitId"`
+			}
+			if err := json.Unmarshal(raw, &cs); err != nil {
+				t.Fatalf("decode GetChangeset: %v", err)
+			}
+			if cs.Status == "submitted" && cs.CommitID != "" {
+				return cs.CommitID
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("changeset %s did not finish publishing before deadline", csID)
+		return ""
+	}
+
+	initialHead := getRef()
+	readmeV1 := []byte("# Self-Hosted Demo\nversion 1\n")
+	notesV1 := []byte("temporary notes to be deleted\n")
+	readmeV1Blob, readmeV1Hash := uploadBlob(readmeV1)
+	notesV1Blob, notesV1Hash := uploadBlob(notesV1)
+
+	blobStatusCode, blobStatusBytes := connectPost("/gitslice.core.v1.BlobService/GetBlobStatus", sessionToken, nil, map[string]any{
+		"slice":         demoSliceRef,
+		"contentHashes": []string{readmeV1Hash, notesV1Hash},
+	})
+	if blobStatusCode != http.StatusOK || !strings.Contains(string(blobStatusBytes), readmeV1Hash) || !strings.Contains(string(blobStatusBytes), notesV1Hash) {
+		t.Fatalf("GetBlobStatus = %d %s", blobStatusCode, string(blobStatusBytes))
+	}
+
+	cs1Code, cs1Bytes := connectPost("/gitslice.core.v1.ChangesetService/CreateChangeset", sessionToken, nil, map[string]any{
+		"authoringSlice": demoSliceRef,
+		"baseCommitId":   initialHead,
+		"title":          "Add README and notes",
+		"description":    "Initial files via self-hosted E2E test",
+	})
+	if cs1Code != http.StatusOK {
+		t.Fatalf("CreateChangeset(cs1) = %d %s", cs1Code, string(cs1Bytes))
+	}
+	var cs1 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(cs1Bytes, &cs1); err != nil || cs1.ID == "" {
+		t.Fatalf("decode CreateChangeset(cs1): err=%v body=%s", err, string(cs1Bytes))
+	}
+
+	ps1Code, ps1Bytes := connectPost("/gitslice.core.v1.ChangesetService/UpdateChangeset", sessionToken, nil, map[string]any{
+		"changesetId":  cs1.ID,
+		"baseCommitId": initialHead,
+		"fileEdits": []map[string]any{
+			{
+				"op":          "add",
+				"path":        "/selfhost-admin/demo/README.md",
+				"blobId":      readmeV1Blob,
+				"contentHash": readmeV1Hash,
+				"mode":        0o100644,
+			},
+			{
+				"op":          "add",
+				"path":        "/selfhost-admin/demo/notes.txt",
+				"blobId":      notesV1Blob,
+				"contentHash": notesV1Hash,
+				"mode":        0o100644,
+			},
+		},
+	})
+	if ps1Code != http.StatusOK {
+		t.Fatalf("UpdateChangeset(cs1) = %d %s", ps1Code, string(ps1Bytes))
+	}
+	var ps1 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(ps1Bytes, &ps1); err != nil || ps1.ID == "" {
+		t.Fatalf("decode UpdateChangeset(cs1): err=%v body=%s", err, string(ps1Bytes))
+	}
+
+	diffCode, diffBytes := connectPost("/gitslice.core.v1.ChangesetService/DiffChangeset", sessionToken, nil, map[string]any{
+		"changesetId": cs1.ID,
+	})
+	if diffCode != http.StatusOK || !strings.Contains(string(diffBytes), "/selfhost-admin/demo/README.md") {
+		t.Fatalf("DiffChangeset(cs1) = %d %s", diffCode, string(diffBytes))
+	}
+
+	listCSCode, listCSBytes := connectPost("/gitslice.core.v1.ChangesetService/ListChangesets", sessionToken, nil, map[string]any{
+		"authoringSlice": demoSliceRef,
+	})
+	if listCSCode != http.StatusOK || !strings.Contains(string(listCSBytes), cs1.ID) {
+		t.Fatalf("ListChangesets = %d %s", listCSCode, string(listCSBytes))
+	}
+
+	sub1Code, sub1Bytes := connectPost("/gitslice.core.v1.ChangesetService/SubmitChangeset", sessionToken, nil, map[string]any{
+		"changesetId":               cs1.ID,
+		"expectedCurrentPatchsetId": ps1.ID,
+	})
+	if sub1Code != http.StatusOK {
+		t.Fatalf("SubmitChangeset(cs1) = %d %s", sub1Code, string(sub1Bytes))
+	}
+	commit1 := waitSubmitted(cs1.ID)
+	if headAfter1 := getRef(); headAfter1 != commit1 || headAfter1 == initialHead {
+		t.Fatalf("head after cs1 = %q, want landed commit %q (initial=%q)", headAfter1, commit1, initialHead)
+	}
+
+	// Verify ListDirectory, ReadFile, ReadTrees, ListCommits, and CreateTag/ListTags on commit1.
+	ls1Code, ls1Bytes := connectPost("/gitslice.core.v1.RepositoryService/ListDirectory", sessionToken, nil, map[string]any{
+		"slice":    demoSliceRef,
+		"commitId": commit1,
+		"path":     "/selfhost-admin/demo",
+	})
+	if ls1Code != http.StatusOK || !strings.Contains(string(ls1Bytes), `"README.md"`) || !strings.Contains(string(ls1Bytes), `"notes.txt"`) {
+		t.Fatalf("ListDirectory(commit1) = %d %s", ls1Code, string(ls1Bytes))
+	}
+
+	rf1Code, rf1Bytes := connectPost("/gitslice.core.v1.RepositoryService/ReadFile", sessionToken, nil, map[string]any{
+		"slice":    demoSliceRef,
+		"commitId": commit1,
+		"path":     "/selfhost-admin/demo/README.md",
+	})
+	if rf1Code != http.StatusOK {
+		t.Fatalf("ReadFile(commit1) = %d %s", rf1Code, string(rf1Bytes))
+	}
+	var rf1 struct {
+		Data        string `json:"data"`
+		ContentHash string `json:"contentHash"`
+	}
+	if err := json.Unmarshal(rf1Bytes, &rf1); err != nil {
+		t.Fatalf("decode ReadFile(commit1): %v", err)
+	}
+	decodedV1, err := base64.StdEncoding.DecodeString(rf1.Data)
+	if err != nil || !bytes.Equal(decodedV1, readmeV1) || rf1.ContentHash != readmeV1Hash {
+		t.Fatalf("ReadFile(commit1) got (%q, %q), want (%q, %q)", string(decodedV1), rf1.ContentHash, string(readmeV1), readmeV1Hash)
+	}
+
+	demoRTCode, demoRTBytes := connectPost("/gitslice.core.v1.RepositoryService/ReadTrees", sessionToken, map[string]string{"x-gitslice-priority": "interactive"}, map[string]any{
+		"slice":    demoSliceRef,
+		"commitId": commit1,
+		"path":     "/selfhost-admin/demo",
+		"maxDepth": 2,
+	})
+	if demoRTCode != http.StatusOK || !strings.Contains(string(demoRTBytes), `"README.md"`) {
+		t.Fatalf("ReadTrees(commit1) = %d %s", demoRTCode, string(demoRTBytes))
+	}
+
+	commitsCode, commitsBytes := connectPost("/gitslice.core.v1.RepositoryService/ListCommits", sessionToken, nil, map[string]any{
+		"slice": demoSliceRef,
+	})
+	if commitsCode != http.StatusOK || !strings.Contains(string(commitsBytes), commit1) {
+		t.Fatalf("ListCommits = %d %s", commitsCode, string(commitsBytes))
+	}
+
+	tagCode, tagBytes := connectPost("/gitslice.core.v1.SliceService/CreateTag", sessionToken, nil, map[string]any{
+		"slice":    demoSliceRef,
+		"name":     "v0.1.0",
+		"commitId": commit1,
+		"message":  "First self-hosted release",
+	})
+	if tagCode != http.StatusOK || !strings.Contains(string(tagBytes), `"v0.1.0"`) {
+		t.Fatalf("CreateTag = %d %s", tagCode, string(tagBytes))
+	}
+	listTagsCode, listTagsBytes := connectPost("/gitslice.core.v1.SliceService/ListTags", sessionToken, nil, map[string]any{
+		"slice": demoSliceRef,
+	})
+	if listTagsCode != http.StatusOK || !strings.Contains(string(listTagsBytes), `"v0.1.0"`) || !strings.Contains(string(listTagsBytes), commit1) {
+		t.Fatalf("ListTags = %d %s", listTagsCode, string(listTagsBytes))
+	}
+
+	// Follow-up changeset: modify README.md and delete notes.txt.
+	readmeV2 := []byte("# Self-Hosted Demo\nversion 2 updated\n")
+	readmeV2Blob, readmeV2Hash := uploadBlob(readmeV2)
+	cs2Code, cs2Bytes := connectPost("/gitslice.core.v1.ChangesetService/CreateChangeset", sessionToken, nil, map[string]any{
+		"authoringSlice": demoSliceRef,
+		"baseCommitId":   commit1,
+		"title":          "Update README and delete notes",
+	})
+	if cs2Code != http.StatusOK {
+		t.Fatalf("CreateChangeset(cs2) = %d %s", cs2Code, string(cs2Bytes))
+	}
+	var cs2 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(cs2Bytes, &cs2); err != nil || cs2.ID == "" {
+		t.Fatalf("decode CreateChangeset(cs2): err=%v body=%s", err, string(cs2Bytes))
+	}
+	ps2Code, ps2Bytes := connectPost("/gitslice.core.v1.ChangesetService/UpdateChangeset", sessionToken, nil, map[string]any{
+		"changesetId":  cs2.ID,
+		"baseCommitId": commit1,
+		"fileEdits": []map[string]any{
+			{
+				"op":          "update",
+				"path":        "/selfhost-admin/demo/README.md",
+				"blobId":      readmeV2Blob,
+				"contentHash": readmeV2Hash,
+				"mode":        0o100644,
+			},
+			{
+				"op":   "delete",
+				"path": "/selfhost-admin/demo/notes.txt",
+			},
+		},
+	})
+	if ps2Code != http.StatusOK {
+		t.Fatalf("UpdateChangeset(cs2) = %d %s", ps2Code, string(ps2Bytes))
+	}
+	var ps2 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(ps2Bytes, &ps2); err != nil || ps2.ID == "" {
+		t.Fatalf("decode UpdateChangeset(cs2): err=%v body=%s", err, string(ps2Bytes))
+	}
+	sub2Code, sub2Bytes := connectPost("/gitslice.core.v1.ChangesetService/SubmitChangeset", sessionToken, nil, map[string]any{
+		"changesetId":               cs2.ID,
+		"expectedCurrentPatchsetId": ps2.ID,
+	})
+	if sub2Code != http.StatusOK {
+		t.Fatalf("SubmitChangeset(cs2) = %d %s", sub2Code, string(sub2Bytes))
+	}
+	commit2 := waitSubmitted(cs2.ID)
+	if commit2 == commit1 {
+		t.Fatalf("expected commit2 != commit1 (%s)", commit2)
+	}
+
+	rf2Code, rf2Bytes := connectPost("/gitslice.core.v1.RepositoryService/ReadFile", sessionToken, nil, map[string]any{
+		"slice":    demoSliceRef,
+		"commitId": commit2,
+		"path":     "/selfhost-admin/demo/README.md",
+	})
+	if rf2Code != http.StatusOK {
+		t.Fatalf("ReadFile(commit2) = %d %s", rf2Code, string(rf2Bytes))
+	}
+	var rf2 struct {
+		Data        string `json:"data"`
+		ContentHash string `json:"contentHash"`
+	}
+	if err := json.Unmarshal(rf2Bytes, &rf2); err != nil {
+		t.Fatalf("decode ReadFile(commit2): %v", err)
+	}
+	decodedV2, err := base64.StdEncoding.DecodeString(rf2.Data)
+	if err != nil || !bytes.Equal(decodedV2, readmeV2) || rf2.ContentHash != readmeV2Hash {
+		t.Fatalf("ReadFile(commit2) got (%q, %q), want (%q, %q)", string(decodedV2), rf2.ContentHash, string(readmeV2), readmeV2Hash)
+	}
+
+	delCode, _ := connectPost("/gitslice.core.v1.RepositoryService/ReadFile", sessionToken, nil, map[string]any{
+		"slice":    demoSliceRef,
+		"commitId": commit2,
+		"path":     "/selfhost-admin/demo/notes.txt",
+	})
+	if delCode != http.StatusNotFound {
+		t.Fatalf("ReadFile(deleted notes.txt) = %d, want 404", delCode)
+	}
+
+	// Abandon changeset flow.
+	cs3Code, cs3Bytes := connectPost("/gitslice.core.v1.ChangesetService/CreateChangeset", sessionToken, nil, map[string]any{
+		"authoringSlice": demoSliceRef,
+		"baseCommitId":   commit2,
+		"title":          "Scratch changeset to abandon",
+	})
+	if cs3Code != http.StatusOK {
+		t.Fatalf("CreateChangeset(cs3) = %d %s", cs3Code, string(cs3Bytes))
+	}
+	var cs3 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(cs3Bytes, &cs3); err != nil || cs3.ID == "" {
+		t.Fatalf("decode CreateChangeset(cs3): err=%v body=%s", err, string(cs3Bytes))
+	}
+	abCode, abBytes := connectPost("/gitslice.core.v1.ChangesetService/AbandonChangeset", sessionToken, nil, map[string]any{
+		"changesetId": cs3.ID,
+	})
+	if abCode != http.StatusOK {
+		t.Fatalf("AbandonChangeset(cs3) = %d %s", abCode, string(abBytes))
+	}
+	abGetCode, abGetBytes := connectPost("/gitslice.core.v1.ChangesetService/GetChangeset", sessionToken, nil, map[string]any{
+		"changesetId": cs3.ID,
+	})
+	if abGetCode != http.StatusOK || !strings.Contains(string(abGetBytes), `"abandoned"`) {
+		t.Fatalf("GetChangeset(abandoned cs3) = %d %s", abGetCode, string(abGetBytes))
 	}
 
 	// Seed a real slice, filesystem-backed blobs, canonical treestore trees, and a commit
