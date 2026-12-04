@@ -197,6 +197,23 @@ export const docNavGroups: DocNavGroup[] = [
     title: "Reference",
     sections: [
       {
+        id: "config",
+        groupId: "reference",
+        groupTitle: "Reference",
+        title: "Config Reference",
+        description: "Auto-generated YAML schema reference for all .gitslice/*.yaml repository config files.",
+        toc: [
+          { id: "overview", title: "Overview & shared rules" },
+          { id: "validate", title: "Validate locally & in CI" },
+          { id: "agent", title: ".gitslice/agent.yaml" },
+          { id: "automations", title: ".gitslice/automations.yaml" },
+          { id: "checks", title: ".gitslice/checks.yaml" },
+          { id: "hooks", title: ".gitslice/hooks.yaml" },
+          { id: "merge", title: ".gitslice/merge.yaml" },
+          { id: "owners", title: ".gitslice/owners.yaml" }
+        ]
+      },
+      {
         id: "cli",
         groupId: "reference",
         groupTitle: "Reference",
@@ -259,6 +276,7 @@ export function normalizeSection(value: string | undefined): DocSection {
     value === "automations" ||
     value === "mirrors" ||
     value === "git-users" ||
+    value === "config" ||
     value === "cli"
   ) {
     return value;

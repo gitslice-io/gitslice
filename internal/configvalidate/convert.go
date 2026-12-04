@@ -45,6 +45,7 @@ func automationToProto(a automationspec.Automation) *configv1.Automation {
 		Network:          cloneStrings(a.Network),
 		Egress:           a.Egress,
 		Checks:           cloneStrings(a.Checks),
+		Required:         a.Required,
 		Concurrency:      a.Concurrency,
 		ConcurrencyGroup: a.ConcurrencyGroup,
 		TimeoutMs:        a.Timeout.Milliseconds(),

@@ -16,8 +16,8 @@ Use this skill whenever a change adds or alters user-facing CLI commands/flags, 
 
 ## 2. `.gitslice/*.yaml` Config Schema
 
-- Update `proto/config/v1/` and `internal/configvalidate/` (`validate.go`, `convert.go`, `validate_test.go`).
-- Document the config file name, schema, and examples in `web/src/routes/doc/` (checked by `internal/configvalidate/doc_parity_test.go`).
+- Update `proto/config/v1/` (with `//` doc comments and `(file_doc)`/`(field_doc)` YAML options) and `internal/configvalidate/` (`validate.go`, `convert.go`, `validate_test.go`).
+- Run `make proto` (or `go generate ./internal/configvalidate`) to regenerate `web/src/routes/doc/configReferenceData.generated.ts`, and update `web/src/routes/doc/configExamples.ts` / `docData.ts` if adding a new config file (checked by `internal/configvalidate/doc_parity_test.go`).
 - Update `web/public/SKILL.md` (when agent-relevant) and the matching `design/*.md`.
 
 ## 3. Major Workflow or Feature Launch (Blog)

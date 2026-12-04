@@ -81,11 +81,15 @@ func (MergeStrategy) EnumDescriptor() ([]byte, []int) {
 }
 
 // MergeFile is the canonical schema for .gitslice/merge.yaml.
+// Configures conflict resolution and post-merge recheck strategies for hot files such as lockfiles and generated outputs.
 type MergeFile struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       int32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	Dir           string                 `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
-	Rules         []*MergeRule           `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Schema version; must be 1.
+	Version int32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// Owning folder path populated by the parser.
+	Dir string `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
+	// Ordered list of path-based conflict resolution and hot-file rules (first matching rule wins).
+	Rules         []*MergeRule `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -141,15 +145,21 @@ func (x *MergeFile) GetRules() []*MergeRule {
 	return nil
 }
 
-// MergeRule maps path globs to a conflict resolution / hot-file strategy.
+// MergeRule maps path globs to a conflict resolution or hot-file verification strategy.
 type MergeRule struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Paths               []string               `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
-	Merge               MergeStrategy          `protobuf:"varint,2,opt,name=merge,proto3,enum=gitslice.config.v1.MergeStrategy" json:"merge,omitempty"`
-	Recheck             []string               `protobuf:"bytes,3,rep,name=recheck,proto3" json:"recheck,omitempty"`
-	Command             string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
-	Check               string                 `protobuf:"bytes,5,opt,name=check,proto3" json:"check,omitempty"`
-	RecheckOnBaseChange bool                   `protobuf:"varint,6,opt,name=recheck_on_base_change,json=recheckOnBaseChange,proto3" json:"recheck_on_base_change,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Relative doublestar globs (for example, "go.sum", "**/pnpm-lock.yaml") matched against paths under this folder.
+	Paths []string `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
+	// Conflict resolution strategy: union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
+	Merge MergeStrategy `protobuf:"varint,2,opt,name=merge,proto3,enum=gitslice.config.v1.MergeStrategy" json:"merge,omitempty"`
+	// Check names from .gitslice/checks.yaml that must re-run and pass on the post-merge tree.
+	Recheck []string `protobuf:"bytes,3,rep,name=recheck,proto3" json:"recheck,omitempty"`
+	// Local shell command executed by gs sync to regenerate the file (only valid with merge: regenerate).
+	Command string `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
+	// Check name run in CI to regenerate or verify the file (only valid with merge: regenerate; shorthand merge: regenerate:<check> sets this automatically).
+	Check string `protobuf:"bytes,5,opt,name=check,proto3" json:"check,omitempty"`
+	// When true, forces re-checking even when only the base modified the matching hot path.
+	RecheckOnBaseChange bool `protobuf:"varint,6,opt,name=recheck_on_base_change,json=recheckOnBaseChange,proto3" json:"recheck_on_base_change,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -230,18 +240,21 @@ var File_proto_config_v1_merge_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_merge_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/merge.proto\x12\x12gitslice.config.v1\"l\n" +
-	"\tMergeFile\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x10\n" +
-	"\x03dir\x18\x02 \x01(\tR\x03dir\x123\n" +
-	"\x05rules\x18\x03 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rules\"\xd9\x01\n" +
-	"\tMergeRule\x12\x14\n" +
-	"\x05paths\x18\x01 \x03(\tR\x05paths\x127\n" +
-	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyR\x05merge\x12\x18\n" +
+	"\x1bproto/config/v1/merge.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xdb\x02\n" +
+	"\tMergeFile\x12#\n" +
+	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
+	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x123\n" +
+	"\x05rules\x18\x03 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rules:\xd9\x01\xca\xf3\x18\xd4\x01\n" +
+	"\n" +
+	"merge.yaml\x12\x05merge\x1a\x14.gitslice/merge.yaml\"\bconcepts*\x0eConcepts guide2\x8e\x01Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base.\"\xbd\x02\n" +
+	"\tMergeRule\x12\x1c\n" +
+	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x85\x01\n" +
+	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyBL\xca\xf3\x18H\x12\x06string\x18\x01*\x05union*\x06newest*\x04ours*\arecheck*\n" +
+	"regenerate*\x12regenerate:<check>R\x05merge\x12\x18\n" +
 	"\arecheck\x18\x03 \x03(\tR\arecheck\x12\x18\n" +
 	"\acommand\x18\x04 \x01(\tR\acommand\x12\x14\n" +
-	"\x05check\x18\x05 \x01(\tR\x05check\x123\n" +
-	"\x16recheck_on_base_change\x18\x06 \x01(\bR\x13recheckOnBaseChange*\xb8\x01\n" +
+	"\x05check\x18\x05 \x01(\tR\x05check\x12@\n" +
+	"\x16recheck_on_base_change\x18\x06 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13recheckOnBaseChange*\xb8\x01\n" +
 	"\rMergeStrategy\x12\x1e\n" +
 	"\x1aMERGE_STRATEGY_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14MERGE_STRATEGY_UNION\x10\x01\x12\x19\n" +
@@ -284,6 +297,7 @@ func file_proto_config_v1_merge_proto_init() {
 	if File_proto_config_v1_merge_proto != nil {
 		return
 	}
+	file_proto_config_v1_doc_options_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

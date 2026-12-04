@@ -10851,3 +10851,26 @@ go vet ./...
 go test -count=1 ./internal/agentconfig ./internal/configvalidate ./internal/cli
 (cd web && pnpm run build && TZ=UTC pnpm test)
 ```
+
+
+## 2026-12-04 — Proto-generated `.gitslice/*.yaml` Config Reference docs (`/doc/config`)
+
+Goal: Add a dedicated `/doc/config` ("Config Reference") documentation section covering all `.gitslice/*.yaml` config files (`agent.yaml`, `automations.yaml`, `checks.yaml`, `hooks.yaml`, `merge.yaml`, `owners.yaml`), generated directly from `proto/config/v1/*.proto` with strict CI drift checks.
+
+Decisions:
+
+- **Proto YAML doc metadata (`proto/config/v1/doc_options.proto`, `proto/config/v1/*.proto`)**: Added `(file_doc)` message options and `(field_doc)` field options (`yaml_name`, `yaml_type`, `required`, `default_value`, `allowed_values`, `internal`, `inline_in_parent`, `exclude_fields`) plus leading `//` doc comments on every message and non-internal field so raw YAML syntax (such as duration strings `timeout`/`ready_timeout`, `default`, `if`, inlined `uses`/`with` and step actions, lowercase `merge` strategies, and omission of internal post-parse fields like `dir`, `timeout_explicit`, `has_default`, `Action.kind`, `secret_bindings`) is accurately represented. Also added missing `Automation.required` (`field 20`) to `automations.proto` and `convert.go`.
+- **Pure-Go generator (`internal/configvalidate/docgen/`, `Makefile`)**: Built a pure-Go generator combining compiled `protoreflect` descriptors (including custom options) with `.proto` leading comments to emit `web/src/routes/doc/configReferenceData.generated.ts`, wired into `go generate ./internal/configvalidate` and `make proto` so parity verification runs in CI without requiring `protoc`.
+- **Config Reference UI & parity gates (`web/src/routes/doc/ConfigReferenceDoc.tsx`, `configExamples.ts`, `doc_parity_test.go`)**: Registered `/doc/config` under the `Reference` doc group alongside `CLI Reference`, keeping generated schema data inside the lazy-loaded `ConfigReferenceDoc` chunk (`routerChunks.test.ts`). Upgraded `TestSupportedConfigsAreDocumentedInWebDocs` to verify exact config coverage, byte-for-byte freshness of `configReferenceData.generated.ts`, and `configvalidate.ValidateFile` validation of every YAML example in `configExamples.ts`.
+
+Verification:
+
+```bash
+make proto
+gofmt -l internal/configvalidate/
+go vet ./...
+go test ./...
+go build ./cmd/...
+gs validate --local
+(cd web && pnpm run build && TZ=UTC pnpm test)
+```

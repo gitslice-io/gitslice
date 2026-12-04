@@ -22,16 +22,25 @@ const (
 )
 
 // AgentFile is the canonical schema for .gitslice/agent.yaml.
+// Configures slice-level agent guides, ignore globs, local verify commands, skills, MCP hints, and target harnesses.
 type AgentFile struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       int32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	Dir           string                 `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
-	Guides        []string               `protobuf:"bytes,3,rep,name=guides,proto3" json:"guides,omitempty"`
-	Ignore        []string               `protobuf:"bytes,4,rep,name=ignore,proto3" json:"ignore,omitempty"`
-	Verify        []*AgentVerifyCommand  `protobuf:"bytes,5,rep,name=verify,proto3" json:"verify,omitempty"`
-	Skills        []string               `protobuf:"bytes,6,rep,name=skills,proto3" json:"skills,omitempty"`
-	Mcp           *AgentMcpConfig        `protobuf:"bytes,7,opt,name=mcp,proto3" json:"mcp,omitempty"`
-	Harnesses     []string               `protobuf:"bytes,8,rep,name=harnesses,proto3" json:"harnesses,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Schema version; must be 1.
+	Version int32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// Owning folder path populated by the parser.
+	Dir string `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
+	// Extra relative guide file paths (inside this folder) surfaced alongside AGENTS.md and CLAUDE.md.
+	Guides []string `protobuf:"bytes,3,rep,name=guides,proto3" json:"guides,omitempty"`
+	// Relative doublestar globs (for example, "**/*.pb.go") projected into coding agent ignore settings.
+	Ignore []string `protobuf:"bytes,4,rep,name=ignore,proto3" json:"ignore,omitempty"`
+	// Fast local verification commands recommended to agents. Each entry accepts a bare shell command string or an AgentVerifyCommand object.
+	Verify []*AgentVerifyCommand `protobuf:"bytes,5,rep,name=verify,proto3" json:"verify,omitempty"`
+	// Relative paths to skill directories or SKILL.md files symlinked into configured coding agent harnesses by gs workspace agent-setup.
+	Skills []string `protobuf:"bytes,6,rep,name=skills,proto3" json:"skills,omitempty"`
+	// MCP server configuration hints. Accepts a boolean, an endpoint string ("stdio" or http(s):// URL), or an AgentMcpConfig object.
+	Mcp *AgentMcpConfig `protobuf:"bytes,7,opt,name=mcp,proto3" json:"mcp,omitempty"`
+	// Target coding agent harnesses for skill and settings projection ("antigravity" is accepted as an alias for "agy").
+	Harnesses     []string `protobuf:"bytes,8,rep,name=harnesses,proto3" json:"harnesses,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -124,10 +133,13 @@ func (x *AgentFile) GetHarnesses() []string {
 
 // AgentVerifyCommand describes one scoped local verification command for agents.
 type AgentVerifyCommand struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Run           string                 `protobuf:"bytes,2,opt,name=run,proto3" json:"run,omitempty"`
-	WorkingDir    string                 `protobuf:"bytes,3,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Optional unique identifier matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Shell command executed locally to verify changes.
+	Run string `protobuf:"bytes,2,opt,name=run,proto3" json:"run,omitempty"`
+	// Relative directory inside the folder where run executes.
+	WorkingDir    string `protobuf:"bytes,3,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -185,10 +197,13 @@ func (x *AgentVerifyCommand) GetWorkingDir() string {
 
 // AgentMcpConfig describes MCP server configuration hints for agents.
 type AgentMcpConfig struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Endpoint      string                 `protobuf:"bytes,2,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
-	Slice         string                 `protobuf:"bytes,3,opt,name=slice,proto3" json:"slice,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Whether MCP usage is recommended when mcp is configured.
+	Enabled bool `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	// MCP server endpoint ("stdio" or an http(s):// URL).
+	Endpoint string `protobuf:"bytes,2,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	// Optional default slice reference (account/slice) passed to MCP clients.
+	Slice         string `protobuf:"bytes,3,opt,name=slice,proto3" json:"slice,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -248,23 +263,26 @@ var File_proto_config_v1_agent_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/agent.proto\x12\x12gitslice.config.v1\"\x93\x02\n" +
-	"\tAgentFile\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x10\n" +
-	"\x03dir\x18\x02 \x01(\tR\x03dir\x12\x16\n" +
+	"\x1bproto/config/v1/agent.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xfe\x04\n" +
+	"\tAgentFile\x12#\n" +
+	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
+	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x12\x16\n" +
 	"\x06guides\x18\x03 \x03(\tR\x06guides\x12\x16\n" +
-	"\x06ignore\x18\x04 \x03(\tR\x06ignore\x12>\n" +
-	"\x06verify\x18\x05 \x03(\v2&.gitslice.config.v1.AgentVerifyCommandR\x06verify\x12\x16\n" +
-	"\x06skills\x18\x06 \x03(\tR\x06skills\x124\n" +
-	"\x03mcp\x18\a \x01(\v2\".gitslice.config.v1.AgentMcpConfigR\x03mcp\x12\x1c\n" +
-	"\tharnesses\x18\b \x03(\tR\tharnesses\"[\n" +
+	"\x06ignore\x18\x04 \x03(\tR\x06ignore\x12e\n" +
+	"\x06verify\x18\x05 \x03(\v2&.gitslice.config.v1.AgentVerifyCommandB%\xca\xf3\x18!\x12\x1f(string | AgentVerifyCommand)[]R\x06verify\x12\x16\n" +
+	"\x06skills\x18\x06 \x03(\tR\x06skills\x12]\n" +
+	"\x03mcp\x18\a \x01(\v2\".gitslice.config.v1.AgentMcpConfigB'\xca\xf3\x18#\x12!boolean | string | AgentMcpConfigR\x03mcp\x12I\n" +
+	"\tharnesses\x18\b \x03(\tB+\xca\xf3\x18'*\x06claude*\x05codex*\x03agy*\bopencode*\x02pi*\x03allR\tharnesses:\xd8\x01\xca\xf3\x18\xd3\x01\n" +
+	"\n" +
+	"agent.yaml\x12\x05agent\x1a\x14.gitslice/agent.yaml\"\x06agents*\fAgents guide2\x91\x01Read from the current directory or workspace slice root by gs workspace agent-setup (override with --config <path>) and validated by gs validate.\"l\n" +
 	"\x12AgentVerifyCommand\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
-	"\x03run\x18\x02 \x01(\tR\x03run\x12\x1f\n" +
-	"\vworking_dir\x18\x03 \x01(\tR\n" +
-	"workingDir\"\\\n" +
-	"\x0eAgentMcpConfig\x12\x18\n" +
-	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1a\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\x03run\x18\x02 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x03run\x12(\n" +
+	"\vworking_dir\x18\x03 \x01(\tB\a\xca\xf3\x18\x03\"\x01.R\n" +
+	"workingDir\"h\n" +
+	"\x0eAgentMcpConfig\x12$\n" +
+	"\aenabled\x18\x01 \x01(\bB\n" +
+	"\xca\xf3\x18\x06\"\x04trueR\aenabled\x12\x1a\n" +
 	"\bendpoint\x18\x02 \x01(\tR\bendpoint\x12\x14\n" +
 	"\x05slice\x18\x03 \x01(\tR\x05sliceB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
 
@@ -301,6 +319,7 @@ func file_proto_config_v1_agent_proto_init() {
 	if File_proto_config_v1_agent_proto != nil {
 		return
 	}
+	file_proto_config_v1_doc_options_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

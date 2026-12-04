@@ -2,65 +2,154 @@ syntax = "proto3";
 
 package gitslice.config.v1;
 
+import "proto/config/v1/doc_options.proto";
+
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
 // ChecksFile is the canonical schema for .gitslice/checks.yaml.
+// Declares folder-scoped build, lint, and test checks that run per patchset and optionally gate submit.
 message ChecksFile {
-  int32 version = 1;
+  option (file_doc) = {
+    filename: "checks.yaml"
+    slug: "checks"
+    title: ".gitslice/checks.yaml"
+    guide_section: "checks"
+    guide_label: "CI Checks guide"
+    resolution: "Evaluated per folder from the target ref's landed commit tree. Matching checks from ancestor folders also apply."
+  };
+
+  // Schema version; must be 1.
+  int32 version = 1 [(field_doc) = {required: true, allowed_values: ["1"]}];
+
+  // Default execution settings inherited by every check in this file unless overridden.
   CheckDefaults defaults = 2;
-  map<string, Check> checks = 3;
+
+  // Map of local check name (^[a-zA-Z0-9_-]+$) to check definition.
+  map<string, Check> checks = 3 [(field_doc) = {required: true}];
+
+  // Map of DNS-safe sidecar host name (^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$) to sidecar container spec.
   map<string, ServiceSpec> services = 4;
 }
 
 // CheckDefaults defines default settings inherited by checks in the file.
 message CheckDefaults {
+  // Default OCI container image (mutually exclusive with build).
   string image = 1;
+
+  // Default Dockerfile build specification (mutually exclusive with image).
   BuildSpec build = 2;
+
+  // Preparation commands executed once inside the container before run.
   repeated string setup = 3;
+
+  // Absolute container paths persisted across runs (a check's own cache list replaces defaults).
   repeated string cache = 4;
-  int64 timeout_ms = 5;
+
+  // Default per-check timeout as a Go duration string (for example, "20m").
+  int64 timeout_ms = 5 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration"}];
+
+  // Default environment variables merged beneath each check's env map.
   map<string, string> env = 6;
-  bool network = 7;
+
+  // Allow outbound internet access during check execution.
+  bool network = 7 [(field_doc) = {default_value: "false"}];
+
+  // Default container memory limit (for example, "4g").
   string memory = 8;
+
+  // Default container CPU quota (for example, "2").
   string cpus = 9;
-  string started_by = 10;
-  bool required = 11;
+
+  // Whether checks start automatically on every patchset or only when invoked by an automation's action.check.
+  string started_by = 10 [(field_doc) = {default_value: "patchset", allowed_values: ["patchset", "automation"]}];
+
+  // Whether matching checks gate changeset submission by default.
+  bool required = 11 [(field_doc) = {default_value: "false"}];
 }
 
 // Check is one named check definition in .gitslice/checks.yaml.
 message Check {
+  // Short human-readable summary shown in changeset check rows.
   string description = 1;
-  string run = 2;
+
+  // Shell command executed inside the check environment; exit code 0 passes.
+  string run = 2 [(field_doc) = {required: true}];
+
+  // OCI container image overriding defaults.image (mutually exclusive with build).
   string image = 3;
+
+  // Dockerfile build specification overriding defaults.build (mutually exclusive with image).
   BuildSpec build = 4;
+
+  // Container preparation commands overriding defaults.setup.
   repeated string setup = 5;
+
+  // Names of sidecar containers declared under services to start on a private per-run network.
   repeated string services = 6;
+
+  // Absolute container paths persisted across runs (replaces defaults.cache).
   repeated string cache = 7;
+
+  // Relative doublestar globs; check runs only when a patchset touches a matching file (omit to run on any change in the folder).
   repeated string paths = 8;
+
+  // Extra repository path prefixes materialized into the check workspace alongside this folder.
   repeated string include = 9;
-  string working_dir = 10;
+
+  // Relative directory inside the folder where run executes.
+  string working_dir = 10 [(field_doc) = {default_value: "."}];
+
+  // Environment variables merged over defaults.env.
   map<string, string> env = 11;
+
+  // Overrides defaults.network to allow or block outbound internet access.
   bool network = 12;
+
+  // Container memory limit overriding defaults.memory (for example, "4g").
   string memory = 13;
+
+  // Container CPU quota overriding defaults.cpus (for example, "2").
   string cpus = 14;
-  int64 timeout_ms = 15;
-  string started_by = 16;
+
+  // Per-check timeout as a Go duration string overriding defaults.timeout.
+  int64 timeout_ms = 15 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration"}];
+
+  // Overrides defaults.started_by.
+  string started_by = 16 [(field_doc) = {allowed_values: ["patchset", "automation"]}];
+
+  // Overrides defaults.required to control whether this check gates submit.
   bool required = 17;
 }
 
-// BuildSpec defines a container image built from a Dockerfile in the tree.
+// BuildSpec defines a container image built from a Dockerfile in the tree and cached until its inputs change.
 message BuildSpec {
-  string context = 1;
-  string dockerfile = 2;
+  // Build context directory (folder-relative or "/"-absolute).
+  string context = 1 [(field_doc) = {default_value: "."}];
+
+  // Dockerfile path relative to context.
+  string dockerfile = 2 [(field_doc) = {required: true}];
+
+  // Files and directories relative to context hashed to decide when to rebuild the cached image.
   repeated string inputs = 3;
-  int64 timeout_ms = 4;
+
+  // Maximum time allowed for building the container image (Go duration string).
+  int64 timeout_ms = 4 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration", default_value: "30m"}];
 }
 
-// ServiceSpec defines a sidecar container started alongside a check.
+// ServiceSpec defines a sidecar container started alongside a check on a private per-run network.
 message ServiceSpec {
-  string image = 1;
+  // OCI container image for the sidecar service.
+  string image = 1 [(field_doc) = {required: true}];
+
+  // Environment variables passed to the service container.
   map<string, string> env = 2;
+
+  // Command polled inside the service container until exit code 0 before starting the check.
   string ready = 3;
-  int64 ready_timeout_ms = 4;
+
+  // Maximum wait time for the ready probe to succeed (Go duration string).
+  int64 ready_timeout_ms = 4 [(field_doc) = {yaml_name: "ready_timeout", yaml_type: "duration"}];
+
+  // Optional memory limit for the service container (for example, "2g").
   string memory = 5;
 }

@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// ConfigFileDoc attaches documentation metadata to a root .gitslice/*.yaml message.
+message ConfigFileDoc {
+  // File name under .gitslice/ (for example, "checks.yaml").
+  string filename = 1;
+  // URL anchor slug on /doc/config (for example, "checks").
+  string slug = 2;
+  // Human-readable section title shown in headings and TOC.
+  string title = 3;
+  // Optional guide doc section id to cross-link (for example, "checks").
+  string guide_section = 4;
+  // Optional label for the cross-linked guide doc.
+  string guide_label = 5;
+  // Short summary of how Gitslice loads and resolves this config file.
+  string resolution = 6;
+}
+
+// ConfigFieldDoc customizes how a protobuf field maps to raw YAML config documentation.
+message ConfigFieldDoc {
+  // Overrides the YAML key name when it differs from the proto field name (for example, "timeout" for timeout_ms).
+  string yaml_name = 1;
+  // Overrides the displayed YAML type (for example, "duration", "string | string[]", or "boolean | string | AgentMcpConfig").
+  string yaml_type = 2;
+  // Marks the field as required in YAML.
+  bool required = 3;
+  // Default value applied when omitted in YAML.
+  string default_value = 4;
+  // Enumerated allowed string values in YAML.
+  repeated string allowed_values = 5;
+  // Omits internal post-parse fields (such as dir, timeout_explicit, has_default) from YAML docs.
+  bool internal = 6;
+  // Inlines the referenced message's fields directly into the parent YAML object table.
+  bool inline_in_parent = 7;
+  // Field names (proto field names) to skip when inline_in_parent is true.
+  repeated string exclude_fields = 8;
+}
+
+extend google.protobuf.MessageOptions {
+  ConfigFileDoc file_doc = 51001;
+}
+
+extend google.protobuf.FieldOptions {
+  ConfigFieldDoc field_doc = 51001;
+}

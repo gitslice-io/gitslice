@@ -2,28 +2,52 @@ syntax = "proto3";
 
 package gitslice.config.v1;
 
+import "proto/config/v1/doc_options.proto";
+
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
 // OwnersFile is the canonical schema for .gitslice/owners.yaml.
+// Defines path-level review ownership, approval thresholds, and human-review guardrails for coding agents.
 message OwnersFile {
-  int32 version = 1;
-  string dir = 2;
+  option (file_doc) = {
+    filename: "owners.yaml"
+    slug: "owners"
+    title: ".gitslice/owners.yaml"
+    guide_section: "concepts"
+    guide_label: "Concepts guide"
+    resolution: "Nearest .gitslice/owners.yaml above a path decides (bounded at /<account>), and the first matching rule wins. Always read from landed main."
+  };
+
+  // Schema version; must be 1.
+  int32 version = 1 [(field_doc) = {required: true, allowed_values: ["1"]}];
+
+  // Owning folder path populated by the parser.
+  string dir = 2 [(field_doc) = {internal: true}];
+
+  // Ordered list of path ownership and approval threshold rules (first matching rule per path wins).
   repeated OwnerRule owners = 3;
-  // When true, any changeset authored (or co-authored) by an agent identity
-  // touching paths governed by this file requires at least one human approval.
-  bool require_human_review_for_agents = 4;
-  // When true, edits to agent harness guides, skill directories, and config
-  // files require at least one human owner approval (never agent self-approval).
-  bool protect_agent_harness = 5;
+
+  // When true, any changeset authored or co-authored by an agent identity touching paths governed by this file requires at least one human approval.
+  bool require_human_review_for_agents = 4 [(field_doc) = {default_value: "false"}];
+
+  // When true, edits to agent harness guides (AGENTS.md, CLAUDE.md), skill directories (.claude/**, .agents/**, .codex/**, .agent/**, .gemini/**, .opencode/**, .pi/**), and .gitslice/{agent,checks,hooks,owners}.yaml require at least one human owner approval (never agent self-approval).
+  bool protect_agent_harness = 5 [(field_doc) = {default_value: "false"}];
 }
 
 // OwnerRule defines review ownership and approval thresholds for matching paths.
 message OwnerRule {
-  repeated string paths = 1;
-  repeated string owners = 2;
-  int32 require = 3;
-  int32 require_human = 4;
-  // When true, agent-authored changesets matching this rule require at least
-  // one human approval from the rule's owners.
-  bool require_human_review_for_agents = 5;
+  // Relative doublestar globs matched against files under this folder.
+  repeated string paths = 1 [(field_doc) = {required: true}];
+
+  // Account usernames (for example, "alice") or approver group handles ("@account/group"). Owners count once per accountable person.
+  repeated string owners = 2 [(field_doc) = {required: true}];
+
+  // Minimum number of distinct owner approvals required before submit (must be >= 0).
+  int32 require = 3 [(field_doc) = {default_value: "1"}];
+
+  // Minimum number of approvals that must come from human owners rather than agent identities.
+  int32 require_human = 4 [(field_doc) = {default_value: "0"}];
+
+  // When true, agent-authored changesets matching this rule require at least one human approval from the rule's owners.
+  bool require_human_review_for_agents = 5 [(field_doc) = {default_value: "false"}];
 }

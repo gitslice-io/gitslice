@@ -22,11 +22,16 @@ const (
 )
 
 // ChecksFile is the canonical schema for .gitslice/checks.yaml.
+// Declares folder-scoped build, lint, and test checks that run per patchset and optionally gate submit.
 type ChecksFile struct {
-	state         protoimpl.MessageState  `protogen:"open.v1"`
-	Version       int32                   `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	Defaults      *CheckDefaults          `protobuf:"bytes,2,opt,name=defaults,proto3" json:"defaults,omitempty"`
-	Checks        map[string]*Check       `protobuf:"bytes,3,rep,name=checks,proto3" json:"checks,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Schema version; must be 1.
+	Version int32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// Default execution settings inherited by every check in this file unless overridden.
+	Defaults *CheckDefaults `protobuf:"bytes,2,opt,name=defaults,proto3" json:"defaults,omitempty"`
+	// Map of local check name (^[a-zA-Z0-9_-]+$) to check definition.
+	Checks map[string]*Check `protobuf:"bytes,3,rep,name=checks,proto3" json:"checks,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Map of DNS-safe sidecar host name (^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$) to sidecar container spec.
 	Services      map[string]*ServiceSpec `protobuf:"bytes,4,rep,name=services,proto3" json:"services,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -92,18 +97,29 @@ func (x *ChecksFile) GetServices() map[string]*ServiceSpec {
 
 // CheckDefaults defines default settings inherited by checks in the file.
 type CheckDefaults struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Image         string                 `protobuf:"bytes,1,opt,name=image,proto3" json:"image,omitempty"`
-	Build         *BuildSpec             `protobuf:"bytes,2,opt,name=build,proto3" json:"build,omitempty"`
-	Setup         []string               `protobuf:"bytes,3,rep,name=setup,proto3" json:"setup,omitempty"`
-	Cache         []string               `protobuf:"bytes,4,rep,name=cache,proto3" json:"cache,omitempty"`
-	TimeoutMs     int64                  `protobuf:"varint,5,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
-	Env           map[string]string      `protobuf:"bytes,6,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Network       bool                   `protobuf:"varint,7,opt,name=network,proto3" json:"network,omitempty"`
-	Memory        string                 `protobuf:"bytes,8,opt,name=memory,proto3" json:"memory,omitempty"`
-	Cpus          string                 `protobuf:"bytes,9,opt,name=cpus,proto3" json:"cpus,omitempty"`
-	StartedBy     string                 `protobuf:"bytes,10,opt,name=started_by,json=startedBy,proto3" json:"started_by,omitempty"`
-	Required      bool                   `protobuf:"varint,11,opt,name=required,proto3" json:"required,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Default OCI container image (mutually exclusive with build).
+	Image string `protobuf:"bytes,1,opt,name=image,proto3" json:"image,omitempty"`
+	// Default Dockerfile build specification (mutually exclusive with image).
+	Build *BuildSpec `protobuf:"bytes,2,opt,name=build,proto3" json:"build,omitempty"`
+	// Preparation commands executed once inside the container before run.
+	Setup []string `protobuf:"bytes,3,rep,name=setup,proto3" json:"setup,omitempty"`
+	// Absolute container paths persisted across runs (a check's own cache list replaces defaults).
+	Cache []string `protobuf:"bytes,4,rep,name=cache,proto3" json:"cache,omitempty"`
+	// Default per-check timeout as a Go duration string (for example, "20m").
+	TimeoutMs int64 `protobuf:"varint,5,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	// Default environment variables merged beneath each check's env map.
+	Env map[string]string `protobuf:"bytes,6,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Allow outbound internet access during check execution.
+	Network bool `protobuf:"varint,7,opt,name=network,proto3" json:"network,omitempty"`
+	// Default container memory limit (for example, "4g").
+	Memory string `protobuf:"bytes,8,opt,name=memory,proto3" json:"memory,omitempty"`
+	// Default container CPU quota (for example, "2").
+	Cpus string `protobuf:"bytes,9,opt,name=cpus,proto3" json:"cpus,omitempty"`
+	// Whether checks start automatically on every patchset or only when invoked by an automation's action.check.
+	StartedBy string `protobuf:"bytes,10,opt,name=started_by,json=startedBy,proto3" json:"started_by,omitempty"`
+	// Whether matching checks gate changeset submission by default.
+	Required      bool `protobuf:"varint,11,opt,name=required,proto3" json:"required,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -217,24 +233,41 @@ func (x *CheckDefaults) GetRequired() bool {
 
 // Check is one named check definition in .gitslice/checks.yaml.
 type Check struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Description   string                 `protobuf:"bytes,1,opt,name=description,proto3" json:"description,omitempty"`
-	Run           string                 `protobuf:"bytes,2,opt,name=run,proto3" json:"run,omitempty"`
-	Image         string                 `protobuf:"bytes,3,opt,name=image,proto3" json:"image,omitempty"`
-	Build         *BuildSpec             `protobuf:"bytes,4,opt,name=build,proto3" json:"build,omitempty"`
-	Setup         []string               `protobuf:"bytes,5,rep,name=setup,proto3" json:"setup,omitempty"`
-	Services      []string               `protobuf:"bytes,6,rep,name=services,proto3" json:"services,omitempty"`
-	Cache         []string               `protobuf:"bytes,7,rep,name=cache,proto3" json:"cache,omitempty"`
-	Paths         []string               `protobuf:"bytes,8,rep,name=paths,proto3" json:"paths,omitempty"`
-	Include       []string               `protobuf:"bytes,9,rep,name=include,proto3" json:"include,omitempty"`
-	WorkingDir    string                 `protobuf:"bytes,10,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
-	Env           map[string]string      `protobuf:"bytes,11,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Network       bool                   `protobuf:"varint,12,opt,name=network,proto3" json:"network,omitempty"`
-	Memory        string                 `protobuf:"bytes,13,opt,name=memory,proto3" json:"memory,omitempty"`
-	Cpus          string                 `protobuf:"bytes,14,opt,name=cpus,proto3" json:"cpus,omitempty"`
-	TimeoutMs     int64                  `protobuf:"varint,15,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
-	StartedBy     string                 `protobuf:"bytes,16,opt,name=started_by,json=startedBy,proto3" json:"started_by,omitempty"`
-	Required      bool                   `protobuf:"varint,17,opt,name=required,proto3" json:"required,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Short human-readable summary shown in changeset check rows.
+	Description string `protobuf:"bytes,1,opt,name=description,proto3" json:"description,omitempty"`
+	// Shell command executed inside the check environment; exit code 0 passes.
+	Run string `protobuf:"bytes,2,opt,name=run,proto3" json:"run,omitempty"`
+	// OCI container image overriding defaults.image (mutually exclusive with build).
+	Image string `protobuf:"bytes,3,opt,name=image,proto3" json:"image,omitempty"`
+	// Dockerfile build specification overriding defaults.build (mutually exclusive with image).
+	Build *BuildSpec `protobuf:"bytes,4,opt,name=build,proto3" json:"build,omitempty"`
+	// Container preparation commands overriding defaults.setup.
+	Setup []string `protobuf:"bytes,5,rep,name=setup,proto3" json:"setup,omitempty"`
+	// Names of sidecar containers declared under services to start on a private per-run network.
+	Services []string `protobuf:"bytes,6,rep,name=services,proto3" json:"services,omitempty"`
+	// Absolute container paths persisted across runs (replaces defaults.cache).
+	Cache []string `protobuf:"bytes,7,rep,name=cache,proto3" json:"cache,omitempty"`
+	// Relative doublestar globs; check runs only when a patchset touches a matching file (omit to run on any change in the folder).
+	Paths []string `protobuf:"bytes,8,rep,name=paths,proto3" json:"paths,omitempty"`
+	// Extra repository path prefixes materialized into the check workspace alongside this folder.
+	Include []string `protobuf:"bytes,9,rep,name=include,proto3" json:"include,omitempty"`
+	// Relative directory inside the folder where run executes.
+	WorkingDir string `protobuf:"bytes,10,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
+	// Environment variables merged over defaults.env.
+	Env map[string]string `protobuf:"bytes,11,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Overrides defaults.network to allow or block outbound internet access.
+	Network bool `protobuf:"varint,12,opt,name=network,proto3" json:"network,omitempty"`
+	// Container memory limit overriding defaults.memory (for example, "4g").
+	Memory string `protobuf:"bytes,13,opt,name=memory,proto3" json:"memory,omitempty"`
+	// Container CPU quota overriding defaults.cpus (for example, "2").
+	Cpus string `protobuf:"bytes,14,opt,name=cpus,proto3" json:"cpus,omitempty"`
+	// Per-check timeout as a Go duration string overriding defaults.timeout.
+	TimeoutMs int64 `protobuf:"varint,15,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	// Overrides defaults.started_by.
+	StartedBy string `protobuf:"bytes,16,opt,name=started_by,json=startedBy,proto3" json:"started_by,omitempty"`
+	// Overrides defaults.required to control whether this check gates submit.
+	Required      bool `protobuf:"varint,17,opt,name=required,proto3" json:"required,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -388,13 +421,17 @@ func (x *Check) GetRequired() bool {
 	return false
 }
 
-// BuildSpec defines a container image built from a Dockerfile in the tree.
+// BuildSpec defines a container image built from a Dockerfile in the tree and cached until its inputs change.
 type BuildSpec struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Context       string                 `protobuf:"bytes,1,opt,name=context,proto3" json:"context,omitempty"`
-	Dockerfile    string                 `protobuf:"bytes,2,opt,name=dockerfile,proto3" json:"dockerfile,omitempty"`
-	Inputs        []string               `protobuf:"bytes,3,rep,name=inputs,proto3" json:"inputs,omitempty"`
-	TimeoutMs     int64                  `protobuf:"varint,4,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Build context directory (folder-relative or "/"-absolute).
+	Context string `protobuf:"bytes,1,opt,name=context,proto3" json:"context,omitempty"`
+	// Dockerfile path relative to context.
+	Dockerfile string `protobuf:"bytes,2,opt,name=dockerfile,proto3" json:"dockerfile,omitempty"`
+	// Files and directories relative to context hashed to decide when to rebuild the cached image.
+	Inputs []string `protobuf:"bytes,3,rep,name=inputs,proto3" json:"inputs,omitempty"`
+	// Maximum time allowed for building the container image (Go duration string).
+	TimeoutMs     int64 `protobuf:"varint,4,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -457,16 +494,21 @@ func (x *BuildSpec) GetTimeoutMs() int64 {
 	return 0
 }
 
-// ServiceSpec defines a sidecar container started alongside a check.
+// ServiceSpec defines a sidecar container started alongside a check on a private per-run network.
 type ServiceSpec struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Image          string                 `protobuf:"bytes,1,opt,name=image,proto3" json:"image,omitempty"`
-	Env            map[string]string      `protobuf:"bytes,2,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Ready          string                 `protobuf:"bytes,3,opt,name=ready,proto3" json:"ready,omitempty"`
-	ReadyTimeoutMs int64                  `protobuf:"varint,4,opt,name=ready_timeout_ms,json=readyTimeoutMs,proto3" json:"ready_timeout_ms,omitempty"`
-	Memory         string                 `protobuf:"bytes,5,opt,name=memory,proto3" json:"memory,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// OCI container image for the sidecar service.
+	Image string `protobuf:"bytes,1,opt,name=image,proto3" json:"image,omitempty"`
+	// Environment variables passed to the service container.
+	Env map[string]string `protobuf:"bytes,2,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Command polled inside the service container until exit code 0 before starting the check.
+	Ready string `protobuf:"bytes,3,opt,name=ready,proto3" json:"ready,omitempty"`
+	// Maximum wait time for the ready probe to succeed (Go duration string).
+	ReadyTimeoutMs int64 `protobuf:"varint,4,opt,name=ready_timeout_ms,json=readyTimeoutMs,proto3" json:"ready_timeout_ms,omitempty"`
+	// Optional memory limit for the service container (for example, "2g").
+	Memory        string `protobuf:"bytes,5,opt,name=memory,proto3" json:"memory,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ServiceSpec) Reset() {
@@ -538,75 +580,82 @@ var File_proto_config_v1_checks_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_checks_proto_rawDesc = "" +
 	"\n" +
-	"\x1cproto/config/v1/checks.proto\x12\x12gitslice.config.v1\"\xa7\x03\n" +
+	"\x1cproto/config/v1/checks.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xf9\x04\n" +
 	"\n" +
-	"ChecksFile\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x05R\aversion\x12=\n" +
-	"\bdefaults\x18\x02 \x01(\v2!.gitslice.config.v1.CheckDefaultsR\bdefaults\x12B\n" +
-	"\x06checks\x18\x03 \x03(\v2*.gitslice.config.v1.ChecksFile.ChecksEntryR\x06checks\x12H\n" +
+	"ChecksFile\x12#\n" +
+	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12=\n" +
+	"\bdefaults\x18\x02 \x01(\v2!.gitslice.config.v1.CheckDefaultsR\bdefaults\x12J\n" +
+	"\x06checks\x18\x03 \x03(\v2*.gitslice.config.v1.ChecksFile.ChecksEntryB\x06\xca\xf3\x18\x02\x18\x01R\x06checks\x12H\n" +
 	"\bservices\x18\x04 \x03(\v2,.gitslice.config.v1.ChecksFile.ServicesEntryR\bservices\x1aT\n" +
 	"\vChecksEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12/\n" +
 	"\x05value\x18\x02 \x01(\v2\x19.gitslice.config.v1.CheckR\x05value:\x028\x01\x1a\\\n" +
 	"\rServicesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
-	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01\"\x9c\x03\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01:\xbc\x01\xca\xf3\x18\xb7\x01\n" +
+	"\vchecks.yaml\x12\x06checks\x1a\x15.gitslice/checks.yaml\"\x06checks*\x0fCI Checks guide2pEvaluated per folder from the target ref's landed commit tree. Matching checks from ancestor folders also apply.\"\xf5\x03\n" +
 	"\rCheckDefaults\x12\x14\n" +
 	"\x05image\x18\x01 \x01(\tR\x05image\x123\n" +
 	"\x05build\x18\x02 \x01(\v2\x1d.gitslice.config.v1.BuildSpecR\x05build\x12\x14\n" +
 	"\x05setup\x18\x03 \x03(\tR\x05setup\x12\x14\n" +
-	"\x05cache\x18\x04 \x03(\tR\x05cache\x12\x1d\n" +
+	"\x05cache\x18\x04 \x03(\tR\x05cache\x126\n" +
 	"\n" +
-	"timeout_ms\x18\x05 \x01(\x03R\ttimeoutMs\x12<\n" +
-	"\x03env\x18\x06 \x03(\v2*.gitslice.config.v1.CheckDefaults.EnvEntryR\x03env\x12\x18\n" +
-	"\anetwork\x18\a \x01(\bR\anetwork\x12\x16\n" +
+	"timeout_ms\x18\x05 \x01(\x03B\x17\xca\xf3\x18\x13\n" +
+	"\atimeout\x12\bdurationR\ttimeoutMs\x12<\n" +
+	"\x03env\x18\x06 \x03(\v2*.gitslice.config.v1.CheckDefaults.EnvEntryR\x03env\x12%\n" +
+	"\anetwork\x18\a \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\anetwork\x12\x16\n" +
 	"\x06memory\x18\b \x01(\tR\x06memory\x12\x12\n" +
-	"\x04cpus\x18\t \x01(\tR\x04cpus\x12\x1d\n" +
+	"\x04cpus\x18\t \x01(\tR\x04cpus\x12C\n" +
 	"\n" +
 	"started_by\x18\n" +
-	" \x01(\tR\tstartedBy\x12\x1a\n" +
-	"\brequired\x18\v \x01(\bR\brequired\x1a6\n" +
+	" \x01(\tB$\xca\xf3\x18 \"\bpatchset*\bpatchset*\n" +
+	"automationR\tstartedBy\x12'\n" +
+	"\brequired\x18\v \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xad\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf3\x04\n" +
 	"\x05Check\x12 \n" +
-	"\vdescription\x18\x01 \x01(\tR\vdescription\x12\x10\n" +
-	"\x03run\x18\x02 \x01(\tR\x03run\x12\x14\n" +
+	"\vdescription\x18\x01 \x01(\tR\vdescription\x12\x18\n" +
+	"\x03run\x18\x02 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x03run\x12\x14\n" +
 	"\x05image\x18\x03 \x01(\tR\x05image\x123\n" +
 	"\x05build\x18\x04 \x01(\v2\x1d.gitslice.config.v1.BuildSpecR\x05build\x12\x14\n" +
 	"\x05setup\x18\x05 \x03(\tR\x05setup\x12\x1a\n" +
 	"\bservices\x18\x06 \x03(\tR\bservices\x12\x14\n" +
 	"\x05cache\x18\a \x03(\tR\x05cache\x12\x14\n" +
 	"\x05paths\x18\b \x03(\tR\x05paths\x12\x18\n" +
-	"\ainclude\x18\t \x03(\tR\ainclude\x12\x1f\n" +
+	"\ainclude\x18\t \x03(\tR\ainclude\x12(\n" +
 	"\vworking_dir\x18\n" +
-	" \x01(\tR\n" +
+	" \x01(\tB\a\xca\xf3\x18\x03\"\x01.R\n" +
 	"workingDir\x124\n" +
 	"\x03env\x18\v \x03(\v2\".gitslice.config.v1.Check.EnvEntryR\x03env\x12\x18\n" +
 	"\anetwork\x18\f \x01(\bR\anetwork\x12\x16\n" +
 	"\x06memory\x18\r \x01(\tR\x06memory\x12\x12\n" +
-	"\x04cpus\x18\x0e \x01(\tR\x04cpus\x12\x1d\n" +
+	"\x04cpus\x18\x0e \x01(\tR\x04cpus\x126\n" +
 	"\n" +
-	"timeout_ms\x18\x0f \x01(\x03R\ttimeoutMs\x12\x1d\n" +
+	"timeout_ms\x18\x0f \x01(\x03B\x17\xca\xf3\x18\x13\n" +
+	"\atimeout\x12\bdurationR\ttimeoutMs\x129\n" +
 	"\n" +
-	"started_by\x18\x10 \x01(\tR\tstartedBy\x12\x1a\n" +
+	"started_by\x18\x10 \x01(\tB\x1a\xca\xf3\x18\x16*\bpatchset*\n" +
+	"automationR\tstartedBy\x12\x1a\n" +
 	"\brequired\x18\x11 \x01(\bR\brequired\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"|\n" +
-	"\tBuildSpec\x12\x18\n" +
-	"\acontext\x18\x01 \x01(\tR\acontext\x12\x1e\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xab\x01\n" +
+	"\tBuildSpec\x12!\n" +
+	"\acontext\x18\x01 \x01(\tB\a\xca\xf3\x18\x03\"\x01.R\acontext\x12&\n" +
 	"\n" +
-	"dockerfile\x18\x02 \x01(\tR\n" +
+	"dockerfile\x18\x02 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\n" +
 	"dockerfile\x12\x16\n" +
-	"\x06inputs\x18\x03 \x03(\tR\x06inputs\x12\x1d\n" +
+	"\x06inputs\x18\x03 \x03(\tR\x06inputs\x12;\n" +
 	"\n" +
-	"timeout_ms\x18\x04 \x01(\x03R\ttimeoutMs\"\xef\x01\n" +
-	"\vServiceSpec\x12\x14\n" +
-	"\x05image\x18\x01 \x01(\tR\x05image\x12:\n" +
+	"timeout_ms\x18\x04 \x01(\x03B\x1c\xca\xf3\x18\x18\n" +
+	"\atimeout\x12\bduration\"\x0330mR\ttimeoutMs\"\x96\x02\n" +
+	"\vServiceSpec\x12\x1c\n" +
+	"\x05image\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05image\x12:\n" +
 	"\x03env\x18\x02 \x03(\v2(.gitslice.config.v1.ServiceSpec.EnvEntryR\x03env\x12\x14\n" +
-	"\x05ready\x18\x03 \x01(\tR\x05ready\x12(\n" +
-	"\x10ready_timeout_ms\x18\x04 \x01(\x03R\x0ereadyTimeoutMs\x12\x16\n" +
+	"\x05ready\x18\x03 \x01(\tR\x05ready\x12G\n" +
+	"\x10ready_timeout_ms\x18\x04 \x01(\x03B\x1d\xca\xf3\x18\x19\n" +
+	"\rready_timeout\x12\bdurationR\x0ereadyTimeoutMs\x12\x16\n" +
 	"\x06memory\x18\x05 \x01(\tR\x06memory\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -660,6 +709,7 @@ func file_proto_config_v1_checks_proto_init() {
 	if File_proto_config_v1_checks_proto != nil {
 		return
 	}
+	file_proto_config_v1_doc_options_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

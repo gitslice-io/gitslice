@@ -19,7 +19,7 @@ Run from `gitslice/`:
 
 ```bash
 # Regenerates Go protobuf/gRPC/Connect stubs, proto/config/v1 Go stubs,
-# and web/src/gen/ TypeScript descriptors via web/node_modules/.bin/protoc-gen-es.
+# web/src/routes/doc/configReferenceData.generated.ts, and web/src/gen/ TypeScript descriptors.
 make proto
 
 # Regenerates server/connect_adapters_gen.go

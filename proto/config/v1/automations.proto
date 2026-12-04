@@ -2,118 +2,276 @@ syntax = "proto3";
 
 package gitslice.config.v1;
 
+import "proto/config/v1/doc_options.proto";
+
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
 // AutomationsFile is the canonical schema for .gitslice/automations.yaml.
+// Declares event-driven and manual automations (HTTP webhooks, JS workers, CI checks, bash containers/runners, reusable templates, and multi-step pipelines).
 message AutomationsFile {
-  int32 version = 1;
-  map<string, Automation> automations = 2;
+  option (file_doc) = {
+    filename: "automations.yaml"
+    slug: "automations"
+    title: ".gitslice/automations.yaml"
+    guide_section: "automations"
+    guide_label: "Automations guide"
+    resolution: "Always loaded from landed main (never an unsubmitted changeset). Edits to .gitslice/ require admin approval."
+  };
+
+  // Schema version; must be 1.
+  int32 version = 1 [(field_doc) = {required: true, allowed_values: ["1"]}];
+
+  // Map of local automation ID (^[a-zA-Z0-9_-]+$) to automation definition.
+  map<string, Automation> automations = 2 [(field_doc) = {required: true}];
 }
 
 // SecretBinding maps a template secret slot name to a caller secret name.
 message SecretBinding {
+  // Template secret slot name.
   string slot = 1;
+
+  // Caller folder secret name bound to slot.
   string secret = 2;
 }
 
 // Automation is one entry under automations in .gitslice/automations.yaml.
 message Automation {
+  // Short human-readable summary shown in the web UI and gs auto list (max 500 bytes).
   string description = 1;
-  repeated string on = 2;
+
+  // Lifecycle events that trigger this automation (standalone reusable templates outside .gitslice/ use "call").
+  repeated string on = 2 [(field_doc) = {
+    required: true
+    allowed_values: [
+      "push",
+      "tag.created",
+      "changeset.created",
+      "changeset.updated",
+      "changeset.approved",
+      "changeset.submitted",
+      "changeset.abandoned",
+      "changeset.mirrored",
+      "check_run.completed",
+      "manual"
+    ]
+  }];
+
+  // Relative doublestar path globs filtering event runs to matching changed files.
   repeated string paths = 3;
-  repeated string changes = 4;
+
+  // File change kinds matched against paths.
+  repeated string changes = 4 [(field_doc) = {allowed_values: ["added", "modified", "deleted", "moved"]}];
+
+  // Ref globs (for example, "refs/global/main") restricting which refs trigger this automation.
   repeated string refs = 5;
+
+  // Typed inputs accepted by manual or callable automations (max 32; exposed to bash as INPUT_<NAME>).
   map<string, InputSpec> inputs = 6;
+
+  // Access control and confirmation prompt settings when on includes manual.
   ManualPolicy manual = 7;
-  repeated string secrets = 8;
-  repeated SecretBinding secret_bindings = 9;
+
+  // Folder secrets granted to the run as a list of names ([API_KEY]), or a template_slot: caller_secret map when invoking a reusable template via uses.
+  repeated string secrets = 8 [(field_doc) = {yaml_type: "string[] | map<string, string>"}];
+
+  // Normalized template secret bindings parsed from map-form secrets.
+  repeated SecretBinding secret_bindings = 9 [(field_doc) = {internal: true}];
+
+  // Subset of secrets (or RUN_TOKEN) permitted to be revealed explicitly at runtime (for example, via gs.revealSecret).
   repeated string reveal = 10;
+
+  // Outbound host allowlist (exact domains or *.example.com wildcards) permitted for HTTP, worker, or container runs.
   repeated string network = 11;
-  string egress = 12;
+
+  // Outbound network egress mode for bash containers.
+  string egress = 12 [(field_doc) = {default_value: "offline", allowed_values: ["offline", "http-gate", "direct"]}];
+
+  // Check names reported by this automation (gates changesets when paired with required: true or required check rules).
   repeated string checks = 13;
-  string concurrency = 14;
+
+  // How overlapping runs for the same automation or concurrency_group are scheduled.
+  string concurrency = 14 [(field_doc) = {allowed_values: ["cancel-superseded", "serial", "collapse-queued", "parallel"]}];
+
+  // Shared lock name (^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$) serialized across automations in the same account.
   string concurrency_group = 15;
-  int64 timeout_ms = 16;
-  bool timeout_explicit = 17;
-  int32 retry = 18;
-  Action action = 19;
+
+  // Maximum run duration as a Go duration string (for example, "10m", "1h"; up to 168h for async runs, 15m for hosted bash containers, 1h for self-hosted runners).
+  int64 timeout_ms = 16 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration", default_value: "1h"}];
+
+  // Tracks whether timeout was set explicitly in YAML.
+  bool timeout_explicit = 17 [(field_doc) = {internal: true}];
+
+  // Automatic retry count on transient failure (0-5).
+  int32 retry = 18 [(field_doc) = {default_value: "0"}];
+
+  // Action executed when the automation runs (specify exactly one of http, worker, check, bash, uses, or steps).
+  Action action = 19 [(field_doc) = {required: true}];
+
+  // When true, matching changesets must wait for this automation's reported checks to pass before submitting.
+  bool required = 20 [(field_doc) = {default_value: "false"}];
 }
 
 // InputSpec describes one typed input of a manual or callable automation.
 message InputSpec {
-  string type = 1;
+  // Input value type.
+  string type = 1 [(field_doc) = {default_value: "string", allowed_values: ["string", "choice", "boolean", "number"]}];
+
+  // Help text shown in the CLI and web run modal (max 500 bytes).
   string description = 2;
-  bool required = 3;
-  string default_value = 4;
-  bool has_default = 5;
+
+  // Whether callers must provide a value when no default is set.
+  bool required = 3 [(field_doc) = {default_value: "false"}];
+
+  // Default value used when the caller omits this input.
+  string default_value = 4 [(field_doc) = {yaml_name: "default", yaml_type: "string | boolean | number"}];
+
+  // Tracks whether default was set explicitly in YAML.
+  bool has_default = 5 [(field_doc) = {internal: true}];
+
+  // Allowed choice values (required when type is choice).
   repeated string options = 6;
+
+  // Regular expression validated against string input values.
   string pattern = 7;
 }
 
-// ManualPolicy governs who may invoke a manual automation and confirmation copy.
+// ManualPolicy governs who may invoke a manual automation and its confirmation prompt.
 message ManualPolicy {
-  repeated string roles = 1;
-  bool require_human = 2;
+  // Slice roles permitted to start this automation manually.
+  repeated string roles = 1 [(field_doc) = {default_value: "[admin, writer]", allowed_values: ["admin", "writer"]}];
+
+  // When true, rejects agent identities attempting to invoke the automation manually.
+  bool require_human = 2 [(field_doc) = {default_value: "false"}];
+
+  // Confirmation prompt shown in the UI and CLI before launching (max 240 bytes).
   string confirm = 3;
 }
 
-// Action is what an automation executes.
+// Action defines what an automation executes (specify exactly one action kind).
 message Action {
-  string kind = 1;
+  // Normalized action discriminator populated by the parser.
+  string kind = 1 [(field_doc) = {internal: true}];
+
+  // Send a signed JSON event POST to an external HTTPS endpoint.
   HttpAction http = 2;
+
+  // Relative path under .gitslice/ to a JS/ESM worker module (for example, "ops/runbook.js").
   string worker = 3;
+
+  // List of check names from the same folder's .gitslice/checks.yaml to start on the CI runner pool.
   repeated string check = 4;
+
+  // Run a shell command or script in a hosted container or on targeted self-hosted automation agents.
   BashAction bash = 5;
-  UsesAction uses = 6;
+
+  // Invoke a standalone reusable template YAML file (inlined as uses and with under action).
+  UsesAction uses = 6 [(field_doc) = {inline_in_parent: true}];
+
+  // Sequential multi-step pipeline (up to 20 steps; steps cannot nest further steps).
   repeated Step steps = 7;
 }
 
 // HttpAction posts the event envelope to an external HTTP endpoint.
 message HttpAction {
-  string url = 1;
+  // Destination HTTPS URL (supports ${{ secrets.NAME }} interpolation).
+  string url = 1 [(field_doc) = {required: true}];
+
+  // Extra HTTP request headers (values support ${{ secrets.NAME }}).
   map<string, string> headers = 2;
+
+  // Secret name used to compute the X-Gitslice-Signature-256 HMAC-SHA256 signature header.
   string sign = 3;
-  bool wait_for_callback = 4;
+
+  // When true, injects callback_url into the POST body and waits for the endpoint to report a terminal outcome.
+  bool wait_for_callback = 4 [(field_doc) = {default_value: "false"}];
 }
 
-// BashAction runs a bash command or script in a container or on automation agents.
+// BashAction runs a bash command or script in a hosted container or on targeted self-hosted automation agents.
 message BashAction {
+  // Inline shell commands to execute (mutually exclusive with script; max 64 KiB).
   string run = 1;
+
+  // Relative path under .gitslice/ to a shell script to execute (mutually exclusive with run).
   string script = 2;
-  string runtime = 3;
-  string size = 4;
-  string checkout = 5;
+
+  // Hosted container image profile (not used when runs_on targets self-hosted agents).
+  string runtime = 3 [(field_doc) = {default_value: "base", allowed_values: ["base", "node", "python", "go", "cloud"]}];
+
+  // Hosted container compute size (not used when runs_on targets self-hosted agents).
+  string size = 4 [(field_doc) = {default_value: "lite", allowed_values: ["lite", "basic", "standard-1", "standard-2"]}];
+
+  // Repository scope materialized into the workspace before running.
+  string checkout = 5 [(field_doc) = {default_value: "none", allowed_values: ["none", "folder", "account"]}];
+
+  // Extra repository paths materialized alongside checkout: folder.
   repeated string include = 6;
-  string working_dir = 7;
+
+  // Relative working directory inside the checked-out folder.
+  string working_dir = 7 [(field_doc) = {default_value: "."}];
+
+  // Static environment variables merged with GITSLICE_* and INPUT_* variables.
   map<string, string> env = 8;
+
+  // Persistent build cache definitions (up to 4 entries; keys support ${{ hashFiles('glob') }}).
   repeated BashCacheSpec cache = 9;
-  repeated string runs_on = 10;
+
+  // Target self-hosted automation agents by group (@account/group), agent ID (agent_<hex>), or runner label (up to 16 targets).
+  repeated string runs_on = 10 [(field_doc) = {yaml_type: "string | string[]"}];
 }
 
 // BashCacheSpec declares one persistent build cache entry for a bash action.
 message BashCacheSpec {
-  string key = 1;
+  // Primary cache key (max 128 chars; supports ${{ hashFiles('go.sum') }}).
+  string key = 1 [(field_doc) = {required: true}];
+
+  // Ordered fallback key prefixes checked when key misses (up to 8).
   repeated string restore_keys = 2;
-  repeated string paths = 3;
+
+  // Absolute or workspace-relative paths saved and restored with this cache entry (up to 8).
+  repeated string paths = 3 [(field_doc) = {required: true}];
 }
 
 // UsesAction invokes a reusable on:[call] automation template.
 message UsesAction {
-  string ref = 1;
+  // Path and optional pinned ref/tag to a reusable template YAML file (for example, "/gitslice/automations/github-actions-ci").
+  string ref = 1 [(field_doc) = {yaml_name: "uses"}];
+
+  // Input values passed to the reusable template (values support ${{ inputs.* }} and ${{ steps.* }} expressions).
   map<string, string> with = 2;
 }
 
 // Step is one sequential step inside an action.steps pipeline.
 message Step {
-  string id = 1;
+  // Unique step identifier within the pipeline (^[a-zA-Z0-9_-]+$).
+  string id = 1 [(field_doc) = {required: true}];
+
+  // Optional display label shown in run logs and UI.
   string name = 2;
-  string if_condition = 3;
-  repeated string secrets = 4;
-  repeated SecretBinding secret_bindings = 5;
+
+  // Condition controlling whether this step runs based on prior step outcomes.
+  string if_condition = 3 [(field_doc) = {yaml_name: "if", default_value: "success", allowed_values: ["success", "failure", "always"]}];
+
+  // Secrets granted to this step (subset of the automation's declared secrets, or a slot map for uses).
+  repeated string secrets = 4 [(field_doc) = {yaml_type: "string[] | map<string, string>"}];
+
+  // Normalized template secret bindings parsed from map-form secrets.
+  repeated SecretBinding secret_bindings = 5 [(field_doc) = {internal: true}];
+
+  // Secrets permitted to be revealed explicitly inside this step.
   repeated string reveal = 6;
+
+  // Outbound host allowlist for this step (must be a subset of the automation's network).
   repeated string network = 7;
-  string egress = 8;
-  int64 timeout_ms = 9;
-  bool timeout_explicit = 10;
-  Action action = 11;
+
+  // Outbound network egress mode for this step.
+  string egress = 8 [(field_doc) = {allowed_values: ["offline", "http-gate", "direct"]}];
+
+  // Per-step timeout as a Go duration string (for example, "8m").
+  int64 timeout_ms = 9 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration"}];
+
+  // Tracks whether timeout was set explicitly in YAML.
+  bool timeout_explicit = 10 [(field_doc) = {internal: true}];
+
+  // Action executed by this step (inlined directly on the step object: http, worker, check, bash, or uses + with).
+  Action action = 11 [(field_doc) = {inline_in_parent: true, exclude_fields: ["steps"]}];
 }

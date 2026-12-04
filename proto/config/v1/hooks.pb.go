@@ -22,11 +22,15 @@ const (
 )
 
 // HooksFile is the canonical schema for .gitslice/hooks.yaml.
+// Declares local workspace hooks that run during gs create and gs modify after explicit per-workspace trust.
 type HooksFile struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       int32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	Dir           string                 `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
-	Hooks         []*HookSpec            `protobuf:"bytes,3,rep,name=hooks,proto3" json:"hooks,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Schema version; must be 1.
+	Version int32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// Owning folder path populated by the parser.
+	Dir string `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
+	// Ordered list of local workspace hooks executed on matching lifecycle events.
+	Hooks         []*HookSpec `protobuf:"bytes,3,rep,name=hooks,proto3" json:"hooks,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -84,14 +88,21 @@ func (x *HooksFile) GetHooks() []*HookSpec {
 
 // HookSpec describes one local workspace hook.
 type HookSpec struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Events        []string               `protobuf:"bytes,2,rep,name=events,proto3" json:"events,omitempty"`
-	Paths         []string               `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
-	Run           string                 `protobuf:"bytes,4,opt,name=run,proto3" json:"run,omitempty"`
-	WorkingDir    string                 `protobuf:"bytes,5,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
-	TimeoutMs     int64                  `protobuf:"varint,6,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
-	Autofix       bool                   `protobuf:"varint,7,opt,name=autofix,proto3" json:"autofix,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unique hook identifier matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Workspace lifecycle events that trigger this hook.
+	Events []string `protobuf:"bytes,2,rep,name=events,proto3" json:"events,omitempty"`
+	// Relative doublestar globs limiting execution to matching changed files (omit to run on any change in the folder).
+	Paths []string `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
+	// Local shell command executed with GS_CHANGED_FILES, GS_WORKSPACE_ROOT, and (for commit-msg) GS_MESSAGE.
+	Run string `protobuf:"bytes,4,opt,name=run,proto3" json:"run,omitempty"`
+	// Relative directory inside the folder where run executes.
+	WorkingDir string `protobuf:"bytes,5,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
+	// Maximum hook execution time as a Go duration string (up to 15m).
+	TimeoutMs int64 `protobuf:"varint,6,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	// When true, Gitslice rescans workspace edits after the hook succeeds so autofixes are included in the patchset.
+	Autofix       bool `protobuf:"varint,7,opt,name=autofix,proto3" json:"autofix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -179,21 +190,27 @@ var File_proto_config_v1_hooks_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_hooks_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/hooks.proto\x12\x12gitslice.config.v1\"k\n" +
-	"\tHooksFile\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x10\n" +
-	"\x03dir\x18\x02 \x01(\tR\x03dir\x122\n" +
-	"\x05hooks\x18\x03 \x03(\v2\x1c.gitslice.config.v1.HookSpecR\x05hooks\"\xb8\x01\n" +
-	"\bHookSpec\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
-	"\x06events\x18\x02 \x03(\tR\x06events\x12\x14\n" +
-	"\x05paths\x18\x03 \x03(\tR\x05paths\x12\x10\n" +
-	"\x03run\x18\x04 \x01(\tR\x03run\x12\x1f\n" +
-	"\vworking_dir\x18\x05 \x01(\tR\n" +
-	"workingDir\x12\x1d\n" +
+	"\x1bproto/config/v1/hooks.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xd4\x02\n" +
+	"\tHooksFile\x12#\n" +
+	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
+	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x122\n" +
+	"\x05hooks\x18\x03 \x03(\v2\x1c.gitslice.config.v1.HookSpecR\x05hooks:\xd3\x01\xca\xf3\x18\xce\x01\n" +
 	"\n" +
-	"timeout_ms\x18\x06 \x01(\x03R\ttimeoutMs\x12\x18\n" +
-	"\aautofix\x18\a \x01(\bR\aautofixB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
+	"hooks.yaml\x12\x05hooks\x1a\x14.gitslice/hooks.yaml\"\tgit-users*\x13For Git Users guide2\x82\x01Always read from the landed base snapshot and requires explicit per-workspace opt-in via gs hooks trust (bypass with --no-verify).\"\xc0\x02\n" +
+	"\bHookSpec\x12\x1a\n" +
+	"\x04name\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x04name\x12Z\n" +
+	"\x06events\x18\x02 \x03(\tBB\xca\xf3\x18>\"\x18[pre-create, pre-modify]*\n" +
+	"pre-create*\n" +
+	"pre-modify*\n" +
+	"commit-msgR\x06events\x12\x14\n" +
+	"\x05paths\x18\x03 \x03(\tR\x05paths\x12\x18\n" +
+	"\x03run\x18\x04 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x03run\x12(\n" +
+	"\vworking_dir\x18\x05 \x01(\tB\a\xca\xf3\x18\x03\"\x01.R\n" +
+	"workingDir\x12;\n" +
+	"\n" +
+	"timeout_ms\x18\x06 \x01(\x03B\x1c\xca\xf3\x18\x18\n" +
+	"\atimeout\x12\bduration\"\x0360sR\ttimeoutMs\x12%\n" +
+	"\aautofix\x18\a \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\aautofixB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
 
 var (
 	file_proto_config_v1_hooks_proto_rawDescOnce sync.Once
@@ -226,6 +243,7 @@ func file_proto_config_v1_hooks_proto_init() {
 	if File_proto_config_v1_hooks_proto != nil {
 		return
 	}
+	file_proto_config_v1_doc_options_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

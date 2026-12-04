@@ -207,6 +207,28 @@ describe("DocPage", () => {
     expect(screen.getByText("gs fork <checkpoint> <dir>")).toBeInTheDocument();
   });
 
+  it("renders the proto-generated Config Reference for all .gitslice/*.yaml files without internal proto fields", async () => {
+    params.current = { section: "config" };
+    render(<DocPage />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Config Reference" })).toBeInTheDocument();
+    for (const heading of [
+      ".gitslice/agent.yaml",
+      ".gitslice/automations.yaml",
+      ".gitslice/checks.yaml",
+      ".gitslice/hooks.yaml",
+      ".gitslice/merge.yaml",
+      ".gitslice/owners.yaml"
+    ]) {
+      expect(screen.getByRole("heading", { level: 2, name: heading })).toBeInTheDocument();
+    }
+    expect(screen.getByText("proto/config/v1/checks.proto")).toBeInTheDocument();
+    expect(screen.getByText("regenerate:<check>")).toBeInTheDocument();
+    expect(screen.queryByText("timeout_ms")).not.toBeInTheDocument();
+    expect(screen.queryByText("timeout_explicit")).not.toBeInTheDocument();
+    expect(screen.queryByText("has_default")).not.toBeInTheDocument();
+    expect(screen.queryByText("secret_bindings")).not.toBeInTheDocument();
+  });
+
   it("matches every right-rail TOC entry to an existing section element ID on every doc page", async () => {
     for (const meta of docSections) {
       cleanup();

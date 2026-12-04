@@ -22,9 +22,12 @@ const (
 )
 
 // AutomationsFile is the canonical schema for .gitslice/automations.yaml.
+// Declares event-driven and manual automations (HTTP webhooks, JS workers, CI checks, bash containers/runners, reusable templates, and multi-step pipelines).
 type AutomationsFile struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       int32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Schema version; must be 1.
+	Version int32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// Map of local automation ID (^[a-zA-Z0-9_-]+$) to automation definition.
 	Automations   map[string]*Automation `protobuf:"bytes,2,rep,name=automations,proto3" json:"automations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -76,9 +79,11 @@ func (x *AutomationsFile) GetAutomations() map[string]*Automation {
 
 // SecretBinding maps a template secret slot name to a caller secret name.
 type SecretBinding struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Slot          string                 `protobuf:"bytes,1,opt,name=slot,proto3" json:"slot,omitempty"`
-	Secret        string                 `protobuf:"bytes,2,opt,name=secret,proto3" json:"secret,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Template secret slot name.
+	Slot string `protobuf:"bytes,1,opt,name=slot,proto3" json:"slot,omitempty"`
+	// Caller folder secret name bound to slot.
+	Secret        string `protobuf:"bytes,2,opt,name=secret,proto3" json:"secret,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -129,28 +134,49 @@ func (x *SecretBinding) GetSecret() string {
 
 // Automation is one entry under automations in .gitslice/automations.yaml.
 type Automation struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Description      string                 `protobuf:"bytes,1,opt,name=description,proto3" json:"description,omitempty"`
-	On               []string               `protobuf:"bytes,2,rep,name=on,proto3" json:"on,omitempty"`
-	Paths            []string               `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
-	Changes          []string               `protobuf:"bytes,4,rep,name=changes,proto3" json:"changes,omitempty"`
-	Refs             []string               `protobuf:"bytes,5,rep,name=refs,proto3" json:"refs,omitempty"`
-	Inputs           map[string]*InputSpec  `protobuf:"bytes,6,rep,name=inputs,proto3" json:"inputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Manual           *ManualPolicy          `protobuf:"bytes,7,opt,name=manual,proto3" json:"manual,omitempty"`
-	Secrets          []string               `protobuf:"bytes,8,rep,name=secrets,proto3" json:"secrets,omitempty"`
-	SecretBindings   []*SecretBinding       `protobuf:"bytes,9,rep,name=secret_bindings,json=secretBindings,proto3" json:"secret_bindings,omitempty"`
-	Reveal           []string               `protobuf:"bytes,10,rep,name=reveal,proto3" json:"reveal,omitempty"`
-	Network          []string               `protobuf:"bytes,11,rep,name=network,proto3" json:"network,omitempty"`
-	Egress           string                 `protobuf:"bytes,12,opt,name=egress,proto3" json:"egress,omitempty"`
-	Checks           []string               `protobuf:"bytes,13,rep,name=checks,proto3" json:"checks,omitempty"`
-	Concurrency      string                 `protobuf:"bytes,14,opt,name=concurrency,proto3" json:"concurrency,omitempty"`
-	ConcurrencyGroup string                 `protobuf:"bytes,15,opt,name=concurrency_group,json=concurrencyGroup,proto3" json:"concurrency_group,omitempty"`
-	TimeoutMs        int64                  `protobuf:"varint,16,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
-	TimeoutExplicit  bool                   `protobuf:"varint,17,opt,name=timeout_explicit,json=timeoutExplicit,proto3" json:"timeout_explicit,omitempty"`
-	Retry            int32                  `protobuf:"varint,18,opt,name=retry,proto3" json:"retry,omitempty"`
-	Action           *Action                `protobuf:"bytes,19,opt,name=action,proto3" json:"action,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Short human-readable summary shown in the web UI and gs auto list (max 500 bytes).
+	Description string `protobuf:"bytes,1,opt,name=description,proto3" json:"description,omitempty"`
+	// Lifecycle events that trigger this automation (standalone reusable templates outside .gitslice/ use "call").
+	On []string `protobuf:"bytes,2,rep,name=on,proto3" json:"on,omitempty"`
+	// Relative doublestar path globs filtering event runs to matching changed files.
+	Paths []string `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
+	// File change kinds matched against paths.
+	Changes []string `protobuf:"bytes,4,rep,name=changes,proto3" json:"changes,omitempty"`
+	// Ref globs (for example, "refs/global/main") restricting which refs trigger this automation.
+	Refs []string `protobuf:"bytes,5,rep,name=refs,proto3" json:"refs,omitempty"`
+	// Typed inputs accepted by manual or callable automations (max 32; exposed to bash as INPUT_<NAME>).
+	Inputs map[string]*InputSpec `protobuf:"bytes,6,rep,name=inputs,proto3" json:"inputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Access control and confirmation prompt settings when on includes manual.
+	Manual *ManualPolicy `protobuf:"bytes,7,opt,name=manual,proto3" json:"manual,omitempty"`
+	// Folder secrets granted to the run as a list of names ([API_KEY]), or a template_slot: caller_secret map when invoking a reusable template via uses.
+	Secrets []string `protobuf:"bytes,8,rep,name=secrets,proto3" json:"secrets,omitempty"`
+	// Normalized template secret bindings parsed from map-form secrets.
+	SecretBindings []*SecretBinding `protobuf:"bytes,9,rep,name=secret_bindings,json=secretBindings,proto3" json:"secret_bindings,omitempty"`
+	// Subset of secrets (or RUN_TOKEN) permitted to be revealed explicitly at runtime (for example, via gs.revealSecret).
+	Reveal []string `protobuf:"bytes,10,rep,name=reveal,proto3" json:"reveal,omitempty"`
+	// Outbound host allowlist (exact domains or *.example.com wildcards) permitted for HTTP, worker, or container runs.
+	Network []string `protobuf:"bytes,11,rep,name=network,proto3" json:"network,omitempty"`
+	// Outbound network egress mode for bash containers.
+	Egress string `protobuf:"bytes,12,opt,name=egress,proto3" json:"egress,omitempty"`
+	// Check names reported by this automation (gates changesets when paired with required: true or required check rules).
+	Checks []string `protobuf:"bytes,13,rep,name=checks,proto3" json:"checks,omitempty"`
+	// How overlapping runs for the same automation or concurrency_group are scheduled.
+	Concurrency string `protobuf:"bytes,14,opt,name=concurrency,proto3" json:"concurrency,omitempty"`
+	// Shared lock name (^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$) serialized across automations in the same account.
+	ConcurrencyGroup string `protobuf:"bytes,15,opt,name=concurrency_group,json=concurrencyGroup,proto3" json:"concurrency_group,omitempty"`
+	// Maximum run duration as a Go duration string (for example, "10m", "1h"; up to 168h for async runs, 15m for hosted bash containers, 1h for self-hosted runners).
+	TimeoutMs int64 `protobuf:"varint,16,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	// Tracks whether timeout was set explicitly in YAML.
+	TimeoutExplicit bool `protobuf:"varint,17,opt,name=timeout_explicit,json=timeoutExplicit,proto3" json:"timeout_explicit,omitempty"`
+	// Automatic retry count on transient failure (0-5).
+	Retry int32 `protobuf:"varint,18,opt,name=retry,proto3" json:"retry,omitempty"`
+	// Action executed when the automation runs (specify exactly one of http, worker, check, bash, uses, or steps).
+	Action *Action `protobuf:"bytes,19,opt,name=action,proto3" json:"action,omitempty"`
+	// When true, matching changesets must wait for this automation's reported checks to pass before submitting.
+	Required      bool `protobuf:"varint,20,opt,name=required,proto3" json:"required,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Automation) Reset() {
@@ -316,16 +342,30 @@ func (x *Automation) GetAction() *Action {
 	return nil
 }
 
+func (x *Automation) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
 // InputSpec describes one typed input of a manual or callable automation.
 type InputSpec struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Type          string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
-	Description   string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
-	Required      bool                   `protobuf:"varint,3,opt,name=required,proto3" json:"required,omitempty"`
-	DefaultValue  string                 `protobuf:"bytes,4,opt,name=default_value,json=defaultValue,proto3" json:"default_value,omitempty"`
-	HasDefault    bool                   `protobuf:"varint,5,opt,name=has_default,json=hasDefault,proto3" json:"has_default,omitempty"`
-	Options       []string               `protobuf:"bytes,6,rep,name=options,proto3" json:"options,omitempty"`
-	Pattern       string                 `protobuf:"bytes,7,opt,name=pattern,proto3" json:"pattern,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Input value type.
+	Type string `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	// Help text shown in the CLI and web run modal (max 500 bytes).
+	Description string `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
+	// Whether callers must provide a value when no default is set.
+	Required bool `protobuf:"varint,3,opt,name=required,proto3" json:"required,omitempty"`
+	// Default value used when the caller omits this input.
+	DefaultValue string `protobuf:"bytes,4,opt,name=default_value,json=defaultValue,proto3" json:"default_value,omitempty"`
+	// Tracks whether default was set explicitly in YAML.
+	HasDefault bool `protobuf:"varint,5,opt,name=has_default,json=hasDefault,proto3" json:"has_default,omitempty"`
+	// Allowed choice values (required when type is choice).
+	Options []string `protobuf:"bytes,6,rep,name=options,proto3" json:"options,omitempty"`
+	// Regular expression validated against string input values.
+	Pattern       string `protobuf:"bytes,7,opt,name=pattern,proto3" json:"pattern,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -409,12 +449,15 @@ func (x *InputSpec) GetPattern() string {
 	return ""
 }
 
-// ManualPolicy governs who may invoke a manual automation and confirmation copy.
+// ManualPolicy governs who may invoke a manual automation and its confirmation prompt.
 type ManualPolicy struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Roles         []string               `protobuf:"bytes,1,rep,name=roles,proto3" json:"roles,omitempty"`
-	RequireHuman  bool                   `protobuf:"varint,2,opt,name=require_human,json=requireHuman,proto3" json:"require_human,omitempty"`
-	Confirm       string                 `protobuf:"bytes,3,opt,name=confirm,proto3" json:"confirm,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Slice roles permitted to start this automation manually.
+	Roles []string `protobuf:"bytes,1,rep,name=roles,proto3" json:"roles,omitempty"`
+	// When true, rejects agent identities attempting to invoke the automation manually.
+	RequireHuman bool `protobuf:"varint,2,opt,name=require_human,json=requireHuman,proto3" json:"require_human,omitempty"`
+	// Confirmation prompt shown in the UI and CLI before launching (max 240 bytes).
+	Confirm       string `protobuf:"bytes,3,opt,name=confirm,proto3" json:"confirm,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -470,16 +513,23 @@ func (x *ManualPolicy) GetConfirm() string {
 	return ""
 }
 
-// Action is what an automation executes.
+// Action defines what an automation executes (specify exactly one action kind).
 type Action struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
-	Http          *HttpAction            `protobuf:"bytes,2,opt,name=http,proto3" json:"http,omitempty"`
-	Worker        string                 `protobuf:"bytes,3,opt,name=worker,proto3" json:"worker,omitempty"`
-	Check         []string               `protobuf:"bytes,4,rep,name=check,proto3" json:"check,omitempty"`
-	Bash          *BashAction            `protobuf:"bytes,5,opt,name=bash,proto3" json:"bash,omitempty"`
-	Uses          *UsesAction            `protobuf:"bytes,6,opt,name=uses,proto3" json:"uses,omitempty"`
-	Steps         []*Step                `protobuf:"bytes,7,rep,name=steps,proto3" json:"steps,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Normalized action discriminator populated by the parser.
+	Kind string `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	// Send a signed JSON event POST to an external HTTPS endpoint.
+	Http *HttpAction `protobuf:"bytes,2,opt,name=http,proto3" json:"http,omitempty"`
+	// Relative path under .gitslice/ to a JS/ESM worker module (for example, "ops/runbook.js").
+	Worker string `protobuf:"bytes,3,opt,name=worker,proto3" json:"worker,omitempty"`
+	// List of check names from the same folder's .gitslice/checks.yaml to start on the CI runner pool.
+	Check []string `protobuf:"bytes,4,rep,name=check,proto3" json:"check,omitempty"`
+	// Run a shell command or script in a hosted container or on targeted self-hosted automation agents.
+	Bash *BashAction `protobuf:"bytes,5,opt,name=bash,proto3" json:"bash,omitempty"`
+	// Invoke a standalone reusable template YAML file (inlined as uses and with under action).
+	Uses *UsesAction `protobuf:"bytes,6,opt,name=uses,proto3" json:"uses,omitempty"`
+	// Sequential multi-step pipeline (up to 20 steps; steps cannot nest further steps).
+	Steps         []*Step `protobuf:"bytes,7,rep,name=steps,proto3" json:"steps,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -565,11 +615,15 @@ func (x *Action) GetSteps() []*Step {
 
 // HttpAction posts the event envelope to an external HTTP endpoint.
 type HttpAction struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Url             string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
-	Headers         map[string]string      `protobuf:"bytes,2,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Sign            string                 `protobuf:"bytes,3,opt,name=sign,proto3" json:"sign,omitempty"`
-	WaitForCallback bool                   `protobuf:"varint,4,opt,name=wait_for_callback,json=waitForCallback,proto3" json:"wait_for_callback,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Destination HTTPS URL (supports ${{ secrets.NAME }} interpolation).
+	Url string `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
+	// Extra HTTP request headers (values support ${{ secrets.NAME }}).
+	Headers map[string]string `protobuf:"bytes,2,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Secret name used to compute the X-Gitslice-Signature-256 HMAC-SHA256 signature header.
+	Sign string `protobuf:"bytes,3,opt,name=sign,proto3" json:"sign,omitempty"`
+	// When true, injects callback_url into the POST body and waits for the endpoint to report a terminal outcome.
+	WaitForCallback bool `protobuf:"varint,4,opt,name=wait_for_callback,json=waitForCallback,proto3" json:"wait_for_callback,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -632,19 +686,29 @@ func (x *HttpAction) GetWaitForCallback() bool {
 	return false
 }
 
-// BashAction runs a bash command or script in a container or on automation agents.
+// BashAction runs a bash command or script in a hosted container or on targeted self-hosted automation agents.
 type BashAction struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Run           string                 `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
-	Script        string                 `protobuf:"bytes,2,opt,name=script,proto3" json:"script,omitempty"`
-	Runtime       string                 `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`
-	Size          string                 `protobuf:"bytes,4,opt,name=size,proto3" json:"size,omitempty"`
-	Checkout      string                 `protobuf:"bytes,5,opt,name=checkout,proto3" json:"checkout,omitempty"`
-	Include       []string               `protobuf:"bytes,6,rep,name=include,proto3" json:"include,omitempty"`
-	WorkingDir    string                 `protobuf:"bytes,7,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
-	Env           map[string]string      `protobuf:"bytes,8,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Cache         []*BashCacheSpec       `protobuf:"bytes,9,rep,name=cache,proto3" json:"cache,omitempty"`
-	RunsOn        []string               `protobuf:"bytes,10,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Inline shell commands to execute (mutually exclusive with script; max 64 KiB).
+	Run string `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	// Relative path under .gitslice/ to a shell script to execute (mutually exclusive with run).
+	Script string `protobuf:"bytes,2,opt,name=script,proto3" json:"script,omitempty"`
+	// Hosted container image profile (not used when runs_on targets self-hosted agents).
+	Runtime string `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	// Hosted container compute size (not used when runs_on targets self-hosted agents).
+	Size string `protobuf:"bytes,4,opt,name=size,proto3" json:"size,omitempty"`
+	// Repository scope materialized into the workspace before running.
+	Checkout string `protobuf:"bytes,5,opt,name=checkout,proto3" json:"checkout,omitempty"`
+	// Extra repository paths materialized alongside checkout: folder.
+	Include []string `protobuf:"bytes,6,rep,name=include,proto3" json:"include,omitempty"`
+	// Relative working directory inside the checked-out folder.
+	WorkingDir string `protobuf:"bytes,7,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
+	// Static environment variables merged with GITSLICE_* and INPUT_* variables.
+	Env map[string]string `protobuf:"bytes,8,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Persistent build cache definitions (up to 4 entries; keys support ${{ hashFiles('glob') }}).
+	Cache []*BashCacheSpec `protobuf:"bytes,9,rep,name=cache,proto3" json:"cache,omitempty"`
+	// Target self-hosted automation agents by group (@account/group), agent ID (agent_<hex>), or runner label (up to 16 targets).
+	RunsOn        []string `protobuf:"bytes,10,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -751,10 +815,13 @@ func (x *BashAction) GetRunsOn() []string {
 
 // BashCacheSpec declares one persistent build cache entry for a bash action.
 type BashCacheSpec struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
-	RestoreKeys   []string               `protobuf:"bytes,2,rep,name=restore_keys,json=restoreKeys,proto3" json:"restore_keys,omitempty"`
-	Paths         []string               `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Primary cache key (max 128 chars; supports ${{ hashFiles('go.sum') }}).
+	Key string `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// Ordered fallback key prefixes checked when key misses (up to 8).
+	RestoreKeys []string `protobuf:"bytes,2,rep,name=restore_keys,json=restoreKeys,proto3" json:"restore_keys,omitempty"`
+	// Absolute or workspace-relative paths saved and restored with this cache entry (up to 8).
+	Paths         []string `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -812,9 +879,11 @@ func (x *BashCacheSpec) GetPaths() []string {
 
 // UsesAction invokes a reusable on:[call] automation template.
 type UsesAction struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ref           string                 `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	With          map[string]string      `protobuf:"bytes,2,rep,name=with,proto3" json:"with,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Path and optional pinned ref/tag to a reusable template YAML file (for example, "/gitslice/automations/github-actions-ci").
+	Ref string `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	// Input values passed to the reusable template (values support ${{ inputs.* }} and ${{ steps.* }} expressions).
+	With          map[string]string `protobuf:"bytes,2,rep,name=with,proto3" json:"with,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -865,20 +934,31 @@ func (x *UsesAction) GetWith() map[string]string {
 
 // Step is one sequential step inside an action.steps pipeline.
 type Step struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name            string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	IfCondition     string                 `protobuf:"bytes,3,opt,name=if_condition,json=ifCondition,proto3" json:"if_condition,omitempty"`
-	Secrets         []string               `protobuf:"bytes,4,rep,name=secrets,proto3" json:"secrets,omitempty"`
-	SecretBindings  []*SecretBinding       `protobuf:"bytes,5,rep,name=secret_bindings,json=secretBindings,proto3" json:"secret_bindings,omitempty"`
-	Reveal          []string               `protobuf:"bytes,6,rep,name=reveal,proto3" json:"reveal,omitempty"`
-	Network         []string               `protobuf:"bytes,7,rep,name=network,proto3" json:"network,omitempty"`
-	Egress          string                 `protobuf:"bytes,8,opt,name=egress,proto3" json:"egress,omitempty"`
-	TimeoutMs       int64                  `protobuf:"varint,9,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
-	TimeoutExplicit bool                   `protobuf:"varint,10,opt,name=timeout_explicit,json=timeoutExplicit,proto3" json:"timeout_explicit,omitempty"`
-	Action          *Action                `protobuf:"bytes,11,opt,name=action,proto3" json:"action,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unique step identifier within the pipeline (^[a-zA-Z0-9_-]+$).
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// Optional display label shown in run logs and UI.
+	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// Condition controlling whether this step runs based on prior step outcomes.
+	IfCondition string `protobuf:"bytes,3,opt,name=if_condition,json=ifCondition,proto3" json:"if_condition,omitempty"`
+	// Secrets granted to this step (subset of the automation's declared secrets, or a slot map for uses).
+	Secrets []string `protobuf:"bytes,4,rep,name=secrets,proto3" json:"secrets,omitempty"`
+	// Normalized template secret bindings parsed from map-form secrets.
+	SecretBindings []*SecretBinding `protobuf:"bytes,5,rep,name=secret_bindings,json=secretBindings,proto3" json:"secret_bindings,omitempty"`
+	// Secrets permitted to be revealed explicitly inside this step.
+	Reveal []string `protobuf:"bytes,6,rep,name=reveal,proto3" json:"reveal,omitempty"`
+	// Outbound host allowlist for this step (must be a subset of the automation's network).
+	Network []string `protobuf:"bytes,7,rep,name=network,proto3" json:"network,omitempty"`
+	// Outbound network egress mode for this step.
+	Egress string `protobuf:"bytes,8,opt,name=egress,proto3" json:"egress,omitempty"`
+	// Per-step timeout as a Go duration string (for example, "8m").
+	TimeoutMs int64 `protobuf:"varint,9,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	// Tracks whether timeout was set explicitly in YAML.
+	TimeoutExplicit bool `protobuf:"varint,10,opt,name=timeout_explicit,json=timeoutExplicit,proto3" json:"timeout_explicit,omitempty"`
+	// Action executed by this step (inlined directly on the step object: http, worker, check, bash, or uses + with).
+	Action        *Action `protobuf:"bytes,11,opt,name=action,proto3" json:"action,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Step) Reset() {
@@ -992,114 +1072,124 @@ var File_proto_config_v1_automations_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\n" +
-	"!proto/config/v1/automations.proto\x12\x12gitslice.config.v1\"\xe3\x01\n" +
-	"\x0fAutomationsFile\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x05R\aversion\x12V\n" +
-	"\vautomations\x18\x02 \x03(\v24.gitslice.config.v1.AutomationsFile.AutomationsEntryR\vautomations\x1a^\n" +
+	"!proto/config/v1/automations.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xc7\x03\n" +
+	"\x0fAutomationsFile\x12#\n" +
+	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12^\n" +
+	"\vautomations\x18\x02 \x03(\v24.gitslice.config.v1.AutomationsFile.AutomationsEntryB\x06\xca\xf3\x18\x02\x18\x01R\vautomations\x1a^\n" +
 	"\x10AutomationsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +
-	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01\";\n" +
+	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01:\xce\x01\xca\xf3\x18\xc9\x01\n" +
+	"\x10automations.yaml\x12\vautomations\x1a\x1a.gitslice/automations.yaml\"\vautomations*\x11Automations guide2lAlways loaded from landed main (never an unsubmitted changeset). Edits to .gitslice/ require admin approval.\";\n" +
 	"\rSecretBinding\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\tR\x04slot\x12\x16\n" +
-	"\x06secret\x18\x02 \x01(\tR\x06secret\"\x85\x06\n" +
+	"\x06secret\x18\x02 \x01(\tR\x06secret\"\xd3\t\n" +
 	"\n" +
 	"Automation\x12 \n" +
-	"\vdescription\x18\x01 \x01(\tR\vdescription\x12\x0e\n" +
-	"\x02on\x18\x02 \x03(\tR\x02on\x12\x14\n" +
-	"\x05paths\x18\x03 \x03(\tR\x05paths\x12\x18\n" +
-	"\achanges\x18\x04 \x03(\tR\achanges\x12\x12\n" +
+	"\vdescription\x18\x01 \x01(\tR\vdescription\x12\xc0\x01\n" +
+	"\x02on\x18\x02 \x03(\tB\xaf\x01\xca\xf3\x18\xaa\x01\x18\x01*\x04push*\vtag.created*\x11changeset.created*\x11changeset.updated*\x12changeset.approved*\x13changeset.submitted*\x13changeset.abandoned*\x12changeset.mirrored*\x13check_run.completed*\x06manualR\x02on\x12\x14\n" +
+	"\x05paths\x18\x03 \x03(\tR\x05paths\x12?\n" +
+	"\achanges\x18\x04 \x03(\tB%\xca\xf3\x18!*\x05added*\bmodified*\adeleted*\x05movedR\achanges\x12\x12\n" +
 	"\x04refs\x18\x05 \x03(\tR\x04refs\x12B\n" +
 	"\x06inputs\x18\x06 \x03(\v2*.gitslice.config.v1.Automation.InputsEntryR\x06inputs\x128\n" +
-	"\x06manual\x18\a \x01(\v2 .gitslice.config.v1.ManualPolicyR\x06manual\x12\x18\n" +
-	"\asecrets\x18\b \x03(\tR\asecrets\x12J\n" +
-	"\x0fsecret_bindings\x18\t \x03(\v2!.gitslice.config.v1.SecretBindingR\x0esecretBindings\x12\x16\n" +
+	"\x06manual\x18\a \x01(\v2 .gitslice.config.v1.ManualPolicyR\x06manual\x12>\n" +
+	"\asecrets\x18\b \x03(\tB$\xca\xf3\x18 \x12\x1estring[] | map<string, string>R\asecrets\x12R\n" +
+	"\x0fsecret_bindings\x18\t \x03(\v2!.gitslice.config.v1.SecretBindingB\x06\xca\xf3\x18\x020\x01R\x0esecretBindings\x12\x16\n" +
 	"\x06reveal\x18\n" +
 	" \x03(\tR\x06reveal\x12\x18\n" +
-	"\anetwork\x18\v \x03(\tR\anetwork\x12\x16\n" +
-	"\x06egress\x18\f \x01(\tR\x06egress\x12\x16\n" +
-	"\x06checks\x18\r \x03(\tR\x06checks\x12 \n" +
-	"\vconcurrency\x18\x0e \x01(\tR\vconcurrency\x12+\n" +
-	"\x11concurrency_group\x18\x0f \x01(\tR\x10concurrencyGroup\x12\x1d\n" +
+	"\anetwork\x18\v \x03(\tR\anetwork\x12A\n" +
+	"\x06egress\x18\f \x01(\tB)\xca\xf3\x18%\"\aoffline*\aoffline*\thttp-gate*\x06directR\x06egress\x12\x16\n" +
+	"\x06checks\x18\r \x03(\tR\x06checks\x12\\\n" +
+	"\vconcurrency\x18\x0e \x01(\tB:\xca\xf3\x186*\x11cancel-superseded*\x06serial*\x0fcollapse-queued*\bparallelR\vconcurrency\x12+\n" +
+	"\x11concurrency_group\x18\x0f \x01(\tR\x10concurrencyGroup\x12:\n" +
 	"\n" +
-	"timeout_ms\x18\x10 \x01(\x03R\ttimeoutMs\x12)\n" +
-	"\x10timeout_explicit\x18\x11 \x01(\bR\x0ftimeoutExplicit\x12\x14\n" +
-	"\x05retry\x18\x12 \x01(\x05R\x05retry\x122\n" +
-	"\x06action\x18\x13 \x01(\v2\x1a.gitslice.config.v1.ActionR\x06action\x1aX\n" +
+	"timeout_ms\x18\x10 \x01(\x03B\x1b\xca\xf3\x18\x17\n" +
+	"\atimeout\x12\bduration\"\x021hR\ttimeoutMs\x121\n" +
+	"\x10timeout_explicit\x18\x11 \x01(\bB\x06\xca\xf3\x18\x020\x01R\x0ftimeoutExplicit\x12\x1d\n" +
+	"\x05retry\x18\x12 \x01(\x05B\a\xca\xf3\x18\x03\"\x010R\x05retry\x12:\n" +
+	"\x06action\x18\x13 \x01(\v2\x1a.gitslice.config.v1.ActionB\x06\xca\xf3\x18\x02\x18\x01R\x06action\x12'\n" +
+	"\brequired\x18\x14 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x1aX\n" +
 	"\vInputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.gitslice.config.v1.InputSpecR\x05value:\x028\x01\"\xd7\x01\n" +
-	"\tInputSpec\x12\x12\n" +
-	"\x04type\x18\x01 \x01(\tR\x04type\x12 \n" +
-	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x1a\n" +
-	"\brequired\x18\x03 \x01(\bR\brequired\x12#\n" +
-	"\rdefault_value\x18\x04 \x01(\tR\fdefaultValue\x12\x1f\n" +
-	"\vhas_default\x18\x05 \x01(\bR\n" +
+	"\x05value\x18\x02 \x01(\v2\x1d.gitslice.config.v1.InputSpecR\x05value:\x028\x01\"\xc5\x02\n" +
+	"\tInputSpec\x12A\n" +
+	"\x04type\x18\x01 \x01(\tB-\xca\xf3\x18)\"\x06string*\x06string*\x06choice*\aboolean*\x06numberR\x04type\x12 \n" +
+	"\vdescription\x18\x02 \x01(\tR\vdescription\x12'\n" +
+	"\brequired\x18\x03 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x12M\n" +
+	"\rdefault_value\x18\x04 \x01(\tB(\xca\xf3\x18$\n" +
+	"\adefault\x12\x19string | boolean | numberR\fdefaultValue\x12'\n" +
+	"\vhas_default\x18\x05 \x01(\bB\x06\xca\xf3\x18\x020\x01R\n" +
 	"hasDefault\x12\x18\n" +
 	"\aoptions\x18\x06 \x03(\tR\aoptions\x12\x18\n" +
-	"\apattern\x18\a \x01(\tR\apattern\"c\n" +
-	"\fManualPolicy\x12\x14\n" +
-	"\x05roles\x18\x01 \x03(\tR\x05roles\x12#\n" +
-	"\rrequire_human\x18\x02 \x01(\bR\frequireHuman\x12\x18\n" +
-	"\aconfirm\x18\x03 \x01(\tR\aconfirm\"\x96\x02\n" +
-	"\x06Action\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\x122\n" +
+	"\apattern\x18\a \x01(\tR\apattern\"\x96\x01\n" +
+	"\fManualPolicy\x12:\n" +
+	"\x05roles\x18\x01 \x03(\tB$\xca\xf3\x18 \"\x0f[admin, writer]*\x05admin*\x06writerR\x05roles\x120\n" +
+	"\rrequire_human\x18\x02 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\frequireHuman\x12\x18\n" +
+	"\aconfirm\x18\x03 \x01(\tR\aconfirm\"\xa6\x02\n" +
+	"\x06Action\x12\x1a\n" +
+	"\x04kind\x18\x01 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x04kind\x122\n" +
 	"\x04http\x18\x02 \x01(\v2\x1e.gitslice.config.v1.HttpActionR\x04http\x12\x16\n" +
 	"\x06worker\x18\x03 \x01(\tR\x06worker\x12\x14\n" +
 	"\x05check\x18\x04 \x03(\tR\x05check\x122\n" +
-	"\x04bash\x18\x05 \x01(\v2\x1e.gitslice.config.v1.BashActionR\x04bash\x122\n" +
-	"\x04uses\x18\x06 \x01(\v2\x1e.gitslice.config.v1.UsesActionR\x04uses\x12.\n" +
-	"\x05steps\x18\a \x03(\v2\x18.gitslice.config.v1.StepR\x05steps\"\xe1\x01\n" +
+	"\x04bash\x18\x05 \x01(\v2\x1e.gitslice.config.v1.BashActionR\x04bash\x12:\n" +
+	"\x04uses\x18\x06 \x01(\v2\x1e.gitslice.config.v1.UsesActionB\x06\xca\xf3\x18\x028\x01R\x04uses\x12.\n" +
+	"\x05steps\x18\a \x03(\v2\x18.gitslice.config.v1.StepR\x05steps\"\xf6\x01\n" +
 	"\n" +
-	"HttpAction\x12\x10\n" +
-	"\x03url\x18\x01 \x01(\tR\x03url\x12E\n" +
+	"HttpAction\x12\x18\n" +
+	"\x03url\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x03url\x12E\n" +
 	"\aheaders\x18\x02 \x03(\v2+.gitslice.config.v1.HttpAction.HeadersEntryR\aheaders\x12\x12\n" +
-	"\x04sign\x18\x03 \x01(\tR\x04sign\x12*\n" +
-	"\x11wait_for_callback\x18\x04 \x01(\bR\x0fwaitForCallback\x1a:\n" +
+	"\x04sign\x18\x03 \x01(\tR\x04sign\x127\n" +
+	"\x11wait_for_callback\x18\x04 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x0fwaitForCallback\x1a:\n" +
 	"\fHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x80\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa1\x04\n" +
 	"\n" +
 	"BashAction\x12\x10\n" +
 	"\x03run\x18\x01 \x01(\tR\x03run\x12\x16\n" +
-	"\x06script\x18\x02 \x01(\tR\x06script\x12\x18\n" +
-	"\aruntime\x18\x03 \x01(\tR\aruntime\x12\x12\n" +
-	"\x04size\x18\x04 \x01(\tR\x04size\x12\x1a\n" +
-	"\bcheckout\x18\x05 \x01(\tR\bcheckout\x12\x18\n" +
-	"\ainclude\x18\x06 \x03(\tR\ainclude\x12\x1f\n" +
-	"\vworking_dir\x18\a \x01(\tR\n" +
+	"\x06script\x18\x02 \x01(\tR\x06script\x12C\n" +
+	"\aruntime\x18\x03 \x01(\tB)\xca\xf3\x18%\"\x04base*\x04base*\x04node*\x06python*\x02go*\x05cloudR\aruntime\x12C\n" +
+	"\x04size\x18\x04 \x01(\tB/\xca\xf3\x18+\"\x04lite*\x04lite*\x05basic*\n" +
+	"standard-1*\n" +
+	"standard-2R\x04size\x12=\n" +
+	"\bcheckout\x18\x05 \x01(\tB!\xca\xf3\x18\x1d\"\x04none*\x04none*\x06folder*\aaccountR\bcheckout\x12\x18\n" +
+	"\ainclude\x18\x06 \x03(\tR\ainclude\x12(\n" +
+	"\vworking_dir\x18\a \x01(\tB\a\xca\xf3\x18\x03\"\x01.R\n" +
 	"workingDir\x129\n" +
 	"\x03env\x18\b \x03(\v2'.gitslice.config.v1.BashAction.EnvEntryR\x03env\x127\n" +
-	"\x05cache\x18\t \x03(\v2!.gitslice.config.v1.BashCacheSpecR\x05cache\x12\x17\n" +
+	"\x05cache\x18\t \x03(\v2!.gitslice.config.v1.BashCacheSpecR\x05cache\x120\n" +
 	"\aruns_on\x18\n" +
-	" \x03(\tR\x06runsOn\x1a6\n" +
+	" \x03(\tB\x17\xca\xf3\x18\x13\x12\x11string | string[]R\x06runsOn\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"Z\n" +
-	"\rBashCacheSpec\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12!\n" +
-	"\frestore_keys\x18\x02 \x03(\tR\vrestoreKeys\x12\x14\n" +
-	"\x05paths\x18\x03 \x03(\tR\x05paths\"\x95\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"j\n" +
+	"\rBashCacheSpec\x12\x18\n" +
+	"\x03key\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x03key\x12!\n" +
+	"\frestore_keys\x18\x02 \x03(\tR\vrestoreKeys\x12\x1c\n" +
+	"\x05paths\x18\x03 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\"\xa1\x01\n" +
 	"\n" +
-	"UsesAction\x12\x10\n" +
-	"\x03ref\x18\x01 \x01(\tR\x03ref\x12<\n" +
+	"UsesAction\x12\x1c\n" +
+	"\x03ref\x18\x01 \x01(\tB\n" +
+	"\xca\xf3\x18\x06\n" +
+	"\x04usesR\x03ref\x12<\n" +
 	"\x04with\x18\x02 \x03(\v2(.gitslice.config.v1.UsesAction.WithEntryR\x04with\x1a7\n" +
 	"\tWithEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xfb\x02\n" +
-	"\x04Step\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +
-	"\fif_condition\x18\x03 \x01(\tR\vifCondition\x12\x18\n" +
-	"\asecrets\x18\x04 \x03(\tR\asecrets\x12J\n" +
-	"\x0fsecret_bindings\x18\x05 \x03(\v2!.gitslice.config.v1.SecretBindingR\x0esecretBindings\x12\x16\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb0\x04\n" +
+	"\x04Step\x12\x16\n" +
+	"\x02id\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12N\n" +
+	"\fif_condition\x18\x03 \x01(\tB+\xca\xf3\x18'\n" +
+	"\x02if\"\asuccess*\asuccess*\afailure*\x06alwaysR\vifCondition\x12>\n" +
+	"\asecrets\x18\x04 \x03(\tB$\xca\xf3\x18 \x12\x1estring[] | map<string, string>R\asecrets\x12R\n" +
+	"\x0fsecret_bindings\x18\x05 \x03(\v2!.gitslice.config.v1.SecretBindingB\x06\xca\xf3\x18\x020\x01R\x0esecretBindings\x12\x16\n" +
 	"\x06reveal\x18\x06 \x03(\tR\x06reveal\x12\x18\n" +
-	"\anetwork\x18\a \x03(\tR\anetwork\x12\x16\n" +
-	"\x06egress\x18\b \x01(\tR\x06egress\x12\x1d\n" +
+	"\anetwork\x18\a \x03(\tR\anetwork\x128\n" +
+	"\x06egress\x18\b \x01(\tB \xca\xf3\x18\x1c*\aoffline*\thttp-gate*\x06directR\x06egress\x126\n" +
 	"\n" +
-	"timeout_ms\x18\t \x01(\x03R\ttimeoutMs\x12)\n" +
+	"timeout_ms\x18\t \x01(\x03B\x17\xca\xf3\x18\x13\n" +
+	"\atimeout\x12\bdurationR\ttimeoutMs\x121\n" +
 	"\x10timeout_explicit\x18\n" +
-	" \x01(\bR\x0ftimeoutExplicit\x122\n" +
-	"\x06action\x18\v \x01(\v2\x1a.gitslice.config.v1.ActionR\x06actionB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
+	" \x01(\bB\x06\xca\xf3\x18\x020\x01R\x0ftimeoutExplicit\x12A\n" +
+	"\x06action\x18\v \x01(\v2\x1a.gitslice.config.v1.ActionB\r\xca\xf3\x18\t8\x01B\x05stepsR\x06actionB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
 
 var (
 	file_proto_config_v1_automations_proto_rawDescOnce sync.Once
@@ -1162,6 +1252,7 @@ func file_proto_config_v1_automations_proto_init() {
 	if File_proto_config_v1_automations_proto != nil {
 		return
 	}
+	file_proto_config_v1_doc_options_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
