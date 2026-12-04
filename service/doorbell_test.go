@@ -37,14 +37,18 @@ func TestStandbyPollUsesTheDoorbellAndQueuedChecksRingIt(t *testing.T) {
 	handlers.setDoorbell(bell)
 
 	first, err := handlers.Agent.StandbyPoll(ctx, &corev1.StandbyPollRequest{Name: "ci", Runtime: ciDaemonRuntime})
-	if err != nil || first.DoorbellUrl != "ws"+strings.TrimPrefix(srv.URL, "http")+"/wait" || !strings.HasPrefix(first.DoorbellToken, "gsdb1."+first.DaemonId+".") || first.SafetyPollAfterMs != doorbellSafetyPoll.Milliseconds() {
-		t.Fatalf("poll = %v, %v", first, err)
+	if err != nil || first.DoorbellUrl != "ws"+strings.TrimPrefix(srv.URL, "http")+"/wait" || !strings.HasPrefix(first.DoorbellToken, "gsdb1."+first.DaemonId+".") || first.SafetyPollAfterMs != 0 {
+		t.Fatalf("first poll (DoorbellOpen=false) = %v, %v; want SafetyPollAfterMs=0 until DoorbellOpen=true", first, err)
 	}
-	if _, err := handlers.Agent.StandbyPoll(ctx, &corev1.StandbyPollRequest{Name: "ci", Runtime: ciDaemonRuntime, DoorbellOpen: true}); err != nil {
-		t.Fatal(err)
+	second, err := handlers.Agent.StandbyPoll(ctx, &corev1.StandbyPollRequest{Name: "ci", Runtime: ciDaemonRuntime, DoorbellOpen: true})
+	if err != nil || second.SafetyPollAfterMs != doorbellSafetyPoll.Milliseconds() {
+		t.Fatalf("second poll (DoorbellOpen=true) = %v, %v; want SafetyPollAfterMs=%d", second, err, doorbellSafetyPoll.Milliseconds())
 	}
 	if err := mem.Agents.SetDaemonStatus(ctx, first.DaemonId, "online"); err != nil {
 		t.Fatal(err)
+	}
+	if !handlers.Agent.dispatcher.daemonReachable(ctx, first.DaemonId) {
+		t.Fatal("daemon with DoorbellOpen=true should be reachable")
 	}
 
 	putChecksForPoolTest(t, mem, "c1")

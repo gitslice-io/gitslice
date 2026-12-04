@@ -65,9 +65,13 @@ func (s *AgentService) StandbyPoll(ctx context.Context, req *corev1.StandbyPollR
 		now := time.Now()
 		resp.DoorbellUrl = s.doorbell.WaitURL()
 		resp.DoorbellToken = s.doorbell.Token(daemon.Id, now.Add(doorbellTokenLife))
-		resp.SafetyPollAfterMs = doorbellSafetyPoll.Milliseconds()
 		standbyUntil := time.Time{} // polling: its polls keep it online
 		if req.GetDoorbellOpen() {
+			// Only advertise the long safety-poll interval once the server has
+			// armed standby_until; otherwise a daemon that sleeps for
+			// SafetyPollAfterMs without confirming DoorbellOpen=true would go
+			// stale after DaemonStaleAfter and appear offline.
+			resp.SafetyPollAfterMs = doorbellSafetyPoll.Milliseconds()
 			standbyUntil = now.Add(doorbellSafetyPoll + doorbellStandbyGrace)
 		}
 		if err := s.Agents.SetDaemonStandby(ctx, daemon.Id, standbyUntil); err != nil {

@@ -274,6 +274,10 @@ func ServiceEnvironment(home string, environ []string) map[string]string {
 			break
 		}
 	}
+	path = servicePathWithStandardDirs(home, path, func(dir string) bool {
+		info, err := os.Stat(dir)
+		return err == nil && info.IsDir()
+	})
 	env := map[string]string{"HOME": home, "PATH": path}
 	for _, entry := range environ {
 		key, value, ok := strings.Cut(entry, "=")
@@ -283,6 +287,42 @@ func ServiceEnvironment(home string, environ []string) map[string]string {
 		env[key] = value
 	}
 	return env
+}
+
+// servicePathWithStandardDirs preserves the caller's PATH entries and appends
+// standard Go toolchain locations (such as /usr/local/go/bin) when they exist
+// on disk so installed launchd/systemd daemons find `go` even if installed from
+// a minimal shell environment.
+func servicePathWithStandardDirs(home, rawPath string, isDir func(string) bool) string {
+	parts := make([]string, 0, 8)
+	seen := make(map[string]struct{})
+	for _, entry := range filepath.SplitList(rawPath) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		cleaned := filepath.Clean(entry)
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		parts = append(parts, entry)
+	}
+	candidates := []string{"/usr/local/go/bin"}
+	if strings.TrimSpace(home) != "" {
+		candidates = append(candidates, filepath.Join(home, "go", "bin"))
+	}
+	for _, dir := range candidates {
+		cleaned := filepath.Clean(dir)
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		if isDir != nil && isDir(cleaned) {
+			seen[cleaned] = struct{}{}
+			parts = append(parts, cleaned)
+		}
+	}
+	return strings.Join(parts, string(os.PathListSeparator))
 }
 
 func ServiceSecretEnv(name string) bool {

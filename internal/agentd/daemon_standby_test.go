@@ -220,11 +220,17 @@ func TestStandbyPollsWhenTheDoorbellRings(t *testing.T) {
 	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "")
 	bell := newFakeDoorbell(t)
 	var polls atomic.Int32
+	var d *Daemon
+	var sawOpen []bool
 	d, stderr := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
 		n := polls.Add(1)
+		sawOpen = append(sawOpen, d.DoorbellOpen.Load())
+		// Poll 1: DoorbellOpen=false (opens doorbell)
+		// Poll 2: DoorbellOpen=true (confirms doorbell open to arm standby_until)
+		// Poll 3: triggered by doorbell ring -> Pending=true
 		return &corev1.StandbyPollResponse{
 			DaemonId:          "agent_1",
-			Pending:           n >= 2,
+			Pending:           n >= 3,
 			PollAfterMs:       60_000,
 			DoorbellUrl:       bell.waitURL(),
 			DoorbellToken:     "gsdb1.agent_1.9.x",
@@ -233,7 +239,7 @@ func TestStandbyPollsWhenTheDoorbellRings(t *testing.T) {
 	})
 	d.Host.ServerAddr = "127.0.0.1:50051"
 	go func() {
-		for bell.opened.Load() == 0 {
+		for polls.Load() < 2 {
 			time.Sleep(10 * time.Millisecond)
 		}
 		bell.ring <- struct{}{}
@@ -245,8 +251,11 @@ func TestStandbyPollsWhenTheDoorbellRings(t *testing.T) {
 	if took := time.Since(start); took > 10*time.Second {
 		t.Fatalf("took %s; the ring should have woken it", took)
 	}
-	if polls.Load() != 2 {
-		t.Fatalf("polled %d times, want 2", polls.Load())
+	if polls.Load() != 3 {
+		t.Fatalf("polled %d times, want 3 (initial + doorbell-open confirm + wake)", polls.Load())
+	}
+	if len(sawOpen) != 3 || sawOpen[0] || !sawOpen[1] || !sawOpen[2] {
+		t.Fatalf("DoorbellOpen sequence = %v, want [false true true]", sawOpen)
 	}
 	if got, _ := bell.token.Load().(string); got != "Bearer gsdb1.agent_1.9.x" {
 		t.Fatalf("the doorbell saw %q", got)
@@ -262,8 +271,9 @@ func TestStandbyPollsWhenTheDoorbellDrops(t *testing.T) {
 	var polls atomic.Int32
 	d, _ := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
 		n := polls.Add(1)
+		// Poll 1: initial, Poll 2: confirm DoorbellOpen=true, Poll 3: ring, Poll 4: drop.
 		return &corev1.StandbyPollResponse{
-			Pending:           n >= 3,
+			Pending:           n >= 4,
 			PollAfterMs:       60_000,
 			DoorbellUrl:       bell.waitURL(),
 			DoorbellToken:     "t",
@@ -272,7 +282,7 @@ func TestStandbyPollsWhenTheDoorbellDrops(t *testing.T) {
 	})
 	d.Host.ServerAddr = "127.0.0.1:50051"
 	go func() {
-		for bell.opened.Load() == 0 {
+		for polls.Load() < 2 {
 			time.Sleep(10 * time.Millisecond)
 		}
 		bell.ring <- struct{}{}
@@ -301,14 +311,23 @@ func TestStandbyWaitsForInitialDoorbellReadyBeforeChoosingPollInterval(t *testin
 	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://")
 
 	var polls atomic.Int32
+	var d *Daemon
+	var openOnPoll [4]atomic.Bool
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	d, _ := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
+	d, _ = standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
 		n := polls.Add(1)
-		if n >= 2 {
+		if int(n) <= len(openOnPoll) {
+			openOnPoll[n-1].Store(d.DoorbellOpen.Load())
+		}
+		if n >= 3 {
 			return &corev1.StandbyPollResponse{Pending: true}, nil
 		}
+		// Even against an older server that returns SafetyPollAfterMs on the
+		// first DoorbellOpen=false poll, the daemon must send a confirming
+		// DoorbellOpen=true poll before sleeping for SafetyPollAfterMs so the
+		// server arms standby_until and never marks the daemon offline.
 		return &corev1.StandbyPollResponse{
 			DaemonId:          "agent_race_test",
 			PollAfterMs:       80,
@@ -325,14 +344,65 @@ func TestStandbyWaitsForInitialDoorbellReadyBeforeChoosingPollInterval(t *testin
 	}()
 
 	time.Sleep(250 * time.Millisecond)
-	if got := polls.Load(); got != 1 {
+	if got := polls.Load(); got != 2 {
 		cancel()
-		t.Fatalf("standby polled %d times within 250ms, want 1 (initial doorbell race regressed)", got)
+		<-errCh
+		t.Fatalf("standby polled %d times within 250ms, want 2 (initial + DoorbellOpen=true confirmation, then safety-poll sleep)", got)
+	}
+	if openOnPoll[0].Load() || !openOnPoll[1].Load() {
+		cancel()
+		<-errCh
+		t.Fatalf("DoorbellOpen on polls 1..2 = [%v %v], want [false true]", openOnPoll[0].Load(), openOnPoll[1].Load())
 	}
 	if !d.DoorbellOpen.Load() {
 		cancel()
-		t.Fatal("expected d.DoorbellOpen to be true on first cycle after waitReady")
+		<-errCh
+		t.Fatal("expected d.DoorbellOpen to be true after doorbell handshake")
 	}
 	cancel()
 	<-errCh
+}
+
+func TestStandbyConfirmationPollCatchesCheckQueuedDuringDoorbellDial(t *testing.T) {
+	wsDone := make(chan struct{})
+	srv := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
+		<-wsDone
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+	defer close(wsDone)
+
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://")
+
+	var polls atomic.Int32
+	var d *Daemon
+	d, _ = standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
+		n := polls.Add(1)
+		if n == 1 {
+			return &corev1.StandbyPollResponse{
+				DaemonId:      "agent_race_queued",
+				PollAfterMs:   30_000,
+				DoorbellUrl:   wsURL,
+				DoorbellToken: "tok_test",
+			}, nil
+		}
+		if !d.DoorbellOpen.Load() {
+			t.Errorf("confirming poll %d had DoorbellOpen=false, want true", n)
+		}
+		return &corev1.StandbyPollResponse{
+			DaemonId:          "agent_race_queued",
+			Pending:           true,
+			SafetyPollAfterMs: 3600000,
+		}, nil
+	})
+	d.Host.ServerAddr = "127.0.0.1:50051"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := d.Standby(ctx); err != nil {
+		t.Fatalf("Standby = %v, want nil (confirming poll should catch queued work immediately)", err)
+	}
+	if got := polls.Load(); got != 2 {
+		t.Fatalf("polled %d times, want 2", got)
+	}
 }

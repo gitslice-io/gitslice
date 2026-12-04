@@ -94,7 +94,8 @@ func (d *Daemon) Standby(ctx context.Context) error {
 	var bell *DoorbellListener
 	defer func() { bell.Stop() }()
 	for {
-		d.DoorbellOpen.Store(bell.IsConnected())
+		sentDoorbellOpen := bell.IsConnected()
+		d.DoorbellOpen.Store(sentDoorbellOpen)
 		resp, err := d.standbyPollRPC(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -128,7 +129,15 @@ func (d *Daemon) Standby(ctx context.Context) error {
 					bell.UpdateWithTLS(url, token, requireTLS)
 				}
 				d.DoorbellOpen.Store(bell.IsConnected())
-				if bell.IsConnected() && resp.GetSafetyPollAfterMs() > 0 {
+				if !sentDoorbellOpen && bell.IsConnected() {
+					// The poll above reported DoorbellOpen=false, so the server
+					// cleared standby_until and expects a short poll. Confirm
+					// DoorbellOpen=true immediately so the server extends
+					// standby_until (and catches any run queued while the
+					// doorbell dialed) before sleeping for SafetyPollAfterMs.
+					continue
+				}
+				if sentDoorbellOpen && bell.IsConnected() && resp.GetSafetyPollAfterMs() > 0 {
 					wait = time.Duration(resp.GetSafetyPollAfterMs()) * time.Millisecond
 				}
 			}
