@@ -10770,3 +10770,13 @@ go test -count=1 ./internal/gitcompat/...
 for d in core vfs client client/fusefs client/nfsfs; do (cd "$d" && go vet ./... && go test ./...); done
 go build ./cmd/...
 ```
+
+- Follow-up in `web/src/server/goImport.ts`: live verification against
+  `proxy.golang.org` showed Go 1.25's `cmd/go/internal/modfetch/coderepo.go`
+  computes `filepath.Join(codeDir, subdir)` when `codeRoot != modPath`, turning
+  `gitslice/core` into `core/gitslice` and failing tag resolution with
+  `unknown revision core/gitslice/v0.1.0`. Added explicit longest-prefix
+  `goModules` entries for `core`, `vfs`, `client`, `client/fusefs`, and
+  `client/nfsfs` (`subdir: gitslice/<subpath>`) so `codeRoot == modPath` and
+  `proxy.golang.org` / `pkgsite` resolve `refs/tags/gitslice/<subpath>/v0.1.0`
+  directly.

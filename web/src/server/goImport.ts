@@ -21,25 +21,42 @@ export interface GoModule {
   source?: { home: string; directory: string; file: string };
 }
 
-export const goModules: GoModule[] = [
-  {
-    importPrefix: "gitslice.io/gitslice",
+const gitsliceSource = {
+  // pkgsite already prepends go-import's subdir to {/dir} and {file} when
+  // expanding go-source templates, so repeating /gitslice here would double
+  // the prefix.
+  home: "https://gitslice.io/slices/gitslice/gitslice",
+  directory: "https://gitslice.io/slices/gitslice/gitslice?path={/dir}",
+  file: "https://gitslice.io/slices/gitslice/gitslice?path={/dir}/{file}#L{line}"
+};
+
+function gitsliceModule(subpath = ""): GoModule {
+  return {
+    importPrefix: subpath ? `gitslice.io/gitslice/${subpath}` : "gitslice.io/gitslice",
     vcs: "git",
-    // Stage 2 of design/21_self_hosting.md: Gitslice serves its own module.
-    // The slice's included path is /gitslice, so the module root in the
-    // projected repository is the gitslice subdirectory, and the projection
-    // publishes gitslice/vX.Y.Z tags for it.
     repoURL: "https://gitslice.io/git/gitslice/gitslice.git",
-    subdir: "gitslice",
-    // pkgsite already prepends go-import's subdir to {/dir} and {file} when
-    // expanding go-source templates, so repeating /gitslice here would double
-    // the prefix.
-    source: {
-      home: "https://gitslice.io/slices/gitslice/gitslice",
-      directory: "https://gitslice.io/slices/gitslice/gitslice?path={/dir}",
-      file: "https://gitslice.io/slices/gitslice/gitslice?path={/dir}/{file}#L{line}"
-    }
-  }
+    subdir: subpath ? `gitslice/${subpath}` : "gitslice",
+    source: gitsliceSource
+  };
+}
+
+// Stage 2 of design/21_self_hosting.md: Gitslice serves its own modules.
+// The slice's included path is /gitslice, so the root module lives in the
+// gitslice subdirectory and each nested module lives in gitslice/<subpath>.
+//
+// Each nested module needs its own go-import entry whose importPrefix equals
+// the nested module path: Go 1.25's cmd/go/internal/modfetch/coderepo.go joins
+// filepath.Join(codeDir, subdir) when codeRoot != modPath, which reverses
+// "gitslice/core" into "core/gitslice" and fails tag lookup. Matching the
+// nested module path directly keeps codeDir == "" so Go resolves
+// gitslice/<subpath>/vX.Y.Z cleanly.
+export const goModules: GoModule[] = [
+  gitsliceModule("client/fusefs"),
+  gitsliceModule("client/nfsfs"),
+  gitsliceModule("client"),
+  gitsliceModule("core"),
+  gitsliceModule("vfs"),
+  gitsliceModule()
 ];
 
 export function goImportResponse(
@@ -53,14 +70,25 @@ export function goImportResponse(
   if (url.searchParams.get("go-get") !== "1") {
     return null;
   }
-  const module = modules.find((candidate) =>
-    pathWithinModule(url.pathname, candidate.importPrefix)
-  );
+  // Pick the most specific matching module prefix (longest importPrefix).
+  let module: GoModule | undefined;
+  for (const candidate of modules) {
+    if (!pathWithinModule(url.pathname, candidate.importPrefix)) {
+      continue;
+    }
+    if (!module || candidate.importPrefix.length > module.importPrefix.length) {
+      module = candidate;
+    }
+  }
   if (!module) {
     return null;
   }
 
-  return moduleResponse(request, module, `go install ${module.importPrefix}/cmd/gs@latest`);
+  const hint =
+    module.importPrefix === "gitslice.io/gitslice"
+      ? `go install ${module.importPrefix}/cmd/gs@latest`
+      : `go get ${module.importPrefix}@latest`;
+  return moduleResponse(request, module, hint);
 }
 
 function moduleResponse(request: Request, module: GoModule, hint: string): Response {

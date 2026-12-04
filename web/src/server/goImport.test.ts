@@ -3,19 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { apiSliceLookup, goImportResponse, goModules, sliceGoImportResponse, type GoModule } from "./goImport";
 
 describe("goImportResponse", () => {
-  it("serves the go-import tag for the module root and its packages", async () => {
-    for (const path of [
-      "/gitslice",
-      "/gitslice/",
-      "/gitslice/cmd/gs",
-      "/gitslice/core",
-      "/gitslice/core/treestore",
-      "/gitslice/vfs",
-      "/gitslice/vfs/blame",
-      "/gitslice/client",
-      "/gitslice/client/workspace",
-      "/gitslice/client/fusefs"
-    ]) {
+  it("serves the go-import tag for the root module and its packages", async () => {
+    for (const path of ["/gitslice", "/gitslice/", "/gitslice/cmd/gs", "/gitslice/server"]) {
       const response = goImportResponse(new Request(`https://gitslice.io${path}?go-get=1`));
       expect(response?.status).toBe(200);
       expect(response?.headers.get("Content-Type")).toContain("text/html");
@@ -26,6 +15,31 @@ describe("goImportResponse", () => {
       expect(body).toContain(
         '<meta name="go-source" content="gitslice.io/gitslice https://gitslice.io/slices/gitslice/gitslice https://gitslice.io/slices/gitslice/gitslice?path={/dir} https://gitslice.io/slices/gitslice/gitslice?path={/dir}/{file}#L{line}">'
       );
+    }
+  });
+
+  it("serves longest-prefix go-import tags for nested Go modules", async () => {
+    const cases: Array<{ path: string; prefix: string; subdir: string }> = [
+      { path: "/gitslice/core", prefix: "gitslice.io/gitslice/core", subdir: "gitslice/core" },
+      { path: "/gitslice/core/treestore", prefix: "gitslice.io/gitslice/core", subdir: "gitslice/core" },
+      { path: "/gitslice/vfs", prefix: "gitslice.io/gitslice/vfs", subdir: "gitslice/vfs" },
+      { path: "/gitslice/vfs/blame", prefix: "gitslice.io/gitslice/vfs", subdir: "gitslice/vfs" },
+      { path: "/gitslice/client", prefix: "gitslice.io/gitslice/client", subdir: "gitslice/client" },
+      { path: "/gitslice/client/workspace", prefix: "gitslice.io/gitslice/client", subdir: "gitslice/client" },
+      { path: "/gitslice/client/fusefs", prefix: "gitslice.io/gitslice/client/fusefs", subdir: "gitslice/client/fusefs" },
+      { path: "/gitslice/client/nfsfs", prefix: "gitslice.io/gitslice/client/nfsfs", subdir: "gitslice/client/nfsfs" }
+    ];
+    for (const tc of cases) {
+      const response = goImportResponse(new Request(`https://gitslice.io${tc.path}?go-get=1`));
+      expect(response?.status).toBe(200);
+      const body = await response!.text();
+      expect(body).toContain(
+        `<meta name="go-import" content="${tc.prefix} git https://gitslice.io/git/gitslice/gitslice.git ${tc.subdir}">`
+      );
+      expect(body).toContain(
+        `<meta name="go-source" content="${tc.prefix} https://gitslice.io/slices/gitslice/gitslice https://gitslice.io/slices/gitslice/gitslice?path={/dir} https://gitslice.io/slices/gitslice/gitslice?path={/dir}/{file}#L{line}">`
+      );
+      expect(body).toContain(`go get ${tc.prefix}@latest`);
     }
   });
 
