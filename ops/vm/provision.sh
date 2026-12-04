@@ -127,6 +127,7 @@ systemctl reload nginx
 step "Installing release, rollback, backup, monitoring, systemd, and sudoers files"
 install -o root -g root -m 0755 "$SCRIPT_DIR/activate.sh" /opt/gitslice/bin/activate.sh
 install -o root -g root -m 0755 "$SCRIPT_DIR/rollback.sh" /opt/gitslice/bin/rollback.sh
+install -o root -g root -m 0755 "$SCRIPT_DIR/sync-edge-cache-secret.sh" /opt/gitslice/bin/sync-edge-cache-secret.sh
 install -o root -g root -m 0755 "$SCRIPT_DIR/backup-db.sh" /opt/gitslice/bin/backup-db.sh
 install -o root -g root -m 0755 "$SCRIPT_DIR/restore-db.sh" /opt/gitslice/bin/restore-db.sh
 install -o root -g root -m 0755 "$SCRIPT_DIR/monitoring/vm-metrics.py" /opt/gitslice/bin/vm-metrics.py

@@ -164,6 +164,22 @@ automations:
         env: {OP: deploy-edge-cache}
         script: ops/cloudflare.sh
 
+  sync-edge-cache-secret:
+    description: Derive EDGE_TOKEN_KEY_B64 from the VM's GITSLICE_SECRETS_KEY and sync it to gitslice-edge-cache (objects.gitslice.io)
+    on: [manual]
+    manual:
+      roles: [admin, writer]
+      confirm: "Sync the derived edge read signing key to gitslice-edge-cache?"
+    secrets: [CLOUDFLARE_API_TOKEN]
+    concurrency_group: prod-edge-cache
+    timeout: 5m
+    action:
+      bash:
+        runs_on: ["@gitslice/prod-vm-runners"]
+        checkout: folder
+        env: {OP: sync-edge-cache-secret}
+        script: ops/cloudflare.sh
+
   # The web app deploys directly from the production VM runner with persistent
   # pnpm/node_modules caching (~30-45s on warm lockfile). There is no staging web app.
   deploy-web:

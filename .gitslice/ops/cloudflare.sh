@@ -174,6 +174,19 @@ case "$op" in
     curl -fsS -o /dev/null --retry 3 --retry-all-errors https://objects.gitslice.io/healthz && echo "https://objects.gitslice.io/healthz answers"
     ;;
 
+  sync-edge-cache-secret)
+    if [ ! -x /opt/gitslice/bin/sync-edge-cache-secret.sh ]; then
+      echo "missing /opt/gitslice/bin/sync-edge-cache-secret.sh on VM; install it once as root:" >&2
+      echo "  sudo install -o root -g root -m 0755 ops/vm/sync-edge-cache-secret.sh /opt/gitslice/bin/sync-edge-cache-secret.sh" >&2
+      echo "  sudo install -o root -g root -m 0440 ops/vm/systemd/gitslice-sudoers /etc/sudoers.d/gitslice-deployer" >&2
+      exit 1
+    fi
+    printf '%s\n' "$CLOUDFLARE_API_TOKEN" | sudo -n /opt/gitslice/bin/sync-edge-cache-secret.sh
+    status="$(curl -sS -o /dev/null -w '%{http_code}' https://objects.gitslice.io/v1/objects/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000)"
+    [ "$status" = "401" ] || { echo "expected HTTP 401 from objects.gitslice.io after secret sync, got $status" >&2; exit 1; }
+    echo "objects.gitslice.io verified active (unauthenticated request returned HTTP 401)"
+    ;;
+
   deploy-web)
     deploy_web production https://gitslice.io
     ;;
