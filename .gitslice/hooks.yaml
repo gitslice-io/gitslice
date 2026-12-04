@@ -41,3 +41,11 @@ hooks:
       - "deploy/helm/gitslice/templates/ingress.yaml"
     run: "go test -count=1 ./server -run ^TestSelfHostedDeployRoutingConfigs$"
     timeout: "60s"
+
+  - name: blog-og-card
+    events: [pre-create, pre-modify]
+    paths:
+      - "web/src/routes/blog/content/**"
+      - "web/public/blog/og/**"
+    run: 'missing=0; for f in web/src/routes/blog/content/*.md; do slug="$(basename "$f" .md)"; og="web/public/blog/og/${slug}.png"; if [ ! -s "$og" ]; then echo "missing blog OG card: $og (required 1200x630 PNG)"; missing=1; fi; done; if [ ! -s web/public/blog/og/index.png ]; then echo "missing blog index OG card: web/public/blog/og/index.png"; missing=1; fi; exit "$missing"'
+    timeout: "15s"

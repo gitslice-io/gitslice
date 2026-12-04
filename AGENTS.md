@@ -67,6 +67,7 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 - Run `gofmt` on edited Go files. Always use `pnpm` (never `npm`) inside `web/`.
 - Do not hand-edit or grep generated/vendored files (`proto/**/*.pb.go`, `web/src/gen/**`, `web/public/vendor/**`, `web/.output/**`); read `proto/**/*.proto` instead.
 - Prefer generated protobuf stubs from `proto/core/v1/*.proto`; never reintroduce hand-written gRPC bindings.
+- Prefer type-safe Go tools backed by compiled `proto/config/v1` schemas and `internal/` packages (such as `internal/configvalidate` and `internal/checks`) over ad-hoc Python/shell text parsers when reading `.gitslice/*.yaml` configs in CI or ops tooling.
 
 ## Feature Surface Checklist
 
@@ -76,7 +77,7 @@ Update every affected surface in the same changeset (see `.agents/skills/doc-and
 - **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `internal/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md`, and matching `design/*.md`.
 - **Protobuf RPC or message (`proto/**/*.proto`):** follow `.agents/skills/proto-change/SKILL.md` (`make proto`, `go generate ./server`, `web/src/api/types.ts`, `design/*.md`).
 - **SQL schema migration:** follow `.agents/skills/sql-migration/SKILL.md` (matching `0080+` files in both `migrations/` and `migrations_mysql/`).
-- **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; `renderPost.test.ts`).
+- **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts` and `.gitslice/hooks.yaml`).
 
 ## Logging Rule
 
