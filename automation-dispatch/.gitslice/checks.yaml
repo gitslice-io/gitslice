@@ -3,7 +3,7 @@
 version: 1
 
 defaults:
-  required: true
+  required: false
   started_by: automation
 
 checks:

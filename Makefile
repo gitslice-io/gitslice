@@ -51,8 +51,8 @@ vet: ## Run go vet across all Go modules.
 test: ## Run the default Go test suite across all Go modules.
 	@for dir in $(GO_MODULES); do (cd "$$dir" && $(GO) test $(GO_PACKAGES)) || exit 1; done
 
-workers-test: ## Run unit tests for all Cloudflare Workers (agents, automation-dispatch, doorbell, edge-cache).
-	@for dir in agents automation-dispatch doorbell edge-cache; do \
+workers-test: ## Run unit tests for all Cloudflare Workers (workers/agents, workers/automation-dispatch, workers/doorbell, workers/edge-cache).
+	@for dir in workers/agents workers/automation-dispatch workers/doorbell workers/edge-cache; do \
 		printf '==> testing %s\n' "$$dir"; \
 		(cd "$$dir" && pnpm test) || exit 1; \
 	done
@@ -91,7 +91,7 @@ server: run-server ## Alias for run-server.
 require-test-database-url:
 	@if [ -z "$(strip $(TEST_DATABASE_URL))" ]; then \
 		printf '%s\n' "GITSLICE_TEST_DATABASE_URL is required for real-Postgres tests."; \
-		printf '%s\n' "Copy env.example to env.local, set GITSLICE_TEST_DATABASE_URL, then rerun this target."; \
+		printf '%s\n' "Copy ops/env/env.example to env.local, set GITSLICE_TEST_DATABASE_URL, then rerun this target."; \
 		exit 1; \
 	fi
 

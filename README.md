@@ -169,7 +169,7 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 - **Go unit & build checks:** `gofmt`, `go vet ./...`, `go test ./...`, `go build ./cmd/...`, plus macOS and Windows cross-compilation.
 - **PostgreSQL 16 E2E suite:** `./internal/postgres`, `./tests/cli`, and `./tests/rpc` against a live Postgres 16 container.
 - **Web app suite:** TypeScript strict build (`tsc -b && vite build`) and 830+ Vitest unit, SEO, architecture, and render tests.
-- **Edge Workers suite:** Type-checking and unit tests across `agents`, `automation-dispatch`, and `doorbell`.
+- **Edge Workers suite:** Type-checking and unit tests across `workers/agents`, `workers/automation-dispatch`, `workers/doorbell`, and `workers/edge-cache`.
 
 ## How It Works
 

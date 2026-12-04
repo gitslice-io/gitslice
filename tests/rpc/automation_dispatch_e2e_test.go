@@ -30,7 +30,7 @@ func TestRPCTriggerDispatchE2E(t *testing.T) {
 		t.Skip("set GITSLICE_TRIGGER_E2E=1 to run the dispatcher end to end")
 	}
 	_, file, _, _ := runtime.Caller(0)
-	dispatchDir := filepath.Join(filepath.Dir(file), "..", "..", "automation-dispatch")
+	dispatchDir := filepath.Join(filepath.Dir(file), "..", "..", "workers", "automation-dispatch")
 	dispatchAddr := freeAddr(t)
 	dispatchURL := "http://" + dispatchAddr
 	const secret = "e2e-dispatch-secret"

@@ -34,8 +34,8 @@ steps:
         set -euo pipefail
         cd "/workspace/src/${_MODULE_DIR}"
         CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
-          -o automation-dispatch/containers/gs-exec ./cmd/gs-exec
-        ls -lh automation-dispatch/containers/gs-exec
+          -o workers/automation-dispatch/containers/gs-exec ./cmd/gs-exec
+        ls -lh workers/automation-dispatch/containers/gs-exec
 
   - id: pull-cache
     name: gcr.io/cloud-builders/docker
@@ -60,7 +60,7 @@ steps:
       - |
         set -euo pipefail
         npm install -g pnpm@11.5.0 >/dev/null
-        cd "/workspace/src/${_MODULE_DIR}/automation-dispatch"
+        cd "/workspace/src/${_MODULE_DIR}/workers/automation-dispatch"
         pnpm install --frozen-lockfile
 
   # Pre-build all 5 BashRunner images in parallel with BuildKit inline cache
@@ -76,7 +76,7 @@ steps:
       - -c
       - |
         set -euo pipefail
-        cd "/workspace/src/${_MODULE_DIR}/automation-dispatch"
+        cd "/workspace/src/${_MODULE_DIR}/workers/automation-dispatch"
         AR_PREFIX="${_AR_HOST}/$PROJECT_ID/${_AR_REPO}"
         pids=()
         names=(base node python go cloud)
@@ -145,7 +145,7 @@ steps:
         docker buildx install
         docker version --format 'docker client={{.Client.Version}} server={{.Server.Version}}'
         docker buildx version
-        cd "/workspace/src/${_MODULE_DIR}/automation-dispatch"
+        cd "/workspace/src/${_MODULE_DIR}/workers/automation-dispatch"
         ./node_modules/.bin/wrangler deploy 2>&1 | grep -v -i token
 
 timeout: 1800s

@@ -153,14 +153,14 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 		}
 	}
 
-	// 2. Go module parity across repo go.mod files, ci/Dockerfile, .gitslice/checks.yaml, and ci.yml.
+	// 2. Go module parity across repo go.mod files, ops/ci/Dockerfile, .gitslice/checks.yaml, and ci.yml.
 	goMods := discoverRepoGoModules(t, root)
 	if len(goMods) == 0 {
 		t.Fatal("discovered no go.mod files")
 	}
-	dockerfileBytes, err := os.ReadFile(filepath.Join(root, "ci", "Dockerfile"))
+	dockerfileBytes, err := os.ReadFile(filepath.Join(root, "ops", "ci", "Dockerfile"))
 	if err != nil {
-		t.Fatalf("read ci/Dockerfile: %v", err)
+		t.Fatalf("read ops/ci/Dockerfile: %v", err)
 	}
 	dockerfile := string(dockerfileBytes)
 
@@ -268,10 +268,12 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 		}
 	}
 
-	// 4. Folder-scoped JS/TS CI parity (web, edge-cache, and every worker in ci.yml's workers matrix).
-	folderSuites := []string{"web", "edge-cache"}
+	// 4. Folder-scoped JS/TS CI parity (web, workers/edge-cache, and every worker in ci.yml's workers matrix).
+	folderSuites := []string{"web", filepath.Join("workers", "edge-cache")}
 	if workersJob, ok := wf.Jobs["workers"]; ok {
-		folderSuites = append(folderSuites, workersJob.Strategy.Matrix["worker"]...)
+		for _, w := range workersJob.Strategy.Matrix["worker"] {
+			folderSuites = append(folderSuites, filepath.Join("workers", w))
+		}
 	}
 	for _, dir := range folderSuites {
 		checksPath := filepath.Join(root, dir, ".gitslice", "checks.yaml")

@@ -6,7 +6,7 @@
 # local node_modules and pnpm store caches under $HOME/.cache/gitslice-deploy.
 #
 # Rebuilding the 5 BashRunner Docker images (changes under cmd/gs-exec/ or
-# automation-dispatch/containers/*.Dockerfile) runs via deploy-dispatcher-images
+# workers/automation-dispatch/containers/*.Dockerfile) runs via deploy-dispatcher-images
 # on Cloud Build, which has a Docker daemon.
 set -euo pipefail
 
@@ -146,9 +146,9 @@ case "$op" in
     ;;
 
   deploy-dispatcher)
-    ensure_node_modules automation-dispatch automation-dispatch
+    ensure_node_modules workers/automation-dispatch automation-dispatch
     # The images as built and pushed before, pinned by digest: no build.
-    deploy_config automation-dispatch '
+    deploy_config workers/automation-dispatch '
       const lock = JSON.parse(fs.readFileSync(dir + "/containers/images.lock.json", "utf8"));
       for (const c of cfg.containers ?? []) {
         c.images = Object.fromEntries(Object.keys(c.images ?? {}).map((name) => {
@@ -157,20 +157,20 @@ case "$op" in
         }));
       }'
     echo "deploying the dispatcher from VM runner"
-    upload_and_deploy automation-dispatch
+    upload_and_deploy workers/automation-dispatch
     ;;
 
   deploy-doorbell)
-    ensure_node_modules doorbell doorbell
-    # The Cloudflare CI runners (design/32) stay off: no runner container,
+    ensure_node_modules workers/doorbell doorbell
+    # The Cloudflare CI runners (docs/design/32) stay off: no runner container,
     # no runner daemon, as deployed today.
-    deploy_config doorbell 'delete cfg.containers; cfg.vars.RUNNER_DAEMON_ID = "";'
-    (cd doorbell && pnpm exec wrangler deploy -c wrangler.automation.json 2>&1 | grep -v -i token | tail -6)
+    deploy_config workers/doorbell 'delete cfg.containers; cfg.vars.RUNNER_DAEMON_ID = "";'
+    (cd workers/doorbell && pnpm exec wrangler deploy -c wrangler.automation.json 2>&1 | grep -v -i token | tail -6)
     ;;
 
   deploy-edge-cache)
-    ensure_node_modules edge-cache edge-cache
-    (cd edge-cache && pnpm exec wrangler deploy --message "gitslice automation $op" 2>&1 | grep -v -i token | tail -6)
+    ensure_node_modules workers/edge-cache edge-cache
+    (cd workers/edge-cache && pnpm exec wrangler deploy --message "gitslice automation $op" 2>&1 | grep -v -i token | tail -6)
     curl -fsS -o /dev/null --retry 3 --retry-all-errors https://objects.gitslice.io/healthz && echo "https://objects.gitslice.io/healthz answers"
     ;;
 

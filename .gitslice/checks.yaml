@@ -1,8 +1,8 @@
 # Checks for the Gitslice source when it is hosted on Gitslice
 # (design/17_continuous_integration.md, design/21_self_hosting.md,
 # design/31_ci_daemon.md). They mirror .github/workflows/ci.yml and run in the
-# image ci/Dockerfile builds, so a CI daemon needs only gs and Docker or Podman;
-# it builds the image once and reuses it until ci/Dockerfile, go.mod or go.sum
+# image ops/ci/Dockerfile builds, so a CI daemon needs only gs and Docker or Podman;
+# it builds the image once and reuses it until ops/ci/Dockerfile, go.mod or go.sum
 # change.
 version: 1
 
@@ -10,10 +10,10 @@ defaults:
   required: true
   timeout: "20m"
   # Started by the ci automation in .gitslice/automations.yaml, not by every
-  # patchset (design/34_automations.md).
+  # patchset (docs/design/34_automations.md).
   started_by: automation
   build:
-    dockerfile: ci/Dockerfile
+    dockerfile: ops/ci/Dockerfile
     inputs:
       - go.mod
       - go.sum
