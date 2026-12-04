@@ -137,6 +137,29 @@ gs submit                               # land base-to-active path, reusing tree
           <InlineCode>--required-human-approvals</InlineCode>), or restrict eligible approvers to
           an account group (<InlineCode>--approvers @acme/reviewers</InlineCode>).
         </p>
+        <p>
+          For folder-scoped governance in <InlineCode>.gitslice/owners.yaml</InlineCode>, set{" "}
+          <InlineCode>require_human_review_for_agents: true</InlineCode> (at file or rule level) so
+          agent-authored changesets require at least one human approval while leaving
+          human-authored changesets unaffected, and set{" "}
+          <InlineCode>protect_agent_harness: true</InlineCode> to require human owner approval on
+          agent guides (<InlineCode>AGENTS.md</InlineCode>, <InlineCode>CLAUDE.md</InlineCode>),
+          skill directories (<InlineCode>.claude/**</InlineCode>,{" "}
+          <InlineCode>.agents/**</InlineCode>, <InlineCode>.codex/**</InlineCode>,{" "}
+          <InlineCode>.agent/**</InlineCode>, <InlineCode>.gemini/**</InlineCode>,{" "}
+          <InlineCode>.opencode/**</InlineCode>, <InlineCode>.pi/**</InlineCode>), and harness
+          config files (<InlineCode>.gitslice/hooks.yaml</InlineCode>,{" "}
+          <InlineCode>checks.yaml</InlineCode>, <InlineCode>owners.yaml</InlineCode>,{" "}
+          <InlineCode>agent.yaml</InlineCode>).
+        </p>
+        <CommandBlock label="owners.yaml agent governance example" lang="yaml" title=".gitslice/owners.yaml">{`version: 1
+require_human_review_for_agents: true
+protect_agent_harness: true
+owners:
+  - paths: ["billing/**"]
+    owners: ["@acme/billing", "alice"]
+    require: 1
+    require_human_review_for_agents: true`}</CommandBlock>
       </DocSectionCard>
     </div>
   );

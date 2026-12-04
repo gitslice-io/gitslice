@@ -212,18 +212,35 @@ its own review.
 
 ```yaml
 version: 1
+require_human_review_for_agents: true   # require >=1 human approval whenever an agent authors/co-authors
+protect_agent_harness: true             # require human owner approval on agent guides, skills, and harness configs
 owners:
   - paths: ["api/**"]
     owners: ["@acme/api-agents", "alice"]
   - paths: ["web/**"]
     owners: ["web-agent", "bob"]
     require: 1          # approvals from these owners, counted by controller
+    require_human_review_for_agents: true # optional per-rule human review for agent authors
 ```
 
 - A changeset that touches owned paths needs approvals from those owners.
   Authors who own every path they touched need none from themselves.
 - `.gitslice/**` is implicitly owned by the account's owners and admins,
   which is today's rule.
+- **`require_human_review_for_agents: true`** (file-level or per-rule): leaves
+  human-authored changesets unaffected, while blocking agent-authored
+  changesets until at least one human (`Kind == "user"`) approves (other agents
+  never satisfy this gate). File-level accepts any human reviewer; rule-level
+  requires a human from that rule's `owners`.
+- **`protect_agent_harness: true`**: automatically requires at least one human
+  owner approval (never agent self-approval) for edits to agent instruction
+  guides (`AGENTS.md`, `**/AGENTS.md`, `CLAUDE.md`, `**/CLAUDE.md`),
+  multi-harness skill/config directories (`.claude/**`, `.agents/**`,
+  `.codex/**`, `.agent/**`, `.gemini/**`, `.opencode/**`, `.pi/**` at root or
+  nested), and harness config files (`.gitslice/hooks.yaml`,
+  `.gitslice/checks.yaml`, `.gitslice/owners.yaml`, `.gitslice/agent.yaml`).
+  Paths matching an explicit rule use that rule's owners; unmatched paths and
+  `.gitslice/` harness files fall back to account owners/admins.
 - **Groups** (`@account/name`, account-level lists of subjects) let several
   agents share one area. Groups can also be slice members.
 

@@ -23,12 +23,18 @@ const (
 
 // OwnersFile is the canonical schema for .gitslice/owners.yaml.
 type OwnersFile struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       int32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	Dir           string                 `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
-	Owners        []*OwnerRule           `protobuf:"bytes,3,rep,name=owners,proto3" json:"owners,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Version int32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	Dir     string                 `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
+	Owners  []*OwnerRule           `protobuf:"bytes,3,rep,name=owners,proto3" json:"owners,omitempty"`
+	// When true, any changeset authored (or co-authored) by an agent identity
+	// touching paths governed by this file requires at least one human approval.
+	RequireHumanReviewForAgents bool `protobuf:"varint,4,opt,name=require_human_review_for_agents,json=requireHumanReviewForAgents,proto3" json:"require_human_review_for_agents,omitempty"`
+	// When true, edits to agent harness guides, skill directories, and config
+	// files require at least one human owner approval (never agent self-approval).
+	ProtectAgentHarness bool `protobuf:"varint,5,opt,name=protect_agent_harness,json=protectAgentHarness,proto3" json:"protect_agent_harness,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *OwnersFile) Reset() {
@@ -82,15 +88,32 @@ func (x *OwnersFile) GetOwners() []*OwnerRule {
 	return nil
 }
 
+func (x *OwnersFile) GetRequireHumanReviewForAgents() bool {
+	if x != nil {
+		return x.RequireHumanReviewForAgents
+	}
+	return false
+}
+
+func (x *OwnersFile) GetProtectAgentHarness() bool {
+	if x != nil {
+		return x.ProtectAgentHarness
+	}
+	return false
+}
+
 // OwnerRule defines review ownership and approval thresholds for matching paths.
 type OwnerRule struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Paths         []string               `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
-	Owners        []string               `protobuf:"bytes,2,rep,name=owners,proto3" json:"owners,omitempty"`
-	Require       int32                  `protobuf:"varint,3,opt,name=require,proto3" json:"require,omitempty"`
-	RequireHuman  int32                  `protobuf:"varint,4,opt,name=require_human,json=requireHuman,proto3" json:"require_human,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Paths        []string               `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
+	Owners       []string               `protobuf:"bytes,2,rep,name=owners,proto3" json:"owners,omitempty"`
+	Require      int32                  `protobuf:"varint,3,opt,name=require,proto3" json:"require,omitempty"`
+	RequireHuman int32                  `protobuf:"varint,4,opt,name=require_human,json=requireHuman,proto3" json:"require_human,omitempty"`
+	// When true, agent-authored changesets matching this rule require at least
+	// one human approval from the rule's owners.
+	RequireHumanReviewForAgents bool `protobuf:"varint,5,opt,name=require_human_review_for_agents,json=requireHumanReviewForAgents,proto3" json:"require_human_review_for_agents,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *OwnerRule) Reset() {
@@ -151,21 +174,31 @@ func (x *OwnerRule) GetRequireHuman() int32 {
 	return 0
 }
 
+func (x *OwnerRule) GetRequireHumanReviewForAgents() bool {
+	if x != nil {
+		return x.RequireHumanReviewForAgents
+	}
+	return false
+}
+
 var File_proto_config_v1_owners_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_owners_proto_rawDesc = "" +
 	"\n" +
-	"\x1cproto/config/v1/owners.proto\x12\x12gitslice.config.v1\"o\n" +
+	"\x1cproto/config/v1/owners.proto\x12\x12gitslice.config.v1\"\xe9\x01\n" +
 	"\n" +
 	"OwnersFile\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x10\n" +
 	"\x03dir\x18\x02 \x01(\tR\x03dir\x125\n" +
-	"\x06owners\x18\x03 \x03(\v2\x1d.gitslice.config.v1.OwnerRuleR\x06owners\"x\n" +
+	"\x06owners\x18\x03 \x03(\v2\x1d.gitslice.config.v1.OwnerRuleR\x06owners\x12D\n" +
+	"\x1frequire_human_review_for_agents\x18\x04 \x01(\bR\x1brequireHumanReviewForAgents\x122\n" +
+	"\x15protect_agent_harness\x18\x05 \x01(\bR\x13protectAgentHarness\"\xbe\x01\n" +
 	"\tOwnerRule\x12\x14\n" +
 	"\x05paths\x18\x01 \x03(\tR\x05paths\x12\x16\n" +
 	"\x06owners\x18\x02 \x03(\tR\x06owners\x12\x18\n" +
 	"\arequire\x18\x03 \x01(\x05R\arequire\x12#\n" +
-	"\rrequire_human\x18\x04 \x01(\x05R\frequireHumanB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
+	"\rrequire_human\x18\x04 \x01(\x05R\frequireHuman\x12D\n" +
+	"\x1frequire_human_review_for_agents\x18\x05 \x01(\bR\x1brequireHumanReviewForAgentsB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
 
 var (
 	file_proto_config_v1_owners_proto_rawDescOnce sync.Once

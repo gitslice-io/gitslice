@@ -34,10 +34,11 @@ func (s *ChangesetService) submitHeadCommitID(ctx context.Context, cs *corev1.Ch
 }
 
 type ownerRuleSpec struct {
-	ownerSubjects map[string]bool
-	require       int
-	requireHuman  int
-	selfBySubject bool
+	ownerSubjects    map[string]bool
+	allowAnyApprover bool
+	require          int
+	requireHuman     int
+	selfBySubject    bool
 }
 
 type ownerEvalResult struct {
@@ -81,7 +82,7 @@ func (s *ChangesetService) evaluateOwnerRule(ctx context.Context, authorIDs, app
 		Approvers:               resolveSubjects(approverIDs),
 		AllowedSubjects:         resolveSubjects(ownerIDs),
 		AllowedSubjectIDs:       spec.ownerSubjects,
-		RestrictToAllowed:       true,
+		RestrictToAllowed:       !spec.allowAnyApprover,
 		CountSelfAuthorApproval: true,
 		SelfOwnBySubject:        spec.selfBySubject,
 	})
@@ -222,6 +223,176 @@ type matchedOwnerGroup struct {
 	paths []string
 }
 
+type agentReviewGroup struct {
+	configPath string
+	paths      []string
+}
+
+type protectedHarnessGroup struct {
+	configPath       string
+	ruleIndex        int
+	rule             owners.Rule
+	useAccountAdmins bool
+	account          string
+	paths            []string
+}
+
+type collectedOwnersGovernance struct {
+	ruleOrder             []ownerRuleKey
+	rules                 map[ownerRuleKey]*matchedOwnerGroup
+	agentReviewOrder      []string
+	agentReviewByConfig   map[string]*agentReviewGroup
+	harnessOrder          []harnessGroupKey
+	harnessGroups         map[harnessGroupKey]*protectedHarnessGroup
+	needsAgentAuthorCheck bool
+}
+
+type ownerRuleKey struct {
+	configPath string
+	ruleIndex  int
+}
+
+type harnessGroupKey struct {
+	configPath string
+	ruleIndex  int
+	account    string
+}
+
+func (s *ChangesetService) collectOwnersGovernanceAtTree(ctx context.Context, rootTree string, allPaths []string) (*collectedOwnersGovernance, error) {
+	reader := newGitsliceTreeReader(s.Repository, s.ObjectStore, maxAutomationFileBytes, "", automations.ErrNotFound)
+	resolver := owners.NewResolver(reader.ReadConfig)
+
+	out := &collectedOwnersGovernance{
+		rules:               map[ownerRuleKey]*matchedOwnerGroup{},
+		agentReviewByConfig: map[string]*agentReviewGroup{},
+		harnessGroups:       map[harnessGroupKey]*protectedHarnessGroup{},
+	}
+
+	for _, p := range allPaths {
+		cfgPath, f, exists, err := resolver.Nearest(ctx, rootTree, "", p)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", storage.ErrInvalid, err)
+		}
+		if !exists || f == nil {
+			continue
+		}
+
+		var matchedRule owners.Rule
+		matchedIdx := -1
+		matched := false
+		if !touchesGitslice(p) {
+			matchedRule, matchedIdx, matched = f.MatchIndex(p)
+			if matched {
+				if matchedRule.RequireHumanReviewForAgents {
+					out.needsAgentAuthorCheck = true
+				}
+				if matchedRule.Require > 0 || matchedRule.RequireHuman > 0 || matchedRule.RequireHumanReviewForAgents {
+					key := ownerRuleKey{configPath: cfgPath, ruleIndex: matchedIdx}
+					g, ok := out.rules[key]
+					if !ok {
+						g = &matchedOwnerGroup{
+							match: owners.MatchResult{
+								ConfigPath: cfgPath,
+								RuleIndex:  matchedIdx,
+								Rule:       matchedRule,
+							},
+						}
+						out.rules[key] = g
+						out.ruleOrder = append(out.ruleOrder, key)
+					}
+					g.paths = append(g.paths, p)
+				}
+			}
+		}
+
+		if f.RequireHumanReviewForAgents {
+			out.needsAgentAuthorCheck = true
+			ag, ok := out.agentReviewByConfig[cfgPath]
+			if !ok {
+				ag = &agentReviewGroup{configPath: cfgPath}
+				out.agentReviewByConfig[cfgPath] = ag
+				out.agentReviewOrder = append(out.agentReviewOrder, cfgPath)
+			}
+			ag.paths = append(ag.paths, p)
+		}
+
+		if f.IsProtectedAgentHarness(p) {
+			var hKey harnessGroupKey
+			useAdmins := true
+			acct := accountFromCanonicalPath(p)
+			if matched && !touchesGitslice(p) {
+				useAdmins = false
+				acct = ""
+				hKey = harnessGroupKey{configPath: cfgPath, ruleIndex: matchedIdx}
+			} else {
+				hKey = harnessGroupKey{configPath: cfgPath, ruleIndex: -1, account: acct}
+			}
+			hg, ok := out.harnessGroups[hKey]
+			if !ok {
+				hg = &protectedHarnessGroup{
+					configPath:       cfgPath,
+					ruleIndex:        hKey.ruleIndex,
+					rule:             matchedRule,
+					useAccountAdmins: useAdmins,
+					account:          acct,
+				}
+				out.harnessGroups[hKey] = hg
+				out.harnessOrder = append(out.harnessOrder, hKey)
+			}
+			hg.paths = append(hg.paths, p)
+		}
+	}
+
+	return out, nil
+}
+
+func (s *ChangesetService) hasAgentAuthor(ctx context.Context, authorIDs []string) (bool, error) {
+	ids := uniqueNonEmptyStrings(authorIDs...)
+	if len(ids) == 0 {
+		return false, nil
+	}
+	var subjects map[string]storage.Subject
+	if s.Auth != nil {
+		var err error
+		subjects, err = s.Auth.SubjectsByIDs(ctx, ids)
+		if err != nil {
+			return false, grpcError(err)
+		}
+	}
+	for _, id := range ids {
+		if subj, ok := subjects[id]; ok {
+			if isAgentSubject(subj) {
+				return true, nil
+			}
+			continue
+		}
+		if isAgentSubject(storage.Subject{ID: id}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func isAgentSubject(subj storage.Subject) bool {
+	kind := strings.TrimSpace(subj.Kind)
+	if strings.EqualFold(kind, "agent") {
+		return true
+	}
+	if kind == "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(subj.ID)), "agent_") {
+		return true
+	}
+	return false
+}
+
+func accountFromCanonicalPath(p string) string {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")), "/")
+	if trimmed == "" {
+		return ""
+	}
+	account, _, _ := strings.Cut(trimmed, "/")
+	return strings.TrimSpace(account)
+}
+
 func (s *ChangesetService) requirePathOwnersApproval(ctx context.Context, cs *corev1.Changeset, headCommitID string) error {
 	patchset := currentPatchset(cs)
 	if patchset == nil {
@@ -271,43 +442,35 @@ func (s *ChangesetService) checkPathOwnersAtCommit(ctx context.Context, headComm
 	if err != nil {
 		return "", grpcError(err)
 	}
-	reader := newGitsliceTreeReader(s.Repository, s.ObjectStore, maxAutomationFileBytes, "", automations.ErrNotFound)
-	resolver := owners.NewResolver(reader.ReadConfig)
-
-	type ruleKey struct {
-		configPath string
-		ruleIndex  int
+	collected, err := s.collectOwnersGovernanceAtTree(ctx, rootTree, allPaths)
+	if err != nil {
+		return "", err
 	}
-	var order []ruleKey
-	grouped := map[ruleKey]*matchedOwnerGroup{}
-	for _, p := range allPaths {
-		if touchesGitslice(p) {
-			continue
-		}
-		m, ok, err := owners.LookupMatchWithResolver(ctx, resolver, rootTree, "", p)
-		if err != nil {
-			return "", fmt.Errorf("%w: %v", storage.ErrInvalid, err)
-		}
-		if !ok || (m.Rule.Require <= 0 && m.Rule.RequireHuman <= 0) {
-			continue
-		}
-		key := ruleKey{configPath: m.ConfigPath, ruleIndex: m.RuleIndex}
-		g, exists := grouped[key]
-		if !exists {
-			g = &matchedOwnerGroup{match: m}
-			grouped[key] = g
-			order = append(order, key)
-		}
-		g.paths = append(g.paths, p)
-	}
-	if len(order) == 0 {
+	if len(collected.ruleOrder) == 0 && len(collected.agentReviewOrder) == 0 && len(collected.harnessOrder) == 0 {
 		return "", nil
+	}
+
+	agentAuthor := false
+	if collected.needsAgentAuthorCheck {
+		agentAuthor, err = s.hasAgentAuthor(ctx, authors)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	resolvedUserCache := map[string]string{}
 	resolvedGroupCache := map[string][]string{}
-	for _, key := range order {
-		g := grouped[key]
+	for _, key := range collected.ruleOrder {
+		g := collected.rules[key]
+		effectiveRequireHuman := g.match.Rule.RequireHuman
+		agentRuleTriggered := false
+		if g.match.Rule.RequireHumanReviewForAgents && agentAuthor && effectiveRequireHuman < 1 {
+			effectiveRequireHuman = 1
+			agentRuleTriggered = true
+		}
+		if g.match.Rule.Require <= 0 && effectiveRequireHuman <= 0 {
+			continue
+		}
 		ownerSubjects, err := s.resolveRuleOwnerSubjects(ctx, g.match.Rule.Owners, resolvedUserCache, resolvedGroupCache)
 		if err != nil {
 			return "", err
@@ -315,7 +478,7 @@ func (s *ChangesetService) checkPathOwnersAtCommit(ctx context.Context, headComm
 		res := s.evaluateOwnerRule(ctx, authors, approvers, ownerRuleSpec{
 			ownerSubjects: ownerSubjects,
 			require:       g.match.Rule.Require,
-			requireHuman:  g.match.Rule.RequireHuman,
+			requireHuman:  effectiveRequireHuman,
 			selfBySubject: false,
 		})
 		if res.err != nil {
@@ -324,8 +487,63 @@ func (s *ChangesetService) checkPathOwnersAtCommit(ctx context.Context, headComm
 		if g.match.Rule.Require > 0 && res.count < g.match.Rule.Require {
 			return formatPathOwnerBlockReason(g.paths, g.match, res.count), nil
 		}
-		if g.match.Rule.RequireHuman > 0 && res.humanCount < g.match.Rule.RequireHuman {
+		if effectiveRequireHuman > 0 && res.humanCount < effectiveRequireHuman {
+			if agentRuleTriggered {
+				return formatAgentRuleHumanBlockReason(g.paths, g.match, effectiveRequireHuman, res.humanCount), nil
+			}
 			return formatPathOwnerHumanBlockReason(g.paths, g.match, res.humanCount), nil
+		}
+	}
+
+	if agentAuthor && len(collected.agentReviewOrder) > 0 {
+		res := s.evaluateOwnerRule(ctx, authors, approvers, ownerRuleSpec{
+			allowAnyApprover: true,
+			requireHuman:     1,
+		})
+		if res.err != nil {
+			return "", res.err
+		}
+		if res.humanCount < 1 {
+			first := collected.agentReviewByConfig[collected.agentReviewOrder[0]]
+			return formatAgentFileHumanBlockReason(first.paths, first.configPath, res.humanCount), nil
+		}
+	}
+
+	adminSubjectsCache := map[string]map[string]bool{}
+	for _, key := range collected.harnessOrder {
+		hg := collected.harnessGroups[key]
+		var ownerSubjects map[string]bool
+		var ownerDesc string
+		selfBySubject := false
+		if hg.useAccountAdmins {
+			selfBySubject = true
+			ownerDesc = fmt.Sprintf("account owners/admins of %s", hg.account)
+			cached, ok := adminSubjectsCache[hg.account]
+			if !ok {
+				cached, err = s.accountAdminSubjects(ctx, hg.account)
+				if err != nil {
+					return "", grpcError(err)
+				}
+				adminSubjectsCache[hg.account] = cached
+			}
+			ownerSubjects = cached
+		} else {
+			ownerDesc = strings.Join(hg.rule.Owners, ", ")
+			ownerSubjects, err = s.resolveRuleOwnerSubjects(ctx, hg.rule.Owners, resolvedUserCache, resolvedGroupCache)
+			if err != nil {
+				return "", err
+			}
+		}
+		res := s.evaluateOwnerRule(ctx, authors, approvers, ownerRuleSpec{
+			ownerSubjects: ownerSubjects,
+			requireHuman:  1,
+			selfBySubject: selfBySubject,
+		})
+		if res.err != nil {
+			return "", res.err
+		}
+		if res.humanCount < 1 {
+			return formatProtectedHarnessBlockReason(hg.paths, hg.configPath, ownerDesc, res.humanCount), nil
 		}
 	}
 	return "", nil
@@ -396,6 +614,24 @@ func formatPathOwnerHumanBlockReason(matchedPaths []string, m owners.MatchResult
 	pathDesc := formatMatchedPathList(matchedPaths)
 	return fmt.Sprintf("path owner human approvals not satisfied for %s (%s): requires %d human approval(s) from %s, has %d",
 		pathDesc, m.ConfigPath, m.Rule.RequireHuman, strings.Join(m.Rule.Owners, ", "), humanCount)
+}
+
+func formatAgentRuleHumanBlockReason(matchedPaths []string, m owners.MatchResult, required, humanCount int) string {
+	pathDesc := formatMatchedPathList(matchedPaths)
+	return fmt.Sprintf("path owner human approvals not satisfied for agent-authored changeset touching %s (%s: require_human_review_for_agents): requires %d human approval(s) from %s, has %d",
+		pathDesc, m.ConfigPath, required, strings.Join(m.Rule.Owners, ", "), humanCount)
+}
+
+func formatAgentFileHumanBlockReason(matchedPaths []string, configPath string, humanCount int) string {
+	pathDesc := formatMatchedPathList(matchedPaths)
+	return fmt.Sprintf("required human approvals not satisfied for agent-authored changeset touching %s (%s: require_human_review_for_agents): requires 1 human approval, has %d",
+		pathDesc, configPath, humanCount)
+}
+
+func formatProtectedHarnessBlockReason(matchedPaths []string, configPath, ownerDesc string, humanCount int) string {
+	pathDesc := formatMatchedPathList(matchedPaths)
+	return fmt.Sprintf("path owner human approvals not satisfied for protected agent harness path %s (%s: protect_agent_harness): requires 1 human approval from %s, has %d",
+		pathDesc, configPath, ownerDesc, humanCount)
 }
 
 func formatMatchedPathList(matchedPaths []string) string {

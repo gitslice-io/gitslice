@@ -30,19 +30,70 @@ import (
 // ConfigName is the owners file inside a folder's .gitslice directory.
 const ConfigName = ".gitslice/owners.yaml"
 
+// AgentHarnessPatterns lists the relative doublestar globs automatically
+// protected when protect_agent_harness: true is enabled in .gitslice/owners.yaml.
+// It covers agent instruction guides, multi-harness skill/config directories
+// (Claude Code, Codex, Antigravity/AGY, Gemini, OpenCode, Pi), and Gitslice
+// agent/governance config files.
+var AgentHarnessPatterns = []string{
+	"AGENTS.md",
+	"**/AGENTS.md",
+	"CLAUDE.md",
+	"**/CLAUDE.md",
+	".claude",
+	".claude/**",
+	"**/.claude",
+	"**/.claude/**",
+	".agents",
+	".agents/**",
+	"**/.agents",
+	"**/.agents/**",
+	".codex",
+	".codex/**",
+	"**/.codex",
+	"**/.codex/**",
+	".agent",
+	".agent/**",
+	"**/.agent",
+	"**/.agent/**",
+	".gemini",
+	".gemini/**",
+	"**/.gemini",
+	"**/.gemini/**",
+	".opencode",
+	".opencode/**",
+	"**/.opencode",
+	"**/.opencode/**",
+	".pi",
+	".pi/**",
+	"**/.pi",
+	"**/.pi/**",
+	".gitslice/hooks.yaml",
+	"**/.gitslice/hooks.yaml",
+	".gitslice/checks.yaml",
+	"**/.gitslice/checks.yaml",
+	".gitslice/owners.yaml",
+	"**/.gitslice/owners.yaml",
+	".gitslice/agent.yaml",
+	"**/.gitslice/agent.yaml",
+}
+
 // Rule is one entry of an owners file.
 type Rule struct {
-	Paths        []string
-	Owners       []string
-	Require      int
-	RequireHuman int
+	Paths                       []string
+	Owners                      []string
+	Require                     int
+	RequireHuman                int
+	RequireHumanReviewForAgents bool
 }
 
 // File is a parsed owners file, for the folder Dir (an absolute slice folder
 // path such as /acme/app or /acme).
 type File struct {
-	Dir   string
-	Rules []Rule
+	Dir                         string
+	Rules                       []Rule
+	RequireHumanReviewForAgents bool
+	ProtectAgentHarness         bool
 }
 
 // MatchResult identifies the config file and rule within it that matched a path.
@@ -52,13 +103,33 @@ type MatchResult struct {
 	Rule       Rule
 }
 
+type strictBool bool
+
+func (b *strictBool) UnmarshalYAML(value *yaml.Node) error {
+	if value == nil || value.Kind != yaml.ScalarNode || value.ShortTag() != "!!bool" {
+		if value != nil && value.Line > 0 {
+			return fmt.Errorf("yaml: line %d: cannot unmarshal %s into bool (expected true or false)", value.Line, value.ShortTag())
+		}
+		return fmt.Errorf("yaml: cannot unmarshal into bool (expected true or false)")
+	}
+	var out bool
+	if err := value.Decode(&out); err != nil {
+		return err
+	}
+	*b = strictBool(out)
+	return nil
+}
+
 type rawFile struct {
-	Version int `yaml:"version"`
-	Owners  []struct {
-		Paths        []string `yaml:"paths"`
-		Owners       []string `yaml:"owners"`
-		Require      *int     `yaml:"require"`
-		RequireHuman *int     `yaml:"require_human"`
+	Version                     int        `yaml:"version"`
+	RequireHumanReviewForAgents strictBool `yaml:"require_human_review_for_agents"`
+	ProtectAgentHarness         strictBool `yaml:"protect_agent_harness"`
+	Owners                      []struct {
+		Paths                       []string   `yaml:"paths"`
+		Owners                      []string   `yaml:"owners"`
+		Require                     *int       `yaml:"require"`
+		RequireHuman                *int       `yaml:"require_human"`
+		RequireHumanReviewForAgents strictBool `yaml:"require_human_review_for_agents"`
 	} `yaml:"owners"`
 }
 
@@ -78,7 +149,11 @@ func Parse(dir string, data []byte) (*File, error) {
 		return nil, fmt.Errorf("%s: version must be 1", cfgLabel)
 	}
 
-	out := &File{Dir: cleanDir}
+	out := &File{
+		Dir:                         cleanDir,
+		RequireHumanReviewForAgents: bool(raw.RequireHumanReviewForAgents),
+		ProtectAgentHarness:         bool(raw.ProtectAgentHarness),
+	}
 	for i, r := range raw.Owners {
 		if len(r.Paths) == 0 {
 			return nil, fmt.Errorf("%s: rule %d: paths is required", cfgLabel, i+1)
@@ -137,10 +212,11 @@ func Parse(dir string, data []byte) (*File, error) {
 		}
 
 		out.Rules = append(out.Rules, Rule{
-			Paths:        cleanPaths,
-			Owners:       cleanOwners,
-			Require:      req,
-			RequireHuman: reqHuman,
+			Paths:                       cleanPaths,
+			Owners:                      cleanOwners,
+			Require:                     req,
+			RequireHuman:                reqHuman,
+			RequireHumanReviewForAgents: bool(r.RequireHumanReviewForAgents),
 		})
 	}
 	return out, nil
@@ -178,6 +254,41 @@ func (f *File) MatchIndex(p string) (Rule, int, bool) {
 		}
 	}
 	return Rule{}, -1, false
+}
+
+// IsAgentHarnessPath reports whether relPath (relative to an owners.yaml folder)
+// matches any built-in agent harness protection pattern. Matching is
+// case-insensitive so variants like claude.md, Agents.MD, or .Claude/... cannot
+// bypass protection on case-insensitive filesystems (macOS/Windows).
+func IsAgentHarnessPath(relPath string) bool {
+	rel := strings.ToLower(strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"), "/"))
+	if rel == "" {
+		return false
+	}
+	for _, pattern := range AgentHarnessPatterns {
+		if matched, _ := doublestar.Match(strings.ToLower(pattern), rel); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// IsProtectedAgentHarness reports whether f enables protect_agent_harness and
+// p (an absolute path inside f.Dir) matches a protected agent harness path.
+func (f *File) IsProtectedAgentHarness(p string) bool {
+	if f == nil || !f.ProtectAgentHarness {
+		return false
+	}
+	cleaned, ok := normalizeFilePath(p)
+	if !ok {
+		return false
+	}
+	dir := strings.TrimSuffix(normalizeDir(f.Dir), "/") + "/"
+	if !strings.HasPrefix(cleaned, dir) {
+		return false
+	}
+	rel := strings.TrimPrefix(cleaned, dir)
+	return IsAgentHarnessPath(rel)
 }
 
 // ConfigPaths returns the owners config files that could apply to filePath,

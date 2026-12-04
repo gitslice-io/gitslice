@@ -9,6 +9,12 @@ message OwnersFile {
   int32 version = 1;
   string dir = 2;
   repeated OwnerRule owners = 3;
+  // When true, any changeset authored (or co-authored) by an agent identity
+  // touching paths governed by this file requires at least one human approval.
+  bool require_human_review_for_agents = 4;
+  // When true, edits to agent harness guides, skill directories, and config
+  // files require at least one human owner approval (never agent self-approval).
+  bool protect_agent_harness = 5;
 }
 
 // OwnerRule defines review ownership and approval thresholds for matching paths.
@@ -17,4 +23,7 @@ message OwnerRule {
   repeated string owners = 2;
   int32 require = 3;
   int32 require_human = 4;
+  // When true, agent-authored changesets matching this rule require at least
+  // one human approval from the rule's owners.
+  bool require_human_review_for_agents = 5;
 }

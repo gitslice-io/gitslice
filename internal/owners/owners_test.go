@@ -333,3 +333,141 @@ owners:
 		t.Fatal("expected error for negative require_human")
 	}
 }
+
+func TestParseAgentGovernancePolicies(t *testing.T) {
+	f, err := Parse("/acme/app", []byte(`
+version: 1
+require_human_review_for_agents: true
+protect_agent_harness: true
+owners:
+  - paths: ["api/**"]
+    owners: ["@acme/api", "alice"]
+    require: 1
+    require_human_review_for_agents: true
+`))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if !f.RequireHumanReviewForAgents {
+		t.Fatal("expected RequireHumanReviewForAgents = true")
+	}
+	if !f.ProtectAgentHarness {
+		t.Fatal("expected ProtectAgentHarness = true")
+	}
+	if len(f.Rules) != 1 || !f.Rules[0].RequireHumanReviewForAgents {
+		t.Fatalf("expected rule[0].RequireHumanReviewForAgents = true, got %+v", f.Rules)
+	}
+
+	// Governance-only owners.yaml without any owners list is valid.
+	govOnly, err := Parse("/acme/app", []byte(`
+version: 1
+require_human_review_for_agents: true
+protect_agent_harness: true
+`))
+	if err != nil {
+		t.Fatalf("Parse governance-only error = %v", err)
+	}
+	if !govOnly.RequireHumanReviewForAgents || !govOnly.ProtectAgentHarness || len(govOnly.Rules) != 0 {
+		t.Fatalf("unexpected governance-only parsed file: %+v", govOnly)
+	}
+
+	// Invalid field types/values must be rejected.
+	invalidCases := []struct {
+		name string
+		doc  string
+	}{
+		{
+			name: "string require_human_review_for_agents",
+			doc:  "version: 1\nrequire_human_review_for_agents: \"yes\"\n",
+		},
+		{
+			name: "int require_human_review_for_agents",
+			doc:  "version: 1\nrequire_human_review_for_agents: 1\n",
+		},
+		{
+			name: "string protect_agent_harness",
+			doc:  "version: 1\nprotect_agent_harness: \"true\"\n",
+		},
+		{
+			name: "list protect_agent_harness",
+			doc:  "version: 1\nprotect_agent_harness: [true]\n",
+		},
+		{
+			name: "invalid rule require_human_review_for_agents",
+			doc:  "version: 1\nowners:\n  - paths: [\"api/**\"]\n    owners: [\"alice\"]\n    require_human_review_for_agents: \"yes\"\n",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse("/acme/app", []byte(tc.doc)); err == nil {
+				t.Fatalf("Parse accepted invalid %s:\n%s", tc.name, tc.doc)
+			}
+		})
+	}
+}
+
+func TestIsProtectedAgentHarness(t *testing.T) {
+	f, err := Parse("/acme/app", []byte("version: 1\nprotect_agent_harness: true\n"))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+
+	protected := []string{
+		"/acme/app/AGENTS.md",
+		"/acme/app/services/billing/AGENTS.md",
+		"/acme/app/CLAUDE.md",
+		"/acme/app/web/CLAUDE.md",
+		"/acme/app/.claude/settings.json",
+		"/acme/app/.claude/skills/deploy/SKILL.md",
+		"/acme/app/sub/.claude/settings.json",
+		"/acme/app/.agents/skills/proto-change/SKILL.md",
+		"/acme/app/sub/.agents/skills/foo/SKILL.md",
+		"/acme/app/.codex/skills/foo/SKILL.md",
+		"/acme/app/.agent/skills/foo/SKILL.md",
+		"/acme/app/.gemini/skills/foo/SKILL.md",
+		"/acme/app/.opencode/skills/foo/SKILL.md",
+		"/acme/app/.pi/skills/foo/SKILL.md",
+		"/acme/app/.gitslice/hooks.yaml",
+		"/acme/app/sub/.gitslice/hooks.yaml",
+		"/acme/app/.gitslice/checks.yaml",
+		"/acme/app/.gitslice/owners.yaml",
+		"/acme/app/.gitslice/agent.yaml",
+		"/acme/app/sub/.gitslice/agent.yaml",
+		// Case-insensitive variants (macOS/Windows checkout hardening):
+		"/acme/app/claude.md",
+		"/acme/app/Agents.MD",
+		"/acme/app/docs/agents.md",
+		"/acme/app/.Claude/settings.json",
+		"/acme/app/web/.PI/skills/test/SKILL.md",
+		"/acme/app/sub/.Agents/skills/foo/SKILL.md",
+		"/acme/app/.GitSlice/Hooks.YAML",
+	}
+	for _, p := range protected {
+		if !f.IsProtectedAgentHarness(p) {
+			t.Errorf("IsProtectedAgentHarness(%q) = false, want true", p)
+		}
+	}
+
+	unprotected := []string{
+		"/acme/app/README.md",
+		"/acme/app/src/main.go",
+		"/acme/app/docs/guide.md",
+		"/acme/app/.gitslice/merge.yaml",
+		"/acme/other/AGENTS.md",
+		"/acme/app",
+	}
+	for _, p := range unprotected {
+		if f.IsProtectedAgentHarness(p) {
+			t.Errorf("IsProtectedAgentHarness(%q) = true, want false", p)
+		}
+	}
+
+	// Disabled toggle must return false for everything.
+	fOff, err := Parse("/acme/app", []byte("version: 1\nprotect_agent_harness: false\n"))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if fOff.IsProtectedAgentHarness("/acme/app/AGENTS.md") {
+		t.Fatal("expected IsProtectedAgentHarness = false when protect_agent_harness is false")
+	}
+}

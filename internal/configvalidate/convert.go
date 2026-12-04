@@ -266,17 +266,20 @@ func OwnersToProto(f *owners.File) *configv1.OwnersFile {
 		return nil
 	}
 	out := &configv1.OwnersFile{
-		Version: 1,
-		Dir:     f.Dir,
+		Version:                     1,
+		Dir:                         f.Dir,
+		RequireHumanReviewForAgents: f.RequireHumanReviewForAgents,
+		ProtectAgentHarness:         f.ProtectAgentHarness,
 	}
 	if len(f.Rules) > 0 {
 		out.Owners = make([]*configv1.OwnerRule, 0, len(f.Rules))
 		for _, r := range f.Rules {
 			out.Owners = append(out.Owners, &configv1.OwnerRule{
-				Paths:        cloneStrings(r.Paths),
-				Owners:       cloneStrings(r.Owners),
-				Require:      int32(r.Require),
-				RequireHuman: int32(r.RequireHuman),
+				Paths:                       cloneStrings(r.Paths),
+				Owners:                      cloneStrings(r.Owners),
+				Require:                     int32(r.Require),
+				RequireHuman:                int32(r.RequireHuman),
+				RequireHumanReviewForAgents: r.RequireHumanReviewForAgents,
 			})
 		}
 	}

@@ -476,6 +476,13 @@ action:
 - **Discovery:** `AutomationService.InspectAutomationTemplate` (CLI:
   `gs auto inspect <uses-ref> [--account <account>]`) returns the template
   definition, resolved commit, canonical ref, and available immutable tags.
+- **Official first-party templates (`automations/`):** Includes integrations
+  such as `slack-notify`, `github-dispatch`, `github-actions-ci`,
+  `validate-config`, `linear-sync`, `vercel-deploy`, `cloudflare-deploy`, and
+  `context-reflect` (`automations/context-reflect.yaml` +
+  `automations/scripts/context-reflect.sh`, which distills failed check
+  diagnostics or review notes into a proposed `AGENTS.md`/`CLAUDE.md` guardrail
+  update and opens a draft changeset without ever auto-submitting).
 
 ### Multi-Step Pipelines (`action.steps`) & Named Outputs
 

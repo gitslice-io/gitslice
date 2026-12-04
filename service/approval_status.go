@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"gitslice.io/gitslice/internal/automations"
-	"gitslice.io/gitslice/internal/owners"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -230,41 +228,35 @@ func (s *ChangesetService) evaluatePathOwnerRequirements(
 	if err != nil {
 		return nil
 	}
-	reader := newGitsliceTreeReader(s.Repository, s.ObjectStore, maxAutomationFileBytes, "", automations.ErrNotFound)
-	resolver := owners.NewResolver(reader.ReadConfig)
-
-	type ruleKey struct {
-		configPath string
-		ruleIndex  int
-	}
-	var order []ruleKey
-	grouped := map[ruleKey]*matchedOwnerGroup{}
-	for _, p := range allPaths {
-		if touchesGitslice(p) {
-			continue
-		}
-		m, ok, lookupErr := owners.LookupMatchWithResolver(ctx, resolver, rootTree, "", p)
-		if lookupErr != nil || !ok || (m.Rule.Require <= 0 && m.Rule.RequireHuman <= 0) {
-			continue
-		}
-		key := ruleKey{configPath: m.ConfigPath, ruleIndex: m.RuleIndex}
-		g, exists := grouped[key]
-		if !exists {
-			g = &matchedOwnerGroup{match: m}
-			grouped[key] = g
-			order = append(order, key)
-		}
-		g.paths = append(g.paths, p)
-	}
-	if len(order) == 0 {
+	collected, err := s.collectOwnersGovernanceAtTree(ctx, rootTree, allPaths)
+	if err != nil {
 		return nil
+	}
+	if len(collected.ruleOrder) == 0 && len(collected.agentReviewOrder) == 0 && len(collected.harnessOrder) == 0 {
+		return nil
+	}
+
+	agentAuthor := false
+	if collected.needsAgentAuthorCheck {
+		if isAgent, checkErr := s.hasAgentAuthor(ctx, authorIDs); checkErr == nil {
+			agentAuthor = isAgent
+		}
 	}
 
 	resolvedUserCache := map[string]string{}
 	resolvedGroupCache := map[string][]string{}
-	out := make([]*corev1.ApprovalRequirement, 0, len(order))
-	for _, key := range order {
-		g := grouped[key]
+	out := make([]*corev1.ApprovalRequirement, 0, len(collected.ruleOrder)+len(collected.agentReviewOrder)+len(collected.harnessOrder))
+	for _, key := range collected.ruleOrder {
+		g := collected.rules[key]
+		effectiveRequireHuman := g.match.Rule.RequireHuman
+		agentRuleTriggered := false
+		if g.match.Rule.RequireHumanReviewForAgents && agentAuthor && effectiveRequireHuman < 1 {
+			effectiveRequireHuman = 1
+			agentRuleTriggered = true
+		}
+		if g.match.Rule.Require <= 0 && effectiveRequireHuman <= 0 {
+			continue
+		}
 		ownerSubjects, resolveErr := s.resolveRuleOwnerSubjects(ctx, g.match.Rule.Owners, resolvedUserCache, resolvedGroupCache)
 		if resolveErr != nil {
 			continue
@@ -272,7 +264,7 @@ func (s *ChangesetService) evaluatePathOwnerRequirements(
 		res := s.evaluateOwnerRule(ctx, authorIDs, approverIDs, ownerRuleSpec{
 			ownerSubjects: ownerSubjects,
 			require:       g.match.Rule.Require,
-			requireHuman:  g.match.Rule.RequireHuman,
+			requireHuman:  effectiveRequireHuman,
 			selfBySubject: false,
 		})
 		if res.err != nil {
@@ -288,16 +280,87 @@ func (s *ChangesetService) evaluatePathOwnerRequirements(
 				Detail:    summarizeMatchedPaths(g.paths),
 			})
 		}
-		if g.match.Rule.RequireHuman > 0 {
+		if effectiveRequireHuman > 0 {
+			kind := "path_owners_human"
+			label := fmt.Sprintf("Human path owners (%s)", strings.Join(g.match.Rule.Owners, ", "))
+			if agentRuleTriggered {
+				kind = "agent_human_review"
+				label = fmt.Sprintf("Human review for agent changeset (%s)", strings.Join(g.match.Rule.Owners, ", "))
+			}
 			out = append(out, &corev1.ApprovalRequirement{
-				Kind:      "path_owners_human",
-				Satisfied: res.humanCount >= g.match.Rule.RequireHuman,
-				Required:  int32(g.match.Rule.RequireHuman),
+				Kind:      kind,
+				Satisfied: res.humanCount >= effectiveRequireHuman,
+				Required:  int32(effectiveRequireHuman),
 				Current:   int32(res.humanCount),
-				Label:     fmt.Sprintf("Human path owners (%s)", strings.Join(g.match.Rule.Owners, ", ")),
+				Label:     label,
 				Detail:    summarizeMatchedPaths(g.paths),
 			})
 		}
+	}
+
+	if agentAuthor && len(collected.agentReviewOrder) > 0 {
+		res := s.evaluateOwnerRule(ctx, authorIDs, approverIDs, ownerRuleSpec{
+			allowAnyApprover: true,
+			requireHuman:     1,
+		})
+		if res.err == nil {
+			for _, cfgPath := range collected.agentReviewOrder {
+				ag := collected.agentReviewByConfig[cfgPath]
+				out = append(out, &corev1.ApprovalRequirement{
+					Kind:      "agent_human_review",
+					Satisfied: res.humanCount >= 1,
+					Required:  1,
+					Current:   int32(res.humanCount),
+					Label:     "Human review for agent changeset",
+					Detail:    fmt.Sprintf("%s (%s)", summarizeMatchedPaths(ag.paths), cfgPath),
+				})
+			}
+		}
+	}
+
+	adminSubjectsCache := map[string]map[string]bool{}
+	for _, key := range collected.harnessOrder {
+		hg := collected.harnessGroups[key]
+		var ownerSubjects map[string]bool
+		var ownerDesc string
+		selfBySubject := false
+		if hg.useAccountAdmins {
+			selfBySubject = true
+			ownerDesc = fmt.Sprintf("account owners/admins of %s", hg.account)
+			cached, ok := adminSubjectsCache[hg.account]
+			if !ok {
+				admins, adminErr := s.accountAdminSubjects(ctx, hg.account)
+				if adminErr != nil {
+					continue
+				}
+				cached = admins
+				adminSubjectsCache[hg.account] = cached
+			}
+			ownerSubjects = cached
+		} else {
+			ownerDesc = strings.Join(hg.rule.Owners, ", ")
+			resolved, resolveErr := s.resolveRuleOwnerSubjects(ctx, hg.rule.Owners, resolvedUserCache, resolvedGroupCache)
+			if resolveErr != nil {
+				continue
+			}
+			ownerSubjects = resolved
+		}
+		res := s.evaluateOwnerRule(ctx, authorIDs, approverIDs, ownerRuleSpec{
+			ownerSubjects: ownerSubjects,
+			requireHuman:  1,
+			selfBySubject: selfBySubject,
+		})
+		if res.err != nil {
+			continue
+		}
+		out = append(out, &corev1.ApprovalRequirement{
+			Kind:      "agent_harness_human",
+			Satisfied: res.humanCount >= 1,
+			Required:  1,
+			Current:   int32(res.humanCount),
+			Label:     fmt.Sprintf("Protected agent harness (%s)", ownerDesc),
+			Detail:    fmt.Sprintf("%s (%s)", summarizeMatchedPaths(hg.paths), hg.configPath),
+		})
 	}
 	return out
 }
