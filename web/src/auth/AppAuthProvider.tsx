@@ -116,15 +116,18 @@ function ClerkAppAuthProvider({ children, initialAgentSession = null }: AppAuthP
 function OidcAppAuthProvider({
   children,
   initialAgentSession = null,
-  initialOidcSession = null
+  initialOidcSession
 }: AppAuthProviderProps) {
   const [oidcSession, setOidcSession] = useState<OidcSessionPublic | null>(() =>
     initialOidcSession && !isOidcSessionExpired(initialOidcSession.expiresAt)
       ? initialOidcSession
       : null
   );
+  // Treat an explicit SSR result (session or null) identically on server and
+  // client so initial hydration matches SSR HTML without a React #418 mismatch
+  // or a redundant signed-out 401 probe to /auth/oidc/token.
   const [isLoaded, setIsLoaded] = useState<boolean>(
-    () => typeof window === "undefined" || initialOidcSession !== null
+    () => initialOidcSession !== undefined || typeof window === "undefined"
   );
   const tokenRef = useRef<string | null>(null);
   const pendingRef = useRef<Promise<string | null> | null>(null);

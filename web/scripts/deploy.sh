@@ -60,3 +60,8 @@ fi
 # this script is invoked (bare `wrangler` only works when node_modules/.bin is
 # on PATH, e.g. under `pnpm run`).
 pnpm exec wrangler deploy --env "$ENV"
+
+if [[ "${SKIP_POST_DEPLOY_SMOKE:-0}" != "1" ]]; then
+  SMOKE_URL="${SMOKE_BASE_URL:-https://gitslice.io}"
+  node scripts/post-deploy-smoke.mjs "$SMOKE_URL"
+fi

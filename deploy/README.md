@@ -25,16 +25,19 @@ docker compose up -d --build
 Open `http://localhost:8080` and click **Sign in with SSO**:
 - Pre-seeded Dex users: `admin@example.com` or `dev@example.com`, password `password`.
 
-Run the automated end-to-end smoke test:
+Run the automated end-to-end suite (`gs` CLI, Git smart-HTTP, OIDC, `/v1/objects/*`, and Web SSR/asset checks):
 
 ```bash
 ./smoke-test.sh
+# Also run the Playwright real-browser E2E suite (OIDC SSO, gs auth login approval,
+# slice/diff viewing, stale-chunk recovery, and logout):
+./smoke-test.sh --web
 ```
 
-Connect the `gs` CLI to your local self-hosted instance:
+Connect the `gs` CLI to your local self-hosted instance (either through Caddy's single-host `h2c` endpoint on `:8080` or directly on `:50051`):
 
 ```bash
-export GS_SERVER_ADDR=127.0.0.1:50051
+export GS_SERVER_ADDR=localhost:8080   # or 127.0.0.1:50051
 export GS_INSECURE=1
 export GS_WEB_URL=http://localhost:8080
 export GS_DISABLE_SELF_UPDATE=1

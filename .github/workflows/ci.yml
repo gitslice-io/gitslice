@@ -392,3 +392,94 @@ jobs:
 
       - name: Run opt-in load tests
         run: go test -count=1 -tags load ./tests/load -v
+
+  selfhost-e2e:
+    name: Self-hosted stack E2E (CLI + Web Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.0
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build gs CLI binary
+        run: go build -o "${RUNNER_TEMP}/gs" ./cmd/gs
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Start self-hosted Docker Compose stack
+        working-directory: deploy/docker-compose
+        env:
+          DOCKER_BUILDKIT: "1"
+          COMPOSE_DOCKER_CLI_BUILD: "1"
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait --wait-timeout 240
+
+      - name: Run self-hosted Go + gs CLI + Git + SSR/asset E2E suite
+        env:
+          GITSLICE_SELFHOST_BASE_URL: http://localhost:8080
+          GITSLICE_SELFHOST_GRPC_ADDR: localhost:8080
+          GITSLICE_SELFHOST_DIRECT_GRPC_ADDR: 127.0.0.1:50051
+          GITSLICE_SELFHOST_GS_BIN: ${{ runner.temp }}/gs
+        run: go test -count=1 -v ./tests/selfhost
+
+      - name: Run Playwright public and self-hosted browser E2E suite
+        working-directory: web
+        env:
+          E2E_BASE_URL: http://localhost:8080
+          E2E_SERVER_ADDR: localhost:8080
+          E2E_GS_BIN: ${{ runner.temp }}/gs
+          E2E_TARGET: selfhost
+        run: |
+          pnpm run test:e2e:public
+          pnpm run test:e2e:selfhost
+
+      - name: Collect Docker Compose logs on failure
+        if: failure()
+        working-directory: deploy/docker-compose
+        run: |
+          mkdir -p "${RUNNER_TEMP}/selfhost-logs"
+          docker compose ps > "${RUNNER_TEMP}/selfhost-logs/compose-ps.txt" || true
+          docker compose logs --no-color > "${RUNNER_TEMP}/selfhost-logs/compose-logs.txt" || true
+
+      - name: Upload Playwright report and Compose logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selfhost-e2e-diagnostics
+          path: |
+            web/playwright-report
+            web/test-results
+            ${{ runner.temp }}/selfhost-logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        working-directory: deploy/docker-compose
+        run: docker compose down -v --remove-orphans || true

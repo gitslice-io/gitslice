@@ -198,4 +198,25 @@ describe("AppAuthProvider", () => {
     expect(screen.getByTestId("kind")).toHaveTextContent("none");
     expect(screen.getByTestId("signed-in")).toHaveTextContent("false");
   });
+
+  it("treats explicit SSR initialOidcSession={null} as loaded without firing a 401 token probe", () => {
+    window.__GITSLICE_CONFIG__ = { authProvider: "oidc", selfHosted: true };
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    try {
+      const qc = new QueryClient();
+      render(
+        <QueryClientProvider client={qc}>
+          <AppAuthProvider initialOidcSession={null}>
+            <AuthProbe />
+          </AppAuthProvider>
+        </QueryClientProvider>
+      );
+
+      expect(screen.getByTestId("kind")).toHaveTextContent("none");
+      expect(screen.getByTestId("signed-in")).toHaveTextContent("false");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      delete window.__GITSLICE_CONFIG__;
+    }
+  });
 });

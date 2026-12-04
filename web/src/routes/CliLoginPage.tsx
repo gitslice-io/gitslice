@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useApi } from "../api/useApi";
@@ -27,10 +27,10 @@ export function CliLoginPage() {
       isMountedRef.current = false;
     };
   }, []);
-  const params = useMemo(
-    () => new URLSearchParams(typeof window === "undefined" ? "" : window.location.search),
-    []
-  );
+  const searchStr = useRouterState({
+    select: (routerState) => routerState.location.searchStr
+  });
+  const params = useMemo(() => new URLSearchParams(searchStr), [searchStr]);
   const code = params.get("code") ?? "";
   const callbackUrl = params.get("callback_url");
   const state = params.get("state") ?? "";

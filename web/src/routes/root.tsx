@@ -202,7 +202,7 @@ function RootDocument({ children }: { children: ReactNode }) {
           <QueryClientProvider client={queryClient}>
             <AppAuthProvider
               initialAgentSession={rootData?.agentSession ?? null}
-              initialOidcSession={rootData?.oidcSession ?? null}
+              initialOidcSession={rootData?.oidcSession}
             >
               <HydrationBoundary state={getDehydratedQueryState()}>
                 {children}

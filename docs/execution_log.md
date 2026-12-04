@@ -10800,3 +10800,33 @@ for d in agents doorbell automation-dispatch; do (cd "$d" && pnpm install --froz
   `client/nfsfs` (`subdir: gitslice/<subpath>`) so `codeRoot == modPath` and
   `proxy.golang.org` / `pkgsite` resolve `refs/tags/gitslice/<subpath>/v0.1.0`
   directly.
+
+
+## 2026-12-03 — Self-hosted CLI + Git E2E, Playwright Web E2E, CI workflow, and post-deploy smoke checks
+
+Goal: Exercise the real `gs` CLI, Git smart-HTTP, and real-browser Web UI (Playwright) against the self-hosted Docker Compose stack, wire it into GitHub Actions CI, and run a post-deploy smoke check after production web deploys.
+
+Decisions:
+
+- Added `tests/selfhost/selfhost_e2e_test.go` (opt-in via `GITSLICE_SELFHOST_BASE_URL` so `go test ./...` remains fast without Docker) covering `/healthz`, `/readyz`, Dex OIDC discovery & PKCE login, SSR HTML & `/assets/*` bundle verification, real `gs` CLI flows (`auth use-key`, `auth status`, `doctor`, `slice create`, `init`, `diff`, `create`, `modify`, `submit`, `sync`, `tag create/list`, `slice delete`, `auth keys revoke`) over both single-host Caddy `h2c` (`:8080`) and direct gRPC (`:50051`), `git clone` over `/git/*`, `/v1/objects/*` immutable blob fetch + `304`, and immediate OIDC logout revocation.
+- Enabled `servers { protocols h1 h2 h2c }` in `deploy/docker-compose/caddy/Caddyfile` (guarded by `TestSelfHostedDeployRoutingConfigs`) so `gs` CLI works directly against the single-host Caddy endpoint (`localhost:8080`) as well as `:50051`.
+- Replaced the `curl`/`sed` script body in `deploy/docker-compose/smoke-test.sh` with a thin wrapper around `go test -count=1 -v ./tests/selfhost` plus optional `--web` / `RUN_WEB_E2E=1` Playwright execution.
+- Added Playwright real-browser E2E suites under `web/e2e/`:
+  - `public-smoke.spec.ts` (desktop + mobile Pixel 7): SSR hydration, client-side lazy doc navigation, zero console/page/asset errors, transient stale-chunk auto-recovery, and persistent chunk failure `RouteErrorPage` fallback. Works against both self-hosted and `https://gitslice.io`.
+  - `selfhost-e2e.spec.ts`: Dex OIDC browser SSO login -> real `gs auth login` browser approval via `/cli-login?code=...` -> `gs` CLI slice creation & submit -> Web UI slice/file & changeset diff inspection -> `OidcAccountMenu` sign out & 401 revocation.
+- Added `web/scripts/post-deploy-smoke.mjs` and hooked it into `web/scripts/deploy.sh` (skippable via `SKIP_POST_DEPLOY_SMOKE=1`, browser smoke enforced with `REQUIRE_BROWSER_SMOKE=1`).
+- Added the `selfhost-e2e` job in `.github/workflows/ci.yml` with Playwright trace/report and Docker Compose log artifact uploads on failure.
+
+Bugs caught & fixed by the new Playwright suite:
+
+- `web/src/auth/AppAuthProvider.tsx` + `web/src/routes/root.tsx`: `OidcAppAuthProvider` initialized `isLoaded` to `true` on SSR and `false` on the client when `initialOidcSession === null`, triggering React `#418`/`#422` hydration mismatches and an extra signed-out `401` probe to `/auth/oidc/token`. Passing `rootData?.oidcSession` explicitly and treating `initialOidcSession !== undefined` as loaded aligns SSR and client hydration (covered by `AppAuthProvider.test.tsx`).
+- `web/src/routes/CliLoginPage.tsx`: reading `window.location.search` directly caused SSR to render `"Missing code query parameter."` while the client rendered `"Authorizing CLI..."` (`React #425/#418/#422` on `/cli-login?code=...`). Switched to TanStack Router's `useRouterState({ select: (s) => s.location.searchStr })`.
+
+Verification:
+
+```bash
+go test -count=1 ./tests/selfhost ./server -run "TestSelfHost"
+(cd web && pnpm run build && TZ=UTC pnpm test)
+(cd web && REQUIRE_BROWSER_SMOKE=1 node scripts/post-deploy-smoke.mjs https://gitslice.io)
+(cd deploy/docker-compose && ./smoke-test.sh http://localhost:8080 --web)
+```

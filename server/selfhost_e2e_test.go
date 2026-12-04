@@ -103,6 +103,7 @@ func TestSelfHostedDeployRoutingConfigs(t *testing.T) {
 	}
 	caddy := string(caddyBytes)
 	requiredCaddyHandlers := []string{
+		"protocols h1 h2 h2c",
 		"handle /dex*",
 		"handle /gitslice.*",
 		"handle /grpc.*",
