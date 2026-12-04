@@ -69,6 +69,7 @@ export const docNavGroups: DocNavGroup[] = [
         toc: [
           { id: "git-to-gitslice", title: "Git to Gitslice" },
           { id: "daily-workflow", title: "Familiar workflow, native submit" },
+          { id: "local-hooks", title: "Local hooks (.gitslice/hooks.yaml)" },
           { id: "faq", title: "Common questions" }
         ]
       }
@@ -174,11 +175,13 @@ export const docNavGroups: DocNavGroup[] = [
         title: "Git Mirrors",
         description: "Automatically push a slice to GitHub or follow GitHub main as source of truth.",
         toc: [
+          { id: "adoption-modes", title: "Four GitHub adoption modes" },
           { id: "setup", title: "Set up a mirror" },
           { id: "github-token", title: "Create a GitHub token" },
           { id: "what-is-pushed", title: "What is pushed" },
           { id: "when-it-pushes", title: "When it pushes" },
           { id: "follower-mode", title: "Follower mode" },
+          { id: "pr-identity", title: "Per-user PR identity & local hooks" },
           { id: "no-force-push", title: "It never force-pushes" },
           { id: "token-rotation", title: "When the token expires" },
           { id: "security", title: "Security" },

@@ -444,6 +444,14 @@ Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18
 - `gs completion bash|zsh|fish|powershell`: Cobra shell completion with dynamic server-backed completion (3s timeout) for changeset and slice arguments.
 - `gs schema`: emits the full machine-readable command and output schema for agents.
 
+### 10.5 Per-User GitHub Identity (`gs auth github`) & Native Local Hooks (`gs hooks`)
+
+- **`gs auth github [--from-gh | --token TOKEN | --token-stdin | --status | --delete] [--host github.com]`**: links, inspects, or disconnects a user's encrypted, host-bound GitHub personal access token for per-user PR attribution on mirrored slices (`--pr-identity` / `--require-user-identity` on `gs slice mirror set`; see [35_git_mirrors.md](35_git_mirrors.md)).
+- **`gs hooks status | trust | untrust | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined in `.gitslice/hooks.yaml` (validated by `gs validate`, `internal/hooks`, `proto/config/v1/hooks.proto`).
+  - Hooks are always loaded from the workspace's **landed base snapshot** (never unreviewed local working-tree edits) and never run until explicitly opted in per workspace via `gs hooks trust` (stored by canonical workspace root + SHA-256 hash in `trusted_hooks.json`).
+  - Matching trusted hooks run during `gs create` (`pre-create`, `commit-msg`) and `gs modify` (`pre-modify`, `commit-msg` when `-m` is supplied) with `GS_HOOK_EVENT`, `GS_HOOK_NAME`, `GS_WORKSPACE_ROOT`, `GS_CHANGED_FILES`, and `GS_MESSAGE`.
+  - Hooks with `autofix: true` trigger an automatic edit re-scan after exiting 0 so formatted files are included in the uploaded patchset. Pass `--no-verify` on `gs create` or `gs modify` to bypass local hooks.
+
 ## 11. Output Formatting, Help Topics, and Exit Codes
 
 - Text output is human-oriented; `--json` / `--format json` emits stable JSON on stdout while progress, warnings, and errors go to stderr.

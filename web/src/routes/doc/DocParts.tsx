@@ -335,8 +335,8 @@ export function DocTable({
 }: {
   ariaLabel: string;
   firstColMono?: boolean;
-  head: [string, string];
-  rows: Array<[ReactNode, ReactNode]>;
+  head: ReadonlyArray<string>;
+  rows: ReadonlyArray<ReadonlyArray<ReactNode>>;
 }) {
   return (
     <div
@@ -348,29 +348,35 @@ export function DocTable({
       <table className="min-w-full divide-y divide-slate-200 text-left text-sm dark:divide-zinc-800">
         <thead className="bg-slate-50 text-[0.8125rem] font-semibold text-slate-700 dark:bg-zinc-950 dark:text-zinc-300">
           <tr>
-            <th className="px-4 py-2.5" scope="col">
-              {head[0]}
-            </th>
-            <th className="px-4 py-2.5" scope="col">
-              {head[1]}
-            </th>
+            {head.map((col) => (
+              <th className="px-4 py-2.5" key={col} scope="col">
+                {col}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
-          {rows.map(([first, second], index) => (
-            <tr key={typeof first === "string" ? first : index}>
-              <td
-                className={
-                  firstColMono
-                    ? "whitespace-nowrap px-4 py-3 align-top font-mono text-[0.8125rem] font-medium text-zinc-950 dark:text-zinc-50"
-                    : "whitespace-nowrap px-4 py-3 align-top font-medium text-zinc-950 dark:text-zinc-50"
-                }
-              >
-                {first}
-              </td>
-              <td className="px-4 py-3 leading-6 text-slate-600 dark:text-zinc-400">{second}</td>
-            </tr>
-          ))}
+          {rows.map((cells, index) => {
+            const first = cells[0];
+            return (
+              <tr key={typeof first === "string" ? first : index}>
+                {cells.map((cell, colIndex) => (
+                  <td
+                    className={
+                      colIndex === 0
+                        ? firstColMono
+                          ? "whitespace-nowrap px-4 py-3 align-top font-mono text-[0.8125rem] font-medium text-zinc-950 dark:text-zinc-50"
+                          : "whitespace-nowrap px-4 py-3 align-top font-medium text-zinc-950 dark:text-zinc-50"
+                        : "px-4 py-3 align-top leading-6 text-slate-600 dark:text-zinc-400"
+                    }
+                    key={colIndex}
+                  >
+                    {cell}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

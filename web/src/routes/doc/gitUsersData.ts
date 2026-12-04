@@ -15,6 +15,7 @@ export const gitTranslations: Array<[string, string]> = [
   ["git tag", "gs tag create <name> / gs tag list"],
   ["git log / git blame", "gs log / gs blame <path>"],
   ["GitHub Actions / CI config", ".gitslice/checks.yaml and .gitslice/automations.yaml"],
+  ["Git hooks (.git/hooks, pre-commit, husky)", ".gitslice/hooks.yaml + gs hooks trust (bypass with --no-verify on gs create/modify)"],
   ["Git LFS (large binaries)", "Commit binaries directly — Gitslice hydrates blobs on demand (up to 256 MiB per file)"],
   ["Git submodules", "Normal folders + slices (or automatic materialization in Git follower mode)"],
   ["Clone URL", "https://gitslice.io/git/<account>/<slice>.git when Git HTTP is enabled"]
@@ -75,5 +76,10 @@ export const gitQuestions = [
     question: "What about Git submodules?",
     answer:
       "In native Gitslice, commit shared or vendored code as normal folders and compose views with slices — giving atomic cross-folder commits without detached-HEAD submodule pointers. When following a GitHub repository in --mode follow, Gitslice automatically reads .gitmodules and materializes pinned submodule trees into the follower slice so builds work out of the box, while preserving untouched 160000 submodule gitlinks on mirrored draft PR branches."
+  },
+  {
+    question: "How do local pre-commit hooks work without .git/?",
+    answer:
+      "Define local pre-create, pre-modify, and commit-msg hooks in .gitslice/hooks.yaml (with doublestar paths filters, timeouts, and autofix: true re-scanning). Hooks are always loaded from the landed base snapshot and require explicit opt-in per workspace via gs hooks trust. Pass --no-verify to gs create or gs modify when you need to bypass them."
   }
 ];

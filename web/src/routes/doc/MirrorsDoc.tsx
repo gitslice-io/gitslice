@@ -3,10 +3,38 @@ import {
   CommandBlock,
   DocLink,
   DocSectionCard,
+  DocTable,
   InlineCode,
   PageHeader,
   docTextLinkClass
 } from "./DocParts";
+
+const githubAdoptionModes: Array<[string, string, string, string]> = [
+  [
+    "1. Read-only follower (--mode follow)",
+    "GitHub",
+    "Existing Git / GitHub workflow unchanged",
+    "Zero-risk start for read-heavy agents, code search, and instant lazy workspaces"
+  ],
+  [
+    "2. Land through GitHub PRs (--mode follow --open-prs)",
+    "GitHub",
+    "Author in Gitslice → auto-opened GitHub PR (own handle) → GitHub merge queue",
+    "Keeping GitHub CODEOWNERS, Actions, and review rules while scaling workspaces & agents"
+  ],
+  [
+    "3. Native landing + GitHub mirror (--mode push)",
+    "Gitslice",
+    "gs create --submit → fast-forward push to GitHub within seconds",
+    "High-throughput agent swarms, stacked changesets, and GitHub backup / release Actions"
+  ],
+  [
+    "4. Multi-slice hybrid (per-slice setting)",
+    "Per slice",
+    "Mix Mode 2 and Mode 3 across slices; promote follow → push anytime",
+    "Gradual org-wide rollout with zero flag-day switch or re-import"
+  ]
+];
 
 export function MirrorsDoc() {
   return (
@@ -16,6 +44,19 @@ export function MirrorsDoc() {
         section="mirrors"
         title="Git Mirrors"
       />
+
+      <DocSectionCard id="adoption-modes" title="Four GitHub adoption modes">
+        <p>
+          Mirrors are configured per slice, so teams can adopt Gitslice alongside GitHub
+          incrementally without a flag-day migration and promote any follower slice to push mode
+          later with zero re-import:
+        </p>
+        <DocTable
+          ariaLabel="Four ways teams use Gitslice alongside GitHub"
+          head={["Mode", "Source of truth", "How changes land", "Best for"]}
+          rows={githubAdoptionModes}
+        />
+      </DocSectionCard>
 
       <DocSectionCard id="setup" title="Set up a mirror">
         <p>

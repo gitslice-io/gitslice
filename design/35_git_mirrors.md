@@ -121,10 +121,10 @@ is preserved).
 | Work repository, hydration, credentials | `internal/gitcompat/git_mirror.go` |
 | Self request `POST /git/_internal/mirror` | `internal/gitcompat/mirror_http.go` |
 | Queue, retries, RPCs | `service/git_mirror.go`; hooked into `internal/events/dispatcher.go` (`Options.Mirrors`) |
-| Storage | `storage.GitMirrorStore`; `internal/postgres/git_mirror_store.go`, migration 0051; `internal/storage/memory/git_mirrors.go` |
-| CLI | `internal/cli/slice_mirror.go` (`gs slice mirror`) |
-| Web | `web/src/components/slices/SliceGitMirrorPanel.tsx` |
-| Tests | `internal/gitmirror`, `internal/gitcompat/git_mirror_test.go`, `service/git_mirror_test.go`, `internal/postgres/git_mirror_store_test.go`, `tests/cli/slice_git_mirror_test.go` |
+| Storage | `storage.GitMirrorStore` (`internal/postgres/git_mirror_store.go`, `internal/storage/memory/git_mirrors.go`), `storage.GitHubIdentityStore` (`internal/postgres/auth_github.go`, `internal/storage/memory/auth_github.go`, migration `0080_user_github_identities.sql`) |
+| CLI | `internal/cli/slice_mirror.go` (`gs slice mirror`), `internal/cli/auth_github.go` (`gs auth github`) |
+| Web | `web/src/components/slices/SliceGitMirrorPanel.tsx`, `web/src/routes/account/GitHubIdentityPanel.tsx` |
+| Tests | `internal/gitmirror` (incl. `github_identity_test.go`), `internal/gitcompat/git_mirror_test.go`, `service/git_mirror_test.go`, `service/auth_github_test.go`, `internal/postgres/git_mirror_store_test.go`, `tests/cli/slice_git_mirror_test.go` |
 
 ## Security
 
@@ -220,6 +220,39 @@ gs slice mirror set acme/app \
 - **Zero-reimport promotion.** Switching `--mode follow` to `--mode push` keeps
   the synced commit state and `Git-Commit` trailers, so Gitslice can take over
   as source of truth without re-importing.
+
+## Per-user GitHub PR identity (`gs auth github`)
+
+When `--open-prs` is enabled, pushing all PRs under the slice's shared mirror
+token loses per-author attribution on GitHub. Migration
+`0080_user_github_identities.sql` (Postgres and MySQL/TiDB) adds:
+
+- `user_github_identities(subject_id, host, github_user_id, github_login, github_email, auth_kind, encrypted_token, updated_at)`
+  where `encrypted_token` is sealed at rest with `secretbox.Box.SealWithAAD`
+  bound to `"user_github_identity\x00" + subject_id + "\x00" + host`.
+- `slice_git_mirrors.pr_identity` (`"author"` default, `"controller"`, or
+  `"mirror"`) and `slice_git_mirrors.require_user_identity` (`boolean`).
+
+Auth RPCs (`SetGitHubIdentity`, `GetGitHubIdentity`, `DeleteGitHubIdentity` on
+`AuthService`) verify user tokens via GitHub `GET /user` and `GET /user/emails`
+(rejecting scoped API keys and never echoing the token back). Users manage
+identities with `gs auth github [--from-gh | --token-stdin | --status | --delete]`
+or in Account Settings (`GitHubIdentityPanel.tsx`).
+
+During mirrored draft PR sync (`Runner.resolveChangesetPRIdentity`), credentials
+are strictly host-bound (`normalizeGitHubHost(mirror.URL)` must match `host`):
+
+- **`author` (default):** Human authors push and open PRs using their own linked
+  GitHub token and verified email (or fail loudly with an actionable message if
+  `require_user_identity` is set and unlinked). Claimed agent changesets push
+  and open PRs using the slice mirror bot token (or the agent's own linked bot
+  identity if configured), append a `Co-authored-by:` trailer for the claiming
+  human controller, note provenance in the PR body, and auto-request the
+  controller via `POST /repos/{owner}/{repo}/pulls/{number}/requested_reviewers`
+  so the human controller can approve the agent's PR on GitHub.
+- **`controller`:** Claimed agents also push and open PRs using their claiming
+  controller's linked GitHub token (without self-requesting review).
+- **`mirror`:** Always use the shared slice mirror token.
 
 ## Not in v1
 

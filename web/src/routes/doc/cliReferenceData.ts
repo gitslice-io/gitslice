@@ -162,7 +162,7 @@ export const commandGroups: CommandGroup[] = [
     id: "changesets",
     title: "Changesets & stacks",
     commands: [
-      ["gs create -m <title>", "Create a changeset from pending edits (stacking on the active changeset unless --root or --sibling is set) and print its link."],
+      ["gs create -m <title> [--no-verify]", "Create a changeset from pending edits (stacking on the active changeset unless --root or --sibling is set) and print its link; pass --no-verify to skip local .gitslice/hooks.yaml hooks."],
       [
         "gs create --all --message <title> --submit",
         "Create and land in one step (-m shorthand supported): streams live check progress, fails fast on required check errors, and submits."
@@ -173,8 +173,8 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs cs edit --title <title> --description <text>", "Update a draft changeset's title or description (alias: -m)."],
       [
-        "gs modify [-m <title>] [--sync] [--submit]",
-        "Upload a new patchset to the active changeset and restack dependents; --sync merges the latest base first in one patchset, and --submit lands it once required checks pass."
+        "gs modify [-m <title>] [--sync] [--submit] [--no-verify]",
+        "Upload a new patchset to the active changeset and restack dependents; --sync merges the latest base first in one patchset, --no-verify skips local hooks, and --submit lands it once required checks pass."
       ],
       [
         "gs submit",

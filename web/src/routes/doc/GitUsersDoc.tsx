@@ -1,4 +1,5 @@
 import {
+  BulletPoint,
   CommandBlock,
   DocLink,
   DocSectionCard,
@@ -45,6 +46,49 @@ gs submit`}</CommandBlock>
           <DocLink section="mirrors">Git mirror</DocLink> to keep GitHub in sync after every
           landing.
         </p>
+      </DocSectionCard>
+
+      <DocSectionCard id="local-hooks" title="Local hooks (.gitslice/hooks.yaml)">
+        <p>
+          Gitslice workspaces do not carry a <InlineCode>.git/</InlineCode> directory, so local
+          pre-commit formatters, fast linters, and commit-message checks live in versioned{" "}
+          <InlineCode>.gitslice/hooks.yaml</InlineCode> files:
+        </p>
+        <CommandBlock label="example .gitslice/hooks.yaml" lang="yaml">{`version: 1
+hooks:
+  - name: format-go
+    events: [pre-create, pre-modify]
+    paths: ["**/*.go"]
+    run: "gofmt -w $GS_CHANGED_FILES"
+    timeout: 60s
+    autofix: true
+  - name: commit-msg-format
+    events: [commit-msg]
+    run: "echo \\"$GS_MESSAGE\\" | grep -qE '^(feat|fix|chore|docs):'"`}</CommandBlock>
+        <CommandBlock label="local hooks commands" lang="bash">{`gs hooks status          # inspect hooks.yaml in the workspace base and trust state
+gs hooks trust           # explicitly opt in for this workspace
+gs hooks run pre-create  # run matching trusted hooks on demand
+gs create -m "fix: typo" --no-verify   # bypass local hooks for one command`}</CommandBlock>
+        <ul className="space-y-2.5">
+          <BulletPoint label="Landed base only + explicit trust:">
+            Gitslice reads <InlineCode>.gitslice/hooks.yaml</InlineCode> strictly from the
+            workspace&apos;s landed base snapshot (never unreviewed local edits) and never executes
+            hooks until you opt in with <InlineCode>gs hooks trust</InlineCode>. If the landed file
+            changes after <InlineCode>gs sync</InlineCode>, you are prompted to re-trust it.
+          </BulletPoint>
+          <BulletPoint label="Autofix re-scanning:">
+            When a hook sets <InlineCode>autofix: true</InlineCode> and exits 0,{" "}
+            <InlineCode>gs create</InlineCode> and <InlineCode>gs modify</InlineCode> re-scan
+            modified files so formatted changes are uploaded in the same patchset.
+          </BulletPoint>
+          <BulletPoint label="Environment variables:">
+            Each hook receives <InlineCode>GS_HOOK_EVENT</InlineCode>,{" "}
+            <InlineCode>GS_HOOK_NAME</InlineCode>, <InlineCode>GS_WORKSPACE_ROOT</InlineCode>,{" "}
+            <InlineCode>GS_CHANGED_FILES</InlineCode> (newline-separated paths matching{" "}
+            <InlineCode>paths</InlineCode>), and <InlineCode>GS_MESSAGE</InlineCode>. Validate
+            syntax anytime with <InlineCode>gs validate</InlineCode>.
+          </BulletPoint>
+        </ul>
       </DocSectionCard>
 
       <section
