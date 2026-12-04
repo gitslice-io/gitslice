@@ -312,44 +312,32 @@ func mountWorkspaceFS(rec Record, layer *lazyfs.FS, fetcher *Fetcher, gsDir stri
 
 	default: // BackendAuto
 		if goos == "darwin" {
-			var nfsTried bool
-			var firstNFSErr error
-			if !macFUSEInstalledFunc() && nfsAvailableFunc() {
-				nfsTried = true
-				if logf != nil {
-					logf("macFUSE not detected for %s; using kext-less local NFSv3 backend", rec.MountPath)
-				}
+			if nfsAvailableFunc() {
 				mounted, nfsErr := mountNFSFunc(rec.MountPath, layer, fetcher, nfsOpts)
 				if nfsErr == nil {
 					return mounted, nil
 				}
-				firstNFSErr = nfsErr
-				if logf != nil {
-					logf("NFSv3 backend failed for %s (%v); retrying FUSE", rec.MountPath, nfsErr)
+				if macFUSEInstalledFunc() {
+					if logf != nil {
+						logf("NFSv3 backend failed for %s (%v); falling back to macFUSE", rec.MountPath, nfsErr)
+					}
+					fuseMounted, fuseErr := mountFUSEFunc(rec.MountPath, layer, fetcher, fuseOpts)
+					if fuseErr == nil {
+						return fuseMounted, nil
+					}
+					return nil, NewError(
+						"mount_failed",
+						"cannot mount "+rec.MountPath+" with NFS ("+nfsErr.Error()+") or FUSE ("+fuseErr.Error()+")",
+						"Check mount_nfs availability, install/approve macFUSE and pass --backend fuse, or use gs init for a full checkout.",
+					)
 				}
+				return nil, wrapNFSMountError(rec.MountPath, nfsErr)
 			}
 			mounted, fuseErr := mountFUSEFunc(rec.MountPath, layer, fetcher, fuseOpts)
-			if fuseErr == nil {
-				return mounted, nil
+			if fuseErr != nil {
+				return nil, wrapFUSEMountError(rec.MountPath, goos, fuseErr)
 			}
-			if !nfsTried && nfsAvailableFunc() {
-				if logf != nil {
-					logf("macFUSE mount failed for %s (%v); falling back to kext-less local NFSv3 backend", rec.MountPath, fuseErr)
-				}
-				nfsMounted, nfsErr := mountNFSFunc(rec.MountPath, layer, fetcher, nfsOpts)
-				if nfsErr == nil {
-					return nfsMounted, nil
-				}
-				firstNFSErr = nfsErr
-			}
-			if firstNFSErr != nil {
-				return nil, NewError(
-					"mount_failed",
-					"cannot mount "+rec.MountPath+" with FUSE ("+fuseErr.Error()+") or NFS ("+firstNFSErr.Error()+")",
-					"Install/approve macFUSE, pass --backend nfs, or use gs init for a full checkout.",
-				)
-			}
-			return nil, wrapFUSEMountError(rec.MountPath, goos, fuseErr)
+			return mounted, nil
 		}
 
 		mounted, fuseErr := mountFUSEFunc(rec.MountPath, layer, fetcher, fuseOpts)
@@ -364,7 +352,7 @@ func wrapFUSEMountError(dir, goos string, err error) error {
 	if errors.Is(err, fusefs.ErrMountTimeout) {
 		return NewError("mount_timeout", "mounting "+dir+" did not finish in "+fusefs.DefaultMountTimeout.String(), MountTimeoutHint(goos))
 	}
-	hint := "gs mount needs FUSE: on Linux /dev/fuse and fusermount3 (package fuse3), on macOS macFUSE or --backend nfs. Without it, use gs init."
+	hint := "gs mount needs FUSE: on Linux /dev/fuse and fusermount3 (package fuse3), on macOS local NFSv3 (default) or macFUSE (--backend fuse). Without it, use gs init."
 	return NewError("mount_failed", "cannot mount "+dir+": "+err.Error(), hint)
 }
 

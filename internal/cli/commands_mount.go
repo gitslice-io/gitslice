@@ -14,7 +14,7 @@ func (r Runner) mountCommands(opts *commandOptions) []*cobra.Command {
 	mountCmd := &cobra.Command{
 		Use:   "mount <dir>",
 		Short: "Mount a lazy workspace again after an unmount or reboot (gs init --lazy creates one)",
-		Long: `Mount a lazy workspace at a directory (Linux FUSE; macOS macFUSE or kext-less local NFSv3). Create one
+		Long: `Mount a lazy workspace at a directory (Linux FUSE; macOS kext-less local NFSv3 by default, or macFUSE with --backend fuse). Create one
 with gs init --lazy <slice> [dir]; gs mount <dir> brings it back, edits included,
 after gs unmount or a reboot. (gs mount <slice> <dir> still creates one, as
 gs init --lazy does.)
@@ -82,7 +82,7 @@ them all; gs mount discard deletes one.`,
 	mountCmd.Flags().StringVar(&workspaceID, "workspace", "", "re-attach the lazy workspace with this id (from gs mount list)")
 	mountCmd.Flags().BoolVar(&readOnly, "read-only", false, "refuse writes")
 	mountCmd.Flags().StringArrayVar(&prefetch, "prefetch", nil, "fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable; kept for later mounts")
-	mountCmd.Flags().StringVar(&backend, "backend", "auto", "mount backend: auto, fuse, or nfs (macOS auto falls back to local NFSv3 if macFUSE is unavailable)")
+	mountCmd.Flags().StringVar(&backend, "backend", "auto", "mount backend: auto, fuse, or nfs (macOS auto defaults to local NFSv3; Linux auto uses FUSE)")
 	mountCmd.Flags().BoolVar(&lazyTree, "lazy-tree", false, "load subdirectories on demand via ListDirectory instead of fetching the full tree listing up front")
 	mountCmd.Flags().BoolVar(&debug, "debug-fuse", false, "log every FUSE request (with --foreground)")
 	_ = mountCmd.Flags().MarkHidden("debug-fuse")

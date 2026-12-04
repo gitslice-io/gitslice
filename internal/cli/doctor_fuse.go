@@ -8,7 +8,7 @@ import "fmt"
 // system extension is waiting to be approved.
 func (d *doctor) addFUSECheck(installed bool, probe func() (timedOut bool, err error)) {
 	if !installed {
-		d.add("fuse", "skip", "macFUSE is not installed; only gs init --lazy needs it", "Install it from https://macfuse.github.io, or use gs init to check files out.")
+		d.add("fuse", "skip", "macFUSE is not installed; macOS lazy workspaces use local NFSv3 by default", "Install macFUSE from https://macfuse.github.io only if you want --backend fuse, or use gs init --lazy with the default local NFSv3 backend.")
 		return
 	}
 	timedOut, err := probe()

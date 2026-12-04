@@ -23,9 +23,8 @@ import (
 )
 
 const (
-	// BackendAuto selects FUSE on Linux, and macFUSE on macOS with automatic
-	// fallback to the kext-less local NFSv3 loopback adapter when macFUSE is
-	// unavailable.
+	// BackendAuto selects FUSE on Linux, and kext-less local NFSv3 loopback on
+	// macOS (falling back to macFUSE if local NFSv3 is unavailable).
 	BackendAuto = "auto"
 	// BackendFUSE forces the FUSE backend (go-fuse / macFUSE).
 	BackendFUSE = "fuse"

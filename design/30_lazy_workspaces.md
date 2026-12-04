@@ -572,9 +572,9 @@ workspace, then deletes it, or archives it with its state (re-attach with
      stable filehandles, `wcc_data`/monotonic verifier invalidation, and
      unprivileged macOS `mount_nfs` flags (`locallocks`, AppleDouble suppression).
    - Selectable via `--backend auto|fuse|nfs` (or `GS_MOUNT_BACKEND`): Linux
-     `auto` selects FUSE; macOS `auto` uses macFUSE if available and
-     automatically falls back to kext-less local NFSv3 when macFUSE is absent or
-     unapproved.
+     `auto` selects FUSE; macOS `auto` defaults to kext-less local NFSv3
+     loopback and falls back to macFUSE if local NFSv3 is unavailable (pass
+     `--backend fuse` to force macFUSE).
 
 7. **Lazy on-demand directory loading (`--lazy-tree` / `GS_LAZY_TREE`) & graceful `mountd` restart (`gs mount restart`)**:
    - `--lazy-tree` (or `GS_LAZY_TREE=1`) fetches only the checkout header and

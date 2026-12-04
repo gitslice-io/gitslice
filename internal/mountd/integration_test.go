@@ -83,6 +83,27 @@ func TestIntegrationBackendSelectionAndMacOSAutoFallback(t *testing.T) {
 
 	rec := Record{ID: "0123456789abcdef", Account: "acme", Slice: "app", MountPath: "/tmp/mnt"}
 
+	t.Run("DarwinAutoPrefersNFSEvenWhenMacFUSEInstalled", func(t *testing.T) {
+		mountGOOS = func() string { return "darwin" }
+		macFUSEInstalledFunc = func() bool { return true }
+		nfsAvailableFunc = func() bool { return true }
+		fuseCalled := false
+		mountFUSEFunc = func(string, *lazyfs.FS, *Fetcher, fusefs.Options) (mountedFS, error) {
+			fuseCalled = true
+			return newFakeMountedFS(BackendFUSE), nil
+		}
+		mountNFSFunc = func(string, *lazyfs.FS, *Fetcher, nfsfs.Options) (mountedFS, error) {
+			return newFakeMountedFS(BackendNFS), nil
+		}
+		m, err := mountWorkspaceFS(rec, nil, nil, "", false, nil)
+		if err != nil {
+			t.Fatalf("mountWorkspaceFS auto darwin with macFUSE installed: %v", err)
+		}
+		if m.Backend() != BackendNFS || fuseCalled {
+			t.Fatalf("backend=%q fuseCalled=%v, want nfs/false", m.Backend(), fuseCalled)
+		}
+	})
+
 	t.Run("DarwinAutoNoMacFUSEUsesNFS", func(t *testing.T) {
 		mountGOOS = func() string { return "darwin" }
 		macFUSEInstalledFunc = func() bool { return false }
@@ -104,28 +125,54 @@ func TestIntegrationBackendSelectionAndMacOSAutoFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("DarwinAutoMacFUSEFailureFallsBackToNFS", func(t *testing.T) {
+	t.Run("DarwinAutoNFSFailureFallsBackToMacFUSEWhenInstalled", func(t *testing.T) {
 		mountGOOS = func() string { return "darwin" }
 		macFUSEInstalledFunc = func() bool { return true }
 		nfsAvailableFunc = func() bool { return true }
-		mountFUSEFunc = func(string, *lazyfs.FS, *Fetcher, fusefs.Options) (mountedFS, error) {
-			return nil, fusefs.ErrMountTimeout
-		}
 		mountNFSFunc = func(string, *lazyfs.FS, *Fetcher, nfsfs.Options) (mountedFS, error) {
-			return newFakeMountedFS(BackendNFS), nil
+			return nil, nfsfs.ErrMountTimeout
+		}
+		mountFUSEFunc = func(string, *lazyfs.FS, *Fetcher, fusefs.Options) (mountedFS, error) {
+			return newFakeMountedFS(BackendFUSE), nil
 		}
 		m, err := mountWorkspaceFS(rec, nil, nil, "", false, nil)
 		if err != nil {
-			t.Fatalf("mountWorkspaceFS fallback to NFS: %v", err)
+			t.Fatalf("mountWorkspaceFS fallback to macFUSE: %v", err)
 		}
-		if m.Backend() != BackendNFS {
-			t.Fatalf("backend = %q, want nfs", m.Backend())
+		if m.Backend() != BackendFUSE {
+			t.Fatalf("backend = %q, want fuse", m.Backend())
 		}
 	})
 
-	t.Run("DarwinAutoBothBackendsFailTriesNFSOnce", func(t *testing.T) {
+	t.Run("DarwinAutoNFSFailureWithoutMacFUSESkipsFUSE", func(t *testing.T) {
 		mountGOOS = func() string { return "darwin" }
 		macFUSEInstalledFunc = func() bool { return false }
+		nfsAvailableFunc = func() bool { return true }
+		nfsCalls := 0
+		fuseCalls := 0
+		mountNFSFunc = func(string, *lazyfs.FS, *Fetcher, nfsfs.Options) (mountedFS, error) {
+			nfsCalls++
+			return nil, errors.New("mount_nfs failed")
+		}
+		mountFUSEFunc = func(string, *lazyfs.FS, *Fetcher, fusefs.Options) (mountedFS, error) {
+			fuseCalls++
+			return nil, errors.New("fuse should not be tried when macFUSE absent")
+		}
+		_, err := mountWorkspaceFS(rec, nil, nil, "", false, nil)
+		if err == nil {
+			t.Fatal("expected error when NFS fails without macFUSE")
+		}
+		if nfsCalls != 1 || fuseCalls != 0 {
+			t.Fatalf("nfsCalls=%d fuseCalls=%d, want 1/0", nfsCalls, fuseCalls)
+		}
+		if !strings.Contains(err.Error(), "mount_nfs failed") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("DarwinAutoBothBackendsFailWhenMacFUSEInstalled", func(t *testing.T) {
+		mountGOOS = func() string { return "darwin" }
+		macFUSEInstalledFunc = func() bool { return true }
 		nfsAvailableFunc = func() bool { return true }
 		nfsCalls := 0
 		fuseCalls := 0
@@ -135,7 +182,7 @@ func TestIntegrationBackendSelectionAndMacOSAutoFallback(t *testing.T) {
 		}
 		mountFUSEFunc = func(string, *lazyfs.FS, *Fetcher, fusefs.Options) (mountedFS, error) {
 			fuseCalls++
-			return nil, errors.New("macFUSE missing")
+			return nil, errors.New("macFUSE not approved")
 		}
 		_, err := mountWorkspaceFS(rec, nil, nil, "", false, nil)
 		if err == nil {
@@ -147,8 +194,27 @@ func TestIntegrationBackendSelectionAndMacOSAutoFallback(t *testing.T) {
 		if fuseCalls != 1 {
 			t.Fatalf("mountFUSEFunc called %d times, want exactly 1", fuseCalls)
 		}
-		if !strings.Contains(err.Error(), "nfs unavailable") || !strings.Contains(err.Error(), "macFUSE missing") {
+		if !strings.Contains(err.Error(), "nfs unavailable") || !strings.Contains(err.Error(), "macFUSE not approved") {
 			t.Fatalf("combined error missing backend causes: %v", err)
+		}
+	})
+
+	t.Run("DarwinAutoNFSUnavailableUsesFUSE", func(t *testing.T) {
+		mountGOOS = func() string { return "darwin" }
+		macFUSEInstalledFunc = func() bool { return true }
+		nfsAvailableFunc = func() bool { return false }
+		mountNFSFunc = func(string, *lazyfs.FS, *Fetcher, nfsfs.Options) (mountedFS, error) {
+			return nil, errors.New("nfs should not be called when unavailable")
+		}
+		mountFUSEFunc = func(string, *lazyfs.FS, *Fetcher, fusefs.Options) (mountedFS, error) {
+			return newFakeMountedFS(BackendFUSE), nil
+		}
+		m, err := mountWorkspaceFS(rec, nil, nil, "", false, nil)
+		if err != nil {
+			t.Fatalf("mountWorkspaceFS darwin nfs unavailable: %v", err)
+		}
+		if m.Backend() != BackendFUSE {
+			t.Fatalf("backend = %q, want fuse", m.Backend())
 		}
 	})
 
@@ -192,6 +258,12 @@ func TestIntegrationBackendSelectionAndMacOSAutoFallback(t *testing.T) {
 		m, err = mountWorkspaceFS(rNFS, nil, nil, "", false, nil)
 		if err != nil || m.Backend() != BackendNFS {
 			t.Fatalf("explicit nfs = %v err=%v", m, err)
+		}
+
+		t.Setenv("GS_MOUNT_BACKEND", "fuse")
+		m, err = mountWorkspaceFS(rec, nil, nil, "", false, nil)
+		if err != nil || m.Backend() != BackendFUSE {
+			t.Fatalf("env GS_MOUNT_BACKEND=fuse = %v err=%v", m, err)
 		}
 
 		t.Setenv("GS_MOUNT_BACKEND", "nfs")

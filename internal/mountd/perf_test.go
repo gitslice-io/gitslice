@@ -219,7 +219,7 @@ func TestReadAheadDeactivatesOnWarmRegion(t *testing.T) {
 	}
 	content := map[string][]byte{}
 	var entries []lazyfs.BaseEntry
-	const totalFiles = 80
+	const totalFiles = 300
 	for i := 0; i < totalFiles; i++ {
 		p := fmt.Sprintf("/src/file%03d.go", i)
 		data := []byte("package warm // " + p)
@@ -228,7 +228,8 @@ func TestReadAheadDeactivatesOnWarmRegion(t *testing.T) {
 			t.Fatal(err)
 		}
 		content[obj.ContentHash] = data
-		// Pre-populate files 10..79 in cache so the first readahead window is warm.
+		// Pre-populate files 10..299 in cache so the warm region is larger than
+		// the maximum doubled readahead window reachable during cold misses 0..9.
 		if i >= 10 {
 			if _, err := cache.PutBytes(data); err != nil {
 				t.Fatal(err)
@@ -250,16 +251,21 @@ func TestReadAheadDeactivatesOnWarmRegion(t *testing.T) {
 	})
 
 	// Walk files 0..9 (cold) -> activates readahead and fetches 0..9.
-	// Then walk 10..60 (already warm) -> window sees 0 uncached and resets active=false.
-	for _, entry := range entries[:60] {
+	for _, entry := range entries[:10] {
 		if _, _, err := f.Fetch(context.Background(), entry.Path, lazyfs.Attr{Kind: lazyfs.KindFile, Size: entry.Size, ContentHash: entry.ContentHash}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for f.ahead.active.Load() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	// Let workers spawned during the cold misses drain so warm-region reads below
+	// are not throttled by readAheadMaxWorkersPerPID on 1-2 CPU runners.
+	f.WaitReadAhead()
+	// Then walk 10..200 (already warm) -> window sees 0 uncached and resets active=false.
+	for _, entry := range entries[10:200] {
+		if _, _, err := f.Fetch(context.Background(), entry.Path, lazyfs.Attr{Kind: lazyfs.KindFile, Size: entry.Size, ContentHash: entry.ContentHash}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	f.WaitReadAhead()
 	if f.ahead.active.Load() {
 		t.Fatal("expected readAhead.active to reset to false after encountering a warm region")
 	}

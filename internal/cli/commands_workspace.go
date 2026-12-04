@@ -19,7 +19,8 @@ the current directory, which must be empty: every file is downloaded, which
 grows with the slice.
 
 With --lazy, gs init mounts the slice at dir (default: the current, empty
-directory) as a lazy workspace, on Linux and macOS with FUSE. Only the listing
+directory) as a lazy workspace (Linux FUSE; macOS kext-less local NFSv3 by
+default, or macFUSE with --backend fuse). Only the listing
 is fetched, which takes seconds and grows with the number of files, not their
 size (2.6 s for 4,500 files, cold); a file's content is fetched the first time
 something reads it, and kept in the local cache shared by every workspace on
@@ -70,7 +71,7 @@ matching files in the background; --read-only refuses writes.`,
 	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a lazy workspace (FUSE or local NFSv3) instead of checking it out")
 	initCmd.Flags().BoolVar(&initReadOnly, "read-only", false, "with --lazy, refuse writes")
 	initCmd.Flags().StringArrayVar(&initPrefetch, "prefetch", nil, "with --lazy, fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable")
-	initCmd.Flags().StringVar(&initBackend, "backend", "auto", "with --lazy, mount backend: auto, fuse, or nfs")
+	initCmd.Flags().StringVar(&initBackend, "backend", "auto", "with --lazy, mount backend: auto, fuse, or nfs (macOS auto defaults to local NFSv3; Linux auto uses FUSE)")
 	initCmd.Flags().BoolVar(&initLazyTree, "lazy-tree", false, "with --lazy, load subdirectories on demand via ListDirectory")
 
 	workspaceCmd := &cobra.Command{
