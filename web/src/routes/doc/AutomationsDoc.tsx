@@ -381,10 +381,6 @@ automations:
             [
               "/gitslice/automations/cloudflare-deploy@v2.0.0",
               "Secret: CLOUDFLARE_API_TOKEN · Hosts: api.cloudflare.com, registry.npmjs.org · Outputs: version_id, deployment_url"
-            ],
-            [
-              "/gitslice/automations/context-reflect@v2.0.0",
-              "Secret: none · Hosts: gitslice.io, api.gitslice.io · Outputs: target_file, skipped, draft_created (draft changeset only)"
             ]
           ]}
         />
@@ -451,17 +447,7 @@ automations:
         account_id: "0123456789abcdef0123456789abcdef"
         directory: worker
         build_command: npm run build
-        environment: production
-
-  # 6. Propose AGENTS.md guardrail updates on failed CI checks as a draft changeset (never auto-submitted)
-  reflect-context:
-    on: [check_run.completed, manual]
-    network: [gitslice.io, api.gitslice.io]
-    action:
-      uses: /gitslice/automations/context-reflect@v2.0.0
-      with:
-        target_file: AGENTS.md
-        only_on_failure: true`}</CommandBlock>
+        environment: production`}</CommandBlock>
       </DocSectionCard>
 
       <DocSectionCard id="pipelines" title="Multi-step pipelines">

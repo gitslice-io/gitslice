@@ -1,8 +1,6 @@
 package configvalidate
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	configv1 "gitslice.io/gitslice/proto/config/v1"
@@ -83,23 +81,5 @@ owners:
 				t.Fatalf("issue code = %q, want %q (msg: %s)", got, tc.wantCode, r.GetIssues()[0].GetMessage())
 			}
 		})
-	}
-}
-
-func TestValidateContextReflectStandaloneTemplate(t *testing.T) {
-	p := filepath.Join("..", "..", "automations", "context-reflect.yaml")
-	data, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatalf("read %s: %v", p, err)
-	}
-	if !DetectStandaloneTemplate("automations/context-reflect.yaml", data) {
-		t.Fatal("expected DetectStandaloneTemplate to recognize automations/context-reflect.yaml")
-	}
-	res := ValidateFile("automations/context-reflect.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, data, Options{IncludeParsed: true})
-	if !res.GetValid() {
-		t.Fatalf("expected valid context-reflect.yaml template, issues: %+v", res.GetIssues())
-	}
-	if res.GetEntryCount() != 1 || len(res.GetEntries()) != 1 || res.GetEntries()[0] != "context-reflect" {
-		t.Fatalf("unexpected template entries: %+v", res.GetEntries())
 	}
 }

@@ -16,7 +16,7 @@ keywords:
   - MCP code search
   - commit-exact symbol search
   - AI code review governance
-  - context-reflect automation
+  - agent session reflection
 imageAlt: "Coding Agents in Large Codebases: Building the Harness Into Source Control — ancestor guides, agent.yaml, commit-exact MCP search, and harness governance in Gitslice"
 highlights:
   - Ancestor Guides + agent.yaml
@@ -41,7 +41,7 @@ rows:
   - [Distributing skills, hooks & MCP, "Tribal dotfiles or custom internal scripts per team", "Official `plugins/gitslice/` bundle, `gs skill install`, and `.gitslice/hooks.yaml`"]
   - [Codebase maps & symbol search, "Brute-force `grep` or per-language local LSP setup", "Commit-exact MCP tools (`codebase_map`, `search_code`, `find_symbols`) with **zero** stale index"]
   - [Human review & harness protection, "Manual branch protection rules and reviewer checklists", "`.gitslice/owners.yaml` with `require_human_review_for_agents` and `protect_agent_harness`"]
-  - [Self-improving guides, "Local stop hooks that edit files ad hoc", "Official `/gitslice/automations/context-reflect@v2.0.0` opening draft changesets for human review"]
+  - [Self-improving guides, "Local stop hooks that edit files ad hoc", "Native reflection hints on `gs submit` / MCP + `SKILL.md` / `Stop` hook opening draft changesets for human review"]
 ```
 
 ## 1. Slice isolation without losing parent context
@@ -191,7 +191,7 @@ Once teams roll coding agents out beyond a small pilot, two governance questions
 1. **How do you ensure agent-authored changes get human review without slowing down human-to-human workflows?**
 2. **How do you keep `AGENTS.md` and `CLAUDE.md` evolving from real failures without letting an agent silently weaken its own rules?**
 
-Gitslice now answers both directly in `.gitslice/owners.yaml` and our official automation catalog.
+Gitslice now answers both directly in `.gitslice/owners.yaml` and our native CLI/MCP/plugin reflection loop.
 
 ### Agent review gates & harness protection in `.gitslice/owners.yaml`
 
@@ -211,39 +211,36 @@ owners:
 - **`require_human_review_for_agents: true`** (at the file level or per path rule) requires at least one human approval whenever a changeset is authored or co-authored by an agent identity, while leaving human-authored changesets governed by your normal rules.
 - **`protect_agent_harness: true`** automatically protects your agent guides (`AGENTS.md`, `CLAUDE.md`), skill directories (`.claude/**`, `.agents/**`, `.codex/**`, `.agent/**`, `.gemini/**`, `.opencode/**`, `.pi/**`), and harness configs (`.gitslice/hooks.yaml`, `checks.yaml`, `owners.yaml`, `agent.yaml`). Any changeset touching those paths requires human owner approval — agents can propose harness improvements, never self-approve them.
 
-### Closing the loop with `/gitslice/automations/context-reflect@v2.0.0`
+### Closing the loop with active-agent reflection nudges
 
-Anthropic emphasizes two habits for long-lived harnesses: capturing session learnings while context is fresh, and actively reviewing guides so stale rules do not accumulate. Our new first-party automation template, **`/gitslice/automations/context-reflect@v2.0.0`** (in the [official automations catalog](/doc/automations#official-templates)), turns failed CI checks or review notes into proposed guide updates automatically:
+Anthropic emphasizes two habits for long-lived harnesses: capturing session learnings while context is fresh, and actively reviewing guides so stale rules do not accumulate. Rather than running a separate server-side bot that only sees a truncated CI log and needs its own model API key, Gitslice nudges **the active coding agent** — which already holds the full conversation, human review corrections, and CI fix history — right when a lesson happened:
 
-```yaml title=.gitslice/automations.yaml
-version: 1
-automations:
-  reflect-ci-failures:
-    on: [check_run.completed]
-    network: [gitslice.io, api.gitslice.io]
-    action:
-      uses: /gitslice/automations/context-reflect@v2.0.0
-      with:
-        target_file: AGENTS.md
-        only_on_failure: true
-        section_heading: "## Learned Guardrails"
+- **`gs submit` & MCP `submit_changeset` reflection hints:** Whenever a changeset lands after multiple patchsets (`patchset >= 2`), `gs submit` prints a concise `hint:` (and sets `reflection_suggested: true` / `reflection_hint` in `--json` and MCP responses) prompting the agent to reflect on what changed during review or CI and offer a draft `AGENTS.md` or `.gitslice/hooks.yaml` guardrail.
+- **`SKILL.md` & plugin `Stop` hook:** Both the canonical Gitslice Agent Skill (`SKILL.md`) and the `plugins/gitslice/` `Stop` hook remind agents inside Gitslice workspaces to turn generalizable human corrections into a **separate draft changeset** (`gs create --all`, never auto-submitted).
+
+```text
+submitted changeset b8f0afe938 to refs/global/main
+view: https://gitslice.io/cs/b8f0afe938
+hint: changeset landed after 2 patchsets; reflect on what changed during review/CI
+      and offer to propose any reusable guardrail in AGENTS.md or .gitslice/hooks.yaml
+      as a separate draft changeset.
 ```
 
-When a check fails (or when an engineer runs the automation manually with `review_notes`), `context-reflect` distills the failure diagnostics into a concise Markdown guardrail and opens a **draft changeset** — never auto-submitted. Paired with `protect_agent_harness: true`, a human owner inspects the diff, trims or merges the rule if it is worth keeping, or closes the draft if it is noise.
+Paired with `protect_agent_harness: true`, the agent distills the actual engineering rule from the conversation (not a blind log snippet) into a **draft changeset**, and a human owner inspects the diff, trims or approves the rule if it is worth keeping, or abandons the draft if it is noise.
 
 ```mermaid
 flowchart LR
   S["Focused Slice\n+ .gs/ancestor-guides/\n+ .gitslice/agent.yaml"] --> M["Commit-Exact MCP\ncodebase_map · find_symbols\nsearch_code"]
   M --> E["Edit + Local Hooks\n.gitslice/hooks.yaml\ngs create"]
   E --> G["Submit Gates\nCI checks + owners.yaml\n(human & harness gates)"]
-  G -- "Check fails or review notes" --> R["context-reflect@v2.0.0\nOpens DRAFT changeset\nfor AGENTS.md / CLAUDE.md"]
+  G -- "2+ patchsets or review correction" --> R["Active Agent Reflection\ngs submit / MCP hint + Stop hook\nOpens DRAFT changeset for AGENTS.md"]
   R -- "Human owner approves" --> S
 ```
 
 ```callout
 type: tip
 title: Continuous learning without guardrail drift
-body: "Pairing `context-reflect@v2.0.0` (draft changesets only) with `protect_agent_harness: true` in `.gitslice/owners.yaml` gives you a self-improving harness where **every** new agent instruction passes through human owner review before landing."
+body: "Pairing active-agent reflection nudges (`gs submit` / MCP `reflection_suggested` + `SKILL.md` / `Stop` hook, draft changesets only) with `protect_agent_harness: true` in `.gitslice/owners.yaml` gives you a self-improving harness with zero extra API keys — where **every** new agent instruction still passes through human owner review before landing."
 ```
 
 ## 6. Where to start in your codebase today
@@ -268,6 +265,6 @@ gs workspace agent-setup --harness all
 gs hooks trust
 ```
 
-4. **Connect commit-exact MCP** via `https://gitslice.io/mcp?slice=acme/payments-checkout` or `claude --plugin-dir ./plugins/gitslice`, and wire up `/gitslice/automations/context-reflect@v2.0.0` when you are ready to turn CI failures into reviewed guide updates.
+4. **Connect commit-exact MCP** via `https://gitslice.io/mcp?slice=acme/payments-checkout` or `claude --plugin-dir ./plugins/gitslice` — and let `gs submit` / MCP reflection nudges plus `protect_agent_harness: true` turn real review corrections into human-reviewed `AGENTS.md` draft changesets.
 
-Read the [Agents guide](/doc/agents), [Concepts: Slice roles & owners.yaml](/doc/concepts#slice-roles), [Local hooks docs](/doc/git-users#local-hooks), and [Official Automations catalog](/doc/automations#official-templates) for full configuration references — and if anything feels rough in your monorepo, tell us directly with `gs feedback`.
+Read the [Agents guide](/doc/agents), [Concepts: Slice roles & owners.yaml](/doc/concepts#slice-roles), [Local hooks docs](/doc/git-users#local-hooks), and [Config Reference](/doc/config) for full configuration references — and if anything feels rough in your monorepo, tell us directly with `gs feedback`.
