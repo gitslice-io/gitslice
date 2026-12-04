@@ -8,12 +8,16 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 
 	"gitslice.io/gitslice/internal/rpclimits"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
+
+const hostedMCPReadConcurrency = 8
 
 // FileReader is the unary file-read interface used by the hosted MCP handler.
 type FileReader interface {
@@ -123,19 +127,34 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 			},
 			PrefetchToCache: func(ctx context.Context, slice *corev1.SliceRef, commitID string, targets []ReadTarget) (map[string][]byte, error) {
 				out := make(map[string][]byte, len(targets))
-				for _, t := range targets {
-					resp, err := files.ReadFile(ctx, &corev1.ReadFileRequest{
-						CommitId: commitID,
-						Path:     t.Path,
-						Slice:    slice,
+				if len(targets) == 0 {
+					return out, nil
+				}
+				var mu sync.Mutex
+				g, gctx := errgroup.WithContext(ctx)
+				g.SetLimit(hostedMCPReadConcurrency)
+				for _, target := range targets {
+					t := target
+					g.Go(func() error {
+						resp, err := files.ReadFile(gctx, &corev1.ReadFileRequest{
+							CommitId: commitID,
+							Path:     t.Path,
+							Slice:    slice,
+						})
+						if grpcstatus.Code(err) == codes.NotFound {
+							return nil
+						}
+						if err != nil {
+							return err
+						}
+						mu.Lock()
+						out[t.Path] = resp.GetData()
+						mu.Unlock()
+						return nil
 					})
-					if grpcstatus.Code(err) == codes.NotFound {
-						continue
-					}
-					if err != nil {
-						return nil, err
-					}
-					out[t.Path] = resp.GetData()
+				}
+				if err := g.Wait(); err != nil {
+					return nil, err
 				}
 				return out, nil
 			},

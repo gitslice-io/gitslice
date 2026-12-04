@@ -267,8 +267,14 @@ gs mcp --slice acme/payments
 # Optional: log every server and tool call as JSON lines
 GS_TRACE=/tmp/gs-mcp-trace.jsonl gs mcp --slice acme/payments`}</CommandBlock>
         <p>
-          Exposed tools (11 total): <InlineCode>read_file</InlineCode>,{" "}
-          <InlineCode>list_directory</InlineCode>, <InlineCode>search</InlineCode> (line regex,
+          Exposed tools (14 total): <InlineCode>read_file</InlineCode>,{" "}
+          <InlineCode>list_directory</InlineCode>, <InlineCode>codebase_map</InlineCode>{" "}
+          (commit-exact directory map with language counts and spotted{" "}
+          <InlineCode>AGENTS.md</InlineCode>/<InlineCode>CLAUDE.md</InlineCode>/
+          <InlineCode>README.md</InlineCode>/<InlineCode>.gitslice/</InlineCode> guides),{" "}
+          <InlineCode>search_code</InlineCode> (commit-exact bounded literal/regex search with line,
+          column, and scan stats), <InlineCode>find_symbols</InlineCode> (commit-exact symbol
+          lookup via Go AST + multi-language matchers), <InlineCode>search</InlineCode> (line regex,
           like <InlineCode>grep -n</InlineCode>), <InlineCode>history</InlineCode>,{" "}
           <InlineCode>blame</InlineCode>, <InlineCode>create_changeset</InlineCode> (write, delete,
           move, copy, mkdir, with optional <InlineCode>parent_changeset</InlineCode> and{" "}

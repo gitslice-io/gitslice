@@ -169,8 +169,9 @@ checking out a workspace:
   `?slice=<account>/<slice>`) with header `Authorization: Bearer <gsk_...>`.
 - **Local stdio MCP:** `gs mcp --slice <account>/<slice>`.
 
-Available MCP tools: `read_file`, `list_directory`, `search`, `history`, `blame`,
-`create_changeset`, `get_changeset`, `submit_changeset`.
+Available MCP tools: `read_file`, `list_directory`, `codebase_map`, `search_code`,
+`find_symbols`, `search`, `history`, `blame`, `create_changeset`, `get_changeset`,
+`submit_changeset`, `get_stack`, `restack`, `submit_stack`.
 
 ## 5. Collaboration & Feedback
 

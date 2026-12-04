@@ -242,9 +242,12 @@ Zero-install hosted Streamable HTTP MCP endpoint:
              X-Gitslice-Slice: <account>/<slice>   (optional if ?slice= is set)
 
 Or run locally over stdio with the CLI: `gs mcp --slice <account>/<slice>`.
-Tools: read_file, list_directory, search (regex per line, like grep -n),
-history, blame, create_changeset (edits: write, delete, move, copy, mkdir;
-submit: true submits it), get_changeset and submit_changeset. A submit that
+Tools: read_file, list_directory, codebase_map (commit-exact directory/language/guide map),
+search_code (commit-exact bounded literal/regex search with line/column/stats),
+find_symbols (commit-exact Go AST + multi-language symbol lookup),
+search (regex per line, like grep -n), history, blame,
+create_changeset (edits: write, delete, move, copy, mkdir; submit: true submits it),
+get_changeset, submit_changeset, get_stack, restack, and submit_stack. A submit that
 cannot land yet answers status "blocked" with the reason (for example a
 required check without a result); call submit_changeset again later. Set
 GS_TRACE=/path/trace.jsonl to log every server and tool call as JSON lines.

@@ -17,6 +17,7 @@ type SliceClient interface {
 type RepositoryClient interface {
 	GetRef(ctx context.Context, req *corev1.GetRefRequest) (*corev1.Ref, error)
 	ListDirectory(ctx context.Context, req *corev1.ListDirectoryRequest) (*corev1.ListDirectoryResponse, error)
+	ReadTrees(ctx context.Context, req *corev1.ReadTreesRequest) (*corev1.ReadTreesResponse, error)
 	ListCommits(ctx context.Context, req *corev1.ListCommitsRequest) (*corev1.ListCommitsResponse, error)
 	BlameFile(ctx context.Context, req *corev1.BlameFileRequest) (*corev1.BlameFileResponse, error)
 }
@@ -55,6 +56,9 @@ func (g grpcRepoClient) GetRef(ctx context.Context, req *corev1.GetRefRequest) (
 }
 func (g grpcRepoClient) ListDirectory(ctx context.Context, req *corev1.ListDirectoryRequest) (*corev1.ListDirectoryResponse, error) {
 	return g.c.ListDirectory(ctx, req)
+}
+func (g grpcRepoClient) ReadTrees(ctx context.Context, req *corev1.ReadTreesRequest) (*corev1.ReadTreesResponse, error) {
+	return g.c.ReadTrees(ctx, req)
 }
 func (g grpcRepoClient) ListCommits(ctx context.Context, req *corev1.ListCommitsRequest) (*corev1.ListCommitsResponse, error) {
 	return g.c.ListCommits(ctx, req)

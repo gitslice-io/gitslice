@@ -30,6 +30,9 @@ func (f *fakeStackMCPClients) GetRef(_ context.Context, _ *corev1.GetRefRequest)
 func (f *fakeStackMCPClients) ListDirectory(_ context.Context, _ *corev1.ListDirectoryRequest) (*corev1.ListDirectoryResponse, error) {
 	return &corev1.ListDirectoryResponse{}, nil
 }
+func (f *fakeStackMCPClients) ReadTrees(_ context.Context, _ *corev1.ReadTreesRequest) (*corev1.ReadTreesResponse, error) {
+	return &corev1.ReadTreesResponse{}, nil
+}
 func (f *fakeStackMCPClients) ListCommits(_ context.Context, _ *corev1.ListCommitsRequest) (*corev1.ListCommitsResponse, error) {
 	return &corev1.ListCommitsResponse{}, nil
 }

@@ -439,7 +439,7 @@ When signed in, `gs browse` validates targets against the server before opening 
 gs mcp [--slice account:slice]
 ```
 
-Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`) exposing `read_file`, `list_directory`, `search`, `history`, `blame`, `create_changeset`, `get_changeset`, and `submit_changeset` so MCP-capable agents can read, search, and edit slices without a local workspace. `search` uses batched `ReadFiles` through the local object cache.
+Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`) exposing `read_file`, `list_directory`, `codebase_map`, `search_code`, `find_symbols`, `search`, `history`, `blame`, `create_changeset`, `get_changeset`, `submit_changeset`, `get_stack`, `restack`, and `submit_stack` so MCP-capable agents can map, search, inspect symbols, and edit slices at exact commits without a local workspace or stale RAG index. `codebase_map`, `search_code`, and `find_symbols` walk the exact commit tree via `ReadTrees` with bounded scans and bounded-concurrency `ReadFile`/object-cache reads; `search` uses batched `ReadFiles` through the local object cache.
 
 ### 10.4 Doctor (`gs doctor`), Upgrade (`gs upgrade`), Version, Feedback, Completion
 

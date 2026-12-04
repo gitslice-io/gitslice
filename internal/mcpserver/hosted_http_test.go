@@ -59,6 +59,31 @@ func (f *fakeHostedRepo) ListDirectory(_ context.Context, _ *corev1.ListDirector
 	return &corev1.ListDirectoryResponse{Entries: entries}, nil
 }
 
+func (f *fakeHostedRepo) ReadTrees(_ context.Context, req *corev1.ReadTreesRequest) (*corev1.ReadTreesResponse, error) {
+	commitID := req.GetCommitId()
+	if commitID == "" {
+		commitID = f.headID
+		if commitID == "" {
+			commitID = "commit-1"
+		}
+	}
+	entries := make([]*corev1.TreeEntry, 0, len(f.files))
+	for p, data := range f.files {
+		entries = append(entries, &corev1.TreeEntry{
+			Path: p,
+			Kind: corev1.EntryKind_ENTRY_KIND_FILE,
+			Size: int64(len(data)),
+		})
+	}
+	return &corev1.ReadTreesResponse{
+		CommitId: commitID,
+		Trees: []*corev1.TreeSnapshot{{
+			Path:    req.GetPath(),
+			Entries: entries,
+		}},
+	}, nil
+}
+
 func (f *fakeHostedRepo) ListCommits(_ context.Context, _ *corev1.ListCommitsRequest) (*corev1.ListCommitsResponse, error) {
 	return &corev1.ListCommitsResponse{}, nil
 }
