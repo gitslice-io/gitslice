@@ -69,11 +69,12 @@ cd ./work-<task>
 > workspace with `gs workspace delete <dir>` (it safely refuses if uncommitted
 > edits remain).
 
-> **Path layout:** Files live under their projected repository path (for example,
+> **Path layout & agent guides:** Files live under their projected repository path (for example,
 > `gs init gitslice/gitslice` puts files under `./gitslice/`, and `gs init acme/app`
-> puts files under `./acme/app/`). Check
-> the `files are under ...` and `found agent guide: ...` lines printed by `gs init`
-> and always read any `AGENTS.md` inside the slice before making edits.
+> puts files under `./acme/app/`). Check the `files are under ...`,
+> `found agent guide: ...`, and `inherited ancestor agent guide: ...` lines printed
+> by `gs init`, and always read both in-slice `AGENTS.md`/`CLAUDE.md` files and any
+> read-only ancestor guides materialized under `.gs/ancestor-guides/` before editing.
 
 Single-changeset loop:
 
@@ -91,6 +92,7 @@ Useful flags & commands:
 - `gs create --all -m "..." --submit` creates and submits a single standalone changeset in one step (streaming live check progress and failing fast with log tails if a required check fails). For multi-part work, omit `--submit` and **stack** the next changeset instead of waiting serially on CI (see below).
 - `gs create --if-changed ...` exits 0 as a no-op when nothing changed (for cron/CI).
 - **Local workspace hooks (`.gitslice/hooks.yaml`):** Workspaces may define local `pre-create`, `pre-modify`, and `commit-msg` hooks (including `autofix: true` formatters). Hooks are read strictly from the **landed base snapshot** (never unreviewed local edits) and never run until explicitly opted in via `gs hooks trust` (inspect with `gs hooks status`, run on demand with `gs hooks run`, or bypass for one command with `--no-verify` on `gs create` / `gs modify`).
+- **Slice agent harness config (`.gitslice/agent.yaml`):** Slices can declare extra `guides`, `ignore` globs, fast `verify` commands, `skills`, `mcp` hints, and target `harnesses` (`claude`, `codex`, `agy`, `opencode`, `pi`). Validate with `gs validate --kind agent` and project local harness settings and skill symlinks with `gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--dry-run]`.
 - **Follower slices / Land through GitHub (`--mode follow --open-prs`):** On a slice following GitHub `main`, direct `gs submit` is blocked and returns the linked GitHub PR URL. Keep creating and updating patchsets with `gs create` / `gs modify` — Gitslice updates the GitHub PR automatically and marks the changeset `submitted` once GitHub merges it. Claimed agent PRs open via the slice mirror bot and automatically request your human controller as a GitHub reviewer (humans link their own GitHub identity once with `gs auth github --from-gh`).
 - `gs sync` updates your workspace to the latest commit before submitting or
   after a landing, automatically advancing open children in a stack when bottom layers land.

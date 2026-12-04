@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// AgentFile is the canonical schema for .gitslice/agent.yaml.
+message AgentFile {
+  int32 version = 1;
+  string dir = 2;
+  repeated string guides = 3;
+  repeated string ignore = 4;
+  repeated AgentVerifyCommand verify = 5;
+  repeated string skills = 6;
+  AgentMcpConfig mcp = 7;
+  repeated string harnesses = 8;
+}
+
+// AgentVerifyCommand describes one scoped local verification command for agents.
+message AgentVerifyCommand {
+  string name = 1;
+  string run = 2;
+  string working_dir = 3;
+}
+
+// AgentMcpConfig describes MCP server configuration hints for agents.
+message AgentMcpConfig {
+  bool enabled = 1;
+  string endpoint = 2;
+  string slice = 3;
+}

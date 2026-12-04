@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gitslice": {
+      "command": "gs",
+      "args": ["mcp"]
+    }
+  }
+}

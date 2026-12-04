@@ -81,7 +81,7 @@ export const commandGroups: CommandGroup[] = [
       ],
       [
         "gs validate [path...]",
-        "Validate .gitslice/{automations,checks,hooks,owners,merge}.yaml and standalone templates locally and against the server (alias: gs lint)."
+        "Validate .gitslice/{agent,automations,checks,hooks,owners,merge}.yaml and standalone templates locally and against the server (alias: gs lint)."
       ],
       [
         "gs schema [command...]",
@@ -139,6 +139,10 @@ export const commandGroups: CommandGroup[] = [
       [
         "gs workspace delete [dir]",
         "Remove a workspace from this machine (unmounting a lazy one). Refuses if uncaptured edits exist unless --force is passed."
+      ],
+      [
+        "gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--dry-run]",
+        "Project .gitslice/agent.yaml ignore rules into .claude/settings.json (preserving existing user settings) and symlink configured skills into selected coding agent harness directories."
       ],
       ["gs mount <dir>", "Re-mount a lazy workspace after gs unmount or a reboot, preserving local edits."],
       ["gs unmount <dir>", "Unmount a lazy workspace while keeping its edits."],

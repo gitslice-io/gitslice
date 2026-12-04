@@ -86,6 +86,8 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 	}
 	initCommitted = true
 	guides := r.discoverWorkspaceAgentGuides(slice.Definition.IncludedPaths)
+	ancestorGuides := r.hydrateAncestorAgentGuides(callCtx, corev1.NewRepositoryServiceClient(conn), root, commitID, slice.Definition.IncludedPaths)
+	agentConfigs := r.discoverWorkspaceAgentConfigs(slice.Definition.IncludedPaths)
 	var caseCollisions [][]string
 	if len(checkout.entries) > 1 && wsmeta.IsCaseInsensitiveDir(gsDir) {
 		filePaths := make([]string, 0, len(checkout.entries))
@@ -110,6 +112,12 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 		if len(guides) > 0 {
 			payload["agent_guides"] = guides
 		}
+		if len(ancestorGuides) > 0 {
+			payload["ancestor_agent_guides"] = ancestorGuides
+		}
+		if len(agentConfigs) > 0 {
+			payload["agent_configs"] = agentConfigs
+		}
 		if len(caseCollisions) > 0 {
 			payload["case_collisions"] = caseCollisions
 		}
@@ -124,6 +132,12 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 	}
 	for _, guide := range guides {
 		fmt.Fprintf(r.Stdout, "found agent guide: %s\n", guide)
+	}
+	for _, guide := range ancestorGuides {
+		fmt.Fprintf(r.Stdout, "inherited ancestor agent guide: %s (from %s)\n", guide.LocalPath, guide.SourcePath)
+	}
+	for _, cfgPath := range agentConfigs {
+		fmt.Fprintf(r.Stdout, "found agent harness config: %s (run 'gs workspace agent-setup' to configure .claude/settings.json)\n", cfgPath)
 	}
 	if hydrated.CowClones > 0 {
 		fmt.Fprintf(r.Stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es)) [%d copy-on-write]\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses, hydrated.CowClones)
@@ -166,6 +180,34 @@ func (r Runner) discoverWorkspaceAgentGuides(includedPaths []string) []string {
 				seen[relPath] = true
 				found = append(found, relPath)
 			}
+		}
+	}
+	return found
+}
+
+func (r Runner) discoverWorkspaceAgentConfigs(includedPaths []string) []string {
+	var found []string
+	seen := map[string]bool{}
+	roots := make([]string, 0, len(includedPaths)+1)
+	for _, p := range includedPaths {
+		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
+		if rel != "" {
+			roots = append(roots, rel)
+		}
+	}
+	roots = append(roots, "")
+	for _, relRoot := range roots {
+		relPath := ".gitslice/agent.yaml"
+		if relRoot != "" {
+			relPath = relRoot + "/" + relPath
+		}
+		if seen[relPath] {
+			continue
+		}
+		full := filepath.Join(r.cwd(), filepath.FromSlash(relPath))
+		if info, err := os.Stat(full); err == nil && !info.IsDir() {
+			seen[relPath] = true
+			found = append(found, relPath)
 		}
 	}
 	return found

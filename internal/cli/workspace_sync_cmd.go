@@ -39,11 +39,12 @@ type workspaceSyncOutput struct {
 	LandedStackID        string   `json:"landed_stack_id,omitempty"`
 	// BackupDir holds copies of the uncommitted edits a sync merged into,
 	// taken before it changed them (a checkout with no changeset).
-	BackupDir        string                 `json:"backup_dir,omitempty"`
-	RegeneratedPaths []string               `json:"regenerated_paths,omitempty"`
-	RecheckPaths     []string               `json:"recheck_paths,omitempty"`
-	RecheckChecks    []string               `json:"recheck_checks,omitempty"`
-	OverlapWarnings  []overlapWarningOutput `json:"overlap_warnings,omitempty"`
+	BackupDir           string                 `json:"backup_dir,omitempty"`
+	RegeneratedPaths    []string               `json:"regenerated_paths,omitempty"`
+	RecheckPaths        []string               `json:"recheck_paths,omitempty"`
+	RecheckChecks       []string               `json:"recheck_checks,omitempty"`
+	OverlapWarnings     []overlapWarningOutput `json:"overlap_warnings,omitempty"`
+	AncestorAgentGuides []AncestorAgentGuide   `json:"ancestor_agent_guides,omitempty"`
 }
 
 type workspaceSyncOptions struct {
@@ -397,6 +398,7 @@ func (r Runner) runLazyMovingSync(
 	if err := metaStore.CommitBase(ws, state, remoteSnapshot, conflictUpdate); err != nil {
 		return err
 	}
+	output.AncestorAgentGuides = r.hydrateAncestorAgentGuides(callCtx, repo, lazy.root, newBaseCommitID, ws.IncludedPaths)
 	if len(advisoryDirtyPaths) > 0 {
 		output.OverlapWarnings = r.collectPathOverlapWarnings(
 			ctx,
@@ -851,6 +853,7 @@ func (r Runner) runWorkspaceSyncWithDriver(
 	if err := metaStore.CommitBase(ws, state, remoteSnapshot, conflictUpdate); err != nil {
 		return err
 	}
+	output.AncestorAgentGuides = r.hydrateAncestorAgentGuides(callCtx, repo, root, newBaseCommitID, ws.IncludedPaths)
 
 	if len(advisoryDirtyPaths) > 0 {
 		output.OverlapWarnings = r.collectPathOverlapWarnings(
@@ -1052,6 +1055,9 @@ func (r Runner) writeWorkspaceSyncOutput(opts commandOptions, oldBaseCommitID, n
 		for _, p := range output.ConflictPaths {
 			fmt.Fprintf(r.Stdout, "  %s\n", p)
 		}
+	}
+	for _, guide := range output.AncestorAgentGuides {
+		fmt.Fprintf(r.Stdout, "inherited ancestor agent guide: %s (from %s)\n", guide.LocalPath, guide.SourcePath)
 	}
 	printOverlapWarnings(r.Stdout, output.OverlapWarnings)
 	return syncConflictsError(output.ConflictCount)

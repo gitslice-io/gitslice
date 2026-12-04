@@ -10830,3 +10830,24 @@ go test -count=1 ./tests/selfhost ./server -run "TestSelfHost"
 (cd web && REQUIRE_BROWSER_SMOKE=1 node scripts/post-deploy-smoke.mjs https://gitslice.io)
 (cd deploy/docker-compose && ./smoke-test.sh http://localhost:8080 --web)
 ```
+
+
+## 2026-12-04 — Ancestor agent guide inheritance, `.gitslice/agent.yaml`, `gs workspace agent-setup`, and distributable Gitslice plugin
+
+Goal: Enable nested slices to inherit parent `AGENTS.md`/`CLAUDE.md` guides safely, add a declarative `.gitslice/agent.yaml` slice harness config with `gs validate` and `gs workspace agent-setup` multi-harness projection, and ship a ready-to-install `plugins/gitslice/` plugin bundle.
+
+Decisions:
+
+- **Ancestor agent guides (`internal/cli/ancestor_guides.go`, `workspace_init.go`, `workspace_sync_cmd.go`)**: For slices whose `included_paths` are nested under parent directories (2+ path segments, excluding any directory already covered by another included path), `gs init` and `gs sync` probe strict ancestor directories top-down for `AGENTS.md` and `CLAUDE.md` using `RepositoryService.ReadFile` at the workspace base commit. Lookups are strictly best-effort (`NotFound`/`PermissionDenied` and transport errors are skipped), incur zero extra RPCs for root-level slices (`/` or single-segment `/<account>`), and materialize discovered guides atomically with mode `0444` under `.gs/ancestor-guides/<relpath>` (pruning stale files on `gs sync`).
+- **Slice agent harness schema (`proto/config/v1/agent.proto`, `internal/agentconfig/`, `internal/configvalidate/`)**: Added `CONFIG_KIND_AGENT` (`agent.yaml`) with strict `KnownFields(true)` parsing for `version: 1`, `guides`, `ignore` (doublestar globs), `verify` (command string or `{name, run, working_dir}`), `skills`, `mcp` (boolean, endpoint string, or `{enabled, endpoint, slice}`), and `harnesses` (`claude`, `codex`, `agy`, `opencode`, `pi`, or `all`). Wired into `gs validate --kind agent`.
+- **Multi-harness workspace projection (`internal/cli/workspace_agent_setup.go`, `commands_workspace.go`)**: Added `gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--dry-run] [--json]`, annotated with `withSchemaOutput[workspaceAgentSetupOutput]`. Merges `ignore` globs into `.claude/settings.json` `permissions.deny` (`Read(<glob>)`) and sets `enableAllProjectMcpServers` only when unset, preserving all existing user settings and refusing to clobber invalid JSON. Creates relative skill symlinks into `.claude/skills/`, `.agents/skills/` + `.codex/skills/`, `.agent/skills/`, `.opencode/skills/`, and `.pi/skills/` without overwriting existing user files.
+- **Official plugin bundle (`plugins/gitslice/`)**: Added `.claude-plugin/plugin.json`, `.mcp.json` (`gs mcp`), lightweight `hooks/hooks.json`, synced `skills/gitslice/SKILL.md` (parity-tested against `web/public/SKILL.md`), and multi-harness `README.md`. Updated `AgentsDoc.tsx`, `docData.ts`, `cliReferenceData.ts`, `design/04_cli_design.md`, and `web/public/SKILL.md`.
+
+Verification:
+
+```bash
+gofmt -l internal/agentconfig internal/configvalidate internal/cli
+go vet ./...
+go test -count=1 ./internal/agentconfig ./internal/configvalidate ./internal/cli
+(cd web && pnpm run build && TZ=UTC pnpm test)
+```

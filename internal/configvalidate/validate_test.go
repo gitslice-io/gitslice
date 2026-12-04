@@ -15,7 +15,7 @@ import (
 )
 
 func TestKindHelpers(t *testing.T) {
-	wantNames := []string{"automations.yaml", "checks.yaml", "hooks.yaml", "owners.yaml", "merge.yaml"}
+	wantNames := []string{"agent.yaml", "automations.yaml", "checks.yaml", "hooks.yaml", "owners.yaml", "merge.yaml"}
 	if got := SupportedConfigNames(); !reflect.DeepEqual(got, wantNames) {
 		t.Fatalf("SupportedConfigNames() = %v, want %v", got, wantNames)
 	}
@@ -29,6 +29,7 @@ func TestKindHelpers(t *testing.T) {
 		{"/.gitslice/automations.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true},
 		{"./.gitslice/checks.yaml", configv1.ConfigKind_CONFIG_KIND_CHECKS, true},
 		{"web/.gitslice/checks.yaml", configv1.ConfigKind_CONFIG_KIND_CHECKS, true},
+		{"/acme/app/.gitslice/agent.yaml", configv1.ConfigKind_CONFIG_KIND_AGENT, true},
 		{"/acme/app/.gitslice/hooks.yaml", configv1.ConfigKind_CONFIG_KIND_HOOKS, true},
 		{"/acme/app/.gitslice/owners.yaml", configv1.ConfigKind_CONFIG_KIND_OWNERS, true},
 		{`web\.gitslice\merge.yaml`, configv1.ConfigKind_CONFIG_KIND_MERGE, true},
@@ -46,6 +47,7 @@ func TestKindHelpers(t *testing.T) {
 	}
 
 	kindNames := map[configv1.ConfigKind]string{
+		configv1.ConfigKind_CONFIG_KIND_AGENT:       "agent",
 		configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS: "automations",
 		configv1.ConfigKind_CONFIG_KIND_CHECKS:      "checks",
 		configv1.ConfigKind_CONFIG_KIND_HOOKS:       "hooks",
@@ -859,6 +861,12 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 			t.Errorf("file %s invalid: %+v", f.GetPath(), f.GetIssues())
 		}
 		switch f.GetKind() {
+		case configv1.ConfigKind_CONFIG_KIND_AGENT:
+			if f.GetAgent() == nil {
+				t.Errorf("file %s missing parsed AgentFile", f.GetPath())
+				continue
+			}
+			assertProtoRoundTrip(t, f.GetAgent())
 		case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
 			if f.GetAutomations() == nil {
 				t.Errorf("file %s missing parsed AutomationsFile", f.GetPath())

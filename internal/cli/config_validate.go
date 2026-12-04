@@ -84,7 +84,7 @@ func (r Runner) validateCommand(opts *commandOptions) *cobra.Command {
 		Use:     "validate [path...]",
 		Aliases: []string{"lint"},
 		Short:   "Validate .gitslice/ config files locally and against the connected server",
-		Long: "Validate .gitslice/{automations,checks,owners,merge}.yaml files (default: all supported\n" +
+		Long: "Validate .gitslice/{agent,automations,checks,hooks,owners,merge}.yaml files (default: all supported\n" +
 			"config files in the current directory or workspace) for YAML syntax, canonical schema\n" +
 			"rules, cross-file check references, and live server schema compatibility.\n\n" +
 			"Use --target=both (default) to check both the local CLI schema and the connected server,\n" +
@@ -113,7 +113,7 @@ func (r Runner) validateCommand(opts *commandOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&offline, "offline", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&local, "local", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&strictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
-	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one config kind: automations, checks, owners, merge, or template")
+	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one config kind: agent, automations, checks, hooks, owners, merge, or template")
 	withSchemaOutput[configValidateOutput](cmd)
 	return cmd
 }
@@ -492,10 +492,14 @@ func parseValidateKind(raw string) (configv1.ConfigKind, bool, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
 		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, nil
+	case "agent":
+		return configv1.ConfigKind_CONFIG_KIND_AGENT, false, nil
 	case "automations", "automation":
 		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, false, nil
 	case "checks", "check":
 		return configv1.ConfigKind_CONFIG_KIND_CHECKS, false, nil
+	case "hooks", "hook":
+		return configv1.ConfigKind_CONFIG_KIND_HOOKS, false, nil
 	case "owners", "owner":
 		return configv1.ConfigKind_CONFIG_KIND_OWNERS, false, nil
 	case "merge":
@@ -503,7 +507,7 @@ func parseValidateKind(raw string) (configv1.ConfigKind, bool, error) {
 	case "template", "templates":
 		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true, nil
 	default:
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, userError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use automations, checks, owners, merge, or template.")
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, userError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use agent, automations, checks, hooks, owners, merge, or template.")
 	}
 }
 
@@ -618,7 +622,7 @@ func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.Config
 		if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 			return nil, userError("no_config_files", fmt.Sprintf("no .gitslice/%s.yaml files found", configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/ config files.")
 		}
-		return nil, userError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/{automations,checks,owners,merge}.yaml files.")
+		return nil, userError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/{agent,automations,checks,hooks,owners,merge}.yaml files.")
 	}
 
 	sort.Slice(found, func(i, j int) bool {

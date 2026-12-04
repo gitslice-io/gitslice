@@ -140,7 +140,42 @@ Pass the workspace's own directory, not a folder inside it.`,
 		},
 	}
 	workspaceDeleteCmd.Flags().BoolVar(&workspaceDeleteForce, "force", false, "delete even when there are local edits no changeset holds, discarding them")
-	workspaceCmd.AddCommand(workspaceInitCmd, workspaceHydrateCmd, workspaceSyncCmd, workspaceDeleteCmd)
+
+	var agentSetupHarnesses []string
+	agentSetupConfig := ""
+	agentSetupDryRun := false
+	workspaceAgentSetupCmd := &cobra.Command{
+		Use:   "agent-setup",
+		Short: "Project .gitslice/agent.yaml into local coding agent harness settings and skill links",
+		Long: `Project a slice's .gitslice/agent.yaml configuration into local coding agent
+harness files while preserving existing user settings.
+
+For Claude Code (--harness claude, the default unless harnesses is set in
+.gitslice/agent.yaml), merges ignore globs into .claude/settings.json
+permissions.deny and sets MCP hints without overwriting existing keys.
+
+For configured skills, creates relative symlinks into each selected harness's
+skill directory:
+  claude   -> .claude/skills/<name>/SKILL.md
+  codex    -> .agents/skills/<name>/SKILL.md and .codex/skills/<name>/SKILL.md
+  agy      -> .agent/skills/<name>/SKILL.md
+  opencode -> .opencode/skills/<name>/SKILL.md
+  pi       -> .pi/skills/<name>/SKILL.md`,
+		Args: noArgs("gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--dry-run] [--json]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return r.runWorkspaceAgentSetup(*opts, workspaceAgentSetupParams{
+				ConfigPath: agentSetupConfig,
+				Harnesses:  agentSetupHarnesses,
+				DryRun:     agentSetupDryRun,
+			})
+		},
+	}
+	workspaceAgentSetupCmd.Flags().StringArrayVar(&agentSetupHarnesses, "harness", nil, "target harness(es): claude, codex, agy, opencode, pi, or all (repeatable or comma-separated)")
+	workspaceAgentSetupCmd.Flags().StringVar(&agentSetupConfig, "config", "", "path to .gitslice/agent.yaml (defaults to current dir or workspace slice root)")
+	workspaceAgentSetupCmd.Flags().BoolVar(&agentSetupDryRun, "dry-run", false, "preview changes without writing settings or skill symlinks")
+	withSchemaOutput[workspaceAgentSetupOutput](workspaceAgentSetupCmd)
+
+	workspaceCmd.AddCommand(workspaceInitCmd, workspaceHydrateCmd, workspaceSyncCmd, workspaceDeleteCmd, workspaceAgentSetupCmd)
 
 	syncMerge := defaultWorkspaceSyncMergeStrategy
 	syncNoRegen := false

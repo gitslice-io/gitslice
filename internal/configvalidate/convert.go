@@ -4,6 +4,7 @@ import (
 	"maps"
 	"sort"
 
+	"gitslice.io/gitslice/internal/agentconfig"
 	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/hooks"
@@ -332,6 +333,39 @@ func HooksToProto(f *hooks.File) *configv1.HooksFile {
 				TimeoutMs:  h.Timeout.Milliseconds(),
 				Autofix:    h.Autofix,
 			})
+		}
+	}
+	return out
+}
+
+// AgentToProto converts a parsed agentconfig.File to its canonical protobuf representation.
+func AgentToProto(f *agentconfig.File) *configv1.AgentFile {
+	if f == nil {
+		return nil
+	}
+	out := &configv1.AgentFile{
+		Version:   1,
+		Dir:       f.Dir,
+		Guides:    cloneStrings(f.Guides),
+		Ignore:    cloneStrings(f.Ignore),
+		Skills:    cloneStrings(f.Skills),
+		Harnesses: cloneStrings(f.Harnesses),
+	}
+	if len(f.Verify) > 0 {
+		out.Verify = make([]*configv1.AgentVerifyCommand, 0, len(f.Verify))
+		for _, v := range f.Verify {
+			out.Verify = append(out.Verify, &configv1.AgentVerifyCommand{
+				Name:       v.Name,
+				Run:        v.Run,
+				WorkingDir: v.WorkingDir,
+			})
+		}
+	}
+	if f.MCP != nil {
+		out.Mcp = &configv1.AgentMcpConfig{
+			Enabled:  f.MCP.Enabled,
+			Endpoint: f.MCP.Endpoint,
+			Slice:    f.MCP.Slice,
 		}
 	}
 	return out

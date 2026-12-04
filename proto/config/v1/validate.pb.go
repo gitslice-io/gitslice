@@ -31,6 +31,7 @@ const (
 	ConfigKind_CONFIG_KIND_OWNERS      ConfigKind = 3
 	ConfigKind_CONFIG_KIND_MERGE       ConfigKind = 4
 	ConfigKind_CONFIG_KIND_HOOKS       ConfigKind = 5
+	ConfigKind_CONFIG_KIND_AGENT       ConfigKind = 6
 )
 
 // Enum value maps for ConfigKind.
@@ -42,6 +43,7 @@ var (
 		3: "CONFIG_KIND_OWNERS",
 		4: "CONFIG_KIND_MERGE",
 		5: "CONFIG_KIND_HOOKS",
+		6: "CONFIG_KIND_AGENT",
 	}
 	ConfigKind_value = map[string]int32{
 		"CONFIG_KIND_UNSPECIFIED": 0,
@@ -50,6 +52,7 @@ var (
 		"CONFIG_KIND_OWNERS":      3,
 		"CONFIG_KIND_MERGE":       4,
 		"CONFIG_KIND_HOOKS":       5,
+		"CONFIG_KIND_AGENT":       6,
 	}
 )
 
@@ -353,6 +356,7 @@ type FileValidationResult struct {
 	//	*FileValidationResult_Owners
 	//	*FileValidationResult_Merge
 	//	*FileValidationResult_Hooks
+	//	*FileValidationResult_Agent
 	Parsed        isFileValidationResult_Parsed `protobuf_oneof:"parsed"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -482,6 +486,15 @@ func (x *FileValidationResult) GetHooks() *HooksFile {
 	return nil
 }
 
+func (x *FileValidationResult) GetAgent() *AgentFile {
+	if x != nil {
+		if x, ok := x.Parsed.(*FileValidationResult_Agent); ok {
+			return x.Agent
+		}
+	}
+	return nil
+}
+
 type isFileValidationResult_Parsed interface {
 	isFileValidationResult_Parsed()
 }
@@ -506,6 +519,10 @@ type FileValidationResult_Hooks struct {
 	Hooks *HooksFile `protobuf:"bytes,11,opt,name=hooks,proto3,oneof"`
 }
 
+type FileValidationResult_Agent struct {
+	Agent *AgentFile `protobuf:"bytes,12,opt,name=agent,proto3,oneof"`
+}
+
 func (*FileValidationResult_Automations) isFileValidationResult_Parsed() {}
 
 func (*FileValidationResult_Checks) isFileValidationResult_Parsed() {}
@@ -515,6 +532,8 @@ func (*FileValidationResult_Owners) isFileValidationResult_Parsed() {}
 func (*FileValidationResult_Merge) isFileValidationResult_Parsed() {}
 
 func (*FileValidationResult_Hooks) isFileValidationResult_Parsed() {}
+
+func (*FileValidationResult_Agent) isFileValidationResult_Parsed() {}
 
 // ValidateConfigResponse summarizes validation results across all supplied files.
 type ValidateConfigResponse struct {
@@ -605,7 +624,7 @@ var File_proto_config_v1_validate_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_validate_proto_rawDesc = "" +
 	"\n" +
-	"\x1eproto/config/v1/validate.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/automations.proto\x1a\x1cproto/config/v1/checks.proto\x1a\x1bproto/config/v1/hooks.proto\x1a\x1bproto/config/v1/merge.proto\x1a\x1cproto/config/v1/owners.proto\"\xf5\x01\n" +
+	"\x1eproto/config/v1/validate.proto\x12\x12gitslice.config.v1\x1a\x1bproto/config/v1/agent.proto\x1a!proto/config/v1/automations.proto\x1a\x1cproto/config/v1/checks.proto\x1a\x1bproto/config/v1/hooks.proto\x1a\x1bproto/config/v1/merge.proto\x1a\x1cproto/config/v1/owners.proto\"\xf5\x01\n" +
 	"\x0fValidationIssue\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x122\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1e.gitslice.config.v1.ConfigKindR\x04kind\x12\x14\n" +
@@ -620,7 +639,7 @@ const file_proto_config_v1_validate_proto_rawDesc = "" +
 	"\acontent\x18\x03 \x01(\fR\acontent\"\x96\x01\n" +
 	"\x15ValidateConfigRequest\x129\n" +
 	"\x05files\x18\x01 \x03(\v2#.gitslice.config.v1.ConfigFileInputR\x05files\x12B\n" +
-	"\bseverity\x18\x02 \x01(\x0e2&.gitslice.config.v1.ValidationSeverityR\bseverity\"\xa1\x04\n" +
+	"\bseverity\x18\x02 \x01(\x0e2&.gitslice.config.v1.ValidationSeverityR\bseverity\"\xd8\x04\n" +
 	"\x14FileValidationResult\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x122\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1e.gitslice.config.v1.ConfigKindR\x04kind\x12\x14\n" +
@@ -634,7 +653,8 @@ const file_proto_config_v1_validate_proto_rawDesc = "" +
 	"\x06owners\x18\t \x01(\v2\x1e.gitslice.config.v1.OwnersFileH\x00R\x06owners\x125\n" +
 	"\x05merge\x18\n" +
 	" \x01(\v2\x1d.gitslice.config.v1.MergeFileH\x00R\x05merge\x125\n" +
-	"\x05hooks\x18\v \x01(\v2\x1d.gitslice.config.v1.HooksFileH\x00R\x05hooksB\b\n" +
+	"\x05hooks\x18\v \x01(\v2\x1d.gitslice.config.v1.HooksFileH\x00R\x05hooks\x125\n" +
+	"\x05agent\x18\f \x01(\v2\x1d.gitslice.config.v1.AgentFileH\x00R\x05agentB\b\n" +
 	"\x06parsed\"\x98\x02\n" +
 	"\x16ValidateConfigResponse\x12\x14\n" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12%\n" +
@@ -643,7 +663,7 @@ const file_proto_config_v1_validate_proto_rawDesc = "" +
 	"\x05files\x18\x04 \x03(\v2(.gitslice.config.v1.FileValidationResultR\x05files\x12\x1f\n" +
 	"\verror_count\x18\x05 \x01(\x05R\n" +
 	"errorCount\x12#\n" +
-	"\rwarning_count\x18\x06 \x01(\x05R\fwarningCount*\xa4\x01\n" +
+	"\rwarning_count\x18\x06 \x01(\x05R\fwarningCount*\xbb\x01\n" +
 	"\n" +
 	"ConfigKind\x12\x1b\n" +
 	"\x17CONFIG_KIND_UNSPECIFIED\x10\x00\x12\x1b\n" +
@@ -651,7 +671,8 @@ const file_proto_config_v1_validate_proto_rawDesc = "" +
 	"\x12CONFIG_KIND_CHECKS\x10\x02\x12\x16\n" +
 	"\x12CONFIG_KIND_OWNERS\x10\x03\x12\x15\n" +
 	"\x11CONFIG_KIND_MERGE\x10\x04\x12\x15\n" +
-	"\x11CONFIG_KIND_HOOKS\x10\x05*y\n" +
+	"\x11CONFIG_KIND_HOOKS\x10\x05\x12\x15\n" +
+	"\x11CONFIG_KIND_AGENT\x10\x06*y\n" +
 	"\x12ValidationSeverity\x12#\n" +
 	"\x1fVALIDATION_SEVERITY_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19VALIDATION_SEVERITY_ERROR\x10\x01\x12\x1f\n" +
@@ -684,6 +705,7 @@ var file_proto_config_v1_validate_proto_goTypes = []any{
 	(*OwnersFile)(nil),             // 9: gitslice.config.v1.OwnersFile
 	(*MergeFile)(nil),              // 10: gitslice.config.v1.MergeFile
 	(*HooksFile)(nil),              // 11: gitslice.config.v1.HooksFile
+	(*AgentFile)(nil),              // 12: gitslice.config.v1.AgentFile
 }
 var file_proto_config_v1_validate_proto_depIdxs = []int32{
 	0,  // 0: gitslice.config.v1.ValidationIssue.kind:type_name -> gitslice.config.v1.ConfigKind
@@ -698,13 +720,14 @@ var file_proto_config_v1_validate_proto_depIdxs = []int32{
 	9,  // 9: gitslice.config.v1.FileValidationResult.owners:type_name -> gitslice.config.v1.OwnersFile
 	10, // 10: gitslice.config.v1.FileValidationResult.merge:type_name -> gitslice.config.v1.MergeFile
 	11, // 11: gitslice.config.v1.FileValidationResult.hooks:type_name -> gitslice.config.v1.HooksFile
-	2,  // 12: gitslice.config.v1.ValidateConfigResponse.issues:type_name -> gitslice.config.v1.ValidationIssue
-	5,  // 13: gitslice.config.v1.ValidateConfigResponse.files:type_name -> gitslice.config.v1.FileValidationResult
-	14, // [14:14] is the sub-list for method output_type
-	14, // [14:14] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	12, // 12: gitslice.config.v1.FileValidationResult.agent:type_name -> gitslice.config.v1.AgentFile
+	2,  // 13: gitslice.config.v1.ValidateConfigResponse.issues:type_name -> gitslice.config.v1.ValidationIssue
+	5,  // 14: gitslice.config.v1.ValidateConfigResponse.files:type_name -> gitslice.config.v1.FileValidationResult
+	15, // [15:15] is the sub-list for method output_type
+	15, // [15:15] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_proto_config_v1_validate_proto_init() }
@@ -712,6 +735,7 @@ func file_proto_config_v1_validate_proto_init() {
 	if File_proto_config_v1_validate_proto != nil {
 		return
 	}
+	file_proto_config_v1_agent_proto_init()
 	file_proto_config_v1_automations_proto_init()
 	file_proto_config_v1_checks_proto_init()
 	file_proto_config_v1_hooks_proto_init()
@@ -723,6 +747,7 @@ func file_proto_config_v1_validate_proto_init() {
 		(*FileValidationResult_Owners)(nil),
 		(*FileValidationResult_Merge)(nil),
 		(*FileValidationResult_Hooks)(nil),
+		(*FileValidationResult_Agent)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

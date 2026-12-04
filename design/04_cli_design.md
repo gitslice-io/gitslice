@@ -98,7 +98,7 @@ gs claims ...          # list, accept (co-ownership of registered agents)
 gs account ...         # create-org, members, set-member, remove-member, invite, invitations, accept, decline, cancel-invite, use, current, profile, set-profile, ci-runners, set-ci-daemon
 gs group ...           # create, list, show, delete, add, rm
 gs slice ...           # alias: slices; create, list, info, paths, history, update, set-ci-daemon, secret, delete, rename, archive, unarchive, member, mirror
-gs workspace ...       # alias: ws; hydrate, sync, delete (init is hidden compatibility)
+gs workspace ...       # alias: ws; hydrate, sync, delete, agent-setup (init is hidden compatibility)
 gs cs ...              # alias: changeset; list, show, status, edit, collaborators, handoff, link, explain, versions/patchsets, approve, check, abandon (create/update/submit/diff also exist under cs)
 gs fs ...              # alias: file; ls, cat, mkdir, touch, write, upload, mv, rm
 gs shell               # interactive remote file shell
@@ -250,6 +250,7 @@ gs init <slice|account:slice> [dir]
 gs init --lazy <slice|account:slice> [dir] [--read-only] [--prefetch <glob>]
 gs workspace hydrate <path> [path...]
 gs workspace delete [dir] [--force]
+gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--dry-run]
 gs sync [--merge line|manual|ours|theirs]
 ```
 
@@ -265,7 +266,12 @@ Workspace metadata under `.gs/`:
   base_snapshot.json  # hydrated file manifest for the base commit
   stat_cache.json     # path -> (size, mtime, mode, content_hash) to skip rehashing unchanged files
   conflicts.json      # present only while sync conflicts are unresolved
+  ancestor-guides/    # read-only (0444) AGENTS.md / CLAUDE.md inherited from parent folders of nested slices
 ```
+
+When a slice's `included_paths` are nested under parent folders (e.g., `/acme/payments/checkout`), `gs init` best-effort reads ancestor `AGENTS.md` and `CLAUDE.md` files via `RepositoryService.ReadFile` (skipping `NotFound` / `PermissionDenied`, with zero extra RPCs for root-level slices), materializes them read-only (`0444`) under `.gs/ancestor-guides/<relpath>`, and refreshes them on `gs sync`.
+
+`gs workspace agent-setup` parses `.gitslice/agent.yaml` (validated by `gs validate --kind agent`) and projects `ignore` globs and MCP hints into `.claude/settings.json` while preserving existing user settings, and symlinks configured `skills` into the selected coding agent harness directories (`claude`, `codex`, `agy`, `opencode`, `pi`, or `all`). Supports `--dry-run` and `--json`.
 
 Auth credentials are never written under `.gs/`.
 

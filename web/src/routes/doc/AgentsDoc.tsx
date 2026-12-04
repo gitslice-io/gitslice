@@ -19,10 +19,10 @@ export function AgentsDoc() {
         title="Agents"
       />
 
-      <DocSectionCard id="agent-skill" title="Install the official Gitslice Agent Skill">
+      <DocSectionCard id="agent-skill" title="Install the official Gitslice Agent Skill & Plugin">
         <p>
-          Coding agents that support Agent Skills (Claude Code, Codex, Cursor, Gemini, Antigravity)
-          can load Gitslice workflows automatically from{" "}
+          Coding agents that support Agent Skills (Claude Code, Codex, Antigravity (AGY), OpenCode,
+          Pi, Cursor, Gemini) can load Gitslice workflows automatically from{" "}
           <a className={docTextLinkClass} href="/SKILL.md">
             gitslice.io/SKILL.md
           </a>{" "}
@@ -37,6 +37,65 @@ export function AgentsDoc() {
 # Or install the skill into detected agent directories (~/.agents, ~/.claude, ~/.gemini, ~/.cursor, ~/.codex)
 gs skill install
 gs skill install --project   # install into ./.agents/skills/gitslice/SKILL.md`}</CommandBlock>
+        <p>
+          You can also install the self-contained plugin bundle from{" "}
+          <InlineCode>plugins/gitslice/</InlineCode> (shipping{" "}
+          <InlineCode>.claude-plugin/plugin.json</InlineCode>,{" "}
+          <InlineCode>skills/gitslice/SKILL.md</InlineCode>,{" "}
+          <InlineCode>.mcp.json</InlineCode>, and lightweight{" "}
+          <InlineCode>hooks/hooks.json</InlineCode> hooks):
+        </p>
+        <CommandBlock label="install official gitslice plugin and harness skills" lang="bash">{`# Claude Code plugin bundle (skill + MCP + hooks):
+claude --plugin-dir ./plugins/gitslice
+
+# Project skill directories per harness:
+#   Claude Code:       .claude/skills/gitslice/SKILL.md
+#   Codex:             .agents/skills/gitslice/SKILL.md and .codex/skills/gitslice/SKILL.md
+#   Antigravity (AGY): .agent/skills/gitslice/SKILL.md (and .gemini/skills/gitslice/SKILL.md)
+#   OpenCode:          .opencode/skills/gitslice/SKILL.md
+#   Pi:                .pi/skills/gitslice/SKILL.md`}</CommandBlock>
+      </DocSectionCard>
+
+      <DocSectionCard id="agent-harness" title="Ancestor guides & .gitslice/agent.yaml">
+        <p>
+          Nested slices (such as <InlineCode>/acme/payments/checkout</InlineCode>) automatically
+          inherit <InlineCode>AGENTS.md</InlineCode> and <InlineCode>CLAUDE.md</InlineCode> files
+          from readable parent directories during <InlineCode>gs init</InlineCode> and refresh them
+          on <InlineCode>gs sync</InlineCode>. Inherited guides are materialized read-only under{" "}
+          <InlineCode>.gs/ancestor-guides/</InlineCode> with zero extra overhead for root-level
+          slices.
+        </p>
+        <p>
+          Slices can also check in a <InlineCode>.gitslice/agent.yaml</InlineCode> harness config
+          declaring extra <InlineCode>guides</InlineCode>, <InlineCode>ignore</InlineCode> globs,
+          fast <InlineCode>verify</InlineCode> commands, recommended{" "}
+          <InlineCode>skills</InlineCode>, <InlineCode>mcp</InlineCode> hints, and target{" "}
+          <InlineCode>harnesses</InlineCode> (<InlineCode>claude</InlineCode>,{" "}
+          <InlineCode>codex</InlineCode>, <InlineCode>agy</InlineCode>,{" "}
+          <InlineCode>opencode</InlineCode>, <InlineCode>pi</InlineCode>):
+        </p>
+        <CommandBlock label="example agent.yaml config" lang="yaml" title=".gitslice/agent.yaml">{`version: 1
+harnesses: [claude, codex, agy, opencode, pi]
+guides:
+  - docs/architecture.md
+ignore:
+  - "**/*.pb.go"
+  - "vendor/**"
+verify:
+  - name: unit
+    run: "go test ./internal/..."
+skills:
+  - plugins/gitslice/skills/gitslice/SKILL.md
+mcp:
+  enabled: true
+  endpoint: https://gitslice.io/mcp`}</CommandBlock>
+        <CommandBlock label="validate and project agent harness config" lang="bash">{`# Validate .gitslice/agent.yaml locally
+gs validate --kind agent
+
+# Project ignore rules into .claude/settings.json (preserving existing user settings)
+# and symlink configured skills into selected harness directories
+gs workspace agent-setup --harness all --dry-run
+gs workspace agent-setup --harness all`}</CommandBlock>
       </DocSectionCard>
 
       <DocSectionCard id="agent-invites" title="Option 1 (Fastest): Connect an agent with a single-use invite">

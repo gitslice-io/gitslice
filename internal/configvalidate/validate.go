@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gitslice.io/gitslice/internal/agentconfig"
 	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/hooks"
@@ -54,6 +55,7 @@ type Options struct {
 // SupportedConfigNames returns the supported file names inside a .gitslice/ directory.
 func SupportedConfigNames() []string {
 	return []string{
+		"agent.yaml",
 		"automations.yaml",
 		"checks.yaml",
 		"hooks.yaml",
@@ -72,6 +74,8 @@ func KindFromPath(p string) (configv1.ConfigKind, bool) {
 		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false
 	}
 	switch path.Base(cleaned) {
+	case "agent.yaml":
+		return configv1.ConfigKind_CONFIG_KIND_AGENT, true
 	case "automations.yaml":
 		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true
 	case "checks.yaml":
@@ -90,6 +94,8 @@ func KindFromPath(p string) (configv1.ConfigKind, bool) {
 // KindName returns the short lowercase name for a ConfigKind.
 func KindName(k configv1.ConfigKind) string {
 	switch k {
+	case configv1.ConfigKind_CONFIG_KIND_AGENT:
+		return "agent"
 	case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
 		return "automations"
 	case configv1.ConfigKind_CONFIG_KIND_CHECKS:
@@ -527,6 +533,44 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 			if opts.IncludeParsed {
 				res.Parsed = &configv1.FileValidationResult_Hooks{
 					Hooks: HooksToProto(parsed),
+				}
+			}
+		}
+		return res, nil, nil
+
+	case configv1.ConfigKind_CONFIG_KIND_AGENT:
+		folder := folderFromConfigPath(p)
+		parsed, err := agentconfig.Parse(folder, data)
+		if err != nil {
+			addIssue("", err.Error())
+			return res, nil, nil
+		}
+		if parsed != nil {
+			var entries []string
+			for _, g := range parsed.Guides {
+				entries = append(entries, "guide:"+g)
+			}
+			for _, v := range parsed.Verify {
+				label := v.Name
+				if label == "" {
+					label = v.Run
+				}
+				entries = append(entries, "verify:"+label)
+			}
+			for _, s := range parsed.Skills {
+				entries = append(entries, "skill:"+s)
+			}
+			for _, h := range parsed.Harnesses {
+				entries = append(entries, "harness:"+h)
+			}
+			if parsed.MCP != nil {
+				entries = append(entries, "mcp")
+			}
+			res.Entries = entries
+			res.EntryCount = int32(len(entries))
+			if opts.IncludeParsed {
+				res.Parsed = &configv1.FileValidationResult_Agent{
+					Agent: AgentToProto(parsed),
 				}
 			}
 		}

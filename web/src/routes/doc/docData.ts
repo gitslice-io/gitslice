@@ -102,7 +102,8 @@ export const docNavGroups: DocNavGroup[] = [
         title: "Agents",
         description: "Self-signup, delegated keys, safe contributor roles, MCP, and CI daemons.",
         toc: [
-          { id: "agent-skill", title: "Install the Agent Skill" },
+          { id: "agent-skill", title: "Install the Agent Skill & Plugin" },
+          { id: "agent-harness", title: "Ancestor guides & agent.yaml" },
           { id: "agent-invites", title: "Option 1: Single-use invite" },
           { id: "agent-signup", title: "Option 2: Self-register" },
           { id: "agent-owner-provision", title: "Option 3: Provision as owner" },
