@@ -54,7 +54,7 @@ test: ## Run the default Go test suite across all Go modules.
 workers-test: ## Run unit tests for all Cloudflare Workers (agents, automation-dispatch, doorbell).
 	@for dir in agents automation-dispatch doorbell; do \
 		printf '==> testing %s\n' "$$dir"; \
-		(cd "$$dir" && npm test) || exit 1; \
+		(cd "$$dir" && pnpm test) || exit 1; \
 	done
 
 build: ## Build local gs and gitslice-server binaries into ./bin.
@@ -84,7 +84,7 @@ run-server: ## Run the local server with PostgreSQL and filesystem object storag
 	$(GO) run ./cmd/gitslice-server
 
 run-web: ## Run the web app Vite dev server locally.
-	cd web && npm run dev -- --host "$(WEB_HOST)" --port "$(WEB_PORT)"
+	cd web && pnpm run dev --host "$(WEB_HOST)" --port "$(WEB_PORT)"
 
 server: run-server ## Alias for run-server.
 

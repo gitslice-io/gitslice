@@ -5,7 +5,7 @@
 # Usage: deploy.sh production
 #   production -> sources ../.env.prod, wrangler --env production (gitslice.io)
 #
-# Invoked via the `deploy:production` npm script.
+# Invoked via the `deploy:production` pnpm script.
 set -euo pipefail
 
 ENV="${1:-}"
@@ -52,11 +52,11 @@ if [[ -z "${VITE_GITSLICE_GIT_HTTP_BASE_URL:-}" ]]; then
 fi
 
 cd "$WEB_ROOT"
-npm run build
+pnpm run build
 if [[ -n "${CLERK_SECRET_KEY:-}" ]]; then
-  printf '%s' "$CLERK_SECRET_KEY" | npx wrangler secret put CLERK_SECRET_KEY --env "$ENV"
+  printf '%s' "$CLERK_SECRET_KEY" | pnpm exec wrangler secret put CLERK_SECRET_KEY --env "$ENV"
 fi
-# Use npx so the locally-installed wrangler resolves regardless of how this
-# script is invoked (bare `wrangler` only works when node_modules/.bin is on
-# PATH, e.g. under `npm run`).
-npx wrangler deploy --env "$ENV"
+# Use pnpm exec so the locally-installed wrangler resolves regardless of how
+# this script is invoked (bare `wrangler` only works when node_modules/.bin is
+# on PATH, e.g. under `pnpm run`).
+pnpm exec wrangler deploy --env "$ENV"

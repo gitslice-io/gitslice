@@ -8,10 +8,10 @@ and published at `https://gitslice.io/blogs/<slug>`.
 
 ```bash
 cd web
-npm run blog:new -- my-post-slug --title "My Post Title" --category "Performance"
+pnpm run blog:new my-post-slug --title "My Post Title" --category "Performance"
 # edit src/routes/blog/content/my-post-slug.md
-npm run blog:og
-npx vitest run src/routes/blog src/lib/socialMeta.test.ts
+pnpm run blog:og
+pnpm exec vitest run src/routes/blog src/lib/socialMeta.test.ts
 ```
 
 ### Frontmatter schema

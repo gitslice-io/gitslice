@@ -96,12 +96,12 @@ automations:
 
   # Cloudflare runbooks: executed on the production VM automation runner
   # (@gitslice/prod-vm-runners), running .gitslice/ops/cloudflare.sh with
-  # persistent local npm/node_modules caches. Each Worker has its own
+  # persistent local pnpm/node_modules caches. Each Worker has its own
   # concurrency_group so unrelated deploys never block each other.
   deploy-dispatcher:
     description: Deploy the automation dispatcher Worker from main, reusing its pinned container images (on each landing that changes automation-dispatch/, or by hand)
     on: [push, manual]
-    paths: [automation-dispatch/src/**, automation-dispatch/wrangler.jsonc, automation-dispatch/package.json, automation-dispatch/package-lock.json, automation-dispatch/containers/images.lock.json]
+    paths: [automation-dispatch/src/**, automation-dispatch/wrangler.jsonc, automation-dispatch/package.json, automation-dispatch/pnpm-lock.yaml, automation-dispatch/pnpm-workspace.yaml, automation-dispatch/containers/images.lock.json]
     manual:
       roles: [admin, writer]
       confirm: "Deploy the automation dispatcher to production?"
@@ -148,7 +148,7 @@ automations:
         script: ops/cloudflare.sh
 
   # The web app deploys directly from the production VM runner with persistent
-  # npm/node_modules caching (~30-45s on warm lockfile). There is no staging web app.
+  # pnpm/node_modules caching (~30-45s on warm lockfile). There is no staging web app.
   deploy-web:
     description: Build the web app from main and deploy it to gitslice.io (on each landing that changes web/, or by hand)
     on: [push, manual]

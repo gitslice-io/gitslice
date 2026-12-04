@@ -23,7 +23,7 @@ steps:
     args: [clone, --depth=1, "${_GIT_URL}", /workspace/src]
 
   # Fan out after clone: build gs-exec, pull Artifact Registry layer caches,
-  # and run npm ci in automation-dispatch concurrently.
+  # and run pnpm install in automation-dispatch concurrently.
   - id: build-exec
     name: golang:1.24-bookworm
     waitFor: ['clone']
@@ -51,7 +51,7 @@ steps:
         done
         wait || true
 
-  - id: npm-ci
+  - id: pnpm-install
     name: node:22-bookworm
     waitFor: ['clone']
     entrypoint: bash
@@ -59,8 +59,9 @@ steps:
       - -c
       - |
         set -euo pipefail
+        npm install -g pnpm@11.5.0 >/dev/null
         cd "/workspace/src/${_MODULE_DIR}/automation-dispatch"
-        npm ci --no-audit --no-fund --loglevel=error
+        pnpm install --frozen-lockfile
 
   # Pre-build all 5 BashRunner images in parallel with BuildKit inline cache
   # from Artifact Registry. Unchanged apt/toolchain layers stay identical so
@@ -121,7 +122,7 @@ steps:
 
   - id: deploy
     name: node:22-bookworm
-    waitFor: ['prebuild-images', 'npm-ci']
+    waitFor: ['prebuild-images', 'pnpm-install']
     entrypoint: bash
     secretEnv: [CLOUDFLARE_API_TOKEN]
     env:
@@ -145,7 +146,7 @@ steps:
         docker version --format 'docker client={{.Client.Version}} server={{.Server.Version}}'
         docker buildx version
         cd "/workspace/src/${_MODULE_DIR}/automation-dispatch"
-        npx wrangler deploy 2>&1 | grep -v -i token
+        ./node_modules/.bin/wrangler deploy 2>&1 | grep -v -i token
 
 timeout: 1800s
 options:

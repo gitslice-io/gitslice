@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, type RenderResult } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
-import { expect, vi } from "vitest";
+import { expect, type Mock, vi } from "vitest";
 import { marked } from "marked";
 
 import { RpcError } from "../api/rpcError";
@@ -14,7 +14,13 @@ export const apiMock = {
   current: {} as Record<string, unknown>
 };
 
-export const routerMock = {
+export const routerMock: {
+  back: Mock;
+  push: Mock;
+  navigate: Mock;
+  params: Record<string, string>;
+  search: Record<string, unknown>;
+} = {
   back: vi.fn(),
   push: vi.fn(),
   navigate: vi.fn(),
@@ -94,7 +100,53 @@ export function renderSliceRoute(element: ReactElement): RenderResult {
   return render(createElement(QueryClientProvider, { client: queryClient }, element));
 }
 
-export function makeSlicePagesApi() {
+export type SlicePagesApiMock = Record<
+  | "resolveSlice"
+  | "getSlice"
+  | "listSlices"
+  | "listSharedSlices"
+  | "listSliceMembers"
+  | "listSliceSecrets"
+  | "getSliceGitMirror"
+  | "listAccountMembers"
+  | "setAccountMember"
+  | "removeAccountMember"
+  | "listGroups"
+  | "createGroup"
+  | "deleteGroup"
+  | "addGroupMember"
+  | "removeGroupMember"
+  | "listMyInvitations"
+  | "listOwnedAgents"
+  | "listPendingClaims"
+  | "respondToInvitation"
+  | "listAccountInvitations"
+  | "inviteAccountMember"
+  | "cancelAccountInvitation"
+  | "getAccountProfile"
+  | "updateAccountProfile"
+  | "setAccountAvatar"
+  | "createOrganization"
+  | "getRef"
+  | "listDirectory"
+  | "resolvePath"
+  | "readFile"
+  | "listDaemons"
+  | "getAccountCIDaemons"
+  | "setAccountCIDaemon"
+  | "listCommits"
+  | "listChangesets"
+  | "setSliceCIDaemon"
+  | "updateSliceDefinition"
+  | "createSlice"
+  | "uploadBlob"
+  | "updateChangeset"
+  | "createChangeset"
+  | "renderFile",
+  Mock
+>;
+
+export function makeSlicePagesApi(): SlicePagesApiMock {
   const slice = {
     id: "slice_nic_home",
     ref: { account: "nic", slice: "home" },

@@ -18,7 +18,7 @@
     { "tag": "v1", "new_sqlite_classes": ["BashRunner"] }
   ],
   // Curated container runtimes for `action: { bash: ... }`.
-  // Build gs-exec first via `npm run build:exec` before `wrangler deploy`.
+  // Build gs-exec first via `pnpm run build:exec` before `wrangler deploy`.
   "containers": [
     {
       "class_name": "BashRunner",

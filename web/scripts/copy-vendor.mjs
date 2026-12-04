@@ -4,7 +4,7 @@
 // and memory several times over (Mermaid alone is over 200 prebuilt chunks, one
 // group per diagram type). The file viewer loads them on demand, only when a
 // diagram is opened, so they are served as static files instead of being part
-// of the build. Run by `npm run build` and `npm run dev`.
+// of the build. Run by `pnpm run build` and `pnpm run dev`.
 
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { cp } from "node:fs/promises";
@@ -24,7 +24,7 @@ rmSync(target, { force: true, recursive: true });
 for (const [from, to] of copies) {
   const source = join(root, from);
   if (!existsSync(source)) {
-    console.error(`copy-vendor: ${from} is missing; run npm ci`);
+    console.error(`copy-vendor: ${from} is missing; run pnpm install --frozen-lockfile`);
     process.exit(1);
   }
   const destination = join(target, to);

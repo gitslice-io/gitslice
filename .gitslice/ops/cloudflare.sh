@@ -3,7 +3,7 @@
 # deploy-doorbell, deploy-web, rollback-web, cloudflare-selftest).
 # Executed on the production VM automation runner (@gitslice/prod-vm-runners)
 # from a checkout of /gitslice/gitslice at main, reusing lockfile-hashed
-# local node_modules and npm caches under $HOME/.cache/gitslice-deploy.
+# local node_modules and pnpm store caches under $HOME/.cache/gitslice-deploy.
 #
 # Rebuilding the 5 BashRunner Docker images (changes under cmd/gs-exec/ or
 # automation-dispatch/containers/*.Dockerfile) runs via deploy-dispatcher-images
@@ -14,8 +14,22 @@ op="${OP:?OP names the operation}"
 account="02fa014ee5c259f9cb1e01cf224ae197"
 export CLOUDFLARE_ACCOUNT_ID="$account" WRANGLER_SEND_METRICS=false CI=1
 CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
-export npm_config_cache="$CACHE_ROOT/npm"
-mkdir -p "$npm_config_cache"
+PNPM_VERSION="11.5.0"
+export pnpm_config_store_dir="$CACHE_ROOT/pnpm-store"
+export pnpm_config_verify_deps_before_run=false
+mkdir -p "$pnpm_config_store_dir"
+
+# Ensure pnpm is on PATH even on a VM that only has Node + npm globally installed.
+if ! command -v pnpm >/dev/null 2>&1; then
+  pnpm_tool="$CACHE_ROOT/pnpm-tool-$PNPM_VERSION"
+  if [ ! -x "$pnpm_tool/node_modules/.bin/pnpm" ]; then
+    echo "[cache] installing pnpm@$PNPM_VERSION into $pnpm_tool"
+    rm -rf "$pnpm_tool"
+    mkdir -p "$pnpm_tool"
+    npm --prefix "$pnpm_tool" install --no-audit --no-fund --loglevel=error "pnpm@$PNPM_VERSION"
+  fi
+  export PATH="$pnpm_tool/node_modules/.bin:$PATH"
+fi
 
 # copy_tree <src> <dst> copies directory <src> to <dst> without ever nesting
 # <src> inside a partially created <dst>. Prefers hardlinks when <src> and
@@ -40,16 +54,17 @@ copy_tree() {
 
 # ensure_node_modules <dir> <cache_name> populates <dir>/node_modules from a
 # lockfile-keyed local cache on the VM runner, falling back to
-# `npm ci --prefer-offline` on a lockfile change or invalid cache entry.
+# `pnpm install --frozen-lockfile --prefer-offline` on a lockfile change or
+# invalid cache entry.
 ensure_node_modules() {
   local dir="$1" name="$2"
   local lock_hash cache_nm tmp_nm
-  lock_hash="$(sha256sum "$dir/package-lock.json" | awk '{print substr($1,1,16)}')"
+  lock_hash="$(cat "$dir/pnpm-lock.yaml" "$dir/pnpm-workspace.yaml" 2>/dev/null | sha256sum | awk '{print substr($1,1,16)}')"
   cache_nm="$CACHE_ROOT/nm-${name}-${lock_hash}"
   if [ -d "$cache_nm" ]; then
-    if [ -f "$cache_nm/.package-lock.json" ]; then
+    if [ -f "$cache_nm/.modules.yaml" ]; then
       echo "[cache] node_modules hit ($name/$lock_hash)"
-      if copy_tree "$cache_nm" "$dir/node_modules" && [ -f "$dir/node_modules/.package-lock.json" ]; then
+      if copy_tree "$cache_nm" "$dir/node_modules" && [ -f "$dir/node_modules/.modules.yaml" ]; then
         return 0
       fi
       echo "[cache] node_modules restore failed ($name/$lock_hash); rebuilding"
@@ -58,10 +73,10 @@ ensure_node_modules() {
     fi
     rm -rf "$cache_nm" "$dir/node_modules"
   fi
-  echo "[cache] node_modules miss ($name/$lock_hash); running npm ci"
-  (cd "$dir" && npm ci --prefer-offline --no-audit --no-fund --loglevel=error)
+  echo "[cache] node_modules miss ($name/$lock_hash); running pnpm install"
+  (cd "$dir" && pnpm install --frozen-lockfile --prefer-offline)
   tmp_nm="$CACHE_ROOT/.nm-${name}-${lock_hash}.$$"
-  if copy_tree "$dir/node_modules" "$tmp_nm" && [ -f "$tmp_nm/.package-lock.json" ]; then
+  if copy_tree "$dir/node_modules" "$tmp_nm" && [ -f "$tmp_nm/.modules.yaml" ]; then
     if [ ! -d "$cache_nm" ]; then
       mv "$tmp_nm" "$cache_nm" || rm -rf "$tmp_nm"
     else
@@ -99,12 +114,12 @@ deploy_config() {
 # upload_and_deploy <dir>: a new version of the Worker at 100%.
 upload_and_deploy() {
   local dir="$1" out version
-  out="$(cd "$dir" && npx wrangler versions upload -c wrangler.automation.json --message "gitslice automation $op" 2>&1)" || { echo "$out"; return 1; }
+  out="$(cd "$dir" && pnpm exec wrangler versions upload -c wrangler.automation.json --message "gitslice automation $op" 2>&1)" || { echo "$out"; return 1; }
   echo "$out" | grep -v -i token | tail -4
   version="$(echo "$out" | sed -n 's/.*Worker Version ID: *\([0-9a-f-]\{36\}\).*/\1/p' | tail -1)"
   [ -n "$version" ] || { echo "no version id in wrangler's output" >&2; return 1; }
   echo "deploying version $version"
-  (cd "$dir" && npx wrangler versions deploy "$version@100%" -c wrangler.automation.json -y 2>&1 | grep -v -i token | tail -3)
+  (cd "$dir" && pnpm exec wrangler versions deploy "$version@100%" -c wrangler.automation.json -y 2>&1 | grep -v -i token | tail -3)
 }
 
 # deploy_web <env> <site> builds the web app from this checkout and deploys
@@ -118,14 +133,14 @@ deploy_web() {
   . "web/build.$env.vars"
   set +a
   export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1536"
-  (cd web && npm run build 2>&1 | tail -10)
-  (cd web && npx wrangler deploy --env "$env" --message "gitslice automation $op" 2>&1 | grep -v -i token | tail -6)
+  (cd web && pnpm run build 2>&1 | tail -10)
+  (cd web && pnpm exec wrangler deploy --env "$env" --message "gitslice automation $op" 2>&1 | grep -v -i token | tail -6)
   curl -fsS -o /dev/null --retry 3 --retry-all-errors "$site/" && echo "$site/ answers"
 }
 
 case "$op" in
   cloudflare-selftest)
-    echo "node $(node -v)"
+    echo "node $(node -v) pnpm $(pnpm -v)"
     n="$(api workers/scripts | json 'v.result.length')"
     echo "the token reaches Cloudflare: $n Workers in the account"
     ;;
@@ -150,7 +165,7 @@ case "$op" in
     # The Cloudflare CI runners (design/32) stay off: no runner container,
     # no runner daemon, as deployed today.
     deploy_config doorbell 'delete cfg.containers; cfg.vars.RUNNER_DAEMON_ID = "";'
-    (cd doorbell && npx wrangler deploy -c wrangler.automation.json 2>&1 | grep -v -i token | tail -6)
+    (cd doorbell && pnpm exec wrangler deploy -c wrangler.automation.json 2>&1 | grep -v -i token | tail -6)
     ;;
 
   deploy-web)

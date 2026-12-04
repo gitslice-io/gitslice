@@ -2,6 +2,7 @@
   "name": "gitslice-agents",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@11.5.0",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

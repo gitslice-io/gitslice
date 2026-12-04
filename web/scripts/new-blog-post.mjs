@@ -3,7 +3,7 @@
 // YAML frontmatter and numbered sections.
 //
 // Usage (from web/):
-//   npm run blog:new -- my-post-slug --title "My Post Title" --category "Feature"
+//   pnpm run blog:new my-post-slug --title "My Post Title" --category "Feature"
 
 import fs from "node:fs";
 import path from "node:path";
@@ -33,7 +33,7 @@ function parseArgs(argv) {
 function main() {
   const { slug, title, category } = parseArgs(process.argv.slice(2));
   if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
-    console.error("Usage: npm run blog:new -- <kebab-case-slug> [--title \"...\"] [--category \"...\"]");
+    console.error("Usage: pnpm run blog:new <kebab-case-slug> [--title \"...\"] [--category \"...\"]");
     process.exit(1);
   }
   const outPath = path.join(contentDir, `${slug}.md`);
@@ -106,8 +106,8 @@ body: Install the CLI from \`/doc/cli\` and run \`gs init\` to test this workflo
   console.log(`Created ${path.relative(webRoot, outPath)}`);
   console.log("Next steps:");
   console.log("  1. Fill in frontmatter (dek, tags, keywords, highlights) and article body.");
-  console.log("  2. Generate the 1200x630 OG thumbnail: npm run blog:og");
-  console.log("  3. Verify editorial, SEO, and link checks: npx vitest run src/routes/blog");
+  console.log("  2. Generate the 1200x630 OG thumbnail: pnpm run blog:og");
+  console.log("  3. Verify editorial, SEO, and link checks: pnpm exec vitest run src/routes/blog");
 }
 
 main();

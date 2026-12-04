@@ -22,7 +22,7 @@ import (
 // TestRPCTriggerDispatchE2E runs a worker trigger through the real
 // dispatcher (trigger-dispatch/, under wrangler dev) as a Dynamic Worker: the
 // script reports a check, calls an allowed host with a secret, is refused
-// another host, waits, and finishes on a callback. It needs npm, the
+// another host, waits, and finishes on a callback. It needs pnpm, the
 // dispatcher's node_modules and the internet (httpbin.org), so it runs only
 // with GITSLICE_TRIGGER_E2E=1.
 func TestRPCTriggerDispatchE2E(t *testing.T) {
@@ -40,7 +40,7 @@ func TestRPCTriggerDispatchE2E(t *testing.T) {
 		cfg.Integrations.AutomationDispatchSecret = secret
 	})
 	port := dispatchAddr[strings.LastIndex(dispatchAddr, ":")+1:]
-	wrangler := exec.Command("npx", "wrangler", "dev", "--port", port, "--ip", "127.0.0.1",
+	wrangler := exec.Command("pnpm", "exec", "wrangler", "dev", "--port", port, "--ip", "127.0.0.1",
 		"--var", "DISPATCH_SECRET:"+secret, "--var", "GITSLICE_API:http://"+ts.addr)
 	wrangler.Dir = dispatchDir
 	wrangler.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

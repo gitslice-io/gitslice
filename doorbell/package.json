@@ -2,9 +2,10 @@
   "name": "gitslice-doorbell",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@11.5.0",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "npm run build:runner && wrangler deploy",
+    "deploy": "pnpm run build:runner && wrangler deploy",
     "types": "wrangler types",
     "check": "wrangler types && tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",

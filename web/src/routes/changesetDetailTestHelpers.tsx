@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, type RenderResult } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
-import { vi } from "vitest";
+import { type Mock, vi } from "vitest";
 
 import type { Changeset, ChangesetStack, PatchsetConflict } from "../api/types";
 
@@ -170,7 +170,29 @@ export function makeRouterLink({ children }: { children: ReactNode }) {
   return <a href="#">{children}</a>;
 }
 
-export function makeChangesetApi() {
+export type ChangesetApiMock = Record<
+  | "addStackEntry"
+  | "diffChangeset"
+  | "getChangeset"
+  | "getStack"
+  | "listCheckRuns"
+  | "listChangesets"
+  | "listSharedSlices"
+  | "listDirectory"
+  | "readFile"
+  | "reparentStackEntry"
+  | "resolvePath"
+  | "resolveSlice"
+  | "restack"
+  | "streamCheckRun"
+  | "submitChangeset"
+  | "submitStack"
+  | "updateChangeset"
+  | "uploadBlob",
+  Mock
+>;
+
+export function makeChangesetApi(): ChangesetApiMock {
   return {
     addStackEntry: vi.fn(),
     diffChangeset: vi.fn().mockResolvedValue({ changedPaths: [], diff: "" }),

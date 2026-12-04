@@ -59,7 +59,7 @@ Prompt-writing rules (this is where quality comes from):
   shapes, route/file conventions, the env/flags involved. Have the agent **read**
   the relevant existing files and design docs first.
 - Require the agent to **validate** before finishing: `gofmt`, `go build ./...`,
-  `go vet`, `go test ./...` for Go; `npm ci && npm run build` for `web/`.
+  `go vet`, `go test ./...` for Go; `pnpm install --frozen-lockfile && pnpm run build` for `web/`.
 - Ask it to print a summary of files changed and confirm the checks passed.
 
 ## Delegating simple tasks to opencode (Z.AI)

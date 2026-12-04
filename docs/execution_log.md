@@ -10735,8 +10735,6 @@ go vet ./...
 env -u GITSLICE_TEST_DATABASE_URL go test ./...
 go build ./cmd/...
 ```
-
-
 ## 2026-12-03 — Publish nested Go library modules (`core`, `vfs`, `client`, `fusefs`, `nfsfs`) to `pkg.go.dev`
 
 Request:
@@ -10769,6 +10767,28 @@ go vet ./...
 go test -count=1 ./internal/gitcompat/...
 for d in core vfs client client/fusefs client/nfsfs; do (cd "$d" && go vet ./... && go test ./...); done
 go build ./cmd/...
+```
+
+## 2026-12-03 — Migrate JS/TS toolchain from npm to pnpm
+
+Goal: Replace `npm` / `package-lock.json` with `pnpm@11.5.0` / `pnpm-lock.yaml` across the `gitslice` JS/TS packages (`web`, `agents`, `doorbell`, `automation-dispatch`), CI workflows, Dockerfiles, and deployment runbooks so fresh `gs` workspaces and CI reuse pnpm's content-addressable store.
+
+Decisions:
+
+- Kept the 4 packages independent (each with its own `pnpm-lock.yaml`, `pnpm-workspace.yaml`, and `"packageManager": "pnpm@11.5.0"`) rather than a root pnpm workspace so isolated Docker contexts (`web/Dockerfile`, `web/ci/Dockerfile`), path-scoped CI checks (`web/.gitslice/checks.yaml`), and per-app VM deploy caches (`.gitslice/ops/cloudflare.sh`) remain self-contained.
+- Imported resolved versions from each `package-lock.json` via `pnpm import` to avoid unintended dependency upgrades, and configured `allowBuilds` (`esbuild`, `workerd`, plus `sharp` in `web`; `@clerk/shared` and `core-js` disabled) and `verifyDepsBeforeRun: false` in each `pnpm-workspace.yaml`.
+- Disabling `verifyDepsBeforeRun` (in `pnpm-workspace.yaml`, `web/ci/Dockerfile`, and `.gitslice/ops/cloudflare.sh`) prevents pnpm 11 from trying to wipe and reinstall symlinked (`/deps/node_modules`) or hardlink-copied `node_modules` directories at runtime.
+- Installed `pnpm@11.5.0` globally in `web/ci/Dockerfile` rather than via Corepack so non-root CI check runs with `HOME=/home/ci` never attempt runtime Corepack downloads, and added a user-local cached bootstrap in `.gitslice/ops/cloudflare.sh` for VM runners that only have `node` + `npm` globally.
+- Added explicit `Mock` return/property annotations from `vitest` in `web/src/routes/changesetDetailTestHelpers.tsx` and `web/src/routes/slicePagesTestHelpers.tsx` to resolve `TS2742` under pnpm's non-hoisted `node_modules` with `composite: true`.
+- Left the public reusable customer template (`automations/cloudflare-deploy.yaml` and `automations/scripts/cloudflare-deploy.sh`) on its configurable default so external callers using npm are unaffected.
+
+Verification:
+
+```bash
+bash -n .gitslice/ops/cloudflare.sh web/scripts/deploy.sh
+go vet ./tests/rpc
+for d in agents doorbell automation-dispatch; do (cd "$d" && pnpm install --frozen-lockfile && pnpm run check && pnpm test); done
+(cd web && pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm test)
 ```
 
 - Follow-up in `web/src/server/goImport.ts`: live verification against
