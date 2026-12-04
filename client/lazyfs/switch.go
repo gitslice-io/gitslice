@@ -1,6 +1,7 @@
 package lazyfs
 
 import (
+	"context"
 	"errors"
 )
 
@@ -20,9 +21,12 @@ var ErrChanged = errors.New("the workspace changed meanwhile")
 // made meanwhile is never dropped. It returns the paths whose view may have
 // changed.
 func (f *FS) Switch(newBase *Manifest, diff map[string]*BaseEntry, keep []string, expect []Edit) ([]string, error) {
+	if err := f.preloadEditSubtrees(context.Background()); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	current, err := f.editsLocked()
+	current, err := f.editsLocked(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -50,13 +54,21 @@ func (f *FS) Switch(newBase *Manifest, diff map[string]*BaseEntry, keep []string
 			if inBase && base.Kind == KindSymlink && base.Target == entry.Target {
 				continue
 			}
-			next[p] = &localEntry{Kind: entrySymlink, Mode: ModeSymlink, Target: entry.Target}
+			ino := f.inodes.allocIno()
+			if prev, ok := f.lookupMetaLocked(p); ok && prev.kind == KindSymlink && prev.ino > 0 {
+				ino = prev.ino
+			}
+			next[p] = &localEntry{Kind: entrySymlink, Mode: ModeSymlink, Target: entry.Target, Ino: ino, Gen: f.inodes.genForNewPath(p)}
 		case entry.Kind == KindFile:
 			mode := normalizeFileMode(entry.Mode)
 			if inBase && base.Kind == KindFile && base.ContentHash == entry.ContentHash && base.Mode == mode {
 				continue
 			}
-			next[p] = &localEntry{Kind: entryRef, Mode: mode, Hash: entry.ContentHash, Size: entry.Size}
+			ino := f.inodes.allocIno()
+			if prev, ok := f.lookupMetaLocked(p); ok && prev.kind == KindFile && prev.ino > 0 {
+				ino = prev.ino
+			}
+			next[p] = &localEntry{Kind: entryRef, Mode: mode, Hash: entry.ContentHash, Size: entry.Size, Ino: ino, Gen: f.inodes.genForNewPath(p)}
 		}
 	}
 	used := map[string]bool{}
@@ -81,8 +93,8 @@ func (f *FS) Switch(newBase *Manifest, diff map[string]*BaseEntry, keep []string
 			used[kept.Local] = true
 		}
 	}
-	addParentDirs(next, newBase)
-	changed, _, err := f.replaceLayerLocked(newBase, next, used)
+	addParentDirs(next, newBase, f.entries, f.inodes)
+	changed, _, err := f.replaceLayerLocked(newBase, next, used, "switch")
 	return changed, err
 }
 

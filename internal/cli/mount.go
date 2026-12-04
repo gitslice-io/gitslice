@@ -209,6 +209,13 @@ func (r Runner) mountEnv(ctx context.Context) mountd.Env {
 			return fetchBaseFilesWithOptions(authContext(ctx, cfg), conn, slice, commitID, entries, cache, true)
 		},
 		WriteLazyWorkspaceInit: r.writeLazyWorkspaceState,
+		AuthContext: func(ctx context.Context) (context.Context, error) {
+			cfg, err := cfgCache.get()
+			if err != nil {
+				return nil, err
+			}
+			return authContext(ctx, cfg), nil
+		},
 	}
 }
 
@@ -222,6 +229,10 @@ func (r Runner) attachViaSupervisor(rec mountRecord) error {
 
 func (r Runner) runMountSupervisor(ctx context.Context) error {
 	return r.mountEnv(ctx).RunSupervisor(ctx)
+}
+
+func (r Runner) runMountSupervisorTakeover(ctx context.Context) error {
+	return r.mountEnv(ctx).RunSupervisorWithTakeover(ctx)
 }
 
 func fetchBaseFiles(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache) (int, int64, error) {

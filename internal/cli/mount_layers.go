@@ -11,6 +11,7 @@ import (
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/internal/mountd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -63,6 +64,10 @@ func (v cachedLayerView) Base() *lazyfs.Manifest {
 
 func (v cachedLayerView) ReadFile(ctx context.Context, p string) ([]byte, error) {
 	return v.inner.ReadFile(ctx, p)
+}
+
+func (v cachedLayerView) Redirects() []mountd.Redirect {
+	return v.inner.Redirects()
 }
 
 func baseFilesFromControlReply(reply mountControlReply) map[string]BaseSnapshotFile {

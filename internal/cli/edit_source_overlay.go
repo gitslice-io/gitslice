@@ -15,6 +15,7 @@ import (
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/internal/mountd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -37,6 +38,9 @@ type overlayEditSource struct {
 	// ancestorEdits, when non-empty with useLayerBase, are the ordered file
 	// edits of ancestor changesets on top of the layer's base commit.
 	ancestorEdits []*corev1.FileEdit
+	// redirects, when set (or provided by fs via redirectView), excludes build
+	// output redirections (such as redirection symlinks) from workspace edits.
+	redirects []mountd.Redirect
 }
 
 // layerView is what an overlay edit source needs of a lazy workspace's
@@ -45,6 +49,10 @@ type layerView interface {
 	Edits() ([]lazyfs.Edit, error)
 	Base() *lazyfs.Manifest
 	ReadFile(ctx context.Context, p string) ([]byte, error)
+}
+
+type redirectView interface {
+	Redirects() []mountd.Redirect
 }
 
 type baseLookupView interface {
@@ -204,9 +212,18 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
+	redirects := s.redirects
+	if len(redirects) == 0 {
+		if rv, ok := s.fs.(redirectView); ok {
+			redirects = rv.Redirects()
+		}
+	}
 	found.files = map[string]workingFile{}
 	var ignore *workspace.Ignore
 	for _, p := range paths {
+		if len(redirects) > 0 && mountd.IsRedirectedPath(redirects, p) {
+			continue
+		}
 		state := states[p]
 		baseFile, tracked := lookupBase(p)
 		rel, err := workspaceRelPath(s.ws, p)

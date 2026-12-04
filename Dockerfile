@@ -19,6 +19,7 @@ COPY core/go.mod core/go.sum ./core/
 COPY vfs/go.mod vfs/go.sum ./vfs/
 COPY client/go.mod client/go.sum ./client/
 COPY client/fusefs/go.mod client/fusefs/go.sum ./client/fusefs/
+COPY client/nfsfs/go.mod client/nfsfs/go.sum ./client/nfsfs/
 RUN go mod download
 
 COPY . .

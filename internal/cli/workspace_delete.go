@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/internal/mountd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -117,21 +118,36 @@ func (r Runner) unheldLazyEdits(ctx context.Context, rec mountRecord, edits []la
 	return out, nil
 }
 
+func filterRedirectedLazyEdits(rec mountRecord, edits []lazyfs.Edit) []lazyfs.Edit {
+	if len(rec.Redirects) == 0 || len(edits) == 0 {
+		return edits
+	}
+	out := make([]lazyfs.Edit, 0, len(edits))
+	for _, edit := range edits {
+		if mountd.IsRedirectedPath(rec.Redirects, edit.Path) {
+			continue
+		}
+		out = append(out, edit)
+	}
+	return out
+}
+
 // lazyWorkspaceEdits lists a lazy workspace's local edits: from its mount
 // daemon while mounted, else from its local layer on disk.
 //
-// Files its .gitignore files leave out (node_modules, build output) are not
-// edits, as in gs status: an untracked ignored file is dropped.
+// Files its .gitignore files leave out (node_modules, build output) and
+// configured build-output redirections are not edits, as in gs status.
 func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted bool) ([]lazyfs.Edit, error) {
 	if mounted {
 		reply, err := r.callMountDaemon(rec.ID, mountControlRequest{Op: "edits"})
 		if err == nil && reply.Error == "" {
-			if len(reply.Edits) == 0 {
+			edits := filterRedirectedLazyEdits(rec, reply.Edits)
+			if len(edits) == 0 {
 				return nil, nil
 			}
 			var ws WorkspaceConfig
 			if err := readJSONFile(filepath.Join(r.mountGsDir(rec.ID), "slice.json"), &ws); err != nil {
-				return reply.Edits, nil
+				return edits, nil
 			}
 			var isTracked func(string) bool
 			if reply.BaseFilesDigest != "" {
@@ -145,7 +161,7 @@ func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted
 					return ok && entry.Kind != lazyfs.KindDir
 				}
 			}
-			return dropIgnoredLazyEditsWithTracked(ws, reply.Edits, isTracked, func(rel string) []byte {
+			return dropIgnoredLazyEditsWithTracked(ws, edits, isTracked, func(rel string) []byte {
 				data, err := os.ReadFile(filepath.Join(rec.MountPath, filepath.FromSlash(rel)))
 				if err != nil {
 					return nil
@@ -181,6 +197,7 @@ func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted
 	if err != nil {
 		return nil, err
 	}
+	edits = filterRedirectedLazyEdits(rec, edits)
 	if len(edits) == 0 {
 		return nil, nil
 	}
@@ -209,6 +226,7 @@ func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted
 // workspace's .gitignore files ignore. read returns a workspace-relative
 // file's content, or nil.
 func (r Runner) dropIgnoredLazyEdits(rec mountRecord, edits []lazyfs.Edit, read func(rel string) []byte) []lazyfs.Edit {
+	edits = filterRedirectedLazyEdits(rec, edits)
 	if len(edits) == 0 {
 		return edits
 	}

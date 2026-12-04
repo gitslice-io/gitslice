@@ -182,11 +182,22 @@ func (r Runner) runMountDiscard(ctx context.Context, opts commandOptions, select
 // runInitLazy is gs init --lazy: it creates a lazy workspace for the slice and
 // mounts it at dir, or at the current directory when none is given.
 func (r Runner) runInitLazy(ctx context.Context, opts commandOptions, sliceArg, dirArg string, readOnly *bool, prefetch []string) error {
+	return r.runInitLazyWithOptions(ctx, opts, sliceArg, dirArg, readOnly, prefetch, nil, nil)
+}
+
+func (r Runner) runInitLazyWithOptions(ctx context.Context, opts commandOptions, sliceArg, dirArg string, readOnly *bool, prefetch []string, backend *string, lazyTree *bool) error {
 	atCurrent := strings.TrimSpace(dirArg) == ""
 	if atCurrent {
 		dirArg = r.cwd()
 	}
-	if err := r.runMount(ctx, opts, sliceArg, dirArg, "", false, false, readOnly, prefetch, ""); err != nil {
+	if err := r.runMountWithOptions(ctx, opts, mountRunOptions{
+		sliceArg: sliceArg,
+		dirArg:   dirArg,
+		readOnly: readOnly,
+		prefetch: prefetch,
+		backend:  backend,
+		lazyTree: lazyTree,
+	}); err != nil {
 		return err
 	}
 	if atCurrent && !opts.JSONOutput() && !opts.Quiet {

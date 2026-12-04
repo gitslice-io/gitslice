@@ -12,13 +12,62 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/internal/mountd"
 )
 
-func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string, foreground, debug bool, readOnly *bool, prefetch []string, agentConversationID string) (err error) {
+type mountRunOptions struct {
+	sliceArg            string
+	dirArg              string
+	workspaceID         string
+	foreground          bool
+	debug               bool
+	readOnly            *bool
+	prefetch            []string
+	agentConversationID string
+	backend             *string
+	lazyTree            *bool
+}
+
+func isLazyTreeEnv(getenv func(string) string) bool {
+	if getenv == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv("GS_LAZY_TREE"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string, foreground, debug bool, readOnly *bool, prefetch []string, agentConversationID string) error {
+	return r.runMountWithOptions(ctx, opts, mountRunOptions{
+		sliceArg:            sliceArg,
+		dirArg:              dirArg,
+		workspaceID:         workspaceID,
+		foreground:          foreground,
+		debug:               debug,
+		readOnly:            readOnly,
+		prefetch:            prefetch,
+		agentConversationID: agentConversationID,
+	})
+}
+
+func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cfg mountRunOptions) (err error) {
+	sliceArg, dirArg, workspaceID := cfg.sliceArg, cfg.dirArg, cfg.workspaceID
+	foreground, debug, readOnly, prefetch, agentConversationID := cfg.foreground, cfg.debug, cfg.readOnly, cfg.prefetch, cfg.agentConversationID
 	for _, pattern := range prefetch {
 		if !doublestar.ValidatePattern(pattern) {
 			return userError("invalid_args", "invalid --prefetch pattern "+pattern, "Use a glob relative to the mount, such as 'acme/app/**/*.go'.")
 		}
+	}
+	var normalizedBackend *string
+	if cfg.backend != nil {
+		b, bErr := mountd.NormalizeMountBackend(*cfg.backend)
+		if bErr != nil {
+			return bErr
+		}
+		normalizedBackend = &b
 	}
 	if !filepath.IsAbs(dirArg) {
 		dirArg = filepath.Join(r.cwd(), dirArg)
@@ -35,7 +84,8 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 			return err
 		}
 	}
-	rec, created, err := r.mountRecordFor(ctx, sliceArg, dir, workspaceID, strings.TrimSpace(agentConversationID), !opts.Quiet && !opts.JSONOutput())
+	wantLazyTree := (cfg.lazyTree != nil && *cfg.lazyTree) || isLazyTreeEnv(r.Getenv)
+	rec, created, err := r.mountRecordForWithOptions(ctx, sliceArg, dir, workspaceID, strings.TrimSpace(agentConversationID), wantLazyTree, !opts.Quiet && !opts.JSONOutput())
 	if err != nil {
 		return err
 	}
@@ -59,8 +109,9 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 			return userError("already_mounted", dir+" is already a mount point", "Run gs mount list, or gs unmount "+dir+" first.")
 		}
 		// The daemon is gone and left its mount behind ("transport endpoint
-		// is not connected"): clear it and serve the workspace again. Its
-		// local layer is on disk, edits included.
+		// is not connected"): tear down any bind redirects, clear it and serve
+		// the workspace again. Its local layer is on disk, edits included.
+		mountd.TeardownRecordBindMounts(rec)
 		if err := forceUnmount(dir); err != nil {
 			return userError("stale_mount", "a dead mount is left at "+dir+": "+err.Error(), "Run fusermount3 -u "+dir+" and try again.")
 		}
@@ -79,6 +130,14 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 	}
 	if prefetch != nil {
 		rec.Prefetch = prefetch
+		recChanged = true
+	}
+	if normalizedBackend != nil && *normalizedBackend != rec.Backend {
+		rec.Backend = *normalizedBackend
+		recChanged = true
+	}
+	if cfg.lazyTree != nil && *cfg.lazyTree != rec.LazyTree {
+		rec.LazyTree = *cfg.lazyTree
 		recChanged = true
 	}
 	if recChanged {
@@ -116,6 +175,10 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 // mountRecordFor returns the workspace to mount at dir: the one named, the one
 // last mounted at dir, or a new one for the slice.
 func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, conversationID string, progress bool) (rec mountRecord, created bool, err error) {
+	return r.mountRecordForWithOptions(ctx, sliceArg, dir, workspaceID, conversationID, false, progress)
+}
+
+func (r Runner) mountRecordForWithOptions(ctx context.Context, sliceArg, dir, workspaceID, conversationID string, lazyTree, progress bool) (rec mountRecord, created bool, err error) {
 	if workspaceID != "" {
 		found, err := r.readMountRecord(workspaceID)
 		if err != nil {
@@ -167,6 +230,21 @@ func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, 
 	if err != nil {
 		return rec, false, err
 	}
+	if lazyTree {
+		var hdr *receivedCheckout
+		if err = retryUnavailable(callCtx, listingRetryBackoff, func() (err error) {
+			hdr, err = receiveCheckoutHeader(callCtx, conn, ref)
+			return err
+		}); err != nil {
+			return rec, false, err
+		}
+		loader := mountd.NewConnTreeLoader(conn, ref)
+		rootEntries, listErr := loader.ListDir(callCtx, hdr.commitID, "/")
+		if listErr != nil {
+			return rec, false, listErr
+		}
+		return r.createLazyTreeMountRecord(cfg.ServerAddr, dir, conversationID, hdr, rootEntries)
+	}
 	cache, err := r.objectCache()
 	if err != nil {
 		return rec, false, err
@@ -179,6 +257,57 @@ func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, 
 		return rec, false, err
 	}
 	return r.createMountRecord(cfg.ServerAddr, dir, conversationID, checkout)
+}
+
+func (r Runner) createLazyTreeMountRecord(serverAddr, dir, conversationID string, hdr *receivedCheckout, rootEntries []lazyfs.BaseEntry) (rec mountRecord, created bool, err error) {
+	manifest, err := lazyfs.NewManifest(hdr.commitID, rootEntries)
+	if err != nil {
+		return rec, false, err
+	}
+	id, err := newMountID()
+	if err != nil {
+		return rec, false, err
+	}
+	state := r.mountStateDir(id)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return rec, false, err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(state)
+		}
+	}()
+	if err := writeManifest(r.mountManifestPath(id, hdr.commitID), rootEntries); err != nil {
+		return rec, false, err
+	}
+	files := 0
+	for _, entry := range rootEntries {
+		if entry.Kind != lazyfs.KindDir {
+			files++
+		}
+	}
+	rec = mountRecord{
+		ID:             id,
+		Account:        hdr.slice.GetRef().GetAccount(),
+		Slice:          hdr.slice.GetRef().GetSlice(),
+		MountPath:      dir,
+		ServerAddr:     serverAddr,
+		BaseCommit:     hdr.commitID,
+		Files:          files,
+		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+		SliceID:        hdr.slice.GetId(),
+		DefinitionHash: hdr.slice.GetDefinitionHash(),
+		IncludedPaths:  hdr.slice.GetDefinition().GetIncludedPaths(),
+		LazyTree:       true,
+		ConversationID: conversationID,
+	}
+	if err = r.writeMountRecord(rec); err != nil {
+		return rec, false, err
+	}
+	if err = r.writeLazyWorkspaceState(rec, manifest); err != nil {
+		return rec, false, err
+	}
+	return rec, true, nil
 }
 
 func (r Runner) createMountRecord(serverAddr, dir, conversationID string, checkout *receivedCheckout) (rec mountRecord, created bool, err error) {
@@ -296,6 +425,7 @@ func (r Runner) runUnmount(ctx context.Context, opts commandOptions, selector st
 // when it is gone, and waits until the mount is.
 func (r Runner) unmountLazyWorkspace(rec mountRecord) error {
 	if _, err := r.callMountDaemon(rec.ID, mountControlRequest{Op: "unmount"}); err != nil {
+		mountd.TeardownRecordBindMounts(rec)
 		if err := forceUnmount(rec.MountPath); err != nil {
 			return err
 		}
@@ -395,7 +525,14 @@ func (r Runner) runMountStatus(ctx context.Context, opts commandOptions, selecto
 			status = &got
 		}
 		if got, err := r.callMountDaemon(rec.ID, mountControlRequest{Op: "edits"}); err == nil {
-			localEdits = len(got.Edits)
+			count := 0
+			for _, edit := range got.Edits {
+				if mountd.IsRedirectedPath(rec.Redirects, edit.Path) {
+					continue
+				}
+				count++
+			}
+			localEdits = count
 		}
 	}
 	if opts.JSONOutput() {
@@ -424,6 +561,9 @@ func (r Runner) runMountStatus(ctx context.Context, opts commandOptions, selecto
 		fmt.Fprintf(r.Stdout, "prefetch: %s\n", strings.Join(rec.Prefetch, " "))
 	}
 	if status != nil {
+		if status.Backend != "" {
+			fmt.Fprintf(r.Stdout, "backend %s (pid %d)\n", status.Backend, status.PID)
+		}
 		fmt.Fprintf(r.Stdout, "opens %d, of which %d fetched; %d files (%s) fetched in all\n", status.Opens, status.Fetches, status.FetchedFiles, humanBytes(status.FetchedBytes))
 		if status.Errors > 0 {
 			fmt.Fprintf(r.Stdout, "errors %d, last: %s\n", status.Errors, status.LastError)

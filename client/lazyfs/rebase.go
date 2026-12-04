@@ -68,9 +68,27 @@ func NeedsMerge(edit Edit, oldBase, newBase *Manifest) bool {
 // the user's change; paths both changed go to merge, unless both ended up the
 // same. The caller must keep newBase's manifest: Open needs it from now on.
 func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (RebaseResult, error) {
+	if err := f.preloadEditSubtrees(ctx); err != nil {
+		return RebaseResult{}, err
+	}
+	if newBase.isLazy() {
+		f.mu.RLock()
+		var preloadNew []string
+		for p, entry := range f.entries {
+			if entry.Kind != entryDir || entry.Opaque {
+				preloadNew = append(preloadNew, p)
+			}
+		}
+		f.mu.RUnlock()
+		for _, p := range preloadNew {
+			if err := newBase.preloadSubtree(ctx, p); err != nil {
+				return RebaseResult{}, err
+			}
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	edits, err := f.editsLocked()
+	edits, err := f.editsLocked(ctx)
 	if err != nil {
 		return RebaseResult{}, err
 	}
@@ -116,7 +134,16 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 					return RebaseResult{}, err
 				}
 				written = append(written, name)
-				ours = &localEntry{Kind: entryFile, Mode: normalizeFileMode(result.Mode), Local: name}
+				ino := f.inodes.allocIno()
+				var prevGen uint64
+				if ours != nil && ours.Kind != entryWhiteout && ours.Kind != entryDir {
+					if ours.Ino > 0 {
+						ino = ours.Ino
+					}
+					prevGen = ours.Gen
+				}
+				gen := max(f.inodes.genForNewPath(edit.Path), prevGen) + 1
+				ours = &localEntry{Kind: entryFile, Mode: normalizeFileMode(result.Mode), Local: name, Ino: ino, Gen: gen}
 			}
 		}
 		if ours == nil {
@@ -140,6 +167,19 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 	for p, entry := range f.entries {
 		if entry.Kind == entryDir && f.isVisibleLocked(p) {
 			candidateDirs[p] = true
+			if entry.BaseOrigin != "" {
+				subs, err := oldBase.dirsUnder(ctx, entry.BaseOrigin)
+				if err != nil {
+					f.discard(written)
+					return RebaseResult{}, err
+				}
+				for _, sub := range subs {
+					dst := p + sub[len(entry.BaseOrigin):]
+					if f.isVisibleLocked(dst) {
+						candidateDirs[dst] = true
+					}
+				}
+			}
 		}
 	}
 	for p, entry := range next.entries {
@@ -176,14 +216,14 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 		baseEntry, inNewBase := newBase.Lookup(dir)
 		if inNewBase && baseEntry.Kind == KindDir {
 			if existing := next.entries[dir]; existing != nil && existing.Kind == entryWhiteout && next.hasNonWhiteoutUnder(dir) {
-				next.set(dir, &localEntry{Kind: entryDir})
+				next.set(dir, f.dirEntryForRebaseLocked(dir))
 			}
 			continue
 		}
 		if inNewBase && baseEntry.Kind != KindDir {
 			if mergedPaths[dir] {
 				if existing := next.entries[dir]; existing != nil && existing.Kind == entryWhiteout {
-					next.set(dir, &localEntry{Kind: entryDir})
+					next.set(dir, f.dirEntryForRebaseLocked(dir))
 					continue
 				}
 				// The file/symlink at dir was already merged to Theirs or a
@@ -195,12 +235,12 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 			}
 			before, _ := rebaseSides(dir, oldBase, newBase)
 			if sameBaseEntry(before, &baseEntry) {
-				next.set(dir, &localEntry{Kind: entryDir})
+				next.set(dir, f.dirEntryForRebaseLocked(dir))
 				continue
 			}
 			if merge == nil {
 				conflictSet[dir] = true
-				next.set(dir, &localEntry{Kind: entryDir})
+				next.set(dir, f.dirEntryForRebaseLocked(dir))
 				continue
 			}
 			oursDir := &Edit{Op: "mkdir", Path: dir}
@@ -214,7 +254,7 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 			}
 			switch {
 			case result.Keep:
-				next.set(dir, &localEntry{Kind: entryDir})
+				next.set(dir, f.dirEntryForRebaseLocked(dir))
 			case result.Theirs:
 				next.del(dir)
 				next.dropUnder(dir, usedLocal)
@@ -233,14 +273,21 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 					return RebaseResult{}, err
 				}
 				written = append(written, name)
-				next.set(dir, &localEntry{Kind: entryFile, Mode: normalizeFileMode(result.Mode), Local: name})
+				gen := max(f.inodes.genForNewPath(dir), 1) + 1
+				next.set(dir, &localEntry{
+					Kind:  entryFile,
+					Mode:  normalizeFileMode(result.Mode),
+					Local: name,
+					Ino:   f.inodes.allocIno(),
+					Gen:   gen,
+				})
 				usedLocal[name] = true
 				next.dropUnder(dir, usedLocal)
 				droppedSubtrees[dir] = true
 			}
 			continue
 		}
-		next.set(dir, &localEntry{Kind: entryDir})
+		next.set(dir, f.dirEntryForRebaseLocked(dir))
 	}
 	// A base directory the user deleted stays deleted as a whole, unless the
 	// new base added files to it (they show, as they would in an eager
@@ -258,7 +305,12 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 			continue
 		}
 		whole := true
-		for _, file := range newBase.filesUnder(p) {
+		newFiles, err := newBase.filesUnder(ctx, p)
+		if err != nil {
+			f.discard(written)
+			return RebaseResult{}, err
+		}
+		for _, file := range newFiles {
 			if entry := next.entries[file.Path]; entry == nil || entry.Kind != entryWhiteout {
 				whole = false
 				break
@@ -268,10 +320,10 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 			continue
 		}
 		next.dropUnder(p, nil)
-		next.set(p, &localEntry{Kind: entryWhiteout})
+		next.set(p, &localEntry{Kind: entryWhiteout, Gen: f.inodes.genForNewPath(p)})
 	}
-	addParentDirs(next.entries, newBase)
-	changed, committed, err := f.replaceLayerLocked(newBase, next.entries, usedLocal)
+	addParentDirs(next.entries, newBase, f.entries, f.inodes)
+	changed, committed, err := f.replaceLayerLocked(newBase, next.entries, usedLocal, "rebase")
 	if err != nil {
 		if !committed {
 			f.discard(written)
@@ -284,6 +336,20 @@ func (f *FS) Rebase(ctx context.Context, newBase *Manifest, merge MergeFunc) (Re
 	}
 	sort.Strings(conflicts)
 	return RebaseResult{Conflicts: conflicts, Changed: changed}, nil
+}
+
+func (f *FS) dirEntryForRebaseLocked(dir string) *localEntry {
+	if prev := f.entries[dir]; prev != nil && prev.Kind == entryDir && prev.Ino > 0 {
+		gen := prev.Gen
+		if gen == 0 {
+			gen = 1
+		}
+		return &localEntry{Kind: entryDir, Opaque: prev.Opaque && prev.BaseOrigin == "", Ino: prev.Ino, Gen: gen}
+	}
+	if n, ok := f.lookupMetaLocked(dir); ok && n.kind == KindDir && n.ino > 0 {
+		return &localEntry{Kind: entryDir, Ino: n.ino, Gen: n.gen}
+	}
+	return &localEntry{Kind: entryDir, Ino: f.inodes.allocIno(), Gen: f.inodes.genForNewPath(dir)}
 }
 
 // nextIndex tracks the next localEntry map during Rebase along with a child
@@ -407,7 +473,7 @@ func (x *nextIndex) dropUnder(dir string, usedLocal map[string]bool) {
 // addParentDirs gives every entry of next but a whiteout the directories it
 // needs: the base's where they are directories there, entries elsewhere
 // (replacing a whiteout, or a base file the directory takes the place of).
-func addParentDirs(next map[string]*localEntry, base *Manifest) {
+func addParentDirs(next map[string]*localEntry, base *Manifest, prev map[string]*localEntry, inodes *InodeTable) {
 	for p, entry := range next {
 		if entry.Kind == entryWhiteout {
 			continue
@@ -420,7 +486,15 @@ func addParentDirs(next map[string]*localEntry, base *Manifest) {
 			if baseEntry, ok := base.Lookup(dir); existing == nil && ok && baseEntry.Kind == KindDir {
 				continue
 			}
-			next[dir] = &localEntry{Kind: entryDir}
+			if oldDir := prev[dir]; oldDir != nil && oldDir.Kind == entryDir && oldDir.Ino > 0 {
+				gen := oldDir.Gen
+				if gen == 0 {
+					gen = 1
+				}
+				next[dir] = &localEntry{Kind: entryDir, Ino: oldDir.Ino, Gen: gen}
+				continue
+			}
+			next[dir] = &localEntry{Kind: entryDir, Ino: inodes.allocIno(), Gen: inodes.genForNewPath(dir)}
 		}
 	}
 }
@@ -429,15 +503,66 @@ func addParentDirs(next map[string]*localEntry, base *Manifest) {
 // and deletes the local files of the old layer that next does not use (used
 // names them). It returns the paths whose view may have changed and whether
 // the snapshot rename committed on disk.
-func (f *FS) replaceLayerLocked(newBase *Manifest, next map[string]*localEntry, used map[string]bool) ([]string, bool, error) {
+func (f *FS) replaceLayerLocked(newBase *Manifest, next map[string]*localEntry, used map[string]bool, changeOp string) ([]string, bool, error) {
 	oldBase, previous := f.base, f.entries
 	changed := changedPaths(oldBase, previous, newBase, next)
+
+	// Record prior generations before mutating next or in-memory state so every
+	// changed path gets a strictly higher Gen (preventing stale kernel cache
+	// aliasing across Rebase/Switch).
+	prevGens := make(map[string]uint64, len(changed))
+	for _, p := range changed {
+		var pg uint64
+		if oldEntry := previous[p]; oldEntry != nil && oldEntry.Gen > 0 {
+			pg = oldEntry.Gen
+		} else {
+			pg = f.inodes.genForBase(p)
+		}
+		prevGens[p] = pg
+		if entry := next[p]; entry != nil {
+			bumped := max(f.inodes.genForNewPath(p), pg) + 1
+			if entry.Gen <= pg {
+				entry.Gen = bumped
+			}
+		}
+	}
+	for p, entry := range next {
+		if entry == nil || entry.Kind == entryWhiteout {
+			continue
+		}
+		if entry.Ino == 0 {
+			entry.Ino = f.inodes.allocIno()
+		}
+		if entry.Gen == 0 {
+			entry.Gen = f.inodes.genForNewPath(p)
+		}
+	}
+
+	// Abort any concurrent runtime compaction targeting the previous layer.
+	f.compactEpoch++
+	f.compacting = false
+	f.compactionTail = nil
+
 	committed, err := f.writeSnapshotEntries(newBase.CommitID(), next)
 	if !committed {
 		return nil, false, err
 	}
 	f.base = newBase
 	f.reset(next)
+	for _, p := range changed {
+		f.inodes.dropBasePath(p)
+		if entry := next[p]; entry != nil {
+			f.inodes.ensurePathGen(p, entry.Gen)
+		} else {
+			f.inodes.bumpGen(p, prevGens[p])
+		}
+	}
+	if len(changed) > 0 || oldBase.CommitID() != newBase.CommitID() {
+		f.inodes.bumpRootGen()
+	}
+	if changeOp != "" {
+		f.changes.recordBatch(changeOp, changed)
+	}
 	var garbage []string
 	for _, entry := range previous {
 		if entry.Kind == entryFile && !used[entry.Local] {
@@ -467,8 +592,10 @@ func changedPaths(oldBase *Manifest, oldEntries map[string]*localEntry, newBase 
 		}
 	}
 	if oldBase != newBase {
-		for p, entry := range oldBase.entries {
-			if other, ok := newBase.entries[p]; !ok ||
+		oldBaseEntries := oldBase.snapshotEntries()
+		newBaseEntries := newBase.snapshotEntries()
+		for p, entry := range oldBaseEntries {
+			if other, ok := newBaseEntries[p]; !ok ||
 				entry.Kind != other.Kind ||
 				entry.Mode != other.Mode ||
 				entry.ContentHash != other.ContentHash ||
@@ -476,8 +603,8 @@ func changedPaths(oldBase *Manifest, oldEntries map[string]*localEntry, newBase 
 				set[p] = struct{}{}
 			}
 		}
-		for p := range newBase.entries {
-			if _, ok := oldBase.entries[p]; !ok {
+		for p := range newBaseEntries {
+			if _, ok := oldBaseEntries[p]; !ok {
 				set[p] = struct{}{}
 			}
 		}
@@ -492,19 +619,26 @@ func changedPaths(oldBase *Manifest, oldEntries map[string]*localEntry, newBase 
 }
 
 // entryForEditLocked returns the local entry that makes an edit, reusing the
-// local file that holds it.
+// local file and inode identity that hold it.
 func (f *FS) entryForEditLocked(edit Edit) *localEntry {
 	if edit.Op == "delete" {
-		return &localEntry{Kind: entryWhiteout}
+		if prev := f.entries[edit.Path]; prev != nil && prev.Kind == entryWhiteout {
+			return &localEntry{Kind: entryWhiteout, Gen: prev.Gen}
+		}
+		return &localEntry{Kind: entryWhiteout, Gen: f.inodes.genForNewPath(edit.Path)}
 	}
 	n, _ := f.lookupMetaLocked(edit.Path)
+	gen := n.gen
+	if gen == 0 {
+		gen = 1
+	}
 	switch {
 	case n.kind == KindSymlink:
-		return &localEntry{Kind: entrySymlink, Mode: ModeSymlink, Target: n.target}
+		return &localEntry{Kind: entrySymlink, Mode: ModeSymlink, Target: n.target, Ino: n.ino, Gen: gen}
 	case n.local != "":
-		return &localEntry{Kind: entryFile, Mode: n.mode, Local: n.local}
+		return &localEntry{Kind: entryFile, Mode: n.mode, Local: n.local, Ino: n.ino, Gen: gen}
 	}
-	return &localEntry{Kind: entryRef, Mode: n.mode, Hash: n.hash, Size: n.size}
+	return &localEntry{Kind: entryRef, Mode: n.mode, Hash: n.hash, Size: n.size, Ino: n.ino, Gen: gen}
 }
 
 func (f *FS) isVisibleLocked(p string) bool {

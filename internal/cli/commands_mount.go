@@ -1,18 +1,20 @@
 package cli
 
 import (
+	"time"
+
 	"github.com/spf13/cobra"
 )
 
 // mountCommands builds gs mount (with list and status), gs unmount and gs
 // fetch: lazy workspaces (design/30_lazy_workspaces.md).
 func (r Runner) mountCommands(opts *commandOptions) []*cobra.Command {
-	foreground, workspaceID, debug, readOnly, agentConversationID := false, "", false, false, ""
+	foreground, workspaceID, debug, readOnly, lazyTree, backend, agentConversationID := false, "", false, false, false, "auto", ""
 	var prefetch []string
 	mountCmd := &cobra.Command{
 		Use:   "mount <dir>",
 		Short: "Mount a lazy workspace again after an unmount or reboot (gs init --lazy creates one)",
-		Long: `Mount a lazy workspace at a directory (Linux and macOS, with FUSE). Create one
+		Long: `Mount a lazy workspace at a directory (Linux FUSE; macOS macFUSE or kext-less local NFSv3). Create one
 with gs init --lazy <slice> [dir]; gs mount <dir> brings it back, edits included,
 after gs unmount or a reboot. (gs mount <slice> <dir> still creates one, as
 gs init --lazy does.)
@@ -54,13 +56,34 @@ them all; gs mount discard deletes one.`,
 			if cmd.Flags().Changed("prefetch") {
 				prefetchSetting = append([]string{}, prefetch...)
 			}
-			return r.runMount(cmd.Context(), *opts, slice, dir, workspaceID, foreground, debug, readOnlySetting, prefetchSetting, agentConversationID)
+			var backendSetting *string
+			if cmd.Flags().Changed("backend") {
+				backendSetting = &backend
+			}
+			var lazyTreeSetting *bool
+			if cmd.Flags().Changed("lazy-tree") {
+				lazyTreeSetting = &lazyTree
+			}
+			return r.runMountWithOptions(cmd.Context(), *opts, mountRunOptions{
+				sliceArg:            slice,
+				dirArg:              dir,
+				workspaceID:         workspaceID,
+				foreground:          foreground,
+				debug:               debug,
+				readOnly:            readOnlySetting,
+				prefetch:            prefetchSetting,
+				agentConversationID: agentConversationID,
+				backend:             backendSetting,
+				lazyTree:            lazyTreeSetting,
+			})
 		},
 	}
 	mountCmd.Flags().BoolVar(&foreground, "foreground", false, "serve the mount in this process instead of a background daemon")
 	mountCmd.Flags().StringVar(&workspaceID, "workspace", "", "re-attach the lazy workspace with this id (from gs mount list)")
 	mountCmd.Flags().BoolVar(&readOnly, "read-only", false, "refuse writes")
 	mountCmd.Flags().StringArrayVar(&prefetch, "prefetch", nil, "fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable; kept for later mounts")
+	mountCmd.Flags().StringVar(&backend, "backend", "auto", "mount backend: auto, fuse, or nfs (macOS auto falls back to local NFSv3 if macFUSE is unavailable)")
+	mountCmd.Flags().BoolVar(&lazyTree, "lazy-tree", false, "load subdirectories on demand via ListDirectory instead of fetching the full tree listing up front")
 	mountCmd.Flags().BoolVar(&debug, "debug-fuse", false, "log every FUSE request (with --foreground)")
 	_ = mountCmd.Flags().MarkHidden("debug-fuse")
 	mountCmd.Flags().StringVar(&agentConversationID, "agent-conversation", "", "link changesets in this workspace to an agent conversation id")
@@ -96,7 +119,115 @@ them all; gs mount discard deletes one.`,
 		},
 	}
 	discardCmd.Flags().BoolVar(&discardYes, "yes", false, "confirm: the local edits are deleted for good")
-	mountCmd.AddCommand(listCmd, statusCmd, discardCmd)
+
+	var topInterval time.Duration
+	topSort := "fetches"
+	topCmd := &cobra.Command{
+		Use:   "top [dir|id]",
+		Short: "Show top processes accessing a lazy mount and active in-flight fetches",
+		Args:  maxArgs(1, "gs mount top [dir|id] [--interval 1s] [--sort fetches|bytes|opens]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			selector := ""
+			if len(args) > 0 {
+				selector = args[0]
+			}
+			return r.runMountTop(cmd.Context(), *opts, selector, topInterval, topSort)
+		},
+	}
+	topCmd.Flags().DurationVar(&topInterval, "interval", 0, "refresh periodically until interrupted (for example 1s)")
+	topCmd.Flags().StringVar(&topSort, "sort", "fetches", "sort processes by: fetches, bytes, or opens")
+	withSchemaOutput[mountTopOutput](topCmd)
+
+	var changesSince uint64
+	changesCmd := &cobra.Command{
+		Use:   "changes [dir|id]",
+		Short: "Show recent local-layer changes recorded by a lazy mount's change journal",
+		Args:  maxArgs(1, "gs mount changes [dir|id] [--since N]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			selector := ""
+			if len(args) > 0 {
+				selector = args[0]
+			}
+			return r.runMountChanges(cmd.Context(), *opts, selector, changesSince)
+		},
+	}
+	changesCmd.Flags().Uint64Var(&changesSince, "since", 0, "only return events with sequence number greater than N")
+	withSchemaOutput[mountChangesOutput](changesCmd)
+
+	redirectCmd := &cobra.Command{
+		Use:   "redirect",
+		Short: "Redirect build-output paths in a lazy mount onto native local disk",
+		RunE:  requireSubcommand("mount redirect"),
+	}
+	markSchemaGroup(redirectCmd)
+
+	redirectType, redirectTarget, redirectWorkspace := "auto", "", ""
+	redirectAddCmd := &cobra.Command{
+		Use:   "add <path>",
+		Short: "Redirect a path inside a lazy mount to native local disk",
+		Args:  exactArgs(1, "gs mount redirect add <path> [--type auto|bind|symlink] [--target <dir>]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return r.runMountRedirectAdd(cmd.Context(), *opts, redirectWorkspace, args[0], redirectType, redirectTarget)
+		},
+	}
+	redirectAddCmd.Flags().StringVar(&redirectType, "type", "auto", "redirection mode: auto, bind (Linux), or symlink")
+	redirectAddCmd.Flags().StringVar(&redirectTarget, "target", "", "external native-disk directory (default: managed under mounts/<id>/redirects/<hash>)")
+	redirectAddCmd.Flags().StringVar(&redirectWorkspace, "workspace", "", "target lazy workspace (id or directory); default: current directory")
+	withSchemaOutput[mountRedirectChangeOutput](redirectAddCmd)
+
+	redirectListCmd := &cobra.Command{
+		Use:   "list [dir|id]",
+		Short: "List build-output redirections configured for a lazy mount",
+		Args:  maxArgs(1, "gs mount redirect list [dir|id]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			selector := ""
+			if len(args) > 0 {
+				selector = args[0]
+			}
+			return r.runMountRedirectList(cmd.Context(), *opts, selector)
+		},
+	}
+	withSchemaOutput[mountRedirectListOutput](redirectListCmd)
+
+	redirectRemoveWorkspace := ""
+	redirectRemoveCmd := &cobra.Command{
+		Use:   "remove <path>",
+		Short: "Remove a build-output redirection from a lazy mount",
+		Args:  exactArgs(1, "gs mount redirect remove <path>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return r.runMountRedirectRemove(cmd.Context(), *opts, redirectRemoveWorkspace, args[0])
+		},
+	}
+	redirectRemoveCmd.Flags().StringVar(&redirectRemoveWorkspace, "workspace", "", "target lazy workspace (id or directory); default: current directory")
+	withSchemaOutput[mountRedirectChangeOutput](redirectRemoveCmd)
+
+	redirectFixupCmd := &cobra.Command{
+		Use:   "fixup [dir|id]",
+		Short: "Re-apply and repair configured build-output redirections on a mounted workspace",
+		Args:  maxArgs(1, "gs mount redirect fixup [dir|id]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			selector := ""
+			if len(args) > 0 {
+				selector = args[0]
+			}
+			return r.runMountRedirectFixup(cmd.Context(), *opts, selector)
+		},
+	}
+	withSchemaOutput[mountRedirectListOutput](redirectFixupCmd)
+
+	redirectCmd.AddCommand(redirectAddCmd, redirectListCmd, redirectRemoveCmd, redirectFixupCmd)
+
+	restartCmd := &cobra.Command{
+		Use:   "restart",
+		Short: "Gracefully restart the mount supervisor without unmounting lazy workspaces",
+		Args:  noArgs("gs mount restart"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return r.runMountRestart(cmd.Context(), *opts)
+		},
+	}
+	withSchemaOutput[mountRestartOutput](restartCmd)
+
+	mountCmd.AddCommand(listCmd, statusCmd, discardCmd, restartCmd, topCmd, changesCmd, redirectCmd)
 
 	unmountCmd := &cobra.Command{
 		Use:   "unmount <dir|id>",
@@ -126,15 +257,20 @@ them all; gs mount discard deletes one.`,
 		},
 	}
 	restoreCmd.Flags().BoolVar(&restoreAll, "all", false, "drop every local edit")
+	mountdTakeover := false
 	mountdCmd := &cobra.Command{
 		Use:    "mountd",
 		Short:  "Run the mount supervisor, the one process that serves a user's lazy workspaces",
 		Hidden: true,
 		Args:   noArgs("gs mountd"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if mountdTakeover {
+				return r.runMountSupervisorTakeover(cmd.Context())
+			}
 			return r.runMountSupervisor(cmd.Context())
 		},
 	}
+	mountdCmd.Flags().BoolVar(&mountdTakeover, "takeover", false, "gracefully take over live mounts from an already-running mount supervisor")
 	checkpointMessage := ""
 	checkpointCmd := &cobra.Command{
 		Use:   "checkpoint",

@@ -202,6 +202,10 @@ func (v *daemonLayerView) Edits() ([]lazyfs.Edit, error) {
 	return edits, err
 }
 
+func (v *daemonLayerView) Redirects() []mountd.Redirect {
+	return v.rec.Redirects
+}
+
 func (v *daemonLayerView) Base() *lazyfs.Manifest {
 	if v.manifest != nil {
 		return v.manifest

@@ -24,6 +24,7 @@ require (
 	github.com/yuin/goldmark v1.8.6
 	gitslice.io/gitslice/client v0.1.0
 	gitslice.io/gitslice/client/fusefs v0.1.0
+	gitslice.io/gitslice/client/nfsfs v0.1.0
 	gitslice.io/gitslice/core v0.1.0
 	gitslice.io/gitslice/vfs v0.1.0
 	golang.org/x/image v0.25.0
@@ -39,6 +40,7 @@ require (
 replace (
 	gitslice.io/gitslice/client => ./client
 	gitslice.io/gitslice/client/fusefs => ./client/fusefs
+	gitslice.io/gitslice/client/nfsfs => ./client/nfsfs
 	gitslice.io/gitslice/core => ./core
 	gitslice.io/gitslice/vfs => ./vfs
 )

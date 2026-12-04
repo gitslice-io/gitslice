@@ -10,30 +10,49 @@ import (
 )
 
 const (
-	readAheadTrigger     = 6
-	readAheadJitter      = 64
-	readAheadFirstWindow = 32
-	readAheadMaxWindow   = 1024
-	readAheadMaxFile     = 1 << 20
-	readAheadMaxBytes    = 32 << 20
-	readAheadMaxWorkers  = 2
+	readAheadTrigger          = 6
+	readAheadJitter           = 64
+	readAheadFirstWindow      = 32
+	readAheadMaxWindow        = 1024
+	readAheadMaxFile          = 1 << 20
+	readAheadMaxBytes         = 32 << 20
+	readAheadMaxWorkersPerPID = 2
+	readAheadMaxWorkers       = 4
+	readAheadMaxPIDs          = 64
 )
+
+type pidWalk struct {
+	pid      uint32
+	last     int
+	start    int
+	lo, hi   int
+	run      int
+	aheadLo  int
+	aheadHi  int
+	window   int
+	inflight int
+	prev     *pidWalk
+	next     *pidWalk
+}
+
+func (w *pidWalk) restart(i int) {
+	w.last, w.start, w.lo, w.hi, w.run = i, i, i, i, 0
+	w.aheadLo, w.aheadHi, w.window = i, i, readAheadFirstWindow
+}
 
 type readAhead struct {
 	active    atomic.Bool
 	missEpoch atomic.Uint64
+	wg        sync.WaitGroup
 
 	mu              sync.Mutex
 	manifest        *lazyfs.Manifest
 	order           []string
 	index           map[string]int
-	last            int
-	start           int
-	lo, hi          int
-	run             int
-	aheadLo         int
-	aheadHi         int
-	window          int
+	maxPIDs         int
+	byPID           map[uint32]*pidWalk
+	head            *pidWalk // most recently used
+	tail            *pidWalk // least recently used
 	inflightWorkers int
 	warmEpoch       uint64
 }
@@ -43,13 +62,83 @@ func (a *readAhead) reset() {
 	defer a.mu.Unlock()
 	a.manifest, a.order, a.index = nil, nil, nil
 	a.warmEpoch = 0
-	a.restart(-1)
+	a.clearWalksLocked()
 	a.active.Store(false)
 }
 
-func (a *readAhead) restart(i int) {
-	a.last, a.start, a.lo, a.hi, a.run = i, i, i, i, 0
-	a.aheadLo, a.aheadHi, a.window = i, i, readAheadFirstWindow
+func (a *readAhead) clearWalksLocked() {
+	a.byPID = nil
+	a.head = nil
+	a.tail = nil
+}
+
+func (a *readAhead) pidLimitLocked() int {
+	if a.maxPIDs > 0 {
+		return a.maxPIDs
+	}
+	return readAheadMaxPIDs
+}
+
+func (a *readAhead) moveToFrontLocked(w *pidWalk) {
+	if a.head == w {
+		return
+	}
+	if w.prev != nil {
+		w.prev.next = w.next
+	}
+	if w.next != nil {
+		w.next.prev = w.prev
+	}
+	if a.tail == w {
+		a.tail = w.prev
+	}
+	w.prev = nil
+	w.next = a.head
+	if a.head != nil {
+		a.head.prev = w
+	} else {
+		a.tail = w
+	}
+	a.head = w
+}
+
+func (a *readAhead) getOrCreatePIDLocked(pid uint32) *pidWalk {
+	if a.byPID == nil {
+		a.byPID = make(map[uint32]*pidWalk)
+	}
+	if w, ok := a.byPID[pid]; ok {
+		a.moveToFrontLocked(w)
+		return w
+	}
+	limit := a.pidLimitLocked()
+	for len(a.byPID) >= limit && a.tail != nil {
+		victim := a.tail
+		delete(a.byPID, victim.pid)
+		a.tail = victim.prev
+		if a.tail != nil {
+			a.tail.next = nil
+		} else {
+			a.head = nil
+		}
+		victim.prev, victim.next = nil, nil
+	}
+	w := &pidWalk{pid: pid}
+	w.restart(-1)
+	a.byPID[pid] = w
+	w.next = a.head
+	if a.head != nil {
+		a.head.prev = w
+	} else {
+		a.tail = w
+	}
+	a.head = w
+	return w
+}
+
+func (a *readAhead) trackedPIDCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.byPID)
 }
 
 // WalkOrder lists the base's files as a depth-first walk of sorted directories.
@@ -95,7 +184,7 @@ func walkOrderPaths(m *lazyfs.Manifest) []string {
 	return out
 }
 
-func (f *Fetcher) observeRead(p string) {
+func (f *Fetcher) observeRead(pid uint32, p string) {
 	if f.readAheadOff {
 		return
 	}
@@ -108,9 +197,6 @@ func (f *Fetcher) observeRead(p string) {
 	a := &f.ahead
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.window == 0 {
-		a.restart(-1)
-	}
 	if a.index == nil || a.manifest != manifest {
 		a.manifest = manifest
 		a.order = walkOrderPaths(manifest)
@@ -118,39 +204,43 @@ func (f *Fetcher) observeRead(p string) {
 		for i, path := range a.order {
 			a.index[path] = i
 		}
-		a.restart(-1)
+		a.clearWalksLocked()
 	}
 	i, ok := a.index[p]
-	if !ok || i == a.last {
+	if !ok {
 		return
 	}
-	if a.start < 0 || i < a.lo-readAheadJitter || i > a.hi+readAheadJitter {
-		a.restart(i)
+	w := a.getOrCreatePIDLocked(pid)
+	if i == w.last {
 		return
 	}
-	a.last = i
-	a.lo, a.hi = min(a.lo, i), max(a.hi, i)
-	a.run++
-	if a.run < readAheadTrigger || a.inflightWorkers >= readAheadMaxWorkers {
+	if w.start < 0 || i < w.lo-readAheadJitter || i > w.hi+readAheadJitter {
+		w.restart(i)
+		return
+	}
+	w.last = i
+	w.lo, w.hi = min(w.lo, i), max(w.hi, i)
+	w.run++
+	if w.run < readAheadTrigger || w.inflight >= readAheadMaxWorkersPerPID || a.inflightWorkers >= readAheadMaxWorkers {
 		return
 	}
 	var paths []string
-	if a.hi-a.start >= a.start-a.lo {
-		if a.aheadHi >= a.hi+a.window/2 {
+	if w.hi-w.start >= w.start-w.lo {
+		if w.aheadHi >= w.hi+w.window/2 {
 			return
 		}
-		from, to := max(a.aheadHi, a.hi)+1, min(a.hi+a.window, len(a.order)-1)
+		from, to := max(w.aheadHi, w.hi)+1, min(w.hi+w.window, len(a.order)-1)
 		if from > to {
 			return
 		}
 		paths = make([]string, to-from+1)
 		copy(paths, a.order[from:to+1])
-		a.aheadHi = to
+		w.aheadHi = to
 	} else {
-		if a.aheadLo <= a.lo-a.window/2 {
+		if w.aheadLo <= w.lo-w.window/2 {
 			return
 		}
-		from, to := min(a.aheadLo, a.lo)-1, max(a.lo-a.window, 0)
+		from, to := min(w.aheadLo, w.lo)-1, max(w.lo-w.window, 0)
 		if from < to {
 			return
 		}
@@ -158,17 +248,28 @@ func (f *Fetcher) observeRead(p string) {
 		for j := from; j >= to; j-- {
 			paths = append(paths, a.order[j])
 		}
-		a.aheadLo = to
+		w.aheadLo = to
 	}
-	a.window = min(a.window*2, readAheadMaxWindow)
+	w.window = min(w.window*2, readAheadMaxWindow)
+	w.inflight++
 	a.inflightWorkers++
 	epoch := a.missEpoch.Load()
-	go f.readAheadFetch(manifest, paths, epoch)
+	a.wg.Add(1)
+	go f.readAheadFetch(manifest, w, paths, epoch)
 }
 
-func (f *Fetcher) readAheadFetch(manifest *lazyfs.Manifest, paths []string, epoch uint64) {
+// WaitReadAhead blocks until all in-flight read-ahead worker goroutines exit.
+func (f *Fetcher) WaitReadAhead() {
+	f.ahead.wg.Wait()
+}
+
+func (f *Fetcher) readAheadFetch(manifest *lazyfs.Manifest, w *pidWalk, paths []string, epoch uint64) {
+	defer f.ahead.wg.Done()
 	defer func() {
 		f.ahead.mu.Lock()
+		if w != nil && w.inflight > 0 {
+			w.inflight--
+		}
 		f.ahead.inflightWorkers--
 		if f.ahead.inflightWorkers == 0 && f.ahead.warmEpoch != 0 && f.ahead.warmEpoch == f.ahead.missEpoch.Load() {
 			f.ahead.active.Store(false)

@@ -14,7 +14,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +30,22 @@ type Fetcher interface {
 	// fetched reports whether it had to fetch.
 	Fetch(ctx context.Context, p string, attr lazyfs.Attr) (local string, fetched bool, err error)
 }
+
+// Default tuning constants for FUSE mounts. Long kernel cache TTLs are safe
+// because local mutations pass through kernel VFS directly and external layer
+// changes (rebase, switch, restore) proactively invalidate via the async
+// invalidation queue.
+const (
+	// DefaultMountTimeout is long enough for a driver that asks to be approved
+	// and for a slow first mount, and short enough to be an answer.
+	DefaultMountTimeout        = 30 * time.Second
+	DefaultEntryTimeout        = 1 * time.Hour
+	DefaultAttrTimeout         = 1 * time.Hour
+	DefaultNegativeTimeout     = 1 * time.Hour
+	DefaultMaxBackground       = 64
+	DefaultCongestionThreshold = 48
+	DefaultMaxWrite            = 1 << 20 // 1 MiB
+)
 
 // Options configure a mount.
 type Options struct {
@@ -50,11 +65,32 @@ type Options struct {
 	// allowed to load (macFUSE before its system extension is approved) makes
 	// the mount call wait, not fail.
 	MountTimeout time.Duration
-}
 
-// DefaultMountTimeout is long enough for a driver that asks to be approved
-// and for a slow first mount, and short enough to be an answer.
-const DefaultMountTimeout = 30 * time.Second
+	// Kernel cache TTLs. Zero uses the default (1 hour); a negative duration
+	// explicitly disables caching (0s) for that class.
+	EntryTimeout    time.Duration
+	AttrTimeout     time.Duration
+	NegativeTimeout time.Duration
+
+	// FUSE kernel queue depth and request sizing. Zero selects defaults
+	// (MaxBackground=64, CongestionThreshold=3/4*MaxBackground (48),
+	// MaxWrite=1 MiB).
+	MaxBackground       int
+	CongestionThreshold int
+	MaxWrite            int
+
+	// DisableDirCache disables FOPEN_CACHE_DIR directory caching on Linux.
+	DisableDirCache bool
+	// DisableSymlinkCache disables FUSE_CAP_CACHE_SYMLINKS kernel symlink
+	// caching.
+	DisableSymlinkCache bool
+
+	// SlowRequestThreshold and OnSlowRequest configure an optional request
+	// stall watchdog. When both are set, any in-flight FUSE request exceeding
+	// SlowRequestThreshold triggers OnSlowRequest once.
+	SlowRequestThreshold time.Duration
+	OnSlowRequest        func(InFlightRequest)
+}
 
 // ErrMountTimeout is a mount that did not come up in time.
 var ErrMountTimeout = errors.New("the mount did not come up in time")
@@ -100,86 +136,86 @@ type Mounted struct {
 	m      *mount
 	root   *node
 
+	session *devFuseSession
+
+	invalMu    sync.Mutex
+	inval      *invalQueue
+	invalLimit int
+	stopped    bool
+
 	onNotifyEntry   func(parent *gofs.Inode, name string)
 	onNotifyContent func(child *gofs.Inode)
 }
 
-// Invalidate makes the kernel forget what it cached about p and, for a
-// directory, everything under it: to call after the layers changed behind its
-// back (gs restore).
-func (m *Mounted) Invalidate(p string) {
-	if m == nil || m.root == nil {
+func (m *Mounted) bindLifecycle() {
+	if m == nil {
 		return
 	}
-	root := m.root.EmbeddedInode()
-	parent := root
-	parts := strings.Split(strings.Trim(p, "/"), "/")
-	if p == "/" || p == "" {
-		parts = nil
-	}
-	for i, name := range parts {
-		child := parent.GetChild(name)
-		if i == len(parts)-1 {
-			m.invalidateEntry(parent, name, child, root)
+	if m.m != nil {
+		if !m.m.setOnRootForget(m.stopBackground) {
+			// Root was already forgotten; do not spawn an invalidator.
+			m.stopBackground()
 			return
 		}
-		if child == nil {
-			return
+	}
+	m.ensureInvalidator()
+}
+
+func (m *Mounted) stopBackground() {
+	if m == nil {
+		return
+	}
+	m.stopInvalidator()
+	if m.m != nil {
+		m.m.stopBackground()
+	}
+}
+
+// Unmount unmounts the filesystem and shuts down background workers. It is
+// idempotent and works uniformly for both Mount and MountFromTakeover. If
+// unmounting fails (e.g. EBUSY), background workers remain alive so the still-
+// mounted filesystem continues processing invalidations and stall checks.
+func (m *Mounted) Unmount() error {
+	if m == nil {
+		return nil
+	}
+	if m.session != nil {
+		if err := m.session.unmount(); err != nil {
+			return err
 		}
-		parent = child
+		m.stopBackground()
+		return nil
 	}
-	// The root: drop every entry and cached content recursively under it.
-	m.invalidateChildren(parent, root)
-}
-
-func (m *Mounted) invalidateEntry(parent *gofs.Inode, name string, child *gofs.Inode, root *gofs.Inode) {
-	if child != nil {
-		m.invalidateChildren(child, root)
-	}
-	m.notifyEntry(parent, name)
-	if child != nil {
-		m.notifyContent(child)
-	}
-}
-
-func (m *Mounted) invalidateChildren(dir *gofs.Inode, root *gofs.Inode) {
-	if dir == nil {
-		return
-	}
-	for name, child := range dir.Children() {
-		if dir == root && name == gsName {
-			continue
+	if m.Server != nil {
+		if err := m.Server.Unmount(); err != nil {
+			return err
 		}
-		m.invalidateEntry(dir, name, child, root)
+		m.stopBackground()
+		return nil
 	}
+	m.stopBackground()
+	return nil
 }
 
-func (m *Mounted) notifyEntry(parent *gofs.Inode, name string) {
-	if m.onNotifyEntry != nil {
-		m.onNotifyEntry(parent, name)
+// Wait blocks until the mount's FUSE server loop exits and then stops
+// background workers.
+func (m *Mounted) Wait() {
+	if m == nil {
 		return
 	}
-	_ = parent.NotifyEntry(name)
-}
-
-func (m *Mounted) notifyContent(child *gofs.Inode) {
-	if m.onNotifyContent != nil {
-		m.onNotifyContent(child)
-		return
+	if m.session != nil {
+		m.session.wait()
+	} else if m.Server != nil {
+		m.Server.Wait()
 	}
-	_ = child.NotifyContent(0, 0)
-}
-
-// InvalidatePaths does what Invalidate does for many paths at once: after a
-// sync or a switch moved the layers under the kernel.
-func (m *Mounted) InvalidatePaths(paths []string) {
-	for _, p := range paths {
-		m.Invalidate(p)
-	}
+	m.stopBackground()
 }
 
 // Stats returns the mount's counters.
 func (m *Mounted) Stats() Stats {
+	if m == nil || m.m == nil {
+		return Stats{}
+	}
 	m.m.mu.Lock()
 	last := m.m.lastError
 	m.m.mu.Unlock()
@@ -197,61 +233,153 @@ type mount struct {
 	fetches atomic.Int64
 	errors  atomic.Int64
 
-	mu        sync.Mutex
-	lastError string
+	access   *AccessTracker
+	inflight *inflightTracker
+	inodes   *inodeTracker
+
+	genSeq     atomic.Uint64
+	rootGen    atomic.Uint64
+	genMu      sync.RWMutex
+	pathGen    map[string]uint64
+	subtreeGen map[string]uint64
+
+	mu            sync.Mutex
+	lastError     string
+	onRootForget  func()
+	rootForgotten bool
 }
 
-// Mount serves layer at dir until the returned server is unmounted.
-func Mount(dir string, layer *lazyfs.FS, fetcher Fetcher, opts Options) (*Mounted, error) {
-	m := &mount{layer: layer, fetcher: fetcher, opts: opts, started: time.Now()}
+func (m *mount) setOnRootForget(fn func()) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	already := m.rootForgotten
+	if !already {
+		m.onRootForget = fn
+	}
+	m.mu.Unlock()
+	if already && fn != nil {
+		fn()
+	}
+	return !already
+}
+
+func newMountState(layer *lazyfs.FS, fetcher Fetcher, opts Options) (*mount, error) {
+	m := &mount{
+		layer:    layer,
+		fetcher:  fetcher,
+		opts:     opts,
+		started:  time.Now(),
+		access:   NewAccessTracker(DefaultMaxTrackedPIDs),
+		inflight: newInflightTracker(opts.SlowRequestThreshold, opts.OnSlowRequest),
+		inodes:   newInodeTracker(),
+	}
+	m.rootGen.Store(1)
+	m.genSeq.Store(1)
 	if opts.GsDir != "" {
 		gs, err := gofs.NewLoopbackRoot(opts.GsDir)
 		if err != nil {
+			m.stopBackground()
 			return nil, err
 		}
 		m.gs = gs
 	}
-	// Entries and attributes are cached for 30s: every change made through the
-	// mount updates the kernel VFS directly, and external layer mutations
-	// (gs restore, gs sync, gs switch) explicitly invalidate affected paths via
-	// Invalidate / InvalidatePaths (NotifyEntry + NotifyContent).
-	//
+	return m, nil
+}
+
+func (m *mount) stopBackground() {
+	if m == nil {
+		return
+	}
+	if m.inflight != nil {
+		m.inflight.stop()
+	}
+}
+
+func resolveTTL(d, def time.Duration) time.Duration {
+	if d == 0 {
+		return def
+	}
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func buildGoFSOptions(opts Options) *gofs.Options {
+	entryTimeout := resolveTTL(opts.EntryTimeout, DefaultEntryTimeout)
+	attrTimeout := resolveTTL(opts.AttrTimeout, DefaultAttrTimeout)
+	negativeTimeout := resolveTTL(opts.NegativeTimeout, DefaultNegativeTimeout)
+
+	maxBackground := opts.MaxBackground
+	if maxBackground <= 0 {
+		maxBackground = DefaultMaxBackground
+	}
+	congestionThreshold := opts.CongestionThreshold
+	if congestionThreshold <= 0 {
+		congestionThreshold = maxBackground * 3 / 4
+		if congestionThreshold <= 0 {
+			congestionThreshold = 1
+		}
+	}
+	if congestionThreshold > maxBackground {
+		congestionThreshold = maxBackground
+	}
+	maxWrite := opts.MaxWrite
+	if maxWrite <= 0 {
+		maxWrite = DefaultMaxWrite
+	}
+
+	mountOptions := platformMountOptions(opts)
+	if opts.ReadOnly {
+		mountOptions = append(mountOptions, "ro")
+	}
+
 	// ExplicitDataCacheControl asks Linux not to auto-invalidate cached file
 	// pages on mtime/size ticks (it is a no-op on Darwin). WritebackCache is
 	// intentionally NOT enabled because gs status/diff/create hashes backing
 	// local files directly on disk via lazyfs.Edits() and would miss unflushed
 	// dirty pages in kernel writeback cache (and macOS FUSE implementations
 	// have O_APPEND/size-consistency caveats under writeback caching).
-	timeout := 30 * time.Second
-	mountOptions := platformMountOptions(opts)
-	if opts.ReadOnly {
-		mountOptions = append(mountOptions, "ro")
+	return &gofs.Options{
+		MountOptions: fuse.MountOptions{
+			FsName:                   opts.FsName,
+			Name:                     "gitslice",
+			Options:                  mountOptions,
+			Debug:                    opts.Debug,
+			ExplicitDataCacheControl: true,
+			EnableSymlinkCaching:     !opts.DisableSymlinkCache,
+			MaxBackground:            maxBackground,
+			CongestionThreshold:      congestionThreshold,
+			MaxWrite:                 maxWrite,
+		},
+		EntryTimeout:    &entryTimeout,
+		AttrTimeout:     &attrTimeout,
+		NegativeTimeout: &negativeTimeout,
+		UID:             opts.UID,
+		GID:             opts.GID,
 	}
+}
+
+// Mount serves layer at dir until the returned mount is unmounted or detached.
+func Mount(dir string, layer *lazyfs.FS, fetcher Fetcher, opts Options) (*Mounted, error) {
+	m, err := newMountState(layer, fetcher, opts)
+	if err != nil {
+		return nil, err
+	}
+	gofsOpts := buildGoFSOptions(opts)
 	root := &node{m: m}
 	mountTimeout := opts.MountTimeout
 	if mountTimeout <= 0 {
 		mountTimeout = DefaultMountTimeout
 	}
-	server, err := mountWithin(mountTimeout, func() (*fuse.Server, error) {
-		return gofs.Mount(dir, root, &gofs.Options{
-			MountOptions: fuse.MountOptions{
-				FsName:                   opts.FsName,
-				Name:                     "gitslice",
-				Options:                  mountOptions,
-				Debug:                    opts.Debug,
-				ExplicitDataCacheControl: true,
-			},
-			EntryTimeout:    &timeout,
-			AttrTimeout:     &timeout,
-			NegativeTimeout: &timeout,
-			UID:             opts.UID,
-			GID:             opts.GID,
-		})
-	})
+	mounted, err := mountPlatform(dir, m, root, opts, gofsOpts, mountTimeout)
 	if err != nil {
+		m.stopBackground()
 		return nil, err
 	}
-	return &Mounted{Server: server, m: m, root: root}, nil
+	return mounted, nil
 }
 
 // Probe finds out whether FUSE works here: it mounts an empty folder at a
@@ -284,9 +412,52 @@ func Probe(timeout time.Duration) error {
 	return server.Unmount()
 }
 
-func (m *mount) recordError(p string, err error) {
+func (m *mount) recordError(pid uint32, p string, err error) {
+	if m == nil {
+		return
+	}
 	m.errors.Add(1)
 	m.mu.Lock()
 	m.lastError = p + ": " + err.Error()
 	m.mu.Unlock()
+	if m.access != nil {
+		m.access.RecordError(pid, p)
+	}
+}
+
+func (m *mount) recordOpen(pid uint32, p string) {
+	if m != nil && m.access != nil {
+		m.access.RecordOpen(pid, p)
+	}
+}
+
+func (m *mount) recordFetch(pid uint32, p string) {
+	if m != nil && m.access != nil {
+		m.access.RecordFetch(pid, p)
+	}
+}
+
+func (m *mount) recordRead(pid uint32, p string) {
+	if m != nil && m.access != nil {
+		m.access.RecordRead(pid, p)
+	}
+}
+
+func (m *mount) recordWrite(pid uint32, p string) {
+	if m != nil && m.access != nil {
+		m.access.RecordWrite(pid, p)
+	}
+}
+
+func (m *mount) recordLookup(pid uint32, p string) {
+	if m != nil && m.access != nil {
+		m.access.RecordLookup(pid, p)
+	}
+}
+
+func (m *mount) beginRequest(ctx context.Context, op, p string) func() {
+	if m == nil || m.inflight == nil {
+		return func() {}
+	}
+	return m.inflight.begin(ctx, op, p)
 }

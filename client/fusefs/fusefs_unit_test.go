@@ -147,9 +147,13 @@ func TestMountedInvalidateWalksRecursively(t *testing.T) {
 			contents = append(contents, child.StableAttr().Ino)
 		},
 	}
+	t.Cleanup(func() { mounted.stopBackground() })
 
 	// Non-root directory invalidation must walk recursively into /dir/sub/file.txt.
 	mounted.Invalidate("/dir")
+	if err := mounted.FlushInvalidations(ctx); err != nil {
+		t.Fatalf("FlushInvalidations(/dir): %v", err)
+	}
 	for _, want := range []string{"/dir", "/dir/sub", "/dir/sub/file.txt"} {
 		if !slices.Contains(entries, want) {
 			t.Fatalf("Invalidate(/dir) entries = %v, missing %s", entries, want)
@@ -168,6 +172,9 @@ func TestMountedInvalidateWalksRecursively(t *testing.T) {
 	entries = nil
 	contents = nil
 	mounted.Invalidate("/")
+	if err := mounted.FlushInvalidations(ctx); err != nil {
+		t.Fatalf("FlushInvalidations(/): %v", err)
+	}
 	for _, want := range []string{"/top.txt", "/dir", "/dir/sub", "/dir/sub/file.txt"} {
 		if !slices.Contains(entries, want) {
 			t.Fatalf("Invalidate(/) entries = %v, missing %s", entries, want)

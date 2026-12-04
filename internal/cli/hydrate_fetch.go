@@ -52,6 +52,39 @@ func receiveCheckoutListingAt(ctx context.Context, conn *grpc.ClientConn, ref *c
 	return receiveCheckoutStream(ctx, conn, ref, commitID, cache, false)
 }
 
+// receiveCheckoutHeader reads only the CheckoutResponse_Header (slice metadata
+// and head commit ID) and cancels the stream before any tree entries are sent.
+// Used by --lazy-tree mounts to avoid downloading the entire tree listing up front.
+func receiveCheckoutHeader(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef) (*receivedCheckout, error) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := corev1.NewRepositoryServiceClient(conn).Checkout(streamCtx, &corev1.CheckoutRequest{
+		Slice:          ref,
+		IncludeContent: false,
+	}, grpc.UseCompressor(gzip.Name))
+	if err != nil {
+		return nil, err
+	}
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			return nil, err
+		}
+		if hdr, ok := msg.GetPart().(*corev1.CheckoutResponse_Header); ok {
+			out := &receivedCheckout{
+				slice:    hdr.Header.GetSlice(),
+				commitID: hdr.Header.GetCommitId(),
+				fetched:  map[string]bool{},
+			}
+			cancel()
+			if out.slice.GetDefinition() == nil || out.commitID == "" {
+				return nil, fmt.Errorf("checkout stream ended without its header")
+			}
+			return out, nil
+		}
+	}
+}
+
 func receiveCheckoutStream(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string, cache *clientcache.ObjectCache, includeContent bool) (*receivedCheckout, error) {
 	return receiveCheckoutStreamWithOptions(ctx, conn, ref, commitID, cache, includeContent, true)
 }

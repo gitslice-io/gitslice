@@ -22,23 +22,52 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
+const (
+	// BackendAuto selects FUSE on Linux, and macFUSE on macOS with automatic
+	// fallback to the kext-less local NFSv3 loopback adapter when macFUSE is
+	// unavailable.
+	BackendAuto = "auto"
+	// BackendFUSE forces the FUSE backend (go-fuse / macFUSE).
+	BackendFUSE = "fuse"
+	// BackendNFS forces the kext-less local NFSv3 loopback backend.
+	BackendNFS = "nfs"
+)
+
+// NormalizeMountBackend validates and normalizes a mount backend selector.
+// Empty input normalizes to BackendAuto.
+func NormalizeMountBackend(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", BackendAuto:
+		return BackendAuto, nil
+	case BackendFUSE:
+		return BackendFUSE, nil
+	case BackendNFS:
+		return BackendNFS, nil
+	default:
+		return "", NewError("invalid_args", fmt.Sprintf("unknown mount backend %q", raw), "Use --backend auto, fuse, or nfs.")
+	}
+}
+
 // Record is a lazy workspace's mount.json.
 type Record struct {
-	ID             string   `json:"id"`
-	Account        string   `json:"account"`
-	Slice          string   `json:"slice"`
-	MountPath      string   `json:"mount_path"`
-	ServerAddr     string   `json:"server_addr"`
-	BaseCommit     string   `json:"base_commit"`
-	Files          int      `json:"files"`
-	CreatedAt      string   `json:"created_at"`
-	MountedAt      string   `json:"mounted_at,omitempty"`
-	SliceID        string   `json:"slice_id,omitempty"`
-	DefinitionHash string   `json:"definition_hash,omitempty"`
-	IncludedPaths  []string `json:"included_paths,omitempty"`
-	ReadOnly       bool     `json:"read_only,omitempty"`
-	ConversationID string   `json:"conversation_id,omitempty"`
-	Prefetch       []string `json:"prefetch,omitempty"`
+	ID             string     `json:"id"`
+	Account        string     `json:"account"`
+	Slice          string     `json:"slice"`
+	MountPath      string     `json:"mount_path"`
+	ServerAddr     string     `json:"server_addr"`
+	BaseCommit     string     `json:"base_commit"`
+	Files          int        `json:"files"`
+	CreatedAt      string     `json:"created_at"`
+	MountedAt      string     `json:"mounted_at,omitempty"`
+	SliceID        string     `json:"slice_id,omitempty"`
+	DefinitionHash string     `json:"definition_hash,omitempty"`
+	IncludedPaths  []string   `json:"included_paths,omitempty"`
+	ReadOnly       bool       `json:"read_only,omitempty"`
+	Backend        string     `json:"backend,omitempty"`
+	LazyTree       bool       `json:"lazy_tree,omitempty"`
+	ConversationID string     `json:"conversation_id,omitempty"`
+	Prefetch       []string   `json:"prefetch,omitempty"`
+	Redirects      []Redirect `json:"redirects,omitempty"`
 }
 
 func (rec Record) Ref() *corev1.SliceRef {
@@ -301,7 +330,7 @@ func WriteManifest(path string, entries []lazyfs.BaseEntry) error {
 	return nil
 }
 
-func ReadManifest(path, commitID string) (*lazyfs.Manifest, error) {
+func ReadManifestEntries(path string) ([]lazyfs.BaseEntry, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -327,6 +356,14 @@ func ReadManifest(path, commitID string) (*lazyfs.Manifest, error) {
 		if errors.Is(err, io.EOF) {
 			break
 		}
+	}
+	return entries, nil
+}
+
+func ReadManifest(path, commitID string) (*lazyfs.Manifest, error) {
+	entries, err := ReadManifestEntries(path)
+	if err != nil {
+		return nil, err
 	}
 	return lazyfs.NewManifest(commitID, entries)
 }

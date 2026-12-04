@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,9 +26,32 @@ import (
 	"google.golang.org/grpc"
 )
 
-const defaultIdleTimeout = time.Minute
+const (
+	defaultIdleTimeout = time.Minute
+	defaultMaxInodes   = 100000
+)
 
-var defaultPruneInterval = 5 * time.Minute
+var (
+	defaultPruneInterval   = 5 * time.Minute
+	defaultInodeGCInterval = 2 * time.Minute
+)
+
+func configuredMaxInodes() int {
+	raw := strings.TrimSpace(os.Getenv("GS_MOUNT_MAX_INODES"))
+	if raw == "" {
+		return defaultMaxInodes
+	}
+	if strings.EqualFold(raw, "off") || strings.EqualFold(raw, "none") {
+		return 0
+	}
+	if n, err := strconv.Atoi(raw); err == nil {
+		if n <= 0 {
+			return 0
+		}
+		return n
+	}
+	return defaultMaxInodes
+}
 
 func idleTimeout() time.Duration {
 	if value := os.Getenv("GS_MOUNTD_IDLE"); value != "" {
@@ -291,20 +315,62 @@ func (p *connPool) release(serverAddr string, insecure bool, conn *grpc.ClientCo
 
 // Supervisor serves multiple mounted lazy workspaces in one background process.
 type Supervisor struct {
-	env           Env
-	ctx           context.Context
-	logger        *log.Logger
-	attachFunc    func(ctx context.Context, rec Record, debug bool, logf func(format string, args ...any)) (*AttachedWorkspace, error)
-	pruneInterval time.Duration
-	pool          connPool
+	env              Env
+	ctx              context.Context
+	logger           *log.Logger
+	attachFunc       func(ctx context.Context, rec Record, debug bool, logf func(format string, args ...any)) (*AttachedWorkspace, error)
+	takeoverProvider TakeoverProvider
+	verifyPeerUID    func(net.Conn) error
+	pruneInterval    time.Duration
+	gcInterval       time.Duration
+	maxInodes        int
+	pool             connPool
 
 	mu           sync.Mutex
+	listener     net.Listener
 	workspaces   map[string]*AttachedWorkspace
+	controls     map[string]*wsControl
 	attaching    map[string]bool
+	unmounting   map[string]bool
 	shuttingDown bool
+	takingOver   bool
+	takenOver    bool
+	takeoverDone chan struct{}
+	takeoverExit chan struct{}
+	exitOnce     sync.Once
 	idleSince    time.Time
 	done         sync.WaitGroup
 	attachingWG  sync.WaitGroup
+	ctrlWG       sync.WaitGroup
+}
+
+type wsControl struct {
+	listener   net.Listener
+	socketPath string
+	closeOnce  sync.Once
+}
+
+func (c *wsControl) close(unlink bool) {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		if c.listener != nil {
+			if !unlink {
+				disableListenerUnlink(c.listener)
+			}
+			_ = c.listener.Close()
+		}
+		if unlink && c.socketPath != "" {
+			_ = os.Remove(c.socketPath)
+		}
+	})
+}
+
+func disableListenerUnlink(l net.Listener) {
+	if ul, ok := l.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
 }
 
 // NewSupervisor creates a Supervisor for unit tests or in-process runs.
@@ -313,12 +379,16 @@ func NewSupervisor(ctx context.Context, env Env, logOut io.Writer) *Supervisor {
 		logOut = os.Stderr
 	}
 	return &Supervisor{
-		env:        env,
-		ctx:        ctx,
-		logger:     log.New(logOut, "mountd: ", log.LstdFlags),
-		workspaces: map[string]*AttachedWorkspace{},
-		attaching:  map[string]bool{},
-		idleSince:  time.Now(),
+		env:          env,
+		ctx:          ctx,
+		logger:       log.New(logOut, "mountd: ", log.LstdFlags),
+		maxInodes:    configuredMaxInodes(),
+		workspaces:   map[string]*AttachedWorkspace{},
+		controls:     map[string]*wsControl{},
+		attaching:    map[string]bool{},
+		unmounting:   map[string]bool{},
+		takeoverExit: make(chan struct{}),
+		idleSince:    time.Now(),
 	}
 }
 
@@ -364,48 +434,94 @@ func (s *Supervisor) startPruneLoop(ctx context.Context, stop <-chan struct{}) {
 	}()
 }
 
+func (s *Supervisor) pruneInodesOnce(maxInodes int) int {
+	if maxInodes <= 0 {
+		return 0
+	}
+	s.mu.Lock()
+	if s.shuttingDown || s.takingOver || s.takenOver || len(s.workspaces) == 0 {
+		s.mu.Unlock()
+		return 0
+	}
+	type wsItem struct {
+		id string
+		w  *AttachedWorkspace
+	}
+	items := make([]wsItem, 0, len(s.workspaces))
+	for id, w := range s.workspaces {
+		if w != nil && !s.unmounting[id] {
+			items = append(items, wsItem{id: id, w: w})
+		}
+	}
+	s.mu.Unlock()
+
+	total := 0
+	for _, item := range items {
+		pruner, ok := item.w.mounted.(inodePruner)
+		if !ok || pruner == nil {
+			continue
+		}
+		active := pruner.ActiveInodes()
+		if active <= maxInodes {
+			continue
+		}
+		evicted := pruner.PruneInodes(maxInodes)
+		if evicted > 0 {
+			total += evicted
+			s.logger.Printf("inode GC for %s: active=%d limit=%d enqueued_evictions=%d", item.id, active, maxInodes, evicted)
+		}
+	}
+	return total
+}
+
+func (s *Supervisor) startInodeGCLoop(ctx context.Context, stop <-chan struct{}) {
+	maxInodes := s.maxInodes
+	if maxInodes <= 0 {
+		return
+	}
+	interval := s.gcInterval
+	if interval <= 0 {
+		interval = envDuration("GS_MOUNT_GC_INTERVAL", defaultInodeGCInterval)
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stop:
+				return
+			case <-ticker.C:
+				s.pruneInodesOnce(maxInodes)
+			}
+		}
+	}()
+}
+
 // RunSupervisor runs the mount supervisor until ctx ends, a signal arrives, or
 // it has been idle for idleTimeout.
 func (e Env) RunSupervisor(ctx context.Context) error {
-	socket := SupervisorSocket(e.RuntimeDir, e.MountsRoot)
-	if err := EnsureRuntimeDir(filepath.Dir(socket)); err != nil {
-		return fmt.Errorf("mount supervisor runtime dir %s: %w", filepath.Dir(socket), err)
-	}
-	lockPath := socket + ".lock"
-	unlock, err := acquireFileLock(lockPath)
-	if err != nil {
-		return fmt.Errorf("mount supervisor cannot lock %s: %w", lockPath, err)
-	}
-	if _, err := CallSupervisor(socket, SupervisorRequest{Op: "ping"}); err == nil {
-		unlock()
-		return nil
-	}
-	listener, err := ListenControlSocket(socket)
-	if err != nil {
-		unlock()
-		return fmt.Errorf("mount supervisor cannot listen on %s: %w", socket, err)
-	}
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	s := NewSupervisor(ctx, e, os.Stderr)
-	s.logger.Printf("started (pid %d), serving %s", os.Getpid(), socket)
+	return e.RunSupervisorWithOptions(ctx, SupervisorOptions{})
+}
 
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go s.serve(conn)
+func (s *Supervisor) acceptLoop(listener net.Listener) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
 		}
-	}()
-	unlock()
+		go s.serve(conn)
+	}
+}
 
+func (s *Supervisor) runLoop(ctx context.Context, listener net.Listener, socket, lockPath string) error {
 	pruneStop := make(chan struct{})
 	defer close(pruneStop)
 	if s.env.PruneObjectCache != nil {
 		s.startPruneLoop(ctx, pruneStop)
 	}
+	s.startInodeGCLoop(ctx, pruneStop)
 
 	idle := idleTimeout()
 	tick := time.NewTicker(min(idle/4, time.Second))
@@ -413,14 +529,40 @@ func (e Env) RunSupervisor(ctx context.Context) error {
 loop:
 	for {
 		select {
+		case <-s.takeoverExit:
+			break loop
 		case <-ctx.Done():
+			waitDeadline := time.Now().Add(defaultTakeoverTimeout)
 			s.mu.Lock()
+			for s.takingOver {
+				ch := s.takeoverDone
+				s.mu.Unlock()
+				remaining := time.Until(waitDeadline)
+				if ch == nil || remaining <= 0 {
+					s.mu.Lock()
+					break
+				}
+				timer := time.NewTimer(remaining)
+				select {
+				case <-ch:
+					timer.Stop()
+				case <-timer.C:
+					s.mu.Lock()
+					goto shutdownAfterCtx
+				}
+				s.mu.Lock()
+			}
+		shutdownAfterCtx:
+			if s.takenOver {
+				s.mu.Unlock()
+				break loop
+			}
 			s.shuttingDown = true
 			s.mu.Unlock()
 			break loop
 		case <-tick.C:
 			s.mu.Lock()
-			quiet := len(s.workspaces) == 0 && len(s.attaching) == 0 && time.Since(s.idleSince) >= idle
+			quiet := !s.takingOver && !s.takenOver && len(s.workspaces) == 0 && len(s.attaching) == 0 && time.Since(s.idleSince) >= idle
 			if quiet {
 				s.shuttingDown = true
 			}
@@ -431,11 +573,27 @@ loop:
 			}
 		}
 	}
+
+	s.mu.Lock()
+	wasTakenOver := s.takenOver
+	s.mu.Unlock()
+	if wasTakenOver {
+		// The new supervisor holds lockPath and owns socket and every live mount.
+		// Never acquire lockPath, never unlink socket, and never unmount!
+		disableListenerUnlink(listener)
+		_ = listener.Close()
+		s.waitTakeoverCleanup()
+		s.logger.Printf("handed off mounts to replacement supervisor, exiting")
+		return nil
+	}
+
 	if shutdownUnlock, lockErr := acquireFileLock(lockPath); lockErr == nil {
+		disableListenerUnlink(listener)
 		_ = listener.Close()
 		_ = os.Remove(socket)
 		shutdownUnlock()
 	} else {
+		disableListenerUnlink(listener)
 		_ = listener.Close()
 		_ = os.Remove(socket)
 	}
@@ -443,17 +601,51 @@ loop:
 	return nil
 }
 
+func (s *Supervisor) signalTakeoverExit() {
+	s.exitOnce.Do(func() {
+		if s.takeoverExit != nil {
+			close(s.takeoverExit)
+		}
+	})
+}
+
+func (s *Supervisor) waitTakeoverCleanup() {
+	finished := make(chan struct{})
+	go func() {
+		s.attachingWG.Wait()
+		s.ctrlWG.Wait()
+		s.done.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(15 * time.Second):
+		s.logger.Printf("some takeover cleanup goroutines were still finishing on exit")
+	}
+}
+
 func (s *Supervisor) logf(format string, args ...any) { s.logger.Printf(format, args...) }
+
+func (s *Supervisor) checkPeerUID(conn net.Conn) error {
+	if s.verifyPeerUID != nil {
+		return s.verifyPeerUID(conn)
+	}
+	return VerifyPeerUID(conn)
+}
 
 func (s *Supervisor) serve(conn net.Conn) {
 	defer conn.Close()
-	if err := VerifyPeerUID(conn); err != nil {
+	if err := s.checkPeerUID(conn); err != nil {
 		s.logger.Printf("rejected control connection: %v", err)
 		return
 	}
 	_ = conn.SetDeadline(time.Now().Add(time.Minute))
 	var req SupervisorRequest
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
+		return
+	}
+	if req.Op == "takeover" {
+		s.serveTakeover(conn)
 		return
 	}
 	_ = json.NewEncoder(conn).Encode(s.Handle(req))
@@ -493,6 +685,20 @@ func supervisorError(err error) SupervisorReply {
 	return reply
 }
 
+func (s *Supervisor) wrapWorkspaceHandle(w *AttachedWorkspace) func(ControlRequest) ControlReply {
+	return func(req ControlRequest) ControlReply {
+		s.mu.Lock()
+		if s.takingOver || s.takenOver {
+			s.mu.Unlock()
+			return ControlReply{PID: os.Getpid(), Error: "mount supervisor is restarting; retry"}
+		}
+		s.ctrlWG.Add(1)
+		s.mu.Unlock()
+		defer s.ctrlWG.Done()
+		return w.Handle(req)
+	}
+}
+
 // Attach mounts the workspace named by id and serves it until unmounted.
 func (s *Supervisor) Attach(id string) SupervisorReply {
 	if err := ValidateID(id); err != nil {
@@ -502,6 +708,10 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 	if s.shuttingDown {
 		s.mu.Unlock()
 		return supervisorError(NewError("supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."))
+	}
+	if s.takingOver || s.takenOver {
+		s.mu.Unlock()
+		return supervisorError(NewError("supervisor_taking_over", "mount supervisor is restarting", "Retry the command in a moment."))
 	}
 	if s.workspaces[id] != nil || s.attaching[id] {
 		s.mu.Unlock()
@@ -528,6 +738,11 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 		finish()
 		return supervisorError(NewError("supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."))
 	}
+	if s.takingOver || s.takenOver {
+		s.mu.Unlock()
+		finish()
+		return supervisorError(NewError("supervisor_taking_over", "mount supervisor is restarting", "Retry the command in a moment."))
+	}
 	s.mu.Unlock()
 
 	if _, err := CallDaemon(s.env.RuntimeDir, id, ControlRequest{Op: "status"}); err == nil {
@@ -546,47 +761,111 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 		s.logger.Printf("cannot mount %s at %s: %v", id, rec.MountPath, err)
 		return supervisorError(err)
 	}
-	listener, closeListener := ListenMountControl(s.env.RuntimeDir, id)
+	listener, _ := ListenMountControl(s.env.RuntimeDir, id)
+	var ctrl *wsControl
+	if listener != nil {
+		disableListenerUnlink(listener)
+		ctrl = &wsControl{listener: listener, socketPath: ControlPath(s.env.RuntimeDir, id)}
+	}
 	s.mu.Lock()
-	if s.shuttingDown {
+	if s.shuttingDown || s.takingOver || s.takenOver {
+		code, msg, hint := "supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."
+		if s.takingOver || s.takenOver {
+			code, msg, hint = "supervisor_taking_over", "mount supervisor is restarting", "Retry the command in a moment."
+		}
 		delete(s.attaching, id)
 		s.mu.Unlock()
-		closeListener()
+		ctrl.close(true)
 		w.Unmount()
 		w.Wait()
 		w.Close()
 		s.attachingWG.Done()
-		s.logger.Printf("aborted mount of %s at %s during shutdown", id, rec.MountPath)
-		return supervisorError(NewError("supervisor_shutting_down", "mount supervisor is shutting down", "Retry the command to start a new mount supervisor."))
+		s.logger.Printf("aborted mount of %s at %s during %s", id, rec.MountPath, code)
+		return supervisorError(NewError(code, msg, hint))
 	}
 	s.workspaces[id] = w
+	if ctrl != nil {
+		s.controls[id] = ctrl
+	}
 	delete(s.attaching, id)
 	s.done.Add(1)
 	s.mu.Unlock()
 	s.attachingWG.Done()
 	if listener != nil {
-		go ServeMountControl(listener, w.Handle)
+		go ServeMountControl(listener, s.wrapWorkspaceHandle(w))
 	}
 	s.logger.Printf("mounted %s:%s (%s) at %s", rec.Account, rec.Slice, id, rec.MountPath)
-	go func() {
-		defer s.done.Done()
+	go s.watchWorkspace(id, rec.MountPath, w)
+	return SupervisorReply{PID: os.Getpid()}
+}
+
+func (s *Supervisor) watchWorkspace(id, mountPath string, w *AttachedWorkspace) {
+	defer s.done.Done()
+	for {
 		w.Wait()
-		w.Close()
 		s.mu.Lock()
-		closeListener()
-		delete(s.workspaces, id)
+		if s.takingOver {
+			ch := s.takeoverDone
+			s.mu.Unlock()
+			if ch != nil {
+				<-ch
+			}
+			s.mu.Lock()
+			if s.takenOver || s.workspaces[id] != w {
+				ctrl := s.controls[id]
+				delete(s.controls, id)
+				if s.workspaces[id] == w {
+					delete(s.workspaces, id)
+				}
+				s.mu.Unlock()
+				ctrl.close(false)
+				return
+			}
+			// Takeover aborted/rolled back; resume waiting on the restored workspace.
+			s.mu.Unlock()
+			continue
+		}
+		if s.takenOver || s.workspaces[id] != w {
+			ctrl := s.controls[id]
+			delete(s.controls, id)
+			if s.workspaces[id] == w {
+				delete(s.workspaces, id)
+			}
+			s.mu.Unlock()
+			ctrl.close(false)
+			return
+		}
+		s.unmounting[id] = true
+		s.mu.Unlock()
+
+		w.Close()
+
+		s.mu.Lock()
+		delete(s.unmounting, id)
+		ctrl := s.controls[id]
+		delete(s.controls, id)
+		if s.workspaces[id] == w {
+			delete(s.workspaces, id)
+		}
 		if len(s.workspaces) == 0 {
 			s.idleSince = time.Now()
 		}
 		s.mu.Unlock()
-		s.logger.Printf("unmounted %s from %s", id, rec.MountPath)
-	}()
-	return SupervisorReply{PID: os.Getpid()}
+
+		ctrl.close(true)
+		s.logger.Printf("unmounted %s from %s", id, mountPath)
+		return
+	}
 }
 
 func (s *Supervisor) unmountAll() {
 	s.mu.Lock()
 	s.shuttingDown = true
+	if s.takenOver {
+		s.mu.Unlock()
+		s.waitTakeoverCleanup()
+		return
+	}
 	all := make([]*AttachedWorkspace, 0, len(s.workspaces))
 	for _, w := range s.workspaces {
 		all = append(all, w)

@@ -42,7 +42,7 @@ jobs:
 
       - name: Vet Go packages
         run: |
-          for dir in core vfs client client/fusefs .; do
+          for dir in core vfs client client/fusefs client/nfsfs .; do
             (cd "$dir" && go vet ./...) || exit 1
           done
 
@@ -50,7 +50,7 @@ jobs:
         run: |
           set -o pipefail
           (
-            for dir in core vfs client client/fusefs .; do
+            for dir in core vfs client client/fusefs client/nfsfs .; do
               (cd "$dir" && go test -json ./...) || exit 1
             done
           ) | tee /tmp/go-unit.json | python3 -c '

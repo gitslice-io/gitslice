@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	clientcache "gitslice.io/gitslice/client/cache"
@@ -39,6 +40,33 @@ var (
 // FetchFunc fetches entries at commitID into the local cache.
 type FetchFunc func(ctx context.Context, commitID string, entries []lazyfs.BaseEntry) (files int, bytes int64, err error)
 
+// ContextPIDFunc extracts the caller's process ID from a request context.
+// Returning 0 indicates an unknown or unattributed caller.
+type ContextPIDFunc func(context.Context) uint32
+
+type callerPIDContextKey struct{}
+
+// WithCallerPID attaches a caller PID to ctx for per-PID read-ahead and
+// process access attribution.
+func WithCallerPID(ctx context.Context, pid uint32) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if pid == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, callerPIDContextKey{}, pid)
+}
+
+// CallerPID returns the caller PID stored in ctx by WithCallerPID, or 0.
+func CallerPID(ctx context.Context) uint32 {
+	if ctx == nil {
+		return 0
+	}
+	pid, _ := ctx.Value(callerPIDContextKey{}).(uint32)
+	return pid
+}
+
 // Fetcher fetches content into the client cache for a mount: base files by path
 // at the base commit, and content the base does not have at that path by hash.
 type Fetcher struct {
@@ -47,6 +75,8 @@ type Fetcher struct {
 	cache        *clientcache.ObjectCache
 	fetchFn      FetchFunc
 	readAheadOff bool
+	pidFunc      atomic.Pointer[ContextPIDFunc]
+	access       atomic.Pointer[ProcessAccessTracker]
 
 	mu        sync.Mutex
 	commitID  string
@@ -73,7 +103,7 @@ func NewFetcher(conn *grpc.ClientConn, slice *corev1.SliceRef, cache *clientcach
 	if manifest != nil {
 		commitID = manifest.CommitID()
 	}
-	return &Fetcher{
+	f := &Fetcher{
 		conn:         conn,
 		slice:        slice,
 		cache:        cache,
@@ -86,6 +116,8 @@ func NewFetcher(conn *grpc.ClientConn, slice *corev1.SliceRef, cache *clientcach
 		fgSem:        make(chan struct{}, FetchConcurrency*2),
 		bgSem:        make(chan struct{}, FetchConcurrency),
 	}
+	f.access.Store(NewProcessAccessTracker())
+	return f
 }
 
 // SetBase points the fetcher at a new base manifest.
@@ -111,29 +143,86 @@ func (f *Fetcher) AddStats(files int, bytes int64) {
 	f.mu.Unlock()
 }
 
+// SetContextPIDFunc installs a custom extractor for caller PIDs (for example
+// fusefs.CallerPID). When unset or returning 0, Fetcher falls back to
+// mountd.CallerPID(ctx).
+func (f *Fetcher) SetContextPIDFunc(fn ContextPIDFunc) {
+	if fn == nil {
+		f.pidFunc.Store(nil)
+		return
+	}
+	f.pidFunc.Store(&fn)
+}
+
+func (f *Fetcher) callerPID(ctx context.Context) uint32 {
+	if fnPtr := f.pidFunc.Load(); fnPtr != nil && *fnPtr != nil {
+		if pid := (*fnPtr)(ctx); pid != 0 {
+			return pid
+		}
+	}
+	return CallerPID(ctx)
+}
+
+// AccessTracker returns the Fetcher's per-PID process access tracker, if any.
+func (f *Fetcher) AccessTracker() *ProcessAccessTracker {
+	if f == nil {
+		return nil
+	}
+	return f.access.Load()
+}
+
+// SetAccessTracker replaces the Fetcher's process access tracker.
+func (f *Fetcher) SetAccessTracker(tracker *ProcessAccessTracker) {
+	if f == nil {
+		return
+	}
+	f.access.Store(tracker)
+}
+
 // Fetch implements fusefs.Fetcher.
 func (f *Fetcher) Fetch(ctx context.Context, p string, attr lazyfs.Attr) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
+	pid := f.callerPID(ctx)
+	tracker := f.access.Load()
 	if f.cache.Exists(attr.ContentHash) {
 		if !f.readAheadOff && f.ahead.active.Load() {
-			f.observeRead(p)
+			f.observeRead(pid, p)
 		}
 		path, err := f.cache.Path(attr.ContentHash)
+		if tracker != nil {
+			if err != nil {
+				tracker.RecordError(pid, p)
+			} else {
+				tracker.RecordCacheHit(pid, p)
+			}
+		}
 		return path, false, err
 	}
 	if !f.readAheadOff {
 		f.ahead.missEpoch.Add(1)
 		f.ahead.active.Store(true)
-		f.observeRead(p)
+		f.observeRead(pid, p)
 	}
+	opID := tracker.BeginInFlight(pid, "fetch", p)
 	fetched, err := f.FetchContent(ctx, p, attr.ContentHash, attr.Size)
+	tracker.EndInFlight(opID)
 	if err != nil {
+		tracker.RecordError(pid, p)
 		return "", false, err
 	}
 	path, err := f.cache.Path(attr.ContentHash)
-	return path, fetched, err
+	if err != nil {
+		tracker.RecordError(pid, p)
+		return "", false, err
+	}
+	if fetched {
+		tracker.RecordFetch(pid, p, attr.Size)
+	} else {
+		tracker.RecordCacheHit(pid, p)
+	}
+	return path, fetched, nil
 }
 
 func waitForFetchCall(ctx context.Context, call *fetchCall) error {

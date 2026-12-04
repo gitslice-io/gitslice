@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"sort"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	gofs "github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -19,6 +21,15 @@ import (
 type node struct {
 	gofs.Inode
 	m *mount
+
+	addedAt    atomic.Int64
+	lastAccess atomic.Int64
+}
+
+func (n *node) touch() {
+	if n != nil {
+		n.lastAccess.Store(time.Now().UnixNano())
+	}
 }
 
 // fullPath is the node's repository path, from the inode tree, which go-fuse
@@ -36,6 +47,11 @@ var (
 	_ gofs.NodeReadlinker     = (*node)(nil)
 	_ gofs.NodeStatfser       = (*node)(nil)
 	_ gofs.NodeOnAdder        = (*node)(nil)
+	_ gofs.NodeOnForgetter    = (*node)(nil)
+	_ gofs.NodeGetxattrer     = (*node)(nil)
+	_ gofs.NodeListxattrer    = (*node)(nil)
+	_ gofs.NodeSetxattrer     = (*node)(nil)
+	_ gofs.NodeRemovexattrer  = (*node)(nil)
 	_ gofs.NodeCreater        = (*node)(nil)
 	_ gofs.NodeMkdirer        = (*node)(nil)
 	_ gofs.NodeUnlinker       = (*node)(nil)
@@ -48,16 +64,44 @@ var (
 
 const gsName = ".gs"
 
-// OnAdd puts the workspace state directory at /.gs.
+// OnAdd registers the node with the live inode tracker and, for the root node,
+// attaches the workspace state directory at /.gs.
 func (n *node) OnAdd(ctx context.Context) {
-	if !n.IsRoot() || n.m.gs == nil {
+	if n.m != nil && n.m.inodes != nil {
+		n.m.inodes.add(n)
+	} else {
+		n.touch()
+	}
+	if !n.IsRoot() || n.m == nil || n.m.gs == nil {
 		return
 	}
 	n.AddChild(gsName, n.NewPersistentInode(ctx, n.m.gs, gofs.StableAttr{Mode: syscall.S_IFDIR}), false)
 }
 
+// OnForget removes the node from the live inode tracker when the kernel drops
+// its last reference. When the root node is forgotten on unmount, background
+// invalidation and stall-watchdog goroutines are stopped cleanly.
+func (n *node) OnForget() {
+	if n.m == nil {
+		return
+	}
+	if n.m.inodes != nil {
+		n.m.inodes.forget(n)
+	}
+	if n.IsRoot() {
+		n.m.mu.Lock()
+		n.m.rootForgotten = true
+		fn := n.m.onRootForget
+		n.m.onRootForget = nil
+		n.m.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+}
+
 func (n *node) isGs(name string) bool {
-	return name == gsName && n.m.gs != nil && n.IsRoot()
+	return name == gsName && n.m != nil && n.m.gs != nil && n.IsRoot()
 }
 
 func childPath(dir, name string) string {
@@ -90,7 +134,7 @@ func typeBits(kind lazyfs.Kind) uint32 {
 }
 
 func (m *mount) fill(attr lazyfs.Attr, p string, out *fuse.Attr) {
-	m.fillWithIno(attr, inodeFor(p), out)
+	m.fillWithIno(attr, m.inoFor(p, attr), out)
 }
 
 func (m *mount) fillWithIno(attr lazyfs.Attr, ino uint64, out *fuse.Attr) {
@@ -146,6 +190,7 @@ func errno(err error) syscall.Errno {
 }
 
 func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	n.touch()
 	if n.isGs(name) {
 		var st syscall.Stat_t
 		if err := syscall.Lstat(n.m.opts.GsDir, &st); err != nil {
@@ -155,17 +200,39 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 		return n.GetChild(gsName), 0
 	}
 	p := childPath(n.fullPath(), name)
+	done := n.m.beginRequest(ctx, "lookup", p)
+	defer done()
+	n.m.recordLookup(CallerPID(ctx), p)
+
 	attr, err := n.m.layer.Stat(p)
 	if err != nil {
 		return nil, errno(err)
 	}
-	n.m.fill(attr, p, &out.Attr)
-	child := n.NewInode(ctx, &node{m: n.m}, gofs.StableAttr{Mode: typeBits(attr.Kind), Ino: inodeFor(p)})
+	ino := n.m.inoFor(p, attr)
+	gen := n.m.genFor(p, attr)
+	modeBits := typeBits(attr.Kind)
+	n.m.fillWithIno(attr, ino, &out.Attr)
+	out.Generation = gen
+	if existing := n.GetChild(name); existing != nil {
+		sa := existing.StableAttr()
+		if sa.Mode == modeBits && sa.Ino == ino && sa.Gen == gen {
+			if cn, ok := existing.Operations().(*node); ok {
+				cn.touch()
+			}
+			return existing, 0
+		}
+	}
+	child := n.NewInode(ctx, &node{m: n.m}, gofs.StableAttr{Mode: modeBits, Ino: ino, Gen: gen})
 	return child, 0
 }
 
 func (n *node) Getattr(ctx context.Context, fh gofs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	n.touch()
 	if h, ok := fh.(*handle); ok && h.file != nil {
+		p := h.currentPath()
+		done := n.m.beginRequest(ctx, "getattr", p)
+		defer done()
+
 		info, err := h.file.Stat()
 		if err != nil {
 			return gofs.ToErrno(err)
@@ -201,6 +268,9 @@ func (n *node) Getattr(ctx context.Context, fh gofs.FileHandle, out *fuse.AttrOu
 		return syscall.ENOENT
 	}
 	p := n.fullPath()
+	done := n.m.beginRequest(ctx, "getattr", p)
+	defer done()
+
 	attr, err := n.m.layer.Stat(p)
 	if err != nil {
 		return errno(err)
@@ -234,7 +304,11 @@ var (
 )
 
 func (n *node) OpendirHandle(ctx context.Context, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
+	n.touch()
 	dirPath := n.fullPath()
+	done := n.m.beginRequest(ctx, "opendir", dirPath)
+	defer done()
+
 	entries, err := n.m.layer.ReadDir(dirPath)
 	if err != nil {
 		return nil, 0, errno(err)
@@ -248,13 +322,13 @@ func (n *node) OpendirHandle(ctx context.Context, flags uint32) (gofs.FileHandle
 		})
 	}
 	for _, entry := range entries {
-		ino := inodeFor(childPath(dirPath, entry.Name))
+		ino := n.m.inoFor(childPath(dirPath, entry.Name), entry.Attr)
 		list = append(list, dirEntryWithAttr{
 			de:   fuse.DirEntry{Name: entry.Name, Mode: typeBits(entry.Kind), Ino: ino},
 			attr: entry.Attr,
 		})
 	}
-	return &dirHandle{node: n, entries: list, hasGs: hasGs, last: -1}, 0, 0
+	return &dirHandle{node: n, entries: list, hasGs: hasGs, last: -1}, platformDirOpenFlags(n.m.opts), 0
 }
 
 func (h *dirHandle) Readdirent(ctx context.Context) (*fuse.DirEntry, syscall.Errno) {
@@ -300,21 +374,37 @@ func (h *dirHandle) findEntry(name string) *dirEntryWithAttr {
 }
 
 func (h *dirHandle) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	h.node.touch()
 	entry := h.findEntry(name)
 	if entry == nil || entry.isGs {
 		return h.node.Lookup(ctx, name, out)
 	}
+	p := childPath(h.node.fullPath(), name)
+	h.node.m.recordLookup(CallerPID(ctx), p)
+
 	ino := entry.de.Ino
+	gen := h.node.m.genFor(p, entry.attr)
 	modeBits := typeBits(entry.attr.Kind)
 	h.node.m.fillWithIno(entry.attr, ino, &out.Attr)
-	if child := h.node.GetChild(name); child != nil && child.StableAttr().Mode == modeBits && child.StableAttr().Ino == ino {
-		return child, 0
+	out.Generation = gen
+	if child := h.node.GetChild(name); child != nil {
+		sa := child.StableAttr()
+		if sa.Mode == modeBits && sa.Ino == ino && sa.Gen == gen {
+			if cn, ok := child.Operations().(*node); ok {
+				cn.touch()
+			}
+			return child, 0
+		}
 	}
-	return h.node.NewInode(ctx, &node{m: h.node.m}, gofs.StableAttr{Mode: modeBits, Ino: ino}), 0
+	return h.node.NewInode(ctx, &node{m: h.node.m}, gofs.StableAttr{Mode: modeBits, Ino: ino, Gen: gen}), 0
 }
 
 func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
+	n.touch()
 	dirPath := n.fullPath()
+	done := n.m.beginRequest(ctx, "readdir", dirPath)
+	defer done()
+
 	entries, err := n.m.layer.ReadDir(dirPath)
 	if err != nil {
 		return nil, errno(err)
@@ -324,13 +414,18 @@ func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
 		list = append(list, fuse.DirEntry{Name: gsName, Mode: syscall.S_IFDIR})
 	}
 	for _, entry := range entries {
-		list = append(list, fuse.DirEntry{Name: entry.Name, Mode: typeBits(entry.Kind), Ino: inodeFor(childPath(dirPath, entry.Name))})
+		list = append(list, fuse.DirEntry{Name: entry.Name, Mode: typeBits(entry.Kind), Ino: n.m.inoFor(childPath(dirPath, entry.Name), entry.Attr)})
 	}
 	return gofs.NewListDirStream(list), 0
 }
 
 func (n *node) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
-	target, err := n.m.layer.Readlink(n.fullPath())
+	n.touch()
+	p := n.fullPath()
+	done := n.m.beginRequest(ctx, "readlink", p)
+	defer done()
+
+	target, err := n.m.layer.Readlink(p)
 	if err != nil {
 		return nil, errno(err)
 	}
@@ -344,8 +439,16 @@ func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 }
 
 func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
-	n.m.opens.Add(1)
+	n.touch()
 	p := n.fullPath()
+	done := n.m.beginRequest(ctx, "open", p)
+	defer done()
+
+	pid := CallerPID(ctx)
+	opCtx := WithCallerPID(ctx, pid)
+	n.m.opens.Add(1)
+	n.m.recordOpen(pid, p)
+
 	attr, err := n.m.layer.Stat(p)
 	if err != nil {
 		return nil, 0, errno(err)
@@ -355,7 +458,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32,
 	}
 	ino := n.StableAttr().Ino
 	if ino == 0 {
-		ino = inodeFor(p)
+		ino = n.m.inoFor(p, attr)
 	}
 	writing := flags&(syscall.O_WRONLY|syscall.O_RDWR) != 0
 	if writing {
@@ -364,32 +467,36 @@ func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32,
 		}
 		// The first write copies the base content up; with O_TRUNC there is
 		// nothing to copy.
-		local, err := n.m.layer.OpenWritable(ctx, p, flags&syscall.O_TRUNC != 0)
+		local, err := n.m.layer.OpenWritable(opCtx, p, flags&syscall.O_TRUNC != 0)
 		if err != nil {
-			n.m.recordError(p, err)
+			n.m.recordError(pid, p, err)
 			return nil, 0, errno(err)
 		}
-		return n.openLocalWithAttr(local, flags, attr.Mode, ino)
+		return n.openLocalForNode(local, flags, attr.Mode, ino, n, p)
 	}
 	if attr.Local {
-		return n.openLocalWithAttr(attr.LocalPath, flags, attr.Mode, ino)
+		return n.openLocalForNode(attr.LocalPath, flags, attr.Mode, ino, n, p)
 	}
-	local, fetched, err := n.m.fetcher.Fetch(ctx, p, attr)
+	if n.m.fetcher == nil {
+		return nil, 0, syscall.EIO
+	}
+	local, fetched, err := n.m.fetcher.Fetch(opCtx, p, attr)
 	if err != nil {
-		n.m.recordError(p, err)
+		n.m.recordError(pid, p, err)
 		return nil, 0, errno(err)
 	}
 	if fetched {
 		n.m.fetches.Add(1)
+		n.m.recordFetch(pid, p)
 	}
 	file, err := os.Open(local)
 	if err != nil {
-		n.m.recordError(p, err)
+		n.m.recordError(pid, p, err)
 		return nil, 0, syscall.EIO
 	}
 	// Base content changes only when gs restore or a sync swaps it, and both
 	// tell the kernel; until then it may keep the pages.
-	return newHandle(file, false, attr.Mode, ino), fuse.FOPEN_KEEP_CACHE, 0
+	return newHandleWithNode(file, false, attr.Mode, ino, n, p), fuse.FOPEN_KEEP_CACHE, 0
 }
 
 // openLocal opens a local layer file for reading or writing without following
@@ -399,6 +506,10 @@ func (n *node) openLocal(local string, flags uint32) (gofs.FileHandle, uint32, s
 }
 
 func (n *node) openLocalWithAttr(local string, flags uint32, fileMode uint32, ino uint64) (gofs.FileHandle, uint32, syscall.Errno) {
+	return n.openLocalForNode(local, flags, fileMode, ino, n, "")
+}
+
+func (n *node) openLocalForNode(local string, flags uint32, fileMode uint32, ino uint64, owner *node, p string) (gofs.FileHandle, uint32, syscall.Errno) {
 	mode := os.O_RDONLY
 	switch flags & syscall.O_ACCMODE {
 	case syscall.O_WRONLY:
@@ -422,5 +533,5 @@ func (n *node) openLocalWithAttr(local string, flags uint32, fileMode uint32, in
 	// Edits through FUSE update the kernel page cache directly, and external
 	// layer changes (Rebase/Switch/Restore) call Invalidate/InvalidatePaths
 	// which send NotifyContent(0, 0); keep cached pages across opens.
-	return newHandle(file, true, fileMode, ino), fuse.FOPEN_KEEP_CACHE, 0
+	return newHandleWithNode(file, true, fileMode, ino, owner, p), fuse.FOPEN_KEEP_CACHE, 0
 }

@@ -119,7 +119,7 @@ func writableMount(t *testing.T, files map[string]string) (mnt, plain string, la
 		t.Skipf("cannot mount FUSE here: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := mounted.Server.Unmount(); err != nil {
+		if err := mounted.Unmount(); err != nil {
 			t.Errorf("unmount: %v", err)
 		}
 		_ = layer.Close()

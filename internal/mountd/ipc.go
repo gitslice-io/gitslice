@@ -264,6 +264,26 @@ type ControlRequest struct {
 	Diff        map[string]*lazyfs.BaseEntry `json:"diff,omitempty"`
 	Keep        []string                     `json:"keep,omitempty"`
 	Expect      []lazyfs.Edit                `json:"expect,omitempty"`
+	Since       uint64                       `json:"since,omitempty"`
+	Redirect    *Redirect                    `json:"redirect,omitempty"`
+}
+
+// ChangeEvent describes one mutation recorded by a lazy workspace's in-memory
+// change journal.
+type ChangeEvent struct {
+	Seq     uint64    `json:"seq"`
+	Time    time.Time `json:"time"`
+	Op      string    `json:"op"`
+	Path    string    `json:"path"`
+	OldPath string    `json:"old_path,omitempty"`
+}
+
+// ChangeLog is a change-journal slice returned for events strictly after a
+// requested sequence number.
+type ChangeLog struct {
+	CurrentSeq uint64        `json:"current_seq"`
+	Truncated  bool          `json:"truncated,omitempty"`
+	Events     []ChangeEvent `json:"events,omitempty"`
 }
 
 // Resolution resolves a path in a rebase decided for Ours (EditFingerprint).
@@ -311,6 +331,7 @@ type BaseFile struct {
 
 type ControlReply struct {
 	PID             int                 `json:"pid"`
+	Backend         string              `json:"backend,omitempty"`
 	MountedAt       string              `json:"mounted_at"`
 	Opens           int64               `json:"opens"`
 	Fetches         int64               `json:"fetches"`
@@ -324,6 +345,12 @@ type ControlReply struct {
 	BaseFilesDigest string              `json:"base_files_digest,omitempty"`
 	Conflicts       []string            `json:"conflicts,omitempty"`
 	Changed         int                 `json:"changed,omitempty"`
+	Processes       []ProcessAccessStat `json:"processes,omitempty"`
+	InFlight        []InFlightOp        `json:"in_flight,omitempty"`
+	CurrentSeq      uint64              `json:"current_seq,omitempty"`
+	Truncated       bool                `json:"truncated,omitempty"`
+	Events          []ChangeEvent       `json:"events,omitempty"`
+	Redirects       []RedirectStatus    `json:"redirects,omitempty"`
 	Error           string              `json:"error,omitempty"`
 }
 

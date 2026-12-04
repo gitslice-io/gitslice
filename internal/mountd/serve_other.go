@@ -22,6 +22,9 @@ type Env struct {
 	DialLazy               func(serverAddr string, insecure bool) (*grpc.ClientConn, error)
 	FetchFiles             func(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache) (int, int64, error)
 	WriteLazyWorkspaceInit func(rec Record, manifest *lazyfs.Manifest) error
+	ContextPID             ContextPIDFunc
+	AuthContext            func(ctx context.Context) (context.Context, error)
+	TreeLoader             lazyfs.TreeLoader
 }
 
 func errUnsupported() error {

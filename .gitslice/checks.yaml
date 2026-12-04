@@ -25,6 +25,8 @@ defaults:
       - client/go.sum
       - client/fusefs/go.mod
       - client/fusefs/go.sum
+      - client/nfsfs/go.mod
+      - client/nfsfs/go.sum
   # Shared by every check here, so vet, test and build reuse each other's
   # compiled packages across runs.
   cache: ["/cache/go-build"]
@@ -66,14 +68,14 @@ checks:
 
   vet:
     description: "go vet across all Go modules"
-    run: 'for dir in . core vfs client client/fusefs; do (cd "$dir" && go vet ./...) || exit 1; done'
+    run: 'for dir in . core vfs client client/fusefs client/nfsfs; do (cd "$dir" && go vet ./...) || exit 1; done'
     paths: ["**/*.go", "**/go.mod", "**/go.sum"]
 
   test:
     description: "Go unit tests across all Go modules"
     # The e2e checks run the database suites; without the database URLs they
     # skip here, as in GitHub's unit job, instead of running twice.
-    run: 'for dir in core vfs client client/fusefs .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL go test ./...) || exit 1; done'
+    run: 'for dir in core vfs client client/fusefs client/nfsfs .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL go test ./...) || exit 1; done'
     paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**", "internal/postgres/migrations_mysql/**"]
 
   build:

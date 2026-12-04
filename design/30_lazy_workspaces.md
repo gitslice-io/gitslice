@@ -1,8 +1,8 @@
 # 30. Lazy Workspaces: `gs init --lazy` (`gs mount`)
 
-Status: implemented (2026-10-18). Phases 1 to 3: `internal/lazyfs`, the CLI's
+Status: implemented (2026-10-18). Phases 1 to 3: `client/lazyfs`, the CLI's
 edit source, and writable lazy workspaces (`gs init --lazy` / `gs mount`) whose
-edits stay local until `gs create` (`internal/lazyfs/fusefs`,
+edits stay local until `gs create` (`client/fusefs`,
 `internal/mountd/`, `internal/cli/mount*.go`), with `gs restore` and
 `gs mount discard`. Phase 4: `gs sync`, `gs submit` and changeset switching in
 a mount (`internal/cli/mount_layers.go`), `--prefetch`, macOS through macFUSE
@@ -10,7 +10,18 @@ a mount (`internal/cli/mount_layers.go`), `--prefetch`, macOS through macFUSE
 where the kernel allows it, and `gs agent start --lazy`. Measurements are at
 the end. 2026-11-18: listing deltas for sync and new workspaces ("Moving the
 base"), cache pruning ("The client cache"), and removals that cost the subtree,
-not the layer ("Ignored files and build output").
+not the layer ("Ignored files and build output"). Phase 5 (2026-12-03):
+EdenFS-inspired architecture improvements — persistent monotonic 64-bit inodes
+& generations, unlocked copy-up/compaction & O(1) directory rename, in-memory
+change journal (`gs mount changes`), lazy on-demand directory loading
+(`--lazy-tree` / `GS_LAZY_TREE`), async coalescing FUSE invalidation, kernel
+caching flags (`FOPEN_CACHE_DIR`, `FUSE_CACHE_SYMLINKS`, 1h TTLs,
+`MaxBackground`/`MaxWrite`), zero-fetch `user.gitslice.hash`/`user.sha256`
+xattrs, caller PID attribution & per-PID read-ahead (`gs mount top`),
+`FORGET`-driven inode memory GC, build-output redirections (`gs mount redirect`),
+pure-Go kext-less local NFSv3 loopback backend (`client/nfsfs`,
+`--backend auto|fuse|nfs` with automatic macOS fallback), and zero-downtime
+`mountd` graceful restart / `SCM_RIGHTS` FD takeover (`gs mount restart`).
 
 ## Goal
 
@@ -459,21 +470,125 @@ workspace, then deletes it, or archives it with its state (re-attach with
 
 ## Code structure
 
-- `internal/lazyfs`: the two-layer model with no FUSE in it: manifest, local
-  index and journal, copy-up, references, whiteouts, edits, rebase onto a new
-  manifest. All the semantics are tested here.
-- `internal/lazyfs/fusefs`: a thin adapter from go-fuse callbacks to `lazyfs`.
-- `internal/mountd`: the mount supervisor (`supervisor.go`), per-workspace
-  serving (`workspace.go`), on-demand fetcher (`fetcher.go`), read-ahead
-  (`readahead.go`), control-socket IPC (`ipc.go`), persisted mount records
-  (`records.go`), and OS mount-table readers (`table_linux.go`,
-  `table_darwin.go`, `table_other.go`).
+- `client/lazyfs`: the two-layer model with no FUSE in it: manifest (eager and
+  lazy `TreeLoader` with singleflight + `EvictDir`), persistent 64-bit
+  monotonic `Ino`/`Gen` (`InodeTable`), local index and journal with unlocked
+  staging/compaction (`compactionTail`), O(1) `BaseOrigin` directory renames,
+  copy-up, references, whiteouts, edits, rebase/switch, and bounded in-memory
+  change journal (`ChangesSince`, `RecordWrite`). All semantics are tested here.
+- `client/fusefs`: FUSE adapter over `lazyfs` using `go-fuse/v2`: async
+  coalescing reverse-invalidation queue (`invalidation.go`), kernel caching
+  tuning (`FOPEN_CACHE_DIR`, `FUSE_CACHE_SYMLINKS`, 1h TTLs, `MaxBackground`,
+  `MaxWrite`), zero-fetch `user.gitslice.hash`/`user.sha256` xattrs (`xattr.go`),
+  caller PID tracking & stall watchdog (`access.go`), `FORGET`-driven inode
+  tracking & `PruneInodes` (`inodes.go`), and Linux `/dev/fuse` takeover
+  export/resume/detach/adopt (`takeover.go`, `takeover_linux.go`).
+- `client/nfsfs`: pure-Go, zero-external-dependency local NFSv3 + MOUNTv3 +
+  ONC RPC v2 loopback server (`127.0.0.1:0`) over `lazyfs` with confined
+  `os.Root` `/.gs` passthrough, stable filehandles with `wcc_data`/monotonic
+  verifier invalidation, and unprivileged macOS `mount_nfs` integration.
+- `internal/mountd`: the mount supervisor (`supervisor.go`, with periodic
+  `PruneInodes` memory GC), graceful `SCM_RIGHTS` FD takeover protocol
+  (`takeover_unix.go`, `takeover_other.go`), unified FUSE/NFS backend selector
+  (`backend_unix.go`), per-workspace serving (`workspace.go`), on-demand
+  fetcher (`fetcher.go`), per-PID walk-order read-ahead (`readahead.go`),
+  process access attribution (`accesslog*.go`), build-output redirections
+  (`redirect*.go`), read-only RPC `TreeLoader` (`treeloader.go`), control-socket
+  IPC (`ipc.go`), persisted mount records (`records.go`), and OS mount-table
+  readers (`table_linux.go`, `table_darwin.go`, `table_other.go`).
 - `internal/cli`: the edit source behind an interface, so `status`, `diff`,
   `create`, `modify` and `sync` read edits from a walk (eager workspaces) or
-  from the local index (mounts) with the same code above it. `mount`,
-  `unmount`, `fetch` and `restore` commands (`mount.go`, `mount_ops_cmd.go`,
-  `mount_run.go`); `mount_layers.go` decides how sync, submit and the stack
-  commands move a mount, and `internal/mountd` applies it.
+  from the local index (mounts) with the same code above it. `mount` (with
+  `list`, `status`, `discard`, `restart`, `top`, `changes`, `redirect`),
+  `unmount`, `fetch` and `restore` commands (`mount*.go`, `commands_mount.go`);
+  `mount_layers.go` decides how sync, submit and the stack commands move a
+  mount, and `internal/mountd` applies it.
+
+## Phase 5: EdenFS-inspired architecture improvements (2026-12-03)
+
+1. **Persistent monotonic 64-bit inodes & generations (`client/lazyfs`, `client/fusefs`)**:
+   - `lazyfs.Attr` exposes persistent `Ino` (root = `1`, monotonic local inodes
+     in `[2, 1<<62 - 1]`, collision-safe deterministic base inodes in
+     `[1<<62, (1<<63)-1]`) and `Gen` persisted in `local/index` (`next_ino`,
+     per-entry `i`/`g`). Renames preserve exact `Ino` across moves and remounts;
+     legacy journals without `Ino`/`Gen` are seamlessly backfilled and persisted
+     on `Open`.
+   - `fusefs` adopts `lazyfs.Attr.Ino` and combines `lazyfs.Attr.Gen` with its
+     in-memory generation bumps monotonically on `Lookup`, `Create`, `Mkdir`,
+     `Symlink`, `dirHandle.Lookup`, `Unlink`, `Rmdir`, `Rename`, and `Invalidate`.
+
+2. **Overlay concurrency & O(1) directory rename (`client/lazyfs`)**:
+   - File staging (`CreateEmptyWritable`, `OpenWritable` copy-up) and snapshot
+     compaction (`stageSnapshot` temp-file write + fsync) run outside `f.mu.Lock()`,
+     with `compactionTail` preserving concurrent mutations during compaction.
+   - Moving base directories records a persisted `BaseOrigin` redirect rather
+     than materializing every descendant, turning 10k-file directory renames
+     into O(1) metadata ops while preserving descendant inode numbers.
+
+3. **FUSE caching, deadlock-safe async invalidation, xattrs, & inode GC (`client/fusefs`, `internal/mountd`)**:
+   - `fusefs.Mounted.Invalidate` / `InvalidatePaths` enqueue into a bounded
+     coalescing worker (`FlushInvalidations` for deterministic drains, overflow
+     fallback to full root invalidation skipping `/.gs`), eliminating reverse
+     invalidation deadlocks on kernel VFS locks. `workspace.go`'s `restore`
+     handler releases `moveMu` before invalidating.
+   - Tunable `EntryTimeout`/`AttrTimeout`/`NegativeTimeout` (default `1h`),
+     `MaxBackground` (64), `CongestionThreshold` (48), `MaxWrite` (1 MiB),
+     `FOPEN_CACHE_DIR` (Linux), and `EnableSymlinkCaching` (`FUSE_CACHE_SYMLINKS`).
+   - `user.gitslice.hash` and `user.sha256` extended attributes read
+     `lazyfs.Attr.ContentHash` directly without triggering `Fetcher.Fetch`.
+   - `NodeOnForgetter` tracks live kernel-referenced inodes; `supervisor.go`
+     runs a periodic local-only memory-GC loop (`GS_MOUNT_MAX_INODES`, default
+     `100000`; `GS_MOUNT_GC_INTERVAL`, default `2m`) invoking `PruneInodes`
+     when active inodes exceed the cap (never evicting `/` or `/.gs`).
+
+4. **Per-PID read-ahead, access attribution (`gs mount top`), & change journal (`gs mount changes`)**:
+   - `fusefs.CallerPID` flows through `Fetcher` into bounded-LRU per-PID walk
+     trackers (64 PIDs), so interleaved background scanners (IDE/Spotlight) do
+     not disrupt a build or `rg` sequential walk.
+   - `gs mount top [dir|id] [--interval 1s] [--sort fetches|bytes|opens] [--json]`
+     merges `Fetcher` stats with `fusefs.ProcessStats()`/`InFlightRequests()` and
+     TTL-cached OS process names (`/proc/<pid>/comm` on Linux, `ps` on macOS).
+   - `lazyfs` records mutations (`create`, `write` via `fusefs`/`nfsfs`
+     `RecordWrite`, `mkdir`, `symlink`, `unlink`, `rmdir`, `rename`, `chmod`,
+     `truncate`, `restore`, `rebase`, `switch`) in a bounded ring buffer
+     (`DefaultChangeJournalCapacity = 4096`), exposed via `Op: "changes"` and
+     `gs mount changes [dir|id] [--since N] [--json]`.
+
+5. **Build output redirections (`gs mount redirect`)**:
+   - `gs mount redirect add|list|remove|fixup` mounts or symlinks heavy build
+     directories (`target/`, `node_modules/`, `.next/`) onto native local disk
+     under `~/.local/share/gitslice/mounts/<id>/redirects/<hash>/` (Linux
+     `MS_BIND` with automatic symlink fallback under `--type auto`; macOS
+     symlink).
+   - Path validation rejects `..`, `/`, `.gs`, and ancestor-symlink containment
+     escapes. Redirected paths and managed symlinks are excluded from
+     `gs status`, `gs diff`, `gs create`, `gs mount status`, `gs restore`
+     counts, and `gs workspace delete`, and Linux bind mounts are torn down in
+     reverse depth order before unmount or stale-mount recovery.
+
+6. **Kext-less local NFSv3 loopback backend (`client/nfsfs`, `--backend auto|fuse|nfs`)**:
+   - Pure-Go RFC 5531 ONC RPC v2 + RFC 1813 NFSv3/MOUNTv3 loopback server
+     bound strictly to `127.0.0.1:0` with confined `os.Root` `/.gs` passthrough,
+     stable filehandles, `wcc_data`/monotonic verifier invalidation, and
+     unprivileged macOS `mount_nfs` flags (`locallocks`, AppleDouble suppression).
+   - Selectable via `--backend auto|fuse|nfs` (or `GS_MOUNT_BACKEND`): Linux
+     `auto` selects FUSE; macOS `auto` uses macFUSE if available and
+     automatically falls back to kext-less local NFSv3 when macFUSE is absent or
+     unapproved.
+
+7. **Lazy on-demand directory loading (`--lazy-tree` / `GS_LAZY_TREE`) & graceful `mountd` restart (`gs mount restart`)**:
+   - `--lazy-tree` (or `GS_LAZY_TREE=1`) fetches only the checkout header and
+     root directory entries up front, wiring `lazyfs.NewLazyManifest` with the
+     read-only `RPCTreeLoader` (`ListDirectory` RPC with singleflight dedup and
+     `Manifest.EvictDir` support).
+   - `gs mount restart` spawns `gs mountd --takeover`, which performs a
+     peer-UID-verified (`SO_PEERCRED`/`LOCAL_PEERCRED`), length-prefixed
+     `SCM_RIGHTS` FD handoff over the supervisor Unix socket using a two-phase
+     `ACK`/`Done` commit protocol. On Linux, `fusefs.Mounted.ExportTakeover` /
+     `ResumeTakeover` / `Detach` / `MountFromTakeover` transfer live `/dev/fuse`
+     FDs and inode/handle state without unmounting, atomically swapping
+     control sockets via temp-socket `rename(2)` with zero-leak rollback on any
+     failure before commit.
 
 ## Testing
 
@@ -511,6 +626,14 @@ Targets on the design/28 machine against gitslice.io (about 200 ms away):
    `gs restore`, `gs mount discard`, crash recovery.
 4. `gs sync` and stack switching in mounts; macOS (macFUSE); passthrough;
    prefetch tuning; agent daemon support. Done.
+5. EdenFS-inspired architecture improvements: monotonic 64-bit inodes &
+   generations, unlocked staging/compaction & O(1) directory rename, in-memory
+   change journal (`gs mount changes`), lazy `TreeLoader` (`--lazy-tree`),
+   async reverse invalidation & FUSE kernel cache tuning, content-hash xattrs,
+   per-PID read-ahead & `gs mount top`, `FORGET`-driven inode GC, build-output
+   redirections (`gs mount redirect`), kext-less local NFSv3 loopback backend
+   (`--backend auto|fuse|nfs`), and zero-downtime `mountd` `SCM_RIGHTS`
+   takeover (`gs mount restart`). Done.
 
 ## Alternatives considered
 
@@ -539,19 +662,17 @@ Targets on the design/28 machine against gitslice.io (about 200 ms away):
    directory outside the mount by default?~~ It stays; see "Ignored files and
    build output".
 4. A size limit or warning for the local layer?
-5. ~~macOS: macFUSE or FUSE-T?~~ macFUSE, the one go-fuse supports. FUSE-T
-   would need a second adapter.
-6. Once stable, should `gs init` mount by default where FUSE is available?
+5. ~~macOS: macFUSE or FUSE-T?~~ Both supported natively: macFUSE when
+   installed/approved, with automatic fallback to our pure-Go kext-less local
+   NFSv3 loopback adapter (`client/nfsfs`, `--backend auto|fuse|nfs`).
+6. Once stable, should `gs init` mount by default where FUSE or local NFSv3 is available?
 7. When to build one mount for many workspaces ("Multiple workspaces"): before
    the agent daemon uses lazy workspaces, or only if per-conversation mounts
    prove too heavy?
-8. Lazy directories: load a directory's entries by its tree id when it is
-   first opened (as Google's ABFS does), so a mount costs the directories
-   read rather than the whole listing. The server has the trees; what holds
-   it back is the client, where the base snapshot every workspace command
-   reads (`.gs/base_snapshot.json`), the manifest digest and `gs status`
-   assume the whole listing is at hand. Until slices reach hundreds of
-   thousands of files the listing delta above covers the common cost, a sync.
+8. ~~Lazy directories: load a directory's entries on demand?~~ Implemented as
+   opt-in `--lazy-tree` / `GS_LAZY_TREE=1` via `lazyfs.NewLazyManifest` +
+   `mountd.RPCTreeLoader` (`ListDirectory` RPC) with singleflight deduplication
+   and `EvictDir` eviction.
 
 ## Measurements (phase 2)
 

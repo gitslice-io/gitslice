@@ -1,6 +1,7 @@
 package lazyfs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -65,7 +66,35 @@ const parallelHashThreshold = 8
 // then local files are stated and uncached files are hashed outside f.mu (with
 // a bounded worker pool when many files need hashing) so concurrent FUSE
 // syscalls never stall behind disk I/O or SHA-256 hashing.
+func (f *FS) preloadEditSubtrees(ctx context.Context) error {
+	f.mu.RLock()
+	base := f.base
+	if !base.isLazy() {
+		f.mu.RUnlock()
+		return nil
+	}
+	dirs := map[string]struct{}{}
+	for p, entry := range f.entries {
+		if entry.Kind == entryDir && entry.BaseOrigin != "" {
+			dirs[entry.BaseOrigin] = struct{}{}
+		}
+		if entry.Kind != entryDir || entry.Opaque {
+			dirs[p] = struct{}{}
+		}
+	}
+	f.mu.RUnlock()
+	for dir := range dirs {
+		if err := base.preloadSubtree(ctx, dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (f *FS) Edits() ([]Edit, error) {
+	if err := f.preloadEditSubtrees(context.Background()); err != nil {
+		return nil, err
+	}
 	for {
 		edits, dirty, err := f.snapshotEdits()
 		if err != nil || len(dirty) == 0 {
@@ -287,7 +316,10 @@ func (f *FS) snapshotEdits() ([]Edit, []pendingHashEdit, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
-	paths := f.candidateEditPathsLocked()
+	paths, err := f.candidateEditPathsLocked(context.Background())
+	if err != nil {
+		return nil, nil, err
+	}
 	var edits []Edit
 	var pending []pendingHashEdit
 	for _, p := range paths {
@@ -341,16 +373,29 @@ func (f *FS) localStillBound(p, local string) bool {
 	return entry != nil && entry.Kind == entryFile && entry.Local == local
 }
 
-func (f *FS) candidateEditPathsLocked() []string {
+func (f *FS) candidateEditPathsLocked(ctx context.Context) ([]string, error) {
 	candidates := map[string]struct{}{}
 	for p, entry := range f.entries {
 		candidates[p] = struct{}{}
+		if entry.Kind == entryDir && entry.BaseOrigin != "" {
+			files, err := f.base.filesUnder(ctx, entry.BaseOrigin)
+			if err != nil {
+				return nil, err
+			}
+			for _, file := range files {
+				candidates[p+file.Path[len(entry.BaseOrigin):]] = struct{}{}
+			}
+		}
 		if entry.Kind == entryDir && !entry.Opaque {
 			continue
 		}
 		// Whatever hides or replaces a base directory hides the files in it.
 		if baseEntry, ok := f.base.Lookup(p); ok && baseEntry.Kind == KindDir {
-			for _, file := range f.base.filesUnder(p) {
+			files, err := f.base.filesUnder(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			for _, file := range files {
 				candidates[file.Path] = struct{}{}
 			}
 		}
@@ -360,11 +405,14 @@ func (f *FS) candidateEditPathsLocked() []string {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	return paths
+	return paths, nil
 }
 
-func (f *FS) editsLocked() ([]Edit, error) {
-	paths := f.candidateEditPathsLocked()
+func (f *FS) editsLocked(ctx context.Context) ([]Edit, error) {
+	paths, err := f.candidateEditPathsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var edits []Edit
 	for _, p := range paths {
 		baseEntry, inBase := f.base.Lookup(p)
@@ -405,7 +453,7 @@ func (f *FS) editsLocked() ([]Edit, error) {
 }
 
 func (f *FS) hashLocalLocked(name string) (string, error) {
-	size, modTime, err := f.statLocal(name)
+	size, modTime, err := f.statLocalLocked(name)
 	if err != nil {
 		return "", err
 	}
@@ -430,6 +478,33 @@ func (f *FS) Restore(p string) error {
 	if err != nil {
 		return err
 	}
+	// Preload any base directories hidden under p outside f.mu when base is lazy.
+	f.mu.RLock()
+	base := f.base
+	var preloadDirs []string
+	if base.isLazy() {
+		for _, q := range f.localEntriesUnderLocked(p) {
+			if entry := f.entries[q]; entry != nil && (entry.Kind != entryDir || entry.Opaque) {
+				preloadDirs = append(preloadDirs, q)
+			}
+		}
+	}
+	f.mu.RUnlock()
+	for _, dir := range preloadDirs {
+		if err := base.preloadSubtree(context.Background(), dir); err != nil {
+			return err
+		}
+	}
+
+	var (
+		plan         *compactPlan
+		garbage      []string
+		checkApplied bool
+	)
+	defer func() {
+		f.afterMutation(plan, garbage, checkApplied)
+	}()
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.baseVisibleLocked(p) {
@@ -439,18 +514,66 @@ func (f *FS) Restore(p string) error {
 			}
 		}
 	}
+	restored := f.localEntriesUnderLocked(p)
+	if len(restored) == 0 {
+		return nil
+	}
 	set := map[string]*localEntry{}
-	var garbage []string
-	for _, q := range f.localEntriesUnderLocked(p) {
-		if entry := f.entries[q]; entry.Kind == entryFile {
-			garbage = append(garbage, entry.Local)
+	var g []string
+	type bumpItem struct {
+		path    string
+		prevGen uint64
+	}
+	var toBump []bumpItem
+	for _, q := range restored {
+		entry := f.entries[q]
+		if entry.Kind == entryFile {
+			g = append(g, entry.Local)
+		}
+		prevGen := entry.Gen
+		if prevGen == 0 {
+			prevGen = 1
+		}
+		toBump = append(toBump, bumpItem{path: q, prevGen: prevGen})
+		// If q hid/replaced a base directory, bump its base children too so
+		// restored paths never alias stale kernel entries.
+		if entry.Kind != entryDir || entry.Opaque {
+			if baseEntry, ok := f.base.Lookup(q); ok && baseEntry.Kind == KindDir {
+				files, err := f.base.filesUnder(context.Background(), q)
+				if err != nil {
+					return err
+				}
+				for _, file := range files {
+					toBump = append(toBump, bumpItem{path: file.Path, prevGen: f.inodes.genForBase(file.Path)})
+				}
+				subs, err := f.base.dirsUnder(context.Background(), q)
+				if err != nil {
+					return err
+				}
+				for _, sub := range subs {
+					toBump = append(toBump, bumpItem{path: sub, prevGen: f.inodes.genForBase(sub)})
+				}
+			}
 		}
 		set[q] = nil
 	}
-	if err := f.commitLocked(set); err != nil {
+	plan, err = f.commitLocked(set)
+	if err != nil {
 		return err
 	}
-	f.deleteLocal(garbage)
+	for _, name := range g {
+		delete(f.hashes, name)
+	}
+	f.inodes.dropBaseSubtree(p)
+	for _, item := range toBump {
+		f.inodes.bumpGen(item.path, item.prevGen)
+	}
+	if p == "/" {
+		f.inodes.bumpRootGen()
+	}
+	f.changes.recordBatch("restore", restored)
+	garbage = g
+	checkApplied = true
 	return nil
 }
 

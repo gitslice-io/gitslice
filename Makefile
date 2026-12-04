@@ -26,7 +26,7 @@ LOAD_WORKERS ?= 8
 LOAD_STATUS_ITERATIONS ?= 4
 LOAD_TWO_SLICE_EDITS ?= 100
 
-GO_MODULES := core vfs client client/fusefs .
+GO_MODULES := core vfs client client/fusefs client/nfsfs .
 GO_PACKAGES := ./...
 GO_FILES := $(shell find cmd core vfs client internal ops server service tests -name '*.go' -type f)
 PROTO_FILES := $(wildcard proto/core/v1/*.proto)

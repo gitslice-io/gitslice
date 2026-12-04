@@ -7,7 +7,7 @@ import (
 
 // workspaceCommands builds gs init, gs workspace and gs sync.
 func (r Runner) workspaceCommands(opts *commandOptions) []*cobra.Command {
-	initLazy, initReadOnly := false, false
+	initLazy, initReadOnly, initLazyTree, initBackend := false, false, false, "auto"
 	var initPrefetch []string
 	initCmd := &cobra.Command{
 		Use:   "init <slice|account:slice> [dir]",
@@ -34,8 +34,8 @@ matching files in the background; --read-only refuses writes.`,
 		Args: rangeArgs(1, 2, "gs init <slice|account:slice> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !initLazy {
-				if initReadOnly || len(initPrefetch) > 0 {
-					return userError("invalid_args", "--read-only and --prefetch apply to lazy workspaces only", "Add --lazy.")
+				if initReadOnly || len(initPrefetch) > 0 || cmd.Flags().Changed("backend") || initLazyTree {
+					return userError("invalid_args", "--read-only, --prefetch, --backend, and --lazy-tree apply to lazy workspaces only", "Add --lazy.")
 				}
 				if len(args) == 2 {
 					into, err := r.prepareInitDir(args[1])
@@ -56,12 +56,22 @@ matching files in the background; --read-only refuses writes.`,
 			if cmd.Flags().Changed("read-only") {
 				readOnlySetting = &initReadOnly
 			}
-			return r.runInitLazy(cmd.Context(), *opts, args[0], dir, readOnlySetting, initPrefetch)
+			var backendSetting *string
+			if cmd.Flags().Changed("backend") {
+				backendSetting = &initBackend
+			}
+			var lazyTreeSetting *bool
+			if cmd.Flags().Changed("lazy-tree") {
+				lazyTreeSetting = &initLazyTree
+			}
+			return r.runInitLazyWithOptions(cmd.Context(), *opts, args[0], dir, readOnlySetting, initPrefetch, backendSetting, lazyTreeSetting)
 		},
 	}
-	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a lazy workspace (FUSE) instead of checking it out")
+	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a lazy workspace (FUSE or local NFSv3) instead of checking it out")
 	initCmd.Flags().BoolVar(&initReadOnly, "read-only", false, "with --lazy, refuse writes")
 	initCmd.Flags().StringArrayVar(&initPrefetch, "prefetch", nil, "with --lazy, fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable")
+	initCmd.Flags().StringVar(&initBackend, "backend", "auto", "with --lazy, mount backend: auto, fuse, or nfs")
+	initCmd.Flags().BoolVar(&initLazyTree, "lazy-tree", false, "with --lazy, load subdirectories on demand via ListDirectory")
 
 	workspaceCmd := &cobra.Command{
 		Use:     "workspace",

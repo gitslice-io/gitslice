@@ -62,6 +62,13 @@ type localEntry struct {
 	// Opaque hides the base directory at the same path, so only local
 	// entries show under it.
 	Opaque bool `json:"o,omitempty"`
+	// BaseOrigin redirects a moved base directory to its original path in the
+	// immutable base manifest without materializing all descendants.
+	BaseOrigin string `json:"bo,omitempty"`
+	// Ino and Gen preserve stable 64-bit inode identity and generation across
+	// edits, renames, and remounts.
+	Ino uint64 `json:"i,omitempty"`
+	Gen uint64 `json:"g,omitempty"`
 }
 
 // record is one line of the journal. A nil entry in Set deletes the path. A
@@ -69,6 +76,7 @@ type localEntry struct {
 type record struct {
 	Snapshot bool                   `json:"snapshot,omitempty"`
 	Base     string                 `json:"base,omitempty"`
+	NextIno  uint64                 `json:"next_ino,omitempty"`
 	Set      map[string]*localEntry `json:"set,omitempty"`
 }
 
@@ -77,6 +85,9 @@ type Options struct {
 	// NoSync skips fsync after each journal record. Tests use it; a file
 	// system adapter syncs when the application asks to.
 	NoSync bool
+	// ChangeJournalCapacity sets the bounded capacity of the in-memory change
+	// journal ring buffer. Values <= 0 use DefaultChangeJournalCapacity (4096).
+	ChangeJournalCapacity int
 }
 
 // FS is a lazy workspace: a manifest under a local layer kept in a directory.
@@ -88,16 +99,27 @@ type FS struct {
 	content   Content
 	opts      Options
 
-	mu       sync.RWMutex
-	hashMu   sync.Mutex
-	base     *Manifest
-	entries  map[string]*localEntry
-	children map[string]map[string]struct{} // directory -> names with local entries
-	journal  *os.File
-	records  int
-	hashes   map[string]hashMemo // local file name -> hash of its last seen version
+	mu             sync.RWMutex
+	hashMu         sync.Mutex
+	base           *Manifest
+	entries        map[string]*localEntry
+	children       map[string]map[string]struct{} // directory -> names with local entries
+	localTree      map[string]map[string]struct{} // directory -> direct child full paths with local entries or descendants
+	baseOrigins    map[string]string              // live dir path -> BaseOrigin path in base manifest
+	journal        *os.File
+	records        int
+	hashes         map[string]hashMemo // local file name -> hash of its last seen version
+	inodes         *InodeTable
+	changes        *changeJournal
+	compacting     bool
+	compactionTail [][]byte
+	compactEpoch   uint64
+	compactWG      sync.WaitGroup
+	closing        bool
 	// hook lets tests stop an operation at a point, as a crash would.
 	hook func(point string) error
+	// compactHook lets tests pause/observe unlocked snapshot compaction.
+	compactHook func(point string)
 }
 
 type hashMemo struct {
@@ -178,6 +200,8 @@ func Open(dir string, base *Manifest, content Content, opts Options) (retFS *FS,
 		opts:      opts,
 		base:      base,
 		hashes:    map[string]hashMemo{},
+		inodes:    newInodeTable(),
+		changes:   newChangeJournal(opts.ChangeJournalCapacity),
 	}
 	defer func() {
 		if retErr != nil {
@@ -189,6 +213,7 @@ func Open(dir string, base *Manifest, content Content, opts Options) (retFS *FS,
 	if err != nil {
 		return nil, err
 	}
+	backfilled := f.inodes.finalizeReplay(f.entries)
 	f.records = records
 	if records == 0 {
 		if err := f.writeSnapshot(base.CommitID()); err != nil {
@@ -196,7 +221,7 @@ func Open(dir string, base *Manifest, content Content, opts Options) (retFS *FS,
 		}
 	} else if recordedBase != base.CommitID() {
 		return nil, fmt.Errorf("%w: recorded %q, given %q", ErrBaseMismatch, recordedBase, base.CommitID())
-	} else if records > compactAfter {
+	} else if records > compactAfter || backfilled {
 		if err := f.writeSnapshot(base.CommitID()); err != nil {
 			return nil, err
 		}
@@ -345,6 +370,15 @@ func ReferencedHashes(dir string) ([]string, error) {
 // Close closes the journal and directory roots.
 func (f *FS) Close() error {
 	f.mu.Lock()
+	f.closing = true
+	f.compactEpoch++
+	f.mu.Unlock()
+
+	// Wait for any in-flight unlocked snapshot compaction outside f.mu so it
+	// can observe f.closing and clean up without deadlocking.
+	f.compactWG.Wait()
+
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	var firstErr error
 	if f.journal != nil {
@@ -381,13 +415,22 @@ func (f *FS) Base() *Manifest {
 func (f *FS) reset(entries map[string]*localEntry) {
 	f.entries = make(map[string]*localEntry, len(entries))
 	f.children = map[string]map[string]struct{}{}
+	f.localTree = map[string]map[string]struct{}{}
+	f.baseOrigins = map[string]string{}
 	for p, entry := range entries {
-		f.setLocked(p, entry)
+		f.setLockedNoInodeSync(p, entry)
+	}
+	if f.inodes != nil {
+		f.inodes.resetLocal(f.entries)
 	}
 }
 
-func (f *FS) setLocked(p string, entry *localEntry) {
+func (f *FS) setLockedNoInodeSync(p string, entry *localEntry) *localEntry {
 	dir, name := parentPath(p), path.Base(p)
+	old := f.entries[p]
+	if old != nil && old.BaseOrigin != "" {
+		delete(f.baseOrigins, p)
+	}
 	if entry == nil {
 		delete(f.entries, p)
 		if names := f.children[dir]; names != nil {
@@ -396,13 +439,54 @@ func (f *FS) setLocked(p string, entry *localEntry) {
 				delete(f.children, dir)
 			}
 		}
-		return
+		if old != nil {
+			for cur := p; cur != "/"; {
+				if _, hasEntry := f.entries[cur]; hasEntry || len(f.localTree[cur]) > 0 {
+					break
+				}
+				parent := parentPath(cur)
+				if set := f.localTree[parent]; set != nil {
+					delete(set, cur)
+					if len(set) == 0 {
+						delete(f.localTree, parent)
+					}
+				}
+				cur = parent
+			}
+		}
+		return old
 	}
 	f.entries[p] = entry
+	if entry.BaseOrigin != "" {
+		f.baseOrigins[p] = entry.BaseOrigin
+	}
 	if f.children[dir] == nil {
 		f.children[dir] = map[string]struct{}{}
 	}
 	f.children[dir][name] = struct{}{}
+	if old == nil {
+		for cur := p; cur != "/"; {
+			parent := parentPath(cur)
+			set := f.localTree[parent]
+			if set == nil {
+				set = map[string]struct{}{}
+				f.localTree[parent] = set
+			}
+			if _, exists := set[cur]; exists {
+				break
+			}
+			set[cur] = struct{}{}
+			cur = parent
+		}
+	}
+	return old
+}
+
+func (f *FS) setLocked(p string, entry *localEntry) {
+	old := f.setLockedNoInodeSync(p, entry)
+	if f.inodes != nil {
+		f.inodes.syncLocalEntry(p, old, entry)
+	}
 }
 
 func (f *FS) at(point string) error {

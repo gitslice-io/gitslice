@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
+	"path"
 	"sort"
 	"time"
 )
@@ -14,6 +16,12 @@ type Attr struct {
 	Kind Kind
 	Mode uint32
 	Size int64
+	// Ino is the stable 64-bit inode number (root is 1, others >= 2).
+	Ino uint64
+	// Gen is the monotonic generation number incremented when a path is
+	// unlinked/replaced, changes kind, or changes base content across
+	// Rebase/Switch/Restore.
+	Gen uint64
 	// Local is set when the content is in the local layer (an edited or new
 	// file); otherwise it is base content, read by ContentHash.
 	Local       bool
@@ -32,7 +40,52 @@ type DirEntry struct {
 }
 
 func (n node) attr() Attr {
-	return Attr{Kind: n.kind, Mode: n.mode, Size: n.size, Local: n.local != "", ContentHash: n.hash, Target: n.target, ModTime: n.modTime}
+	return Attr{
+		Kind:        n.kind,
+		Mode:        n.mode,
+		Size:        n.size,
+		Ino:         n.ino,
+		Gen:         n.gen,
+		Local:       n.local != "",
+		ContentHash: n.hash,
+		Target:      n.target,
+		ModTime:     n.modTime,
+	}
+}
+
+// preloadLazyBaseDir best-effort loads the base directory needed to inspect p
+// outside f.mu when f.base is backed by a lazy TreeLoader.
+func (f *FS) preloadLazyBaseDir(ctx context.Context, p string, isDir bool) {
+	f.mu.RLock()
+	base := f.base
+	if !base.isLazy() {
+		f.mu.RUnlock()
+		return
+	}
+	target := p
+	if !isDir {
+		target = parentPath(p)
+	}
+	// Resolve any enclosing BaseOrigin (or exact entry BaseOrigin for dirs).
+	if isDir {
+		if entry := f.entries[p]; entry != nil && entry.Kind == entryDir && entry.BaseOrigin != "" {
+			target = entry.BaseOrigin
+		} else if mapped, ok := f.mappedBasePathLocked(p); ok {
+			target = mapped
+		} else {
+			f.mu.RUnlock()
+			return
+		}
+	} else {
+		if mapped, ok := f.mappedBasePathLocked(p); ok {
+			target = parentPath(mapped)
+		} else {
+			f.mu.RUnlock()
+			return
+		}
+	}
+	f.mu.RUnlock()
+	base.ensureDir(ctx, target)
 }
 
 // Stat returns the attributes of p. It never reads content.
@@ -41,17 +94,48 @@ func (f *FS) Stat(p string) (Attr, error) {
 	if err != nil {
 		return Attr{}, err
 	}
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	n, err := f.resolveLocked("stat", p)
-	if err != nil {
-		return Attr{}, err
+	f.preloadLazyBaseDir(context.Background(), p, false)
+	const maxRetries = 3
+	for attempt := 0; ; attempt++ {
+		f.mu.RLock()
+		n, err := f.resolveMetaLocked("stat", p)
+		if err != nil {
+			f.mu.RUnlock()
+			return Attr{}, err
+		}
+		filesRoot := f.filesRoot
+		if n.local == "" {
+			attr := n.attr()
+			f.mu.RUnlock()
+			return attr, nil
+		}
+		if attempt >= maxRetries {
+			size, modTime, serr := f.statLocalLocked(n.local)
+			localPath := f.localPath(n.local)
+			f.mu.RUnlock()
+			if serr != nil {
+				return Attr{}, &fs.PathError{Op: "stat", Path: p, Err: serr}
+			}
+			n.size, n.modTime = size, modTime
+			attr := n.attr()
+			attr.LocalPath = localPath
+			return attr, nil
+		}
+		localPath := f.localPath(n.local)
+		f.mu.RUnlock()
+
+		size, modTime, serr := statLocalWithRoot(filesRoot, n.local)
+		if serr != nil {
+			if errors.Is(serr, fs.ErrNotExist) && !f.localStillBound(p, n.local) {
+				continue
+			}
+			return Attr{}, &fs.PathError{Op: "stat", Path: p, Err: serr}
+		}
+		n.size, n.modTime = size, modTime
+		attr := n.attr()
+		attr.LocalPath = localPath
+		return attr, nil
 	}
-	attr := n.attr()
-	if n.local != "" {
-		attr.LocalPath = f.localPath(n.local)
-	}
-	return attr, nil
 }
 
 // FileMode returns the native file mode of p from in-memory metadata without
@@ -62,6 +146,7 @@ func (f *FS) FileMode(p string) (uint32, bool) {
 	if err != nil {
 		return 0, false
 	}
+	f.preloadLazyBaseDir(context.Background(), p, false)
 	f.mu.RLock()
 	n, ok := f.lookupMetaLocked(p)
 	f.mu.RUnlock()
@@ -77,6 +162,7 @@ func (f *FS) ReadDir(p string) ([]DirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	f.preloadLazyBaseDir(context.Background(), p, true)
 	type pendingStat struct {
 		idx   int
 		path  string
@@ -94,8 +180,9 @@ func (f *FS) ReadDir(p string) ([]DirEntry, error) {
 			f.mu.RUnlock()
 			return nil, &fs.PathError{Op: "readdir", Path: p, Err: ErrNotDir}
 		}
+		filesRoot := f.filesRoot
 		localChildren := f.children[p]
-		hasBase := f.baseDirVisibleLocked(p, n)
+		baseDir, hasBase := f.baseDirPathLocked(p, n)
 		// Fast path: pure-base directory with no local overlay children. Base
 		// children in Manifest are already sorted, so no map allocation, no
 		// per-child lookupMetaLocked, and no re-sorting are needed.
@@ -104,12 +191,11 @@ func (f *FS) ReadDir(p string) ([]DirEntry, error) {
 				f.mu.RUnlock()
 				return []DirEntry{}, nil
 			}
-			baseNames := f.base.Children(p)
-			out := make([]DirEntry, len(baseNames))
-			for i, name := range baseNames {
-				be := f.base.entries[joinPath(p, name)]
+			baseEntries := f.base.childrenEntries(baseDir)
+			out := make([]DirEntry, len(baseEntries))
+			for i, be := range baseEntries {
 				out[i] = DirEntry{
-					Name: name,
+					Name: path.Base(be.Path),
 					Attr: Attr{
 						Kind:        be.Kind,
 						Mode:        be.Mode,
@@ -119,28 +205,33 @@ func (f *FS) ReadDir(p string) ([]DirEntry, error) {
 					},
 				}
 			}
+			f.inodes.fillBaseDirEntries(p, baseDir, out, f.originClaimedElsewhereLocked)
 			f.mu.RUnlock()
 			return out, nil
 		}
 
 		// Mixed/local path: collect merged entries in one pass and defer disk
 		// Lstat of local files until after releasing f.mu.RLock().
-		var baseNames []string
+		var baseEntries []BaseEntry
 		if hasBase {
-			baseNames = f.base.Children(p)
+			baseEntries = f.base.childrenEntries(baseDir)
 		}
-		out := make([]DirEntry, 0, len(baseNames)+len(localChildren))
-		for _, name := range baseNames {
+		out := make([]DirEntry, 0, len(baseEntries)+len(localChildren))
+		for _, be := range baseEntries {
+			name := path.Base(be.Path)
 			if _, shadowed := localChildren[name]; shadowed {
 				continue
 			}
-			be := f.base.entries[joinPath(p, name)]
+			liveChild := joinPath(p, name)
+			ino, gen := f.inodes.baseInoAndGen(liveChild, be.Path, f.originClaimedElsewhereLocked(liveChild, be.Path))
 			out = append(out, DirEntry{
 				Name: name,
 				Attr: Attr{
 					Kind:        be.Kind,
 					Mode:        be.Mode,
 					Size:        be.Size,
+					Ino:         ino,
+					Gen:         gen,
 					ContentHash: be.ContentHash,
 					Target:      be.Target,
 				},
@@ -153,39 +244,43 @@ func (f *FS) ReadDir(p string) ([]DirEntry, error) {
 			if entry == nil || entry.Kind == entryWhiteout {
 				continue
 			}
+			gen := entry.Gen
+			if gen == 0 {
+				gen = 1
+			}
 			switch entry.Kind {
 			case entryFile:
 				if attempt >= maxRetries {
-					size, modTime, serr := f.statLocal(entry.Local)
+					size, modTime, serr := f.statLocalLocked(entry.Local)
 					if serr != nil {
 						f.mu.RUnlock()
 						return nil, &fs.PathError{Op: "readdir", Path: childPath, Err: serr}
 					}
 					out = append(out, DirEntry{
 						Name: name,
-						Attr: Attr{Kind: KindFile, Mode: entry.Mode, Size: size, Local: true, ModTime: modTime},
+						Attr: Attr{Kind: KindFile, Mode: entry.Mode, Size: size, Ino: entry.Ino, Gen: gen, Local: true, ModTime: modTime},
 					})
 				} else {
 					pending = append(pending, pendingStat{idx: len(out), path: childPath, local: entry.Local})
 					out = append(out, DirEntry{
 						Name: name,
-						Attr: Attr{Kind: KindFile, Mode: entry.Mode, Local: true},
+						Attr: Attr{Kind: KindFile, Mode: entry.Mode, Ino: entry.Ino, Gen: gen, Local: true},
 					})
 				}
 			case entryRef:
 				out = append(out, DirEntry{
 					Name: name,
-					Attr: Attr{Kind: KindFile, Mode: entry.Mode, Size: entry.Size, ContentHash: entry.Hash},
+					Attr: Attr{Kind: KindFile, Mode: entry.Mode, Size: entry.Size, Ino: entry.Ino, Gen: gen, ContentHash: entry.Hash},
 				})
 			case entryDir:
 				out = append(out, DirEntry{
 					Name: name,
-					Attr: Attr{Kind: KindDir, Mode: ModeDir},
+					Attr: Attr{Kind: KindDir, Mode: ModeDir, Ino: entry.Ino, Gen: gen},
 				})
 			case entrySymlink:
 				out = append(out, DirEntry{
 					Name: name,
-					Attr: Attr{Kind: KindSymlink, Mode: ModeSymlink, Size: int64(len(entry.Target)), Target: entry.Target},
+					Attr: Attr{Kind: KindSymlink, Mode: ModeSymlink, Size: int64(len(entry.Target)), Ino: entry.Ino, Gen: gen, Target: entry.Target},
 				})
 			}
 		}
@@ -193,7 +288,7 @@ func (f *FS) ReadDir(p string) ([]DirEntry, error) {
 
 		retry := false
 		for _, st := range pending {
-			size, modTime, serr := f.statLocal(st.local)
+			size, modTime, serr := statLocalWithRoot(filesRoot, st.local)
 			if serr != nil {
 				if errors.Is(serr, fs.ErrNotExist) && !f.localStillBound(st.path, st.local) {
 					retry = true
@@ -231,27 +326,36 @@ func (f *FS) Open(ctx context.Context, p string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	f.mu.RLock()
-	n, err := f.resolveLocked("open", p)
-	f.mu.RUnlock()
-	switch {
-	case err != nil:
-		return nil, err
-	case n.kind == KindDir:
-		return nil, &fs.PathError{Op: "open", Path: p, Err: ErrIsDir}
-	case n.kind != KindFile:
-		return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrInvalid}
-	case n.local != "":
-		return f.openLocalRead(p, n.local)
+	f.preloadLazyBaseDir(ctx, p, false)
+	const maxRetries = 3
+	for attempt := 0; ; attempt++ {
+		f.mu.RLock()
+		n, err := f.resolveMetaLocked("open", p)
+		filesRoot := f.filesRoot
+		f.mu.RUnlock()
+		switch {
+		case err != nil:
+			return nil, err
+		case n.kind == KindDir:
+			return nil, &fs.PathError{Op: "open", Path: p, Err: ErrIsDir}
+		case n.kind != KindFile:
+			return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrInvalid}
+		case n.local != "":
+			rc, oerr := openLocalReadWithRoot(filesRoot, p, n.local)
+			if oerr != nil && attempt < maxRetries && errors.Is(oerr, fs.ErrNotExist) && !f.localStillBound(p, n.local) {
+				continue
+			}
+			return rc, oerr
+		}
+		return f.content.Open(ctx, n.hash)
 	}
-	return f.content.Open(ctx, n.hash)
 }
 
-func (f *FS) openLocalRead(p, name string) (io.ReadCloser, error) {
-	if _, _, err := f.statLocal(name); err != nil {
+func openLocalReadWithRoot(filesRoot *os.Root, p, name string) (io.ReadCloser, error) {
+	if _, _, err := statLocalWithRoot(filesRoot, name); err != nil {
 		return nil, &fs.PathError{Op: "open", Path: p, Err: err}
 	}
-	file, err := f.filesRoot.Open(name)
+	file, err := filesRoot.Open(name)
 	if err != nil {
 		return nil, err
 	}
