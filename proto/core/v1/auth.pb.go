@@ -4377,6 +4377,254 @@ func (x *RemoveGroupMemberRequest) GetUsername() string {
 	return ""
 }
 
+type GitHubIdentity struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Host          string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	GithubUserId  int64                  `protobuf:"varint,2,opt,name=github_user_id,json=githubUserId,proto3" json:"github_user_id,omitempty"`
+	GithubLogin   string                 `protobuf:"bytes,3,opt,name=github_login,json=githubLogin,proto3" json:"github_login,omitempty"`
+	GithubEmail   string                 `protobuf:"bytes,4,opt,name=github_email,json=githubEmail,proto3" json:"github_email,omitempty"`
+	AuthKind      string                 `protobuf:"bytes,5,opt,name=auth_kind,json=authKind,proto3" json:"auth_kind,omitempty"`
+	Connected     bool                   `protobuf:"varint,6,opt,name=connected,proto3" json:"connected,omitempty"`
+	UpdatedAt     string                 `protobuf:"bytes,7,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GitHubIdentity) Reset() {
+	*x = GitHubIdentity{}
+	mi := &file_proto_core_v1_auth_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GitHubIdentity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GitHubIdentity) ProtoMessage() {}
+
+func (x *GitHubIdentity) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_auth_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GitHubIdentity.ProtoReflect.Descriptor instead.
+func (*GitHubIdentity) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_auth_proto_rawDescGZIP(), []int{73}
+}
+
+func (x *GitHubIdentity) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *GitHubIdentity) GetGithubUserId() int64 {
+	if x != nil {
+		return x.GithubUserId
+	}
+	return 0
+}
+
+func (x *GitHubIdentity) GetGithubLogin() string {
+	if x != nil {
+		return x.GithubLogin
+	}
+	return ""
+}
+
+func (x *GitHubIdentity) GetGithubEmail() string {
+	if x != nil {
+		return x.GithubEmail
+	}
+	return ""
+}
+
+func (x *GitHubIdentity) GetAuthKind() string {
+	if x != nil {
+		return x.AuthKind
+	}
+	return ""
+}
+
+func (x *GitHubIdentity) GetConnected() bool {
+	if x != nil {
+		return x.Connected
+	}
+	return false
+}
+
+func (x *GitHubIdentity) GetUpdatedAt() string {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return ""
+}
+
+type SetGitHubIdentityRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Host          string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	Token         string                 `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`
+	GithubLogin   string                 `protobuf:"bytes,3,opt,name=github_login,json=githubLogin,proto3" json:"github_login,omitempty"`
+	GithubEmail   string                 `protobuf:"bytes,4,opt,name=github_email,json=githubEmail,proto3" json:"github_email,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetGitHubIdentityRequest) Reset() {
+	*x = SetGitHubIdentityRequest{}
+	mi := &file_proto_core_v1_auth_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetGitHubIdentityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetGitHubIdentityRequest) ProtoMessage() {}
+
+func (x *SetGitHubIdentityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_auth_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetGitHubIdentityRequest.ProtoReflect.Descriptor instead.
+func (*SetGitHubIdentityRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_auth_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *SetGitHubIdentityRequest) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *SetGitHubIdentityRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *SetGitHubIdentityRequest) GetGithubLogin() string {
+	if x != nil {
+		return x.GithubLogin
+	}
+	return ""
+}
+
+func (x *SetGitHubIdentityRequest) GetGithubEmail() string {
+	if x != nil {
+		return x.GithubEmail
+	}
+	return ""
+}
+
+type GetGitHubIdentityRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Host          string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetGitHubIdentityRequest) Reset() {
+	*x = GetGitHubIdentityRequest{}
+	mi := &file_proto_core_v1_auth_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetGitHubIdentityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetGitHubIdentityRequest) ProtoMessage() {}
+
+func (x *GetGitHubIdentityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_auth_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetGitHubIdentityRequest.ProtoReflect.Descriptor instead.
+func (*GetGitHubIdentityRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_auth_proto_rawDescGZIP(), []int{75}
+}
+
+func (x *GetGitHubIdentityRequest) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+type DeleteGitHubIdentityRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Host          string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteGitHubIdentityRequest) Reset() {
+	*x = DeleteGitHubIdentityRequest{}
+	mi := &file_proto_core_v1_auth_proto_msgTypes[76]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteGitHubIdentityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteGitHubIdentityRequest) ProtoMessage() {}
+
+func (x *DeleteGitHubIdentityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_auth_proto_msgTypes[76]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteGitHubIdentityRequest.ProtoReflect.Descriptor instead.
+func (*DeleteGitHubIdentityRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_auth_proto_rawDescGZIP(), []int{76}
+}
+
+func (x *DeleteGitHubIdentityRequest) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
 var File_proto_core_v1_auth_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_auth_proto_rawDesc = "" +
@@ -4693,7 +4941,25 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"\x18RemoveGroupMemberRequest\x12\x18\n" +
 	"\aaccount\x18\x01 \x01(\tR\aaccount\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1a\n" +
-	"\busername\x18\x03 \x01(\tR\busername2\x85\x1d\n" +
+	"\busername\x18\x03 \x01(\tR\busername\"\xea\x01\n" +
+	"\x0eGitHubIdentity\x12\x12\n" +
+	"\x04host\x18\x01 \x01(\tR\x04host\x12$\n" +
+	"\x0egithub_user_id\x18\x02 \x01(\x03R\fgithubUserId\x12!\n" +
+	"\fgithub_login\x18\x03 \x01(\tR\vgithubLogin\x12!\n" +
+	"\fgithub_email\x18\x04 \x01(\tR\vgithubEmail\x12\x1b\n" +
+	"\tauth_kind\x18\x05 \x01(\tR\bauthKind\x12\x1c\n" +
+	"\tconnected\x18\x06 \x01(\bR\tconnected\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\a \x01(\tR\tupdatedAt\"\x8a\x01\n" +
+	"\x18SetGitHubIdentityRequest\x12\x12\n" +
+	"\x04host\x18\x01 \x01(\tR\x04host\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\x12!\n" +
+	"\fgithub_login\x18\x03 \x01(\tR\vgithubLogin\x12!\n" +
+	"\fgithub_email\x18\x04 \x01(\tR\vgithubEmail\".\n" +
+	"\x18GetGitHubIdentityRequest\x12\x12\n" +
+	"\x04host\x18\x01 \x01(\tR\x04host\"1\n" +
+	"\x1bDeleteGitHubIdentityRequest\x12\x12\n" +
+	"\x04host\x18\x01 \x01(\tR\x04host2\xab\x1f\n" +
 	"\vAuthService\x12`\n" +
 	"\rStartCliLogin\x12&.gitslice.core.v1.StartCliLoginRequest\x1a'.gitslice.core.v1.StartCliLoginResponse\x12]\n" +
 	"\fPollCliLogin\x12%.gitslice.core.v1.PollCliLoginRequest\x1a&.gitslice.core.v1.PollCliLoginResponse\x12i\n" +
@@ -4731,7 +4997,10 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"ListGroups\x12#.gitslice.core.v1.ListGroupsRequest\x1a$.gitslice.core.v1.ListGroupsResponse\x12L\n" +
 	"\vDeleteGroup\x12$.gitslice.core.v1.DeleteGroupRequest\x1a\x17.gitslice.core.v1.Empty\x12Y\n" +
 	"\x0eAddGroupMember\x12'.gitslice.core.v1.AddGroupMemberRequest\x1a\x1e.gitslice.core.v1.AccountGroup\x12_\n" +
-	"\x11RemoveGroupMember\x12*.gitslice.core.v1.RemoveGroupMemberRequest\x1a\x1e.gitslice.core.v1.AccountGroupB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\x11RemoveGroupMember\x12*.gitslice.core.v1.RemoveGroupMemberRequest\x1a\x1e.gitslice.core.v1.AccountGroup\x12a\n" +
+	"\x11SetGitHubIdentity\x12*.gitslice.core.v1.SetGitHubIdentityRequest\x1a .gitslice.core.v1.GitHubIdentity\x12a\n" +
+	"\x11GetGitHubIdentity\x12*.gitslice.core.v1.GetGitHubIdentityRequest\x1a .gitslice.core.v1.GitHubIdentity\x12^\n" +
+	"\x14DeleteGitHubIdentity\x12-.gitslice.core.v1.DeleteGitHubIdentityRequest\x1a\x17.gitslice.core.v1.EmptyB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_auth_proto_rawDescOnce sync.Once
@@ -4745,7 +5014,7 @@ func file_proto_core_v1_auth_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_auth_proto_rawDescData
 }
 
-var file_proto_core_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 73)
+var file_proto_core_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 77)
 var file_proto_core_v1_auth_proto_goTypes = []any{
 	(*StartCliLoginRequest)(nil),            // 0: gitslice.core.v1.StartCliLoginRequest
 	(*StartCliLoginResponse)(nil),           // 1: gitslice.core.v1.StartCliLoginResponse
@@ -4820,15 +5089,19 @@ var file_proto_core_v1_auth_proto_goTypes = []any{
 	(*DeleteGroupRequest)(nil),              // 70: gitslice.core.v1.DeleteGroupRequest
 	(*AddGroupMemberRequest)(nil),           // 71: gitslice.core.v1.AddGroupMemberRequest
 	(*RemoveGroupMemberRequest)(nil),        // 72: gitslice.core.v1.RemoveGroupMemberRequest
-	(*SliceRef)(nil),                        // 73: gitslice.core.v1.SliceRef
-	(*Empty)(nil),                           // 74: gitslice.core.v1.Empty
+	(*GitHubIdentity)(nil),                  // 73: gitslice.core.v1.GitHubIdentity
+	(*SetGitHubIdentityRequest)(nil),        // 74: gitslice.core.v1.SetGitHubIdentityRequest
+	(*GetGitHubIdentityRequest)(nil),        // 75: gitslice.core.v1.GetGitHubIdentityRequest
+	(*DeleteGitHubIdentityRequest)(nil),     // 76: gitslice.core.v1.DeleteGitHubIdentityRequest
+	(*SliceRef)(nil),                        // 77: gitslice.core.v1.SliceRef
+	(*Empty)(nil),                           // 78: gitslice.core.v1.Empty
 }
 var file_proto_core_v1_auth_proto_depIdxs = []int32{
 	8,  // 0: gitslice.core.v1.GetAuthStatusResponse.memberships:type_name -> gitslice.core.v1.AccountMembership
-	73, // 1: gitslice.core.v1.RegisterAgentRequest.requested_slice:type_name -> gitslice.core.v1.SliceRef
-	73, // 2: gitslice.core.v1.PendingClaim.requested_slice:type_name -> gitslice.core.v1.SliceRef
+	77, // 1: gitslice.core.v1.RegisterAgentRequest.requested_slice:type_name -> gitslice.core.v1.SliceRef
+	77, // 2: gitslice.core.v1.PendingClaim.requested_slice:type_name -> gitslice.core.v1.SliceRef
 	15, // 3: gitslice.core.v1.ListPendingClaimsResponse.claims:type_name -> gitslice.core.v1.PendingClaim
-	73, // 4: gitslice.core.v1.AcceptClaimResponse.granted_slice:type_name -> gitslice.core.v1.SliceRef
+	77, // 4: gitslice.core.v1.AcceptClaimResponse.granted_slice:type_name -> gitslice.core.v1.SliceRef
 	20, // 5: gitslice.core.v1.ListOwnedAgentsResponse.agents:type_name -> gitslice.core.v1.OwnedAgent
 	25, // 6: gitslice.core.v1.CreateOrganizationResponse.members:type_name -> gitslice.core.v1.AccountMember
 	25, // 7: gitslice.core.v1.ListAccountMembersResponse.members:type_name -> gitslice.core.v1.AccountMember
@@ -4840,14 +5113,14 @@ var file_proto_core_v1_auth_proto_depIdxs = []int32{
 	47, // 13: gitslice.core.v1.ListApiKeysResponse.keys:type_name -> gitslice.core.v1.ApiKey
 	47, // 14: gitslice.core.v1.CreateApiKeyResponse.key:type_name -> gitslice.core.v1.ApiKey
 	47, // 15: gitslice.core.v1.RevokeApiKeyResponse.key:type_name -> gitslice.core.v1.ApiKey
-	73, // 16: gitslice.core.v1.CreateDelegatedAgentRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	77, // 16: gitslice.core.v1.CreateDelegatedAgentRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	47, // 17: gitslice.core.v1.CreateDelegatedAgentResponse.key:type_name -> gitslice.core.v1.ApiKey
-	73, // 18: gitslice.core.v1.CreateDelegatedAgentResponse.slice:type_name -> gitslice.core.v1.SliceRef
-	73, // 19: gitslice.core.v1.AgentInvite.slice:type_name -> gitslice.core.v1.SliceRef
-	73, // 20: gitslice.core.v1.CreateAgentInviteRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	77, // 18: gitslice.core.v1.CreateDelegatedAgentResponse.slice:type_name -> gitslice.core.v1.SliceRef
+	77, // 19: gitslice.core.v1.AgentInvite.slice:type_name -> gitslice.core.v1.SliceRef
+	77, // 20: gitslice.core.v1.CreateAgentInviteRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	56, // 21: gitslice.core.v1.CreateAgentInviteResponse.invite:type_name -> gitslice.core.v1.AgentInvite
 	56, // 22: gitslice.core.v1.ListAgentInvitesResponse.invites:type_name -> gitslice.core.v1.AgentInvite
-	73, // 23: gitslice.core.v1.JoinAgentInviteResponse.slice:type_name -> gitslice.core.v1.SliceRef
+	77, // 23: gitslice.core.v1.JoinAgentInviteResponse.slice:type_name -> gitslice.core.v1.SliceRef
 	64, // 24: gitslice.core.v1.AccountGroup.members:type_name -> gitslice.core.v1.AccountGroupMember
 	65, // 25: gitslice.core.v1.ListGroupsResponse.groups:type_name -> gitslice.core.v1.AccountGroup
 	0,  // 26: gitslice.core.v1.AuthService.StartCliLogin:input_type -> gitslice.core.v1.StartCliLoginRequest
@@ -4886,44 +5159,50 @@ var file_proto_core_v1_auth_proto_depIdxs = []int32{
 	70, // 59: gitslice.core.v1.AuthService.DeleteGroup:input_type -> gitslice.core.v1.DeleteGroupRequest
 	71, // 60: gitslice.core.v1.AuthService.AddGroupMember:input_type -> gitslice.core.v1.AddGroupMemberRequest
 	72, // 61: gitslice.core.v1.AuthService.RemoveGroupMember:input_type -> gitslice.core.v1.RemoveGroupMemberRequest
-	1,  // 62: gitslice.core.v1.AuthService.StartCliLogin:output_type -> gitslice.core.v1.StartCliLoginResponse
-	3,  // 63: gitslice.core.v1.AuthService.PollCliLogin:output_type -> gitslice.core.v1.PollCliLoginResponse
-	5,  // 64: gitslice.core.v1.AuthService.CompleteCliLogin:output_type -> gitslice.core.v1.CompleteCliLoginResponse
-	7,  // 65: gitslice.core.v1.AuthService.GetAuthStatus:output_type -> gitslice.core.v1.GetAuthStatusResponse
-	10, // 66: gitslice.core.v1.AuthService.CheckUsernameAvailable:output_type -> gitslice.core.v1.CheckUsernameAvailableResponse
-	12, // 67: gitslice.core.v1.AuthService.ChooseUsername:output_type -> gitslice.core.v1.ChooseUsernameResponse
-	14, // 68: gitslice.core.v1.AuthService.RegisterAgent:output_type -> gitslice.core.v1.RegisterAgentResponse
-	17, // 69: gitslice.core.v1.AuthService.ListPendingClaims:output_type -> gitslice.core.v1.ListPendingClaimsResponse
-	19, // 70: gitslice.core.v1.AuthService.AcceptClaim:output_type -> gitslice.core.v1.AcceptClaimResponse
-	22, // 71: gitslice.core.v1.AuthService.ListOwnedAgents:output_type -> gitslice.core.v1.ListOwnedAgentsResponse
-	49, // 72: gitslice.core.v1.AuthService.ListApiKeys:output_type -> gitslice.core.v1.ListApiKeysResponse
-	51, // 73: gitslice.core.v1.AuthService.CreateApiKey:output_type -> gitslice.core.v1.CreateApiKeyResponse
-	53, // 74: gitslice.core.v1.AuthService.RevokeApiKey:output_type -> gitslice.core.v1.RevokeApiKeyResponse
-	24, // 75: gitslice.core.v1.AuthService.CreateOrganization:output_type -> gitslice.core.v1.CreateOrganizationResponse
-	27, // 76: gitslice.core.v1.AuthService.ListAccountMembers:output_type -> gitslice.core.v1.ListAccountMembersResponse
-	29, // 77: gitslice.core.v1.AuthService.SetAccountMember:output_type -> gitslice.core.v1.SetAccountMemberResponse
-	31, // 78: gitslice.core.v1.AuthService.RemoveAccountMember:output_type -> gitslice.core.v1.RemoveAccountMemberResponse
-	34, // 79: gitslice.core.v1.AuthService.InviteAccountMember:output_type -> gitslice.core.v1.InviteAccountMemberResponse
-	36, // 80: gitslice.core.v1.AuthService.ListAccountInvitations:output_type -> gitslice.core.v1.ListAccountInvitationsResponse
-	38, // 81: gitslice.core.v1.AuthService.ListMyInvitations:output_type -> gitslice.core.v1.ListMyInvitationsResponse
-	40, // 82: gitslice.core.v1.AuthService.RespondToInvitation:output_type -> gitslice.core.v1.RespondToInvitationResponse
-	42, // 83: gitslice.core.v1.AuthService.CancelAccountInvitation:output_type -> gitslice.core.v1.CancelAccountInvitationResponse
-	43, // 84: gitslice.core.v1.AuthService.GetAccountProfile:output_type -> gitslice.core.v1.AccountProfile
-	43, // 85: gitslice.core.v1.AuthService.UpdateAccountProfile:output_type -> gitslice.core.v1.AccountProfile
-	43, // 86: gitslice.core.v1.AuthService.SetAccountAvatar:output_type -> gitslice.core.v1.AccountProfile
-	55, // 87: gitslice.core.v1.AuthService.CreateDelegatedAgent:output_type -> gitslice.core.v1.CreateDelegatedAgentResponse
-	58, // 88: gitslice.core.v1.AuthService.CreateAgentInvite:output_type -> gitslice.core.v1.CreateAgentInviteResponse
-	60, // 89: gitslice.core.v1.AuthService.ListAgentInvites:output_type -> gitslice.core.v1.ListAgentInvitesResponse
-	74, // 90: gitslice.core.v1.AuthService.RevokeAgentInvite:output_type -> gitslice.core.v1.Empty
-	63, // 91: gitslice.core.v1.AuthService.JoinAgentInvite:output_type -> gitslice.core.v1.JoinAgentInviteResponse
-	65, // 92: gitslice.core.v1.AuthService.CreateGroup:output_type -> gitslice.core.v1.AccountGroup
-	65, // 93: gitslice.core.v1.AuthService.GetGroup:output_type -> gitslice.core.v1.AccountGroup
-	69, // 94: gitslice.core.v1.AuthService.ListGroups:output_type -> gitslice.core.v1.ListGroupsResponse
-	74, // 95: gitslice.core.v1.AuthService.DeleteGroup:output_type -> gitslice.core.v1.Empty
-	65, // 96: gitslice.core.v1.AuthService.AddGroupMember:output_type -> gitslice.core.v1.AccountGroup
-	65, // 97: gitslice.core.v1.AuthService.RemoveGroupMember:output_type -> gitslice.core.v1.AccountGroup
-	62, // [62:98] is the sub-list for method output_type
-	26, // [26:62] is the sub-list for method input_type
+	74, // 62: gitslice.core.v1.AuthService.SetGitHubIdentity:input_type -> gitslice.core.v1.SetGitHubIdentityRequest
+	75, // 63: gitslice.core.v1.AuthService.GetGitHubIdentity:input_type -> gitslice.core.v1.GetGitHubIdentityRequest
+	76, // 64: gitslice.core.v1.AuthService.DeleteGitHubIdentity:input_type -> gitslice.core.v1.DeleteGitHubIdentityRequest
+	1,  // 65: gitslice.core.v1.AuthService.StartCliLogin:output_type -> gitslice.core.v1.StartCliLoginResponse
+	3,  // 66: gitslice.core.v1.AuthService.PollCliLogin:output_type -> gitslice.core.v1.PollCliLoginResponse
+	5,  // 67: gitslice.core.v1.AuthService.CompleteCliLogin:output_type -> gitslice.core.v1.CompleteCliLoginResponse
+	7,  // 68: gitslice.core.v1.AuthService.GetAuthStatus:output_type -> gitslice.core.v1.GetAuthStatusResponse
+	10, // 69: gitslice.core.v1.AuthService.CheckUsernameAvailable:output_type -> gitslice.core.v1.CheckUsernameAvailableResponse
+	12, // 70: gitslice.core.v1.AuthService.ChooseUsername:output_type -> gitslice.core.v1.ChooseUsernameResponse
+	14, // 71: gitslice.core.v1.AuthService.RegisterAgent:output_type -> gitslice.core.v1.RegisterAgentResponse
+	17, // 72: gitslice.core.v1.AuthService.ListPendingClaims:output_type -> gitslice.core.v1.ListPendingClaimsResponse
+	19, // 73: gitslice.core.v1.AuthService.AcceptClaim:output_type -> gitslice.core.v1.AcceptClaimResponse
+	22, // 74: gitslice.core.v1.AuthService.ListOwnedAgents:output_type -> gitslice.core.v1.ListOwnedAgentsResponse
+	49, // 75: gitslice.core.v1.AuthService.ListApiKeys:output_type -> gitslice.core.v1.ListApiKeysResponse
+	51, // 76: gitslice.core.v1.AuthService.CreateApiKey:output_type -> gitslice.core.v1.CreateApiKeyResponse
+	53, // 77: gitslice.core.v1.AuthService.RevokeApiKey:output_type -> gitslice.core.v1.RevokeApiKeyResponse
+	24, // 78: gitslice.core.v1.AuthService.CreateOrganization:output_type -> gitslice.core.v1.CreateOrganizationResponse
+	27, // 79: gitslice.core.v1.AuthService.ListAccountMembers:output_type -> gitslice.core.v1.ListAccountMembersResponse
+	29, // 80: gitslice.core.v1.AuthService.SetAccountMember:output_type -> gitslice.core.v1.SetAccountMemberResponse
+	31, // 81: gitslice.core.v1.AuthService.RemoveAccountMember:output_type -> gitslice.core.v1.RemoveAccountMemberResponse
+	34, // 82: gitslice.core.v1.AuthService.InviteAccountMember:output_type -> gitslice.core.v1.InviteAccountMemberResponse
+	36, // 83: gitslice.core.v1.AuthService.ListAccountInvitations:output_type -> gitslice.core.v1.ListAccountInvitationsResponse
+	38, // 84: gitslice.core.v1.AuthService.ListMyInvitations:output_type -> gitslice.core.v1.ListMyInvitationsResponse
+	40, // 85: gitslice.core.v1.AuthService.RespondToInvitation:output_type -> gitslice.core.v1.RespondToInvitationResponse
+	42, // 86: gitslice.core.v1.AuthService.CancelAccountInvitation:output_type -> gitslice.core.v1.CancelAccountInvitationResponse
+	43, // 87: gitslice.core.v1.AuthService.GetAccountProfile:output_type -> gitslice.core.v1.AccountProfile
+	43, // 88: gitslice.core.v1.AuthService.UpdateAccountProfile:output_type -> gitslice.core.v1.AccountProfile
+	43, // 89: gitslice.core.v1.AuthService.SetAccountAvatar:output_type -> gitslice.core.v1.AccountProfile
+	55, // 90: gitslice.core.v1.AuthService.CreateDelegatedAgent:output_type -> gitslice.core.v1.CreateDelegatedAgentResponse
+	58, // 91: gitslice.core.v1.AuthService.CreateAgentInvite:output_type -> gitslice.core.v1.CreateAgentInviteResponse
+	60, // 92: gitslice.core.v1.AuthService.ListAgentInvites:output_type -> gitslice.core.v1.ListAgentInvitesResponse
+	78, // 93: gitslice.core.v1.AuthService.RevokeAgentInvite:output_type -> gitslice.core.v1.Empty
+	63, // 94: gitslice.core.v1.AuthService.JoinAgentInvite:output_type -> gitslice.core.v1.JoinAgentInviteResponse
+	65, // 95: gitslice.core.v1.AuthService.CreateGroup:output_type -> gitslice.core.v1.AccountGroup
+	65, // 96: gitslice.core.v1.AuthService.GetGroup:output_type -> gitslice.core.v1.AccountGroup
+	69, // 97: gitslice.core.v1.AuthService.ListGroups:output_type -> gitslice.core.v1.ListGroupsResponse
+	78, // 98: gitslice.core.v1.AuthService.DeleteGroup:output_type -> gitslice.core.v1.Empty
+	65, // 99: gitslice.core.v1.AuthService.AddGroupMember:output_type -> gitslice.core.v1.AccountGroup
+	65, // 100: gitslice.core.v1.AuthService.RemoveGroupMember:output_type -> gitslice.core.v1.AccountGroup
+	73, // 101: gitslice.core.v1.AuthService.SetGitHubIdentity:output_type -> gitslice.core.v1.GitHubIdentity
+	73, // 102: gitslice.core.v1.AuthService.GetGitHubIdentity:output_type -> gitslice.core.v1.GitHubIdentity
+	78, // 103: gitslice.core.v1.AuthService.DeleteGitHubIdentity:output_type -> gitslice.core.v1.Empty
+	65, // [65:104] is the sub-list for method output_type
+	26, // [26:65] is the sub-list for method input_type
 	26, // [26:26] is the sub-list for extension type_name
 	26, // [26:26] is the sub-list for extension extendee
 	0,  // [0:26] is the sub-list for field type_name
@@ -4941,7 +5220,7 @@ func file_proto_core_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_auth_proto_rawDesc), len(file_proto_core_v1_auth_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   73,
+			NumMessages:   77,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

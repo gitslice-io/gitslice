@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/internal/hooks"
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -168,6 +169,10 @@ type createSubmitOptions struct {
 }
 
 func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, description, parentSelector string, root, sibling, all bool, submit createSubmitOptions, empty emptyChangesetOptions, review reviewOptions) error {
+	return r.runStackCreateWithVerify(ctx, opts, title, description, parentSelector, root, sibling, all, submit, empty, review, false)
+}
+
+func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOptions, title, description, parentSelector string, root, sibling, all bool, submit createSubmitOptions, empty emptyChangesetOptions, review reviewOptions, noVerify bool) error {
 	_ = all
 	if err := empty.validate(); err != nil {
 		return err
@@ -281,8 +286,9 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 	}
 
 	var (
-		base  BaseSnapshot
-		edits []*corev1.FileEdit
+		base        BaseSnapshot
+		edits       []*corev1.FileEdit
+		rescanEdits func() ([]*corev1.FileEdit, error)
 	)
 	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
 		return err
@@ -293,27 +299,57 @@ func (r Runner) runStackCreate(ctx context.Context, opts commandOptions, title, 
 			return err
 		}
 		source.ancestorEdits = ancestorEdits
-		found, _, err := r.snapshotEditsFromSourceWithStats(
-			ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
-			defaultCaptureHashConcurrency(), defaultUploadConcurrency(),
-			r.reviewLazyEdits(opts, ws, view, ancestorEdits, review),
-		)
+		scan := func() ([]*corev1.FileEdit, error) {
+			found, _, scanErr := r.snapshotEditsFromSourceWithStats(
+				ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
+				defaultCaptureHashConcurrency(), defaultUploadConcurrency(),
+				r.reviewLazyEdits(opts, ws, view, ancestorEdits, review),
+			)
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			return found.edits, nil
+		}
+		edits, err = scan()
 		if err != nil {
 			return err
 		}
-		edits = found.edits
+		rescanEdits = scan
 	} else {
 		base, err = r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, baseStack, baseParentID)
 		if err != nil {
 			return err
 		}
-		edits, _, err = r.snapshotEditsReviewed(ctx, conn, cfg, ws, base, r.reviewEdits(opts, ws, base, review))
+		scan := func() ([]*corev1.FileEdit, error) {
+			e, _, scanErr := r.snapshotEditsReviewed(ctx, conn, cfg, ws, base, r.reviewEdits(opts, ws, base, review))
+			return e, scanErr
+		}
+		edits, err = scan()
 		if err != nil {
 			return err
 		}
+		rescanEdits = scan
 	}
 	if len(edits) == 0 && !empty.allowEmpty {
 		return r.nothingToChange(opts, empty.ifChanged)
+	}
+	if !noVerify {
+		if wsRoot, rootErr := r.workspaceRoot(); rootErr == nil {
+			hookBase, hbErr := r.loadWorkspaceBaseSnapshotForHooks(ws)
+			if hbErr == nil {
+				hookEvents := []hooks.Event{hooks.EventPreCreate, hooks.EventCommitMsg}
+				_, autofixRan, hookErr := r.runWorkspaceHooks(ctx, opts, conn, cfg, ws, wsRoot, hookBase, hookEvents, editSlicePaths(edits), title, false)
+				if hookErr != nil {
+					return hookErr
+				}
+				if autofixRan && rescanEdits != nil {
+					edits, err = rescanEdits()
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
 	}
 	if newStack {
 		stack, err = stackClient.CreateStack(callCtx, &corev1.CreateStackRequest{

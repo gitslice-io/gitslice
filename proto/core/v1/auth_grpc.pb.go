@@ -55,6 +55,9 @@ const (
 	AuthService_DeleteGroup_FullMethodName             = "/gitslice.core.v1.AuthService/DeleteGroup"
 	AuthService_AddGroupMember_FullMethodName          = "/gitslice.core.v1.AuthService/AddGroupMember"
 	AuthService_RemoveGroupMember_FullMethodName       = "/gitslice.core.v1.AuthService/RemoveGroupMember"
+	AuthService_SetGitHubIdentity_FullMethodName       = "/gitslice.core.v1.AuthService/SetGitHubIdentity"
+	AuthService_GetGitHubIdentity_FullMethodName       = "/gitslice.core.v1.AuthService/GetGitHubIdentity"
+	AuthService_DeleteGitHubIdentity_FullMethodName    = "/gitslice.core.v1.AuthService/DeleteGitHubIdentity"
 )
 
 // AuthServiceClient is the client API for AuthService service.
@@ -163,6 +166,15 @@ type AuthServiceClient interface {
 	AddGroupMember(ctx context.Context, in *AddGroupMemberRequest, opts ...grpc.CallOption) (*AccountGroup, error)
 	// RemoveGroupMember removes a user or agent subject from an account group.
 	RemoveGroupMember(ctx context.Context, in *RemoveGroupMemberRequest, opts ...grpc.CallOption) (*AccountGroup, error)
+	// SetGitHubIdentity stores or updates the signed-in user's encrypted GitHub
+	// credential for a host (default github.com) so mirrored PRs can be opened
+	// under the user's own GitHub identity.
+	SetGitHubIdentity(ctx context.Context, in *SetGitHubIdentityRequest, opts ...grpc.CallOption) (*GitHubIdentity, error)
+	// GetGitHubIdentity returns metadata for the signed-in user's linked GitHub
+	// identity on a host (never the token itself).
+	GetGitHubIdentity(ctx context.Context, in *GetGitHubIdentityRequest, opts ...grpc.CallOption) (*GitHubIdentity, error)
+	// DeleteGitHubIdentity disconnects the signed-in user's GitHub identity on a host.
+	DeleteGitHubIdentity(ctx context.Context, in *DeleteGitHubIdentityRequest, opts ...grpc.CallOption) (*Empty, error)
 }
 
 type authServiceClient struct {
@@ -497,6 +509,33 @@ func (c *authServiceClient) RemoveGroupMember(ctx context.Context, in *RemoveGro
 	return out, nil
 }
 
+func (c *authServiceClient) SetGitHubIdentity(ctx context.Context, in *SetGitHubIdentityRequest, opts ...grpc.CallOption) (*GitHubIdentity, error) {
+	out := new(GitHubIdentity)
+	err := c.cc.Invoke(ctx, AuthService_SetGitHubIdentity_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) GetGitHubIdentity(ctx context.Context, in *GetGitHubIdentityRequest, opts ...grpc.CallOption) (*GitHubIdentity, error) {
+	out := new(GitHubIdentity)
+	err := c.cc.Invoke(ctx, AuthService_GetGitHubIdentity_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) DeleteGitHubIdentity(ctx context.Context, in *DeleteGitHubIdentityRequest, opts ...grpc.CallOption) (*Empty, error) {
+	out := new(Empty)
+	err := c.cc.Invoke(ctx, AuthService_DeleteGitHubIdentity_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AuthServiceServer is the server API for AuthService service.
 // All implementations should embed UnimplementedAuthServiceServer
 // for forward compatibility
@@ -603,6 +642,15 @@ type AuthServiceServer interface {
 	AddGroupMember(context.Context, *AddGroupMemberRequest) (*AccountGroup, error)
 	// RemoveGroupMember removes a user or agent subject from an account group.
 	RemoveGroupMember(context.Context, *RemoveGroupMemberRequest) (*AccountGroup, error)
+	// SetGitHubIdentity stores or updates the signed-in user's encrypted GitHub
+	// credential for a host (default github.com) so mirrored PRs can be opened
+	// under the user's own GitHub identity.
+	SetGitHubIdentity(context.Context, *SetGitHubIdentityRequest) (*GitHubIdentity, error)
+	// GetGitHubIdentity returns metadata for the signed-in user's linked GitHub
+	// identity on a host (never the token itself).
+	GetGitHubIdentity(context.Context, *GetGitHubIdentityRequest) (*GitHubIdentity, error)
+	// DeleteGitHubIdentity disconnects the signed-in user's GitHub identity on a host.
+	DeleteGitHubIdentity(context.Context, *DeleteGitHubIdentityRequest) (*Empty, error)
 }
 
 // UnimplementedAuthServiceServer should be embedded to have forward compatible implementations.
@@ -716,6 +764,15 @@ func (UnimplementedAuthServiceServer) AddGroupMember(context.Context, *AddGroupM
 }
 func (UnimplementedAuthServiceServer) RemoveGroupMember(context.Context, *RemoveGroupMemberRequest) (*AccountGroup, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RemoveGroupMember not implemented")
+}
+func (UnimplementedAuthServiceServer) SetGitHubIdentity(context.Context, *SetGitHubIdentityRequest) (*GitHubIdentity, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetGitHubIdentity not implemented")
+}
+func (UnimplementedAuthServiceServer) GetGitHubIdentity(context.Context, *GetGitHubIdentityRequest) (*GitHubIdentity, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetGitHubIdentity not implemented")
+}
+func (UnimplementedAuthServiceServer) DeleteGitHubIdentity(context.Context, *DeleteGitHubIdentityRequest) (*Empty, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteGitHubIdentity not implemented")
 }
 
 // UnsafeAuthServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -1377,6 +1434,60 @@ func _AuthService_RemoveGroupMember_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_SetGitHubIdentity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetGitHubIdentityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).SetGitHubIdentity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_SetGitHubIdentity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).SetGitHubIdentity(ctx, req.(*SetGitHubIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_GetGitHubIdentity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGitHubIdentityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).GetGitHubIdentity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_GetGitHubIdentity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).GetGitHubIdentity(ctx, req.(*GetGitHubIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_DeleteGitHubIdentity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteGitHubIdentityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).DeleteGitHubIdentity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_DeleteGitHubIdentity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).DeleteGitHubIdentity(ctx, req.(*DeleteGitHubIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AuthService_ServiceDesc is the grpc.ServiceDesc for AuthService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1527,6 +1638,18 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RemoveGroupMember",
 			Handler:    _AuthService_RemoveGroupMember_Handler,
+		},
+		{
+			MethodName: "SetGitHubIdentity",
+			Handler:    _AuthService_SetGitHubIdentity_Handler,
+		},
+		{
+			MethodName: "GetGitHubIdentity",
+			Handler:    _AuthService_GetGitHubIdentity_Handler,
+		},
+		{
+			MethodName: "DeleteGitHubIdentity",
+			Handler:    _AuthService_DeleteGitHubIdentity_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

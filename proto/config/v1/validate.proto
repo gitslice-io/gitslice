@@ -4,6 +4,7 @@ package gitslice.config.v1;
 
 import "proto/config/v1/automations.proto";
 import "proto/config/v1/checks.proto";
+import "proto/config/v1/hooks.proto";
 import "proto/config/v1/merge.proto";
 import "proto/config/v1/owners.proto";
 
@@ -16,6 +17,7 @@ enum ConfigKind {
   CONFIG_KIND_CHECKS = 2;
   CONFIG_KIND_OWNERS = 3;
   CONFIG_KIND_MERGE = 4;
+  CONFIG_KIND_HOOKS = 5;
 }
 
 // ValidationSeverity controls how validation diagnostics are reported.
@@ -63,6 +65,7 @@ message FileValidationResult {
     ChecksFile checks = 8;
     OwnersFile owners = 9;
     MergeFile merge = 10;
+    HooksFile hooks = 11;
   }
 }
 

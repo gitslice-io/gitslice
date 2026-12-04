@@ -1754,8 +1754,18 @@ type SliceGitMirror struct {
 	// the Gitslice changeset to submitted once the PR merges into the followed
 	// branch ("Land through GitHub").
 	OpenPullRequests bool `protobuf:"varint,24,opt,name=open_pull_requests,json=openPullRequests,proto3" json:"open_pull_requests,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Controls which GitHub identity pushes draft branches and opens PRs when
+	// open_pull_requests is enabled: "author" (default: humans use their own
+	// linked GitHub token, agents use the mirror token and request their human
+	// controller as reviewer), "controller" (claimed agents also use their
+	// controller's token), or "mirror" (always use the slice mirror token).
+	PrIdentity string `protobuf:"bytes,25,opt,name=pr_identity,json=prIdentity,proto3" json:"pr_identity,omitempty"`
+	// When true (with pr_identity="author" or "controller"), human authors must
+	// have a linked GitHub identity for the mirror host instead of falling back
+	// to the shared slice mirror token.
+	RequireUserIdentity bool `protobuf:"varint,26,opt,name=require_user_identity,json=requireUserIdentity,proto3" json:"require_user_identity,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SliceGitMirror) Reset() {
@@ -1952,6 +1962,20 @@ func (x *SliceGitMirror) GetWebhookPath() string {
 func (x *SliceGitMirror) GetOpenPullRequests() bool {
 	if x != nil {
 		return x.OpenPullRequests
+	}
+	return false
+}
+
+func (x *SliceGitMirror) GetPrIdentity() string {
+	if x != nil {
+		return x.PrIdentity
+	}
+	return ""
+}
+
+func (x *SliceGitMirror) GetRequireUserIdentity() bool {
+	if x != nil {
+		return x.RequireUserIdentity
 	}
 	return false
 }
@@ -2153,6 +2177,8 @@ type SetSliceGitMirrorRequest struct {
 	WebhookSecret       string                 `protobuf:"bytes,9,opt,name=webhook_secret,json=webhookSecret,proto3" json:"webhook_secret,omitempty"`
 	PollIntervalSeconds int32                  `protobuf:"varint,10,opt,name=poll_interval_seconds,json=pollIntervalSeconds,proto3" json:"poll_interval_seconds,omitempty"`
 	OpenPullRequests    bool                   `protobuf:"varint,11,opt,name=open_pull_requests,json=openPullRequests,proto3" json:"open_pull_requests,omitempty"`
+	PrIdentity          string                 `protobuf:"bytes,12,opt,name=pr_identity,json=prIdentity,proto3" json:"pr_identity,omitempty"`
+	RequireUserIdentity bool                   `protobuf:"varint,13,opt,name=require_user_identity,json=requireUserIdentity,proto3" json:"require_user_identity,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2260,6 +2286,20 @@ func (x *SetSliceGitMirrorRequest) GetPollIntervalSeconds() int32 {
 func (x *SetSliceGitMirrorRequest) GetOpenPullRequests() bool {
 	if x != nil {
 		return x.OpenPullRequests
+	}
+	return false
+}
+
+func (x *SetSliceGitMirrorRequest) GetPrIdentity() string {
+	if x != nil {
+		return x.PrIdentity
+	}
+	return ""
+}
+
+func (x *SetSliceGitMirrorRequest) GetRequireUserIdentity() bool {
+	if x != nil {
+		return x.RequireUserIdentity
 	}
 	return false
 }
@@ -3324,7 +3364,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\bnew_name\x18\x02 \x01(\tR\anewName\"g\n" +
 	"\x17SetSliceArchivedRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x1a\n" +
-	"\barchived\x18\x02 \x01(\bR\barchived\"\xae\a\n" +
+	"\barchived\x18\x02 \x01(\bR\barchived\"\x83\b\n" +
 	"\x0eSliceGitMirror\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
@@ -3353,7 +3393,10 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\x0ewebhook_secret\x18\x15 \x01(\tR\rwebhookSecret\x122\n" +
 	"\x15poll_interval_seconds\x18\x16 \x01(\x05R\x13pollIntervalSeconds\x12!\n" +
 	"\fwebhook_path\x18\x17 \x01(\tR\vwebhookPath\x12,\n" +
-	"\x12open_pull_requests\x18\x18 \x01(\bR\x10openPullRequests\"\xa8\x03\n" +
+	"\x12open_pull_requests\x18\x18 \x01(\bR\x10openPullRequests\x12\x1f\n" +
+	"\vpr_identity\x18\x19 \x01(\tR\n" +
+	"prIdentity\x122\n" +
+	"\x15require_user_identity\x18\x1a \x01(\bR\x13requireUserIdentity\"\xa8\x03\n" +
 	"\x1dSliceGitMirrorChangesetStatus\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12\x10\n" +
@@ -3373,7 +3416,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\bpr_state\x18\f \x01(\tR\aprState\x12-\n" +
 	"\x13pr_merge_commit_sha\x18\r \x01(\tR\x10prMergeCommitSha\"L\n" +
 	"\x18GetSliceGitMirrorRequest\x120\n" +
-	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"\xb1\x03\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"\x86\x04\n" +
 	"\x18SetSliceGitMirrorRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
@@ -3386,7 +3429,10 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\x0ewebhook_secret\x18\t \x01(\tR\rwebhookSecret\x122\n" +
 	"\x15poll_interval_seconds\x18\n" +
 	" \x01(\x05R\x13pollIntervalSeconds\x12,\n" +
-	"\x12open_pull_requests\x18\v \x01(\bR\x10openPullRequests\"O\n" +
+	"\x12open_pull_requests\x18\v \x01(\bR\x10openPullRequests\x12\x1f\n" +
+	"\vpr_identity\x18\f \x01(\tR\n" +
+	"prIdentity\x122\n" +
+	"\x15require_user_identity\x18\r \x01(\bR\x13requireUserIdentity\"O\n" +
 	"\x1bDeleteSliceGitMirrorRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"M\n" +
 	"\x19PushSliceGitMirrorRequest\x120\n" +

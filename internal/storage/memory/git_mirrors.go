@@ -76,6 +76,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 		m.Branch = "main"
 	}
 	mode := m.EffectiveMode()
+	prIdentity := m.EffectivePRIdentity()
 	now := s.now()
 	s.mu.Lock()
 	if s.mirrors == nil {
@@ -94,6 +95,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	current.URL, current.Branch, current.Username, current.TokenSecret, current.CreatedBy = m.URL, m.Branch, m.Username, m.TokenSecret, m.CreatedBy
 	current.Mode, current.WebhookSecret, current.PollIntervalSeconds = mode, m.WebhookSecret, m.PollIntervalSeconds
 	current.MirrorChangesets, current.ChangesetRefPrefix, current.OpenPullRequests = m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests
+	current.PRIdentity, current.RequireUserIdentity = prIdentity, m.RequireUserIdentity
 	current.UpdatedAt = now
 	current.PendingSeq++
 	current.NextAttemptAt, current.LeaseUntil, current.Failures, current.LastError = now, time.Time{}, 0, ""

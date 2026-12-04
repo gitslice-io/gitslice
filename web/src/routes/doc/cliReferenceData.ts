@@ -27,6 +27,10 @@ export const commandGroups: CommandGroup[] = [
       ["gs auth logout", "Clear local authentication credentials."],
       ["gs auth token", "Print an auth token for local tooling."],
       [
+        "gs auth github [--from-gh | --token-stdin | --status | --delete] [--host github.com]",
+        "Link, inspect, or disconnect your personal encrypted GitHub token for per-user PR attribution on mirrored slices."
+      ],
+      [
         "gs onboard [--email <owner> | --join <gsi_token>] [--slice account/slice] [--install-skill]",
         "Agents: idempotent one-shot onboarding (join an invite or self-register, check slice access, install skill)."
       ],
@@ -122,6 +126,10 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs sync", "Sync the workspace to the latest remote base commit and advance open stack entries (--merge line|manual|ours|theirs, --no-regenerate)."],
       ["gs status", "Show pending local workspace edits against the base snapshot."],
+      [
+        "gs hooks status | trust | untrust | run [pre-create|pre-modify|commit-msg]",
+        "Inspect, opt in to, revoke, or run local workspace hooks defined in landed .gitslice/hooks.yaml (bypass with --no-verify on gs create/modify)."
+      ],
       ["gs diff [--against <changeset>]", "Inspect pending workspace edits, commit/patchset diffs (-U N), or compare overlapping paths against another open changeset (--against)."],
       [
         "gs workspace delete [dir]",
@@ -308,7 +316,7 @@ export const commandGroups: CommandGroup[] = [
     commands: [
       [
         "gs slice mirror set <slice> --url <https-url> --token-secret <NAME> [--mode push|follow]",
-        "Push the slice to an external Git host on every landing and tag, or follow GitHub main (--mode follow, --webhook-secret, --poll-interval, --mirror-changesets, --open-prs)."
+        "Push the slice to an external Git host on every landing and tag, or follow GitHub main (--mode follow, --webhook-secret, --poll-interval, --mirror-changesets, --open-prs, --pr-identity author|controller|mirror, --require-user-identity)."
       ],
       ["gs slice mirror <slice>", "Show the mirror URL, direction, last synced commit, pending state, and any error."],
       ["gs slice mirror push | sync <slice>", "Trigger an immediate mirror push or follower sync instead of waiting for retry or poll."],

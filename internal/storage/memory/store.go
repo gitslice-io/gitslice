@@ -70,6 +70,8 @@ type backend struct {
 	externalIdentities map[string]externalIdentity
 	// verifiedEmails maps subject id -> email -> source.
 	verifiedEmails map[string]map[string]string
+	// githubIdentities maps subject id -> host -> record with token.
+	githubIdentities map[string]map[string]storage.GitHubIdentityWithToken
 
 	blobs      map[string]*corev1.BlobRecord
 	blobSlices map[string]map[string]struct{}
@@ -191,6 +193,7 @@ func New() *Stores {
 		agentInviteByHash:       map[string]string{},
 		externalIdentities:      map[string]externalIdentity{},
 		verifiedEmails:          map[string]map[string]string{},
+		githubIdentities:        map[string]map[string]storage.GitHubIdentityWithToken{},
 		blobs:                   map[string]*corev1.BlobRecord{},
 		blobSlices:              map[string]map[string]struct{}{},
 		gitBlobIDs:              map[string]string{},

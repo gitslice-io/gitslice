@@ -29,6 +29,7 @@ import { toSliceRouteParams } from "../lib/sliceRoutes";
 import { accountProfileQuery, accountSlicesQuery } from "../queries/accounts";
 import { useSelection } from "../state/selection";
 import { AccountProfileHeader } from "./account/AccountProfileHeader";
+import { GitHubIdentityPanel } from "./account/GitHubIdentityPanel";
 import { ProfileEditor } from "./account/ProfileEditor";
 import { YourAccounts } from "./account/YourAccounts";
 import type { AccountSearch, AccountTab } from "./searchSchemas";
@@ -277,7 +278,12 @@ export function AccountPage() {
         </div>
       ) : null}
 
-      {membership?.kind === "personal" ? <YourAccounts memberships={memberships} /> : null}
+      {membership?.kind === "personal" ? (
+        <>
+          <GitHubIdentityPanel />
+          <YourAccounts memberships={memberships} />
+        </>
+      ) : null}
     </>
   );
 

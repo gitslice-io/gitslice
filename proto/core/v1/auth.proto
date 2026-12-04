@@ -111,6 +111,15 @@ service AuthService {
   rpc AddGroupMember(AddGroupMemberRequest) returns (AccountGroup);
   // RemoveGroupMember removes a user or agent subject from an account group.
   rpc RemoveGroupMember(RemoveGroupMemberRequest) returns (AccountGroup);
+  // SetGitHubIdentity stores or updates the signed-in user's encrypted GitHub
+  // credential for a host (default github.com) so mirrored PRs can be opened
+  // under the user's own GitHub identity.
+  rpc SetGitHubIdentity(SetGitHubIdentityRequest) returns (GitHubIdentity);
+  // GetGitHubIdentity returns metadata for the signed-in user's linked GitHub
+  // identity on a host (never the token itself).
+  rpc GetGitHubIdentity(GetGitHubIdentityRequest) returns (GitHubIdentity);
+  // DeleteGitHubIdentity disconnects the signed-in user's GitHub identity on a host.
+  rpc DeleteGitHubIdentity(DeleteGitHubIdentityRequest) returns (Empty);
 }
 
 message StartCliLoginRequest {}
@@ -629,4 +638,29 @@ message RemoveGroupMemberRequest {
   string account = 1;
   string name = 2;
   string username = 3;
+}
+
+message GitHubIdentity {
+  string host = 1;
+  int64 github_user_id = 2;
+  string github_login = 3;
+  string github_email = 4;
+  string auth_kind = 5;
+  bool connected = 6;
+  string updated_at = 7;
+}
+
+message SetGitHubIdentityRequest {
+  string host = 1;
+  string token = 2;
+  string github_login = 3;
+  string github_email = 4;
+}
+
+message GetGitHubIdentityRequest {
+  string host = 1;
+}
+
+message DeleteGitHubIdentityRequest {
+  string host = 1;
 }

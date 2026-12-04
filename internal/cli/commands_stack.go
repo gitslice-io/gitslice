@@ -30,6 +30,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	createAll := false
 	createExclude := []string(nil)
 	createSubmit := false
+	createNoVerify := false
 	createWatchTimeout := "15m"
 	createEmpty := emptyChangesetOptions{}
 	createReview := reviewOptions{}
@@ -41,7 +42,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			"A file's path in the changeset is its path in the workspace; no flag re-bases paths. When files would be " +
 			"added to a directory that is new, gs create lists those directories first, and asks before adding " +
 			"100 or more files to one (--yes skips the question); it refuses when files would repeat the slice's own path.",
-		Args: noArgs("gs create --message title [--description text] [--all] [--exclude glob]... [--submit] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
+		Args: noArgs("gs create --message title [--description text] [--all] [--exclude glob]... [--submit] [--no-verify] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			msg, err := reconcileTitleMessageFlags(cmd, "message", createMessage, "title", createTitle)
 			if err != nil {
@@ -63,7 +64,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runner.runStackCreate(cmd.Context(), *opts, msg, description, createParent, createRoot, createSibling, createAll, submit, createEmpty, createReview)
+			return runner.runStackCreateWithVerify(cmd.Context(), *opts, msg, description, createParent, createRoot, createSibling, createAll, submit, createEmpty, createReview, createNoVerify)
 		},
 	}
 	createCmd.Flags().StringVarP(&createMessage, "message", "m", createMessage, "changeset title: one line, like a commit subject. A message of several lines is split: the first line is the title, the rest the description")
@@ -76,6 +77,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	createCmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
 	createCmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
 	createCmd.Flags().BoolVar(&createSubmit, "submit", createSubmit, "submit the changeset once required checks pass, and wait for it to land")
+	createCmd.Flags().BoolVar(&createNoVerify, "no-verify", createNoVerify, "skip local .gitslice/hooks.yaml hooks")
 	createCmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	createEmpty.addFlags(createCmd)
 	createReview.addFlags(createCmd)
@@ -87,13 +89,14 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	modifyExclude := []string(nil)
 	modifySync := false
 	modifySubmit := false
+	modifyNoVerify := false
 	modifyWatchTimeout := "15m"
 	modifyCmd := &cobra.Command{
 		Use:   "modify",
 		Short: "Create a new patchset for the active changeset",
 		Long: "Create a new patchset for the active changeset from workspace edits. With --sync, sync onto the latest remote base and upload one patchset in a single step. With --submit, also submit it: " +
 			"gs modify waits for required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land.",
-		Args: noArgs("gs modify [--all] [--exclude glob]... [-m title] [--sync] [--no-update-dependents] [--submit] [--watch-timeout 15m]"),
+		Args: noArgs("gs modify [--all] [--exclude glob]... [-m title] [--sync] [--no-update-dependents] [--no-verify] [--submit] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			msg, err := reconcileTitleMessageFlags(cmd, "message", modifyMessage, "title", modifyTitle)
 			if err != nil {
@@ -114,7 +117,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 					return err
 				}
 			} else {
-				if err := runner.runStackModify(cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
+				if err := runner.runStackModifyWithVerify(cmd.Context(), *opts, msg, modifyNoRestack, modifyAll, modifyNoVerify); err != nil {
 					return err
 				}
 			}
@@ -128,6 +131,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	modifyCmd.Flags().StringVar(&modifyTitle, "title", modifyTitle, "alias for --message")
 	modifyCmd.Flags().BoolVar(&modifySync, "sync", modifySync, "sync workspace onto the latest remote base and upload one patchset")
 	modifyCmd.Flags().BoolVar(&modifySubmit, "submit", modifySubmit, "submit the changeset once required checks pass, and wait for it to land")
+	modifyCmd.Flags().BoolVar(&modifyNoVerify, "no-verify", modifyNoVerify, "skip local .gitslice/hooks.yaml hooks")
 	modifyCmd.Flags().StringVar(&modifyWatchTimeout, "watch-timeout", modifyWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	modifyCmd.Flags().BoolVar(&modifyNoRestack, "no-update-dependents", modifyNoRestack, "do not update dependent changesets after modifying")
 	modifyCmd.Flags().BoolVar(&modifyAll, "all", modifyAll, "snapshot all current workspace edits")

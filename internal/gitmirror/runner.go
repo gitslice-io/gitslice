@@ -74,6 +74,7 @@ type ChangesetSpec struct {
 	Ref            string
 	AuthorName     string
 	AuthorEmail    string
+	CoAuthors      []string
 }
 
 // ChangesetPushResult reports a pushed draft changeset commit.
@@ -596,6 +597,10 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		return nil
 
 	case storage.GitMirrorChangesetActionPush:
+		identity, err := r.resolveChangesetPRIdentity(ctx, mirror, target, cs, ps)
+		if err != nil {
+			return failTask(err, ps.GetId())
+		}
 		// Deduplicate back-to-back events for the same patchset (e.g.
 		// changeset.created immediately followed by changeset.updated for ps1):
 		// if this exact patchset was already mirrored to the same ref, skip
@@ -603,7 +608,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		// if OpenPullRequests is enabled (e.g. after title/description edits).
 		if task.LastPatchsetID != "" && task.LastPatchsetID == ps.GetId() && task.LastGitSHA != "" && task.Ref == ref {
 			if mirror.OpenPullRequests && task.PRState != storage.GitMirrorPRStateMerged {
-				if _, err := r.syncChangesetPR(pushCtx, mirror, target, task, cs, ps, task.Ref); err != nil {
+				if _, err := r.syncChangesetPR(pushCtx, mirror, identity, task, cs, ps, task.Ref); err != nil {
 					return failTask(err, ps.GetId())
 				}
 			}
@@ -613,12 +618,11 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 			finished = true
 			return nil
 		}
-		authorName, authorEmail := r.resolveChangesetAuthor(ctx, cs, ps)
 		baseCommitID := ps.GetBaseCommitId()
 		if baseCommitID == "" {
 			baseCommitID = cs.GetBaseCommitId()
 		}
-		res, err := cp.PushChangeset(pushCtx, account, sliceSlug, target, ChangesetSpec{
+		res, err := cp.PushChangeset(pushCtx, account, sliceSlug, identity.Target, ChangesetSpec{
 			ChangesetID:    cs.GetId(),
 			PatchsetID:     ps.GetId(),
 			PatchsetNumber: ps.GetNumber(),
@@ -626,8 +630,9 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 			BaseCommitID:   baseCommitID,
 			ResultTreeID:   ps.GetResultTreeId(),
 			Ref:            ref,
-			AuthorName:     authorName,
-			AuthorEmail:    authorEmail,
+			AuthorName:     identity.AuthorName,
+			AuthorEmail:    identity.AuthorEmail,
+			CoAuthors:      identity.CoAuthors,
 		})
 		if err != nil {
 			return failTask(err, ps.GetId())
@@ -642,7 +647,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		}
 		var prInfo *PullRequestInfo
 		if mirror.OpenPullRequests {
-			prInfo, err = r.syncChangesetPR(pushCtx, mirror, target, task, cs, ps, pushedRef)
+			prInfo, err = r.syncChangesetPR(pushCtx, mirror, identity, task, cs, ps, pushedRef)
 			if err != nil {
 				return failTask(err, ps.GetId())
 			}
@@ -960,10 +965,200 @@ func (r *Runner) HandleGitHubWebhook(ctx context.Context, account, sliceSlug, ev
 	}
 }
 
+type resolvedChangesetIdentity struct {
+	Target             Target
+	AuthorName         string
+	AuthorEmail        string
+	CoAuthors          []string
+	RequestedReviewers []string
+	AuthorNote         string
+	ControllerNote     string
+}
+
+func mirrorGitHubHost(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host, err := storage.NormalizeGitHubHost(u.Host)
+	if err != nil {
+		return ""
+	}
+	return host
+}
+
+func (r *Runner) resolveChangesetPRIdentity(
+	ctx context.Context,
+	mirror *storage.GitMirror,
+	baseTarget Target,
+	cs *corev1.Changeset,
+	ps *corev1.Patchset,
+) (resolvedChangesetIdentity, error) {
+	authorName, authorEmail := r.resolveChangesetAuthor(ctx, cs, ps)
+	out := resolvedChangesetIdentity{
+		Target:      baseTarget,
+		AuthorName:  authorName,
+		AuthorEmail: authorEmail,
+	}
+	authorSubjectID := ps.GetAuthor()
+	if authorSubjectID == "" {
+		authorSubjectID = cs.GetAuthor()
+	}
+
+	var isAgent bool
+	var controllerSubjectID string
+	var controllerUsername string
+	if attr := ps.GetAttribution(); attr != nil {
+		if attr.GetControllerSubjectId() != "" {
+			controllerSubjectID = attr.GetControllerSubjectId()
+		}
+		if attr.GetControllerUsername() != "" {
+			controllerUsername = attr.GetControllerUsername()
+		}
+	}
+	if attr := cs.GetAttribution(); attr != nil {
+		if controllerSubjectID == "" && attr.GetControllerSubjectId() != "" {
+			controllerSubjectID = attr.GetControllerSubjectId()
+		}
+		if controllerUsername == "" && attr.GetControllerUsername() != "" {
+			controllerUsername = attr.GetControllerUsername()
+		}
+	}
+	if controllerSubjectID != "" && controllerSubjectID != authorSubjectID {
+		isAgent = true
+	}
+
+	if r.Auth != nil && authorSubjectID != "" {
+		if subjects, err := r.Auth.SubjectsByIDs(ctx, []string{authorSubjectID}); err == nil {
+			if subj, ok := subjects[authorSubjectID]; ok {
+				if subj.Kind == "agent" {
+					isAgent = true
+				}
+				if controllerSubjectID == "" && subj.ControllerSubjectID != "" {
+					controllerSubjectID = subj.ControllerSubjectID
+				}
+			}
+		}
+		if controllerSubjectID != "" && controllerUsername == "" {
+			if names, err := r.Auth.UsernamesForSubjects(ctx, []string{controllerSubjectID}); err == nil {
+				controllerUsername = strings.TrimSpace(names[controllerSubjectID])
+			}
+		}
+	}
+
+	mirrorHost := mirrorGitHubHost(mirror.URL)
+	var authorGH *storage.GitHubIdentityWithToken
+	var controllerGH *storage.GitHubIdentityWithToken
+	if r.Auth != nil && mirrorHost != "" {
+		if authorSubjectID != "" {
+			if id, err := r.Auth.GetGitHubIdentityWithToken(ctx, authorSubjectID, mirrorHost); err == nil && id != nil {
+				authorGH = id
+			}
+		}
+		if controllerSubjectID != "" && controllerSubjectID != authorSubjectID {
+			if id, err := r.Auth.GetGitHubIdentityWithToken(ctx, controllerSubjectID, mirrorHost); err == nil && id != nil {
+				controllerGH = id
+			}
+		}
+	}
+
+	if authorGH != nil {
+		if strings.TrimSpace(authorGH.GitHubEmail) != "" {
+			out.AuthorEmail = strings.TrimSpace(authorGH.GitHubEmail)
+		}
+		if out.AuthorName == "Gitslice" && strings.TrimSpace(authorGH.GitHubLogin) != "" {
+			out.AuthorName = strings.TrimSpace(authorGH.GitHubLogin)
+		}
+	}
+
+	if isAgent && controllerSubjectID != "" {
+		coName := controllerUsername
+		coEmail := ""
+		if controllerGH != nil {
+			if coName == "" {
+				coName = strings.TrimSpace(controllerGH.GitHubLogin)
+			}
+			coEmail = strings.TrimSpace(controllerGH.GitHubEmail)
+		}
+		if coEmail == "" && coName != "" {
+			coEmail = coName + "@users.noreply.gitslice.io"
+		}
+		if coName != "" && coEmail != "" {
+			out.CoAuthors = append(out.CoAuthors, fmt.Sprintf("%s <%s>", coName, coEmail))
+		}
+	}
+
+	policy := mirror.EffectivePRIdentity()
+	switch policy {
+	case storage.GitMirrorPRIdentityMirror:
+		if isAgent {
+			out.AuthorNote = authorName
+			out.ControllerNote = controllerUsername
+		}
+		return out, nil
+
+	case storage.GitMirrorPRIdentityController:
+		if !isAgent {
+			if authorGH != nil && strings.TrimSpace(authorGH.Token) != "" {
+				out.Target.Token = authorGH.Token
+				out.Target.Username = "x-access-token"
+				return out, nil
+			}
+			if mirror.RequireUserIdentity && mirrorHost != "" {
+				return resolvedChangesetIdentity{}, fmt.Errorf("GitHub identity required for %s on %s: run 'gs auth github --from-gh' or link GitHub in Account Settings", authorName, mirrorHost)
+			}
+			return out, nil
+		}
+		if controllerGH != nil && strings.TrimSpace(controllerGH.Token) != "" {
+			out.Target.Token = controllerGH.Token
+			out.Target.Username = "x-access-token"
+			out.AuthorNote = authorName
+			out.ControllerNote = controllerUsername
+			return out, nil
+		}
+		if mirror.RequireUserIdentity && mirrorHost != "" {
+			ownerLabel := controllerUsername
+			if ownerLabel == "" {
+				ownerLabel = authorName
+			}
+			return resolvedChangesetIdentity{}, fmt.Errorf("GitHub identity required for controller %s on %s: run 'gs auth github --from-gh' or link GitHub in Account Settings", ownerLabel, mirrorHost)
+		}
+		out.AuthorNote = authorName
+		out.ControllerNote = controllerUsername
+		return out, nil
+
+	default: // storage.GitMirrorPRIdentityAuthor
+		if !isAgent {
+			if authorGH != nil && strings.TrimSpace(authorGH.Token) != "" {
+				out.Target.Token = authorGH.Token
+				out.Target.Username = "x-access-token"
+				return out, nil
+			}
+			if mirror.RequireUserIdentity && mirrorHost != "" {
+				return resolvedChangesetIdentity{}, fmt.Errorf("GitHub identity required for %s on %s: run 'gs auth github --from-gh' or link GitHub in Account Settings", authorName, mirrorHost)
+			}
+			return out, nil
+		}
+		// Agent changeset in "author" mode: use the agent's own linked bot
+		// identity if configured, otherwise the slice mirror bot token, and
+		// request the human controller as reviewer so they can approve the PR.
+		if authorGH != nil && strings.TrimSpace(authorGH.Token) != "" {
+			out.Target.Token = authorGH.Token
+			out.Target.Username = "x-access-token"
+		}
+		out.AuthorNote = authorName
+		out.ControllerNote = controllerUsername
+		if controllerGH != nil && strings.TrimSpace(controllerGH.GitHubLogin) != "" {
+			out.RequestedReviewers = []string{strings.TrimSpace(controllerGH.GitHubLogin)}
+		}
+		return out, nil
+	}
+}
+
 func (r *Runner) syncChangesetPR(
 	ctx context.Context,
 	mirror *storage.GitMirror,
-	target Target,
+	identity resolvedChangesetIdentity,
 	task storage.GitMirrorChangesetTask,
 	cs *corev1.Changeset,
 	ps *corev1.Patchset,
@@ -982,15 +1177,22 @@ func (r *Runner) syncChangesetPR(
 	if ps != nil {
 		psNum = ps.GetNumber()
 	}
-	info, err := r.prClient().EnsurePullRequest(ctx, target, owner, repo, EnsurePRRequest{
+	info, err := r.prClient().EnsurePullRequest(ctx, identity.Target, owner, repo, EnsurePRRequest{
 		ExistingNumber: task.PRNumber,
 		HeadBranch:     headBranch,
 		BaseBranch:     baseBranch,
 		Title:          FormatPullRequestTitle(cs),
-		Body:           FormatPullRequestBody(r.PublicBaseURL, cs, psNum),
+		Body:           FormatPullRequestBodyWithAttribution(r.PublicBaseURL, cs, psNum, identity.AuthorNote, identity.ControllerNote),
 	})
 	if err != nil {
 		return nil, err
+	}
+	if info != nil && info.Number > 0 && task.PRNumber == 0 && len(identity.RequestedReviewers) > 0 {
+		if rc, ok := r.prClient().(GitHubPRReviewerClient); ok {
+			if reqErr := rc.RequestReviewers(ctx, identity.Target, owner, repo, info.Number, identity.RequestedReviewers); reqErr != nil {
+				slog.WarnContext(ctx, "request pull request reviewers failed", "owner", owner, "repo", repo, "pr", info.Number, "reviewers", identity.RequestedReviewers, "error", reqErr)
+			}
+		}
 	}
 	if info != nil && (info.Number > 0 || info.URL != "") {
 		if setErr := r.Mirrors.SetChangesetMirrorPR(ctx, task.SliceID, task.ChangesetID, storage.GitMirrorChangesetPR{

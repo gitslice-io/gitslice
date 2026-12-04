@@ -30,6 +30,8 @@ type ChangesetMirrorSpec struct {
 	Ref         string
 	AuthorName  string
 	AuthorEmail string
+	// CoAuthors lists optional "Name <email>" entries added as Co-authored-by trailers.
+	CoAuthors []string
 }
 
 // ChangesetMirrorResult reports a pushed draft changeset commit.
@@ -674,6 +676,12 @@ func formatChangesetMirrorMessage(spec ChangesetMirrorSpec) string {
 	fmt.Fprintf(&b, "Gitslice-Patchset-Id: %s\n", spec.PatchsetID)
 	if spec.BaseCommitID != "" {
 		fmt.Fprintf(&b, "Gitslice-Base-Commit: %s\n", spec.BaseCommitID)
+	}
+	for _, co := range spec.CoAuthors {
+		co = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(co, "\r", ""), "\n", ""))
+		if co != "" {
+			fmt.Fprintf(&b, "Co-authored-by: %s\n", co)
+		}
 	}
 	return b.String()
 }

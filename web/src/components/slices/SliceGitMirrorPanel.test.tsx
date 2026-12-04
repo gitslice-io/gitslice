@@ -66,7 +66,9 @@ describe("SliceGitMirrorPanel", () => {
       pollIntervalSeconds: 0,
       mirrorChangesets: false,
       changesetRefPrefix: "",
-      openPullRequests: false
+      openPullRequests: false,
+      prIdentity: "author",
+      requireUserIdentity: false
     });
     expect(await screen.findByText("Push pending")).toBeInTheDocument();
     expect(screen.getByText("/acme/app")).toBeInTheDocument();
@@ -112,7 +114,9 @@ describe("SliceGitMirrorPanel", () => {
       pollIntervalSeconds: 0,
       mirrorChangesets: true,
       changesetRefPrefix: "ci/cs-",
-      openPullRequests: false
+      openPullRequests: false,
+      prIdentity: "author",
+      requireUserIdentity: false
     });
     expect(await screen.findByText(/Draft changesets mirror to/i)).toBeInTheDocument();
     expect(screen.getAllByText(/refs\/heads\/ci\/cs-<id>/).length).toBeGreaterThanOrEqual(2);
@@ -214,7 +218,9 @@ describe("SliceGitMirrorPanel", () => {
       pollIntervalSeconds: 30,
       mirrorChangesets: false,
       changesetRefPrefix: "",
-      openPullRequests: false
+      openPullRequests: false,
+      prIdentity: "author",
+      requireUserIdentity: false
     });
     expect(await screen.findByText("Sync pending")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sync now" })).toBeInTheDocument();
@@ -263,7 +269,10 @@ describe("SliceGitMirrorPanel", () => {
     expect(openPRCheckbox).not.toBeChecked();
     fireEvent.click(openPRCheckbox);
 
-    api.getSliceGitMirror.mockResolvedValue(updated);
+    fireEvent.change(screen.getByLabelText("PR author identity"), { target: { value: "controller" } });
+    fireEvent.click(screen.getByLabelText(/Require linked GitHub identity/i));
+
+    api.getSliceGitMirror.mockResolvedValue({ ...updated, prIdentity: "controller", requireUserIdentity: true });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByText("Saved. Follower sync starts in a moment.")).toBeInTheDocument();
@@ -278,7 +287,9 @@ describe("SliceGitMirrorPanel", () => {
       pollIntervalSeconds: 0,
       mirrorChangesets: true,
       changesetRefPrefix: "",
-      openPullRequests: true
+      openPullRequests: true,
+      prIdentity: "controller",
+      requireUserIdentity: true
     });
   });
 });

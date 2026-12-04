@@ -216,6 +216,18 @@ func (a connectAuthServiceAdapter) RemoveGroupMember(ctx context.Context, req *c
 	return connectResponse(a.svc.RemoveGroupMember(ctx, req.Msg))
 }
 
+func (a connectAuthServiceAdapter) SetGitHubIdentity(ctx context.Context, req *connect.Request[corev1.SetGitHubIdentityRequest]) (*connect.Response[corev1.GitHubIdentity], error) {
+	return connectResponse(a.svc.SetGitHubIdentity(ctx, req.Msg))
+}
+
+func (a connectAuthServiceAdapter) GetGitHubIdentity(ctx context.Context, req *connect.Request[corev1.GetGitHubIdentityRequest]) (*connect.Response[corev1.GitHubIdentity], error) {
+	return connectResponse(a.svc.GetGitHubIdentity(ctx, req.Msg))
+}
+
+func (a connectAuthServiceAdapter) DeleteGitHubIdentity(ctx context.Context, req *connect.Request[corev1.DeleteGitHubIdentityRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.DeleteGitHubIdentity(ctx, req.Msg))
+}
+
 type connectAutomationRunServiceAdapter struct {
 	svc *service.AutomationRunService
 }

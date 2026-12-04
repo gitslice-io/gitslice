@@ -37,6 +37,20 @@ const (
 	GitMirrorPRStateClosed = "closed"
 )
 
+// PR identity policies for mirrored draft changesets ("Land through GitHub").
+const (
+	// GitMirrorPRIdentityAuthor uses the human author's linked GitHub token;
+	// agent changesets use the slice mirror token and request their human
+	// controller as a reviewer so the human can approve the PR.
+	GitMirrorPRIdentityAuthor = "author"
+	// GitMirrorPRIdentityController uses the human author's token, and for
+	// claimed agents uses their claiming controller's linked GitHub token.
+	GitMirrorPRIdentityController = "controller"
+	// GitMirrorPRIdentityMirror always pushes and opens PRs using the slice's
+	// shared mirror token.
+	GitMirrorPRIdentityMirror = "mirror"
+)
+
 // GitMirror is a slice's Git mirror setting and push/follow sync state
 // (design/35_git_mirrors.md).
 type GitMirror struct {
@@ -55,6 +69,8 @@ type GitMirror struct {
 	MirrorChangesets    bool
 	ChangesetRefPrefix  string
 	OpenPullRequests    bool
+	PRIdentity          string // "author" (default), "controller", or "mirror"
+	RequireUserIdentity bool
 	CreatedBy           string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
@@ -113,6 +129,18 @@ func (m GitMirror) EffectiveChangesetRefPrefix() string {
 		return m.ChangesetRefPrefix
 	}
 	return DefaultChangesetRefPrefix
+}
+
+// EffectivePRIdentity returns the normalized PR identity mode ("author" when unset).
+func (m GitMirror) EffectivePRIdentity() string {
+	switch m.PRIdentity {
+	case GitMirrorPRIdentityController:
+		return GitMirrorPRIdentityController
+	case GitMirrorPRIdentityMirror:
+		return GitMirrorPRIdentityMirror
+	default:
+		return GitMirrorPRIdentityAuthor
+	}
 }
 
 // GitMirrorChangesetTask tracks pending push or delete work for a draft

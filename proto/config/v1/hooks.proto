@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// HooksFile is the canonical schema for .gitslice/hooks.yaml.
+message HooksFile {
+  int32 version = 1;
+  string dir = 2;
+  repeated HookSpec hooks = 3;
+}
+
+// HookSpec describes one local workspace hook.
+message HookSpec {
+  string name = 1;
+  repeated string events = 2;
+  repeated string paths = 3;
+  string run = 4;
+  string working_dir = 5;
+  int64 timeout_ms = 6;
+  bool autofix = 7;
+}

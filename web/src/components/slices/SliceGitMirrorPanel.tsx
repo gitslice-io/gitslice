@@ -29,7 +29,16 @@ type Draft = {
   mirrorChangesets: boolean;
   changesetRefPrefix: string;
   openPullRequests: boolean;
+  prIdentity: "author" | "controller" | "mirror";
+  requireUserIdentity: boolean;
 };
+
+function normalizePRIdentity(value?: string): "author" | "controller" | "mirror" {
+  if (value === "controller" || value === "mirror") {
+    return value;
+  }
+  return "author";
+}
 
 function draftOf(mirror: SliceGitMirror | null): Draft {
   return {
@@ -42,7 +51,9 @@ function draftOf(mirror: SliceGitMirror | null): Draft {
     pollIntervalSeconds: mirror?.pollIntervalSeconds ? String(mirror.pollIntervalSeconds) : "",
     mirrorChangesets: Boolean(mirror?.mirrorChangesets || mirror?.openPullRequests),
     changesetRefPrefix: mirror?.changesetRefPrefix ?? "",
-    openPullRequests: Boolean(mirror?.openPullRequests)
+    openPullRequests: Boolean(mirror?.openPullRequests),
+    prIdentity: normalizePRIdentity(mirror?.prIdentity),
+    requireUserIdentity: Boolean(mirror?.requireUserIdentity)
   };
 }
 
@@ -82,7 +93,9 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
     mirror?.pollIntervalSeconds,
     mirror?.mirrorChangesets,
     mirror?.changesetRefPrefix,
-    mirror?.openPullRequests
+    mirror?.openPullRequests,
+    mirror?.prIdentity,
+    mirror?.requireUserIdentity
   ]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey });
@@ -105,7 +118,9 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
         pollIntervalSeconds: draft.mode === "follow" && Number.isFinite(parsedPoll) && parsedPoll > 0 ? parsedPoll : 0,
         mirrorChangesets: draft.mirrorChangesets || openPRs,
         changesetRefPrefix: draft.mirrorChangesets ? draft.changesetRefPrefix.trim() : "",
-        openPullRequests: openPRs
+        openPullRequests: openPRs,
+        prIdentity: openPRs ? draft.prIdentity : "author",
+        requireUserIdentity: openPRs && draft.prIdentity !== "mirror" ? draft.requireUserIdentity : false
       });
     },
     onSuccess: async (saved) => {
@@ -344,6 +359,47 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
                       </span>
                     </span>
                   </label>
+                  {draft.openPullRequests ? (
+                    <div className="grid gap-3 pl-6">
+                      <label className={labelClass}>
+                        PR author identity
+                        <Select
+                          disabled={busy}
+                          onChange={(event) => {
+                            const next = normalizePRIdentity(event.target.value);
+                            setDraft({
+                              ...draft,
+                              prIdentity: next,
+                              requireUserIdentity: next === "mirror" ? false : draft.requireUserIdentity
+                            });
+                          }}
+                          value={draft.prIdentity}
+                        >
+                          <option value="author">Author (recommended: humans use own GitHub token; agents use mirror token &amp; request controller review)</option>
+                          <option value="controller">Controller (claimed agents also open PRs with their controller&apos;s GitHub token)</option>
+                          <option value="mirror">Mirror token (always open PRs with the shared slice token)</option>
+                        </Select>
+                      </label>
+                      {draft.prIdentity !== "mirror" ? (
+                        <label className="flex items-start gap-2.5 text-sm text-zinc-800 dark:text-zinc-200">
+                          <input
+                            checked={draft.requireUserIdentity}
+                            className="mt-1 size-4 rounded border-slate-300 accent-zinc-900 dark:border-zinc-700 dark:accent-zinc-100"
+                            disabled={busy}
+                            onChange={(event) => setDraft({ ...draft, requireUserIdentity: event.target.checked })}
+                            type="checkbox"
+                          />
+                          <span>
+                            <span className="font-medium">Require linked GitHub identity</span>
+                            <span className="mt-0.5 block text-xs text-slate-500 dark:text-zinc-400">
+                              Refuse to fall back to the shared slice mirror token when a human author has not linked GitHub via{" "}
+                              <code className="font-mono">gs auth github</code> or Account Settings.
+                            </span>
+                          </span>
+                        </label>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <label className={labelClass}>
                     Changeset branch prefix
                     <Input

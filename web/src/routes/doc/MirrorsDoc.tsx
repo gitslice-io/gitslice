@@ -218,6 +218,50 @@ gs slice mirror sync acme/app     # pull immediately`}</CommandBlock>
         </ul>
       </DocSectionCard>
 
+      <DocSectionCard id="pr-identity" title="Per-user GitHub PR identity & local hooks">
+        <p>
+          When <InlineCode>--open-prs</InlineCode> is enabled, developers can link their own
+          encrypted, host-bound GitHub token so PRs open under their personal GitHub account instead
+          of the shared slice mirror bot:
+        </p>
+        <CommandBlock label="link personal GitHub identity and configure PR identity" lang="bash">{`# Each user links their own GitHub token once (or via Account Settings in the web UI)
+gs auth github --from-gh
+
+# Slice owner configures PR identity policy (author is the default)
+gs slice mirror set acme/app --mode follow \\
+  --url https://github.com/acme/app.git \\
+  --token-secret GITHUB_TOKEN --open-prs \\
+  --pr-identity author --require-user-identity`}</CommandBlock>
+        <ul className="space-y-2.5">
+          <BulletPoint label="author (default):">
+            Humans push draft branches and open PRs using their own linked GitHub token and verified
+            email. Claimed agents open PRs with the slice mirror bot token (adding a{" "}
+            <InlineCode>Co-authored-by:</InlineCode> trailer) and automatically request their human
+            controller as a reviewer so the human can approve the PR on GitHub.
+          </BulletPoint>
+          <BulletPoint label="controller:">
+            Claimed agents also open PRs using their claiming human controller&apos;s linked GitHub
+            token.
+          </BulletPoint>
+          <BulletPoint label="mirror:">
+            Always push draft branches and open PRs under the shared slice mirror token.
+          </BulletPoint>
+          <BulletPoint label="--require-user-identity:">
+            Refuses silent fallback to the shared mirror token when a human author has not linked a
+            GitHub identity for the mirror&apos;s host.
+          </BulletPoint>
+          <BulletPoint label="Local hooks (.gitslice/hooks.yaml):">
+            Workspaces can define local <InlineCode>pre-create</InlineCode>,{" "}
+            <InlineCode>pre-modify</InlineCode>, and <InlineCode>commit-msg</InlineCode> hooks (with
+            optional <InlineCode>autofix: true</InlineCode>) in{" "}
+            <InlineCode>.gitslice/hooks.yaml</InlineCode>. Hooks are always loaded from the landed
+            base snapshot and require explicit opt-in via <InlineCode>gs hooks trust</InlineCode>{" "}
+            (pass <InlineCode>--no-verify</InlineCode> on <InlineCode>gs create</InlineCode> or{" "}
+            <InlineCode>gs modify</InlineCode> to bypass).
+          </BulletPoint>
+        </ul>
+      </DocSectionCard>
+
       <DocSectionCard id="no-force-push" title="It never force-pushes">
         <p>
           The mirror only fast-forwards the remote branch. If someone commits directly to the remote

@@ -6,6 +6,7 @@ import (
 
 	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
+	"gitslice.io/gitslice/internal/hooks"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/owners"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
@@ -300,6 +301,36 @@ func MergeToProto(f *mergerules.File) *configv1.MergeFile {
 				Command:             r.Command,
 				Check:               r.Check,
 				RecheckOnBaseChange: r.RecheckOnBaseChange,
+			})
+		}
+	}
+	return out
+}
+
+// HooksToProto converts a parsed hooks.File to its canonical protobuf representation.
+func HooksToProto(f *hooks.File) *configv1.HooksFile {
+	if f == nil {
+		return nil
+	}
+	out := &configv1.HooksFile{
+		Version: 1,
+		Dir:     f.Dir,
+	}
+	if len(f.Hooks) > 0 {
+		out.Hooks = make([]*configv1.HookSpec, 0, len(f.Hooks))
+		for _, h := range f.Hooks {
+			events := make([]string, 0, len(h.Events))
+			for _, ev := range h.Events {
+				events = append(events, string(ev))
+			}
+			out.Hooks = append(out.Hooks, &configv1.HookSpec{
+				Name:       h.Name,
+				Events:     events,
+				Paths:      cloneStrings(h.Paths),
+				Run:        h.Run,
+				WorkingDir: h.WorkingDir,
+				TimeoutMs:  h.Timeout.Milliseconds(),
+				Autofix:    h.Autofix,
 			})
 		}
 	}

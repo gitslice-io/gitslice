@@ -9,6 +9,7 @@ import (
 	"gitslice.io/gitslice/internal/analytics"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/authz"
+	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -33,6 +34,9 @@ type AuthService struct {
 	// ObjectStore holds uploaded account pictures. Without it, uploads are
 	// refused and every account shows its generated picture.
 	ObjectStore ObjectStore
+	// GitHubUserVerifier overrides live GitHub token verification in tests.
+	// Nil verifies against the real GitHub REST API via outbound.Policy.
+	GitHubUserVerifier func(ctx context.Context, host, token string) (*gitmirror.GitHubUserInfo, error)
 }
 
 // ClerkUserDirectory looks up a Clerk user's verified email addresses.

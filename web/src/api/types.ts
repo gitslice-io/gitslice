@@ -54,6 +54,10 @@ export type ListAgentInvitesResponse = NormalizedMessage<AuthProto.ListAgentInvi
 export type RevokeAgentInviteRequest = NormalizedRequest<AuthProto.RevokeAgentInviteRequest>;
 export type JoinAgentInviteRequest = NormalizedRequest<AuthProto.JoinAgentInviteRequest>;
 export type JoinAgentInviteResponse = NormalizedMessage<AuthProto.JoinAgentInviteResponse>;
+export type GitHubIdentity = NormalizedMessage<AuthProto.GitHubIdentity>;
+export type SetGitHubIdentityRequest = NormalizedRequest<AuthProto.SetGitHubIdentityRequest>;
+export type GetGitHubIdentityRequest = NormalizedRequest<AuthProto.GetGitHubIdentityRequest>;
+export type DeleteGitHubIdentityRequest = NormalizedRequest<AuthProto.DeleteGitHubIdentityRequest>;
 
 // Repository & blobs
 export type Ref = NormalizedMessage<RepositoryProto.Ref>;

@@ -1,10 +1,9 @@
 ---
 title: Mirror, follow, or land through GitHub with one slice setting
-dek: Push every Gitslice landing to GitHub, or run in follower mode so GitHub stays the source of
-  truth while Gitslice auto-opens PRs for draft changesets and marks them submitted once your merge
-  queue lands them.
+dek: Adopt Gitslice alongside GitHub at your own pace — from read-only follower slices and per-user
+  GitHub PRs with native local hooks to native Gitslice landing backed by an automatic GitHub mirror.
 date: 2026-11-14
-readingMinutes: 7
+readingMinutes: 9
 category: Git Compatibility
 tags:
   - git
@@ -15,48 +14,59 @@ keywords:
   - follower mode
   - land through GitHub
   - GitHub pull requests
+  - per-user GitHub identity
+  - local pre-commit hooks
   - merge queue
   - GitHub webhook
   - lazy workspaces
   - Git synchronization
   - zero vendor lock-in
-imageAlt: Slice Git mirrors supporting push mode, follower mode, and landing Gitslice changesets
-  through GitHub pull requests and merge queues
+imageAlt: Four ways teams use Gitslice alongside GitHub, from read-only follower mode and per-user
+  GitHub PRs to native Gitslice landing with automatic GitHub mirroring
 highlights:
-  - Push or follow mode
-  - Auto-open GitHub PRs
-  - Zero flag-day switch
+  - 4 GitHub adoption modes
+  - Per-user PR attribution
+  - Native local hooks
 ---
 
-Teams adopting Gitslice generally sit in one of two places:
+You do not need a flag-day migration to adopt Gitslice alongside GitHub. Teams typically move through four clear modes — or mix them across different slices in the same organization:
 
-- **Gitslice as source of truth (`--mode push`):** your code lands on Gitslice, and you want an automatic, up-to-date copy on GitHub as an independent backup, for people browsing where they already look, or to run GitHub Actions workflows.
-- **GitHub as source of truth (`--mode follow` + `--open-prs`):** you want to adopt Gitslice alongside existing GitHub pull requests, required checks, and merge queues without a flag-day migration. Gitslice continuously ingests GitHub `main` so agents and developers can use [lazy workspaces](/doc/lazy) and [copy-on-write shared-storage workspaces](/blogs/cow-shared-storage-workspaces) immediately, while every draft changeset automatically becomes a GitHub PR that lands through your existing merge queue.
+1. **Read-only follower (`--mode follow`):** GitHub remains 100% untouched. Gitslice continuously ingests `main` so coding agents, code search, and developers can open instant [lazy workspaces](/doc/lazy) and [copy-on-write shared-storage workspaces](/blogs/cow-shared-storage-workspaces) over a live copy of your repo with zero workflow change.
+2. **Land through GitHub PRs (`--mode follow --open-prs`):** GitHub `main`, CODEOWNERS, Actions, and your merge queue stay the source of truth, while humans and agents work in Gitslice workspaces (complete with local `.gitslice/hooks.yaml` pre-create checks). Every draft changeset automatically opens and updates a GitHub PR — attributed to each developer's own GitHub account via `gs auth github` — and transitions to `submitted` as soon as GitHub merges it.
+3. **Native landing + GitHub mirror (`--mode push`):** Gitslice becomes the source of truth with fast path-scoped submits, stacked changesets, and native checks, while Gitslice fast-forward pushes every landing and tag to GitHub within seconds as an always-current backup and GitHub Actions / release trigger.
+4. **Multi-slice hybrid (mix per slice):** Because mirrors are configured per slice, one org can run follower mode on legacy or compliance-locked repositories and native push mode on fast-moving or agent-heavy slices — and promote any follower slice to push mode later with zero re-import.
 
-Both modes are configured on any slice with one setting — no cron job to schedule, no sync script to maintain, and nothing to keep running on your laptop.
+All four modes are configured per slice with one setting — no cron job to schedule, no sync script to maintain, and nothing to keep running on your laptop.
 
 ```compare
-title: Push mode vs. Follower mode & Land through GitHub
+title: Four ways teams use Gitslice alongside GitHub
 columns:
-  - Capability
-  - Push mode (--mode push)
-  - Follower mode (--mode follow --open-prs)
+  - Mode
+  - Source of truth
+  - How changes land
+  - Best for
+  - Slice setting
 rows:
-  - - Source of truth for main
+  - - 1. Read-only follower
+    - GitHub
+    - Existing Git / GitHub workflow unchanged
+    - Zero-risk start for read-heavy agents, code search, and instant lazy workspaces
+    - --mode follow
+  - - 2. Land through GitHub PRs
+    - GitHub
+    - Author in Gitslice -> auto-opened GitHub PR (own handle) -> GitHub merge queue
+    - Keeping existing GitHub CODEOWNERS, Actions, and review rules while scaling workspaces & agents
+    - --mode follow --open-prs
+  - - 3. Native landing + GitHub mirror
     - Gitslice
-    - GitHub / remote Git host
-  - - Sync direction
-    - Gitslice -> Git (fast-forward only)
-    - Git -> Gitslice (first-parent deltas)
-  - - Trigger
-    - Every landing and new tag
-    - GitHub push & pull_request webhooks + periodic poll
-  - - Direct gs submit to main
-    - Allowed
-    - Blocked (links directly to the open GitHub PR)
-  - - Draft changesets & PRs
-    - Optional (--mirror-changesets / --open-prs)
-    - Auto-opens/updates GitHub PR, auto-submits on merge
+    - gs create --submit -> fast-forward push to GitHub within seconds
+    - High-throughput agent swarms, stacked changesets, and GitHub backup / release Actions
+    - --mode push
+  - - 4. Multi-slice hybrid
+    - Per slice
+    - Mix Mode 2 and Mode 3 across slices; promote follow -> push anytime
+    - Gradual org-wide rollout with zero flag-day switch or re-import
+    - Per-slice mirror setting
 ```
 
 ## 1. One slice, one mirror
@@ -136,7 +146,53 @@ title: Single-folder slices in follower mode
 body: Follower mode maps the remote repository root into one slice folder (for example, /acme/app). Create a slice with a single root folder before enabling --mode follow.
 ```
 
-## 5. Retries and status visibility
+## 5. Per-user GitHub PR identity (`gs auth github`)
+
+When a whole team shares one slice mirror token in Mode #2, every auto-opened PR shows up under the same bot account — breaking GitHub's per-author filters, CODEOWNERS exclusions, and audit trails.
+
+Gitslice solves this with encrypted, host-bound per-user GitHub credentials:
+
+```bash
+# Link your personal GitHub identity once (imports your token from GitHub CLI)
+gs auth github --from-gh
+
+# Or pipe a fine-grained PAT from stdin (or connect it in Account Settings)
+gs auth github --token-stdin < token.txt
+```
+
+On the slice mirror, `--pr-identity` controls whose identity opens each PR:
+
+- **`--pr-identity author` (default):** Human developers push draft branches and open PRs using their own linked GitHub token and verified GitHub email. Coding agents open PRs via the slice mirror bot token (adding a `Co-authored-by:` trailer for their human controller) and **automatically request the human controller as a GitHub reviewer** — avoiding GitHub's rule that a PR author cannot approve their own PR.
+- **`--pr-identity controller`:** Claimed agents also open PRs using their claiming human controller's linked GitHub token (still preserving the agent in commit metadata and `Co-authored-by:` trailers).
+- **`--pr-identity mirror`:** Always use the shared slice mirror token.
+
+Pass **`--require-user-identity`** on `gs slice mirror set` if your organization wants Gitslice to refuse falling back to the shared mirror token whenever a human contributor has not linked their GitHub identity yet. Tokens are encrypted at rest with authenticated encryption bound to `(subject_id, host)`, so a `github.com` token is never sent to any other host.
+
+## 6. Local pre-create hooks without `.git/` (`.gitslice/hooks.yaml`)
+
+Teams adopting Mode #2 often rely on local `pre-commit` or `commit-msg` hooks (formatting with `gofmt`/`prettier`, fast linters, secret scanners, or conventional-commit checks). Because Gitslice workspaces do not carry a `.git/` directory, Gitslice supports native workspace hooks in `.gitslice/hooks.yaml`:
+
+```yaml
+version: 1
+hooks:
+  - name: format-go
+    events: [pre-create, pre-modify]
+    paths: ["**/*.go"]
+    run: "gofmt -w $GS_CHANGED_FILES"
+    timeout: 60s
+    autofix: true
+  - name: commit-msg-format
+    events: [commit-msg]
+    run: "echo \"$GS_MESSAGE\" | grep -qE '^(feat|fix|chore|docs):'"
+```
+
+How local hooks stay fast and safe:
+
+- **Landed base only + explicit workspace trust.** Gitslice reads `.gitslice/hooks.yaml` strictly from the workspace's landed base snapshot — never from unreviewed local edits — and never executes hooks until you opt in for that workspace with `gs hooks trust` (re-prompting automatically if the file changes after `gs sync`).
+- **Auto-formatting included in the patchset.** When a hook sets `autofix: true` and exits 0, `gs create` and `gs modify` re-scan modified files before uploading so formatted code lands on the first try.
+- **Inspect, run, or bypass anytime.** Use `gs hooks status`, `gs hooks run`, `gs hooks untrust`, `gs validate` (which validates `.gitslice/hooks.yaml` alongside other `.gitslice/` configs), or pass `--no-verify` on `gs create` / `gs modify` when you need an escape hatch.
+
+## 7. Retries and status visibility
 
 In both push and follower modes, if a remote host is unreachable or rejects a request, Gitslice keeps the sync pending and retries automatically after 1 minute, 5 minutes, 30 minutes, 2 hours, and 6 hours, then every 12 hours thereafter. No commits or PR updates are lost while waiting — the next successful run brings everything completely up to date.
 
@@ -147,7 +203,7 @@ gs slice secret set acme/app GITHUB_MIRROR_TOKEN < new-token.txt
 gs slice mirror sync acme/app
 ```
 
-## 6. Tokens and transport safety
+## 8. Tokens and transport safety
 
 Your Git credential and optional webhook secret are stored as account [secrets](/doc/secrets). The mirror stores only the secret names, and secret values are never exposed in mirror status output or error messages.
 
@@ -159,24 +215,29 @@ For GitHub, create a fine-grained personal access token scoped to that single re
 
 GitLab, Forgejo, and other Git hosts work for push, follower, and branch mirroring too — pass `--username` if your host expects an explicit username alongside its token. To protect credentials and block private-network redirects, mirrors only connect over `https://` to public hosts and refuse HTTP redirects, and incoming GitHub webhooks require valid `X-Hub-Signature-256` signatures.
 
-## 7. Try it
+## 9. Try it
 
 ```bash
+# Link your personal GitHub identity for PR attribution (once per user)
+gs auth github --from-gh
+
 # Push mode (Gitslice -> GitHub)
 gs slice mirror set acme/app --url https://github.com/acme/app.git --token-secret GITHUB_MIRROR_TOKEN
 
-# Follower mode + Land through GitHub (GitHub -> Gitslice, auto-opened PRs)
+# Follower mode + Land through GitHub (GitHub -> Gitslice, per-user auto-opened PRs)
 gs slice mirror set acme/app --mode follow --url https://github.com/acme/app.git \
-  --token-secret GITHUB_TOKEN --webhook-secret GITHUB_WEBHOOK_SECRET --open-prs
+  --token-secret GITHUB_TOKEN --webhook-secret GITHUB_WEBHOOK_SECRET \
+  --open-prs --pr-identity author --require-user-identity
 
+gs hooks trust                  # opt in to landed .gitslice/hooks.yaml in this workspace
 gs slice mirror acme/app        # view mode, synced commit, webhook path, and recent PRs
 gs cs show <id>                 # view linked GitHub PR number, state, and URL
 gs slice mirror sync acme/app   # push or pull immediately (alias: gs slice mirror push)
 gs slice mirror rm acme/app     # stop mirroring
 ```
 
-You can also configure everything in the web UI under a slice's **Settings -> Git mirror & follower sync** panel (right below Secrets so you can add tokens first). See the [Git Mirrors docs](/doc/mirrors) for step-by-step GitHub token, webhook, and recovery instructions.
+You can also configure everything in the web UI under a slice's **Settings -> Git mirror & follower sync** panel (right below Secrets so you can add tokens first), and link your personal GitHub token under your personal Account page's **GitHub PR identity** panel. See the [Git Mirrors docs](/doc/mirrors) for step-by-step GitHub token, webhook, and recovery instructions.
 
-## 8. Built and mirrored on Gitslice
+## 10. Built and mirrored on Gitslice
 
 Gitslice is developed inside Gitslice itself, and [gitslice-io/gitslice](https://github.com/gitslice-io/gitslice) on GitHub is kept current by push mode. Previously, an hourly scheduled job copied commits over and routinely lagged behind. When we turned on mirroring, the initial sync recognized every commit already on GitHub, sent nothing extra, and landed the next changeset on GitHub 9 seconds after submit — triggering our GitHub Actions workflows automatically.

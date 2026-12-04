@@ -351,6 +351,16 @@ message SliceGitMirror {
   // the Gitslice changeset to submitted once the PR merges into the followed
   // branch ("Land through GitHub").
   bool open_pull_requests = 24;
+  // Controls which GitHub identity pushes draft branches and opens PRs when
+  // open_pull_requests is enabled: "author" (default: humans use their own
+  // linked GitHub token, agents use the mirror token and request their human
+  // controller as reviewer), "controller" (claimed agents also use their
+  // controller's token), or "mirror" (always use the slice mirror token).
+  string pr_identity = 25;
+  // When true (with pr_identity="author" or "controller"), human authors must
+  // have a linked GitHub identity for the mirror host instead of falling back
+  // to the shared slice mirror token.
+  bool require_user_identity = 26;
 }
 
 message SliceGitMirrorChangesetStatus {
@@ -385,6 +395,8 @@ message SetSliceGitMirrorRequest {
   string webhook_secret = 9;
   int32 poll_interval_seconds = 10;
   bool open_pull_requests = 11;
+  string pr_identity = 12;
+  bool require_user_identity = 13;
 }
 
 message DeleteSliceGitMirrorRequest {

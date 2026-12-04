@@ -12,6 +12,7 @@ import (
 
 	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
+	"gitslice.io/gitslice/internal/hooks"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/owners"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
@@ -55,6 +56,7 @@ func SupportedConfigNames() []string {
 	return []string{
 		"automations.yaml",
 		"checks.yaml",
+		"hooks.yaml",
 		"owners.yaml",
 		"merge.yaml",
 	}
@@ -74,6 +76,8 @@ func KindFromPath(p string) (configv1.ConfigKind, bool) {
 		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true
 	case "checks.yaml":
 		return configv1.ConfigKind_CONFIG_KIND_CHECKS, true
+	case "hooks.yaml":
+		return configv1.ConfigKind_CONFIG_KIND_HOOKS, true
 	case "owners.yaml":
 		return configv1.ConfigKind_CONFIG_KIND_OWNERS, true
 	case "merge.yaml":
@@ -90,6 +94,8 @@ func KindName(k configv1.ConfigKind) string {
 		return "automations"
 	case configv1.ConfigKind_CONFIG_KIND_CHECKS:
 		return "checks"
+	case configv1.ConfigKind_CONFIG_KIND_HOOKS:
+		return "hooks"
 	case configv1.ConfigKind_CONFIG_KIND_OWNERS:
 		return "owners"
 	case configv1.ConfigKind_CONFIG_KIND_MERGE:
@@ -296,7 +302,7 @@ func DetectStandaloneTemplate(p string, data []byte) bool {
 	if _, hasAction := top["action"]; !hasAction {
 		return false
 	}
-	for _, nonTemplate := range []string{"automations", "checks", "owners", "rules"} {
+	for _, nonTemplate := range []string{"automations", "checks", "hooks", "owners", "rules"} {
 		if _, exists := top[nonTemplate]; exists {
 			return false
 		}
@@ -499,6 +505,28 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 			if opts.IncludeParsed {
 				res.Parsed = &configv1.FileValidationResult_Merge{
 					Merge: MergeToProto(parsed),
+				}
+			}
+		}
+		return res, nil, nil
+
+	case configv1.ConfigKind_CONFIG_KIND_HOOKS:
+		folder := folderFromConfigPath(p)
+		parsed, err := hooks.Parse(folder, data)
+		if err != nil {
+			addIssue("", err.Error())
+			return res, nil, nil
+		}
+		if parsed != nil {
+			entries := make([]string, 0, len(parsed.Hooks))
+			for _, h := range parsed.Hooks {
+				entries = append(entries, h.Name)
+			}
+			res.Entries = entries
+			res.EntryCount = int32(len(entries))
+			if opts.IncludeParsed {
+				res.Parsed = &configv1.FileValidationResult_Hooks{
+					Hooks: HooksToProto(parsed),
 				}
 			}
 		}

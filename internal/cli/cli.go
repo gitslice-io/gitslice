@@ -173,6 +173,7 @@ func (r Runner) rootCommand() *cobra.Command {
 	addGroup(groupWorkspace, r.statusCommands(opts)...)
 	addGroup(groupWorkspace, r.historyCommands(opts)...)
 	addGroup(groupWorkspace, r.blameCommand(opts))
+	addGroup(groupWorkspace, r.hooksCommand(opts))
 	addGroup(groupChangesets, r.stackCommands(opts)...)
 	addGroup(groupChangesets,
 		r.changesetCommand(opts),

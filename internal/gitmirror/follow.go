@@ -295,6 +295,23 @@ func ValidateMode(raw string) (string, error) {
 	return "", fmt.Errorf("mode %q must be %q or %q", raw, storage.GitMirrorModePush, storage.GitMirrorModeFollow)
 }
 
+// ValidatePRIdentity normalizes and validates a Git mirror PR identity policy
+// ("author", "controller", or "mirror").
+func ValidatePRIdentity(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", storage.GitMirrorPRIdentityAuthor:
+		return storage.GitMirrorPRIdentityAuthor, nil
+	case storage.GitMirrorPRIdentityController:
+		return storage.GitMirrorPRIdentityController, nil
+	case storage.GitMirrorPRIdentityMirror:
+		return storage.GitMirrorPRIdentityMirror, nil
+	default:
+		return "", fmt.Errorf("pr_identity %q must be %q, %q, or %q",
+			raw, storage.GitMirrorPRIdentityAuthor, storage.GitMirrorPRIdentityController, storage.GitMirrorPRIdentityMirror)
+	}
+}
+
 // ValidatePollIntervalSeconds checks an optional follow polling interval in seconds.
 func ValidatePollIntervalSeconds(seconds int32) (int32, error) {
 	if seconds == 0 {

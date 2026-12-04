@@ -11,12 +11,14 @@ import (
 
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/authctx"
+	"gitslice.io/gitslice/internal/secretbox"
 	"gitslice.io/gitslice/internal/storage"
 )
 
 type AuthStore struct {
-	db    *sql.DB
-	trees *treestore.Store
+	db      *sql.DB
+	trees   *treestore.Store
+	Secrets *secretbox.Box
 }
 
 func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*authctx.Principal, error) {

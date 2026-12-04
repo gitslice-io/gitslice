@@ -11,6 +11,7 @@ type AuthStore interface {
 	RoleLookupStore
 	APIKeyStore
 	AccountGroupStore
+	GitHubIdentityStore
 
 	StartCliLogin(ctx context.Context) (code string, expiresAt time.Time, err error)
 	CompleteCliLogin(ctx context.Context, code, subjectID string) error

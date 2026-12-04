@@ -57,6 +57,7 @@ func GitMirrorChangesetPusher(
 				Ref:            spec.Ref,
 				AuthorName:     spec.AuthorName,
 				AuthorEmail:    spec.AuthorEmail,
+				CoAuthors:      spec.CoAuthors,
 			})
 			if err != nil || res == nil {
 				return nil, err
@@ -109,6 +110,8 @@ func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.Slic
 		MirrorChangesets:       mirror.MirrorChangesets,
 		ChangesetRefPrefix:     mirror.ChangesetRefPrefix,
 		OpenPullRequests:       mirror.OpenPullRequests,
+		PrIdentity:             mirror.EffectivePRIdentity(),
+		RequireUserIdentity:    mirror.RequireUserIdentity,
 		Pending:                mirror.Pending(),
 		LastAttemptAt:          formatTime(mirror.LastAttemptAt),
 		LastPushedAt:           formatTime(mirror.LastPushedAt),
@@ -220,6 +223,14 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	prIdentity, err := gitmirror.ValidatePRIdentity(req.GetPrIdentity())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	requireUserIdentity := req.GetRequireUserIdentity()
+	if requireUserIdentity && prIdentity == storage.GitMirrorPRIdentityMirror {
+		return nil, status.Error(codes.InvalidArgument, "require_user_identity cannot be used with pr_identity=mirror")
+	}
 	openPRs := req.GetOpenPullRequests()
 	mirrorChangesets := req.GetMirrorChangesets() || openPRs
 	secret := strings.TrimSpace(req.GetTokenSecret())
@@ -260,6 +271,8 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 		MirrorChangesets:    mirrorChangesets,
 		ChangesetRefPrefix:  changesetRefPrefix,
 		OpenPullRequests:    openPRs,
+		PRIdentity:          prIdentity,
+		RequireUserIdentity: requireUserIdentity,
 		CreatedBy:           subjectID,
 	})
 	if err != nil {

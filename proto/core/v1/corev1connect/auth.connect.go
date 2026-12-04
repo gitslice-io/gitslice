@@ -135,6 +135,15 @@ const (
 	// AuthServiceRemoveGroupMemberProcedure is the fully-qualified name of the AuthService's
 	// RemoveGroupMember RPC.
 	AuthServiceRemoveGroupMemberProcedure = "/gitslice.core.v1.AuthService/RemoveGroupMember"
+	// AuthServiceSetGitHubIdentityProcedure is the fully-qualified name of the AuthService's
+	// SetGitHubIdentity RPC.
+	AuthServiceSetGitHubIdentityProcedure = "/gitslice.core.v1.AuthService/SetGitHubIdentity"
+	// AuthServiceGetGitHubIdentityProcedure is the fully-qualified name of the AuthService's
+	// GetGitHubIdentity RPC.
+	AuthServiceGetGitHubIdentityProcedure = "/gitslice.core.v1.AuthService/GetGitHubIdentity"
+	// AuthServiceDeleteGitHubIdentityProcedure is the fully-qualified name of the AuthService's
+	// DeleteGitHubIdentity RPC.
+	AuthServiceDeleteGitHubIdentityProcedure = "/gitslice.core.v1.AuthService/DeleteGitHubIdentity"
 )
 
 // AuthServiceClient is a client for the gitslice.core.v1.AuthService service.
@@ -241,6 +250,15 @@ type AuthServiceClient interface {
 	AddGroupMember(context.Context, *connect.Request[v1.AddGroupMemberRequest]) (*connect.Response[v1.AccountGroup], error)
 	// RemoveGroupMember removes a user or agent subject from an account group.
 	RemoveGroupMember(context.Context, *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.AccountGroup], error)
+	// SetGitHubIdentity stores or updates the signed-in user's encrypted GitHub
+	// credential for a host (default github.com) so mirrored PRs can be opened
+	// under the user's own GitHub identity.
+	SetGitHubIdentity(context.Context, *connect.Request[v1.SetGitHubIdentityRequest]) (*connect.Response[v1.GitHubIdentity], error)
+	// GetGitHubIdentity returns metadata for the signed-in user's linked GitHub
+	// identity on a host (never the token itself).
+	GetGitHubIdentity(context.Context, *connect.Request[v1.GetGitHubIdentityRequest]) (*connect.Response[v1.GitHubIdentity], error)
+	// DeleteGitHubIdentity disconnects the signed-in user's GitHub identity on a host.
+	DeleteGitHubIdentity(context.Context, *connect.Request[v1.DeleteGitHubIdentityRequest]) (*connect.Response[v1.Empty], error)
 }
 
 // NewAuthServiceClient constructs a client for the gitslice.core.v1.AuthService service. By
@@ -470,6 +488,24 @@ func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(authServiceMethods.ByName("RemoveGroupMember")),
 			connect.WithClientOptions(opts...),
 		),
+		setGitHubIdentity: connect.NewClient[v1.SetGitHubIdentityRequest, v1.GitHubIdentity](
+			httpClient,
+			baseURL+AuthServiceSetGitHubIdentityProcedure,
+			connect.WithSchema(authServiceMethods.ByName("SetGitHubIdentity")),
+			connect.WithClientOptions(opts...),
+		),
+		getGitHubIdentity: connect.NewClient[v1.GetGitHubIdentityRequest, v1.GitHubIdentity](
+			httpClient,
+			baseURL+AuthServiceGetGitHubIdentityProcedure,
+			connect.WithSchema(authServiceMethods.ByName("GetGitHubIdentity")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteGitHubIdentity: connect.NewClient[v1.DeleteGitHubIdentityRequest, v1.Empty](
+			httpClient,
+			baseURL+AuthServiceDeleteGitHubIdentityProcedure,
+			connect.WithSchema(authServiceMethods.ByName("DeleteGitHubIdentity")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -511,6 +547,9 @@ type authServiceClient struct {
 	deleteGroup             *connect.Client[v1.DeleteGroupRequest, v1.Empty]
 	addGroupMember          *connect.Client[v1.AddGroupMemberRequest, v1.AccountGroup]
 	removeGroupMember       *connect.Client[v1.RemoveGroupMemberRequest, v1.AccountGroup]
+	setGitHubIdentity       *connect.Client[v1.SetGitHubIdentityRequest, v1.GitHubIdentity]
+	getGitHubIdentity       *connect.Client[v1.GetGitHubIdentityRequest, v1.GitHubIdentity]
+	deleteGitHubIdentity    *connect.Client[v1.DeleteGitHubIdentityRequest, v1.Empty]
 }
 
 // StartCliLogin calls gitslice.core.v1.AuthService.StartCliLogin.
@@ -693,6 +732,21 @@ func (c *authServiceClient) RemoveGroupMember(ctx context.Context, req *connect.
 	return c.removeGroupMember.CallUnary(ctx, req)
 }
 
+// SetGitHubIdentity calls gitslice.core.v1.AuthService.SetGitHubIdentity.
+func (c *authServiceClient) SetGitHubIdentity(ctx context.Context, req *connect.Request[v1.SetGitHubIdentityRequest]) (*connect.Response[v1.GitHubIdentity], error) {
+	return c.setGitHubIdentity.CallUnary(ctx, req)
+}
+
+// GetGitHubIdentity calls gitslice.core.v1.AuthService.GetGitHubIdentity.
+func (c *authServiceClient) GetGitHubIdentity(ctx context.Context, req *connect.Request[v1.GetGitHubIdentityRequest]) (*connect.Response[v1.GitHubIdentity], error) {
+	return c.getGitHubIdentity.CallUnary(ctx, req)
+}
+
+// DeleteGitHubIdentity calls gitslice.core.v1.AuthService.DeleteGitHubIdentity.
+func (c *authServiceClient) DeleteGitHubIdentity(ctx context.Context, req *connect.Request[v1.DeleteGitHubIdentityRequest]) (*connect.Response[v1.Empty], error) {
+	return c.deleteGitHubIdentity.CallUnary(ctx, req)
+}
+
 // AuthServiceHandler is an implementation of the gitslice.core.v1.AuthService service.
 type AuthServiceHandler interface {
 	StartCliLogin(context.Context, *connect.Request[v1.StartCliLoginRequest]) (*connect.Response[v1.StartCliLoginResponse], error)
@@ -797,6 +851,15 @@ type AuthServiceHandler interface {
 	AddGroupMember(context.Context, *connect.Request[v1.AddGroupMemberRequest]) (*connect.Response[v1.AccountGroup], error)
 	// RemoveGroupMember removes a user or agent subject from an account group.
 	RemoveGroupMember(context.Context, *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.AccountGroup], error)
+	// SetGitHubIdentity stores or updates the signed-in user's encrypted GitHub
+	// credential for a host (default github.com) so mirrored PRs can be opened
+	// under the user's own GitHub identity.
+	SetGitHubIdentity(context.Context, *connect.Request[v1.SetGitHubIdentityRequest]) (*connect.Response[v1.GitHubIdentity], error)
+	// GetGitHubIdentity returns metadata for the signed-in user's linked GitHub
+	// identity on a host (never the token itself).
+	GetGitHubIdentity(context.Context, *connect.Request[v1.GetGitHubIdentityRequest]) (*connect.Response[v1.GitHubIdentity], error)
+	// DeleteGitHubIdentity disconnects the signed-in user's GitHub identity on a host.
+	DeleteGitHubIdentity(context.Context, *connect.Request[v1.DeleteGitHubIdentityRequest]) (*connect.Response[v1.Empty], error)
 }
 
 // NewAuthServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -1022,6 +1085,24 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(authServiceMethods.ByName("RemoveGroupMember")),
 		connect.WithHandlerOptions(opts...),
 	)
+	authServiceSetGitHubIdentityHandler := connect.NewUnaryHandler(
+		AuthServiceSetGitHubIdentityProcedure,
+		svc.SetGitHubIdentity,
+		connect.WithSchema(authServiceMethods.ByName("SetGitHubIdentity")),
+		connect.WithHandlerOptions(opts...),
+	)
+	authServiceGetGitHubIdentityHandler := connect.NewUnaryHandler(
+		AuthServiceGetGitHubIdentityProcedure,
+		svc.GetGitHubIdentity,
+		connect.WithSchema(authServiceMethods.ByName("GetGitHubIdentity")),
+		connect.WithHandlerOptions(opts...),
+	)
+	authServiceDeleteGitHubIdentityHandler := connect.NewUnaryHandler(
+		AuthServiceDeleteGitHubIdentityProcedure,
+		svc.DeleteGitHubIdentity,
+		connect.WithSchema(authServiceMethods.ByName("DeleteGitHubIdentity")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.AuthService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AuthServiceStartCliLoginProcedure:
@@ -1096,6 +1177,12 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 			authServiceAddGroupMemberHandler.ServeHTTP(w, r)
 		case AuthServiceRemoveGroupMemberProcedure:
 			authServiceRemoveGroupMemberHandler.ServeHTTP(w, r)
+		case AuthServiceSetGitHubIdentityProcedure:
+			authServiceSetGitHubIdentityHandler.ServeHTTP(w, r)
+		case AuthServiceGetGitHubIdentityProcedure:
+			authServiceGetGitHubIdentityHandler.ServeHTTP(w, r)
+		case AuthServiceDeleteGitHubIdentityProcedure:
+			authServiceDeleteGitHubIdentityHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1247,4 +1334,16 @@ func (UnimplementedAuthServiceHandler) AddGroupMember(context.Context, *connect.
 
 func (UnimplementedAuthServiceHandler) RemoveGroupMember(context.Context, *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.AccountGroup], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AuthService.RemoveGroupMember is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) SetGitHubIdentity(context.Context, *connect.Request[v1.SetGitHubIdentityRequest]) (*connect.Response[v1.GitHubIdentity], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AuthService.SetGitHubIdentity is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) GetGitHubIdentity(context.Context, *connect.Request[v1.GetGitHubIdentityRequest]) (*connect.Response[v1.GitHubIdentity], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AuthService.GetGitHubIdentity is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) DeleteGitHubIdentity(context.Context, *connect.Request[v1.DeleteGitHubIdentityRequest]) (*connect.Response[v1.Empty], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AuthService.DeleteGitHubIdentity is not implemented"))
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gitslice.io/gitslice/internal/hooks"
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -101,6 +102,10 @@ func (r Runner) runChangesetUpdate(ctx context.Context, opts commandOptions) err
 }
 
 func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message string, noRestack, all bool) error {
+	return r.runStackModifyWithVerify(ctx, opts, message, noRestack, all, false)
+}
+
+func (r Runner) runStackModifyWithVerify(ctx context.Context, opts commandOptions, message string, noRestack, all, noVerify bool) error {
 	_ = all
 	cfg, ws, state, err := r.loadLocalState()
 	if err != nil {
@@ -164,7 +169,10 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 		updateReq.BasePatchsetId = parent.CurrentPatchsetId
 		updateReq.ExpectedParentPatchsetId = parent.CurrentPatchsetId
 	}
-	var edits []*corev1.FileEdit
+	var (
+		edits       []*corev1.FileEdit
+		rescanEdits func() ([]*corev1.FileEdit, error)
+	)
 	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
 		return err
 	} else if isLazy {
@@ -174,23 +182,59 @@ func (r Runner) runStackModify(ctx context.Context, opts commandOptions, message
 			return err
 		}
 		source.ancestorEdits = ancestorEdits
-		found, _, err := r.snapshotEditsFromSourceWithStats(
-			ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
-			defaultCaptureHashConcurrency(), defaultUploadConcurrency(),
-			nil,
-		)
+		scan := func() ([]*corev1.FileEdit, error) {
+			found, _, scanErr := r.snapshotEditsFromSourceWithStats(
+				ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
+				defaultCaptureHashConcurrency(), defaultUploadConcurrency(),
+				nil,
+			)
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			return found.edits, nil
+		}
+		edits, err = scan()
 		if err != nil {
 			return err
 		}
-		edits = found.edits
+		rescanEdits = scan
 	} else {
 		base, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, stack, cs.ParentChangesetId)
 		if err != nil {
 			return err
 		}
-		edits, _, err = r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, base, true)
+		scan := func() ([]*corev1.FileEdit, error) {
+			e, _, scanErr := r.snapshotEditsAgainstBase(ctx, conn, cfg, ws, base, true)
+			return e, scanErr
+		}
+		edits, err = scan()
 		if err != nil {
 			return err
+		}
+		rescanEdits = scan
+	}
+	if !noVerify {
+		if wsRoot, rootErr := r.workspaceRoot(); rootErr == nil {
+			hookBase, hbErr := r.loadWorkspaceBaseSnapshotForHooks(ws)
+			if hbErr == nil {
+				hookEvents := []hooks.Event{hooks.EventPreModify}
+				hookMsg := strings.TrimSpace(message)
+				if hookMsg != "" {
+					hookEvents = append(hookEvents, hooks.EventCommitMsg)
+				} else {
+					hookMsg = cs.GetTitle()
+				}
+				_, autofixRan, hookErr := r.runWorkspaceHooks(ctx, opts, conn, cfg, ws, wsRoot, hookBase, hookEvents, editSlicePaths(edits), hookMsg, false)
+				if hookErr != nil {
+					return hookErr
+				}
+				if autofixRan && rescanEdits != nil {
+					edits, err = rescanEdits()
+					if err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 	updateReq.FileEdits = edits

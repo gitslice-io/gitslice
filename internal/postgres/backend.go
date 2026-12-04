@@ -36,12 +36,18 @@ func (d *DB) Backend() storage.Backend {
 	return base
 }
 
-// SetSecretsBox configures the encryption box used by slice secret operations.
+// SetSecretsBox configures the encryption box used by slice secret and
+// per-user credential operations.
 func (d *DB) SetSecretsBox(box *secretbox.Box) {
-	if d == nil || d.slices == nil {
+	if d == nil {
 		return
 	}
-	d.slices.Secrets = box
+	if d.slices != nil {
+		d.slices.Secrets = box
+	}
+	if d.auth != nil {
+		d.auth.Secrets = box
+	}
 }
 
 type backendAdapter struct {
