@@ -202,6 +202,30 @@ func (d *checkDispatcher) retryLostRun(ctx context.Context, run *corev1.CheckRun
 		slog.Warn("failed to queue another attempt of a lost check run", "run_id", run.GetId(), "error", err)
 		return
 	}
+	cls := FlakeClassification{
+		IsTransient: true,
+		Category:    FlakeCategoryRunnerLost,
+		Reason:      lost,
+		MatchedRule: "claim_lapsed",
+	}
+	retrySummary := formatFlakeRetrySummary(int(run.GetAttempt()), storage.MaxCheckRunAttempts-1, run.GetId(), cls)
+	_, _ = d.Checks.SetCheckRunDetails(ctx, next.GetId(), storage.CheckRunDetails{Summary: retrySummary})
+	if st := flakeStateForDispatcher(d); st != nil && st.tracker != nil {
+		st.tracker.Record(FlakeRetryRecord{
+			ChangesetID:   run.GetChangesetId(),
+			PatchsetID:    run.GetPatchsetId(),
+			CheckName:     run.GetCheckName(),
+			FailedRunID:   run.GetId(),
+			RetryRunID:    next.GetId(),
+			FailedAttempt: run.GetAttempt(),
+			RetryAttempt:  next.GetAttempt(),
+			RetryNumber:   int(run.GetAttempt()),
+			MaxRetries:    storage.MaxCheckRunAttempts - 1,
+			Category:      cls.Category,
+			Reason:        cls.Reason,
+			CreatedAt:     time.Now().UTC(),
+		})
+	}
 	if _, err := d.Checks.UpdateCheckRunStatus(ctx, run.GetId(), "canceled", -1, fmt.Sprintf("%s; tried again as attempt %d", lost, next.GetAttempt())); err != nil && !errors.Is(err, storage.ErrConflict) {
 		slog.Warn("failed to end a lost check run", "run_id", run.GetId(), "error", err)
 	}
@@ -396,12 +420,17 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 			})
 		}
 	}
+	var terminalRun *corev1.CheckRun
 	if update.Status != "" {
-		if _, err := s.Checks.UpdateCheckRunStatus(ctx, update.RunId, update.Status, update.ExitCode, update.Summary); err != nil {
+		updated, err := s.Checks.UpdateCheckRunStatus(ctx, update.RunId, update.Status, update.ExitCode, update.Summary)
+		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrInvalid) || errors.Is(err, storage.ErrConflict) {
 				ack()
 			}
 			return
+		}
+		if model.IsTerminalCheckRunStatus(updated.GetStatus()) {
+			terminalRun = updated
 		}
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
@@ -416,12 +445,14 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 			}
 		}
 	} else if update.Final {
-		if _, err := s.Checks.UpdateCheckRunStatus(ctx, update.RunId, "errored", update.ExitCode, update.Summary); err != nil {
+		updated, err := s.Checks.UpdateCheckRunStatus(ctx, update.RunId, "errored", update.ExitCode, update.Summary)
+		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrInvalid) || errors.Is(err, storage.ErrConflict) {
 				ack()
 			}
 			return
 		}
+		terminalRun = updated
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
 		}
@@ -431,6 +462,9 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 		})
 	}
 	ack()
+	if terminalRun != nil && (terminalRun.GetStatus() == "failed" || terminalRun.GetStatus() == "errored") {
+		s.maybeAutoRetryFlakyCheckAsync(ctx, terminalRun)
+	}
 }
 
 func (s *AgentService) persistedCheckRunLog(ctx context.Context, runID string, seq int64) *corev1.CheckRunLog {

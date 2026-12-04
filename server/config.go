@@ -17,6 +17,7 @@ import (
 	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/objectstore/r2"
 	"gitslice.io/gitslice/internal/outbound"
+	"gitslice.io/gitslice/internal/qos"
 	"gitslice.io/gitslice/internal/secretbox"
 	"gitslice.io/gitslice/internal/storage"
 )
@@ -30,6 +31,7 @@ type Config struct {
 	Auth         AuthConfig
 	Workers      WorkersConfig
 	RateLimit    RateLimitConfig
+	QoS          qos.Config
 	Integrations IntegrationsConfig
 	Cluster      ClusterConfig
 }
@@ -281,6 +283,7 @@ func ConfigFromEnv() Config {
 			HTTPPerIPBurst:    intValueOrDefault(os.Getenv("GITSLICE_RATELIMIT_HTTP_BURST"), 60),
 			TrustedProxyCIDRs: splitList(os.Getenv("GITSLICE_TRUSTED_PROXIES")),
 		},
+		QoS: qos.ConfigFromEnv(),
 		Integrations: IntegrationsConfig{
 			MetricsToken:             os.Getenv("GITSLICE_METRICS_TOKEN"),
 			RequireMetricsToken:      os.Getenv("GITSLICE_REQUIRE_METRICS_TOKEN") == "1",

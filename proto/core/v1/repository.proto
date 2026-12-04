@@ -13,6 +13,10 @@ option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 service RepositoryService {
   rpc ResolvePath(ResolvePathRequest) returns (ResolvePathResponse);
   rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
+  // ReadTrees returns depth-bounded directory snapshots rooted at a path in a
+  // single round-trip, optionally skipping subtrees whose tree_id the client
+  // already caches.
+  rpc ReadTrees(ReadTreesRequest) returns (ReadTreesResponse);
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
   // RenderFile renders a Markdown file to HTML that is safe to put in a page
   // as it is (raw HTML in it sanitized to an allowlist), so a slice's page can
@@ -121,6 +125,38 @@ message ListDirectoryResponse {
   // The listing is recursive. Servers older than recursive listing leave it
   // unset and list one level.
   bool recursive = 3;
+}
+
+message ReadTreesRequest {
+  // Optional slice projection. When set, read authorization is evaluated
+  // through this slice and entries outside the slice's included paths are hidden.
+  SliceRef slice = 1;
+  // The commit to read; when empty and root_tree_id is empty, reads the head
+  // of refs/global/main.
+  string commit_id = 2;
+  // Absolute repository directory path (e.g. "/" or "/acme/app").
+  string path = 3;
+  // Maximum BFS depth below path (0 = path only, capped by the server).
+  int32 max_depth = 4;
+  // Maximum directory snapshots returned (default 256, capped by the server).
+  int32 max_nodes = 5;
+  // Tree IDs the client already caches; matching subtrees are skipped.
+  repeated string exclude_tree_ids = 6;
+  // Optional immutable tree root, as in ListDirectoryRequest.
+  string root_tree_id = 7;
+}
+
+message TreeSnapshot {
+  string path = 1;
+  string tree_id = 2;
+  repeated TreeEntry entries = 3;
+  bool truncated = 4;
+}
+
+message ReadTreesResponse {
+  string commit_id = 1;
+  repeated TreeSnapshot trees = 2;
+  bool truncated = 3;
 }
 
 message ReadFileRequest {

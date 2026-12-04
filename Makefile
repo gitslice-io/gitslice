@@ -51,8 +51,8 @@ vet: ## Run go vet across all Go modules.
 test: ## Run the default Go test suite across all Go modules.
 	@for dir in $(GO_MODULES); do (cd "$$dir" && $(GO) test $(GO_PACKAGES)) || exit 1; done
 
-workers-test: ## Run unit tests for all Cloudflare Workers (agents, automation-dispatch, doorbell).
-	@for dir in agents automation-dispatch doorbell; do \
+workers-test: ## Run unit tests for all Cloudflare Workers (agents, automation-dispatch, doorbell, edge-cache).
+	@for dir in agents automation-dispatch doorbell edge-cache; do \
 		printf '==> testing %s\n' "$$dir"; \
 		(cd "$$dir" && pnpm test) || exit 1; \
 	done

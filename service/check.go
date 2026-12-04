@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authz"
@@ -29,6 +30,110 @@ type CheckService struct {
 	checkLogs  *pubsub.Hub[*corev1.CheckRunLog]
 	dispatcher *checkDispatcher
 	hub        *agenthub.Hub
+
+	localFlakeMu    sync.Mutex
+	localFlakeState *dispatcherFlakeState
+}
+
+func (s *CheckService) flakeState() *dispatcherFlakeState {
+	if s == nil {
+		return nil
+	}
+	if s.dispatcher != nil {
+		return flakeStateForDispatcher(s.dispatcher)
+	}
+	s.localFlakeMu.Lock()
+	defer s.localFlakeMu.Unlock()
+	if s.localFlakeState == nil {
+		s.localFlakeState = newDispatcherFlakeState()
+	}
+	return s.localFlakeState
+}
+
+// SetFlakeRetryPolicy configures bounded auto-retry behavior for transient
+// infrastructure check failures on this CheckService and its dispatcher.
+func (s *CheckService) SetFlakeRetryPolicy(policy FlakeRetryPolicy) {
+	st := s.flakeState()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.policy = policy
+	st.mu.Unlock()
+}
+
+// FlakeRetryPolicy returns the active transient flake auto-retry policy.
+func (s *CheckService) FlakeRetryPolicy() FlakeRetryPolicy {
+	st := s.flakeState()
+	if st == nil {
+		return DefaultFlakeRetryPolicy()
+	}
+	st.mu.RLock()
+	p := st.policy
+	st.mu.RUnlock()
+	return p
+}
+
+// SetExternalFlakeRetryHook registers an optional callback invoked when an
+// external/automation check run is auto-retried after a transient flake.
+func (s *CheckService) SetExternalFlakeRetryHook(fn ExternalFlakeRetryHook) {
+	st := s.flakeState()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.extHook = fn
+	st.mu.Unlock()
+}
+
+// WaitFlakeRetries waits for any in-flight asynchronous flake retry evaluations
+// scheduled for this CheckService's dispatcher to complete.
+func (s *CheckService) WaitFlakeRetries() {
+	if st := s.flakeState(); st != nil {
+		st.waitAsync()
+	}
+}
+
+// EvaluateFlakeAutoRetry classifies a terminal failed/errored check run and
+// enqueues a bounded automatic retry when it matches a transient infra flake.
+func (s *CheckService) EvaluateFlakeAutoRetry(ctx context.Context, run *corev1.CheckRun) (FlakeRetryResult, error) {
+	st := s.flakeState()
+	if st == nil {
+		return FlakeRetryResult{SkipReason: "check service not configured"}, nil
+	}
+	st.mu.RLock()
+	policy := st.policy
+	tracker := st.tracker
+	extHook := st.extHook
+	st.mu.RUnlock()
+
+	var objects ObjectStore
+	if s.dispatcher != nil {
+		objects = s.dispatcher.ObjectStore
+	}
+	ctrl := &FlakeRetryController{
+		Checks:          s.Checks,
+		Changesets:      s.Changesets,
+		Slices:          s.Slices,
+		Repository:      s.Repository,
+		ObjectStore:     objects,
+		Dispatcher:      s.dispatcher,
+		Policy:          policy,
+		Tracker:         tracker,
+		OnExternalRetry: extHook,
+		locks:           &st.locks,
+	}
+	return ctrl.EvaluateAndRetry(ctx, run)
+}
+
+// FlakeRetryHistory returns recorded automatic flake retries matching the
+// non-empty filter fields.
+func (s *CheckService) FlakeRetryHistory(changesetID, patchsetID, checkName string) []FlakeRetryRecord {
+	st := s.flakeState()
+	if st == nil {
+		return nil
+	}
+	return st.tracker.List(changesetID, patchsetID, checkName)
 }
 
 // annotateDaemons fills in whether each run's daemon is online and when it

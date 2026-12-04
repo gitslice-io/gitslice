@@ -179,9 +179,9 @@ func withCORS(handler http.Handler, allowedOrigin string) http.Handler {
 		if origin := corsOrigin(allowedOrigin, r.Header.Get("Origin")); origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Connect-Protocol-Version, Connect-Timeout, Connect-Timeout-Ms, Content-Type, MCP-Protocol-Version, X-Gitslice-Slice, X-User-Agent")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Connect-Protocol-Version, Connect-Timeout, Connect-Timeout-Ms, Content-Type, MCP-Protocol-Version, X-Gitslice-Priority, X-Gitslice-Slice, X-User-Agent")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "Connect-Content-Encoding, Connect-Accept-Encoding, Grpc-Message, Grpc-Status, Grpc-Status-Details-Bin, X-Request-Id")
+			w.Header().Set("Access-Control-Expose-Headers", "Connect-Content-Encoding, Connect-Accept-Encoding, Grpc-Message, Grpc-Status, Grpc-Status-Details-Bin, Retry-After, X-Gitslice-Priority, X-Gitslice-QoS-Reason, X-Request-Id")
 			w.Header().Set("Access-Control-Max-Age", "86400")
 		}
 		if r.Method == http.MethodOptions {

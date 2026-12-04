@@ -557,6 +557,235 @@ func (x *ListDirectoryResponse) GetRecursive() bool {
 	return false
 }
 
+type ReadTreesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Optional slice projection. When set, read authorization is evaluated
+	// through this slice and entries outside the slice's included paths are hidden.
+	Slice *SliceRef `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
+	// The commit to read; when empty and root_tree_id is empty, reads the head
+	// of refs/global/main.
+	CommitId string `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	// Absolute repository directory path (e.g. "/" or "/acme/app").
+	Path string `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	// Maximum BFS depth below path (0 = path only, capped by the server).
+	MaxDepth int32 `protobuf:"varint,4,opt,name=max_depth,json=maxDepth,proto3" json:"max_depth,omitempty"`
+	// Maximum directory snapshots returned (default 256, capped by the server).
+	MaxNodes int32 `protobuf:"varint,5,opt,name=max_nodes,json=maxNodes,proto3" json:"max_nodes,omitempty"`
+	// Tree IDs the client already caches; matching subtrees are skipped.
+	ExcludeTreeIds []string `protobuf:"bytes,6,rep,name=exclude_tree_ids,json=excludeTreeIds,proto3" json:"exclude_tree_ids,omitempty"`
+	// Optional immutable tree root, as in ListDirectoryRequest.
+	RootTreeId    string `protobuf:"bytes,7,opt,name=root_tree_id,json=rootTreeId,proto3" json:"root_tree_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadTreesRequest) Reset() {
+	*x = ReadTreesRequest{}
+	mi := &file_proto_core_v1_repository_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadTreesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadTreesRequest) ProtoMessage() {}
+
+func (x *ReadTreesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_repository_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadTreesRequest.ProtoReflect.Descriptor instead.
+func (*ReadTreesRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ReadTreesRequest) GetSlice() *SliceRef {
+	if x != nil {
+		return x.Slice
+	}
+	return nil
+}
+
+func (x *ReadTreesRequest) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *ReadTreesRequest) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *ReadTreesRequest) GetMaxDepth() int32 {
+	if x != nil {
+		return x.MaxDepth
+	}
+	return 0
+}
+
+func (x *ReadTreesRequest) GetMaxNodes() int32 {
+	if x != nil {
+		return x.MaxNodes
+	}
+	return 0
+}
+
+func (x *ReadTreesRequest) GetExcludeTreeIds() []string {
+	if x != nil {
+		return x.ExcludeTreeIds
+	}
+	return nil
+}
+
+func (x *ReadTreesRequest) GetRootTreeId() string {
+	if x != nil {
+		return x.RootTreeId
+	}
+	return ""
+}
+
+type TreeSnapshot struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	TreeId        string                 `protobuf:"bytes,2,opt,name=tree_id,json=treeId,proto3" json:"tree_id,omitempty"`
+	Entries       []*TreeEntry           `protobuf:"bytes,3,rep,name=entries,proto3" json:"entries,omitempty"`
+	Truncated     bool                   `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TreeSnapshot) Reset() {
+	*x = TreeSnapshot{}
+	mi := &file_proto_core_v1_repository_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TreeSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TreeSnapshot) ProtoMessage() {}
+
+func (x *TreeSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_repository_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TreeSnapshot.ProtoReflect.Descriptor instead.
+func (*TreeSnapshot) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *TreeSnapshot) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *TreeSnapshot) GetTreeId() string {
+	if x != nil {
+		return x.TreeId
+	}
+	return ""
+}
+
+func (x *TreeSnapshot) GetEntries() []*TreeEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *TreeSnapshot) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+type ReadTreesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CommitId      string                 `protobuf:"bytes,1,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	Trees         []*TreeSnapshot        `protobuf:"bytes,2,rep,name=trees,proto3" json:"trees,omitempty"`
+	Truncated     bool                   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadTreesResponse) Reset() {
+	*x = ReadTreesResponse{}
+	mi := &file_proto_core_v1_repository_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadTreesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadTreesResponse) ProtoMessage() {}
+
+func (x *ReadTreesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_repository_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadTreesResponse.ProtoReflect.Descriptor instead.
+func (*ReadTreesResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ReadTreesResponse) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *ReadTreesResponse) GetTrees() []*TreeSnapshot {
+	if x != nil {
+		return x.Trees
+	}
+	return nil
+}
+
+func (x *ReadTreesResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 type ReadFileRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	CommitId string                 `protobuf:"bytes,1,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
@@ -575,7 +804,7 @@ type ReadFileRequest struct {
 
 func (x *ReadFileRequest) Reset() {
 	*x = ReadFileRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[7]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -587,7 +816,7 @@ func (x *ReadFileRequest) String() string {
 func (*ReadFileRequest) ProtoMessage() {}
 
 func (x *ReadFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[7]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -600,7 +829,7 @@ func (x *ReadFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFileRequest.ProtoReflect.Descriptor instead.
 func (*ReadFileRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{7}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ReadFileRequest) GetCommitId() string {
@@ -658,7 +887,7 @@ type RenderFileRequest struct {
 
 func (x *RenderFileRequest) Reset() {
 	*x = RenderFileRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[8]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -670,7 +899,7 @@ func (x *RenderFileRequest) String() string {
 func (*RenderFileRequest) ProtoMessage() {}
 
 func (x *RenderFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[8]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -683,7 +912,7 @@ func (x *RenderFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenderFileRequest.ProtoReflect.Descriptor instead.
 func (*RenderFileRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{8}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RenderFileRequest) GetCommitId() string {
@@ -717,7 +946,7 @@ type RenderFileResponse struct {
 
 func (x *RenderFileResponse) Reset() {
 	*x = RenderFileResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[9]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -729,7 +958,7 @@ func (x *RenderFileResponse) String() string {
 func (*RenderFileResponse) ProtoMessage() {}
 
 func (x *RenderFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[9]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -742,7 +971,7 @@ func (x *RenderFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenderFileResponse.ProtoReflect.Descriptor instead.
 func (*RenderFileResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{9}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RenderFileResponse) GetHtml() string {
@@ -770,7 +999,7 @@ type ReadFileResponse struct {
 
 func (x *ReadFileResponse) Reset() {
 	*x = ReadFileResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[10]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -782,7 +1011,7 @@ func (x *ReadFileResponse) String() string {
 func (*ReadFileResponse) ProtoMessage() {}
 
 func (x *ReadFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[10]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -795,7 +1024,7 @@ func (x *ReadFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFileResponse.ProtoReflect.Descriptor instead.
 func (*ReadFileResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{10}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ReadFileResponse) GetData() []byte {
@@ -849,7 +1078,7 @@ type CheckoutRequest struct {
 
 func (x *CheckoutRequest) Reset() {
 	*x = CheckoutRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[11]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -861,7 +1090,7 @@ func (x *CheckoutRequest) String() string {
 func (*CheckoutRequest) ProtoMessage() {}
 
 func (x *CheckoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[11]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -874,7 +1103,7 @@ func (x *CheckoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckoutRequest.ProtoReflect.Descriptor instead.
 func (*CheckoutRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{11}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *CheckoutRequest) GetSlice() *SliceRef {
@@ -941,7 +1170,7 @@ type CheckoutResponse struct {
 
 func (x *CheckoutResponse) Reset() {
 	*x = CheckoutResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[12]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -953,7 +1182,7 @@ func (x *CheckoutResponse) String() string {
 func (*CheckoutResponse) ProtoMessage() {}
 
 func (x *CheckoutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[12]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -966,7 +1195,7 @@ func (x *CheckoutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckoutResponse.ProtoReflect.Descriptor instead.
 func (*CheckoutResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{12}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *CheckoutResponse) GetPart() isCheckoutResponse_Part {
@@ -1055,7 +1284,7 @@ type CheckoutHeader struct {
 
 func (x *CheckoutHeader) Reset() {
 	*x = CheckoutHeader{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[13]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1067,7 +1296,7 @@ func (x *CheckoutHeader) String() string {
 func (*CheckoutHeader) ProtoMessage() {}
 
 func (x *CheckoutHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[13]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1080,7 +1309,7 @@ func (x *CheckoutHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckoutHeader.ProtoReflect.Descriptor instead.
 func (*CheckoutHeader) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{13}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CheckoutHeader) GetSlice() *Slice {
@@ -1113,7 +1342,7 @@ type CheckoutEntries struct {
 
 func (x *CheckoutEntries) Reset() {
 	*x = CheckoutEntries{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[14]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1125,7 +1354,7 @@ func (x *CheckoutEntries) String() string {
 func (*CheckoutEntries) ProtoMessage() {}
 
 func (x *CheckoutEntries) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[14]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1138,7 +1367,7 @@ func (x *CheckoutEntries) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckoutEntries.ProtoReflect.Descriptor instead.
 func (*CheckoutEntries) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{14}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CheckoutEntries) GetEntries() []*TreeEntry {
@@ -1160,7 +1389,7 @@ type CheckoutRemoved struct {
 
 func (x *CheckoutRemoved) Reset() {
 	*x = CheckoutRemoved{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[15]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1172,7 +1401,7 @@ func (x *CheckoutRemoved) String() string {
 func (*CheckoutRemoved) ProtoMessage() {}
 
 func (x *CheckoutRemoved) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[15]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1185,7 +1414,7 @@ func (x *CheckoutRemoved) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckoutRemoved.ProtoReflect.Descriptor instead.
 func (*CheckoutRemoved) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{15}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CheckoutRemoved) GetPaths() []string {
@@ -1204,7 +1433,7 @@ type CheckoutContents struct {
 
 func (x *CheckoutContents) Reset() {
 	*x = CheckoutContents{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[16]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1216,7 +1445,7 @@ func (x *CheckoutContents) String() string {
 func (*CheckoutContents) ProtoMessage() {}
 
 func (x *CheckoutContents) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[16]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1229,7 +1458,7 @@ func (x *CheckoutContents) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckoutContents.ProtoReflect.Descriptor instead.
 func (*CheckoutContents) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{16}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *CheckoutContents) GetContents() []*CheckoutContent {
@@ -1250,7 +1479,7 @@ type CheckoutContent struct {
 
 func (x *CheckoutContent) Reset() {
 	*x = CheckoutContent{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[17]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1262,7 +1491,7 @@ func (x *CheckoutContent) String() string {
 func (*CheckoutContent) ProtoMessage() {}
 
 func (x *CheckoutContent) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[17]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1275,7 +1504,7 @@ func (x *CheckoutContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckoutContent.ProtoReflect.Descriptor instead.
 func (*CheckoutContent) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{17}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CheckoutContent) GetContentHash() string {
@@ -1308,7 +1537,7 @@ type ReadFilesRequest struct {
 
 func (x *ReadFilesRequest) Reset() {
 	*x = ReadFilesRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[18]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1320,7 +1549,7 @@ func (x *ReadFilesRequest) String() string {
 func (*ReadFilesRequest) ProtoMessage() {}
 
 func (x *ReadFilesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[18]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1333,7 +1562,7 @@ func (x *ReadFilesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFilesRequest.ProtoReflect.Descriptor instead.
 func (*ReadFilesRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{18}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ReadFilesRequest) GetCommitId() string {
@@ -1374,7 +1603,7 @@ type ReadFilesResponse struct {
 
 func (x *ReadFilesResponse) Reset() {
 	*x = ReadFilesResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[19]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1386,7 +1615,7 @@ func (x *ReadFilesResponse) String() string {
 func (*ReadFilesResponse) ProtoMessage() {}
 
 func (x *ReadFilesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[19]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1399,7 +1628,7 @@ func (x *ReadFilesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFilesResponse.ProtoReflect.Descriptor instead.
 func (*ReadFilesResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{19}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ReadFilesResponse) GetFiles() []*ReadFilesEntry {
@@ -1420,7 +1649,7 @@ type ReadFilesEntry struct {
 
 func (x *ReadFilesEntry) Reset() {
 	*x = ReadFilesEntry{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[20]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1432,7 +1661,7 @@ func (x *ReadFilesEntry) String() string {
 func (*ReadFilesEntry) ProtoMessage() {}
 
 func (x *ReadFilesEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[20]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1445,7 +1674,7 @@ func (x *ReadFilesEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFilesEntry.ProtoReflect.Descriptor instead.
 func (*ReadFilesEntry) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{20}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ReadFilesEntry) GetPath() string {
@@ -1478,7 +1707,7 @@ type GetCommitRequest struct {
 
 func (x *GetCommitRequest) Reset() {
 	*x = GetCommitRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[21]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1490,7 +1719,7 @@ func (x *GetCommitRequest) String() string {
 func (*GetCommitRequest) ProtoMessage() {}
 
 func (x *GetCommitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[21]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1503,7 +1732,7 @@ func (x *GetCommitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCommitRequest.ProtoReflect.Descriptor instead.
 func (*GetCommitRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{21}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *GetCommitRequest) GetCommitId() string {
@@ -1531,7 +1760,7 @@ type ResolveCommitRequest struct {
 
 func (x *ResolveCommitRequest) Reset() {
 	*x = ResolveCommitRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[22]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1543,7 +1772,7 @@ func (x *ResolveCommitRequest) String() string {
 func (*ResolveCommitRequest) ProtoMessage() {}
 
 func (x *ResolveCommitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[22]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1556,7 +1785,7 @@ func (x *ResolveCommitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveCommitRequest.ProtoReflect.Descriptor instead.
 func (*ResolveCommitRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{22}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ResolveCommitRequest) GetCommitId() string {
@@ -1606,7 +1835,7 @@ type ResolveCommitResponse struct {
 
 func (x *ResolveCommitResponse) Reset() {
 	*x = ResolveCommitResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[23]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1618,7 +1847,7 @@ func (x *ResolveCommitResponse) String() string {
 func (*ResolveCommitResponse) ProtoMessage() {}
 
 func (x *ResolveCommitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[23]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1631,7 +1860,7 @@ func (x *ResolveCommitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveCommitResponse.ProtoReflect.Descriptor instead.
 func (*ResolveCommitResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{23}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ResolveCommitResponse) GetCommit() *Commit {
@@ -1668,7 +1897,7 @@ type ListCommitsRequest struct {
 
 func (x *ListCommitsRequest) Reset() {
 	*x = ListCommitsRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[24]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1680,7 +1909,7 @@ func (x *ListCommitsRequest) String() string {
 func (*ListCommitsRequest) ProtoMessage() {}
 
 func (x *ListCommitsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[24]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1693,7 +1922,7 @@ func (x *ListCommitsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCommitsRequest.ProtoReflect.Descriptor instead.
 func (*ListCommitsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{24}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListCommitsRequest) GetRefName() string {
@@ -1748,7 +1977,7 @@ type ListCommitsResponse struct {
 
 func (x *ListCommitsResponse) Reset() {
 	*x = ListCommitsResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[25]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1760,7 +1989,7 @@ func (x *ListCommitsResponse) String() string {
 func (*ListCommitsResponse) ProtoMessage() {}
 
 func (x *ListCommitsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[25]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1773,7 +2002,7 @@ func (x *ListCommitsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCommitsResponse.ProtoReflect.Descriptor instead.
 func (*ListCommitsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{25}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ListCommitsResponse) GetCommits() []*Commit {
@@ -1799,7 +2028,7 @@ type GetRefRequest struct {
 
 func (x *GetRefRequest) Reset() {
 	*x = GetRefRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[26]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1811,7 +2040,7 @@ func (x *GetRefRequest) String() string {
 func (*GetRefRequest) ProtoMessage() {}
 
 func (x *GetRefRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[26]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1824,7 +2053,7 @@ func (x *GetRefRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRefRequest.ProtoReflect.Descriptor instead.
 func (*GetRefRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{26}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *GetRefRequest) GetRefName() string {
@@ -1851,7 +2080,7 @@ type ImportGitRepositoryRequest struct {
 
 func (x *ImportGitRepositoryRequest) Reset() {
 	*x = ImportGitRepositoryRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[27]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1863,7 +2092,7 @@ func (x *ImportGitRepositoryRequest) String() string {
 func (*ImportGitRepositoryRequest) ProtoMessage() {}
 
 func (x *ImportGitRepositoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[27]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1876,7 +2105,7 @@ func (x *ImportGitRepositoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportGitRepositoryRequest.ProtoReflect.Descriptor instead.
 func (*ImportGitRepositoryRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{27}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ImportGitRepositoryRequest) GetSource() string {
@@ -1939,7 +2168,7 @@ type ImportedGitCommit struct {
 
 func (x *ImportedGitCommit) Reset() {
 	*x = ImportedGitCommit{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[28]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1951,7 +2180,7 @@ func (x *ImportedGitCommit) String() string {
 func (*ImportedGitCommit) ProtoMessage() {}
 
 func (x *ImportedGitCommit) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[28]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1964,7 +2193,7 @@ func (x *ImportedGitCommit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportedGitCommit.ProtoReflect.Descriptor instead.
 func (*ImportedGitCommit) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{28}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ImportedGitCommit) GetGitCommitId() string {
@@ -2002,7 +2231,7 @@ type ImportGitRepositoryResponse struct {
 
 func (x *ImportGitRepositoryResponse) Reset() {
 	*x = ImportGitRepositoryResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[29]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2014,7 +2243,7 @@ func (x *ImportGitRepositoryResponse) String() string {
 func (*ImportGitRepositoryResponse) ProtoMessage() {}
 
 func (x *ImportGitRepositoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[29]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2027,7 +2256,7 @@ func (x *ImportGitRepositoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportGitRepositoryResponse.ProtoReflect.Descriptor instead.
 func (*ImportGitRepositoryResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{29}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ImportGitRepositoryResponse) GetSource() string {
@@ -2088,7 +2317,7 @@ type ImportGitRepositoryProgress struct {
 
 func (x *ImportGitRepositoryProgress) Reset() {
 	*x = ImportGitRepositoryProgress{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[30]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2100,7 +2329,7 @@ func (x *ImportGitRepositoryProgress) String() string {
 func (*ImportGitRepositoryProgress) ProtoMessage() {}
 
 func (x *ImportGitRepositoryProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[30]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2113,7 +2342,7 @@ func (x *ImportGitRepositoryProgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportGitRepositoryProgress.ProtoReflect.Descriptor instead.
 func (*ImportGitRepositoryProgress) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{30}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ImportGitRepositoryProgress) GetPhase() string {
@@ -2187,7 +2416,7 @@ type BeginGitImportRequest struct {
 
 func (x *BeginGitImportRequest) Reset() {
 	*x = BeginGitImportRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[31]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2199,7 +2428,7 @@ func (x *BeginGitImportRequest) String() string {
 func (*BeginGitImportRequest) ProtoMessage() {}
 
 func (x *BeginGitImportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[31]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2212,7 +2441,7 @@ func (x *BeginGitImportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginGitImportRequest.ProtoReflect.Descriptor instead.
 func (*BeginGitImportRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{31}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *BeginGitImportRequest) GetSource() string {
@@ -2280,7 +2509,7 @@ type BeginGitImportResponse struct {
 
 func (x *BeginGitImportResponse) Reset() {
 	*x = BeginGitImportResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[32]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2292,7 +2521,7 @@ func (x *BeginGitImportResponse) String() string {
 func (*BeginGitImportResponse) ProtoMessage() {}
 
 func (x *BeginGitImportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[32]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2305,7 +2534,7 @@ func (x *BeginGitImportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginGitImportResponse.ProtoReflect.Descriptor instead.
 func (*BeginGitImportResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{32}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *BeginGitImportResponse) GetImportId() string {
@@ -2367,7 +2596,7 @@ type ImportGitCommitInput struct {
 
 func (x *ImportGitCommitInput) Reset() {
 	*x = ImportGitCommitInput{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[33]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2379,7 +2608,7 @@ func (x *ImportGitCommitInput) String() string {
 func (*ImportGitCommitInput) ProtoMessage() {}
 
 func (x *ImportGitCommitInput) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[33]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2392,7 +2621,7 @@ func (x *ImportGitCommitInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportGitCommitInput.ProtoReflect.Descriptor instead.
 func (*ImportGitCommitInput) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{33}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ImportGitCommitInput) GetGitCommitId() string {
@@ -2471,7 +2700,7 @@ type ImportGitCommitBatchRequest struct {
 
 func (x *ImportGitCommitBatchRequest) Reset() {
 	*x = ImportGitCommitBatchRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[34]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2483,7 +2712,7 @@ func (x *ImportGitCommitBatchRequest) String() string {
 func (*ImportGitCommitBatchRequest) ProtoMessage() {}
 
 func (x *ImportGitCommitBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[34]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2496,7 +2725,7 @@ func (x *ImportGitCommitBatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportGitCommitBatchRequest.ProtoReflect.Descriptor instead.
 func (*ImportGitCommitBatchRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{34}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ImportGitCommitBatchRequest) GetImportId() string {
@@ -2544,7 +2773,7 @@ type ImportGitCommitBatchResponse struct {
 
 func (x *ImportGitCommitBatchResponse) Reset() {
 	*x = ImportGitCommitBatchResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[35]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2556,7 +2785,7 @@ func (x *ImportGitCommitBatchResponse) String() string {
 func (*ImportGitCommitBatchResponse) ProtoMessage() {}
 
 func (x *ImportGitCommitBatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[35]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2569,7 +2798,7 @@ func (x *ImportGitCommitBatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportGitCommitBatchResponse.ProtoReflect.Descriptor instead.
 func (*ImportGitCommitBatchResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{35}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ImportGitCommitBatchResponse) GetCommits() []*ImportedGitCommit {
@@ -2599,7 +2828,7 @@ type CompleteGitImportRequest struct {
 
 func (x *CompleteGitImportRequest) Reset() {
 	*x = CompleteGitImportRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[36]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2611,7 +2840,7 @@ func (x *CompleteGitImportRequest) String() string {
 func (*CompleteGitImportRequest) ProtoMessage() {}
 
 func (x *CompleteGitImportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[36]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2624,7 +2853,7 @@ func (x *CompleteGitImportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteGitImportRequest.ProtoReflect.Descriptor instead.
 func (*CompleteGitImportRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{36}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *CompleteGitImportRequest) GetImportId() string {
@@ -2671,7 +2900,7 @@ type CompleteGitImportResponse struct {
 
 func (x *CompleteGitImportResponse) Reset() {
 	*x = CompleteGitImportResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[37]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2683,7 +2912,7 @@ func (x *CompleteGitImportResponse) String() string {
 func (*CompleteGitImportResponse) ProtoMessage() {}
 
 func (x *CompleteGitImportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[37]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2696,7 +2925,7 @@ func (x *CompleteGitImportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteGitImportResponse.ProtoReflect.Descriptor instead.
 func (*CompleteGitImportResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{37}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *CompleteGitImportResponse) GetFinalCommitId() string {
@@ -2721,7 +2950,7 @@ type BlameFileRequest struct {
 
 func (x *BlameFileRequest) Reset() {
 	*x = BlameFileRequest{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[38]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2733,7 +2962,7 @@ func (x *BlameFileRequest) String() string {
 func (*BlameFileRequest) ProtoMessage() {}
 
 func (x *BlameFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[38]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2746,7 +2975,7 @@ func (x *BlameFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlameFileRequest.ProtoReflect.Descriptor instead.
 func (*BlameFileRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{38}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *BlameFileRequest) GetPath() string {
@@ -2783,7 +3012,7 @@ type BlameRange struct {
 
 func (x *BlameRange) Reset() {
 	*x = BlameRange{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[39]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2795,7 +3024,7 @@ func (x *BlameRange) String() string {
 func (*BlameRange) ProtoMessage() {}
 
 func (x *BlameRange) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[39]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2808,7 +3037,7 @@ func (x *BlameRange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlameRange.ProtoReflect.Descriptor instead.
 func (*BlameRange) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{39}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *BlameRange) GetStartLine() int32 {
@@ -2852,7 +3081,7 @@ type BlameFileResponse struct {
 
 func (x *BlameFileResponse) Reset() {
 	*x = BlameFileResponse{}
-	mi := &file_proto_core_v1_repository_proto_msgTypes[40]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2864,7 +3093,7 @@ func (x *BlameFileResponse) String() string {
 func (*BlameFileResponse) ProtoMessage() {}
 
 func (x *BlameFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_repository_proto_msgTypes[40]
+	mi := &file_proto_core_v1_repository_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2877,7 +3106,7 @@ func (x *BlameFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlameFileResponse.ProtoReflect.Descriptor instead.
 func (*BlameFileResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{40}
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *BlameFileResponse) GetCommitId() string {
@@ -2977,7 +3206,25 @@ const file_proto_core_v1_repository_proto_rawDesc = "" +
 	"\aentries\x18\x01 \x03(\v2\x1b.gitslice.core.v1.TreeEntryR\aentries\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +
 	"nextCursor\x12\x1c\n" +
-	"\trecursive\x18\x03 \x01(\bR\trecursive\"\xc6\x01\n" +
+	"\trecursive\x18\x03 \x01(\bR\trecursive\"\xfb\x01\n" +
+	"\x10ReadTreesRequest\x120\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x1b\n" +
+	"\tcommit_id\x18\x02 \x01(\tR\bcommitId\x12\x12\n" +
+	"\x04path\x18\x03 \x01(\tR\x04path\x12\x1b\n" +
+	"\tmax_depth\x18\x04 \x01(\x05R\bmaxDepth\x12\x1b\n" +
+	"\tmax_nodes\x18\x05 \x01(\x05R\bmaxNodes\x12(\n" +
+	"\x10exclude_tree_ids\x18\x06 \x03(\tR\x0eexcludeTreeIds\x12 \n" +
+	"\froot_tree_id\x18\a \x01(\tR\n" +
+	"rootTreeId\"\x90\x01\n" +
+	"\fTreeSnapshot\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x17\n" +
+	"\atree_id\x18\x02 \x01(\tR\x06treeId\x125\n" +
+	"\aentries\x18\x03 \x03(\v2\x1b.gitslice.core.v1.TreeEntryR\aentries\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"\x84\x01\n" +
+	"\x11ReadTreesResponse\x12\x1b\n" +
+	"\tcommit_id\x18\x01 \x01(\tR\bcommitId\x124\n" +
+	"\x05trees\x18\x02 \x03(\v2\x1e.gitslice.core.v1.TreeSnapshotR\x05trees\x12\x1c\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"\xc6\x01\n" +
 	"\x0fReadFileRequest\x12\x1b\n" +
 	"\tcommit_id\x18\x01 \x01(\tR\bcommitId\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x16\n" +
@@ -3166,10 +3413,11 @@ const file_proto_core_v1_repository_proto_rawDesc = "" +
 	"line_count\x18\x03 \x01(\x05R\tlineCount\x124\n" +
 	"\x06ranges\x18\x04 \x03(\v2\x1c.gitslice.core.v1.BlameRangeR\x06ranges\x122\n" +
 	"\acommits\x18\x05 \x03(\v2\x18.gitslice.core.v1.CommitR\acommits\x12\x1c\n" +
-	"\ttruncated\x18\x06 \x01(\bR\ttruncated2\x83\f\n" +
+	"\ttruncated\x18\x06 \x01(\bR\ttruncated2\xd9\f\n" +
 	"\x11RepositoryService\x12Z\n" +
 	"\vResolvePath\x12$.gitslice.core.v1.ResolvePathRequest\x1a%.gitslice.core.v1.ResolvePathResponse\x12`\n" +
-	"\rListDirectory\x12&.gitslice.core.v1.ListDirectoryRequest\x1a'.gitslice.core.v1.ListDirectoryResponse\x12Q\n" +
+	"\rListDirectory\x12&.gitslice.core.v1.ListDirectoryRequest\x1a'.gitslice.core.v1.ListDirectoryResponse\x12T\n" +
+	"\tReadTrees\x12\".gitslice.core.v1.ReadTreesRequest\x1a#.gitslice.core.v1.ReadTreesResponse\x12Q\n" +
 	"\bReadFile\x12!.gitslice.core.v1.ReadFileRequest\x1a\".gitslice.core.v1.ReadFileResponse\x12W\n" +
 	"\n" +
 	"RenderFile\x12#.gitslice.core.v1.RenderFileRequest\x1a$.gitslice.core.v1.RenderFileResponse\x12T\n" +
@@ -3198,7 +3446,7 @@ func file_proto_core_v1_repository_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_repository_proto_rawDescData
 }
 
-var file_proto_core_v1_repository_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
+var file_proto_core_v1_repository_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
 var file_proto_core_v1_repository_proto_goTypes = []any{
 	(*Ref)(nil),                          // 0: gitslice.core.v1.Ref
 	(*Commit)(nil),                       // 1: gitslice.core.v1.Commit
@@ -3207,118 +3455,126 @@ var file_proto_core_v1_repository_proto_goTypes = []any{
 	(*ResolvePathResponse)(nil),          // 4: gitslice.core.v1.ResolvePathResponse
 	(*ListDirectoryRequest)(nil),         // 5: gitslice.core.v1.ListDirectoryRequest
 	(*ListDirectoryResponse)(nil),        // 6: gitslice.core.v1.ListDirectoryResponse
-	(*ReadFileRequest)(nil),              // 7: gitslice.core.v1.ReadFileRequest
-	(*RenderFileRequest)(nil),            // 8: gitslice.core.v1.RenderFileRequest
-	(*RenderFileResponse)(nil),           // 9: gitslice.core.v1.RenderFileResponse
-	(*ReadFileResponse)(nil),             // 10: gitslice.core.v1.ReadFileResponse
-	(*CheckoutRequest)(nil),              // 11: gitslice.core.v1.CheckoutRequest
-	(*CheckoutResponse)(nil),             // 12: gitslice.core.v1.CheckoutResponse
-	(*CheckoutHeader)(nil),               // 13: gitslice.core.v1.CheckoutHeader
-	(*CheckoutEntries)(nil),              // 14: gitslice.core.v1.CheckoutEntries
-	(*CheckoutRemoved)(nil),              // 15: gitslice.core.v1.CheckoutRemoved
-	(*CheckoutContents)(nil),             // 16: gitslice.core.v1.CheckoutContents
-	(*CheckoutContent)(nil),              // 17: gitslice.core.v1.CheckoutContent
-	(*ReadFilesRequest)(nil),             // 18: gitslice.core.v1.ReadFilesRequest
-	(*ReadFilesResponse)(nil),            // 19: gitslice.core.v1.ReadFilesResponse
-	(*ReadFilesEntry)(nil),               // 20: gitslice.core.v1.ReadFilesEntry
-	(*GetCommitRequest)(nil),             // 21: gitslice.core.v1.GetCommitRequest
-	(*ResolveCommitRequest)(nil),         // 22: gitslice.core.v1.ResolveCommitRequest
-	(*ResolveCommitResponse)(nil),        // 23: gitslice.core.v1.ResolveCommitResponse
-	(*ListCommitsRequest)(nil),           // 24: gitslice.core.v1.ListCommitsRequest
-	(*ListCommitsResponse)(nil),          // 25: gitslice.core.v1.ListCommitsResponse
-	(*GetRefRequest)(nil),                // 26: gitslice.core.v1.GetRefRequest
-	(*ImportGitRepositoryRequest)(nil),   // 27: gitslice.core.v1.ImportGitRepositoryRequest
-	(*ImportedGitCommit)(nil),            // 28: gitslice.core.v1.ImportedGitCommit
-	(*ImportGitRepositoryResponse)(nil),  // 29: gitslice.core.v1.ImportGitRepositoryResponse
-	(*ImportGitRepositoryProgress)(nil),  // 30: gitslice.core.v1.ImportGitRepositoryProgress
-	(*BeginGitImportRequest)(nil),        // 31: gitslice.core.v1.BeginGitImportRequest
-	(*BeginGitImportResponse)(nil),       // 32: gitslice.core.v1.BeginGitImportResponse
-	(*ImportGitCommitInput)(nil),         // 33: gitslice.core.v1.ImportGitCommitInput
-	(*ImportGitCommitBatchRequest)(nil),  // 34: gitslice.core.v1.ImportGitCommitBatchRequest
-	(*ImportGitCommitBatchResponse)(nil), // 35: gitslice.core.v1.ImportGitCommitBatchResponse
-	(*CompleteGitImportRequest)(nil),     // 36: gitslice.core.v1.CompleteGitImportRequest
-	(*CompleteGitImportResponse)(nil),    // 37: gitslice.core.v1.CompleteGitImportResponse
-	(*BlameFileRequest)(nil),             // 38: gitslice.core.v1.BlameFileRequest
-	(*BlameRange)(nil),                   // 39: gitslice.core.v1.BlameRange
-	(*BlameFileResponse)(nil),            // 40: gitslice.core.v1.BlameFileResponse
-	(*SliceRef)(nil),                     // 41: gitslice.core.v1.SliceRef
-	(*TreeEntry)(nil),                    // 42: gitslice.core.v1.TreeEntry
-	(*Slice)(nil),                        // 43: gitslice.core.v1.Slice
-	(*FileEdit)(nil),                     // 44: gitslice.core.v1.FileEdit
+	(*ReadTreesRequest)(nil),             // 7: gitslice.core.v1.ReadTreesRequest
+	(*TreeSnapshot)(nil),                 // 8: gitslice.core.v1.TreeSnapshot
+	(*ReadTreesResponse)(nil),            // 9: gitslice.core.v1.ReadTreesResponse
+	(*ReadFileRequest)(nil),              // 10: gitslice.core.v1.ReadFileRequest
+	(*RenderFileRequest)(nil),            // 11: gitslice.core.v1.RenderFileRequest
+	(*RenderFileResponse)(nil),           // 12: gitslice.core.v1.RenderFileResponse
+	(*ReadFileResponse)(nil),             // 13: gitslice.core.v1.ReadFileResponse
+	(*CheckoutRequest)(nil),              // 14: gitslice.core.v1.CheckoutRequest
+	(*CheckoutResponse)(nil),             // 15: gitslice.core.v1.CheckoutResponse
+	(*CheckoutHeader)(nil),               // 16: gitslice.core.v1.CheckoutHeader
+	(*CheckoutEntries)(nil),              // 17: gitslice.core.v1.CheckoutEntries
+	(*CheckoutRemoved)(nil),              // 18: gitslice.core.v1.CheckoutRemoved
+	(*CheckoutContents)(nil),             // 19: gitslice.core.v1.CheckoutContents
+	(*CheckoutContent)(nil),              // 20: gitslice.core.v1.CheckoutContent
+	(*ReadFilesRequest)(nil),             // 21: gitslice.core.v1.ReadFilesRequest
+	(*ReadFilesResponse)(nil),            // 22: gitslice.core.v1.ReadFilesResponse
+	(*ReadFilesEntry)(nil),               // 23: gitslice.core.v1.ReadFilesEntry
+	(*GetCommitRequest)(nil),             // 24: gitslice.core.v1.GetCommitRequest
+	(*ResolveCommitRequest)(nil),         // 25: gitslice.core.v1.ResolveCommitRequest
+	(*ResolveCommitResponse)(nil),        // 26: gitslice.core.v1.ResolveCommitResponse
+	(*ListCommitsRequest)(nil),           // 27: gitslice.core.v1.ListCommitsRequest
+	(*ListCommitsResponse)(nil),          // 28: gitslice.core.v1.ListCommitsResponse
+	(*GetRefRequest)(nil),                // 29: gitslice.core.v1.GetRefRequest
+	(*ImportGitRepositoryRequest)(nil),   // 30: gitslice.core.v1.ImportGitRepositoryRequest
+	(*ImportedGitCommit)(nil),            // 31: gitslice.core.v1.ImportedGitCommit
+	(*ImportGitRepositoryResponse)(nil),  // 32: gitslice.core.v1.ImportGitRepositoryResponse
+	(*ImportGitRepositoryProgress)(nil),  // 33: gitslice.core.v1.ImportGitRepositoryProgress
+	(*BeginGitImportRequest)(nil),        // 34: gitslice.core.v1.BeginGitImportRequest
+	(*BeginGitImportResponse)(nil),       // 35: gitslice.core.v1.BeginGitImportResponse
+	(*ImportGitCommitInput)(nil),         // 36: gitslice.core.v1.ImportGitCommitInput
+	(*ImportGitCommitBatchRequest)(nil),  // 37: gitslice.core.v1.ImportGitCommitBatchRequest
+	(*ImportGitCommitBatchResponse)(nil), // 38: gitslice.core.v1.ImportGitCommitBatchResponse
+	(*CompleteGitImportRequest)(nil),     // 39: gitslice.core.v1.CompleteGitImportRequest
+	(*CompleteGitImportResponse)(nil),    // 40: gitslice.core.v1.CompleteGitImportResponse
+	(*BlameFileRequest)(nil),             // 41: gitslice.core.v1.BlameFileRequest
+	(*BlameRange)(nil),                   // 42: gitslice.core.v1.BlameRange
+	(*BlameFileResponse)(nil),            // 43: gitslice.core.v1.BlameFileResponse
+	(*SliceRef)(nil),                     // 44: gitslice.core.v1.SliceRef
+	(*TreeEntry)(nil),                    // 45: gitslice.core.v1.TreeEntry
+	(*Slice)(nil),                        // 46: gitslice.core.v1.Slice
+	(*FileEdit)(nil),                     // 47: gitslice.core.v1.FileEdit
 }
 var file_proto_core_v1_repository_proto_depIdxs = []int32{
 	2,  // 0: gitslice.core.v1.Commit.git_import:type_name -> gitslice.core.v1.GitImportInfo
-	41, // 1: gitslice.core.v1.ResolvePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	42, // 2: gitslice.core.v1.ResolvePathResponse.entry:type_name -> gitslice.core.v1.TreeEntry
-	41, // 3: gitslice.core.v1.ListDirectoryRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	42, // 4: gitslice.core.v1.ListDirectoryResponse.entries:type_name -> gitslice.core.v1.TreeEntry
-	41, // 5: gitslice.core.v1.ReadFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	41, // 6: gitslice.core.v1.RenderFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	41, // 7: gitslice.core.v1.CheckoutRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	13, // 8: gitslice.core.v1.CheckoutResponse.header:type_name -> gitslice.core.v1.CheckoutHeader
-	14, // 9: gitslice.core.v1.CheckoutResponse.entries:type_name -> gitslice.core.v1.CheckoutEntries
-	16, // 10: gitslice.core.v1.CheckoutResponse.contents:type_name -> gitslice.core.v1.CheckoutContents
-	15, // 11: gitslice.core.v1.CheckoutResponse.removed:type_name -> gitslice.core.v1.CheckoutRemoved
-	43, // 12: gitslice.core.v1.CheckoutHeader.slice:type_name -> gitslice.core.v1.Slice
-	42, // 13: gitslice.core.v1.CheckoutEntries.entries:type_name -> gitslice.core.v1.TreeEntry
-	17, // 14: gitslice.core.v1.CheckoutContents.contents:type_name -> gitslice.core.v1.CheckoutContent
-	41, // 15: gitslice.core.v1.ReadFilesRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	20, // 16: gitslice.core.v1.ReadFilesResponse.files:type_name -> gitslice.core.v1.ReadFilesEntry
-	41, // 17: gitslice.core.v1.ResolveCommitRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	1,  // 18: gitslice.core.v1.ResolveCommitResponse.commit:type_name -> gitslice.core.v1.Commit
-	41, // 19: gitslice.core.v1.ListCommitsRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	1,  // 20: gitslice.core.v1.ListCommitsResponse.commits:type_name -> gitslice.core.v1.Commit
-	41, // 21: gitslice.core.v1.ImportGitRepositoryRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	28, // 22: gitslice.core.v1.ImportGitRepositoryResponse.commits:type_name -> gitslice.core.v1.ImportedGitCommit
-	29, // 23: gitslice.core.v1.ImportGitRepositoryProgress.result:type_name -> gitslice.core.v1.ImportGitRepositoryResponse
-	41, // 24: gitslice.core.v1.BeginGitImportRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	28, // 25: gitslice.core.v1.BeginGitImportResponse.completed_commits:type_name -> gitslice.core.v1.ImportedGitCommit
-	42, // 26: gitslice.core.v1.BeginGitImportResponse.mounted_files:type_name -> gitslice.core.v1.TreeEntry
-	44, // 27: gitslice.core.v1.ImportGitCommitInput.edits:type_name -> gitslice.core.v1.FileEdit
-	41, // 28: gitslice.core.v1.ImportGitCommitBatchRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	33, // 29: gitslice.core.v1.ImportGitCommitBatchRequest.commits:type_name -> gitslice.core.v1.ImportGitCommitInput
-	28, // 30: gitslice.core.v1.ImportGitCommitBatchResponse.commits:type_name -> gitslice.core.v1.ImportedGitCommit
-	41, // 31: gitslice.core.v1.CompleteGitImportRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	41, // 32: gitslice.core.v1.BlameFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	39, // 33: gitslice.core.v1.BlameFileResponse.ranges:type_name -> gitslice.core.v1.BlameRange
-	1,  // 34: gitslice.core.v1.BlameFileResponse.commits:type_name -> gitslice.core.v1.Commit
-	3,  // 35: gitslice.core.v1.RepositoryService.ResolvePath:input_type -> gitslice.core.v1.ResolvePathRequest
-	5,  // 36: gitslice.core.v1.RepositoryService.ListDirectory:input_type -> gitslice.core.v1.ListDirectoryRequest
-	7,  // 37: gitslice.core.v1.RepositoryService.ReadFile:input_type -> gitslice.core.v1.ReadFileRequest
-	8,  // 38: gitslice.core.v1.RepositoryService.RenderFile:input_type -> gitslice.core.v1.RenderFileRequest
-	18, // 39: gitslice.core.v1.RepositoryService.ReadFiles:input_type -> gitslice.core.v1.ReadFilesRequest
-	11, // 40: gitslice.core.v1.RepositoryService.Checkout:input_type -> gitslice.core.v1.CheckoutRequest
-	21, // 41: gitslice.core.v1.RepositoryService.GetCommit:input_type -> gitslice.core.v1.GetCommitRequest
-	22, // 42: gitslice.core.v1.RepositoryService.ResolveCommit:input_type -> gitslice.core.v1.ResolveCommitRequest
-	24, // 43: gitslice.core.v1.RepositoryService.ListCommits:input_type -> gitslice.core.v1.ListCommitsRequest
-	38, // 44: gitslice.core.v1.RepositoryService.BlameFile:input_type -> gitslice.core.v1.BlameFileRequest
-	26, // 45: gitslice.core.v1.RepositoryService.GetRef:input_type -> gitslice.core.v1.GetRefRequest
-	27, // 46: gitslice.core.v1.RepositoryService.ImportGitRepository:input_type -> gitslice.core.v1.ImportGitRepositoryRequest
-	27, // 47: gitslice.core.v1.RepositoryService.ImportGitRepositoryStream:input_type -> gitslice.core.v1.ImportGitRepositoryRequest
-	31, // 48: gitslice.core.v1.RepositoryService.BeginGitImport:input_type -> gitslice.core.v1.BeginGitImportRequest
-	34, // 49: gitslice.core.v1.RepositoryService.ImportGitCommitBatch:input_type -> gitslice.core.v1.ImportGitCommitBatchRequest
-	36, // 50: gitslice.core.v1.RepositoryService.CompleteGitImport:input_type -> gitslice.core.v1.CompleteGitImportRequest
-	4,  // 51: gitslice.core.v1.RepositoryService.ResolvePath:output_type -> gitslice.core.v1.ResolvePathResponse
-	6,  // 52: gitslice.core.v1.RepositoryService.ListDirectory:output_type -> gitslice.core.v1.ListDirectoryResponse
-	10, // 53: gitslice.core.v1.RepositoryService.ReadFile:output_type -> gitslice.core.v1.ReadFileResponse
-	9,  // 54: gitslice.core.v1.RepositoryService.RenderFile:output_type -> gitslice.core.v1.RenderFileResponse
-	19, // 55: gitslice.core.v1.RepositoryService.ReadFiles:output_type -> gitslice.core.v1.ReadFilesResponse
-	12, // 56: gitslice.core.v1.RepositoryService.Checkout:output_type -> gitslice.core.v1.CheckoutResponse
-	1,  // 57: gitslice.core.v1.RepositoryService.GetCommit:output_type -> gitslice.core.v1.Commit
-	23, // 58: gitslice.core.v1.RepositoryService.ResolveCommit:output_type -> gitslice.core.v1.ResolveCommitResponse
-	25, // 59: gitslice.core.v1.RepositoryService.ListCommits:output_type -> gitslice.core.v1.ListCommitsResponse
-	40, // 60: gitslice.core.v1.RepositoryService.BlameFile:output_type -> gitslice.core.v1.BlameFileResponse
-	0,  // 61: gitslice.core.v1.RepositoryService.GetRef:output_type -> gitslice.core.v1.Ref
-	29, // 62: gitslice.core.v1.RepositoryService.ImportGitRepository:output_type -> gitslice.core.v1.ImportGitRepositoryResponse
-	30, // 63: gitslice.core.v1.RepositoryService.ImportGitRepositoryStream:output_type -> gitslice.core.v1.ImportGitRepositoryProgress
-	32, // 64: gitslice.core.v1.RepositoryService.BeginGitImport:output_type -> gitslice.core.v1.BeginGitImportResponse
-	35, // 65: gitslice.core.v1.RepositoryService.ImportGitCommitBatch:output_type -> gitslice.core.v1.ImportGitCommitBatchResponse
-	37, // 66: gitslice.core.v1.RepositoryService.CompleteGitImport:output_type -> gitslice.core.v1.CompleteGitImportResponse
-	51, // [51:67] is the sub-list for method output_type
-	35, // [35:51] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	44, // 1: gitslice.core.v1.ResolvePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	45, // 2: gitslice.core.v1.ResolvePathResponse.entry:type_name -> gitslice.core.v1.TreeEntry
+	44, // 3: gitslice.core.v1.ListDirectoryRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	45, // 4: gitslice.core.v1.ListDirectoryResponse.entries:type_name -> gitslice.core.v1.TreeEntry
+	44, // 5: gitslice.core.v1.ReadTreesRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	45, // 6: gitslice.core.v1.TreeSnapshot.entries:type_name -> gitslice.core.v1.TreeEntry
+	8,  // 7: gitslice.core.v1.ReadTreesResponse.trees:type_name -> gitslice.core.v1.TreeSnapshot
+	44, // 8: gitslice.core.v1.ReadFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	44, // 9: gitslice.core.v1.RenderFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	44, // 10: gitslice.core.v1.CheckoutRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	16, // 11: gitslice.core.v1.CheckoutResponse.header:type_name -> gitslice.core.v1.CheckoutHeader
+	17, // 12: gitslice.core.v1.CheckoutResponse.entries:type_name -> gitslice.core.v1.CheckoutEntries
+	19, // 13: gitslice.core.v1.CheckoutResponse.contents:type_name -> gitslice.core.v1.CheckoutContents
+	18, // 14: gitslice.core.v1.CheckoutResponse.removed:type_name -> gitslice.core.v1.CheckoutRemoved
+	46, // 15: gitslice.core.v1.CheckoutHeader.slice:type_name -> gitslice.core.v1.Slice
+	45, // 16: gitslice.core.v1.CheckoutEntries.entries:type_name -> gitslice.core.v1.TreeEntry
+	20, // 17: gitslice.core.v1.CheckoutContents.contents:type_name -> gitslice.core.v1.CheckoutContent
+	44, // 18: gitslice.core.v1.ReadFilesRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	23, // 19: gitslice.core.v1.ReadFilesResponse.files:type_name -> gitslice.core.v1.ReadFilesEntry
+	44, // 20: gitslice.core.v1.ResolveCommitRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	1,  // 21: gitslice.core.v1.ResolveCommitResponse.commit:type_name -> gitslice.core.v1.Commit
+	44, // 22: gitslice.core.v1.ListCommitsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	1,  // 23: gitslice.core.v1.ListCommitsResponse.commits:type_name -> gitslice.core.v1.Commit
+	44, // 24: gitslice.core.v1.ImportGitRepositoryRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	31, // 25: gitslice.core.v1.ImportGitRepositoryResponse.commits:type_name -> gitslice.core.v1.ImportedGitCommit
+	32, // 26: gitslice.core.v1.ImportGitRepositoryProgress.result:type_name -> gitslice.core.v1.ImportGitRepositoryResponse
+	44, // 27: gitslice.core.v1.BeginGitImportRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	31, // 28: gitslice.core.v1.BeginGitImportResponse.completed_commits:type_name -> gitslice.core.v1.ImportedGitCommit
+	45, // 29: gitslice.core.v1.BeginGitImportResponse.mounted_files:type_name -> gitslice.core.v1.TreeEntry
+	47, // 30: gitslice.core.v1.ImportGitCommitInput.edits:type_name -> gitslice.core.v1.FileEdit
+	44, // 31: gitslice.core.v1.ImportGitCommitBatchRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	36, // 32: gitslice.core.v1.ImportGitCommitBatchRequest.commits:type_name -> gitslice.core.v1.ImportGitCommitInput
+	31, // 33: gitslice.core.v1.ImportGitCommitBatchResponse.commits:type_name -> gitslice.core.v1.ImportedGitCommit
+	44, // 34: gitslice.core.v1.CompleteGitImportRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	44, // 35: gitslice.core.v1.BlameFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	42, // 36: gitslice.core.v1.BlameFileResponse.ranges:type_name -> gitslice.core.v1.BlameRange
+	1,  // 37: gitslice.core.v1.BlameFileResponse.commits:type_name -> gitslice.core.v1.Commit
+	3,  // 38: gitslice.core.v1.RepositoryService.ResolvePath:input_type -> gitslice.core.v1.ResolvePathRequest
+	5,  // 39: gitslice.core.v1.RepositoryService.ListDirectory:input_type -> gitslice.core.v1.ListDirectoryRequest
+	7,  // 40: gitslice.core.v1.RepositoryService.ReadTrees:input_type -> gitslice.core.v1.ReadTreesRequest
+	10, // 41: gitslice.core.v1.RepositoryService.ReadFile:input_type -> gitslice.core.v1.ReadFileRequest
+	11, // 42: gitslice.core.v1.RepositoryService.RenderFile:input_type -> gitslice.core.v1.RenderFileRequest
+	21, // 43: gitslice.core.v1.RepositoryService.ReadFiles:input_type -> gitslice.core.v1.ReadFilesRequest
+	14, // 44: gitslice.core.v1.RepositoryService.Checkout:input_type -> gitslice.core.v1.CheckoutRequest
+	24, // 45: gitslice.core.v1.RepositoryService.GetCommit:input_type -> gitslice.core.v1.GetCommitRequest
+	25, // 46: gitslice.core.v1.RepositoryService.ResolveCommit:input_type -> gitslice.core.v1.ResolveCommitRequest
+	27, // 47: gitslice.core.v1.RepositoryService.ListCommits:input_type -> gitslice.core.v1.ListCommitsRequest
+	41, // 48: gitslice.core.v1.RepositoryService.BlameFile:input_type -> gitslice.core.v1.BlameFileRequest
+	29, // 49: gitslice.core.v1.RepositoryService.GetRef:input_type -> gitslice.core.v1.GetRefRequest
+	30, // 50: gitslice.core.v1.RepositoryService.ImportGitRepository:input_type -> gitslice.core.v1.ImportGitRepositoryRequest
+	30, // 51: gitslice.core.v1.RepositoryService.ImportGitRepositoryStream:input_type -> gitslice.core.v1.ImportGitRepositoryRequest
+	34, // 52: gitslice.core.v1.RepositoryService.BeginGitImport:input_type -> gitslice.core.v1.BeginGitImportRequest
+	37, // 53: gitslice.core.v1.RepositoryService.ImportGitCommitBatch:input_type -> gitslice.core.v1.ImportGitCommitBatchRequest
+	39, // 54: gitslice.core.v1.RepositoryService.CompleteGitImport:input_type -> gitslice.core.v1.CompleteGitImportRequest
+	4,  // 55: gitslice.core.v1.RepositoryService.ResolvePath:output_type -> gitslice.core.v1.ResolvePathResponse
+	6,  // 56: gitslice.core.v1.RepositoryService.ListDirectory:output_type -> gitslice.core.v1.ListDirectoryResponse
+	9,  // 57: gitslice.core.v1.RepositoryService.ReadTrees:output_type -> gitslice.core.v1.ReadTreesResponse
+	13, // 58: gitslice.core.v1.RepositoryService.ReadFile:output_type -> gitslice.core.v1.ReadFileResponse
+	12, // 59: gitslice.core.v1.RepositoryService.RenderFile:output_type -> gitslice.core.v1.RenderFileResponse
+	22, // 60: gitslice.core.v1.RepositoryService.ReadFiles:output_type -> gitslice.core.v1.ReadFilesResponse
+	15, // 61: gitslice.core.v1.RepositoryService.Checkout:output_type -> gitslice.core.v1.CheckoutResponse
+	1,  // 62: gitslice.core.v1.RepositoryService.GetCommit:output_type -> gitslice.core.v1.Commit
+	26, // 63: gitslice.core.v1.RepositoryService.ResolveCommit:output_type -> gitslice.core.v1.ResolveCommitResponse
+	28, // 64: gitslice.core.v1.RepositoryService.ListCommits:output_type -> gitslice.core.v1.ListCommitsResponse
+	43, // 65: gitslice.core.v1.RepositoryService.BlameFile:output_type -> gitslice.core.v1.BlameFileResponse
+	0,  // 66: gitslice.core.v1.RepositoryService.GetRef:output_type -> gitslice.core.v1.Ref
+	32, // 67: gitslice.core.v1.RepositoryService.ImportGitRepository:output_type -> gitslice.core.v1.ImportGitRepositoryResponse
+	33, // 68: gitslice.core.v1.RepositoryService.ImportGitRepositoryStream:output_type -> gitslice.core.v1.ImportGitRepositoryProgress
+	35, // 69: gitslice.core.v1.RepositoryService.BeginGitImport:output_type -> gitslice.core.v1.BeginGitImportResponse
+	38, // 70: gitslice.core.v1.RepositoryService.ImportGitCommitBatch:output_type -> gitslice.core.v1.ImportGitCommitBatchResponse
+	40, // 71: gitslice.core.v1.RepositoryService.CompleteGitImport:output_type -> gitslice.core.v1.CompleteGitImportResponse
+	55, // [55:72] is the sub-list for method output_type
+	38, // [38:55] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_repository_proto_init() }
@@ -3329,21 +3585,21 @@ func file_proto_core_v1_repository_proto_init() {
 	file_proto_core_v1_changeset_proto_init()
 	file_proto_core_v1_common_proto_init()
 	file_proto_core_v1_slice_proto_init()
-	file_proto_core_v1_repository_proto_msgTypes[12].OneofWrappers = []any{
+	file_proto_core_v1_repository_proto_msgTypes[15].OneofWrappers = []any{
 		(*CheckoutResponse_Header)(nil),
 		(*CheckoutResponse_Entries)(nil),
 		(*CheckoutResponse_Contents)(nil),
 		(*CheckoutResponse_Removed)(nil),
 	}
-	file_proto_core_v1_repository_proto_msgTypes[22].OneofWrappers = []any{}
-	file_proto_core_v1_repository_proto_msgTypes[24].OneofWrappers = []any{}
+	file_proto_core_v1_repository_proto_msgTypes[25].OneofWrappers = []any{}
+	file_proto_core_v1_repository_proto_msgTypes[27].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_repository_proto_rawDesc), len(file_proto_core_v1_repository_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   41,
+			NumMessages:   44,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

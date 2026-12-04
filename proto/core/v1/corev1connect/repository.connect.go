@@ -39,6 +39,9 @@ const (
 	// RepositoryServiceListDirectoryProcedure is the fully-qualified name of the RepositoryService's
 	// ListDirectory RPC.
 	RepositoryServiceListDirectoryProcedure = "/gitslice.core.v1.RepositoryService/ListDirectory"
+	// RepositoryServiceReadTreesProcedure is the fully-qualified name of the RepositoryService's
+	// ReadTrees RPC.
+	RepositoryServiceReadTreesProcedure = "/gitslice.core.v1.RepositoryService/ReadTrees"
 	// RepositoryServiceReadFileProcedure is the fully-qualified name of the RepositoryService's
 	// ReadFile RPC.
 	RepositoryServiceReadFileProcedure = "/gitslice.core.v1.RepositoryService/ReadFile"
@@ -87,6 +90,10 @@ const (
 type RepositoryServiceClient interface {
 	ResolvePath(context.Context, *connect.Request[v1.ResolvePathRequest]) (*connect.Response[v1.ResolvePathResponse], error)
 	ListDirectory(context.Context, *connect.Request[v1.ListDirectoryRequest]) (*connect.Response[v1.ListDirectoryResponse], error)
+	// ReadTrees returns depth-bounded directory snapshots rooted at a path in a
+	// single round-trip, optionally skipping subtrees whose tree_id the client
+	// already caches.
+	ReadTrees(context.Context, *connect.Request[v1.ReadTreesRequest]) (*connect.Response[v1.ReadTreesResponse], error)
 	ReadFile(context.Context, *connect.Request[v1.ReadFileRequest]) (*connect.Response[v1.ReadFileResponse], error)
 	// RenderFile renders a Markdown file to HTML that is safe to put in a page
 	// as it is (raw HTML in it sanitized to an allowlist), so a slice's page can
@@ -144,6 +151,12 @@ func NewRepositoryServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			httpClient,
 			baseURL+RepositoryServiceListDirectoryProcedure,
 			connect.WithSchema(repositoryServiceMethods.ByName("ListDirectory")),
+			connect.WithClientOptions(opts...),
+		),
+		readTrees: connect.NewClient[v1.ReadTreesRequest, v1.ReadTreesResponse](
+			httpClient,
+			baseURL+RepositoryServiceReadTreesProcedure,
+			connect.WithSchema(repositoryServiceMethods.ByName("ReadTrees")),
 			connect.WithClientOptions(opts...),
 		),
 		readFile: connect.NewClient[v1.ReadFileRequest, v1.ReadFileResponse](
@@ -237,6 +250,7 @@ func NewRepositoryServiceClient(httpClient connect.HTTPClient, baseURL string, o
 type repositoryServiceClient struct {
 	resolvePath               *connect.Client[v1.ResolvePathRequest, v1.ResolvePathResponse]
 	listDirectory             *connect.Client[v1.ListDirectoryRequest, v1.ListDirectoryResponse]
+	readTrees                 *connect.Client[v1.ReadTreesRequest, v1.ReadTreesResponse]
 	readFile                  *connect.Client[v1.ReadFileRequest, v1.ReadFileResponse]
 	renderFile                *connect.Client[v1.RenderFileRequest, v1.RenderFileResponse]
 	readFiles                 *connect.Client[v1.ReadFilesRequest, v1.ReadFilesResponse]
@@ -261,6 +275,11 @@ func (c *repositoryServiceClient) ResolvePath(ctx context.Context, req *connect.
 // ListDirectory calls gitslice.core.v1.RepositoryService.ListDirectory.
 func (c *repositoryServiceClient) ListDirectory(ctx context.Context, req *connect.Request[v1.ListDirectoryRequest]) (*connect.Response[v1.ListDirectoryResponse], error) {
 	return c.listDirectory.CallUnary(ctx, req)
+}
+
+// ReadTrees calls gitslice.core.v1.RepositoryService.ReadTrees.
+func (c *repositoryServiceClient) ReadTrees(ctx context.Context, req *connect.Request[v1.ReadTreesRequest]) (*connect.Response[v1.ReadTreesResponse], error) {
+	return c.readTrees.CallUnary(ctx, req)
 }
 
 // ReadFile calls gitslice.core.v1.RepositoryService.ReadFile.
@@ -337,6 +356,10 @@ func (c *repositoryServiceClient) CompleteGitImport(ctx context.Context, req *co
 type RepositoryServiceHandler interface {
 	ResolvePath(context.Context, *connect.Request[v1.ResolvePathRequest]) (*connect.Response[v1.ResolvePathResponse], error)
 	ListDirectory(context.Context, *connect.Request[v1.ListDirectoryRequest]) (*connect.Response[v1.ListDirectoryResponse], error)
+	// ReadTrees returns depth-bounded directory snapshots rooted at a path in a
+	// single round-trip, optionally skipping subtrees whose tree_id the client
+	// already caches.
+	ReadTrees(context.Context, *connect.Request[v1.ReadTreesRequest]) (*connect.Response[v1.ReadTreesResponse], error)
 	ReadFile(context.Context, *connect.Request[v1.ReadFileRequest]) (*connect.Response[v1.ReadFileResponse], error)
 	// RenderFile renders a Markdown file to HTML that is safe to put in a page
 	// as it is (raw HTML in it sanitized to an allowlist), so a slice's page can
@@ -390,6 +413,12 @@ func NewRepositoryServiceHandler(svc RepositoryServiceHandler, opts ...connect.H
 		RepositoryServiceListDirectoryProcedure,
 		svc.ListDirectory,
 		connect.WithSchema(repositoryServiceMethods.ByName("ListDirectory")),
+		connect.WithHandlerOptions(opts...),
+	)
+	repositoryServiceReadTreesHandler := connect.NewUnaryHandler(
+		RepositoryServiceReadTreesProcedure,
+		svc.ReadTrees,
+		connect.WithSchema(repositoryServiceMethods.ByName("ReadTrees")),
 		connect.WithHandlerOptions(opts...),
 	)
 	repositoryServiceReadFileHandler := connect.NewUnaryHandler(
@@ -482,6 +511,8 @@ func NewRepositoryServiceHandler(svc RepositoryServiceHandler, opts ...connect.H
 			repositoryServiceResolvePathHandler.ServeHTTP(w, r)
 		case RepositoryServiceListDirectoryProcedure:
 			repositoryServiceListDirectoryHandler.ServeHTTP(w, r)
+		case RepositoryServiceReadTreesProcedure:
+			repositoryServiceReadTreesHandler.ServeHTTP(w, r)
 		case RepositoryServiceReadFileProcedure:
 			repositoryServiceReadFileHandler.ServeHTTP(w, r)
 		case RepositoryServiceRenderFileProcedure:
@@ -525,6 +556,10 @@ func (UnimplementedRepositoryServiceHandler) ResolvePath(context.Context, *conne
 
 func (UnimplementedRepositoryServiceHandler) ListDirectory(context.Context, *connect.Request[v1.ListDirectoryRequest]) (*connect.Response[v1.ListDirectoryResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RepositoryService.ListDirectory is not implemented"))
+}
+
+func (UnimplementedRepositoryServiceHandler) ReadTrees(context.Context, *connect.Request[v1.ReadTreesRequest]) (*connect.Response[v1.ReadTreesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RepositoryService.ReadTrees is not implemented"))
 }
 
 func (UnimplementedRepositoryServiceHandler) ReadFile(context.Context, *connect.Request[v1.ReadFileRequest]) (*connect.Response[v1.ReadFileResponse], error) {

@@ -420,6 +420,56 @@ Code: `internal/mergerules`; `service/merge_rules_eval.go`,
 `internal/agentd/daemon_checks.go` (CI daemon capture);
 `internal/cli/sync_merge_rules.go` (`gs sync`).
 
+### 7.6 Path-Disjoint Check Carryover, Transient Flake Auto-Retry & Speculative Land Queue
+
+To keep high-velocity landing fast without weakening submit safety:
+
+1. **Path-Disjoint Optimistic Check Carryover** (`service/check_reuse.go`,
+   `service/submit_merge.go`):
+   - When a clean mechanical rebase (`SubmitMergeKind` or `RestackKind`,
+     including `UpdateChangeset{PatchsetKind: "sync"}` and `Restack`) advances a
+     changeset onto a newer target head with identical edits and untouched path
+     bases, `EvaluatePathDisjointCarryover` diffs the old and new base trees.
+   - Passing checks from the immediate predecessor patchset are carried over
+     (tagged with structured `CheckCarryoverMetadata`) **only** when:
+     1. Every upstream changed path is strictly path-disjoint from the
+        changeset's edited/renamed paths;
+     2. Zero sensitive policy/CI/container/build/dependency files changed
+        upstream (case-insensitive conservative list including `.gitslice/**`,
+        `go.mod`/`go.sum`, `vendor/**`, `Dockerfile*`, `Containerfile*`,
+        `Makefile`, `ci/**`, `.github/**`, `package.json`, `pnpm-lock.yaml`,
+        etc., plus optional allowlist);
+     3. No `.gitslice/merge.yaml` `recheck`/`regenerate` rule fired;
+     4. Every required check on the new head passed on the prior patchset (and
+        was not `"self"` provenance on a CI-daemon slice); and
+     5. No carried check's `paths:` trigger, subfolder scope, `working_dir`,
+        `include:`, or `build:` inputs overlapped upstream changes.
+2. **Transient Flake Classification & Bounded Auto-Retry** (`service/flake_retry.go`,
+   `service/check_recovery.go`, `service/automation_run_checks.go`):
+   - `ClassifyCheckFailure` separates transient infrastructure failures
+     (`runner_lost`, `container_startup`, `external_ci_start_timeout` including
+     GitHub Actions check-start timeouts, and `transient_network`) from
+     deterministic compile/lint/test failures across Go, pytest, jest/vitest,
+     tsc, and rustc (matching user log output only on `errored`, never on
+     non-zero `failed` test exits).
+   - Required checks failing with a classified transient flake enqueue at most
+     `MaxAutoRetries` (default `1`) automatic retries per `(changeset, patchset,
+     check)` on a bounded async pool off the daemon Connect loop (or via
+     `Engine.Rerun` for external automation checks).
+3. **Speculative Batched Land Queue with Auto-Bisect** (`service/land_queue.go`,
+   `service/service.go`):
+   - `ServiceLandQueue` exposes authorized per-`(account, slice, target_ref)`
+     async landing (`Submit`, `Cancel`, `Status`, `Wait`, `List`), deriving the
+     lane key, edited paths, and submitter from the authenticated context and
+     stored changeset.
+   - Each lane batches up to `MaxBatchSize` (default `6`) mutually
+     path-disjoint changesets, validates the speculative tip, and lands them in
+     order. On a real failure without a pinpointed culprit, the lane
+     binary-searches `[0..mid)` before `[mid..n)` (landing healthy left entries
+     so right validates on the updated head, catching pairwise semantic
+     conflicts). Infrastructure errors requeue active entries with exponential
+     backoff and never evict innocent changesets.
+
 ## 8. Interaction With Overlapping Slices
 
 Overlapping slices do not duplicate files. They project the same global path.

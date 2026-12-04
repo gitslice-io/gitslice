@@ -9,6 +9,7 @@ import (
 	"connectrpc.com/connect"
 	"gitslice.io/gitslice/internal/avatar"
 	"gitslice.io/gitslice/internal/mcpserver"
+	"gitslice.io/gitslice/internal/qos"
 	"gitslice.io/gitslice/internal/socialcard"
 	"gitslice.io/gitslice/service"
 	"google.golang.org/grpc/status"
@@ -19,19 +20,27 @@ import (
 func NewPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Handlers, cfgs ...Config) http.Handler {
 	var cfg Config
 	var limiters *serverLimiters
+	var qosCtrl *qos.Controller
 	if len(cfgs) > 0 {
 		cfg = cfgs[0]
 		limiters = newServerLimiters(cfg)
+		qosCtrl = newServerQoSController(cfg, limiters)
 	}
-	return newPrincipalConnectHandler(resolve, handlers, limiters, cfg.webBaseURL())
+	return newPrincipalConnectHandler(resolve, handlers, limiters, cfg.webBaseURL(), qosCtrl)
 }
 
-func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters, webBaseURL string) http.Handler {
+func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters, webBaseURL string, qosCtrl ...*qos.Controller) http.Handler {
 	mux := http.NewServeMux()
 	guard := newRPCGuard(resolve, limiters)
+	var qosMW func(http.Handler) http.Handler
+	if len(qosCtrl) > 0 && qosCtrl[0] != nil {
+		qosMW = qosCtrl[0].HTTPMiddleware()
+	} else {
+		qosMW = func(next http.Handler) http.Handler { return next }
+	}
 	opts := []connect.HandlerOption{connect.WithInterceptors(connectMetricsInterceptor())}
 	mount := func(pattern string, handler http.Handler) {
-		mux.Handle(pattern, guard.connectMiddleware()(handler))
+		mux.Handle(pattern, guard.connectMiddleware()(qosMW(handler)))
 	}
 	// Shared-link preview images; anonymous by design (internal/socialcard).
 	var slices socialcard.SliceResolver

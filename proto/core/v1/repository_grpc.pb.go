@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion7
 const (
 	RepositoryService_ResolvePath_FullMethodName               = "/gitslice.core.v1.RepositoryService/ResolvePath"
 	RepositoryService_ListDirectory_FullMethodName             = "/gitslice.core.v1.RepositoryService/ListDirectory"
+	RepositoryService_ReadTrees_FullMethodName                 = "/gitslice.core.v1.RepositoryService/ReadTrees"
 	RepositoryService_ReadFile_FullMethodName                  = "/gitslice.core.v1.RepositoryService/ReadFile"
 	RepositoryService_RenderFile_FullMethodName                = "/gitslice.core.v1.RepositoryService/RenderFile"
 	RepositoryService_ReadFiles_FullMethodName                 = "/gitslice.core.v1.RepositoryService/ReadFiles"
@@ -43,6 +44,10 @@ const (
 type RepositoryServiceClient interface {
 	ResolvePath(ctx context.Context, in *ResolvePathRequest, opts ...grpc.CallOption) (*ResolvePathResponse, error)
 	ListDirectory(ctx context.Context, in *ListDirectoryRequest, opts ...grpc.CallOption) (*ListDirectoryResponse, error)
+	// ReadTrees returns depth-bounded directory snapshots rooted at a path in a
+	// single round-trip, optionally skipping subtrees whose tree_id the client
+	// already caches.
+	ReadTrees(ctx context.Context, in *ReadTreesRequest, opts ...grpc.CallOption) (*ReadTreesResponse, error)
 	ReadFile(ctx context.Context, in *ReadFileRequest, opts ...grpc.CallOption) (*ReadFileResponse, error)
 	// RenderFile renders a Markdown file to HTML that is safe to put in a page
 	// as it is (raw HTML in it sanitized to an allowlist), so a slice's page can
@@ -99,6 +104,15 @@ func (c *repositoryServiceClient) ResolvePath(ctx context.Context, in *ResolvePa
 func (c *repositoryServiceClient) ListDirectory(ctx context.Context, in *ListDirectoryRequest, opts ...grpc.CallOption) (*ListDirectoryResponse, error) {
 	out := new(ListDirectoryResponse)
 	err := c.cc.Invoke(ctx, RepositoryService_ListDirectory_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *repositoryServiceClient) ReadTrees(ctx context.Context, in *ReadTreesRequest, opts ...grpc.CallOption) (*ReadTreesResponse, error) {
+	out := new(ReadTreesResponse)
+	err := c.cc.Invoke(ctx, RepositoryService_ReadTrees_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -283,6 +297,10 @@ func (c *repositoryServiceClient) CompleteGitImport(ctx context.Context, in *Com
 type RepositoryServiceServer interface {
 	ResolvePath(context.Context, *ResolvePathRequest) (*ResolvePathResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
+	// ReadTrees returns depth-bounded directory snapshots rooted at a path in a
+	// single round-trip, optionally skipping subtrees whose tree_id the client
+	// already caches.
+	ReadTrees(context.Context, *ReadTreesRequest) (*ReadTreesResponse, error)
 	ReadFile(context.Context, *ReadFileRequest) (*ReadFileResponse, error)
 	// RenderFile renders a Markdown file to HTML that is safe to put in a page
 	// as it is (raw HTML in it sanitized to an allowlist), so a slice's page can
@@ -328,6 +346,9 @@ func (UnimplementedRepositoryServiceServer) ResolvePath(context.Context, *Resolv
 }
 func (UnimplementedRepositoryServiceServer) ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListDirectory not implemented")
+}
+func (UnimplementedRepositoryServiceServer) ReadTrees(context.Context, *ReadTreesRequest) (*ReadTreesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReadTrees not implemented")
 }
 func (UnimplementedRepositoryServiceServer) ReadFile(context.Context, *ReadFileRequest) (*ReadFileResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReadFile not implemented")
@@ -415,6 +436,24 @@ func _RepositoryService_ListDirectory_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(RepositoryServiceServer).ListDirectory(ctx, req.(*ListDirectoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RepositoryService_ReadTrees_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadTreesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepositoryServiceServer).ReadTrees(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RepositoryService_ReadTrees_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepositoryServiceServer).ReadTrees(ctx, req.(*ReadTreesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -691,6 +730,10 @@ var RepositoryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListDirectory",
 			Handler:    _RepositoryService_ListDirectory_Handler,
+		},
+		{
+			MethodName: "ReadTrees",
+			Handler:    _RepositoryService_ReadTrees_Handler,
 		},
 		{
 			MethodName: "ReadFile",

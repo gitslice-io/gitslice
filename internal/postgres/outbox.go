@@ -96,6 +96,7 @@ func (s *ChangesetStore) ProcessOutbox(ctx context.Context, limit int) (storage.
 	var result storage.OutboxProcessResult
 	var lastID int64
 	failedRefs := map[string]bool{}
+	seenCommits := map[string]struct{}{}
 	for result.Processed+result.Failed < limit {
 		remaining := limit - (result.Processed + result.Failed)
 		chunkLimit := min(remaining, outboxTxBatchLimit)
@@ -105,6 +106,12 @@ func (s *ChangesetStore) ProcessOutbox(ctx context.Context, limit int) (storage.
 		}
 		result.Processed += step.processed
 		result.Failed += step.failed
+		for _, commitID := range step.commitIDs {
+			if _, ok := seenCommits[commitID]; !ok {
+				seenCommits[commitID] = struct{}{}
+				result.CommitIDs = append(result.CommitIDs, commitID)
+			}
+		}
 		if step.count == 0 {
 			return result, nil
 		}
@@ -121,6 +128,7 @@ type outboxBatchStep struct {
 	count     int
 	processed int
 	failed    int
+	commitIDs []string
 }
 
 func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, limit int, failedRefs map[string]bool) (outboxBatchStep, error) {
@@ -169,6 +177,7 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 			step.lastID = row.id
 			var refProbe struct {
 				TargetRef string `json:"target_ref"`
+				CommitID  string `json:"commit_id"`
 			}
 			_ = decodeJSON(row.payload, &refProbe)
 			if refProbe.TargetRef != "" && failedRefs[refProbe.TargetRef] {
@@ -203,6 +212,9 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 				return step, err
 			}
 			succeededIDs = append(succeededIDs, row.id)
+			if refProbe.CommitID != "" {
+				step.commitIDs = append(step.commitIDs, refProbe.CommitID)
+			}
 			step.processed++
 		}
 		if len(succeededIDs) > 0 {

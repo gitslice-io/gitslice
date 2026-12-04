@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
 	"gitslice.io/gitslice/internal/activity"
+	"gitslice.io/gitslice/internal/qos"
 	"gitslice.io/gitslice/internal/rpclimits"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/service"
@@ -73,6 +75,28 @@ func isStreamingHTTPRequest(r *http.Request) bool {
 	return streamingProcedures[r.URL.Path]
 }
 
+func newServerQoSController(cfg Config, limiters *serverLimiters) *qos.Controller {
+	qcfg := cfg.QoS
+	if qcfg.IsZero() {
+		qcfg = qos.DefaultConfig()
+	}
+	var proxies trustedProxies
+	if limiters != nil {
+		proxies = limiters.proxies
+	}
+	if qcfg.HTTPClientIP == nil {
+		qcfg.HTTPClientIP = func(r *http.Request) string {
+			return "ip:" + httpClientIPWithProxies(r, proxies)
+		}
+	}
+	if qcfg.GRPCClientIP == nil {
+		qcfg.GRPCClientIP = func(ctx context.Context) string {
+			return grpcPeerIPKeyWithProxies(ctx, proxies)
+		}
+	}
+	return qos.New(qcfg)
+}
+
 // NewPrincipalGRPCServer builds a gRPC server hosting all Gitslice core
 // services with bearer-token authentication via resolve and optional rate
 // limiting from cfgs.
@@ -81,16 +105,39 @@ func NewPrincipalGRPCServer(resolve PrincipalResolver, handlers *service.Handler
 	if len(cfgs) > 0 {
 		cfg = cfgs[0]
 	}
-	return newPrincipalGRPCServer(resolve, handlers, newServerLimiters(cfg))
+	limiters := newServerLimiters(cfg)
+	return newPrincipalGRPCServer(resolve, handlers, limiters, newServerQoSController(cfg, limiters))
 }
 
-func newPrincipalGRPCServer(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters) *grpc.Server {
-	srv, _ := newPrincipalGRPCServerWithHealth(resolve, handlers, limiters)
+func newPrincipalGRPCServer(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters, qosCtrl ...*qos.Controller) *grpc.Server {
+	var ctrl *qos.Controller
+	if len(qosCtrl) > 0 {
+		ctrl = qosCtrl[0]
+	}
+	srv, _ := newPrincipalGRPCServerWithHealth(resolve, handlers, limiters, ctrl)
 	return srv
 }
 
-func newPrincipalGRPCServerWithHealth(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters) (*grpc.Server, *health.Server) {
+func newPrincipalGRPCServerWithHealth(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters, qosCtrl ...*qos.Controller) (*grpc.Server, *health.Server) {
 	guard := newRPCGuard(resolve, limiters)
+	var ctrl *qos.Controller
+	if len(qosCtrl) > 0 {
+		ctrl = qosCtrl[0]
+	}
+	unaryInterceptors := []grpc.UnaryServerInterceptor{
+		requestIDUnaryInterceptor(),
+		grpcMetricsUnaryInterceptor(),
+		guard.grpcUnaryInterceptor(),
+	}
+	streamInterceptors := []grpc.StreamServerInterceptor{
+		requestIDStreamInterceptor(),
+		grpcMetricsStreamInterceptor(),
+		guard.grpcStreamInterceptor(),
+	}
+	if ctrl != nil {
+		unaryInterceptors = append(unaryInterceptors, ctrl.UnaryServerInterceptor())
+		streamInterceptors = append(streamInterceptors, ctrl.StreamServerInterceptor())
+	}
 	grpcServer := grpc.NewServer(
 		grpc.MaxRecvMsgSize(rpclimits.MaxUnaryMessageBytes),
 		grpc.MaxSendMsgSize(rpclimits.MaxUnaryMessageBytes),
@@ -98,16 +145,8 @@ func newPrincipalGRPCServerWithHealth(resolve PrincipalResolver, handlers *servi
 			MinTime:             10 * time.Second,
 			PermitWithoutStream: true,
 		}),
-		grpc.ChainUnaryInterceptor(
-			requestIDUnaryInterceptor(),
-			grpcMetricsUnaryInterceptor(),
-			guard.grpcUnaryInterceptor(),
-		),
-		grpc.ChainStreamInterceptor(
-			requestIDStreamInterceptor(),
-			grpcMetricsStreamInterceptor(),
-			guard.grpcStreamInterceptor(),
-		),
+		grpc.ChainUnaryInterceptor(unaryInterceptors...),
+		grpc.ChainStreamInterceptor(streamInterceptors...),
 	)
 	corev1.RegisterAuthServiceServer(grpcServer, handlers.Auth)
 	corev1.RegisterRepositoryServiceServer(grpcServer, handlers.Repository)

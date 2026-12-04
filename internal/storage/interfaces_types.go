@@ -65,6 +65,10 @@ type BlobUpsert struct {
 type OutboxProcessResult struct {
 	Processed int
 	Failed    int
+	// CommitIDs lists published commit IDs processed in this batch (in order,
+	// deduplicated) so background workers can trigger asynchronous derived-data
+	// computation without blocking commit publication or outbox transactions.
+	CommitIDs []string
 }
 
 type CommitListPage struct {

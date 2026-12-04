@@ -184,6 +184,40 @@ definition with zero async lag.
 Line-level blame snapshots are populated lazily on `Blame` queries and by the
 activity-gated blame warmer; see [27_blame.md](27_blame.md).
 
+### 3.5 Versioned Derived Data (`internal/derived/`)
+
+Beyond PostgreSQL relational indexes, `derived.Manager` computes immutable,
+versioned artifacts stored in `ObjectStore` under
+`derived/<name>/v<version>/<hash[0:2]>/<hash[2:4]>/<hash>.json.zst` (plus
+deduplicated tree/node keys), with bounded LRU caches keyed by
+`(id, name, version)` and caller-cancel-isolated singleflight deduplication:
+
+- **`fsnodes` (v1)** (`internal/derived/fsnodes.go`): per-directory recursive
+  file/dir counts, total byte sizes, and content digests derived incrementally
+  in $O(\text{changed directories})$ by reusing unchanged child `tree_id`s.
+- **`skeleton_manifests` (v1)** (`internal/derived/skeleton.go`): path-only
+  tree structures stripped of blob hashes, sizes, and modes, enabling
+  `DiffSkeleton` to skip entire unchanged subtrees even when file contents or
+  modes change.
+
+`indexworker.Worker` triggers asynchronous, non-blocking derivation for newly
+published commits from `OutboxProcessResult.CommitIDs` without stalling commit
+publication or outbox draining, and `RepositoryService` exposes authorized
+on-demand helpers (`GetDirectoryStats`, `DiffDirectorySkeleton`).
+
+### 3.6 In-Memory Segmented Changelog (`internal/commitgraph/`)
+
+`commitgraph.IdDag` maintains an in-memory segmented commit DAG (coalescing
+contiguous single-parent chains into compact `Segment{Low, High, Parents}`
+ranges with binary/JSON CRC32 snapshots) wrapped around `RepositoryStore` via
+`commitgraph.WrapRepository`. `IsAncestor`, `MergeBase`/`MergeBases`,
+`Ancestors`, `Range`, and unfiltered `ListCommitPage` resolve from RAM in
+microseconds while transparently falling back to SQL storage for unhydrated or
+incomplete subgraphs (dangling parents are withheld until visible).
+`commitgraph.Hydrator` hydrates history asynchronously off the startup and
+publish critical paths using bulk chunked queries (`CommitAncestry` +
+`GetCommitParents`) gated by `activity.Gate`.
+
 ## 4. Query Patterns
 
 ### 4.1 Path History & Move-Following History

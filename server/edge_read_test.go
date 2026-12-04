@@ -1,0 +1,850 @@
+package server
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+	"gitslice.io/gitslice/client/edgefetch"
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/storage"
+	"gitslice.io/gitslice/internal/storage/memory"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/service"
+)
+
+type presigningObjectStore struct {
+	service.ObjectStore
+	presignFn func(ctx context.Context, key string, ttl time.Duration) (string, bool, error)
+}
+
+func (p *presigningObjectStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, bool, error) {
+	if p.presignFn == nil {
+		return "", false, nil
+	}
+	return p.presignFn(ctx, key, ttl)
+}
+
+type rootTreeRepoOverride struct {
+	storage.RepositoryStore
+	commitRoots map[string]string
+}
+
+func (r *rootTreeRepoOverride) RootTreeForCommit(ctx context.Context, commitID string) (string, error) {
+	if root, ok := r.commitRoots[commitID]; ok {
+		return root, nil
+	}
+	return r.RepositoryStore.RootTreeForCommit(ctx, commitID)
+}
+
+type edgeTestFixture struct {
+	mem         *memory.Stores
+	store       service.ObjectStore
+	handler     http.Handler
+	tokenKey    []byte
+	now         time.Time
+	aliceToken  string
+	bobToken    string
+	neoSlice    *corev1.Slice
+	secretSlice *corev1.Slice
+	neoBlobData []byte
+	neoBlobHash string
+	neoBigData  []byte
+	neoBigHash  string
+	secBlobData []byte
+	secBlobHash string
+	commitID    string
+	rootTreeID  string
+	acctTreeID  string
+	neoTreeID   string
+	neoSubTree  string
+	secTreeID   string
+}
+
+func newEdgeTestFixture(t *testing.T, wrapStore func(service.ObjectStore) service.ObjectStore) *edgeTestFixture {
+	t.Helper()
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("user_alice", "sunny")
+	mem.AddAccount("user_bob", "other")
+
+	aliceToken, _, err := mem.Auth.CreateSession(ctx, "user_alice", time.Hour)
+	if err != nil {
+		t.Fatalf("create alice session: %v", err)
+	}
+	bobToken, _, err := mem.Auth.CreateSession(ctx, "user_bob", time.Hour)
+	if err != nil {
+		t.Fatalf("create bob session: %v", err)
+	}
+
+	neoSlice := mem.PutSlice(&corev1.SliceRef{Account: "sunny", Slice: "neo"}, []string{"/sunny/neo"}, "public")
+	secretSlice := mem.PutSlice(&corev1.SliceRef{Account: "sunny", Slice: "secret"}, []string{"/sunny/secret"}, "private")
+
+	neoBlobData := []byte("hello from neo slice")
+	neoBlobHash := objectid.RawContentHash(neoBlobData)
+	neoBigData := bytes.Repeat([]byte("compressible-edge-payload-line\n"), 64)
+	neoBigHash := objectid.RawContentHash(neoBigData)
+	secBlobData := []byte("top-secret-private-slice-data")
+	secBlobHash := objectid.RawContentHash(secBlobData)
+
+	mem.PutObject(objectstore.BlobKey(neoBlobHash), neoBlobData)
+	mem.PutObject(objectstore.BlobKey(neoBigHash), neoBigData)
+	mem.PutObject(objectstore.BlobKey(secBlobHash), secBlobData)
+
+	// Build real treestore nodes in mem.Objects so GET /v1/objects/trees/{tree_id}
+	// exercises authentic gitslice.tree.v1 JSON objects and strict subtree scoping.
+	ts := treestore.New(mem.Objects)
+	rootTreeID, err := ts.ApplyEdits(ctx, treestore.EmptyRootID(), []treestore.FileEdit{
+		{
+			Op:   "upsert",
+			Path: "/sunny/neo/readme.txt",
+			File: &treestore.FileEntry{
+				Path:        "/sunny/neo/readme.txt",
+				BlobID:      objectid.BlobID(neoBlobData),
+				ContentHash: neoBlobHash,
+				Mode:        0o100644,
+				Size:        int64(len(neoBlobData)),
+			},
+		},
+		{
+			Op:   "upsert",
+			Path: "/sunny/neo/sub/large.txt",
+			File: &treestore.FileEntry{
+				Path:        "/sunny/neo/sub/large.txt",
+				BlobID:      objectid.BlobID(neoBigData),
+				ContentHash: neoBigHash,
+				Mode:        0o100644,
+				Size:        int64(len(neoBigData)),
+			},
+		},
+		{
+			Op:   "upsert",
+			Path: "/sunny/secret/creds.txt",
+			File: &treestore.FileEntry{
+				Path:        "/sunny/secret/creds.txt",
+				BlobID:      objectid.BlobID(secBlobData),
+				ContentHash: secBlobHash,
+				Mode:        0o100644,
+				Size:        int64(len(secBlobData)),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("build treestore: %v", err)
+	}
+
+	acctEntry, err := ts.GetEntry(ctx, rootTreeID, "/sunny")
+	if err != nil {
+		t.Fatalf("get /sunny tree: %v", err)
+	}
+	neoEntry, err := ts.GetEntry(ctx, rootTreeID, "/sunny/neo")
+	if err != nil {
+		t.Fatalf("get /sunny/neo tree: %v", err)
+	}
+	neoSubEntry, err := ts.GetEntry(ctx, rootTreeID, "/sunny/neo/sub")
+	if err != nil {
+		t.Fatalf("get /sunny/neo/sub tree: %v", err)
+	}
+	secEntry, err := ts.GetEntry(ctx, rootTreeID, "/sunny/secret")
+	if err != nil {
+		t.Fatalf("get /sunny/secret tree: %v", err)
+	}
+
+	commitID := "sha256:" + strings.Repeat("a", 64)
+	mem.PutCommitWithFiles(commitID, []storage.FileEntry{
+		{Path: "/sunny/neo/readme.txt", BlobID: objectid.BlobID(neoBlobData), ContentHash: neoBlobHash, Mode: 0o100644, Size: int64(len(neoBlobData))},
+		{Path: "/sunny/neo/sub/large.txt", BlobID: objectid.BlobID(neoBigData), ContentHash: neoBigHash, Mode: 0o100644, Size: int64(len(neoBigData))},
+		{Path: "/sunny/secret/creds.txt", BlobID: objectid.BlobID(secBlobData), ContentHash: secBlobHash, Mode: 0o100644, Size: int64(len(secBlobData))},
+	}, []string{"/sunny/neo/readme.txt", "/sunny/neo/sub/large.txt", "/sunny/secret/creds.txt"})
+	repoStore := &rootTreeRepoOverride{
+		RepositoryStore: mem.Repository,
+		commitRoots:     map[string]string{commitID: rootTreeID},
+	}
+
+	var objStore service.ObjectStore = mem.Objects
+	if wrapStore != nil {
+		objStore = wrapStore(objStore)
+	}
+
+	f := &edgeTestFixture{
+		mem:         mem,
+		store:       objStore,
+		tokenKey:    service.DeriveEdgeTokenKey("test-master-secret-key-for-edge-read"),
+		now:         time.Date(2026, 12, 4, 2, 0, 0, 0, time.UTC),
+		aliceToken:  aliceToken,
+		bobToken:    bobToken,
+		neoSlice:    neoSlice,
+		secretSlice: secretSlice,
+		neoBlobData: neoBlobData,
+		neoBlobHash: neoBlobHash,
+		neoBigData:  neoBigData,
+		neoBigHash:  neoBigHash,
+		secBlobData: secBlobData,
+		secBlobHash: secBlobHash,
+		commitID:    commitID,
+		rootTreeID:  rootTreeID,
+		acctTreeID:  acctEntry.TreeID,
+		neoTreeID:   neoEntry.TreeID,
+		neoSubTree:  neoSubEntry.TreeID,
+		secTreeID:   secEntry.TreeID,
+	}
+	f.handler = NewEdgeReadHandler(EdgeReadHandlerConfig{
+		ResolvePrincipal: mem.Auth.AuthenticateToken,
+		Auth:             mem.Auth,
+		Blobs:            mem.Blobs,
+		Repository:       repoStore,
+		Slices:           mem.Slices,
+		ObjectStore:      objStore,
+		TokenKey:         f.tokenKey,
+		Now:              func() time.Time { return f.now },
+	})
+	return f
+}
+
+func (f *edgeTestFixture) mintToken(t *testing.T, bearer string, reqBody service.EdgeTokenMintRequest) (int, service.EdgeTokenMintResponse) {
+	t.Helper()
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		t.Fatalf("marshal mint req: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/objects/token", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	var resp service.EdgeTokenMintResponse
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode mint resp: %v (body=%s)", err, rec.Body.String())
+		}
+	}
+	return rec.Code, resp
+}
+
+func TestEdgeReadTokens_MintVerifyFailClosed(t *testing.T) {
+	now := time.Date(2026, 12, 4, 2, 0, 0, 0, time.UTC)
+	key := service.DeriveEdgeTokenKey("my-secrets-key")
+
+	// Fail closed with missing key.
+	if _, _, err := service.MintReadToken(nil, service.EdgeReadClaims{Account: "sunny", SliceID: "slc_1"}, now); err != service.ErrEdgeTokenKeyMissing {
+		t.Fatalf("MintReadToken(nil key) err = %v, want ErrEdgeTokenKeyMissing", err)
+	}
+	if _, err := service.VerifyReadToken(nil, "gse1.abc.def", now); err != service.ErrEdgeTokenKeyMissing {
+		t.Fatalf("VerifyReadToken(nil key) err = %v, want ErrEdgeTokenKeyMissing", err)
+	}
+	if service.DeriveEdgeTokenKey("   ") != nil {
+		t.Fatalf("DeriveEdgeTokenKey(blank) should return nil")
+	}
+
+	tok, signed, err := service.MintReadToken(key, service.EdgeReadClaims{
+		SubjectID: "user_alice",
+		Account:   "sunny",
+		Slice:     "neo",
+		SliceID:   "slc_neo",
+		Kind:      service.EdgeObjectKindBlobs,
+		ExpiresAt: now.Add(5 * time.Minute).Unix(),
+	}, now)
+	if err != nil {
+		t.Fatalf("MintReadToken: %v", err)
+	}
+	if !strings.HasPrefix(tok, "gse1.") {
+		t.Fatalf("unexpected token prefix: %q", tok)
+	}
+	if signed.Kind != service.EdgeObjectKindBlobs {
+		t.Fatalf("kind = %q, want blobs", signed.Kind)
+	}
+
+	got, err := service.VerifyReadToken(key, tok, now.Add(4*time.Minute))
+	if err != nil {
+		t.Fatalf("VerifyReadToken: %v", err)
+	}
+	if got.SliceID != "slc_neo" || got.SubjectID != "user_alice" || got.Kind != service.EdgeObjectKindBlobs {
+		t.Fatalf("unexpected claims: %+v", got)
+	}
+
+	// Expired token must fail.
+	if _, err := service.VerifyReadToken(key, tok, now.Add(5*time.Minute)); err != service.ErrEdgeTokenExpired {
+		t.Fatalf("VerifyReadToken(expired) err = %v, want ErrEdgeTokenExpired", err)
+	}
+
+	// Tampered signature must fail.
+	tampered := tok[:len(tok)-1] + "A"
+	if tampered == tok {
+		tampered = tok[:len(tok)-1] + "B"
+	}
+	if _, err := service.VerifyReadToken(key, tampered, now); err != service.ErrEdgeTokenInvalid {
+		t.Fatalf("VerifyReadToken(tampered) err = %v, want ErrEdgeTokenInvalid", err)
+	}
+
+	// Wrong key must fail.
+	otherKey := service.DeriveEdgeTokenKey("other-secrets-key")
+	if _, err := service.VerifyReadToken(otherKey, tok, now); err != service.ErrEdgeTokenInvalid {
+		t.Fatalf("VerifyReadToken(wrong key) err = %v, want ErrEdgeTokenInvalid", err)
+	}
+
+	// TTL > max must fail.
+	if _, _, err := service.MintReadToken(key, service.EdgeReadClaims{
+		Account:   "sunny",
+		SliceID:   "slc_neo",
+		ExpiresAt: now.Add(2 * time.Hour).Unix(),
+	}, now); err == nil {
+		t.Fatalf("expected error for TTL exceeding max")
+	}
+}
+
+func TestEdgeRead_MintEndpointAuthAndScoping(t *testing.T) {
+	f := newEdgeTestFixture(t, nil)
+
+	// Unauthenticated -> 401.
+	code, _ := f.mintToken(t, "", service.EdgeTokenMintRequest{Account: "sunny", Slice: "neo"})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated mint = %d, want 401", code)
+	}
+
+	// Bob cannot mint for Alice's private slice -> 403.
+	code, _ = f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{Account: "sunny", Slice: "secret"})
+	if code != http.StatusForbidden {
+		t.Fatalf("bob mint private slice = %d, want 403", code)
+	}
+
+	// Bob CAN mint for public slice -> 200.
+	code, resp := f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account:    "sunny",
+		Slice:      "neo",
+		CommitID:   f.commitID,
+		TTLSeconds: 99999, // should be clamped to MaxEdgeReadTokenTTL (900s)
+	})
+	if code != http.StatusOK {
+		t.Fatalf("bob mint public slice = %d, want 200", code)
+	}
+	if resp.TTLSeconds != int(service.MaxEdgeReadTokenTTL/time.Second) {
+		t.Fatalf("ttl_seconds = %d, want %d", resp.TTLSeconds, int(service.MaxEdgeReadTokenTTL/time.Second))
+	}
+	if resp.SliceID != f.neoSlice.Id || resp.Kind != service.EdgeObjectKindAll {
+		t.Fatalf("unexpected mint response: %+v", resp)
+	}
+
+	// Bob cannot smuggle secret slice's blob into allowed_objects when minting for neo -> 403.
+	code, _ = f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account:        "sunny",
+		Slice:          "neo",
+		Kind:           service.EdgeObjectKindBlobs,
+		AllowedObjects: []string{f.secBlobHash},
+	})
+	if code != http.StatusForbidden {
+		t.Fatalf("mint with unauthorized allowed_objects = %d, want 403", code)
+	}
+
+	// Missing signing key fails closed with 503.
+	noKeyHandler := NewEdgeReadHandler(EdgeReadHandlerConfig{
+		ResolvePrincipal: f.mem.Auth.AuthenticateToken,
+		Auth:             f.mem.Auth,
+		Blobs:            f.mem.Blobs,
+		Repository:       f.mem.Repository,
+		Slices:           f.mem.Slices,
+		ObjectStore:      f.store,
+		TokenKey:         nil,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/objects/token", strings.NewReader(`{"account":"sunny","slice":"neo"}`))
+	req.Header.Set("Authorization", "Bearer "+f.aliceToken)
+	rec := httptest.NewRecorder()
+	noKeyHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("missing key mint = %d, want 503", rec.Code)
+	}
+}
+
+func TestEdgeRead_SingleBlobHeadersCompressionRedirectAndIsolation(t *testing.T) {
+	var presignCalledWith string
+	allowPresign := true
+	f := newEdgeTestFixture(t, func(base service.ObjectStore) service.ObjectStore {
+		return &presigningObjectStore{
+			ObjectStore: base,
+			presignFn: func(ctx context.Context, key string, ttl time.Duration) (string, bool, error) {
+				presignCalledWith = key
+				if !allowPresign {
+					return "", false, nil
+				}
+				return "https://r2.example.invalid/presigned/" + key + "?sig=ok", true, nil
+			},
+		}
+	})
+
+	code, neoTok := f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account:  "sunny",
+		Slice:    "neo",
+		CommitID: f.commitID,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("mint neo token = %d", code)
+	}
+
+	// 1. Raw GET returns immutable cache headers + ETag + Content-Length.
+	req := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash, nil)
+	req.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET neo blob = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), f.neoBlobData) {
+		t.Fatalf("body mismatch: got %q, want %q", rec.Body.String(), string(f.neoBlobData))
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	if got := rec.Header().Get("ETag"); got != `"`+f.neoBlobHash+`"` {
+		t.Fatalf("ETag = %q", got)
+	}
+	if got := rec.Header().Get("Vary"); got != "Accept-Encoding" {
+		t.Fatalf("Vary = %q", got)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "20" {
+		t.Fatalf("Content-Length = %q, want 20", got)
+	}
+
+	// 2. If-None-Match returns 304.
+	req304 := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash, nil)
+	req304.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	req304.Header.Set("If-None-Match", `"`+f.neoBlobHash+`"`)
+	rec304 := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match = %d, want 304", rec304.Code)
+	}
+
+	// 3. Zstd compression for compressible blob.
+	reqZstd := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBigHash, nil)
+	reqZstd.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	reqZstd.Header.Set("Accept-Encoding", "gzip, zstd")
+	recZstd := httptest.NewRecorder()
+	f.handler.ServeHTTP(recZstd, reqZstd)
+	if recZstd.Code != http.StatusOK || recZstd.Header().Get("Content-Encoding") != "zstd" {
+		t.Fatalf("zstd GET = (%d, %q)", recZstd.Code, recZstd.Header().Get("Content-Encoding"))
+	}
+	dec, err := zstd.NewReader(nil)
+	if err != nil {
+		t.Fatalf("zstd.NewReader: %v", err)
+	}
+	defer dec.Close()
+	plainZstd, err := dec.DecodeAll(recZstd.Body.Bytes(), nil)
+	if err != nil || !bytes.Equal(plainZstd, f.neoBigData) {
+		t.Fatalf("zstd decode mismatch: err=%v len=%d", err, len(plainZstd))
+	}
+
+	// 4. Gzip compression when zstd is excluded via q=0.
+	reqGzip := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBigHash, nil)
+	reqGzip.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	reqGzip.Header.Set("Accept-Encoding", "zstd;q=0, gzip")
+	recGzip := httptest.NewRecorder()
+	f.handler.ServeHTTP(recGzip, reqGzip)
+	if recGzip.Code != http.StatusOK || recGzip.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("gzip GET = (%d, %q)", recGzip.Code, recGzip.Header().Get("Content-Encoding"))
+	}
+	gr, err := gzip.NewReader(recGzip.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	plainGzip, err := io.ReadAll(gr)
+	_ = gr.Close()
+	if err != nil || !bytes.Equal(plainGzip, f.neoBigData) {
+		t.Fatalf("gzip decode mismatch: err=%v len=%d", err, len(plainGzip))
+	}
+
+	// 5. ?redirect=1 emits 307 Temporary Redirect when Presigner succeeds.
+	reqRedir := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash+"?redirect=1", nil)
+	reqRedir.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recRedir := httptest.NewRecorder()
+	f.handler.ServeHTTP(recRedir, reqRedir)
+	if recRedir.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("redirect GET = %d, want 307", recRedir.Code)
+	}
+	if !strings.HasPrefix(recRedir.Header().Get("Location"), "https://r2.example.invalid/presigned/blobs/sha256/") {
+		t.Fatalf("unexpected redirect Location: %q", recRedir.Header().Get("Location"))
+	}
+	if presignCalledWith != objectstore.BlobKey(f.neoBlobHash) {
+		t.Fatalf("presign key = %q, want %q", presignCalledWith, objectstore.BlobKey(f.neoBlobHash))
+	}
+
+	// 6. ?redirect=1 falls back to streaming when Presigner returns ok=false (e.g. packed blob).
+	allowPresign = false
+	reqFallback := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash+"?redirect=1", nil)
+	reqFallback.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recFallback := httptest.NewRecorder()
+	f.handler.ServeHTTP(recFallback, reqFallback)
+	if recFallback.Code != http.StatusOK || !bytes.Equal(recFallback.Body.Bytes(), f.neoBlobData) {
+		t.Fatalf("presign fallback = (%d, %q)", recFallback.Code, recFallback.Body.String())
+	}
+
+	// 7. Cross-slice isolation: neo token MUST NOT read private secret slice's blob!
+	reqPriv := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.secBlobHash, nil)
+	reqPriv.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recPriv := httptest.NewRecorder()
+	f.handler.ServeHTTP(recPriv, reqPriv)
+	if recPriv.Code != http.StatusForbidden {
+		t.Fatalf("cross-slice blob read = %d, want 403", recPriv.Code)
+	}
+
+	// 8. Wrong kind: trees-only token rejected on blobs endpoint.
+	code, treeOnlyTok := f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account: "sunny",
+		Slice:   "neo",
+		Kind:    service.EdgeObjectKindTrees,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("mint trees-only token = %d", code)
+	}
+	reqWrongKind := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash, nil)
+	reqWrongKind.Header.Set("Authorization", "Bearer "+treeOnlyTok.Token)
+	recWrongKind := httptest.NewRecorder()
+	f.handler.ServeHTTP(recWrongKind, reqWrongKind)
+	if recWrongKind.Code != http.StatusForbidden {
+		t.Fatalf("trees-only token on blob = %d, want 403", recWrongKind.Code)
+	}
+
+	// 9. Malformed blob_id rejected with 400.
+	for _, bad := range []string{
+		"not-a-hash",
+		"sha256:short",
+		"sha256:" + strings.Repeat("A", 64), // uppercase rejected
+		"sha256:../etc/passwd",
+		"sha256:%2f" + strings.Repeat("a", 61),
+	} {
+		reqBad := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+bad, nil)
+		reqBad.Header.Set("Authorization", "Bearer "+neoTok.Token)
+		recBad := httptest.NewRecorder()
+		f.handler.ServeHTTP(recBad, reqBad)
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("bad blob_id %q = %d, want 400", bad, recBad.Code)
+		}
+	}
+
+	// 10. Expired token rejected with 401.
+	f.now = f.now.Add(20 * time.Minute)
+	reqExp := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash, nil)
+	reqExp.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recExp := httptest.NewRecorder()
+	f.handler.ServeHTTP(recExp, reqExp)
+	if recExp.Code != http.StatusUnauthorized {
+		t.Fatalf("expired token = %d, want 401", recExp.Code)
+	}
+}
+
+func TestEdgeRead_TreesStrictSubtreeIsolation(t *testing.T) {
+	f := newEdgeTestFixture(t, nil)
+
+	code, neoTok := f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account:  "sunny",
+		Slice:    "neo",
+		CommitID: f.commitID,
+		Kind:     service.EdgeObjectKindTrees,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("mint neo tree token = %d", code)
+	}
+
+	// Authorized: /sunny/neo and /sunny/neo/sub tree nodes.
+	for _, tid := range []string{f.neoTreeID, f.neoSubTree} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/objects/trees/"+tid, nil)
+		req.Header.Set("Authorization", "Bearer "+neoTok.Token)
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET allowed tree %s = %d, body=%s", tid, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+			t.Fatalf("Cache-Control = %q", got)
+		}
+		var node treestore.Node
+		if err := json.Unmarshal(rec.Body.Bytes(), &node); err != nil {
+			t.Fatalf("unmarshal tree json: %v", err)
+		}
+		if node.Version != "gitslice.tree.v1" || len(node.Entries) == 0 {
+			t.Fatalf("unexpected tree node: %+v", node)
+		}
+	}
+
+	// Forbidden: private sibling /sunny/secret, parent /sunny, and global root /.
+	for label, tid := range map[string]string{
+		"private-sibling": f.secTreeID,
+		"parent-account":  f.acctTreeID,
+		"global-root":     f.rootTreeID,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/objects/trees/"+tid, nil)
+		req.Header.Set("Authorization", "Bearer "+neoTok.Token)
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s tree (%s) with neo token = %d, want 403", label, tid, rec.Code)
+		}
+	}
+}
+
+func TestEdgeRead_BatchBlobsAndTrees_JSONBinaryAndCaps(t *testing.T) {
+	f := newEdgeTestFixture(t, nil)
+
+	code, neoTok := f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account:  "sunny",
+		Slice:    "neo",
+		CommitID: f.commitID,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("mint neo token = %d", code)
+	}
+
+	// 1. JSON blobs:batch with zstd compression.
+	body, _ := json.Marshal(map[string]any{"ids": []string{f.neoBlobHash, f.neoBigHash, f.neoBlobHash}})
+	req := httptest.NewRequest(http.MethodPost, "/v1/objects/blobs:batch", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	req.Header.Set("Accept-Encoding", "zstd")
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST blobs:batch JSON = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	rawResp := rec.Body.Bytes()
+	if rec.Header().Get("Content-Encoding") == "zstd" {
+		dec, err := zstd.NewReader(nil)
+		if err != nil {
+			t.Fatalf("zstd reader: %v", err)
+		}
+		rawResp, err = dec.DecodeAll(rawResp, nil)
+		dec.Close()
+		if err != nil {
+			t.Fatalf("zstd decode: %v", err)
+		}
+	}
+	var blobResp edgeBatchBlobsResponse
+	if err := json.Unmarshal(rawResp, &blobResp); err != nil {
+		t.Fatalf("unmarshal blobs:batch: %v", err)
+	}
+	if len(blobResp.Objects) != 2 {
+		t.Fatalf("expected 2 deduplicated objects, got %d", len(blobResp.Objects))
+	}
+	got0, _ := base64.StdEncoding.DecodeString(blobResp.Objects[0].DataBase64)
+	got1, _ := base64.StdEncoding.DecodeString(blobResp.Objects[1].DataBase64)
+	if !bytes.Equal(got0, f.neoBlobData) || !bytes.Equal(got1, f.neoBigData) {
+		t.Fatalf("batch blob payloads mismatch")
+	}
+
+	// 2. Binary GSB1 blobs:batch with zstd compression.
+	reqBin := httptest.NewRequest(http.MethodPost, "/v1/objects/blobs:batch", bytes.NewReader(body))
+	reqBin.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	reqBin.Header.Set("Accept", edgeBatchBinaryMIME)
+	reqBin.Header.Set("Accept-Encoding", "zstd")
+	recBin := httptest.NewRecorder()
+	f.handler.ServeHTTP(recBin, reqBin)
+	if recBin.Code != http.StatusOK || recBin.Header().Get("Content-Type") != edgeBatchBinaryMIME {
+		t.Fatalf("POST blobs:batch binary = (%d, %q)", recBin.Code, recBin.Header().Get("Content-Type"))
+	}
+	binBytes := recBin.Body.Bytes()
+	if recBin.Header().Get("Content-Encoding") == "zstd" {
+		dec, _ := zstd.NewReader(nil)
+		var err error
+		binBytes, err = dec.DecodeAll(binBytes, nil)
+		dec.Close()
+		if err != nil {
+			t.Fatalf("zstd decode binary batch: %v", err)
+		}
+	}
+	if string(binBytes[:4]) != edgeBatchBinaryMagic {
+		t.Fatalf("bad GSB1 magic: %q", string(binBytes[:4]))
+	}
+	count := binary.BigEndian.Uint32(binBytes[4:8])
+	if count != 2 {
+		t.Fatalf("GSB1 count = %d, want 2", count)
+	}
+
+	// 3. JSON trees:batch.
+	treeBody, _ := json.Marshal(map[string]any{"ids": []string{f.neoTreeID, f.neoSubTree}})
+	reqTree := httptest.NewRequest(http.MethodPost, "/v1/objects/trees:batch", bytes.NewReader(treeBody))
+	reqTree.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recTree := httptest.NewRecorder()
+	f.handler.ServeHTTP(recTree, reqTree)
+	if recTree.Code != http.StatusOK {
+		t.Fatalf("POST trees:batch = %d, body=%s", recTree.Code, recTree.Body.String())
+	}
+	var treeResp edgeBatchTreesResponse
+	if err := json.Unmarshal(recTree.Body.Bytes(), &treeResp); err != nil {
+		t.Fatalf("unmarshal trees:batch: %v", err)
+	}
+	if len(treeResp.Objects) != 2 || !treeResp.Objects[0].Found || !treeResp.Objects[1].Found {
+		t.Fatalf("unexpected trees:batch response: %+v", treeResp)
+	}
+
+	// 4. Batch containing any unauthorized private object fails closed with 403.
+	mixedBody, _ := json.Marshal(map[string]any{"ids": []string{f.neoBlobHash, f.secBlobHash}})
+	reqMixed := httptest.NewRequest(http.MethodPost, "/v1/objects/blobs:batch", bytes.NewReader(mixedBody))
+	reqMixed.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recMixed := httptest.NewRecorder()
+	f.handler.ServeHTTP(recMixed, reqMixed)
+	if recMixed.Code != http.StatusForbidden {
+		t.Fatalf("mixed unauthorized batch = %d, want 403", recMixed.Code)
+	}
+
+	// 5. Enforce max items & max bytes caps.
+	cappedHandler := NewEdgeReadHandler(EdgeReadHandlerConfig{
+		ResolvePrincipal: f.mem.Auth.AuthenticateToken,
+		Auth:             f.mem.Auth,
+		Blobs:            f.mem.Blobs,
+		Repository:       f.mem.Repository,
+		Slices:           f.mem.Slices,
+		ObjectStore:      f.store,
+		TokenKey:         f.tokenKey,
+		Now:              func() time.Time { return f.now },
+		MaxBatchItems:    1,
+		MaxBatchBytes:    100,
+	})
+	reqTooMany := httptest.NewRequest(http.MethodPost, "/v1/objects/blobs:batch", bytes.NewReader(body))
+	reqTooMany.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recTooMany := httptest.NewRecorder()
+	cappedHandler.ServeHTTP(recTooMany, reqTooMany)
+	if recTooMany.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("too many batch items = %d, want 413", recTooMany.Code)
+	}
+
+	bigOnly, _ := json.Marshal(map[string]any{"ids": []string{f.neoBigHash}})
+	reqTooBig := httptest.NewRequest(http.MethodPost, "/v1/objects/blobs:batch", bytes.NewReader(bigOnly))
+	reqTooBig.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recTooBig := httptest.NewRecorder()
+	cappedHandler.ServeHTTP(recTooBig, reqTooBig)
+	if recTooBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("batch bytes exceeded = %d, want 413", recTooBig.Code)
+	}
+}
+
+func TestMountEdgeReadRoutes(t *testing.T) {
+	baseCalled := false
+	edgeCalled := false
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		baseCalled = true
+		w.WriteHeader(http.StatusOK)
+	})
+	edge := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		edgeCalled = true
+		w.WriteHeader(http.StatusTeapot)
+	})
+	wrapped := mountEdgeReadRoutes(base, edge)
+
+	rec1 := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if !baseCalled || edgeCalled || rec1.Code != http.StatusOK {
+		t.Fatalf("non-edge route misrouted: base=%v edge=%v code=%d", baseCalled, edgeCalled, rec1.Code)
+	}
+
+	rec2 := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/v1/objects/token", nil))
+	if !edgeCalled || rec2.Code != http.StatusTeapot {
+		t.Fatalf("edge route misrouted: edge=%v code=%d", edgeCalled, rec2.Code)
+	}
+}
+
+func TestEdgeRead_EndToEndWithEdgeFetchClient(t *testing.T) {
+	f := newEdgeTestFixture(t, nil)
+	srv := httptest.NewServer(f.handler)
+	defer srv.Close()
+
+	client, err := edgefetch.New(edgefetch.Config{
+		EdgeBaseURL: srv.URL,
+		AuthToken:   f.bobToken,
+		Account:     "sunny",
+		Slice:       "neo",
+		CommitID:    f.commitID,
+		Now:         func() time.Time { return f.now },
+	})
+	if err != nil {
+		t.Fatalf("edgefetch.New: %v", err)
+	}
+
+	// Single blob (zstd-compressed on wire, SHA-256 verified by client).
+	gotBig, err := client.GetBlob(context.Background(), f.neoBigHash)
+	if err != nil || !bytes.Equal(gotBig, f.neoBigData) {
+		t.Fatalf("client.GetBlob(big) err=%v", err)
+	}
+
+	// Single tree (TreeID verified by client).
+	node, _, err := client.GetTree(context.Background(), f.neoTreeID)
+	if err != nil || node.Version != "gitslice.tree.v1" || len(node.Entries) == 0 {
+		t.Fatalf("client.GetTree err=%v node=%+v", err, node)
+	}
+
+	// Binary GSB1 batch blob fetch.
+	blobs, missing, err := client.GetBlobsBatch(context.Background(), []string{f.neoBlobHash, f.neoBigHash})
+	if err != nil || len(missing) != 0 || len(blobs) != 2 {
+		t.Fatalf("client.GetBlobsBatch err=%v missing=%v len=%d", err, missing, len(blobs))
+	}
+	if !bytes.Equal(blobs[f.neoBlobHash], f.neoBlobData) || !bytes.Equal(blobs[f.neoBigHash], f.neoBigData) {
+		t.Fatalf("batch blob payloads mismatch")
+	}
+
+	// Binary/JSON batch tree fetch.
+	trees, missingTrees, err := client.GetTreesBatch(context.Background(), []string{f.neoTreeID, f.neoSubTree})
+	if err != nil || len(missingTrees) != 0 || len(trees) != 2 {
+		t.Fatalf("client.GetTreesBatch err=%v missing=%v len=%d", err, missingTrees, len(trees))
+	}
+
+	// Cross-slice isolation end-to-end: private secret blob & tree denied with 403 (not fallback).
+	if _, err := client.GetBlob(context.Background(), f.secBlobHash); err == nil || edgefetch.ShouldFallback(err) {
+		t.Fatalf("expected non-fallback 403 for private blob, got %v", err)
+	}
+	if _, _, err := client.GetTree(context.Background(), f.secTreeID); err == nil || edgefetch.ShouldFallback(err) {
+		t.Fatalf("expected non-fallback 403 for private tree, got %v", err)
+	}
+}
+
+func TestEdgeRead_PreservesCORSOriginInVaryHeader(t *testing.T) {
+	f := newEdgeTestFixture(t, nil)
+	code, neoTok := f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account:  "sunny",
+		Slice:    "neo",
+		CommitID: f.commitID,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("mint neo token = %d", code)
+	}
+
+	wrapped := withCORS(f.handler, "https://app.gitslice.dev")
+
+	// Single blob GET under CORS must preserve both Origin and Accept-Encoding in Vary.
+	req := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash, nil)
+	req.Header.Set("Origin", "https://app.gitslice.dev")
+	req.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET blob under CORS = %d", rec.Code)
+	}
+	vary := strings.Join(rec.Header().Values("Vary"), ", ")
+	if !strings.Contains(vary, "Origin") || !strings.Contains(vary, "Accept-Encoding") {
+		t.Fatalf("GET blob Vary = %q, want both Origin and Accept-Encoding", vary)
+	}
+
+	// Batch POST under CORS must also preserve both Origin and Accept-Encoding in Vary.
+	batchBody, _ := json.Marshal(map[string]any{"ids": []string{f.neoBlobHash}})
+	reqBatch := httptest.NewRequest(http.MethodPost, "/v1/objects/blobs:batch", bytes.NewReader(batchBody))
+	reqBatch.Header.Set("Origin", "https://app.gitslice.dev")
+	reqBatch.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recBatch := httptest.NewRecorder()
+	wrapped.ServeHTTP(recBatch, reqBatch)
+	if recBatch.Code != http.StatusOK {
+		t.Fatalf("POST blobs:batch under CORS = %d", recBatch.Code)
+	}
+	batchVary := strings.Join(recBatch.Header().Values("Vary"), ", ")
+	if !strings.Contains(batchVary, "Origin") || !strings.Contains(batchVary, "Accept-Encoding") {
+		t.Fatalf("POST blobs:batch Vary = %q, want both Origin and Accept-Encoding", batchVary)
+	}
+}

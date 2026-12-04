@@ -309,6 +309,40 @@ Metadata and object storage never participate in a distributed two-phase commit:
 
 ---
 
+## 8.1 Immutable Edge Read Data Plane & Batched Subtree Reads
+
+Content-addressed blobs and tree nodes (`sha256:<64-lowercase-hex>`) support
+two high-throughput read paths alongside standard gRPC `ReadFiles`/`ListDirectory`:
+
+1. **HTTP Edge Read Data Plane** (`service/edge_tokens.go`, `server/edge_read.go`,
+   `edge-cache/`, `client/edgefetch/`):
+   - Clients exchange normal bearer credentials at `POST /v1/objects/token` for
+     an HMAC-SHA256 slice-scoped capability token (`gse1.<payload>.<sig>`, TTL
+     30s–15m, optional `allowed_objects` allowlist).
+   - Single-object (`GET/HEAD /v1/objects/{blobs,trees}/{id}`) and batched
+     (`POST /v1/objects/{blobs,trees}:batch`, capped at 256 items / 32 MiB,
+     compact `GSB1` length-framed binary or JSON) endpoints enforce strict
+     slice isolation before hitting `ObjectStore`, emit `Cache-Control: public,
+     max-age=31536000, immutable`, `ETag`/`304`, pooled `zstd`/`gzip`, and
+     optional `?redirect=1` presigned `307` (`Cache-Control: private, no-store`).
+   - `edge-cache` (Cloudflare Worker) verifies tokens via WebCrypto with
+     slice-scoped cache keys `(slice_id, kind, object_id)` and optional direct
+     R2 hits for origin-verified `objs` allowlists.
+2. **Batched Subtree Prefetching** (`core/treestore/subtree.go`,
+   `service/repository_trees.go`, `internal/mountd/treeloader.go`):
+   - `treestore.Store.ReadSubtree` performs level-by-level BFS bounded by
+     `MaxDepth` (max 8), `MaxNodes` (max 1024), and `MaxEntries` (max 50000),
+     skipping `exclude_tree_ids` without fetching their objects.
+   - `RepositoryService.ReadTrees` enforces slice and scoped-API-key path
+     visibility and recomputes projection-local ancestor `tree_id`s so hidden
+     sibling changes never leak through visible parent hashes.
+   - `mountd.RPCTreeLoader` prefetches subtrees via `ReadTrees` through a
+     read-only gRPC client interceptor (`internal/mountd/readonly_client.go`),
+     caches directories in a bounded LRU, and falls back to `ListDirectory` on
+     `Unimplemented` or truncated root snapshots.
+
+---
+
 ## 9. Storage Invariants And Future Work
 
 Invariants:

@@ -160,6 +160,45 @@ func (s *RepositoryStore) ListTreeAtTree(ctx context.Context, rootTreeID, p stri
 	return out, nil
 }
 
+func (s *RepositoryStore) ReadSubtreeAtTree(ctx context.Context, rootTreeID, p string, opts storage.SubtreeOptions) (*storage.SubtreeResult, error) {
+	if s.trees == nil {
+		return nil, fmt.Errorf("tree store is not configured")
+	}
+	res, err := s.trees.ReadSubtree(ctx, rootTreeID, p, treestore.SubtreeOptions{
+		MaxDepth:       opts.MaxDepth,
+		MaxNodes:       opts.MaxNodes,
+		MaxEntries:     opts.MaxEntries,
+		ExcludeTreeIDs: opts.ExcludeTreeIDs,
+		PathFilter:     opts.PathFilter,
+	})
+	if errors.Is(err, treestore.ErrNotFound) {
+		return nil, storage.ErrNotFound
+	}
+	if errors.Is(err, treestore.ErrNotDirectory) {
+		return nil, fmt.Errorf("%w: %s is not a directory", storage.ErrInvalid, p)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &storage.SubtreeResult{
+		Nodes:     make([]storage.SubtreeNode, len(res.Nodes)),
+		Truncated: res.Truncated,
+	}
+	for i, n := range res.Nodes {
+		entries := make([]TreeEntry, len(n.Entries))
+		for j, e := range n.Entries {
+			entries[j] = treeEntryFromTree(e)
+		}
+		out.Nodes[i] = storage.SubtreeNode{
+			Path:      n.Path,
+			TreeID:    n.TreeID,
+			Entries:   entries,
+			Truncated: n.Truncated,
+		}
+	}
+	return out, nil
+}
+
 func (s *RepositoryStore) DiffTreeAtTree(ctx context.Context, oldRootTreeID, newRootTreeID, p string) ([]TreeEntry, []string, error) {
 	if s.trees == nil {
 		return nil, nil, fmt.Errorf("tree store is not configured")

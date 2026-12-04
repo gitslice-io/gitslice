@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
@@ -15,6 +17,7 @@ func TestRPCRetrySafe(t *testing.T) {
 	for method, want := range map[string]bool{
 		"/gitslice.core.v1.ChangesetService/GetChangeset":          true,
 		"/gitslice.core.v1.RepositoryService/ListDirectory":        true,
+		"/gitslice.core.v1.RepositoryService/ReadTrees":            true,
 		"/gitslice.core.v1.RepositoryService/ReadFiles":            true,
 		"/gitslice.core.v1.SliceService/ResolveSlice":              true,
 		"/gitslice.core.v1.WorkspaceService/ValidateWorkspaceDiff": true,
@@ -110,5 +113,53 @@ func TestUnavailableErrorsSayWhetherTheChangeMayHaveHappened(t *testing.T) {
 	wrapped := retryUnaryInterceptor(context.Background(), "/p.S/CreateThing", nil, nil, nil, invoker)
 	if grpcstatus.Code(wrapped) != codes.Unavailable || !strings.Contains(wrapped.Error(), "error reading from server: EOF") {
 		t.Errorf("wrapped error = %v, code %v", wrapped, grpcstatus.Code(wrapped))
+	}
+}
+
+type readOnlyMountdTestRepo struct {
+	corev1.UnimplementedRepositoryServiceServer
+}
+
+func (readOnlyMountdTestRepo) ReadTrees(_ context.Context, req *corev1.ReadTreesRequest) (*corev1.ReadTreesResponse, error) {
+	return &corev1.ReadTreesResponse{
+		CommitId: req.GetCommitId(),
+		Trees:    []*corev1.TreeSnapshot{{Path: req.GetPath(), TreeId: "sha256:ok"}},
+	}, nil
+}
+
+func TestDialLazyReadOnlyAllowsReadTreesAndBlocksWrites(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+	srv := grpc.NewServer()
+	corev1.RegisterRepositoryServiceServer(srv, readOnlyMountdTestRepo{})
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+
+	r := Runner{Home: t.TempDir()}
+	env := r.mountEnv(context.Background())
+	conn, err := env.DialLazy(lis.Addr().String(), true)
+	if err != nil {
+		t.Fatalf("DialLazy: %v", err)
+	}
+	defer conn.Close()
+
+	// ReadTrees is allowed on the mountd read-only connection.
+	resp, err := corev1.NewRepositoryServiceClient(conn).ReadTrees(context.Background(), &corev1.ReadTreesRequest{
+		CommitId: "c1",
+		Path:     "/",
+	})
+	if err != nil || len(resp.GetTrees()) != 1 {
+		t.Fatalf("ReadTrees via mountEnv.DialLazy = (%+v, %v)", resp, err)
+	}
+
+	// Write RPCs are rejected locally with PermissionDenied.
+	if _, err := corev1.NewBlobServiceClient(conn).UploadBlob(context.Background(), &corev1.UploadBlobRequest{Data: []byte("x")}); grpcstatus.Code(err) != codes.PermissionDenied {
+		t.Fatalf("UploadBlob via mountEnv.DialLazy err = %v, want PermissionDenied", err)
+	}
+	if _, err := corev1.NewChangesetServiceClient(conn).CreateChangeset(context.Background(), &corev1.CreateChangesetRequest{Title: "x"}); grpcstatus.Code(err) != codes.PermissionDenied {
+		t.Fatalf("CreateChangeset via mountEnv.DialLazy err = %v, want PermissionDenied", err)
 	}
 }

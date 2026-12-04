@@ -524,6 +524,10 @@ func (a connectRepositoryServiceAdapter) ListDirectory(ctx context.Context, req 
 	return connectResponse(a.svc.ListDirectory(ctx, req.Msg))
 }
 
+func (a connectRepositoryServiceAdapter) ReadTrees(ctx context.Context, req *connect.Request[corev1.ReadTreesRequest]) (*connect.Response[corev1.ReadTreesResponse], error) {
+	return connectResponse(a.svc.ReadTrees(ctx, req.Msg))
+}
+
 func (a connectRepositoryServiceAdapter) ReadFile(ctx context.Context, req *connect.Request[corev1.ReadFileRequest]) (*connect.Response[corev1.ReadFileResponse], error) {
 	return connectResponse(a.svc.ReadFile(ctx, req.Msg))
 }

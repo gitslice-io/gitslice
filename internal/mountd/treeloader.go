@@ -1,12 +1,15 @@
 package mountd
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitslice.io/gitslice/client/lazyfs"
@@ -16,20 +19,34 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 )
 
-const DefaultTreeLoaderPageSize int32 = 1000
+const (
+	DefaultTreeLoaderPageSize      int32 = 1000
+	DefaultTreeLoaderPrefetchDepth int32 = 2
+	DefaultTreeLoaderMaxNodes      int32 = 256
+	DefaultTreeLoaderCacheCapacity       = 4096
+
+	maxTreeLoaderExcludeIDs = 256
+)
 
 // DirectoryLister is the minimal read-only RepositoryService RPC subset needed
 // to lazily populate directories in a lazyfs.Manifest. Narrowing to this
-// single read-only RPC structurally enforces the read-only client contract.
+// read-only subset structurally enforces the read-only client contract.
 type DirectoryLister interface {
 	ListDirectory(ctx context.Context, in *corev1.ListDirectoryRequest, opts ...grpc.CallOption) (*corev1.ListDirectoryResponse, error)
+}
+
+// SubtreeReader is the optional read-only RepositoryService.ReadTrees RPC
+// supported by newer servers (and satisfied by corev1.RepositoryServiceClient)
+// to prefetch bounded directory subtrees in a single WAN round-trip.
+type SubtreeReader interface {
+	ReadTrees(ctx context.Context, in *corev1.ReadTreesRequest, opts ...grpc.CallOption) (*corev1.ReadTreesResponse, error)
 }
 
 // TreeLoaderOption configures an RPCTreeLoader.
 type TreeLoaderOption func(*RPCTreeLoader)
 
 // WithTreeLoaderAuth installs an optional callback that attaches per-call
-// authentication metadata to each ListDirectory context.
+// authentication metadata to each directory RPC context.
 func WithTreeLoaderAuth(fn func(context.Context) (context.Context, error)) TreeLoaderOption {
 	return func(l *RPCTreeLoader) {
 		l.authCtx = fn
@@ -45,8 +62,42 @@ func WithTreeLoaderPageSize(pageSize int32) TreeLoaderOption {
 	}
 }
 
-// WithTreeLoaderRetryBackoff overrides the retry pauses used when ListDirectory
-// returns gRPC Unavailable.
+// WithTreeLoaderPrefetchDepth overrides the max_depth requested in ReadTrees.
+// Defaults to DefaultTreeLoaderPrefetchDepth (2). Values < 0 are clamped to 0.
+func WithTreeLoaderPrefetchDepth(depth int32) TreeLoaderOption {
+	return func(l *RPCTreeLoader) {
+		if depth < 0 {
+			depth = 0
+		}
+		l.prefetchDepth = depth
+		l.customPrefetch = true
+	}
+}
+
+// WithTreeLoaderMaxNodes overrides the max_nodes budget requested in ReadTrees.
+func WithTreeLoaderMaxNodes(maxNodes int32) TreeLoaderOption {
+	return func(l *RPCTreeLoader) {
+		if maxNodes > 0 {
+			l.maxNodes = maxNodes
+		}
+	}
+}
+
+// WithTreeLoaderCacheCapacity overrides the maximum number of prefetched
+// directory snapshots kept in RPCTreeLoader's bounded LRU cache.
+// Setting maxDirs <= 0 disables caching of prefetched descendant directories.
+func WithTreeLoaderCacheCapacity(maxDirs int) TreeLoaderOption {
+	return func(l *RPCTreeLoader) {
+		if maxDirs < 0 {
+			maxDirs = 0
+		}
+		l.cacheCapacity = maxDirs
+		l.customCacheCap = true
+	}
+}
+
+// WithTreeLoaderRetryBackoff overrides the retry pauses used when RPCs return
+// gRPC Unavailable.
 func WithTreeLoaderRetryBackoff(pauses []time.Duration) TreeLoaderOption {
 	return func(l *RPCTreeLoader) {
 		l.retryBackoff = append([]time.Duration(nil), pauses...)
@@ -54,16 +105,176 @@ func WithTreeLoaderRetryBackoff(pauses []time.Duration) TreeLoaderOption {
 	}
 }
 
-// RPCTreeLoader loads single-level directory listings on demand over the
-// read-only RepositoryService.ListDirectory RPC, matching lazyfs.TreeLoader's
-// ListDir(ctx, commitID, dirPath) ([]lazyfs.BaseEntry, error) contract.
+type dirCacheKey struct {
+	commitID string
+	dirPath  string
+}
+
+type cachedDirEntry struct {
+	key     dirCacheKey
+	treeID  string
+	entries []lazyfs.BaseEntry
+}
+
+// boundedDirCache is a thread-safe LRU cache of prefetched directory snapshots
+// keyed by (commitID, dirPath).
+type boundedDirCache struct {
+	mu       sync.Mutex
+	capacity int
+	order    *list.List
+	items    map[dirCacheKey]*list.Element
+}
+
+func newBoundedDirCache(capacity int) *boundedDirCache {
+	if capacity <= 0 {
+		return nil
+	}
+	return &boundedDirCache{
+		capacity: capacity,
+		order:    list.New(),
+		items:    make(map[dirCacheKey]*list.Element, min(capacity, 256)),
+	}
+}
+
+func (c *boundedDirCache) get(commitID, dirPath string) ([]lazyfs.BaseEntry, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.items[dirCacheKey{commitID: commitID, dirPath: dirPath}]
+	if !ok {
+		return nil, false
+	}
+	c.order.MoveToFront(el)
+	snap := el.Value.(*cachedDirEntry)
+	return append([]lazyfs.BaseEntry(nil), snap.entries...), true
+}
+
+func (c *boundedDirCache) put(commitID, dirPath, treeID string, entries []lazyfs.BaseEntry) {
+	if c == nil {
+		return
+	}
+	copied := append([]lazyfs.BaseEntry(nil), entries...)
+	key := dirCacheKey{commitID: commitID, dirPath: dirPath}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		c.order.MoveToFront(el)
+		snap := el.Value.(*cachedDirEntry)
+		snap.treeID = treeID
+		snap.entries = copied
+		return
+	}
+	el := c.order.PushFront(&cachedDirEntry{
+		key:     key,
+		treeID:  treeID,
+		entries: copied,
+	})
+	c.items[key] = el
+	for c.order.Len() > c.capacity {
+		oldest := c.order.Back()
+		if oldest == nil {
+			break
+		}
+		evicted := oldest.Value.(*cachedDirEntry)
+		c.order.Remove(oldest)
+		delete(c.items, evicted.key)
+	}
+}
+
+// descendantTreeIDs returns up to limit non-empty tree IDs for cached
+// directories strictly beneath dirPath at commitID so ReadTrees can skip
+// re-sending already-cached subtrees.
+func (c *boundedDirCache) descendantTreeIDs(commitID, dirPath string, limit int) []string {
+	if c == nil || limit <= 0 {
+		return nil
+	}
+	prefix := dirPath + "/"
+	if dirPath == "/" {
+		prefix = "/"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	seen := make(map[string]struct{})
+	for el := c.order.Front(); el != nil && len(out) < limit; el = el.Next() {
+		snap := el.Value.(*cachedDirEntry)
+		if snap.key.commitID != commitID || snap.treeID == "" || snap.key.dirPath == dirPath {
+			continue
+		}
+		if !strings.HasPrefix(snap.key.dirPath, prefix) {
+			continue
+		}
+		if _, dup := seen[snap.treeID]; dup {
+			continue
+		}
+		seen[snap.treeID] = struct{}{}
+		out = append(out, snap.treeID)
+	}
+	return out
+}
+
+func (c *boundedDirCache) invalidateSubtree(commitID, dirPath string) {
+	if c == nil {
+		return
+	}
+	prefix := dirPath + "/"
+	if dirPath == "/" {
+		prefix = "/"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, el := range c.items {
+		if commitID != "" && key.commitID != commitID {
+			continue
+		}
+		if key.dirPath == dirPath || strings.HasPrefix(key.dirPath, prefix) {
+			c.order.Remove(el)
+			delete(c.items, key)
+		}
+	}
+}
+
+func (c *boundedDirCache) clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.order.Init()
+	clear(c.items)
+}
+
+func (c *boundedDirCache) len() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.items)
+}
+
+// RPCTreeLoader loads directory listings on demand for lazyfs.Manifest.
+// When backed by a client that supports RepositoryService.ReadTrees, it
+// prefetches bounded descendant subtrees (default depth 2) in a single RPC and
+// serves subsequent descendant lookups from a bounded LRU cache, transparently
+// falling back to paginated ListDirectory when ReadTrees returns Unimplemented.
 type RPCTreeLoader struct {
-	client        DirectoryLister
-	slice         *corev1.SliceRef
-	authCtx       func(context.Context) (context.Context, error)
-	pageSize      int32
-	retryBackoff  []time.Duration
-	customBackoff bool
+	client               DirectoryLister
+	subtreeClient        SubtreeReader
+	slice                *corev1.SliceRef
+	authCtx              func(context.Context) (context.Context, error)
+	pageSize             int32
+	prefetchDepth        int32
+	customPrefetch       bool
+	maxNodes             int32
+	cacheCapacity        int
+	customCacheCap       bool
+	retryBackoff         []time.Duration
+	customBackoff        bool
+	cache                *boundedDirCache
+	readTreesUnsupported atomic.Bool
 }
 
 // NewRPCTreeLoader constructs a read-only RPCTreeLoader backed by client.
@@ -73,15 +284,28 @@ func NewRPCTreeLoader(client DirectoryLister, slice *corev1.SliceRef, opts ...Tr
 		sliceCopy = &corev1.SliceRef{Account: slice.GetAccount(), Slice: slice.GetSlice()}
 	}
 	l := &RPCTreeLoader{
-		client:   client,
-		slice:    sliceCopy,
-		pageSize: DefaultTreeLoaderPageSize,
+		client:        client,
+		slice:         sliceCopy,
+		pageSize:      DefaultTreeLoaderPageSize,
+		prefetchDepth: DefaultTreeLoaderPrefetchDepth,
+		maxNodes:      DefaultTreeLoaderMaxNodes,
+		cacheCapacity: DefaultTreeLoaderCacheCapacity,
+	}
+	if sr, ok := client.(SubtreeReader); ok {
+		l.subtreeClient = sr
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(l)
 		}
 	}
+	if !l.customPrefetch {
+		l.prefetchDepth = DefaultTreeLoaderPrefetchDepth
+	}
+	if !l.customCacheCap {
+		l.cacheCapacity = DefaultTreeLoaderCacheCapacity
+	}
+	l.cache = newBoundedDirCache(l.cacheCapacity)
 	return l
 }
 
@@ -94,8 +318,39 @@ func NewConnTreeLoader(conn *grpc.ClientConn, slice *corev1.SliceRef, opts ...Tr
 	return NewRPCTreeLoader(client, slice, opts...)
 }
 
-// ListDir fetches the direct children of dirPath at commitID via the read-only
-// ListDirectory RPC, paginating across cursors until complete.
+// InvalidateSubtree drops cached prefetched directory snapshots at and below
+// dirPath for commitID (or all commits when commitID is empty).
+func (l *RPCTreeLoader) InvalidateSubtree(commitID, dirPath string) {
+	if l == nil || l.cache == nil {
+		return
+	}
+	clean, err := validateTreeLoaderDirPath(dirPath)
+	if err != nil {
+		return
+	}
+	l.cache.invalidateSubtree(commitID, clean)
+}
+
+// ClearCache drops all cached prefetched directory snapshots.
+func (l *RPCTreeLoader) ClearCache() {
+	if l == nil || l.cache == nil {
+		return
+	}
+	l.cache.clear()
+}
+
+// CachedDirCount returns the number of prefetched directories currently cached.
+func (l *RPCTreeLoader) CachedDirCount() int {
+	if l == nil || l.cache == nil {
+		return 0
+	}
+	return l.cache.len()
+}
+
+// ListDir fetches the direct children of dirPath at commitID. It first checks
+// the local prefetch cache, then tries ReadTrees (prefetching descendant
+// directories up to prefetchDepth), and transparently falls back to paginated
+// ListDirectory when ReadTrees is unimplemented or returns a truncated root.
 func (l *RPCTreeLoader) ListDir(ctx context.Context, commitID, dirPath string) ([]lazyfs.BaseEntry, error) {
 	if l == nil || l.client == nil {
 		return nil, errors.New("tree loader client is not configured")
@@ -110,6 +365,10 @@ func (l *RPCTreeLoader) ListDir(ctx context.Context, commitID, dirPath string) (
 	if err != nil {
 		return nil, err
 	}
+	if entries, ok := l.cache.get(commitID, cleanDir); ok {
+		return entries, nil
+	}
+
 	callCtx := ctx
 	if l.authCtx != nil {
 		callCtx, err = l.authCtx(ctx)
@@ -117,13 +376,84 @@ func (l *RPCTreeLoader) ListDir(ctx context.Context, commitID, dirPath string) (
 			return nil, err
 		}
 	}
-	pageSize := l.pageSize
-	if pageSize <= 0 {
-		pageSize = DefaultTreeLoaderPageSize
-	}
 	pauses := FetchRetryBackoff
 	if l.customBackoff {
 		pauses = l.retryBackoff
+	}
+
+	if l.subtreeClient != nil && !l.readTreesUnsupported.Load() {
+		entries, fallback, err := l.listDirViaReadTrees(callCtx, commitID, cleanDir, pauses)
+		if err != nil {
+			return nil, err
+		}
+		if !fallback {
+			return entries, nil
+		}
+	}
+
+	return l.listDirViaListDirectory(callCtx, commitID, cleanDir, pauses)
+}
+
+func (l *RPCTreeLoader) listDirViaReadTrees(ctx context.Context, commitID, cleanDir string, pauses []time.Duration) ([]lazyfs.BaseEntry, bool, error) {
+	maxNodes := l.maxNodes
+	if maxNodes <= 0 {
+		maxNodes = DefaultTreeLoaderMaxNodes
+	}
+	req := &corev1.ReadTreesRequest{
+		Slice:          l.slice,
+		CommitId:       commitID,
+		Path:           cleanDir,
+		MaxDepth:       l.prefetchDepth,
+		MaxNodes:       maxNodes,
+		ExcludeTreeIds: l.cache.descendantTreeIDs(commitID, cleanDir, maxTreeLoaderExcludeIDs),
+	}
+	var resp *corev1.ReadTreesResponse
+	err := RetryUnavailable(ctx, pauses, func() error {
+		var rpcErr error
+		resp, rpcErr = l.subtreeClient.ReadTrees(ctx, req)
+		return rpcErr
+	})
+	if err != nil {
+		switch grpcstatus.Code(err) {
+		case codes.Unimplemented:
+			l.readTreesUnsupported.Store(true)
+			return nil, true, nil
+		case codes.NotFound:
+			return nil, false, fmt.Errorf("directory %s not found at commit %s: %w", cleanDir, commitID, fs.ErrNotExist)
+		default:
+			return nil, false, err
+		}
+	}
+
+	var targetEntries []lazyfs.BaseEntry
+	targetComplete := false
+	for _, snap := range resp.GetTrees() {
+		if snap == nil || snap.GetTruncated() {
+			continue
+		}
+		snapDir, pathErr := validateTreeLoaderDirPath(snap.GetPath())
+		if pathErr != nil {
+			continue
+		}
+		converted := convertDirEntries(snapDir, snap.GetEntries())
+		l.cache.put(commitID, snapDir, snap.GetTreeId(), converted)
+		if snapDir == cleanDir {
+			targetEntries = converted
+			targetComplete = true
+		}
+	}
+	if !targetComplete {
+		// The requested directory was truncated or omitted; fall back to
+		// paginated ListDirectory for cleanDir so we never return partial entries.
+		return nil, true, nil
+	}
+	return targetEntries, false, nil
+}
+
+func (l *RPCTreeLoader) listDirViaListDirectory(callCtx context.Context, commitID, cleanDir string, pauses []time.Duration) ([]lazyfs.BaseEntry, error) {
+	pageSize := l.pageSize
+	if pageSize <= 0 {
+		pageSize = DefaultTreeLoaderPageSize
 	}
 
 	var all []*corev1.TreeEntry
@@ -165,7 +495,11 @@ func (l *RPCTreeLoader) ListDir(ctx context.Context, commitID, dirPath string) (
 		cursor = nextCursor
 	}
 
-	converted := ManifestEntries(all)
+	return convertDirEntries(cleanDir, all), nil
+}
+
+func convertDirEntries(cleanDir string, raw []*corev1.TreeEntry) []lazyfs.BaseEntry {
+	converted := ManifestEntries(raw)
 	out := make([]lazyfs.BaseEntry, 0, len(converted))
 	for _, entry := range converted {
 		if !strings.HasPrefix(entry.Path, "/") {
@@ -177,7 +511,7 @@ func (l *RPCTreeLoader) ListDir(ctx context.Context, commitID, dirPath string) (
 		}
 		out = append(out, entry)
 	}
-	return out, nil
+	return out
 }
 
 func validateTreeLoaderDirPath(dirPath string) (string, error) {

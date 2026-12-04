@@ -1,0 +1,23 @@
+name = "gitslice-edge-cache"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[vars]
+# Upstream Gitslice origin serving /v1/objects/*.
+ORIGIN_URL = "https://api.gitslice.dev"
+# Optional R2 key prefix matching R2_PREFIX / S3_PREFIX on the origin server.
+OBJECTS_PREFIX = ""
+# Fail closed for multi-tenant buckets: direct R2 reads are only used for
+# origin-verified `objs` capability tokens unless explicitly enabled for a
+# dedicated single-tenant bucket.
+ALLOW_DIRECT_R2_UNSCOPED = "false"
+
+# Optional direct R2 binding for zero-origin immutable blob & tree reads.
+# [[r2_buckets]]
+# binding = "OBJECTS_BUCKET"
+# bucket_name = "gitslice-objects"
+
+# Configure one of these secrets via `wrangler secret put`:
+#   - SECRETS_KEY: the server's GITSLICE_SECRETS_KEY (Worker derives the exact same
+#     HMAC-SHA256 subkey via "gitslice edge read tokens v1")
+#   - EDGE_TOKEN_KEY_B64: raw base64/base64url-encoded 32-byte derived HMAC key

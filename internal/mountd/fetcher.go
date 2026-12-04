@@ -14,6 +14,7 @@ import (
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/internal/qos"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -346,13 +347,15 @@ func (f *Fetcher) FetchContent(ctx context.Context, p, hash string, size int64) 
 	}
 
 	go func() {
-		_, _, _ = f.runBatch(context.Background(), commitID, fgBatch, fgCall, fgSem)
+		fgCtx := qos.WithPriority(context.Background(), qos.PriorityInteractive)
+		_, _, _ = f.runBatch(fgCtx, commitID, fgBatch, fgCall, fgSem)
 	}()
 	if bgCall != nil {
 		bgToken = false
 		go func() {
 			defer func() { <-bgSem }()
-			_, _, _ = f.runBatch(context.Background(), commitID, bgBatch, bgCall, nil)
+			bgCtx := qos.WithPriority(context.Background(), qos.PriorityBackground)
+			_, _, _ = f.runBatch(bgCtx, commitID, bgBatch, bgCall, nil)
 		}()
 	}
 	if err := waitForFetchCall(ctx, fgCall); err != nil {
@@ -464,7 +467,7 @@ func (f *Fetcher) Prefetch(ctx context.Context, commitID string, entries []lazyf
 		go func(j job) {
 			defer wg.Done()
 			defer func() { <-bgSem }()
-			n, b, err := f.runBatch(ctx, commitID, j.batch, j.call, nil)
+			n, b, err := f.runBatch(qos.WithPriority(ctx, qos.PriorityBackground), commitID, j.batch, j.call, nil)
 			resMu.Lock()
 			files += n
 			totalBytes += b
@@ -479,8 +482,16 @@ func (f *Fetcher) Prefetch(ctx context.Context, commitID string, entries []lazyf
 }
 
 func (f *Fetcher) runBatch(parentCtx context.Context, commitID string, batch []lazyfs.BaseEntry, call *fetchCall, sem chan struct{}) (int, int64, error) {
+	priority := qos.PriorityBackground
+	if sem != nil {
+		priority = qos.PriorityInteractive
+	}
+	if explicit, ok := qos.PriorityFromContext(parentCtx); ok {
+		priority = explicit
+	}
 	fetchCtx, cancel := context.WithTimeout(parentCtx, FetchTimeout)
 	defer cancel()
+	fetchCtx = qos.WithOutgoingPriority(fetchCtx, priority)
 	if sem != nil {
 		select {
 		case sem <- struct{}{}:
@@ -525,11 +536,13 @@ func (f *Fetcher) finishBatch(batch []lazyfs.BaseEntry, call *fetchCall, files i
 	close(call.done)
 }
 
-// RetryUnavailable retries fn on gRPC Unavailable errors with pauses.
+// RetryUnavailable retries fn on transient gRPC Unavailable and
+// ResourceExhausted (QoS shed) errors with pauses.
 func RetryUnavailable(ctx context.Context, pauses []time.Duration, fn func() error) error {
 	err := fn()
 	for _, pause := range pauses {
-		if err == nil || grpcstatus.Code(err) != codes.Unavailable || ctx.Err() != nil {
+		code := grpcstatus.Code(err)
+		if err == nil || (code != codes.Unavailable && code != codes.ResourceExhausted) || ctx.Err() != nil {
 			return err
 		}
 		timer := time.NewTimer(pause)

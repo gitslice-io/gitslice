@@ -231,6 +231,26 @@ type TreeEntry struct {
 	Size        int64
 }
 
+type SubtreeOptions struct {
+	MaxDepth       int
+	MaxNodes       int
+	MaxEntries     int
+	ExcludeTreeIDs map[string]struct{}
+	PathFilter     func(repoPath string) bool
+}
+
+type SubtreeNode struct {
+	Path      string
+	TreeID    string
+	Entries   []TreeEntry
+	Truncated bool
+}
+
+type SubtreeResult struct {
+	Nodes     []SubtreeNode
+	Truncated bool
+}
+
 type PathHead struct {
 	Path             string
 	Exists           bool

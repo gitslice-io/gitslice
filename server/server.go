@@ -23,12 +23,15 @@ import (
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/bgloop"
 	"gitslice.io/gitslice/internal/clusterbus"
+	"gitslice.io/gitslice/internal/commitgraph"
+	"gitslice.io/gitslice/internal/derived"
 	"gitslice.io/gitslice/internal/doorbell"
 	"gitslice.io/gitslice/internal/events"
 	"gitslice.io/gitslice/internal/gitcompat"
 	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/indexworker"
 	"gitslice.io/gitslice/internal/objectstore/r2"
+	"gitslice.io/gitslice/internal/qos"
 	"gitslice.io/gitslice/internal/ratelimit"
 	"gitslice.io/gitslice/internal/secretbox"
 	"gitslice.io/gitslice/internal/storage"
@@ -126,13 +129,17 @@ func (g *workerGroup) Wait() {
 // App owns the fully wired server runtime: infrastructure, domain services,
 // background workers, and network listeners/servers.
 type App struct {
-	cfg      Config
-	nodeID   string
-	infra    *infra
-	tracker  analytics.Client
-	gate     *activity.Gate
-	limiters *serverLimiters
-	draining atomic.Bool
+	cfg            Config
+	nodeID         string
+	infra          *infra
+	tracker        analytics.Client
+	gate           *activity.Gate
+	limiters       *serverLimiters
+	qosCtrl        *qos.Controller
+	commitGraph    *commitgraph.IdDag
+	commitHydrator *commitgraph.Hydrator
+	derivedMgr     *derived.Manager
+	draining       atomic.Bool
 
 	readyMu       sync.Mutex
 	lastReadyOKAt time.Time
@@ -231,6 +238,15 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		}
 	}
 
+	// Wrap RepositoryStore with the in-memory segmented changelog (IdDag) so
+	// ancestry, commit-log pagination, and merge-base queries serve from RAM
+	// with transparent storage fallback. Hydration runs asynchronously in
+	// StartWorkers (never blocking startup or the publish loop).
+	graph := commitgraph.New()
+	commitRepo := commitgraph.WrapRepository(db.Repository(), graph)
+	app.commitGraph = graph
+	app.commitHydrator = commitgraph.NewHydrator(commitRepo, storage.DefaultTargetRef, app.gate)
+
 	// Build the event dispatcher and wrapped stores before constructing
 	// consumers (automationEngine, gitMirrors), then attach consumers before
 	// StartWorkers launches any goroutine.
@@ -250,7 +266,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Auth:        db.Auth(),
 		Blobs:       db.Blobs(),
 		Changesets:  events.WrapChangesets(db.Changesets(), dispatcher),
-		Repository:  db.Repository(),
+		Repository:  commitRepo,
 		Slices:      events.WrapSlices(db.Slices(), dispatcher),
 		Agents:      db.Agents(),
 		Checks:      events.WrapChecks(db.Checks(), dispatcher),
@@ -263,10 +279,10 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Automations: db.Automations(),
 		Changesets:  db.Changesets(),
 		Slices:      db.Slices(),
-		Repository:  db.Repository(),
+		Repository:  commitRepo,
 		Checks:      stores.Checks,
 	}, automations.Options{
-		Tree:                service.TreeFiles{Repository: db.Repository(), Objects: objectStore},
+		Tree:                service.TreeFiles{Repository: commitRepo, Objects: objectStore},
 		DispatchURL:         cfg.Integrations.AutomationDispatchURL,
 		CallbackBaseURL:     cfg.Integrations.CallbackBaseURL,
 		DispatchSecret:      cfg.Integrations.AutomationDispatchSecret,
@@ -289,19 +305,32 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	dispatcher.SetConsumers(automationEngine, gitMirrors)
 	app.dispatcher = dispatcher
 
+	// Build the versioned derived data manager (fsnodes + skeleton_manifests)
+	// backed by ObjectStore and commitRepo, wired into both indexworker (async
+	// background derivation) and RepositoryService (on-demand read helpers).
+	derivedMgr, err := derived.NewDefaultManager(derived.Config{
+		Objects: objectStore,
+		Commits: commitRepo,
+	})
+	if err != nil {
+		return nil, err
+	}
+	app.derivedMgr = derivedMgr
+
 	if !cfg.Workers.DisableIndexWorker {
 		iw := indexworker.New(db.Changesets(), cfg.Workers.IndexBatchSize, cfg.Workers.IndexInterval, cfg.Workers.IndexBackoffMax)
 		iw.SetGate(app.gate)
+		iw.SetDerivedManager(derivedMgr, derived.FsnodesName, derived.SkeletonManifestsName)
 		app.indexWorker = iw
 	}
 	if !cfg.Workers.DisableAsyncPublisher {
 		// A landed commit records changeset.submitted in its transaction.
-		nudge := dispatcher.Nudge
-		if app.indexWorker != nil {
-			nudge = func() {
+		nudge := func() {
+			if app.indexWorker != nil {
 				app.indexWorker.Nudge()
-				dispatcher.Nudge()
 			}
+			dispatcher.Nudge()
+			app.commitHydrator.Nudge()
 		}
 		app.pubRunner = newPublisherRunner(
 			db.Changesets(),
@@ -359,12 +388,13 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		ClusterBus:         bus,
 		LeaseCoordinator:   db.Coordinator(),
 		NodeID:             nodeID,
+		Derived:            derivedMgr,
 	})
 	app.handlers = handlers
 
 	projector, err := gitcompat.NewProjector(gitcompat.ProjectorStores{
 		Auth:       db.Auth(),
-		Repository: db.Repository(),
+		Repository: commitRepo,
 		Slices:     db.Slices(),
 		Blobs:      db.Blobs(),
 	}, objectStore, cfg.gitCacheRoot())
@@ -417,9 +447,11 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	limiters := newServerLimitersWithFactory(cfg, rateFactory)
 	app.limiters = limiters
-	app.grpcServer, app.healthServer = newPrincipalGRPCServerWithHealth(resolvePrincipal, handlers, limiters)
-	apiHandler := newPrincipalConnectHandler(resolvePrincipal, handlers, limiters, cfg.webBaseURL())
-	gitHandler := limiters.httpIPMiddleware()(gitcompatHandler)
+	qosCtrl := newServerQoSController(cfg, limiters)
+	app.qosCtrl = qosCtrl
+	app.grpcServer, app.healthServer = newPrincipalGRPCServerWithHealth(resolvePrincipal, handlers, limiters, qosCtrl)
+	apiHandler := newPrincipalConnectHandler(resolvePrincipal, handlers, limiters, cfg.webBaseURL(), qosCtrl)
+	gitHandler := limiters.httpIPMiddleware()(qosCtrl.HTTPMiddleware()(gitcompatHandler))
 	var oidcHandler http.Handler
 	if oidcProvider != nil {
 		oidcHandler = newOIDCHTTPHandler(oidcProvider, db.Auth(), cfg)
@@ -428,6 +460,16 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		readiness:   app.checkReady,
 		oidcHandler: oidcHandler,
 	})
+	edgeReadHandler := NewEdgeReadHandler(EdgeReadHandlerConfig{
+		ResolvePrincipal: resolvePrincipal,
+		Auth:             db.Auth(),
+		Blobs:            db.Blobs(),
+		Repository:       commitRepo,
+		Slices:           db.Slices(),
+		ObjectStore:      objectStore,
+		TokenKey:         service.DeriveEdgeTokenKey(cfg.Storage.SecretsKey),
+	})
+	gatewayMux = mountEdgeReadRoutes(gatewayMux, limiters.httpIPMiddleware()(qosCtrl.HTTPMiddleware()(withCORS(edgeReadHandler, cfg.Network.HTTPAllowedOrigin))))
 
 	lis, err := net.Listen("tcp", cfg.Network.GRPCAddr)
 	if err != nil {
@@ -486,6 +528,9 @@ func (a *App) StartWorkers(ctx context.Context) {
 	}
 	if a.pubRunner != nil {
 		a.workers.Go(func() { a.pubRunner.Run(ctx) })
+	}
+	if a.commitHydrator != nil {
+		a.workers.Go(func() { a.commitHydrator.Run(ctx) })
 	}
 	if a.handlers != nil {
 		for _, worker := range a.handlers.Workers(service.WorkerOptions{
@@ -599,6 +644,9 @@ func (a *App) Shutdown() {
 		}
 		if a.gitHTTPServer != nil {
 			_ = a.gitHTTPServer.Shutdown(shutdownCtx)
+		}
+		if a.handlers != nil {
+			_ = a.handlers.Close(shutdownCtx)
 		}
 		if a.workerCancel != nil {
 			a.workerCancel()

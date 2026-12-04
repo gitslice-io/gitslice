@@ -14,13 +14,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Merge on submit (design/07 section 7.4). A submit is refused when a path the
-// patchset changes moved on since its base. In a slice with merge_on_submit,
-// the server instead takes the patchset onto the latest base, merging line by
-// line the files both sides changed (the restack merge, rebaseEdits), makes
-// that a new patchset (which reruns CI, like any new patchset) and submits it.
-// Overlapping changes are refused with their paths: the author resolves them
-// in a workspace, where they can be tested.
+// Merge on submit & optimistic pushrebase (design/07 section 7.4). A submit is
+// refused when a path the patchset changes moved on since its base. In a slice
+// with merge_on_submit, the server instead takes the patchset onto the latest
+// base, merging line by line the files both sides changed (the restack merge,
+// rebaseEdits), and creates a new SubmitMergeKind patchset. When the commits
+// landed between old base and new head are strictly path-disjoint from the
+// changeset's edited paths, touched no sensitive policy/build/manifest files,
+// and did not overlap any check's `paths:` trigger or build inputs (with all
+// required checks already passing on the prior patchset), passing checks are
+// safely carried over so the changeset lands immediately via pushrebase without
+// redundant CI. Otherwise, CI runs again on the merged patchset. Overlapping
+// conflicting changes are refused with their paths so the author resolves them
+// in a workspace.
 
 // isStaleBase reports whether a submit was refused because the base went
 // stale.

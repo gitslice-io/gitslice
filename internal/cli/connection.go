@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/internal/mountd"
 	"gitslice.io/gitslice/internal/rpclimits"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -175,6 +176,19 @@ func dialLazy(addr string, insecureRequested bool) (*grpc.ClientConn, error) {
 	return grpc.DialContext(context.Background(), target, options...)
 }
 
+// dialLazyReadOnly is dialLazy with mountd's read-only RPC allowlist
+// interceptors prepended so a mounted lazy workspace can never issue a write
+// RPC (design/30_lazy_workspaces.md).
+func dialLazyReadOnly(addr string, insecureRequested bool) (*grpc.ClientConn, error) {
+	target, options := dialOptionsWithInterceptors(
+		addr,
+		insecureRequested,
+		[]grpc.UnaryClientInterceptor{mountd.ReadOnlyUnaryInterceptor(), retryUnaryInterceptor, traceUnaryInterceptor},
+		[]grpc.StreamClientInterceptor{mountd.ReadOnlyStreamInterceptor(), traceStreamInterceptor},
+	)
+	return grpc.DialContext(context.Background(), target, options...)
+}
+
 func dialWithOptions(ctx context.Context, addr string, extraOptions ...grpc.DialOption) (*grpc.ClientConn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -187,6 +201,20 @@ func dialWithOptions(ctx context.Context, addr string, extraOptions ...grpc.Dial
 // dialOptions returns the target and the options every connection to the
 // server uses, except whether to wait for it.
 func dialOptions(addr string, insecureRequested bool) (string, []grpc.DialOption) {
+	return dialOptionsWithInterceptors(
+		addr,
+		insecureRequested,
+		[]grpc.UnaryClientInterceptor{retryUnaryInterceptor, traceUnaryInterceptor},
+		[]grpc.StreamClientInterceptor{traceStreamInterceptor},
+	)
+}
+
+func dialOptionsWithInterceptors(
+	addr string,
+	insecureRequested bool,
+	unary []grpc.UnaryClientInterceptor,
+	stream []grpc.StreamClientInterceptor,
+) (string, []grpc.DialOption) {
 	target, useTLS, explicitPlain := resolveDialTargetPolicy(addr, insecureRequested)
 	host := extractDialHost(target)
 	creds := insecure.NewCredentials()
@@ -209,8 +237,8 @@ func dialOptions(addr string, insecureRequested bool) (string, []grpc.DialOption
 		// rather than 64 KiB per round trip.
 		grpc.WithInitialWindowSize(clientStreamWindow),
 		grpc.WithInitialConnWindowSize(clientConnWindow),
-		grpc.WithChainUnaryInterceptor(retryUnaryInterceptor, traceUnaryInterceptor),
-		grpc.WithChainStreamInterceptor(traceStreamInterceptor),
+		grpc.WithChainUnaryInterceptor(unary...),
+		grpc.WithChainStreamInterceptor(stream...),
 	}
 	return target, options
 }

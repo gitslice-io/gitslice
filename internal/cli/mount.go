@@ -199,7 +199,7 @@ func (r Runner) mountEnv(ctx context.Context) mountd.Env {
 		Insecure:         r.Insecure || insecureFromContext(ctx),
 		ObjectCache:      r.objectCache,
 		PruneObjectCache: r.maybePruneObjectCache,
-		DialLazy:         dialLazy,
+		DialLazy:         dialLazyReadOnly,
 		FetchFiles: func(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache) (int, int64, error) {
 			cfg, err := cfgCache.get()
 			if err != nil {

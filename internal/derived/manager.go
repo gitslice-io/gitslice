@@ -1,0 +1,522 @@
+package derived
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/lru"
+	"golang.org/x/sync/errgroup"
+)
+
+const (
+	defaultCommitCacheSize = 4096
+	defaultTreeCacheSize   = 16384
+	defaultNodeCacheSize   = 16384
+	defaultMaxTreeDepth    = 256
+)
+
+// Config configures a derived data Manager.
+type Config struct {
+	// Objects is the immutable ObjectStore backing both tree reads and derived
+	// artifact persistence (required).
+	Objects objectstore.Store
+	// Commits resolves commit metadata (RootTreeId, ParentIds) for derivation
+	// (required).
+	Commits CommitStore
+	// Trees optionally injects an existing treestore.Store (defaults to
+	// treestore.New(Objects)).
+	Trees *treestore.Store
+	// CommitCacheSize bounds the in-memory commit-level LRU cache (default 4096).
+	CommitCacheSize int
+	// TreeCacheSize bounds the in-memory tree-level LRU cache (default 16384).
+	TreeCacheSize int
+	// NodeCacheSize bounds the in-memory skeleton-node LRU cache (default 16384).
+	NodeCacheSize int
+}
+
+type commitCacheKey struct {
+	commitID string
+	name     string
+	version  int
+}
+
+type treeCacheKey struct {
+	treeID  string
+	name    string
+	version int
+}
+
+type skeletonNodeCacheKey struct {
+	skeletonID string
+	version    int
+}
+
+// Manager coordinates versioned derived data registration, LRU caching,
+// singleflight deduplication, incremental subtree reuse, ObjectStore
+// persistence, and online backfill.
+type Manager struct {
+	objects objectstore.Store
+	commits CommitStore
+	trees   *treestore.Store
+
+	mu       sync.RWMutex
+	derivers map[string]Deriver
+
+	commitCache *lru.Cache[commitCacheKey, any]
+	treeCache   *lru.Cache[treeCacheKey, any]
+	nodeCache   *lru.Cache[skeletonNodeCacheKey, *SkeletonNode]
+
+	commitCacheHits        atomic.Int64
+	commitObjectHits       atomic.Int64
+	commitDerivations      atomic.Int64
+	treeCacheHits          atomic.Int64
+	treeObjectHits         atomic.Int64
+	treeDerivations        atomic.Int64
+	skeletonNodeCacheHits  atomic.Int64
+	skeletonNodeObjectHits atomic.Int64
+}
+
+// NewManager creates an empty Manager with no derivers registered.
+func NewManager(cfg Config) (*Manager, error) {
+	if cfg.Objects == nil {
+		return nil, fmt.Errorf("derived: object store is required")
+	}
+	if cfg.Commits == nil {
+		return nil, fmt.Errorf("derived: commit store is required")
+	}
+	trees := cfg.Trees
+	if trees == nil {
+		trees = treestore.New(cfg.Objects)
+	}
+	commitCap := cfg.CommitCacheSize
+	if commitCap <= 0 {
+		commitCap = defaultCommitCacheSize
+	}
+	treeCap := cfg.TreeCacheSize
+	if treeCap <= 0 {
+		treeCap = defaultTreeCacheSize
+	}
+	nodeCap := cfg.NodeCacheSize
+	if nodeCap <= 0 {
+		nodeCap = defaultNodeCacheSize
+	}
+	return &Manager{
+		objects:     cfg.Objects,
+		commits:     cfg.Commits,
+		trees:       trees,
+		derivers:    make(map[string]Deriver),
+		commitCache: lru.New[commitCacheKey, any](commitCap),
+		treeCache:   lru.New[treeCacheKey, any](treeCap),
+		nodeCache:   lru.New[skeletonNodeCacheKey, *SkeletonNode](nodeCap, lru.WithClone(cloneSkeletonNode)),
+	}, nil
+}
+
+// NewDefaultManager creates a Manager pre-registered with the built-in
+// production derivers: fsnodes (v1) and skeleton_manifests (v1).
+func NewDefaultManager(cfg Config) (*Manager, error) {
+	m, err := NewManager(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.Register(NewFsnodesDeriver()); err != nil {
+		return nil, err
+	}
+	if err := m.Register(NewSkeletonManifestsDeriver()); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// Register adds a Deriver to the Manager, returning an error if a deriver with
+// the same Name is already registered or if its Name/Version is invalid.
+func (m *Manager) Register(d Deriver) error {
+	if err := validateDeriver(d); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.derivers[d.Name()]; exists {
+		return fmt.Errorf("derived: deriver %q is already registered", d.Name())
+	}
+	m.derivers[d.Name()] = d
+	return nil
+}
+
+// RegisterOrReplace registers d, replacing any previously registered deriver
+// with the same Name (for example when upgrading to a bumped Version). Existing
+// cached artifacts for older versions remain isolated by their version key.
+func (m *Manager) RegisterOrReplace(d Deriver) error {
+	if err := validateDeriver(d); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.derivers[d.Name()] = d
+	return nil
+}
+
+func validateDeriver(d Deriver) error {
+	if d == nil {
+		return fmt.Errorf("derived: deriver is nil")
+	}
+	if err := ValidateName(d.Name()); err != nil {
+		return err
+	}
+	return ValidateVersion(d.Version())
+}
+
+// Deriver returns the registered Deriver for name, if any.
+func (m *Manager) Deriver(name string) (Deriver, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	d, ok := m.derivers[name]
+	return d, ok
+}
+
+// Names returns all registered deriver names in sorted order.
+func (m *Manager) Names() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, 0, len(m.derivers))
+	for name := range m.derivers {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Stats returns a snapshot of cache hit and derivation counters.
+func (m *Manager) Stats() Stats {
+	return Stats{
+		CommitCacheHits:        m.commitCacheHits.Load(),
+		CommitObjectHits:       m.commitObjectHits.Load(),
+		CommitDerivations:      m.commitDerivations.Load(),
+		TreeCacheHits:          m.treeCacheHits.Load(),
+		TreeObjectHits:         m.treeObjectHits.Load(),
+		TreeDerivations:        m.treeDerivations.Load(),
+		SkeletonNodeCacheHits:  m.skeletonNodeCacheHits.Load(),
+		SkeletonNodeObjectHits: m.skeletonNodeObjectHits.Load(),
+	}
+}
+
+// TryGet fetches an already-derived commit artifact from LRU or ObjectStore
+// without triggering derivation. Returns (nil, false, nil) on miss.
+func (m *Manager) TryGet(ctx context.Context, commitID, name string) (any, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	d, ok := m.Deriver(name)
+	if !ok {
+		return nil, false, fmt.Errorf("%w: %q", ErrUnknownDeriver, name)
+	}
+	key, err := CommitArtifactKey(d.Name(), d.Version(), commitID)
+	if err != nil {
+		return nil, false, err
+	}
+	ck := commitCacheKey{commitID: commitID, name: d.Name(), version: d.Version()}
+	if val, hit := m.commitCache.Get(ck); hit {
+		m.commitCacheHits.Add(1)
+		return cloneDerived(d, val), true, nil
+	}
+	raw, found, err := readCompressedObject(ctx, m.objects, key)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	val, err := d.Decode(raw)
+	if err != nil {
+		return nil, false, fmt.Errorf("decode %s v%d for %s: %w", d.Name(), d.Version(), commitID, err)
+	}
+	m.commitObjectHits.Add(1)
+	m.commitCache.Put(ck, cloneDerived(d, val), time.Time{})
+	return cloneDerived(d, val), true, nil
+}
+
+// DeriveOrGet returns the derived artifact for (commitID, name) at the
+// registered deriver's Version. It checks LRU -> ObjectStore -> derives
+// (coalescing concurrent requests via singleflight) -> persists atomically to
+// ObjectStore -> populates LRU.
+func (m *Manager) DeriveOrGet(ctx context.Context, commitID, name string) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d, ok := m.Deriver(name)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownDeriver, name)
+	}
+	objKey, err := CommitArtifactKey(d.Name(), d.Version(), commitID)
+	if err != nil {
+		return nil, err
+	}
+	ck := commitCacheKey{commitID: commitID, name: d.Name(), version: d.Version()}
+	if val, hit := m.commitCache.Get(ck); hit {
+		m.commitCacheHits.Add(1)
+		return cloneDerived(d, val), nil
+	}
+
+	sfKey := fmt.Sprintf("commit:%s:v%d:%s", d.Name(), d.Version(), commitID)
+	val, err := m.commitCache.GetOrLoad(ctx, ck, sfKey, func(loadCtx context.Context) (any, time.Time, bool, error) {
+		raw, found, err := readCompressedObject(loadCtx, m.objects, objKey)
+		if err != nil {
+			return nil, time.Time{}, false, err
+		}
+		if found {
+			decoded, err := d.Decode(raw)
+			if err != nil {
+				return nil, time.Time{}, false, fmt.Errorf("decode %s v%d for %s: %w", d.Name(), d.Version(), commitID, err)
+			}
+			m.commitObjectHits.Add(1)
+			return cloneDerived(d, decoded), time.Time{}, true, nil
+		}
+
+		commit, err := m.commits.GetCommit(loadCtx, commitID)
+		if err != nil {
+			return nil, time.Time{}, false, err
+		}
+		if commit == nil {
+			return nil, time.Time{}, false, fmt.Errorf("commit %s not found", commitID)
+		}
+
+		env := newEnv(m, d)
+		derivedVal, err := d.Derive(loadCtx, env, commit)
+		if err != nil {
+			return nil, time.Time{}, false, err
+		}
+		encoded, err := d.Encode(derivedVal)
+		if err != nil {
+			return nil, time.Time{}, false, fmt.Errorf("encode %s v%d for %s: %w", d.Name(), d.Version(), commitID, err)
+		}
+		if err := writeCompressedObject(loadCtx, m.objects, objKey, encoded); err != nil {
+			return nil, time.Time{}, false, err
+		}
+		m.commitDerivations.Add(1)
+		return cloneDerived(d, derivedVal), time.Time{}, true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneDerived(d, val), nil
+}
+
+// DeriveOrGetTree derives or fetches a per-tree_id artifact for a TreeDeriver.
+// Unchanged subtrees are reused directly from LRU or ObjectStore in O(1).
+func (m *Manager) DeriveOrGetTree(ctx context.Context, treeID, name string) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d, ok := m.Deriver(name)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownDeriver, name)
+	}
+	td, ok := d.(TreeDeriver)
+	if !ok {
+		return nil, fmt.Errorf("derived: deriver %q does not support per-tree derivation", name)
+	}
+	return m.deriveOrGetTreeWithEnv(ctx, td, treeID, newEnv(m, td))
+}
+
+func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, treeID string, env *Env) (any, error) {
+	if treeID == "" {
+		treeID = treestore.EmptyRootID()
+	}
+	if env.depth > defaultMaxTreeDepth {
+		return nil, fmt.Errorf("%w: depth %d at tree %s", ErrMaxDepthExceeded, env.depth, treeID)
+	}
+	if _, seen := env.ancestors[treeID]; seen {
+		return nil, fmt.Errorf("%w: %s", ErrCycleDetected, treeID)
+	}
+	objKey, err := TreeArtifactKey(td.Name(), td.Version(), treeID)
+	if err != nil {
+		return nil, err
+	}
+	tk := treeCacheKey{treeID: treeID, name: td.Name(), version: td.Version()}
+	if val, hit := m.treeCache.Get(tk); hit {
+		m.treeCacheHits.Add(1)
+		return cloneTreeDerived(td, val), nil
+	}
+
+	sfKey := fmt.Sprintf("tree:%s:v%d:%s", td.Name(), td.Version(), treeID)
+	val, err := m.treeCache.GetOrLoad(ctx, tk, sfKey, func(loadCtx context.Context) (any, time.Time, bool, error) {
+		raw, found, err := readCompressedObject(loadCtx, m.objects, objKey)
+		if err != nil {
+			return nil, time.Time{}, false, err
+		}
+		if found {
+			decoded, err := td.DecodeTree(raw)
+			if err != nil {
+				return nil, time.Time{}, false, fmt.Errorf("decode tree %s v%d for %s: %w", td.Name(), td.Version(), treeID, err)
+			}
+			m.treeObjectHits.Add(1)
+			return cloneTreeDerived(td, decoded), time.Time{}, true, nil
+		}
+
+		childEnv := env.descend(treeID)
+		derivedVal, err := td.DeriveTree(loadCtx, childEnv, treeID)
+		if err != nil {
+			return nil, time.Time{}, false, err
+		}
+		encoded, err := td.EncodeTree(derivedVal)
+		if err != nil {
+			return nil, time.Time{}, false, fmt.Errorf("encode tree %s v%d for %s: %w", td.Name(), td.Version(), treeID, err)
+		}
+		if err := writeCompressedObject(loadCtx, m.objects, objKey, encoded); err != nil {
+			return nil, time.Time{}, false, err
+		}
+		m.treeDerivations.Add(1)
+		return cloneTreeDerived(td, derivedVal), time.Time{}, true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneTreeDerived(td, val), nil
+}
+
+// Backfill derives the requested deriver names for each commitID online without
+// holding database locks. Commits are processed in order (ideally oldest-first)
+// so each commit's derived subtrees are warm in LRU for its descendants, while
+// independent derivers for the same commit run concurrently.
+//
+// When names is empty, all registered derivers are backfilled.
+func (m *Manager) Backfill(ctx context.Context, commitIDs []string, names []string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(commitIDs) == 0 {
+		return nil
+	}
+	if len(names) == 0 {
+		names = m.Names()
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	uniqueNames := make([]string, 0, len(names))
+	seenNames := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if _, ok := m.Deriver(name); !ok {
+			return fmt.Errorf("%w: %q", ErrUnknownDeriver, name)
+		}
+		if _, dup := seenNames[name]; dup {
+			continue
+		}
+		seenNames[name] = struct{}{}
+		uniqueNames = append(uniqueNames, name)
+	}
+
+	seenCommits := make(map[string]struct{}, len(commitIDs))
+	for _, commitID := range commitIDs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if commitID == "" {
+			continue
+		}
+		if _, dup := seenCommits[commitID]; dup {
+			continue
+		}
+		seenCommits[commitID] = struct{}{}
+
+		if len(uniqueNames) == 1 {
+			if _, err := m.DeriveOrGet(ctx, commitID, uniqueNames[0]); err != nil {
+				return err
+			}
+			continue
+		}
+		g, gctx := errgroup.WithContext(ctx)
+		for _, name := range uniqueNames {
+			deriverName := name
+			g.Go(func() error {
+				_, err := m.DeriveOrGet(gctx, commitID, deriverName)
+				return err
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Env gives a Deriver read-only access to trees, objects, already-derived
+// parent commit artifacts, and incremental subtree derivation.
+type Env struct {
+	manager   *Manager
+	deriver   Deriver
+	depth     int
+	ancestors map[string]struct{}
+}
+
+func newEnv(m *Manager, d Deriver) *Env {
+	return &Env{
+		manager: m,
+		deriver: d,
+	}
+}
+
+func (e *Env) descend(treeID string) *Env {
+	next := make(map[string]struct{}, len(e.ancestors)+1)
+	for id := range e.ancestors {
+		next[id] = struct{}{}
+	}
+	next[treeID] = struct{}{}
+	return &Env{
+		manager:   e.manager,
+		deriver:   e.deriver,
+		depth:     e.depth + 1,
+		ancestors: next,
+	}
+}
+
+// Trees returns the Manager's treestore.Store for reading Merkle tree nodes.
+func (e *Env) Trees() *treestore.Store {
+	return e.manager.trees
+}
+
+// Objects returns the Manager's underlying ObjectStore.
+func (e *Env) Objects() objectstore.Store {
+	return e.manager.objects
+}
+
+// ParentArtifact fetches an already-derived artifact for parentCommitID (at the
+// current deriver's Name and Version) from LRU or ObjectStore without triggering
+// recursive ancestor derivation. Returns (nil, false, nil) if unavailable.
+func (e *Env) ParentArtifact(ctx context.Context, parentCommitID string) (any, bool, error) {
+	if parentCommitID == "" {
+		return nil, false, nil
+	}
+	return e.manager.TryGet(ctx, parentCommitID, e.deriver.Name())
+}
+
+// DeriveTree returns the derived per-tree artifact for treeID, reusing cached
+// or persisted subtree artifacts whenever available.
+func (e *Env) DeriveTree(ctx context.Context, td TreeDeriver, treeID string) (any, error) {
+	return e.manager.deriveOrGetTreeWithEnv(ctx, td, treeID, e)
+}
+
+func cloneDerived(d Deriver, val any) any {
+	if cloner, ok := d.(Cloner); ok {
+		return cloner.Clone(val)
+	}
+	return val
+}
+
+func cloneTreeDerived(td TreeDeriver, val any) any {
+	if cloner, ok := td.(TreeCloner); ok {
+		return cloner.CloneTree(val)
+	}
+	return val
+}

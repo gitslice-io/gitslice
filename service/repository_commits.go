@@ -5,12 +5,91 @@ import (
 	"fmt"
 	"strings"
 
+	"gitslice.io/gitslice/internal/commitgraph"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+type commitGraphProvider interface {
+	CommitGraph() *commitgraph.IdDag
+}
+
+// CommitGraph returns the in-memory segmented changelog attached to the
+// repository store, if any.
+func (s *RepositoryService) CommitGraph() *commitgraph.IdDag {
+	if s == nil || s.Repository == nil {
+		return nil
+	}
+	if provider, ok := s.Repository.(commitGraphProvider); ok {
+		return provider.CommitGraph()
+	}
+	return nil
+}
+
+// IsCommitAncestor reports whether ancestorID is an ancestor of descendantID,
+// using the in-memory IdDag when available and transparently falling back to
+// storage queries when either commit is not yet in the graph.
+func (s *RepositoryService) IsCommitAncestor(ctx context.Context, ancestorID, descendantID string) (bool, error) {
+	if s == nil || s.Repository == nil {
+		return false, storage.ErrNotFound
+	}
+	if repo, ok := s.Repository.(*commitgraph.Repository); ok {
+		return repo.IsAncestor(ctx, ancestorID, descendantID)
+	}
+	return commitgraph.WrapRepository(s.Repository, s.CommitGraph()).IsAncestor(ctx, ancestorID, descendantID)
+}
+
+// MergeBaseCommits returns a lowest common ancestor (merge base) of commits a
+// and b, using the in-memory IdDag when available and falling back to storage.
+func (s *RepositoryService) MergeBaseCommits(ctx context.Context, a, b string) (string, error) {
+	if s == nil || s.Repository == nil {
+		return "", storage.ErrNotFound
+	}
+	if repo, ok := s.Repository.(*commitgraph.Repository); ok {
+		return repo.MergeBase(ctx, a, b)
+	}
+	return commitgraph.WrapRepository(s.Repository, s.CommitGraph()).MergeBase(ctx, a, b)
+}
+
+// CommitRange returns commits reachable from toID excluding fromID, using the
+// in-memory IdDag when available and falling back to storage.
+func (s *RepositoryService) CommitRange(ctx context.Context, fromID, toID string) ([]string, error) {
+	if s == nil || s.Repository == nil {
+		return nil, storage.ErrNotFound
+	}
+	if repo, ok := s.Repository.(*commitgraph.Repository); ok {
+		return repo.Range(ctx, fromID, toID)
+	}
+	return commitgraph.WrapRepository(s.Repository, s.CommitGraph()).Range(ctx, fromID, toID)
+}
+
+// CommitAncestry returns up to limit first-parent ancestors starting at
+// startCommitID, accelerated by the in-memory IdDag when wrapped.
+func (s *RepositoryService) CommitAncestry(ctx context.Context, startCommitID string, limit int) ([]string, error) {
+	if s == nil || s.Repository == nil {
+		return nil, storage.ErrNotFound
+	}
+	return s.Repository.CommitAncestry(ctx, startCommitID, limit)
+}
+
+func (s *RepositoryService) observeCommitsInGraph(commits ...*corev1.Commit) {
+	dag := s.CommitGraph()
+	if dag == nil || len(commits) == 0 {
+		return
+	}
+	// Insert in reverse order (oldest first when coming from newest-first pages)
+	// so parent commits land before children whenever possible.
+	for i := len(commits) - 1; i >= 0; i-- {
+		c := commits[i]
+		if c == nil || c.Id == "" || dag.HasCommit(c.Id) {
+			continue
+		}
+		_ = dag.AddCommit(c.Id, c.ParentIds)
+	}
+}
 
 func (s *RepositoryService) GetCommit(ctx context.Context, req *corev1.GetCommitRequest) (*corev1.Commit, error) {
 	subjectID, err := requireSubject(ctx)
@@ -27,6 +106,7 @@ func (s *RepositoryService) GetCommit(ctx context.Context, req *corev1.GetCommit
 	if err := s.resolveCommitAuthors(ctx, commit); err != nil {
 		return nil, grpcError(err)
 	}
+	s.observeCommitsInGraph(commit)
 	return commit, nil
 }
 
@@ -198,6 +278,7 @@ func (s *RepositoryService) ListCommits(ctx context.Context, req *corev1.ListCom
 	if err := s.resolveCommitAuthors(ctx, page.Commits...); err != nil {
 		return nil, grpcError(err)
 	}
+	s.observeCommitsInGraph(page.Commits...)
 	return &corev1.ListCommitsResponse{Commits: page.Commits, NextPageToken: page.NextPageToken}, nil
 }
 

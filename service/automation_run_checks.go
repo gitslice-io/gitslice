@@ -158,6 +158,9 @@ func (s *AutomationRunService) applyCheck(call *runCall, check *corev1.CheckRun,
 		}
 	}
 	s.finishIfDone(ctx, call.run)
+	if (want == "failed" || want == "errored") && check != nil {
+		s.maybeAutoRetryAutomationFlake(ctx, call.run.ID, check)
+	}
 	return check, nil
 }
 

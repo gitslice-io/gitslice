@@ -11,6 +11,7 @@ import (
 
 	"gitslice.io/gitslice/internal/activity"
 	"gitslice.io/gitslice/internal/authz"
+	"gitslice.io/gitslice/internal/derived"
 	"gitslice.io/gitslice/internal/gitimport"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -29,7 +30,9 @@ type RepositoryService struct {
 	Slices      storage.SliceStore
 	ObjectStore ObjectStore
 	// Blames stores blame snapshots (design/27_blame.md); optional.
-	Blames         storage.BlameStore
+	Blames storage.BlameStore
+	// Derived serves versioned derived data (fsnodes, skeleton_manifests); optional.
+	Derived        *derived.Manager
 	validator      diffValidator
 	changesetsCore *changesetCore
 

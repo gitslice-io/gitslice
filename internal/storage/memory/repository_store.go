@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -93,6 +95,176 @@ func (s *RepositoryStore) ListTreeAtTree(ctx context.Context, rootTreeID, p stri
 	walk(p)
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
+}
+
+func (s *RepositoryStore) ReadSubtreeAtTree(ctx context.Context, rootTreeID, p string, opts storage.SubtreeOptions) (*storage.SubtreeResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	s.b.mu.Lock()
+	files, dirs, ok := s.b.filesAndDirsForRootTreeLocked(rootTreeID)
+	if !ok {
+		s.b.mu.Unlock()
+		return nil, storage.ErrNotFound
+	}
+	filesCopy := cloneFileMap(files)
+	dirsCopy := cloneDirSet(dirs)
+	s.b.mu.Unlock()
+
+	startPath := strings.TrimRight(strings.TrimSpace(p), "/")
+	if startPath == "" {
+		startPath = "/"
+	}
+	startTreeID := rootTreeID
+	if startPath != "/" {
+		entry, err := treeEntryFromMemorySnapshot(filesCopy, dirsCopy, startPath)
+		if err != nil {
+			return nil, err
+		}
+		if entry.Kind != "directory" {
+			return nil, fmt.Errorf("%w: %s is not a directory", storage.ErrInvalid, startPath)
+		}
+		startTreeID = entry.TreeID
+	}
+
+	maxDepth := opts.MaxDepth
+	if maxDepth < 0 {
+		maxDepth = 0
+	}
+	if maxDepth > treestore.MaxSubtreeDepth {
+		maxDepth = treestore.MaxSubtreeDepth
+	}
+	maxNodes := opts.MaxNodes
+	if maxNodes <= 0 {
+		maxNodes = treestore.DefaultSubtreeMaxNodes
+	}
+	if maxNodes > treestore.MaxSubtreeNodes {
+		maxNodes = treestore.MaxSubtreeNodes
+	}
+	maxEntries := opts.MaxEntries
+	if maxEntries <= 0 {
+		maxEntries = treestore.DefaultSubtreeMaxEntries
+	}
+	if maxEntries > treestore.MaxSubtreeEntries {
+		maxEntries = treestore.MaxSubtreeEntries
+	}
+
+	if opts.PathFilter != nil && startPath != "/" && !opts.PathFilter(startPath) {
+		return &storage.SubtreeResult{}, nil
+	}
+	if startTreeID != "" {
+		if _, excluded := opts.ExcludeTreeIDs[startTreeID]; excluded {
+			return &storage.SubtreeResult{}, nil
+		}
+	}
+
+	type dirItem struct {
+		path   string
+		treeID string
+	}
+	result := &storage.SubtreeResult{}
+	level := []dirItem{{path: startPath, treeID: startTreeID}}
+	totalEntries := 0
+
+	for depth := 0; depth <= maxDepth && len(level) > 0; depth++ {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		remNodes := maxNodes - len(result.Nodes)
+		if remNodes <= 0 {
+			result.Truncated = true
+			break
+		}
+		batch := level
+		if len(batch) > remNodes {
+			batch = level[:remNodes]
+			result.Truncated = true
+		}
+
+		var nextLevel []dirItem
+		budgetExhausted := false
+
+		for i, d := range batch {
+			rawEntries := directoryEntries(d.path, filesCopy, dirsCopy)
+			entries := make([]storage.TreeEntry, 0, len(rawEntries))
+			var childDirs []dirItem
+			filtered := false
+			nodeTruncated := false
+
+			for _, entry := range rawEntries {
+				if opts.PathFilter != nil && !opts.PathFilter(entry.Path) {
+					filtered = true
+					continue
+				}
+				if totalEntries >= maxEntries {
+					nodeTruncated = true
+					result.Truncated = true
+					budgetExhausted = true
+					break
+				}
+				entries = append(entries, entry)
+				totalEntries++
+
+				if entry.Kind == "directory" && depth < maxDepth {
+					if _, excluded := opts.ExcludeTreeIDs[entry.TreeID]; !excluded || entry.TreeID == "" {
+						childDirs = append(childDirs, dirItem{path: entry.Path, treeID: entry.TreeID})
+					}
+				}
+			}
+
+			nodeTreeID := d.treeID
+			if nodeTruncated {
+				nodeTreeID = ""
+			} else if filtered {
+				idEntries := make([]objectid.TreeEntry, len(entries))
+				for idx, e := range entries {
+					idEntries[idx] = objectid.TreeEntry{
+						Name:        e.Name,
+						Kind:        e.Kind,
+						Mode:        e.Mode,
+						TreeID:      e.TreeID,
+						BlobID:      e.BlobID,
+						Size:        e.Size,
+						ContentHash: e.ContentHash,
+					}
+				}
+				nodeTreeID = objectid.TreeID(idEntries)
+				if _, excluded := opts.ExcludeTreeIDs[nodeTreeID]; excluded && nodeTreeID != "" {
+					continue
+				}
+			}
+
+			result.Nodes = append(result.Nodes, storage.SubtreeNode{
+				Path:      d.path,
+				TreeID:    nodeTreeID,
+				Entries:   entries,
+				Truncated: nodeTruncated,
+			})
+			if !nodeTruncated {
+				nextLevel = append(nextLevel, childDirs...)
+			}
+			if totalEntries >= maxEntries {
+				if i+1 < len(batch) || len(nextLevel) > 0 {
+					result.Truncated = true
+					budgetExhausted = true
+				}
+				if budgetExhausted {
+					break
+				}
+			}
+		}
+
+		if budgetExhausted {
+			break
+		}
+		level = nextLevel
+	}
+
+	return result, nil
 }
 
 func (s *RepositoryStore) DiffTreeAtTree(ctx context.Context, oldRootTreeID, newRootTreeID, p string) ([]storage.TreeEntry, []string, error) {

@@ -11,6 +11,7 @@ import (
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/blame"
 	"gitslice.io/gitslice/internal/clusterbus"
+	"gitslice.io/gitslice/internal/derived"
 	"gitslice.io/gitslice/internal/doorbell"
 	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/pubsub"
@@ -37,6 +38,9 @@ type Options struct {
 	ClusterBus         clusterbus.Bus
 	LeaseCoordinator   storage.LeaseCoordinator
 	NodeID             string
+	Derived            *derived.Manager
+	LandQueue          LandQueueConfig
+	FlakeRetryPolicy   *FlakeRetryPolicy
 }
 
 // WorkerFunc is a blocking background loop that exits when ctx is canceled.
@@ -67,6 +71,7 @@ type Handlers struct {
 	// the server sets.
 	Automation    *AutomationService
 	AutomationRun *AutomationRunService
+	LandQueue     *ServiceLandQueue
 
 	gate   *activity.Gate
 	leases storage.LeaseCoordinator
@@ -140,6 +145,21 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		gitMirrorRunner: opts.GitMirrors,
 	}
 	changesetSvc := &ChangesetService{changesetCore: csCore}
+	checkSvc := &CheckService{
+		Auth:       stores.Auth,
+		Changesets: stores.Changesets,
+		Slices:     stores.Slices,
+		Repository: stores.Repository,
+		Checks:     stores.Checks,
+		Agents:     stores.Agents,
+		checkLogs:  checkLogs,
+		dispatcher: checkDispatcher,
+		hub:        hub,
+	}
+	if opts.FlakeRetryPolicy != nil {
+		checkSvc.SetFlakeRetryPolicy(*opts.FlakeRetryPolicy)
+	}
+	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, opts.LandQueue)
 	h := &Handlers{
 		Auth: &AuthService{
 			Auth:               stores.Auth,
@@ -158,6 +178,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Slices:         stores.Slices,
 			ObjectStore:    objectStore,
 			Blames:         stores.Blames,
+			Derived:        opts.Derived,
 			validator:      validator,
 			changesetsCore: csCore,
 			gate:           opts.ActivityGate,
@@ -197,17 +218,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			leases:      opts.LeaseCoordinator,
 			nodeID:      opts.NodeID,
 		},
-		Check: &CheckService{
-			Auth:       stores.Auth,
-			Changesets: stores.Changesets,
-			Slices:     stores.Slices,
-			Repository: stores.Repository,
-			Checks:     stores.Checks,
-			Agents:     stores.Agents,
-			checkLogs:  checkLogs,
-			dispatcher: checkDispatcher,
-			hub:        hub,
-		},
+		Check:  checkSvc,
 		Secret: &SecretService{Auth: stores.Auth, Slices: stores.Slices},
 		Feedback: &FeedbackService{
 			Auth:             stores.Auth,
@@ -224,9 +235,10 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
 			ChangesetService: changesetSvc,
 		},
-		gate:   opts.ActivityGate,
-		leases: opts.LeaseCoordinator,
-		nodeID: opts.NodeID,
+		LandQueue: landQueue,
+		gate:      opts.ActivityGate,
+		leases:    opts.LeaseCoordinator,
+		nodeID:    opts.NodeID,
 	}
 	if opts.AutomationEngine != nil {
 		h.setAutomationEngine(opts.AutomationEngine)
@@ -238,6 +250,14 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		h.setCIRunners(opts.CIRunners)
 	}
 	return h
+}
+
+// Close shuts down stateful handler resources (such as the speculative land queue).
+func (h *Handlers) Close(ctx context.Context) error {
+	if h == nil || h.LandQueue == nil {
+		return nil
+	}
+	return h.LandQueue.Close(ctx)
 }
 
 func (h *Handlers) resolveGate(override *activity.Gate) *activity.Gate {

@@ -312,6 +312,46 @@ lock:
 
 ---
 
+## 7.1 Server-Side Scale & Reliability Subsystems
+
+`gitslice-server` integrates six server-side data-plane and control-plane
+subsystems wired in `server/server.go`, `service/service.go`, and `internal/mountd/`:
+
+- **Edge Immutable Read Data Plane** (`service/edge_tokens.go`, `server/edge_read.go`, `edge-cache/`, `client/edgefetch/`):
+  Short-lived HMAC-SHA256 slice-scoped capability tokens (`POST /v1/objects/token`)
+  authorize cacheable HTTP reads (`GET /v1/objects/{blobs,trees}/{id}` with
+  `Cache-Control: public, max-age=31536000, immutable` and `POST :batch` in
+  `GSB1` binary or JSON), fronted by the `edge-cache` Cloudflare Worker and
+  consumed by `client/edgefetch` with client-side SHA-256 verification.
+- **Batched Subtree Prefetching** (`core/treestore/subtree.go`, `service/repository_trees.go`, `internal/mountd/treeloader.go`, `internal/mountd/readonly_client.go`):
+  `RepositoryService.ReadTrees` returns bounded BFS subtree snapshots with
+  slice-visibility filtering and `exclude_tree_ids` delta skipping; `mountd`
+  uses `ReadTrees` behind a read-only gRPC interceptor with an LRU directory
+  cache and automatic fallback to `ListDirectory`.
+- **Versioned Derived Data** (`internal/derived/`, `internal/indexworker/worker.go`, `service/repository_derived.go`):
+  `derived.Manager` derives immutable commit/tree artifacts (`fsnodes` v1 and
+  `skeleton_manifests` v1) incrementally with $O(\text{changed dirs})$ subtree
+  reuse, singleflight deduplication, LRU caching, and ObjectStore persistence,
+  driven asynchronously by `indexworker`.
+- **In-Memory Segmented Changelog** (`internal/commitgraph/`):
+  A Mononoke-inspired `IdDag` wraps `RepositoryStore` (`commitgraph.WrapRepository`)
+  for sub-millisecond `IsAncestor`, `MergeBase`, `Ancestors`, `Range`, and
+  unfiltered `ListCommitPage` queries, hydrated asynchronously in bulk chunks
+  by `commitgraph.Hydrator` with transparent storage fallback.
+- **Priority-Based Load Shedding & Per-Tenant QoS** (`internal/qos/`, `internal/metrics/qos.go`, `internal/mountd/fetcher.go`):
+  gRPC interceptors and HTTP/Connect/Git/Edge middleware classify requests into
+  `interactive`, `background`, and `bulk` tiers (downgrade-only
+  `x-gitslice-priority` header), enforce global concurrency watermarks and
+  per-tenant fairness with `Retry-After` / `ResourceExhausted`, and expose
+  `gitslice_qos_*` Prometheus metrics.
+- **Optimistic Check Carryover, Flake Auto-Retry & Speculative Land Queue** (`service/check_reuse.go`, `service/flake_retry.go`, `service/land_queue.go`):
+  Clean path-disjoint rebases safely carry over passing checks under a
+  fail-closed policy; transient CI/external runner flakes auto-retry boundedly;
+  and `ServiceLandQueue` batches mutually disjoint submits per `(slice, target_ref)`
+  with automatic binary-search bisection on tip failures.
+
+---
+
 ## 8. System Invariants
 
 1. Committed blobs, tree nodes, and commits are immutable and content-addressed
