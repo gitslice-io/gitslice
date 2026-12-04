@@ -386,6 +386,9 @@ func TestRepositoryGitHubCIMergeGateParity(t *testing.T) {
 	if !slices.Contains(ghCI.On, EventChangesetMirrored) {
 		t.Errorf("github-ci on = %v, want %q", ghCI.On, EventChangesetMirrored)
 	}
+	if !ghCI.Required {
+		t.Errorf("github-ci must set required: true so it blocks gs submit")
+	}
 	if !slices.Contains(ghCI.Checks, "github-ci") {
 		t.Errorf("github-ci checks = %v, must declare [github-ci] so it blocks gs submit", ghCI.Checks)
 	}

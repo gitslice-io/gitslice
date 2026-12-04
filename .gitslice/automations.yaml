@@ -295,6 +295,7 @@ automations:
   github-ci:
     description: Block changeset submission until all GitHub Actions CI checks pass on the mirrored draft commit
     on: [changeset.mirrored]
+    required: true
     checks: [github-ci]
     secrets:
       GITHUB_TOKEN: GITSLICE_MIRROR
