@@ -10,7 +10,14 @@ import (
 // TestRepositoryAutomationsFilesParse keeps the repository's own automations
 // files valid.
 func TestRepositoryAutomationsFilesParse(t *testing.T) {
-	for _, p := range []string{"../../.gitslice/automations.yaml", "../../web/.gitslice/automations.yaml"} {
+	for _, p := range []string{
+		"../../.gitslice/automations.yaml",
+		"../../web/.gitslice/automations.yaml",
+		"../../agents/.gitslice/automations.yaml",
+		"../../automation-dispatch/.gitslice/automations.yaml",
+		"../../doorbell/.gitslice/automations.yaml",
+		"../../edge-cache/.gitslice/automations.yaml",
+	} {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)

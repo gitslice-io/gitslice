@@ -1,0 +1,435 @@
+package automations
+
+import (
+	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"gitslice.io/gitslice/internal/checks"
+	"gopkg.in/yaml.v3"
+)
+
+type ghWorkflow struct {
+	On struct {
+		Push struct {
+			Branches []string `yaml:"branches"`
+		} `yaml:"push"`
+	} `yaml:"on"`
+	Jobs map[string]ghJob `yaml:"jobs"`
+}
+
+type ghJob struct {
+	Name     string `yaml:"name"`
+	If       string `yaml:"if"`
+	Strategy struct {
+		Matrix map[string][]string `yaml:"matrix"`
+	} `yaml:"strategy"`
+	Services map[string]struct {
+		Image string `yaml:"image"`
+	} `yaml:"services"`
+	Steps []struct {
+		Name string `yaml:"name"`
+		Run  string `yaml:"run"`
+	} `yaml:"steps"`
+}
+
+func loadRepoGitHubCIWorkflow(t *testing.T, root string) ghWorkflow {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatalf("read .github/workflows/ci.yml: %v", err)
+	}
+	var wf ghWorkflow
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatalf("parse .github/workflows/ci.yml: %v", err)
+	}
+	if len(wf.Jobs) == 0 {
+		t.Fatalf(".github/workflows/ci.yml defines no jobs")
+	}
+	return wf
+}
+
+func expandGitHubJobCheckNames(jobID string, job ghJob) []string {
+	baseName := strings.TrimSpace(job.Name)
+	if baseName == "" {
+		baseName = jobID
+	}
+	if len(job.Strategy.Matrix) == 0 {
+		return []string{baseName}
+	}
+	var keys []string
+	for k := range job.Strategy.Matrix {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	names := []string{baseName}
+	for _, k := range keys {
+		vals := job.Strategy.Matrix[k]
+		placeholder := "${{ matrix." + k + " }}"
+		var next []string
+		for _, n := range names {
+			for _, v := range vals {
+				if strings.Contains(n, placeholder) {
+					next = append(next, strings.ReplaceAll(n, placeholder, v))
+				} else {
+					next = append(next, n+" ("+v+")")
+				}
+			}
+		}
+		names = next
+	}
+	return names
+}
+
+func discoverRepoGoModules(t *testing.T, root string) []string {
+	t.Helper()
+	var mods []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == ".gs" || name == "node_modules" || name == "web" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == "go.mod" {
+			rel, err := filepath.Rel(root, filepath.Dir(p))
+			if err != nil {
+				return err
+			}
+			mods = append(mods, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk repo for go.mod: %v", err)
+	}
+	sort.Strings(mods)
+	return mods
+}
+
+// TestRepositoryCIAndGitHubActionsParity enforces parity between Gitslice CI
+// (.gitslice/checks.yaml + subfolder checks.yaml + ci/Dockerfile) and
+// .github/workflows/ci.yml so Go modules, DB service versions, Worker/Web
+// suites, and newly added CI jobs never silently drift apart.
+func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
+	root := filepath.Clean("../..")
+	wf := loadRepoGitHubCIWorkflow(t, root)
+
+	// 1. Parse root .gitslice/checks.yaml and .gitslice/automations.yaml.
+	rootChecksRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "checks.yaml"))
+	if err != nil {
+		t.Fatalf("read .gitslice/checks.yaml: %v", err)
+	}
+	rootChecks, err := checks.Parse(rootChecksRaw)
+	if err != nil {
+		t.Fatalf("parse .gitslice/checks.yaml: %v", err)
+	}
+	rootAutoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
+	if err != nil {
+		t.Fatalf("read .gitslice/automations.yaml: %v", err)
+	}
+	rootAuto, err := Parse(rootAutoRaw)
+	if err != nil {
+		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
+	}
+
+	// Root "ci" automation must trigger every check defined in root .gitslice/checks.yaml.
+	ciAuto, ok := rootAuto.Automations["ci"]
+	if !ok {
+		t.Fatal(".gitslice/automations.yaml missing root 'ci' automation")
+	}
+	for checkName := range rootChecks.Checks {
+		if !slices.Contains(ciAuto.Action.Check, checkName) {
+			t.Errorf(".gitslice/automations.yaml ci automation missing check %q defined in .gitslice/checks.yaml", checkName)
+		}
+	}
+
+	// 2. Go module parity across repo go.mod files, ci/Dockerfile, .gitslice/checks.yaml, and ci.yml.
+	goMods := discoverRepoGoModules(t, root)
+	if len(goMods) == 0 {
+		t.Fatal("discovered no go.mod files")
+	}
+	dockerfileBytes, err := os.ReadFile(filepath.Join(root, "ci", "Dockerfile"))
+	if err != nil {
+		t.Fatalf("read ci/Dockerfile: %v", err)
+	}
+	dockerfile := string(dockerfileBytes)
+
+	ghGoJob, ok := wf.Jobs["go"]
+	if !ok {
+		t.Fatal(".github/workflows/ci.yml missing 'go' job")
+	}
+	var ghVetRun, ghTestRun, ghBuildAll string
+	for _, step := range ghGoJob.Steps {
+		if strings.Contains(step.Run, "go vet") {
+			ghVetRun += "\n" + step.Run
+		}
+		if strings.Contains(step.Run, "go test") {
+			ghTestRun += "\n" + step.Run
+		}
+		if strings.Contains(step.Run, "go build") {
+			ghBuildAll += "\n" + step.Run
+		}
+	}
+	vetCheck, hasVet := rootChecks.Checks["vet"]
+	testCheck, hasTest := rootChecks.Checks["test"]
+	buildCheck, hasBuild := rootChecks.Checks["build"]
+	if !hasVet || !hasTest || !hasBuild {
+		t.Fatal(".gitslice/checks.yaml must define vet, test, and build checks")
+	}
+	if rootChecks.Defaults.Build == nil {
+		t.Fatal(".gitslice/checks.yaml must define defaults.build")
+	}
+
+	for _, modDir := range goMods {
+		goModPath := "go.mod"
+		goSumPath := "go.sum"
+		if modDir != "." {
+			goModPath = modDir + "/go.mod"
+			goSumPath = modDir + "/go.sum"
+		}
+		if !slices.Contains(rootChecks.Defaults.Build.Inputs, goModPath) || !slices.Contains(rootChecks.Defaults.Build.Inputs, goSumPath) {
+			t.Errorf(".gitslice/checks.yaml defaults.build.inputs missing %s / %s", goModPath, goSumPath)
+		}
+		if !strings.Contains(dockerfile, goModPath) {
+			t.Errorf("ci/Dockerfile missing %s", goModPath)
+		}
+		if modDir != "." {
+			if !strings.Contains(vetCheck.Run, modDir) {
+				t.Errorf(".gitslice/checks.yaml vet check missing Go module %q", modDir)
+			}
+			if !strings.Contains(testCheck.Run, modDir) {
+				t.Errorf(".gitslice/checks.yaml test check missing Go module %q", modDir)
+			}
+			if !strings.Contains(ghVetRun, modDir) {
+				t.Errorf(".github/workflows/ci.yml go vet step missing Go module %q", modDir)
+			}
+			if !strings.Contains(ghTestRun, modDir) {
+				t.Errorf(".github/workflows/ci.yml go test step missing Go module %q", modDir)
+			}
+		}
+	}
+	for _, targetOS := range []string{"darwin", "windows"} {
+		if !strings.Contains(buildCheck.Run, targetOS) {
+			t.Errorf(".gitslice/checks.yaml build check missing cross-OS target %q", targetOS)
+		}
+		if !strings.Contains(ghBuildAll, targetOS) {
+			t.Errorf(".github/workflows/ci.yml go build step missing cross-OS target %q", targetOS)
+		}
+	}
+
+	// 3. Database service image parity (postgres, mysql, tidb) and E2E package coverage.
+	for _, svcName := range []string{"postgres", "mysql", "tidb"} {
+		ghJobSpec, ok := wf.Jobs[svcName]
+		if !ok {
+			t.Errorf(".github/workflows/ci.yml missing %q job", svcName)
+			continue
+		}
+		ghImg := ghJobSpec.Services[svcName].Image
+		gsSvc, ok := rootChecks.Services[svcName]
+		if !ok {
+			t.Errorf(".gitslice/checks.yaml missing service %q", svcName)
+			continue
+		}
+		if gsSvc.Image != ghImg {
+			t.Errorf("service %q image drift: .gitslice/checks.yaml=%q vs .github/workflows/ci.yml=%q", svcName, gsSvc.Image, ghImg)
+		}
+	}
+	var ghPGSteps string
+	for _, st := range wf.Jobs["postgres"].Steps {
+		ghPGSteps += "\n" + st.Run
+	}
+	for checkName, pkg := range map[string]string{
+		"e2e-postgres": "./internal/postgres",
+		"e2e-cli":      "./tests/cli",
+		"e2e-rpc":      "./tests/rpc",
+	} {
+		chk, ok := rootChecks.Checks[checkName]
+		if !ok || !strings.Contains(chk.Run, pkg) {
+			t.Errorf(".gitslice/checks.yaml check %q missing package %s", checkName, pkg)
+		}
+		if !strings.Contains(ghPGSteps, pkg) {
+			t.Errorf(".github/workflows/ci.yml postgres job missing package %s", pkg)
+		}
+	}
+	for _, dbCheck := range []string{"e2e-mysql", "e2e-tidb"} {
+		chk, ok := rootChecks.Checks[dbCheck]
+		if !ok || !strings.Contains(chk.Run, "TestNormalizeMySQLDSN|TestMySQL") {
+			t.Errorf(".gitslice/checks.yaml check %q missing MySQL/TiDB test filter", dbCheck)
+		}
+	}
+
+	// 4. Folder-scoped JS/TS CI parity (web, edge-cache, and every worker in ci.yml's workers matrix).
+	folderSuites := []string{"web", "edge-cache"}
+	if workersJob, ok := wf.Jobs["workers"]; ok {
+		folderSuites = append(folderSuites, workersJob.Strategy.Matrix["worker"]...)
+	}
+	for _, dir := range folderSuites {
+		checksPath := filepath.Join(root, dir, ".gitslice", "checks.yaml")
+		autoPath := filepath.Join(root, dir, ".gitslice", "automations.yaml")
+		dfPath := filepath.Join(root, dir, "ci", "Dockerfile")
+
+		chkBytes, err := os.ReadFile(checksPath)
+		if err != nil {
+			t.Errorf("missing Gitslice CI checks for %s (%s): %v", dir, checksPath, err)
+			continue
+		}
+		chkFile, err := checks.Parse(chkBytes)
+		if err != nil {
+			t.Errorf("parse %s: %v", checksPath, err)
+			continue
+		}
+		if len(chkFile.Checks) == 0 {
+			t.Errorf("%s defines no checks", checksPath)
+		}
+		autoBytes, err := os.ReadFile(autoPath)
+		if err != nil {
+			t.Errorf("missing Gitslice CI automation for %s (%s): %v", dir, autoPath, err)
+			continue
+		}
+		autoFile, err := Parse(autoBytes)
+		if err != nil {
+			t.Errorf("parse %s: %v", autoPath, err)
+			continue
+		}
+		dirCI, ok := autoFile.Automations["ci"]
+		if !ok {
+			t.Errorf("%s missing 'ci' automation", autoPath)
+			continue
+		}
+		if !slices.Contains(dirCI.On, EventChangesetCreated) || !slices.Contains(dirCI.On, EventChangesetUpdated) {
+			t.Errorf("%s ci automation must trigger on changeset.created and changeset.updated, got %v", autoPath, dirCI.On)
+		}
+		for name, c := range chkFile.Checks {
+			if !c.Required {
+				t.Errorf("%s check %q must be required: true", checksPath, name)
+			}
+			if !slices.Contains(dirCI.Action.Check, name) {
+				t.Errorf("%s ci automation missing check %q", autoPath, name)
+			}
+		}
+		if _, err := os.Stat(dfPath); err != nil {
+			t.Errorf("missing CI Dockerfile for %s (%s): %v", dir, dfPath, err)
+		}
+	}
+
+	// 5. Every non-manual job in .github/workflows/ci.yml must either be mirrored in
+	//    Gitslice CI or explicitly allowlisted as GitHub-only (gated by github-ci).
+	mirroredJobs := map[string]bool{
+		"go":         true,
+		"web":        true,
+		"workers":    true,
+		"edge-cache": true,
+		"postgres":   true,
+		"mysql":      true,
+		"tidb":       true,
+	}
+	githubOnlyAllowlist := map[string]bool{
+		// Requires nested Docker Compose + Playwright Chromium; gated on every
+		// changeset via the github-ci automation in .gitslice/automations.yaml.
+		"selfhost-e2e": true,
+	}
+	for jobID, job := range wf.Jobs {
+		if strings.Contains(job.If, "workflow_dispatch") {
+			continue
+		}
+		if !mirroredJobs[jobID] && !githubOnlyAllowlist[jobID] {
+			t.Errorf("GitHub Actions job %q in .github/workflows/ci.yml is neither mirrored in Gitslice CI nor allowlisted in repo_ci_parity_test.go", jobID)
+		}
+	}
+}
+
+// TestRepositoryGitHubCIMergeGateParity verifies that .github/workflows/ci.yml
+// runs on mirrored draft changesets ("gitslice/cs-*") and that the github-ci
+// automation in .gitslice/automations.yaml blocks gs submit on every non-manual
+// job in .github/workflows/ci.yml.
+func TestRepositoryGitHubCIMergeGateParity(t *testing.T) {
+	root := filepath.Clean("../..")
+	wf := loadRepoGitHubCIWorkflow(t, root)
+
+	if !slices.Contains(wf.On.Push.Branches, "gitslice/cs-*") {
+		t.Fatalf(".github/workflows/ci.yml on.push.branches = %v, must include \"gitslice/cs-*\" so mirrored draft changesets trigger full GitHub Actions CI", wf.On.Push.Branches)
+	}
+
+	var wantCheckNames []string
+	for jobID, job := range wf.Jobs {
+		if strings.Contains(job.If, "workflow_dispatch") {
+			continue
+		}
+		wantCheckNames = append(wantCheckNames, expandGitHubJobCheckNames(jobID, job)...)
+	}
+	sort.Strings(wantCheckNames)
+
+	autoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
+	if err != nil {
+		t.Fatalf("read .gitslice/automations.yaml: %v", err)
+	}
+	autoFile, err := Parse(autoRaw)
+	if err != nil {
+		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
+	}
+	ghCI, ok := autoFile.Automations["github-ci"]
+	if !ok {
+		t.Fatal(".gitslice/automations.yaml missing required 'github-ci' merge-gate automation")
+	}
+	if !slices.Contains(ghCI.On, EventChangesetMirrored) {
+		t.Errorf("github-ci on = %v, want %q", ghCI.On, EventChangesetMirrored)
+	}
+	if !slices.Contains(ghCI.Checks, "github-ci") {
+		t.Errorf("github-ci checks = %v, must declare [github-ci] so it blocks gs submit", ghCI.Checks)
+	}
+	if ghCI.Action.Kind != ActionUses || ghCI.Action.Uses == nil || ghCI.Action.Uses.Ref != "/gitslice/automations/github-actions-ci" {
+		t.Fatalf("github-ci action = %+v, want uses /gitslice/automations/github-actions-ci", ghCI.Action)
+	}
+	if got := ghCI.Action.Uses.With["check_name"]; got != "github-ci" {
+		t.Errorf("github-ci with.check_name = %q, want \"github-ci\"", got)
+	}
+
+	rawConfigured := strings.Split(ghCI.Action.Uses.With["checks"], ",")
+	var gotCheckNames []string
+	for _, s := range rawConfigured {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			gotCheckNames = append(gotCheckNames, trimmed)
+		}
+	}
+	sort.Strings(gotCheckNames)
+	if !slices.Equal(gotCheckNames, wantCheckNames) {
+		t.Errorf("github-ci with.checks mismatch with .github/workflows/ci.yml:\n  got:  %v\n  want: %v", gotCheckNames, wantCheckNames)
+	}
+
+	// Verify the checked-in /gitslice/automations/github-actions-ci.yaml template
+	// resolves and binds cleanly against the repository's github-ci caller.
+	tplBytes, err := os.ReadFile(filepath.Join(root, "automations", "github-actions-ci.yaml"))
+	if err != nil {
+		t.Fatalf("read automations/github-actions-ci.yaml: %v", err)
+	}
+	tree := validateTestTree{
+		"tree-main": {
+			"/gitslice/automations/github-actions-ci.yaml": string(tplBytes),
+		},
+	}
+	ref, err := ParseUsesRef(ghCI.Action.Uses.Ref)
+	if err != nil {
+		t.Fatalf("ParseUsesRef: %v", err)
+	}
+	loaded, err := ResolveTemplate(context.Background(), tree, nil, "gitslice", "commit-1", "tree-main", ref)
+	if err != nil {
+		t.Fatalf("ResolveTemplate: %v", err)
+	}
+	bound, err := BindTemplate(ghCI, "gitslice", loaded, nil, nil)
+	if err != nil {
+		t.Fatalf("BindTemplate(github-ci): %v", err)
+	}
+	if bound.Inputs["check_name"] != "github-ci" {
+		t.Errorf("bound check_name = %q, want github-ci", bound.Inputs["check_name"])
+	}
+}

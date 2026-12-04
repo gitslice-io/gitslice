@@ -288,20 +288,22 @@ automations:
         run: |
           sudo /opt/gitslice/bin/rollback.sh "$INPUT_RELEASE"
 
-  # Live GitHub Actions CI bridge smoke automation: waits for the lightweight
-  # .github/workflows/gitslice-draft-ci.yml job (gitslice-draft-smoke) on every
-  # mirrored draft changeset and reports gitslice/github-ci-smoke.
-  github-ci-smoke:
-    description: Bridge GitHub Actions gitslice-draft-smoke check onto mirrored draft changesets
+  # Full GitHub Actions CI merge gate: waits for every non-manual job in
+  # .github/workflows/ci.yml (Go, Web, Workers, Edge Cache, Postgres, MySQL,
+  # TiDB, and Self-hosted Docker Compose + Playwright E2E) on every mirrored
+  # draft changeset and blocks gs submit until all pass.
+  github-ci:
+    description: Block changeset submission until all GitHub Actions CI checks pass on the mirrored draft commit
     on: [changeset.mirrored]
-    checks: [github-ci-smoke]
+    checks: [github-ci]
     secrets:
       GITHUB_TOKEN: GITSLICE_MIRROR
     network: [api.github.com]
     action:
       uses: /gitslice/automations/github-actions-ci
       with:
-        check_name: github-ci-smoke
-        checks: gitslice-draft-smoke
-        poll_interval_seconds: "5"
-        startup_timeout_seconds: "90"
+        check_name: github-ci
+        checks: "Go tests and build, Web build and tests, Cloudflare Workers check and tests (agents), Cloudflare Workers check and tests (automation-dispatch), Cloudflare Workers check and tests (doorbell), Edge cache Worker tests, PostgreSQL e2e tests, MySQL 8.0 storage tests, TiDB storage tests, Self-hosted stack E2E (CLI + Web Playwright)"
+        poll_interval_seconds: "15"
+        startup_timeout_seconds: "180"
+        timeout_seconds: "840"
