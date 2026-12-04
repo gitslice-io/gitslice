@@ -34,11 +34,11 @@ const (
 // IP rate limiting, agent sign-up limiting, trigger-run auth-failure limiting,
 // bearer-token authentication, and per-subject rate limiting.
 type rpcGuard struct {
-	resolve  principalResolver
+	resolve  PrincipalResolver
 	limiters *serverLimiters
 }
 
-func newRPCGuard(resolve principalResolver, limiters *serverLimiters) *rpcGuard {
+func newRPCGuard(resolve PrincipalResolver, limiters *serverLimiters) *rpcGuard {
 	return &rpcGuard{
 		resolve:  resolve,
 		limiters: limiters,

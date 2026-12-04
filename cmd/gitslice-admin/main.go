@@ -1,6 +1,13 @@
 // Command gitslice-admin provides server storage administration and repair
-// operations for a Gitslice deployment, such as rebuilding derived indexes and
-// inspecting metadata stores.
+// operations for a Gitslice deployment.
+//
+// # Subcommands
+//
+//   - rebuild-indexes: rebuild derived history/path indexes from source-of-truth commits (requires --yes)
+//   - gc: report unreachable storage objects (--dry-run, --sample-limit)
+//
+// Pass --json (or --format json) for machine-readable output. Connection
+// settings are read from GITSLICE_DATABASE_URL and OBJECT_STORE_ROOT.
 package main
 
 import (

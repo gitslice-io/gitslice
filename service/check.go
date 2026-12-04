@@ -14,6 +14,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// CheckService implements gitslice.core.v1.CheckService for querying and
+// reporting CI check runs, artifacts, and logs on patchsets.
 type CheckService struct {
 	Auth       roleAndSubjectStore
 	Changesets storage.ChangesetStore

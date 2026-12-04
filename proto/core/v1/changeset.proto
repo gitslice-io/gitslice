@@ -6,6 +6,8 @@ import "proto/core/v1/common.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
+// ChangesetService creates, updates, reviews, lists, and submits changesets
+// and their patchsets against a slice.
 service ChangesetService {
   rpc CreateChangeset(CreateChangesetRequest) returns (Changeset);
   rpc GetChangeset(GetChangesetRequest) returns (Changeset);
@@ -35,6 +37,7 @@ service ChangesetService {
   rpc DeletePathIntent(DeletePathIntentRequest) returns (Empty);
 }
 
+// ChangesetStackService manages ordered stacks of dependent changesets.
 service ChangesetStackService {
   rpc CreateStack(CreateStackRequest) returns (ChangesetStack);
   rpc GetStack(GetStackRequest) returns (ChangesetStack);

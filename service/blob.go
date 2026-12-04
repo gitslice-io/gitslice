@@ -18,6 +18,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// BlobService implements gitslice.core.v1.BlobService for content-addressed
+// blob uploads, downloads, and existence checks.
 type BlobService struct {
 	Auth        storage.RoleLookupStore
 	Blobs       storage.BlobStore

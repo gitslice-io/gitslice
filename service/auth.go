@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// AuthService implements gitslice.core.v1.AuthService for CLI login, tokens,
+// accounts, organizations, groups, invitations, and agent registration.
 type AuthService struct {
 	Auth      storage.AuthStore
 	Slices    storage.SliceStore

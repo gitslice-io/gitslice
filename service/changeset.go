@@ -16,6 +16,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// ChangesetService implements gitslice.core.v1.ChangesetService for creating,
+// updating, reviewing, and submitting changesets and patchsets.
 type ChangesetService struct {
 	*changesetCore
 }

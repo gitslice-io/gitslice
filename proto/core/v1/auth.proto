@@ -6,6 +6,8 @@ import "proto/core/v1/common.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
+// AuthService manages CLI login, API tokens, user/agent accounts,
+// organizations, groups, and account invitations.
 service AuthService {
   rpc StartCliLogin(StartCliLoginRequest) returns (StartCliLoginResponse);
   rpc PollCliLogin(PollCliLoginRequest) returns (PollCliLoginResponse);

@@ -19,6 +19,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// RepositoryService implements gitslice.core.v1.RepositoryService for path
+// resolution, file and directory reads, commit history, blame, and Git import.
 type RepositoryService struct {
 	Auth        storage.AuthStore
 	Blobs       storage.BlobStore

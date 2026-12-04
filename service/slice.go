@@ -16,6 +16,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// SliceService implements gitslice.core.v1.SliceService for creating,
+// resolving, updating, sharing, tagging, and mirroring slices.
 type SliceService struct {
 	Auth            storage.AuthStore
 	Repository      storage.RepositoryStore

@@ -1,9 +1,24 @@
 // Command gitslice-server runs the Gitslice gRPC, Connect/HTTP JSON gateway,
 // and optional Git smart HTTP server.
 //
-// Configuration is read from environment variables via [server.ConfigFromEnv]
+// # Usage
+//
+//	gitslice-server [flags]
+//
+// Configuration is loaded from environment variables via [server.ConfigFromEnv]
 // and can be overridden with command-line flags. Pass -migrate-only to run
 // PostgreSQL migrations and exit.
+//
+// # Key Flags
+//
+//   - -grpc-addr: gRPC listen address (env: GITSLICE_GRPC_ADDR, default 127.0.0.1:50051)
+//   - -http-addr: HTTP/Connect gateway listen address; disabled when empty (env: GITSLICE_HTTP_ADDR)
+//   - -git-http-addr: Git smart HTTP listen address; disabled when empty (env: GITSLICE_GIT_HTTP_ADDR)
+//   - -database-url: metadata database connection URL (env: GITSLICE_DATABASE_URL)
+//   - -object-store-root: local filesystem object store root (env: OBJECT_STORE_ROOT)
+//   - -git-cache-root: Git projection cache directory (env: GITSLICE_GIT_CACHE_ROOT)
+//   - -migrate: run database migrations on startup (env: GITSLICE_RUN_MIGRATIONS)
+//   - -migrate-only: run database migrations and exit
 package main
 
 import (

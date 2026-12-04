@@ -10696,3 +10696,42 @@ bash -n ops/vm/activate.sh ops/vm/rollback.sh ops/vm/backup-db.sh ops/vm/provisi
 python3 -m py_compile ops/vm/monitoring/vm-metrics.py
 sudo /opt/gitslice/bin/vm-metrics.py --dry-run
 ```
+
+
+## 2026-12-03 — Polish `pkg.go.dev` documentation, README links, and runnable examples
+
+Request:
+
+- Fix all documentation gaps found in the `pkg.go.dev/gitslice.io/gitslice`
+  audit.
+
+Decisions:
+
+- Replaced relative HTML `<img>` and badge `<a>` paths in `README.md` with
+  absolute `https://gitslice.io/...` URLs so all 4 diagrams/icons and the
+  `go.mod`/`LICENSE` badges render cleanly on `pkg.go.dev` (which only rewrites
+  Markdown links, not raw HTML tags).
+- Documented all exported configuration types, constructors, and entrypoints in
+  `server/` (`Run`, `Migrate`, `Config`, `ConfigFromEnv`, `Config.Validate`,
+  `NetworkConfig`, `StorageConfig`, `AuthConfig`, `WorkersConfig`,
+  `RateLimitConfig`, `IntegrationsConfig`, `NewCombinedGRPCGatewayHandler`,
+  `NewPrincipalConnectHandler`, `NewPrincipalGRPCServer`) and exported
+  `PrincipalResolver` so `NewPrincipal*` signatures no longer reference an
+  unexported parameter type on `pkg.go.dev`.
+- Expanded `cmd/gs`, `cmd/gitslice-server`, and `cmd/gitslice-admin` package
+  doc comments with quick-start commands, flags, subcommands, and env vars.
+- Documented all remaining undocumented top-level types in `service/`
+  (`ObjectStore`, `Handlers`, `Stores`, and the `*Service` structs), added
+  service overview docs to `proto/core/v1/*.proto`, `proto/core/v1/doc.go`, and
+  `proto/core/v1/corev1connect/doc.go`.
+- Added Go `Example*` tests in `proto/core/v1/corev1connect/example_test.go`,
+  `server/example_test.go`, and `service/example_test.go`.
+
+Verification:
+
+```bash
+gofmt -l $(find . -name "*.go" -not -path "./web/*")
+go vet ./...
+env -u GITSLICE_TEST_DATABASE_URL go test ./...
+go build ./cmd/...
+```

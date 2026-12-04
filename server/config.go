@@ -21,6 +21,9 @@ import (
 	"gitslice.io/gitslice/internal/storage"
 )
 
+// Config holds the full runtime configuration for a Gitslice server instance.
+// Load defaults from environment variables with [ConfigFromEnv] and validate
+// before startup with [Config.Validate].
 type Config struct {
 	Network      NetworkConfig
 	Storage      StorageConfig
@@ -72,6 +75,8 @@ type ClusterConfig struct {
 	ShutdownTimeout time.Duration
 }
 
+// NetworkConfig configures listen addresses, CORS origins, self/web URLs, and
+// outbound SSRF/proxy policies.
 type NetworkConfig struct {
 	GRPCAddr          string
 	HTTPAddr          string
@@ -101,6 +106,8 @@ type NetworkConfig struct {
 	OutboundUseProxy bool
 }
 
+// StorageConfig configures the metadata database, object store (S3/R2 or
+// prototype filesystem), Git projection cache, and secret encryption key.
 type StorageConfig struct {
 	// DatabaseDriver selects the metadata storage backend driver
 	// (GITSLICE_DATABASE_DRIVER: "postgres", "mysql", or "tidb"; when empty,
@@ -120,6 +127,8 @@ type StorageConfig struct {
 	RequireSecretsKey  bool
 }
 
+// AuthConfig configures caller authentication providers (dev, Clerk, OIDC, or
+// service tokens), agent signup limits, and operator privileges.
 type AuthConfig struct {
 	Provider     string
 	Clerk        clerk.Config
@@ -139,6 +148,8 @@ type AuthConfig struct {
 	FeedbackAccount string
 }
 
+// WorkersConfig tunes batch sizes, polling intervals, backoff caps, and
+// feature toggles for background publishing, indexing, blame, and backfill loops.
 type WorkersConfig struct {
 	PublishBatchSize      int
 	PublishInterval       time.Duration
@@ -155,6 +166,7 @@ type WorkersConfig struct {
 	GitBlobBackfill bool
 }
 
+// RateLimitConfig configures per-subject RPC and per-IP HTTP rate limiting.
 type RateLimitConfig struct {
 	Disabled bool
 	// Backend selects "memory" (default, in-process) or "postgres" (shared across
@@ -170,6 +182,8 @@ type RateLimitConfig struct {
 	TrustedProxyCIDRs []string
 }
 
+// IntegrationsConfig configures external observability, analytics, automation
+// dispatch, and Cloudflare CI doorbell integrations.
 type IntegrationsConfig struct {
 	MetricsToken        string
 	RequireMetricsToken bool
@@ -199,6 +213,8 @@ type IntegrationsConfig struct {
 	CIRunnerDaemons []string
 }
 
+// ConfigFromEnv populates a [Config] from GITSLICE_* and provider environment
+// variables with sensible local defaults.
 func ConfigFromEnv() Config {
 	return Config{
 		Network: NetworkConfig{
@@ -373,6 +389,8 @@ func (c Config) outboundPolicy() outbound.Policy {
 	}
 }
 
+// Validate checks that required addresses, storage settings, auth options, and
+// production safety guards in c are consistent before starting the server.
 func (c Config) Validate() error {
 	if c.Network.GRPCAddr == "" {
 		return fmt.Errorf("grpc address is required")

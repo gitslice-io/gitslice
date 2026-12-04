@@ -158,6 +158,9 @@ type App struct {
 	closeOnce    sync.Once
 }
 
+// Run initializes the server runtime from cfg, starts background workers, and
+// serves gRPC, HTTP/Connect, and Git smart HTTP traffic until ctx is cancelled
+// or a listener fails.
 func Run(ctx context.Context, cfg Config) error {
 	app, err := buildApp(ctx, cfg)
 	if err != nil {
@@ -636,6 +639,8 @@ func (a *App) Close() {
 	})
 }
 
+// Migrate opens the configured metadata database, runs pending schema
+// migrations, and closes the connection pool.
 func Migrate(ctx context.Context, cfg Config) (err error) {
 	inf, err := openInfra(ctx, cfg)
 	if err != nil {

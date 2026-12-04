@@ -13,6 +13,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// WorkspaceService implements gitslice.core.v1.WorkspaceService for
+// hydrating, syncing, and reading single-slice workspace snapshots.
 type WorkspaceService struct {
 	Auth        storage.RoleLookupStore
 	Repository  storage.RepositoryStore

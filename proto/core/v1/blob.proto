@@ -6,6 +6,8 @@ import "proto/core/v1/common.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
+// BlobService manages content-addressed file blob uploads, downloads, and
+// existence checks.
 service BlobService {
   rpc GetBlobStatus(GetBlobStatusRequest) returns (GetBlobStatusResponse);
   rpc UploadBlob(UploadBlobRequest) returns (UploadBlobResponse);

@@ -8,6 +8,8 @@ import "proto/core/v1/slice.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
+// RepositoryService provides path resolution, tree/file reads, commit history,
+// blame, search, and Git import operations.
 service RepositoryService {
   rpc ResolvePath(ResolvePathRequest) returns (ResolvePathResponse);
   rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);

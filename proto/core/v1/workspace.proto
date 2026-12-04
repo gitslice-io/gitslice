@@ -7,6 +7,8 @@ import "proto/core/v1/common.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
+// WorkspaceService hydrates, syncs, and inspects single-slice workspace
+// snapshots.
 service WorkspaceService {
   rpc GetWorkspaceState(GetWorkspaceStateRequest) returns (WorkspaceState);
   rpc HydratePaths(HydratePathsRequest) returns (HydratePathsResponse);

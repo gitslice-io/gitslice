@@ -15,12 +15,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// principalResolver maps a verified bearer token to an authenticated Principal.
-type principalResolver func(ctx context.Context, token string) (*authctx.Principal, error)
+// PrincipalResolver maps a verified bearer token to an authenticated principal.
+type PrincipalResolver func(ctx context.Context, token string) (*authctx.Principal, error)
 
 // newPrincipalResolver builds the token->principal resolver for the configured
 // auth provider.
-func newPrincipalResolver(auth storage.AuthStore, cfg Config) (principalResolver, error) {
+func newPrincipalResolver(auth storage.AuthStore, cfg Config) (PrincipalResolver, error) {
 	resolve, _, err := newPrincipalResolverWithOIDC(auth, cfg)
 	return resolve, err
 }
@@ -28,7 +28,7 @@ func newPrincipalResolver(auth storage.AuthStore, cfg Config) (principalResolver
 // newPrincipalResolverWithOIDC builds the token->principal resolver and, when
 // AUTH_PROVIDER=oidc, returns the initialized OIDC provider for browser login
 // endpoints (/auth/oidc/*).
-func newPrincipalResolverWithOIDC(auth storage.AuthStore, cfg Config) (principalResolver, *oidc.Provider, error) {
+func newPrincipalResolverWithOIDC(auth storage.AuthStore, cfg Config) (PrincipalResolver, *oidc.Provider, error) {
 	// Optional asymmetric-key service-token path for automated testing and
 	// service accounts. Disabled unless GITSLICE_SERVICE_JWT_PUBLIC_KEY is set.
 	serviceVerifier, err := servicetoken.NewVerifier(cfg.Auth.ServiceToken)
@@ -36,7 +36,7 @@ func newPrincipalResolverWithOIDC(auth storage.AuthStore, cfg Config) (principal
 		return nil, nil, err
 	}
 
-	var primary principalResolver
+	var primary PrincipalResolver
 	var oidcProvider *oidc.Provider
 	switch cfg.Auth.Provider {
 	case "clerk":

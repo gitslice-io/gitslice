@@ -18,6 +18,8 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
+// ObjectStore is the content-addressed blob and tree storage interface used by
+// service handlers.
 type ObjectStore = objectstore.Store
 
 // Options configures optional server integrations and runtime dependencies for
@@ -48,6 +50,7 @@ type WorkerOptions struct {
 	Gate *activity.Gate
 }
 
+// Handlers groups all Gitslice RPC service implementations constructed by [New].
 type Handlers struct {
 	Auth       *AuthService
 	Repository *RepositoryService
@@ -70,6 +73,7 @@ type Handlers struct {
 	nodeID string
 }
 
+// Stores supplies the metadata persistence backends required by [New].
 type Stores struct {
 	Auth       storage.AuthStore
 	Blobs      storage.BlobStore

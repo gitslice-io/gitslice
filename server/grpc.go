@@ -17,6 +17,9 @@ import (
 	"google.golang.org/grpc/keepalive"
 )
 
+// NewCombinedGRPCGatewayHandler multiplexes HTTP/2 gRPC requests and HTTP
+// gateway traffic (ConnectRPC, health, and Git smart HTTP) over a single h2c
+// listener.
 func NewCombinedGRPCGatewayHandler(grpcServer *grpc.Server, gateway http.Handler) http.Handler {
 	return newCombinedServerHandler(grpcServer, gateway, nil)
 }
@@ -70,7 +73,10 @@ func isStreamingHTTPRequest(r *http.Request) bool {
 	return streamingProcedures[r.URL.Path]
 }
 
-func NewPrincipalGRPCServer(resolve principalResolver, handlers *service.Handlers, cfgs ...Config) *grpc.Server {
+// NewPrincipalGRPCServer builds a gRPC server hosting all Gitslice core
+// services with bearer-token authentication via resolve and optional rate
+// limiting from cfgs.
+func NewPrincipalGRPCServer(resolve PrincipalResolver, handlers *service.Handlers, cfgs ...Config) *grpc.Server {
 	var cfg Config
 	if len(cfgs) > 0 {
 		cfg = cfgs[0]
@@ -78,12 +84,12 @@ func NewPrincipalGRPCServer(resolve principalResolver, handlers *service.Handler
 	return newPrincipalGRPCServer(resolve, handlers, newServerLimiters(cfg))
 }
 
-func newPrincipalGRPCServer(resolve principalResolver, handlers *service.Handlers, limiters *serverLimiters) *grpc.Server {
+func newPrincipalGRPCServer(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters) *grpc.Server {
 	srv, _ := newPrincipalGRPCServerWithHealth(resolve, handlers, limiters)
 	return srv
 }
 
-func newPrincipalGRPCServerWithHealth(resolve principalResolver, handlers *service.Handlers, limiters *serverLimiters) (*grpc.Server, *health.Server) {
+func newPrincipalGRPCServerWithHealth(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters) (*grpc.Server, *health.Server) {
 	guard := newRPCGuard(resolve, limiters)
 	grpcServer := grpc.NewServer(
 		grpc.MaxRecvMsgSize(rpclimits.MaxUnaryMessageBytes),

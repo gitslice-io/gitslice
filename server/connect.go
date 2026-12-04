@@ -14,7 +14,9 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func NewPrincipalConnectHandler(resolve principalResolver, handlers *service.Handlers, cfgs ...Config) http.Handler {
+// NewPrincipalConnectHandler builds the ConnectRPC and public HTTP asset mux
+// guarded by resolve and optional rate-limiting configuration from cfgs.
+func NewPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Handlers, cfgs ...Config) http.Handler {
 	var cfg Config
 	var limiters *serverLimiters
 	if len(cfgs) > 0 {
@@ -24,7 +26,7 @@ func NewPrincipalConnectHandler(resolve principalResolver, handlers *service.Han
 	return newPrincipalConnectHandler(resolve, handlers, limiters, cfg.webBaseURL())
 }
 
-func newPrincipalConnectHandler(resolve principalResolver, handlers *service.Handlers, limiters *serverLimiters, webBaseURL string) http.Handler {
+func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Handlers, limiters *serverLimiters, webBaseURL string) http.Handler {
 	mux := http.NewServeMux()
 	guard := newRPCGuard(resolve, limiters)
 	opts := []connect.HandlerOption{connect.WithInterceptors(connectMetricsInterceptor())}

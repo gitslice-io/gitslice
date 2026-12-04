@@ -11,6 +11,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// ChangesetStackService implements gitslice.core.v1.ChangesetStackService for
+// managing ordered stacks of dependent changesets.
 type ChangesetStackService struct {
 	*changesetCore
 }

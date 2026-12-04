@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://gitslice.io">
-    <img src="web/public/favicon-96.png" alt="Gitslice" width="64" height="64" />
+    <img src="https://gitslice.io/favicon-96.png" alt="Gitslice" width="64" height="64" />
   </a>
 </p>
 
@@ -11,9 +11,9 @@
 <p align="center">
   <a href="https://github.com/gitslice-io/gitslice/actions/workflows/ci.yml"><img src="https://github.com/gitslice-io/gitslice/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="https://gitslice.io/releases"><img src="https://img.shields.io/github/v/tag/gitslice-io/gitslice?label=release&color=0369a1" alt="Latest Release" /></a>
-  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/gitslice-io/gitslice?color=00add8" alt="Go Version" /></a>
+  <a href="https://gitslice.io/slices/gitslice/gitslice?path=/gitslice/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/gitslice-io/gitslice?color=00add8" alt="Go Version" /></a>
   <a href="https://pkg.go.dev/gitslice.io/gitslice"><img src="https://pkg.go.dev/badge/gitslice.io/gitslice.svg" alt="Go Reference" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-047857.svg" alt="Apache-2.0 License" /></a>
+  <a href="https://gitslice.io/slices/gitslice/gitslice?path=/gitslice/LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-047857.svg" alt="Apache-2.0 License" /></a>
   <a href="https://github.com/gitslice-io/gitslice/stargazers"><img src="https://img.shields.io/github/stars/gitslice-io/gitslice?style=flat&color=18181b" alt="GitHub Stars" /></a>
   <a href="https://gitslice.io"><img src="https://img.shields.io/badge/gitslice.io-live-0369a1" alt="gitslice.io" /></a>
 </p>
@@ -32,7 +32,7 @@
 Gitslice is open-source, Git-compatible source infrastructure built to sit alongside your existing GitHub repositories for teams running fleets of coding agents. Run 100 isolated agent workspaces on one laptop using **98% less disk with zero FUSE**, mount a 100 GiB monorepo in **~200 ms** inside ephemeral cloud sandboxes and CI runners, keep GitHub as your source of truth with **follower mode + auto-opened PRs** (including Git LFS & submodules), protect hot lockfiles with deterministic **recheck/regenerate rules**, and graduate to **0-retry parallel landing** when your merge queue saturates.
 
 <p align="center">
-  <img src="web/public/blog/self-hosting/hero-agent-swarm-to-git.svg" alt="Gitslice agent swarm to Git architecture" width="100%" />
+  <img src="https://gitslice.io/blog/self-hosting/hero-agent-swarm-to-git.svg" alt="Gitslice agent swarm to Git architecture" width="100%" />
 </p>
 
 ### Try alongside GitHub today (zero flag-day migration)
@@ -92,11 +92,11 @@ Single replica with a default 32-connection PostgreSQL pool:
 | **1,000-agent submit burst admission** | **833.5 submits/s** | 338.9/s local · 217.4/s at 30 ms cloud RTT |
 
 <p align="center">
-  <img src="web/public/blog/self-hosting/bench-2000-agent-swarm.svg" alt="Gitslice 2,000 concurrent agent benchmark" width="100%" />
+  <img src="https://gitslice.io/blog/self-hosting/bench-2000-agent-swarm.svg" alt="Gitslice 2,000 concurrent agent benchmark" width="100%" />
 </p>
 
 <p align="center">
-  <img src="web/public/blog/self-hosting/bench-100gb-llvm-comparison.svg" alt="100 GiB monorepo mount vs Git clone comparison" width="100%" />
+  <img src="https://gitslice.io/blog/self-hosting/bench-100gb-llvm-comparison.svg" alt="100 GiB monorepo mount vs Git clone comparison" width="100%" />
 </p>
 
 ### Landing in parallel vs. Git (same-disk best case for Git)

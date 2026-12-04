@@ -37,11 +37,11 @@ func cloneCachedPrincipal(p *authctx.Principal) *authctx.Principal {
 	return &cp
 }
 
-func cachedPrincipalResolver(resolve principalResolver, now func() time.Time) principalResolver {
+func cachedPrincipalResolver(resolve PrincipalResolver, now func() time.Time) PrincipalResolver {
 	return newCachedPrincipalResolver(resolve, now, subjectCacheMaxEntries)
 }
 
-func newCachedPrincipalResolver(resolve principalResolver, now func() time.Time, maxEntries int) principalResolver {
+func newCachedPrincipalResolver(resolve PrincipalResolver, now func() time.Time, maxEntries int) PrincipalResolver {
 	if maxEntries <= 0 {
 		maxEntries = subjectCacheMaxEntries
 	}
