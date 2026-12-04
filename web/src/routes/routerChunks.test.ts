@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 // router.tsx is in the main chunk, downloaded by every visitor whichever page
 // they open. Pages are loaded on demand with lazyRouteComponent. These pages
 // are small and needed on every page, so they stay in the main chunk.
-const stayInMainChunk = new Set(["ChooseUsernamePage", "NotFoundPage"]);
+const stayInMainChunk = new Set(["ChooseUsernamePage", "NotFoundPage", "RouteErrorPage"]);
 
 // The router's source, as text.
 const sources = import.meta.glob<string>("./router.tsx", { eager: true, import: "default", query: "?raw" });

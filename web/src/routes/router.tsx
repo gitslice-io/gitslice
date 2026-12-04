@@ -20,6 +20,7 @@ import { loadReaderPage } from "./loaders/readerLoader";
 import { loadSliceDetail } from "./loaders/sliceDetailLoader";
 import { AccountNotFound, ChangesetNotFound, PageNotFound, SliceNotFound } from "./NotFoundPage";
 import { createQueryClient, rootRoute, stripUndefined } from "./root";
+import { RouteErrorPage } from "./RouteErrorPage";
 import {
   validateAccountSearch,
   validateChangesetDetailSearch,
@@ -309,6 +310,7 @@ export function getRouter() {
   return createRouter({
     routeTree,
     context: { getDehydratedQueryState: () => dehydratedQueryState, queryClient },
+    defaultErrorComponent: RouteErrorPage,
     defaultNotFoundComponent: PageNotFound,
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,

@@ -54,6 +54,10 @@ GS_NO_UPDATE_CHECK=1
   Stop gs from looking up the latest release once a day and saying on
   stderr when a newer one exists. gs upgrade --check still looks.
 
+SSL_CERT_FILE, GRPC_DEFAULT_SSL_ROOTS_FILE_PATH, CURL_CA_BUNDLE, SSL_CERT_DIR
+  Additional PEM root CA certificates trusted alongside the OS trust store for
+  gRPC and HTTPS requests (including on macOS and Windows behind TLS proxies).
+
 NO_COLOR
   Disable ANSI color output.
 

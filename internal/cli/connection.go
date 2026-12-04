@@ -222,6 +222,7 @@ func dialOptionsWithInterceptors(
 		creds = credentials.NewTLS(&tls.Config{
 			ServerName: host,
 			MinVersion: tls.VersionTLS12,
+			RootCAs:    cliRootCertPool(),
 		})
 	}
 	requireBearerTLS := useTLS || (!explicitPlain && !isLoopbackHost(host))

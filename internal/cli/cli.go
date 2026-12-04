@@ -45,6 +45,7 @@ type Runner struct {
 }
 
 func Main(args []string, stdout, stderr io.Writer) int {
+	configureDefaultHTTPTransportTLS()
 	r := Runner{Stdout: stdout, Stderr: stderr, Stdin: os.Stdin}
 	if err := r.Run(context.Background(), args); err != nil {
 		if clibase.WantsJSON(args) {
