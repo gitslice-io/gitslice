@@ -110,5 +110,25 @@ describe("readerHead", () => {
       name: "description",
       content: "Product documentation"
     });
+    expect(head.meta).not.toContainEqual({
+      name: "robots",
+      content: "noindex, follow"
+    });
+  });
+
+  it("marks commit-pinned reader snapshots noindex", () => {
+    const head = readerHead({
+      account: "acme",
+      slice: "docs",
+      description: "Product documentation",
+      path: "/docs/changelog.txt",
+      at: "abc123def456",
+      origin: "https://gitslice.io"
+    });
+
+    expect(head.meta).toContainEqual({
+      name: "robots",
+      content: "noindex, follow"
+    });
   });
 });

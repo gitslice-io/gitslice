@@ -250,6 +250,7 @@ export function sliceHead(social: SliceSocial): {
     meta: [
       { title },
       { name: "description", content: description },
+      ...(relativePath ? [{ name: "robots", content: "noindex, follow" }] : []),
       { property: "og:type", content: "website" },
       { property: "og:site_name", content: "Gitslice" },
       { property: "og:title", content: ogTitle },
@@ -309,10 +310,13 @@ export function readerHead(social: ReaderSocial): {
     `${name}\n${social.description}`
   )}`;
 
+  const pinnedCommit = (social.at ?? "").trim();
+
   return {
     meta: [
       { title: pageTitle },
       { name: "description", content: description },
+      ...(pinnedCommit ? [{ name: "robots", content: "noindex, follow" }] : []),
       { property: "og:type", content: "article" },
       { property: "og:site_name", content: "Gitslice" },
       { property: "og:title", content: clip(heading, 100) },

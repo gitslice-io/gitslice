@@ -78,9 +78,13 @@ describe("sliceHead", () => {
     expect(head.links).toEqual([{ rel: "canonical", href: "https://gitslice.io/slices/sunny/ryujinx-neo" }]);
   });
 
-  it("names the open path and links to it", () => {
+  it("names the open path, links to it, and marks deep file views noindex", () => {
+    const root = sliceHead(base);
+    expect(tag(root, "robots")).toBeUndefined();
+
     const head = sliceHead({ ...base, path: "/sunny/ryujinx-neo/README.md" });
     expect(title(head)).toBe("sunny/ryujinx-neo/README.md · sunny/ryujinx-neo · Gitslice");
+    expect(tag(head, "robots")).toBe("noindex, follow");
     expect(tag(head, "og:url")).toBe(
       "https://gitslice.io/slices/sunny/ryujinx-neo?path=%2Fsunny%2Fryujinx-neo%2FREADME.md"
     );
