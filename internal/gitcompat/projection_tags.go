@@ -15,6 +15,30 @@ import (
 // goSemverTag matches the version tags Go understands.
 var goSemverTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
 
+// isGoModuleSemverTag reports whether name is a Go module version tag
+// ("v1.2.3" or "<submod>/v1.2.3") that needs subdir prepended for a
+// single-path slice projection. Tags already prefixed with subdir+"/" are
+// skipped so they are never double-prefixed.
+func isGoModuleSemverTag(name, subdir string) bool {
+	if subdir == "" || strings.HasPrefix(name, subdir+"/") {
+		return false
+	}
+	idx := strings.LastIndexByte(name, '/')
+	if idx < 0 {
+		return goSemverTag.MatchString(name)
+	}
+	prefix, ver := name[:idx], name[idx+1:]
+	if !goSemverTag.MatchString(ver) {
+		return false
+	}
+	for _, seg := range strings.Split(prefix, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 type projectedTagSource struct {
 	name     string
 	commitID string
@@ -105,7 +129,7 @@ func (p *Projector) syncTags(ctx context.Context, repoPath string, state *projec
 		if !tagRefConflicts(want, ref) {
 			want[ref] = target.Git
 		}
-		if subdir != "" && goSemverTag.MatchString(name) {
+		if isGoModuleSemverTag(name, subdir) {
 			subdirRef := "refs/tags/" + subdir + "/" + name
 			if !tagRefConflicts(want, subdirRef) {
 				want[subdirRef] = target.Git

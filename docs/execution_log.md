@@ -10735,3 +10735,38 @@ go vet ./...
 env -u GITSLICE_TEST_DATABASE_URL go test ./...
 go build ./cmd/...
 ```
+
+
+## 2026-12-03 — Publish nested Go library modules (`core`, `vfs`, `client`, `fusefs`, `nfsfs`) to `pkg.go.dev`
+
+Request:
+
+- Make `gitslice.io/gitslice/core`, `gitslice.io/gitslice/vfs`,
+  `gitslice.io/gitslice/client`, `gitslice.io/gitslice/client/fusefs`, and
+  `gitslice.io/gitslice/client/nfsfs` indexable on `pkg.go.dev` and fetchable
+  via `proxy.golang.org` / `go get`.
+
+Decisions:
+
+- Extended `internal/gitcompat/projection_tags.go` (`isGoModuleSemverTag`) so
+  single-path slice projections automatically publish
+  `refs/tags/<subdir>/<submod>/vX.Y.Z` for nested Go module tags (such as
+  `core/v0.1.0` and `client/fusefs/v0.1.0`), without double-prefixing tags that
+  already start with `<subdir>/`. Added unit and end-to-end projection tests in
+  `internal/gitcompat/projection_tags_test.go`.
+- Added Apache-2.0 `LICENSE` copies, concise `README.md` files, and missing
+  package `doc.go` files across all five nested modules (`core`, `vfs`,
+  `client`, `client/fusefs`, `client/nfsfs`) so `pkg.go.dev` marks each module
+  redistributable and renders full package documentation.
+- Added a "Standalone Library Modules" section in root `doc.go` linking to all
+  five modules.
+
+Verification:
+
+```bash
+gofmt -l $(find . -name "*.go" -not -path "./web/*")
+go vet ./...
+go test -count=1 ./internal/gitcompat/...
+for d in core vfs client client/fusefs client/nfsfs; do (cd "$d" && go vet ./... && go test ./...); done
+go build ./cmd/...
+```

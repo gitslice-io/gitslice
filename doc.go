@@ -26,4 +26,14 @@
 //   - [gitslice.io/gitslice/proto/config/v1]: generated protobuf types for .gitslice/ configuration files.
 //   - [gitslice.io/gitslice/server]: server runtime configuration, HTTP/gRPC wiring, migrations, and lifecycle.
 //   - [gitslice.io/gitslice/service]: core gRPC and ConnectRPC service implementations.
+//
+// # Standalone Library Modules
+//
+// Reusable, dependency-isolated Go modules published from this repository:
+//
+//   - [gitslice.io/gitslice/core]: content-addressed object IDs, object stores, Merkle trees, paths, and diff/merge utilities.
+//   - [gitslice.io/gitslice/vfs]: embeddable Versioned File System with in-memory stores, views, history, and blame.
+//   - [gitslice.io/gitslice/client]: transport-agnostic blob cache, fetcher, lazyfs, and materialized workspace engine.
+//   - [gitslice.io/gitslice/client/fusefs]: FUSE mount adapter for lazyfs workspaces (Linux and macOS).
+//   - [gitslice.io/gitslice/client/nfsfs]: kext-less pure-Go loopback NFSv3 mount adapter for lazyfs workspaces.
 package gitslice

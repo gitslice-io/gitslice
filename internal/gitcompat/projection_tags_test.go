@@ -214,3 +214,110 @@ func TestHomeProjectionAggregatesSubSliceTags(t *testing.T) {
 		}
 	}
 }
+
+func TestIsGoModuleSemverTag(t *testing.T) {
+	cases := []struct {
+		name   string
+		subdir string
+		want   bool
+	}{
+		{"v0.4.37", "gitslice", true},
+		{"v1.2.3-rc.1+build.4", "gitslice", true},
+		{"core/v0.1.0", "gitslice", true},
+		{"client/fusefs/v0.1.0", "gitslice", true},
+		{"gitslice/v0.4.37", "gitslice", false},
+		{"gitslice/core/v0.1.0", "gitslice", false},
+		{"v0.4.37", "", false},
+		{"release-1", "gitslice", false},
+		{"core/latest", "gitslice", false},
+		{"core//v0.1.0", "gitslice", false},
+		{"../v0.1.0", "gitslice", false},
+		{"./v0.1.0", "gitslice", false},
+		{"/v0.1.0", "gitslice", false},
+	}
+	for _, tc := range cases {
+		if got := isGoModuleSemverTag(tc.name, tc.subdir); got != tc.want {
+			t.Errorf("isGoModuleSemverTag(%q, %q) = %v, want %v", tc.name, tc.subdir, got, tc.want)
+		}
+	}
+}
+
+func TestSinglePathSliceProjectsNestedGoModuleTags(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	owner, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_owner", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Auth.CreateOrganization(ctx, "acme", []string{owner}, owner); err != nil {
+		t.Fatal(err)
+	}
+	app, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "acme", Slice: "app"}, []string{"/acme/app"}, "public", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := []byte("module acme.example/app\n")
+	hash := objectid.RawContentHash(data)
+	blobID := objectid.BlobID(data)
+	mem.PutObject(objectstore.BlobKey(hash), data)
+	if err := mem.Blobs.Upsert(ctx, blobID, hash, int64(len(data)), objectstore.BlobKey(hash)); err != nil {
+		t.Fatal(err)
+	}
+	mem.PutCommitWithFiles("c1", []storage.FileEntry{{
+		Path:        "/acme/app/go.mod",
+		BlobID:      blobID,
+		ContentHash: hash,
+		Mode:        0o100644,
+		Size:        int64(len(data)),
+	}}, []string{"/acme/app/go.mod"})
+
+	for _, name := range []string{"v0.4.0", "core/v0.1.0", "client/fusefs/v0.1.0", "snapshot"} {
+		if _, _, err := mem.Slices.CreateTag(ctx, storage.SliceTag{
+			SliceID:  app.Id,
+			Name:     name,
+			CommitID: "c1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	projector, err := NewProjector(ProjectorStores{
+		Auth:       mem.Auth,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Blobs:      mem.Blobs,
+	}, mem.Objects, filepath.Join(t.TempDir(), "git-cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repoPath, _, err := projector.EnsureProjectedRepo(ctx, owner, "acme", "app")
+	if err != nil {
+		t.Fatalf("EnsureProjectedRepo(acme/app): %v", err)
+	}
+	rawTags, err := gitOutput(ctx, repoPath, nil, "tag", "-l")
+	if err != nil {
+		t.Fatalf("git tag -l: %v", err)
+	}
+	got := map[string]bool{}
+	for _, tag := range strings.Fields(rawTags) {
+		got[tag] = true
+	}
+	for _, want := range []string{
+		"v0.4.0",
+		"acme/app/v0.4.0",
+		"core/v0.1.0",
+		"acme/app/core/v0.1.0",
+		"client/fusefs/v0.1.0",
+		"acme/app/client/fusefs/v0.1.0",
+		"snapshot",
+	} {
+		if !got[want] {
+			t.Errorf("missing projected tag %q; got %v", want, got)
+		}
+	}
+	if got["acme/app/snapshot"] {
+		t.Errorf("non-semver tag unexpectedly prefixed: %v", got)
+	}
+}
