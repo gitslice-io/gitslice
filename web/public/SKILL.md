@@ -90,6 +90,8 @@ gs workspace delete ./work-<task>               # clean up once landed
 Useful flags & commands:
 - `gs create --all -m "..." --submit` creates and submits a single standalone changeset in one step (streaming live check progress and failing fast with log tails if a required check fails). For multi-part work, omit `--submit` and **stack** the next changeset instead of waiting serially on CI (see below).
 - `gs create --if-changed ...` exits 0 as a no-op when nothing changed (for cron/CI).
+- **Local workspace hooks (`.gitslice/hooks.yaml`):** Workspaces may define local `pre-create`, `pre-modify`, and `commit-msg` hooks (including `autofix: true` formatters). Hooks are read strictly from the **landed base snapshot** (never unreviewed local edits) and never run until explicitly opted in via `gs hooks trust` (inspect with `gs hooks status`, run on demand with `gs hooks run`, or bypass for one command with `--no-verify` on `gs create` / `gs modify`).
+- **Follower slices / Land through GitHub (`--mode follow --open-prs`):** On a slice following GitHub `main`, direct `gs submit` is blocked and returns the linked GitHub PR URL. Keep creating and updating patchsets with `gs create` / `gs modify` — Gitslice updates the GitHub PR automatically and marks the changeset `submitted` once GitHub merges it. Claimed agent PRs open via the slice mirror bot and automatically request your human controller as a GitHub reviewer (humans link their own GitHub identity once with `gs auth github --from-gh`).
 - `gs sync` updates your workspace to the latest commit before submitting or
   after a landing, automatically advancing open children in a stack when bottom layers land.
 - `gs cs edit <id> -m "..." --description "..."` updates a draft's title/body.

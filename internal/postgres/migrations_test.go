@@ -1,12 +1,29 @@
 package postgres
 
 import (
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
 	"gitslice.io/gitslice/internal/storage"
 )
+
+func TestPostgresAndMySQLMigrationsParity(t *testing.T) {
+	pg := loadMigrationsFor(defaultDialect)
+	my := loadMigrationsFor(mysqlDialect)
+	pgNames := make([]string, len(pg))
+	for i, m := range pg {
+		pgNames[i] = m.filename
+	}
+	myNames := make([]string, len(my))
+	for i, m := range my {
+		myNames[i] = m.filename
+	}
+	if !reflect.DeepEqual(pgNames, myNames) {
+		t.Fatalf("migrations/ and migrations_mysql/ diverged:\n  postgres: %v\n  mysql:    %v\nEvery SQL migration must exist in both directories (see AGENTS.md).", pgNames, myNames)
+	}
+}
 
 func TestMigrationsTrackedOncePreservesBlameSnapshots(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)

@@ -165,6 +165,26 @@ protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=p
 protoc --connect-go_out=. --connect-go_opt=paths=source_relative proto/core/v1/*.proto
 ```
 
+## Feature Surface Checklist
+
+Whenever a change adds or alters user-facing behavior, update every affected surface in the same changeset (not as an afterthought):
+
+- **CLI command or flag (`internal/cli/`):**
+  - Update `web/src/routes/doc/cliReferenceData.ts` (checked by `internal/cli/doc_parity_test.go`).
+  - Update the relevant doc page under `web/src/routes/doc/` and its TOC entries in `web/src/routes/doc/docData.ts` (checked by `web/src/routes/DocPage.test.tsx`).
+  - Update `design/04_cli_design.md` (and any feature-specific `design/*.md`).
+  - Update `web/public/SKILL.md` if the command/flag changes how agents work with Gitslice.
+- **`.gitslice/*.yaml` config file:**
+  - Update `proto/config/v1/` and `internal/configvalidate/` (checked by `internal/configvalidate/doc_parity_test.go`).
+  - Document the schema and commands in `web/src/routes/doc/` (and `web/public/SKILL.md` when agent-relevant) and the matching `design/*.md`.
+- **Protobuf RPC or message (`proto/core/v1/*.proto`):**
+  - Regenerate Go stubs (`protoc` + `go generate ./server`) and web TypeScript stubs (`protoc-gen-es` into `web/src/gen/proto/core/v1/`), and export aliases in `web/src/api/types.ts`.
+  - Update the corresponding `design/*.md`.
+- **SQL schema migration:**
+  - Add matching migration files (numbered `0080+`) to **both** `internal/postgres/migrations/` and `internal/postgres/migrations_mysql/` (checked by `TestPostgresAndMySQLMigrationsParity` in `internal/postgres/migrations_test.go`).
+- **Major workflow or feature launch:**
+  - Update any relevant blog post under `web/src/routes/blog/content/` (keeping user-facing language; validated by `web/src/routes/blog/renderPost.test.ts`).
+
 ## Logging Rule
 
 Append important implementation decisions, tradeoffs, test findings, and

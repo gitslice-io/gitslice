@@ -81,11 +81,15 @@ export const commandGroups: CommandGroup[] = [
       ],
       [
         "gs validate [path...]",
-        "Validate .gitslice/{automations,checks,owners,merge}.yaml and standalone templates locally and against the server (alias: gs lint)."
+        "Validate .gitslice/{automations,checks,hooks,owners,merge}.yaml and standalone templates locally and against the server (alias: gs lint)."
       ],
       [
         "gs schema [command...]",
         "Emit machine-readable JSON schemas for all CLI commands or a filtered command prefix."
+      ],
+      [
+        "gs rpc list | call <Service/Method> [--data '{...}']",
+        "Inspect or directly invoke core gRPC methods using protojson payloads (unary and server-streaming)."
       ],
       [
         "gs doctor [account/slice]",
@@ -101,6 +105,7 @@ export const commandGroups: CommandGroup[] = [
         "gs upgrade",
         "Install the latest release (--check only reports). gs also checks once a day when a newer release is out."
       ],
+      ["gs version [--json]", "Print the gs CLI version, commit, build date, and Go toolchain version."],
       [
         "gs completion bash|zsh|fish|powershell",
         "Print a shell completion script; gs completion <shell> --help says how to load it."
