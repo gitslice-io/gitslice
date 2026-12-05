@@ -43,6 +43,7 @@ export function HeaderCard({
   onSaveInfo,
   patchsetCompare,
   readiness,
+  stack,
   terminal
 }: {
   abandonPending: boolean;
@@ -69,6 +70,7 @@ export function HeaderCard({
   onSaveInfo?(title: string, description: string): Promise<void>;
   patchsetCompare?: ReactNode;
   readiness?: ReactNode;
+  stack?: ReactNode;
   terminal: boolean;
 }) {
   const allowSubmit = canSubmit ?? canUseReviewActions;
@@ -320,6 +322,7 @@ export function HeaderCard({
           <ErrorBox className="mt-4 md:mt-5" message={actionError} />
         ) : null}
       </div>
+      {stack}
       {readiness}
       {patchsetCompare ? (
         <div className={cn("border-t border-slate-100 dark:border-zinc-800 px-3 py-2 md:px-5 md:py-2.5", folded)}>

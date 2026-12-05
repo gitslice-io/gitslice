@@ -51,10 +51,7 @@ func (s *ChangesetStackService) CreateStack(ctx context.Context, req *corev1.Cre
 }
 
 func (s *ChangesetStackService) GetStack(ctx context.Context, req *corev1.GetStackRequest) (*corev1.ChangesetStack, error) {
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return nil, err
-	}
+	subjectID := optionalSubject(ctx)
 	stack, err := s.getAuthorizedStack(ctx, subjectID, req.StackId, authz.ActionRead)
 	if err != nil {
 		return nil, err

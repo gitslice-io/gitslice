@@ -102,6 +102,12 @@ describe("changeset detail dependencies, errors, and review gating", () => {
     expect(screen.getByText("Base changeset")).toBeInTheDocument();
     expect(await screen.findByText("Dependent")).toBeInTheDocument();
     expect(screen.getAllByText("Dependent")).toHaveLength(1);
+    // StackStrip renders all 4 stack layers with position and Prev/Next links.
+    const stackStrip = await screen.findByTestId("stack-strip");
+    expect(stackStrip).toHaveTextContent("2 of 4");
+    expect(stackStrip).toHaveTextContent("introduce parser");
+    expect(stackStrip).toHaveTextContent("update tests for API behavior");
+    expect(stackStrip).toHaveTextContent("expose parser metrics");
     expect(api.listChangesets).toHaveBeenCalledWith({
       authoringSlice: { account: "acme", slice: "payment" },
       limit: 200,

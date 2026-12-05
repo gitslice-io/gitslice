@@ -510,3 +510,57 @@ func TestRestackConflictsFromEditsRecordsAttemptedPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestGetStackPublicAndPrivateAnonymousRead(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ownerCtx := authctx.WithSubjectID(context.Background(), "user_alice")
+	anonCtx := context.Background()
+
+	mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "public-app"}, []string{"/acme/public-app"}, "public")
+	mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "private-app"}, []string{"/acme/private-app"}, "private")
+
+	ref, err := handlers.Repository.GetRef(ownerCtx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pubStack, err := handlers.Stack.CreateStack(ownerCtx, &corev1.CreateStackRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "public-app"},
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "public stack",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Stack.AddStackEntry(ownerCtx, &corev1.AddStackEntryRequest{
+		StackId: pubStack.Id,
+		Title:   "public layer 1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gotPub, err := handlers.Stack.GetStack(anonCtx, &corev1.GetStackRequest{StackId: pubStack.Id})
+	if err != nil {
+		t.Fatalf("anonymous GetStack on public slice failed: %v", err)
+	}
+	if gotPub.Id != pubStack.Id || len(gotPub.Entries) != 1 {
+		t.Fatalf("unexpected public stack response: %#v", gotPub)
+	}
+
+	privStack, err := handlers.Stack.CreateStack(ownerCtx, &corev1.CreateStackRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "private-app"},
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "private stack",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := handlers.Stack.GetStack(anonCtx, &corev1.GetStackRequest{StackId: privStack.Id}); err == nil {
+		t.Fatal("anonymous GetStack on private slice unexpectedly succeeded")
+	} else if code := status.Code(err); code != codes.Unauthenticated && code != codes.PermissionDenied {
+		t.Fatalf("anonymous GetStack on private slice code = %v, want Unauthenticated or PermissionDenied", code)
+	}
+}

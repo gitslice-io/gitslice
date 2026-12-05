@@ -39,6 +39,7 @@ import {
   PageMessage,
   PatchsetComparePanel,
   ReadinessStrip,
+  StackStrip,
   summarizeApprovals
 } from "./changeset-detail";
 import { ChangesetLoadError } from "./changeset-detail/ChangesetLoadError";
@@ -132,8 +133,9 @@ export function ChangesetDetailPage() {
   const stackQuery = useQuery({
     ...stackQuery_(api, stackId),
     enabled: Boolean(
-      isLoaded && isSignedIn && stackId && typeof api.getStack === "function"
-    )
+      isLoaded && stackId && typeof api.getStack === "function"
+    ),
+    retry: false
   });
 
   const dependentChangesets = sliceChangesetsQuery.data ?? NO_DEPENDENTS;
@@ -425,6 +427,15 @@ export function ChangesetDetailPage() {
               signedOut={viewerSignedOut}
               terminal={terminal}
             />
+          }
+          stack={
+            stackEntries.length > 1 ? (
+              <StackStrip
+                currentChangesetId={canonicalChangesetId}
+                stack={stackQuery.data}
+                viewerIdentity={viewerIdentity}
+              />
+            ) : undefined
           }
           terminal={terminal}
         />

@@ -10,7 +10,8 @@ import {
   changesetDiffStatsQuery,
   changesetKey,
   changesetQuery,
-  dependentChangesetsQuery
+  dependentChangesetsQuery,
+  stackQuery
 } from "../../queries/changesets";
 import { checkRunsQuery, automationRunsQuery } from "../../queries/checks";
 import { isTerminalCheckStatus } from "../../lib/checkStatus";
@@ -82,6 +83,9 @@ export async function prefetchChangesetDetailSSR({
   const panels: Promise<unknown>[] = [
     queryClient.prefetchQuery(automationRunsQuery(api, canonicalChangesetId))
   ];
+  if (changeset.stackId && typeof api.getStack === "function") {
+    panels.push(queryClient.prefetchQuery(stackQuery(api, changeset.stackId)));
+  }
   if (signedIn && toPatchset) {
     const checkRuns = checkRunsQuery(api, canonicalChangesetId, toPatchset);
     const queryKey = checkRuns.queryKey;

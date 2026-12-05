@@ -11145,3 +11145,22 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/gs
 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/gs
 gs validate --local
 ```
+
+
+## 2026-12-04 — Stack View Panel in Changeset Review (`StackStrip`) + Public `GetStack` Reads
+
+Goal: Add a responsive stack view panel (`StackStrip`) to the changeset review page (`/cs/$id`) with first-class mobile ergonomics and public-slice read support.
+
+Decisions:
+
+- **Responsive `StackStrip` inside `HeaderCard` (`web/src/routes/changeset-detail/stackTree.ts`, `StackStrip.tsx`, `HeaderCard.tsx`, `ChangesetDetailPage.tsx`)**: Renders only when a stack has 2+ layers, reusing `stackQuery` entries already fetched on changeset detail. On mobile (`<1024px`), renders an always-visible compact summary bar (`Stack · 2 of 4`, restack status) with one-tap `Base (↑)` / `Next (↓)` navigation links (or a `N branches ▾` expander for branching parents) and starts collapsed to preserve diff viewport height; expanded mobile rows use 2-line `≥44px` touch targets with capped branch indentation (`max 3` levels on mobile, `5` on desktop) and bounded scroll (`max-h-72`) for deep stacks. On desktop (`≥1024px`), small stacks (`2–5` layers) start expanded via SSR-safe CSS classes (`hidden lg:block`) with zero React hydration mismatch and single-line rows.
+- **Public slice stack reads (`service/changeset_stack.go`, `service/stack_service_test.go`, `web/src/routes/loaders/changesetDetailLoader.ts`)**: Switched `ChangesetStackService.GetStack` to `optionalSubject(ctx)` (matching `GetChangeset`) so signed-out visitors on public slices can view stack context while private slices remain strictly denied, and prefetched `stackQuery` in `changesetDetailLoader.ts`.
+
+Verification:
+
+```bash
+gofmt -l service/changeset_stack.go service/stack_service_test.go
+go vet ./service
+go test -count=1 ./service -run TestGetStack
+(cd web && pnpm run build && TZ=UTC pnpm exec vitest run src/routes/changeset-detail/StackStrip.test.tsx src/routes/ChangesetDetailPage.review.test.tsx src/routes/ChangesetDetailPage.diff.test.tsx src/routes/ChangesetDetailPage.linksAndConversation.test.tsx src/routes/changeset-detail/HeaderCard.test.tsx src/routes/routerChunks.test.ts src/routes/loaders/loaders.test.ts)
+```
