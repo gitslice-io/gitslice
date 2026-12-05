@@ -2636,8 +2636,16 @@ type ApiKey struct {
 	DaemonId string `protobuf:"bytes,12,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
 	// Optional conversation id associated with this key.
 	ConversationId string `protobuf:"bytes,13,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Optional canonical path globs restricting writes; empty means unrestricted.
+	WritePaths []string `protobuf:"bytes,14,rep,name=write_paths,json=writePaths,proto3" json:"write_paths,omitempty"`
+	// Maximum number of changesets this key may create; 0 means unlimited.
+	MaxChangesets int32 `protobuf:"varint,15,opt,name=max_changesets,json=maxChangesets,proto3" json:"max_changesets,omitempty"`
+	// Number of changesets already created using this key.
+	ChangesetsUsed int32 `protobuf:"varint,16,opt,name=changesets_used,json=changesetsUsed,proto3" json:"changesets_used,omitempty"`
+	// Subject ID of the actor that minted or delegated this key.
+	DelegatorSubjectId string `protobuf:"bytes,17,opt,name=delegator_subject_id,json=delegatorSubjectId,proto3" json:"delegator_subject_id,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ApiKey) Reset() {
@@ -2757,6 +2765,34 @@ func (x *ApiKey) GetDaemonId() string {
 func (x *ApiKey) GetConversationId() string {
 	if x != nil {
 		return x.ConversationId
+	}
+	return ""
+}
+
+func (x *ApiKey) GetWritePaths() []string {
+	if x != nil {
+		return x.WritePaths
+	}
+	return nil
+}
+
+func (x *ApiKey) GetMaxChangesets() int32 {
+	if x != nil {
+		return x.MaxChangesets
+	}
+	return 0
+}
+
+func (x *ApiKey) GetChangesetsUsed() int32 {
+	if x != nil {
+		return x.ChangesetsUsed
+	}
+	return 0
+}
+
+func (x *ApiKey) GetDelegatorSubjectId() string {
+	if x != nil {
+		return x.DelegatorSubjectId
 	}
 	return ""
 }
@@ -2884,8 +2920,12 @@ type CreateApiKeyRequest struct {
 	DaemonId string `protobuf:"bytes,7,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
 	// Optional conversation id.
 	ConversationId string `protobuf:"bytes,8,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Optional canonical (or single-slice-relative) path globs restricting writes.
+	WritePaths []string `protobuf:"bytes,9,rep,name=write_paths,json=writePaths,proto3" json:"write_paths,omitempty"`
+	// Optional maximum number of changesets this key may create; 0 means unlimited.
+	MaxChangesets int32 `protobuf:"varint,10,opt,name=max_changesets,json=maxChangesets,proto3" json:"max_changesets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateApiKeyRequest) Reset() {
@@ -2972,6 +3012,20 @@ func (x *CreateApiKeyRequest) GetConversationId() string {
 		return x.ConversationId
 	}
 	return ""
+}
+
+func (x *CreateApiKeyRequest) GetWritePaths() []string {
+	if x != nil {
+		return x.WritePaths
+	}
+	return nil
+}
+
+func (x *CreateApiKeyRequest) GetMaxChangesets() int32 {
+	if x != nil {
+		return x.MaxChangesets
+	}
+	return 0
 }
 
 type CreateApiKeyResponse struct {
@@ -4801,7 +4855,7 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"\aaccount\x18\x01 \x01(\tR\aaccount\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12 \n" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12\x18\n" +
-	"\awebsite\x18\x04 \x01(\tR\awebsite\"\xff\x02\n" +
+	"\awebsite\x18\x04 \x01(\tR\awebsite\"\xa2\x04\n" +
 	"\x06ApiKey\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
@@ -4820,13 +4874,18 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	" \x01(\tR\vparentKeyId\x12\x18\n" +
 	"\apurpose\x18\v \x01(\tR\apurpose\x12\x1b\n" +
 	"\tdaemon_id\x18\f \x01(\tR\bdaemonId\x12'\n" +
-	"\x0fconversation_id\x18\r \x01(\tR\x0econversationId\"*\n" +
+	"\x0fconversation_id\x18\r \x01(\tR\x0econversationId\x12\x1f\n" +
+	"\vwrite_paths\x18\x0e \x03(\tR\n" +
+	"writePaths\x12%\n" +
+	"\x0emax_changesets\x18\x0f \x01(\x05R\rmaxChangesets\x12'\n" +
+	"\x0fchangesets_used\x18\x10 \x01(\x05R\x0echangesetsUsed\x120\n" +
+	"\x14delegator_subject_id\x18\x11 \x01(\tR\x12delegatorSubjectId\"*\n" +
 	"\x12ListApiKeysRequest\x12\x14\n" +
 	"\x05agent\x18\x01 \x01(\tR\x05agent\"\x87\x01\n" +
 	"\x13ListApiKeysResponse\x12(\n" +
 	"\x10agent_subject_id\x18\x01 \x01(\tR\x0eagentSubjectId\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12,\n" +
-	"\x04keys\x18\x03 \x03(\v2\x18.gitslice.core.v1.ApiKeyR\x04keys\"\x80\x02\n" +
+	"\x04keys\x18\x03 \x03(\v2\x18.gitslice.core.v1.ApiKeyR\x04keys\"\xc8\x02\n" +
 	"\x13CreateApiKeyRequest\x12\x14\n" +
 	"\x05agent\x18\x01 \x01(\tR\x05agent\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
@@ -4835,7 +4894,11 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"\x12expires_in_seconds\x18\x05 \x01(\x03R\x10expiresInSeconds\x12\x18\n" +
 	"\apurpose\x18\x06 \x01(\tR\apurpose\x12\x1b\n" +
 	"\tdaemon_id\x18\a \x01(\tR\bdaemonId\x12'\n" +
-	"\x0fconversation_id\x18\b \x01(\tR\x0econversationId\"\x9e\x01\n" +
+	"\x0fconversation_id\x18\b \x01(\tR\x0econversationId\x12\x1f\n" +
+	"\vwrite_paths\x18\t \x03(\tR\n" +
+	"writePaths\x12%\n" +
+	"\x0emax_changesets\x18\n" +
+	" \x01(\x05R\rmaxChangesets\"\x9e\x01\n" +
 	"\x14CreateApiKeyResponse\x12*\n" +
 	"\x03key\x18\x01 \x01(\v2\x18.gitslice.core.v1.ApiKeyR\x03key\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\tR\x06secret\x12(\n" +

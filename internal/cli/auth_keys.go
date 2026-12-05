@@ -56,29 +56,35 @@ signed in as that agent, or you own its account (accept its claim at
 	keysListCmd.Flags().StringVar(&listAgent, "agent", "", "the agent's account name; omit to list your own keys")
 	createAgent, createName := "", ""
 	var createSlices []string
+	var createWritePaths []string
 	createRole, createExpires, createPurpose := "", "", ""
+	var createMaxChangesets int32
 	keysCreateCmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a new API key for yourself or an agent and print it once",
 		Long: `Create a new API key for yourself (without --agent) or for a managed agent.
 The key is printed on stdout and never again, so capture it:
-  KEY=$(gs auth keys create --slice acme/app --role contributor --expires 7d)
+  KEY=$(gs auth keys create --slice acme/app --role contributor --write-path 'src/**' --max-changesets 3 --expires 2h)
 Everything else goes to stderr. With --json the object carries "secret".`,
-		Args: noArgs("gs auth keys create [--agent username] [--name label] [--slice account/slice]... [--role reader|contributor|writer] [--expires duration] [--purpose text]"),
+		Args: noArgs("gs auth keys create [--agent username] [--name label] [--slice account/slice]... [--write-path glob]... [--max-changesets n] [--role reader|contributor|writer] [--expires duration] [--purpose text]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return r.runAuthKeysCreate(cmd.Context(), *opts, createAPIKeyOptions{
-				Agent:   createAgent,
-				Name:    createName,
-				Slices:  createSlices,
-				MaxRole: createRole,
-				Expires: createExpires,
-				Purpose: createPurpose,
+				Agent:         createAgent,
+				Name:          createName,
+				Slices:        createSlices,
+				WritePaths:    createWritePaths,
+				MaxChangesets: createMaxChangesets,
+				MaxRole:       createRole,
+				Expires:       createExpires,
+				Purpose:       createPurpose,
 			})
 		},
 	}
 	keysCreateCmd.Flags().StringVar(&createAgent, "agent", "", "the agent's account name; omit to create a key for yourself")
 	keysCreateCmd.Flags().StringVar(&createName, "name", "", "a label for the key, up to 64 characters (default \"key\")")
 	keysCreateCmd.Flags().StringArrayVar(&createSlices, "slice", nil, "limit key access to a slice (<account>/<slice>); repeatable")
+	keysCreateCmd.Flags().StringArrayVar(&createWritePaths, "write-path", nil, "limit writes to a canonical or single-slice-relative glob (e.g. '/acme/app/src/**' or 'src/**'); repeatable")
+	keysCreateCmd.Flags().Int32Var(&createMaxChangesets, "max-changesets", 0, "maximum number of changesets this key may create (0 = unlimited)")
 	keysCreateCmd.Flags().StringVar(&createRole, "role", "", "cap maximum role to reader, contributor, or writer")
 	keysCreateCmd.Flags().StringVar(&createExpires, "expires", "", "key lifetime as a duration (e.g. 24h or 7d)")
 	keysCreateCmd.Flags().StringVar(&createPurpose, "purpose", "", "optional description recorded on the key for auditability")
@@ -117,46 +123,56 @@ process list.
 }
 
 type createAPIKeyOptions struct {
-	Agent   string
-	Name    string
-	Slices  []string
-	MaxRole string
-	Expires string
-	Purpose string
+	Agent         string
+	Name          string
+	Slices        []string
+	WritePaths    []string
+	MaxChangesets int32
+	MaxRole       string
+	Expires       string
+	Purpose       string
 }
 
 type apiKeyOutput struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	CreatedAt      string   `json:"created_at"`
-	LastUsedAt     string   `json:"last_used_at,omitempty"`
-	ExpiresAt      string   `json:"expires_at,omitempty"`
-	RevokedAt      string   `json:"revoked_at,omitempty"`
-	Active         bool     `json:"active"`
-	SliceIDs       []string `json:"slice_ids,omitempty"`
-	Slices         []string `json:"slices,omitempty"`
-	MaxRole        string   `json:"max_role,omitempty"`
-	ParentKeyID    string   `json:"parent_key_id,omitempty"`
-	Purpose        string   `json:"purpose,omitempty"`
-	DaemonID       string   `json:"daemon_id,omitempty"`
-	ConversationID string   `json:"conversation_id,omitempty"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	CreatedAt          string   `json:"created_at"`
+	LastUsedAt         string   `json:"last_used_at,omitempty"`
+	ExpiresAt          string   `json:"expires_at,omitempty"`
+	RevokedAt          string   `json:"revoked_at,omitempty"`
+	Active             bool     `json:"active"`
+	SliceIDs           []string `json:"slice_ids,omitempty"`
+	Slices             []string `json:"slices,omitempty"`
+	WritePaths         []string `json:"write_paths,omitempty"`
+	MaxChangesets      int32    `json:"max_changesets,omitempty"`
+	ChangesetsUsed     int32    `json:"changesets_used,omitempty"`
+	DelegatorSubjectID string   `json:"delegator_subject_id,omitempty"`
+	MaxRole            string   `json:"max_role,omitempty"`
+	ParentKeyID        string   `json:"parent_key_id,omitempty"`
+	Purpose            string   `json:"purpose,omitempty"`
+	DaemonID           string   `json:"daemon_id,omitempty"`
+	ConversationID     string   `json:"conversation_id,omitempty"`
 }
 
 func apiKeyToOutput(key *corev1.ApiKey) apiKeyOutput {
 	out := apiKeyOutput{
-		ID:             key.GetId(),
-		Name:           key.GetName(),
-		CreatedAt:      key.GetCreatedAt(),
-		LastUsedAt:     key.GetLastUsedAt(),
-		ExpiresAt:      key.GetExpiresAt(),
-		RevokedAt:      key.GetRevokedAt(),
-		SliceIDs:       slices.Clone(key.GetSliceIds()),
-		Slices:         slices.Clone(key.GetSlices()),
-		MaxRole:        key.GetMaxRole(),
-		ParentKeyID:    key.GetParentKeyId(),
-		Purpose:        key.GetPurpose(),
-		DaemonID:       key.GetDaemonId(),
-		ConversationID: key.GetConversationId(),
+		ID:                 key.GetId(),
+		Name:               key.GetName(),
+		CreatedAt:          key.GetCreatedAt(),
+		LastUsedAt:         key.GetLastUsedAt(),
+		ExpiresAt:          key.GetExpiresAt(),
+		RevokedAt:          key.GetRevokedAt(),
+		SliceIDs:           slices.Clone(key.GetSliceIds()),
+		Slices:             slices.Clone(key.GetSlices()),
+		WritePaths:         slices.Clone(key.GetWritePaths()),
+		MaxChangesets:      key.GetMaxChangesets(),
+		ChangesetsUsed:     key.GetChangesetsUsed(),
+		DelegatorSubjectID: key.GetDelegatorSubjectId(),
+		MaxRole:            key.GetMaxRole(),
+		ParentKeyID:        key.GetParentKeyId(),
+		Purpose:            key.GetPurpose(),
+		DaemonID:           key.GetDaemonId(),
+		ConversationID:     key.GetConversationId(),
 	}
 	out.Active = out.RevokedAt == ""
 	if out.Active && out.ExpiresAt != "" {
@@ -247,7 +263,7 @@ func (r Runner) runAuthKeysList(ctx context.Context, opts commandOptions, agent 
 	}
 	fmt.Fprintf(r.Stdout, "API keys of %s:\n", owner)
 	w := tabwriter.NewWriter(r.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "  ID\tNAME\tSCOPE\tROLE\tPARENT\tCREATED\tLAST USED\tSTATE\tPURPOSE")
+	fmt.Fprintln(w, "  ID\tNAME\tSCOPE\tWRITE PATHS\tROLE\tQUOTA\tPARENT\tCREATED\tLAST USED\tSTATE\tPURPOSE")
 	for _, key := range keys {
 		scope := "unscoped"
 		if len(key.Slices) > 0 {
@@ -255,9 +271,17 @@ func (r Runner) runAuthKeysList(ctx context.Context, opts commandOptions, agent 
 		} else if len(key.SliceIDs) > 0 {
 			scope = strings.Join(key.SliceIDs, ",")
 		}
+		writePaths := "-"
+		if len(key.WritePaths) > 0 {
+			writePaths = strings.Join(key.WritePaths, ",")
+		}
 		role := key.MaxRole
 		if role == "" {
 			role = "uncapped"
+		}
+		quota := "unlimited"
+		if key.MaxChangesets > 0 {
+			quota = fmt.Sprintf("%d/%d", key.ChangesetsUsed, key.MaxChangesets)
 		}
 		parent := key.ParentKeyID
 		if parent == "" {
@@ -279,8 +303,8 @@ func (r Runner) runAuthKeysList(ctx context.Context, opts commandOptions, agent 
 		case key.ExpiresAt != "":
 			state = "expires " + apiKeyDay(key.ExpiresAt)
 		}
-		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			key.ID, key.Name, scope, role, parent, apiKeyDay(key.CreatedAt), lastUsed, state, purpose)
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			key.ID, key.Name, scope, writePaths, role, quota, parent, apiKeyDay(key.CreatedAt), lastUsed, state, purpose)
 	}
 	return w.Flush()
 }
@@ -289,6 +313,10 @@ func (r Runner) runAuthKeysCreate(ctx context.Context, opts commandOptions, crea
 	expiresInSeconds, err := parseAPIKeyDuration(createOpts.Expires)
 	if err != nil {
 		return err
+	}
+	if createOpts.MaxChangesets < 0 {
+		return userError("invalid_max_changesets", fmt.Sprintf("invalid --max-changesets %d: must be non-negative", createOpts.MaxChangesets),
+			"Use 0 for unlimited or a positive integer such as 1, 3, or 10.")
 	}
 	maxRole, err := model.NormalizeAPIKeyMaxRole(createOpts.MaxRole)
 	if err != nil {
@@ -301,6 +329,8 @@ func (r Runner) runAuthKeysCreate(ctx context.Context, opts commandOptions, crea
 			Agent:            createOpts.Agent,
 			Name:             createOpts.Name,
 			Slices:           createOpts.Slices,
+			WritePaths:       createOpts.WritePaths,
+			MaxChangesets:    createOpts.MaxChangesets,
 			MaxRole:          maxRole,
 			ExpiresInSeconds: expiresInSeconds,
 			Purpose:          createOpts.Purpose,

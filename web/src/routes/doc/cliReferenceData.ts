@@ -51,8 +51,8 @@ export const commandGroups: CommandGroup[] = [
         "Agents: redeem a single-use human-minted invite token (or --token - / GS_JOIN_TOKEN)."
       ],
       [
-        "gs auth keys create --agent <name>",
-        "Owners: mint a new API key for an agent (printed once); gs auth keys list and revoke --agent <name> manage keys."
+        "gs auth keys create [--agent <name>] [--slice <account>/<slice>]... [--write-path <glob>]... [--max-changesets <n>] [--role reader|contributor|writer] [--expires <dur>]",
+        "Mint a scoped API key or ephemeral capability lease (printed once); gs auth keys list and revoke manage keys and show write-path globs and changeset quotas."
       ],
       [
         "gs auth use-key",

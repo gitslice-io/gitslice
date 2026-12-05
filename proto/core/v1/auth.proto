@@ -450,6 +450,14 @@ message ApiKey {
   string daemon_id = 12;
   // Optional conversation id associated with this key.
   string conversation_id = 13;
+  // Optional canonical path globs restricting writes; empty means unrestricted.
+  repeated string write_paths = 14;
+  // Maximum number of changesets this key may create; 0 means unlimited.
+  int32 max_changesets = 15;
+  // Number of changesets already created using this key.
+  int32 changesets_used = 16;
+  // Subject ID of the actor that minted or delegated this key.
+  string delegator_subject_id = 17;
 }
 
 message ListApiKeysRequest {
@@ -480,6 +488,10 @@ message CreateApiKeyRequest {
   string daemon_id = 7;
   // Optional conversation id.
   string conversation_id = 8;
+  // Optional canonical (or single-slice-relative) path globs restricting writes.
+  repeated string write_paths = 9;
+  // Optional maximum number of changesets this key may create; 0 means unlimited.
+  int32 max_changesets = 10;
 }
 
 message CreateApiKeyResponse {

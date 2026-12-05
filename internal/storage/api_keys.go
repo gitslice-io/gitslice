@@ -89,10 +89,20 @@ func NormalizeCreateAPIKeyInput(in CreateAPIKeyInput, now time.Time) (CreateAPIK
 	in.ActorID = strings.TrimSpace(in.ActorID)
 	in.AgentAccount = strings.TrimSpace(in.AgentAccount)
 	in.ParentKeyID = strings.TrimSpace(in.ParentKeyID)
+	in.DelegatorSubjectID = strings.TrimSpace(in.DelegatorSubjectID)
+	if in.DelegatorSubjectID == "" {
+		in.DelegatorSubjectID = in.ActorID
+	}
 	if in.Name, err = NormalizeAPIKeyName(in.Name); err != nil {
 		return CreateAPIKeyInput{}, err
 	}
 	if in.MaxRole, err = NormalizeAPIKeyMaxRole(in.MaxRole); err != nil {
+		return CreateAPIKeyInput{}, err
+	}
+	if in.MaxChangesets < 0 {
+		return CreateAPIKeyInput{}, fmt.Errorf("%w: max_changesets must be non-negative", ErrInvalid)
+	}
+	if in.WritePathGlobs, err = NormalizeAPIKeyWritePaths(in.WritePathGlobs); err != nil {
 		return CreateAPIKeyInput{}, err
 	}
 	if in.Purpose, err = NormalizeAPIKeyText("purpose", in.Purpose, MaxAPIKeyPurposeLength); err != nil {
@@ -122,8 +132,9 @@ func NormalizeCreateAPIKeyInput(in CreateAPIKeyInput, now time.Time) (CreateAPIK
 }
 
 // AttenuateAPIKeyInput ensures a child API key never exceeds its parent's
-// slice scope, max_role, expiry, or bound daemon/conversation metadata, and
-// inherits parent ceilings when omitted by the child request.
+// slice scope, max_role, write-path globs, remaining changeset quota, expiry,
+// or bound daemon/conversation metadata, and inherits parent ceilings when
+// omitted by the child request.
 func AttenuateAPIKeyInput(parent APIKey, in CreateAPIKeyInput, now time.Time) (CreateAPIKeyInput, error) {
 	if !parent.Active(now) {
 		return CreateAPIKeyInput{}, fmt.Errorf("%w: parent API key is revoked or expired", ErrUnauthenticated)
@@ -149,6 +160,31 @@ func AttenuateAPIKeyInput(parent APIKey, in CreateAPIKeyInput, now time.Time) (C
 		} else if APIKeyRoleTier(in.MaxRole) > APIKeyRoleTier(parent.MaxRole) {
 			return CreateAPIKeyInput{}, fmt.Errorf("%w: requested max_role %q exceeds parent key role %q", ErrUnauthorized, in.MaxRole, parent.MaxRole)
 		}
+	}
+	if len(parent.WritePathGlobs) > 0 {
+		if len(in.WritePathGlobs) == 0 {
+			in.WritePathGlobs = slices.Clone(parent.WritePathGlobs)
+		} else {
+			for _, glob := range in.WritePathGlobs {
+				if !WritePathGlobSubsetOfAny(glob, parent.WritePathGlobs) {
+					return CreateAPIKeyInput{}, fmt.Errorf("%w: requested write_path %q exceeds parent key write_paths", ErrUnauthorized, glob)
+				}
+			}
+		}
+	}
+	if parent.MaxChangesets > 0 {
+		remaining := parent.MaxChangesets - parent.ChangesetsUsed
+		if remaining <= 0 {
+			return CreateAPIKeyInput{}, fmt.Errorf("%w: parent API key changeset quota is exhausted", ErrUnauthorized)
+		}
+		if in.MaxChangesets == 0 {
+			in.MaxChangesets = remaining
+		} else if in.MaxChangesets > remaining {
+			return CreateAPIKeyInput{}, fmt.Errorf("%w: requested max_changesets %d exceeds parent key remaining quota %d", ErrUnauthorized, in.MaxChangesets, remaining)
+		}
+	}
+	if parent.DelegatorSubjectID != "" {
+		in.DelegatorSubjectID = parent.DelegatorSubjectID
 	}
 	if !parent.ExpiresAt.IsZero() {
 		if in.ExpiresAt.IsZero() {
@@ -187,7 +223,7 @@ func FilterAPIKeysForCallerKey(keys []APIKey, callerKeyID string) []APIKey {
 	if !ok {
 		return nil
 	}
-	if !callerKey.HasSliceScope && callerKey.MaxRole == "" && callerKey.ParentKeyID == "" {
+	if !callerKey.HasSliceScope && callerKey.MaxRole == "" && len(callerKey.WritePathGlobs) == 0 && callerKey.MaxChangesets == 0 && callerKey.ParentKeyID == "" {
 		return keys
 	}
 	allowed := map[string]bool{callerKeyID: true}

@@ -40,6 +40,13 @@ type APIKeyStore interface {
 	CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (key APIKey, secret, agentSubjectID, account string, err error)
 	// RevokeAPIKey ends a key and all transitive child keys at once (idempotent).
 	RevokeAPIKey(ctx context.Context, actorID, agentAccount, keyID string) (APIKey, error)
+	// ConsumeAPIKeyChangesetQuota atomically checks and increments changesets_used
+	// for keyID and any quota-capped ancestors in its parent_key_id chain.
+	// Returns ErrUnauthorized when quota is exhausted or ErrUnauthenticated if inactive.
+	ConsumeAPIKeyChangesetQuota(ctx context.Context, keyID string) error
+	// ReleaseAPIKeyChangesetQuota decrements changesets_used on keyID and any
+	// quota-capped ancestors when a changeset creation fails after consuming quota.
+	ReleaseAPIKeyChangesetQuota(ctx context.Context, keyID string) error
 	// AuthenticateToken resolves a bearer token to an authctx.Principal.
 	AuthenticateToken(ctx context.Context, token string) (*authctx.Principal, error)
 	// SubjectForToken resolves a bearer token to a subject, delegating to AuthenticateToken.

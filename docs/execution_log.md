@@ -10968,3 +10968,28 @@ for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /de
 gs validate --local
 (cd web && pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm exec vitest run src/routes/DocPage.test.tsx src/routes/blog/renderPost.test.ts)
 ```
+
+
+## 2026-12-04 — Ephemeral Task-Scoped Capability Leases (Path-Scoped & Quota-Capped API Keys)
+
+Goal: Extend `gsk_` API keys (`gs auth keys create`) into ephemeral task-scoped capability leases with canonical write-path globs, changeset creation quotas, delegator attribution, child-key attenuation, and fail-closed write enforcement.
+
+Decisions:
+
+- **Dual SQL Migration (`0081_api_key_write_paths.sql`)**: Added matching PostgreSQL (`text[] NOT NULL DEFAULT '{}'`, `integer`, `text`) and MySQL/TiDB (`JSON`, `INT`, `VARCHAR(96)`) migrations extending `api_keys` with `write_path_globs`, `max_changesets`, `changesets_used`, and `delegator_subject_id`, keeping all queries portable across Postgres, MySQL 8, and TiDB via `sqldb` dialect helpers.
+- **Protobuf & Auth Context (`proto/core/v1/auth.proto`, `internal/authctx`)**: Extended `ApiKey` (fields 14–17) and `CreateApiKeyRequest` (fields 9–10), regenerated Go/gRPC/Connect/ES stubs and server adapters, and carried `WritePathGlobs`, `MaxChangesets`, `ChangesetsUsed`, and `DelegatorSubjectID` on `authctx.Principal`. Treated path-scoped or quota-capped keys as restricted grants (`HasKeyGrant()`), blocking account-level non-read mutations and unrelated key revocations.
+- **Sound Child-Key Attenuation & Shared Chain Quota (`internal/storage/api_key_paths.go`, `api_keys.go`)**: Validated canonical `doublestar` write-path globs (expanding single-slice-relative globs in `CreateApiKey` when unambiguous), enforced conservative segment-by-segment subset containment when minting child keys, capped child `max_changesets` at remaining parent quota (refusing exhausted parents), and atomically consumed/released `changesets_used` across the key and quota-capped ancestors in deterministic lock order so child keys cannot bypass parent quotas.
+- **Fail-Closed Service Enforcement & CLI (`service/api_key_leases.go`, `internal/cli/auth_keys.go`)**: Enforced `max_changesets` atomically on `CreateChangeset`, `AddStackEntry`, `CopyPath`, and `MovePath` (refunding on creation failure); enforced `write_path_globs` on `UpdateChangeset` (both `Path` and `OldPath` for rename/copy), `CopyPath`, `MovePath` (including expanded `touchedPaths`), `SubmitChangeset`, and `SubmitStack`; blocked direct Git imports under write-leased keys. Added repeatable `--write-path` and `--max-changesets` flags to `gs auth keys create` and `WRITE PATHS` / `QUOTA` display in `gs auth keys list` and `--json`.
+
+Verification:
+
+```bash
+gofmt -l internal/authctx internal/authz internal/storage internal/postgres service internal/cli
+go test -count=1 ./internal/postgres -run TestPostgresAndMySQLMigrationsParity
+go test -count=1 ./internal/authctx ./internal/authz ./internal/sqldb ./internal/storage/... ./service ./server ./internal/cli
+go test -count=1 ./internal/cli -run "TestPublicCommandsAreDocumentedInCLIReference|TestSchema|TestPluginSkillMatchesPublicSkill"
+go build ./cmd/...
+for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done
+(cd web && pnpm run build && TZ=UTC pnpm test)
+gs validate --local
+```

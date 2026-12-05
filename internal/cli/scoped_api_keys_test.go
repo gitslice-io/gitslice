@@ -134,3 +134,111 @@ func TestCLIScopedAndChildAPIKeys(t *testing.T) {
 		t.Fatalf("child key must stop signing in after parent revoke: err=%v out=%s", err, statusOut)
 	}
 }
+
+func TestCLICapabilityLeaseFlags(t *testing.T) {
+	ctx := context.Background()
+	const humanToken = "human-lease-session"
+	humanID := storage.ExternalSubjectID("alice")
+	serverAddr, mem := startAgentSignupServerWithStores(t, true, map[string]string{humanToken: humanID})
+	if _, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderService, "alice", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Auth.ChooseUsername(ctx, humanID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Slices.Create(ctx, humanID, &corev1.SliceRef{Account: "alice", Slice: "project"}, []string{"/alice/project"}, "private", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(r Runner, args ...string) (string, error) {
+		var stdout, stderr bytes.Buffer
+		r.Stdout, r.Stderr = &stdout, &stderr
+		err := r.Run(ctx, args)
+		if err != nil {
+			return stdout.String() + stderr.String(), err
+		}
+		return stdout.String(), nil
+	}
+
+	human := Runner{Home: t.TempDir()}
+	if err := human.writeUserConfig(UserConfig{ServerAddr: serverAddr, Token: humanToken, SubjectID: humanID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Negative --max-changesets is rejected locally.
+	if _, err := run(human, "auth", "keys", "create", "--max-changesets", "-1"); err == nil {
+		t.Fatal("expected negative --max-changesets to fail")
+	}
+
+	// Create a capability lease with repeatable --write-path and --max-changesets.
+	out, err := run(human, "auth", "keys", "create",
+		"--name", "lease-task",
+		"--slice", "alice/project",
+		"--write-path", "src/**",
+		"--write-path", "/alice/project/docs/*.md",
+		"--max-changesets", "3",
+		"--role", "contributor",
+		"--expires", "2h",
+		"--purpose", "fix-bug",
+		"--json",
+	)
+	if err != nil {
+		t.Fatalf("keys create lease: %v\n%s", err, out)
+	}
+	var created struct {
+		Key    apiKeyOutput `json:"key"`
+		Secret string       `json:"secret"`
+	}
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatalf("unmarshal lease json: %v\n%s", err, out)
+	}
+	if len(created.Key.WritePaths) != 2 ||
+		created.Key.WritePaths[0] != "/alice/project/src/**" ||
+		created.Key.WritePaths[1] != "/alice/project/docs/*.md" ||
+		created.Key.MaxChangesets != 3 ||
+		created.Key.ChangesetsUsed != 0 ||
+		created.Key.DelegatorSubjectID != humanID {
+		t.Fatalf("unexpected lease key output = %+v", created.Key)
+	}
+
+	// Text list output displays WRITE PATHS and QUOTA columns.
+	listText, err := run(human, "auth", "keys", "list")
+	if err != nil {
+		t.Fatalf("keys list: %v\n%s", err, listText)
+	}
+	for _, want := range []string{"WRITE PATHS", "QUOTA", "/alice/project/src/**,/alice/project/docs/*.md", "0/3"} {
+		if !strings.Contains(listText, want) {
+			t.Fatalf("keys list missing %q:\n%s", want, listText)
+		}
+	}
+
+	// Child key minted from lease key cannot widen write paths or quota, but can narrow.
+	leaseRunner := Runner{Home: t.TempDir()}
+	if err := leaseRunner.writeUserConfig(UserConfig{ServerAddr: serverAddr, Token: created.Secret, SubjectID: humanID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(leaseRunner, "auth", "keys", "create", "--write-path", "/alice/project/**"); err == nil {
+		t.Fatal("expected widening --write-path to fail")
+	}
+	if _, err := run(leaseRunner, "auth", "keys", "create", "--max-changesets", "4"); err == nil {
+		t.Fatal("expected exceeding --max-changesets to fail")
+	}
+	childOut, err := run(leaseRunner, "auth", "keys", "create",
+		"--name", "sub-lease",
+		"--write-path", "/alice/project/src/*.go",
+		"--max-changesets", "2",
+		"--json",
+	)
+	if err != nil {
+		t.Fatalf("narrowed child keys create: %v\n%s", err, childOut)
+	}
+	var child struct {
+		Key apiKeyOutput `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(childOut), &child); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Key.WritePaths) != 1 || child.Key.WritePaths[0] != "/alice/project/src/*.go" || child.Key.MaxChangesets != 2 {
+		t.Fatalf("unexpected child lease key = %+v", child.Key)
+	}
+}

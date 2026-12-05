@@ -26,6 +26,9 @@ func (s *RepositoryService) BeginGitImport(ctx context.Context, req *corev1.Begi
 	if err != nil {
 		return nil, err
 	}
+	if err := requireNoAPIKeyWriteLeaseForGitImport(ctx, subjectID); err != nil {
+		return nil, err
+	}
 	if req.AuthoringSlice == nil {
 		return nil, status.Error(codes.InvalidArgument, "authoring slice is required")
 	}
@@ -116,6 +119,9 @@ func (s *RepositoryService) ImportGitCommitBatch(ctx context.Context, req *corev
 	}()
 	subjectID, err := requireSubject(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireNoAPIKeyWriteLeaseForGitImport(ctx, subjectID); err != nil {
 		return nil, err
 	}
 	if req.AuthoringSlice == nil {

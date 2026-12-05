@@ -111,6 +111,9 @@ func (s *ChangesetService) pathOperationTarget(ctx context.Context, subjectID st
 	if gitslicecfg.TouchesGitslice(source) || gitslicecfg.TouchesGitslice(destination) {
 		return nil, "", "", status.Error(codes.FailedPrecondition, ".gitslice configuration paths cannot be copied or moved directly; use a changeset")
 	}
+	if err := enforceAPIKeyWritePaths(ctx, subjectID, source, destination); err != nil {
+		return nil, "", "", err
+	}
 	return slice, source, destination, nil
 }
 
@@ -125,6 +128,9 @@ func (s *ChangesetService) landPathOperation(ctx context.Context, subjectID stri
 	}
 	if gitslicecfg.TouchesGitslice(edit.GetOldPath()) || gitslicecfg.TouchesGitslice(edit.GetPath()) {
 		return nil, status.Error(codes.FailedPrecondition, ".gitslice configuration paths cannot be copied or moved directly; use a changeset")
+	}
+	if err := enforceAPIKeyWritePaths(ctx, subjectID, edit.GetOldPath(), edit.GetPath()); err != nil {
+		return nil, err
 	}
 	if s.Changesets == nil {
 		return nil, status.Error(codes.Unimplemented, "this server can't land a copy or move directly")
@@ -147,6 +153,9 @@ func (s *ChangesetService) landPathOperation(ctx context.Context, subjectID stri
 	})
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	if err := enforceAPIKeyWritePaths(ctx, subjectID, touchedPaths...); err != nil {
+		return nil, err
 	}
 	if gitslicecfg.FirstGitslicePath(touchedPaths) != "" {
 		return nil, status.Error(codes.FailedPrecondition, ".gitslice configuration paths cannot be copied or moved directly; use a changeset")
@@ -174,6 +183,10 @@ func (s *ChangesetService) landPathOperation(ctx context.Context, subjectID stri
 			return nil, status.Errorf(codes.FailedPrecondition, "destination folder requires checks (%s); use a changeset to copy paths from outside the slice", strings.Join(folderRequired, ", "))
 		}
 	}
+	releaseQuota, err := consumeAPIKeyChangesetQuota(ctx, s.Auth, subjectID)
+	if err != nil {
+		return nil, err
+	}
 	cs, err := s.Changesets.Create(ctx, subjectID, &corev1.CreateChangesetRequest{
 		AuthoringSlice: slice.Ref,
 		TargetRef:      storage.DefaultTargetRef,
@@ -181,6 +194,7 @@ func (s *ChangesetService) landPathOperation(ctx context.Context, subjectID stri
 		Title:          title,
 	})
 	if err != nil {
+		releaseQuota()
 		return nil, grpcError(err)
 	}
 	patchset, err := s.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{

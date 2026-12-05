@@ -25,12 +25,15 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 	var principal authctx.Principal
 	var lastUsedAt sql.NullTime
 	var parentKeyID sql.NullString
-	var sliceIDsJSON string
+	var sliceIDsJSON, writePathsJSON string
+	d := dialectForDB(s.db)
 	err := s.db.QueryRowContext(ctx, `
 		select k.id, k.last_used_at, k.parent_key_id,
 		       k.slice_ids is not null,
-		       `+apiKeySliceIDsExpr(dialectForDB(s.db), "k.")+`,
+		       `+apiKeySliceIDsExpr(d, "k.")+`,
 		       coalesce(k.max_role, ''),
+		       `+apiKeyWritePathGlobsExpr(d, "k.")+`,
+		       k.max_changesets, k.changesets_used, k.delegator_subject_id,
 		       k.purpose, k.daemon_id, k.conversation_id,
 		       subjects.id, subjects.kind, coalesce(subjects.controller_subject_id, '')
 		from api_keys k
@@ -41,6 +44,7 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 	`, tokenHash(token)).Scan(
 		&principal.KeyID, &lastUsedAt, &parentKeyID,
 		&principal.HasSliceScope, &sliceIDsJSON, &principal.MaxRole,
+		&writePathsJSON, &principal.MaxChangesets, &principal.ChangesetsUsed, &principal.DelegatorSubjectID,
 		&principal.Purpose, &principal.DaemonID, &principal.ConversationID,
 		&principal.SubjectID, &principal.SubjectKind, &principal.ControllerSubjectID,
 	)
@@ -68,6 +72,12 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 		if principal.SliceIDs == nil {
 			principal.SliceIDs = []string{}
 		}
+	}
+	if err := json.Unmarshal([]byte(writePathsJSON), &principal.WritePathGlobs); err != nil {
+		return nil, err
+	}
+	if len(principal.WritePathGlobs) == 0 {
+		principal.WritePathGlobs = nil
 	}
 	if !lastUsedAt.Valid || time.Since(lastUsedAt.Time) >= apiKeyLastUsedGranularity {
 		now := time.Now().UTC()

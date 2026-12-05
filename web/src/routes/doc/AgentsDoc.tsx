@@ -167,8 +167,8 @@ gs agent create triage-bot --slice acme/payments --role contributor
 # On the agent's machine: install the key from stdin (or --key-file)
 printf %s "$AGENT_KEY" | gs auth use-key
 
-# Rotate or revoke a lost key later
-gs auth keys create --agent triage-bot
+# Rotate, lease, or revoke keys later
+gs auth keys create --agent triage-bot --slice acme/payments --role contributor --write-path 'src/**' --max-changesets 3 --expires 2h
 gs auth keys list --agent triage-bot
 gs auth keys revoke <key-id> --agent triage-bot`}</CommandBlock>
       </DocSectionCard>

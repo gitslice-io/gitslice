@@ -100,6 +100,10 @@ func (s *ChangesetStackService) AddStackEntry(ctx context.Context, req *corev1.A
 	if err := s.authorizeAddEntry(ctx, subjectID, stack, req.ParentChangesetId); err != nil {
 		return nil, err
 	}
+	releaseQuota, err := consumeAPIKeyChangesetQuota(ctx, s.Auth, subjectID)
+	if err != nil {
+		return nil, err
+	}
 	storeCtx, _ := withCapturedAttribution(ctx, s.Auth, subjectID)
 	cs, err := s.Changesets.Create(storeCtx, subjectID, &corev1.CreateChangesetRequest{
 		AuthoringSlice:    stack.AuthoringSlice,
@@ -112,6 +116,7 @@ func (s *ChangesetStackService) AddStackEntry(ctx context.Context, req *corev1.A
 		ParentPatchsetId:  req.ParentPatchsetId,
 	})
 	if err != nil {
+		releaseQuota()
 		return nil, grpcError(err)
 	}
 	if s.Slices != nil {

@@ -179,3 +179,87 @@ func TestScopedAndChildAPIKeysMemory(t *testing.T) {
 		t.Fatalf("stranger CreateAPIKey on helper-bot = %v, want ErrNotFound", err)
 	}
 }
+
+func TestAPIKeyLeasesQuotaAndWritePathsMemory(t *testing.T) {
+	ctx := context.Background()
+	stores := New()
+	auth := stores.Auth
+
+	userID, err := auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_lease", "lease@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.ChooseUsername(ctx, userID, "leaseuser"); err != nil {
+		t.Fatal(err)
+	}
+	rootKey, _, _, _, err := auth.CreateAPIKey(ctx, storage.CreateAPIKeyInput{
+		ActorID: userID,
+		Name:    "root",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parentKey, parentSecret, _, _, err := auth.CreateAPIKey(ctx, storage.CreateAPIKeyInput{
+		ActorID:        userID,
+		Name:           "lease-parent",
+		WritePathGlobs: []string{"/leaseuser/app/src/**"},
+		MaxChangesets:  2,
+	})
+	if err != nil {
+		t.Fatalf("CreateAPIKey lease-parent: %v", err)
+	}
+	if len(parentKey.WritePathGlobs) != 1 || parentKey.WritePathGlobs[0] != "/leaseuser/app/src/**" ||
+		parentKey.MaxChangesets != 2 || parentKey.ChangesetsUsed != 0 || parentKey.DelegatorSubjectID != userID {
+		t.Fatalf("parentKey = %+v", parentKey)
+	}
+	parentPrincipal, err := auth.AuthenticateToken(ctx, parentSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !parentPrincipal.HasKeyGrant() || len(parentPrincipal.WritePathGlobs) != 1 || parentPrincipal.MaxChangesets != 2 {
+		t.Fatalf("parentPrincipal = %+v", parentPrincipal)
+	}
+	parentCtx := authctx.WithPrincipal(ctx, *parentPrincipal)
+
+	// Path-scoped/quota-capped root key cannot revoke unrelated sibling rootKey.
+	if _, err := auth.RevokeAPIKey(parentCtx, userID, "", rootKey.ID); !errors.Is(err, storage.ErrUnauthorized) {
+		t.Fatalf("lease key revoking rootKey err = %v, want ErrUnauthorized", err)
+	}
+
+	// Consume 1 quota slot, then release it, then consume 1 permanently.
+	if err := auth.ConsumeAPIKeyChangesetQuota(ctx, parentKey.ID); err != nil {
+		t.Fatalf("Consume #1: %v", err)
+	}
+	if err := auth.ReleaseAPIKeyChangesetQuota(ctx, parentKey.ID); err != nil {
+		t.Fatalf("Release #1: %v", err)
+	}
+	if err := auth.ConsumeAPIKeyChangesetQuota(ctx, parentKey.ID); err != nil {
+		t.Fatalf("Consume #1 again: %v", err)
+	}
+
+	// Child inherits remaining quota (1) and narrows write_paths.
+	childKey, _, _, _, err := auth.CreateAPIKey(parentCtx, storage.CreateAPIKeyInput{
+		ActorID:        userID,
+		ParentKeyID:    parentKey.ID,
+		Name:           "lease-child",
+		WritePathGlobs: []string{"/leaseuser/app/src/*.go"},
+	})
+	if err != nil {
+		t.Fatalf("CreateAPIKey child: %v", err)
+	}
+	if childKey.MaxChangesets != 1 || childKey.DelegatorSubjectID != userID {
+		t.Fatalf("childKey = %+v", childKey)
+	}
+
+	// Consuming on child increments both child (1/1) and parent (2/2).
+	if err := auth.ConsumeAPIKeyChangesetQuota(ctx, childKey.ID); err != nil {
+		t.Fatalf("Consume child #1: %v", err)
+	}
+	if err := auth.ConsumeAPIKeyChangesetQuota(ctx, childKey.ID); !errors.Is(err, storage.ErrUnauthorized) {
+		t.Fatalf("Consume child #2 err = %v, want ErrUnauthorized", err)
+	}
+	if err := auth.ConsumeAPIKeyChangesetQuota(ctx, parentKey.ID); !errors.Is(err, storage.ErrUnauthorized) {
+		t.Fatalf("Consume parent after child exhausted err = %v, want ErrUnauthorized", err)
+	}
+}

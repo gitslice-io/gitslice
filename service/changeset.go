@@ -70,9 +70,14 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 		ParentChangesetId: req.ParentChangesetId,
 		ParentPatchsetId:  req.ParentPatchsetId,
 	}
+	releaseQuota, err := consumeAPIKeyChangesetQuota(ctx, s.Auth, subjectID)
+	if err != nil {
+		return nil, err
+	}
 	storeCtx, _ := withCapturedAttribution(ctx, s.Auth, subjectID)
 	cs, err := s.Changesets.Create(storeCtx, subjectID, createReq)
 	if err != nil {
+		releaseQuota()
 		return nil, grpcError(err)
 	}
 	s.linkMatchingIntents(ctx, slice.GetId(), subjectID, cs.GetId(), cs.GetTitle(), cs.GetDescription(), nil)
@@ -226,6 +231,9 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	}
 	cs, err := s.getChangesetForAction(ctx, subjectID, req.ChangesetId, authz.ActionSubmit)
 	if err != nil {
+		return nil, err
+	}
+	if err := enforceAPIKeyWritePathsForPatchset(ctx, subjectID, currentPatchset(cs)); err != nil {
 		return nil, err
 	}
 	if err := s.requireNotFollowerProtected(ctx, cs); err != nil {

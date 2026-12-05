@@ -333,6 +333,9 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		if err != nil {
 			return nil, grpcError(err)
 		}
+		if err := enforceAPIKeyWritePathsForPatchset(ctx, subjectID, currentPatchset(cs)); err != nil {
+			return nil, err
+		}
 		if cs.Status == "submitted" {
 			advancedAncestors[entry.ChangesetId] = true
 			response.Results = append(response.Results, &corev1.SubmitStackEntryResult{

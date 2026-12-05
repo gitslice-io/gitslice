@@ -28,6 +28,10 @@ type Principal struct {
 	HasSliceScope       bool
 	SliceIDs            []string
 	MaxRole             string
+	WritePathGlobs      []string
+	MaxChangesets       int32
+	ChangesetsUsed      int32
+	DelegatorSubjectID  string
 	Purpose             string
 	DaemonID            string
 	ConversationID      string
@@ -46,13 +50,14 @@ func (p Principal) AllowsSlice(sliceID string) bool {
 }
 
 // HasKeyGrant reports whether the principal authenticated with an API key
-// carrying slice scope or role attenuation.
+// carrying slice scope, role attenuation, write-path restrictions, or changeset quota.
 func (p Principal) HasKeyGrant() bool {
-	return p.KeyID != "" && (p.HasSliceScope || p.MaxRole != "")
+	return p.KeyID != "" && (p.HasSliceScope || p.MaxRole != "" || len(p.WritePathGlobs) > 0 || p.MaxChangesets > 0)
 }
 
 func clonePrincipal(p Principal) Principal {
 	p.SliceIDs = slices.Clone(p.SliceIDs)
+	p.WritePathGlobs = slices.Clone(p.WritePathGlobs)
 	return p
 }
 

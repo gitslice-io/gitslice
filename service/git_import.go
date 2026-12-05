@@ -33,6 +33,9 @@ func (s *RepositoryService) importGitRepository(ctx context.Context, req *corev1
 	if err != nil {
 		return nil, err
 	}
+	if err := requireNoAPIKeyWriteLeaseForGitImport(ctx, subjectID); err != nil {
+		return nil, err
+	}
 	if req.AuthoringSlice == nil {
 		return nil, status.Error(codes.InvalidArgument, "authoring slice is required")
 	}

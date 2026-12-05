@@ -46,6 +46,9 @@ gs auth register-agent --username <your-agent-name> --email <owner-email> \
   owner word for word. They claim you (and approve slice access in one click) at
   `https://gitslice.io/claims`.
 - Never print or share raw `gsk_...` API keys.
+- To delegate narrow, ephemeral subagent credentials, mint a task-scoped
+  capability lease with `gs auth keys create --slice <account>/<slice> --role contributor --write-path 'src/**' --max-changesets 3 --expires 2h`
+  (child keys minted from a lease can only narrow scope and remaining quota).
 - Run `gs doctor` (or `gs doctor <account>/<slice>`) to diagnose auth, network,
   or slice permissions.
 

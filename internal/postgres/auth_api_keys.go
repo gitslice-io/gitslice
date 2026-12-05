@@ -80,11 +80,19 @@ func (s *AuthStore) agentKeyTargetTx(ctx context.Context, tx *sql.Tx, actorID, a
 	return subjectID, account, err
 }
 
-func apiKeySliceIDsExpr(d sqldb.Dialect, prefix string) string {
+func apiKeyTextArrayExpr(d sqldb.Dialect, col string) string {
 	if isMySQLDialect(d) {
-		return "coalesce(cast(" + prefix + "slice_ids as char), '[]')"
+		return "coalesce(cast(" + col + " as char), '[]')"
 	}
-	return "coalesce(to_json(" + prefix + "slice_ids)::text, '[]')"
+	return "coalesce(to_json(" + col + ")::text, '[]')"
+}
+
+func apiKeySliceIDsExpr(d sqldb.Dialect, prefix string) string {
+	return apiKeyTextArrayExpr(d, prefix+"slice_ids")
+}
+
+func apiKeyWritePathGlobsExpr(d sqldb.Dialect, prefix string) string {
+	return apiKeyTextArrayExpr(d, prefix+"write_path_globs")
 }
 
 func apiKeyColumnsFor(d sqldb.Dialect) string {
@@ -92,17 +100,20 @@ func apiKeyColumnsFor(d sqldb.Dialect) string {
 	id, subject_id, name, created_at, last_used_at, expires_at, revoked_at,
 	slice_ids is not null, ` + apiKeySliceIDsExpr(d, "") + `,
 	coalesce(max_role, ''), coalesce(parent_key_id, ''),
-	purpose, daemon_id, conversation_id`
+	purpose, daemon_id, conversation_id,
+	` + apiKeyWritePathGlobsExpr(d, "") + `,
+	max_changesets, changesets_used, delegator_subject_id`
 }
 
 func scanAPIKey(row scanner) (storage.APIKey, error) {
 	var key storage.APIKey
 	var lastUsed, expires, revoked sql.NullTime
-	var sliceIDsJSON string
+	var sliceIDsJSON, writePathsJSON string
 	if err := row.Scan(
 		&key.ID, &key.SubjectID, &key.Name, &key.CreatedAt, &lastUsed, &expires, &revoked,
 		&key.HasSliceScope, &sliceIDsJSON, &key.MaxRole, &key.ParentKeyID,
 		&key.Purpose, &key.DaemonID, &key.ConversationID,
+		&writePathsJSON, &key.MaxChangesets, &key.ChangesetsUsed, &key.DelegatorSubjectID,
 	); err != nil {
 		return storage.APIKey{}, err
 	}
@@ -123,6 +134,12 @@ func scanAPIKey(row scanner) (storage.APIKey, error) {
 		if key.SliceIDs == nil {
 			key.SliceIDs = []string{}
 		}
+	}
+	if err := json.Unmarshal([]byte(writePathsJSON), &key.WritePathGlobs); err != nil {
+		return storage.APIKey{}, err
+	}
+	if len(key.WritePathGlobs) == 0 {
+		key.WritePathGlobs = nil
 	}
 	return key, nil
 }
@@ -225,6 +242,10 @@ func (s *AuthStore) CreateAPIKey(ctx context.Context, in storage.CreateAPIKeyInp
 				sliceIDsArg = []string{}
 			}
 		}
+		writePathsArg := slices.Clone(normalized.WritePathGlobs)
+		if writePathsArg == nil {
+			writePathsArg = []string{}
+		}
 		d := dialectForDB(s.db)
 		var key storage.APIKey
 		if isMySQLDialect(d) {
@@ -236,18 +257,25 @@ func (s *AuthStore) CreateAPIKey(ctx context.Context, in storage.CreateAPIKeyInp
 				}
 				sliceIDsJSON = encoded
 			}
+			writePathsJSON, err := encodeJSON(writePathsArg)
+			if err != nil {
+				return createResult{}, err
+			}
 			if _, err := tx.ExecContext(ctx, `
 				insert into api_keys(
 					id, subject_id, name, token_hash, created_at, expires_at,
-					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id
+					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id,
+					write_path_globs, max_changesets, delegator_subject_id
 				)
 				values (
 					$1, $2, $3, $4, now(), $5,
-					$6, nullif($7, ''), nullif($8, ''), $9, $10, $11
+					$6, nullif($7, ''), nullif($8, ''), $9, $10, $11,
+					$12, $13, $14
 				)
 			`, keyID, subjectID, normalized.Name, hashed, expiresAt,
 				sliceIDsJSON, normalized.MaxRole, normalized.ParentKeyID,
 				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
+				writePathsJSON, normalized.MaxChangesets, normalized.DelegatorSubjectID,
 			); err != nil {
 				return createResult{}, err
 			}
@@ -258,17 +286,20 @@ func (s *AuthStore) CreateAPIKey(ctx context.Context, in storage.CreateAPIKeyInp
 			key, err = scanAPIKey(tx.QueryRowContext(ctx, `
 				insert into api_keys(
 					id, subject_id, name, token_hash, created_at, expires_at,
-					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id
+					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id,
+					write_path_globs, max_changesets, delegator_subject_id
 				)
 				values (
 					$1, $2, $3, $4, now(), $5,
 					case when $6::boolean then coalesce($7::text[], '{}'::text[]) else null end,
-					nullif($8, ''), nullif($9, ''), $10, $11, $12
+					nullif($8, ''), nullif($9, ''), $10, $11, $12,
+					coalesce($13::text[], '{}'::text[]), $14, $15
 				)
 				returning `+apiKeyColumnsFor(d),
 				keyID, subjectID, normalized.Name, hashed, expiresAt,
 				normalized.HasSliceScope, sliceIDsArg, normalized.MaxRole, normalized.ParentKeyID,
 				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
+				writePathsArg, normalized.MaxChangesets, normalized.DelegatorSubjectID,
 			))
 		}
 		if err != nil {
@@ -450,20 +481,27 @@ func (s *AuthStore) RevokeAPIKey(ctx context.Context, actorID, agentAccount, key
 
 func (s *AuthStore) authorizeKeyRevokeByCallerKeyTx(ctx context.Context, tx *sql.Tx, subjectID, callerKeyID, targetKeyID string) error {
 	var hasScope bool
-	var maxRole, parentID string
+	var maxRole, parentID, writePathsJSON string
+	var maxChangesets int32
+	d := dialectForDB(s.db)
 	err := tx.QueryRowContext(ctx, `
-		select slice_ids is not null, coalesce(max_role, ''), coalesce(parent_key_id, '')
+		select slice_ids is not null, coalesce(max_role, ''), coalesce(parent_key_id, ''),
+		       `+apiKeyWritePathGlobsExpr(d, "")+`, max_changesets
 		from api_keys
 		where id = $1 and subject_id = $2
-	`, callerKeyID, subjectID).Scan(&hasScope, &maxRole, &parentID)
+	`, callerKeyID, subjectID).Scan(&hasScope, &maxRole, &parentID, &writePathsJSON, &maxChangesets)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrUnauthenticated
 	}
 	if err != nil {
 		return err
 	}
+	var writePaths []string
+	if err := json.Unmarshal([]byte(writePathsJSON), &writePaths); err != nil {
+		return err
+	}
 	// Root uncapped/unscoped keys may revoke any key belonging to the same subject.
-	if !hasScope && maxRole == "" && parentID == "" {
+	if !hasScope && maxRole == "" && len(writePaths) == 0 && maxChangesets == 0 && parentID == "" {
 		return nil
 	}
 	var targetExists bool
@@ -493,4 +531,136 @@ func (s *AuthStore) authorizeKeyRevokeByCallerKeyTx(ctx context.Context, tx *sql
 		return fmt.Errorf("%w: an attenuated or child API key can only revoke itself or its descendants", ErrUnauthorized)
 	}
 	return nil
+}
+
+// loadAPIKeyChainIDsTx walks parent_key_id links from keyID up to the root,
+// returning the deduplicated chain IDs without cycles.
+func loadAPIKeyChainIDsTx(ctx context.Context, tx *sql.Tx, keyID string) ([]string, error) {
+	var chain []string
+	visited := map[string]bool{}
+	cur := keyID
+	for cur != "" {
+		if visited[cur] {
+			return nil, ErrUnauthenticated
+		}
+		visited[cur] = true
+		var parentID sql.NullString
+		err := tx.QueryRowContext(ctx, `select parent_key_id from api_keys where id = $1`, cur).Scan(&parentID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrUnauthenticated
+		}
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, cur)
+		if !parentID.Valid {
+			break
+		}
+		cur = parentID.String
+	}
+	return chain, nil
+}
+
+func (s *AuthStore) ConsumeAPIKeyChangesetQuota(ctx context.Context, keyID string) error {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return fmt.Errorf("%w: key id is required", ErrInvalid)
+	}
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		chain, err := loadAPIKeyChainIDsTx(ctx, tx, keyID)
+		if err != nil {
+			return err
+		}
+		lockOrder := slices.Clone(chain)
+		slices.Sort(lockOrder)
+		now := time.Now().UTC()
+		type quotaRow struct {
+			id             string
+			maxChangesets  int32
+			changesetsUsed int32
+		}
+		rows := make(map[string]quotaRow, len(lockOrder))
+		for _, id := range lockOrder {
+			var revokedAt, expiresAt sql.NullTime
+			var maxCS, usedCS int32
+			err := tx.QueryRowContext(ctx, `
+				select revoked_at, expires_at, max_changesets, changesets_used
+				from api_keys
+				where id = $1
+				for update
+			`, id).Scan(&revokedAt, &expiresAt, &maxCS, &usedCS)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrUnauthenticated
+			}
+			if err != nil {
+				return err
+			}
+			if revokedAt.Valid || (expiresAt.Valid && !expiresAt.Time.After(now)) {
+				return ErrUnauthenticated
+			}
+			rows[id] = quotaRow{id: id, maxChangesets: maxCS, changesetsUsed: usedCS}
+		}
+		for _, id := range chain {
+			r := rows[id]
+			if r.maxChangesets > 0 && r.changesetsUsed >= r.maxChangesets {
+				return fmt.Errorf("%w: API key changeset quota exhausted (%d/%d)", ErrUnauthorized, r.changesetsUsed, r.maxChangesets)
+			}
+		}
+		for _, id := range lockOrder {
+			r := rows[id]
+			if r.maxChangesets > 0 {
+				if _, err := tx.ExecContext(ctx, `
+					update api_keys
+					set changesets_used = changesets_used + 1
+					where id = $1
+				`, id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func (s *AuthStore) ReleaseAPIKeyChangesetQuota(ctx context.Context, keyID string) error {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return nil
+	}
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		chain, err := loadAPIKeyChainIDsTx(ctx, tx, keyID)
+		if err != nil {
+			if errors.Is(err, ErrUnauthenticated) {
+				return nil
+			}
+			return err
+		}
+		lockOrder := slices.Clone(chain)
+		slices.Sort(lockOrder)
+		for _, id := range lockOrder {
+			var maxCS int32
+			err := tx.QueryRowContext(ctx, `
+				select max_changesets
+				from api_keys
+				where id = $1
+				for update
+			`, id).Scan(&maxCS)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if maxCS > 0 {
+				if _, err := tx.ExecContext(ctx, `
+					update api_keys
+					set changesets_used = case when changesets_used > 0 then changesets_used - 1 else 0 end
+					where id = $1
+				`, id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }

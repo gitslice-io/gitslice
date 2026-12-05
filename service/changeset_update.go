@@ -37,6 +37,9 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceAPIKeyWritePathsForEdits(ctx, subjectID, req.FileEdits); err != nil {
+		return nil, err
+	}
 	if err := requireEditBlobsAccessible(ctx, s.Blobs, slice, req.FileEdits); err != nil {
 		return nil, err
 	}

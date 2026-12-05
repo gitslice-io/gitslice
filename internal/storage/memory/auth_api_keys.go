@@ -37,18 +37,22 @@ func (b *backend) addAPIKeyRecordLocked(in storage.CreateAPIKeyInput, subjectID,
 		}
 	}
 	key := storage.APIKey{
-		ID:             id,
-		SubjectID:      subjectID,
-		Name:           in.Name,
-		CreatedAt:      time.Now().UTC(),
-		ExpiresAt:      in.ExpiresAt,
-		HasSliceScope:  in.HasSliceScope,
-		SliceIDs:       sliceIDs,
-		MaxRole:        in.MaxRole,
-		ParentKeyID:    in.ParentKeyID,
-		Purpose:        in.Purpose,
-		DaemonID:       in.DaemonID,
-		ConversationID: in.ConversationID,
+		ID:                 id,
+		SubjectID:          subjectID,
+		Name:               in.Name,
+		CreatedAt:          time.Now().UTC(),
+		ExpiresAt:          in.ExpiresAt,
+		HasSliceScope:      in.HasSliceScope,
+		SliceIDs:           sliceIDs,
+		MaxRole:            in.MaxRole,
+		WritePathGlobs:     slices.Clone(in.WritePathGlobs),
+		MaxChangesets:      in.MaxChangesets,
+		ChangesetsUsed:     0,
+		DelegatorSubjectID: in.DelegatorSubjectID,
+		ParentKeyID:        in.ParentKeyID,
+		Purpose:            in.Purpose,
+		DaemonID:           in.DaemonID,
+		ConversationID:     in.ConversationID,
 	}
 	b.apiKeys[hash] = subjectID
 	b.apiKeyRecords[id] = &memoryAPIKey{key: key, hash: hash}
@@ -57,6 +61,7 @@ func (b *backend) addAPIKeyRecordLocked(in storage.CreateAPIKeyInput, subjectID,
 
 func cloneAPIKey(k storage.APIKey) storage.APIKey {
 	k.SliceIDs = slices.Clone(k.SliceIDs)
+	k.WritePathGlobs = slices.Clone(k.WritePathGlobs)
 	return k
 }
 
@@ -261,7 +266,7 @@ func (s *AuthStore) RevokeAPIKey(ctx context.Context, actorID, agentAccount, key
 		if targetRec == nil || targetRec.key.SubjectID != subjectID {
 			return storage.APIKey{}, fmt.Errorf("%w: no such API key for this agent", storage.ErrNotFound)
 		}
-		if callerRec.key.HasSliceScope || callerRec.key.MaxRole != "" || callerRec.key.ParentKeyID != "" {
+		if callerRec.key.HasSliceScope || callerRec.key.MaxRole != "" || len(callerRec.key.WritePathGlobs) > 0 || callerRec.key.MaxChangesets > 0 || callerRec.key.ParentKeyID != "" {
 			if !s.b.isSelfOrDescendantKeyLocked(principal.KeyID, keyID) {
 				return storage.APIKey{}, fmt.Errorf("%w: an attenuated or child API key can only revoke itself or its descendants", storage.ErrUnauthorized)
 			}
@@ -273,6 +278,68 @@ func (s *AuthStore) RevokeAPIKey(ctx context.Context, actorID, agentAccount, key
 	}
 	s.b.revokeKeyCascadeLocked(keyID, time.Now().UTC())
 	return cloneAPIKey(record.key), nil
+}
+
+func (s *AuthStore) ConsumeAPIKeyChangesetQuota(_ context.Context, keyID string) error {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return fmt.Errorf("%w: key id is required", storage.ErrInvalid)
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	now := time.Now().UTC()
+	var chain []*memoryAPIKey
+	visited := map[string]bool{}
+	cur := keyID
+	for cur != "" {
+		if visited[cur] {
+			return storage.ErrUnauthenticated
+		}
+		visited[cur] = true
+		rec := s.b.apiKeyRecords[cur]
+		if rec == nil || !rec.key.Active(now) {
+			return storage.ErrUnauthenticated
+		}
+		chain = append(chain, rec)
+		cur = rec.key.ParentKeyID
+	}
+	for _, rec := range chain {
+		if rec.key.MaxChangesets > 0 && rec.key.ChangesetsUsed >= rec.key.MaxChangesets {
+			return fmt.Errorf("%w: API key changeset quota exhausted (%d/%d)", storage.ErrUnauthorized, rec.key.ChangesetsUsed, rec.key.MaxChangesets)
+		}
+	}
+	for _, rec := range chain {
+		if rec.key.MaxChangesets > 0 {
+			rec.key.ChangesetsUsed++
+		}
+	}
+	return nil
+}
+
+func (s *AuthStore) ReleaseAPIKeyChangesetQuota(_ context.Context, keyID string) error {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return nil
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	visited := map[string]bool{}
+	cur := keyID
+	for cur != "" {
+		if visited[cur] {
+			break
+		}
+		visited[cur] = true
+		rec := s.b.apiKeyRecords[cur]
+		if rec == nil {
+			break
+		}
+		if rec.key.MaxChangesets > 0 && rec.key.ChangesetsUsed > 0 {
+			rec.key.ChangesetsUsed--
+		}
+		cur = rec.key.ParentKeyID
+	}
+	return nil
 }
 
 func (b *backend) isSelfOrDescendantKeyLocked(ancestorID, candidateID string) bool {

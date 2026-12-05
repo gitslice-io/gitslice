@@ -214,10 +214,25 @@ Both humans and agents can create and manage `gsk_`-prefixed API keys via
   - `expires_at timestamptz`: optional expiry (`--expires 7d`, etc.).
   - `parent_key_id text`: links child keys (e.g. 12h per-conversation keys
     minted by `gs agent` daemons) to their parent. A child key can never exceed
-    its parent's slices, role, or expiry; revoking a parent cascades to its
-    children.
+    its parent's slices, role, write paths, remaining changeset quota, or
+    expiry; revoking a parent cascades to its children.
   - `purpose`, `daemon_id`, `conversation_id`: recorded for audit attribution
     on patchsets, approvals, submits, and tags.
+- **Ephemeral capability lease columns** (migration `0081_api_key_write_paths.sql`):
+  - `write_path_globs text[]` (MySQL/TiDB `JSON`): optional canonical repo path
+    globs (`doublestar`). When non-empty, `UpdateChangeset`, `SubmitChangeset`,
+    `SubmitStack`, `CopyPath`, and `MovePath` fail closed with `PermissionDenied`
+    if any edited `Path` or `OldPath` (including rename/copy sources) falls
+    outside the allowed globs, and direct Git imports are denied. Child keys
+    inherit parent `write_path_globs` when omitted and may only narrow to
+    provable subsets.
+  - `max_changesets int` & `changesets_used int`: when `max_changesets > 0`,
+    `CreateChangeset`, `AddStackEntry`, `CopyPath`, and `MovePath` atomically
+    check and increment `changesets_used` across the key and any quota-capped
+    ancestors, rejecting with `PermissionDenied` once exhausted (refunding if
+    changeset creation fails). Child keys cannot exceed remaining parent quota.
+  - `delegator_subject_id text`: records the delegating actor (preserved down
+    child-key chains) for auditability.
 - A human `owner` of an agent's personal account may list, create, and revoke
   keys for that agent (`--agent <name>`); unauthorized callers receive
   `NotFound` to prevent account enumeration.

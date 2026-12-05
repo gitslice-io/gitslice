@@ -352,6 +352,9 @@ func (a Authorizer) AuthorizeAccount(ctx context.Context, subjectID, account str
 		if grant.HasSliceScope {
 			return storage.ErrUnauthorized
 		}
+		if (len(grant.WritePathGlobs) > 0 || grant.MaxChangesets > 0) && action != ActionRead {
+			return storage.ErrUnauthorized
+		}
 		if grant.MaxRole != "" && !roleAllows(grant.MaxRole, action) {
 			return storage.ErrUnauthorized
 		}
