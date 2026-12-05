@@ -394,3 +394,56 @@ func TestParseRealRepoProtoFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestTryAutoMergeProtoRejectsNonAdjacentDuplicateTag(t *testing.T) {
+	base := `syntax = "proto3";
+
+package acme.v1;
+
+message Profile {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+  string org = 4;
+  string role = 5;
+  string timezone = 6;
+  string locale = 7;
+  string bio = 8;
+}
+`
+	ours := `syntax = "proto3";
+
+package acme.v1;
+
+message Profile {
+  string id = 1;
+  string nickname = 15;
+  string email = 2;
+  string name = 3;
+  string org = 4;
+  string role = 5;
+  string timezone = 6;
+  string locale = 7;
+  string bio = 8;
+}
+`
+	theirs := `syntax = "proto3";
+
+package acme.v1;
+
+message Profile {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+  string org = 4;
+  string role = 5;
+  string timezone = 6;
+  string locale = 7;
+  string bio = 8;
+  string handle = 15;
+}
+`
+	if got, ok := TryAutoMerge("proto/acme/v1/profile.proto", []byte(base), []byte(ours), []byte(theirs)); ok {
+		t.Fatalf("expected TryAutoMerge to reject non-adjacent duplicate protobuf tag 15, got:\n%s", string(got))
+	}
+}

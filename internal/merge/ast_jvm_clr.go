@@ -3163,6 +3163,10 @@ func mergeCSharpTypeBody(bd systemsDecl, bm, om, tm csContainerMeta, mergedHeade
 }
 
 func parseCSharpTypeMembers(meta csContainerMeta) ([]systemsDecl, string, bool) {
+	return parseCSharpTypeMembersInternal(meta, false)
+}
+
+func parseCSharpTypeMembersInternal(meta csContainerMeta, allowDups bool) ([]systemsDecl, string, bool) {
 	inner := meta.src[meta.openBraceOffset+1 : meta.closeBraceOffset]
 	toks, ok := lexJavaCSharp(inner, true)
 	if !ok {
@@ -3186,7 +3190,7 @@ func parseCSharpTypeMembers(meta csContainerMeta) ([]systemsDecl, string, bool) 
 			idx++
 		}
 		if idx >= n {
-			if commentStartIdx < idx {
+			if commentStartIdx < idx && !allowDups {
 				return nil, "", false // trailing unattached comment
 			}
 			break
@@ -3214,7 +3218,7 @@ func parseCSharpTypeMembers(meta csContainerMeta) ([]systemsDecl, string, bool) 
 					break
 				}
 			}
-			if docStartIdx > commentStartIdx {
+			if docStartIdx > commentStartIdx && !allowDups {
 				return nil, "", false // floating comment between members
 			}
 			if docStartIdx < idx {
@@ -3234,8 +3238,10 @@ func parseCSharpTypeMembers(meta csContainerMeta) ([]systemsDecl, string, bool) 
 		if nextIdx < n && toks[nextIdx].kind == jcTokComment && toks[nextIdx].start < itemEnd {
 			nextIdx++
 		}
-		if _, dup := seenKeys[member.key]; dup {
-			return nil, "", false
+		if !allowDups {
+			if _, dup := seenKeys[member.key]; dup {
+				return nil, "", false
+			}
 		}
 		seenKeys[member.key] = struct{}{}
 		member.end = itemEnd

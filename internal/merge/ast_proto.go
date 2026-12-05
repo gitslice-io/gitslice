@@ -678,7 +678,7 @@ func parseProtoInt64(raw string, neg bool) (int64, bool) {
 	return v, true
 }
 
-func parseProto(data []byte) (*protoFile, bool) {
+func parseProtoRaw(data []byte) (*protoFile, bool) {
 	if !utf8.Valid(data) {
 		return nil, false
 	}
@@ -855,7 +855,12 @@ func parseProto(data []byte) (*protoFile, bool) {
 		file.trailingComments = append(file.trailingComments, c.text)
 	}
 
-	if !validateProtoFile(file) {
+	return file, true
+}
+
+func parseProto(data []byte) (*protoFile, bool) {
+	file, ok := parseProtoRaw(data)
+	if !ok || !validateProtoFile(file) {
 		return nil, false
 	}
 	return file, true

@@ -276,12 +276,23 @@ func (r Runner) tryLineMergeWorkspaceConflictWithOptions(ctx context.Context, re
 		return mergedWorkspaceFile{}, nil, false, nil
 	}
 	merged, ok := workspace.MergeTextLines(baseData, localData, remoteData)
-	if !ok && allowStructuredMerge {
+	var semanticReason string
+	if ok && allowStructuredMerge {
+		if reason, valid := merge.ValidateMerged(conflict.Path, baseData, localData, remoteData, merged); !valid {
+			ok = false
+			semanticReason = reason
+		}
+	}
+	if !ok && semanticReason == "" && allowStructuredMerge {
 		if autoMerged, autoOK := merge.TryAutoMerge(conflict.Path, baseData, localData, remoteData); autoOK {
 			merged, ok = autoMerged, true
 		}
 	}
 	if !ok {
+		if semanticReason != "" {
+			hunks := merge.BuildSemanticWorkspaceConflictHunks(baseData, localData, remoteData, semanticReason)
+			return mergedWorkspaceFile{}, hunks, false, nil
+		}
 		_, rawHunks := diffutil.Merge3WithHunks(baseData, localData, remoteData, "gitslice local", "gitslice remote")
 		hunks := merge.BuildWorkspaceConflictHunks(conflict.Path, baseData, localData, remoteData, rawHunks)
 		return mergedWorkspaceFile{}, hunks, false, nil

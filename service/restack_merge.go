@@ -221,7 +221,15 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 	merged, rawHunks := diffutil.Merge3WithHunks(base, ours, theirs, "changeset", "upstream")
 	clean := len(rawHunks) == 0
 	allowStructuredMerge := !hasRule || matched.Rule.Strategy == mergerules.AST || matched.Rule.Strategy == mergerules.Recheck
-	if !clean && allowStructuredMerge {
+	var semanticReason string
+	if clean && allowStructuredMerge {
+		if reason, valid := merge.ValidateMerged(edit.GetPath(), base, ours, theirs, merged); !valid {
+			clean = false
+			semanticReason = reason
+			merged = merge.BuildSemanticConflictContent(base, ours, theirs, "changeset", "upstream", reason)
+		}
+	}
+	if !clean && semanticReason == "" && allowStructuredMerge {
 		if autoMerged, ok := merge.TryAutoMerge(edit.GetPath(), base, ours, theirs); ok {
 			merged, clean, rawHunks = autoMerged, true, nil
 		}
@@ -246,7 +254,12 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 	out := cloneFileEdits([]*corev1.FileEdit{edit})[0]
 	out.BlobId, out.ContentHash = stored[0].GetBlobId(), stored[0].GetContentHash()
 	if !clean {
-		hunks := merge.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, rawHunks)
+		var hunks []*corev1.ConflictHunk
+		if semanticReason != "" {
+			hunks = merge.BuildSemanticProtoConflictHunks(base, ours, theirs, semanticReason)
+		} else {
+			hunks = merge.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, rawHunks)
+		}
 		return out, "restack_content", hunks, nil
 	}
 	return out, "", nil, nil

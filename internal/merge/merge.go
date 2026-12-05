@@ -15,6 +15,17 @@ import (
 // result is provably conflict-free and re-validates cleanly; otherwise it
 // returns (nil, false) so callers fall back safely to standard conflict markers.
 func TryAutoMerge(filePath string, base, ours, theirs []byte) ([]byte, bool) {
+	merged, ok := tryAutoMergeRaw(filePath, base, ours, theirs)
+	if !ok {
+		return nil, false
+	}
+	if _, valid := ValidateMerged(filePath, base, ours, theirs, merged); !valid {
+		return nil, false
+	}
+	return merged, true
+}
+
+func tryAutoMergeRaw(filePath string, base, ours, theirs []byte) ([]byte, bool) {
 	normPath := strings.ReplaceAll(filePath, "\\", "/")
 	baseName := strings.ToLower(path.Base(normPath))
 	if baseName == "go.mod" {

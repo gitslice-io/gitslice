@@ -108,7 +108,14 @@ func (r Runner) workspaceConflictContentInRoot(ctx context.Context, repo corev1.
 		return nil, 0, false, nil
 	}
 	var b strings.Builder
-	b.WriteString("<<<<<<< gitslice local\n")
+	if len(conflict.Hunks) == 1 && strings.HasPrefix(conflict.Hunks[0].Symbol, "semantic: ") {
+		reason := strings.TrimPrefix(conflict.Hunks[0].Symbol, "semantic: ")
+		b.WriteString("<<<<<<< gitslice local (semantic conflict: ")
+		b.WriteString(reason)
+		b.WriteString(")\n")
+	} else {
+		b.WriteString("<<<<<<< gitslice local\n")
+	}
 	b.WriteString(conflictSideText("local", localData, localExists))
 	b.WriteString("||||||| gitslice base\n")
 	b.WriteString(conflictSideText("base", baseData, baseExists))

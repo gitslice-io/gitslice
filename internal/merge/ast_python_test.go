@@ -499,3 +499,163 @@ func TestParseRealRepoPythonFiles(t *testing.T) {
 		t.Skip("no repo Python scripts found")
 	}
 }
+
+func TestTryAutoMergePythonClassSiblingMembers(t *testing.T) {
+	t.Run("Python class sibling methods (eval scenario)", func(t *testing.T) {
+		base := `class UserRepo:
+    def __init__(self, rows: dict):
+        self._rows = rows
+
+    def get(self, user_id: str):
+        return self._rows.get(user_id)
+`
+		ours := `class UserRepo:
+    def __init__(self, rows: dict):
+        self._rows = rows
+
+    def get(self, user_id: str):
+        return self._rows.get(user_id)
+
+    def exists(self, user_id: str) -> bool:
+        return user_id in self._rows
+`
+		theirs := `class UserRepo:
+    def __init__(self, rows: dict):
+        self._rows = rows
+
+    def get(self, user_id: str):
+        return self._rows.get(user_id)
+
+    def count(self) -> int:
+        return len(self._rows)
+`
+		got, ok := TryAutoMerge("app/repository.py", []byte(base), []byte(ours), []byte(theirs))
+		if !ok {
+			t.Fatal("expected Python class sibling methods to auto-merge cleanly")
+		}
+		out := string(got)
+		for _, want := range []string{"def __init__(self, rows: dict):", "def get(self, user_id: str):", "def exists(self, user_id: str) -> bool:", "def count(self) -> int:"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("merged Python class missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("decorated property, setter, async def, and class assignments merge cleanly", func(t *testing.T) {
+		base := `class Account:
+    """Account model."""
+
+    role: str = "member"
+
+    @property
+    def balance(self) -> int:
+        return self._balance
+`
+		ours := `class Account:
+    """Account model."""
+
+    role: str = "member"
+    tier: int = 1
+
+    @property
+    def balance(self) -> int:
+        return self._balance
+
+    @balance.setter
+    def balance(self, value: int) -> None:
+        self._balance = value
+`
+		theirs := `class Account:
+    """Account model."""
+
+    role: str = "member"
+
+    @property
+    def balance(self) -> int:
+        return self._balance
+
+    @classmethod
+    async def load(cls, account_id: str):
+        return cls()
+`
+		got, ok := TryAutoMerge("account.py", []byte(base), []byte(ours), []byte(theirs))
+		if !ok {
+			t.Fatal("expected Python decorated property/setter/async methods to merge cleanly")
+		}
+		out := string(got)
+		for _, want := range []string{`"""Account model."""`, "tier: int = 1", "@property", "@balance.setter", "@classmethod", "async def load("} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("merged Python class missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("same method edited differently fails safe", func(t *testing.T) {
+		base := `class Quota:
+    def limit(self) -> int:
+        return 100
+`
+		ours := `class Quota:
+    def limit(self) -> int:
+        return 200
+`
+		theirs := `class Quota:
+    def limit(self) -> int:
+        return 500
+`
+		if got, ok := TryAutoMerge("quota.py", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected conflict on same Python method edit, got:\n%s", string(got))
+		}
+	})
+
+	t.Run("duplicate method name added by both sides fails safe", func(t *testing.T) {
+		base := `class Repo:
+    def get(self):
+        return 1
+`
+		ours := `class Repo:
+    def get(self):
+        return 1
+
+    def save(self):
+        return "ours"
+`
+		theirs := `class Repo:
+    def get(self):
+        return 1
+
+    def save(self):
+        return "theirs"
+`
+		if got, ok := TryAutoMerge("dup.py", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected conflict on duplicate Python method name, got:\n%s", string(got))
+		}
+	})
+
+	t.Run("control flow edited on both sides inside class fails safe", func(t *testing.T) {
+		base := `class Config:
+    if True:
+        MODE = "a"
+
+    def get(self):
+        return self.MODE
+`
+		ours := `class Config:
+    if True:
+        MODE = "b"
+
+    def get(self):
+        return self.MODE
+`
+		theirs := `class Config:
+    if True:
+        MODE = "c"
+
+    def get(self):
+        return self.MODE
+`
+		if got, ok := TryAutoMerge("ctrl.py", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected fail-safe when control flow inside class edited on both sides, got:\n%s", string(got))
+		}
+	})
+}

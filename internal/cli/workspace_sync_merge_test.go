@@ -451,3 +451,153 @@ rules:
 		t.Fatalf("sync output missing merge: fail annotation:\n%s", outBuf.String())
 	}
 }
+
+func TestWorkspaceSyncRejectsNonAdjacentSemanticHazardsAfterCleanLineMerge(t *testing.T) {
+	cache, err := clientcache.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("clientcache.Open: %v", err)
+	}
+	workDir := t.TempDir()
+
+	writeLocal := func(p, name, content string) workingFile {
+		t.Helper()
+		abs := filepath.Join(workDir, name)
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return workingFile{
+			BaseSnapshotFile: BaseSnapshotFile{
+				Path:        p,
+				RelPath:     name,
+				ContentHash: putCachedSyncBytes(t, cache, content),
+				Mode:        0o100644,
+				Size:        int64(len(content)),
+			},
+			AbsPath: abs,
+		}
+	}
+
+	mergeYAMLPath := "/acme/app/.gitslice/merge.yaml"
+	mergeYAML := `version: 1
+rules:
+  - paths: ["lineonly/**"]
+    merge: line
+  - paths: ["**"]
+    merge: ast
+`
+
+	protoPath := "/acme/app/profile.proto"
+	lineOnlyProtoPath := "/acme/app/lineonly/profile.proto"
+	baseProto := `syntax = "proto3";
+
+package acme.v1;
+
+message Profile {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+  string org = 4;
+  string role = 5;
+  string timezone = 6;
+  string locale = 7;
+  string bio = 8;
+}
+`
+	localProto := strings.Replace(baseProto, "  string id = 1;", "  string id = 1;\n  string nickname = 15;", 1)
+	remoteProto := strings.Replace(baseProto, "  string bio = 8;", "  string bio = 8;\n  string handle = 15;", 1)
+
+	goPath := "/acme/app/helpers.go"
+	baseGo := `package util
+
+func One() int { return 1 }
+
+func Two() int { return 2 }
+
+func Three() int { return 3 }
+
+func Four() int { return 4 }
+`
+	localGo := "package util\n\nfunc Helper() int { return 10 }\n\nfunc One() int { return 1 }\n\nfunc Two() int { return 2 }\n\nfunc Three() int { return 3 }\n\nfunc Four() int { return 4 }\n"
+	remoteGo := baseGo + "\nfunc Helper() int { return 20 }\n"
+
+	// Also verify a TS class with sibling methods auto-merges cleanly during sync!
+	tsPath := "/acme/app/api.ts"
+	baseTS := "export class ApiClient {\n  healthUrl(): string {\n    return \"/health\";\n  }\n}\n"
+	localTS := "export class ApiClient {\n  healthUrl(): string {\n    return \"/health\";\n  }\n\n  usersUrl(): string {\n    return \"/users\";\n  }\n}\n"
+	remoteTS := "export class ApiClient {\n  healthUrl(): string {\n    return \"/health\";\n  }\n\n  metricsUrl(): string {\n    return \"/metrics\";\n  }\n}\n"
+
+	baseSnap := BaseSnapshot{
+		CommitID: "sha256:old",
+		Files: map[string]BaseSnapshotFile{
+			protoPath:         {Path: protoPath, ContentHash: putCachedSyncBytes(t, cache, baseProto), Mode: 0o100644},
+			lineOnlyProtoPath: {Path: lineOnlyProtoPath, ContentHash: putCachedSyncBytes(t, cache, baseProto), Mode: 0o100644},
+			goPath:            {Path: goPath, ContentHash: putCachedSyncBytes(t, cache, baseGo), Mode: 0o100644},
+			tsPath:            {Path: tsPath, ContentHash: putCachedSyncBytes(t, cache, baseTS), Mode: 0o100644},
+		},
+	}
+	current := map[string]workingFile{
+		protoPath:         writeLocal(protoPath, "profile.proto", localProto),
+		lineOnlyProtoPath: writeLocal(lineOnlyProtoPath, filepath.Join("lineonly", "profile.proto"), localProto),
+		goPath:            writeLocal(goPath, "helpers.go", localGo),
+		tsPath:            writeLocal(tsPath, "api.ts", localTS),
+	}
+	remote := map[string]remoteWorkspaceFile{
+		mergeYAMLPath:     {BaseSnapshotFile: BaseSnapshotFile{Path: mergeYAMLPath, ContentHash: putCachedSyncBytes(t, cache, mergeYAML), Mode: 0o100644}},
+		protoPath:         {BaseSnapshotFile: BaseSnapshotFile{Path: protoPath, ContentHash: putCachedSyncBytes(t, cache, remoteProto), Mode: 0o100644}},
+		lineOnlyProtoPath: {BaseSnapshotFile: BaseSnapshotFile{Path: lineOnlyProtoPath, ContentHash: putCachedSyncBytes(t, cache, remoteProto), Mode: 0o100644}},
+		goPath:            {BaseSnapshotFile: BaseSnapshotFile{Path: goPath, ContentHash: putCachedSyncBytes(t, cache, remoteGo), Mode: 0o100644}},
+		tsPath:            {BaseSnapshotFile: BaseSnapshotFile{Path: tsPath, ContentHash: putCachedSyncBytes(t, cache, remoteTS), Mode: 0o100644}},
+	}
+
+	plan := buildWorkspaceSyncPlan("sha256:old", "sha256:new", baseSnap, current, remote)
+	if err := (Runner{}).applyWorkspaceSyncMergeStrategyWithOptions(
+		context.Background(), nil, cache, "sha256:old", "sha256:new",
+		workspaceSyncMergeLine, false, baseSnap, current, remote, &plan,
+	); err != nil {
+		t.Fatalf("applyWorkspaceSyncMergeStrategyWithOptions: %v", err)
+	}
+
+	// api.ts (AST class merge) and lineonly/profile.proto (merge: line) merge; profile.proto & helpers.go conflict!
+	if len(plan.MergedFiles) != 2 {
+		t.Fatalf("expected 2 merged files (api.ts + lineonly/profile.proto), got %+v", plan.MergedPaths)
+	}
+	mergedByPath := map[string]string{}
+	for _, mf := range plan.MergedFiles {
+		mergedByPath[mf.Path] = string(mf.Data)
+	}
+	if !strings.Contains(mergedByPath[tsPath], "usersUrl()") || !strings.Contains(mergedByPath[tsPath], "metricsUrl()") {
+		t.Fatalf("merged api.ts missing sibling methods:\n%s", mergedByPath[tsPath])
+	}
+	if _, ok := mergedByPath[lineOnlyProtoPath]; !ok {
+		t.Fatalf("expected lineonly/profile.proto to bypass ValidateMerged under merge: line")
+	}
+
+	if len(plan.Conflicts) != 2 {
+		t.Fatalf("expected 2 semantic conflicts (proto + go), got %+v", plan.Conflicts)
+	}
+	byPath := map[string]WorkspaceConflict{}
+	for _, c := range plan.Conflicts {
+		byPath[c.Path] = c
+	}
+
+	pc := byPath[protoPath]
+	if len(pc.Hunks) != 1 || !strings.Contains(pc.Hunks[0].Symbol, "semantic:") || !strings.Contains(pc.Hunks[0].Symbol, "15") {
+		t.Fatalf("proto conflict missing semantic tag 15 reason: %+v", pc.Hunks)
+	}
+	gc := byPath[goPath]
+	if len(gc.Hunks) != 1 || !strings.Contains(gc.Hunks[0].Symbol, "semantic:") || !strings.Contains(gc.Hunks[0].Symbol, "Helper") {
+		t.Fatalf("go conflict missing semantic Helper reason: %+v", gc.Hunks)
+	}
+
+	// Verify materialized workspace conflict markers include the semantic reason and trigger marker detection.
+	marked, _, ok, err := (Runner{}).workspaceConflictContent(context.Background(), nil, cache, "sha256:old", "sha256:new", baseSnap, current, remote, pc)
+	if err != nil || !ok {
+		t.Fatalf("workspaceConflictContent: ok=%v err=%v", ok, err)
+	}
+	if !hasWorkspaceConflictMarkers(marked) || !strings.Contains(string(marked), "semantic conflict:") || !strings.Contains(string(marked), "15") {
+		t.Fatalf("expected semantic conflict markers for proto:\n%s", string(marked))
+	}
+}

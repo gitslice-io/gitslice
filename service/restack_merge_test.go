@@ -666,3 +666,140 @@ rules:
 		t.Fatalf("SubmitChangeset with identical change under merge: fail err = %v", err)
 	}
 }
+
+func TestRestackRejectsNonAdjacentSemanticHazardsAfterCleanLineMerge(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "semantic-hazards"}
+	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/svc"}, "private", 0)
+
+	mergeYAML := `version: 1
+rules:
+  - paths: ["lineonly/**"]
+    merge: line
+  - paths: ["**"]
+    merge: ast
+`
+	baseProto := `syntax = "proto3";
+
+package acme.v1;
+
+message Profile {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+  string org = 4;
+  string role = 5;
+  string timezone = 6;
+  string locale = 7;
+  string bio = 8;
+}
+`
+	baseGo := `package util
+
+func One() int {
+	return 1
+}
+
+func Two() int {
+	return 2
+}
+
+func Three() int {
+	return 3
+}
+
+func Four() int {
+	return 4
+}
+`
+	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/svc/.gitslice/merge.yaml":   mergeYAML,
+		"/acme/svc/profile.proto":          baseProto,
+		"/acme/svc/helpers.go":             baseGo,
+		"/acme/svc/lineonly/profile.proto": baseProto,
+	}, "seed proto, go, and merge.yaml")
+
+	stack, err := handlers.Stack.CreateStack(ctx, &corev1.CreateStackRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   baseCommit,
+		Title:          "semantic hazard stack",
+	})
+	if err != nil {
+		t.Fatalf("CreateStack: %v", err)
+	}
+	cs, err := handlers.Stack.AddStackEntry(ctx, &corev1.AddStackEntryRequest{
+		StackId: stack.Id,
+		Title:   "ours distant additions",
+	})
+	if err != nil {
+		t.Fatalf("AddStackEntry: %v", err)
+	}
+
+	oursProto := strings.Replace(baseProto, "  string id = 1;", "  string id = 1;\n  string nickname = 15;", 1)
+	oursGo := strings.Replace(baseGo, "func One() int {", "func Helper() int {\n\treturn 10\n}\n\nfunc One() int {", 1)
+	upProto, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{Data: []byte(oursProto), Slice: sliceRef})
+	if err != nil {
+		t.Fatalf("UploadBlob proto: %v", err)
+	}
+	upGo, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{Data: []byte(oursGo), Slice: sliceRef})
+	if err != nil {
+		t.Fatalf("UploadBlob go: %v", err)
+	}
+	if _, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  cs.Id,
+		BaseCommitId: baseCommit,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "update", Path: "/acme/svc/profile.proto", BlobId: upProto.BlobId, ContentHash: upProto.ContentHash, Mode: 0o100644},
+			{Op: "update", Path: "/acme/svc/helpers.go", BlobId: upGo.BlobId, ContentHash: upGo.ContentHash, Mode: 0o100644},
+			{Op: "update", Path: "/acme/svc/lineonly/profile.proto", BlobId: upProto.BlobId, ContentHash: upProto.ContentHash, Mode: 0o100644},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateChangeset: %v", err)
+	}
+
+	// Upstream adds colliding tag 15 and colliding func Helper() on distant lines (clean line merge!).
+	theirsProto := strings.Replace(baseProto, "  string bio = 8;", "  string bio = 8;\n  string handle = 15;", 1)
+	theirsGo := baseGo + "\nfunc Helper() int {\n\treturn 20\n}\n"
+	newHead := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/svc/profile.proto":          theirsProto,
+		"/acme/svc/helpers.go":             theirsGo,
+		"/acme/svc/lineonly/profile.proto": theirsProto,
+	}, "theirs distant colliding additions")
+
+	resp, err := handlers.Stack.Restack(ctx, &corev1.RestackRequest{
+		StackId:            stack.Id,
+		TargetBaseCommitId: newHead,
+	})
+	if err != nil {
+		t.Fatalf("Restack: %v", err)
+	}
+	ps := currentPatchset(resp.GetEntries()[0])
+	// profile.proto and helpers.go (merge: ast) MUST conflict; lineonly/profile.proto (merge: line) bypasses ValidateMerged.
+	if ps == nil || len(ps.GetConflicts()) != 2 {
+		t.Fatalf("expected 2 semantic conflicts on restacked patchset (and lineonly clean), got %+v", ps.GetConflicts())
+	}
+
+	conflictsByPath := map[string]*corev1.PatchsetConflict{}
+	for _, c := range ps.GetConflicts() {
+		conflictsByPath[c.GetPath()] = c
+	}
+
+	pc := conflictsByPath["/acme/svc/profile.proto"]
+	if pc == nil || pc.GetConflictClass() != "restack_content" || len(pc.GetHunks()) != 1 {
+		t.Fatalf("expected structured semantic conflict for profile.proto, got %+v", pc)
+	}
+	if !strings.Contains(pc.GetHunks()[0].GetSymbol(), "semantic:") || !strings.Contains(pc.GetHunks()[0].GetSymbol(), "15") {
+		t.Fatalf("profile.proto hunk symbol = %q, want semantic tag 15 reason", pc.GetHunks()[0].GetSymbol())
+	}
+
+	gc := conflictsByPath["/acme/svc/helpers.go"]
+	if gc == nil || gc.GetConflictClass() != "restack_content" || len(gc.GetHunks()) != 1 {
+		t.Fatalf("expected structured semantic conflict for helpers.go, got %+v", gc)
+	}
+	if !strings.Contains(gc.GetHunks()[0].GetSymbol(), "semantic:") || !strings.Contains(gc.GetHunks()[0].GetSymbol(), "Helper") {
+		t.Fatalf("helpers.go hunk symbol = %q, want semantic Helper reason", gc.GetHunks()[0].GetSymbol())
+	}
+}

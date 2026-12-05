@@ -313,52 +313,80 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
 - unchanged upstream: the edit is replayed;
 - a text file both sides changed: a three-way line merge
   (`diffutil.Merge3WithHunks`, base, the patchset's version, the new base's). A
-  clean merge becomes the edit; if lines overlap:
+  clean merge is first checked by post-line-merge semantic hazard validation
+  (`internal/merge.ValidateMerged`) unless overridden by a non-AST
+  `.gitslice/merge.yaml` rule (`line`, `union`, `newest`, `ours`, `regenerate`,
+  or `fail`): if distant non-overlapping edits introduce a syntax error or
+  semantic collision not present in base (such as duplicate Protobuf wire tags
+  including across `oneof`s or reserved tag/range reuse, duplicate Go/TS/JS/
+  Python/Rust/Java/C#/C++ declarations or class members while allowing valid
+  constructs like Go `init()`/`_`, TS overloads/`interface` merging, Python
+  `@overload`/`@property`+`@x.setter`, Rust inherent+trait `impl`s/`#[cfg]`, or
+  Java/C#/C++ distinct overloads, or duplicate JSON/JSONC/YAML/TOML/`go.mod`/HCL
+  keys), the line merge is rejected and surfaced as a structured semantic
+  conflict preserving both sides and the exact hazard reason (lexer/delimiter
+  checks always act as hard gates, while conservative structural parsers only
+  reject a failed structural parse when both sides parsed cleanly so valid
+  out-of-subset constructs such as Python interleaved imports or HCL repeated
+  `provider` blocks never false-positive). A validated clean merge becomes the
+  edit; if lines overlap:
   1. When no `.gitslice/merge.yaml` rule overrides it (or the rule is
      `ast` or `recheck`), a deterministic, fail-safe structured auto-merge
-     (`internal/merge.TryAutoMerge`) is attempted:
+     (`internal/merge.TryAutoMerge`, also guarded by `ValidateMerged`) is
+     attempted:
      - **Go (`.go`)**: `go/parser` + `go/ast` + `go/format` merges concurrent
        additions/removals in `import (...)` blocks (deduplicated & sorted) and
        concurrent additions of distinct top-level declarations (functions,
-       methods, types, vars, consts) that collided at EOF or adjacent lines,
-       re-parsing the formatted output to guarantee validity and failing safe
-       whenever both sides modify the same declaration body, use conflicting
-       aliases/cgo, or fail to parse cleanly.
+       methods including generic receivers, types, vars, consts) that collided
+       at EOF or adjacent lines, re-parsing and validating the formatted output
+       to reject distant duplicate declarations and failing safe whenever both
+       sides modify the same declaration body, use conflicting aliases/cgo, or
+       fail to parse cleanly.
      - **TypeScript / JavaScript / TSX / JSX (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`)**:
        pure-Go lexer and structural top-level parser (handling single/double/backtick
        template strings with nested `${...}`, comments, regex vs division, and
        JSX/TSX tags) merges concurrent `import` / `import type` / side-effect
        import blocks (deduplicating identical imports, merging distinct named
-       specifiers from the same module, preserving side-effect order) and
+       specifiers from the same module, preserving side-effect order),
        concurrent additions/removals/edits of distinct top-level declarations
-       and barrel `export { ... } from '...'` statements (preserving attached
-       JSDoc/leading comments), re-parsing the merged output and failing safe on
-       same-declaration body edits, conflicting default/namespace/alias imports,
-       inner specifier comments, unbalanced delimiters/tags, or ambiguous
-       inter-declaration statements/comments.
+       and barrel `export { ... } from '...'` statements, and distinct sibling
+       members inside matching `class` / `interface` declarations (methods,
+       `async`/`static`/`private`/`#private`/`abstract` methods, distinctly
+       keyed `get`/`set` accessors, constructors, arrow/class fields, index
+       signatures, and attached decorators/JSDoc), re-parsing the merged output
+       and failing safe on same-declaration/member edits, duplicate member names,
+       conflicting default/namespace/alias imports, inner specifier comments,
+       unbalanced delimiters/tags, or ambiguous inter-declaration/member
+       statements/comments.
      - **Python (`.py`, `.pyi`)**: pure-Go indentation- and token-aware logical
        line parser (handling single/double/triple-quoted/raw/f-strings, `#`
        comments, explicit `\` continuations, and parenthesized multiline
        imports/expressions) merges concurrent `import` / `from X import ...`
        blocks (including parenthesized multiline imports, deduplicating and
        merging distinct names from the same module, always keeping
-       `from __future__` first after any module docstring) and concurrent
+       `from __future__` first after any module docstring), concurrent
        additions/removals/edits of distinct top-level `def`, `async def`,
        `class` (with attached `@decorator` stacks and leading comments), and
-       simple top-level assignments, re-parsing the merged output and failing
-       safe on alias conflicts, `*` imports, interleaved executable statements,
-       same-symbol edits, mixed tabs/spaces indentation, or concurrent edits to
-       module-level control flow (`if`/`for`/`try`/`with`).
+       simple top-level assignments, and distinct sibling members inside
+       matching `class` bodies (`def`/`async def` with attached decorator stacks
+       — keying `@property`, `@x.setter`, and `@x.deleter` distinctly — and
+       simple class assignments), re-parsing the merged output and failing safe
+       on alias conflicts, `*` imports, interleaved executable statements,
+       same-symbol/method edits, mixed tabs/spaces indentation, or concurrent
+       edits to control flow (`if`/`for`/`try`/`with`) at module or class scope.
      - **Rust (`.rs`)**: pure-Go lexer/parser (supporting nested `/* */`
        comments, raw/byte strings, char literals vs lifetimes, and attributes)
        merges concurrent top-level `use` trees (including grouped `use
-       path::{a, b};`) and distinct top-level items (`fn`, `async`/`const`/
+       path::{a, b};`), distinct top-level items (`fn`, `async`/`const`/
        `unsafe`/`extern` `fn`, `struct`, `enum`, `trait`, `type`, `const`,
        `static`, `mod`, `impl` keyed by canonical `impl [Trait for] Type`
-       header, with attached `///` docs and `#[...]` attributes), failing safe
-       on `as`/local-name collisions, `*` glob conflicts, `#[cfg(...)]` `use`
-       overlaps, same-item edits, duplicate names, concurrent macro invocation
-       edits, floating inter-item comments, or syntax errors.
+       header, with attached `///` docs and `#[...]` attributes), and distinct
+       associated items (`fn`, `async fn`, `const`, `type` with attached `///`
+       docs and `#[...]` attributes) inside matching `impl` or `trait` blocks,
+       failing safe on `as`/local-name collisions, `*` glob conflicts,
+       `#[cfg(...)]` `use` overlaps, same-item edits, duplicate names,
+       concurrent macro invocation edits (at top level or inside `impl`/`trait`
+       blocks), floating inter-item comments, or syntax errors.
      - **Java (`.java`) & C# (`.cs`)**: pure-Go lexer/parser (handling Java
        text blocks `"""`, C# verbatim `@"..."`/interpolated/raw strings,
        annotations/attributes, and C# preprocessor directives) merges

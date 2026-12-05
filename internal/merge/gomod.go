@@ -174,6 +174,10 @@ func mergeGoMod(base, ours, theirs []byte) ([]byte, bool) {
 }
 
 func parseGoMod(data []byte) (*parsedGoMod, bool) {
+	return parseGoModInternal(data, false)
+}
+
+func parseGoModInternal(data []byte, allowDups bool) (*parsedGoMod, bool) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, false
 	}
@@ -221,8 +225,10 @@ func parseGoMod(data []byte) (*parsedGoMod, bool) {
 			if len(args) != 2 || !isGoModVersion(args[1]) {
 				return false
 			}
-			if _, dup := seenReq[args[0]]; dup {
-				return false
+			if !allowDups {
+				if _, dup := seenReq[args[0]]; dup {
+					return false
+				}
 			}
 			seenReq[args[0]] = struct{}{}
 			indirect, extra := splitGoModIndirectComment(comment)
@@ -240,8 +246,10 @@ func parseGoMod(data []byte) (*parsedGoMod, bool) {
 				return false
 			}
 			k := args[0] + "\x00" + args[1]
-			if _, dup := seenExc[k]; dup {
-				return false
+			if !allowDups {
+				if _, dup := seenExc[k]; dup {
+					return false
+				}
 			}
 			seenExc[k] = struct{}{}
 			res.excludes = append(res.excludes, goModExclude{
@@ -288,8 +296,10 @@ func parseGoMod(data []byte) (*parsedGoMod, bool) {
 				return false
 			}
 			k := oldPath + "\x00" + oldVer
-			if _, dup := seenRep[k]; dup {
-				return false
+			if !allowDups {
+				if _, dup := seenRep[k]; dup {
+					return false
+				}
 			}
 			seenRep[k] = struct{}{}
 			res.replaces = append(res.replaces, goModReplace{
@@ -308,8 +318,10 @@ func parseGoMod(data []byte) (*parsedGoMod, bool) {
 				return false
 			}
 			k := low + "\x00" + high
-			if _, dup := seenRet[k]; dup {
-				return false
+			if !allowDups {
+				if _, dup := seenRet[k]; dup {
+					return false
+				}
 			}
 			seenRet[k] = struct{}{}
 			res.retracts = append(res.retracts, goModRetract{
@@ -324,8 +336,10 @@ func parseGoMod(data []byte) (*parsedGoMod, bool) {
 			if len(args) != 1 || args[0] == "" {
 				return false
 			}
-			if _, dup := seenTool[args[0]]; dup {
-				return false
+			if !allowDups {
+				if _, dup := seenTool[args[0]]; dup {
+					return false
+				}
 			}
 			seenTool[args[0]] = struct{}{}
 			res.tools = append(res.tools, goModTool{
@@ -343,8 +357,10 @@ func parseGoMod(data []byte) (*parsedGoMod, bool) {
 			if !hasEq || k == "" || v == "" {
 				return false
 			}
-			if _, dup := seenGodebug[k]; dup {
-				return false
+			if !allowDups {
+				if _, dup := seenGodebug[k]; dup {
+					return false
+				}
 			}
 			seenGodebug[k] = struct{}{}
 			res.godebugs = append(res.godebugs, goModGodebug{

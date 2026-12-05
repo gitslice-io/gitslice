@@ -722,7 +722,7 @@ func mergeRustAST(base, ours, theirs []byte) ([]byte, bool) {
 		return nil, false
 	}
 
-	mergedDecls, declsOK := mergeSystemsDecls(b.decls, o.decls, t.decls, nil)
+	mergedDecls, declsOK := mergeSystemsDecls(b.decls, o.decls, t.decls, mergeRustMatchingBlock)
 	if !declsOK {
 		return nil, false
 	}
@@ -1046,7 +1046,7 @@ func parseRustFileForMerge(src []byte) (*parsedRustFile, bool) {
 			res.hasUnattached = true
 		}
 
-		key, endTokIdx, ok := parseRustTopLevelItem(toks, idx, vis != "", skipBalanced)
+		key, endTokIdx, openBraceIdx, blockKind, ok := parseRustTopLevelItem(toks, idx, vis != "", skipBalanced)
 		if !ok {
 			return nil, false
 		}
@@ -1057,12 +1057,31 @@ func parseRustFileForMerge(src []byte) (*parsedRustFile, bool) {
 			nextIdx++
 		}
 
+		hasCfg := rustHasCfgAttr(attrTexts)
 		if _, dup := seenKeys[key]; dup {
 			res.hasDupKeys = true
 		}
 		seenKeys[key] = struct{}{}
 
 		rawDecl := strings.TrimSpace(string(src[itemStart:itemEnd]))
+		var meta any
+		if openBraceIdx >= 0 && (blockKind == "impl" || blockKind == "trait") {
+			headerRaw := strings.TrimRight(string(src[itemStart:toks[openBraceIdx].start]), " \t\r\n")
+			trailingSuffix := strings.TrimRight(string(src[toks[endTokIdx].end:itemEnd]), " \t\r\n")
+			meta = rustBlockMeta{
+				kind:             blockKind,
+				headerRaw:        headerRaw,
+				headerNorm:       normalizeSystemsSrc(headerRaw),
+				openBraceOffset:  toks[openBraceIdx].start,
+				closeBraceOffset: toks[endTokIdx].start,
+				trailingSuffix:   trailingSuffix,
+				src:              src,
+				indent:           rustLineIndent(src, itemStart),
+				hasCfg:           hasCfg,
+			}
+		} else if hasCfg {
+			meta = rustItemMeta{hasCfg: true}
+		}
 		res.decls = append(res.decls, systemsDecl{
 			key:     key,
 			symbols: []string{key},
@@ -1070,6 +1089,7 @@ func parseRustFileForMerge(src []byte) (*parsedRustFile, bool) {
 			normSrc: normalizeSystemsSrc(rawDecl),
 			start:   itemStart,
 			end:     itemEnd,
+			meta:    meta,
 		})
 		lastNonUseEnd = itemEnd
 		idx = nextIdx
@@ -1257,7 +1277,7 @@ func parseRustUseTree(toks []rsToken, vis, attrs, doc, rawStmt string) ([]rsUseL
 	return leaves, true
 }
 
-func parseRustTopLevelItem(toks []rsToken, idx int, hasVis bool, skipBalanced func(int) (int, bool)) (string, int, bool) {
+func parseRustTopLevelItem(toks []rsToken, idx int, hasVis bool, skipBalanced func(int) (int, bool)) (string, int, int, string, bool) {
 	n := len(toks)
 	nextNonComment := func(i int) int {
 		for i < n && toks[i].kind == rsTokComment {
@@ -1266,7 +1286,7 @@ func parseRustTopLevelItem(toks []rsToken, idx int, hasVis bool, skipBalanced fu
 		return i
 	}
 
-	scanToSemiOrBlock := func(i int, allowSemi, allowBlock bool) (int, bool) {
+	scanToSemiOrBlock := func(i int, allowSemi, allowBlock bool) (endIdx int, openBrace int, ok bool) {
 		depth := 0
 		for i < n {
 			if toks[i].kind == rsTokPunct {
@@ -1279,54 +1299,54 @@ func parseRustTopLevelItem(toks []rsToken, idx int, hasVis bool, skipBalanced fu
 					if depth == 0 && allowBlock {
 						after, ok := skipBalanced(i)
 						if !ok {
-							return 0, false
+							return 0, -1, false
 						}
-						return after - 1, true
+						return after - 1, i, true
 					}
 					depth++
 				case "}":
 					depth--
 				case ";":
 					if depth == 0 && allowSemi {
-						return i, true
+						return i, -1, true
 					}
 				}
 			}
 			i++
 		}
-		return 0, false
+		return 0, -1, false
 	}
 
 	cur := nextNonComment(idx)
 	if cur >= n || toks[cur].kind != rsTokIdent {
-		return "", 0, false
+		return "", 0, -1, "", false
 	}
 
 	// Check macro_rules! name { ... } / (...); / [...];
 	if !hasVis && toks[cur].text == "macro_rules" && cur+1 < n && toks[cur+1].kind == rsTokPunct && toks[cur+1].text == "!" {
 		nameIdx := nextNonComment(cur + 2)
 		if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		name := toks[nameIdx].text
 		bodyIdx := nextNonComment(nameIdx + 1)
 		if bodyIdx >= n || toks[bodyIdx].kind != rsTokPunct {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		delim := toks[bodyIdx].text
 		after, ok := skipBalanced(bodyIdx)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		endIdx := after - 1
 		if delim == "(" || delim == "[" {
 			semi := nextNonComment(after)
 			if semi >= n || toks[semi].text != ";" {
-				return "", 0, false
+				return "", 0, -1, "", false
 			}
 			endIdx = semi
 		}
-		return "macro_rules:" + name, endIdx, true
+		return "macro_rules:" + name, endIdx, -1, "macro_rules", true
 	}
 
 	// Consume qualifiers: default, const, async, unsafe, auto, extern ["ABI"]
@@ -1368,9 +1388,9 @@ func parseRustTopLevelItem(toks []rsToken, idx int, hasVis bool, skipBalanced fu
 			if nxt < n && toks[nxt].kind == rsTokPunct && toks[nxt].text == "{" {
 				after, ok := skipBalanced(nxt)
 				if !ok {
-					return "", 0, false
+					return "", 0, -1, "", false
 				}
-				return "extern:" + externABI, after - 1, true
+				return "extern:" + externABI, after - 1, -1, "extern", true
 			}
 			cur = nxt
 		default:
@@ -1381,7 +1401,7 @@ func parseRustTopLevelItem(toks []rsToken, idx int, hasVis bool, skipBalanced fu
 dispatch:
 	_, _, _, _ = isConst, isUnsafe, isAsync, isExtern
 	if cur >= n || toks[cur].kind != rsTokIdent {
-		return "", 0, false
+		return "", 0, -1, "", false
 	}
 
 	kw := toks[cur].text
@@ -1389,51 +1409,54 @@ dispatch:
 	case "fn":
 		nameIdx := nextNonComment(cur + 1)
 		if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		name := toks[nameIdx].text
-		endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, true)
+		endIdx, _, ok := scanToSemiOrBlock(nameIdx+1, true, true)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
-		return "fn:" + name, endIdx, true
+		return "fn:" + name, endIdx, -1, "fn", true
 
 	case "struct", "enum", "union", "trait":
 		nameIdx := nextNonComment(cur + 1)
 		if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		name := toks[nameIdx].text
 		allowSemi := kw == "struct" || kw == "trait"
-		endIdx, ok := scanToSemiOrBlock(nameIdx+1, allowSemi, true)
+		endIdx, openBrace, ok := scanToSemiOrBlock(nameIdx+1, allowSemi, true)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
-		return kw + ":" + name, endIdx, true
+		if kw != "trait" {
+			openBrace = -1
+		}
+		return kw + ":" + name, endIdx, openBrace, kw, true
 
 	case "type":
 		nameIdx := nextNonComment(cur + 1)
 		if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		name := toks[nameIdx].text
-		endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, false)
+		endIdx, _, ok := scanToSemiOrBlock(nameIdx+1, true, false)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
-		return "type:" + name, endIdx, true
+		return "type:" + name, endIdx, -1, "type", true
 
 	case "const":
 		nameIdx := nextNonComment(cur + 1)
 		if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		name := toks[nameIdx].text
-		endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, false)
+		endIdx, _, ok := scanToSemiOrBlock(nameIdx+1, true, false)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
-		return "const:" + name, endIdx, true
+		return "const:" + name, endIdx, -1, "const", true
 
 	case "static":
 		nameIdx := nextNonComment(cur + 1)
@@ -1441,34 +1464,34 @@ dispatch:
 			nameIdx = nextNonComment(nameIdx + 1)
 		}
 		if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		name := toks[nameIdx].text
-		endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, false)
+		endIdx, _, ok := scanToSemiOrBlock(nameIdx+1, true, false)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
-		return "static:" + name, endIdx, true
+		return "static:" + name, endIdx, -1, "static", true
 
 	case "mod":
 		nameIdx := nextNonComment(cur + 1)
 		if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		name := toks[nameIdx].text
-		endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, true)
+		endIdx, _, ok := scanToSemiOrBlock(nameIdx+1, true, true)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
-		return "mod:" + name, endIdx, true
+		return "mod:" + name, endIdx, -1, "mod", true
 
 	case "crate":
 		if !isExtern {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		nameIdx := nextNonComment(cur + 1)
 		if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		name := toks[nameIdx].text
 		after := nextNonComment(nameIdx + 1)
@@ -1478,11 +1501,11 @@ dispatch:
 				name = toks[aliasIdx].text
 			}
 		}
-		endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, false)
+		endIdx, _, ok := scanToSemiOrBlock(nameIdx+1, true, false)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
-		return "extern_crate:" + name, endIdx, true
+		return "extern_crate:" + name, endIdx, -1, "extern_crate", true
 
 	case "impl":
 		// Find opening `{` of impl block at delimiter depth 0.
@@ -1506,17 +1529,17 @@ dispatch:
 			}
 		}
 		if braceIdx < 0 {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		after, ok := skipBalanced(braceIdx)
 		if !ok {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
 		headerKey := canonicalRustImplHeader(toks[cur+1 : braceIdx])
 		if headerKey == "" {
-			return "", 0, false
+			return "", 0, -1, "", false
 		}
-		return "impl:" + headerKey, after - 1, true
+		return "impl:" + headerKey, after - 1, braceIdx, "impl", true
 	}
 
 	// Check for top-level macro invocation: path!(...), path![...], path!{...}
@@ -1542,22 +1565,22 @@ dispatch:
 				delim := toks[delimIdx].text
 				after, ok := skipBalanced(delimIdx)
 				if !ok {
-					return "", 0, false
+					return "", 0, -1, "", false
 				}
 				endIdx := after - 1
 				if delim == "(" || delim == "[" {
 					semi := nextNonComment(after)
 					if semi >= n || toks[semi].text != ";" {
-						return "", 0, false
+						return "", 0, -1, "", false
 					}
 					endIdx = semi
 				}
-				return "macro:" + strings.Join(pathParts, "::"), endIdx, true
+				return "macro:" + strings.Join(pathParts, "::"), endIdx, -1, "macro", true
 			}
 		}
 	}
 
-	return "", 0, false
+	return "", 0, -1, "", false
 }
 
 // canonicalRustImplHeader builds a canonical key for `impl [Trait for] Type`.
@@ -1611,6 +1634,610 @@ func canonicalRustImplHeader(toks []rsToken) string {
 		return ""
 	}
 	return normalizeRustTokens(filtered[i:end])
+}
+
+// ---------------------------------------------------------------------------
+// Rust `impl` and `trait` block associated-item parsing and 3-way merging
+// ---------------------------------------------------------------------------
+
+type rustItemMeta struct {
+	hasCfg  bool
+	isMacro bool
+	kind    string // "fn", "const", "type", "macro"
+}
+
+type rustBlockMeta struct {
+	kind             string // "impl" or "trait"
+	headerRaw        string // from itemStart up to '{' (excluded)
+	headerNorm       string
+	openBraceOffset  int
+	closeBraceOffset int
+	trailingSuffix   string
+	src              []byte
+	indent           string
+	hasCfg           bool
+}
+
+type parsedRustBlockBody struct {
+	prologue       string // leading inner docs (`//!`/`/*!`) and inner attrs (`#![...]`)
+	items          []systemsDecl
+	hasUnattached  bool
+	hasDupKeys     bool
+	memberIndent   string
+	singleLineJoin bool // true if consecutive single-line const/type items had no blank line in base
+}
+
+func rustHasCfgAttr(attrs []string) bool {
+	for _, a := range attrs {
+		if strings.HasPrefix(a, "#[cfg(") || strings.HasPrefix(a, "#[cfg_attr(") {
+			return true
+		}
+	}
+	return false
+}
+
+func rustCfgAttrsKey(attrs []string) string {
+	var cfgs []string
+	for _, a := range attrs {
+		if strings.HasPrefix(a, "#[cfg(") {
+			cfgs = append(cfgs, a)
+		}
+	}
+	if len(cfgs) == 0 {
+		return ""
+	}
+	return "@cfg:" + strings.Join(cfgs, ",")
+}
+
+func rustLineIndent(src []byte, off int) string {
+	if off < 0 {
+		off = 0
+	}
+	if off > len(src) {
+		off = len(src)
+	}
+	ls := off
+	for ls > 0 && src[ls-1] != '\n' {
+		ls--
+	}
+	end := ls
+	for end < len(src) && (src[end] == ' ' || src[end] == '\t') {
+		end++
+	}
+	return string(src[ls:end])
+}
+
+func parseRustBlockBody(bodySrc []byte) (*parsedRustBlockBody, bool) {
+	toks, ok := lexRust(bodySrc)
+	if !ok {
+		return nil, false
+	}
+
+	res := &parsedRustBlockBody{}
+	n := len(toks)
+	idx := 0
+
+	hasBlankLineBetween := func(a, b int) bool {
+		if a < 0 {
+			a = 0
+		}
+		if b > len(bodySrc) {
+			b = len(bodySrc)
+		}
+		if a >= b {
+			return false
+		}
+		newlines := 0
+		for k := a; k < b; k++ {
+			if bodySrc[k] == '\n' {
+				newlines++
+				if newlines >= 2 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	extendToLineEnd := func(off int) int {
+		for off < len(bodySrc) && bodySrc[off] != '\n' {
+			off++
+		}
+		if off < len(bodySrc) && bodySrc[off] == '\n' {
+			off++
+		}
+		return off
+	}
+
+	skipBalanced := func(i int) (int, bool) {
+		if i >= n {
+			return 0, false
+		}
+		open := toks[i].text
+		var closeDelim string
+		switch open {
+		case "{":
+			closeDelim = "}"
+		case "(":
+			closeDelim = ")"
+		case "[":
+			closeDelim = "]"
+		default:
+			return 0, false
+		}
+		depth := 0
+		for i < n {
+			if toks[i].kind == rsTokPunct {
+				if toks[i].text == open {
+					depth++
+				} else if toks[i].text == closeDelim {
+					depth--
+					if depth == 0 {
+						return i + 1, true
+					}
+				}
+			}
+			i++
+		}
+		return 0, false
+	}
+
+	nextNonComment := func(i int) int {
+		for i < n && toks[i].kind == rsTokComment {
+			i++
+		}
+		return i
+	}
+
+	scanToSemiOrBlock := func(i int, allowSemi, allowBlock bool) (int, bool) {
+		depth := 0
+		for i < n {
+			if toks[i].kind == rsTokPunct {
+				switch toks[i].text {
+				case "(", "[":
+					depth++
+				case ")", "]":
+					depth--
+				case "{":
+					if depth == 0 && allowBlock {
+						after, ok := skipBalanced(i)
+						if !ok {
+							return 0, false
+						}
+						return after - 1, true
+					}
+					depth++
+				case "}":
+					depth--
+				case ";":
+					if depth == 0 && allowSemi {
+						return i, true
+					}
+				}
+			}
+			i++
+		}
+		return 0, false
+	}
+
+	// Consume leading inner doc comments (`//!` / `/*!`) and inner attributes (`#![...]`).
+	prologueEnd := 0
+	for idx < n {
+		if toks[idx].kind == rsTokComment && toks[idx].isInnerDoc {
+			prologueEnd = extendToLineEnd(toks[idx].end)
+			idx++
+			continue
+		}
+		if idx+2 < n && toks[idx].kind == rsTokPunct && toks[idx].text == "#" &&
+			toks[idx+1].kind == rsTokPunct && toks[idx+1].text == "!" &&
+			toks[idx+2].kind == rsTokPunct && toks[idx+2].text == "[" {
+			nextIdx, ok := skipBalanced(idx + 2)
+			if !ok {
+				return nil, false
+			}
+			prologueEnd = extendToLineEnd(toks[nextIdx-1].end)
+			idx = nextIdx
+			continue
+		}
+		break
+	}
+	res.prologue = strings.TrimSpace(string(bodySrc[:prologueEnd]))
+
+	seenKeys := map[string]struct{}{}
+	for idx < n {
+		commentStartIdx := idx
+		for idx < n && toks[idx].kind == rsTokComment {
+			idx++
+		}
+		if idx >= n {
+			// Trailing unattached comment before `}`.
+			res.hasUnattached = true
+			break
+		}
+
+		// Attach contiguous leading comments or outer doc comments (`///` / `/**`).
+		itemStart := toks[idx].start
+		docStartIdx := idx
+		if commentStartIdx < idx {
+			k := idx - 1
+			nextStart := toks[idx].start
+			for k >= commentStartIdx {
+				if toks[k].isOuterDoc || !hasBlankLineBetween(toks[k].end, nextStart) {
+					docStartIdx = k
+					nextStart = toks[k].start
+					k--
+				} else {
+					break
+				}
+			}
+			if docStartIdx > commentStartIdx {
+				res.hasUnattached = true
+			}
+			if docStartIdx < idx {
+				itemStart = toks[docStartIdx].start
+			}
+		}
+
+		// Reject unexpected inner attribute after associated items started.
+		if idx+2 < n && toks[idx].kind == rsTokPunct && toks[idx].text == "#" &&
+			toks[idx+1].kind == rsTokPunct && toks[idx+1].text == "!" &&
+			toks[idx+2].kind == rsTokPunct && toks[idx+2].text == "[" {
+			return nil, false
+		}
+
+		// Collect outer attributes `#[...]`.
+		var attrTexts []string
+		for idx+1 < n && toks[idx].kind == rsTokPunct && toks[idx].text == "#" &&
+			toks[idx+1].kind == rsTokPunct && toks[idx+1].text == "[" {
+			nextIdx, ok := skipBalanced(idx + 1)
+			if !ok {
+				return nil, false
+			}
+			attrTexts = append(attrTexts, normalizeRustAttr(toks[idx:nextIdx]))
+			idx = nextIdx
+			for idx < n && toks[idx].kind == rsTokComment {
+				idx++
+			}
+		}
+		if idx >= n {
+			return nil, false
+		}
+
+		// Optional visibility: `pub` | `pub(...)`
+		hasVis := false
+		if toks[idx].kind == rsTokIdent && toks[idx].text == "pub" {
+			hasVis = true
+			idx++
+			if idx < n && toks[idx].kind == rsTokPunct && toks[idx].text == "(" {
+				nextIdx, ok := skipBalanced(idx)
+				if !ok {
+					return nil, false
+				}
+				idx = nextIdx
+			}
+			idx = nextNonComment(idx)
+		}
+		if idx >= n || toks[idx].kind != rsTokIdent {
+			return nil, false
+		}
+
+		// Consume qualifiers: default, const (for const fn), async, unsafe, extern ["ABI"]
+		qualStart := idx
+		cur := idx
+		for cur < n && toks[cur].kind == rsTokIdent {
+			switch toks[cur].text {
+			case "default":
+				cur = nextNonComment(cur + 1)
+			case "const":
+				nxt := nextNonComment(cur + 1)
+				if nxt < n && toks[nxt].kind == rsTokIdent && (toks[nxt].text == "fn" || toks[nxt].text == "unsafe" || toks[nxt].text == "extern" || toks[nxt].text == "async") {
+					cur = nxt
+					continue
+				}
+				goto assocDispatch
+			case "async", "unsafe":
+				cur = nextNonComment(cur + 1)
+			case "extern":
+				nxt := nextNonComment(cur + 1)
+				if nxt < n && toks[nxt].kind == rsTokString {
+					nxt = nextNonComment(nxt + 1)
+				}
+				cur = nxt
+			default:
+				goto assocDispatch
+			}
+		}
+
+	assocDispatch:
+		if cur >= n || toks[cur].kind != rsTokIdent {
+			return nil, false
+		}
+
+		var key string
+		var itemKind string
+		var endTokIdx int
+		isMacro := false
+
+		switch toks[cur].text {
+		case "fn":
+			nameIdx := nextNonComment(cur + 1)
+			if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
+				return nil, false
+			}
+			endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, true)
+			if !ok {
+				return nil, false
+			}
+			key = "fn:" + toks[nameIdx].text
+			itemKind = "fn"
+			endTokIdx = endIdx
+
+		case "const":
+			nameIdx := nextNonComment(cur + 1)
+			if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
+				return nil, false
+			}
+			endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, false)
+			if !ok {
+				return nil, false
+			}
+			key = "const:" + toks[nameIdx].text
+			itemKind = "const"
+			endTokIdx = endIdx
+
+		case "type":
+			nameIdx := nextNonComment(cur + 1)
+			if nameIdx >= n || toks[nameIdx].kind != rsTokIdent {
+				return nil, false
+			}
+			endIdx, ok := scanToSemiOrBlock(nameIdx+1, true, false)
+			if !ok {
+				return nil, false
+			}
+			key = "type:" + toks[nameIdx].text
+			itemKind = "type"
+			endTokIdx = endIdx
+
+		default:
+			// Macro invocation inside impl/trait block: `path!(...);` / `path![...];` / `path!{...}`
+			if cur != qualStart || hasVis {
+				return nil, false
+			}
+			p := cur
+			var pathParts []string
+			if toks[p].kind == rsTokPunct && toks[p].text == "::" {
+				p = nextNonComment(p + 1)
+			}
+			for p < n && toks[p].kind == rsTokIdent {
+				pathParts = append(pathParts, toks[p].text)
+				p = nextNonComment(p + 1)
+				if p < n && toks[p].kind == rsTokPunct && toks[p].text == "::" {
+					p = nextNonComment(p + 1)
+					continue
+				}
+				break
+			}
+			if len(pathParts) == 0 || p >= n || toks[p].kind != rsTokPunct || toks[p].text != "!" {
+				return nil, false
+			}
+			delimIdx := nextNonComment(p + 1)
+			if delimIdx >= n || toks[delimIdx].kind != rsTokPunct ||
+				(toks[delimIdx].text != "(" && toks[delimIdx].text != "[" && toks[delimIdx].text != "{") {
+				return nil, false
+			}
+			delim := toks[delimIdx].text
+			after, ok := skipBalanced(delimIdx)
+			if !ok {
+				return nil, false
+			}
+			endIdx := after - 1
+			if delim == "(" || delim == "[" {
+				semi := nextNonComment(after)
+				if semi >= n || toks[semi].text != ";" {
+					return nil, false
+				}
+				endIdx = semi
+			}
+			key = "macro:" + strings.Join(pathParts, "::")
+			itemKind = "macro"
+			isMacro = true
+			endTokIdx = endIdx
+		}
+
+		hasCfg := rustHasCfgAttr(attrTexts)
+		if cfgKey := rustCfgAttrsKey(attrTexts); cfgKey != "" {
+			key += cfgKey
+		}
+
+		itemEnd := extendToLineEnd(toks[endTokIdx].end)
+		nextIdx := endTokIdx + 1
+		if nextIdx < n && toks[nextIdx].kind == rsTokComment && toks[nextIdx].start < itemEnd {
+			nextIdx++
+		}
+
+		if res.memberIndent == "" {
+			res.memberIndent = rustLineIndent(bodySrc, itemStart)
+		}
+
+		if _, dup := seenKeys[key]; dup {
+			res.hasDupKeys = true
+		}
+		seenKeys[key] = struct{}{}
+
+		rawItem := strings.TrimSpace(string(bodySrc[itemStart:itemEnd]))
+		res.items = append(res.items, systemsDecl{
+			key:     key,
+			symbols: []string{key},
+			src:     rawItem,
+			normSrc: normalizeSystemsSrc(rawItem),
+			start:   itemStart,
+			end:     itemEnd,
+			meta:    rustItemMeta{hasCfg: hasCfg, isMacro: isMacro, kind: itemKind},
+		})
+		idx = nextIdx
+	}
+
+	// Detect whether consecutive single-line const/type items in base are packed without blank lines.
+	for i := 1; i < len(res.items); i++ {
+		prev := res.items[i-1]
+		cur := res.items[i]
+		if !strings.Contains(prev.src, "\n") && !strings.Contains(cur.src, "\n") &&
+			!hasBlankLineBetween(prev.end, cur.start) {
+			res.singleLineJoin = true
+			break
+		}
+	}
+
+	return res, true
+}
+
+func rustBlockMacrosChanged(baseItems, sideItems []systemsDecl) bool {
+	baseMacros := map[string]string{}
+	for _, it := range baseItems {
+		if m, ok := it.meta.(rustItemMeta); ok && m.isMacro {
+			baseMacros[it.key] = it.normSrc
+		}
+	}
+	sideMacros := map[string]string{}
+	for _, it := range sideItems {
+		if m, ok := it.meta.(rustItemMeta); ok && m.isMacro {
+			sideMacros[it.key] = it.normSrc
+		}
+	}
+	if len(baseMacros) != len(sideMacros) {
+		return true
+	}
+	for k, v := range baseMacros {
+		if sv, ok := sideMacros[k]; !ok || sv != v {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeRustMatchingBlock(bd, od, td systemsDecl) (systemsDecl, bool) {
+	bm, ok1 := bd.meta.(rustBlockMeta)
+	om, ok2 := od.meta.(rustBlockMeta)
+	tm, ok3 := td.meta.(rustBlockMeta)
+	if !ok1 || !ok2 || !ok3 {
+		return systemsDecl{}, false
+	}
+	if bm.kind != om.kind || bm.kind != tm.kind {
+		return systemsDecl{}, false
+	}
+
+	// Merge block header (docs, attributes, impl/trait signature, generics, where clause).
+	mergedHeader := bm.headerRaw
+	switch {
+	case om.headerNorm == bm.headerNorm && tm.headerNorm == bm.headerNorm:
+		mergedHeader = bm.headerRaw
+	case om.headerNorm != bm.headerNorm && tm.headerNorm == bm.headerNorm:
+		mergedHeader = om.headerRaw
+	case tm.headerNorm != bm.headerNorm && om.headerNorm == bm.headerNorm:
+		mergedHeader = tm.headerRaw
+	case om.headerNorm == tm.headerNorm:
+		mergedHeader = om.headerRaw
+	default:
+		return systemsDecl{}, false
+	}
+
+	mergedSuffix, ok := mergeString3(bm.trailingSuffix, om.trailingSuffix, tm.trailingSuffix)
+	if !ok {
+		return systemsDecl{}, false
+	}
+
+	bBody, ok := parseRustBlockBody(bm.src[bm.openBraceOffset+1 : bm.closeBraceOffset])
+	if !ok {
+		return systemsDecl{}, false
+	}
+	oBody, ok := parseRustBlockBody(om.src[om.openBraceOffset+1 : om.closeBraceOffset])
+	if !ok {
+		return systemsDecl{}, false
+	}
+	tBody, ok := parseRustBlockBody(tm.src[tm.openBraceOffset+1 : tm.closeBraceOffset])
+	if !ok {
+		return systemsDecl{}, false
+	}
+
+	if bBody.hasUnattached || oBody.hasUnattached || tBody.hasUnattached {
+		return systemsDecl{}, false
+	}
+	if bBody.hasDupKeys || oBody.hasDupKeys || tBody.hasDupKeys {
+		return systemsDecl{}, false
+	}
+
+	// Fail safe if macro invocations inside the block were modified/added/removed on both sides.
+	if rustBlockMacrosChanged(bBody.items, oBody.items) && rustBlockMacrosChanged(bBody.items, tBody.items) {
+		return systemsDecl{}, false
+	}
+
+	mergedPrologue, ok := mergeString3(bBody.prologue, oBody.prologue, tBody.prologue)
+	if !ok {
+		return systemsDecl{}, false
+	}
+
+	mergedItems, ok := mergeSystemsDecls(bBody.items, oBody.items, tBody.items, nil)
+	if !ok {
+		return systemsDecl{}, false
+	}
+
+	memberIndent := bBody.memberIndent
+	if memberIndent == "" {
+		memberIndent = oBody.memberIndent
+	}
+	if memberIndent == "" {
+		memberIndent = tBody.memberIndent
+	}
+	if memberIndent == "" {
+		memberIndent = bm.indent + "    "
+	}
+
+	var bodyBuf bytes.Buffer
+	wroteSection := false
+	if strings.TrimSpace(mergedPrologue) != "" {
+		bodyBuf.WriteString(reindentBlock(mergedPrologue, memberIndent))
+		bodyBuf.WriteByte('\n')
+		wroteSection = true
+	}
+	for i, item := range mergedItems {
+		if i > 0 || wroteSection {
+			if i > 0 && bBody.singleLineJoin && !strings.Contains(item.src, "\n") && !strings.Contains(mergedItems[i-1].src, "\n") {
+				// No extra blank line between packed single-line associated items.
+			} else {
+				bodyBuf.WriteByte('\n')
+			}
+		}
+		bodyBuf.WriteString(reindentBlock(item.src, memberIndent))
+		bodyBuf.WriteByte('\n')
+	}
+
+	var buf bytes.Buffer
+	buf.WriteString(mergedHeader)
+	buf.WriteString(" {\n")
+	buf.Write(bodyBuf.Bytes())
+	buf.WriteString(bm.indent)
+	buf.WriteByte('}')
+	if mergedSuffix != "" {
+		buf.WriteByte(' ')
+		buf.WriteString(strings.TrimSpace(mergedSuffix))
+	}
+
+	mergedSrc := strings.TrimSpace(buf.String())
+	// Self-verify merged block lexes cleanly and its body has zero duplicate associated items.
+	if _, ok := lexRust([]byte(mergedSrc)); !ok {
+		return systemsDecl{}, false
+	}
+	recheck, ok := parseRustBlockBody(bodyBuf.Bytes())
+	if !ok || recheck.hasDupKeys {
+		return systemsDecl{}, false
+	}
+
+	return systemsDecl{
+		key:     bd.key,
+		symbols: bd.symbols,
+		src:     mergedSrc,
+		normSrc: normalizeSystemsSrc(mergedSrc),
+	}, true
 }
 
 // ---------------------------------------------------------------------------

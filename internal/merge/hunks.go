@@ -134,6 +134,111 @@ func BuildWorkspaceConflictHunks(filePath string, base, ours, theirs []byte, raw
 	return out
 }
 
+// BuildSemanticConflictContent constructs a diff3-style conflict-marked file
+// preserving both sides and base when a textually clean line merge failed
+// post-merge semantic validation (ValidateMerged).
+func BuildSemanticConflictContent(base, ours, theirs []byte, oursLabel, theirsLabel, reason string) []byte {
+	var b strings.Builder
+	b.WriteString("<<<<<<< ")
+	b.WriteString(oursLabel)
+	if reason != "" {
+		b.WriteString(" (semantic conflict: ")
+		b.WriteString(reason)
+		b.WriteByte(')')
+	}
+	b.WriteByte('\n')
+	b.Write(ours)
+	if len(ours) > 0 && ours[len(ours)-1] != '\n' {
+		b.WriteByte('\n')
+	}
+	b.WriteString("||||||| base\n")
+	b.Write(base)
+	if len(base) > 0 && base[len(base)-1] != '\n' {
+		b.WriteByte('\n')
+	}
+	b.WriteString("=======\n")
+	b.Write(theirs)
+	if len(theirs) > 0 && theirs[len(theirs)-1] != '\n' {
+		b.WriteByte('\n')
+	}
+	b.WriteString(">>>>>>> ")
+	b.WriteString(theirsLabel)
+	b.WriteByte('\n')
+	return []byte(b.String())
+}
+
+func buildSemanticEnrichedHunk(base, ours, theirs []byte, reason string) EnrichedConflictHunk {
+	remaining := MaxConflictHunksTotalBytes
+	baseText, usedB := capUTF8Payload(string(base), min(MaxConflictHunkSideBytes, remaining))
+	remaining -= usedB
+	oursText, usedO := capUTF8Payload(string(ours), min(MaxConflictHunkSideBytes, max(remaining, 0)))
+	remaining -= usedO
+	theirsText, _ := capUTF8Payload(string(theirs), min(MaxConflictHunkSideBytes, max(remaining, 0)))
+
+	endLine := countTextLines(base)
+	if n := countTextLines(ours); n > endLine {
+		endLine = n
+	}
+	if n := countTextLines(theirs); n > endLine {
+		endLine = n
+	}
+	if endLine < 1 {
+		endLine = 1
+	}
+
+	sym := "semantic"
+	if reason != "" {
+		sym = "semantic: " + reason
+	}
+	return EnrichedConflictHunk{
+		StartLine: 1,
+		EndLine:   endLine,
+		Base:      baseText,
+		Ours:      oursText,
+		Theirs:    theirsText,
+		Symbol:    sym,
+	}
+}
+
+func countTextLines(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	n := strings.Count(string(data), "\n")
+	if data[len(data)-1] != '\n' {
+		n++
+	}
+	return n
+}
+
+// BuildSemanticProtoConflictHunks returns a single size-capped protobuf
+// ConflictHunk preserving base, ours, theirs, and the semantic hazard reason.
+func BuildSemanticProtoConflictHunks(base, ours, theirs []byte, reason string) []*corev1.ConflictHunk {
+	h := buildSemanticEnrichedHunk(base, ours, theirs, reason)
+	return []*corev1.ConflictHunk{{
+		StartLine: int32(h.StartLine),
+		EndLine:   int32(h.EndLine),
+		Base:      h.Base,
+		Ours:      h.Ours,
+		Theirs:    h.Theirs,
+		Symbol:    h.Symbol,
+	}}
+}
+
+// BuildSemanticWorkspaceConflictHunks returns a single size-capped workspace
+// ConflictHunk preserving base, ours, theirs, and the semantic hazard reason.
+func BuildSemanticWorkspaceConflictHunks(base, ours, theirs []byte, reason string) []workspace.ConflictHunk {
+	h := buildSemanticEnrichedHunk(base, ours, theirs, reason)
+	return []workspace.ConflictHunk{{
+		StartLine: h.StartLine,
+		EndLine:   h.EndLine,
+		Base:      h.Base,
+		Ours:      h.Ours,
+		Theirs:    h.Theirs,
+		Symbol:    h.Symbol,
+	}}
+}
+
 func capUTF8Payload(s string, maxBytes int) (string, int) {
 	if s == "" || maxBytes <= 0 {
 		return "", 0

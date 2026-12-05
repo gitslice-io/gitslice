@@ -323,3 +323,71 @@ func Theirs(n int) string {
 		}
 	}
 }
+
+func TestTryAutoMergeGoRejectsNonAdjacentDuplicateFunc(t *testing.T) {
+	base := `package util
+
+func One() int {
+	return 1
+}
+
+func Two() int {
+	return 2
+}
+
+func Three() int {
+	return 3
+}
+
+func Four() int {
+	return 4
+}
+`
+	ours := `package util
+
+func Helper() int {
+	return 10
+}
+
+func One() int {
+	return 1
+}
+
+func Two() int {
+	return 2
+}
+
+func Three() int {
+	return 3
+}
+
+func Four() int {
+	return 4
+}
+`
+	theirs := `package util
+
+func One() int {
+	return 1
+}
+
+func Two() int {
+	return 2
+}
+
+func Three() int {
+	return 3
+}
+
+func Four() int {
+	return 4
+}
+
+func Helper() int {
+	return 20
+}
+`
+	if got, ok := TryAutoMerge("pkg/util/helpers.go", []byte(base), []byte(ours), []byte(theirs)); ok {
+		t.Fatalf("expected TryAutoMerge to reject non-adjacent duplicate Go func Helper(), got:\n%s", string(got))
+	}
+}

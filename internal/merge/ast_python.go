@@ -592,13 +592,15 @@ const (
 )
 
 type pyDecl struct {
-	kind    pyDeclKind
-	key     string
-	symbols []string
-	src     string
-	normSrc string
-	start   int
-	end     int
+	kind       pyDeclKind
+	isClass    bool
+	isOverload bool
+	key        string
+	symbols    []string
+	src        string
+	normSrc    string
+	start      int
+	end        int
 }
 
 type parsedPyFile struct {
@@ -1127,6 +1129,7 @@ func parsePyTopLevelItem(src []byte, lines []pyLogicalLine, startIdx int, minOff
 
 	// Consume attached `@decorator` lines at indent 0.
 	hasDecorators := false
+	isOverload := false
 	for i < len(lines) {
 		ll := lines[i]
 		if ll.isBlank || ll.isComment {
@@ -1140,6 +1143,9 @@ func parsePyTopLevelItem(src []byte, lines []pyLogicalLine, startIdx int, minOff
 		}
 		if ll.indent == 0 && len(ll.tokens) > 0 && ll.tokens[0].kind == pyTokPunct && ll.tokens[0].val == "@" {
 			hasDecorators = true
+			if isPyOverloadDecorator(ll.tokens) {
+				isOverload = true
+			}
 			i++
 			continue
 		}
@@ -1178,13 +1184,15 @@ func parsePyTopLevelItem(src []byte, lines []pyLogicalLine, startIdx int, minOff
 		raw := strings.TrimRight(string(src[leadStart:endOff]), "\n")
 		key := "sym:" + name
 		return pyDecl{
-			kind:    pyDeclBlock,
-			key:     key,
-			symbols: []string{key},
-			src:     raw,
-			normSrc: strings.TrimSpace(raw),
-			start:   leadStart,
-			end:     endOff,
+			kind:       pyDeclBlock,
+			isClass:    isClass,
+			isOverload: isOverload && !isClass,
+			key:        key,
+			symbols:    []string{key},
+			src:        raw,
+			normSrc:    strings.TrimSpace(raw),
+			start:      leadStart,
+			end:        endOff,
 		}, nextIdx, true, true
 	}
 
@@ -2043,6 +2051,14 @@ func mergePyDecls(baseDecls, oursDecls, theirsDecls []pyDecl) ([]pyDecl, bool) {
 					return nil, false
 				}
 			default:
+				if bd.isClass && od.isClass && td.isClass {
+					if merged, ok := mergePyMatchingClass(bd, od, td); ok {
+						if !emit(merged) {
+							return nil, false
+						}
+						continue
+					}
+				}
 				return nil, false
 			}
 		}
@@ -2052,6 +2068,512 @@ func mergePyDecls(baseDecls, oursDecls, theirsDecls []pyDecl) ([]pyDecl, bool) {
 		return nil, false
 	}
 	return out, true
+}
+
+// ---------------------------------------------------------------------------
+// Python Class Body Parsing and Recursive Member Merging
+// ---------------------------------------------------------------------------
+
+type pyClassMemberMeta struct {
+	isMethod      bool
+	isAssign      bool
+	isControlFlow bool
+	isOverload    bool
+}
+
+type parsedPyClass struct {
+	headerRaw      string
+	headerNorm     string
+	docstringRaw   string
+	docstringNorm  string
+	bodyIndent     int
+	members        []systemsDecl
+	hasUnattached  bool
+	hasDupKeys     bool
+	assignJoinLine bool // true if consecutive single-line assignments had no blank line
+}
+
+func pyDecoratorDottedName(toks []pyToken) string {
+	if len(toks) < 2 || toks[0].kind != pyTokPunct || toks[0].val != "@" {
+		return ""
+	}
+	name, _, ok := parsePyDottedName(toks, 1)
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+func isPyOverloadDecorator(toks []pyToken) bool {
+	name := pyDecoratorDottedName(toks)
+	return name == "overload" || strings.HasSuffix(name, ".overload")
+}
+
+func classifyPyDecorator(toks []pyToken) (isProperty, isSetter, isDeleter, isOverload bool) {
+	name := pyDecoratorDottedName(toks)
+	if name == "" {
+		return false, false, false, false
+	}
+	switch {
+	case name == "property" || name == "functools.cached_property" || name == "cached_property":
+		return true, false, false, false
+	case name == "overload" || strings.HasSuffix(name, ".overload"):
+		return false, false, false, true
+	case strings.HasSuffix(name, ".setter"):
+		return false, true, false, false
+	case strings.HasSuffix(name, ".deleter"):
+		return false, false, true, false
+	}
+	return false, false, false, false
+}
+
+func isPyControlFlowStart(toks []pyToken) bool {
+	if len(toks) == 0 || toks[0].kind != pyTokIdent {
+		return false
+	}
+	switch toks[0].val {
+	case "if", "for", "try", "with", "while", "match":
+		return true
+	case "async":
+		return len(toks) >= 2 && toks[1].kind == pyTokIdent && (toks[1].val == "for" || toks[1].val == "with")
+	}
+	return false
+}
+
+func isPyControlFlowContinuation(toks []pyToken) bool {
+	if len(toks) == 0 || toks[0].kind != pyTokIdent {
+		return false
+	}
+	switch toks[0].val {
+	case "elif", "else", "except", "finally":
+		return true
+	}
+	return false
+}
+
+func parsePyClassBody(classSrc string) (*parsedPyClass, bool) {
+	srcWithNL := classSrc
+	if !strings.HasSuffix(srcWithNL, "\n") {
+		srcWithNL += "\n"
+	}
+	srcBytes := []byte(srcWithNL)
+	lines, ok := lexPythonLogicalLines(srcWithNL)
+	if !ok || len(lines) == 0 {
+		return nil, false
+	}
+
+	n := len(lines)
+	i := 0
+	// Skip leading comments/blanks and decorators at indent 0 to reach `class Name...:`.
+	for i < n && (lines[i].isBlank || lines[i].isComment) {
+		i++
+	}
+	classIndent := 0
+	if i < n {
+		classIndent = lines[i].indent
+	}
+	for i < n {
+		ll := lines[i]
+		if ll.isBlank || ll.isComment {
+			i++
+			continue
+		}
+		if ll.indent == classIndent && len(ll.tokens) > 0 && ll.tokens[0].kind == pyTokPunct && ll.tokens[0].val == "@" {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= n {
+		return nil, false
+	}
+	hdr := lines[i]
+	if hdr.indent != classIndent || len(hdr.tokens) < 2 || hdr.tokens[0].kind != pyTokIdent || hdr.tokens[0].val != "class" {
+		return nil, false
+	}
+	colonIdx := findPyHeaderColon(hdr.tokens)
+	if colonIdx < 0 || colonIdx < len(hdr.tokens)-1 {
+		// Single-line class body (`class Foo: pass`) or missing colon: fail safe.
+		return nil, false
+	}
+
+	res := &parsedPyClass{
+		headerRaw:  strings.TrimRight(srcWithNL[:hdr.endOff], "\n"),
+		headerNorm: strings.TrimSpace(srcWithNL[:hdr.endOff]),
+	}
+
+	idx := i + 1
+	minMemberOff := hdr.endOff
+
+	// Find first code line in body to determine bodyIndent and check optional docstring.
+	firstCode := idx
+	for firstCode < n && (lines[firstCode].isBlank || lines[firstCode].isComment) {
+		firstCode++
+	}
+	if firstCode >= n {
+		return nil, false
+	}
+	if lines[firstCode].indent <= classIndent {
+		return nil, false
+	}
+	res.bodyIndent = lines[firstCode].indent
+
+	if len(lines[firstCode].tokens) == 1 && lines[firstCode].tokens[0].kind == pyTokString {
+		// Class docstring (plus any comments directly above it inside the class body).
+		docStart, _ := findPyAttachedLeadingComments(srcBytes, lines, firstCode, minMemberOff)
+		// Check if there are detached comments before the docstring inside the class body.
+		for k := idx; k < firstCode; k++ {
+			if lines[k].isComment && lines[k].startOff < docStart {
+				res.hasUnattached = true
+				break
+			}
+		}
+		res.docstringRaw = strings.TrimRight(srcWithNL[docStart:lines[firstCode].endOff], "\n")
+		res.docstringNorm = strings.TrimSpace(res.docstringRaw)
+		minMemberOff = lines[firstCode].endOff
+		idx = firstCode + 1
+	}
+
+	seenKeys := map[string]struct{}{}
+	for idx < n {
+		ll := lines[idx]
+		if ll.isBlank || ll.isComment {
+			idx++
+			continue
+		}
+		if ll.indent != res.bodyIndent {
+			return nil, false
+		}
+
+		leadStart, _ := findPyAttachedLeadingComments(srcBytes, lines, idx, minMemberOff)
+		j := idx
+		hasDecorators := false
+		isProperty := false
+		isSetter := false
+		isDeleter := false
+		isOverload := false
+		for j < n {
+			cur := lines[j]
+			if cur.isBlank || cur.isComment {
+				if cur.isComment && hasDecorators {
+					j++
+					continue
+				}
+				break
+			}
+			if cur.indent == res.bodyIndent && len(cur.tokens) > 0 && cur.tokens[0].kind == pyTokPunct && cur.tokens[0].val == "@" {
+				hasDecorators = true
+				p, s, d, ov := classifyPyDecorator(cur.tokens)
+				if p {
+					isProperty = true
+				}
+				if s {
+					isSetter = true
+				}
+				if d {
+					isDeleter = true
+				}
+				if ov {
+					isOverload = true
+				}
+				j++
+				continue
+			}
+			break
+		}
+		if j >= n || lines[j].isBlank || lines[j].isComment || lines[j].indent != res.bodyIndent {
+			return nil, false
+		}
+
+		mLine := lines[j]
+		toks := mLine.tokens
+		isDef := len(toks) >= 2 && toks[0].kind == pyTokIdent && toks[0].val == "def" && toks[1].kind == pyTokIdent
+		isAsyncDef := len(toks) >= 3 && toks[0].kind == pyTokIdent && toks[0].val == "async" &&
+			toks[1].kind == pyTokIdent && toks[1].val == "def" && toks[2].kind == pyTokIdent
+		isNestedClass := len(toks) >= 2 && toks[0].kind == pyTokIdent && toks[0].val == "class" && toks[1].kind == pyTokIdent
+
+		var key string
+		var syms []string
+		var endLineIdx int
+		var nextIdx int
+		var meta pyClassMemberMeta
+
+		switch {
+		case isDef || isAsyncDef:
+			name := toks[1].val
+			if isAsyncDef {
+				name = toks[2].val
+			}
+			var ok bool
+			endLineIdx, nextIdx, ok = scanPyCompoundBlock(lines, j)
+			if !ok {
+				return nil, false
+			}
+			switch {
+			case isSetter:
+				key = "setter:" + name
+				syms = []string{key}
+			case isDeleter:
+				key = "deleter:" + name
+				syms = []string{key}
+			case isProperty:
+				key = "prop:" + name
+				syms = []string{key}
+			default:
+				key = "def:" + name
+				syms = []string{"def:" + name, "prop:" + name, "setter:" + name, "deleter:" + name}
+			}
+			meta = pyClassMemberMeta{isMethod: true, isOverload: isOverload}
+
+		case isNestedClass:
+			name := toks[1].val
+			var ok bool
+			endLineIdx, nextIdx, ok = scanPyCompoundBlock(lines, j)
+			if !ok {
+				return nil, false
+			}
+			key = "class:" + name
+			syms = []string{"class:" + name, "def:" + name, "prop:" + name, "setter:" + name, "deleter:" + name}
+
+		default:
+			if hasDecorators {
+				return nil, false
+			}
+			if name, ok := matchPySimpleAssignment(toks); ok {
+				endLineIdx = j
+				nextIdx = j + 1
+				key = "assign:" + name
+				syms = []string{"assign:" + name, "def:" + name, "prop:" + name}
+				meta = pyClassMemberMeta{isAssign: true}
+			} else if len(toks) == 1 && ((toks[0].kind == pyTokIdent && toks[0].val == "pass") || (toks[0].kind == pyTokPunct && toks[0].val == "...")) {
+				endLineIdx = j
+				nextIdx = j + 1
+				key = "placeholder:" + toks[0].val
+				syms = []string{key}
+			} else if isPyControlFlowStart(toks) && pyEndsWithDepthZeroColon(toks) {
+				var ok bool
+				endLineIdx, nextIdx, ok = scanPyCompoundBlock(lines, j)
+				if !ok {
+					return nil, false
+				}
+				// Absorb attached elif/else/except/finally clauses at bodyIndent.
+				for {
+					probe := nextIdx
+					for probe < n && (lines[probe].isBlank || lines[probe].isComment) {
+						probe++
+					}
+					if probe < n && lines[probe].indent == res.bodyIndent && isPyControlFlowContinuation(lines[probe].tokens) {
+						endLineIdx, nextIdx, ok = scanPyCompoundBlock(lines, probe)
+						if !ok {
+							return nil, false
+						}
+						continue
+					}
+					break
+				}
+				key = "ctrl:" + strings.TrimSpace(srcWithNL[mLine.startOff:mLine.endOff])
+				syms = []string{key}
+				meta = pyClassMemberMeta{isControlFlow: true}
+			} else {
+				return nil, false
+			}
+		}
+
+		endOff := lines[endLineIdx].endOff
+		raw := strings.TrimRight(srcWithNL[leadStart:endOff], "\n")
+		if _, dup := seenKeys[key]; dup {
+			res.hasDupKeys = true
+		}
+		seenKeys[key] = struct{}{}
+		res.members = append(res.members, systemsDecl{
+			key:     key,
+			symbols: syms,
+			src:     raw,
+			normSrc: strings.TrimSpace(raw),
+			start:   leadStart,
+			end:     endOff,
+			meta:    meta,
+		})
+		minMemberOff = endOff
+		idx = nextIdx
+	}
+
+	// Check for unattached floating comments inside the class body.
+	if !res.hasUnattached {
+		for k := i + 1; k < n; k++ {
+			if !lines[k].isComment {
+				continue
+			}
+			if res.docstringRaw != "" && lines[k].startOff < minMemberOff && k <= firstCode {
+				continue
+			}
+			covered := false
+			for _, m := range res.members {
+				if lines[k].startOff >= m.start && lines[k].startOff < m.end {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				res.hasUnattached = true
+				break
+			}
+		}
+	}
+
+	// Detect whether consecutive single-line assignments in base are packed without blank lines.
+	for k := 1; k < len(res.members); k++ {
+		prevMeta, _ := res.members[k-1].meta.(pyClassMemberMeta)
+		curMeta, _ := res.members[k].meta.(pyClassMemberMeta)
+		if prevMeta.isAssign && curMeta.isAssign &&
+			!strings.Contains(res.members[k-1].src, "\n") && !strings.Contains(res.members[k].src, "\n") {
+			gap := srcBytes[res.members[k-1].end:res.members[k].start]
+			if bytes.Count(gap, []byte("\n")) == 0 {
+				res.assignJoinLine = true
+				break
+			}
+		}
+	}
+
+	return res, true
+}
+
+func pyClassControlFlowChanged(baseMembers, sideMembers []systemsDecl) bool {
+	baseCtrl := map[string]string{}
+	for _, m := range baseMembers {
+		if meta, ok := m.meta.(pyClassMemberMeta); ok && meta.isControlFlow {
+			baseCtrl[m.key] = m.normSrc
+		}
+	}
+	sideCtrl := map[string]string{}
+	for _, m := range sideMembers {
+		if meta, ok := m.meta.(pyClassMemberMeta); ok && meta.isControlFlow {
+			sideCtrl[m.key] = m.normSrc
+		}
+	}
+	if len(baseCtrl) != len(sideCtrl) {
+		return true
+	}
+	for k, v := range baseCtrl {
+		if sv, ok := sideCtrl[k]; !ok || sv != v {
+			return true
+		}
+	}
+	return false
+}
+
+func mergePyMatchingClass(bd, od, td pyDecl) (pyDecl, bool) {
+	bCls, ok := parsePyClassBody(bd.src)
+	if !ok {
+		return pyDecl{}, false
+	}
+	oCls, ok := parsePyClassBody(od.src)
+	if !ok {
+		return pyDecl{}, false
+	}
+	tCls, ok := parsePyClassBody(td.src)
+	if !ok {
+		return pyDecl{}, false
+	}
+
+	if bCls.hasUnattached || oCls.hasUnattached || tCls.hasUnattached {
+		return pyDecl{}, false
+	}
+	if bCls.hasDupKeys || oCls.hasDupKeys || tCls.hasDupKeys {
+		return pyDecl{}, false
+	}
+	// Require matching body indentation across all three sides so indentation is never silently altered.
+	if bCls.bodyIndent != oCls.bodyIndent || bCls.bodyIndent != tCls.bodyIndent {
+		return pyDecl{}, false
+	}
+
+	// Merge class header (comments, decorators, class Name(Bases):).
+	mergedHeader := bCls.headerRaw
+	switch {
+	case oCls.headerNorm == bCls.headerNorm && tCls.headerNorm == bCls.headerNorm:
+		mergedHeader = bCls.headerRaw
+	case oCls.headerNorm != bCls.headerNorm && tCls.headerNorm == bCls.headerNorm:
+		mergedHeader = oCls.headerRaw
+	case tCls.headerNorm != bCls.headerNorm && oCls.headerNorm == bCls.headerNorm:
+		mergedHeader = tCls.headerRaw
+	case oCls.headerNorm == tCls.headerNorm:
+		mergedHeader = oCls.headerRaw
+	default:
+		return pyDecl{}, false
+	}
+
+	// Merge optional class docstring.
+	mergedDoc := bCls.docstringRaw
+	switch {
+	case oCls.docstringNorm == bCls.docstringNorm && tCls.docstringNorm == bCls.docstringNorm:
+		mergedDoc = bCls.docstringRaw
+	case oCls.docstringNorm != bCls.docstringNorm && tCls.docstringNorm == bCls.docstringNorm:
+		mergedDoc = oCls.docstringRaw
+	case tCls.docstringNorm != bCls.docstringNorm && oCls.docstringNorm == bCls.docstringNorm:
+		mergedDoc = tCls.docstringRaw
+	case oCls.docstringNorm == tCls.docstringNorm:
+		mergedDoc = oCls.docstringRaw
+	default:
+		return pyDecl{}, false
+	}
+
+	// Fail safe if control-flow statements inside the class body were edited/added/removed on both sides.
+	if pyClassControlFlowChanged(bCls.members, oCls.members) && pyClassControlFlowChanged(bCls.members, tCls.members) {
+		return pyDecl{}, false
+	}
+
+	mergedMembers, ok := mergeSystemsDecls(bCls.members, oCls.members, tCls.members, nil)
+	if !ok {
+		return pyDecl{}, false
+	}
+	if mergedDoc == "" && len(mergedMembers) == 0 {
+		return pyDecl{}, false
+	}
+
+	var buf bytes.Buffer
+	buf.WriteString(mergedHeader)
+	buf.WriteByte('\n')
+	wroteBody := false
+	if mergedDoc != "" {
+		buf.WriteString(mergedDoc)
+		buf.WriteByte('\n')
+		wroteBody = true
+	}
+	for i, m := range mergedMembers {
+		if i > 0 || wroteBody {
+			if i > 0 {
+				prevMeta, _ := mergedMembers[i-1].meta.(pyClassMemberMeta)
+				curMeta, _ := m.meta.(pyClassMemberMeta)
+				if bCls.assignJoinLine && prevMeta.isAssign && curMeta.isAssign &&
+					!strings.Contains(mergedMembers[i-1].src, "\n") && !strings.Contains(m.src, "\n") {
+					// Keep packed single-line class attributes on adjacent lines.
+				} else {
+					buf.WriteByte('\n')
+				}
+			} else {
+				// Blank line after class docstring before first member.
+				buf.WriteByte('\n')
+			}
+		}
+		buf.WriteString(strings.TrimRight(m.src, "\n"))
+		buf.WriteByte('\n')
+	}
+
+	mergedSrc := strings.TrimRight(buf.String(), "\n")
+	// Self-verify merged class re-parses cleanly with zero duplicate members.
+	recheck, ok := parsePyClassBody(mergedSrc)
+	if !ok || recheck.hasDupKeys {
+		return pyDecl{}, false
+	}
+
+	return pyDecl{
+		kind:    bd.kind,
+		isClass: true,
+		key:     bd.key,
+		symbols: bd.symbols,
+		src:     mergedSrc,
+		normSrc: strings.TrimSpace(mergedSrc),
+	}, true
 }
 
 func detectPyBlockSeparator(b *parsedPyFile) string {

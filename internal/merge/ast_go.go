@@ -92,7 +92,9 @@ func mergeGoAST(filePath string, base, ours, theirs []byte) ([]byte, bool) {
 	bodyTheirs := t.src[t.bodyOffset:]
 	if mergedBody, bodyClean := diffutil.Merge3(bodyBase, bodyOurs, bodyTheirs, "ours", "theirs"); bodyClean {
 		if formatted, ok := assembleAndVerifyGo(filePath, mergedHeader, mergedImports, nil, mergedBody); ok {
-			return formatted, true
+			if _, valid := validateGoMerged(filePath, base, formatted); valid {
+				return formatted, true
+			}
 		}
 	}
 
@@ -378,14 +380,22 @@ func goDeclIdentity(fset *token.FileSet, decl ast.Decl) (string, []string, bool)
 }
 
 // canonicalReceiverBaseType extracts the receiver's type name without the
-// pointer star so (T).Foo and (*T).Foo map to the same declaration key.
+// pointer star or generic type arguments so (T).Foo, (*T).Foo, and (*T[K]).Foo
+// map to the same declaration key.
 func canonicalReceiverBaseType(fset *token.FileSet, expr ast.Expr) string {
 	for {
-		star, ok := expr.(*ast.StarExpr)
-		if !ok {
-			break
+		switch e := expr.(type) {
+		case *ast.StarExpr:
+			expr = e.X
+			continue
+		case *ast.IndexExpr:
+			expr = e.X
+			continue
+		case *ast.IndexListExpr:
+			expr = e.X
+			continue
 		}
-		expr = star.X
+		break
 	}
 	var buf bytes.Buffer
 	if err := printer.Fprint(&buf, fset, expr); err != nil {

@@ -644,3 +644,240 @@ func TestParseRealRepoTSAndTSXFiles(t *testing.T) {
 		t.Fatalf("failed to parse %d/%d real repo non-test TS/TSX files: %v", len(parseFailures), parsed+len(parseFailures), parseFailures)
 	}
 }
+
+func TestTryAutoMergeTSJSClassAndInterfaceSiblingMembers(t *testing.T) {
+	t.Run("TypeScript class sibling methods (eval scenario)", func(t *testing.T) {
+		base := `export class ApiClient {
+  constructor(private readonly baseUrl: string) {}
+
+  healthUrl(): string {
+    return this.baseUrl + "/health";
+  }
+}
+`
+		ours := `export class ApiClient {
+  constructor(private readonly baseUrl: string) {}
+
+  healthUrl(): string {
+    return this.baseUrl + "/health";
+  }
+
+  usersUrl(): string {
+    return this.baseUrl + "/users";
+  }
+}
+`
+		theirs := `export class ApiClient {
+  constructor(private readonly baseUrl: string) {}
+
+  healthUrl(): string {
+    return this.baseUrl + "/health";
+  }
+
+  metricsUrl(): string {
+    return this.baseUrl + "/metrics";
+  }
+}
+`
+		got, ok := TryAutoMerge("src/client/api.ts", []byte(base), []byte(ours), []byte(theirs))
+		if !ok {
+			t.Fatal("expected TS class sibling methods to auto-merge cleanly")
+		}
+		out := string(got)
+		for _, want := range []string{"constructor(private readonly baseUrl: string)", "healthUrl(): string", "usersUrl(): string", "metricsUrl(): string"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("merged TS class missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("JavaScript class sibling methods named get/set/has (eval scenario)", func(t *testing.T) {
+		base := `export class MemoryStore {
+  constructor() {
+    this.map = new Map();
+  }
+
+  get(key) {
+    return this.map.get(key);
+  }
+}
+`
+		ours := `export class MemoryStore {
+  constructor() {
+    this.map = new Map();
+  }
+
+  get(key) {
+    return this.map.get(key);
+  }
+
+  set(key, value) {
+    this.map.set(key, value);
+  }
+}
+`
+		theirs := `export class MemoryStore {
+  constructor() {
+    this.map = new Map();
+  }
+
+  get(key) {
+    return this.map.get(key);
+  }
+
+  has(key) {
+    return this.map.has(key);
+  }
+}
+`
+		got, ok := TryAutoMerge("lib/store.js", []byte(base), []byte(ours), []byte(theirs))
+		if !ok {
+			t.Fatal("expected JS class sibling methods to auto-merge cleanly")
+		}
+		out := string(got)
+		for _, want := range []string{"get(key)", "set(key, value)", "has(key)"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("merged JS class missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("getters, setters, static, private #, async, and arrow fields merge cleanly", func(t *testing.T) {
+		base := `export class Service {
+  #secret = "base";
+
+  get secret(): string {
+    return this.#secret;
+  }
+}
+`
+		ours := `export class Service {
+  #secret = "base";
+
+  get secret(): string {
+    return this.#secret;
+  }
+
+  set secret(val: string) {
+    this.#secret = val;
+  }
+
+  static async ping(): Promise<boolean> {
+    return true;
+  }
+}
+`
+		theirs := `export class Service {
+  #secret = "base";
+
+  get secret(): string {
+    return this.#secret;
+  }
+
+  readonly onEvent = (id: string): void => {
+    console.log(id);
+  };
+}
+`
+		got, ok := TryAutoMerge("svc.ts", []byte(base), []byte(ours), []byte(theirs))
+		if !ok {
+			t.Fatal("expected TS class getter/setter/static/arrow members to merge cleanly")
+		}
+		out := string(got)
+		for _, want := range []string{"get secret()", "set secret(val: string)", "static async ping()", "readonly onEvent = (id: string): void =>"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("merged TS class missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("TypeScript interface sibling properties merge cleanly", func(t *testing.T) {
+		base := `export interface User {
+  id: string;
+  email: string;
+}
+`
+		ours := `export interface User {
+  id: string;
+  email: string;
+  displayName?: string;
+}
+`
+		theirs := `export interface User {
+  id: string;
+  email: string;
+  role: "admin" | "member";
+}
+`
+		got, ok := TryAutoMerge("types.ts", []byte(base), []byte(ours), []byte(theirs))
+		if !ok {
+			t.Fatal("expected TS interface sibling members to merge cleanly")
+		}
+		out := string(got)
+		for _, want := range []string{"displayName?: string;", `role: "admin" | "member";`} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("merged TS interface missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("same method edited differently fails safe", func(t *testing.T) {
+		base := `export class Pricing {
+  withTax(amount: number): number {
+    return amount * 1.05;
+  }
+}
+`
+		ours := `export class Pricing {
+  withTax(amount: number): number {
+    return amount * 1.08;
+  }
+}
+`
+		theirs := `export class Pricing {
+  withTax(amount: number): number {
+    return amount * 1.10;
+  }
+}
+`
+		if got, ok := TryAutoMerge("pricing.ts", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected conflict on same TS method edit, got:\n%s", string(got))
+		}
+	})
+
+	t.Run("duplicate method name added by both sides fails safe", func(t *testing.T) {
+		base := `export class C {
+  a() { return 1; }
+}
+`
+		ours := `export class C {
+  a() { return 1; }
+  b() { return 2; }
+}
+`
+		theirs := `export class C {
+  a() { return 1; }
+  b() { return 3; }
+}
+`
+		if got, ok := TryAutoMerge("dup.ts", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected conflict on duplicate TS method name, got:\n%s", string(got))
+		}
+	})
+
+	t.Run("floating comment inside class fails safe", func(t *testing.T) {
+		base := `export class C {
+  a() { return 1; }
+
+  // Floating section banner
+
+  b() { return 2; }
+}
+`
+		ours := strings.Replace(base, "  b() { return 2; }", "  b() { return 2; }\n  c() { return 3; }", 1)
+		theirs := strings.Replace(base, "  b() { return 2; }", "  b() { return 2; }\n  d() { return 4; }", 1)
+		if got, ok := TryAutoMerge("float.ts", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected fail-safe on floating comment inside TS class, got:\n%s", string(got))
+		}
+	})
+}

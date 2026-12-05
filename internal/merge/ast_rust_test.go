@@ -323,3 +323,175 @@ func TestTryAutoMergeRustFailSafeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestTryAutoMergeRustImplAndTraitSiblingItems(t *testing.T) {
+	t.Run("Rust impl sibling methods (eval scenario)", func(t *testing.T) {
+		base := `pub struct Counter {
+    value: i64,
+}
+
+impl Counter {
+    pub fn new(value: i64) -> Self {
+        Self { value }
+    }
+
+    pub fn get(&self) -> i64 {
+        self.value
+    }
+}
+`
+		ours := `pub struct Counter {
+    value: i64,
+}
+
+impl Counter {
+    pub fn new(value: i64) -> Self {
+        Self { value }
+    }
+
+    pub fn get(&self) -> i64 {
+        self.value
+    }
+
+    pub fn inc(&mut self) {
+        self.value += 1;
+    }
+}
+`
+		theirs := `pub struct Counter {
+    value: i64,
+}
+
+impl Counter {
+    pub fn new(value: i64) -> Self {
+        Self { value }
+    }
+
+    pub fn get(&self) -> i64 {
+        self.value
+    }
+
+    pub fn reset(&mut self) {
+        self.value = 0;
+    }
+}
+`
+		got, ok := TryAutoMerge("src/counter.rs", []byte(base), []byte(ours), []byte(theirs))
+		if !ok {
+			t.Fatal("expected Rust impl sibling methods to auto-merge cleanly")
+		}
+		out := string(got)
+		for _, want := range []string{"pub fn new(value: i64) -> Self", "pub fn get(&self) -> i64", "pub fn inc(&mut self)", "pub fn reset(&mut self)"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("merged Rust impl missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("Rust trait and impl associated const/type/async fn with docs & attrs merge cleanly", func(t *testing.T) {
+		base := `pub trait Store {
+    type Item;
+
+    fn get(&self, key: &str) -> Option<&Self::Item>;
+}
+`
+		ours := `pub trait Store {
+    type Item;
+
+    const MAX_LEN: usize = 1024;
+
+    fn get(&self, key: &str) -> Option<&Self::Item>;
+
+    /// Returns the number of entries.
+    #[inline]
+    fn len(&self) -> usize;
+}
+`
+		theirs := `pub trait Store {
+    type Item;
+
+    fn get(&self, key: &str) -> Option<&Self::Item>;
+
+    async fn flush(&mut self) -> Result<(), String>;
+}
+`
+		got, ok := TryAutoMerge("src/store.rs", []byte(base), []byte(ours), []byte(theirs))
+		if !ok {
+			t.Fatal("expected Rust trait sibling items to auto-merge cleanly")
+		}
+		out := string(got)
+		for _, want := range []string{"const MAX_LEN: usize = 1024;", "/// Returns the number of entries.", "#[inline]", "fn len(&self) -> usize;", "async fn flush(&mut self) -> Result<(), String>;"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("merged Rust trait missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("same impl method edited differently fails safe", func(t *testing.T) {
+		base := `impl Counter {
+    pub fn get(&self) -> i64 {
+        self.value
+    }
+}
+`
+		ours := `impl Counter {
+    pub fn get(&self) -> i64 {
+        self.value + 1
+    }
+}
+`
+		theirs := `impl Counter {
+    pub fn get(&self) -> i64 {
+        self.value + 2
+    }
+}
+`
+		if got, ok := TryAutoMerge("conflict.rs", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected conflict on same Rust impl method edit, got:\n%s", string(got))
+		}
+	})
+
+	t.Run("duplicate impl method name added by both sides fails safe", func(t *testing.T) {
+		base := `impl Counter {
+    pub fn get(&self) -> i64 { self.value }
+}
+`
+		ours := `impl Counter {
+    pub fn get(&self) -> i64 { self.value }
+    pub fn step(&mut self) { self.value += 1; }
+}
+`
+		theirs := `impl Counter {
+    pub fn get(&self) -> i64 { self.value }
+    pub fn step(&mut self) { self.value += 10; }
+}
+`
+		if got, ok := TryAutoMerge("dup.rs", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected conflict on duplicate Rust impl method name, got:\n%s", string(got))
+		}
+	})
+
+	t.Run("macro invocation modified on both sides inside impl fails safe", func(t *testing.T) {
+		base := `impl Counter {
+    define_ops!(add);
+
+    pub fn get(&self) -> i64 { self.value }
+}
+`
+		ours := `impl Counter {
+    define_ops!(add, sub);
+
+    pub fn get(&self) -> i64 { self.value }
+}
+`
+		theirs := `impl Counter {
+    define_ops!(add, mul);
+
+    pub fn get(&self) -> i64 { self.value }
+}
+`
+		if got, ok := TryAutoMerge("macro.rs", []byte(base), []byte(ours), []byte(theirs)); ok {
+			t.Fatalf("expected fail-safe when macro invocation inside impl edited on both sides, got:\n%s", string(got))
+		}
+	})
+}
