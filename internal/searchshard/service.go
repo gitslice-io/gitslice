@@ -626,12 +626,16 @@ func (s *Service) searchCodeMultiScope(ctx context.Context, commitID string, req
 	}
 
 	merged := &SearchCodeResult{}
+	anyUsed := false
+	anyCold := false
 	for _, sr := range results {
 		if !sr.used || sr.res == nil {
-			// At least one non-empty account had no scoped manifest yet;
-			// background warm-up was triggered by the recursive call above.
-			return nil, false, nil
+			// This non-empty account had no scoped manifest yet; background
+			// warm-up was triggered by the recursive call above.
+			anyCold = true
+			continue
 		}
+		anyUsed = true
 		merged.Stats.ShardsTotal += sr.res.Stats.ShardsTotal
 		merged.Stats.ShardsRouted += sr.res.Stats.ShardsRouted
 		merged.Stats.ShardsMatchedTOC += sr.res.Stats.ShardsMatchedTOC
@@ -654,6 +658,12 @@ func (s *Service) searchCodeMultiScope(ctx context.Context, commitID string, req
 			}
 			merged.Matches = append(merged.Matches, m)
 		}
+	}
+	if !anyUsed {
+		return nil, false, nil
+	}
+	if anyCold {
+		merged.Truncated = true
 	}
 	return merged, true, nil
 }
