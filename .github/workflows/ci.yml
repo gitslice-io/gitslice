@@ -125,6 +125,13 @@ jobs:
           files="$(gofmt -l $(find . -name '*.go' -not -path './.git/*'))"
           if [ -n "$files" ]; then
             echo "$files"
+            count=0
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              count=$((count + 1))
+              [ "$count" -gt 20 ] && break
+              echo "::error file=${f#./},title=gofmt::File is not gofmt-formatted"
+            done <<< "$files"
             exit 1
           fi
 
@@ -144,9 +151,41 @@ jobs:
           ) | tee /tmp/go-unit.json | python3 -c '
           import json, sys
           from collections import defaultdict
+
+          def esc_data(s):
+              return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def esc_prop(s):
+              return esc_data(s).replace(":", "%3A").replace(",", "%2C")
+
+          def failure_excerpt(chunks, max_chars=400):
+              lines = [ln.strip() for ln in "".join(chunks).splitlines() if ln.strip()]
+              useful = [
+                  ln for ln in lines
+                  if not ln.startswith(("=== RUN", "=== PAUSE", "=== CONT", "--- FAIL:"))
+              ]
+              chosen = useful[-6:] if useful else lines[-6:]
+              text = " | ".join(chosen)
+              if len(text) > max_chars:
+                  text = text[: max_chars - 3] + "..."
+              return text or "test failed (see job logs)", bool(useful)
+
+          max_annotations = 20
+          emitted = 0
+          annotated_pkgs = set()
+          annotated_tests = defaultdict(set)
+
+          def emit_error(title, msg):
+              global emitted
+              if emitted >= max_annotations:
+                  return
+              emitted += 1
+              print(f"::error title={esc_prop(title)}::{esc_data(msg)}")
+
           passed = failed = skipped = 0
           pkgs = set()
           outputs = defaultdict(list)
+          build_outputs = defaultdict(list)
           for line in sys.stdin:
               line = line.strip()
               if not line.startswith("{"):
@@ -159,7 +198,19 @@ jobs:
               if pkg:
                   pkgs.add(pkg)
               key = (pkg, test)
-              if act == "output" and ev.get("Output"):
+              if act == "build-output" and ev.get("Output"):
+                  imp = ev.get("ImportPath") or pkg
+                  build_outputs[imp].append(ev["Output"])
+              elif act == "build-fail":
+                  imp = ev.get("ImportPath") or pkg or "build"
+                  chunks = build_outputs.pop(imp, [])
+                  print(f"BUILD FAIL: {imp}")
+                  for chunk in chunks:
+                      sys.stdout.write(chunk)
+                  excerpt, _ = failure_excerpt(chunks)
+                  emit_error(f"{imp} (build)", excerpt)
+                  annotated_pkgs.add(imp)
+              elif act == "output" and ev.get("Output"):
                   outputs[key].append(ev["Output"])
               elif test:
                   if act == "pass":
@@ -167,16 +218,28 @@ jobs:
                       outputs.pop(key, None)
                   elif act == "fail":
                       failed += 1
+                      chunks = outputs.pop(key, [])
                       print(f"FAIL: {pkg}.{test}")
-                      for chunk in outputs.pop(key, []):
+                      for chunk in chunks:
                           sys.stdout.write(chunk)
+                      excerpt, has_useful = failure_excerpt(chunks)
+                      has_subtest = any(t.startswith(test + "/") for t in annotated_tests[pkg])
+                      if has_useful or not has_subtest:
+                          emit_error(f"{pkg} {test}", excerpt)
+                          annotated_tests[pkg].add(test)
+                          annotated_pkgs.add(pkg)
                   elif act == "skip":
                       skipped += 1
                       outputs.pop(key, None)
               elif act == "fail" and pkg:
+                  chunks = outputs.pop(key, [])
                   print(f"FAIL package: {pkg}")
-                  for chunk in outputs.pop(key, []):
+                  for chunk in chunks:
                       sys.stdout.write(chunk)
+                  if pkg not in annotated_pkgs:
+                      excerpt, _ = failure_excerpt(chunks)
+                      emit_error(f"{pkg} (package)", excerpt)
+                      annotated_pkgs.add(pkg)
               elif act == "pass" and pkg:
                   outputs.pop(key, None)
           total = passed + failed
@@ -316,20 +379,47 @@ jobs:
       - name: Run unit and render-smoke tests
         run: |
           set -o pipefail
-          pnpm exec vitest run --reporter=default --reporter=json --outputFile=/tmp/vitest.json
+          vitest_rc=0
+          pnpm exec vitest run --reporter=default --reporter=json --outputFile=/tmp/vitest.json || vitest_rc=$?
+          if [ ! -f /tmp/vitest.json ]; then
+            exit "$vitest_rc"
+          fi
           python3 -c '
-          import json, sys
+          import json, os, sys
+
+          def esc_data(s):
+              return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def esc_prop(s):
+              return esc_data(s).replace(":", "%3A").replace(",", "%2C")
+
           data = json.load(open("/tmp/vitest.json"))
           passed = data.get("numPassedTests", 0)
           failed = data.get("numFailedTests", 0)
           skipped = data.get("numPendingTests", 0)
           suites = data.get("numTotalTestSuites", 0)
+          emitted = 0
+          for suite in data.get("testResults", []):
+              suite_name = os.path.basename(suite.get("name") or "vitest")
+              for a in suite.get("assertionResults", []):
+                  if a.get("status") != "failed" or emitted >= 20:
+                      continue
+                  emitted += 1
+                  test_name = a.get("fullName") or a.get("title") or "test"
+                  title = f"{suite_name} {test_name}"
+                  msgs = a.get("failureMessages") or []
+                  first = " | ".join(ln.strip() for ln in "\n".join(msgs).splitlines() if ln.strip())
+                  if len(first) > 400:
+                      first = first[:397] + "..."
+                  msg = first or "test failed"
+                  print(f"::error title={esc_prop(title)}::{esc_data(msg)}")
           total = passed + failed
           rate = (100.0 * passed / total) if total else 100.0
           summary = f"### Web Tests (Vitest)\n\n| Suites | Passed | Failed | Skipped | Pass Rate |\n| ---: | ---: | ---: | ---: | ---: |\n| {suites} | {passed} | {failed} | {skipped} | **{rate:.1f}%** |\n"
           with open(sys.argv[1], "a") as f:
               f.write(summary)
           ' "$GITHUB_STEP_SUMMARY"
+          exit "$vitest_rc"
 
   worker-agents:
     name: Cloudflare Workers check and tests (agents)
@@ -498,8 +588,40 @@ jobs:
           go test -count=1 -json ./internal/postgres ./tests/cli ./tests/rpc | python3 -c '
           import json, sys
           from collections import defaultdict
+
+          def esc_data(s):
+              return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def esc_prop(s):
+              return esc_data(s).replace(":", "%3A").replace(",", "%2C")
+
+          def failure_excerpt(chunks, max_chars=400):
+              lines = [ln.strip() for ln in "".join(chunks).splitlines() if ln.strip()]
+              useful = [
+                  ln for ln in lines
+                  if not ln.startswith(("=== RUN", "=== PAUSE", "=== CONT", "--- FAIL:"))
+              ]
+              chosen = useful[-6:] if useful else lines[-6:]
+              text = " | ".join(chosen)
+              if len(text) > max_chars:
+                  text = text[: max_chars - 3] + "..."
+              return text or "test failed (see job logs)", bool(useful)
+
+          max_annotations = 20
+          emitted = 0
+          annotated_pkgs = set()
+          annotated_tests = defaultdict(set)
+
+          def emit_error(title, msg):
+              global emitted
+              if emitted >= max_annotations:
+                  return
+              emitted += 1
+              print(f"::error title={esc_prop(title)}::{esc_data(msg)}")
+
           passed = failed = skipped = 0
           outputs = defaultdict(list)
+          build_outputs = defaultdict(list)
           for line in sys.stdin:
               line = line.strip()
               if not line.startswith("{"):
@@ -510,7 +632,19 @@ jobs:
               pkg = ev.get("Package", "")
               test = ev.get("Test", "")
               key = (pkg, test)
-              if act == "output" and ev.get("Output"):
+              if act == "build-output" and ev.get("Output"):
+                  imp = ev.get("ImportPath") or pkg
+                  build_outputs[imp].append(ev["Output"])
+              elif act == "build-fail":
+                  imp = ev.get("ImportPath") or pkg or "build"
+                  chunks = build_outputs.pop(imp, [])
+                  print(f"BUILD FAIL: {imp}")
+                  for chunk in chunks:
+                      sys.stdout.write(chunk)
+                  excerpt, _ = failure_excerpt(chunks)
+                  emit_error(f"{imp} (build)", excerpt)
+                  annotated_pkgs.add(imp)
+              elif act == "output" and ev.get("Output"):
                   outputs[key].append(ev["Output"])
               elif test:
                   if act == "pass":
@@ -518,16 +652,28 @@ jobs:
                       outputs.pop(key, None)
                   elif act == "fail":
                       failed += 1
+                      chunks = outputs.pop(key, [])
                       print(f"FAIL: {pkg}.{test}")
-                      for chunk in outputs.pop(key, []):
+                      for chunk in chunks:
                           sys.stdout.write(chunk)
+                      excerpt, has_useful = failure_excerpt(chunks)
+                      has_subtest = any(t.startswith(test + "/") for t in annotated_tests[pkg])
+                      if has_useful or not has_subtest:
+                          emit_error(f"{pkg} {test}", excerpt)
+                          annotated_tests[pkg].add(test)
+                          annotated_pkgs.add(pkg)
                   elif act == "skip":
                       skipped += 1
                       outputs.pop(key, None)
               elif act == "fail" and pkg:
+                  chunks = outputs.pop(key, [])
                   print(f"FAIL package: {pkg}")
-                  for chunk in outputs.pop(key, []):
+                  for chunk in chunks:
                       sys.stdout.write(chunk)
+                  if pkg not in annotated_pkgs:
+                      excerpt, _ = failure_excerpt(chunks)
+                      emit_error(f"{pkg} (package)", excerpt)
+                      annotated_pkgs.add(pkg)
               elif act == "pass" and pkg:
                   outputs.pop(key, None)
           total = passed + failed
