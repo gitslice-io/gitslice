@@ -705,6 +705,9 @@ func (a *App) Close() {
 				slog.Warn("failed to close analytics client", "error", err)
 			}
 		}
+		if a.searchSvc != nil {
+			a.searchSvc.Close()
+		}
 		if a.busCloser != nil {
 			if err := a.busCloser.Close(); err != nil {
 				slog.Warn("failed to close cluster bus", "error", err)
@@ -765,6 +768,5 @@ func (a searchIndexerAdapter) IndexCommit(ctx context.Context, commitID string) 
 	if a.svc == nil {
 		return nil
 	}
-	_, err := a.svc.IndexCommit(ctx, commitID)
-	return err
+	return a.svc.IndexChangedScopes(ctx, commitID)
 }

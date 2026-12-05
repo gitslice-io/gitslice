@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path"
 	"sort"
 	"strings"
@@ -25,9 +26,8 @@ import (
 
 const (
 	// LatestHeadKey is the ObjectStore pointer to the most recently indexed
-	// sharded manifest. Any stale value read through caches remains 100% exact
-	// because queries always compute the treestore diff from base.RootTreeID
-	// to target.RootTreeID.
+	// global sharded manifest. Scoped account manifests use
+	// ScopedLatestHeadKey(scope) for multi-tenant isolation.
 	LatestHeadKey = "search/latest.json"
 
 	defaultManifestCacheSize = 128
@@ -36,10 +36,12 @@ const (
 	defaultAncestorWalkDepth = 16
 	defaultBlobFetchConc     = 16
 	latestPtrCacheTTL        = 5 * time.Second
+	maxConcurrentWarmups     = 2
+	warmupTimeout            = 2 * time.Minute
 )
 
-// ErrAutoIndexLimitExceeded is returned by IndexCommit when a repository tree
-// exceeds MaxAutoIndexFiles and should be seeded via an offline backfill job.
+// ErrAutoIndexLimitExceeded is returned by IndexCommit / IndexScopeCommit when
+// a tree scope exceeds MaxAutoIndexFiles and should be seeded offline.
 var ErrAutoIndexLimitExceeded = errors.New("searchshard: tree exceeds MaxAutoIndexFiles limit for in-process indexing")
 
 // CommitStore resolves commit metadata (RootTreeId, ParentIds).
@@ -51,41 +53,122 @@ type CommitStore interface {
 type ServiceConfig struct {
 	Objects objectstore.Store
 	// PointerObjects is an optional uncached ObjectStore used exclusively for
-	// the mutable LatestHeadKey pointer so multi-replica servers never read a
-	// stale latest.json from an immutable object cache. Defaults to Objects.
+	// mutable latest.json pointers so multi-replica servers never read a stale
+	// pointer from an immutable object cache. Defaults to Objects.
 	PointerObjects objectstore.Store
 	Commits        CommitStore
 	Trees          *treestore.Store
 	BuildOptions   BuildOptions
 	ReaderOptions  ReaderOptions
 	MaxDeltaFiles  int
-	// MaxAutoIndexFiles optionally bounds in-process cold full builds so a
-	// huge initial import does not monopolize a live API server (0 = unlimited).
+	// MaxAutoIndexFiles optionally bounds in-process cold full builds per
+	// account scope so a huge initial import does not monopolize a live API
+	// server (0 = unlimited).
 	MaxAutoIndexFiles int
 }
 
-// CommitManifestPointer maps a commit (and its root tree) to an immutable
-// sharded Manifest object in ObjectStore.
+// CommitManifestPointer maps a (scope, commit) pair to an immutable sharded
+// Manifest object in ObjectStore.
 type CommitManifestPointer struct {
 	FormatVersion uint32    `json:"format_version"`
+	Scope         string    `json:"scope,omitempty"`
 	CommitID      string    `json:"commit_id"`
 	RootTreeID    string    `json:"root_tree_id"`
+	ScopeTreeID   string    `json:"scope_tree_id,omitempty"`
 	ManifestID    string    `json:"manifest_id"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // CommitManifestKey returns the immutable ObjectStore key mapping commitID to
-// its indexed Manifest.
+// its global indexed Manifest.
 func CommitManifestKey(commitID string) string {
-	h := trimHashPrefix(commitID)
-	if len(h) >= 4 {
-		return path.Join("search", "commits", h[:2], h[2:4], h+".json")
-	}
-	return path.Join("search", "commits", h+".json")
+	return ScopedCommitManifestKey("", commitID)
 }
 
-// Service coordinates stateless shard indexing, incremental shard compaction,
-// and commit-exact range-read queries with automatic treestore delta overlays.
+// ScopedCommitManifestKey returns the immutable ObjectStore key mapping
+// (scope, commitID) to its indexed Manifest. An empty scope targets the global
+// root tree; a non-empty scope isolates one top-level account directory.
+func ScopedCommitManifestKey(scope, commitID string) string {
+	scope = cleanScope(scope)
+	h := trimHashPrefix(commitID)
+	var leaf string
+	if len(h) >= 4 {
+		leaf = path.Join(h[:2], h[2:4], h+".json")
+	} else {
+		leaf = h + ".json"
+	}
+	if scope == "" {
+		return path.Join("search", "commits", leaf)
+	}
+	return path.Join("search", "scopes", scope, "commits", leaf)
+}
+
+// ScopedLatestHeadKey returns the mutable ObjectStore key pointing to the most
+// recently indexed manifest for scope (or LatestHeadKey when scope is empty).
+func ScopedLatestHeadKey(scope string) string {
+	scope = cleanScope(scope)
+	if scope == "" {
+		return LatestHeadKey
+	}
+	return path.Join("search", "scopes", scope, "latest.json")
+}
+
+// ScopeForPrefixes extracts the shared top-level account segment when all
+// prefixes fall under the same top-level directory (e.g. ["/gitslice/internal"]
+// -> "gitslice"). Returns "" when prefixes are empty or span multiple accounts.
+func ScopeForPrefixes(prefixes []string) string {
+	norm := NormalizePathPrefixes(prefixes)
+	if len(norm) == 0 {
+		return ""
+	}
+	shared := ""
+	for _, p := range norm {
+		seg := p
+		if slash := strings.IndexByte(seg, '/'); slash >= 0 {
+			seg = seg[:slash]
+		}
+		seg = cleanScope(seg)
+		if seg == "" {
+			return ""
+		}
+		if shared == "" {
+			shared = seg
+		} else if shared != seg {
+			return ""
+		}
+	}
+	return shared
+}
+
+func cleanScope(raw string) string {
+	s := strings.TrimSpace(strings.Trim(raw, "/"))
+	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\ \t\r\n") {
+		return ""
+	}
+	return s
+}
+
+func scopeTreePrefix(scope string) string {
+	scope = cleanScope(scope)
+	if scope == "" {
+		return ""
+	}
+	return "/" + scope
+}
+
+type scopedCommitKey struct {
+	scope    string
+	commitID string
+}
+
+type cachedLatest struct {
+	ptr       *CommitManifestPointer
+	fetchedAt time.Time
+}
+
+// Service coordinates stateless shard indexing, per-account incremental shard
+// compaction, non-blocking cold-start warm-up, and commit-exact range-read
+// queries with automatic treestore delta overlays.
 type Service struct {
 	objects           objectstore.Store
 	pointerObjects    objectstore.Store
@@ -97,13 +180,19 @@ type Service struct {
 	maxAutoIndexFiles int
 
 	manifestCache *lru.Cache[string, *Manifest]
-	commitCache   *lru.Cache[string, *CommitManifestPointer]
+	commitCache   *lru.Cache[scopedCommitKey, *CommitManifestPointer]
 
 	latestMu      sync.RWMutex
-	latestPtr     *CommitManifestPointer
-	latestFetched time.Time
+	latestByScope map[string]cachedLatest
 
 	indexMu sync.Mutex
+
+	warmupCtx    context.Context
+	warmupCancel context.CancelFunc
+	warmupSem    chan struct{}
+	warmupMu     sync.Mutex
+	warmupActive map[string]struct{}
+	warmupWG     sync.WaitGroup
 }
 
 // NewService constructs a stateless searchshard Service backed only by
@@ -127,6 +216,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if maxDelta <= 0 {
 		maxDelta = defaultMaxDeltaFiles
 	}
+	warmupCtx, warmupCancel := context.WithCancel(context.Background())
 	return &Service{
 		objects:           cfg.Objects,
 		pointerObjects:    ptrObjects,
@@ -137,8 +227,31 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		maxDeltaFiles:     maxDelta,
 		maxAutoIndexFiles: cfg.MaxAutoIndexFiles,
 		manifestCache:     lru.New[string, *Manifest](defaultManifestCacheSize),
-		commitCache:       lru.New[string, *CommitManifestPointer](defaultCommitPtrCache),
+		commitCache:       lru.New[scopedCommitKey, *CommitManifestPointer](defaultCommitPtrCache),
+		latestByScope:     make(map[string]cachedLatest),
+		warmupCtx:         warmupCtx,
+		warmupCancel:      warmupCancel,
+		warmupSem:         make(chan struct{}, maxConcurrentWarmups),
+		warmupActive:      make(map[string]struct{}),
 	}, nil
+}
+
+// Close cancels any in-flight on-demand warm-up builds and waits for them to exit.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.warmupCancel()
+	s.warmupWG.Wait()
+}
+
+// WaitWarmups waits for any currently queued on-demand background warm-up
+// builds to complete (useful for deterministic testing).
+func (s *Service) WaitWarmups() {
+	if s == nil {
+		return
+	}
+	s.warmupWG.Wait()
 }
 
 // Reader exposes the underlying stateless range-read Reader.
@@ -146,19 +259,84 @@ func (s *Service) Reader() *Reader {
 	return s.reader
 }
 
-// IndexCommit ensures a sharded index manifest exists for commitID. When an
-// earlier base manifest is available, it performs incremental shard compaction:
-// unchanged shards are reused verbatim by content-addressed ShardID and only
-// shards touched by treestore.DiffTree are rebuilt. Cold full builds stream
-// one shard at a time so peak memory stays O(TargetShardBytes).
+// IndexCommit ensures a global (unscoped) sharded index manifest exists for commitID.
 func (s *Service) IndexCommit(ctx context.Context, commitID string) (*CommitManifestPointer, error) {
+	return s.IndexScopeCommit(ctx, "", commitID)
+}
+
+// IndexChangedScopes inspects the top-level account directories that changed
+// between commitID and its first parent (2 tree reads) and incrementally
+// indexes only those changed account scopes, keeping multi-tenant accounts
+// isolated and unaffected by other tenants' tree sizes.
+func (s *Service) IndexChangedScopes(ctx context.Context, commitID string) error {
+	commitID = strings.TrimSpace(commitID)
+	if commitID == "" {
+		return errors.New("searchshard: empty commit id")
+	}
+	commit, err := s.commits.GetCommit(ctx, commitID)
+	if err != nil {
+		return fmt.Errorf("searchshard: get commit %s: %w", commitID, err)
+	}
+	newEntries, err := s.trees.ListDirectory(ctx, commit.GetRootTreeId(), "/")
+	if err != nil {
+		return fmt.Errorf("searchshard: list root directory: %w", err)
+	}
+	oldByName := make(map[string]string)
+	if len(commit.GetParentIds()) > 0 && commit.GetParentIds()[0] != "" {
+		if parent, err := s.commits.GetCommit(ctx, commit.GetParentIds()[0]); err == nil && parent.GetRootTreeId() != "" {
+			if oldEntries, err := s.trees.ListDirectory(ctx, parent.GetRootTreeId(), "/"); err == nil {
+				for _, e := range oldEntries {
+					if e.Kind == "directory" {
+						oldByName[e.Name] = e.TreeID
+					}
+				}
+			}
+		}
+	}
+
+	var changedScopes []string
+	for _, e := range newEntries {
+		if e.Kind != "directory" {
+			continue
+		}
+		scope := cleanScope(e.Name)
+		if scope == "" {
+			continue
+		}
+		if prevTreeID, had := oldByName[e.Name]; !had || prevTreeID != e.TreeID {
+			changedScopes = append(changedScopes, scope)
+		}
+	}
+
+	var firstErr error
+	for _, scope := range changedScopes {
+		if _, err := s.IndexScopeCommit(ctx, scope, commitID); err != nil {
+			if errors.Is(err, ErrAutoIndexLimitExceeded) {
+				slog.Info("searchshard auto-index skipped oversized account scope", "scope", scope, "commit_id", commitID, "error", err)
+				continue
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+// IndexScopeCommit ensures a sharded index manifest exists for (scope, commitID).
+// When an earlier base manifest for scope is available, it performs incremental
+// shard compaction: unchanged shards are reused verbatim by ShardID and only
+// shards touched by treestore.DiffTree under /<scope> are rebuilt. Cold full
+// builds stream one shard at a time so peak memory stays O(TargetShardBytes).
+func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) (*CommitManifestPointer, error) {
+	scope = cleanScope(scope)
 	commitID = strings.TrimSpace(commitID)
 	if commitID == "" {
 		return nil, errors.New("searchshard: empty commit id")
 	}
 
 	// Fast path: already indexed.
-	if existing, ok, err := s.getCommitPointer(ctx, commitID); err == nil && ok {
+	if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
 		recordIndexMetrics("reused", 0, 0)
 		return existing, nil
 	}
@@ -167,7 +345,7 @@ func (s *Service) IndexCommit(ctx context.Context, commitID string) (*CommitMani
 	defer s.indexMu.Unlock()
 
 	// Re-check under lock.
-	if existing, ok, err := s.getCommitPointer(ctx, commitID); err == nil && ok {
+	if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
 		recordIndexMetrics("reused", 0, 0)
 		return existing, nil
 	}
@@ -180,19 +358,32 @@ func (s *Service) IndexCommit(ctx context.Context, commitID string) (*CommitMani
 	if rootTreeID == "" {
 		return nil, fmt.Errorf("searchshard: commit %s has empty root_tree_id", commitID)
 	}
+	scopeTreeID, exists, err := s.resolveScopeTreeID(ctx, rootTreeID, scope)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, fmt.Errorf("searchshard: scope %q not found in commit %s", scope, commitID)
+	}
 
-	// Look for a nearby base manifest (parent chain first, then latest pointer).
-	basePtr, baseManifest, err := s.findBaseManifest(ctx, commit)
+	// Look for a nearby base manifest for this scope.
+	basePtr, baseManifest, err := s.findBaseManifest(ctx, scope, commit)
 	if err != nil {
 		return nil, err
 	}
 
 	if basePtr != nil && baseManifest != nil {
-		if basePtr.RootTreeID == rootTreeID {
+		baseScopeTree := basePtr.ScopeTreeID
+		if baseScopeTree == "" {
+			baseScopeTree = basePtr.RootTreeID
+		}
+		if baseScopeTree == scopeTreeID {
 			ptr := &CommitManifestPointer{
 				FormatVersion: FormatVersion,
+				Scope:         scope,
 				CommitID:      commitID,
 				RootTreeID:    rootTreeID,
+				ScopeTreeID:   scopeTreeID,
 				ManifestID:    basePtr.ManifestID,
 				UpdatedAt:     time.Now().UTC(),
 			}
@@ -204,15 +395,17 @@ func (s *Service) IndexCommit(ctx context.Context, commitID string) (*CommitMani
 		}
 
 		if len(baseManifest.Shards) > 0 {
-			newManifest, manifestID, rebuilt, reused, ok, err := s.compactIncremental(ctx, commitID, basePtr.RootTreeID, rootTreeID, baseManifest)
+			newManifest, manifestID, rebuilt, reused, ok, err := s.compactIncremental(ctx, scope, commitID, basePtr.RootTreeID, rootTreeID, baseManifest)
 			if err != nil {
 				return nil, err
 			}
 			if ok {
 				ptr := &CommitManifestPointer{
 					FormatVersion: FormatVersion,
+					Scope:         scope,
 					CommitID:      commitID,
 					RootTreeID:    rootTreeID,
+					ScopeTreeID:   scopeTreeID,
 					ManifestID:    manifestID,
 					UpdatedAt:     time.Now().UTC(),
 				}
@@ -225,16 +418,17 @@ func (s *Service) IndexCommit(ctx context.Context, commitID string) (*CommitMani
 		}
 	}
 
-	// Cold full build: stream shard-by-shard from treestore so peak heap stays
-	// bounded to O(TargetShardBytes) regardless of total repository size.
-	manifest, manifestID, err := s.buildFullStreaming(ctx, commitID, rootTreeID)
+	// Cold full build: stream shard-by-shard from treestore under /<scope>.
+	manifest, manifestID, err := s.buildFullStreaming(ctx, scope, commitID, rootTreeID)
 	if err != nil {
 		return nil, err
 	}
 	ptr := &CommitManifestPointer{
 		FormatVersion: FormatVersion,
+		Scope:         scope,
 		CommitID:      commitID,
 		RootTreeID:    rootTreeID,
+		ScopeTreeID:   scopeTreeID,
 		ManifestID:    manifestID,
 		UpdatedAt:     time.Now().UTC(),
 	}
@@ -246,10 +440,11 @@ func (s *Service) IndexCommit(ctx context.Context, commitID string) (*CommitMani
 }
 
 // SearchCodeAtCommit runs a commit-exact stateless SearchCode query against
-// commitID using the nearest immutable sharded Manifest plus a live treestore
-// DeltaOverlay. Returns usedIndex=false when no base manifest exists yet, the
-// delta exceeds MaxDeltaFiles, or the query is too broad (so callers can fall
-// back gracefully to live scanning).
+// commitID using the nearest immutable sharded Manifest (scoped to the
+// requested top-level account prefix) plus a live treestore DeltaOverlay.
+// When no base manifest exists yet for the account scope, it triggers a
+// non-blocking singleflight background warm-up and returns usedIndex=false so
+// the caller falls back cleanly for the first request.
 func (s *Service) SearchCodeAtCommit(ctx context.Context, commitID string, req SearchCodeRequest) (*SearchCodeResult, bool, error) {
 	manifest, delta, ok, err := s.resolveManifestAndDelta(ctx, commitID, req.PathPrefixes, req.PathFilter)
 	if err != nil {
@@ -312,6 +507,62 @@ func (s *Service) FindReferencesAtCommit(ctx context.Context, commitID string, r
 	return res, true, nil
 }
 
+func (s *Service) triggerWarmup(scope, commitID string) {
+	scope = cleanScope(scope)
+	if commitID == "" {
+		return
+	}
+	s.warmupMu.Lock()
+	if _, active := s.warmupActive[scope]; active {
+		s.warmupMu.Unlock()
+		return
+	}
+	select {
+	case <-s.warmupCtx.Done():
+		s.warmupMu.Unlock()
+		return
+	case s.warmupSem <- struct{}{}:
+	default:
+		s.warmupMu.Unlock()
+		return
+	}
+	s.warmupActive[scope] = struct{}{}
+	s.warmupWG.Add(1)
+	s.warmupMu.Unlock()
+
+	go func() {
+		defer func() {
+			<-s.warmupSem
+			s.warmupMu.Lock()
+			delete(s.warmupActive, scope)
+			s.warmupMu.Unlock()
+			s.warmupWG.Done()
+		}()
+		ctx, cancel := context.WithTimeout(s.warmupCtx, warmupTimeout)
+		defer cancel()
+		if _, err := s.IndexScopeCommit(ctx, scope, commitID); err != nil && ctx.Err() == nil {
+			slog.Warn("on-demand searchshard warmup failed", "scope", scope, "commit_id", commitID, "error", err)
+		}
+	}()
+}
+
+func (s *Service) resolveScopeTreeID(ctx context.Context, rootTreeID, scope string) (string, bool, error) {
+	if scope == "" {
+		return rootTreeID, true, nil
+	}
+	entry, err := s.trees.GetEntry(ctx, rootTreeID, scopeTreePrefix(scope))
+	if err != nil {
+		if errors.Is(err, treestore.ErrNotFound) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if entry == nil || entry.Kind != "directory" {
+		return "", false, nil
+	}
+	return entry.TreeID, true, nil
+}
+
 func (s *Service) resolveManifestAndDelta(
 	ctx context.Context,
 	commitID string,
@@ -331,15 +582,47 @@ func (s *Service) resolveManifestAndDelta(
 		return nil, nil, false, nil
 	}
 
-	basePtr, baseManifest, err := s.findBaseManifest(ctx, commit)
-	if err != nil || basePtr == nil || baseManifest == nil {
+	reqScope := ScopeForPrefixes(rawPrefixes)
+	activeScope := reqScope
+	basePtr, baseManifest, err := s.findBaseManifest(ctx, reqScope, commit)
+	if err != nil {
 		return nil, nil, false, err
 	}
-	if basePtr.RootTreeID == targetTreeID {
+	// Fallback to global manifest when querying a prefix on a single-tenant
+	// store that was indexed with unscoped IndexCommit.
+	if (basePtr == nil || baseManifest == nil) && reqScope != "" {
+		gPtr, gManifest, gErr := s.findBaseManifest(ctx, "", commit)
+		if gErr == nil && gPtr != nil && gManifest != nil {
+			basePtr, baseManifest = gPtr, gManifest
+			activeScope = ""
+		}
+	}
+	if basePtr == nil || baseManifest == nil {
+		// Trigger non-blocking background warm-up for this account scope so
+		// subsequent queries hit searchshard immediately.
+		if reqScope != "" {
+			s.triggerWarmup(reqScope, commitID)
+		}
+		return nil, nil, false, nil
+	}
+
+	targetScopeTreeID, exists, err := s.resolveScopeTreeID(ctx, targetTreeID, activeScope)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !exists {
+		return nil, nil, false, nil
+	}
+
+	baseScopeTreeID := basePtr.ScopeTreeID
+	if baseScopeTreeID == "" {
+		baseScopeTreeID = basePtr.RootTreeID
+	}
+	if baseScopeTreeID == targetScopeTreeID {
 		return baseManifest, nil, true, nil
 	}
 
-	changed, removed, ok, err := s.trees.DiffTree(ctx, basePtr.RootTreeID, targetTreeID, "")
+	changed, removed, ok, err := s.trees.DiffTree(ctx, basePtr.RootTreeID, targetTreeID, scopeTreePrefix(activeScope))
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -357,9 +640,6 @@ func (s *Service) resolveManifestAndDelta(
 		if np == "" {
 			continue
 		}
-		// DiffTree reports removed files and topmost removed directories alike.
-		// Recording in DeletedPrefixes suppresses both exact path matches and
-		// every descendant under a removed directory in O(1).
 		deletedPaths = append(deletedPaths, np)
 		deletedPrefixes = append(deletedPrefixes, np)
 	}
@@ -372,7 +652,6 @@ func (s *Service) resolveManifestAndDelta(
 		if np == "" {
 			continue
 		}
-		// Always suppress the old base version of modified files (even if filtered out below).
 		deletedPaths = append(deletedPaths, np)
 		if !PathMatchesPrefixes(np, prefixes) {
 			continue
@@ -387,7 +666,10 @@ func (s *Service) resolveManifestAndDelta(
 	}
 
 	if len(upsertedEntries) > s.maxDeltaFiles {
-		// Commit is too far diverged from the base manifest; fall back cleanly.
+		// Trigger background catch-up compaction for this scope and fall back cleanly.
+		if activeScope != "" {
+			s.triggerWarmup(activeScope, commitID)
+		}
 		return nil, nil, false, nil
 	}
 
@@ -403,14 +685,13 @@ func (s *Service) resolveManifestAndDelta(
 }
 
 // compactIncremental rebuilds only the shards whose path interval overlaps the
-// treestore diff between baseRootTreeID and targetRootTreeID, reusing every
-// untouched shard verbatim by ShardID.
+// treestore diff under /<scope>, reusing every untouched shard verbatim.
 func (s *Service) compactIncremental(
 	ctx context.Context,
-	commitID, baseRootTreeID, targetRootTreeID string,
+	scope, commitID, baseRootTreeID, targetRootTreeID string,
 	baseManifest *Manifest,
 ) (*Manifest, string, int, int, bool, error) {
-	changed, removed, ok, err := s.trees.DiffTree(ctx, baseRootTreeID, targetRootTreeID, "")
+	changed, removed, ok, err := s.trees.DiffTree(ctx, baseRootTreeID, targetRootTreeID, scopeTreePrefix(scope))
 	if err != nil || !ok {
 		return nil, "", 0, 0, false, err
 	}
@@ -420,7 +701,6 @@ func (s *Service) compactIncremental(
 		return nil, "", 0, 0, false, nil
 	}
 
-	// Map changed files and removed paths/prefixes onto existing shard intervals.
 	affected := make([]bool, len(shards))
 	changedByShard := make([][]treestore.TreeEntry, len(shards))
 	removedPrefixes := make([]string, 0, len(removed))
@@ -462,7 +742,6 @@ func (s *Service) compactIncremental(
 			continue
 		}
 
-		// Read existing FileMetas from ONLY this single affected shard's file blocks.
 		existingMetas, err := s.readAllShardFileMetas(ctx, sh.ShardID)
 		if err != nil {
 			return nil, "", 0, 0, false, err
@@ -486,7 +765,6 @@ func (s *Service) compactIncremental(
 		}
 
 		if len(byPath) == 0 {
-			// All files in this shard were removed.
 			continue
 		}
 
@@ -541,8 +819,6 @@ func (s *Service) compactIncremental(
 }
 
 func locateShardInterval(shards []ShardMeta, p string) int {
-	// Partition space: shard i owns [start(i), start(i+1)) where start(0)=""
-	// and start(i)=shards[i].MinPath for i>0.
 	idx := sort.Search(len(shards), func(i int) bool {
 		return i > 0 && shards[i].MinPath > p
 	})
@@ -600,12 +876,11 @@ func (s *Service) readAllShardFileMetas(ctx context.Context, shardID string) ([]
 	return out, nil
 }
 
-// buildFullStreaming lists file metadata, partitions into shard buckets before
-// reading any blob content, and builds shards with bounded in-flight shard
-// concurrency (<= 2) so peak heap stays O(TargetShardBytes) even for multi-GB
-// repositories on 1 GiB Cloud Run instances.
-func (s *Service) buildFullStreaming(ctx context.Context, commitID, rootTreeID string) (*Manifest, string, error) {
-	entries, err := s.trees.ListFiles(ctx, rootTreeID, "")
+// buildFullStreaming lists file metadata under /<scope>, partitions into shard
+// buckets before reading any blob content, and builds shards with bounded
+// in-flight shard concurrency (<= 2) so peak heap stays O(TargetShardBytes).
+func (s *Service) buildFullStreaming(ctx context.Context, scope, commitID, rootTreeID string) (*Manifest, string, error) {
+	entries, err := s.trees.ListFiles(ctx, rootTreeID, scopeTreePrefix(scope))
 	if err != nil {
 		return nil, "", fmt.Errorf("searchshard: list tree files: %w", err)
 	}
@@ -631,7 +906,6 @@ func (s *Service) buildFullStreaming(ctx context.Context, commitID, rootTreeID s
 	partitions := partitionFileMetas(metas, s.buildOpts)
 	shardMetas := make([]ShardMeta, len(partitions))
 
-	// Cap concurrent shards in memory to 2 so peak RAM stays <= ~2x TargetShardBytes.
 	shardWorkers := min(s.buildOpts.Concurrency, 2)
 	if shardWorkers < 1 {
 		shardWorkers = 1
@@ -739,9 +1013,9 @@ func (s *Service) fetchFileMetas(ctx context.Context, metas []FileMeta) ([]Input
 	return out, nil
 }
 
-func (s *Service) findBaseManifest(ctx context.Context, target *corev1.Commit) (*CommitManifestPointer, *Manifest, error) {
-	// 1. Exact commit pointer.
-	if ptr, ok, err := s.getCommitPointer(ctx, target.GetId()); err == nil && ok {
+func (s *Service) findBaseManifest(ctx context.Context, scope string, target *corev1.Commit) (*CommitManifestPointer, *Manifest, error) {
+	// 1. Exact commit pointer for scope.
+	if ptr, ok, err := s.getCommitPointer(ctx, scope, target.GetId()); err == nil && ok {
 		m, err := s.loadManifestCached(ctx, ptr.ManifestID)
 		if err == nil {
 			return ptr, m, nil
@@ -755,7 +1029,7 @@ func (s *Service) findBaseManifest(ctx context.Context, target *corev1.Commit) (
 		if parentID == "" {
 			break
 		}
-		if ptr, ok, err := s.getCommitPointer(ctx, parentID); err == nil && ok {
+		if ptr, ok, err := s.getCommitPointer(ctx, scope, parentID); err == nil && ok {
 			m, err := s.loadManifestCached(ctx, ptr.ManifestID)
 			if err == nil {
 				return ptr, m, nil
@@ -768,8 +1042,8 @@ func (s *Service) findBaseManifest(ctx context.Context, target *corev1.Commit) (
 		cur = parentCommit
 	}
 
-	// 3. Fall back to LatestHeadKey pointer (allows delta diff from latest indexed snapshot).
-	if ptr, ok, err := s.getLatestPointer(ctx); err == nil && ok {
+	// 3. Fall back to ScopedLatestHeadKey pointer.
+	if ptr, ok, err := s.getLatestPointer(ctx, scope); err == nil && ok {
 		m, err := s.loadManifestCached(ctx, ptr.ManifestID)
 		if err == nil {
 			return ptr, m, nil
@@ -778,11 +1052,13 @@ func (s *Service) findBaseManifest(ctx context.Context, target *corev1.Commit) (
 	return nil, nil, nil
 }
 
-func (s *Service) getCommitPointer(ctx context.Context, commitID string) (*CommitManifestPointer, bool, error) {
-	if cached, ok := s.commitCache.Get(commitID); ok {
+func (s *Service) getCommitPointer(ctx context.Context, scope, commitID string) (*CommitManifestPointer, bool, error) {
+	scope = cleanScope(scope)
+	key := scopedCommitKey{scope: scope, commitID: commitID}
+	if cached, ok := s.commitCache.Get(key); ok {
 		return cached, true, nil
 	}
-	rc, err := s.objects.Get(ctx, CommitManifestKey(commitID), 0, 0)
+	rc, err := s.objects.Get(ctx, ScopedCommitManifestKey(scope, commitID), 0, 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -798,20 +1074,21 @@ func (s *Service) getCommitPointer(ctx context.Context, commitID string) (*Commi
 	if ptr.FormatVersion != FormatVersion || ptr.ManifestID == "" {
 		return nil, false, nil
 	}
-	s.commitCache.Put(commitID, &ptr, time.Time{})
+	s.commitCache.Put(key, &ptr, time.Time{})
 	return &ptr, true, nil
 }
 
-func (s *Service) getLatestPointer(ctx context.Context) (*CommitManifestPointer, bool, error) {
+func (s *Service) getLatestPointer(ctx context.Context, scope string) (*CommitManifestPointer, bool, error) {
+	scope = cleanScope(scope)
 	s.latestMu.RLock()
-	if s.latestPtr != nil && time.Since(s.latestFetched) < latestPtrCacheTTL {
-		p := s.latestPtr
+	if entry, ok := s.latestByScope[scope]; ok && entry.ptr != nil && time.Since(entry.fetchedAt) < latestPtrCacheTTL {
+		p := entry.ptr
 		s.latestMu.RUnlock()
 		return p, true, nil
 	}
 	s.latestMu.RUnlock()
 
-	rc, err := s.pointerObjects.Get(ctx, LatestHeadKey, 0, 0)
+	rc, err := s.pointerObjects.Get(ctx, ScopedLatestHeadKey(scope), 0, 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -828,28 +1105,27 @@ func (s *Service) getLatestPointer(ctx context.Context) (*CommitManifestPointer,
 		return nil, false, nil
 	}
 	s.latestMu.Lock()
-	s.latestPtr = &ptr
-	s.latestFetched = time.Now()
+	s.latestByScope[scope] = cachedLatest{ptr: &ptr, fetchedAt: time.Now()}
 	s.latestMu.Unlock()
 	return &ptr, true, nil
 }
 
 func (s *Service) publishPointer(ctx context.Context, ptr *CommitManifestPointer, manifest *Manifest) error {
+	scope := cleanScope(ptr.Scope)
 	raw, err := json.Marshal(ptr)
 	if err != nil {
 		return err
 	}
-	if err := s.objects.Put(ctx, CommitManifestKey(ptr.CommitID), bytes.NewReader(raw)); err != nil {
-		return fmt.Errorf("searchshard: put commit pointer %s: %w", ptr.CommitID, err)
+	if err := s.objects.Put(ctx, ScopedCommitManifestKey(scope, ptr.CommitID), bytes.NewReader(raw)); err != nil {
+		return fmt.Errorf("searchshard: put commit pointer %s/%s: %w", scope, ptr.CommitID, err)
 	}
-	if err := s.pointerObjects.Put(ctx, LatestHeadKey, bytes.NewReader(raw)); err != nil {
-		return fmt.Errorf("searchshard: put latest pointer: %w", err)
+	if err := s.pointerObjects.Put(ctx, ScopedLatestHeadKey(scope), bytes.NewReader(raw)); err != nil {
+		return fmt.Errorf("searchshard: put latest pointer %s: %w", scope, err)
 	}
-	s.commitCache.Put(ptr.CommitID, ptr, time.Time{})
+	s.commitCache.Put(scopedCommitKey{scope: scope, commitID: ptr.CommitID}, ptr, time.Time{})
 	s.manifestCache.Put(ptr.ManifestID, manifest, time.Time{})
 	s.latestMu.Lock()
-	s.latestPtr = ptr
-	s.latestFetched = time.Now()
+	s.latestByScope[scope] = cachedLatest{ptr: ptr, fetchedAt: time.Now()}
 	s.latestMu.Unlock()
 	return nil
 }

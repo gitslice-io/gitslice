@@ -332,3 +332,86 @@ func TestServiceProdHardeningStreamingLimitAndHighRefCap(t *testing.T) {
 		t.Fatalf("expected all 31 occurrences (1 decl + 30 calls), got %d", len(refRes.References))
 	}
 }
+
+func TestServiceMultiTenantScopeIsolationAndColdStartWarmup(t *testing.T) {
+	ctx := context.Background()
+	objStore := newCountingStore()
+	ptrStore := newCountingStore()
+	trees := treestore.New(objStore)
+	repo := newTestCommitRepo()
+
+	// Multi-tenant tree:
+	// - /gitslice has 3 files (well under MaxAutoIndexFiles=5)
+	// - /giant_tenant has 10 files (EXCEEDS MaxAutoIndexFiles=5!)
+	// Global root "/" has 13 files (> 5), so global indexing would fail,
+	// while per-account scope "gitslice" must warm up and serve searchshard cleanly!
+	files := map[string]string{
+		"/gitslice/internal/searchshard/builder.go": "package searchshard\n\nfunc BuildShardedIndex() {}\n",
+		"/gitslice/internal/searchshard/reader.go":  "package searchshard\n\nfunc UseBuilder() { BuildShardedIndex() }\n",
+		"/gitslice/docs/readme.md":                  "# gitslice\n",
+	}
+	for i := 0; i < 10; i++ {
+		files[fmt.Sprintf("/giant_tenant/pkg/f_%02d.go", i)] = "package pkg\n\nfunc BuildShardedIndex() {}\n"
+	}
+	c1 := commitTreeEdits(t, ctx, objStore, trees, repo, "", files, nil)
+
+	svc, err := NewService(ServiceConfig{
+		Objects:           objStore,
+		PointerObjects:    ptrStore,
+		Commits:           repo,
+		Trees:             trees,
+		MaxAutoIndexFiles: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// 1. Cold first query for /gitslice (no IndexCommit ever called!):
+	//    returns used=false immediately AND triggers background warmup for scope "gitslice".
+	_, used, err := svc.SearchCodeAtCommit(ctx, c1.Id, SearchCodeRequest{
+		Pattern:      "BuildShardedIndex",
+		PathPrefixes: []string{"/gitslice"},
+	})
+	if err != nil || used {
+		t.Fatalf("expected cold query used=false err=nil, got used=%v err=%v", used, err)
+	}
+
+	// Wait for the background warmup goroutine to finish.
+	svc.WaitWarmups()
+
+	// 2. Subsequent query for /gitslice MUST hit searchshard and return ONLY /gitslice matches!
+	res, used, err := svc.SearchCodeAtCommit(ctx, c1.Id, SearchCodeRequest{
+		Pattern:      "BuildShardedIndex",
+		PathPrefixes: []string{"/gitslice"},
+	})
+	if err != nil || !used {
+		t.Fatalf("expected warm scoped query used=true err=nil, got used=%v err=%v", used, err)
+	}
+	if len(res.Matches) != 2 {
+		t.Fatalf("expected 2 matches inside /gitslice (none from /giant_tenant), got %+v", res.Matches)
+	}
+	for _, m := range res.Matches {
+		if !strings.HasPrefix(m.Path, "gitslice/") {
+			t.Fatalf("cross-tenant leak detected: %s", m.Path)
+		}
+	}
+
+	// 3. Another tenant commits (c2 modifies only /giant_tenant): /gitslice's ScopeTreeID
+	//    is unchanged, so queries for /gitslice at c2 need ZERO delta files and ZERO diff!
+	c2 := commitTreeEdits(t, ctx, objStore, trees, repo, c1.Id, map[string]string{
+		"/giant_tenant/pkg/f_00.go": "package pkg\n\nfunc UpdatedGiant() {}\n",
+	}, nil)
+	resC2, used, err := svc.SearchCodeAtCommit(ctx, c2.Id, SearchCodeRequest{
+		Pattern:      "BuildShardedIndex",
+		PathPrefixes: []string{"/gitslice"},
+	})
+	if err != nil || !used || len(resC2.Matches) != 2 || resC2.Stats.DeltaFilesScanned != 0 {
+		t.Fatalf("expected zero-delta reuse when unrelated tenant commits: used=%v err=%v stats=%+v", used, err, resC2.Stats)
+	}
+
+	// 4. IndexChangedScopes on c2 skips oversized /giant_tenant gracefully without erroring.
+	if err := svc.IndexChangedScopes(ctx, c2.Id); err != nil {
+		t.Fatalf("IndexChangedScopes(c2) should skip oversized tenant cleanly, got %v", err)
+	}
+}

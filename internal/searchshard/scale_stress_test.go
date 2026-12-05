@@ -390,7 +390,7 @@ func TestLargeScale250Shards1GB(t *testing.T) {
 	m1Raw, _ := os.CreateTemp(t.TempDir(), "m1")
 	_ = m1Raw.Close()
 	compStart := time.Now()
-	m2, _, rebuilt, reused, ok, err := svc.compactIncremental(ctx, c2ID, root1, root2, manifest)
+	m2, _, rebuilt, reused, ok, err := svc.compactIncremental(ctx, "", c2ID, root1, root2, manifest)
 	compDur := time.Since(compStart)
 	if err != nil || !ok {
 		t.Fatalf("compactIncremental: ok=%v err=%v", ok, err)
