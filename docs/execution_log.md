@@ -1,5 +1,43 @@
 # Gitslice Execution Log
 
+## 2026-12-04: Stateless 100 GB Code Search (Phase 0 Fixes, Design Doc 42, and `internal/searchshard`)
+
+Request:
+
+- Audit Gitslice code search scalability toward a 100 GB codebase without introducing a stateful search server, fix immediate scaling bugs, document the stateless sharded range-read design, and implement the shard engine + scale benchmark harness.
+
+Implemented (3 stacked draft changesets):
+
+- **Layer 1 — Phase 0 scaling fixes (`internal/codesearch`, `internal/derived`, `server`):**
+  - Separated per-symbol ref cap (`MaxRefsPerSymbol = 16`) from per-file ref cap (`MaxRefsPerFile = 1024`) via `RefsCappedAtFileLimit` and `TruncatedSymbols` so `FindReferences` skips raw-blob fallback for unrelated symbols (previously 76.1% of repo files poisoned `RefsTruncated`).
+  - Added internal read-only manifest lookup (`deriveOrGetTreeReadOnly`) to eliminate deep-cloning during `QuerySymbols`/`FindReferences` traversal while keeping public APIs defensive.
+  - Added bounded parallel child prefetch (`16`), per-blob symbol memoization (`16,384` entries keyed by `(contentHash, ext)`), leaf-only derivation concurrency semaphore (`64`), bounded reference result accumulation with early stop, `indexworker` registration of `derived.SymbolsName`, and throughput/query benchmarks.
+- **Layer 2 — Architecture design (`docs/design/42_stateless_code_search.md`):**
+  - Specified `gitslice.searchshard.v1`: two-object immutable shards (`.toc` full-read cached + `.gidx` byte-range read only via `core/objectstore.Store.Get(ctx, key, offset, length)`), slice prefix routing, 2–3 RTT query flow, commit-exact delta overlay, activity-gated compaction (preserving scale-to-zero), and 100 GB storage/RAM/latency/R2 cost budgets.
+- **Layer 3 — Stateless range-read shard engine & benchmarks (`internal/searchshard`):**
+  - Implemented binary `.toc` + `.gidx` codecs (zstd file-table blocks with path prefix compression, delta-varint trigram postings, deduplicated-name symbol/ref postings), parallel path-partitioned shard builder (`BuildShard`, `BuildShardedIndex`, `LoadManifest`), stateless `Reader` with bounded `internal/lru` TOC & delta caches, and `SearchCode`/`FindSymbols`/`FindReferences` with RE2 trigram extraction, slice prefix routing, commit delta overlay, early-stop waves, and `<3`-char/trigram-less broad-query guardrails (`ErrQueryTooBroad`).
+  - Added unit/integration tests (asserting zero full reads of `.gidx` objects and filesystem `objectstore` compatibility) plus real-corpus and simulated 10 ms RTT (`core/objectstore/latency`) benchmarks.
+
+Measured benchmarks (2-core Intel Xeon @ 2.30 GHz, Gitslice real repo, 31 shards):
+
+- `internal/codesearch`: `AnalyzeGoFile` `7.80 MB/s`, `AnalyzeTSFile` `10.40 MB/s`.
+- `internal/derived`: `QuerySymbolsExact` `237 µs/op`, `FindReferencesRare` `232 µs/op`.
+- `internal/searchshard` build: `TrigramsOnly` `26.14 MB/s` (`0.2094×` index ratio, `37.3 KB/shard` TOC); `TrigramsAndSymbols` `11.43 MB/s` (`0.5262×` index ratio, `67.3 KB/shard` TOC).
+- `internal/searchshard` warm query: `FindSymbolsExact` `154 µs/op` (`2` range reads, `3.5 KB`, `0` blobs); `FindReferencesRare` `169 µs/op` (`2` range reads, `3.4 KB`, `0` blobs); `SearchCodeSliceScoped` `458 µs/op` (`1` shard routed, `5` range reads, `5.6 KB`).
+- `internal/searchshard` simulated 10 ms ObjectStore RTT: `FindSymbolsWarmTOC` `21.2 ms` (`2` range reads), `FindReferencesWarmTOC` `21.4 ms` (`2` range reads), `RareLiteralWarmTOC` `37.5 ms`, `RareLiteralColdTOC` `77.4 ms`.
+
+Verification:
+
+```bash
+gofmt -l internal/codesearch internal/derived internal/searchshard server
+go vet ./internal/codesearch ./internal/derived ./internal/searchshard ./internal/mcpserver ./server
+go test -race -count=1 ./internal/codesearch ./internal/derived ./internal/searchshard
+go test -count=1 ./internal/mcpserver ./server
+go test -count=1 ./internal/cli -run "TestCmdGSBinaryDoesNotLinkServerStorageStack|TestExtractedCLILibrariesHaveNoCLIDependencies"
+go build ./cmd/...
+gs -C /home/antigravity/gitslice validate --local
+```
+
 ## 2026-12-03: MySQL 8.0+ and TiDB Storage Backend Support
 
 Request:
