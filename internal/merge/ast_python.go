@@ -2059,6 +2059,12 @@ func mergePyDecls(baseDecls, oursDecls, theirsDecls []pyDecl) ([]pyDecl, bool) {
 						continue
 					}
 				}
+				if merged, ok := tryMergePyFuncDeclLiterals(bd, od, td); ok {
+					if !emit(merged) {
+						return nil, false
+					}
+					continue
+				}
 				return nil, false
 			}
 		}
@@ -2522,7 +2528,7 @@ func mergePyMatchingClass(bd, od, td pyDecl) (pyDecl, bool) {
 		return pyDecl{}, false
 	}
 
-	mergedMembers, ok := mergeSystemsDecls(bCls.members, oCls.members, tCls.members, nil)
+	mergedMembers, ok := mergeSystemsDecls(bCls.members, oCls.members, tCls.members, tryMergePyMethodLiterals)
 	if !ok {
 		return pyDecl{}, false
 	}

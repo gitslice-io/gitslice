@@ -744,6 +744,12 @@ func mergeGoDecls(baseDecls, oursDecls, theirsDecls []goDecl) ([]goDecl, bool) {
 					return nil, false
 				}
 			default:
+				if merged, ok := tryMergeGoFuncBodyLiterals(bd, od, td); ok {
+					if !emit(merged) {
+						return nil, false
+					}
+					continue
+				}
 				// Both sides modified the same declaration differently; fail safe.
 				return nil, false
 			}

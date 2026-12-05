@@ -1115,7 +1115,7 @@ func mergeTSJS(filePath string, base, ours, theirs []byte) ([]byte, bool) {
 		return nil, false
 	}
 
-	mergedDecls, declsOK := mergeTSDecls(b.decls, o.decls, t.decls)
+	mergedDecls, declsOK := mergeTSDecls(b.decls, o.decls, t.decls, isTSJSXExt(filePath))
 	if !declsOK {
 		return nil, false
 	}
@@ -3247,7 +3247,7 @@ func renderTSNamedExportDecl(d tsDecl) string {
 // TS/JS Stage 2: Top-Level Declarations & Barrel Exports Merging
 // ---------------------------------------------------------------------------
 
-func mergeTSDecls(baseDecls, oursDecls, theirsDecls []tsDecl) ([]tsDecl, bool) {
+func mergeTSDecls(baseDecls, oursDecls, theirsDecls []tsDecl, isJSX bool) ([]tsDecl, bool) {
 	baseIndex := make(map[string]int, len(baseDecls))
 	for i, d := range baseDecls {
 		baseIndex[d.key] = i
@@ -3402,6 +3402,12 @@ func mergeTSDecls(baseDecls, oursDecls, theirsDecls []tsDecl) ([]tsDecl, bool) {
 						}
 						continue
 					}
+				}
+				if merged, ok := tryMergeTSFuncDeclLiterals(bd, od, td, isJSX); ok {
+					if !emit(merged) {
+						return nil, false
+					}
+					continue
 				}
 				return nil, false
 			}
@@ -3979,7 +3985,13 @@ func mergeTSMatchingContainer(bd, od, td tsDecl) (tsDecl, bool) {
 		return tsDecl{}, false
 	}
 
-	mergedMembers, ok := mergeSystemsDecls(bBody.members, oBody.members, tBody.members, nil)
+	var mergeMember func(b, o, t systemsDecl) (systemsDecl, bool)
+	if !isInterface {
+		mergeMember = func(b, o, t systemsDecl) (systemsDecl, bool) {
+			return tryMergeTSMethodLiterals(b, o, t, bd.isJSX)
+		}
+	}
+	mergedMembers, ok := mergeSystemsDecls(bBody.members, oBody.members, tBody.members, mergeMember)
 	if !ok {
 		return tsDecl{}, false
 	}
