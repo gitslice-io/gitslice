@@ -1,8 +1,9 @@
 // Package merge provides deterministic, fail-safe language- and format-aware
 // three-way auto-merge fallbacks (Go AST, TypeScript/JavaScript/TSX/JSX,
-// Python, Rust, Java, C#, C/C++, JSON, JSONC, YAML, TOML, Protobuf, go.mod,
-// HCL/Terraform) and structured conflict hunk enrichment with enclosing symbol
-// lookup.
+// Python, Rust, Java, C#, C/C++, Kotlin, Swift, Dart, Scala, PHP, Solidity,
+// Gleam, QML, SystemVerilog, Devicetree Source, JSON, JSONC, YAML, TOML,
+// Protobuf, go.mod, HCL/Terraform) and structured conflict hunk enrichment with
+// enclosing symbol lookup.
 package merge
 
 import (
@@ -34,7 +35,8 @@ func tryAutoMergeRaw(filePath string, base, ours, theirs []byte) ([]byte, bool) 
 	if isJSONCPath(normPath, baseName) {
 		return mergeJSONC(base, ours, theirs)
 	}
-	switch strings.ToLower(path.Ext(baseName)) {
+	ext := strings.ToLower(path.Ext(baseName))
+	switch ext {
 	case ".go":
 		return mergeGoAST(filePath, base, ours, theirs)
 	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
@@ -49,6 +51,10 @@ func tryAutoMergeRaw(filePath string, base, ours, theirs []byte) ([]byte, bool) 
 		return mergeCSharpAST(base, ours, theirs)
 	case ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx":
 		return mergeCppAST(base, ours, theirs)
+	case ".kt", ".kts", ".swift", ".dart", ".scala", ".sbt",
+		".php", ".phtml", ".php3", ".php4", ".php5", ".phps", ".phpt",
+		".sol", ".gleam", ".qml", ".sv", ".svh", ".dts":
+		return mergeBraceLang(ext, base, ours, theirs)
 	case ".json":
 		return mergeJSON(base, ours, theirs)
 	case ".yaml", ".yml":

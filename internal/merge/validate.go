@@ -40,7 +40,8 @@ func ValidateMerged(filePath string, base, ours, theirs, merged []byte) (reason 
 	if isJSONCPath(normPath, baseName) {
 		return validateJSONCMerged(base, merged)
 	}
-	switch strings.ToLower(path.Ext(baseName)) {
+	ext := strings.ToLower(path.Ext(baseName))
+	switch ext {
 	case ".proto":
 		return validateProtoMerged(base, merged)
 	case ".go":
@@ -57,6 +58,10 @@ func ValidateMerged(filePath string, base, ours, theirs, merged []byte) (reason 
 		return validateCSharpMerged(base, ours, theirs, merged)
 	case ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx":
 		return validateCppMerged(base, ours, theirs, merged)
+	case ".kt", ".kts", ".swift", ".dart", ".scala", ".sbt",
+		".php", ".phtml", ".php3", ".php4", ".php5", ".phps", ".phpt",
+		".sol", ".gleam", ".qml", ".sv", ".svh", ".dts":
+		return validateBraceLangMerged(ext, base, ours, theirs, merged)
 	case ".json":
 		return validateJSONMerged(base, merged)
 	case ".yaml", ".yml":

@@ -264,7 +264,11 @@ paths are materialized as explicit local conflicts. When a line-level merge
 conflicts on a supported format (Go `.go`, TypeScript/JavaScript/TSX/JSX
 `.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs`, Python `.py`/`.pyi`,
 Rust `.rs`, Java `.java`, C# `.cs`,
-C/C++ `.c`/`.h`/`.cc`/`.cpp`/`.cxx`/`.hpp`/`.hh`/`.hxx`, JSON `.json`, JSONC
+C/C++ `.c`/`.h`/`.cc`/`.cpp`/`.cxx`/`.hpp`/`.hh`/`.hxx`,
+Kotlin `.kt`/`.kts`, Swift `.swift`, Dart `.dart`, Scala `.scala`/`.sbt`,
+PHP `.php`/`.phtml`/`.php3`–`.php5`/`.phps`/`.phpt`, Solidity `.sol`,
+Gleam `.gleam`, QML `.qml`, SystemVerilog `.sv`/`.svh`, Devicetree Source `.dts`,
+JSON `.json`, JSONC
 `.jsonc`/`tsconfig*.json`/`jsconfig.json`/`.vscode/*.json`, YAML `.yaml`/`.yml`,
 TOML `.toml`, Protobuf `.proto`, `go.mod`, or HCL/Terraform
 `.tf`/`.hcl`/`.tfvars`) and no explicit `.gitslice/merge.yaml` rule
@@ -319,17 +323,21 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
   or `fail`): if distant non-overlapping edits introduce a syntax error or
   semantic collision not present in base (such as duplicate Protobuf wire tags
   including across `oneof`s or reserved tag/range reuse, duplicate Go/TS/JS/
-  Python/Rust/Java/C#/C++ declarations or class members while allowing valid
+  Python/Rust/Java/C#/C++/Kotlin/Swift/Dart/Scala/PHP/Solidity/Gleam/QML/
+  SystemVerilog/DTS declarations or container members while allowing valid
   constructs like Go `init()`/`_`, TS overloads/`interface` merging, Python
-  `@overload`/`@property`+`@x.setter`, Rust inherent+trait `impl`s/`#[cfg]`, or
-  Java/C#/C++ distinct overloads, or duplicate JSON/JSONC/YAML/TOML/`go.mod`/HCL
-  keys), the line merge is rejected and surfaced as a structured semantic
-  conflict preserving both sides and the exact hazard reason (lexer/delimiter
-  checks always act as hard gates, while conservative structural parsers only
-  reject a failed structural parse when both sides parsed cleanly so valid
-  out-of-subset constructs such as Python interleaved imports or HCL repeated
-  `provider` blocks never false-positive). A validated clean merge becomes the
-  edit; if lines overlap:
+  `@overload`/`@property`+`@x.setter`, Rust inherent+trait `impl`s/`#[cfg]`,
+  Java/C#/C++/Kotlin/Swift/Scala/Solidity distinct overloads, Kotlin `init`
+  blocks, Swift `extension`s, QML unnamed child items, SystemVerilog unlabeled
+  `always_*` blocks, or DTS `&ref` overlays, or duplicate
+  JSON/JSONC/YAML/TOML/`go.mod`/HCL keys), the line merge is rejected and
+  surfaced as a structured semantic conflict preserving both sides and the exact
+  hazard reason (lexer/delimiter checks always act as hard gates, while
+  conservative structural parsers only reject a failed structural parse when
+  both sides parsed cleanly so valid out-of-subset constructs such as Python
+  interleaved imports, HCL repeated `provider` blocks, mixed HTML/PHP templates,
+  or Scala 3 significant-indentation blocks never false-positive). A validated
+  clean merge becomes the edit; if lines overlap:
   1. When no `.gitslice/merge.yaml` rule overrides it (or the rule is
      `ast` or `recheck`), a deterministic, fail-safe structured auto-merge
      (`internal/merge.TryAutoMerge`, also guarded by `ValidateMerged`) is
@@ -408,6 +416,68 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        (functions keyed by `name(paramTypes)` + cv/ref qualifiers, `struct`,
        `class`, `enum`, `namespace`, `using`, `typedef`), strictly failing safe
        on preprocessor hazards, same-signature conflicts, or unbalanced syntax.
+     - **Brace-Delimited & Structured Language Family (`ast_brace_*.go`)**:
+       pure-Go profile-driven structural lexer and 2-stage 3-way merger
+       (Stage 1: import/use/include block merge + clean line-merged body;
+       Stage 2: top-level declaration & recursive container member merge)
+       supporting 10 languages with strict fail-safe and post-merge validation
+       guards:
+       - **Kotlin (`.kt`, `.kts`)**: `@file:` annotations, `package` + `import`
+         block, top-level `fun`/`class`/`data class`/`sealed class`/`interface`/
+         `object`/`enum class`/`typealias`/`val`/`var`, and recursive
+         class/object/interface/companion-object/enum members (keying overloaded
+         `fun` and `constructor` by parameter types, attaching custom `get`/`set`
+         accessors).
+       - **Swift (`.swift`)**: `import` (`@testable`/`@_exported`), top-level
+         `func`/`class`/`struct`/`enum`/`protocol`/`extension`/`actor`/
+         `typealias`/`let`/`var`, and recursive members (keying overloaded
+         `func`/`init`/`subscript` by labels + types); fails safe on `#if`/
+         `#elseif`/`#else`/`#endif` conditional compilation directives.
+       - **Dart (`.dart`)**: `library`/`part of` header, grouped `import`/
+         `export`/`part` directives, top-level `class`/`mixin`/`extension`/
+         `extension type`/`enum`/`typedef`/functions/vars, and recursive class/
+         mixin/extension/enum members (named constructors, getters, setters,
+         operators, methods, fields).
+       - **Scala (`.scala`, `.sbt`)**: `package` + `import` (including selective
+         `import a.b.{C, D}` merging), top-level `class`/`case class`/`object`/
+         `package object`/`trait`/`enum`/`def`/`val`/`type` (preserving
+         companion `class` + `object` coexistence), and recursive members with
+         curried overload keying; fails safe on Scala 3 significant-indentation
+         blocks and wildcard overlaps.
+       - **PHP (`.php`, `.phtml`, `.php3`–`.php5`, `.phps`, `.phpt`)**: requires
+         a clean `<?php` envelope (strictly failing safe on mixed HTML/PHP
+         templates), `declare(...)` + `namespace` header, `use` / `use function`
+         / `use const` (including grouped `use A\{B, C};`), top-level
+         `function`/`class`/`interface`/`trait`/`enum`/`const`, and recursive
+         class/trait/enum members with PHP 8 `#[Attribute]` support and
+         case-insensitive method/function collision detection.
+       - **Solidity (`.sol`)**: preserves `// SPDX-License-Identifier:` and all
+         `pragma` directives (strictly failing safe when `pragma` or SPDX
+         differs on both sides), merges `import` blocks (including selective
+         `import {A, B} from "...";`), top-level `contract`/`interface`/
+         `library`/`struct`/`enum`/`function`/`error`/`event`/`type`/`using`,
+         and recursive contract members (overloaded `function` by canonical
+         parameter types, `modifier`, `event`, `error`, `constructor`,
+         `receive`, `fallback`, state variables).
+       - **Gleam (`.gleam`)**: `import` block (including selective
+         `import mod.{a, b}` merging and module local-name collision detection)
+         and top-level `pub`/`fn`/`type`/`const` items (including bodyless
+         `@external` functions and opaque/alias types).
+       - **QML (`.qml`)**: `pragma` (fail-safe on conflict) + `import` block +
+         root component with recursive merging of properties, bindings, signals,
+         functions, enums, grouped properties, value interceptors, inline
+         components, and `id:`-keyed child items.
+       - **SystemVerilog (`.sv`, `.svh`)**: `` `timescale ``/`` `default_nettype ``
+         header, `` `include `` + `import` block (strictly failing safe on
+         `` `ifdef ``/`` `ifndef ``/`` `elsif ``/`` `else ``/`` `endif ``/
+         `` `define ``), and keyword-delimited `module`/`interface`/`package`/
+         `class`/`program`/`checker`/`function`/`task` blocks with recursive
+         member merging.
+       - **Devicetree Source (`.dts`)**: `/dts-v1/;` + `/plugin/;` header,
+         `#include` / `/include/` block (strictly failing safe on `#ifdef`/
+         `#ifndef`/`#if`/`#elif`/`#else`/`#endif`/`#define`), top-level `/` /
+         `&ref` / labeled node blocks, and recursive property + child node
+         merging with label collision detection.
      - **JSON / YAML (`.json`, `.yaml`, `.yml`)**: key-level 3-way merge on
        JSON objects and YAML mappings for independent sibling key
        additions/modifications/deletions, failing safe on same-key value
