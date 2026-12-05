@@ -330,7 +330,7 @@ To support both **100K+ top-level account folders** and **global cross-tenant se
   - Global cross-tenant queries read 1 manifest.
   - Single-account queries still route to only the 1–2 shards whose `[MinPath, MaxPath]` overlaps `/<account>/`.
   - **Zero-delta subtree pruning:** When serving a single-account query from the unified manifest, `resolveManifestAndDelta` checks the account subtree's Merkle `TreeID` first—unrelated tenant commits incur zero diff or delta work, and same-account deltas narrow `DiffTree` to `/<account>`.
-- **Fast-start / oversized fallback (`search/scopes/<account>/latest.json`):** When the global manifest is still cold (or exceeds `GITSLICE_SEARCHSHARD_MAX_AUTO_INDEX_FILES`), queries fall back transparently to a per-account scoped manifest while triggering bounded, singleflight non-blocking background warm-up.
+- **Fast-start / oversized fallback (`search/scopes/<account>/latest.json`):** When the global manifest is still cold (or exceeds `GITSLICE_SEARCHSHARD_MAX_AUTO_INDEX_FILES`), `indexworker` compacts changed account scopes first (~1–2s) so active tenants reach zero delta lag immediately even across frequent rolling deploys, and queries fall back transparently to the scoped manifest while seeding the unified global manifest.
 - **2 GiB single-VM memory safety:** Cold walks use a bounded-concurrency LIFO depth-first scan (`listFilesBounded`) over `treestore.NewUncached(BulkObjects)` that aborts immediately upon exceeding `MaxAutoIndexFiles`, bulk blob reads/writes bypass the hot object cache via `BulkObjects`, and `buildFullStreaming` builds 1 shard (`16 MiB` default, `<= 8,192` files) at a time while releasing raw blobs per-doc and posting maps per-section.
 
 ---
