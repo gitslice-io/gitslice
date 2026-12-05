@@ -37,6 +37,12 @@ func ValidateMerged(filePath string, base, ours, theirs, merged []byte) (reason 
 	if baseName == "go.mod" {
 		return validateGoModMerged(base, merged)
 	}
+	if baseName == "pkgbuild" {
+		return validateBashMerged(base, ours, theirs, merged)
+	}
+	if baseName == ".rprofile" {
+		return validateRLangMerged(base, ours, theirs, merged)
+	}
 	if isJSONCPath(normPath, baseName) {
 		return validateJSONCMerged(base, merged)
 	}
@@ -62,6 +68,30 @@ func ValidateMerged(filePath string, base, ours, theirs, merged []byte) (reason 
 		".php", ".phtml", ".php3", ".php4", ".php5", ".phps", ".phpt",
 		".sol", ".gleam", ".qml", ".sv", ".svh", ".dts":
 		return validateBraceLangMerged(ext, base, ours, theirs, merged)
+	case ".rb":
+		return validateRubyMerged(base, ours, theirs, merged)
+	case ".ex", ".exs":
+		return validateElixirMerged(base, ours, theirs, merged)
+	case ".lua":
+		return validateLuaMerged(base, ours, theirs, merged)
+	case ".sh", ".bash":
+		return validateBashMerged(base, ours, theirs, merged)
+	case ".r":
+		return validateRLangMerged(base, ours, theirs, merged)
+	case ".m":
+		return validateMatlabMerged(base, ours, theirs, merged)
+	case ".f", ".for", ".f90":
+		return validateFortranMerged(filePath, base, ours, theirs, merged)
+	case ".hs":
+		return validateHaskellMerged(base, ours, theirs, merged)
+	case ".ml", ".mli":
+		return validateOCamlMerged(base, ours, theirs, merged)
+	case ".erl", ".hrl", ".escript":
+		return validateErlangMerged(base, ours, theirs, merged)
+	case ".scm":
+		return validateSchemeMerged(base, ours, theirs, merged)
+	case ".nix":
+		return validateNixMerged(base, ours, theirs, merged)
 	case ".json":
 		return validateJSONMerged(base, merged)
 	case ".yaml", ".yml":

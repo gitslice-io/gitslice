@@ -268,6 +268,9 @@ C/C++ `.c`/`.h`/`.cc`/`.cpp`/`.cxx`/`.hpp`/`.hh`/`.hxx`,
 Kotlin `.kt`/`.kts`, Swift `.swift`, Dart `.dart`, Scala `.scala`/`.sbt`,
 PHP `.php`/`.phtml`/`.php3`–`.php5`/`.phps`/`.phpt`, Solidity `.sol`,
 Gleam `.gleam`, QML `.qml`, SystemVerilog `.sv`/`.svh`, Devicetree Source `.dts`,
+Ruby `.rb`, Elixir `.ex`/`.exs`, Lua `.lua`, Bash/Shell `.sh`/`.bash`/`PKGBUILD`,
+R `.R`/`.r`/`.Rprofile`, MATLAB `.m`, Fortran `.f`/`.for`/`.f90`, Haskell `.hs`,
+OCaml `.ml`/`.mli`, Erlang `.erl`/`.hrl`/`.escript`, Scheme `.scm`, Nix `.nix`,
 JSON `.json`, JSONC
 `.jsonc`/`tsconfig*.json`/`jsconfig.json`/`.vscode/*.json`, YAML `.yaml`/`.yml`,
 TOML `.toml`, Protobuf `.proto`, `go.mod`, or HCL/Terraform
@@ -478,6 +481,86 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
          `#ifndef`/`#if`/`#elif`/`#else`/`#endif`/`#define`), top-level `/` /
          `&ref` / labeled node blocks, and recursive property + child node
          merging with label collision detection.
+     - **Ruby (`.rb`)**: pure-Go `end`-balanced lexer/parser (handling
+       `#` / `=begin`..`=end` comments, strings with `#{...}` interpolation,
+       heredocs, percent literals, regexes, symbols, postfix `if`/`unless`, and
+       endless `def`) preserves shebangs and magic comments
+       (`# frozen_string_literal: true`), merges leading `require` /
+       `require_relative` blocks, top-level `class`/`module`/`def`/constants,
+       and distinct sibling methods/nested containers inside matching
+       `class`/`module` blocks, failing safe on bare visibility-section changes
+       (`private`/`protected`/`public`), same-method conflicts, duplicates, or
+       imperative top-level hazards.
+     - **Elixir (`.ex`, `.exs`)**: pure-Go `do`/`fn`..`end` lexer/parser
+       (handling triple-quoted strings, sigils, `do:` keyword pairs, `?c`
+       codepoints, and `@doc`/`@spec`/`@impl` attributes) merges leading
+       `alias`/`import`/`require`/`use` blocks, `defmodule` containers, and
+       sibling `def`/`defp`/`defmacro`/`defmacrop` definitions keyed by
+       `name/arity` (grouping contiguous multi-clause heads and tracking default
+       argument arity ranges), failing safe on arity collisions, same-body
+       conflicts, or unbalanced blocks.
+     - **Lua (`.lua`)**: pure-Go `end`/`repeat..until`-balanced lexer/parser
+       (handling `--` / `--[=[...]=]` comments and long-bracket strings) merges
+       leading `local X = require(...)` blocks and distinct top-level `function`
+       / `local function` / `M.fn` / `M:fn` definitions (preserving `local M = {}`
+       and trailing `return M`), failing safe on duplicate names, imperative
+       top-level edits, or syntax errors.
+     - **Bash / Shell (`.sh`, `.bash`, `PKGBUILD`)**: pure-Go shell scanner
+       (handling `#` comments, single/double/ANSI-C quotes, `${...}`/`$(...)`,
+       heredocs, `case..esac` patterns, `if..fi`, and `do..done`) preserves
+       shebangs and `set -...`/`shopt` headers and merges leading `source`/`.`
+       lines and distinct `name() { ... }` / `function name { ... }` functions
+       **only** when top-level imperative statements outside functions are
+       unchanged across all three sides.
+     - **R (`.R`, `.r`, `.Rprofile`)**: pure-Go lexer/parser (handling `#`
+       comments, raw strings `r"(...)"`, and backtick identifiers) merges
+       leading `library(...)`/`require(...)` blocks and distinct top-level
+       `name <- function(...) { ... }` / `name = function(...) { ... }`
+       definitions only when top-level imperative statements are unchanged.
+     - **MATLAB (`.m`)**: pure-Go `end`-balanced lexer/parser (handling
+       `%` / `%{...%}` comments, `...` continuations, transpose `'` vs char
+       vectors, and indexing `A(1:end)`) merges distinct `end`-terminated
+       `function ... end` blocks and sibling `classdef`/`properties`/`methods`
+       members, failing safe on script-style `.m` imperative edits or legacy
+       un-ended functions.
+     - **Fortran (`.f`, `.for`, `.f90`)**: pure-Go case-insensitive lexer/parser
+       (supporting free-form `&` continuations and fixed-form `C`/`*` comments)
+       merges `use` statements and distinct `module`/`subroutine`/`function`
+       units (including `contains` subprograms inside matching modules), failing
+       safe on case-insensitive duplicate unit names or unbalanced `end` blocks.
+     - **Haskell (`.hs`)**: pure-Go offside-rule indentation-aware lexer/parser
+       (handling `--` / nested `{- ... -}` comments, pragmas, string gaps, and
+       identifier primes vs char literals) preserves `module ... where`, merges
+       `{-# LANGUAGE ... #-}` pragmas, `import`/`import qualified` blocks, and
+       distinct top-level `data`/`newtype`/`type`/`class`/`instance` and grouped
+       function+type-signature definitions.
+     - **OCaml (`.ml`, `.mli`)**: pure-Go lexer/parser (handling nested
+       `(* ... *)` comments with embedded strings, `{|...|}` quoted strings,
+       `'a` type variables vs char literals, and nested `let ... in`) merges
+       leading `open` blocks and distinct top-level `let`/`let rec`/`type`/
+       `module`/`val`/`exception`/`external` bindings, failing safe on
+       imperative `let () =` / top-level `let ... in` expressions or duplicates.
+     - **Erlang (`.erl`, `.hrl`, `.escript`)**: pure-Go dot-terminated form
+       parser (handling `%` comments, `$c` char literals, quoted atoms, and
+       multi-clause `;` functions) preserves `-module(...)`, merges
+       `-include`/`-include_lib`/`-import` directives, merges `-export([...])`
+       `fun/arity` lists cleanly, and merges distinct `-record(...)` definitions
+       and function clause groups keyed by `name/arity` (with attached `-spec`),
+       failing safe on conditional macros (`-ifdef`), duplicate exports, or
+       missing full-stops.
+     - **Scheme (`.scm`)**: pure-Go balanced S-expression parser (handling `;` /
+       nested `#| ... |#` comments, `#\(` char literals, `[...]` brackets, and
+       `|...|` symbols) merges `(import ...)` forms/library specs and distinct
+       `(define ...)`, `(define-syntax ...)`, `(define-record-type ...)`, and
+       `(define-values ...)` forms, failing safe on unbalanced parens,
+       imperative top-level edits, or duplicate defined names.
+     - **Nix (`.nix`)**: pure-Go Nix attribute-set structural merger (handling
+       `#` and `/* */` comments, `"..."` and `''...''` multiline strings with
+       `${...}` antiquotation, `{ inputs... }:` formal parameter sets,
+       `let ... in`, `rec { ... }`, `inherit`, and dotted paths) merges distinct
+       sibling attributes recursively across nested attrsets, failing safe on
+       same-attribute conflicts, `a` vs `a.b` path collisions, `inherit`
+       duplicates, or missing semicolons.
      - **JSON / YAML (`.json`, `.yaml`, `.yml`)**: key-level 3-way merge on
        JSON objects and YAML mappings for independent sibling key
        additions/modifications/deletions, failing safe on same-key value

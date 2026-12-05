@@ -1,9 +1,10 @@
 // Package merge provides deterministic, fail-safe language- and format-aware
 // three-way auto-merge fallbacks (Go AST, TypeScript/JavaScript/TSX/JSX,
 // Python, Rust, Java, C#, C/C++, Kotlin, Swift, Dart, Scala, PHP, Solidity,
-// Gleam, QML, SystemVerilog, Devicetree Source, JSON, JSONC, YAML, TOML,
-// Protobuf, go.mod, HCL/Terraform) and structured conflict hunk enrichment with
-// enclosing symbol lookup.
+// Gleam, QML, SystemVerilog, Devicetree Source, Ruby, Elixir, Lua, Bash/Shell,
+// R, MATLAB, Fortran, Haskell, OCaml, Erlang, Scheme, Nix, JSON, JSONC, YAML,
+// TOML, Protobuf, go.mod, HCL/Terraform) and structured conflict hunk
+// enrichment with enclosing symbol lookup.
 package merge
 
 import (
@@ -32,6 +33,12 @@ func tryAutoMergeRaw(filePath string, base, ours, theirs []byte) ([]byte, bool) 
 	if baseName == "go.mod" {
 		return mergeGoMod(base, ours, theirs)
 	}
+	if baseName == "pkgbuild" {
+		return mergeBashAST(base, ours, theirs)
+	}
+	if baseName == ".rprofile" {
+		return mergeRLangAST(base, ours, theirs)
+	}
 	if isJSONCPath(normPath, baseName) {
 		return mergeJSONC(base, ours, theirs)
 	}
@@ -55,6 +62,30 @@ func tryAutoMergeRaw(filePath string, base, ours, theirs []byte) ([]byte, bool) 
 		".php", ".phtml", ".php3", ".php4", ".php5", ".phps", ".phpt",
 		".sol", ".gleam", ".qml", ".sv", ".svh", ".dts":
 		return mergeBraceLang(ext, base, ours, theirs)
+	case ".rb":
+		return mergeRubyAST(base, ours, theirs)
+	case ".ex", ".exs":
+		return mergeElixirAST(base, ours, theirs)
+	case ".lua":
+		return mergeLuaAST(base, ours, theirs)
+	case ".sh", ".bash":
+		return mergeBashAST(base, ours, theirs)
+	case ".r":
+		return mergeRLangAST(base, ours, theirs)
+	case ".m":
+		return mergeMatlabAST(base, ours, theirs)
+	case ".f", ".for", ".f90":
+		return mergeFortranAST(filePath, base, ours, theirs)
+	case ".hs":
+		return mergeHaskellAST(base, ours, theirs)
+	case ".ml", ".mli":
+		return mergeOCamlAST(base, ours, theirs)
+	case ".erl", ".hrl", ".escript":
+		return mergeErlangAST(base, ours, theirs)
+	case ".scm":
+		return mergeSchemeAST(base, ours, theirs)
+	case ".nix":
+		return mergeNixAST(base, ours, theirs)
 	case ".json":
 		return mergeJSON(base, ours, theirs)
 	case ".yaml", ".yml":
