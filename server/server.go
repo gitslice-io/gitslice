@@ -68,10 +68,11 @@ const (
 )
 
 type infra struct {
-	db             storage.Backend
-	rawObjectStore service.ObjectStore
-	objectStore    service.ObjectStore
-	secrets        *secretbox.Box
+	db                  storage.Backend
+	rawObjectStore      service.ObjectStore
+	uncachedObjectStore service.ObjectStore
+	objectStore         service.ObjectStore
+	secrets             *secretbox.Box
 }
 
 func openInfra(ctx context.Context, cfg Config) (*infra, error) {
@@ -95,14 +96,15 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	objectStore := packed.New(rawObjectStore, db.PackedObjects())
-	objectStore = cache.New(objectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
+	uncachedObjectStore := packed.New(rawObjectStore, db.PackedObjects())
+	objectStore := cache.New(uncachedObjectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
 	db.SetTreeStore(treestore.New(objectStore))
 	return &infra{
-		db:             db,
-		rawObjectStore: rawObjectStore,
-		objectStore:    objectStore,
-		secrets:        secrets,
+		db:                  db,
+		rawObjectStore:      rawObjectStore,
+		uncachedObjectStore: uncachedObjectStore,
+		objectStore:         objectStore,
+		secrets:             secrets,
 	}, nil
 }
 
@@ -329,7 +331,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		searchSvc, err = searchshard.NewService(searchshard.ServiceConfig{
 			Objects:        objectStore,
 			PointerObjects: inf.rawObjectStore,
-			BulkObjects:    inf.rawObjectStore,
+			BulkObjects:    inf.uncachedObjectStore,
 			Commits:        commitRepo,
 			BuildOptions: searchshard.BuildOptions{
 				TargetShardBytes: cfg.Workers.SearchShardTargetBytes,
