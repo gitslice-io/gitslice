@@ -25,9 +25,9 @@ Use this skill whenever a change adds or alters user-facing CLI commands/flags, 
 - Update or add relevant posts under `web/src/routes/blog/content/`.
 - Use user-facing product language only — `web/src/routes/blog/renderPost.test.ts` fails if posts mention internal infra (`Cloud Run`, `Cloudflare Workers`, `Cloud Build`, `scale to zero`) or link to invalid doc section IDs.
 
-## 4. Execution Log
+## 4. Changeset Description
 
-- For meaningful architecture, data model, validation, concurrency, API, or test changes, append a dated entry to `docs/execution_log.md` (goal, decisions, findings, exact verification commands).
+- For meaningful architecture, data model, validation, concurrency, API, or test changes, capture the goal, key decisions/tradeoffs, verification findings, and exact verification commands in the changeset description (`gs create --description ...`), and update the relevant `docs/design/*.md` when architecture or invariants change.
 
 ## 5. Verify All Parity Tests
 

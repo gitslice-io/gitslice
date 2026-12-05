@@ -5,13 +5,13 @@ investigations, removed features, or specs that have been consolidated into the
 active design documents under [`design/`](../). They are kept for archaeological
 reference and should not be treated as the current specification.
 
-Note: `10_execution_log.md` was moved out of `design/` to
-[`docs/execution_log.md`](../../docs/execution_log.md).
+Note: `10_execution_log.md` (later `docs/execution_log.md`) was retired in favor
+of native Gitslice changeset descriptions and commit history (`gs log`).
 
 | Archived file | Status / Reason | Superseded by |
 | --- | --- | --- |
 | `08_mvp_implementation.md` | Historical MVP implementation blueprint | [`01_gitslice_architecture_design.md`](../01_gitslice_architecture_design.md), [`02_storage.md`](../02_storage.md), [`03_core_api.md`](../03_core_api.md) |
-| `09_execution_plan.md` | Historical MVP phase-by-phase rollout plan | [`docs/execution_log.md`](../../docs/execution_log.md) |
+| `09_execution_plan.md` | Historical MVP phase-by-phase rollout plan | Native commit & changeset history (`gs log`) |
 | `14_web_style_guide.md` | Historical editorial web style guide | [`11_web_interface_design.md`](../11_web_interface_design.md) |
 | `18_agent_workspace_preupload.md` | Historical proposal (partial capture diagnostics shipped; rest superseded) | [`04_cli_design.md`](../04_cli_design.md), [`16_bring_your_own_agent.md`](../16_bring_your_own_agent.md) |
 | `19_object_storage_wal.md` | Shelved (2026-08-20; throughput issue was a measurement artifact) | [`02_storage.md`](../02_storage.md), [`28_benchmarks.md`](../28_benchmarks.md) |

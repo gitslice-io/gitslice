@@ -366,4 +366,4 @@ Living design documents in `design/`:
 Historical and operational references:
 
 - [`design/archive/`](archive/): superseded design drafts and historical phase plans
-- [`docs/execution_log.md`](../docs/execution_log.md): chronological implementation and operational log
+- Commit and changeset history (`gs log`, `gs show`, `/cs/<id>`): chronological implementation, verification, and operational record

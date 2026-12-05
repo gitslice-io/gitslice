@@ -21,7 +21,7 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | `tests/cli`, `tests/rpc`, `tests/selfhost`, `tests/load`, `tests/bench` | Real-Postgres CLI/RPC e2e, self-hosted e2e, opt-in `-tags load` tests, and benchmarks | `.agents/skills/selfhost-e2e/SKILL.md` |
 | `ops/`, `automations/`, `workers/` | Internal CI/VM/Cloud Build/mirror ops, public automation templates, Cloudflare Workers (`agents`, `automation-dispatch`, `doorbell`, `edge-cache`) | — |
 
-Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` (`00_product.md`, `01_gitslice_architecture_design.md`, `02_storage.md`, `03_core_api.md`, `04_cli_design.md`, `05_git_compatibility.md`, `07_conflict_resolution.md`, `11_web_interface_design.md`, `12_account_auth.md`, `16_bring_your_own_agent.md`, `17_continuous_integration.md`, `21_self_hosting.md`, `30_lazy_workspaces.md`, `33_secrets.md`, `34_automations.md`, `36_multi_agent_collaboration.md`) and `docs/execution_log.md`.
+Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` (`00_product.md`, `01_gitslice_architecture_design.md`, `02_storage.md`, `03_core_api.md`, `04_cli_design.md`, `05_git_compatibility.md`, `07_conflict_resolution.md`, `11_web_interface_design.md`, `12_account_auth.md`, `16_bring_your_own_agent.md`, `17_continuous_integration.md`, `21_self_hosting.md`, `30_lazy_workspaces.md`, `33_secrets.md`, `34_automations.md`, `36_multi_agent_collaboration.md`).
 
 ### On-Demand Procedural Skills
 
@@ -79,9 +79,9 @@ Update every affected surface in the same changeset (see `.agents/skills/doc-and
 - **SQL schema migration:** follow `.agents/skills/sql-migration/SKILL.md` (matching `0080+` files in both `migrations/` and `migrations_mysql/`).
 - **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts` and `.gitslice/hooks.yaml`).
 
-## Logging Rule
+## Changeset Descriptions
 
-Append a dated entry to `docs/execution_log.md` for changes affecting architecture, data model, validation, concurrency, API shape, or test coverage (goal, key decisions/tradeoffs, verification findings, and exact verification commands). Mechanical edits do not need long entries.
+Record the goal, key decisions/tradeoffs, verification findings, and exact verification commands in the **changeset description** (`gs create --description ...`) for changes affecting architecture, data model, validation, concurrency, API shape, or test coverage, and update the relevant `docs/design/*.md` when architecture or invariants change. Do not maintain a shared append-only execution log file, which serializes parallel changesets on base conflicts.
 
 ## Verification
 
