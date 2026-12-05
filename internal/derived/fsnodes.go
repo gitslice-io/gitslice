@@ -256,25 +256,40 @@ func (d *FsnodesDeriver) CloneTree(value any) any {
 // GetFsnode returns the recursive FsnodeSummary for dirPath at commitID
 // without walking descendants. For "/" it returns the root summary directly;
 // for a nested directory it resolves only the ancestor path to the directory's
-// tree_id and reads its cached/persisted FsnodeSummary in O(1).
+// tree_id and reads its cached/persisted FsnodeSummary in O(1) without deriving
+// unrelated sibling accounts/subtrees on a cold commit.
 func (m *Manager) GetFsnode(ctx context.Context, commitID, dirPath string) (*FsnodeSummary, error) {
 	p, err := normalizeDirPath(dirPath)
 	if err != nil {
 		return nil, err
 	}
-	val, err := m.DeriveOrGet(ctx, commitID, FsnodesName)
-	if err != nil {
-		return nil, err
-	}
-	fc, ok := val.(*FsnodeCommit)
-	if !ok || fc == nil {
-		return nil, fmt.Errorf("derived: unexpected fsnodes commit artifact type %T", val)
-	}
 	if p == "/" {
+		val, err := m.DeriveOrGet(ctx, commitID, FsnodesName)
+		if err != nil {
+			return nil, err
+		}
+		fc, ok := val.(*FsnodeCommit)
+		if !ok || fc == nil {
+			return nil, fmt.Errorf("derived: unexpected fsnodes commit artifact type %T", val)
+		}
 		cp := fc.Root
 		return &cp, nil
 	}
-	return m.GetFsnodeAtTree(ctx, fc.RootTreeID, p)
+	if val, hit, err := m.TryGet(ctx, commitID, FsnodesName); err != nil {
+		return nil, err
+	} else if hit {
+		if fc, ok := val.(*FsnodeCommit); ok && fc != nil {
+			return m.GetFsnodeAtTree(ctx, fc.RootTreeID, p)
+		}
+	}
+	commit, err := m.commits.GetCommit(ctx, commitID)
+	if err != nil {
+		return nil, err
+	}
+	if commit == nil {
+		return nil, fmt.Errorf("%w: commit %s", storage.ErrNotFound, commitID)
+	}
+	return m.GetFsnodeAtTree(ctx, commit.GetRootTreeId(), p)
 }
 
 // GetFsnodeAtTree returns the recursive FsnodeSummary for dirPath rooted at

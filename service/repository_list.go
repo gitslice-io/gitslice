@@ -119,8 +119,8 @@ const listTreeMaxPage = 10000
 
 // listTree answers a recursive ListDirectory: everything under p, paged by
 // path (the cursor is the last path of the previous page), up to
-// listTreeMaxPage entries a page. A checkout lists its slice in one or a few
-// calls instead of one per directory (design/28_benchmarks.md).
+// listTreeMaxPage entries a page. Backed by WalkTreeAtTree keyset seeking so
+// paging large trees costs O(depth + pageSize) instead of O(N).
 func (s *RepositoryService) listTree(ctx context.Context, req *corev1.ListDirectoryRequest, p string) (*corev1.ListDirectoryResponse, error) {
 	rootTreeID := strings.TrimSpace(req.GetRootTreeId())
 	if rootTreeID == "" {
@@ -129,26 +129,27 @@ func (s *RepositoryService) listTree(ctx context.Context, req *corev1.ListDirect
 			return nil, grpcError(err)
 		}
 	}
-	entries, err := s.Repository.ListTreeAtTree(ctx, rootTreeID, p)
-	if err != nil {
-		return nil, grpcError(err)
-	}
 	pageSize := int(req.GetPageSize())
 	if pageSize <= 0 || pageSize > listTreeMaxPage {
 		pageSize = listTreeMaxPage
 	}
-	start := 0
-	if cursor := strings.TrimSpace(req.GetCursor()); cursor != "" {
-		start = sort.Search(len(entries), func(i int) bool { return entries[i].Path > cursor })
-	}
-	end := min(start+pageSize, len(entries))
-	out := make([]*corev1.TreeEntry, 0, end-start)
-	for _, entry := range entries[start:end] {
+	afterPath := strings.TrimSpace(req.GetCursor())
+	out := make([]*corev1.TreeEntry, 0, min(pageSize, 1024))
+	hasMore := false
+	err := s.Repository.WalkTreeAtTree(ctx, rootTreeID, p, afterPath, func(entry storage.TreeEntry) (bool, error) {
+		if len(out) >= pageSize {
+			hasMore = true
+			return false, nil
+		}
 		out = append(out, treeEntryFromRepositoryEntry(entry))
+		return true, nil
+	})
+	if err != nil {
+		return nil, grpcError(err)
 	}
 	next := ""
-	if end < len(entries) {
-		next = entries[end-1].Path
+	if hasMore && len(out) > 0 {
+		next = out[len(out)-1].Path
 	}
 	return &corev1.ListDirectoryResponse{Entries: out, NextCursor: next, Recursive: true}, nil
 }

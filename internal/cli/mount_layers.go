@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"gitslice.io/gitslice/internal/workspace"
+	"io/fs"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
 	"gitslice.io/gitslice/internal/mountd"
+	"gitslice.io/gitslice/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -25,12 +27,17 @@ import (
 
 // lazyWorkspace is a mounted lazy workspace, as a command sees it.
 type lazyWorkspace struct {
-	r          Runner
-	id         string
-	root       string
-	rec        mountRecord
-	manifest   *lazyfs.Manifest
-	editsCache *lazyEditsSnapshot
+	r            Runner
+	id           string
+	root         string
+	rec          mountRecord
+	manifest     *lazyfs.Manifest
+	lazyManifest bool
+	editsCache   *lazyEditsSnapshot
+}
+
+func (lw *lazyWorkspace) isLazyTree() bool {
+	return lw != nil && (lw.rec.LazyTree || isLazyTreeEnv(lw.r.Getenv))
 }
 
 // lazyEditsSnapshot holds the result of a single "edits" IPC to the mount
@@ -233,8 +240,13 @@ func (lw *lazyWorkspace) layerView() *daemonLayerView {
 }
 
 // listingAt returns the slice's listing at commitID, stored where the daemon
-// reads it when moving the workspace there.
+// reads it when moving the workspace there. For LazyTree workspaces it loads
+// only the root directory via ReadTrees/ListDirectory and attaches an on-demand
+// RPCTreeLoader so gs sync never triggers a full Checkout listing download.
 func (r Runner) lazyListingAt(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, lw *lazyWorkspace, commitID string) (*lazyfs.Manifest, error) {
+	if lw.isLazyTree() {
+		return r.lazyTreeManifestAt(ctx, conn, cfg, lw, commitID)
+	}
 	if commitID == lw.baseCommit() {
 		return lw.baseManifest()
 	}
@@ -255,6 +267,102 @@ func (r Runner) lazyListingAt(ctx context.Context, conn *grpc.ClientConn, cfg Us
 		return nil, err
 	}
 	return manifest, nil
+}
+
+func (r Runner) lazyTreeManifestAt(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, lw *lazyWorkspace, commitID string) (*lazyfs.Manifest, error) {
+	if commitID == lw.baseCommit() && lw.manifest != nil && lw.lazyManifest {
+		return lw.manifest, nil
+	}
+	loader := mountd.NewConnTreeLoader(conn, lw.rec.Ref(), mountd.WithTreeLoaderAuth(func(c context.Context) (context.Context, error) {
+		return authContext(c, cfg), nil
+	}))
+	var (
+		rootEntries []lazyfs.BaseEntry
+		err         error
+	)
+	if commitID == lw.baseCommit() {
+		if lw.rec.LazyTree {
+			rootEntries, err = mountd.ReadManifestEntries(r.mountManifestPath(lw.id, commitID))
+			if errors.Is(err, fs.ErrNotExist) {
+				rootEntries, err = loader.ListDir(authContext(ctx, cfg), commitID, "/")
+			}
+		} else {
+			rootEntries, err = loader.ListDir(authContext(ctx, cfg), commitID, "/")
+		}
+		if err != nil {
+			return nil, err
+		}
+		manifest, err := lazyfs.NewLazyManifest(commitID, rootEntries, loader)
+		if err != nil {
+			return nil, err
+		}
+		lw.manifest = manifest
+		lw.lazyManifest = true
+		return manifest, nil
+	}
+	rootEntries, err = loader.ListDir(authContext(ctx, cfg), commitID, "/")
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := lazyfs.NewLazyManifest(commitID, rootEntries, loader)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeManifest(r.mountManifestPath(lw.id, commitID), rootEntries); err != nil {
+		return nil, err
+	}
+	return manifest, nil
+}
+
+// preloadLazyManifestEditDirs loads only the parent directories of locally
+// edited paths in both oldManifest and newManifest so RPC/auth errors propagate
+// loudly instead of being swallowed by Manifest.Lookup while untouched
+// directories remain completely unloaded.
+func preloadLazyManifestEditDirs(
+	ctx context.Context,
+	oldManifest, newManifest *lazyfs.Manifest,
+	rawEdits []lazyfs.Edit,
+	reportedEdits []*corev1.FileEdit,
+) error {
+	dirs := map[string]struct{}{}
+	addDir := func(p string) {
+		if p == "" || p == "/" {
+			return
+		}
+		d := path.Dir(p)
+		if d != "" && d != "." {
+			dirs[d] = struct{}{}
+		}
+	}
+	for _, edit := range rawEdits {
+		addDir(edit.Path)
+	}
+	for _, edit := range reportedEdits {
+		if edit == nil {
+			continue
+		}
+		addDir(edit.GetPath())
+		addDir(edit.GetOldPath())
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	sortedDirs := make([]string, 0, len(dirs))
+	for d := range dirs {
+		sortedDirs = append(sortedDirs, d)
+	}
+	sort.Strings(sortedDirs)
+	for _, m := range []*lazyfs.Manifest{oldManifest, newManifest} {
+		if m == nil {
+			continue
+		}
+		for _, d := range sortedDirs {
+			if err := m.LoadDir(ctx, d); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, lazyfs.ErrNotDir) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // manifestSnapshot is a manifest as a base snapshot, as .gs keeps it.
@@ -303,6 +411,7 @@ func (r Runner) rebaseLazyWorkspace(lw *lazyWorkspace, newManifest *lazyfs.Manif
 		return reply, err
 	}
 	lw.manifest = newManifest
+	lw.lazyManifest = lw.isLazyTree()
 	lw.rec.BaseCommit = newManifest.CommitID()
 	lw.editsCache = nil
 	return reply, nil

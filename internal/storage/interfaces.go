@@ -112,6 +112,7 @@ type RepositoryStore interface {
 	GetEntryAtTree(ctx context.Context, rootTreeID, p string) (*TreeEntry, error)
 	ListDirectoryAtTree(ctx context.Context, rootTreeID, p string) ([]TreeEntry, error)
 	ListTreeAtTree(ctx context.Context, rootTreeID, p string) ([]TreeEntry, error)
+	WalkTreeAtTree(ctx context.Context, rootTreeID, prefix, afterPath string, visit func(TreeEntry) (bool, error)) error
 	ReadSubtreeAtTree(ctx context.Context, rootTreeID, p string, opts SubtreeOptions) (*SubtreeResult, error)
 	DiffTreeAtTree(ctx context.Context, oldRootTreeID, newRootTreeID, p string) (changed []TreeEntry, removed []string, err error)
 	GetOrCreateGitImport(ctx context.Context, subjectID, source, mountPath string, sliceRef *corev1.SliceRef, sliceID, targetRef, mode string, totalCommits int) (*GitImportRecord, error)

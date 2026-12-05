@@ -191,11 +191,14 @@ func TestEvictionRespectsMaxBytes(t *testing.T) {
 	s := New(inner, 10, 10).(*Store)
 	_ = s.Put(context.Background(), "a", bytes.NewReader([]byte("123456"))) // 6
 	_ = s.Put(context.Background(), "b", bytes.NewReader([]byte("123456"))) // 6 -> evict a
-	if s.bytes > 10 {
-		t.Fatalf("cache bytes = %d, want <= 10", s.bytes)
+	if s.cachedBytes() > 10 {
+		t.Fatalf("cache bytes = %d, want <= 10", s.cachedBytes())
 	}
-	if _, ok := s.entries["a"]; ok {
+	if s.hasEntry("a") {
 		t.Fatal("expected 'a' evicted")
+	}
+	if !s.hasEntry("b") {
+		t.Fatal("expected 'b' retained")
 	}
 }
 
@@ -210,7 +213,7 @@ func TestObjectsOverMaxObjectBytesNotCached(t *testing.T) {
 	if inner.lastPutSrc != rs {
 		t.Fatalf("expected oversized ReadSeeker passed directly to inner.Put, got %T", inner.lastPutSrc)
 	}
-	if _, ok := s.entries["big"]; ok {
+	if s.hasEntry("big") {
 		t.Fatal("oversized object should not be cached")
 	}
 	read(t, s, "big", 0, 0) // must fall through to inner
@@ -273,7 +276,7 @@ func TestOversizedUnseekablePutStreamsWithoutBufferingAll(t *testing.T) {
 	if string(inner.received) != "1234567890" {
 		t.Fatalf("received = %q, want 1234567890", inner.received)
 	}
-	if _, ok := s.entries["stream"]; ok {
+	if s.hasEntry("stream") {
 		t.Fatal("oversized streamed object must not be cached")
 	}
 }
@@ -305,8 +308,11 @@ func TestDeleteEvicts(t *testing.T) {
 	if err := s.Delete(context.Background(), "k"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.entries["k"]; ok {
+	if s.hasEntry("k") {
 		t.Fatal("expected key evicted after Delete")
+	}
+	if s.cachedBytes() != 0 {
+		t.Fatalf("cachedBytes = %d, want 0", s.cachedBytes())
 	}
 }
 
@@ -315,5 +321,55 @@ func TestDisabledWhenMaxBytesZero(t *testing.T) {
 	s := New(inner, 0, 0)
 	if s != ObjectStore(inner) {
 		t.Fatal("expected inner store returned unwrapped when maxBytes<=0")
+	}
+}
+
+func TestStripedCacheConcurrencyAndBounds(t *testing.T) {
+	inner := newCountingStore()
+	const maxBytes int64 = 4096
+	s := New(inner, maxBytes, 1024).(*Store)
+	ctx := context.Background()
+
+	// Pre-populate inner with keys across all shards.
+	for i := 0; i < 200; i++ {
+		key := string(rune('a'+(i%26))) + "/obj/" + string(rune('0'+(i/100))) + string(rune('0'+((i/10)%10))) + string(rune('0'+(i%10)))
+		payload := bytes.Repeat([]byte{byte('a' + (i % 26))}, 128)
+		if err := inner.Put(ctx, key, bytes.NewReader(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 32; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				idx := (worker*13 + i) % 200
+				key := string(rune('a'+(idx%26))) + "/obj/" + string(rune('0'+(idx/100))) + string(rune('0'+((idx/10)%10))) + string(rune('0'+(idx%10)))
+				want := bytes.Repeat([]byte{byte('a' + (idx % 26))}, 128)
+				switch i % 3 {
+				case 0:
+					if err := s.Put(ctx, key, bytes.NewReader(want)); err != nil {
+						t.Errorf("Put(%s): %v", key, err)
+					}
+				case 1:
+					got := read(t, s, key, 0, 0)
+					if !bytes.Equal(got, want) {
+						t.Errorf("Get(%s) mismatch", key)
+					}
+				case 2:
+					got := read(t, s, key, 10, 20)
+					if !bytes.Equal(got, want[10:30]) {
+						t.Errorf("ranged Get(%s) mismatch", key)
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	if got := s.cachedBytes(); got > maxBytes || got < 0 {
+		t.Fatalf("final cachedBytes = %d, want in [0, %d]", got, maxBytes)
 	}
 }

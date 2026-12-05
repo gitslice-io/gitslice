@@ -181,36 +181,69 @@ func (s *RepositoryService) ensureCommitRead(ctx context.Context, subjectID stri
 	return nil
 }
 
-func (s *RepositoryService) filterReadableRootEntries(ctx context.Context, subjectID string, entries []storage.TreeEntry) ([]storage.TreeEntry, error) {
-	var allowedAccounts map[string]struct{}
-	if p, ok := authctx.PrincipalFrom(ctx); ok && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope {
-		prefixes, err := s.readableScopedPrefixes(ctx, subjectID, p.SliceIDs)
-		if err != nil {
-			return nil, err
-		}
-		allowedAccounts = make(map[string]struct{}, len(prefixes))
-		for _, prefix := range prefixes {
-			if slug := accountSlugForRepositoryPath(prefix); slug != "" {
-				allowedAccounts[slug] = struct{}{}
+// readableRootAccounts returns the set of top-level account slugs readable by
+// subjectID via a single batched membership lookup instead of serial per-account
+// authorization queries.
+func (s *RepositoryService) readableRootAccounts(ctx context.Context, subjectID string) (map[string]struct{}, error) {
+	if p, ok := authctx.PrincipalFrom(ctx); ok && p.KeyID != "" && strings.TrimSpace(p.SubjectID) == strings.TrimSpace(subjectID) {
+		if p.HasSliceScope {
+			prefixes, err := s.readableScopedPrefixes(ctx, subjectID, p.SliceIDs)
+			if err != nil {
+				return nil, err
 			}
+			allowed := make(map[string]struct{}, len(prefixes))
+			for _, prefix := range prefixes {
+				if slug := accountSlugForRepositoryPath(prefix); slug != "" {
+					allowed[slug] = struct{}{}
+				}
+			}
+			return allowed, nil
+		}
+		if p.MaxRole != "" && !authz.RoleAllows(p.MaxRole, authz.ActionRead) {
+			return nil, nil
 		}
 	}
-	out := make([]storage.TreeEntry, 0, len(entries))
+	if strings.TrimSpace(subjectID) == "" {
+		return nil, grpcError(storage.ErrUnauthenticated)
+	}
+	if s.Auth == nil {
+		return nil, grpcError(storage.ErrInvalid)
+	}
+	slugs, err := s.Auth.ListSubjectAccountSlugs(ctx, subjectID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	allowed := make(map[string]struct{}, len(slugs))
+	for _, slug := range slugs {
+		slug = strings.TrimSpace(slug)
+		if slug != "" {
+			allowed[slug] = struct{}{}
+		}
+	}
+	return allowed, nil
+}
+
+func (s *RepositoryService) filterReadableRootEntries(ctx context.Context, subjectID string, entries []storage.TreeEntry) ([]storage.TreeEntry, error) {
+	hasDir := false
+	for _, entry := range entries {
+		if entry.Kind == "directory" && entry.Name != "" {
+			hasDir = true
+			break
+		}
+	}
+	if !hasDir {
+		return nil, nil
+	}
+	allowedAccounts, err := s.readableRootAccounts(ctx, subjectID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]storage.TreeEntry, 0, min(len(entries), len(allowedAccounts)))
 	for _, entry := range entries {
 		if entry.Kind != "directory" || entry.Name == "" {
 			continue
 		}
-		if allowedAccounts != nil {
-			if _, ok := allowedAccounts[entry.Name]; ok {
-				out = append(out, entry)
-			}
-			continue
-		}
-		ok, err := canAuthorizeAccount(ctx, s.Auth, subjectID, entry.Name, authz.ActionRead)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
+		if _, ok := allowedAccounts[entry.Name]; ok {
 			out = append(out, entry)
 		}
 	}

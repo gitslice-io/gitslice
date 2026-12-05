@@ -181,6 +181,161 @@ func (s *Store) ListFiles(ctx context.Context, rootTreeID, prefix string) ([]Fil
 	return out, nil
 }
 
+// WalkTree visits entries under prefix in canonical sorted path order,
+// starting strictly after afterPath when non-empty. It streams directly from
+// tree nodes while holding only O(depth) frames in memory and seeks past
+// afterPath in O(depth) using binary search on each directory's sorted entries.
+// Returning cont=false from visit stops the walk cleanly without error.
+func (s *Store) WalkTree(ctx context.Context, rootTreeID, prefix, afterPath string, visit func(TreeEntry) (bool, error)) error {
+	if visit == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	parts, err := splitPath(prefix)
+	if err != nil {
+		return err
+	}
+	treeID := rootTreeID
+	dirPath := ""
+	if len(parts) > 0 {
+		entry, err := s.entryAt(ctx, rootTreeID, parts)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		fullPath := "/" + strings.Join(parts, "/")
+		switch entry.Kind {
+		case "file":
+			if afterPath == "" || fullPath > afterPath {
+				_, err := visit(treeEntryFromNodeEntry(fullPath, entry))
+				return err
+			}
+			return nil
+		case "directory":
+			treeID = entry.TreeID
+			dirPath = fullPath
+		default:
+			return nil
+		}
+	}
+	_, err = s.walkDir(ctx, treeID, dirPath, afterPath, visit)
+	return err
+}
+
+func (s *Store) walkDir(ctx context.Context, treeID, dirPath, afterPath string, visit func(TreeEntry) (bool, error)) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	dirPrefix := dirPath + "/"
+	relAfter := ""
+	if afterPath != "" {
+		if strings.HasPrefix(afterPath, dirPrefix) {
+			relAfter = afterPath[len(dirPrefix):]
+		} else if afterPath > dirPrefix {
+			return true, nil
+		}
+	}
+
+	node, err := s.readSharedNode(ctx, treeID)
+	if err != nil {
+		return false, err
+	}
+	entries := node.Entries
+	if len(entries) == 0 {
+		return true, nil
+	}
+
+	var pendingDirs []int
+	startIdx := 0
+	if relAfter != "" {
+		startIdx = sort.Search(len(entries), func(i int) bool {
+			return entries[i].Name > relAfter
+		})
+		// A directory entry e at index < startIdx (so e.Name <= relAfter) can
+		// still contain descendants > relAfter iff e.Name is a prefix of the
+		// first path segment of relAfter and the following byte is <= '/' (or
+		// e.Name == relAfter). Collecting matches in increasing length order
+		// builds a LIFO stack ordered by ascending Name + "/".
+		seg := relAfter
+		if slash := strings.IndexByte(relAfter, '/'); slash >= 0 {
+			seg = relAfter[:slash]
+		}
+		for k := 1; k <= len(seg); k++ {
+			if k < len(seg) && seg[k] >= '/' {
+				continue
+			}
+			cand := seg[:k]
+			idx := sort.Search(startIdx, func(i int) bool {
+				return entries[i].Name >= cand
+			})
+			if idx < startIdx && entries[idx].Name == cand && entries[idx].Kind == "directory" {
+				pendingDirs = append(pendingDirs, idx)
+			}
+		}
+	}
+
+	descendPending := func(idx int) (bool, error) {
+		e := entries[idx]
+		return s.walkDir(ctx, e.TreeID, dirPrefix+e.Name, afterPath, visit)
+	}
+
+	for i := startIdx; i < len(entries); i++ {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		e := entries[i]
+		for len(pendingDirs) > 0 {
+			topIdx := pendingDirs[len(pendingDirs)-1]
+			if !dirPrefixLess(entries[topIdx].Name, e.Name) {
+				break
+			}
+			pendingDirs = pendingDirs[:len(pendingDirs)-1]
+			cont, err := descendPending(topIdx)
+			if err != nil || !cont {
+				return cont, err
+			}
+		}
+		cont, err := visit(treeEntryFromNodeEntry(dirPrefix+e.Name, e))
+		if err != nil || !cont {
+			return cont, err
+		}
+		if e.Kind == "directory" {
+			pendingDirs = append(pendingDirs, i)
+		}
+	}
+
+	for len(pendingDirs) > 0 {
+		topIdx := pendingDirs[len(pendingDirs)-1]
+		pendingDirs = pendingDirs[:len(pendingDirs)-1]
+		cont, err := descendPending(topIdx)
+		if err != nil || !cont {
+			return cont, err
+		}
+	}
+	return true, nil
+}
+
+// dirPrefixLess reports whether dirName+"/" < otherName without allocating.
+func dirPrefixLess(dirName, otherName string) bool {
+	if len(otherName) < len(dirName) {
+		return dirName[:len(otherName)] < otherName
+	}
+	if dirName != otherName[:len(dirName)] {
+		return dirName < otherName[:len(dirName)]
+	}
+	if len(otherName) == len(dirName) {
+		return false
+	}
+	return '/' < otherName[len(dirName)]
+}
+
 func (s *Store) entryAt(ctx context.Context, treeID string, parts []string) (Entry, error) {
 	node, err := s.readSharedNode(ctx, treeID)
 	if err != nil {

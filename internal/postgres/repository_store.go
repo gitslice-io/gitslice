@@ -224,6 +224,15 @@ func (s *RepositoryStore) ListTreeAtTree(ctx context.Context, rootTreeID, p stri
 	return out, nil
 }
 
+func (s *RepositoryStore) WalkTreeAtTree(ctx context.Context, rootTreeID, prefix, afterPath string, visit func(TreeEntry) (bool, error)) error {
+	if s.trees == nil {
+		return fmt.Errorf("tree store is not configured")
+	}
+	return s.trees.WalkTree(ctx, rootTreeID, prefix, afterPath, func(entry treestore.TreeEntry) (bool, error) {
+		return visit(treeEntryFromTree(entry))
+	})
+}
+
 func (s *RepositoryStore) ReadSubtreeAtTree(ctx context.Context, rootTreeID, p string, opts storage.SubtreeOptions) (*storage.SubtreeResult, error) {
 	if s.trees == nil {
 		return nil, fmt.Errorf("tree store is not configured")

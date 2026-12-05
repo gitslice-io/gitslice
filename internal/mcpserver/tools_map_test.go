@@ -295,3 +295,81 @@ func TestCodebaseMap_StructuredStatsGuidesAndDepthBounds(t *testing.T) {
 		t.Fatalf("fallback map = %+v", fbRaw)
 	}
 }
+
+type fakeDirectoryStatsIndex struct {
+	stats map[string]*DirectoryStatsSummary
+	calls atomic.Int64
+}
+
+func (f *fakeDirectoryStatsIndex) SupportsCommit(commitID string) bool {
+	return commitID != ""
+}
+
+func (f *fakeDirectoryStatsIndex) GetDirectoryStats(_ context.Context, _ *corev1.SliceRef, _ string, dirPath string) (*DirectoryStatsSummary, error) {
+	f.calls.Add(1)
+	return f.stats[cleanRepoPath(dirPath)], nil
+}
+
+func TestCodebaseMap_DirectoryStatsO1ExactTotals(t *testing.T) {
+	repo := &fakeTreeRepo{
+		headID: "c2",
+		commits: map[string]map[string][]byte{
+			"c2": {
+				"/acme/app/README.md":         []byte("# Root\n"),
+				"/acme/app/a/b/c/d/deep.go":   []byte("package d\n"),
+				"/acme/app/a/b/c/d/deep2.go":  []byte("package d\n"),
+				"/acme/app/pkg/auth/token.go": []byte("package auth\n"),
+			},
+		},
+	}
+	statsIdx := &fakeDirectoryStatsIndex{
+		stats: map[string]*DirectoryStatsSummary{
+			"/acme/app": {
+				DirectFiles: 1,
+				DirectDirs:  2,
+				TotalFiles:  1000000,
+				TotalDirs:   50000,
+				TotalBytes:  9876543210,
+			},
+		},
+	}
+	b := NewBackend(BackendDeps{
+		Slices:         repo,
+		Repo:           repo,
+		DirectoryStats: statsIdx,
+		DefaultSlice:   "acme/app",
+		ResolveSliceRef: func(_ context.Context, _ string) (*corev1.SliceRef, error) {
+			return &corev1.SliceRef{Account: "acme", Slice: "app"}, nil
+		},
+		FetchSingle: repo.fetchSingle,
+	})
+
+	// max_depth=0 walks only /acme/app itself, yet DirectoryStats supplies exact O(1) recursive totals.
+	raw, err := b.codebaseMap(context.Background(), json.RawMessage(`{"max_depth":0}`))
+	if err != nil {
+		t.Fatalf("codebaseMap: %v", err)
+	}
+	out := raw.(map[string]any)
+	if out["stats_source"] != "fsnodes" {
+		t.Fatalf("stats_source = %v, want fsnodes", out["stats_source"])
+	}
+	if out["total_files"].(int) != 1000000 {
+		t.Fatalf("total_files = %v, want 1000000", out["total_files"])
+	}
+	if out["total_directories"].(int) != 50001 {
+		t.Fatalf("total_directories = %v, want 50001 (root + 50000 subdirs)", out["total_directories"])
+	}
+	if out["total_bytes"].(int64) != 9876543210 {
+		t.Fatalf("total_bytes = %v, want 9876543210", out["total_bytes"])
+	}
+	if out["returned_directories"].(int) != 1 {
+		t.Fatalf("returned_directories = %v, want 1", out["returned_directories"])
+	}
+	dirs := out["directories"].([]map[string]any)
+	if len(dirs) != 1 || dirs[0]["recursive_files"].(int64) != 1000000 || dirs[0]["recursive_dirs"].(int64) != 50000 || dirs[0]["recursive_bytes"].(int64) != 9876543210 {
+		t.Fatalf("unexpected directory item: %+v", dirs)
+	}
+	if statsIdx.calls.Load() != 1 {
+		t.Fatalf("DirectoryStats calls = %d, want 1", statsIdx.calls.Load())
+	}
+}

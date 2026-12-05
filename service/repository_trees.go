@@ -114,7 +114,10 @@ func (s *RepositoryService) ReadTrees(ctx context.Context, req *corev1.ReadTrees
 					return isPathVisibleInPrefixes(scopedPrefixes, repoPath)
 				}
 			} else {
-				accountAllowed := map[string]bool{}
+				var (
+					allowedAccounts map[string]struct{}
+					loadedAccounts  bool
+				)
 				enforceProjection = true
 				pathFilter = func(repoPath string) bool {
 					if filterErr != nil {
@@ -124,17 +127,15 @@ func (s *RepositoryService) ReadTrees(ctx context.Context, req *corev1.ReadTrees
 					if slug == "" {
 						return false
 					}
-					allowed, seen := accountAllowed[slug]
-					if !seen {
-						ok, err := canAuthorizeAccount(ctx, s.Auth, subjectID, slug, authz.ActionRead)
-						if err != nil {
-							filterErr = err
+					if !loadedAccounts {
+						loadedAccounts = true
+						allowedAccounts, filterErr = s.readableRootAccounts(ctx, subjectID)
+						if filterErr != nil {
 							return false
 						}
-						accountAllowed[slug] = ok
-						allowed = ok
 					}
-					return allowed
+					_, ok := allowedAccounts[slug]
+					return ok
 				}
 			}
 		} else {

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,10 +41,11 @@ func SetFromIndex(on bool) { fromIndex.Store(on) }
 func FromIndex() bool { return fromIndex.Load() }
 
 const (
-	MaxCommits      = 500
-	MaxBytes        = 4 << 20
-	PageSize        = 100
-	MoveConcurrency = 16
+	MaxCommits        = 500
+	MaxBytes          = 4 << 20
+	PageSize          = 100
+	MoveConcurrency   = 16
+	MaxMoveCandidates = 64
 )
 
 // ObjectGetter reads stored blob objects by key.
@@ -238,19 +241,22 @@ func (e *Engine) VersionAt(ctx context.Context, commitID, p string) (Version, bo
 
 // MovedFrom finds where a file was before a commit that moved it: among the
 // paths the commit changed, one that had a file in the parent and none after,
-// choosing the one sharing the most lines with the file.
+// choosing the one sharing the most lines with the file. At most
+// MaxMoveCandidates paths are inspected per commit, prioritized by matching
+// basename, parent directory, extension, exact content hash, and file size.
 func (e *Engine) MovedFrom(ctx context.Context, commit *corev1.Commit, movedTo string, moved Version, canReadPath func(string) bool) (string, bool, error) {
 	if len(commit.ParentIds) == 0 {
 		return "", false, nil
 	}
-	have := map[string]int{}
-	for _, line := range moved.Lines {
-		have[line]++
-	}
 	var candidates []string
+	seen := make(map[string]struct{}, min(len(commit.ChangedPaths), MaxMoveCandidates))
 	redacted := false
 	for _, changed := range commit.ChangedPaths {
 		if candidate, err := paths.Canonical(changed); err == nil && candidate != movedTo {
+			if _, dup := seen[candidate]; dup {
+				continue
+			}
+			seen[candidate] = struct{}{}
 			if canReadPath != nil && !canReadPath(candidate) {
 				redacted = true
 				continue
@@ -258,17 +264,28 @@ func (e *Engine) MovedFrom(ctx context.Context, commit *corev1.Commit, movedTo s
 			candidates = append(candidates, candidate)
 		}
 	}
+	if len(candidates) > MaxMoveCandidates {
+		prioritizeMoveCandidates(movedTo, candidates)
+		candidates = candidates[:MaxMoveCandidates]
+	}
 	if t := TraceFrom(ctx); t != nil {
 		t.Candidates.Add(int64(len(candidates)))
 	}
-	shared := make([]int, len(candidates))
-	for i := range shared {
-		shared[i] = -1
+	if len(candidates) == 0 {
+		return "", redacted, nil
 	}
-	var group errgroup.Group
-	group.SetLimit(MoveConcurrency)
+
+	type deletedCandidate struct {
+		idx   int
+		path  string
+		entry *storage.FileEntry
+	}
+	foundEntries := make([]*storage.FileEntry, len(candidates))
+	var entryGroup errgroup.Group
+	entryGroup.SetLimit(MoveConcurrency)
 	for i, candidate := range candidates {
-		group.Go(func() error {
+		i, candidate := i, candidate
+		entryGroup.Go(func() error {
 			parentEntry, found, err := e.Entry(ctx, commit.ParentIds[0], candidate)
 			if err != nil || !found {
 				return nil
@@ -276,11 +293,59 @@ func (e *Engine) MovedFrom(ctx context.Context, commit *corev1.Commit, movedTo s
 			if _, stillThere, err := e.Entry(ctx, commit.Id, candidate); err != nil || stillThere {
 				return nil
 			}
-			lines, err := e.Lines(ctx, candidate, parentEntry.ContentHash, parentEntry.Size)
+			foundEntries[i] = parentEntry
+			return nil
+		})
+	}
+	_ = entryGroup.Wait()
+
+	var deleted []deletedCandidate
+	for i, entry := range foundEntries {
+		if entry == nil {
+			continue
+		}
+		if moved.Hash != "" && entry.ContentHash == moved.Hash {
+			// Exact content-hash match shares 100% of lines without blob reads.
+			return candidates[i], false, nil
+		}
+		deleted = append(deleted, deletedCandidate{idx: i, path: candidates[i], entry: entry})
+	}
+	if len(deleted) == 0 {
+		return "", redacted, nil
+	}
+
+	var movedBytes int64
+	have := make(map[string]int, len(moved.Lines))
+	for _, line := range moved.Lines {
+		have[line]++
+		movedBytes += int64(len(line))
+	}
+
+	// Prioritize deleted candidates closest in byte size to movedTo so likely
+	// matches are evaluated first and tie-broken by size/path priority.
+	sort.SliceStable(deleted, func(i, j int) bool {
+		di := absInt64(deleted[i].entry.Size - movedBytes)
+		dj := absInt64(deleted[j].entry.Size - movedBytes)
+		if di != dj {
+			return di < dj
+		}
+		return deleted[i].idx < deleted[j].idx
+	})
+
+	shared := make([]int, len(deleted))
+	for i := range shared {
+		shared[i] = -1
+	}
+	var blobGroup errgroup.Group
+	blobGroup.SetLimit(MoveConcurrency)
+	for i, cand := range deleted {
+		i, cand := i, cand
+		blobGroup.Go(func() error {
+			lines, err := e.Lines(ctx, cand.path, cand.entry.ContentHash, cand.entry.Size)
 			if err != nil {
 				return nil
 			}
-			n, counts := 0, map[string]int{}
+			n, counts := 0, make(map[string]int, len(have))
 			for _, line := range lines {
 				if counts[line] < have[line] {
 					counts[line]++
@@ -291,14 +356,91 @@ func (e *Engine) MovedFrom(ctx context.Context, commit *corev1.Commit, movedTo s
 			return nil
 		})
 	}
-	_ = group.Wait()
+	_ = blobGroup.Wait()
+
 	best, bestShared := "", -1
-	for i, candidate := range candidates {
+	for i, cand := range deleted {
 		if shared[i] > bestShared {
-			best, bestShared = candidate, shared[i]
+			best, bestShared = cand.path, shared[i]
 		}
 	}
 	return best, redacted && best == "", nil
+}
+
+func prioritizeMoveCandidates(movedTo string, candidates []string) {
+	targetBase := path.Base(movedTo)
+	targetDir := path.Dir(movedTo)
+	targetExt := strings.ToLower(path.Ext(targetBase))
+
+	rankOf := func(p string) (tier int, commonPrefix int) {
+		base := path.Base(p)
+		dir := path.Dir(p)
+		ext := strings.ToLower(path.Ext(base))
+		switch {
+		case base == targetBase:
+			tier = 0
+		case dir == targetDir && ext == targetExt:
+			tier = 1
+		case targetExt != "" && ext == targetExt:
+			tier = 2
+		default:
+			tier = 3
+		}
+		return tier, commonDirPrefixLen(targetDir, dir)
+	}
+
+	type scored struct {
+		path   string
+		tier   int
+		common int
+	}
+	items := make([]scored, len(candidates))
+	for i, c := range candidates {
+		tier, common := rankOf(c)
+		items[i] = scored{path: c, tier: tier, common: common}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].tier != items[j].tier {
+			return items[i].tier < items[j].tier
+		}
+		if items[i].common != items[j].common {
+			return items[i].common > items[j].common
+		}
+		return items[i].path < items[j].path
+	})
+	for i, item := range items {
+		candidates[i] = item.path
+	}
+}
+
+func commonDirPrefixLen(a, b string) int {
+	n := min(len(a), len(b))
+	lastSlash := 0
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			return lastSlash
+		}
+		if a[i] == '/' {
+			lastSlash = i + 1
+		}
+	}
+	if len(a) == len(b) {
+		return len(a)
+	}
+	if len(a) > n && a[n] == '/' {
+		return n + 1
+	}
+	if len(b) > n && b[n] == '/' {
+		return n + 1
+	}
+	return lastSlash
+}
+
+func absInt64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // SnapshotReadable reports whether every commit credited by snapshot touches

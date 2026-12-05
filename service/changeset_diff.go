@@ -97,6 +97,9 @@ func (s *ChangesetService) diffLoadedChangeset(
 		}
 	}
 
+	fromEdits := indexPatchsetEdits(fromPatchset)
+	toEdits := indexPatchsetEdits(toPatchset)
+
 	if statsOnly {
 		fullStats := len(requestedPaths) == 0 && accountRoot == ""
 		statsKey := ""
@@ -113,7 +116,7 @@ func (s *ChangesetService) diffLoadedChangeset(
 		for i, p := range diffPaths {
 			i, p := i, p
 			group.Go(func() error {
-				stat, err := s.diffSinglePathStat(groupCtx, fromPatchset, toPatchset, p)
+				stat, err := s.diffSinglePathStat(groupCtx, fromPatchset, toPatchset, fromEdits, toEdits, p)
 				if err != nil {
 					return err
 				}
@@ -141,34 +144,38 @@ func (s *ChangesetService) diffLoadedChangeset(
 		}
 	}
 
-	chunks := make([]string, len(diffPaths))
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(diffFileConcurrency)
-	for i, p := range diffPaths {
-		i, p := i, p
-		group.Go(func() error {
-			chunk, err := s.diffSinglePath(groupCtx, fromPatchset, toPatchset, p)
-			if err != nil {
-				return err
-			}
-			chunks[i] = chunk
-			return nil
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
 	var out strings.Builder
 	truncated := false
-	for _, chunk := range chunks {
-		if chunk == "" {
-			continue
+	for start := 0; start < len(diffPaths) && !truncated; start += diffFileConcurrency {
+		end := min(start+diffFileConcurrency, len(diffPaths))
+		batchPaths := diffPaths[start:end]
+		chunks := make([]string, len(batchPaths))
+		group, groupCtx := errgroup.WithContext(ctx)
+		group.SetLimit(diffFileConcurrency)
+		for i, p := range batchPaths {
+			i, p := i, p
+			group.Go(func() error {
+				chunk, err := s.diffSinglePath(groupCtx, fromPatchset, toPatchset, fromEdits, toEdits, p)
+				if err != nil {
+					return err
+				}
+				chunks[i] = chunk
+				return nil
+			})
 		}
-		if out.Len()+len(chunk) > maxOutputBytes {
-			truncated = true
-			break
+		if err := group.Wait(); err != nil {
+			return nil, err
 		}
-		out.WriteString(chunk)
+		for _, chunk := range chunks {
+			if chunk == "" {
+				continue
+			}
+			if out.Len()+len(chunk) > maxOutputBytes {
+				truncated = true
+				break
+			}
+			out.WriteString(chunk)
+		}
 	}
 	if truncated {
 		out.WriteString("# diff output truncated: exceeds total diff size limit\n")
@@ -228,8 +235,34 @@ type diffContentReader func(ctx context.Context, contentHash string, knownSize i
 
 type diffBaseFileReader func(context.Context, string, string, string) (diffSide, error)
 
-func (s *ChangesetService) diffSinglePath(ctx context.Context, from, to *corev1.Patchset, p string) (string, error) {
-	oldSide, newSide, err := s.diffPathSides(ctx, from, to, p)
+func indexPatchsetEdits(patchset *corev1.Patchset) map[string][]*corev1.FileEdit {
+	if patchset == nil || len(patchset.FileEdits) == 0 {
+		return nil
+	}
+	index := make(map[string][]*corev1.FileEdit, len(patchset.FileEdits))
+	for _, edit := range patchset.FileEdits {
+		switch edit.Op {
+		case "delete", "copy", "upsert", "add", "update":
+			index[edit.Path] = append(index[edit.Path], edit)
+		case "rename":
+			if edit.OldPath != "" {
+				index[edit.OldPath] = append(index[edit.OldPath], edit)
+			}
+			if edit.Path != "" && edit.Path != edit.OldPath {
+				index[edit.Path] = append(index[edit.Path], edit)
+			}
+		}
+	}
+	return index
+}
+
+func (s *ChangesetService) diffSinglePath(
+	ctx context.Context,
+	from, to *corev1.Patchset,
+	fromEdits, toEdits map[string][]*corev1.FileEdit,
+	p string,
+) (string, error) {
+	oldSide, newSide, err := s.diffPathSides(ctx, from, to, fromEdits, toEdits, p)
 	if err != nil {
 		return "", err
 	}
@@ -264,8 +297,13 @@ func (s *ChangesetService) diffSinglePath(ctx context.Context, from, to *corev1.
 	return b.String(), nil
 }
 
-func (s *ChangesetService) diffSinglePathStat(ctx context.Context, from, to *corev1.Patchset, p string) (*corev1.DiffFileStat, error) {
-	oldSide, newSide, err := s.diffPathSides(ctx, from, to, p)
+func (s *ChangesetService) diffSinglePathStat(
+	ctx context.Context,
+	from, to *corev1.Patchset,
+	fromEdits, toEdits map[string][]*corev1.FileEdit,
+	p string,
+) (*corev1.DiffFileStat, error) {
+	oldSide, newSide, err := s.diffPathSides(ctx, from, to, fromEdits, toEdits, p)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +343,12 @@ func diffChangeKind(oldExists, newExists bool) string {
 	}
 }
 
-func (s *ChangesetService) diffPathSides(ctx context.Context, from, to *corev1.Patchset, p string) (diffSide, diffSide, error) {
+func (s *ChangesetService) diffPathSides(
+	ctx context.Context,
+	from, to *corev1.Patchset,
+	fromEdits, toEdits map[string][]*corev1.FileEdit,
+	p string,
+) (diffSide, diffSide, error) {
 	contentByHash := map[string]diffBlobData{}
 	readContent := func(ctx context.Context, contentHash string, knownSize int64) (diffBlobData, error) {
 		if blob, ok := contentByHash[contentHash]; ok {
@@ -341,22 +384,33 @@ func (s *ChangesetService) diffPathSides(ctx context.Context, from, to *corev1.P
 	if from == nil {
 		oldSide, err = readBase(ctx, to.BaseCommitId, to.BaseTreeId, p)
 	} else {
-		oldSide, err = s.patchsetFileWithReaders(ctx, from, p, readBase, readContent)
+		oldSide, err = s.patchsetFileWithReaders(ctx, from, fromEdits, p, readBase, readContent)
 	}
 	if err != nil {
 		return diffSide{}, diffSide{}, err
 	}
-	newSide, err := s.patchsetFileWithReaders(ctx, to, p, readBase, readContent)
+	newSide, err := s.patchsetFileWithReaders(ctx, to, toEdits, p, readBase, readContent)
 	if err != nil {
 		return diffSide{}, diffSide{}, err
 	}
 	return oldSide, newSide, nil
 }
 
-func (s *ChangesetService) patchsetFileWithReaders(ctx context.Context, patchset *corev1.Patchset, p string, readBase diffBaseFileReader, readContent diffContentReader) (diffSide, error) {
+func (s *ChangesetService) patchsetFileWithReaders(
+	ctx context.Context,
+	patchset *corev1.Patchset,
+	editsByPath map[string][]*corev1.FileEdit,
+	p string,
+	readBase diffBaseFileReader,
+	readContent diffContentReader,
+) (diffSide, error) {
+	edits := patchset.FileEdits
+	if editsByPath != nil {
+		edits = editsByPath[p]
+	}
 	var side diffSide
 	fileSet := false
-	for _, edit := range patchset.FileEdits {
+	for _, edit := range edits {
 		switch edit.Op {
 		case "delete":
 			if edit.Path == p {

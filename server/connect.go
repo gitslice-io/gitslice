@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strings"
 
 	"connectrpc.com/connect"
 	"gitslice.io/gitslice/internal/avatar"
@@ -16,6 +17,7 @@ import (
 	"gitslice.io/gitslice/internal/qos"
 	"gitslice.io/gitslice/internal/searchshard"
 	"gitslice.io/gitslice/internal/socialcard"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/service"
 	"google.golang.org/grpc/status"
 )
@@ -154,8 +156,43 @@ func hostedMCPDeps(handlers *service.Handlers, webBaseURL string) mcpserver.Host
 				search: handlers.Repository.SearchIndex,
 			}
 		}
+		if handlers.Repository.Derived != nil {
+			deps.DirectoryStats = derivedDirectoryStatsAdapter{repo: handlers.Repository}
+		}
 	}
 	return deps
+}
+
+type derivedDirectoryStatsAdapter struct {
+	repo *service.RepositoryService
+}
+
+func (a derivedDirectoryStatsAdapter) SupportsCommit(commitID string) bool {
+	if a.repo == nil || a.repo.Derived == nil || commitID == "" {
+		return false
+	}
+	if _, err := derived.ParseSHA256ID(commitID); err != nil {
+		return false
+	}
+	_, ok := a.repo.Derived.Deriver(derived.FsnodesName)
+	return ok
+}
+
+func (a derivedDirectoryStatsAdapter) GetDirectoryStats(ctx context.Context, slice *corev1.SliceRef, commitID, dirPath string) (*mcpserver.DirectoryStatsSummary, error) {
+	if a.repo == nil {
+		return nil, nil
+	}
+	stats, err := a.repo.GetDirectoryStats(ctx, slice, commitID, dirPath)
+	if err != nil || stats == nil {
+		return nil, err
+	}
+	return &mcpserver.DirectoryStatsSummary{
+		DirectFiles: stats.DirectFiles,
+		DirectDirs:  stats.DirectDirs,
+		TotalFiles:  stats.TotalFiles,
+		TotalDirs:   stats.TotalDirs,
+		TotalBytes:  stats.TotalBytes,
+	}, nil
 }
 
 type searchShardCodeAdapter struct {
@@ -236,51 +273,61 @@ func (a derivedSymbolIndexAdapter) SupportsCommit(commitID string) bool {
 }
 
 func (a derivedSymbolIndexAdapter) QuerySymbols(ctx context.Context, opts mcpserver.SymbolIndexQueryOptions) (*mcpserver.SymbolIndexQueryResult, error) {
-	if a.mgr == nil {
-		// Fall back to exact searchshard lookup when derived manager is absent.
-		if a.search != nil && opts.Query != "" {
-			res, used, err := a.search.FindSymbolsAtCommit(ctx, opts.CommitID, searchshard.FindSymbolsRequest{
-				Name:         opts.Query,
-				Kind:         opts.Kind,
-				PathPrefixes: opts.PathPrefixes,
-				MaxResults:   opts.MaxResults,
-			})
-			if err != nil {
-				return nil, err
-			}
-			if used && res != nil {
-				syms := make([]codesearch.Symbol, 0, len(res.Symbols))
-				for _, sym := range res.Symbols {
-					syms = append(syms, codesearch.Symbol{
-						Name:      sym.Name,
-						Kind:      sym.Kind,
-						Path:      "/" + sym.Path,
-						Line:      sym.Line,
-						Signature: sym.Signature,
-					})
-				}
-				return &mcpserver.SymbolIndexQueryResult{
-					CommitID:  opts.CommitID,
-					Symbols:   syms,
-					Truncated: res.Truncated,
-				}, nil
+	// Route exact/indexed symbol lookups through stateless searchshard first
+	// (matching FindReferences), falling back to bounded derived.Symbols for
+	// substring/prefix/empty queries or when no shard manifest exists.
+	if a.search != nil && strings.TrimSpace(opts.Query) != "" {
+		var pathFilter func(string) bool
+		if !opts.IncludeIgnored {
+			pathFilter = func(normPath string) bool {
+				return !codesearch.IsDefaultIgnoredPath("/" + normPath)
 			}
 		}
+		res, used, err := a.search.FindSymbolsAtCommit(ctx, opts.CommitID, searchshard.FindSymbolsRequest{
+			Name:         strings.TrimSpace(opts.Query),
+			Kind:         opts.Kind,
+			PathPrefixes: opts.PathPrefixes,
+			PathFilter:   pathFilter,
+			MaxResults:   opts.MaxResults,
+		})
+		if err == nil && used && res != nil && (len(res.Symbols) > 0 || a.mgr == nil) {
+			syms := make([]codesearch.Symbol, 0, len(res.Symbols))
+			for _, sym := range res.Symbols {
+				syms = append(syms, codesearch.Symbol{
+					Name:      sym.Name,
+					Kind:      sym.Kind,
+					Path:      "/" + sym.Path,
+					Line:      sym.Line,
+					Signature: sym.Signature,
+				})
+			}
+			return &mcpserver.SymbolIndexQueryResult{
+				CommitID:     opts.CommitID,
+				IndexSource:  "searchshard",
+				Symbols:      syms,
+				Truncated:    res.Truncated,
+				FilesScanned: int(res.Stats.CandidatesChecked),
+			}, nil
+		}
+	}
+	if a.mgr == nil {
 		return &mcpserver.SymbolIndexQueryResult{CommitID: opts.CommitID}, nil
 	}
 	res, err := a.mgr.QuerySymbols(ctx, derived.SymbolQueryOptions{
-		CommitID:       opts.CommitID,
-		PathPrefixes:   opts.PathPrefixes,
-		Query:          opts.Query,
-		Kind:           opts.Kind,
-		MaxResults:     opts.MaxResults,
-		IncludeIgnored: opts.IncludeIgnored,
+		CommitID:          opts.CommitID,
+		PathPrefixes:      opts.PathPrefixes,
+		Query:             opts.Query,
+		Kind:              opts.Kind,
+		MaxResults:        opts.MaxResults,
+		IncludeIgnored:    opts.IncludeIgnored,
+		MaxColdDeriveDirs: derived.DefaultMCPMaxColdDeriveDirs,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &mcpserver.SymbolIndexQueryResult{
 		CommitID:          res.CommitID,
+		IndexSource:       "derived",
 		Symbols:           res.Symbols,
 		Truncated:         res.Truncated,
 		TreesVisited:      res.TreesVisited,
@@ -334,13 +381,14 @@ func (a derivedSymbolIndexAdapter) FindReferences(ctx context.Context, opts mcps
 		return &mcpserver.SymbolIndexRefResult{CommitID: opts.CommitID}, nil
 	}
 	res, err := a.mgr.FindReferences(ctx, derived.ReferenceQueryOptions{
-		CommitID:       opts.CommitID,
-		PathPrefixes:   opts.PathPrefixes,
-		Symbol:         opts.Symbol,
-		Kind:           opts.Kind,
-		CaseSensitive:  opts.CaseSensitive,
-		MaxResults:     opts.MaxResults,
-		IncludeIgnored: opts.IncludeIgnored,
+		CommitID:          opts.CommitID,
+		PathPrefixes:      opts.PathPrefixes,
+		Symbol:            opts.Symbol,
+		Kind:              opts.Kind,
+		CaseSensitive:     opts.CaseSensitive,
+		MaxResults:        opts.MaxResults,
+		IncludeIgnored:    opts.IncludeIgnored,
+		MaxColdDeriveDirs: derived.DefaultMCPMaxColdDeriveDirs,
 	})
 	if err != nil {
 		return nil, err

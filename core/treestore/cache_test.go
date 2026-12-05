@@ -3,7 +3,9 @@ package treestore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -140,14 +142,60 @@ func TestFailedFlushDoesNotPoisonNodeCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entriesBefore := store.nodes.used
+	entriesBefore := store.nodes.usedEntries()
 
 	inner.failPut.Store(true)
 	if _, err := store.ApplyEdits(ctx, root, []FileEdit{treeFile("/acme/b.go")}); err == nil {
 		t.Fatal("expected ApplyEdits to fail when flush Put fails")
 	}
-	if store.nodes.used != entriesBefore {
-		t.Fatalf("failed flush mutated nodeCache: used = %d, want %d", store.nodes.used, entriesBefore)
+	if store.nodes.usedEntries() != entriesBefore {
+		t.Fatalf("failed flush mutated nodeCache: used = %d, want %d", store.nodes.usedEntries(), entriesBefore)
+	}
+}
+
+func TestNodeCacheStripedBoundsAndConcurrency(t *testing.T) {
+	// Single large node bigger than max/64 but <= max must still be cacheable.
+	c := newNodeCache(100)
+	bigEntries := make([]Entry, 50)
+	for i := range bigEntries {
+		bigEntries[i] = Entry{Name: "f"}
+	}
+	c.add("big-node", Node{Version: "gitslice.tree.v1", Entries: bigEntries})
+	if _, ok := c.get("big-node"); !ok {
+		t.Fatal("expected node larger than shardTarget but <= max to be cached")
+	}
+	if c.usedEntries() != 51 {
+		t.Fatalf("usedEntries = %d, want 51", c.usedEntries())
+	}
+
+	// Inserting another 51-cost node must evict across shards to stay <= 100.
+	c.add("big-node-2", Node{Version: "gitslice.tree.v1", Entries: bigEntries})
+	if c.usedEntries() > 100 {
+		t.Fatalf("usedEntries = %d, want <= 100", c.usedEntries())
+	}
+	if _, ok := c.get("big-node"); ok {
+		t.Fatal("expected big-node to be evicted across shards")
+	}
+
+	// Concurrent stress test under -race across 64 goroutines.
+	rc := newNodeCache(256)
+	var wg sync.WaitGroup
+	for g := 0; g < 32; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				id := fmt.Sprintf("tree-%d-%d", worker, i%64)
+				rc.add(id, Node{Version: "gitslice.tree.v1", Entries: []Entry{{Name: id}}})
+				if got, ok := rc.get(id); ok && (len(got.Entries) != 1 || got.Entries[0].Name != id) {
+					t.Errorf("corrupted node for %s: %+v", id, got)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	if used := rc.usedEntries(); used > 256 || used < 0 {
+		t.Fatalf("final usedEntries = %d, want in [0, 256]", used)
 	}
 }
 

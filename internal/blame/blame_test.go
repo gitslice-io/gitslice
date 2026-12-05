@@ -258,3 +258,91 @@ func TestWarmerRespectsInjectedActivityGate(t *testing.T) {
 		t.Fatal("Warmer.Run did not poll after injected gate woke")
 	}
 }
+
+func TestMovedFromCapsCandidatesAndPrioritizesMatches(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	engine := &Engine{Repository: mem.Repository, Blames: mem.Blames, Objects: mem.Objects}
+
+	putFile := func(p, body string) storage.FileEntry {
+		data := []byte(body)
+		hash := objectid.RawContentHash(data)
+		mem.PutObject(objectstore.BlobKey(hash), data)
+		return storage.FileEntry{
+			Path:        p,
+			BlobID:      objectid.BlobID(data),
+			ContentHash: hash,
+			Mode:        0o100644,
+			Size:        int64(len(data)),
+		}
+	}
+
+	const noiseCount = 150
+	oldFiles := make([]storage.FileEntry, 0, noiseCount+1)
+	changedPaths := make([]string, 0, noiseCount+2)
+	for i := 0; i < noiseCount; i++ {
+		p := fmt.Sprintf("/acme/noise/file_%03d.txt", i)
+		oldFiles = append(oldFiles, putFile(p, fmt.Sprintf("noise line %d\n", i)))
+		changedPaths = append(changedPaths, p)
+	}
+	// Place the true moved source at the very end of ChangedPaths so an
+	// unprioritized cap would miss it, while matching basename puts it first.
+	trueOldPath := "/acme/old/pkg/token.go"
+	trueNewPath := "/acme/new/pkg/token.go"
+	origBody := "package pkg\nfunc Verify() bool {\n\treturn true\n}\n"
+	editedBody := "package pkg\nfunc Verify() bool {\n\treturn true\n}\n// moved\n"
+
+	oldFiles = append(oldFiles, putFile(trueOldPath, origBody))
+	changedPaths = append(changedPaths, trueOldPath, trueNewPath)
+
+	mem.PutCommitWithFiles("c1", oldFiles, nil)
+	// c2 deletes all noise files + trueOldPath, and adds trueNewPath with editedBody.
+	newEntry := putFile(trueNewPath, editedBody)
+	mem.PutCommitWithFiles("c2", []storage.FileEntry{newEntry}, []string{"c1"})
+
+	commit := &corev1.Commit{
+		Id:           "c2",
+		ParentIds:    []string{"c1"},
+		ChangedPaths: changedPaths,
+	}
+
+	// 1. Edited rename: candidate count is capped to MaxMoveCandidates and
+	// prioritization finds trueOldPath despite sitting at index 150.
+	trace := NewTrace()
+	got, redacted, err := engine.MovedFrom(WithTrace(ctx, trace), commit, trueNewPath, Version{
+		Hash:  newEntry.ContentHash,
+		Lines: SplitLines([]byte(editedBody)),
+	}, nil)
+	if err != nil {
+		t.Fatalf("MovedFrom edited: %v", err)
+	}
+	if redacted {
+		t.Fatal("expected redacted=false")
+	}
+	if got != trueOldPath {
+		t.Fatalf("MovedFrom = %q, want %q", got, trueOldPath)
+	}
+	if gotCands := trace.Candidates.Load(); gotCands != MaxMoveCandidates {
+		t.Fatalf("trace.Candidates = %d, want %d", gotCands, MaxMoveCandidates)
+	}
+	if gotEntries := trace.Entries.Load(); gotEntries > 2*MaxMoveCandidates {
+		t.Fatalf("trace.Entries = %d, want <= %d", gotEntries, 2*MaxMoveCandidates)
+	}
+
+	// 2. Exact content-hash rename resolves with 0 blob reads.
+	exactTrace := NewTrace()
+	exactEntry := putFile(trueNewPath, origBody)
+	gotExact, _, err := engine.MovedFrom(WithTrace(ctx, exactTrace), commit, trueNewPath, Version{
+		Hash:  exactEntry.ContentHash,
+		Lines: SplitLines([]byte(origBody)),
+	}, nil)
+	if err != nil {
+		t.Fatalf("MovedFrom exact hash: %v", err)
+	}
+	if gotExact != trueOldPath {
+		t.Fatalf("MovedFrom exact hash = %q, want %q", gotExact, trueOldPath)
+	}
+	if blobs := exactTrace.Blobs.Load(); blobs != 0 {
+		t.Fatalf("exact-hash MovedFrom read %d blobs, want 0", blobs)
+	}
+}

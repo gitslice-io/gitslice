@@ -286,3 +286,69 @@ func TestCacheZeroCapacityAndDelete(t *testing.T) {
 		t.Fatal("deleted key still present")
 	}
 }
+
+func TestCacheWithMaxBytesEviction(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	c := New[string, string](100,
+		WithNow[string](func() time.Time { return now }),
+		WithMaxBytes(10, func(s string) int64 { return int64(len(s)) }),
+	)
+
+	c.Put("a", "1234", time.Time{}) // 4 bytes
+	c.Put("b", "1234", time.Time{}) // 8 bytes
+	if c.Bytes() != 8 {
+		t.Fatalf("Bytes() = %d, want 8", c.Bytes())
+	}
+
+	// Touch "a" so "b" is LRU, then insert "c" (4 bytes) -> evicts "b".
+	if _, ok := c.Get("a"); !ok {
+		t.Fatal("expected a hit")
+	}
+	c.Put("c", "5678", time.Time{})
+	if c.Bytes() != 8 {
+		t.Fatalf("Bytes() after evict = %d, want 8", c.Bytes())
+	}
+	if _, ok := c.Get("b"); ok {
+		t.Fatal("expected b to be evicted by byte budget")
+	}
+	if _, ok := c.Get("a"); !ok {
+		t.Fatal("expected a to remain")
+	}
+
+	// Oversized single entry (> maxBytes) must not be cached or evict existing keys.
+	c.Put("huge", "01234567890", time.Time{})
+	if _, ok := c.Get("huge"); ok {
+		t.Fatal("oversized entry should not be cached")
+	}
+	if c.Bytes() != 8 {
+		t.Fatalf("Bytes() after rejected oversized put = %d, want 8", c.Bytes())
+	}
+
+	// Updating existing key to a larger size evicts older peers to stay <= maxBytes.
+	c.Put("a", "12345678", time.Time{}) // grows a from 4 -> 8, evicts c
+	if c.Bytes() != 8 {
+		t.Fatalf("Bytes() after grow update = %d, want 8", c.Bytes())
+	}
+	if _, ok := c.Get("c"); ok {
+		t.Fatal("expected c to be evicted when a grew")
+	}
+
+	// Deleting key decrements Bytes back to 0.
+	c.Delete("a")
+	if c.Bytes() != 0 {
+		t.Fatalf("Bytes() after Delete = %d, want 0", c.Bytes())
+	}
+
+	// Expiring key decrements Bytes on lazy Get expiry.
+	c.Put("temp", "12345", now.Add(time.Second))
+	if c.Bytes() != 5 {
+		t.Fatalf("Bytes() = %d, want 5", c.Bytes())
+	}
+	now = now.Add(2 * time.Second)
+	if _, ok := c.Get("temp"); ok {
+		t.Fatal("expected temp expired")
+	}
+	if c.Bytes() != 0 {
+		t.Fatalf("Bytes() after expiry = %d, want 0", c.Bytes())
+	}
+}

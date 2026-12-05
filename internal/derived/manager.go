@@ -2,6 +2,7 @@ package derived
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -15,13 +16,23 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// ErrColdDeriveBudgetExceeded is returned internally when a bounded online
+// query exhausts its cold per-directory derivation budget.
+var ErrColdDeriveBudgetExceeded = errors.New("derived: cold derivation directory limit exceeded")
+
 const (
 	defaultCommitCacheSize     = 4096
 	defaultTreeCacheSize       = 16384
 	defaultNodeCacheSize       = 16384
 	defaultSymbolFileCacheSize = 16384
+	defaultMaxCacheBytes       = int64(256 << 20) // 256 MiB total across Manager LRUs
 	defaultMaxTreeDepth        = 256
 	defaultGlobalDeriveLimit   = 64
+
+	// DefaultMCPMaxColdDeriveDirs caps synchronous cold subtree derivations
+	// during inline MCP symbol/reference fallback queries so a cold 1M-file
+	// slice never blocks a request indefinitely.
+	DefaultMCPMaxColdDeriveDirs = 256
 )
 
 // Config configures a derived data Manager.
@@ -44,6 +55,9 @@ type Config struct {
 	// SymbolFileCacheSize bounds the content-addressed per-blob symbol analysis
 	// cache used to avoid re-reading/re-parsing unchanged sibling files (default 16384).
 	SymbolFileCacheSize int
+	// MaxCacheBytes bounds the total estimated in-memory byte footprint across
+	// commitCache, treeCache, nodeCache, and symbolFileCache (default 256 MiB).
+	MaxCacheBytes int64
 }
 
 type commitCacheKey struct {
@@ -66,6 +80,10 @@ type skeletonNodeCacheKey struct {
 type symbolFileCacheKey struct {
 	contentHash string
 	ext         string
+}
+
+type coldDeriveBudget struct {
+	remaining atomic.Int64
 }
 
 // Manager coordinates versioned derived data registration, LRU caching,
@@ -123,17 +141,55 @@ func NewManager(cfg Config) (*Manager, error) {
 	if symFileCap <= 0 {
 		symFileCap = defaultSymbolFileCacheSize
 	}
+	maxCacheBytes := cfg.MaxCacheBytes
+	if maxCacheBytes <= 0 {
+		maxCacheBytes = defaultMaxCacheBytes
+	}
+	treeBytes, symFileBytes, nodeBytes, commitBytes := partitionCacheBytes(maxCacheBytes)
 	return &Manager{
-		objects:         cfg.Objects,
-		commits:         cfg.Commits,
-		trees:           trees,
-		derivers:        make(map[string]Deriver),
-		commitCache:     lru.New[commitCacheKey, any](commitCap),
-		treeCache:       lru.New[treeCacheKey, any](treeCap),
-		nodeCache:       lru.New[skeletonNodeCacheKey, *SkeletonNode](nodeCap, lru.WithClone(cloneSkeletonNode)),
-		symbolFileCache: lru.New[symbolFileCacheKey, *codesearch.FileAnalysis](symFileCap),
-		deriveSem:       make(chan struct{}, defaultGlobalDeriveLimit),
+		objects:  cfg.Objects,
+		commits:  cfg.Commits,
+		trees:    trees,
+		derivers: make(map[string]Deriver),
+		commitCache: lru.New[commitCacheKey, any](
+			commitCap,
+			lru.WithMaxBytes(commitBytes, estimateDerivedValueBytes),
+		),
+		treeCache: lru.New[treeCacheKey, any](
+			treeCap,
+			lru.WithMaxBytes(treeBytes, estimateDerivedValueBytes),
+		),
+		nodeCache: lru.New[skeletonNodeCacheKey, *SkeletonNode](
+			nodeCap,
+			lru.WithClone(cloneSkeletonNode),
+			lru.WithMaxBytes(nodeBytes, estimateSkeletonNodeBytes),
+		),
+		symbolFileCache: lru.New[symbolFileCacheKey, *codesearch.FileAnalysis](
+			symFileCap,
+			lru.WithMaxBytes(symFileBytes, estimateFileAnalysisBytes),
+		),
+		deriveSem: make(chan struct{}, defaultGlobalDeriveLimit),
 	}, nil
+}
+
+func partitionCacheBytes(total int64) (treeBytes, symFileBytes, nodeBytes, commitBytes int64) {
+	if total < 4 {
+		return 1, 1, 1, 1
+	}
+	treeBytes = max(1, total*50/100)
+	symFileBytes = max(1, total*25/100)
+	nodeBytes = max(1, total*15/100)
+	commitBytes = max(1, total-treeBytes-symFileBytes-nodeBytes)
+	return treeBytes, symFileBytes, nodeBytes, commitBytes
+}
+
+// CacheBytes returns the total estimated bytes currently resident across all
+// in-memory LRU caches in Manager.
+func (m *Manager) CacheBytes() int64 {
+	if m == nil {
+		return 0
+	}
+	return m.commitCache.Bytes() + m.treeCache.Bytes() + m.nodeCache.Bytes() + m.symbolFileCache.Bytes()
 }
 
 // NewDefaultManager creates a Manager pre-registered with the built-in
@@ -353,7 +409,7 @@ func (m *Manager) DeriveOrGetTree(ctx context.Context, treeID, name string) (any
 
 // deriveOrGetTreeReadOnly returns the cached per-tree artifact without making
 // a defensive deep copy. Callers MUST treat the returned value as immutable.
-func (m *Manager) deriveOrGetTreeReadOnly(ctx context.Context, treeID, name string) (any, error) {
+func (m *Manager) deriveOrGetTreeReadOnly(ctx context.Context, treeID, name string, budget *coldDeriveBudget) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -368,7 +424,9 @@ func (m *Manager) deriveOrGetTreeReadOnly(ctx context.Context, treeID, name stri
 	if !ok {
 		return nil, fmt.Errorf("derived: deriver %q does not support per-tree derivation", name)
 	}
-	return m.deriveOrGetTreeWithEnv(ctx, td, treeID, newEnv(m, td), false)
+	env := newEnv(m, td)
+	env.coldBudget = budget
+	return m.deriveOrGetTreeWithEnv(ctx, td, treeID, env, false)
 }
 
 func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, treeID string, env *Env, defensiveCopy bool) (any, error) {
@@ -395,6 +453,11 @@ func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, tr
 	}
 
 	sfKey := fmt.Sprintf("tree:%s:v%d:%s", td.Name(), td.Version(), treeID)
+	if env.coldBudget != nil {
+		// Isolate bounded online derivations from unlimited background backfills
+		// so a cold-budget abort never fails a concurrent backfill singleflight.
+		sfKey = "bounded:" + sfKey
+	}
 	val, err := m.treeCache.GetOrLoad(ctx, tk, sfKey, func(loadCtx context.Context) (any, time.Time, bool, error) {
 		raw, found, err := readCompressedObject(loadCtx, m.objects, objKey)
 		if err != nil {
@@ -407,6 +470,10 @@ func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, tr
 			}
 			m.treeObjectHits.Add(1)
 			return decoded, time.Time{}, true, nil
+		}
+
+		if env.coldBudget != nil && env.coldBudget.remaining.Add(-1) < 0 {
+			return nil, time.Time{}, false, ErrColdDeriveBudgetExceeded
 		}
 
 		childEnv := env.descend(treeID)
@@ -530,10 +597,11 @@ func (m *Manager) Backfill(ctx context.Context, commitIDs []string, names []stri
 // Env gives a Deriver read-only access to trees, objects, already-derived
 // parent commit artifacts, and incremental subtree derivation.
 type Env struct {
-	manager   *Manager
-	deriver   Deriver
-	depth     int
-	ancestors map[string]struct{}
+	manager    *Manager
+	deriver    Deriver
+	depth      int
+	ancestors  map[string]struct{}
+	coldBudget *coldDeriveBudget
 }
 
 func newEnv(m *Manager, d Deriver) *Env {
@@ -550,10 +618,11 @@ func (e *Env) descend(treeID string) *Env {
 	}
 	next[treeID] = struct{}{}
 	return &Env{
-		manager:   e.manager,
-		deriver:   e.deriver,
-		depth:     e.depth + 1,
-		ancestors: next,
+		manager:    e.manager,
+		deriver:    e.deriver,
+		depth:      e.depth + 1,
+		ancestors:  next,
+		coldBudget: e.coldBudget,
 	}
 }
 
@@ -596,4 +665,126 @@ func cloneTreeDerived(td TreeDeriver, val any) any {
 		return cloner.CloneTree(val)
 	}
 	return val
+}
+
+type byteSized interface {
+	EstimatedBytes() int64
+}
+
+func estimateDerivedValueBytes(val any) int64 {
+	if val == nil {
+		return 64
+	}
+	switch v := val.(type) {
+	case *SymbolTreeManifest:
+		return estimateSymbolTreeManifestBytes(v)
+	case *SymbolCommit:
+		if v == nil {
+			return 64
+		}
+		return 160 + int64(len(v.CommitID)+len(v.RootTreeID))
+	case *SkeletonManifest:
+		if v == nil {
+			return 64
+		}
+		return estimateSkeletonEntriesBytes(v.Entries) + 128 + int64(len(v.TreeID)+len(v.SkeletonID))
+	case *SkeletonCommit:
+		if v == nil {
+			return 64
+		}
+		return estimateSkeletonEntriesBytes(v.Root.Entries) + 192 + int64(len(v.CommitID)+len(v.RootTreeID)+len(v.Root.TreeID)+len(v.Root.SkeletonID))
+	case *SkeletonNode:
+		return estimateSkeletonNodeBytes(v)
+	case *FsnodeSummary:
+		if v == nil {
+			return 64
+		}
+		return 160 + int64(len(v.TreeID)+len(v.SimpleContentDigest))
+	case *FsnodeCommit:
+		if v == nil {
+			return 64
+		}
+		return 224 + int64(len(v.CommitID)+len(v.RootTreeID)+len(v.Root.TreeID)+len(v.Root.SimpleContentDigest))
+	case []byte:
+		return 64 + int64(len(v))
+	case string:
+		return 64 + int64(len(v))
+	case byteSized:
+		if n := v.EstimatedBytes(); n > 0 {
+			return n
+		}
+		return 64
+	default:
+		return 256
+	}
+}
+
+func estimateSymbolTreeManifestBytes(m *SymbolTreeManifest) int64 {
+	if m == nil {
+		return 64
+	}
+	size := int64(256) + int64(len(m.TreeID)+len(m.DeclBloom)+len(m.RefBloom))
+	for i := range m.Files {
+		f := &m.Files[i]
+		size += 128 + int64(len(f.Name)+len(f.Language)+len(f.ContentHash))
+		for j := range f.Symbols {
+			s := &f.Symbols[j]
+			size += 80 + int64(len(s.Name)+len(s.Kind)+len(s.Signature)+len(s.Receiver))
+		}
+		for j := range f.Imports {
+			imp := &f.Imports[j]
+			size += 64 + int64(len(imp.Name)+len(imp.Target)+len(imp.Snippet))
+		}
+		for j := range f.References {
+			ref := &f.References[j]
+			size += 48 + int64(len(ref.Name)+len(ref.Snippet))
+		}
+		for _, ts := range f.TruncatedSymbols {
+			size += 16 + int64(len(ts))
+		}
+	}
+	for i := range m.Subdirs {
+		sub := &m.Subdirs[i]
+		size += 80 + int64(len(sub.Name)+len(sub.TreeID))
+	}
+	return size
+}
+
+func estimateSkeletonNodeBytes(n *SkeletonNode) int64 {
+	if n == nil {
+		return 64
+	}
+	return 96 + int64(len(n.SkeletonID)) + estimateSkeletonEntriesBytes(n.Entries)
+}
+
+func estimateSkeletonEntriesBytes(entries []SkeletonEntry) int64 {
+	var size int64
+	for i := range entries {
+		e := &entries[i]
+		size += 48 + int64(len(e.Name)+len(e.Kind)+len(e.ChildSkeletonID))
+	}
+	return size
+}
+
+func estimateFileAnalysisBytes(a *codesearch.FileAnalysis) int64 {
+	if a == nil {
+		return 64
+	}
+	size := int64(128)
+	for i := range a.Symbols {
+		s := &a.Symbols[i]
+		size += 96 + int64(len(s.Name)+len(s.Kind)+len(s.Path)+len(s.Signature)+len(s.Receiver))
+	}
+	for i := range a.Imports {
+		imp := &a.Imports[i]
+		size += 80 + int64(len(imp.Name)+len(imp.Target)+len(imp.Path)+len(imp.Snippet))
+	}
+	for i := range a.References {
+		ref := &a.References[i]
+		size += 80 + int64(len(ref.Name)+len(ref.Kind)+len(ref.Path)+len(ref.Snippet)+len(ref.Target))
+	}
+	for _, ts := range a.TruncatedSymbols {
+		size += 16 + int64(len(ts))
+	}
+	return size
 }

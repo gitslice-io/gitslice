@@ -97,6 +97,40 @@ func (s *RepositoryStore) ListTreeAtTree(ctx context.Context, rootTreeID, p stri
 	return out, nil
 }
 
+func (s *RepositoryStore) WalkTreeAtTree(ctx context.Context, rootTreeID, prefix, afterPath string, visit func(storage.TreeEntry) (bool, error)) error {
+	if visit == nil {
+		return nil
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	entries, err := s.ListTreeAtTree(ctx, rootTreeID, prefix)
+	if err != nil {
+		return err
+	}
+	start := 0
+	if afterPath != "" {
+		start = sort.Search(len(entries), func(i int) bool { return entries[i].Path > afterPath })
+	}
+	for _, entry := range entries[start:] {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		cont, err := visit(entry)
+		if err != nil {
+			return err
+		}
+		if !cont {
+			return nil
+		}
+	}
+	return nil
+}
+
 func (s *RepositoryStore) ReadSubtreeAtTree(ctx context.Context, rootTreeID, p string, opts storage.SubtreeOptions) (*storage.SubtreeResult, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {

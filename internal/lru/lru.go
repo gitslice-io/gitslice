@@ -12,8 +12,10 @@ import (
 )
 
 type options[V any] struct {
-	now   func() time.Time
-	clone func(V) V
+	now      func() time.Time
+	clone    func(V) V
+	maxBytes int64
+	sizeOf   func(V) int64
 }
 
 // Option configures a Cache created by New.
@@ -34,23 +36,39 @@ func WithClone[V any](clone func(V) V) Option[V] {
 	}
 }
 
+// WithMaxBytes enforces a byte budget alongside maxEntries using sizeOf to
+// estimate each stored value's memory footprint. Entries whose estimated size
+// exceeds maxBytes are not stored.
+func WithMaxBytes[V any](maxBytes int64, sizeOf func(V) int64) Option[V] {
+	return func(o *options[V]) {
+		if maxBytes > 0 && sizeOf != nil {
+			o.maxBytes = maxBytes
+			o.sizeOf = sizeOf
+		}
+	}
+}
+
 type entry[K comparable, V any] struct {
 	key       K
 	val       V
+	size      int64
 	expiresAt time.Time
 }
 
-// Cache is a bounded, thread-safe LRU cache with optional per-entry expiry and
-// singleflight load coalescing.
+// Cache is a bounded, thread-safe LRU cache with optional per-entry expiry,
+// byte-budgeted eviction, and singleflight load coalescing.
 type Cache[K comparable, V any] struct {
 	maxEntries int
+	maxBytes   int64
 	now        func() time.Time
 	clone      func(V) V
+	sizeOf     func(V) int64
 
-	mu      sync.Mutex
-	entries map[K]*list.Element
-	lru     *list.List
-	sf      singleflight.Group
+	mu        sync.Mutex
+	entries   map[K]*list.Element
+	lru       *list.List
+	usedBytes int64
+	sf        singleflight.Group
 }
 
 // New creates a Cache holding at most maxEntries items. A non-positive
@@ -71,11 +89,31 @@ func New[K comparable, V any](maxEntries int, opts ...Option[V]) *Cache[K, V] {
 	}
 	return &Cache[K, V]{
 		maxEntries: maxEntries,
+		maxBytes:   cfg.maxBytes,
 		now:        cfg.now,
 		clone:      cfg.clone,
+		sizeOf:     cfg.sizeOf,
 		entries:    make(map[K]*list.Element),
 		lru:        list.New(),
 	}
+}
+
+func (c *Cache[K, V]) entryBytes(val V) int64 {
+	if c.maxBytes <= 0 || c.sizeOf == nil {
+		return 0
+	}
+	sz := c.sizeOf(val)
+	if sz < 0 {
+		return 0
+	}
+	return sz
+}
+
+func (c *Cache[K, V]) removeLocked(elem *list.Element) {
+	e := elem.Value.(*entry[K, V])
+	c.lru.Remove(elem)
+	delete(c.entries, e.key)
+	c.usedBytes -= e.size
 }
 
 // Get returns the cached value for key if present and not expired, promoting
@@ -91,8 +129,7 @@ func (c *Cache[K, V]) Get(key K) (V, bool) {
 	}
 	e := elem.Value.(*entry[K, V])
 	if isExpired(e.expiresAt, c.now()) {
-		c.lru.Remove(elem)
-		delete(c.entries, key)
+		c.removeLocked(elem)
 		var zero V
 		return zero, false
 	}
@@ -113,44 +150,66 @@ func (c *Cache[K, V]) Put(key K, val V, expiresAt time.Time) {
 	at := c.now()
 	if isExpired(expiresAt, at) {
 		if elem, ok := c.entries[key]; ok {
-			c.lru.Remove(elem)
-			delete(c.entries, key)
+			c.removeLocked(elem)
 		}
 		return
 	}
 
 	stored := c.cloneVal(val)
-	if elem, ok := c.entries[key]; ok {
-		e := elem.Value.(*entry[K, V])
-		e.val = stored
-		e.expiresAt = expiresAt
-		c.lru.MoveToFront(elem)
+	sz := c.entryBytes(stored)
+	if c.maxBytes > 0 && sz > c.maxBytes {
+		if elem, ok := c.entries[key]; ok {
+			c.removeLocked(elem)
+		}
 		return
 	}
 
-	if len(c.entries) >= c.maxEntries {
-		for k, elem := range c.entries {
-			if isExpired(elem.Value.(*entry[K, V]).expiresAt, at) {
-				c.lru.Remove(elem)
-				delete(c.entries, k)
+	if elem, ok := c.entries[key]; ok {
+		e := elem.Value.(*entry[K, V])
+		c.usedBytes += sz - e.size
+		e.val = stored
+		e.size = sz
+		e.expiresAt = expiresAt
+		c.lru.MoveToFront(elem)
+		if c.maxBytes > 0 && c.usedBytes > c.maxBytes {
+			c.evictExpiredLocked(at)
+			for c.usedBytes > c.maxBytes {
+				oldest := c.lru.Back()
+				if oldest == nil || oldest == elem {
+					break
+				}
+				c.removeLocked(oldest)
 			}
 		}
-		for len(c.entries) >= c.maxEntries {
+		return
+	}
+
+	if len(c.entries) >= c.maxEntries || (c.maxBytes > 0 && c.usedBytes+sz > c.maxBytes) {
+		c.evictExpiredLocked(at)
+		for len(c.entries) >= c.maxEntries || (c.maxBytes > 0 && c.usedBytes+sz > c.maxBytes) {
 			oldest := c.lru.Back()
 			if oldest == nil {
 				break
 			}
-			evicted := oldest.Value.(*entry[K, V])
-			c.lru.Remove(oldest)
-			delete(c.entries, evicted.key)
+			c.removeLocked(oldest)
 		}
 	}
 
 	c.entries[key] = c.lru.PushFront(&entry[K, V]{
 		key:       key,
 		val:       stored,
+		size:      sz,
 		expiresAt: expiresAt,
 	})
+	c.usedBytes += sz
+}
+
+func (c *Cache[K, V]) evictExpiredLocked(at time.Time) {
+	for _, elem := range c.entries {
+		if isExpired(elem.Value.(*entry[K, V]).expiresAt, at) {
+			c.removeLocked(elem)
+		}
+	}
 }
 
 // Delete removes key from the cache if present.
@@ -158,8 +217,7 @@ func (c *Cache[K, V]) Delete(key K) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if elem, ok := c.entries[key]; ok {
-		c.lru.Remove(elem)
-		delete(c.entries, key)
+		c.removeLocked(elem)
 	}
 }
 
@@ -169,6 +227,14 @@ func (c *Cache[K, V]) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.entries)
+}
+
+// Bytes returns the estimated total bytes currently held in the cache (0 when
+// WithMaxBytes is not configured).
+func (c *Cache[K, V]) Bytes() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.usedBytes
 }
 
 // GetOrLoad returns the cached value for key or invokes load, coalescing

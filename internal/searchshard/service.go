@@ -223,8 +223,10 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if trees == nil {
 		trees = treestore.New(cfg.Objects)
 	}
-	bulkTrees := cfg.Trees
-	if bulkTrees == nil {
+	bulkTrees := trees
+	if cfg.BulkObjects != nil && cfg.BulkObjects != cfg.Objects {
+		bulkTrees = treestore.NewUncached(bulkObj)
+	} else if cfg.Trees == nil {
 		bulkTrees = treestore.NewUncached(bulkObj)
 	}
 	maxDelta := cfg.MaxDeltaFiles

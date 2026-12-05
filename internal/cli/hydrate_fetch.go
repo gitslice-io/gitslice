@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"gitslice.io/gitslice/core/objectid"
-	"gitslice.io/gitslice/internal/workspace"
 	"io"
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/internal/model"
+	"gitslice.io/gitslice/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
@@ -57,43 +59,40 @@ func receiveCheckoutListingAt(ctx context.Context, conn *grpc.ClientConn, ref *c
 	return receiveCheckoutStream(ctx, conn, ref, commitID, cache, false)
 }
 
-// receiveCheckoutHeader reads only the CheckoutResponse_Header (slice metadata
-// and head commit ID) and cancels the stream before any tree entries are sent.
-// Used by --lazy-tree mounts to avoid downloading the entire tree listing up front.
+// receiveCheckoutHeader resolves slice metadata and head commit ID via unary
+// ResolveSlice + GetRef RPCs without opening a Checkout stream (which would
+// start a full slice tree walk on the server). Used by --lazy-tree mounts.
 func receiveCheckoutHeader(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef) (*receivedCheckout, error) {
 	return receiveCheckoutHeaderAt(ctx, conn, ref, "")
 }
 
-// receiveCheckoutHeaderAt is receiveCheckoutHeader at a specific commit id (or head when empty).
+// receiveCheckoutHeaderAt resolves slice metadata and commit ID (defaulting to
+// the target ref head when commitID is empty) without invoking Checkout.
 func receiveCheckoutHeaderAt(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string) (*receivedCheckout, error) {
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stream, err := corev1.NewRepositoryServiceClient(conn).Checkout(streamCtx, &corev1.CheckoutRequest{
-		Slice:          ref,
-		CommitId:       commitID,
-		IncludeContent: false,
-	}, grpc.UseCompressor(gzip.Name))
+	slice, err := corev1.NewSliceServiceClient(conn).ResolveSlice(ctx, &corev1.ResolveSliceRequest{
+		Ref: ref,
+	})
 	if err != nil {
 		return nil, err
 	}
-	for {
-		msg, err := stream.Recv()
+	resolvedCommit := strings.TrimSpace(commitID)
+	if resolvedCommit == "" {
+		head, err := corev1.NewRepositoryServiceClient(conn).GetRef(ctx, &corev1.GetRefRequest{
+			RefName: model.DefaultTargetRef,
+		})
 		if err != nil {
 			return nil, err
 		}
-		if hdr, ok := msg.GetPart().(*corev1.CheckoutResponse_Header); ok {
-			out := &receivedCheckout{
-				slice:    hdr.Header.GetSlice(),
-				commitID: hdr.Header.GetCommitId(),
-				fetched:  map[string]bool{},
-			}
-			cancel()
-			if out.slice.GetDefinition() == nil || out.commitID == "" {
-				return nil, fmt.Errorf("checkout stream ended without its header")
-			}
-			return out, nil
-		}
+		resolvedCommit = strings.TrimSpace(head.GetCommitId())
 	}
+	if slice.GetDefinition() == nil || resolvedCommit == "" {
+		return nil, fmt.Errorf("resolved slice header is incomplete")
+	}
+	return &receivedCheckout{
+		slice:    slice,
+		commitID: resolvedCommit,
+		fetched:  map[string]bool{},
+	}, nil
 }
 
 func receiveCheckoutStream(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string, cache *clientcache.ObjectCache, includeContent bool) (*receivedCheckout, error) {

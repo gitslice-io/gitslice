@@ -318,6 +318,11 @@ func validAction(action Action) bool {
 	}
 }
 
+// RoleAllows reports whether role permits action.
+func RoleAllows(role string, action Action) bool {
+	return roleAllows(role, action)
+}
+
 func roleAllows(role string, action Action) bool {
 	tier := roleTier(role)
 	if tier == 0 {

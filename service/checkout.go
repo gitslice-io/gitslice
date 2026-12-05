@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"io"
+	"sort"
 	"strings"
+	"sync"
 
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/authz"
@@ -20,6 +22,7 @@ const (
 	checkoutInlineFileBytes     = 4 << 20
 	checkoutInlineTotalBytes    = 256 << 20
 	checkoutObjectReads         = 64
+	checkoutMergeBufferEntries  = 64
 )
 
 // Checkout streams what a new workspace of a slice needs in one call
@@ -61,49 +64,243 @@ func (s *RepositoryService) Checkout(req *corev1.CheckoutRequest, stream corev1.
 		return s.checkoutDelta(ctx, req, slice, sinceRootTreeID, rootTreeID, stream)
 	}
 
-	seen := map[string]bool{}
-	var files []storage.TreeEntry
-	var batch []*corev1.TreeEntry
+	prefixes, err := normalizeAndPruneCheckoutPrefixes(slice.GetDefinition().GetIncludedPaths())
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	includeContent := req.GetIncludeContent()
+	var inline checkoutInlineCollector
+	if includeContent {
+		inline = newCheckoutInlineCollector()
+	}
+
+	batch := make([]*corev1.TreeEntry, 0, checkoutEntriesPerMessage)
 	sendEntries := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
 		err := stream.Send(&corev1.CheckoutResponse{Part: &corev1.CheckoutResponse_Entries{Entries: &corev1.CheckoutEntries{Entries: batch}}})
-		batch = nil
+		batch = make([]*corev1.TreeEntry, 0, checkoutEntriesPerMessage)
 		return err
 	}
-	for _, included := range slice.GetDefinition().GetIncludedPaths() {
-		p, err := repositoryReadPath(included)
-		if err != nil {
-			return status.Error(codes.InvalidArgument, err.Error())
+
+	visit := func(entry storage.TreeEntry) (bool, error) {
+		batch = append(batch, treeEntryFromRepositoryEntry(entry))
+		if includeContent && entry.Kind == "file" {
+			inline.add(entry)
 		}
-		entries, err := s.Repository.ListTreeAtTree(ctx, rootTreeID, p)
-		if err != nil {
-			return grpcError(err)
+		if len(batch) >= checkoutEntriesPerMessage {
+			if err := sendEntries(); err != nil {
+				return false, err
+			}
 		}
-		for _, entry := range entries {
-			if seen[entry.Path] {
-				continue
-			}
-			seen[entry.Path] = true
-			batch = append(batch, treeEntryFromRepositoryEntry(entry))
-			if entry.Kind == "file" {
-				files = append(files, entry)
-			}
-			if len(batch) >= checkoutEntriesPerMessage {
-				if err := sendEntries(); err != nil {
-					return err
-				}
-			}
+		return true, nil
+	}
+
+	switch len(prefixes) {
+	case 0:
+	case 1:
+		if err := s.Repository.WalkTreeAtTree(ctx, rootTreeID, prefixes[0], "", visit); err != nil {
+			return checkoutWalkError(err)
+		}
+	default:
+		if err := walkMergedPrefixes(ctx, s.Repository, rootTreeID, prefixes, visit); err != nil {
+			return checkoutWalkError(err)
 		}
 	}
 	if err := sendEntries(); err != nil {
 		return err
 	}
-	if !req.GetIncludeContent() {
+	if !includeContent {
 		return nil
 	}
-	return s.streamCheckoutContents(ctx, stream, files)
+	return s.streamCheckoutContentHashes(ctx, stream, inline.hashes)
+}
+
+func checkoutWalkError(err error) error {
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	return grpcError(err)
+}
+
+// normalizeAndPruneCheckoutPrefixes canonicalizes slice included paths and
+// drops duplicates or prefixes strictly contained within another included path.
+func normalizeAndPruneCheckoutPrefixes(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	normalized := make([]string, 0, len(raw))
+	for _, included := range raw {
+		p, err := repositoryReadPath(included)
+		if err != nil {
+			return nil, err
+		}
+		normalized = append(normalized, p)
+	}
+	if len(normalized) == 1 {
+		return normalized, nil
+	}
+	// Sort shortest-first so any containing ancestor is kept before its
+	// descendants regardless of punctuation ordering (e.g. '-' vs '/').
+	sort.Slice(normalized, func(i, j int) bool {
+		if len(normalized[i]) != len(normalized[j]) {
+			return len(normalized[i]) < len(normalized[j])
+		}
+		return normalized[i] < normalized[j]
+	})
+	pruned := make([]string, 0, len(normalized))
+	for _, p := range normalized {
+		contained := false
+		for _, existing := range pruned {
+			if repositoryPathContains(existing, p) {
+				contained = true
+				break
+			}
+		}
+		if !contained {
+			pruned = append(pruned, p)
+		}
+	}
+	sort.Strings(pruned)
+	return pruned, nil
+}
+
+type prefixWalkStream struct {
+	ch      chan storage.TreeEntry
+	head    storage.TreeEntry
+	hasHead bool
+}
+
+// walkMergedPrefixes streams entries across multiple sorted WalkTreeAtTree
+// iterators in canonical path order, deduplicating equal adjacent paths in O(1)
+// memory without a global seen map.
+func walkMergedPrefixes(
+	ctx context.Context,
+	repo storage.RepositoryStore,
+	rootTreeID string,
+	prefixes []string,
+	visit func(storage.TreeEntry) (bool, error),
+) error {
+	mergeCtx, cancel := context.WithCancel(ctx)
+	var (
+		wg        sync.WaitGroup
+		errMu     sync.Mutex
+		walkErr   error
+		recordErr = func(err error) {
+			if err == nil {
+				return
+			}
+			errMu.Lock()
+			if walkErr == nil {
+				walkErr = err
+				cancel()
+			}
+			errMu.Unlock()
+		}
+	)
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	streams := make([]*prefixWalkStream, len(prefixes))
+	for i, p := range prefixes {
+		st := &prefixWalkStream{ch: make(chan storage.TreeEntry, checkoutMergeBufferEntries)}
+		streams[i] = st
+		prefix := p
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(st.ch)
+			err := repo.WalkTreeAtTree(mergeCtx, rootTreeID, prefix, "", func(entry storage.TreeEntry) (bool, error) {
+				select {
+				case st.ch <- entry:
+					return true, nil
+				case <-mergeCtx.Done():
+					return false, mergeCtx.Err()
+				}
+			})
+			if err != nil {
+				recordErr(err)
+			}
+		}()
+	}
+
+	for _, st := range streams {
+		if entry, ok := <-st.ch; ok {
+			st.head = entry
+			st.hasHead = true
+		}
+	}
+
+	var lastPath string
+	hasLast := false
+	for {
+		if mergeCtx.Err() != nil {
+			break
+		}
+		best := -1
+		for i, st := range streams {
+			if !st.hasHead {
+				continue
+			}
+			if best == -1 || st.head.Path < streams[best].head.Path {
+				best = i
+			}
+		}
+		if best == -1 {
+			break
+		}
+		entry := streams[best].head
+		if next, ok := <-streams[best].ch; ok {
+			streams[best].head = next
+		} else {
+			streams[best].hasHead = false
+		}
+		if hasLast && entry.Path == lastPath {
+			continue
+		}
+		lastPath, hasLast = entry.Path, true
+		cont, err := visit(entry)
+		if err != nil {
+			return err
+		}
+		if !cont {
+			return nil
+		}
+	}
+
+	wg.Wait()
+	if walkErr != nil {
+		return walkErr
+	}
+	return ctx.Err()
+}
+
+type checkoutInlineCollector struct {
+	hashes []string
+	chosen map[string]bool
+	total  int64
+	full   bool
+}
+
+func newCheckoutInlineCollector() checkoutInlineCollector {
+	return checkoutInlineCollector{chosen: make(map[string]bool)}
+}
+
+func (c *checkoutInlineCollector) add(file storage.TreeEntry) {
+	if c.full || file.ContentHash == "" || file.Size > checkoutInlineFileBytes || c.chosen[file.ContentHash] {
+		return
+	}
+	if c.total+file.Size > checkoutInlineTotalBytes {
+		c.full = true
+		return
+	}
+	c.chosen[file.ContentHash] = true
+	c.total += file.Size
+	c.hashes = append(c.hashes, file.ContentHash)
 }
 
 // checkoutSinceRoot returns the root tree of CheckoutRequest.since_commit_id
@@ -215,14 +412,18 @@ func (s *RepositoryService) checkoutTree(ctx context.Context, req *corev1.Checko
 		return err
 	}
 	seen := map[string]bool{}
-	var files []storage.TreeEntry
-	var batch []*corev1.TreeEntry
+	includeContent := req.GetIncludeContent()
+	var inline checkoutInlineCollector
+	if includeContent {
+		inline = newCheckoutInlineCollector()
+	}
+	batch := make([]*corev1.TreeEntry, 0, checkoutEntriesPerMessage)
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
 		err := stream.Send(&corev1.CheckoutResponse{Part: &corev1.CheckoutResponse_Entries{Entries: &corev1.CheckoutEntries{Entries: batch}}})
-		batch = nil
+		batch = make([]*corev1.TreeEntry, 0, checkoutEntriesPerMessage)
 		return err
 	}
 	add := func(entry storage.TreeEntry) error {
@@ -231,8 +432,8 @@ func (s *RepositoryService) checkoutTree(ctx context.Context, req *corev1.Checko
 		}
 		seen[entry.Path] = true
 		batch = append(batch, treeEntryFromRepositoryEntry(entry))
-		if entry.Kind == "file" {
-			files = append(files, entry)
+		if includeContent && entry.Kind == "file" {
+			inline.add(entry)
 		}
 		if len(batch) >= checkoutEntriesPerMessage {
 			return flush()
@@ -250,43 +451,41 @@ func (s *RepositoryService) checkoutTree(ctx context.Context, req *corev1.Checko
 			}
 			continue
 		}
-		entries, err := s.Repository.ListTreeAtTree(ctx, rootTreeID, p)
-		if err != nil {
-			return grpcError(err)
-		}
-		for _, e := range entries {
+		if err := s.Repository.WalkTreeAtTree(ctx, rootTreeID, p, "", func(e storage.TreeEntry) (bool, error) {
 			if err := add(e); err != nil {
-				return err
+				return false, err
 			}
+			return true, nil
+		}); err != nil {
+			return checkoutWalkError(err)
 		}
 	}
 	if err := flush(); err != nil {
 		return err
 	}
-	if !req.GetIncludeContent() {
+	if !includeContent {
 		return nil
 	}
-	return s.streamCheckoutContents(ctx, stream, files)
+	return s.streamCheckoutContentHashes(ctx, stream, inline.hashes)
 }
 
 // streamCheckoutContents reads the files' objects concurrently and sends
 // them in messages of about checkoutContentMessageBytes.
 func (s *RepositoryService) streamCheckoutContents(ctx context.Context, stream corev1.RepositoryService_CheckoutServer, files []storage.TreeEntry) error {
-	var hashes []string
-	chosen := map[string]bool{}
-	var total int64
+	inline := newCheckoutInlineCollector()
 	for _, file := range files {
-		if file.ContentHash == "" || file.Size > checkoutInlineFileBytes || chosen[file.ContentHash] {
-			continue
-		}
-		if total+file.Size > checkoutInlineTotalBytes {
+		inline.add(file)
+		if inline.full {
 			break
 		}
-		chosen[file.ContentHash] = true
-		total += file.Size
-		hashes = append(hashes, file.ContentHash)
 	}
+	return s.streamCheckoutContentHashes(ctx, stream, inline.hashes)
+}
 
+func (s *RepositoryService) streamCheckoutContentHashes(ctx context.Context, stream corev1.RepositoryService_CheckoutServer, hashes []string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
 	readCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan *corev1.CheckoutContent, checkoutObjectReads)

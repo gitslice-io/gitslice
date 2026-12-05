@@ -2,6 +2,7 @@ package derived
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -30,6 +31,10 @@ type SymbolQueryOptions struct {
 	Kind           string
 	MaxResults     int
 	IncludeIgnored bool
+	// MaxColdDeriveDirs optionally bounds how many uncached/unpersisted
+	// directories may be derived inline during this query (0 = unlimited).
+	// Warm LRU and ObjectStore hits do not consume this budget.
+	MaxColdDeriveDirs int
 }
 
 // SymbolQueryResult returns ranked commit-exact symbol declarations and index
@@ -54,6 +59,10 @@ type ReferenceQueryOptions struct {
 	CaseSensitive  bool
 	MaxResults     int
 	IncludeIgnored bool
+	// MaxColdDeriveDirs optionally bounds how many uncached/unpersisted
+	// directories may be derived inline during this query (0 = unlimited).
+	// Warm LRU and ObjectStore hits do not consume this budget.
+	MaxColdDeriveDirs int
 }
 
 // ReferenceQueryResult returns commit-exact symbol references and index
@@ -141,8 +150,8 @@ func (m *Manager) GetSymbolManifestAtTree(ctx context.Context, rootTreeID, dirPa
 	return sm, nil
 }
 
-func (m *Manager) getSymbolManifestReadOnly(ctx context.Context, treeID string) (*SymbolTreeManifest, error) {
-	val, err := m.deriveOrGetTreeReadOnly(ctx, treeID, SymbolsName)
+func (m *Manager) getSymbolManifestReadOnly(ctx context.Context, treeID string, budget *coldDeriveBudget) (*SymbolTreeManifest, error) {
+	val, err := m.deriveOrGetTreeReadOnly(ctx, treeID, SymbolsName, budget)
 	if err != nil {
 		return nil, err
 	}
@@ -153,13 +162,13 @@ func (m *Manager) getSymbolManifestReadOnly(ctx context.Context, treeID string) 
 	return sm, nil
 }
 
-func (m *Manager) prefetchSymbolManifests(ctx context.Context, treeIDs []string) ([]*SymbolTreeManifest, error) {
+func (m *Manager) prefetchSymbolManifests(ctx context.Context, treeIDs []string, budget *coldDeriveBudget) ([]*SymbolTreeManifest, error) {
 	if len(treeIDs) == 0 {
 		return nil, nil
 	}
 	out := make([]*SymbolTreeManifest, len(treeIDs))
 	if len(treeIDs) == 1 {
-		sm, err := m.getSymbolManifestReadOnly(ctx, treeIDs[0])
+		sm, err := m.getSymbolManifestReadOnly(ctx, treeIDs[0], budget)
 		if err != nil {
 			return nil, err
 		}
@@ -171,7 +180,7 @@ func (m *Manager) prefetchSymbolManifests(ctx context.Context, treeIDs []string)
 	for i, tid := range treeIDs {
 		idx, id := i, tid
 		g.Go(func() error {
-			sm, err := m.getSymbolManifestReadOnly(gctx, id)
+			sm, err := m.getSymbolManifestReadOnly(gctx, id, budget)
 			if err != nil {
 				return err
 			}
@@ -259,7 +268,12 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 		seenFiles    = make(map[string]struct{})
 		res          = &SymbolQueryResult{CommitID: opts.CommitID}
 		exactMatches int
+		budget       *coldDeriveBudget
 	)
+	if opts.MaxColdDeriveDirs > 0 {
+		budget = &coldDeriveBudget{}
+		budget.remaining.Store(int64(opts.MaxColdDeriveDirs))
+	}
 
 	matchFileSymbols := func(filePath string, decls []SymbolDecl) {
 		for _, sym := range decls {
@@ -363,8 +377,12 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 		for i, c := range children {
 			childIDs[i] = c.treeID
 		}
-		childManifests, err := m.prefetchSymbolManifests(ctx, childIDs)
+		childManifests, err := m.prefetchSymbolManifests(ctx, childIDs, budget)
 		if err != nil {
+			if errors.Is(err, ErrColdDeriveBudgetExceeded) {
+				res.Truncated = true
+				return nil
+			}
 			return err
 		}
 		for i, cm := range childManifests {
@@ -377,8 +395,12 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 
 	for _, prefix := range prefixes {
 		if prefix == "/" {
-			sm, err := m.getSymbolManifestReadOnly(ctx, rootTreeID)
+			sm, err := m.getSymbolManifestReadOnly(ctx, rootTreeID, budget)
 			if err != nil {
+				if errors.Is(err, ErrColdDeriveBudgetExceeded) {
+					res.Truncated = true
+					break
+				}
 				return nil, err
 			}
 			res.FilesSkippedLarge += sm.FilesSkippedLarge
@@ -400,8 +422,12 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 			if targetTreeID == "" {
 				targetTreeID = treestore.EmptyRootID()
 			}
-			sm, err := m.getSymbolManifestReadOnly(ctx, targetTreeID)
+			sm, err := m.getSymbolManifestReadOnly(ctx, targetTreeID, budget)
 			if err != nil {
+				if errors.Is(err, ErrColdDeriveBudgetExceeded) {
+					res.Truncated = true
+					break
+				}
 				return nil, err
 			}
 			res.FilesSkippedLarge += sm.FilesSkippedLarge
@@ -535,7 +561,12 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 		useRefs   []codesearch.Reference
 		seenFiles = make(map[string]struct{})
 		res       = &ReferenceQueryResult{CommitID: opts.CommitID}
+		budget    *coldDeriveBudget
 	)
+	if opts.MaxColdDeriveDirs > 0 {
+		budget = &coldDeriveBudget{}
+		budget.remaining.Store(int64(opts.MaxColdDeriveDirs))
+	}
 
 	// Cap accumulated reference-kind occurrences to bound memory on high-frequency
 	// identifiers while still collecting declarations and imports deterministically.
@@ -708,8 +739,12 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 		for i, c := range children {
 			childIDs[i] = c.treeID
 		}
-		childManifests, err := m.prefetchSymbolManifests(ctx, childIDs)
+		childManifests, err := m.prefetchSymbolManifests(ctx, childIDs, budget)
 		if err != nil {
+			if errors.Is(err, ErrColdDeriveBudgetExceeded) {
+				res.Truncated = true
+				return nil
+			}
 			return err
 		}
 		for i, cm := range childManifests {
@@ -722,8 +757,12 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 
 	for _, prefix := range prefixes {
 		if prefix == "/" {
-			sm, err := m.getSymbolManifestReadOnly(ctx, rootTreeID)
+			sm, err := m.getSymbolManifestReadOnly(ctx, rootTreeID, budget)
 			if err != nil {
+				if errors.Is(err, ErrColdDeriveBudgetExceeded) {
+					res.Truncated = true
+					break
+				}
 				return nil, err
 			}
 			res.FilesSkippedLarge += sm.FilesSkippedLarge
@@ -745,8 +784,12 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 			if targetTreeID == "" {
 				targetTreeID = treestore.EmptyRootID()
 			}
-			sm, err := m.getSymbolManifestReadOnly(ctx, targetTreeID)
+			sm, err := m.getSymbolManifestReadOnly(ctx, targetTreeID, budget)
 			if err != nil {
+				if errors.Is(err, ErrColdDeriveBudgetExceeded) {
+					res.Truncated = true
+					break
+				}
 				return nil, err
 			}
 			res.FilesSkippedLarge += sm.FilesSkippedLarge

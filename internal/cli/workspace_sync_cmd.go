@@ -227,7 +227,12 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 	if loadedBase != nil {
 		base = *loadedBase
 	} else if oldBaseCommitID == lazy.baseCommit() {
-		oldManifest, err := lazy.baseManifest()
+		var oldManifest *lazyfs.Manifest
+		if lazy.isLazyTree() {
+			oldManifest, err = r.lazyListingAt(ctx, conn, cfg, lazy, oldBaseCommitID)
+		} else {
+			oldManifest, err = lazy.baseManifest()
+		}
 		if err != nil {
 			return err
 		}
@@ -268,7 +273,12 @@ func (r Runner) runLazyMovingSync(
 	lazy.editsCache = editsSnap
 	defer func() { lazy.editsCache = nil }()
 
-	oldManifest, err := lazy.baseManifest()
+	var oldManifest *lazyfs.Manifest
+	if lazy.isLazyTree() {
+		oldManifest, err = r.lazyListingAt(ctx, conn, cfg, lazy, oldBaseCommitID)
+	} else {
+		oldManifest, err = lazy.baseManifest()
+	}
 	if err != nil {
 		return err
 	}
@@ -288,6 +298,11 @@ func (r Runner) runLazyMovingSync(
 	newManifest, err := r.lazyListingAt(ctx, conn, cfg, lazy, newBaseCommitID)
 	if err != nil {
 		return err
+	}
+	if lazy.isLazyTree() {
+		if err := preloadLazyManifestEditDirs(callCtx, oldManifest, newManifest, editsSnap.raw, reported.edits); err != nil {
+			return err
+		}
 	}
 	plan, planBase, current, remoteFiles, err := buildLazyWorkspaceSyncPlan(ws, oldBaseCommitID, newBaseCommitID, oldManifest, newManifest, *reported)
 	if err != nil {

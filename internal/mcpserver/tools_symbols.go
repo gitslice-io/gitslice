@@ -37,6 +37,7 @@ type SymbolIndexQueryOptions struct {
 // SymbolIndexQueryResult carries ranked symbol declarations and index stats.
 type SymbolIndexQueryResult struct {
 	CommitID          string
+	IndexSource       string
 	Symbols           []codesearch.Symbol
 	Truncated         bool
 	TreesVisited      int
@@ -197,13 +198,17 @@ func (b *Backend) findSymbols(ctx context.Context, raw json.RawMessage) (any, er
 			}
 			symbolsOut = append(symbolsOut, row)
 		}
+		indexSource := qRes.IndexSource
+		if indexSource == "" {
+			indexSource = "derived"
+		}
 		out := map[string]any{
 			"commit_id": commit,
 			"query":     query,
 			"symbols":   symbolsOut,
 			"truncated": qRes.Truncated,
 			"stats": map[string]any{
-				"index_source":        "derived",
+				"index_source":        indexSource,
 				"files_scanned":       qRes.FilesScanned,
 				"files_skipped_large": qRes.FilesSkippedLarge,
 				"symbols_returned":    len(symbolsOut),

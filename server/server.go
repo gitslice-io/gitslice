@@ -72,6 +72,7 @@ type infra struct {
 	rawObjectStore      service.ObjectStore
 	uncachedObjectStore service.ObjectStore
 	objectStore         service.ObjectStore
+	treeStore           *treestore.Store
 	secrets             *secretbox.Box
 }
 
@@ -101,12 +102,14 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 	}
 	uncachedObjectStore := packed.New(rawObjectStore, db.PackedObjects())
 	objectStore := cache.New(uncachedObjectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
-	db.SetTreeStore(treestore.New(objectStore))
+	treeStore := treestore.New(objectStore)
+	db.SetTreeStore(treeStore)
 	return &infra{
 		db:                  db,
 		rawObjectStore:      rawObjectStore,
 		uncachedObjectStore: uncachedObjectStore,
 		objectStore:         objectStore,
+		treeStore:           treeStore,
 		secrets:             secrets,
 	}, nil
 }
@@ -315,11 +318,13 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	app.dispatcher = dispatcher
 
 	// Build the versioned derived data manager (fsnodes + skeleton_manifests)
-	// backed by ObjectStore and commitRepo, wired into both indexworker (async
-	// background derivation) and RepositoryService (on-demand read helpers).
+	// backed by ObjectStore, commitRepo, and the shared treestore.Store, wired
+	// into both indexworker (async background derivation) and RepositoryService
+	// (on-demand read helpers).
 	derivedMgr, err := derived.NewDefaultManager(derived.Config{
 		Objects: objectStore,
 		Commits: commitRepo,
+		Trees:   inf.treeStore,
 	})
 	if err != nil {
 		return nil, err
@@ -327,8 +332,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	app.derivedMgr = derivedMgr
 
 	// Build the stateless range-read searchshard service (design/42) backed
-	// solely by ObjectStore and commitRepo, wired into both indexworker (async
-	// incremental shard compaction) and hosted MCP search handlers.
+	// solely by ObjectStore, commitRepo, and the shared treestore.Store, wired
+	// into both indexworker (async incremental shard compaction) and hosted MCP
+	// search handlers.
 	var searchSvc *searchshard.Service
 	if !cfg.Workers.DisableSearchShard {
 		searchSvc, err = searchshard.NewService(searchshard.ServiceConfig{
@@ -336,6 +342,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 			PointerObjects: inf.rawObjectStore,
 			BulkObjects:    inf.uncachedObjectStore,
 			Commits:        commitRepo,
+			Trees:          inf.treeStore,
 			BuildOptions: searchshard.BuildOptions{
 				TargetShardBytes: cfg.Workers.SearchShardTargetBytes,
 				MaxFilesPerShard: 8192,

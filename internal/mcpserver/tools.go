@@ -43,8 +43,9 @@ type BackendDeps struct {
 	Changesets        ChangesetClient
 	Checks            CheckClient
 	Stacks            StackClient
-	SymbolIndex       SymbolIndex     // optional; accelerates find_symbols and find_references via derived/sharded symbol indexes
-	CodeSearchIndex   CodeSearchIndex // optional; accelerates search_code via stateless range-read trigram shards
+	SymbolIndex       SymbolIndex         // optional; accelerates find_symbols and find_references via derived/sharded symbol indexes
+	CodeSearchIndex   CodeSearchIndex     // optional; accelerates search_code via stateless range-read trigram shards
+	DirectoryStats    DirectoryStatsIndex // optional; accelerates codebase_map with O(1) recursive fsnodes totals
 	AuthCtx           func(ctx context.Context) context.Context
 	Cache             *clientcache.ObjectCache
 	DefaultSlice      string

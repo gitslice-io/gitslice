@@ -22,11 +22,18 @@ import (
 	"io"
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"gitslice.io/gitslice/core/objectstore"
 )
 
-const defaultMaxObjectBytes int64 = 4 << 20
+const (
+	defaultMaxObjectBytes int64 = 4 << 20
+	cacheShardCount             = 64
+
+	fnvOffset64 uint64 = 14695981039346656037
+	fnvPrime64  uint64 = 1099511628211
+)
 
 type ObjectStore = objectstore.Store
 
@@ -42,11 +49,19 @@ type Store struct {
 	inner          ObjectStore
 	maxBytes       int64
 	maxObjectBytes int64
+	shardTarget    int64
 
+	totalBytes  atomic.Int64
+	evictCursor atomic.Uint64
+	shards      [cacheShardCount]cacheShard
+}
+
+type cacheShard struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element
 	lru     *list.List
 	bytes   int64
+	_       [24]byte // pad to avoid false sharing between adjacent shard mutexes
 }
 
 type entry struct {
@@ -64,13 +79,30 @@ func New(inner ObjectStore, maxBytes, maxObjectBytes int64) ObjectStore {
 	if maxObjectBytes <= 0 {
 		maxObjectBytes = defaultMaxObjectBytes
 	}
-	return &Store{
+	target := maxBytes / cacheShardCount
+	if target < 1 {
+		target = 1
+	}
+	s := &Store{
 		inner:          inner,
 		maxBytes:       maxBytes,
 		maxObjectBytes: maxObjectBytes,
-		entries:        make(map[string]*list.Element),
-		lru:            list.New(),
+		shardTarget:    target,
 	}
+	for i := range s.shards {
+		s.shards[i].entries = make(map[string]*list.Element)
+		s.shards[i].lru = list.New()
+	}
+	return s
+}
+
+func cacheShardIndex(key string) int {
+	h := fnvOffset64
+	for i := 0; i < len(key); i++ {
+		h ^= uint64(key[i])
+		h *= fnvPrime64
+	}
+	return int(h & (cacheShardCount - 1))
 }
 
 func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
@@ -227,15 +259,28 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return err
 }
 
-func (s *Store) cachedRange(key string, offset, length int64) ([]byte, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) cachedBytes() int64 {
+	return s.totalBytes.Load()
+}
 
-	elem, ok := s.entries[key]
+func (s *Store) hasEntry(key string) bool {
+	sh := &s.shards[cacheShardIndex(key)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	_, ok := sh.entries[key]
+	return ok
+}
+
+func (s *Store) cachedRange(key string, offset, length int64) ([]byte, bool, error) {
+	sh := &s.shards[cacheShardIndex(key)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+
+	elem, ok := sh.entries[key]
 	if !ok {
 		return nil, false, nil
 	}
-	s.lru.MoveToFront(elem)
+	sh.lru.MoveToFront(elem)
 	data := elem.Value.(*entry).data
 	ranged, err := objectRange(data, offset, length)
 	if err != nil {
@@ -245,47 +290,93 @@ func (s *Store) cachedRange(key string, offset, length int64) ([]byte, bool, err
 }
 
 func (s *Store) insert(key string, data []byte) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if elem, ok := s.entries[key]; ok {
-		ent := elem.Value.(*entry)
-		s.bytes -= int64(len(ent.data))
-		ent.data = data
-		s.bytes += int64(len(data))
-		s.lru.MoveToFront(elem)
-	} else {
-		elem := s.lru.PushFront(&entry{key: key, data: data})
-		s.entries[key] = elem
-		s.bytes += int64(len(data))
+	size := int64(len(data))
+	if size > s.maxBytes {
+		s.remove(key)
+		return
 	}
-	s.evictLocked()
+	sh := &s.shards[cacheShardIndex(key)]
+	sh.mu.Lock()
+	var delta int64
+	if elem, ok := sh.entries[key]; ok {
+		ent := elem.Value.(*entry)
+		delta = size - int64(len(ent.data))
+		ent.data = data
+		sh.bytes += delta
+		sh.lru.MoveToFront(elem)
+	} else {
+		elem := sh.lru.PushFront(&entry{key: key, data: data})
+		sh.entries[key] = elem
+		delta = size
+		sh.bytes += delta
+	}
+	total := s.totalBytes.Add(delta)
+	for total > s.maxBytes && sh.bytes > s.shardTarget {
+		elem := sh.lru.Back()
+		if elem == nil {
+			break
+		}
+		evicted := elem.Value.(*entry)
+		if evicted.key == key {
+			break
+		}
+		evictedBytes := s.removeShardLocked(sh, elem)
+		total = s.totalBytes.Add(-evictedBytes)
+	}
+	sh.mu.Unlock()
+
+	if total > s.maxBytes {
+		s.evictAcrossShards(key)
+	}
 }
 
 func (s *Store) remove(key string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.removeLocked(key)
-}
-
-func (s *Store) removeLocked(key string) {
-	elem, ok := s.entries[key]
-	if !ok {
-		return
+	sh := &s.shards[cacheShardIndex(key)]
+	sh.mu.Lock()
+	var freed int64
+	if elem, ok := sh.entries[key]; ok {
+		freed = s.removeShardLocked(sh, elem)
 	}
-	ent := elem.Value.(*entry)
-	s.bytes -= int64(len(ent.data))
-	delete(s.entries, key)
-	s.lru.Remove(elem)
+	sh.mu.Unlock()
+	if freed != 0 {
+		s.totalBytes.Add(-freed)
+	}
 }
 
-func (s *Store) evictLocked() {
-	for s.bytes > s.maxBytes {
-		elem := s.lru.Back()
-		if elem == nil {
+func (s *Store) removeShardLocked(sh *cacheShard, elem *list.Element) int64 {
+	ent := elem.Value.(*entry)
+	freed := int64(len(ent.data))
+	sh.bytes -= freed
+	delete(sh.entries, ent.key)
+	sh.lru.Remove(elem)
+	return freed
+}
+
+func (s *Store) evictAcrossShards(keepKey string) {
+	start := int(s.evictCursor.Add(1)) & (cacheShardCount - 1)
+	for pass := 0; pass < 2 && s.totalBytes.Load() > s.maxBytes; pass++ {
+		evictedAny := false
+		for offset := 0; offset < cacheShardCount && s.totalBytes.Load() > s.maxBytes; offset++ {
+			sh := &s.shards[(start+offset)&(cacheShardCount-1)]
+			sh.mu.Lock()
+			for s.totalBytes.Load() > s.maxBytes {
+				elem := sh.lru.Back()
+				if elem == nil {
+					break
+				}
+				ent := elem.Value.(*entry)
+				if pass == 0 && ent.key == keepKey {
+					break
+				}
+				freed := s.removeShardLocked(sh, elem)
+				s.totalBytes.Add(-freed)
+				evictedAny = true
+			}
+			sh.mu.Unlock()
+		}
+		if !evictedAny {
 			return
 		}
-		s.removeLocked(elem.Value.(*entry).key)
 	}
 }
 

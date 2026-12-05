@@ -37,10 +37,11 @@ type HostedDeps struct {
 	Repo            RepositoryClient
 	Files           FileReader // optional if Repo also implements FileReader
 	Changesets      ChangesetClient
-	Checks          CheckClient     // optional
-	Stacks          StackClient     // optional
-	SymbolIndex     SymbolIndex     // optional; accelerates find_symbols and find_references
-	CodeSearchIndex CodeSearchIndex // optional; accelerates search_code via stateless range-read shards
+	Checks          CheckClient         // optional
+	Stacks          StackClient         // optional
+	SymbolIndex     SymbolIndex         // optional; accelerates find_symbols and find_references
+	CodeSearchIndex CodeSearchIndex     // optional; accelerates search_code via stateless range-read shards
+	DirectoryStats  DirectoryStatsIndex // optional; accelerates codebase_map via derived fsnodes
 	Blobs           BlobUploader
 	WebBaseURL      string
 }
@@ -72,6 +73,10 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 	codeSearchIndex := deps.CodeSearchIndex
 	if isNilDep(codeSearchIndex) {
 		codeSearchIndex = nil
+	}
+	directoryStats := deps.DirectoryStats
+	if isNilDep(directoryStats) {
+		directoryStats = nil
 	}
 	ready := !isNilDep(deps.Slices) && !isNilDep(deps.Repo) && !isNilDep(files) && !isNilDep(deps.Changesets) && !isNilDep(deps.Blobs)
 	webBaseURL := deps.WebBaseURL
@@ -121,6 +126,7 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 			Stacks:          stacks,
 			SymbolIndex:     symbolIndex,
 			CodeSearchIndex: codeSearchIndex,
+			DirectoryStats:  directoryStats,
 			DefaultSlice:    defaultSlice,
 			ResolveSliceRef: resolveHostedMCPSliceRef,
 			FetchSingle: func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error) {
