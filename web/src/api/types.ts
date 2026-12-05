@@ -76,6 +76,9 @@ export type BlameFileRequest = NormalizedRequest<RepositoryProto.BlameFileReques
 export type BlameFileResponse = NormalizedMessage<RepositoryProto.BlameFileResponse>;
 export type ListCommitsRequest = NormalizedRequest<RepositoryProto.ListCommitsRequest>;
 export type ListCommitsResponse = NormalizedMessage<RepositoryProto.ListCommitsResponse>;
+export type SearchCodeRequest = NormalizedRequest<RepositoryProto.SearchCodeRequest>;
+export type SearchCodeMatch = NormalizedMessage<RepositoryProto.SearchCodeMatch>;
+export type SearchCodeResponse = NormalizedMessage<RepositoryProto.SearchCodeResponse>;
 
 // Slices
 export type Slice = NormalizedMessage<SliceProto.Slice>;

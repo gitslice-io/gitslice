@@ -66,6 +66,9 @@ const (
 	// RepositoryServiceBlameFileProcedure is the fully-qualified name of the RepositoryService's
 	// BlameFile RPC.
 	RepositoryServiceBlameFileProcedure = "/gitslice.core.v1.RepositoryService/BlameFile"
+	// RepositoryServiceSearchCodeProcedure is the fully-qualified name of the RepositoryService's
+	// SearchCode RPC.
+	RepositoryServiceSearchCodeProcedure = "/gitslice.core.v1.RepositoryService/SearchCode"
 	// RepositoryServiceGetRefProcedure is the fully-qualified name of the RepositoryService's GetRef
 	// RPC.
 	RepositoryServiceGetRefProcedure = "/gitslice.core.v1.RepositoryService/GetRef"
@@ -116,6 +119,10 @@ type RepositoryServiceClient interface {
 	// BlameFile says which commit last changed each line of a file at the
 	// head of the target ref, following the file across moves.
 	BlameFile(context.Context, *connect.Request[v1.BlameFileRequest]) (*connect.Response[v1.BlameFileResponse], error)
+	// SearchCode searches file contents across a slice, an account, or all
+	// accounts readable to the caller at a commit, powered by stateless
+	// sharded trigram indexes with commit-exact delta overlays.
+	SearchCode(context.Context, *connect.Request[v1.SearchCodeRequest]) (*connect.Response[v1.SearchCodeResponse], error)
 	GetRef(context.Context, *connect.Request[v1.GetRefRequest]) (*connect.Response[v1.Ref], error)
 	ImportGitRepository(context.Context, *connect.Request[v1.ImportGitRepositoryRequest]) (*connect.Response[v1.ImportGitRepositoryResponse], error)
 	ImportGitRepositoryStream(context.Context, *connect.Request[v1.ImportGitRepositoryRequest]) (*connect.ServerStreamForClient[v1.ImportGitRepositoryProgress], error)
@@ -207,6 +214,12 @@ func NewRepositoryServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(repositoryServiceMethods.ByName("BlameFile")),
 			connect.WithClientOptions(opts...),
 		),
+		searchCode: connect.NewClient[v1.SearchCodeRequest, v1.SearchCodeResponse](
+			httpClient,
+			baseURL+RepositoryServiceSearchCodeProcedure,
+			connect.WithSchema(repositoryServiceMethods.ByName("SearchCode")),
+			connect.WithClientOptions(opts...),
+		),
 		getRef: connect.NewClient[v1.GetRefRequest, v1.Ref](
 			httpClient,
 			baseURL+RepositoryServiceGetRefProcedure,
@@ -259,6 +272,7 @@ type repositoryServiceClient struct {
 	resolveCommit             *connect.Client[v1.ResolveCommitRequest, v1.ResolveCommitResponse]
 	listCommits               *connect.Client[v1.ListCommitsRequest, v1.ListCommitsResponse]
 	blameFile                 *connect.Client[v1.BlameFileRequest, v1.BlameFileResponse]
+	searchCode                *connect.Client[v1.SearchCodeRequest, v1.SearchCodeResponse]
 	getRef                    *connect.Client[v1.GetRefRequest, v1.Ref]
 	importGitRepository       *connect.Client[v1.ImportGitRepositoryRequest, v1.ImportGitRepositoryResponse]
 	importGitRepositoryStream *connect.Client[v1.ImportGitRepositoryRequest, v1.ImportGitRepositoryProgress]
@@ -322,6 +336,11 @@ func (c *repositoryServiceClient) BlameFile(ctx context.Context, req *connect.Re
 	return c.blameFile.CallUnary(ctx, req)
 }
 
+// SearchCode calls gitslice.core.v1.RepositoryService.SearchCode.
+func (c *repositoryServiceClient) SearchCode(ctx context.Context, req *connect.Request[v1.SearchCodeRequest]) (*connect.Response[v1.SearchCodeResponse], error) {
+	return c.searchCode.CallUnary(ctx, req)
+}
+
 // GetRef calls gitslice.core.v1.RepositoryService.GetRef.
 func (c *repositoryServiceClient) GetRef(ctx context.Context, req *connect.Request[v1.GetRefRequest]) (*connect.Response[v1.Ref], error) {
 	return c.getRef.CallUnary(ctx, req)
@@ -382,6 +401,10 @@ type RepositoryServiceHandler interface {
 	// BlameFile says which commit last changed each line of a file at the
 	// head of the target ref, following the file across moves.
 	BlameFile(context.Context, *connect.Request[v1.BlameFileRequest]) (*connect.Response[v1.BlameFileResponse], error)
+	// SearchCode searches file contents across a slice, an account, or all
+	// accounts readable to the caller at a commit, powered by stateless
+	// sharded trigram indexes with commit-exact delta overlays.
+	SearchCode(context.Context, *connect.Request[v1.SearchCodeRequest]) (*connect.Response[v1.SearchCodeResponse], error)
 	GetRef(context.Context, *connect.Request[v1.GetRefRequest]) (*connect.Response[v1.Ref], error)
 	ImportGitRepository(context.Context, *connect.Request[v1.ImportGitRepositoryRequest]) (*connect.Response[v1.ImportGitRepositoryResponse], error)
 	ImportGitRepositoryStream(context.Context, *connect.Request[v1.ImportGitRepositoryRequest], *connect.ServerStream[v1.ImportGitRepositoryProgress]) error
@@ -469,6 +492,12 @@ func NewRepositoryServiceHandler(svc RepositoryServiceHandler, opts ...connect.H
 		connect.WithSchema(repositoryServiceMethods.ByName("BlameFile")),
 		connect.WithHandlerOptions(opts...),
 	)
+	repositoryServiceSearchCodeHandler := connect.NewUnaryHandler(
+		RepositoryServiceSearchCodeProcedure,
+		svc.SearchCode,
+		connect.WithSchema(repositoryServiceMethods.ByName("SearchCode")),
+		connect.WithHandlerOptions(opts...),
+	)
 	repositoryServiceGetRefHandler := connect.NewUnaryHandler(
 		RepositoryServiceGetRefProcedure,
 		svc.GetRef,
@@ -529,6 +558,8 @@ func NewRepositoryServiceHandler(svc RepositoryServiceHandler, opts ...connect.H
 			repositoryServiceListCommitsHandler.ServeHTTP(w, r)
 		case RepositoryServiceBlameFileProcedure:
 			repositoryServiceBlameFileHandler.ServeHTTP(w, r)
+		case RepositoryServiceSearchCodeProcedure:
+			repositoryServiceSearchCodeHandler.ServeHTTP(w, r)
 		case RepositoryServiceGetRefProcedure:
 			repositoryServiceGetRefHandler.ServeHTTP(w, r)
 		case RepositoryServiceImportGitRepositoryProcedure:
@@ -592,6 +623,10 @@ func (UnimplementedRepositoryServiceHandler) ListCommits(context.Context, *conne
 
 func (UnimplementedRepositoryServiceHandler) BlameFile(context.Context, *connect.Request[v1.BlameFileRequest]) (*connect.Response[v1.BlameFileResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RepositoryService.BlameFile is not implemented"))
+}
+
+func (UnimplementedRepositoryServiceHandler) SearchCode(context.Context, *connect.Request[v1.SearchCodeRequest]) (*connect.Response[v1.SearchCodeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RepositoryService.SearchCode is not implemented"))
 }
 
 func (UnimplementedRepositoryServiceHandler) GetRef(context.Context, *connect.Request[v1.GetRefRequest]) (*connect.Response[v1.Ref], error) {

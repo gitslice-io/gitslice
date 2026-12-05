@@ -156,3 +156,6 @@ export function validateReaderSearch(search: Record<string, unknown>): ReaderSea
   const at = text(search.at);
   return at ? { at } : {};
 }
+
+export { validateSearchPageSearch, type SearchPageSearch } from "../lib/searchQuery";
+

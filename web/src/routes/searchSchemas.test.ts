@@ -4,6 +4,7 @@ import {
   validateAccountSearch,
   validateChangesetDetailSearch,
   validateChangesetsSearch,
+  validateSearchPageSearch,
   validateSliceCreateSearch,
   validateSliceDetailSearch
 } from "./searchSchemas";
@@ -82,5 +83,36 @@ describe("validateAccountSearch", () => {
     expect(validateAccountSearch({ tab: "overview" })).toEqual({});
     expect(validateAccountSearch({ tab: "unknown" })).toEqual({});
     expect(validateAccountSearch({ tab: 1 })).toEqual({});
+  });
+});
+
+describe("validateSearchPageSearch", () => {
+  it("parses query, scopes, filters, and boolean flags cleanly", () => {
+    expect(
+      validateSearchPageSearch({
+        q: "BuildShardedIndex",
+        slice: " gitslice:gitslice ",
+        account: " gitslice ",
+        path: " internal/searchshard ",
+        glob: " *.go ",
+        regex: "1",
+        case: true,
+        ignored: 1
+      })
+    ).toEqual({
+      q: "BuildShardedIndex",
+      slice: "gitslice:gitslice",
+      account: "gitslice",
+      path: "internal/searchshard",
+      glob: "*.go",
+      regex: true,
+      case: true,
+      ignored: true
+    });
+  });
+
+  it("drops blanks, false flags, and invalid types", () => {
+    expect(validateSearchPageSearch({ q: "   ", regex: "false", case: 0, ignored: "", slice: 42 })).toEqual({});
+    expect(validateSearchPageSearch({ q: 404 })).toEqual({ q: "404" });
   });
 });

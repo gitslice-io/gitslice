@@ -560,6 +560,10 @@ func (a connectRepositoryServiceAdapter) BlameFile(ctx context.Context, req *con
 	return connectResponse(a.svc.BlameFile(ctx, req.Msg))
 }
 
+func (a connectRepositoryServiceAdapter) SearchCode(ctx context.Context, req *connect.Request[corev1.SearchCodeRequest]) (*connect.Response[corev1.SearchCodeResponse], error) {
+	return connectResponse(a.svc.SearchCode(ctx, req.Msg))
+}
+
 func (a connectRepositoryServiceAdapter) GetRef(ctx context.Context, req *connect.Request[corev1.GetRefRequest]) (*connect.Response[corev1.Ref], error) {
 	return connectResponse(a.svc.GetRef(ctx, req.Msg))
 }

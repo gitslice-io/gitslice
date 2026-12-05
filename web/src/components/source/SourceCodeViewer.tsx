@@ -98,8 +98,22 @@ export function SourceCodeViewer({
   const foldedOnPhone = useMobileDetailsClass();
 
   useEffect(() => {
-    setSelectedLine(readSelectedLineFromHash(numberedLineCount));
-  }, [path, numberedLineCount]);
+    const hashLine = readSelectedLineFromHash(numberedLineCount);
+    setSelectedLine(hashLine);
+    if (hashLine !== null && previewKind) {
+      setViewMode("raw");
+    }
+  }, [path, numberedLineCount, previewKind]);
+
+  useEffect(() => {
+    if (selectedLine === null || !shouldRenderRaw || typeof document === "undefined") {
+      return;
+    }
+    const el = document.getElementById(`L${selectedLine}`);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center" });
+    }
+  }, [selectedLine, shouldRenderRaw, path]);
 
   function selectLine(lineNumber: number) {
     const next = selectedLine === lineNumber ? null : lineNumber;

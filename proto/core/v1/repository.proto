@@ -39,6 +39,10 @@ service RepositoryService {
   // BlameFile says which commit last changed each line of a file at the
   // head of the target ref, following the file across moves.
   rpc BlameFile(BlameFileRequest) returns (BlameFileResponse);
+  // SearchCode searches file contents across a slice, an account, or all
+  // accounts readable to the caller at a commit, powered by stateless
+  // sharded trigram indexes with commit-exact delta overlays.
+  rpc SearchCode(SearchCodeRequest) returns (SearchCodeResponse);
   rpc GetRef(GetRefRequest) returns (Ref);
   rpc ImportGitRepository(ImportGitRepositoryRequest) returns (ImportGitRepositoryResponse);
   rpc ImportGitRepositoryStream(ImportGitRepositoryRequest) returns (stream ImportGitRepositoryProgress);
@@ -443,4 +447,55 @@ message BlameFileResponse {
   // hundred versions): the oldest commit named may only be where the walk
   // ended, not where its lines were written.
   bool truncated = 6;
+}
+
+message SearchCodeRequest {
+  // Literal text or RE2 regular expression (when regex is true).
+  string query = 1;
+  // Optional slice scope. When set, read authorization goes through this slice
+  // and only paths included by the slice are searched.
+  SliceRef slice = 2;
+  // Optional account slug scope when slice is unset (e.g. "acme"). Account
+  // members search everything under /<account>; non-members search only
+  // slices in that account readable to them (public or shared).
+  string account = 3;
+  // Optional commit to search at; empty means the head of refs/global/main.
+  string commit_id = 4;
+  // Optional path prefix within the search scope (e.g. "web/src" or "/acme/app").
+  string path_prefix = 5;
+  // Optional glob pattern matched against paths (e.g. "*.go", "**/*.tsx").
+  string glob = 6;
+  // Interpret query as a Go RE2 regular expression instead of a literal string.
+  bool regex = 7;
+  // Match letter case strictly. Defaults to case-insensitive when false.
+  bool case_sensitive = 8;
+  // Include normally ignored paths (vendor/, node_modules/, lockfiles, etc.).
+  bool include_ignored = 9;
+  // Maximum number of line matches returned (default 50, server-capped at 100).
+  int32 max_results = 10;
+}
+
+message SearchCodeMatch {
+  // Canonical repository path (e.g. "/gitslice/service/repository_search.go").
+  string path = 1;
+  // 1-based line number.
+  int32 line = 2;
+  // 1-based byte column of the match within the line.
+  int32 column = 3;
+  // Matched source line snippet.
+  string text = 4;
+  // A readable slice containing path, suitable for linking to the file in the
+  // web UI. Populated from the requested slice or resolved via slice coverage.
+  SliceRef slice = 5;
+}
+
+message SearchCodeResponse {
+  string commit_id = 1;
+  repeated SearchCodeMatch matches = 2;
+  bool truncated = 3;
+  // Backend that served the query ("searchshard" or "live_scan").
+  string index_source = 4;
+  int32 shards_total = 5;
+  int32 shards_routed = 6;
+  int64 delta_files_scanned = 7;
 }

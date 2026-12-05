@@ -30,6 +30,7 @@ const (
 	RepositoryService_ResolveCommit_FullMethodName             = "/gitslice.core.v1.RepositoryService/ResolveCommit"
 	RepositoryService_ListCommits_FullMethodName               = "/gitslice.core.v1.RepositoryService/ListCommits"
 	RepositoryService_BlameFile_FullMethodName                 = "/gitslice.core.v1.RepositoryService/BlameFile"
+	RepositoryService_SearchCode_FullMethodName                = "/gitslice.core.v1.RepositoryService/SearchCode"
 	RepositoryService_GetRef_FullMethodName                    = "/gitslice.core.v1.RepositoryService/GetRef"
 	RepositoryService_ImportGitRepository_FullMethodName       = "/gitslice.core.v1.RepositoryService/ImportGitRepository"
 	RepositoryService_ImportGitRepositoryStream_FullMethodName = "/gitslice.core.v1.RepositoryService/ImportGitRepositoryStream"
@@ -70,6 +71,10 @@ type RepositoryServiceClient interface {
 	// BlameFile says which commit last changed each line of a file at the
 	// head of the target ref, following the file across moves.
 	BlameFile(ctx context.Context, in *BlameFileRequest, opts ...grpc.CallOption) (*BlameFileResponse, error)
+	// SearchCode searches file contents across a slice, an account, or all
+	// accounts readable to the caller at a commit, powered by stateless
+	// sharded trigram indexes with commit-exact delta overlays.
+	SearchCode(ctx context.Context, in *SearchCodeRequest, opts ...grpc.CallOption) (*SearchCodeResponse, error)
 	GetRef(ctx context.Context, in *GetRefRequest, opts ...grpc.CallOption) (*Ref, error)
 	ImportGitRepository(ctx context.Context, in *ImportGitRepositoryRequest, opts ...grpc.CallOption) (*ImportGitRepositoryResponse, error)
 	ImportGitRepositoryStream(ctx context.Context, in *ImportGitRepositoryRequest, opts ...grpc.CallOption) (RepositoryService_ImportGitRepositoryStreamClient, error)
@@ -214,6 +219,15 @@ func (c *repositoryServiceClient) BlameFile(ctx context.Context, in *BlameFileRe
 	return out, nil
 }
 
+func (c *repositoryServiceClient) SearchCode(ctx context.Context, in *SearchCodeRequest, opts ...grpc.CallOption) (*SearchCodeResponse, error) {
+	out := new(SearchCodeResponse)
+	err := c.cc.Invoke(ctx, RepositoryService_SearchCode_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *repositoryServiceClient) GetRef(ctx context.Context, in *GetRefRequest, opts ...grpc.CallOption) (*Ref, error) {
 	out := new(Ref)
 	err := c.cc.Invoke(ctx, RepositoryService_GetRef_FullMethodName, in, out, opts...)
@@ -323,6 +337,10 @@ type RepositoryServiceServer interface {
 	// BlameFile says which commit last changed each line of a file at the
 	// head of the target ref, following the file across moves.
 	BlameFile(context.Context, *BlameFileRequest) (*BlameFileResponse, error)
+	// SearchCode searches file contents across a slice, an account, or all
+	// accounts readable to the caller at a commit, powered by stateless
+	// sharded trigram indexes with commit-exact delta overlays.
+	SearchCode(context.Context, *SearchCodeRequest) (*SearchCodeResponse, error)
 	GetRef(context.Context, *GetRefRequest) (*Ref, error)
 	ImportGitRepository(context.Context, *ImportGitRepositoryRequest) (*ImportGitRepositoryResponse, error)
 	ImportGitRepositoryStream(*ImportGitRepositoryRequest, RepositoryService_ImportGitRepositoryStreamServer) error
@@ -373,6 +391,9 @@ func (UnimplementedRepositoryServiceServer) ListCommits(context.Context, *ListCo
 }
 func (UnimplementedRepositoryServiceServer) BlameFile(context.Context, *BlameFileRequest) (*BlameFileResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method BlameFile not implemented")
+}
+func (UnimplementedRepositoryServiceServer) SearchCode(context.Context, *SearchCodeRequest) (*SearchCodeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SearchCode not implemented")
 }
 func (UnimplementedRepositoryServiceServer) GetRef(context.Context, *GetRefRequest) (*Ref, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetRef not implemented")
@@ -605,6 +626,24 @@ func _RepositoryService_BlameFile_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RepositoryService_SearchCode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SearchCodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepositoryServiceServer).SearchCode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RepositoryService_SearchCode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepositoryServiceServer).SearchCode(ctx, req.(*SearchCodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _RepositoryService_GetRef_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetRefRequest)
 	if err := dec(in); err != nil {
@@ -762,6 +801,10 @@ var RepositoryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BlameFile",
 			Handler:    _RepositoryService_BlameFile_Handler,
+		},
+		{
+			MethodName: "SearchCode",
+			Handler:    _RepositoryService_SearchCode_Handler,
 		},
 		{
 			MethodName: "GetRef",

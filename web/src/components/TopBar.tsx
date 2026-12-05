@@ -15,6 +15,7 @@ import { InvitationsNotice } from "./InvitationsNotice";
 import { OidcAccountMenu } from "./OidcAccountMenu";
 import { BrandMark } from "./BrandMark";
 import { ThemeToggle } from "./ThemeToggle";
+import { TopBarSearch } from "./TopBarSearch";
 
 const navItems = [
   { label: "Home", to: "/", section: "slices" },
@@ -107,6 +108,7 @@ export function TopBar() {
           </Link>
         </div>
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
+          <TopBarSearch pathname={pathname} />
           <nav aria-label="Primary" className="flex items-center gap-0.5 sm:gap-1">
             {navItems
               // The blog is for visitors on gitslice.io; signed-in people and

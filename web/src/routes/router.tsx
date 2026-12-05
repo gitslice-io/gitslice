@@ -35,6 +35,7 @@ import {
   validateChangesetDetailSearch,
   validateChangesetsSearch,
   validateReaderSearch,
+  validateSearchPageSearch,
   validateSliceCreateSearch,
   validateSliceDetailSearch
 } from "./searchSchemas";
@@ -64,6 +65,7 @@ const lazyPages = {
   PricingPage: lazyRouteComponent(() => import("./PricingPage"), "PricingPage"),
   PrivacyPage: lazyRouteComponent(() => import("./PrivacyPage"), "PrivacyPage"),
   ReaderPage: lazyRouteComponent(() => import("./ReaderPage"), "ReaderPage"),
+  SearchPage: lazyRouteComponent(() => import("./SearchPage"), "SearchPage"),
   SecurityPage: lazyRouteComponent(() => import("./SecurityPage"), "SecurityPage"),
   SignupPage: lazyRouteComponent(() => import("./SignupPage"), "SignupPage"),
   SliceCreatePage: lazyRouteComponent(() => import("./SliceCreatePage"), "SliceCreatePage"),
@@ -289,6 +291,14 @@ const changesetShortRoute = createRoute({
   component: lazyPages.ChangesetDetailPage
 });
 
+const searchRoute = createRoute({
+  getParentRoute: () => publicAppRoute,
+  path: "search",
+  validateSearch: validateSearchPageSearch,
+  head: () => staticPageHead("Search", "Search source code across slices and accounts on Gitslice.", "/search"),
+  component: lazyPages.SearchPage
+});
+
 const routeTree = rootRoute.addChildren([
   indexRoute, loginRoute, loginFlowRoute, agentLoginRoute, signupRoute, signupFlowRoute, cliLoginRoute,
   readSliceRoute, readSlicePathRoute,
@@ -296,7 +306,7 @@ const routeTree = rootRoute.addChildren([
   publicAppRoute.addChildren([
     docRoute, docSectionRoute, blogsRoute, blogPostRoute,
     securityRoute, pricingRoute, changelogRoute, statusRoute, aboutRoute, privacyRoute, termsRoute,
-    accountRoute, sliceDetailRoute, changesetsRoute, changesetShortRoute
+    accountRoute, sliceDetailRoute, changesetsRoute, changesetShortRoute, searchRoute
   ])
 ]);
 
