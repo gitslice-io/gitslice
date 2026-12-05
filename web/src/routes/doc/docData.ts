@@ -77,15 +77,16 @@ export const docNavGroups: DocNavGroup[] = [
         id: "vs-worktrees",
         groupId: "get-started",
         groupTitle: "Get started",
-        title: "vs. Git Worktrees",
+        title: "vs. Git",
         description:
-          "Compare Git worktrees against Gitslice multi-workspace workflows: branchless CoW/lazy checkouts, cross-workspace stacking, 48-language AST merge, and capability leases.",
+          "How Gitslice compares to Git and git worktree for parallel agents, stacked changes, large repos, and scoped access — including when to stick with plain Git.",
         toc: [
+          { id: "the-shift", title: "Why Git hurts at agent scale" },
           { id: "comparison", title: "Side-by-side comparison" },
-          { id: "multi-workspace-workflow", title: "Multi-workspace workflow" },
-          { id: "benchmarks", title: "Measured benchmarks" },
-          { id: "when-git-worktree", title: "When plain git worktree is better" },
-          { id: "side-by-side", title: "Run alongside GitHub PRs" }
+          { id: "multi-workspace-workflow", title: "Parallel workflow" },
+          { id: "benchmarks", title: "What it looks like at scale" },
+          { id: "when-git-worktree", title: "When plain Git is better" },
+          { id: "side-by-side", title: "Start alongside GitHub" }
         ]
       }
     ]

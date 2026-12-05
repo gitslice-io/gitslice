@@ -275,14 +275,20 @@ describe("DocPage", () => {
     expect(nav.scrollLeft).toBe(880);
   });
 
-  it("documents Gitslice vs. Git Worktrees with benchmarks and honest trade-offs", async () => {
+  it("documents Gitslice vs. Git with benchmarks, honest trade-offs, and zero-migration GitHub adoption", async () => {
     params.current = { section: "vs-worktrees" };
     render(<DocPage />);
-    expect(await screen.findByRole("heading", { level: 1, name: "vs. Git Worktrees" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "vs. Git" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Why Git hurts at agent scale" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Side-by-side comparison" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "Measured benchmarks" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "When plain git worktree is better" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "What it looks like at scale" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "When plain Git is better" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Start alongside GitHub" })).toBeInTheDocument();
     expect(screen.getByText(/238\.93 GiB/)).toBeInTheDocument();
-    expect(screen.getByText(/kext-less local NFSv3 loopback/)).toBeInTheDocument();
+    expect(screen.getByText(/kext-less local NFSv3 on macOS/)).toBeInTheDocument();
+    const tryCode = Array.from(document.querySelectorAll("code")).find((el) =>
+      el.textContent?.includes("--mode follow --open-prs")
+    );
+    expect(tryCode).toBeDefined();
   });
 });

@@ -127,7 +127,7 @@ export function SignedOutQuickstartBanner({ sliceLabel }: { sliceLabel: string }
           params={{ section: "vs-worktrees" }}
           to="/doc/$section"
         >
-          vs. Git Worktrees
+          vs. Git
         </Link>
       </div>
     </div>

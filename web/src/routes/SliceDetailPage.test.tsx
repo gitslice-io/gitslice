@@ -554,7 +554,7 @@ describe("slice detail route page", () => {
 
     const banner = await screen.findByRole("region", { name: "Gitslice quickstart" });
     expect(within(banner).getByRole("link", { name: "Read Docs" })).toBeInTheDocument();
-    expect(within(banner).getByRole("link", { name: "vs. Git Worktrees" })).toBeInTheDocument();
+    expect(within(banner).getByRole("link", { name: "vs. Git" })).toBeInTheDocument();
 
     fireEvent.click(within(banner).getByRole("button", { name: "Copy install command" }));
     await waitFor(() =>

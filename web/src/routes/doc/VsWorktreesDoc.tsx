@@ -13,72 +13,67 @@ import {
 
 const comparisonRows: Array<[string, string, string]> = [
   [
-    "Disk footprint (100 workspaces, 97k files)",
-    "~238.9 GiB (each worktree duplicates full working tree + index)",
-    "5.68 GiB with CoW shared cache (APFS clonefile / XFS FICLONE) or 6.84 GiB lazy mount"
+    "Parallel workspaces",
+    "Each worktree duplicates the full working tree and index on disk and requires its own unique branch.",
+    "Branchless workspaces share one local object cache via OS copy-on-write (no FUSE required), or mount on demand with --lazy (kext-less local NFSv3 on macOS, FUSE3 on Linux)."
   ],
   [
-    "macOS lazy / virtual checkout setup",
-    "Sparse-checkout only; full clone or partial-clone filter required",
-    "gs init --lazy defaults to kext-less local NFSv3 loopback (no macFUSE reboot)"
+    "Stacked changes",
+    "One branch per layer; manual git rebase --onto, --force-with-lease, and PR base retargeting.",
+    "Server-side changeset stacks across any workspace (gs create --base, gs move --onto) with automatic restacking and zero force-pushes."
   ],
   [
-    "Path scoping & parent context",
-    "Manual git sparse-checkout per worktree; full repo metadata underneath",
-    "Native path-scoped slices + automatic read-only .gs/ancestor-guides/ inheritance"
+    "Concurrent edits & lockfiles",
+    "Line-based diff3 and raw <<<<<<< conflict markers; parallel agents retry on main and hot lockfiles.",
+    "Built-in 48-language AST auto-merge, server-side merge on submit, per-path .gitslice/merge.yaml lockfile rules, and structured symbol-level conflicts when resolution is genuinely needed."
   ],
   [
-    "Cross-workspace stacking",
-    "Unique branch per worktree; manual git rebase --onto, --force-with-lease, and PR base retargeting",
-    "Branchless workspaces; gs create --base <cs> and gs move <cs> --onto <other-cs> stack across workspaces on the server"
+    "Access & blast radius",
+    "Repo-wide SSH keys or Git tokens shared across every checkout.",
+    "Path-scoped slices, safe contributor roles, and short-lived capability leases bounded to exact path globs and changeset quotas."
   ],
   [
-    "AST-aware auto-merge & conflict hunks",
-    "Line-based diff3 (or client-side .gitattributes drivers installed on every machine); raw <<<<<<< text markers",
-    "Built-in 48-language pure-Go AST merge + ValidateMerged on server & gs sync, .gitslice/merge.yaml policies, and symbol-enriched ConflictHunks"
+    "Large-repo search & context",
+    "Full clone or manual sparse-checkout per worktree; local grep or external indexes that drift behind main.",
+    "Path-scoped slices with automatic ancestor guide inheritance, commit-exact code search (gs search, web UI, and MCP), plus zero-checkout MCP tools for small edits."
   ],
   [
-    "Parallel agent landing & hot lockfiles",
-    "Repeated git pull --rebase loops and merge-queue retries on go.sum / package-lock.json",
-    "Server-side merge_on_submit + .gitslice/merge.yaml hot-file recheck rules (330 -> 0 client retries)"
+    "GitHub compatibility",
+    "Native GitHub workflow.",
+    "Optional follower mode with auto-opened GitHub PRs (hydrating LFS & submodules), push mirroring back to GitHub, and read-only Git smart-HTTP clones."
   ],
   [
-    "Per-workspace write isolation (capability leases)",
-    "Repo-wide SSH keys or Git tokens shared across every worktree",
-    "Task-scoped capability leases via gs auth keys create --slice ... --write-path <glob> --max-changesets 1 --expires 30m"
-  ],
-  [
-    "Multi-harness config & code search",
-    "Per-tool dotfiles copied across worktrees; local grep or drifting RAG indexes",
-    "Checked-in .gitslice/agent.yaml + commit-exact MCP tools (codebase_map, search_code, find_symbols, find_references, create_changeset, update_changeset op: \"patch\", validate_changeset)"
-  ],
-  [
-    "Zero-server local simplicity",
-    "Built into Git; works 100% offline with zero external services",
-    "Requires a Gitslice server (hosted or self-hosted) for sync and submit"
+    "Offline simplicity",
+    "Built into Git; works 100% offline with zero external services.",
+    "Requires a Gitslice server (hosted or self-hosted) to coordinate sync, checks, and landings."
   ]
 ];
 
 const benchmarkRows: Array<[string, string, string]> = [
   [
-    "100 Linux kernel workspaces (97,390 files)",
-    "238.93 GiB (git worktree)",
+    "100 Linux workspaces",
+    "238.93 GiB across 100 git worktree checkouts (97,390 files each)",
     "5.68 GiB CoW (97.6% less) · 6.84 GiB lazy (gs status 29 ms)"
   ],
   [
-    "100k files + 25% hot lockfiles (12 concurrent agents, 160 landings)",
-    "330 client retries (strict base checks, hot p95 3.98 s, disjoint p50 171 ms)",
-    "0 client retries, 108 automatic rechecks, 0 silent unverified merges, 30.1 landings/s (disjoint p50 93 ms)"
+    "100 GiB cold sandbox",
+    "Full or partial clone scales with repo size before first read",
+    "~203 ms cold --lazy mount (~3 MiB local footprint; streams only opened files)"
   ],
   [
-    "AST auto-merge eval (66 scenarios, 15 formats)",
-    "0/42 (0%) clean on concurrent edits; 22/24 semantic hazards caught (2 FNs)",
-    "42/42 (100%) clean · 24/24 (0 FNs) hazards caught · Go 2,315L 53.3 ms / TS 2,311L 44.6 ms / JSON 1,985L 26.6 ms in-process"
+    "Hot lockfiles (12 agents)",
+    "330 client retries across 160 landings (strict base, hot p95 3.98 s)",
+    "0 client retries · 108 automatic rechecks · 30.1 landings/s (disjoint p50 93 ms)"
   ],
   [
-    "1M files / 10k dirs on PostgreSQL",
-    "Full clone & status degrade linearly with working-tree size",
-    "read_file p50 1.70 ms · slice_list_files 2.98 ms · 11.4 landings/s"
+    "AST merge (66 scenarios)",
+    "0/42 clean on concurrent edits · 22/24 semantic hazards caught (2 false negatives)",
+    "42/42 (100%) clean · 24/24 (0 false negatives) hazards caught across 15 formats"
+  ],
+  [
+    "1M-file monorepo",
+    "Clone and git status degrade linearly with working-tree size",
+    "read_file p50 1.70 ms · slice_list_files 2.98 ms · 11.4 landings/s on PostgreSQL"
   ]
 ];
 
@@ -86,40 +81,72 @@ export function VsWorktreesDoc() {
   return (
     <div>
       <PageHeader
-        description="Plain git worktree works great for a couple of local branches. Once you scale to 10–100+ parallel coding agents or large monorepos, disk duplication, branch choreography, line-based merge conflicts, and repo-wide tokens hit hard. Here is how Gitslice's multi-workspace workflow compares — including when to stick with git worktree."
+        description="Git was designed for one developer working on a few local branches at a time. Gitslice is built for what happens next: parallel coding agents, large repositories, and scoped safety — while keeping GitHub in the loop whenever you want."
         section="vs-worktrees"
-        title="vs. Git Worktrees"
+        title="vs. Git"
       />
+
+      <DocSectionCard id="the-shift" title="Why Git hurts at agent scale">
+        <p>
+          Git and <InlineCode>git worktree</InlineCode> are extraordinary tools for their original
+          shape: a developer juggling a couple of branches locally, offline-first. Nothing in
+          Gitslice tries to fight that.
+        </p>
+        <p>
+          What changed is concurrency. Once a team runs 10 to 100+ parallel coding agents — or works
+          inside a large multi-folder repository — four assumptions in Git turn into daily
+          operational tax:
+        </p>
+        <ul className="space-y-2.5">
+          <BulletPoint label="Checkout duplication:">
+            Every <InlineCode>git worktree</InlineCode> duplicates the entire checked-out tree and
+            index on disk and forces a unique branch name per session.
+          </BulletPoint>
+          <BulletPoint label="Rebase and merge-queue churn:">
+            Dependent work turns into manual <InlineCode>git rebase --onto</InlineCode>,
+            force-pushes, and PR retargeting. When many agents land against{" "}
+            <InlineCode>main</InlineCode>, line-based <InlineCode>diff3</InlineCode> and hot
+            lockfiles trap them in retry loops.
+          </BulletPoint>
+          <BulletPoint label="Repo-wide credentials:">
+            Standard Git tokens and SSH keys grant write access to the whole repository, widening
+            the blast radius of any autonomous agent mistake.
+          </BulletPoint>
+          <BulletPoint label="Clone-first code search:">
+            Inspecting symbols or editing a single folder still pushes humans and agents to clone
+            and index the whole repository locally.
+          </BulletPoint>
+        </ul>
+        <p>
+          You do not need a flag-day migration off GitHub to solve these problems. Gitslice can{" "}
+          <DocLink section="mirrors">follow an existing GitHub repository</DocLink> so agents get
+          fast, scoped workspaces while your team keeps reviewing and merging normal GitHub PRs —
+          or you can land natively on Gitslice and fast-forward mirror back to GitHub.
+        </p>
+      </DocSectionCard>
 
       <DocSectionCard id="comparison" title="Side-by-side comparison">
         <p>
-          Every <InlineCode>git worktree</InlineCode> shares the <InlineCode>.git/objects</InlineCode>{" "}
-          pack store, but still writes a full copy of the checked-out files and index for each
-          workspace. Gitslice pairs a single content-addressed local object cache with filesystem
-          copy-on-write cloning (APFS <InlineCode>clonefile</InlineCode> / Linux XFS &amp; Btrfs{" "}
-          <InlineCode>FICLONE</InlineCode>) or on-demand <DocLink section="lazy">lazy mounts</DocLink>,
-          plus branchless cross-workspace stacking, built-in AST auto-merge, and task-scoped
-          capability leases.
+          How standard Git and <InlineCode>git worktree</InlineCode> compare against Gitslice across
+          workspaces, stacking, merging, permissions, and search:
         </p>
         <DocTable
-          ariaLabel="Git worktrees versus Gitslice comparison"
-          head={["Dimension", "git worktree", "Gitslice"]}
+          ariaLabel="Git and git worktree versus Gitslice comparison"
+          head={["Area", "Git / git worktree", "Gitslice"]}
           rows={comparisonRows}
         />
       </DocSectionCard>
 
-      <DocSectionCard id="multi-workspace-workflow" title="Multi-workspace workflow: side by side">
+      <DocSectionCard id="multi-workspace-workflow" title="Parallel workflow, side by side">
         <p>
-          Disk usage is only half the story. When multiple coding agents work concurrently on the
-          same repository, friction compounds across checkout setup, stacking dependent changes,
-          resolving adjacent edits, scoping credentials, and landing work. Compare the end-to-end
-          loop:
+          Compare running two dependent agent tasks in parallel — setting up isolated checkouts,
+          stacking the second change onto the first, landing through checks, and cleaning up:
         </p>
         <CommandBlock
           label="git worktree multi-agent workflow"
           lang="bash"
-          title="git worktree (branches + manual rebase + PR loop)"
-        >{`# 1. Every worktree requires its own unique branch (cannot share a branch)
+          title="Git + git worktree (branches, manual rebase, PR loop)"
+        >{`# 1. Create a unique branch and full working-tree copy per agent
 git worktree add ../wt-a -b agent/a
 git worktree add ../wt-b -b agent/b
 
@@ -128,105 +155,51 @@ git -C ../wt-b rebase --onto agent/a main
 git -C ../wt-b push --force-with-lease -u origin agent/b
 gh pr edit --base agent/a
 
-# 3. Push, open PR, watch checks, loop on rebases/diff3 conflicts, merge, and clean up
+# 3. Push, open PR, watch CI, loop on rebases/diff3 conflicts, merge, clean up
 git -C ../wt-a push -u origin agent/a && gh pr create --fill
 gh pr checks --watch && gh pr merge --rebase
 git worktree remove ../wt-a && git branch -D agent/a`}</CommandBlock>
         <CommandBlock
           label="Gitslice multi-workspace workflow"
           lang="bash"
-          title="Gitslice (branchless workspaces + server stacking + one-shot submit)"
-        >{`# 1. Scope an agent workspace to a single task with an expiring capability lease
+          title="Gitslice (scoped lease, branchless workspaces, server stack, one-shot submit)"
+        >{`# 1. Optional: issue a short-lived capability lease scoped to one path glob
 gs auth keys create --slice acme/app --write-path "app/auth/**" --max-changesets 1 --expires 30m
 
-# 2. Spin up branchless parallel checkouts (shared object cache) or materialize any draft
+# 2. Open branchless parallel workspaces (CoW cache or --lazy mount)
 gs init acme/app ./work-a
 gs init acme/app ./work-b
-gs init --changeset <cs-id> ./work-review
 
-# 3. Stack or reparent across workspaces on the server with zero branches
+# 3. Stack or reparent changesets across workspaces on the server
 gs -C ./work-b create --base <cs-a> -m "Add billing retries"
 gs move <cs-c> --onto <cs-b>
 
-# 4. Land in one shot (server AST auto-merge + required CI checks) and clean up
+# 4. Land in one shot (server AST merge + required CI) and remove the workspace
 gs -C ./work-a create --all -m "Harden token validation" --submit && gs workspace delete ./work-a`}</CommandBlock>
         <ul className="space-y-2.5">
-          <BulletPoint label="Parallel checkouts with zero branch choreography:">
-            <InlineCode>git worktree add ../wt-a -b agent/a</InlineCode> requires a unique branch
-            per worktree and refuses to check out the same branch twice. Gitslice workspaces (
-            <InlineCode>gs init acme/app ./work-a</InlineCode> and{" "}
-            <InlineCode>./work-b</InlineCode>) are branchless, share one local object cache via CoW
-            clones or <DocLink section="lazy">lazy mounts</DocLink>, and let you materialize any
-            open draft and its stack base directly with{" "}
+          <BulletPoint label="No branch choreography:">
+            Multiple workspaces check out the same slice without inventing branch names, and any
+            open draft can be materialized directly into a fresh directory with{" "}
             <InlineCode>gs init --changeset &lt;id&gt;</InlineCode>.
           </BulletPoint>
-          <BulletPoint label="Cross-workspace stacking:">
-            Instead of manual <InlineCode>git rebase --onto</InlineCode>,{" "}
-            <InlineCode>--force-with-lease</InlineCode>, and PR base retargeting, agents attach and
-            reparent changesets across workspaces directly on the server using{" "}
-            <InlineCode>gs create --base &lt;any-cs&gt;</InlineCode> and{" "}
-            <InlineCode>gs move &lt;cs&gt; --onto &lt;other-cs&gt;</InlineCode> with zero branches.
+          <BulletPoint label="Least-privilege guardrails by default:">
+            Bind an agent&apos;s key to specific path globs, changeset limits, and short TTLs — or
+            assign the <InlineCode>contributor</InlineCode> role so agents can upload patchsets and
+            run CI while a human still approves before submit.
           </BulletPoint>
-          <BulletPoint label="Built-in 48-language AST auto-merge & structured conflict hunks:">
-            Git defaults to line-based <InlineCode>diff3</InlineCode> (or client-side{" "}
-            <InlineCode>.gitattributes</InlineCode> drivers that must be installed on every machine
-            and runner). Gitslice runs pure-Go semistructured AST merge plus post-line-merge{" "}
-            <InlineCode>ValidateMerged</InlineCode> across 48 language and format families
-            identically in both server <InlineCode>merge_on_submit</InlineCode>/
-            <InlineCode>Restack</InlineCode> and local <InlineCode>gs sync</InlineCode>, with
-            per-folder <InlineCode>.gitslice/merge.yaml</InlineCode> policies (
-            <InlineCode>ast</InlineCode>, <InlineCode>line</InlineCode>,{" "}
-            <InlineCode>fail</InlineCode>, <InlineCode>recheck</InlineCode>,{" "}
-            <InlineCode>regenerate</InlineCode>; see{" "}
-            <DocLink section="config">Config Reference</DocLink>). When a true conflict remains,{" "}
-            <InlineCode>gs sync --json</InlineCode> and MCP <InlineCode>get_changeset</InlineCode>{" "}
-            return symbol-enriched <InlineCode>ConflictHunk</InlineCode> objects instead of raw{" "}
-            <InlineCode>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</InlineCode> markers.
-          </BulletPoint>
-          <BulletPoint label="One-shot landing & cleanup:">
-            Collapse <InlineCode>git push</InlineCode> → <InlineCode>gh pr create</InlineCode> →{" "}
-            <InlineCode>gh pr checks --watch</InlineCode> → rebase loop →{" "}
-            <InlineCode>gh pr merge</InlineCode> → <InlineCode>git worktree remove</InlineCode> →{" "}
-            <InlineCode>git branch -D</InlineCode> into{" "}
-            <InlineCode>
-              gs create --all -m &quot;...&quot; --submit &amp;&amp; gs workspace delete ./work-a
-            </InlineCode>
-            . Required CI checks stream live and land the changeset automatically on green.
-          </BulletPoint>
-          <BulletPoint label="Per-workspace blast-radius isolation:">
-            Plain worktrees share repo-wide Git tokens or SSH keys. Gitslice lets you issue
-            task-scoped capability leases with{" "}
-            <InlineCode>
-              gs auth keys create --slice acme/app --write-path &quot;app/auth/**&quot;
-              --max-changesets 1 --expires 30m
-            </InlineCode>
-            , restricting each workspace to exact path globs, changeset quotas, and short TTLs.
-          </BulletPoint>
-          <BulletPoint label="Zero-workspace MCP path:">
-            For quick edits, config fixes, or code investigation that do not require a local build
-            checkout, skip workspaces entirely via <DocLink section="agents">MCP</DocLink>:
-            commit-exact <InlineCode>find_symbols</InlineCode> and{" "}
-            <InlineCode>find_references</InlineCode>, surgical changes via{" "}
-            <InlineCode>create_changeset</InlineCode> and <InlineCode>update_changeset</InlineCode>{" "}
-            (<InlineCode>op: &quot;patch&quot;</InlineCode>), and dry-run preflight checks via{" "}
-            <InlineCode>validate_changeset</InlineCode>.
+          <BulletPoint label="Skip local checkouts for small edits:">
+            For targeted lookups, config changes, or surgical patches that do not need a local
+            build, use commit-exact <InlineCode>gs search</InlineCode> or the zero-checkout{" "}
+            <DocLink section="agents">MCP server</DocLink> without initializing a workspace at all.
           </BulletPoint>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard id="benchmarks" title="Measured benchmarks">
+      <DocSectionCard id="benchmarks" title="What it looks like at scale">
         <p>
-          Numbers below come from reproducible customer-shape benchmark runs on real PostgreSQL, the
-          97,390-file Linux kernel tree (<InlineCode>sandbox/linux</InlineCode>), and our
-          66-scenario multi-language merge corpus. See the full methodology in{" "}
-          <Link
-            className={docTextLinkClass}
-            params={{ slug: "self-hosting-agent-scale" }}
-            to="/blogs/$slug"
-          >
-            Self-Hosting Gitslice at Agent Scale
-          </Link>
-          ,{" "}
+          Numbers below come from reproducible runs on the 97,390-file Linux kernel tree (
+          <InlineCode>sandbox/linux</InlineCode>), real PostgreSQL, and a 66-scenario multi-language
+          merge corpus. Full methodology:{" "}
           <Link
             className={docTextLinkClass}
             params={{ slug: "cow-shared-storage-workspaces" }}
@@ -234,68 +207,77 @@ gs -C ./work-a create --all -m "Harden token validation" --submit && gs workspac
           >
             Copy-on-Write Shared-Storage Workspaces
           </Link>
+          ,{" "}
+          <Link
+            className={docTextLinkClass}
+            params={{ slug: "self-hosting-agent-scale" }}
+            to="/blogs/$slug"
+          >
+            Self-Hosting Gitslice at Agent Scale
+          </Link>
           , and{" "}
           <Link
             className={docTextLinkClass}
             params={{ slug: "ast-merge-for-coding-agents" }}
             to="/blogs/$slug"
           >
-            Fail-Safe AST Merge Across 48 Languages for Parallel Coding Agents
+            Fail-Safe AST Merge Across 48 Languages
           </Link>
           .
         </p>
         <DocTable
-          ariaLabel="Measured disk, latency, AST merge, and hot-file contention benchmarks"
-          head={["Workload", "Standard Git / strict base", "Gitslice"]}
+          ariaLabel="Measured workspace, startup, merge, and scale benchmarks"
+          head={["Workload", "Git / strict base", "Gitslice"]}
           rows={benchmarkRows}
         />
       </DocSectionCard>
 
-      <DocSectionCard id="when-git-worktree" title="When plain git worktree is better">
+      <DocSectionCard id="when-git-worktree" title="When plain Git is better">
         <p>
-          We do not think every repo needs another tool. Stick with plain{" "}
+          Not every repository needs another layer of infrastructure. Stick with plain Git and{" "}
           <InlineCode>git worktree</InlineCode> when:
         </p>
         <ul className="space-y-2.5">
           <BulletPoint label="Small repo, 1–3 concurrent sessions:">
-            If your repo is a few thousand files and you only run two or three agents locally,{" "}
+            If your repo is a few thousand files and you only run two or three local sessions,{" "}
             <InlineCode>git worktree</InlineCode> has zero setup and negligible disk overhead.
           </BulletPoint>
-          <BulletPoint label="Strictly offline or local-only workflows:">
-            Gitslice uses a central server (hosted or self-hosted) to coordinate slices, changesets,
-            and parallel landings. If you need disconnected local commit trees without a server, Git
-            is the right tool.
+          <BulletPoint label="Strictly offline or local-only work:">
+            Gitslice uses a central server (hosted or self-hosted) to coordinate slices, stacks, and
+            landings. If you need disconnected local commit trees without a server, Git is the right
+            tool.
           </BulletPoint>
-          <BulletPoint label="Tools that hardcode .git/ internals:">
+          <BulletPoint label="Tooling that reads .git/ internals directly:">
             Gitslice workspaces intentionally omit <InlineCode>.git/</InlineCode> (using{" "}
-            <InlineCode>.gitslice/hooks.yaml</InlineCode> for local hooks and Git smart-HTTP mirrors
-            for Git compatibility). If a build script inspects <InlineCode>.git/HEAD</InlineCode>{" "}
-            directly and cannot be adapted, keep a standard Git clone for that step.
+            <InlineCode>.gitslice/hooks.yaml</InlineCode> for local hooks and Git smart-HTTP for Git
+            clients). If a build script inspects <InlineCode>.git/HEAD</InlineCode> directly and
+            cannot be adapted, keep a standard Git clone for that step.
+          </BulletPoint>
+          <BulletPoint label="Your current PR workflow is already fast:">
+            If you are not hitting worktree bloat, merge-queue retries, or agent permission limits,
+            plain Git and GitHub are simpler.
           </BulletPoint>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard id="side-by-side" title="Run alongside GitHub PRs">
+      <DocSectionCard id="side-by-side" title="Start alongside GitHub">
         <p>
-          You do not have to migrate your team off GitHub to eliminate worktree disk bloat or
-          rebase loops. Follow your existing GitHub repository with a{" "}
-          <DocLink section="mirrors">Git mirror</DocLink> and let agents land through normal GitHub
-          PRs (<InlineCode>--open-prs</InlineCode>):
+          You can try Gitslice in 60 seconds without moving a single repository, or follow an
+          existing GitHub repo so teammates keep reviewing normal GitHub PRs:
         </p>
         <CommandBlock label="try Gitslice alongside GitHub" lang="bash">{`# 1. Install gs + the official Agent Skill
 curl -fsSL https://gitslice.io/install.sh | GS_INSTALL_SKILL=1 sh
 
-# 2. Spin up a CoW workspace (or kext-less macOS NFSv3 / Linux FUSE3 lazy mount)
+# 2. Try a CoW or --lazy workspace on the 97k-file Linux kernel slice
 gs init sandbox/linux ~/work/linux-cow
 gs init --lazy sandbox/linux ~/work/linux-lazy
 
-# 3. Or follow an existing GitHub repo and keep landing via GitHub PRs
-gs slice mirror set acme/app --url https://github.com/acme/app.git --mode follower --open-prs`}</CommandBlock>
+# 3. Or follow an existing GitHub repo and keep landing through GitHub PRs
+gs slice mirror set acme/app --url https://github.com/acme/app.git --mode follow --open-prs`}</CommandBlock>
         <p>
-          Next: configure multi-agent harnesses in{" "}
-          <DocLink section="agents">Agents &amp; MCP</DocLink>, inspect every{" "}
-          <InlineCode>.gitslice/*.yaml</InlineCode> schema in the{" "}
-          <DocLink section="config">Config Reference</DocLink>, or read{" "}
+          Next: map your Git habits in <DocLink section="git-users">For Git Users</DocLink>, pick a
+          GitHub rollout mode in <DocLink section="mirrors">Git Mirrors</DocLink>, configure agent
+          guardrails and MCP in <DocLink section="agents">Agents</DocLink>, or read{" "}
           <Link
             className={docTextLinkClass}
             params={{ slug: "agent-harnesses-in-large-codebases" }}
