@@ -10,6 +10,7 @@ import (
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/codesearch"
 	"gitslice.io/gitslice/internal/storage"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -17,6 +18,7 @@ const (
 	maxSymbolQueryMaxResults     = 500
 	defaultRefQueryMaxResults    = 100
 	maxRefQueryMaxResults        = 500
+	queryPrefetchConcurrency     = 16
 )
 
 // SymbolQueryOptions configures a commit-exact symbol declaration query over
@@ -139,6 +141,65 @@ func (m *Manager) GetSymbolManifestAtTree(ctx context.Context, rootTreeID, dirPa
 	return sm, nil
 }
 
+func (m *Manager) getSymbolManifestReadOnly(ctx context.Context, treeID string) (*SymbolTreeManifest, error) {
+	val, err := m.deriveOrGetTreeReadOnly(ctx, treeID, SymbolsName)
+	if err != nil {
+		return nil, err
+	}
+	sm, ok := val.(*SymbolTreeManifest)
+	if !ok || sm == nil {
+		return nil, fmt.Errorf("derived: unexpected symbols tree artifact type %T", val)
+	}
+	return sm, nil
+}
+
+func (m *Manager) prefetchSymbolManifests(ctx context.Context, treeIDs []string) ([]*SymbolTreeManifest, error) {
+	if len(treeIDs) == 0 {
+		return nil, nil
+	}
+	out := make([]*SymbolTreeManifest, len(treeIDs))
+	if len(treeIDs) == 1 {
+		sm, err := m.getSymbolManifestReadOnly(ctx, treeIDs[0])
+		if err != nil {
+			return nil, err
+		}
+		out[0] = sm
+		return out, nil
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(queryPrefetchConcurrency)
+	for i, tid := range treeIDs {
+		idx, id := i, tid
+		g.Go(func() error {
+			sm, err := m.getSymbolManifestReadOnly(gctx, id)
+			if err != nil {
+				return err
+			}
+			out[idx] = sm
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func fileNeedsBlobFallback(f *SymbolFileEntry, lowerSymbol string) bool {
+	if !f.RefsTruncated {
+		return false
+	}
+	if f.RefsCappedAtFileLimit {
+		return true
+	}
+	// Legacy v1 manifests recorded only RefsTruncated without TruncatedSymbols.
+	if len(f.TruncatedSymbols) == 0 {
+		return true
+	}
+	idx := sort.SearchStrings(f.TruncatedSymbols, lowerSymbol)
+	return idx < len(f.TruncatedSymbols) && f.TruncatedSymbols[idx] == lowerSymbol
+}
+
 // QuerySymbols searches commit-exact symbol declarations under opts.PathPrefixes
 // using cached per-tree SymbolTreeManifests, pruning subtrees whose declaration
 // Bloom filter, kind bitmask, or counts cannot match.
@@ -231,8 +292,8 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 		}
 	}
 
-	var walkTree func(treeID, dirPath string, depth int) error
-	walkTree = func(treeID, dirPath string, depth int) error {
+	var walkTree func(manifest *SymbolTreeManifest, dirPath string, depth int) error
+	walkTree = func(manifest *SymbolTreeManifest, dirPath string, depth int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -248,14 +309,6 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 			return nil
 		}
 
-		val, err := m.DeriveOrGetTree(ctx, treeID, SymbolsName)
-		if err != nil {
-			return err
-		}
-		manifest, ok := val.(*SymbolTreeManifest)
-		if !ok || manifest == nil {
-			return fmt.Errorf("derived: unexpected symbols tree artifact type %T", val)
-		}
 		res.TreesVisited++
 
 		// Zero-false-negative subtree pruning when not traversing ignored subdirs.
@@ -280,7 +333,12 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 			matchFileSymbols(fp, f.Symbols)
 		}
 
-		// Descend into child subdirectories, pruning before loading when possible.
+		// Collect unpruned child subdirectories and prefetch in bounded parallel.
+		type childTarget struct {
+			treeID string
+			path   string
+		}
+		var children []childTarget
 		for i := range manifest.Subdirs {
 			sub := &manifest.Subdirs[i]
 			if sub.Ignored && !opts.IncludeIgnored {
@@ -293,8 +351,24 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 					continue
 				}
 			}
-			childPath := joinRepoPath(dirPath, sub.Name)
-			if err := walkTree(sub.TreeID, childPath, depth+1); err != nil {
+			children = append(children, childTarget{
+				treeID: sub.TreeID,
+				path:   joinRepoPath(dirPath, sub.Name),
+			})
+		}
+		if len(children) == 0 {
+			return nil
+		}
+		childIDs := make([]string, len(children))
+		for i, c := range children {
+			childIDs[i] = c.treeID
+		}
+		childManifests, err := m.prefetchSymbolManifests(ctx, childIDs)
+		if err != nil {
+			return err
+		}
+		for i, cm := range childManifests {
+			if err := walkTree(cm, children[i].path, depth+1); err != nil {
 				return err
 			}
 		}
@@ -303,14 +377,12 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 
 	for _, prefix := range prefixes {
 		if prefix == "/" {
-			manifestVal, err := m.DeriveOrGetTree(ctx, rootTreeID, SymbolsName)
+			sm, err := m.getSymbolManifestReadOnly(ctx, rootTreeID)
 			if err != nil {
 				return nil, err
 			}
-			if sm, ok := manifestVal.(*SymbolTreeManifest); ok && sm != nil {
-				res.FilesSkippedLarge += sm.FilesSkippedLarge
-			}
-			if err := walkTree(rootTreeID, "/", 0); err != nil {
+			res.FilesSkippedLarge += sm.FilesSkippedLarge
+			if err := walkTree(sm, "/", 0); err != nil {
 				return nil, err
 			}
 			continue
@@ -328,14 +400,12 @@ func (m *Manager) QuerySymbols(ctx context.Context, opts SymbolQueryOptions) (*S
 			if targetTreeID == "" {
 				targetTreeID = treestore.EmptyRootID()
 			}
-			manifestVal, err := m.DeriveOrGetTree(ctx, targetTreeID, SymbolsName)
+			sm, err := m.getSymbolManifestReadOnly(ctx, targetTreeID)
 			if err != nil {
 				return nil, err
 			}
-			if sm, ok := manifestVal.(*SymbolTreeManifest); ok && sm != nil {
-				res.FilesSkippedLarge += sm.FilesSkippedLarge
-			}
-			if err := walkTree(targetTreeID, prefix, 0); err != nil {
+			res.FilesSkippedLarge += sm.FilesSkippedLarge
+			if err := walkTree(sm, prefix, 0); err != nil {
 				return nil, err
 			}
 			continue
@@ -460,21 +530,59 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 
 	lowerSymbol := strings.ToLower(symbol)
 	var (
-		refs      []codesearch.Reference
+		declRefs  []codesearch.Reference
+		impRefs   []codesearch.Reference
+		useRefs   []codesearch.Reference
 		seenFiles = make(map[string]struct{})
 		res       = &ReferenceQueryResult{CommitID: opts.CommitID}
 	)
 
+	// Cap accumulated reference-kind occurrences to bound memory on high-frequency
+	// identifiers while still collecting declarations and imports deterministically.
+	refsSatisfied := func() bool {
+		switch kindFilter {
+		case codesearch.RefKindDeclaration:
+			return len(declRefs) >= maxResults
+		case codesearch.RefKindImport:
+			return len(impRefs) >= maxResults
+		case codesearch.RefKindReference:
+			return len(useRefs) >= maxResults
+		default:
+			return len(declRefs) >= maxResults
+		}
+	}
+
+	needMoreUses := func() bool {
+		return (kindFilter == "" || kindFilter == codesearch.RefKindReference) && len(useRefs) < maxResults
+	}
+
 	matchFileEntry := func(fp string, f *SymbolFileEntry) error {
-		// If this file hit the bounded per-file reference cap during indexing
-		// and we're querying references, rescan the blob on demand for 100% recall.
-		if f.RefsTruncated && (kindFilter == "" || kindFilter == codesearch.RefKindReference) && f.ContentHash != "" {
+		// Only re-read the raw blob if we still need reference occurrences AND
+		// this file either hit the per-file cap or capped this specific symbol.
+		if needMoreUses() && fileNeedsBlobFallback(f, lowerSymbol) && f.ContentHash != "" {
 			data, found, tooLarge, err := readBlobBounded(ctx, m.objects, f.ContentHash, maxSymbolFileBytes)
 			if err != nil {
 				return err
 			}
 			if found && !tooLarge && !isBinaryBytes(data) {
-				refs = append(refs, codesearch.FindSymbolReferencesInFile(fp, data, symbol, kindFilter, opts.CaseSensitive)...)
+				for _, r := range codesearch.FindSymbolReferencesInFile(fp, data, symbol, kindFilter, opts.CaseSensitive) {
+					switch r.Kind {
+					case codesearch.RefKindDeclaration:
+						declRefs = append(declRefs, r)
+					case codesearch.RefKindImport:
+						if len(impRefs) < maxResults {
+							impRefs = append(impRefs, r)
+						} else {
+							res.Truncated = true
+						}
+					default:
+						if len(useRefs) < maxResults {
+							useRefs = append(useRefs, r)
+						} else {
+							res.Truncated = true
+						}
+					}
+				}
 				return nil
 			}
 		}
@@ -482,7 +590,7 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 		if kindFilter == "" || kindFilter == codesearch.RefKindDeclaration {
 			for _, sym := range f.Symbols {
 				if codesearch.MatchesSymbolName(sym.Name, symbol, opts.CaseSensitive) {
-					refs = append(refs, codesearch.Reference{
+					declRefs = append(declRefs, codesearch.Reference{
 						Name:    sym.Name,
 						Kind:    codesearch.RefKindDeclaration,
 						Path:    fp,
@@ -495,52 +603,57 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 		if kindFilter == "" || kindFilter == codesearch.RefKindImport {
 			for _, imp := range f.Imports {
 				if codesearch.MatchesImportName(imp.Name, imp.Target, symbol, opts.CaseSensitive) {
-					refs = append(refs, codesearch.Reference{
-						Name:    imp.Name,
-						Kind:    codesearch.RefKindImport,
-						Path:    fp,
-						Line:    imp.Line,
-						Column:  imp.Column,
-						Snippet: imp.Snippet,
-						Target:  imp.Target,
-					})
+					if len(impRefs) < maxResults {
+						impRefs = append(impRefs, codesearch.Reference{
+							Name:    imp.Name,
+							Kind:    codesearch.RefKindImport,
+							Path:    fp,
+							Line:    imp.Line,
+							Column:  imp.Column,
+							Snippet: imp.Snippet,
+							Target:  imp.Target,
+						})
+					} else {
+						res.Truncated = true
+					}
 				}
 			}
 		}
-		if kindFilter == "" || kindFilter == codesearch.RefKindReference {
+		if needMoreUses() {
 			for _, ref := range f.References {
 				if codesearch.MatchesSymbolName(ref.Name, symbol, opts.CaseSensitive) {
-					refs = append(refs, codesearch.Reference{
-						Name:    ref.Name,
-						Kind:    codesearch.RefKindReference,
-						Path:    fp,
-						Line:    ref.Line,
-						Column:  ref.Column,
-						Snippet: ref.Snippet,
-					})
+					if len(useRefs) < maxResults {
+						useRefs = append(useRefs, codesearch.Reference{
+							Name:    ref.Name,
+							Kind:    codesearch.RefKindReference,
+							Path:    fp,
+							Line:    ref.Line,
+							Column:  ref.Column,
+							Snippet: ref.Snippet,
+						})
+					} else {
+						res.Truncated = true
+						break
+					}
 				}
 			}
 		}
 		return nil
 	}
 
-	var walkTree func(treeID, dirPath string, depth int) error
-	walkTree = func(treeID, dirPath string, depth int) error {
+	var walkTree func(manifest *SymbolTreeManifest, dirPath string, depth int) error
+	walkTree = func(manifest *SymbolTreeManifest, dirPath string, depth int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if depth > defaultMaxTreeDepth {
 			return fmt.Errorf("%w: reference query depth %d at %s", ErrMaxDepthExceeded, depth, dirPath)
 		}
+		if refsSatisfied() {
+			res.Truncated = true
+			return nil
+		}
 
-		val, err := m.DeriveOrGetTree(ctx, treeID, SymbolsName)
-		if err != nil {
-			return err
-		}
-		manifest, ok := val.(*SymbolTreeManifest)
-		if !ok || manifest == nil {
-			return fmt.Errorf("derived: unexpected symbols tree artifact type %T", val)
-		}
 		res.TreesVisited++
 
 		if !opts.IncludeIgnored {
@@ -548,7 +661,8 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 				res.TreesPruned++
 				return nil
 			}
-			if !manifest.HasTruncatedRefs && !bloomMayContainToken(manifest.RefBloom, lowerSymbol) {
+			bloomDisabled := manifest.HasFileCappedRefs || (!manifest.BloomComplete && manifest.HasTruncatedRefs)
+			if !bloomDisabled && !bloomMayContainToken(manifest.RefBloom, lowerSymbol) {
 				res.TreesPruned++
 				return nil
 			}
@@ -567,6 +681,11 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 			}
 		}
 
+		type childTarget struct {
+			treeID string
+			path   string
+		}
+		var children []childTarget
 		for i := range manifest.Subdirs {
 			sub := &manifest.Subdirs[i]
 			if sub.Ignored && !opts.IncludeIgnored {
@@ -577,8 +696,24 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 				res.TreesPruned++
 				continue
 			}
-			childPath := joinRepoPath(dirPath, sub.Name)
-			if err := walkTree(sub.TreeID, childPath, depth+1); err != nil {
+			children = append(children, childTarget{
+				treeID: sub.TreeID,
+				path:   joinRepoPath(dirPath, sub.Name),
+			})
+		}
+		if len(children) == 0 {
+			return nil
+		}
+		childIDs := make([]string, len(children))
+		for i, c := range children {
+			childIDs[i] = c.treeID
+		}
+		childManifests, err := m.prefetchSymbolManifests(ctx, childIDs)
+		if err != nil {
+			return err
+		}
+		for i, cm := range childManifests {
+			if err := walkTree(cm, children[i].path, depth+1); err != nil {
 				return err
 			}
 		}
@@ -587,14 +722,12 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 
 	for _, prefix := range prefixes {
 		if prefix == "/" {
-			manifestVal, err := m.DeriveOrGetTree(ctx, rootTreeID, SymbolsName)
+			sm, err := m.getSymbolManifestReadOnly(ctx, rootTreeID)
 			if err != nil {
 				return nil, err
 			}
-			if sm, ok := manifestVal.(*SymbolTreeManifest); ok && sm != nil {
-				res.FilesSkippedLarge += sm.FilesSkippedLarge
-			}
-			if err := walkTree(rootTreeID, "/", 0); err != nil {
+			res.FilesSkippedLarge += sm.FilesSkippedLarge
+			if err := walkTree(sm, "/", 0); err != nil {
 				return nil, err
 			}
 			continue
@@ -612,14 +745,12 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 			if targetTreeID == "" {
 				targetTreeID = treestore.EmptyRootID()
 			}
-			manifestVal, err := m.DeriveOrGetTree(ctx, targetTreeID, SymbolsName)
+			sm, err := m.getSymbolManifestReadOnly(ctx, targetTreeID)
 			if err != nil {
 				return nil, err
 			}
-			if sm, ok := manifestVal.(*SymbolTreeManifest); ok && sm != nil {
-				res.FilesSkippedLarge += sm.FilesSkippedLarge
-			}
-			if err := walkTree(targetTreeID, prefix, 0); err != nil {
+			res.FilesSkippedLarge += sm.FilesSkippedLarge
+			if err := walkTree(sm, prefix, 0); err != nil {
 				return nil, err
 			}
 			continue
@@ -649,10 +780,23 @@ func (m *Manager) FindReferences(ctx context.Context, opts ReferenceQueryOptions
 				continue
 			}
 			res.FilesScanned++
-			refs = append(refs, codesearch.FindSymbolReferencesInFile(prefix, data, symbol, kindFilter, opts.CaseSensitive)...)
+			for _, r := range codesearch.FindSymbolReferencesInFile(prefix, data, symbol, kindFilter, opts.CaseSensitive) {
+				switch r.Kind {
+				case codesearch.RefKindDeclaration:
+					declRefs = append(declRefs, r)
+				case codesearch.RefKindImport:
+					impRefs = append(impRefs, r)
+				default:
+					useRefs = append(useRefs, r)
+				}
+			}
 		}
 	}
 
+	refs := make([]codesearch.Reference, 0, len(declRefs)+len(impRefs)+len(useRefs))
+	refs = append(refs, declRefs...)
+	refs = append(refs, impRefs...)
+	refs = append(refs, useRefs...)
 	sortQueryReferences(refs)
 	if len(refs) > maxResults {
 		refs = refs[:maxResults]

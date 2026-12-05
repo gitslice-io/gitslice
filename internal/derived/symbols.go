@@ -78,13 +78,15 @@ type SymbolRef struct {
 // SymbolFileEntry stores the extracted declarations, imports, and bounded
 // references for a single direct child source file in a directory.
 type SymbolFileEntry struct {
-	Name          string         `json:"name"`
-	Language      string         `json:"language,omitempty"`
-	ContentHash   string         `json:"content_hash,omitempty"`
-	Symbols       []SymbolDecl   `json:"symbols,omitempty"`
-	Imports       []SymbolImport `json:"imports,omitempty"`
-	References    []SymbolRef    `json:"references,omitempty"`
-	RefsTruncated bool           `json:"refs_truncated,omitempty"`
+	Name                  string         `json:"name"`
+	Language              string         `json:"language,omitempty"`
+	ContentHash           string         `json:"content_hash,omitempty"`
+	Symbols               []SymbolDecl   `json:"symbols,omitempty"`
+	Imports               []SymbolImport `json:"imports,omitempty"`
+	References            []SymbolRef    `json:"references,omitempty"`
+	RefsTruncated         bool           `json:"refs_truncated,omitempty"`
+	RefsCappedAtFileLimit bool           `json:"refs_capped_at_file_limit,omitempty"`
+	TruncatedSymbols      []string       `json:"truncated_symbols,omitempty"`
 }
 
 // SymbolSubdir summarizes a direct child directory so queries can prune empty,
@@ -98,6 +100,7 @@ type SymbolSubdir struct {
 	FilesSkippedLarge int    `json:"files_skipped_large,omitempty"`
 	DeclKinds         uint16 `json:"decl_kinds,omitempty"`
 	HasTruncatedRefs  bool   `json:"has_truncated_refs,omitempty"`
+	HasFileCappedRefs bool   `json:"has_file_capped_refs,omitempty"`
 }
 
 // SymbolTreeManifest is the per-tree_id derived symbol & reference index.
@@ -112,6 +115,8 @@ type SymbolTreeManifest struct {
 	FilesSkippedLarge int               `json:"files_skipped_large,omitempty"`
 	DeclKinds         uint16            `json:"decl_kinds,omitempty"`
 	HasTruncatedRefs  bool              `json:"has_truncated_refs,omitempty"`
+	HasFileCappedRefs bool              `json:"has_file_capped_refs,omitempty"`
+	BloomComplete     bool              `json:"bloom_complete,omitempty"`
 	DeclBloom         []byte            `json:"decl_bloom,omitempty"`
 	RefBloom          []byte            `json:"ref_bloom,omitempty"`
 }
@@ -260,7 +265,7 @@ func (d *SymbolsDeriver) DeriveTree(ctx context.Context, env *Env, treeID string
 	fileResults := make([]symbolFileResult, len(entries))
 	if len(fileIndices) == 1 {
 		idx := fileIndices[0]
-		res, err := deriveSymbolFile(ctx, env.Objects(), &entries[idx])
+		res, err := deriveSymbolFile(ctx, env, &entries[idx])
 		if err != nil {
 			return nil, err
 		}
@@ -272,7 +277,7 @@ func (d *SymbolsDeriver) DeriveTree(ctx context.Context, env *Env, treeID string
 			i := idx
 			e := entries[i]
 			g.Go(func() error {
-				res, err := deriveSymbolFile(gctx, env.Objects(), &e)
+				res, err := deriveSymbolFile(gctx, env, &e)
 				if err != nil {
 					return err
 				}
@@ -286,7 +291,8 @@ func (d *SymbolsDeriver) DeriveTree(ctx context.Context, env *Env, treeID string
 	}
 
 	manifest := &SymbolTreeManifest{
-		TreeID: treeID,
+		TreeID:        treeID,
+		BloomComplete: true,
 	}
 	var declBloom, refBloom []byte
 
@@ -314,6 +320,7 @@ func (d *SymbolsDeriver) DeriveTree(ctx context.Context, env *Env, treeID string
 				FilesSkippedLarge: cm.FilesSkippedLarge,
 				DeclKinds:         cm.DeclKinds,
 				HasTruncatedRefs:  cm.HasTruncatedRefs,
+				HasFileCappedRefs: cm.HasFileCappedRefs,
 			})
 			manifest.TotalFiles += cm.TotalFiles
 			manifest.TotalSymbols += cm.TotalSymbols
@@ -321,6 +328,12 @@ func (d *SymbolsDeriver) DeriveTree(ctx context.Context, env *Env, treeID string
 			manifest.DeclKinds |= cm.DeclKinds
 			if cm.HasTruncatedRefs {
 				manifest.HasTruncatedRefs = true
+			}
+			if cm.HasFileCappedRefs {
+				manifest.HasFileCappedRefs = true
+			}
+			if !cm.BloomComplete {
+				manifest.BloomComplete = false
 			}
 			declBloom = bloomOr(declBloom, cm.DeclBloom)
 			refBloom = bloomOr(refBloom, cm.RefBloom)
@@ -341,6 +354,9 @@ func (d *SymbolsDeriver) DeriveTree(ctx context.Context, env *Env, treeID string
 		manifest.TotalSymbols += len(fe.Symbols)
 		if fe.RefsTruncated {
 			manifest.HasTruncatedRefs = true
+		}
+		if fe.RefsCappedAtFileLimit {
+			manifest.HasFileCappedRefs = true
 		}
 		for _, sym := range fe.Symbols {
 			manifest.DeclKinds |= declKindBit(sym.Kind)
@@ -380,7 +396,15 @@ func isIndexableSymbolFile(name string) bool {
 		!codesearch.IsLikelyBinaryPath(name)
 }
 
-func deriveSymbolFile(ctx context.Context, objects objectstore.Store, e *treestore.TreeEntry) (symbolFileResult, error) {
+func symbolFileExt(name string) string {
+	dot := strings.LastIndexByte(name, '.')
+	if dot < 0 {
+		return ""
+	}
+	return strings.ToLower(name[dot:])
+}
+
+func deriveSymbolFile(ctx context.Context, env *Env, e *treestore.TreeEntry) (symbolFileResult, error) {
 	var out symbolFileResult
 	if e.Size > maxSymbolFileBytes {
 		out.skippedHigh = true
@@ -389,24 +413,52 @@ func deriveSymbolFile(ctx context.Context, objects objectstore.Store, e *treesto
 	if e.ContentHash == "" {
 		return out, nil
 	}
-	data, found, tooLarge, err := readBlobBounded(ctx, objects, e.ContentHash, maxSymbolFileBytes)
-	if err != nil {
-		return out, err
-	}
-	if tooLarge {
-		out.skippedHigh = true
-		return out, nil
-	}
-	if !found || len(data) == 0 || isBinaryBytes(data) {
-		return out, nil
+
+	ext := symbolFileExt(e.Name)
+	var analysis codesearch.FileAnalysis
+	if env != nil && env.manager != nil {
+		if cached, hit := env.manager.getCachedSymbolFile(e.ContentHash, ext); hit {
+			analysis = *cached
+			goto buildEntry
+		}
 	}
 
-	analysis := codesearch.AnalyzeFile(e.Name, data)
+	{
+		release, err := env.manager.acquireLeafSlot(ctx)
+		if err != nil {
+			return out, err
+		}
+		defer release()
+
+		data, found, tooLarge, err := readBlobBounded(ctx, env.Objects(), e.ContentHash, maxSymbolFileBytes)
+		if err != nil {
+			return out, err
+		}
+		if tooLarge {
+			out.skippedHigh = true
+			return out, nil
+		}
+		if !found || len(data) == 0 || isBinaryBytes(data) {
+			return out, nil
+		}
+
+		analysis = codesearch.AnalyzeFile(e.Name, data)
+		if env != nil && env.manager != nil {
+			cp := analysis
+			env.manager.putCachedSymbolFile(e.ContentHash, ext, &cp)
+		}
+	}
+
+buildEntry:
 	fe := SymbolFileEntry{
-		Name:          e.Name,
-		Language:      codesearch.DetectLanguage(e.Name),
-		ContentHash:   e.ContentHash,
-		RefsTruncated: analysis.RefsTruncated,
+		Name:                  e.Name,
+		Language:              codesearch.DetectLanguage(e.Name),
+		ContentHash:           e.ContentHash,
+		RefsTruncated:         analysis.RefsTruncated,
+		RefsCappedAtFileLimit: analysis.RefsCappedAtFileLimit,
+	}
+	if len(analysis.TruncatedSymbols) > 0 {
+		fe.TruncatedSymbols = append([]string(nil), analysis.TruncatedSymbols...)
 	}
 	if len(analysis.Symbols) > 0 {
 		fe.Symbols = make([]SymbolDecl, len(analysis.Symbols))
@@ -534,16 +586,22 @@ func cloneSymbolTreeManifest(sm *SymbolTreeManifest) *SymbolTreeManifest {
 		FilesSkippedLarge: sm.FilesSkippedLarge,
 		DeclKinds:         sm.DeclKinds,
 		HasTruncatedRefs:  sm.HasTruncatedRefs,
+		HasFileCappedRefs: sm.HasFileCappedRefs,
+		BloomComplete:     sm.BloomComplete,
 	}
 	if len(sm.Files) > 0 {
 		cp.Files = make([]SymbolFileEntry, len(sm.Files))
 		for i := range sm.Files {
 			f := &sm.Files[i]
 			fc := SymbolFileEntry{
-				Name:          f.Name,
-				Language:      f.Language,
-				ContentHash:   f.ContentHash,
-				RefsTruncated: f.RefsTruncated,
+				Name:                  f.Name,
+				Language:              f.Language,
+				ContentHash:           f.ContentHash,
+				RefsTruncated:         f.RefsTruncated,
+				RefsCappedAtFileLimit: f.RefsCappedAtFileLimit,
+			}
+			if len(f.TruncatedSymbols) > 0 {
+				fc.TruncatedSymbols = append([]string(nil), f.TruncatedSymbols...)
 			}
 			if len(f.Symbols) > 0 {
 				fc.Symbols = make([]SymbolDecl, len(f.Symbols))

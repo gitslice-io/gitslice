@@ -69,10 +69,12 @@ func DefaultAnalysisLimits() AnalysisLimits {
 // FileAnalysis holds declarations, imports, and identifier references extracted
 // from a single source file.
 type FileAnalysis struct {
-	Symbols       []Symbol
-	Imports       []Import
-	References    []Reference
-	RefsTruncated bool
+	Symbols               []Symbol
+	Imports               []Import
+	References            []Reference
+	RefsTruncated         bool
+	RefsCappedAtFileLimit bool
+	TruncatedSymbols      []string
 }
 
 // ValidReferenceKinds lists the canonical reference kind filter values.
@@ -443,6 +445,7 @@ func analyzeGoFile(filePath string, src []byte, limits AnalysisLimits) FileAnaly
 
 	// 3. References via AST walk (comments and string literals are excluded automatically).
 	perSym := make(map[string]int, 64)
+	var truncatedSymSet map[string]struct{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		id, ok := n.(*ast.Ident)
 		if !ok || id == nil {
@@ -457,10 +460,15 @@ func analyzeGoFile(filePath string, src []byte, limits AnalysisLimits) FileAnaly
 		}
 		if perSym[name] >= limits.MaxRefsPerSymbol {
 			out.RefsTruncated = true
+			if truncatedSymSet == nil {
+				truncatedSymSet = make(map[string]struct{}, 8)
+			}
+			truncatedSymSet[strings.ToLower(name)] = struct{}{}
 			return true
 		}
 		if len(out.References) >= limits.MaxRefsPerFile {
 			out.RefsTruncated = true
+			out.RefsCappedAtFileLimit = true
 			return false
 		}
 		perSym[name]++
@@ -477,6 +485,18 @@ func analyzeGoFile(filePath string, src []byte, limits AnalysisLimits) FileAnaly
 		return true
 	})
 
+	if len(truncatedSymSet) > 0 {
+		out.TruncatedSymbols = sortedStringKeys(truncatedSymSet)
+	}
+	return out
+}
+
+func sortedStringKeys(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -541,6 +561,7 @@ func analyzeGenericFile(filePath, ext string, src []byte, limits AnalysisLimits)
 	inBlock := false
 	tripleQuote := ""
 	perSym := make(map[string]int, 64)
+	var truncatedSymSet map[string]struct{}
 
 	for i, raw := range lines {
 		lineNum := i + 1
@@ -603,10 +624,15 @@ func analyzeGenericFile(filePath, ext string, src []byte, limits AnalysisLimits)
 			}
 			if perSym[name] >= limits.MaxRefsPerSymbol {
 				out.RefsTruncated = true
+				if truncatedSymSet == nil {
+					truncatedSymSet = make(map[string]struct{}, 8)
+				}
+				truncatedSymSet[strings.ToLower(name)] = struct{}{}
 				return true
 			}
 			if len(out.References) >= limits.MaxRefsPerFile {
 				out.RefsTruncated = true
+				out.RefsCappedAtFileLimit = true
 				return false
 			}
 			perSym[name]++
@@ -623,6 +649,9 @@ func analyzeGenericFile(filePath, ext string, src []byte, limits AnalysisLimits)
 		})
 	}
 
+	if len(truncatedSymSet) > 0 {
+		out.TruncatedSymbols = sortedStringKeys(truncatedSymSet)
+	}
 	return out
 }
 

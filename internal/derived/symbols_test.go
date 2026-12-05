@@ -398,3 +398,109 @@ func TestSymbolsDeterministicEncodingAndDefensiveCloning(t *testing.T) {
 		t.Fatalf("SymbolCommit LRU cache mutated: %+v", val2Again)
 	}
 }
+
+func TestSymbolsPerSymbolTruncationSkipsUnrelatedBlobReads(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo()
+
+	var sb strings.Builder
+	sb.WriteString("package big\nfunc RunAll() {\n")
+	for i := 0; i < 25; i++ {
+		sb.WriteString("\tRepeatedCall()\n")
+	}
+	sb.WriteString("\tRareTarget()\n}\n")
+	manyContent := sb.String()
+
+	c1 := repo.commit(ctx, "", repo.upsertBlob(ctx, "/acme/app/many.go", manyContent))
+	mgr, err := NewDefaultManager(Config{Objects: repo.objects, Commits: repo.commits})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Warm manifest once.
+	manifest, err := mgr.GetSymbolManifest(ctx, c1.Id, "/acme/app")
+	if err != nil {
+		t.Fatalf("GetSymbolManifest: %v", err)
+	}
+	if manifest.HasFileCappedRefs || !manifest.BloomComplete {
+		t.Fatalf("expected BloomComplete=true and HasFileCappedRefs=false, got %+v", manifest)
+	}
+	if len(manifest.Files) != 1 || len(manifest.Files[0].TruncatedSymbols) != 1 || manifest.Files[0].TruncatedSymbols[0] != "repeatedcall" {
+		t.Fatalf("expected TruncatedSymbols=[repeatedcall], got %+v", manifest.Files)
+	}
+
+	manyHash := objectid.RawContentHash([]byte(manyContent))
+	manyBlobKey := objectstore.BlobKey(manyHash)
+
+	// Querying an unrelated symbol that IS present must not re-read the raw blob.
+	repo.objects.resetCounts()
+	rareRes, err := mgr.FindReferences(ctx, ReferenceQueryOptions{
+		CommitID:      c1.Id,
+		PathPrefixes:  []string{"/acme/app"},
+		Symbol:        "RareTarget",
+		CaseSensitive: true,
+	})
+	if err != nil {
+		t.Fatalf("FindReferences RareTarget: %v", err)
+	}
+	if len(rareRes.References) != 1 {
+		t.Fatalf("RareTarget refs = %d, want 1", len(rareRes.References))
+	}
+	if got := repo.objects.getCountKey(manyBlobKey); got != 0 {
+		t.Fatalf("expected 0 raw blob reads for non-truncated symbol, got %d", got)
+	}
+
+	// Querying a nonexistent symbol must prune via RefBloom with 0 raw blob reads.
+	repo.objects.resetCounts()
+	missingRes, err := mgr.FindReferences(ctx, ReferenceQueryOptions{
+		CommitID:      c1.Id,
+		PathPrefixes:  []string{"/acme/app"},
+		Symbol:        "DefinitelyAbsentIdentifierXYZ",
+		CaseSensitive: true,
+	})
+	if err != nil {
+		t.Fatalf("FindReferences absent: %v", err)
+	}
+	if len(missingRes.References) != 0 || missingRes.TreesPruned == 0 {
+		t.Fatalf("expected Bloom pruning for absent symbol, got %+v", missingRes)
+	}
+	if got := repo.objects.getCountKey(manyBlobKey); got != 0 {
+		t.Fatalf("expected 0 raw blob reads for absent symbol, got %d", got)
+	}
+}
+
+func TestSymbolsPerBlobMemoizationReusesUnchangedSiblings(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo()
+
+	siblingContent := "package app\nfunc StableSibling() int { return 42 }\n"
+	c1 := repo.commit(ctx, "",
+		repo.upsertBlob(ctx, "/acme/app/stable.go", siblingContent),
+		repo.upsertBlob(ctx, "/acme/app/changing.go", "package app\nfunc V1() {}\n"),
+	)
+	mgr, err := NewDefaultManager(Config{Objects: repo.objects, Commits: repo.commits})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.GetSymbolManifest(ctx, c1.Id, "/acme/app"); err != nil {
+		t.Fatalf("GetSymbolManifest c1: %v", err)
+	}
+
+	// Modify only changing.go in the SAME directory; stable.go must hit symbolFileCache.
+	c2 := repo.commit(ctx, c1.Id,
+		repo.upsertBlob(ctx, "/acme/app/changing.go", "package app\nfunc V2() {}\n"),
+	)
+	repo.objects.resetCounts()
+	m2, err := mgr.GetSymbolManifest(ctx, c2.Id, "/acme/app")
+	if err != nil {
+		t.Fatalf("GetSymbolManifest c2: %v", err)
+	}
+	if m2.TotalSymbols != 2 {
+		t.Fatalf("c2 TotalSymbols = %d, want 2", m2.TotalSymbols)
+	}
+	siblingKey := objectstore.BlobKey(objectid.RawContentHash([]byte(siblingContent)))
+	if got := repo.objects.getCountKey(siblingKey); got != 0 {
+		t.Fatalf("unchanged sibling blob was re-read %d times on sibling edit", got)
+	}
+}

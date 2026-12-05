@@ -10,15 +10,18 @@ import (
 
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/codesearch"
 	"gitslice.io/gitslice/internal/lru"
 	"golang.org/x/sync/errgroup"
 )
 
 const (
-	defaultCommitCacheSize = 4096
-	defaultTreeCacheSize   = 16384
-	defaultNodeCacheSize   = 16384
-	defaultMaxTreeDepth    = 256
+	defaultCommitCacheSize     = 4096
+	defaultTreeCacheSize       = 16384
+	defaultNodeCacheSize       = 16384
+	defaultSymbolFileCacheSize = 16384
+	defaultMaxTreeDepth        = 256
+	defaultGlobalDeriveLimit   = 64
 )
 
 // Config configures a derived data Manager.
@@ -38,6 +41,9 @@ type Config struct {
 	TreeCacheSize int
 	// NodeCacheSize bounds the in-memory skeleton-node LRU cache (default 16384).
 	NodeCacheSize int
+	// SymbolFileCacheSize bounds the content-addressed per-blob symbol analysis
+	// cache used to avoid re-reading/re-parsing unchanged sibling files (default 16384).
+	SymbolFileCacheSize int
 }
 
 type commitCacheKey struct {
@@ -57,6 +63,11 @@ type skeletonNodeCacheKey struct {
 	version    int
 }
 
+type symbolFileCacheKey struct {
+	contentHash string
+	ext         string
+}
+
 // Manager coordinates versioned derived data registration, LRU caching,
 // singleflight deduplication, incremental subtree reuse, ObjectStore
 // persistence, and online backfill.
@@ -68,9 +79,11 @@ type Manager struct {
 	mu       sync.RWMutex
 	derivers map[string]Deriver
 
-	commitCache *lru.Cache[commitCacheKey, any]
-	treeCache   *lru.Cache[treeCacheKey, any]
-	nodeCache   *lru.Cache[skeletonNodeCacheKey, *SkeletonNode]
+	commitCache     *lru.Cache[commitCacheKey, any]
+	treeCache       *lru.Cache[treeCacheKey, any]
+	nodeCache       *lru.Cache[skeletonNodeCacheKey, *SkeletonNode]
+	symbolFileCache *lru.Cache[symbolFileCacheKey, *codesearch.FileAnalysis]
+	deriveSem       chan struct{}
 
 	commitCacheHits        atomic.Int64
 	commitObjectHits       atomic.Int64
@@ -106,14 +119,20 @@ func NewManager(cfg Config) (*Manager, error) {
 	if nodeCap <= 0 {
 		nodeCap = defaultNodeCacheSize
 	}
+	symFileCap := cfg.SymbolFileCacheSize
+	if symFileCap <= 0 {
+		symFileCap = defaultSymbolFileCacheSize
+	}
 	return &Manager{
-		objects:     cfg.Objects,
-		commits:     cfg.Commits,
-		trees:       trees,
-		derivers:    make(map[string]Deriver),
-		commitCache: lru.New[commitCacheKey, any](commitCap),
-		treeCache:   lru.New[treeCacheKey, any](treeCap),
-		nodeCache:   lru.New[skeletonNodeCacheKey, *SkeletonNode](nodeCap, lru.WithClone(cloneSkeletonNode)),
+		objects:         cfg.Objects,
+		commits:         cfg.Commits,
+		trees:           trees,
+		derivers:        make(map[string]Deriver),
+		commitCache:     lru.New[commitCacheKey, any](commitCap),
+		treeCache:       lru.New[treeCacheKey, any](treeCap),
+		nodeCache:       lru.New[skeletonNodeCacheKey, *SkeletonNode](nodeCap, lru.WithClone(cloneSkeletonNode)),
+		symbolFileCache: lru.New[symbolFileCacheKey, *codesearch.FileAnalysis](symFileCap),
+		deriveSem:       make(chan struct{}, defaultGlobalDeriveLimit),
 	}, nil
 }
 
@@ -329,10 +348,30 @@ func (m *Manager) DeriveOrGetTree(ctx context.Context, treeID, name string) (any
 	if !ok {
 		return nil, fmt.Errorf("derived: deriver %q does not support per-tree derivation", name)
 	}
-	return m.deriveOrGetTreeWithEnv(ctx, td, treeID, newEnv(m, td))
+	return m.deriveOrGetTreeWithEnv(ctx, td, treeID, newEnv(m, td), true)
 }
 
-func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, treeID string, env *Env) (any, error) {
+// deriveOrGetTreeReadOnly returns the cached per-tree artifact without making
+// a defensive deep copy. Callers MUST treat the returned value as immutable.
+func (m *Manager) deriveOrGetTreeReadOnly(ctx context.Context, treeID, name string) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d, ok := m.Deriver(name)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownDeriver, name)
+	}
+	td, ok := d.(TreeDeriver)
+	if !ok {
+		return nil, fmt.Errorf("derived: deriver %q does not support per-tree derivation", name)
+	}
+	return m.deriveOrGetTreeWithEnv(ctx, td, treeID, newEnv(m, td), false)
+}
+
+func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, treeID string, env *Env, defensiveCopy bool) (any, error) {
 	if treeID == "" {
 		treeID = treestore.EmptyRootID()
 	}
@@ -349,7 +388,10 @@ func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, tr
 	tk := treeCacheKey{treeID: treeID, name: td.Name(), version: td.Version()}
 	if val, hit := m.treeCache.Get(tk); hit {
 		m.treeCacheHits.Add(1)
-		return cloneTreeDerived(td, val), nil
+		if defensiveCopy {
+			return cloneTreeDerived(td, val), nil
+		}
+		return val, nil
 	}
 
 	sfKey := fmt.Sprintf("tree:%s:v%d:%s", td.Name(), td.Version(), treeID)
@@ -364,7 +406,7 @@ func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, tr
 				return nil, time.Time{}, false, fmt.Errorf("decode tree %s v%d for %s: %w", td.Name(), td.Version(), treeID, err)
 			}
 			m.treeObjectHits.Add(1)
-			return cloneTreeDerived(td, decoded), time.Time{}, true, nil
+			return decoded, time.Time{}, true, nil
 		}
 
 		childEnv := env.descend(treeID)
@@ -380,12 +422,43 @@ func (m *Manager) deriveOrGetTreeWithEnv(ctx context.Context, td TreeDeriver, tr
 			return nil, time.Time{}, false, err
 		}
 		m.treeDerivations.Add(1)
-		return cloneTreeDerived(td, derivedVal), time.Time{}, true, nil
+		return derivedVal, time.Time{}, true, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return cloneTreeDerived(td, val), nil
+	if defensiveCopy {
+		return cloneTreeDerived(td, val), nil
+	}
+	return val, nil
+}
+
+// acquireLeafSlot bounds concurrent non-recursive leaf I/O & parsing across
+// deep trees without risking recursive semaphore deadlock.
+func (m *Manager) acquireLeafSlot(ctx context.Context) (func(), error) {
+	if m == nil || m.deriveSem == nil {
+		return func() {}, nil
+	}
+	select {
+	case m.deriveSem <- struct{}{}:
+		return func() { <-m.deriveSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m *Manager) getCachedSymbolFile(contentHash, ext string) (*codesearch.FileAnalysis, bool) {
+	if m == nil || m.symbolFileCache == nil || contentHash == "" {
+		return nil, false
+	}
+	return m.symbolFileCache.Get(symbolFileCacheKey{contentHash: contentHash, ext: ext})
+}
+
+func (m *Manager) putCachedSymbolFile(contentHash, ext string, analysis *codesearch.FileAnalysis) {
+	if m == nil || m.symbolFileCache == nil || contentHash == "" || analysis == nil {
+		return
+	}
+	m.symbolFileCache.Put(symbolFileCacheKey{contentHash: contentHash, ext: ext}, analysis, time.Time{})
 }
 
 // Backfill derives the requested deriver names for each commitID online without
@@ -505,9 +578,10 @@ func (e *Env) ParentArtifact(ctx context.Context, parentCommitID string) (any, b
 }
 
 // DeriveTree returns the derived per-tree artifact for treeID, reusing cached
-// or persisted subtree artifacts whenever available.
+// or persisted subtree artifacts whenever available. Returned artifacts are
+// read-only views shared with the LRU cache.
 func (e *Env) DeriveTree(ctx context.Context, td TreeDeriver, treeID string) (any, error) {
-	return e.manager.deriveOrGetTreeWithEnv(ctx, td, treeID, e)
+	return e.manager.deriveOrGetTreeWithEnv(ctx, td, treeID, e, false)
 }
 
 func cloneDerived(d Deriver, val any) any {
