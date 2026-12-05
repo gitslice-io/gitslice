@@ -252,6 +252,19 @@ describe("staticPageHead and accountHead", () => {
     expect(tag(head, "twitter:card")).toBe("summary_large_image");
     expect(tag(head, "twitter:image")).toBe(defaultOgImageUrl());
     expect(head.links).toEqual([{ rel: "canonical", href: "https://gitslice.io/doc/git-users" }]);
+    expect(tag(head, "robots")).toBeUndefined();
+  });
+
+  it("emits optional robots directive when configured on staticPageHead", () => {
+    const head = staticPageHead(
+      "Search",
+      "Search source code across slices and accounts on Gitslice.",
+      "/search",
+      undefined,
+      { robots: "noindex, nofollow" }
+    );
+    expect(tag(head, "robots")).toBe("noindex, nofollow");
+    expect(head.links).toEqual([{ rel: "canonical", href: "https://gitslice.io/search" }]);
   });
 
   it("emits summary_large_image and account-specific metadata on account pages", () => {

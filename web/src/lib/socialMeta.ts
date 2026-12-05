@@ -166,7 +166,8 @@ export function staticPageHead(
   title: string,
   description: string,
   path: string,
-  origin = SITE_ORIGIN
+  origin = SITE_ORIGIN,
+  options?: { robots?: string }
 ): {
   meta: HeadMeta[];
   links: Array<{ rel: string; href: string }>;
@@ -178,6 +179,7 @@ export function staticPageHead(
     meta: [
       { title: fullTitle },
       { name: "description", content: description },
+      ...(options?.robots ? [{ name: "robots", content: options.robots }] : []),
       { property: "og:type", content: "website" },
       { property: "og:site_name", content: "Gitslice" },
       { property: "og:title", content: fullTitle },

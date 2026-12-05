@@ -295,7 +295,14 @@ const searchRoute = createRoute({
   getParentRoute: () => publicAppRoute,
   path: "search",
   validateSearch: validateSearchPageSearch,
-  head: () => staticPageHead("Search", "Search source code across slices and accounts on Gitslice.", "/search"),
+  head: () =>
+    staticPageHead(
+      "Search",
+      "Search source code across slices and accounts on Gitslice.",
+      "/search",
+      undefined,
+      { robots: "noindex, nofollow" }
+    ),
   component: lazyPages.SearchPage
 });
 

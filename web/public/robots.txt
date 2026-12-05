@@ -12,6 +12,7 @@ Disallow: /ingest/
 Disallow: /mcp
 Disallow: /claims
 Disallow: /conversations
+Disallow: /search
 Disallow: /slices/new$
 Disallow: /slices/new?
 Disallow: /slices/*/*/settings
