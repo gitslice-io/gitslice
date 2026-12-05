@@ -282,6 +282,16 @@ func (s *Service) Reader() *Reader {
 	return s.reader
 }
 
+// HasScopeManifest reports whether a published latest.json manifest pointer
+// already exists for scope ("" for the unified global manifest).
+func (s *Service) HasScopeManifest(ctx context.Context, scope string) bool {
+	if s == nil {
+		return false
+	}
+	ptr, ok, err := s.getLatestPointer(ctx, cleanScope(scope))
+	return err == nil && ok && ptr != nil && ptr.ManifestID != ""
+}
+
 // IndexCommit ensures a global (unscoped) sharded index manifest exists for commitID.
 func (s *Service) IndexCommit(ctx context.Context, commitID string) (*CommitManifestPointer, error) {
 	return s.IndexScopeCommit(ctx, "", commitID)

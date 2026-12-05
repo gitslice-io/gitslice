@@ -770,6 +770,30 @@ func (a searchIndexerAdapter) IndexCommit(ctx context.Context, commitID string) 
 	if a.svc == nil {
 		return nil
 	}
+	// When the unified global manifest is still cold (e.g. first seed on a
+	// multi-tenant prod instance), compact the changed account scopes FIRST
+	// (~1-2s) so active tenants immediately reach zero delta lag even if a
+	// rolling deploy interrupts the longer global cold build.
+	if !a.svc.HasScopeManifest(ctx, "") {
+		scopeErr := a.svc.IndexChangedScopes(ctx, commitID)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, err := a.svc.IndexCommit(ctx, commitID); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			if errors.Is(err, searchshard.ErrAutoIndexLimitExceeded) {
+				slog.Info("searchshard global auto-index exceeded limit; serving from scoped manifests", "commit_id", commitID, "error", err)
+			} else {
+				slog.Warn("searchshard cold global indexing failed; serving from scoped manifests", "commit_id", commitID, "error", err)
+			}
+			return scopeErr
+		}
+		return scopeErr
+	}
+
+	// Warm global manifest: incremental compaction rebuilds only touched shards (~1-3s).
 	if _, err := a.svc.IndexCommit(ctx, commitID); err != nil {
 		if ctx.Err() != nil {
 			return err

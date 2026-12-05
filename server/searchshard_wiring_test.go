@@ -97,9 +97,19 @@ func TestSearchShardMCPAdaptersAndPrometheusMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	// Index only c1; c2 must still be 100% searchable via commit-exact delta overlay!
+	// Index only c1; when global is cold, searchIndexerAdapter indexes the
+	// changed scope ("acme") first and then seeds the unified global manifest.
+	if searchSvc.HasScopeManifest(ctx, "") || searchSvc.HasScopeManifest(ctx, "acme") {
+		t.Fatalf("expected no manifests before IndexCommit")
+	}
 	if err := (searchIndexerAdapter{svc: searchSvc}).IndexCommit(ctx, c1.Id); err != nil {
 		t.Fatalf("IndexCommit(c1): %v", err)
+	}
+	if !searchSvc.HasScopeManifest(ctx, "acme") {
+		t.Fatalf("expected changed scope manifest 'acme' to be published during cold global seed")
+	}
+	if !searchSvc.HasScopeManifest(ctx, "") {
+		t.Fatalf("expected unified global manifest to be published after IndexCommit")
 	}
 
 	deps := hostedMCPDeps(&service.Handlers{
@@ -140,6 +150,9 @@ func TestSearchShardMCPAdaptersAndPrometheusMetrics(t *testing.T) {
 	})
 	if err != nil || len(refRes.References) != 2 {
 		t.Fatalf("FindReferences at c2: err=%v res=%+v", err, refRes)
+	}
+	if refRes.IndexSource != "searchshard" {
+		t.Fatalf("expected FindReferences IndexSource=searchshard, got %q", refRes.IndexSource)
 	}
 
 	// Confirm Prometheus registry exposes gitslice_searchshard_* metrics.
