@@ -170,9 +170,9 @@ checking out a workspace:
 - **Local stdio MCP:** `gs mcp --slice <account>/<slice>`.
 
 Available MCP tools: `read_file`, `list_directory`, `codebase_map`, `search_code`,
-`find_symbols`, `search`, `history`, `blame`, `create_changeset`, `update_changeset`,
-`validate_changeset`, `get_changeset`, `submit_changeset`, `get_stack`, `restack`,
-`submit_stack`.
+`find_symbols`, `find_references`, `search`, `history`, `blame`, `create_changeset`,
+`update_changeset`, `validate_changeset`, `get_changeset`, `submit_changeset`,
+`get_stack`, `restack`, `submit_stack`.
 
 - **Partial edits (`op: "patch"`):** Both `create_changeset` and `update_changeset` accept
   `{"op": "patch", "path": "...", "replacements": [{"old_text": "...", "new_text": "...", "replace_all": false}]}`

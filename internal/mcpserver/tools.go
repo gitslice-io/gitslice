@@ -43,6 +43,7 @@ type BackendDeps struct {
 	Changesets        ChangesetClient
 	Checks            CheckClient
 	Stacks            StackClient
+	SymbolIndex       SymbolIndex // optional; accelerates find_symbols and find_references via derived per-tree symbol manifests
 	AuthCtx           func(ctx context.Context) context.Context
 	Cache             *clientcache.ObjectCache
 	DefaultSlice      string
@@ -159,7 +160,7 @@ func (b *Backend) Tools() []Tool {
 		},
 		{
 			Name:        "find_symbols",
-			Description: "Find commit-exact top-level and member symbol declarations (functions, methods, structs, interfaces, classes, types, consts) across a slice using Go's AST parser for .go files and language-aware matchers for TypeScript/JavaScript, Python, Rust, Java/C#/C/C++, and Protobuf.",
+			Description: "Find commit-exact top-level and member symbol declarations (functions, methods, structs, interfaces, classes, types, consts) across a slice using Gitslice's derived per-tree symbol index when available (Go AST parser for .go files and language-aware matchers for TypeScript/JavaScript, Python, Rust, Java/C#/C/C++, and Protobuf).",
 			InputSchema: Schema(nil, map[string]any{
 				"slice":             Str(sliceArg),
 				"commit":            Str("Optional commit id to inspect; defaults to current HEAD."),
@@ -167,9 +168,25 @@ func (b *Backend) Tools() []Tool {
 				"kind":              map[string]any{"type": "string", "enum": []string{"function", "type", "struct", "interface", "class", "method", "const"}, "description": "Optional symbol kind filter."},
 				"path_prefix":       Str("Optional folder or file prefix inside the slice to narrow the search."),
 				"max_results":       map[string]any{"type": "integer", "description": "Maximum symbols to return (default 50, max 500)."},
-				"max_files_scanned": map[string]any{"type": "integer", "description": "Safety cap on source files scanned (default 500, max 2000)."},
+				"max_files_scanned": map[string]any{"type": "integer", "description": "Safety cap on source files scanned during live fallback (default 500, max 2000)."},
 			}),
 			Call: b.findSymbols,
+		},
+		{
+			Name:        "find_references",
+			Description: "Find commit-exact declarations, references/call sites, and imports of a symbol across a slice, backed by Gitslice's derived per-tree symbol/reference index with a bounded live-scan fallback.",
+			InputSchema: Schema([]string{"symbol"}, map[string]any{
+				"slice":             Str(sliceArg),
+				"commit":            Str("Optional commit id to inspect; defaults to current HEAD."),
+				"symbol":            Str("Symbol or imported package/identifier name to find references for."),
+				"kind":              map[string]any{"type": "string", "enum": []string{"declaration", "reference", "import"}, "description": "Optional occurrence kind filter (default: all kinds)."},
+				"path_prefix":       Str("Optional folder or file prefix inside the slice to narrow the search."),
+				"case_sensitive":    map[string]any{"type": "boolean", "description": "Match symbol name case-sensitively (default true)."},
+				"max_results":       map[string]any{"type": "integer", "description": "Maximum references to return (default 100, max 500)."},
+				"max_files_scanned": map[string]any{"type": "integer", "description": "Safety cap on source files scanned during live fallback (default 500, max 2000)."},
+				"include_ignored":   map[string]any{"type": "boolean", "description": "Include normally skipped generated/vendored paths such as node_modules and vendor (default false)."},
+			}),
+			Call: b.findReferences,
 		},
 		{
 			Name:        "history",

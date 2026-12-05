@@ -3,11 +3,13 @@ package server
 //go:generate go run ./internal/connectgen/cmd -out connect_adapters_gen.go
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
 	"connectrpc.com/connect"
 	"gitslice.io/gitslice/internal/avatar"
+	"gitslice.io/gitslice/internal/derived"
 	"gitslice.io/gitslice/internal/mcpserver"
 	"gitslice.io/gitslice/internal/qos"
 	"gitslice.io/gitslice/internal/socialcard"
@@ -139,7 +141,72 @@ func hostedMCPDeps(handlers *service.Handlers, webBaseURL string) mcpserver.Host
 	deps.Checks = handlers.Check
 	deps.Stacks = handlers.Stack
 	deps.Blobs = handlers.Blob
+	if handlers.Repository != nil && handlers.Repository.Derived != nil {
+		deps.SymbolIndex = derivedSymbolIndexAdapter{mgr: handlers.Repository.Derived}
+	}
 	return deps
+}
+
+type derivedSymbolIndexAdapter struct {
+	mgr *derived.Manager
+}
+
+func (a derivedSymbolIndexAdapter) SupportsCommit(commitID string) bool {
+	if a.mgr == nil || commitID == "" {
+		return false
+	}
+	if _, err := derived.ParseSHA256ID(commitID); err != nil {
+		return false
+	}
+	_, ok := a.mgr.Deriver(derived.SymbolsName)
+	return ok
+}
+
+func (a derivedSymbolIndexAdapter) QuerySymbols(ctx context.Context, opts mcpserver.SymbolIndexQueryOptions) (*mcpserver.SymbolIndexQueryResult, error) {
+	res, err := a.mgr.QuerySymbols(ctx, derived.SymbolQueryOptions{
+		CommitID:       opts.CommitID,
+		PathPrefixes:   opts.PathPrefixes,
+		Query:          opts.Query,
+		Kind:           opts.Kind,
+		MaxResults:     opts.MaxResults,
+		IncludeIgnored: opts.IncludeIgnored,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &mcpserver.SymbolIndexQueryResult{
+		CommitID:          res.CommitID,
+		Symbols:           res.Symbols,
+		Truncated:         res.Truncated,
+		TreesVisited:      res.TreesVisited,
+		TreesPruned:       res.TreesPruned,
+		FilesScanned:      res.FilesScanned,
+		FilesSkippedLarge: res.FilesSkippedLarge,
+	}, nil
+}
+
+func (a derivedSymbolIndexAdapter) FindReferences(ctx context.Context, opts mcpserver.SymbolIndexRefOptions) (*mcpserver.SymbolIndexRefResult, error) {
+	res, err := a.mgr.FindReferences(ctx, derived.ReferenceQueryOptions{
+		CommitID:       opts.CommitID,
+		PathPrefixes:   opts.PathPrefixes,
+		Symbol:         opts.Symbol,
+		Kind:           opts.Kind,
+		CaseSensitive:  opts.CaseSensitive,
+		MaxResults:     opts.MaxResults,
+		IncludeIgnored: opts.IncludeIgnored,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &mcpserver.SymbolIndexRefResult{
+		CommitID:          res.CommitID,
+		References:        res.References,
+		Truncated:         res.Truncated,
+		TreesVisited:      res.TreesVisited,
+		TreesPruned:       res.TreesPruned,
+		FilesScanned:      res.FilesScanned,
+		FilesSkippedLarge: res.FilesSkippedLarge,
+	}, nil
 }
 
 func connectResponse[T any](msg *T, err error) (*connect.Response[T], error) {

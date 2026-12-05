@@ -98,5 +98,5 @@ type Stats struct {
 // DefaultDeriverNames returns the names of the built-in production derivers
 // registered by NewDefaultManager.
 func DefaultDeriverNames() []string {
-	return []string{FsnodesName, SkeletonManifestsName}
+	return []string{FsnodesName, SkeletonManifestsName, SymbolsName}
 }

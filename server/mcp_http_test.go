@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/derived"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -145,6 +149,13 @@ func TestHostedMCPEndpointEndToEnd(t *testing.T) {
 func TestHostedMCPCodebaseMapSearchAndSymbolsCommitExact(t *testing.T) {
 	ctx := context.Background()
 	mem := memory.New()
+	derivedMgr, err := derived.NewDefaultManager(derived.Config{
+		Objects: mem.Objects,
+		Commits: mem.Repository,
+	})
+	if err != nil {
+		t.Fatalf("derived.NewDefaultManager: %v", err)
+	}
 	handlers := service.New(service.Stores{
 		Auth:       mem.Auth,
 		Blobs:      mem.Blobs,
@@ -153,7 +164,9 @@ func TestHostedMCPCodebaseMapSearchAndSymbolsCommitExact(t *testing.T) {
 		Slices:     mem.Slices,
 		Agents:     mem.Agents,
 		Checks:     mem.Checks,
-	}, mem.Objects, nil)
+	}, mem.Objects, nil, service.Options{
+		Derived: derivedMgr,
+	})
 	handlers.Auth.AgentSignupEnabled = true
 
 	reg, err := handlers.Auth.RegisterAgent(ctx, &corev1.RegisterAgentRequest{
@@ -203,7 +216,7 @@ func TestHostedMCPCodebaseMapSearchAndSymbolsCommitExact(t *testing.T) {
 		return env.Result.StructuredContent
 	}
 
-	// 0. tools/list advertises codebase_map, search_code, and find_symbols.
+	// 0. tools/list advertises codebase_map, search_code, find_symbols, and find_references.
 	listReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":0,"method":"tools/list"}`))
 	listReq.Header.Set("Content-Type", "application/json")
 	listRec := httptest.NewRecorder()
@@ -211,7 +224,8 @@ func TestHostedMCPCodebaseMapSearchAndSymbolsCommitExact(t *testing.T) {
 	if listRec.Code != http.StatusOK ||
 		!strings.Contains(listRec.Body.String(), `"codebase_map"`) ||
 		!strings.Contains(listRec.Body.String(), `"search_code"`) ||
-		!strings.Contains(listRec.Body.String(), `"find_symbols"`) {
+		!strings.Contains(listRec.Body.String(), `"find_symbols"`) ||
+		!strings.Contains(listRec.Body.String(), `"find_references"`) {
 		t.Fatalf("tools/list missing new tools: status=%d body=%s", listRec.Code, listRec.Body.String())
 	}
 
@@ -238,12 +252,13 @@ func TestHostedMCPCodebaseMapSearchAndSymbolsCommitExact(t *testing.T) {
 		t.Fatalf("missing commit_id in codebase_map: %+v", c1Map)
 	}
 
-	// Commit 2: add Multiply function to pkg/calc.go.
+	// Commit 2: add Multiply function to pkg/calc.go and a caller in cmd/main.go.
 	cs2 := callTool(3, "create_changeset", map[string]any{
 		"title":  "Add Multiply",
 		"submit": true,
 		"edits": []map[string]any{
 			{"op": "write", "path": "pkg/calc.go", "content": "package pkg\nfunc Add(a, b int) int { return a + b }\nfunc Multiply(a, b int) int { return a * b }\n"},
+			{"op": "write", "path": "cmd/main.go", "content": "package main\nimport \"example.com/code-bot/pkg\"\nfunc main() { _ = pkg.Multiply(2, 3) }\n"},
 		},
 	})
 	if cs2["status"] == "blocked" {
@@ -266,8 +281,8 @@ func TestHostedMCPCodebaseMapSearchAndSymbolsCommitExact(t *testing.T) {
 
 	// 2. search_code at HEAD finds Multiply; pinned to commit1 finds 0 matches.
 	headSearch := callTool(5, "search_code", map[string]any{"query": "Multiply"})
-	if len(headSearch["matches"].([]any)) != 1 {
-		t.Fatalf("head search_code = %+v, want 1 match", headSearch)
+	if len(headSearch["matches"].([]any)) != 2 {
+		t.Fatalf("head search_code = %+v, want 2 matches", headSearch)
 	}
 	oldSearch := callTool(6, "search_code", map[string]any{"commit": commit1, "query": "Multiply"})
 	if len(oldSearch["matches"].([]any)) != 0 || oldSearch["commit_id"] != commit1 {
@@ -286,5 +301,159 @@ func TestHostedMCPCodebaseMapSearchAndSymbolsCommitExact(t *testing.T) {
 	tsSyms := callTool(9, "find_symbols", map[string]any{"query": "formatSum"})
 	if len(tsSyms["symbols"].([]any)) != 1 {
 		t.Fatalf("find_symbols(formatSum) = %+v, want 1", tsSyms)
+	}
+
+	// 4. find_references at HEAD finds Multiply declaration + call site; commit1 finds 0.
+	headRefs := callTool(10, "find_references", map[string]any{"symbol": "Multiply"})
+	refList := headRefs["references"].([]any)
+	if len(refList) != 2 {
+		t.Fatalf("head find_references(Multiply) = %+v, want 2 (1 declaration + 1 reference)", headRefs)
+	}
+	oldRefs := callTool(11, "find_references", map[string]any{"commit": commit1, "symbol": "Multiply"})
+	if len(oldRefs["references"].([]any)) != 0 || oldRefs["commit_id"] != commit1 {
+		t.Fatalf("commit1 find_references(Multiply) = %+v, want 0 at %s", oldRefs, commit1)
+	}
+}
+
+func TestHostedMCPDerivedSymbolsAndReferencesEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	trees := treestore.New(mem.Objects)
+
+	putBlob := func(p, content string) treestore.FileEdit {
+		data := []byte(content)
+		hash := objectid.RawContentHash(data)
+		if err := mem.Objects.Put(ctx, objectstore.BlobKey(hash), bytes.NewReader(data)); err != nil {
+			t.Fatalf("put blob %s: %v", p, err)
+		}
+		return treestore.FileEdit{
+			Op:   "upsert",
+			Path: p,
+			File: &treestore.FileEntry{
+				Path:        p,
+				BlobID:      objectid.BlobID(data),
+				ContentHash: hash,
+				Mode:        0o100644,
+				Size:        int64(len(data)),
+			},
+		}
+	}
+
+	root1, err := trees.ApplyEdits(ctx, treestore.EmptyRootID(), []treestore.FileEdit{
+		putBlob("/derived-bot/pkg/calc.go", "package pkg\nfunc Add(a, b int) int { return a + b }\n"),
+	})
+	if err != nil {
+		t.Fatalf("ApplyEdits root1: %v", err)
+	}
+	root2, err := trees.ApplyEdits(ctx, root1, []treestore.FileEdit{
+		putBlob("/derived-bot/pkg/calc.go", "package pkg\nfunc Add(a, b int) int { return a + b }\nfunc Multiply(a, b int) int { return a * b }\n"),
+		putBlob("/derived-bot/cmd/main.go", "package main\nimport \"example.com/derived-bot/pkg\"\nfunc main() { _ = pkg.Multiply(2, 3) }\n"),
+		putBlob("/other-bot/secret.go", "package secret\nfunc Multiply(a, b int) int { return Multiply(a, b) }\n"),
+	})
+	if err != nil {
+		t.Fatalf("ApplyEdits root2: %v", err)
+	}
+
+	c1ID := objectid.CommitID(objectid.CommitObject{RootTreeID: root1, Author: "derived-bot", Message: "c1"})
+	c2ID := objectid.CommitID(objectid.CommitObject{ParentIDs: []string{c1ID}, RootTreeID: root2, Author: "derived-bot", Message: "c2"})
+	overlay := &treeCommitOverlay{
+		RepositoryStore: mem.Repository,
+		trees:           trees,
+		commits: map[string]*corev1.Commit{
+			c1ID: {Id: c1ID, RootTreeId: root1},
+			c2ID: {Id: c2ID, ParentIds: []string{c1ID}, RootTreeId: root2},
+		},
+		roots: map[string]bool{root1: true, root2: true},
+	}
+
+	derivedMgr, err := derived.NewDefaultManager(derived.Config{
+		Objects: mem.Objects,
+		Commits: overlay,
+		Trees:   trees,
+	})
+	if err != nil {
+		t.Fatalf("derived.NewDefaultManager: %v", err)
+	}
+	handlers := service.New(service.Stores{
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: mem.Changesets,
+		Repository: overlay,
+		Slices:     mem.Slices,
+		Agents:     mem.Agents,
+		Checks:     mem.Checks,
+	}, mem.Objects, nil, service.Options{
+		Derived: derivedMgr,
+	})
+	handlers.Auth.AgentSignupEnabled = true
+
+	reg, err := handlers.Auth.RegisterAgent(ctx, &corev1.RegisterAgentRequest{
+		Username:   "derived-bot",
+		OwnerEmail: "owner@example.com",
+	})
+	if err != nil {
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	resolve, err := newPrincipalResolver(mem.Auth, Config{})
+	if err != nil {
+		t.Fatalf("newPrincipalResolver: %v", err)
+	}
+	httpHandler := NewPrincipalConnectHandler(resolve, handlers, Config{})
+
+	callTool := func(id int, name string, args map[string]any) map[string]any {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": name, "arguments": args},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/mcp?slice=derived-bot/home", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+reg.GetApiKey())
+		rec := httptest.NewRecorder()
+		httpHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s HTTP %d: %s", name, rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Result struct {
+				IsError           bool           `json:"isError"`
+				StructuredContent map[string]any `json:"structuredContent"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("unmarshal %s: %v", name, err)
+		}
+		if env.Result.IsError {
+			t.Fatalf("%s returned tool error: %s", name, rec.Body.String())
+		}
+		return env.Result.StructuredContent
+	}
+
+	// find_symbols uses derived index at c2 and is commit-exact at c1.
+	c2Syms := callTool(1, "find_symbols", map[string]any{"commit": c2ID, "query": "Multiply"})
+	if c2Syms["stats"].(map[string]any)["index_source"] != "derived" {
+		t.Fatalf("expected derived index_source, got %+v", c2Syms["stats"])
+	}
+	if len(c2Syms["symbols"].([]any)) != 1 {
+		t.Fatalf("c2 find_symbols(Multiply) = %+v", c2Syms)
+	}
+	c1Syms := callTool(2, "find_symbols", map[string]any{"commit": c1ID, "query": "Multiply"})
+	if len(c1Syms["symbols"].([]any)) != 0 {
+		t.Fatalf("c1 find_symbols(Multiply) = %+v, want 0", c1Syms)
+	}
+
+	// find_references uses derived index at c2 (declaration + call site) and returns 0 at c1.
+	c2Refs := callTool(3, "find_references", map[string]any{"commit": c2ID, "symbol": "Multiply"})
+	if c2Refs["stats"].(map[string]any)["index_source"] != "derived" {
+		t.Fatalf("expected derived index_source for find_references, got %+v", c2Refs["stats"])
+	}
+	if len(c2Refs["references"].([]any)) != 2 {
+		t.Fatalf("c2 find_references(Multiply) = %+v, want 2", c2Refs)
+	}
+	c1Refs := callTool(4, "find_references", map[string]any{"commit": c1ID, "symbol": "Multiply"})
+	if len(c1Refs["references"].([]any)) != 0 {
+		t.Fatalf("c1 find_references(Multiply) = %+v, want 0", c1Refs)
 	}
 }

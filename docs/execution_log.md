@@ -10896,3 +10896,25 @@ go build ./cmd/...
 gs validate --local
 (cd web && pnpm run build && TZ=UTC pnpm test)
 ```
+
+
+## 2026-12-04 — Derived commit-exact symbol & reference index (`symbols` v1) + MCP `find_references`
+
+Goal: Add an incremental, commit-exact per-tree derived symbol and reference index in `internal/derived` (zero SQL migrations, zero proto changes, strictly idle-when-unused), accelerate MCP `find_symbols` on hosted `/mcp` using it, and ship the new commit-exact `find_references` MCP tool.
+
+Decisions:
+
+- **Deterministic import & reference extraction (`internal/codesearch/references.go`)**: Added `AnalyzeFile` / `AnalyzeFileWithLimits`, `ExtractReferences`, and `FindSymbolReferencesInFile`. Go files use a single `go/parser` + `go/ast` pass (excluding comments, strings, package clauses, and declaration sites from bare references); TS/JS, Python, Rust, Java/C#, C/C++, and Protobuf use comment- and string-masking line scanners that preserve exact 1-based UTF-8 rune columns. Per-file extraction caps (`512` symbols, `256` imports, `1024` refs, `16` per symbol) keep derived artifacts compact while flagging `RefsTruncated` for exact on-demand blob fallback.
+- **Per-tree derived symbol manifests (`internal/derived/symbols.go`, `symbols_query.go`, `manager.go`, `derived.go`)**: Implemented `SymbolsDeriver` (`SymbolsName = "symbols"`, `Version = 1`) as a `TreeDeriver` + `Cloner` + `TreeCloner`, registered in `NewDefaultManager`. Each `SymbolTreeManifest` stores direct source files' declarations/imports/bounded references, child subdir summaries (`TotalFiles`, `TotalSymbols`, `DeclKinds`, `HasTruncatedRefs`, `Ignored`), and fixed-size 4096-bit FNV-1a Bloom filters (`DeclBloom` with 3-byte trigrams for substring queries + `RefBloom` for exact symbols/imports) merged upward via bitwise OR for O(changed dirs) reuse across commits. Default-ignored directories (`node_modules`, `vendor`, etc.) are recorded without eager recursion and derived on demand only when targeted explicitly or queried with `IncludeIgnored: true`. `Manager.QuerySymbols` and `Manager.FindReferences` derive only the requested path prefixes (never the global monorepo root for slice-scoped queries) and fall back to on-demand blob scanning for any `RefsTruncated` file.
+- **Hosted MCP & server wiring (`server/connect.go`, `internal/mcpserver/hosted_http.go`, `tools.go`, `tools_symbols.go`)**: Defined a narrow `mcpserver.SymbolIndex` interface (keeping `internal/mcpserver` and `cmd/gs` completely decoupled from `internal/derived`, `core/treestore`, and `internal/storage`) and adapted `handlers.Repository.Derived` in `server/connect.go` into `HostedDeps.SymbolIndex` -> `BackendDeps.SymbolIndex`. Upgraded `find_symbols` to query `SymbolIndex.QuerySymbols` when available (enforcing slice bounds via `intersectSliceRoots` and reporting `stats.index_source: "derived"`), with clean fallback to the bounded live scan in remote gRPC/stdio mode. Added `find_references` (supporting `declaration|reference|import` filtering, `case_sensitive`, `path_prefix`, `commit`, `include_ignored`, and `max_results`) backed by `SymbolIndex.FindReferences` with bounded live-scan fallback. Synced `web/public/SKILL.md` and `plugins/gitslice/skills/gitslice/SKILL.md`.
+
+Verification:
+
+```bash
+gofmt -l internal/codesearch internal/derived internal/mcpserver server
+go vet ./internal/codesearch ./internal/derived ./internal/mcpserver ./service ./server
+go test -count=1 ./internal/codesearch ./internal/derived ./internal/mcpserver ./server
+go test -count=1 ./internal/cli -run "TestCmdGSBinaryDoesNotLinkServerStorageStack|TestExtractedCLILibrariesHaveNoCLIDependencies|Plugin|Skill"
+go build ./cmd/...
+gs validate --local
+```

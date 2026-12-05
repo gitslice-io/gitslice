@@ -33,14 +33,15 @@ type BlobUploader interface {
 // All service fields are satisfied directly by *service.Handlers fields without
 // importing service/ or storage packages into internal/mcpserver.
 type HostedDeps struct {
-	Slices     SliceClient
-	Repo       RepositoryClient
-	Files      FileReader // optional if Repo also implements FileReader
-	Changesets ChangesetClient
-	Checks     CheckClient // optional
-	Stacks     StackClient // optional
-	Blobs      BlobUploader
-	WebBaseURL string
+	Slices      SliceClient
+	Repo        RepositoryClient
+	Files       FileReader // optional if Repo also implements FileReader
+	Changesets  ChangesetClient
+	Checks      CheckClient // optional
+	Stacks      StackClient // optional
+	SymbolIndex SymbolIndex // optional; accelerates find_symbols and find_references
+	Blobs       BlobUploader
+	WebBaseURL  string
 }
 
 // NewHostedHTTPHandler exposes Gitslice's MCP tool suite over stateless
@@ -62,6 +63,10 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 	stacks := deps.Stacks
 	if isNilDep(stacks) {
 		stacks = nil
+	}
+	symbolIndex := deps.SymbolIndex
+	if isNilDep(symbolIndex) {
+		symbolIndex = nil
 	}
 	ready := !isNilDep(deps.Slices) && !isNilDep(deps.Repo) && !isNilDep(files) && !isNilDep(deps.Changesets) && !isNilDep(deps.Blobs)
 	webBaseURL := deps.WebBaseURL
@@ -109,6 +114,7 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 			Changesets:      deps.Changesets,
 			Checks:          checks,
 			Stacks:          stacks,
+			SymbolIndex:     symbolIndex,
 			DefaultSlice:    defaultSlice,
 			ResolveSliceRef: resolveHostedMCPSliceRef,
 			FetchSingle: func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error) {

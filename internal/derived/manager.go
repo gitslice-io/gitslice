@@ -118,7 +118,7 @@ func NewManager(cfg Config) (*Manager, error) {
 }
 
 // NewDefaultManager creates a Manager pre-registered with the built-in
-// production derivers: fsnodes (v1) and skeleton_manifests (v1).
+// production derivers: fsnodes (v1), skeleton_manifests (v1), and symbols (v1).
 func NewDefaultManager(cfg Config) (*Manager, error) {
 	m, err := NewManager(cfg)
 	if err != nil {
@@ -128,6 +128,9 @@ func NewDefaultManager(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	if err := m.Register(NewSkeletonManifestsDeriver()); err != nil {
+		return nil, err
+	}
+	if err := m.Register(NewSymbolsDeriver()); err != nil {
 		return nil, err
 	}
 	return m, nil
