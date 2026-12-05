@@ -13,6 +13,7 @@ import (
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/derived"
 	"gitslice.io/gitslice/internal/gitimport"
+	"gitslice.io/gitslice/internal/searchshard"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -32,7 +33,9 @@ type RepositoryService struct {
 	// Blames stores blame snapshots (design/27_blame.md); optional.
 	Blames storage.BlameStore
 	// Derived serves versioned derived data (fsnodes, skeleton_manifests); optional.
-	Derived        *derived.Manager
+	Derived *derived.Manager
+	// SearchIndex serves stateless range-read trigram & symbol shards (design/42); optional.
+	SearchIndex    *searchshard.Service
 	validator      diffValidator
 	changesetsCore *changesetCore
 

@@ -25,8 +25,11 @@ const (
 // DeltaOverlay supplies commit-exact modifications on top of an older immutable
 // Manifest so queries at HEAD never observe stale or missing files.
 type DeltaOverlay struct {
-	// Deleted lists repository-relative paths removed since the base manifest commit.
+	// Deleted lists repository-relative file paths removed since the base manifest commit.
 	Deleted []string
+	// DeletedPrefixes lists removed directory prefixes (e.g. from treestore.DiffTree)
+	// suppressing every descendant file under those prefixes in base shards.
+	DeletedPrefixes []string
 	// Upserted lists files added or modified since the base manifest commit.
 	// Their paths are automatically suppressed from base shard hits.
 	Upserted []InputFile
@@ -51,10 +54,13 @@ type QueryStats struct {
 
 // SearchCodeRequest configures a literal or RE2 regex code search.
 type SearchCodeRequest struct {
-	Pattern           string
-	Regex             bool
-	CaseSensitive     bool
-	PathPrefixes      []string
+	Pattern       string
+	Regex         bool
+	CaseSensitive bool
+	PathPrefixes  []string
+	// PathFilter optionally rejects normalized paths (e.g. glob or default-ignored
+	// directories) before any candidate blob is fetched.
+	PathFilter        func(path string) bool
 	MaxResults        int
 	MaxMatchesPerFile int
 	MaxBlobsFetched   int
@@ -81,6 +87,7 @@ type FindSymbolsRequest struct {
 	Name         string
 	Kind         string
 	PathPrefixes []string
+	PathFilter   func(path string) bool
 	MaxResults   int
 	Delta        *DeltaOverlay
 }
@@ -101,14 +108,16 @@ type FindSymbolsResult struct {
 	Stats     QueryStats    `json:"stats"`
 }
 
-// FindReferencesRequest configures an exact (case-insensitive) identifier
-// reference lookup across declarations, references, and imports.
+// FindReferencesRequest configures an exact identifier reference lookup across
+// declarations, references, and imports.
 type FindReferencesRequest struct {
-	Symbol       string
-	Kind         string
-	PathPrefixes []string
-	MaxResults   int
-	Delta        *DeltaOverlay
+	Symbol        string
+	Kind          string
+	CaseSensitive bool
+	PathPrefixes  []string
+	PathFilter    func(path string) bool
+	MaxResults    int
+	Delta         *DeltaOverlay
 }
 
 // ReferenceMatch is a verified reference occurrence returned by FindReferences.
@@ -298,7 +307,7 @@ func (r *Reader) SearchCode(ctx context.Context, manifest *Manifest, req SearchC
 	stats.shardsTotal.Store(int64(len(manifest.Shards)))
 	stats.shardsRouted.Store(int64(len(routed)))
 
-	suppressed, upserted := prepareDelta(req.Delta, prefixes)
+	suppressed, upserted := prepareDelta(req.Delta, prefixes, req.PathFilter)
 
 	var matchesMu sync.Mutex
 	var matches []SearchCodeMatch
@@ -357,7 +366,7 @@ func (r *Reader) SearchCode(ctx context.Context, manifest *Manifest, req SearchC
 					return
 				}
 				shardMatches, hitBudget, err := r.searchCodeShard(
-					waveCtx, meta, tq, matcher, prefixes, suppressed,
+					waveCtx, meta, tq, matcher, prefixes, req.PathFilter, suppressed,
 					maxPerFile, maxResults, maxBlobs, &stats, &matchesMu, &matches,
 				)
 				if err != nil {
@@ -373,7 +382,6 @@ func (r *Reader) SearchCode(ctx context.Context, manifest *Manifest, req SearchC
 				if hitBudget {
 					truncated.Store(true)
 					stats.earlyStopped.Store(true)
-					cancelWave()
 				}
 				if len(shardMatches) > 0 {
 					matchesMu.Lock()
@@ -421,7 +429,8 @@ func (r *Reader) searchCodeShard(
 	tq *trigramQuery,
 	matcher *lineMatcher,
 	prefixes []string,
-	suppressed map[string]struct{},
+	pathFilter func(string) bool,
+	suppressed suppressedSet,
 	maxPerFile int,
 	maxResults int,
 	maxBlobs int,
@@ -460,8 +469,8 @@ func (r *Reader) searchCodeShard(
 	hitBudget := false
 	// Allow a small prefix-filtering slack before clamping.
 	docCap := remainingBlobs
-	if len(prefixes) > 0 {
-		docCap = max(remainingBlobs*2, remainingBlobs+len(suppressed))
+	if len(prefixes) > 0 || pathFilter != nil {
+		docCap = max(remainingBlobs*4, remainingBlobs+len(suppressed.exact))
 	}
 	if len(candidateDocIDs) > docCap {
 		candidateDocIDs = candidateDocIDs[:docCap]
@@ -480,10 +489,13 @@ func (r *Reader) searchCodeShard(
 		if !ok {
 			continue
 		}
-		if _, skip := suppressed[fm.Path]; skip {
+		if suppressed.contains(fm.Path) {
 			continue
 		}
 		if !PathMatchesPrefixes(fm.Path, prefixes) {
+			continue
+		}
+		if pathFilter != nil && !pathFilter(fm.Path) {
 			continue
 		}
 		eligible = append(eligible, fm)
@@ -704,7 +716,7 @@ func (r *Reader) FindSymbols(ctx context.Context, manifest *Manifest, req FindSy
 	stats.shardsTotal.Store(int64(len(manifest.Shards)))
 	stats.shardsRouted.Store(int64(len(routed)))
 
-	suppressed, upserted := prepareDelta(req.Delta, prefixes)
+	suppressed, upserted := prepareDelta(req.Delta, prefixes, req.PathFilter)
 
 	var resultsMu sync.Mutex
 	var results []SymbolMatch
@@ -768,12 +780,12 @@ func (r *Reader) FindSymbols(ctx context.Context, manifest *Manifest, req FindSy
 					return
 				}
 				entry, found := toc.LookupSymbol(targetHash)
-				if !found || entry.Count == 0 {
+				if !found || entry.Length == 0 {
 					return
 				}
 				stats.shardsMatchedTOC.Add(1)
 
-				raw, err := r.readRange(ctx, meta.ShardID, entry.Offset, entry.Length, &stats)
+				raw, err := r.readRange(ctx, meta.ShardID, uint64(entry.Offset), entry.Length, &stats)
 				if err != nil {
 					errOnce.Do(func() { firstErr = err })
 					return
@@ -816,10 +828,13 @@ func (r *Reader) FindSymbols(ctx context.Context, manifest *Manifest, req FindSy
 					if !ok {
 						continue
 					}
-					if _, skip := suppressed[fm.Path]; skip {
+					if suppressed.contains(fm.Path) {
 						continue
 					}
 					if !PathMatchesPrefixes(fm.Path, prefixes) {
+						continue
+					}
+					if req.PathFilter != nil && !req.PathFilter(fm.Path) {
 						continue
 					}
 					stats.candidatesChecked.Add(1)
@@ -865,8 +880,8 @@ func (r *Reader) FindSymbols(ctx context.Context, manifest *Manifest, req FindSy
 	}, nil
 }
 
-// FindReferences executes a stateless exact (case-insensitive) identifier
-// reference lookup via TOC hash lookup + byte-range reads (zero raw blob reads).
+// FindReferences executes a stateless exact identifier reference lookup via
+// TOC hash lookup + byte-range reads (zero raw blob reads).
 func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req FindReferencesRequest) (*FindReferencesResult, error) {
 	if manifest == nil {
 		return nil, errors.New("searchshard: nil manifest")
@@ -880,6 +895,13 @@ func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req Fin
 		return nil, fmt.Errorf("searchshard: invalid reference kind %q", req.Kind)
 	}
 
+	nameMatches := func(candidate string) bool {
+		if req.CaseSensitive {
+			return candidate == symbol
+		}
+		return strings.EqualFold(candidate, symbol)
+	}
+
 	maxResults := normalizeMaxResults(req.MaxResults)
 	prefixes := NormalizePathPrefixes(req.PathPrefixes)
 	routed := routeShards(manifest.Shards, prefixes)
@@ -889,7 +911,7 @@ func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req Fin
 	stats.shardsTotal.Store(int64(len(manifest.Shards)))
 	stats.shardsRouted.Store(int64(len(routed)))
 
-	suppressed, upserted := prepareDelta(req.Delta, prefixes)
+	suppressed, upserted := prepareDelta(req.Delta, prefixes, req.PathFilter)
 
 	var resultsMu sync.Mutex
 	var results []ReferenceMatch
@@ -907,7 +929,7 @@ func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req Fin
 		}
 		if kindFilter == "" || kindFilter == codesearch.RefKindDeclaration {
 			for _, sym := range analysis.Symbols {
-				if !strings.EqualFold(sym.Name, symbol) {
+				if !nameMatches(sym.Name) {
 					continue
 				}
 				results = append(results, ReferenceMatch{
@@ -920,7 +942,7 @@ func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req Fin
 		}
 		if kindFilter == "" || kindFilter == codesearch.RefKindImport {
 			for _, imp := range analysis.Imports {
-				if !strings.EqualFold(imp.Name, symbol) {
+				if !nameMatches(imp.Name) {
 					continue
 				}
 				results = append(results, ReferenceMatch{
@@ -934,7 +956,7 @@ func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req Fin
 			}
 		}
 		for _, ref := range analysis.References {
-			if !strings.EqualFold(ref.Name, symbol) {
+			if !nameMatches(ref.Name) {
 				continue
 			}
 			if kindFilter != "" && ref.Kind != kindFilter {
@@ -982,12 +1004,12 @@ func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req Fin
 					return
 				}
 				entry, found := toc.LookupRef(targetHash)
-				if !found || entry.Count == 0 {
+				if !found || entry.Length == 0 {
 					return
 				}
 				stats.shardsMatchedTOC.Add(1)
 
-				raw, err := r.readRange(ctx, meta.ShardID, entry.Offset, entry.Length, &stats)
+				raw, err := r.readRange(ctx, meta.ShardID, uint64(entry.Offset), entry.Length, &stats)
 				if err != nil {
 					errOnce.Do(func() { firstErr = err })
 					return
@@ -1001,7 +1023,7 @@ func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req Fin
 				filtered := make([]RefPosting, 0, len(postings))
 				docIDSet := make(map[uint32]struct{}, len(postings))
 				for _, p := range postings {
-					if !strings.EqualFold(p.Name, symbol) {
+					if !nameMatches(p.Name) {
 						continue
 					}
 					pKind := refKindToString(p.RefKind)
@@ -1031,10 +1053,13 @@ func (r *Reader) FindReferences(ctx context.Context, manifest *Manifest, req Fin
 					if !ok {
 						continue
 					}
-					if _, skip := suppressed[fm.Path]; skip {
+					if suppressed.contains(fm.Path) {
 						continue
 					}
 					if !PathMatchesPrefixes(fm.Path, prefixes) {
+						continue
+					}
+					if req.PathFilter != nil && !req.PathFilter(fm.Path) {
 						continue
 					}
 					stats.candidatesChecked.Add(1)
@@ -1104,14 +1129,39 @@ func routeShards(shards []ShardMeta, prefixes []string) []ShardMeta {
 	return out
 }
 
-func prepareDelta(delta *DeltaOverlay, prefixes []string) (map[string]struct{}, []InputFile) {
-	if delta == nil {
-		return nil, nil
+type suppressedSet struct {
+	exact    map[string]struct{}
+	prefixes []string
+}
+
+func (s suppressedSet) contains(p string) bool {
+	if len(s.exact) > 0 {
+		if _, ok := s.exact[p]; ok {
+			return true
+		}
 	}
-	suppressed := make(map[string]struct{}, len(delta.Deleted)+len(delta.Upserted))
+	for _, pref := range s.prefixes {
+		if p == pref || strings.HasPrefix(p, pref+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func prepareDelta(delta *DeltaOverlay, prefixes []string, pathFilter func(string) bool) (suppressedSet, []InputFile) {
+	if delta == nil {
+		return suppressedSet{}, nil
+	}
+	exact := make(map[string]struct{}, len(delta.Deleted)+len(delta.Upserted))
 	for _, p := range delta.Deleted {
 		if np := NormalizePath(p); np != "" {
-			suppressed[np] = struct{}{}
+			exact[np] = struct{}{}
+		}
+	}
+	var delPrefixes []string
+	for _, p := range delta.DeletedPrefixes {
+		if np := NormalizePath(p); np != "" {
+			delPrefixes = append(delPrefixes, np)
 		}
 	}
 	byPath := make(map[string]InputFile, len(delta.Upserted))
@@ -1121,8 +1171,8 @@ func prepareDelta(delta *DeltaOverlay, prefixes []string) (map[string]struct{}, 
 			continue
 		}
 		f.Path = np
-		suppressed[np] = struct{}{}
-		if PathMatchesPrefixes(np, prefixes) {
+		exact[np] = struct{}{}
+		if PathMatchesPrefixes(np, prefixes) && (pathFilter == nil || pathFilter(np)) {
 			byPath[np] = f
 		}
 	}
@@ -1131,7 +1181,7 @@ func prepareDelta(delta *DeltaOverlay, prefixes []string) (map[string]struct{}, 
 		upserted = append(upserted, f)
 	}
 	sort.Slice(upserted, func(i, j int) bool { return upserted[i].Path < upserted[j].Path })
-	return suppressed, upserted
+	return suppressedSet{exact: exact, prefixes: delPrefixes}, upserted
 }
 
 func intersectSortedUint32(a, b []uint32) []uint32 {

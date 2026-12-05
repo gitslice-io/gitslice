@@ -6,7 +6,7 @@ Request:
 
 - Audit Gitslice code search scalability toward a 100 GB codebase without introducing a stateful search server, fix immediate scaling bugs, document the stateless sharded range-read design, and implement the shard engine + scale benchmark harness.
 
-Implemented (3 stacked draft changesets):
+Implemented (4 stacked draft changesets):
 
 - **Layer 1 — Phase 0 scaling fixes (`internal/codesearch`, `internal/derived`, `server`):**
   - Separated per-symbol ref cap (`MaxRefsPerSymbol = 16`) from per-file ref cap (`MaxRefsPerFile = 1024`) via `RefsCappedAtFileLimit` and `TruncatedSymbols` so `FindReferences` skips raw-blob fallback for unrelated symbols (previously 76.1% of repo files poisoned `RefsTruncated`).
@@ -17,6 +17,9 @@ Implemented (3 stacked draft changesets):
 - **Layer 3 — Stateless range-read shard engine & benchmarks (`internal/searchshard`):**
   - Implemented binary `.toc` + `.gidx` codecs (zstd file-table blocks with path prefix compression, delta-varint trigram postings, deduplicated-name symbol/ref postings), parallel path-partitioned shard builder (`BuildShard`, `BuildShardedIndex`, `LoadManifest`), stateless `Reader` with bounded `internal/lru` TOC & delta caches, and `SearchCode`/`FindSymbols`/`FindReferences` with RE2 trigram extraction, slice prefix routing, commit delta overlay, early-stop waves, and `<3`-char/trigram-less broad-query guardrails (`ErrQueryTooBroad`).
   - Added unit/integration tests (asserting zero full reads of `.gidx` objects and filesystem `objectstore` compatibility) plus real-corpus and simulated 10 ms RTT (`core/objectstore/latency`) benchmarks.
+- **Layer 4 — Stateless server & worker integration (`internal/searchshard`, `internal/indexworker`, `internal/mcpserver`, `service`, `server`):**
+  - Added `searchshard.Service` with ObjectStore commit/latest manifest pointers, incremental shard compaction (`treestore.DiffTree` rebuilds only affected shard intervals while reusing untouched `ShardID`s verbatim), commit-exact delta overlay (including `DeletedPrefixes` for removed directories), `PathFilter` pre-blob filtering, and Prometheus counters (`gitslice_searchshard_*`).
+  - Wired `searchshard.Service` into `indexworker` (activity-gated async compaction on landed outbox batches), `service.Options` / `RepositoryService`, and hosted `/mcp` (`CodeSearchIndex` fast path for `search_code` with seamless fallback + `searchshard`-first `FindReferences`).
 
 Measured benchmarks (2-core Intel Xeon @ 2.30 GHz, Gitslice real repo, 31 shards):
 

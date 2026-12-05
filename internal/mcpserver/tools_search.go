@@ -24,6 +24,54 @@ const (
 	mcpSearchCodeBatchSize      = 64
 )
 
+// CodeSearchIndexOptions configures a commit-exact code search against an
+// injected stateless CodeSearchIndex (adapted on the server from
+// searchshard.Service without coupling internal/mcpserver or cmd/gs to storage).
+type CodeSearchIndexOptions struct {
+	CommitID       string
+	PathPrefixes   []string
+	PathFilter     func(repoPath string) bool
+	Query          string
+	Regex          bool
+	CaseSensitive  bool
+	MaxResults     int
+	IncludeIgnored bool
+}
+
+// CodeSearchIndexMatch is a verified line-level match returned by CodeSearchIndex.
+type CodeSearchIndexMatch struct {
+	Path   string
+	Line   int
+	Column int
+	Text   string
+}
+
+// CodeSearchIndexResult carries verified matches and shard range-read telemetry.
+type CodeSearchIndexResult struct {
+	CommitID          string
+	Matches           []CodeSearchIndexMatch
+	Truncated         bool
+	ShardsTotal       int
+	ShardsRouted      int
+	RangeReads        int64
+	RangeBytesRead    int64
+	BlobsFetched      int64
+	DeltaFilesScanned int64
+}
+
+// CodeSearchIndex provides an optional commit-exact sharded trigram code search
+// backend. Returning used=false instructs searchCode to fall back cleanly to
+// bounded live tree scanning (for example before any shard manifest exists or
+// on <3-character broad queries).
+type CodeSearchIndex interface {
+	SupportsCommit(commitID string) bool
+	SearchCode(ctx context.Context, opts CodeSearchIndexOptions) (*CodeSearchIndexResult, bool, error)
+}
+
+func (b *Backend) canUseCodeSearchIndex(commit string) bool {
+	return b.deps.CodeSearchIndex != nil && commit != "" && b.deps.CodeSearchIndex.SupportsCommit(commit)
+}
+
 func (b *Backend) searchCode(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
 		Slice           string `json:"slice"`
@@ -93,6 +141,83 @@ func (b *Backend) searchCode(ctx context.Context, raw json.RawMessage) (any, err
 	commit, err := b.resolveCommit(ctx, args.Commit)
 	if err != nil {
 		return nil, err
+	}
+
+	// Fast path: stateless range-read trigram shards with commit-exact delta overlay.
+	// Skip when caller explicitly requested a tiny max_files_scanned cap so live
+	// scan cap semantics remain predictable.
+	if args.MaxFilesScanned <= 0 && b.canUseCodeSearchIndex(commit) {
+		scopedRoots := intersectSliceRoots(s.Included, roots)
+		pathFilter := func(repoPath string) bool {
+			ep := cleanRepoPath(repoPath)
+			if codesearch.IsLikelyBinaryPath(ep) {
+				return false
+			}
+			rel := ep
+			for _, root := range scopedRoots {
+				if repoPathContains(root, ep) {
+					rel = relativeToRoot(root, ep)
+					break
+				}
+			}
+			if !args.IncludeIgnored && codesearch.IsDefaultIgnoredPath(rel) {
+				return false
+			}
+			if glob != "" && !matchGlob(glob, rel, ep) {
+				return false
+			}
+			return true
+		}
+		idxRes, used, err := b.deps.CodeSearchIndex.SearchCode(ctx, CodeSearchIndexOptions{
+			CommitID:       commit,
+			PathPrefixes:   scopedRoots,
+			PathFilter:     pathFilter,
+			Query:          args.Query,
+			Regex:          args.Regex,
+			CaseSensitive:  args.CaseSensitive,
+			MaxResults:     maxResults,
+			IncludeIgnored: args.IncludeIgnored,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if used && idxRes != nil {
+			matches := make([]map[string]any, 0, len(idxRes.Matches))
+			filesMatchedSet := make(map[string]struct{}, len(idxRes.Matches))
+			for _, m := range idxRes.Matches {
+				ep := cleanRepoPath(m.Path)
+				filesMatchedSet[ep] = struct{}{}
+				display := m.Text
+				if len(display) > mcpSearchLineChars {
+					display = trimUTF8Chars(display, mcpSearchLineChars) + "…"
+				}
+				matches = append(matches, map[string]any{
+					"path":   ep,
+					"line":   m.Line,
+					"column": m.Column,
+					"text":   display,
+				})
+			}
+			return map[string]any{
+				"commit_id":      commit,
+				"query":          args.Query,
+				"regex":          args.Regex,
+				"case_sensitive": args.CaseSensitive,
+				"matches":        matches,
+				"truncated":      idxRes.Truncated,
+				"stats": map[string]any{
+					"index_source":        "searchshard",
+					"files_matched":       len(filesMatchedSet),
+					"shards_total":        idxRes.ShardsTotal,
+					"shards_routed":       idxRes.ShardsRouted,
+					"range_reads":         idxRes.RangeReads,
+					"range_bytes_read":    idxRes.RangeBytesRead,
+					"blobs_fetched":       idxRes.BlobsFetched,
+					"delta_files_scanned": idxRes.DeltaFilesScanned,
+					"max_results":         maxResults,
+				},
+			}, nil
+		}
 	}
 
 	var (

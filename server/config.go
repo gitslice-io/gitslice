@@ -162,6 +162,17 @@ type WorkersConfig struct {
 	DisableAsyncPublisher bool
 	DisableIndexWorker    bool
 	DisableBlameWarmer    bool
+	// DisableSearchShard turns off stateless searchshard indexing and query
+	// acceleration (GITSLICE_DISABLE_SEARCHSHARD=1).
+	DisableSearchShard bool
+	// SearchShardTOCCacheSize caps the warm shard .toc LRU cache (default 128,
+	// tuned to fit safely alongside ObjectCacheBytes on 1 GiB Cloud Run).
+	SearchShardTOCCacheSize int
+	// SearchShardTargetBytes sets the target raw source bytes per shard for
+	// streaming in-process builds (default 32 MiB).
+	SearchShardTargetBytes int64
+	// SearchShardMaxAutoFiles bounds in-process cold full builds (default 100000).
+	SearchShardMaxAutoFiles int
 	// GitBlobBackfill turns on the background job that computes Git blob ids
 	// for files uploaded before ids were recorded. It reads every such file
 	// once, so it is off until asked for.
@@ -258,16 +269,20 @@ func ConfigFromEnv() Config {
 			FeedbackAccount:    feedbackAccount(os.Getenv("GITSLICE_FEEDBACK_ACCOUNT")),
 		},
 		Workers: WorkersConfig{
-			PublishBatchSize:      intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BATCH_SIZE"), 128),
-			PublishInterval:       time.Duration(intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_INTERVAL_MS"), 25)) * time.Millisecond,
-			PublishBackoffMax:     time.Duration(intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
-			IndexBatchSize:        intValueOrDefault(os.Getenv("GITSLICE_INDEX_BATCH_SIZE"), 128),
-			IndexInterval:         time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_INTERVAL_MS"), 25)) * time.Millisecond,
-			IndexBackoffMax:       time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
-			DisableAsyncPublisher: os.Getenv("GITSLICE_DISABLE_ASYNC_PUBLISHER") == "1",
-			DisableIndexWorker:    os.Getenv("GITSLICE_DISABLE_INDEX_WORKER") == "1",
-			DisableBlameWarmer:    os.Getenv("GITSLICE_DISABLE_BLAME_WARMER") == "1",
-			GitBlobBackfill:       os.Getenv("GITSLICE_GIT_BLOB_BACKFILL") == "1",
+			PublishBatchSize:        intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BATCH_SIZE"), 128),
+			PublishInterval:         time.Duration(intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_INTERVAL_MS"), 25)) * time.Millisecond,
+			PublishBackoffMax:       time.Duration(intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
+			IndexBatchSize:          intValueOrDefault(os.Getenv("GITSLICE_INDEX_BATCH_SIZE"), 128),
+			IndexInterval:           time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_INTERVAL_MS"), 25)) * time.Millisecond,
+			IndexBackoffMax:         time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
+			DisableAsyncPublisher:   os.Getenv("GITSLICE_DISABLE_ASYNC_PUBLISHER") == "1",
+			DisableIndexWorker:      os.Getenv("GITSLICE_DISABLE_INDEX_WORKER") == "1",
+			DisableBlameWarmer:      os.Getenv("GITSLICE_DISABLE_BLAME_WARMER") == "1",
+			DisableSearchShard:      os.Getenv("GITSLICE_DISABLE_SEARCHSHARD") == "1",
+			SearchShardTOCCacheSize: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TOC_CACHE_SIZE"), 128),
+			SearchShardTargetBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TARGET_BYTES"), 32<<20),
+			SearchShardMaxAutoFiles: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_MAX_AUTO_FILES"), 100000),
+			GitBlobBackfill:         os.Getenv("GITSLICE_GIT_BLOB_BACKFILL") == "1",
 		},
 		RateLimit: RateLimitConfig{
 			Disabled: os.Getenv("GITSLICE_RATELIMIT_DISABLED") == "1",

@@ -15,6 +15,7 @@ import (
 	"gitslice.io/gitslice/internal/doorbell"
 	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/pubsub"
+	"gitslice.io/gitslice/internal/searchshard"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -39,6 +40,7 @@ type Options struct {
 	LeaseCoordinator   storage.LeaseCoordinator
 	NodeID             string
 	Derived            *derived.Manager
+	SearchIndex        *searchshard.Service
 	LandQueue          LandQueueConfig
 	FlakeRetryPolicy   *FlakeRetryPolicy
 }
@@ -179,6 +181,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			ObjectStore:    objectStore,
 			Blames:         stores.Blames,
 			Derived:        opts.Derived,
+			SearchIndex:    opts.SearchIndex,
 			validator:      validator,
 			changesetsCore: csCore,
 			gate:           opts.ActivityGate,

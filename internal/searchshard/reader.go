@@ -203,7 +203,7 @@ func (r *Reader) readDocPostingsParallel(ctx context.Context, shardID string, en
 	}
 	results := make([][]uint32, len(entries))
 	if len(entries) == 1 {
-		raw, err := r.readRange(ctx, shardID, entries[0].Offset, entries[0].Length, stats)
+		raw, err := r.readRange(ctx, shardID, uint64(entries[0].Offset), entries[0].Length, stats)
 		if err != nil {
 			return nil, err
 		}
@@ -228,7 +228,7 @@ func (r *Reader) readDocPostingsParallel(ctx context.Context, shardID string, en
 			if ctx.Err() != nil {
 				return
 			}
-			raw, err := r.readRange(ctx, shardID, te.Offset, te.Length, stats)
+			raw, err := r.readRange(ctx, shardID, uint64(te.Offset), te.Length, stats)
 			if err != nil {
 				errOnce.Do(func() { firstErr = err })
 				return

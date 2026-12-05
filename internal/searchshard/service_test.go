@@ -1,0 +1,334 @@
+package searchshard
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/treestore"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+)
+
+type testCommitRepo struct {
+	mu      sync.RWMutex
+	commits map[string]*corev1.Commit
+}
+
+func newTestCommitRepo() *testCommitRepo {
+	return &testCommitRepo{commits: make(map[string]*corev1.Commit)}
+}
+
+func (r *testCommitRepo) GetCommit(_ context.Context, commitID string) (*corev1.Commit, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	c, ok := r.commits[commitID]
+	if !ok {
+		return nil, errors.New("commit not found")
+	}
+	return c, nil
+}
+
+func commitTreeEdits(
+	t *testing.T,
+	ctx context.Context,
+	store objectstore.Store,
+	trees *treestore.Store,
+	repo *testCommitRepo,
+	parentID string,
+	upserts map[string]string,
+	deletes []string,
+) *corev1.Commit {
+	t.Helper()
+	baseTree := treestore.EmptyRootID()
+	var parents []string
+	if parentID != "" {
+		p, err := repo.GetCommit(ctx, parentID)
+		if err != nil {
+			t.Fatalf("get parent commit: %v", err)
+		}
+		baseTree = p.RootTreeId
+		parents = []string{parentID}
+	}
+
+	edits := make([]treestore.FileEdit, 0, len(upserts)+len(deletes))
+	for _, dp := range deletes {
+		edits = append(edits, treestore.FileEdit{Op: "delete", Path: dp})
+	}
+	for fp, body := range upserts {
+		data := []byte(body)
+		hash := objectid.RawContentHash(data)
+		if err := store.Put(ctx, objectstore.BlobKey(hash), bytes.NewReader(data)); err != nil {
+			t.Fatalf("put blob %s: %v", fp, err)
+		}
+		edits = append(edits, treestore.FileEdit{
+			Op:   "upsert",
+			Path: fp,
+			File: &treestore.FileEntry{
+				Path:        fp,
+				BlobID:      objectid.BlobID(data),
+				ContentHash: hash,
+				Mode:        0o100644,
+				Size:        int64(len(data)),
+			},
+		})
+	}
+
+	rootID, err := trees.ApplyEdits(ctx, baseTree, edits)
+	if err != nil {
+		t.Fatalf("ApplyEdits: %v", err)
+	}
+	commitID := objectid.CommitID(objectid.CommitObject{
+		ParentIDs:  parents,
+		RootTreeID: rootID,
+		Author:     "searchshard-test",
+		Message:    fmt.Sprintf("edits:%d/%d", len(upserts), len(deletes)),
+		CreatedAt:  time.Now().UTC(),
+	})
+	c := &corev1.Commit{Id: commitID, ParentIds: parents, RootTreeId: rootID}
+	repo.mu.Lock()
+	repo.commits[commitID] = c
+	repo.mu.Unlock()
+	return c
+}
+
+func TestServiceIncrementalCompactionDeltaOverlayAndColdRestart(t *testing.T) {
+	ctx := context.Background()
+	store := newCountingStore()
+	trees := treestore.New(store)
+	repo := newTestCommitRepo()
+
+	// Commit 1: 6 directories × 6 files = 36 files -> 6 shards.
+	c1Files := make(map[string]string)
+	for d := 0; d < 6; d++ {
+		for f := 0; f < 6; f++ {
+			p := fmt.Sprintf("/acme/svc_%02d/file_%02d.go", d, f)
+			var b strings.Builder
+			fmt.Fprintf(&b, "package svc%02d\n\nfunc Worker_%02d_%02d() string {\n", d, d, f)
+			if d == 2 && f == 3 {
+				fmt.Fprintf(&b, "\treturn \"v1_original_marker\"\n}\n")
+			} else if d == 4 && f == 1 {
+				fmt.Fprintf(&b, "\treturn \"doomed_directory_marker\"\n}\n")
+			} else {
+				fmt.Fprintf(&b, "\treturn \"steady_state\"\n}\n")
+			}
+			c1Files[p] = b.String()
+		}
+	}
+	c1 := commitTreeEdits(t, ctx, store, trees, repo, "", c1Files, nil)
+
+	svc, err := NewService(ServiceConfig{
+		Objects: store,
+		Commits: repo,
+		Trees:   trees,
+		BuildOptions: BuildOptions{
+			TargetShardBytes: 4 * 1024,
+			MaxFilesPerShard: 6,
+			FileBlockSize:    4,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	// Before any commit is indexed, queries cleanly report usedIndex=false.
+	_, used, err := svc.SearchCodeAtCommit(ctx, c1.Id, SearchCodeRequest{Pattern: "v1_original_marker"})
+	if err != nil || used {
+		t.Fatalf("expected used=false before indexing, got used=%v err=%v", used, err)
+	}
+
+	// Index Commit 1 (full build).
+	ptr1, err := svc.IndexCommit(ctx, c1.Id)
+	if err != nil {
+		t.Fatalf("IndexCommit(c1): %v", err)
+	}
+	m1, err := LoadManifest(ctx, store, ptr1.ManifestID)
+	if err != nil {
+		t.Fatalf("LoadManifest(m1): %v", err)
+	}
+	if len(m1.Shards) != 6 {
+		t.Fatalf("expected 6 shards in m1, got %d", len(m1.Shards))
+	}
+
+	// Commit 2: edit ONLY 1 file in svc_02 -> incremental compaction must reuse 5 of 6 shards!
+	c2 := commitTreeEdits(t, ctx, store, trees, repo, c1.Id, map[string]string{
+		"/acme/svc_02/file_03.go": "package svc02\n\nfunc Worker_02_03() string {\n\treturn \"v2_compacted_marker\"\n}\n",
+	}, nil)
+
+	ptr2, err := svc.IndexCommit(ctx, c2.Id)
+	if err != nil {
+		t.Fatalf("IndexCommit(c2): %v", err)
+	}
+	m2, err := LoadManifest(ctx, store, ptr2.ManifestID)
+	if err != nil {
+		t.Fatalf("LoadManifest(m2): %v", err)
+	}
+	if len(m2.Shards) != 6 {
+		t.Fatalf("expected 6 shards in m2, got %d", len(m2.Shards))
+	}
+	m1IDs := make(map[string]bool, len(m1.Shards))
+	for _, sh := range m1.Shards {
+		m1IDs[sh.ShardID] = true
+	}
+	reusedCount := 0
+	for _, sh := range m2.Shards {
+		if m1IDs[sh.ShardID] {
+			reusedCount++
+		}
+	}
+	if reusedCount != 5 {
+		t.Fatalf("expected incremental compaction to reuse 5/6 unchanged shards, reused=%d", reusedCount)
+	}
+
+	// Commit 3 (NOT indexed yet!):
+	// - edits /acme/svc_02/file_03.go (replacing v2_compacted_marker -> v3_live_delta_marker)
+	// - adds /acme/svc_01/brand_new.go defining BrandNewDeltaFunc calling Worker_02_03
+	// - deletes all files under /acme/svc_04/ (removing the directory from the tree)
+	var delSvc04 []string
+	for f := 0; f < 6; f++ {
+		delSvc04 = append(delSvc04, fmt.Sprintf("/acme/svc_04/file_%02d.go", f))
+	}
+	c3 := commitTreeEdits(t, ctx, store, trees, repo, c2.Id, map[string]string{
+		"/acme/svc_02/file_03.go":   "package svc02\n\nfunc Worker_02_03() string {\n\treturn \"v3_live_delta_marker\"\n}\n",
+		"/acme/svc_01/brand_new.go": "package svc01\n\nfunc BrandNewDeltaFunc() string {\n\treturn Worker_02_03()\n}\n",
+	}, delSvc04)
+
+	// Simulate a completely stateless cold-started server replica (fresh Service, empty RAM caches).
+	coldSvc, err := NewService(ServiceConfig{
+		Objects: store,
+		Commits: repo,
+		Trees:   treestore.New(store),
+	})
+	if err != nil {
+		t.Fatalf("NewService(cold): %v", err)
+	}
+	store.resetStats()
+
+	// 1. Deleted directory /acme/svc_04 must be completely suppressed at c3!
+	delRes, used, err := coldSvc.SearchCodeAtCommit(ctx, c3.Id, SearchCodeRequest{
+		Pattern: "doomed_directory_marker",
+	})
+	if err != nil || !used {
+		t.Fatalf("SearchCodeAtCommit(deleted dir): used=%v err=%v", used, err)
+	}
+	if len(delRes.Matches) != 0 {
+		t.Fatalf("expected deleted directory to be suppressed, got %+v", delRes.Matches)
+	}
+	if store.gidxFullGet != 0 {
+		t.Fatalf("expected 0 full .gidx downloads on cold replica, got %d", store.gidxFullGet)
+	}
+
+	// 2. Old v2 marker must be suppressed at c3, while still present at c2!
+	oldAtC3, used, err := coldSvc.SearchCodeAtCommit(ctx, c3.Id, SearchCodeRequest{
+		Pattern: "v2_compacted_marker",
+	})
+	if err != nil || !used || len(oldAtC3.Matches) != 0 {
+		t.Fatalf("expected v2_compacted_marker gone at c3: used=%v err=%v matches=%+v", used, err, oldAtC3)
+	}
+	oldAtC2, used, err := coldSvc.SearchCodeAtCommit(ctx, c2.Id, SearchCodeRequest{
+		Pattern: "v2_compacted_marker",
+	})
+	if err != nil || !used || len(oldAtC2.Matches) != 1 {
+		t.Fatalf("expected v2_compacted_marker present at c2: used=%v err=%v matches=%+v", used, err, oldAtC2)
+	}
+
+	// 3. New v3 marker and newly added symbol/references must be immediately visible at c3!
+	newAtC3, used, err := coldSvc.SearchCodeAtCommit(ctx, c3.Id, SearchCodeRequest{
+		Pattern: "v3_live_delta_marker",
+	})
+	if err != nil || !used || len(newAtC3.Matches) != 1 || newAtC3.Matches[0].Path != "acme/svc_02/file_03.go" {
+		t.Fatalf("unexpected v3 delta search: used=%v err=%v res=%+v", used, err, newAtC3)
+	}
+
+	symAtC3, used, err := coldSvc.FindSymbolsAtCommit(ctx, c3.Id, FindSymbolsRequest{
+		Name: "BrandNewDeltaFunc",
+	})
+	if err != nil || !used || len(symAtC3.Symbols) != 1 || symAtC3.Symbols[0].Path != "acme/svc_01/brand_new.go" {
+		t.Fatalf("unexpected v3 delta FindSymbols: used=%v err=%v res=%+v", used, err, symAtC3)
+	}
+
+	refAtC3, used, err := coldSvc.FindReferencesAtCommit(ctx, c3.Id, FindReferencesRequest{
+		Symbol:        "Worker_02_03",
+		CaseSensitive: true,
+	})
+	if err != nil || !used || len(refAtC3.References) != 2 {
+		t.Fatalf("expected 2 references for Worker_02_03 at c3 (decl + delta caller), got used=%v err=%v refs=%+v", used, err, refAtC3)
+	}
+}
+
+func TestServiceProdHardeningStreamingLimitAndHighRefCap(t *testing.T) {
+	ctx := context.Background()
+	objStore := newCountingStore()
+	ptrStore := newCountingStore()
+	trees := treestore.New(objStore)
+	repo := newTestCommitRepo()
+
+	// Build a file with 30 references to the same symbol (exceeding the legacy 16/symbol cap).
+	var heavy strings.Builder
+	heavy.WriteString("package heavy\n\nfunc HotHelper() int { return 1 }\n\nfunc RunAll() int {\n\tsum := 0\n")
+	for i := 0; i < 30; i++ {
+		heavy.WriteString("\tsum += HotHelper()\n")
+	}
+	heavy.WriteString("\treturn sum\n}\n")
+
+	c1 := commitTreeEdits(t, ctx, objStore, trees, repo, "", map[string]string{
+		"/acme/heavy/a.go": heavy.String(),
+		"/acme/heavy/b.go": "package heavy\n\nfunc Other() {}\n",
+		"/acme/heavy/c.go": "package heavy\n\nfunc Third() {}\n",
+	}, nil)
+
+	// 1. MaxAutoIndexFiles guard must cleanly reject trees above the limit.
+	cappedSvc, err := NewService(ServiceConfig{
+		Objects:           objStore,
+		PointerObjects:    ptrStore,
+		Commits:           repo,
+		Trees:             trees,
+		MaxAutoIndexFiles: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewService(capped): %v", err)
+	}
+	if _, err := cappedSvc.IndexCommit(ctx, c1.Id); !errors.Is(err, ErrAutoIndexLimitExceeded) {
+		t.Fatalf("expected ErrAutoIndexLimitExceeded, got %v", err)
+	}
+
+	// 2. Streaming build succeeds under limit, writes LatestHeadKey only to ptrStore,
+	//    and indexes all 31 occurrences (1 decl + 30 calls) of HotHelper.
+	svc, err := NewService(ServiceConfig{
+		Objects:           objStore,
+		PointerObjects:    ptrStore,
+		Commits:           repo,
+		Trees:             trees,
+		MaxAutoIndexFiles: 100,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := svc.IndexCommit(ctx, c1.Id); err != nil {
+		t.Fatalf("IndexCommit: %v", err)
+	}
+	if _, ok := ptrStore.data[LatestHeadKey]; !ok {
+		t.Fatalf("expected LatestHeadKey to be written to PointerObjects")
+	}
+	if _, ok := objStore.data[LatestHeadKey]; ok {
+		t.Fatalf("expected LatestHeadKey NOT to be written to cached Objects store")
+	}
+
+	refRes, used, err := svc.FindReferencesAtCommit(ctx, c1.Id, FindReferencesRequest{
+		Symbol:        "HotHelper",
+		CaseSensitive: true,
+		MaxResults:    100,
+	})
+	if err != nil || !used {
+		t.Fatalf("FindReferencesAtCommit: used=%v err=%v", used, err)
+	}
+	if len(refRes.References) != 31 {
+		t.Fatalf("expected all 31 occurrences (1 decl + 30 calls), got %d", len(refRes.References))
+	}
+}

@@ -282,3 +282,53 @@ func TestWorkerSlowDerivationNeverBlocksOutboxProcessing(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+type fakeSearchIndexer struct {
+	mu      sync.Mutex
+	commits []string
+	doneCh  chan string
+}
+
+func (f *fakeSearchIndexer) IndexCommit(_ context.Context, commitID string) error {
+	f.mu.Lock()
+	f.commits = append(f.commits, commitID)
+	f.mu.Unlock()
+	select {
+	case f.doneCh <- commitID:
+	default:
+	}
+	return nil
+}
+
+func TestWorkerSearchIndexerRunsAsynchronouslyOnOutboxBatch(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeDerivedIndexStore()
+	store.enqueue(storage.OutboxProcessResult{
+		Processed: 2,
+		CommitIDs: []string{"sha256:aaa1", "sha256:bbb2"},
+	}, nil)
+
+	idx := &fakeSearchIndexer{doneCh: make(chan string, 4)}
+	worker := New(store, 16, 5*time.Millisecond, 50*time.Millisecond)
+	worker.SetSearchIndexer(idx)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.Run(runCtx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case got := <-idx.doneCh:
+		if got != "sha256:bbb2" {
+			t.Fatalf("expected latest commit sha256:bbb2 to be indexed, got %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for async SearchIndexer invocation")
+	}
+}

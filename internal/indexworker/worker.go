@@ -21,6 +21,12 @@ const (
 	derivedQueueCap     = 1024
 )
 
+// SearchIndexer builds or incrementally compacts stateless search shards for
+// newly published commits without blocking submit or outbox draining.
+type SearchIndexer interface {
+	IndexCommit(ctx context.Context, commitID string) error
+}
+
 type Worker struct {
 	store     storage.DerivedIndexStore
 	batchSize int
@@ -29,6 +35,7 @@ type Worker struct {
 	derivedMu    sync.RWMutex
 	derivedMgr   *derived.Manager
 	derivedNames []string
+	searchIdx    SearchIndexer
 	derivedCh    chan string
 }
 
@@ -79,18 +86,28 @@ func (w *Worker) SetDerivedManager(mgr *derived.Manager, names ...string) {
 	}
 }
 
-// EnqueueDerivedCommits schedules commitIDs for asynchronous derived-data
-// computation without blocking. When no derived.Manager is configured or the
-// bounded queue is full, hints are dropped safely (derivation still runs lazily
-// on demand).
+// SetSearchIndexer optionally attaches a stateless searchshard indexer so
+// newly landed commits asynchronously update or incrementally compact the
+// sharded code search manifest.
+func (w *Worker) SetSearchIndexer(idx SearchIndexer) {
+	w.derivedMu.Lock()
+	defer w.derivedMu.Unlock()
+	w.searchIdx = idx
+}
+
+// EnqueueDerivedCommits schedules commitIDs for asynchronous derived-data and
+// searchshard indexing without blocking. When neither derived.Manager nor
+// SearchIndexer is configured or the bounded queue is full, hints are dropped
+// safely (derivation still runs lazily on demand and search uses commit-exact
+// delta overlays).
 func (w *Worker) EnqueueDerivedCommits(commitIDs ...string) {
 	if len(commitIDs) == 0 {
 		return
 	}
 	w.derivedMu.RLock()
-	hasMgr := w.derivedMgr != nil
+	hasWork := w.derivedMgr != nil || w.searchIdx != nil
 	w.derivedMu.RUnlock()
-	if !hasMgr {
+	if !hasWork {
 		return
 	}
 	for _, commitID := range commitIDs {
@@ -146,12 +163,23 @@ func (w *Worker) deriveBatch(ctx context.Context, commitIDs []string) {
 	w.derivedMu.RLock()
 	mgr := w.derivedMgr
 	names := append([]string(nil), w.derivedNames...)
+	searchIdx := w.searchIdx
 	w.derivedMu.RUnlock()
-	if mgr == nil || len(commitIDs) == 0 {
+	if len(commitIDs) == 0 {
 		return
 	}
-	if err := mgr.Backfill(ctx, commitIDs, names); err != nil && ctx.Err() == nil {
-		slog.Warn("async derived data backfill failed", "commits", len(commitIDs), "error", err)
+	if mgr != nil {
+		if err := mgr.Backfill(ctx, commitIDs, names); err != nil && ctx.Err() == nil {
+			slog.Warn("async derived data backfill failed", "commits", len(commitIDs), "error", err)
+		}
+	}
+	if searchIdx != nil {
+		// Compact the latest commit in the coalesced batch; intermediate
+		// commits remain 100% searchable via treestore delta overlays.
+		latest := commitIDs[len(commitIDs)-1]
+		if err := searchIdx.IndexCommit(ctx, latest); err != nil && ctx.Err() == nil {
+			slog.Warn("async searchshard indexing failed", "commit_id", latest, "error", err)
+		}
 	}
 }
 

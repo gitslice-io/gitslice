@@ -159,19 +159,21 @@ type BlockLoc struct {
 }
 
 // TrigramEntry maps a packed 3-byte trigram to its posting byte range and document frequency.
+// Packed to 16 bytes (0 padding) to minimize warm multi-hundred-shard TOC RAM;
+// uint32 Offset supports shards up to 4 GiB.
 type TrigramEntry struct {
 	Tri    uint32
-	Offset uint64
+	Offset uint32
 	Length uint32
 	DF     uint32
 }
 
 // HashEntry maps a 64-bit lowercase FNV-1a symbol/reference hash to its posting byte range.
+// Packed to 16 bytes (0 padding) to minimize warm multi-hundred-shard TOC RAM.
 type HashEntry struct {
 	Hash   uint64
-	Offset uint64
+	Offset uint32
 	Length uint32
-	Count  uint32
 }
 
 // ShardTOC is the parsed in-memory table of contents for a single shard.
@@ -422,11 +424,11 @@ func EncodeTOC(toc *ShardTOC) ([]byte, error) {
 	prevOff = 0
 	for _, te := range toc.Trigrams {
 		writeUvarint(&buf, uint64(te.Tri-prevTri))
-		writeUvarint(&buf, te.Offset-prevOff)
+		writeUvarint(&buf, uint64(te.Offset)-prevOff)
 		writeUvarint(&buf, uint64(te.Length))
 		writeUvarint(&buf, uint64(te.DF))
 		prevTri = te.Tri
-		prevOff = te.Offset
+		prevOff = uint64(te.Offset)
 	}
 
 	writeHashEntries(&buf, toc.Symbols)
@@ -440,11 +442,10 @@ func writeHashEntries(buf *bytes.Buffer, entries []HashEntry) {
 	var prevOff uint64
 	for _, e := range entries {
 		writeUvarint(buf, e.Hash-prevHash)
-		writeUvarint(buf, e.Offset-prevOff)
+		writeUvarint(buf, uint64(e.Offset)-prevOff)
 		writeUvarint(buf, uint64(e.Length))
-		writeUvarint(buf, uint64(e.Count))
 		prevHash = e.Hash
-		prevOff = e.Offset
+		prevOff = uint64(e.Offset)
 	}
 }
 
@@ -521,7 +522,7 @@ func DecodeTOC(raw []byte) (*ShardTOC, error) {
 		prevOff += offDelta
 		toc.Trigrams[i] = TrigramEntry{
 			Tri:    prevTri,
-			Offset: prevOff,
+			Offset: uint32(prevOff),
 			Length: uint32(length),
 			DF:     uint32(df),
 		}
@@ -553,17 +554,12 @@ func readHashEntries(r *bytes.Reader, count int) ([]HashEntry, error) {
 		if err != nil {
 			return nil, err
 		}
-		cnt, err := binary.ReadUvarint(r)
-		if err != nil {
-			return nil, err
-		}
 		prevHash += hDelta
 		prevOff += offDelta
 		out[i] = HashEntry{
 			Hash:   prevHash,
-			Offset: prevOff,
+			Offset: uint32(prevOff),
 			Length: uint32(length),
-			Count:  uint32(cnt),
 		}
 	}
 	return out, nil

@@ -147,6 +147,15 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 	symPostings := make(map[uint64][]SymbolPosting)
 	refPostings := make(map[uint64][]RefPosting)
 
+	// Shard postings omit inline snippets and delta-encode docIDs, so we can
+	// retain much higher per-symbol and per-file caps without bloating .gidx.
+	shardLimits := codesearch.AnalysisLimits{
+		MaxSymbols:       1024,
+		MaxImports:       512,
+		MaxRefsPerFile:   4096,
+		MaxRefsPerSymbol: 256,
+	}
+
 	for docIdx, f := range sorted {
 		if err := ctx.Err(); err != nil {
 			return ShardMeta{}, err
@@ -157,7 +166,7 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 				triPostings[tri] = append(triPostings[tri], docID)
 			}
 			if !opts.SkipSymbols && codesearch.SupportsSymbols(f.Path) {
-				analysis := codesearch.AnalyzeFile(f.Path, f.Content)
+				analysis := codesearch.AnalyzeFileWithLimits(f.Path, f.Content, shardLimits)
 				for _, sym := range analysis.Symbols {
 					if sym.Name == "" {
 						continue
@@ -221,7 +230,7 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 	for _, tri := range triKeys {
 		docs := triPostings[tri]
 		encoded := encodeDocPostings(docs)
-		off := uint64(gidx.Len())
+		off := uint32(gidx.Len())
 		gidx.Write(encoded)
 		triEntries = append(triEntries, TrigramEntry{
 			Tri:    tri,
@@ -251,13 +260,12 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 			return entries[i].Name < entries[j].Name
 		})
 		encoded := encodeSymbolPostings(entries)
-		off := uint64(gidx.Len())
+		off := uint32(gidx.Len())
 		gidx.Write(encoded)
 		symEntries = append(symEntries, HashEntry{
 			Hash:   h,
 			Offset: off,
 			Length: uint32(len(encoded)),
-			Count:  uint32(len(entries)),
 		})
 	}
 
@@ -281,13 +289,12 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 			return entries[i].Column < entries[j].Column
 		})
 		encoded := encodeRefPostings(entries)
-		off := uint64(gidx.Len())
+		off := uint32(gidx.Len())
 		gidx.Write(encoded)
 		refEntries = append(refEntries, HashEntry{
 			Hash:   h,
 			Offset: off,
 			Length: uint32(len(encoded)),
-			Count:  uint32(len(entries)),
 		})
 	}
 

@@ -33,6 +33,7 @@ import (
 	"gitslice.io/gitslice/internal/objectstore/r2"
 	"gitslice.io/gitslice/internal/qos"
 	"gitslice.io/gitslice/internal/ratelimit"
+	"gitslice.io/gitslice/internal/searchshard"
 	"gitslice.io/gitslice/internal/secretbox"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/service"
@@ -67,9 +68,10 @@ const (
 )
 
 type infra struct {
-	db          storage.Backend
-	objectStore service.ObjectStore
-	secrets     *secretbox.Box
+	db             storage.Backend
+	rawObjectStore service.ObjectStore
+	objectStore    service.ObjectStore
+	secrets        *secretbox.Box
 }
 
 func openInfra(ctx context.Context, cfg Config) (*infra, error) {
@@ -88,18 +90,19 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		return nil, err
 	}
 	db.SetSecretsBox(secrets)
-	objectStore, err := newObjectStore(cfg)
+	rawObjectStore, err := newObjectStore(cfg)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	objectStore = packed.New(objectStore, db.PackedObjects())
+	objectStore := packed.New(rawObjectStore, db.PackedObjects())
 	objectStore = cache.New(objectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
 	db.SetTreeStore(treestore.New(objectStore))
 	return &infra{
-		db:          db,
-		objectStore: objectStore,
-		secrets:     secrets,
+		db:             db,
+		rawObjectStore: rawObjectStore,
+		objectStore:    objectStore,
+		secrets:        secrets,
 	}, nil
 }
 
@@ -139,6 +142,7 @@ type App struct {
 	commitGraph    *commitgraph.IdDag
 	commitHydrator *commitgraph.Hydrator
 	derivedMgr     *derived.Manager
+	searchSvc      *searchshard.Service
 	draining       atomic.Bool
 
 	readyMu       sync.Mutex
@@ -317,10 +321,36 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	app.derivedMgr = derivedMgr
 
+	// Build the stateless range-read searchshard service (design/42) backed
+	// solely by ObjectStore and commitRepo, wired into both indexworker (async
+	// incremental shard compaction) and hosted MCP search handlers.
+	var searchSvc *searchshard.Service
+	if !cfg.Workers.DisableSearchShard {
+		searchSvc, err = searchshard.NewService(searchshard.ServiceConfig{
+			Objects:        objectStore,
+			PointerObjects: inf.rawObjectStore,
+			Commits:        commitRepo,
+			BuildOptions: searchshard.BuildOptions{
+				TargetShardBytes: cfg.Workers.SearchShardTargetBytes,
+			},
+			ReaderOptions: searchshard.ReaderOptions{
+				TOCCacheSize: cfg.Workers.SearchShardTOCCacheSize,
+			},
+			MaxAutoIndexFiles: cfg.Workers.SearchShardMaxAutoFiles,
+		})
+		if err != nil {
+			return nil, err
+		}
+		app.searchSvc = searchSvc
+	}
+
 	if !cfg.Workers.DisableIndexWorker {
 		iw := indexworker.New(db.Changesets(), cfg.Workers.IndexBatchSize, cfg.Workers.IndexInterval, cfg.Workers.IndexBackoffMax)
 		iw.SetGate(app.gate)
 		iw.SetDerivedManager(derivedMgr, derived.FsnodesName, derived.SkeletonManifestsName, derived.SymbolsName)
+		if searchSvc != nil {
+			iw.SetSearchIndexer(searchIndexerAdapter{svc: searchSvc})
+		}
 		app.indexWorker = iw
 	}
 	if !cfg.Workers.DisableAsyncPublisher {
@@ -389,6 +419,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		LeaseCoordinator:   db.Coordinator(),
 		NodeID:             nodeID,
 		Derived:            derivedMgr,
+		SearchIndex:        searchSvc,
 	})
 	app.handlers = handlers
 
@@ -724,4 +755,16 @@ func newObjectStore(cfg Config) (service.ObjectStore, error) {
 		objectStore = latency.New(objectStore, cfg.Storage.ObjectStoreLatency)
 	}
 	return objectStore, nil
+}
+
+type searchIndexerAdapter struct {
+	svc *searchshard.Service
+}
+
+func (a searchIndexerAdapter) IndexCommit(ctx context.Context, commitID string) error {
+	if a.svc == nil {
+		return nil
+	}
+	_, err := a.svc.IndexCommit(ctx, commitID)
+	return err
 }

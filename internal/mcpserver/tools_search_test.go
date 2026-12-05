@@ -121,3 +121,80 @@ func TestSearchCode_LiteralRegexGlobCommitAndCaps(t *testing.T) {
 		t.Fatal("expected path traversal rejection")
 	}
 }
+
+type fakeCodeSearchIndex struct {
+	used      bool
+	calls     int
+	lastOpts  CodeSearchIndexOptions
+	returnRes *CodeSearchIndexResult
+}
+
+func (f *fakeCodeSearchIndex) SupportsCommit(commitID string) bool {
+	return commitID != ""
+}
+
+func (f *fakeCodeSearchIndex) SearchCode(_ context.Context, opts CodeSearchIndexOptions) (*CodeSearchIndexResult, bool, error) {
+	f.calls++
+	f.lastOpts = opts
+	if !f.used {
+		return nil, false, nil
+	}
+	return f.returnRes, true, nil
+}
+
+func TestSearchCode_CodeSearchIndexFastPathAndFallback(t *testing.T) {
+	repo := &fakeTreeRepo{
+		headID: "c2",
+		commits: map[string]map[string][]byte{
+			"c2": {
+				"/acme/app/pkg/auth.go": []byte("package pkg\nfunc VerifyToken(tok string) bool { return true }\n"),
+			},
+		},
+	}
+
+	// 1. Fast path returns indexed searchshard results without live scanning.
+	idx := &fakeCodeSearchIndex{
+		used: true,
+		returnRes: &CodeSearchIndexResult{
+			CommitID: "c2",
+			Matches: []CodeSearchIndexMatch{{
+				Path:   "/acme/app/pkg/auth.go",
+				Line:   2,
+				Column: 6,
+				Text:   "func VerifyToken(tok string) bool { return true }",
+			}},
+			ShardsTotal:    8,
+			ShardsRouted:   1,
+			RangeReads:     3,
+			RangeBytesRead: 2048,
+			BlobsFetched:   1,
+		},
+	}
+	b := newCodeIntelTestBackend(repo)
+	b.deps.CodeSearchIndex = idx
+
+	raw, err := b.searchCode(context.Background(), json.RawMessage(`{"query":"VerifyToken","glob":"*.go"}`))
+	if err != nil {
+		t.Fatalf("searchCode fast path: %v", err)
+	}
+	out := raw.(map[string]any)
+	stats := out["stats"].(map[string]any)
+	if stats["index_source"] != "searchshard" || stats["shards_routed"] != 1 || idx.calls != 1 {
+		t.Fatalf("expected searchshard fast path, got stats=%+v calls=%d", stats, idx.calls)
+	}
+	// Verify PathFilter honors glob + default-ignored filtering.
+	if idx.lastOpts.PathFilter == nil || !idx.lastOpts.PathFilter("/acme/app/pkg/auth.go") || idx.lastOpts.PathFilter("/acme/app/node_modules/a.go") || idx.lastOpts.PathFilter("/acme/app/pkg/auth.ts") {
+		t.Fatalf("PathFilter did not enforce glob and default-ignored exclusions")
+	}
+
+	// 2. When CodeSearchIndex reports used=false (e.g. cold index or broad query), fall back seamlessly to live scan.
+	idx.used = false
+	fbRaw, err := b.searchCode(context.Background(), json.RawMessage(`{"query":"VerifyToken"}`))
+	if err != nil {
+		t.Fatalf("searchCode fallback: %v", err)
+	}
+	fbMatches := fbRaw.(map[string]any)["matches"].([]map[string]any)
+	if len(fbMatches) != 1 || fbMatches[0]["path"] != "/acme/app/pkg/auth.go" {
+		t.Fatalf("unexpected fallback matches: %+v", fbMatches)
+	}
+}
