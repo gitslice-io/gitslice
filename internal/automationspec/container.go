@@ -3,14 +3,12 @@ package automationspec
 import (
 	"fmt"
 	"path"
-	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	"gitslice.io/gitslice/internal/checks"
 )
-
-var serviceNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Defaults defines optional file-level defaults inherited by automations in
 // .gitslice/automations.yaml unless overridden on an individual automation.
@@ -30,26 +28,11 @@ type Defaults struct {
 	Required         *bool             `json:"required,omitempty"`
 }
 
-type rawBuild struct {
-	Context    string   `yaml:"context"`
-	Dockerfile string   `yaml:"dockerfile"`
-	Inputs     []string `yaml:"inputs"`
-	Timeout    string   `yaml:"timeout"`
-}
-
-type rawService struct {
-	Image        string            `yaml:"image"`
-	Env          map[string]string `yaml:"env"`
-	Ready        string            `yaml:"ready"`
-	ReadyTimeout string            `yaml:"ready_timeout"`
-	Memory       string            `yaml:"memory"`
-}
-
 type rawDefaults struct {
 	RunsOn   rawRunsOn          `yaml:"runs_on"`
 	Checkout string             `yaml:"checkout"`
 	Image    string             `yaml:"image"`
-	Build    *rawBuild          `yaml:"build"`
+	Build    *checks.RawBuild   `yaml:"build"`
 	Setup    []string           `yaml:"setup"`
 	Services []string           `yaml:"services"`
 	Cache    []rawBashCacheSpec `yaml:"cache"`
@@ -59,127 +42,6 @@ type rawDefaults struct {
 	Network  *bool              `yaml:"network"`
 	Timeout  string             `yaml:"timeout"`
 	Required *bool              `yaml:"required"`
-}
-
-func parseBuildSpec(owner string, raw *rawBuild) (*checks.Build, error) {
-	if raw == nil {
-		return nil, nil
-	}
-	owner += ".build"
-	dockerfile := strings.TrimSpace(raw.Dockerfile)
-	if dockerfile == "" {
-		return nil, fmt.Errorf("%s: dockerfile is required", owner)
-	}
-	ctxDir := strings.TrimSpace(raw.Context)
-	if ctxDir == "" {
-		ctxDir = "."
-	}
-	if err := validateBuildRelPath(owner, "context", ctxDir, true); err != nil {
-		return nil, err
-	}
-	if err := validateBuildRelPath(owner, "dockerfile", dockerfile, false); err != nil {
-		return nil, err
-	}
-	var inputs []string
-	for _, inp := range raw.Inputs {
-		if err := validateBuildRelPath(owner, "input", inp, false); err != nil {
-			return nil, err
-		}
-		inputs = append(inputs, path.Clean(strings.ReplaceAll(strings.TrimSpace(inp), "\\", "/")))
-	}
-	var timeout time.Duration
-	if strings.TrimSpace(raw.Timeout) != "" {
-		d, err := parseDuration(raw.Timeout)
-		if err != nil {
-			return nil, fmt.Errorf("%s.timeout: %w", owner, err)
-		}
-		if d <= 0 || d > time.Hour {
-			return nil, fmt.Errorf("%s.timeout must be between 1s and 1h", owner)
-		}
-		timeout = d
-	}
-	return &checks.Build{
-		Context:    path.Clean(strings.ReplaceAll(ctxDir, "\\", "/")),
-		Dockerfile: path.Clean(strings.ReplaceAll(dockerfile, "\\", "/")),
-		Inputs:     inputs,
-		Timeout:    timeout,
-	}, nil
-}
-
-func validateBuildRelPath(owner, field, value string, absoluteOK bool) error {
-	if strings.ContainsAny(value, "\r\n\x00") {
-		return fmt.Errorf("%s: %s %q contains control characters", owner, field, value)
-	}
-	normalized := strings.ReplaceAll(strings.TrimSpace(value), "\\", "/")
-	if normalized == "" {
-		return fmt.Errorf("%s: %s is empty", owner, field)
-	}
-	if strings.HasPrefix(normalized, "/") && !absoluteOK {
-		return fmt.Errorf("%s: %s %q must be relative to the build context", owner, field, value)
-	}
-	for _, seg := range strings.Split(normalized, "/") {
-		if seg == ".." {
-			return fmt.Errorf("%s: %s %q must not contain ..", owner, field, value)
-		}
-	}
-	return nil
-}
-
-func parseServicesMap(raw map[string]rawService) (map[string]checks.Service, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	out := make(map[string]checks.Service, len(raw))
-	for name, svc := range raw {
-		if !serviceNamePattern.MatchString(name) {
-			return nil, fmt.Errorf("service %q: name must be a host name (lowercase letters, digits, and -)", name)
-		}
-		img := strings.TrimSpace(svc.Image)
-		if img == "" {
-			return nil, fmt.Errorf("service %q: image is required", name)
-		}
-		if err := checks.ValidateImageRef(img); err != nil {
-			return nil, fmt.Errorf("service %q image: %w", name, err)
-		}
-		if err := checks.ValidateEnvMap(svc.Env); err != nil {
-			return nil, fmt.Errorf("service %q env: %w", name, err)
-		}
-		if strings.ContainsRune(svc.Ready, '\x00') {
-			return nil, fmt.Errorf("service %q ready must not contain NUL", name)
-		}
-		var readyTimeout time.Duration
-		if strings.TrimSpace(svc.ReadyTimeout) != "" {
-			d, err := parseDuration(svc.ReadyTimeout)
-			if err != nil {
-				return nil, fmt.Errorf("service %q ready_timeout: %w", name, err)
-			}
-			if d <= 0 {
-				return nil, fmt.Errorf("service %q ready_timeout must be positive", name)
-			}
-			readyTimeout = d
-		}
-		mem := strings.TrimSpace(svc.Memory)
-		if mem != "" {
-			if _, err := checks.ParseMemoryBytes(mem); err != nil {
-				return nil, fmt.Errorf("service %q memory: %w", name, err)
-			}
-		}
-		var env map[string]string
-		if len(svc.Env) > 0 {
-			env = make(map[string]string, len(svc.Env))
-			for k, v := range svc.Env {
-				env[k] = v
-			}
-		}
-		out[name] = checks.Service{
-			Image:        img,
-			Env:          env,
-			Ready:        svc.Ready,
-			ReadyTimeout: readyTimeout,
-			Memory:       mem,
-		}
-	}
-	return out, nil
 }
 
 func parseDefaultsSpec(raw *rawDefaults, services map[string]checks.Service) (*Defaults, error) {
@@ -219,7 +81,7 @@ func parseDefaultsSpec(raw *rawDefaults, services map[string]checks.Service) (*D
 		out.Image = img
 	}
 	if raw.Build != nil {
-		b, err := parseBuildSpec("defaults", raw.Build)
+		b, err := checks.ParseBuild("defaults", raw.Build)
 		if err != nil {
 			return nil, err
 		}
@@ -284,4 +146,141 @@ func parseDefaultsSpec(raw *rawDefaults, services map[string]checks.Service) (*D
 		out.Timeout = d
 	}
 	return out, nil
+}
+
+// BashToCheckSpec converts an action.bash automation into a checks.CheckSpec
+// for execution by checkexec, agentd, or local `gs ci`.
+//
+// folder is the canonical defining folder (e.g. "/gitslice" or "/gitslice/web").
+// When workspaceIncludesAccount is true (as in local workspaces and agentd
+// materialized trees), paths are rooted under "/<account>/..."; when false
+// (as in runner archive roots extracted at account root), paths are rooted
+// relative to the account folder.
+func BashToCheckSpec(account, folder, checkName, runCmd string, timeout time.Duration, bash *BashAction, extraEnv map[string]string, workspaceIncludesAccount bool) checks.CheckSpec {
+	account = strings.Trim(strings.TrimSpace(account), "/")
+	folder = path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(folder), "/"))
+	folderRel := strings.TrimPrefix(folder, "/")
+	if !workspaceIncludesAccount && account != "" {
+		folderRel = strings.TrimPrefix(strings.TrimPrefix(folder, "/"+account), "/")
+	}
+
+	workDir := folderRel
+	if bash != nil {
+		if wd := strings.TrimSpace(bash.WorkingDir); wd != "" && wd != "." {
+			if workDir != "" {
+				workDir = path.Join(workDir, path.Clean(wd))
+			} else {
+				workDir = path.Clean(wd)
+			}
+		}
+	}
+	if workDir == "" {
+		workDir = "."
+	}
+
+	var buildSpec *checks.ImageBuild
+	if bash != nil && bash.Build != nil {
+		ctxDir := "/"
+		if folderRel != "" {
+			ctxDir = "/" + folderRel
+		}
+		if bash.Build.Context != "" && bash.Build.Context != "." {
+			if strings.HasPrefix(bash.Build.Context, "/") {
+				if workspaceIncludesAccount && account != "" {
+					ctxDir = "/" + path.Join(account, strings.TrimPrefix(bash.Build.Context, "/"))
+				} else {
+					ctxDir = path.Clean(bash.Build.Context)
+				}
+			} else if folderRel != "" {
+				ctxDir = "/" + path.Join(folderRel, bash.Build.Context)
+			} else {
+				ctxDir = "/" + path.Clean(bash.Build.Context)
+			}
+		}
+		buildSpec = &checks.ImageBuild{
+			ContextDir: path.Clean(ctxDir),
+			Dockerfile: bash.Build.Dockerfile,
+			Inputs:     append([]string(nil), bash.Build.Inputs...),
+			Timeout:    bash.Build.Timeout,
+		}
+	}
+
+	var serviceSpecs []checks.ServiceSpec
+	if bash != nil && len(bash.ServiceSpecs) > 0 {
+		names := make([]string, 0, len(bash.ServiceSpecs))
+		for name := range bash.ServiceSpecs {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, svcName := range names {
+			svc := bash.ServiceSpecs[svcName]
+			serviceSpecs = append(serviceSpecs, checks.ServiceSpec{
+				Name:         svcName,
+				Image:        svc.Image,
+				Env:          svc.Env,
+				Ready:        svc.Ready,
+				ReadyTimeout: svc.ReadyTimeout,
+				Memory:       svc.Memory,
+			})
+		}
+	}
+
+	var cachePaths []string
+	if bash != nil {
+		for _, c := range bash.Cache {
+			for _, p := range c.Paths {
+				if strings.HasPrefix(strings.TrimSpace(p), "/") {
+					cachePaths = appendUnique(cachePaths, path.Clean(strings.TrimSpace(p)))
+				}
+			}
+		}
+	}
+
+	var env map[string]string
+	if (bash != nil && len(bash.Env) > 0) || len(extraEnv) > 0 {
+		env = make(map[string]string)
+		if bash != nil {
+			for k, v := range bash.Env {
+				env[k] = v
+			}
+		}
+		for k, v := range extraEnv {
+			env[k] = v
+		}
+	}
+
+	spec := checks.CheckSpec{
+		Name:       checkName,
+		Run:        runCmd,
+		WorkingDir: "/" + strings.TrimPrefix(workDir, "/"),
+		Env:        env,
+		Cache:      cachePaths,
+		Timeout:    timeout,
+		Scope:      account,
+	}
+	if bash != nil {
+		spec.Image = bash.Image
+		spec.Build = buildSpec
+		spec.Setup = append([]string(nil), bash.Setup...)
+		spec.Services = serviceSpecs
+		spec.Network = bash.ContainerNetwork
+		spec.Memory = bash.Memory
+		spec.CPUs = bash.CPUs
+		if workspaceIncludesAccount {
+			materialize := []string{folder}
+			for _, inc := range bash.Include {
+				inc = strings.TrimSpace(inc)
+				if inc == "" {
+					continue
+				}
+				if strings.HasPrefix(inc, "/") && account != "" {
+					materialize = appendUnique(materialize, path.Clean("/"+account+inc))
+				} else {
+					materialize = appendUnique(materialize, path.Clean(path.Join(folder, inc)))
+				}
+			}
+			spec.MaterializePaths = materialize
+		}
+	}
+	return spec
 }

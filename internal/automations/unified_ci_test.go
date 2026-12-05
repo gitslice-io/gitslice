@@ -113,7 +113,53 @@ automations:
 		}
 	})
 
-	t.Run("rejects container fields without runs_on", func(t *testing.T) {
+	t.Run("daemon-backed container bash without runs_on and scalar cache mounts", func(t *testing.T) {
+		f, err := Parse([]byte(`
+version: 1
+defaults:
+  required: true
+  timeout: "20m"
+  build:
+    dockerfile: ops/ci/Dockerfile
+    inputs: [go.mod, go.sum]
+  cache: ["/cache/go-build"]
+  env:
+    GOFLAGS: "-mod=readonly"
+automations:
+  test:
+    on: [changeset.created, changeset.updated]
+    paths: ["**/*.go"]
+    action:
+      bash:
+        run: go test ./...
+  deploy-vm:
+    on: [push, manual]
+    action:
+      bash:
+        runs_on: ["@acme/prod-vm"]
+        checkout: folder
+        script: ops/deploy.sh
+`))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		testAuto := f.Automations["test"]
+		if !testAuto.Required || !testAuto.Action.Bash.UsesDaemonContainer() {
+			t.Fatalf("expected required daemon container bash, got required=%v usesDaemon=%v", testAuto.Required, testAuto.Action.Bash.UsesDaemonContainer())
+		}
+		if len(testAuto.Action.Bash.Cache) != 1 || testAuto.Action.Bash.Cache[0].Paths[0] != "/cache/go-build" {
+			t.Fatalf("unexpected scalar cache: %+v", testAuto.Action.Bash.Cache)
+		}
+		if testAuto.Timeout != 20*time.Minute {
+			t.Fatalf("timeout = %v, want 20m", testAuto.Timeout)
+		}
+		deploy := f.Automations["deploy-vm"]
+		if deploy.Required || deploy.Action.Bash.Build != nil || len(deploy.Action.Bash.Cache) != 0 {
+			t.Fatalf("explicit runs_on deploy should not inherit container defaults: required=%v build=%+v cache=%+v", deploy.Required, deploy.Action.Bash.Build, deploy.Action.Bash.Cache)
+		}
+	})
+
+	t.Run("rejects memory without image/build/setup/runs_on", func(t *testing.T) {
 		_, err := Parse([]byte(`
 version: 1
 automations:
@@ -121,11 +167,11 @@ automations:
     on: [changeset.created]
     action:
       bash:
-        image: golang:1.24
+        memory: 2g
         run: go test ./...
 `))
-		if err == nil || !strings.Contains(err.Error(), "require runs_on") {
-			t.Fatalf("Parse() error = %v, want require runs_on", err)
+		if err == nil || !strings.Contains(err.Error(), "require image, build, setup, or runs_on") {
+			t.Fatalf("Parse() error = %v, want error requiring image/build/setup/runs_on", err)
 		}
 	})
 

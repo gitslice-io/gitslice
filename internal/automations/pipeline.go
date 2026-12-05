@@ -437,8 +437,15 @@ func (e *Engine) dispatchRun(ctx context.Context, run storage.AutomationRun) {
 	case ActionHTTP:
 		e.sendHTTP(ctx, run)
 	case ActionWorker, ActionBash:
-		if run.Action == ActionBash && run.RunsOn != "" {
-			return
+		if run.Action == ActionBash {
+			if run.RunsOn != "" {
+				return
+			}
+			var spec RunSpec
+			if json.Unmarshal(run.Spec, &spec) == nil && spec.Automation.Action.Bash.UsesDaemonContainer() {
+				e.launchDaemonBash(ctx, run)
+				return
+			}
 		}
 		e.post(ctx, run)
 	case ActionCheck:

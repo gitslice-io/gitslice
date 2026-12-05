@@ -47,6 +47,7 @@ type AutomationService struct {
 	Changesets  storage.ChangesetStore
 	Slices      storage.SliceStore
 	Repository  storage.RepositoryStore
+	Checks      storage.CheckStore
 	Automations storage.AutomationStore
 	Tree        TreeFiles
 	Engine      *automations.Engine
@@ -217,6 +218,31 @@ func (s *AutomationService) ListAutomationRunLogs(ctx context.Context, req *core
 	out := &corev1.ListAutomationRunLogsResponse{}
 	for _, log := range logs {
 		out.Logs = append(out.Logs, &corev1.AutomationRunLog{Seq: log.Seq, Stream: log.Stream, Chunk: log.Chunk, CreatedAt: formatTime(log.CreatedAt)})
+	}
+	if len(out.Logs) == 0 && s.Checks != nil && run.ChangesetID != "" && run.PatchsetID != "" {
+		if checkRuns, cerr := s.Checks.ListCheckRuns(ctx, run.ChangesetID, run.PatchsetID); cerr == nil {
+			var latest *corev1.CheckRun
+			for _, cr := range checkRuns {
+				if cr.GetAutomationRunId() != run.ID {
+					continue
+				}
+				if latest == nil || cr.GetAttempt() >= latest.GetAttempt() {
+					latest = cr
+				}
+			}
+			if latest != nil {
+				if cl, lerr := s.Checks.ListCheckRunLogs(ctx, latest.GetId(), req.GetAfterSeq()); lerr == nil {
+					for _, chunk := range cl {
+						out.Logs = append(out.Logs, &corev1.AutomationRunLog{
+							Seq:       chunk.GetSeq(),
+							Stream:    "stdout",
+							Chunk:     chunk.GetChunk(),
+							CreatedAt: chunk.GetCreatedAt(),
+						})
+					}
+				}
+			}
+		}
 	}
 	return out, nil
 }

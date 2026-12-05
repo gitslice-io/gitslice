@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 )
 
 var serviceNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -94,11 +95,14 @@ func MergeServiceProbes(override *ServiceProbes) ServiceProbes {
 }
 
 type InstallOptions struct {
-	Name       string
-	Automation bool
-	CI         bool
-	Print      bool
-	Slices     []string
+	Name         string
+	Automation   bool
+	CI           bool
+	Account      string
+	Labels       []string
+	PollInterval time.Duration
+	Print        bool
+	Slices       []string
 }
 
 func DefaultAgentName() string {
@@ -160,7 +164,19 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	} else if in.CI {
 		automationFlag = "--ci"
 	}
-	definition, path, logPath := serviceDefinitionWithMode(p.OSName, serviceHome, name, gs, workingDir, automationFlag, allowedSlices, env)
+	var extraArgs []string
+	if acct := strings.TrimSpace(in.Account); acct != "" {
+		extraArgs = append(extraArgs, "--account", acct)
+	}
+	for _, lbl := range in.Labels {
+		if trimmed := strings.TrimSpace(lbl); trimmed != "" {
+			extraArgs = append(extraArgs, "--label", trimmed)
+		}
+	}
+	if in.PollInterval > 0 {
+		extraArgs = append(extraArgs, "--poll-interval", in.PollInterval.String())
+	}
+	definition, path, logPath := serviceDefinitionWithMode(p.OSName, serviceHome, name, gs, workingDir, automationFlag, allowedSlices, extraArgs, env)
 	if in.Print {
 		_, err := fmt.Fprint(stdout, definition)
 		return err
@@ -335,16 +351,16 @@ func ServiceDefinitionWithSlices(osName, home, name, gs, workingDir string, ci b
 	if ci {
 		flag = "--ci"
 	}
-	return serviceDefinitionWithMode(osName, home, name, gs, workingDir, flag, slices, env)
+	return serviceDefinitionWithMode(osName, home, name, gs, workingDir, flag, slices, nil, env)
 }
 
-func serviceDefinitionWithMode(osName, home, name, gs, workingDir, modeFlag string, slices []string, env map[string]string) (definition, path, logPath string) {
+func serviceDefinitionWithMode(osName, home, name, gs, workingDir, modeFlag string, slices, extraArgs []string, env map[string]string) (definition, path, logPath string) {
 	switch osName {
 	case "linux":
-		return renderSystemdServiceWithMode(name, gs, workingDir, modeFlag, slices, env), ServiceFilePath(osName, home, name), ""
+		return renderSystemdServiceWithMode(name, gs, workingDir, modeFlag, slices, extraArgs, env), ServiceFilePath(osName, home, name), ""
 	case "darwin":
 		logPath = filepath.Join(home, "Library", "Logs", "gitslice", "agent-"+name+".log")
-		return renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag, slices, env, logPath), ServiceFilePath(osName, home, name), logPath
+		return renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag, slices, extraArgs, env, logPath), ServiceFilePath(osName, home, name), logPath
 	default:
 		return "", "", ""
 	}
@@ -393,16 +409,24 @@ func RenderSystemdServiceWithSlices(name, gs, workingDir string, ci bool, slices
 	if ci {
 		flag = "--ci"
 	}
-	return renderSystemdServiceWithMode(name, gs, workingDir, flag, slices, env)
+	return renderSystemdServiceWithMode(name, gs, workingDir, flag, slices, nil, env)
 }
 
-func renderSystemdServiceWithMode(name, gs, workingDir, modeFlag string, slices []string, env map[string]string) string {
+func renderSystemdServiceWithMode(name, gs, workingDir, modeFlag string, slices, extraArgs []string, env map[string]string) string {
 	args := []string{systemdQuote(gs), "agent", "start", "--name", systemdQuote(name)}
 	if modeFlag != "" {
 		args = append(args, modeFlag)
 	}
 	for _, slice := range slices {
 		args = append(args, "--slice", systemdQuote(slice))
+	}
+	for i := 0; i < len(extraArgs); i++ {
+		arg := extraArgs[i]
+		if strings.HasPrefix(arg, "--") {
+			args = append(args, arg)
+		} else {
+			args = append(args, systemdQuote(arg))
+		}
 	}
 	keys := sortedServiceEnv(env)
 	var b strings.Builder
@@ -424,10 +448,10 @@ func RenderLaunchdServiceWithSlices(name, gs, workingDir string, ci bool, slices
 	if ci {
 		flag = "--ci"
 	}
-	return renderLaunchdServiceWithMode(name, gs, workingDir, flag, slices, env, logPath)
+	return renderLaunchdServiceWithMode(name, gs, workingDir, flag, slices, nil, env, logPath)
 }
 
-func renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag string, slices []string, env map[string]string, logPath string) string {
+func renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag string, slices, extraArgs []string, env map[string]string, logPath string) string {
 	args := []string{gs, "agent", "start", "--name", name}
 	if modeFlag != "" {
 		args = append(args, modeFlag)
@@ -435,6 +459,7 @@ func renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag string, slices 
 	for _, slice := range slices {
 		args = append(args, "--slice", slice)
 	}
+	args = append(args, extraArgs...)
 	var b strings.Builder
 	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
 	b.WriteString("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")

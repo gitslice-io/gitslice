@@ -23,10 +23,16 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checkexec"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/secretmask"
 )
+
+type runnerClaimCache struct {
+	Key   string   `json:"key,omitempty"`
+	Paths []string `json:"paths,omitempty"`
+}
 
 type runnerClaimJob struct {
 	RunID              string                    `json:"run_id"`
@@ -46,6 +52,7 @@ type runnerClaimJob struct {
 	Secrets            map[string]string         `json:"secrets"`
 	Inputs             map[string]string         `json:"inputs"`
 	TimeoutMs          int64                     `json:"timeout_ms"`
+	Caches             []runnerClaimCache        `json:"caches,omitempty"`
 	Image              string                    `json:"image,omitempty"`
 	Build              *checks.Build             `json:"build,omitempty"`
 	Setup              []string                  `json:"setup,omitempty"`
@@ -70,11 +77,12 @@ func (r Runner) agentRunnerCommand(opts *commandOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "runner",
 		Aliases: []string{"automation-runner"},
-		Short:   "Run an automation agent loop for action.bash runs_on jobs",
+		Hidden:  true,
+		Short:   "Run a standalone HTTP poller for action.bash runs_on jobs (prefer gs agent start --account)",
 		Long: `Poll Gitslice over outbound HTTPS for queued action.bash runs_on jobs
 matching this agent's identity (agent ID, daemon ID, @account/group
-memberships, username, or optional --label) and execute them locally with
-secret masking, local gs-auto bridge endpoints, and restart-resilient retries.`,
+memberships, username, or optional --label). For normal daemons, prefer the
+unified command: gs agent start --account <account> [--label <label>].`,
 		Args: noArgs("gs agent runner --account <account> [--daemon-id <id>] [--label <label>]... [--poll-interval 5s] [--once]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return r.runAgentRunner(cmd.Context(), *opts, account, daemonID, labels, pollInterval, once, serverURL)
@@ -371,90 +379,41 @@ func streamRunnerLogs(client *http.Client, baseURL, runToken, text string, maske
 }
 
 func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL, workRoot, folderRel string, job *runnerClaimJob, timeout time.Duration, masker *secretmask.Masker) error {
-	relWorkDir := folderRel
-	if wd := strings.TrimSpace(job.WorkingDir); wd != "" && wd != "." {
-		if relWorkDir != "" {
-			relWorkDir = path.Join(relWorkDir, path.Clean(wd))
-		} else {
-			relWorkDir = path.Clean(wd)
-		}
-	}
-	if relWorkDir == "" {
-		relWorkDir = "."
-	}
-	env := make(map[string]string, len(job.Env)+len(job.Inputs)+len(job.Secrets)+6)
-	for k, v := range job.Env {
-		env[k] = v
-	}
+	extraEnv := make(map[string]string, len(job.Inputs)+len(job.Secrets)+8)
 	for k, v := range job.Inputs {
-		env["INPUT_"+strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))] = v
+		extraEnv["INPUT_"+strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))] = v
 	}
 	for k, v := range job.Secrets {
-		env[k] = v
+		extraEnv[k] = v
 	}
-	env["GITSLICE_RUN_ID"] = job.RunID
-	env["GITSLICE_ACCOUNT"] = job.Account
-	env["GITSLICE_AUTOMATION_ID"] = job.AutomationID
-	env["GITSLICE_FOLDER"] = job.Folder
-	env["GITSLICE_EVENT"] = job.EventKind
+	extraEnv["GITSLICE_RUN_ID"] = job.RunID
+	extraEnv["GITSLICE_ACCOUNT"] = job.Account
+	extraEnv["GITSLICE_AUTOMATION_ID"] = job.AutomationID
+	extraEnv["GITSLICE_FOLDER"] = job.Folder
+	extraEnv["GITSLICE_EVENT"] = job.EventKind
 	if commitID := firstNonEmpty(job.CommitID, job.DefinitionCommitID); commitID != "" {
-		env["GITSLICE_COMMIT"] = commitID
+		extraEnv["GITSLICE_COMMIT"] = commitID
 	}
 	if job.TargetRef != "" {
-		env["GITSLICE_REF"] = job.TargetRef
+		extraEnv["GITSLICE_REF"] = job.TargetRef
 	}
-
-	var buildSpec *checks.ImageBuild
-	if job.Build != nil {
-		ctxDir := "/"
-		if job.Build.Context == "" || job.Build.Context == "." {
-			if folderRel != "" {
-				ctxDir = "/" + folderRel
-			}
-		} else if strings.HasPrefix(job.Build.Context, "/") {
-			ctxDir = path.Clean(job.Build.Context)
-		} else if folderRel != "" {
-			ctxDir = "/" + path.Join(folderRel, job.Build.Context)
-		} else {
-			ctxDir = "/" + path.Clean(job.Build.Context)
-		}
-		buildSpec = &checks.ImageBuild{
-			ContextDir: ctxDir,
-			Dockerfile: job.Build.Dockerfile,
-			Inputs:     append([]string(nil), job.Build.Inputs...),
-			Timeout:    job.Build.Timeout,
-		}
+	var caches []automationspec.BashCacheSpec
+	for _, c := range job.Caches {
+		caches = append(caches, automationspec.BashCacheSpec{Key: c.Key, Paths: c.Paths})
 	}
-
-	var serviceSpecs []checks.ServiceSpec
-	if len(job.Services) > 0 {
-		for svcName, svc := range job.Services {
-			serviceSpecs = append(serviceSpecs, checks.ServiceSpec{
-				Name:         svcName,
-				Image:        svc.Image,
-				Env:          svc.Env,
-				Ready:        svc.Ready,
-				ReadyTimeout: svc.ReadyTimeout,
-				Memory:       svc.Memory,
-			})
-		}
+	bash := &automationspec.BashAction{
+		WorkingDir:       job.WorkingDir,
+		Env:              job.Env,
+		Cache:            caches,
+		Image:            job.Image,
+		Build:            job.Build,
+		Setup:            job.Setup,
+		ServiceSpecs:     job.Services,
+		Memory:           job.Memory,
+		CPUs:             job.CPUs,
+		ContainerNetwork: job.AllowNetwork,
 	}
-
-	spec := checks.CheckSpec{
-		Name:       job.AutomationID,
-		Run:        job.Script,
-		Image:      job.Image,
-		Build:      buildSpec,
-		Setup:      append([]string(nil), job.Setup...),
-		Services:   serviceSpecs,
-		WorkingDir: "/" + strings.TrimPrefix(relWorkDir, "/"),
-		Env:        env,
-		Network:    job.AllowNetwork,
-		Memory:     job.Memory,
-		CPUs:       job.CPUs,
-		Timeout:    timeout,
-		Scope:      job.Account,
-	}
+	spec := automationspec.BashToCheckSpec(job.Account, job.Folder, job.AutomationID, job.Script, timeout, bash, extraEnv, false)
 
 	result, err := checkexec.Run(ctx, workRoot, spec)
 	if result.Log != "" {
@@ -660,7 +619,7 @@ func fetchAndExtractRunnerArchive(ctx context.Context, client *http.Client, base
 		if err != nil {
 			return err
 		}
-		if hdr.Typeflag != tar.TypeReg {
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeSymlink {
 			continue
 		}
 		clean := path.Clean(strings.TrimPrefix(hdr.Name, "/"))
@@ -674,6 +633,22 @@ func fetchAndExtractRunnerArchive(ctx context.Context, client *http.Client, base
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
+		}
+		if hdr.Typeflag == tar.TypeSymlink {
+			target := strings.TrimSpace(hdr.Linkname)
+			if target == "" || strings.HasPrefix(target, "/") {
+				continue
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(dst), filepath.FromSlash(target)))
+			relTarget, rerr := filepath.Rel(workRoot, resolved)
+			if rerr != nil || strings.HasPrefix(relTarget, "..") {
+				continue
+			}
+			_ = os.Remove(dst)
+			if err := os.Symlink(target, dst); err != nil {
+				return err
+			}
+			continue
 		}
 		mode := os.FileMode(hdr.Mode & 0o777)
 		if mode == 0 {

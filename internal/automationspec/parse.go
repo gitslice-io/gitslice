@@ -208,10 +208,10 @@ type AutomationProblem struct {
 }
 
 type rawFile struct {
-	Version     *int                  `yaml:"version"`
-	Defaults    *rawDefaults          `yaml:"defaults"`
-	Services    map[string]rawService `yaml:"services"`
-	Automations map[string]yaml.Node  `yaml:"automations"`
+	Version     *int                         `yaml:"version"`
+	Defaults    *rawDefaults                 `yaml:"defaults"`
+	Services    map[string]checks.RawService `yaml:"services"`
+	Automations map[string]yaml.Node         `yaml:"automations"`
 }
 
 type rawSecrets struct {
@@ -399,7 +399,7 @@ func ParsePartial(data []byte) (*File, []AutomationProblem, error) {
 	if raw.Automations == nil {
 		return nil, nil, &ParseError{Message: "automations is required"}
 	}
-	services, err := parseServicesMap(raw.Services)
+	services, err := checks.ParseServices(raw.Services)
 	if err != nil {
 		return nil, nil, &ParseError{Message: err.Error()}
 	}
@@ -708,7 +708,7 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 	if t.Action.Kind == ActionBash {
 		t.Timeout = DefaultBashTimeout
 		maxTimeout := MaxBashTimeout
-		if t.Action.Bash.HasRunsOn() {
+		if t.Action.Bash.HasRunsOn() || t.Action.Bash.HasContainer() {
 			maxTimeout = MaxRunnerBashTimeout
 		}
 		if raw.Timeout != "" {
@@ -722,11 +722,12 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 			t.Timeout = timeout
 			t.TimeoutExplicit = true
 		} else if defaults != nil && defaults.Timeout > 0 {
-			if defaults.Timeout > maxTimeout {
+			if defaults.Timeout <= maxTimeout {
+				t.Timeout = defaults.Timeout
+				t.TimeoutExplicit = true
+			} else if t.Action.Bash.HasRunsOn() || t.Action.Bash.HasContainer() {
 				return t, fmt.Errorf("defaults.timeout (%s) exceeds bash max timeout (%s)", defaults.Timeout, maxTimeout)
 			}
-			t.Timeout = defaults.Timeout
-			t.TimeoutExplicit = true
 		}
 	} else {
 		t.Timeout = DefaultTimeout

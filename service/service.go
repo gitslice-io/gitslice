@@ -119,6 +119,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Repository:  stores.Repository,
 		Slices:      stores.Slices,
 		Agents:      stores.Agents,
+		Automations: stores.Automations,
 		ObjectStore: objectStore,
 		hub:         hub,
 		bus:         opts.ClusterBus,
@@ -151,15 +152,16 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	}
 	changesetSvc := &ChangesetService{changesetCore: csCore}
 	checkSvc := &CheckService{
-		Auth:       stores.Auth,
-		Changesets: stores.Changesets,
-		Slices:     stores.Slices,
-		Repository: stores.Repository,
-		Checks:     stores.Checks,
-		Agents:     stores.Agents,
-		checkLogs:  checkLogs,
-		dispatcher: checkDispatcher,
-		hub:        hub,
+		Auth:        stores.Auth,
+		Changesets:  stores.Changesets,
+		Slices:      stores.Slices,
+		Repository:  stores.Repository,
+		Checks:      stores.Checks,
+		Automations: stores.Automations,
+		Agents:      stores.Agents,
+		checkLogs:   checkLogs,
+		dispatcher:  checkDispatcher,
+		hub:         hub,
 	}
 	if opts.FlakeRetryPolicy != nil {
 		checkSvc.SetFlakeRetryPolicy(*opts.FlakeRetryPolicy)
@@ -234,7 +236,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			OperatorSubjects: opts.OperatorSubjects,
 		},
 		Automation: &AutomationService{
-			Auth: stores.Auth, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository,
+			Auth: stores.Auth, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
 			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
 		},
 		AutomationRun: &AutomationRunService{
@@ -367,6 +369,7 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 	h.AutomationRun.Engine = engine
 	if h.Changeset != nil && h.Changeset.dispatcher != nil {
 		engine.SetCheckLauncher(h.Changeset.dispatcher)
+		h.Changeset.dispatcher.Engine = engine
 		if engine != nil {
 			h.Changeset.dispatcher.onCheckRerun = engine.ReopenForCheckRerun
 		} else {

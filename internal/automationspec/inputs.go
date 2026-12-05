@@ -149,13 +149,21 @@ func (b *BashAction) HasRunsOn() bool {
 	return b != nil && len(b.RunsOn) > 0
 }
 
-// HasContainer reports whether this self-hosted bash action runs inside a container.
+// HasContainer reports whether this bash action runs inside a custom container
+// (either on a runs_on runner or on the slice/account automation daemon pool).
 func (b *BashAction) HasContainer() bool {
 	return b != nil && (b.Image != "" || b.Build != nil || len(b.Setup) > 0 || len(b.Services) > 0)
 }
 
+// UsesDaemonContainer reports whether this bash action executes in a custom
+// container on the slice/account automation daemon pool (agentd) rather than
+// Cloudflare Containers or an explicit runs_on runner.
+func (b *BashAction) UsesDaemonContainer() bool {
+	return b != nil && b.HasContainer() && !b.HasRunsOn()
+}
+
 // RunsOnKey returns a canonical non-empty storage representation of RunsOn
-// targets, or "" for container-hosted runs.
+// targets, or "" for container-hosted or daemon-pool runs.
 func (b *BashAction) RunsOnKey() string {
 	if b == nil || len(b.RunsOn) == 0 {
 		return ""
@@ -224,9 +232,28 @@ func (r *rawRunsOn) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type rawBashCacheSpec struct {
+	MountPath   string   `yaml:"-"`
 	Key         string   `yaml:"key"`
 	RestoreKeys []string `yaml:"restore_keys"`
 	Paths       []string `yaml:"paths"`
+}
+
+func (r *rawBashCacheSpec) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		var p string
+		if err := value.Decode(&p); err != nil {
+			return err
+		}
+		r.MountPath = p
+		return nil
+	}
+	type alias rawBashCacheSpec
+	var a alias
+	if err := decodeNodeStrict(value, &a); err != nil {
+		return err
+	}
+	*r = rawBashCacheSpec(a)
+	return nil
 }
 
 // InputEnvName maps an automation input name to its bash environment variable
@@ -263,7 +290,7 @@ type rawBashAction struct {
 	Cache      []rawBashCacheSpec `yaml:"cache"`
 	RunsOn     rawRunsOn          `yaml:"runs_on"`
 	Image      string             `yaml:"image"`
-	Build      *rawBuild          `yaml:"build"`
+	Build      *checks.RawBuild   `yaml:"build"`
 	Setup      []string           `yaml:"setup"`
 	Services   []string           `yaml:"services"`
 	Memory     string             `yaml:"memory"`
@@ -565,7 +592,7 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 	}
 	var buildSpec *checks.Build
 	if raw.Build != nil {
-		b, err := parseBuildSpec("action.bash", raw.Build)
+		b, err := checks.ParseBuild("action.bash", raw.Build)
 		if err != nil {
 			return nil, "", err
 		}
@@ -603,7 +630,13 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 		containerNetwork = *raw.Network
 	}
 
-	if len(runsOn) > 0 && defaults != nil {
+	// Inherit container defaults only when the automation did not explicitly
+	// override runs_on (e.g. a host-mode VM deploy script sitting beside Go CI
+	// checks in the same automations.yaml) and did not ask for a Cloudflare
+	// hosted runtime/size/egress/network allowlist.
+	inheritContainerDefaults := defaults != nil && len(raw.RunsOn) == 0 &&
+		runtime == "" && size == "" && strings.TrimSpace(t.Egress) == "" && len(t.Network) == 0
+	if inheritContainerDefaults {
 		if image == "" && buildSpec == nil {
 			image = defaults.Image
 			if defaults.Build != nil {
@@ -630,26 +663,26 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 	}
 
 	hasContainerField := image != "" || buildSpec != nil || len(setup) > 0 || len(svcNames) > 0 || mem != "" || cpus != "" || containerNetwork
-	if len(runsOn) > 0 {
+	if len(runsOn) > 0 || hasContainerField {
 		if runtime != "" {
-			return nil, "", fmt.Errorf("action.bash.runtime cannot be combined with runs_on (use image or build for containerized self-hosted runs)")
+			return nil, "", fmt.Errorf("action.bash.runtime cannot be combined with runs_on or custom container image/build")
 		}
 		if size != "" {
-			return nil, "", fmt.Errorf("action.bash.size cannot be combined with runs_on (use memory and cpus for containerized self-hosted runs)")
+			return nil, "", fmt.Errorf("action.bash.size cannot be combined with runs_on or custom container image/build")
 		}
 		if strings.TrimSpace(t.Egress) != "" {
-			return nil, "", fmt.Errorf("egress cannot be combined with action.bash.runs_on")
+			return nil, "", fmt.Errorf("egress cannot be combined with action.bash.runs_on or custom container image/build")
 		}
 		if len(t.Network) > 0 {
-			return nil, "", fmt.Errorf("network allowlist cannot be combined with action.bash.runs_on")
+			return nil, "", fmt.Errorf("network allowlist cannot be combined with action.bash.runs_on or custom container image/build")
 		}
 		if len(svcNames) > 0 && image == "" && buildSpec == nil && len(setup) == 0 {
 			return nil, "", fmt.Errorf("action.bash.services requires action.bash.image or action.bash.build")
 		}
-	} else {
-		if hasContainerField {
-			return nil, "", fmt.Errorf("action.bash image, build, setup, services, memory, cpus, and container network require runs_on (hosted containers use runtime and size)")
+		if len(runsOn) == 0 && image == "" && buildSpec == nil && len(setup) == 0 {
+			return nil, "", fmt.Errorf("action.bash memory, cpus, and container network require image, build, setup, or runs_on")
 		}
+	} else {
 		if runtime == "" {
 			runtime = BashRuntimeBase
 		}
@@ -718,9 +751,9 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 	}
 
 	var env map[string]string
-	if (defaults != nil && len(defaults.Env) > 0) || len(raw.Env) > 0 {
+	if (inheritContainerDefaults && len(defaults.Env) > 0) || len(raw.Env) > 0 {
 		env = make(map[string]string)
-		if defaults != nil {
+		if inheritContainerDefaults {
 			for k, v := range defaults.Env {
 				if !contains(t.Secrets, k) {
 					env[k] = v
@@ -748,7 +781,7 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 	if err != nil {
 		return nil, "", err
 	}
-	if len(caches) == 0 && defaults != nil && len(defaults.Cache) > 0 {
+	if len(caches) == 0 && inheritContainerDefaults && len(defaults.Cache) > 0 {
 		caches = make([]BashCacheSpec, len(defaults.Cache))
 		for i, c := range defaults.Cache {
 			caches[i] = BashCacheSpec{
@@ -776,7 +809,7 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 	}
 
 	egress := ""
-	if len(runsOn) == 0 {
+	if len(runsOn) == 0 && !hasContainerField {
 		egress = strings.ToLower(strings.TrimSpace(t.Egress))
 		switch egress {
 		case "":
@@ -838,6 +871,13 @@ func parseBashCaches(raw []rawBashCacheSpec) ([]BashCacheSpec, error) {
 	}
 	out := make([]BashCacheSpec, 0, len(raw))
 	for i, c := range raw {
+		if c.MountPath != "" {
+			if err := checks.ValidateCacheList("action.bash", []string{c.MountPath}); err != nil {
+				return nil, err
+			}
+			out = append(out, BashCacheSpec{Paths: []string{path.Clean(strings.ReplaceAll(strings.TrimSpace(c.MountPath), "\\", "/"))}})
+			continue
+		}
 		key := strings.TrimSpace(c.Key)
 		if key == "" || len(key) > MaxBashCacheKeyLen || strings.ContainsAny(key, "\r\n\x00") || strings.Contains(key, "..") {
 			return nil, fmt.Errorf("action.bash.cache[%d].key %q is invalid (must be 1..%d chars without .. or newlines)", i, c.Key, MaxBashCacheKeyLen)

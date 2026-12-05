@@ -2,15 +2,19 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"sort"
 	"strings"
 	"sync"
 
 	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authz"
+	"gitslice.io/gitslice/internal/automations"
+	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/gitslicecfg"
@@ -28,6 +32,8 @@ type checkDispatcher struct {
 	Repository  storage.RepositoryStore
 	Slices      storage.SliceStore
 	Agents      storage.AgentStore
+	Automations storage.AutomationStore
+	Engine      *automations.Engine
 	ObjectStore ObjectStore
 
 	hub        *agenthub.Hub
@@ -552,6 +558,30 @@ func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, 
 		return nil, status.Errorf(codes.FailedPrecondition, "check plan could not be resolved: %v", err)
 	}
 	spec, ok := runnableCICheck(plan, checkName)
+	if !ok && prior.GetAutomationRunId() != "" {
+		// Check was projected or launched from an automation (e.g. automations.yaml
+		// action.bash or action.worker).
+		mergeEval, _ := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
+		if autoSpec, _, resolved := d.resolveAutomationBashCheckSpec(ctx, slice, patchset, prior.GetAutomationRunId(), checkName, mergeEval); resolved {
+			spec = autoSpec
+			ok = true
+		} else if d.Automations != nil && d.Engine != nil {
+			if autoRun, aerr := d.Automations.GetAutomationRun(ctx, prior.GetAutomationRunId()); aerr == nil && autoRun != nil {
+				newAutoRun, rerr := d.Engine.Rerun(ctx, *autoRun)
+				if rerr != nil {
+					return nil, grpcError(rerr)
+				}
+				if runs, lerr := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id); lerr == nil {
+					for _, cr := range runs {
+						if cr.GetAutomationRunId() == newAutoRun.ID && cr.GetCheckName() == checkName {
+							return cr, nil
+						}
+					}
+				}
+				return prior, nil
+			}
+		}
+	}
 	if !ok {
 		if reason := erroredCheckReason(plan, checkName); reason != "" {
 			return nil, status.Errorf(codes.FailedPrecondition, "check %q has no resolvable definition in this revision: %s", checkName, reason)
@@ -564,6 +594,123 @@ func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, 
 	}
 	d.handOut(ctx, daemonID)
 	return run, nil
+}
+
+// LaunchAutomationBash dispatches a containerized action.bash automation
+// (without explicit runs_on) to the slice/account automation daemon pool
+// (agentd) as a linked CheckRun. It returns the number of CheckRuns created
+// (0 when an identical passing/active check already exists for this patchset).
+func (d *checkDispatcher) LaunchAutomationBash(ctx context.Context, run storage.AutomationRun, spec automations.RunSpec) (int, error) {
+	if d == nil || d.Checks == nil || d.Changesets == nil || d.Slices == nil {
+		return 0, fmt.Errorf("check dispatcher is not configured")
+	}
+	cs, err := d.Changesets.Get(ctx, run.ChangesetID)
+	if err != nil {
+		return 0, err
+	}
+	patchset := patchsetByID(cs, run.PatchsetID)
+	if patchset == nil {
+		return 0, fmt.Errorf("%w: patchset %s", storage.ErrNotFound, run.PatchsetID)
+	}
+	slice, err := d.Slices.Resolve(ctx, cs.AuthoringSlice)
+	if err != nil {
+		return 0, err
+	}
+	if d.Auth != nil {
+		authorID := strings.TrimSpace(patchset.GetAuthor())
+		allowed, aerr := authz.New(d.Auth).AllowsPublicSliceAutoCompute(ctx, authorID, cs.GetAuthor(), slice)
+		if aerr != nil || !allowed {
+			return 0, fmt.Errorf("automatic CI dispatch skipped for external proposer on public slice")
+		}
+	}
+
+	checkName := run.AutomationID
+	if len(spec.Automation.Checks) > 0 {
+		checkName = automations.CheckID(run.AutomationID, spec.Automation.Checks[0])
+	}
+
+	existing, err := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id)
+	if err != nil {
+		return 0, err
+	}
+	for _, cr := range existing {
+		if cr.GetCheckName() != checkName {
+			continue
+		}
+		switch cr.GetStatus() {
+		case "passed", "queued", "running":
+			// Reuse already-passing or already-active check run on this patchset.
+			return 0, nil
+		}
+	}
+
+	mergeEval, _ := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
+	checkSpec, ok := d.buildAutomationBashCheckSpec(ctx, slice, patchset, run, spec, checkName, mergeEval)
+	if !ok {
+		return 0, fmt.Errorf("automation %s has no runnable container bash spec", run.AutomationID)
+	}
+	return d.sendChecks(ctx, cs, slice, patchset, []checks.CheckSpec{checkSpec}, run.ID)
+}
+
+func (d *checkDispatcher) resolveAutomationBashCheckSpec(ctx context.Context, slice *corev1.Slice, patchset *corev1.Patchset, automationRunID, checkName string, mergeEval mergeRuleEval) (checks.CheckSpec, map[string]bool, bool) {
+	if d == nil || d.Automations == nil || strings.TrimSpace(automationRunID) == "" {
+		return checks.CheckSpec{}, nil, false
+	}
+	autoRun, err := d.Automations.GetAutomationRun(ctx, automationRunID)
+	if err != nil || autoRun == nil || autoRun.Action != automations.ActionBash {
+		return checks.CheckSpec{}, nil, false
+	}
+	var autoSpec automations.RunSpec
+	if json.Unmarshal(autoRun.Spec, &autoSpec) != nil || !autoSpec.Automation.Action.Bash.UsesDaemonContainer() {
+		return checks.CheckSpec{}, nil, false
+	}
+	spec, ok := d.buildAutomationBashCheckSpec(ctx, slice, patchset, *autoRun, autoSpec, checkName, mergeEval)
+	if !ok {
+		return checks.CheckSpec{}, nil, false
+	}
+	allowed := make(map[string]bool, len(autoSpec.Automation.Secrets))
+	for _, sec := range autoSpec.Automation.Secrets {
+		allowed[sec] = true
+	}
+	return spec, allowed, true
+}
+
+func (d *checkDispatcher) buildAutomationBashCheckSpec(ctx context.Context, slice *corev1.Slice, patchset *corev1.Patchset, run storage.AutomationRun, autoSpec automations.RunSpec, checkName string, mergeEval mergeRuleEval) (checks.CheckSpec, bool) {
+	bash := autoSpec.Automation.Action.Bash
+	if bash == nil {
+		return checks.CheckSpec{}, false
+	}
+	runCmd := bash.Run
+	if bash.Script != "" {
+		treeID := autoSpec.DefinitionTree
+		if treeID == "" && run.DefinitionCommitID != "" && d.Repository != nil {
+			if tid, err := d.Repository.RootTreeForCommit(ctx, run.DefinitionCommitID); err == nil {
+				treeID = tid
+			}
+		}
+		if treeID == "" && patchset != nil {
+			treeID = patchset.GetResultTreeId()
+		}
+		if treeID == "" || d.Repository == nil || d.ObjectStore == nil {
+			return checks.CheckSpec{}, false
+		}
+		rawScript, err := TreeFiles{Repository: d.Repository, Objects: d.ObjectStore}.ReadFile(ctx, treeID, path.Join(run.Folder, ".gitslice", bash.Script))
+		if err != nil {
+			return checks.CheckSpec{}, false
+		}
+		runCmd = string(rawScript)
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	if account == "" {
+		account = run.Account
+	}
+	spec := automationspec.BashToCheckSpec(account, run.Folder, checkName, runCmd, autoSpec.Automation.Timeout, bash, nil, true)
+	if canonPaths := mergeEval.RegenerateByCheck[spec.Name]; len(canonPaths) > 0 {
+		logical := logicalPathsForAccount(account, canonPaths)
+		spec.CapturePaths = logical
+		spec.MaterializePaths = ensureMaterializePaths(spec.MaterializePaths, logical)
+	}
+	return spec, true
 }
 
 func (d *checkDispatcher) enqueueCheckRun(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, spec checks.CheckSpec, daemonID string, prior *corev1.CheckRun, cancelReason string) (*corev1.CheckRun, error) {

@@ -11,7 +11,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func parseBuild(owner string, raw *rawBuild) (*Build, error) {
+// ParseBuild validates and normalizes a container image build spec.
+func ParseBuild(owner string, raw *RawBuild) (*Build, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -46,6 +47,10 @@ func parseBuild(owner string, raw *rawBuild) (*Build, error) {
 	}, nil
 }
 
+func parseBuild(owner string, raw *RawBuild) (*Build, error) {
+	return ParseBuild(owner, raw)
+}
+
 // validateBuildPath keeps a build's paths inside its context: relative, with
 // no .. segment. Only the context itself may be "/"-absolute.
 func validateBuildPath(owner, field, value string, absoluteOK bool) error {
@@ -78,7 +83,8 @@ func cleanRelativePaths(values []string) []string {
 	return out
 }
 
-func parseServices(raw map[string]rawService) (map[string]Service, error) {
+// ParseServices validates and normalizes top-level container sidecar service specs.
+func ParseServices(raw map[string]RawService) (map[string]Service, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
@@ -119,6 +125,10 @@ func parseServices(raw map[string]rawService) (map[string]Service, error) {
 	return out, nil
 }
 
+func parseServices(raw map[string]RawService) (map[string]Service, error) {
+	return ParseServices(raw)
+}
+
 func parseOptionalDuration(field, value string) (time.Duration, error) {
 	if value == "" {
 		return 0, nil
@@ -139,7 +149,8 @@ func validatePathList(checkName, field string, values []string, glob bool) error
 	return nil
 }
 
-func validateCacheList(owner string, values []string) error {
+// ValidateCacheList validates container cache mount paths (absolute paths without .. or /).
+func ValidateCacheList(owner string, values []string) error {
 	for _, value := range values {
 		if value == "" {
 			return fmt.Errorf("%s cache contains empty path", owner)
@@ -161,6 +172,10 @@ func validateCacheList(owner string, values []string) error {
 		}
 	}
 	return nil
+}
+
+func validateCacheList(owner string, values []string) error {
+	return ValidateCacheList(owner, values)
 }
 
 func validatePathValue(checkName, field, value string, glob bool) error {

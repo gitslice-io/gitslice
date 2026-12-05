@@ -128,14 +128,43 @@ Before an automation lands, try it in one of two ways:
 	runCmd.Flags().StringArrayVar(&runSecrets, "secret", nil, "with --local: NAME=value for a secret the automation lists (repeatable)")
 	runCmd.Flags().StringArrayVar(&runCallbacks, "callback", nil, "with --local: a file whose contents are POSTed to onCallback after onEvent (repeatable, in order)")
 
+	var rerunFailed bool
+	var rerunChangeset string
 	rerunCmd := &cobra.Command{
-		Use:   "rerun <run-id>",
-		Short: "Run a finished automation run again for the same event",
-		Args:  exactArgs(1, "gs automation rerun <run-id>"),
+		Use:   "rerun [run-id]",
+		Short: "Run a finished automation run again, or rerun all failed runs on a changeset",
+		Args:  maxArgs(1, "gs automation rerun <run-id> | gs automation rerun --failed [--changeset <id>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if rerunFailed {
+				if len(args) > 0 {
+					return userError("invalid_args", "cannot pass a run-id together with --failed", "Usage: gs automation rerun --failed [--changeset <id>]")
+				}
+				return r.runAutomationRerunFailed(cmd.Context(), *opts, rerunChangeset)
+			}
+			if len(args) != 1 {
+				return userError("invalid_args", "run-id is required (or pass --failed)", "Usage: gs automation rerun <run-id> | gs automation rerun --failed [--changeset <id>]")
+			}
 			return r.runAutomationRunAction(cmd.Context(), *opts, args[0], "rerun")
 		},
 	}
+	rerunCmd.Flags().BoolVar(&rerunFailed, "failed", false, "rerun all failed or errored automation runs on the changeset")
+	rerunCmd.Flags().StringVar(&rerunChangeset, "changeset", "", "changeset to rerun failed automations for (default: active workspace changeset)")
+
+	var allowPatchset string
+	allowCmd := &cobra.Command{
+		Use:   "allow [changeset]",
+		Short: "Authorize folder secrets for a draft changeset's CI & automation runs",
+		Args:  maxArgs(1, "gs automation allow [changeset] [--patchset <id>]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			changeset := ""
+			if len(args) == 1 {
+				changeset = args[0]
+			}
+			return r.runCheckAllow(cmd.Context(), *opts, changeset, allowPatchset)
+		},
+	}
+	allowCmd.Flags().StringVar(&allowPatchset, "patchset", "", "specific patchset ID (default: current patchset)")
+
 	cancelCmd := &cobra.Command{
 		Use:   "cancel <run-id>",
 		Short: "Cancel an automation run that has not finished",
@@ -178,7 +207,7 @@ Before an automation lands, try it in one of two ways:
 	validateCmd.Flags().StringVar(&validateSeverity, "severity", "error", "issue severity: error (exit non-zero) or warn (advisory, exit 0)")
 	withSchemaOutput[automationValidateOutput](validateCmd)
 
-	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, runCmd, rerunCmd, cancelCmd, inspectCmd, validateCmd)
+	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, runCmd, rerunCmd, allowCmd, cancelCmd, inspectCmd, validateCmd)
 	return autoCmd
 }
 

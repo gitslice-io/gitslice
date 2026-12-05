@@ -49,7 +49,7 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 	for _, p := range changedPaths {
 		cp := path.Clean("/" + strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/"))
 		cleanedPaths = append(cleanedPaths, cp)
-		for _, folder := range folderSpine(root, cp) {
+		for _, folder := range FolderSpine(root, cp) {
 			if !seenFolder[folder] {
 				seenFolder[folder] = true
 				folders = append(folders, folder)
@@ -85,7 +85,7 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 			if !hasChangesetTrigger(a.On) {
 				continue
 			}
-			if len(a.Refs) > 0 && !refMatches(a.Refs, ref) {
+			if len(a.Refs) > 0 && !RefMatches(a.Refs, ref) {
 				continue
 			}
 			matched := false
@@ -93,7 +93,7 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 				if !gspaths.Contains(folder, cp) {
 					continue
 				}
-				ok, gerr := globsMatch(root, folder, a.Paths, cp)
+				ok, gerr := GlobsMatch(root, folder, a.Paths, cp)
 				if gerr == nil && ok {
 					matched = true
 					break
@@ -103,7 +103,7 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 				continue
 			}
 			matches = append(matches, LocalMatch{
-				ID:         automationID(root, folder, name),
+				ID:         AutomationID(root, folder, name),
 				Name:       name,
 				Folder:     folder,
 				Automation: a,
@@ -123,7 +123,8 @@ func hasChangesetTrigger(on []string) bool {
 	return false
 }
 
-func refMatches(refs []string, ref string) bool {
+// RefMatches compares target refs, where "main" stands for refs/global/main.
+func RefMatches(refs []string, ref string) bool {
 	for _, r := range refs {
 		if r == ref || "refs/global/"+r == ref || "refs/heads/"+r == ref {
 			return true
@@ -132,7 +133,8 @@ func refMatches(refs []string, ref string) bool {
 	return false
 }
 
-func folderSpine(root, p string) []string {
+// FolderSpine lists the folders from root down to the folder holding p.
+func FolderSpine(root, p string) []string {
 	p = path.Clean("/" + strings.TrimSpace(p))
 	if !gspaths.Contains(root, p) {
 		return nil
@@ -150,7 +152,9 @@ func folderSpine(root, p string) []string {
 	return out
 }
 
-func automationID(root, folder, name string) string {
+// AutomationID formats an automation's qualified id: its folder relative to
+// the account root, then its name; just the name at the account root.
+func AutomationID(root, folder, name string) string {
 	dir := strings.TrimPrefix(strings.TrimPrefix(folder, root), "/")
 	if dir == "" {
 		return name
@@ -158,7 +162,8 @@ func automationID(root, folder, name string) string {
 	return dir + "/" + name
 }
 
-func globsMatch(root, folder string, patterns []string, p string) (bool, error) {
+// GlobsMatch applies an automation's paths globs to canonical path p under folder.
+func GlobsMatch(root, folder string, patterns []string, p string) (bool, error) {
 	included := true
 	for _, pattern := range patterns {
 		if !strings.HasPrefix(pattern, "!") {

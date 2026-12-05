@@ -116,20 +116,25 @@ type rawFile struct {
 	Services map[string]rawService `yaml:"services"`
 }
 
-type rawBuild struct {
+// RawBuild is the YAML decoding shape for a container image build spec.
+type RawBuild struct {
 	Context    string   `yaml:"context"`
 	Dockerfile string   `yaml:"dockerfile"`
 	Inputs     []string `yaml:"inputs"`
 	Timeout    string   `yaml:"timeout"`
 }
 
-type rawService struct {
+// RawService is the YAML decoding shape for a top-level sidecar service spec.
+type RawService struct {
 	Image        string            `yaml:"image"`
 	Env          map[string]string `yaml:"env"`
 	Ready        string            `yaml:"ready"`
 	ReadyTimeout string            `yaml:"ready_timeout"`
 	Memory       string            `yaml:"memory"`
 }
+
+type rawBuild = RawBuild
+type rawService = RawService
 
 type rawDefaults struct {
 	Image     string            `yaml:"image"`

@@ -167,8 +167,9 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	}
 	var ciDaemonAdd, ciDaemonRemove bool
 	setCIDaemonCmd := &cobra.Command{
-		Use:   "set-ci-daemon <account> <daemon-id>",
-		Short: "Set an account's default CI runner, or add/remove one in its pool",
+		Use:     "set-ci-daemon <account> <daemon-id>",
+		Aliases: []string{"set-daemon"},
+		Short:   "Set an account's default automation/CI runner, or add/remove one in its pool",
 		Long: "Set the default CI runner pool for an account. Every slice under /<account> inherits this pool\n" +
 			"unless it configures its own slice override. Pass --add to append a backup runner, --remove to\n" +
 			"remove one, or \"\" as <daemon-id> to clear the pool.",

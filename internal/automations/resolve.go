@@ -8,9 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/bmatcuk/doublestar/v4"
-
 	gspaths "gitslice.io/gitslice/core/paths"
+	"gitslice.io/gitslice/internal/automationspec"
 )
 
 // ErrNotFound is what a TreeReader returns for a missing file.
@@ -193,74 +192,21 @@ func changeMatches(root, folder string, patterns []string, c Change) (bool, erro
 }
 
 func globsMatch(root, folder string, patterns []string, p string) (bool, error) {
-	included := true
-	for _, pattern := range patterns {
-		if !strings.HasPrefix(pattern, "!") {
-			included = false
-			break
-		}
-	}
-	for _, pattern := range patterns {
-		negate := strings.HasPrefix(pattern, "!")
-		glob := strings.TrimPrefix(pattern, "!")
-		var target string
-		if strings.HasPrefix(glob, "/") {
-			glob = strings.TrimPrefix(glob, "/")
-			target = strings.TrimPrefix(strings.TrimPrefix(p, root), "/")
-		} else {
-			target = strings.TrimPrefix(strings.TrimPrefix(p, folder), "/")
-		}
-		ok, err := doublestar.Match(glob, target)
-		if err != nil {
-			return false, fmt.Errorf("paths glob %q: %w", pattern, err)
-		}
-		if ok && negate {
-			return false, nil
-		}
-		if ok {
-			included = true
-		}
-	}
-	return included, nil
+	return automationspec.GlobsMatch(root, folder, patterns, p)
 }
 
-// refMatches compares refs, where "main" stands for refs/global/main.
 func refMatches(refs []string, ref string) bool {
-	for _, r := range refs {
-		if r == ref || "refs/global/"+r == ref || "refs/heads/"+r == ref {
-			return true
-		}
-	}
-	return false
+	return automationspec.RefMatches(refs, ref)
 }
 
-// folderSpine lists the folders from root down to the folder holding p.
 func folderSpine(root, p string) []string {
-	p = path.Clean("/" + strings.TrimSpace(p))
-	if !gspaths.Contains(root, p) {
-		return nil
-	}
-	out := []string{root}
-	rel := strings.TrimPrefix(strings.TrimPrefix(path.Dir(p), root), "/")
-	if rel == "" || path.Dir(p) == root {
-		return out
-	}
-	current := root
-	for _, segment := range strings.Split(rel, "/") {
-		current += "/" + segment
-		out = append(out, current)
-	}
-	return out
+	return automationspec.FolderSpine(root, p)
 }
 
 // ID is a trigger's id: its folder relative to the account root, then its
 // name; just the name at the root.
 func ID(root, folder, name string) string {
-	dir := strings.TrimPrefix(strings.TrimPrefix(folder, root), "/")
-	if dir == "" {
-		return name
-	}
-	return dir + "/" + name
+	return automationspec.AutomationID(root, folder, name)
 }
 
 // splitID splits a trigger or check id into its folder (relative to the

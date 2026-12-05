@@ -467,63 +467,8 @@ func resolveLocalBashAutomations(
 			}
 			runCmd = string(rawScript)
 		}
-		folderRel := strings.TrimPrefix(m.Folder, "/")
-		workDir := folderRel
-		if wd := strings.TrimSpace(bash.WorkingDir); wd != "" && wd != "." {
-			if workDir != "" {
-				workDir = path.Join(workDir, wd)
-			} else {
-				workDir = wd
-			}
-		}
-		if workDir == "" {
-			workDir = "."
-		}
-		var buildSpec *checks.ImageBuild
-		if bash.Build != nil {
-			ctxDir := "/" + folderRel
-			if bash.Build.Context != "" && bash.Build.Context != "." {
-				if strings.HasPrefix(bash.Build.Context, "/") {
-					ctxDir = "/" + path.Join(account, strings.TrimPrefix(bash.Build.Context, "/"))
-				} else {
-					ctxDir = "/" + path.Join(folderRel, bash.Build.Context)
-				}
-			}
-			buildSpec = &checks.ImageBuild{
-				ContextDir: path.Clean(ctxDir),
-				Dockerfile: bash.Build.Dockerfile,
-				Inputs:     append([]string(nil), bash.Build.Inputs...),
-				Timeout:    bash.Build.Timeout,
-			}
-		}
-		var serviceSpecs []checks.ServiceSpec
-		if len(bash.ServiceSpecs) > 0 {
-			for svcName, svc := range bash.ServiceSpecs {
-				serviceSpecs = append(serviceSpecs, checks.ServiceSpec{
-					Name:         svcName,
-					Image:        svc.Image,
-					Env:          svc.Env,
-					Ready:        svc.Ready,
-					ReadyTimeout: svc.ReadyTimeout,
-					Memory:       svc.Memory,
-				})
-			}
-		}
-		specs = append(specs, checks.CheckSpec{
-			Name:       m.ID,
-			Run:        runCmd,
-			Image:      bash.Image,
-			Build:      buildSpec,
-			Setup:      append([]string(nil), bash.Setup...),
-			Services:   serviceSpecs,
-			WorkingDir: "/" + strings.TrimPrefix(workDir, "/"),
-			Env:        bash.Env,
-			Network:    bash.ContainerNetwork,
-			Memory:     bash.Memory,
-			CPUs:       bash.CPUs,
-			Timeout:    m.Automation.Timeout,
-			Scope:      account,
-		})
+		spec := automationspec.BashToCheckSpec(account, m.Folder, m.ID, runCmd, m.Automation.Timeout, bash, nil, true)
+		specs = append(specs, spec)
 		seen[m.ID] = struct{}{}
 	}
 	return specs, skipped

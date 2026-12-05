@@ -819,6 +819,68 @@ func (r Runner) runAutomationRunAction(ctx context.Context, opts commandOptions,
 	return r.printAutomationRun(opts, verb, run)
 }
 
+func (r Runner) runAutomationRerunFailed(ctx context.Context, opts commandOptions, changesetHandle string) error {
+	var rerunRuns []*corev1.AutomationRun
+	var fullCSID string
+	if err := r.withChangesetSession(ctx, changesetHandle, func(s *Session, target ChangesetTarget) error {
+		cs, err := s.GetChangeset(target.ChangesetID)
+		if err != nil {
+			return automationError(err)
+		}
+		fullCSID = cs.GetId()
+		resp, err := s.Automation().ListAutomationRuns(s.Ctx(), &corev1.ListAutomationRunsRequest{
+			Account:     cs.GetAuthoringSlice().GetAccount(),
+			ChangesetId: fullCSID,
+			Limit:       100,
+		})
+		if err != nil {
+			return automationError(err)
+		}
+		latestByAuto := map[string]*corev1.AutomationRun{}
+		for _, run := range resp.GetRuns() {
+			if run.GetPatchsetId() != "" && cs.GetCurrentPatchsetId() != "" && run.GetPatchsetId() != cs.GetCurrentPatchsetId() {
+				continue
+			}
+			if _, seen := latestByAuto[run.GetAutomationId()]; !seen {
+				latestByAuto[run.GetAutomationId()] = run
+			}
+		}
+		for _, run := range latestByAuto {
+			st := run.GetStatus()
+			if st != "failed" && st != "errored" && st != "timed_out" {
+				continue
+			}
+			again, err := s.Automation().RerunAutomationRun(s.Ctx(), &corev1.RerunAutomationRunRequest{RunId: run.GetId()})
+			if err != nil {
+				return automationError(err)
+			}
+			rerunRuns = append(rerunRuns, again)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if opts.JSONOutput() {
+		return r.writeJSONOutput(opts, map[string]any{
+			"changeset_id": fullCSID,
+			"rerun_count":  len(rerunRuns),
+			"runs":         rerunRuns,
+		})
+	}
+	if len(rerunRuns) == 0 {
+		if !opts.Quiet {
+			fmt.Fprintln(r.Stdout, "no failed automation runs on current patchset")
+		}
+		return nil
+	}
+	for _, run := range rerunRuns {
+		if err := r.printAutomationRun(opts, "queued", run); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // fullAutomationChangesetID turns a changeset handle into its id.
 func (s *Session) fullAutomationChangesetID(handle string) (string, error) {
 	cs, err := s.GetChangeset(strings.TrimSpace(handle))

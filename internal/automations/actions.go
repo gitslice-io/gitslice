@@ -63,6 +63,8 @@ func (e *Engine) CloseChecks(ctx context.Context, run storage.AutomationRun, sta
 // action.bash automation that declares (or implicitly projects via required: true)
 // check names, so `gs check list`, the web UI, and `gs submit` immediately see
 // the automation as an active check without requiring manual gs-auto check calls.
+// Daemon-backed container bash runs (UsesDaemonContainer) skip this step because
+// launchDaemonBash creates their real "ci" CheckRun on the slice/account daemon.
 func (e *Engine) EnsureProjectedChecks(ctx context.Context, run storage.AutomationRun) {
 	if e == nil || e.stores.Checks == nil || run.Action != ActionBash || run.ChangesetID == "" || run.PatchsetID == "" {
 		return
@@ -72,6 +74,9 @@ func (e *Engine) EnsureProjectedChecks(ctx context.Context, run storage.Automati
 	}
 	var spec RunSpec
 	if json.Unmarshal(run.Spec, &spec) != nil || len(spec.Automation.Checks) == 0 {
+		return
+	}
+	if spec.Automation.Action.Bash.UsesDaemonContainer() {
 		return
 	}
 	existing := map[string]bool{}
@@ -173,6 +178,76 @@ func (e *Engine) SecretsFor(ctx context.Context, folder string, names []string) 
 	return out, missing, nil
 }
 
+type daemonBashLauncher interface {
+	LaunchAutomationBash(ctx context.Context, run storage.AutomationRun, spec RunSpec) (int, error)
+}
+
+func isDaemonBackedRun(run storage.AutomationRun) bool {
+	if run.Action == ActionCheck {
+		return true
+	}
+	if run.Action == ActionBash && run.RunsOn == "" {
+		var spec RunSpec
+		if json.Unmarshal(run.Spec, &spec) == nil && spec.Automation.Action.Bash.UsesDaemonContainer() {
+			return true
+		}
+	}
+	return false
+}
+
+// launchDaemonBash dispatches a containerized action.bash automation (without
+// explicit runs_on) to the slice/account automation daemon pool (agentd) as a
+// linked CheckRun, waiting until the daemon finishes executing it.
+func (e *Engine) launchDaemonBash(ctx context.Context, queued storage.AutomationRun) {
+	run, err := e.stores.Automations.ClaimAutomationRun(ctx, queued.ID, RunLease)
+	if err != nil {
+		return
+	}
+	fail := func(reason string) {
+		if updated, uerr := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{Status: storage.AutomationRunErrored, Error: reason}); uerr == nil {
+			e.CloseChecks(ctx, *updated, "errored", reason)
+			e.OnRunFinished(ctx, *updated)
+		}
+	}
+	var spec RunSpec
+	if err := json.Unmarshal(run.Spec, &spec); err != nil {
+		fail("the run has an unreadable spec")
+		return
+	}
+	if run.ChangesetID == "" || run.PatchsetID == "" {
+		fail("container bash automations without runs_on require a changeset event")
+		return
+	}
+	launcher, ok := e.launcher.(daemonBashLauncher)
+	if !ok || launcher == nil {
+		fail("this server cannot run daemon container bash automations")
+		return
+	}
+	created, err := launcher.LaunchAutomationBash(ctx, *run, spec)
+	switch {
+	case err != nil && created == 0:
+		fail(err.Error())
+		return
+	case created == 0:
+		// Nothing to run: an identical check already passed or was reused.
+		if updated, uerr := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{Status: storage.AutomationRunSucceeded}); uerr == nil {
+			e.OnRunFinished(ctx, *updated)
+		}
+		return
+	}
+	timeout := spec.Automation.Timeout
+	if timeout <= 0 {
+		timeout = 20 * time.Minute
+	}
+	update := storage.AutomationRunUpdate{Status: storage.AutomationRunWaiting, Deadline: time.Now().Add(timeout)}
+	if err != nil {
+		update.Error = err.Error()
+	}
+	if _, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, update); err == nil {
+		e.FinishIfDone(ctx, run.ID)
+	}
+}
+
 // launch runs a check action: its checks go to the changeset's CI daemon
 // and the run waits for them.
 func (e *Engine) launch(ctx context.Context, queued storage.AutomationRun) {
@@ -252,16 +327,16 @@ func (e *Engine) ChecksOutcome(ctx context.Context, run storage.AutomationRun) s
 	return storage.AutomationRunSucceeded
 }
 
-// ReopenForCheckRerun moves a finished check-action automation run back to
-// waiting when one of its checks is rerun (for example via gs check rerun or
-// AllowPatchsetSecrets), extending its deadline so FinishIfDone settles the
-// updated outcome once the rerun completes.
+// ReopenForCheckRerun moves a finished check-backed automation run back to
+// waiting when one of its checks is rerun (for example via gs auto rerun,
+// gs check rerun, or AllowPatchsetSecrets), extending its deadline so
+// FinishIfDone settles the updated outcome once the rerun completes.
 func (e *Engine) ReopenForCheckRerun(ctx context.Context, runID string) {
 	if e == nil || e.stores.Automations == nil || strings.TrimSpace(runID) == "" {
 		return
 	}
 	run, err := e.stores.Automations.GetAutomationRun(ctx, runID)
-	if err != nil || run == nil || run.Action != ActionCheck {
+	if err != nil || run == nil || !isDaemonBackedRun(*run) {
 		return
 	}
 	if !storage.AutomationRunFinal(run.Status) {
@@ -286,7 +361,7 @@ func (e *Engine) ReopenForCheckRerun(ctx context.Context, runID string) {
 }
 
 // FinishIfDone ends a waiting or callback-claimed run once every check it
-// reported or launched has a result. For check-action runs, it also re-settles
+// reported or launched has a result. For check-backed runs, it also re-settles
 // a previously failed/errored/timed-out run when rerun child checks finish so
 // the parent automation stays consistent with its latest check attempts.
 func (e *Engine) FinishIfDone(ctx context.Context, runID string) {
@@ -299,7 +374,7 @@ func (e *Engine) FinishIfDone(ctx context.Context, runID string) {
 	}
 	inCallback := run.Status == storage.AutomationRunRunning && !run.Deadline.IsZero()
 	isOpen := run.Status == storage.AutomationRunWaiting || inCallback
-	canResettleCheck := run.Action == ActionCheck && storage.AutomationRunFinal(run.Status)
+	canResettleCheck := isDaemonBackedRun(*run) && storage.AutomationRunFinal(run.Status)
 	if !isOpen && !canResettleCheck {
 		return
 	}

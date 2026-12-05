@@ -18,11 +18,12 @@ import (
 // CheckService implements gitslice.core.v1.CheckService for querying and
 // reporting CI check runs, artifacts, and logs on patchsets.
 type CheckService struct {
-	Auth       roleAndSubjectStore
-	Changesets storage.ChangesetStore
-	Slices     storage.SliceStore
-	Repository storage.RepositoryStore
-	Checks     storage.CheckStore
+	Auth        roleAndSubjectStore
+	Changesets  storage.ChangesetStore
+	Slices      storage.SliceStore
+	Repository  storage.RepositoryStore
+	Checks      storage.CheckStore
+	Automations storage.AutomationStore
 	// Agents and hub say whether a run's daemon is connected, so a queued
 	// run can say what it waits for.
 	Agents storage.AgentStore
@@ -410,6 +411,26 @@ func (s *CheckService) sendPersistedCheckLogs(ctx context.Context, runID string,
 			return grpcError(err)
 		}
 		*lastSeq = log.GetSeq()
+	}
+	if len(logs) == 0 && s.Automations != nil {
+		if cr, cerr := s.Checks.GetCheckRun(ctx, runID); cerr == nil && cr.GetAutomationRunId() != "" {
+			if autoLogs, lerr := s.Automations.ListAutomationRunLogs(ctx, cr.GetAutomationRunId(), *lastSeq, 1000); lerr == nil {
+				for _, al := range autoLogs {
+					if al.Seq <= *lastSeq {
+						continue
+					}
+					if err := stream.Send(&corev1.CheckRunLog{
+						RunId:     runID,
+						Seq:       al.Seq,
+						Chunk:     al.Chunk,
+						CreatedAt: formatTime(al.CreatedAt),
+					}); err != nil {
+						return grpcError(err)
+					}
+					*lastSeq = al.Seq
+				}
+			}
+		}
 	}
 	return nil
 }

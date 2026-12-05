@@ -288,6 +288,7 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 		return nil, err
 	}
 	byName := map[string]checks.CheckSpec{}
+	secretAllowByName := map[string]map[string]bool{}
 	account := strings.TrimSpace(slice.GetRef().GetAccount())
 	for _, spec := range append(append([]checks.CheckSpec(nil), plan.Runnable...), plan.Triggered...) {
 		if canonPaths := mergeEval.RegenerateByCheck[spec.Name]; len(canonPaths) > 0 {
@@ -296,6 +297,15 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 			spec.MaterializePaths = ensureMaterializePaths(spec.MaterializePaths, logical)
 		}
 		byName[spec.Name] = spec
+	}
+	for _, run := range runs {
+		if _, ok := byName[run.CheckName]; ok || run.GetAutomationRunId() == "" {
+			continue
+		}
+		if autoSpec, allowedSecrets, ok := d.resolveAutomationBashCheckSpec(ctx, slice, patchset, run.GetAutomationRunId(), run.CheckName, mergeEval); ok {
+			byName[run.CheckName] = autoSpec
+			secretAllowByName[run.CheckName] = allowedSecrets
+		}
 	}
 	var queued []checks.CheckSpec
 	for _, run := range runs {
@@ -308,6 +318,23 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 		secrets, err = d.secretsForChecks(ctx, slice.GetRef().GetAccount(), queued)
 		if err != nil {
 			return nil, err
+		}
+		// Automation-defined checks explicitly opt in to secrets via `secrets: [...]`;
+		// never inject undeclared folder secrets into them.
+		for name, allow := range secretAllowByName {
+			if len(allow) == 0 {
+				delete(secrets, name)
+				continue
+			}
+			if folderSecrets := secrets[name]; len(folderSecrets) > 0 {
+				filtered := make(map[string]string, len(allow))
+				for k, v := range folderSecrets {
+					if allow[k] {
+						filtered[k] = v
+					}
+				}
+				secrets[name] = filtered
+			}
 		}
 	}
 	skippedByName := map[string]string{}

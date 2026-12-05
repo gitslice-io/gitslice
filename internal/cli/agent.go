@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -94,6 +95,7 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
 	startCmd.Flags().BoolVar(&start.Automation, "automation", false, "run as an automation agent (checks and automation jobs; default)")
 	startCmd.Flags().BoolVar(&start.CI, "ci", false, "deprecated alias for --automation")
+	_ = startCmd.Flags().MarkHidden("ci")
 	_ = startCmd.Flags().MarkHidden("idle-timeout")
 
 	statusSlice := ""
@@ -103,7 +105,7 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 		Long: `List the daemons you started and those of agents you own, with the slices that
 use each as their CI daemon and the slices each is exposed to. With --slice, also
 list the daemons their owners exposed to that slice: the ones you can choose from
-with gs slice set-ci-daemon.`,
+with gs slice set-daemon.`,
 		Args: noArgs("gs agent status [--slice <slice>] [--format text|json] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return r.runAgentStatus(cmd.Context(), *opts, statusSlice)
@@ -113,10 +115,10 @@ with gs slice set-ci-daemon.`,
 
 	exposeCmd := &cobra.Command{
 		Use:   "expose <daemon> <slice>",
-		Short: "Let a slice's owners choose a daemon of yours as its CI daemon",
-		Long: `A CI daemon runs a slice's checks and receives its secrets, so you decide which
+		Short: "Let a slice's owners choose a daemon of yours as its automation daemon",
+		Long: `An automation daemon runs a slice's checks and receives its secrets, so you decide which
 slices yours is exposed to. Once you expose it, the owners and admins of that
-slice can choose it with gs slice set-ci-daemon. You must be able to read the
+slice can choose it with gs slice set-daemon. You must be able to read the
 slice. gs agent unexpose withdraws it: the slice's checks are then refused until
 it names another daemon.`,
 		Args: exactArgs(2, "gs agent expose <daemon> <slice|account:slice>"),
@@ -195,9 +197,6 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	}
 
 	runtimeName := agentd.AutomationRuntimeName
-	if !in.Automation && in.CI {
-		runtimeName = agentd.CIRuntimeName
-	}
 
 	root := r.cwd()
 	if abs, err := filepath.Abs(root); err == nil {
@@ -228,16 +227,18 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	}
 
 	host := r.agentHost(cfg, opts)
-	var runnerStarted bool
+	var runnerOnce sync.Once
+	var runnerWG sync.WaitGroup
 	if runnerAccount != "" {
 		origReportOnline := host.ReportOnline
 		host.ReportOnline = func(daemonID string) error {
-			if !runnerStarted {
-				runnerStarted = true
+			runnerOnce.Do(func() {
+				runnerWG.Add(1)
 				go func() {
+					defer runnerWG.Done()
 					_ = r.runAgentRunnerLoop(signalCtx, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "")
 				}()
-			}
+			})
 			if origReportOnline != nil {
 				return origReportOnline(daemonID)
 			}
@@ -250,7 +251,10 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	daemon.Name = in.Name
 	daemon.DetachAfter = detachAfter
 	daemon.Quiet = opts.Quiet
-	return daemon.Run(signalCtx, runtimeName, idleTimeout, true)
+	runErr := daemon.Run(signalCtx, runtimeName, idleTimeout, true)
+	stopSignals()
+	runnerWG.Wait()
+	return runErr
 }
 
 func (r Runner) agentHost(cfg UserConfig, opts commandOptions) agentd.HostCallbacks {
@@ -314,6 +318,7 @@ func (r Runner) agentDoctorCommand(opts *commandOptions) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&automation, "automation", false, "check an automation agent daemon")
 	cmd.Flags().BoolVar(&ci, "ci", false, "deprecated alias for --automation")
+	_ = cmd.Flags().MarkHidden("ci")
 	return cmd
 }
 
@@ -346,15 +351,19 @@ func (r Runner) agentInstallCommand(opts *commandOptions) *cobra.Command {
 	in := agentd.InstallOptions{Automation: true}
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install an automation/CI agent daemon as a user service",
-		Args:  noArgs("gs agent install [--automation] [--name NAME] [--print]"),
+		Short: "Install a unified automation & CI agent daemon as a user service",
+		Args:  noArgs("gs agent install [--name NAME] [--account ACCOUNT] [--label LABEL]... [--poll-interval DURATION] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return r.runAgentInstall(cmd.Context(), *opts, in)
 		},
 	}
 	cmd.Flags().BoolVar(&in.Automation, "automation", true, "install an automation agent daemon")
 	cmd.Flags().BoolVar(&in.CI, "ci", false, "deprecated alias for --automation")
+	_ = cmd.Flags().MarkHidden("ci")
 	cmd.Flags().StringVar(&in.Name, "name", "", "daemon name (defaults to this machine name)")
+	cmd.Flags().StringVar(&in.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same daemon service")
+	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
+	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
 	return cmd
 }

@@ -133,8 +133,9 @@ func (r Runner) sliceCommand(opts *commandOptions) *cobra.Command {
 	sliceDeleteCmd.Flags().BoolVar(&sliceDeleteYes, "yes", sliceDeleteYes, "confirm slice deletion")
 	var ciDaemonAdd, ciDaemonRemove bool
 	sliceSetCIDaemonCmd := &cobra.Command{
-		Use:   "set-ci-daemon <slice|account:slice> <daemon-id>",
-		Short: "Set the slice CI daemon, or add one to its pool",
+		Use:     "set-ci-daemon <slice|account:slice> <daemon-id>",
+		Aliases: []string{"set-daemon"},
+		Short:   "Set the slice automation/CI daemon, or add one to its pool",
 		Long: "Set the daemon that runs the slice's CI checks. A slice can have a pool of CI daemons:\n" +
 			"--add appends one and --remove takes one out. Each check run goes to the first daemon\n" +
 			"of the pool that is online, and a run waiting on a daemon that went away moves to the\n" +
