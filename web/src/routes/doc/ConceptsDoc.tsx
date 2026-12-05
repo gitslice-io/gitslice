@@ -70,16 +70,22 @@ Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native
             non-overlapping stale changesets automatically as a new patchset (re-running checks and
             approvals).
           </BulletPoint>
-          <BulletPoint label="Hot-file merge rules (.gitslice/merge.yaml):">
-            For lockfiles and generated files where even a textually clean 3-way merge can be wrong,
-            configure per-path rules in <InlineCode>.gitslice/merge.yaml</InlineCode>:{" "}
+          <BulletPoint label="Merge policies & hot-file rules (.gitslice/merge.yaml):">
+            Configure per-folder and per-path merge strategies in{" "}
+            <InlineCode>.gitslice/merge.yaml</InlineCode> (nearest file wins, first matching rule
+            applies): <InlineCode>merge: ast</InlineCode> (the implicit default) runs 3-way line
+            merge with AST/structural auto-merge fallback (and optional{" "}
+            <InlineCode>recheck: [...]</InlineCode> verification),{" "}
+            <InlineCode>merge: line</InlineCode> restricts a folder or glob to strict 3-way text
+            merge (disabling AST auto-merge), and <InlineCode>merge: fail</InlineCode> never
+            auto-merges when both sides modified a file. For lockfiles and generated files,{" "}
             <InlineCode>merge: recheck</InlineCode> requires verification checks on every merged
             patchset, <InlineCode>merge: regenerate</InlineCode> skips text merge and runs your
             regenerator command locally on <InlineCode>gs sync</InlineCode> (or via a CI check with
             automatic patchset writeback on <InlineCode>merge_on_submit</InlineCode>), and{" "}
             <InlineCode>recheck_on_base_change: true</InlineCode> forces a rebase and CI re-run
-            whenever that hot file moves on <InlineCode>main</InlineCode> without blocking unrelated
-            slices.
+            whenever a matching file moves on <InlineCode>main</InlineCode> without blocking
+            unrelated slices.
           </BulletPoint>
           <BulletPoint label="Advisory path intents:">
             When multiple people or agents edit the same slice in parallel, reserve a path or glob

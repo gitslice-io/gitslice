@@ -155,7 +155,21 @@ func (r Runner) applyWorkspaceSyncMergeStrategyWithOptions(ctx context.Context, 
 				continue
 			}
 
-			allowStructuredMerge := !hasRule || matched.Rule.Strategy == mergerules.Recheck
+			// merge: fail NEVER auto-merges when both sides modified the path
+			// (not even a clean 3-way line merge); always emit a sync_manual
+			// conflict (with structured hunks if overlapping lines exist).
+			if hasRule && matched.Rule.Strategy == mergerules.Fail {
+				hunks, err := r.workspaceConflictHunks(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict)
+				if err != nil {
+					return err
+				}
+				conflict.ConflictClass = "sync_manual"
+				conflict.Hunks = hunks
+				remaining = append(remaining, conflict)
+				continue
+			}
+
+			allowStructuredMerge := !hasRule || matched.Rule.Strategy == mergerules.AST || matched.Rule.Strategy == mergerules.Recheck
 			merged, hunks, ok, err := r.tryLineMergeWorkspaceConflictWithOptions(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict, allowStructuredMerge)
 			if err != nil {
 				return err
@@ -196,6 +210,38 @@ func (r Runner) applyWorkspaceSyncMergeStrategyWithOptions(ctx context.Context, 
 func (r Runner) tryLineMergeWorkspaceConflict(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict) (mergedWorkspaceFile, bool, error) {
 	merged, _, ok, err := r.tryLineMergeWorkspaceConflictWithOptions(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict, true)
 	return merged, ok, err
+}
+
+func (r Runner) workspaceConflictHunks(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict) ([]workspace.ConflictHunk, error) {
+	baseFile, baseOK := base.Files[conflict.Path]
+	localFile, localOK := current[conflict.Path]
+	remoteFile, remoteOK := remote[conflict.Path]
+	if !baseOK || !localOK || !remoteOK {
+		return nil, nil
+	}
+	baseData, baseExists, err := r.remoteFileBytes(ctx, repo, cache, oldBaseCommitID, baseFile, true)
+	if err != nil {
+		return nil, err
+	}
+	localData, localExists, err := localWorkspaceFileBytes(localFile, true)
+	if err != nil {
+		return nil, err
+	}
+	remoteData, remoteExists, err := r.remoteFileBytes(ctx, repo, cache, newBaseCommitID, remoteFile.BaseSnapshotFile, true)
+	if err != nil {
+		return nil, err
+	}
+	if !baseExists || !localExists || !remoteExists {
+		return nil, nil
+	}
+	if !isTextConflictSide(baseData, true) || !isTextConflictSide(localData, true) || !isTextConflictSide(remoteData, true) {
+		return nil, nil
+	}
+	_, rawHunks := diffutil.Merge3WithHunks(baseData, localData, remoteData, "gitslice local", "gitslice remote")
+	if len(rawHunks) == 0 {
+		return nil, nil
+	}
+	return merge.BuildWorkspaceConflictHunks(conflict.Path, baseData, localData, remoteData, rawHunks), nil
 }
 
 func (r Runner) tryLineMergeWorkspaceConflictWithOptions(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict, allowStructuredMerge bool) (mergedWorkspaceFile, []workspace.ConflictHunk, bool, error) {

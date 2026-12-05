@@ -246,3 +246,208 @@ rules:
 	}
 	_ = corev1.ConflictHunk{}
 }
+
+func TestWorkspaceSyncMergePolicyLineASTAndSubfolderOverride(t *testing.T) {
+	cache, err := clientcache.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("clientcache.Open: %v", err)
+	}
+	workDir := t.TempDir()
+
+	parentMergeYAML := `version: 1
+rules:
+  - paths: ["**"]
+    merge: line
+`
+	subMergeYAML := `version: 1
+rules:
+  - paths: ["**"]
+    merge: ast
+    recheck: ["smart-verify"]
+`
+
+	baseTS := "import { base } from './base';\n\nexport function greet(name: string): string {\n  return base(name);\n}\n"
+	localTS := "import { base, format } from './base';\n\nexport function greet(name: string): string {\n  return base(name);\n}\n\nexport function localFn(x: string): string {\n  return format(x);\n}\n"
+	remoteTS := "import { base, validate } from './base';\n\nexport function greet(name: string): string {\n  return base(name);\n}\n\nexport function remoteFn(x: string): boolean {\n  return validate(x);\n}\n"
+
+	writeLocal := func(p, rel, content string) workingFile {
+		t.Helper()
+		abs := filepath.Join(workDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return workingFile{
+			BaseSnapshotFile: BaseSnapshotFile{
+				Path:        p,
+				RelPath:     rel,
+				ContentHash: putCachedSyncBytes(t, cache, content),
+				Mode:        0o100644,
+				Size:        int64(len(content)),
+			},
+			AbsPath: abs,
+		}
+	}
+
+	parentTSPath := "/acme/app/service.ts"
+	subTSPath := "/acme/app/smart/service.ts"
+
+	baseSnap := BaseSnapshot{
+		CommitID: "sha256:old",
+		Files: map[string]BaseSnapshotFile{
+			parentTSPath: {Path: parentTSPath, ContentHash: putCachedSyncBytes(t, cache, baseTS), Mode: 0o100644},
+			subTSPath:    {Path: subTSPath, ContentHash: putCachedSyncBytes(t, cache, baseTS), Mode: 0o100644},
+		},
+	}
+	current := map[string]workingFile{
+		parentTSPath: writeLocal(parentTSPath, "service.ts", localTS),
+		subTSPath:    writeLocal(subTSPath, "smart/service.ts", localTS),
+	}
+	remote := map[string]remoteWorkspaceFile{
+		"/acme/app/.gitslice/merge.yaml":       {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/app/.gitslice/merge.yaml", ContentHash: putCachedSyncBytes(t, cache, parentMergeYAML), Mode: 0o100644}},
+		"/acme/app/smart/.gitslice/merge.yaml": {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/app/smart/.gitslice/merge.yaml", ContentHash: putCachedSyncBytes(t, cache, subMergeYAML), Mode: 0o100644}},
+		parentTSPath:                           {BaseSnapshotFile: BaseSnapshotFile{Path: parentTSPath, ContentHash: putCachedSyncBytes(t, cache, remoteTS), Mode: 0o100644}},
+		subTSPath:                              {BaseSnapshotFile: BaseSnapshotFile{Path: subTSPath, ContentHash: putCachedSyncBytes(t, cache, remoteTS), Mode: 0o100644}},
+	}
+
+	plan := buildWorkspaceSyncPlan("sha256:old", "sha256:new", baseSnap, current, remote)
+	if err := (Runner{}).applyWorkspaceSyncMergeStrategyWithOptions(
+		context.Background(), nil, cache, "sha256:old", "sha256:new",
+		workspaceSyncMergeLine, false, baseSnap, current, remote, &plan,
+	); err != nil {
+		t.Fatalf("applyWorkspaceSyncMergeStrategyWithOptions: %v", err)
+	}
+
+	// Parent folder uses merge: line -> AST merge is disabled -> service.ts MUST conflict.
+	if len(plan.Conflicts) != 1 || plan.Conflicts[0].Path != parentTSPath {
+		t.Fatalf("expected 1 conflict at %s under merge: line, got %+v", parentTSPath, plan.Conflicts)
+	}
+	// Subfolder overrides back to merge: ast with recheck -> smart/service.ts MUST AST-merge AND record recheck!
+	if len(plan.MergedFiles) != 1 || plan.MergedFiles[0].Path != subTSPath {
+		t.Fatalf("expected 1 AST-merged file at %s, got %+v", subTSPath, plan.MergedFiles)
+	}
+	mergedData := string(plan.MergedFiles[0].Data)
+	for _, want := range []string{"import { base, format, validate } from './base';", "export function localFn(", "export function remoteFn("} {
+		if !strings.Contains(mergedData, want) {
+			t.Fatalf("AST-merged smart/service.ts missing %q:\n%s", want, mergedData)
+		}
+	}
+	if len(plan.RecheckPaths) != 1 || plan.RecheckPaths[0] != subTSPath {
+		t.Fatalf("RecheckPaths = %v, want [%s]", plan.RecheckPaths, subTSPath)
+	}
+	if len(plan.RecheckChecks) != 1 || plan.RecheckChecks[0] != "smart-verify" {
+		t.Fatalf("RecheckChecks = %v, want [smart-verify]", plan.RecheckChecks)
+	}
+}
+
+func TestWorkspaceSyncMergePolicyFailOnDisjointAndOverlappingEdits(t *testing.T) {
+	cache, err := clientcache.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("clientcache.Open: %v", err)
+	}
+	workDir := t.TempDir()
+
+	mergeYAML := `version: 1
+rules:
+  - paths: ["**"]
+    merge: fail
+`
+	writeLocal := func(p, rel, content string) workingFile {
+		t.Helper()
+		abs := filepath.Join(workDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return workingFile{
+			BaseSnapshotFile: BaseSnapshotFile{
+				Path:        p,
+				RelPath:     rel,
+				ContentHash: putCachedSyncBytes(t, cache, content),
+				Mode:        0o100644,
+				Size:        int64(len(content)),
+			},
+			AbsPath: abs,
+		}
+	}
+
+	disjointPath := "/acme/ledger/disjoint.txt"
+	overlapPath := "/acme/ledger/calc.go"
+	samePath := "/acme/ledger/same.txt"
+
+	baseDisjoint := "line1\nctx1\nctx2\nctx3\nctx4\nline6\n"
+	localDisjoint := "line1\nctx1\nctx2\nctx3\nctx4\nline6-local\n"
+	remoteDisjoint := "line1-remote\nctx1\nctx2\nctx3\nctx4\nline6\n"
+
+	baseCalc := "package ledger\n\nfunc Compute(x int) int {\n\treturn x + 1\n}\n"
+	localCalc := "package ledger\n\nfunc Compute(x int) int {\n\treturn x + 10\n}\n"
+	remoteCalc := "package ledger\n\nfunc Compute(x int) int {\n\treturn x + 20\n}\n"
+
+	baseSnap := BaseSnapshot{
+		CommitID: "sha256:old",
+		Files: map[string]BaseSnapshotFile{
+			disjointPath: {Path: disjointPath, ContentHash: putCachedSyncBytes(t, cache, baseDisjoint), Mode: 0o100644},
+			overlapPath:  {Path: overlapPath, ContentHash: putCachedSyncBytes(t, cache, baseCalc), Mode: 0o100644},
+			samePath:     {Path: samePath, ContentHash: putCachedSyncBytes(t, cache, "v1\n"), Mode: 0o100644},
+		},
+	}
+	current := map[string]workingFile{
+		disjointPath: writeLocal(disjointPath, "disjoint.txt", localDisjoint),
+		overlapPath:  writeLocal(overlapPath, "calc.go", localCalc),
+		samePath:     writeLocal(samePath, "same.txt", "v2\n"),
+	}
+	remote := map[string]remoteWorkspaceFile{
+		"/acme/ledger/.gitslice/merge.yaml": {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/ledger/.gitslice/merge.yaml", ContentHash: putCachedSyncBytes(t, cache, mergeYAML), Mode: 0o100644}},
+		disjointPath:                        {BaseSnapshotFile: BaseSnapshotFile{Path: disjointPath, ContentHash: putCachedSyncBytes(t, cache, remoteDisjoint), Mode: 0o100644}},
+		overlapPath:                         {BaseSnapshotFile: BaseSnapshotFile{Path: overlapPath, ContentHash: putCachedSyncBytes(t, cache, remoteCalc), Mode: 0o100644}},
+		samePath:                            {BaseSnapshotFile: BaseSnapshotFile{Path: samePath, ContentHash: putCachedSyncBytes(t, cache, "v2\n"), Mode: 0o100644}},
+	}
+
+	plan := buildWorkspaceSyncPlan("sha256:old", "sha256:new", baseSnap, current, remote)
+	if err := (Runner{}).applyWorkspaceSyncMergeStrategyWithOptions(
+		context.Background(), nil, cache, "sha256:old", "sha256:new",
+		workspaceSyncMergeLine, false, baseSnap, current, remote, &plan,
+	); err != nil {
+		t.Fatalf("applyWorkspaceSyncMergeStrategyWithOptions: %v", err)
+	}
+
+	// Identical change (same.txt) must NOT conflict; disjoint.txt and calc.go MUST both be sync_manual conflicts.
+	if len(plan.MergedFiles) != 0 {
+		t.Fatalf("merge: fail must not auto-merge any file, got MergedFiles=%+v", plan.MergedFiles)
+	}
+	if len(plan.Conflicts) != 2 {
+		t.Fatalf("expected 2 sync_manual conflicts, got %+v", plan.Conflicts)
+	}
+	byPath := map[string]WorkspaceConflict{}
+	for _, c := range plan.Conflicts {
+		byPath[c.Path] = c
+	}
+	if c := byPath[disjointPath]; c.ConflictClass != "sync_manual" || len(c.Hunks) != 0 {
+		t.Fatalf("disjoint conflict = %+v, want sync_manual with 0 overlapping hunks", c)
+	}
+	if c := byPath[overlapPath]; c.ConflictClass != "sync_manual" || len(c.Hunks) != 1 || c.Hunks[0].Symbol != "Compute" {
+		t.Fatalf("overlap conflict = %+v, want sync_manual with structured hunk for Compute", c)
+	}
+
+	// Verify human-readable sync output clearly reports merge: fail.
+	var outBuf bytes.Buffer
+	r := Runner{Stdout: &outBuf}
+	syncOut := workspaceSyncOutput{
+		Workspace:            "acme:ledger",
+		PreviousBaseCommitID: "sha256:old",
+		NewBaseCommitID:      "sha256:new",
+		Status:               "conflicts",
+		ConflictCount:        len(plan.Conflicts),
+		ConflictPaths:        workspaceConflictPaths(plan.Conflicts),
+		Conflicts:            plan.Conflicts,
+		MergeStrategy:        workspaceSyncMergeLine,
+	}
+	_ = r.writeWorkspaceSyncOutput(commandOptions{}, "sha256:old", "sha256:new", syncOut)
+	if !strings.Contains(outBuf.String(), "/acme/ledger/disjoint.txt (merge: fail — manual resolution required)") {
+		t.Fatalf("sync output missing merge: fail annotation:\n%s", outBuf.String())
+	}
+}

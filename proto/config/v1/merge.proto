@@ -14,10 +14,13 @@ enum MergeStrategy {
   MERGE_STRATEGY_OURS = 3;
   MERGE_STRATEGY_RECHECK = 4;
   MERGE_STRATEGY_REGENERATE = 5;
+  MERGE_STRATEGY_AST = 6;
+  MERGE_STRATEGY_LINE = 7;
+  MERGE_STRATEGY_FAIL = 8;
 }
 
 // MergeFile is the canonical schema for .gitslice/merge.yaml.
-// Configures conflict resolution and post-merge recheck strategies for hot files such as lockfiles and generated outputs.
+// Configures per-folder and per-path merge policies (AST/structural, strict line-only, fail-on-both-modified) and hot-file conflict resolution strategies.
 message MergeFile {
   option (file_doc) = {
     filename: "merge.yaml"
@@ -37,20 +40,23 @@ message MergeFile {
   // Owning folder path populated by the parser.
   string dir = 2 [(field_doc) = {internal: true}];
 
-  // Ordered list of path-based conflict resolution and hot-file rules (first matching rule wins).
+  // Ordered list of path-based merge policy and hot-file conflict resolution rules (first matching rule wins).
   repeated MergeRule rules = 3;
 }
 
-// MergeRule maps path globs to a conflict resolution or hot-file verification strategy.
+// MergeRule maps path globs to a merge policy or hot-file conflict resolution strategy.
 message MergeRule {
-  // Relative doublestar globs (for example, "go.sum", "**/pnpm-lock.yaml") matched against paths under this folder.
+  // Relative doublestar globs (for example, "**", "go.sum", "**/pnpm-lock.yaml") matched against paths under this folder.
   repeated string paths = 1 [(field_doc) = {required: true}];
 
-  // Conflict resolution strategy: union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
+  // Merge and conflict resolution strategy: ast (3-way line merge with AST/structural auto-merge fallback; implicit default), line (strict 3-way text merge only, disables AST/structural auto-merge), fail (never auto-merge when both sides modified the path; always emit a conflict), union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
   MergeStrategy merge = 2 [(field_doc) = {
     required: true
     yaml_type: "string"
     allowed_values: [
+      "ast",
+      "line",
+      "fail",
       "union",
       "newest",
       "ours",

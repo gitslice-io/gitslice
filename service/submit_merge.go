@@ -76,15 +76,23 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 	}
 	if len(update.GetConflicts()) > 0 {
 		allRegen := true
+		allManual := true
 		for _, c := range update.GetConflicts() {
 			if c.GetConflictClass() != "restack_regenerate" {
 				allRegen = false
-				break
+			}
+			if c.GetConflictClass() != "restack_manual" {
+				allManual = false
 			}
 		}
 		if allRegen {
 			return nil, status.Errorf(codes.FailedPrecondition,
 				"the base moved, and %s requires regeneration via .gitslice/merge.yaml; run gs sync to regenerate locally, then submit again",
+				conflictPathList(update.GetConflicts()))
+		}
+		if allManual {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"the base moved, and %s disallows auto-merge via .gitslice/merge.yaml (merge: fail); run gs sync to resolve manually in your workspace, then submit again",
 				conflictPathList(update.GetConflicts()))
 		}
 		return nil, status.Errorf(codes.FailedPrecondition,

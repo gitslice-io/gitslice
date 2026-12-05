@@ -440,3 +440,229 @@ func (c *Calc) Multiply(a, b int) int {
 		t.Fatalf("invalid hunk line range: [%d, %d]", h.GetStartLine(), h.GetEndLine())
 	}
 }
+
+func TestMergePolicyLineDisablesASTAndSubfolderOverridesBackToAST(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "policy-line-ast"}
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/app"}, "private", 0)
+	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
+		t.Fatal(err)
+	}
+
+	baseGo := `package app
+
+import "fmt"
+
+func Base() string {
+	return fmt.Sprint("base")
+}
+`
+	oursGo := `package app
+
+import (
+	"fmt"
+	"strings"
+)
+
+func Base() string {
+	return fmt.Sprint("base")
+}
+
+func OursFunc(s string) string {
+	return strings.TrimSpace(s)
+}
+`
+	theirsGo := `package app
+
+import (
+	"fmt"
+	"strconv"
+)
+
+func Base() string {
+	return fmt.Sprint("base")
+}
+
+func TheirsFunc(n int) string {
+	return strconv.Itoa(n)
+}
+`
+
+	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/app/.gitslice/merge.yaml": `version: 1
+rules:
+  - paths: ["**"]
+    merge: line
+`,
+		"/acme/app/smart/.gitslice/merge.yaml": `version: 1
+rules:
+  - paths: ["**"]
+    merge: ast
+`,
+		"/acme/app/handler.go":       baseGo,
+		"/acme/app/smart/handler.go": baseGo,
+	}, "seed line parent and ast subfolder")
+
+	// 1. Draft touching parent folder (merge: line): concurrent imports + EOF funcs
+	// would auto-merge via Go AST, but merge: line MUST disable AST merge and conflict.
+	csLine, psLine := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
+		"/acme/app/handler.go": oursGo,
+	}, "ours parent line")
+
+	// 2. Draft touching subfolder (merge: ast override): MUST cleanly AST-merge!
+	csAST, psAST := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
+		"/acme/app/smart/handler.go": oursGo,
+	}, "ours subfolder ast")
+
+	// Land upstream concurrent edits in both files.
+	landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/app/handler.go":       theirsGo,
+		"/acme/app/smart/handler.go": theirsGo,
+	}, "theirs concurrent additions")
+
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               csLine.Id,
+		ExpectedCurrentPatchsetId: psLine.Id,
+	}); err == nil || !strings.Contains(err.Error(), "/acme/app/handler.go") {
+		t.Fatalf("SubmitChangeset under merge: line err = %v, want conflict on /acme/app/handler.go", err)
+	}
+
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               csAST.Id,
+		ExpectedCurrentPatchsetId: psAST.Id,
+	}); err != nil {
+		t.Fatalf("SubmitChangeset under subfolder merge: ast override err = %v, want clean AST merge", err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 10); err != nil {
+		t.Fatalf("PublishPending: %v", err)
+	}
+	head, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+	gotAST, err := handlers.Repository.ReadFile(ctx, &corev1.ReadFileRequest{CommitId: head.CommitId, Path: "/acme/app/smart/handler.go"})
+	if err != nil {
+		t.Fatalf("ReadFile smart/handler.go: %v", err)
+	}
+	for _, want := range []string{`"fmt"`, `"strconv"`, `"strings"`, "func OursFunc(", "func TheirsFunc("} {
+		if !strings.Contains(string(gotAST.Data), want) {
+			t.Fatalf("AST-merged smart/handler.go missing %q:\n%s", want, string(gotAST.Data))
+		}
+	}
+}
+
+func TestMergePolicyFailConflictsOnDisjointEditsAndAllowsIdentical(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "policy-fail"}
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/ledger"}, "private", 0)
+	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
+		t.Fatal(err)
+	}
+
+	baseText := "line1\nctx1\nctx2\nctx3\nctx4\nline6\n"
+	oursDisjoint := "line1\nctx1\nctx2\nctx3\nctx4\nline6-ours\n"
+	theirsDisjoint := "line1-theirs\nctx1\nctx2\nctx3\nctx4\nline6\n"
+
+	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/ledger/.gitslice/merge.yaml": `version: 1
+rules:
+  - paths: ["**"]
+    merge: fail
+`,
+		"/acme/ledger/rules.txt": baseText,
+		"/acme/ledger/same.txt":  "v1\n",
+	}, "seed fail policy")
+
+	// 1. Disjoint edits on merge_on_submit MUST fail with merge: fail refusal.
+	csSubmit, psSubmit := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
+		"/acme/ledger/rules.txt": oursDisjoint,
+	}, "ours disjoint submit")
+
+	// 2. Identical edit + another non-conflicting file MUST still succeed under merge: fail.
+	csSame, psSame := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
+		"/acme/ledger/same.txt": "v2\n",
+		"/acme/ledger/note.txt": "added\n",
+	}, "identical edit plus note")
+
+	// 3. Disjoint edits on a stack Restack MUST emit restack_manual conflict without auto-merging.
+	stack, err := handlers.Stack.CreateStack(ctx, &corev1.CreateStackRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   baseCommit,
+		Title:          "fail stack",
+	})
+	if err != nil {
+		t.Fatalf("CreateStack: %v", err)
+	}
+	csStack, err := handlers.Stack.AddStackEntry(ctx, &corev1.AddStackEntryRequest{
+		StackId: stack.Id,
+		Title:   "ours disjoint stack",
+	})
+	if err != nil {
+		t.Fatalf("AddStackEntry: %v", err)
+	}
+	up, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{Data: []byte(oursDisjoint), Slice: sliceRef})
+	if err != nil {
+		t.Fatalf("UploadBlob: %v", err)
+	}
+	if _, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  csStack.Id,
+		BaseCommitId: baseCommit,
+		FileEdits: []*corev1.FileEdit{{
+			Op:          "update",
+			Path:        "/acme/ledger/rules.txt",
+			BlobId:      up.BlobId,
+			ContentHash: up.ContentHash,
+			Mode:        0o100644,
+		}},
+	}); err != nil {
+		t.Fatalf("UpdateChangeset: %v", err)
+	}
+
+	// Land upstream disjoint edit to rules.txt and identical edit to same.txt.
+	newHead := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/ledger/rules.txt": theirsDisjoint,
+		"/acme/ledger/same.txt":  "v2\n",
+	}, "theirs disjoint")
+
+	// Verify merge_on_submit rejects disjoint edit with clear merge: fail message.
+	_, err = handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               csSubmit.Id,
+		ExpectedCurrentPatchsetId: psSubmit.Id,
+	})
+	if err == nil || !strings.Contains(err.Error(), "disallows auto-merge via .gitslice/merge.yaml (merge: fail)") {
+		t.Fatalf("SubmitChangeset under merge: fail err = %v, want merge: fail refusal", err)
+	}
+
+	// Verify Restack emits restack_manual conflict and preserves ours (never auto-merged).
+	resp, err := handlers.Stack.Restack(ctx, &corev1.RestackRequest{
+		StackId:            stack.Id,
+		TargetBaseCommitId: newHead,
+	})
+	if err != nil {
+		t.Fatalf("Restack: %v", err)
+	}
+	ps := currentPatchset(resp.GetEntries()[0])
+	if ps == nil || len(ps.GetConflicts()) != 1 {
+		t.Fatalf("expected 1 conflict on restacked patchset, got %+v", ps)
+	}
+	c := ps.GetConflicts()[0]
+	if c.GetPath() != "/acme/ledger/rules.txt" || c.GetConflictClass() != "restack_manual" {
+		t.Fatalf("unexpected conflict metadata: %+v", c)
+	}
+	if len(ps.GetFileEdits()) != 1 || ps.GetFileEdits()[0].GetContentHash() != up.ContentHash {
+		t.Fatalf("merge: fail restack should keep patchset copy unmodified, got edits=%+v", ps.GetFileEdits())
+	}
+
+	// Verify identical changes still merge cleanly even under merge: fail.
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               csSame.Id,
+		ExpectedCurrentPatchsetId: psSame.Id,
+	}); err != nil {
+		t.Fatalf("SubmitChangeset with identical change under merge: fail err = %v", err)
+	}
+}

@@ -106,7 +106,17 @@ rules:
 
   - paths: ["**/package-lock.json"]
     merge: regenerate:regen-lockfile
-    command: "npm install --package-lock-only"`,
+    command: "npm install --package-lock-only"
+
+  - paths: ["migrations/**"]
+    merge: fail
+
+  - paths: ["strict/**"]
+    merge: line
+
+  - paths: ["**"]
+    merge: ast
+    recheck: ["unit"]`,
 
   owners: `version: 1
 require_human_review_for_agents: true

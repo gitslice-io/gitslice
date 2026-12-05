@@ -261,11 +261,25 @@ func evaluateMergedPatchsetRules(
 			return out, err
 		}
 		for _, e := range changedEntries {
+			_, nearest, exists, err := resolver.Nearest(ctx, baseRootTree, account, e.Path)
+			if err != nil {
+				return out, err
+			}
+			if !exists || nearest == nil || nearest.Dir != mf.Dir {
+				continue
+			}
 			if rule, ok := mf.MatchBaseChangeRecheck(e.Path); ok {
 				addRecheck(rule.Recheck)
 			}
 		}
 		for _, rp := range removedPaths {
+			_, nearest, exists, err := resolver.Nearest(ctx, baseRootTree, account, rp)
+			if err != nil {
+				return out, err
+			}
+			if !exists || nearest == nil || nearest.Dir != mf.Dir {
+				continue
+			}
 			if rule, ok := mf.MatchBaseChangeRecheck(rp); ok {
 				addRecheck(rule.Recheck)
 			}
@@ -356,6 +370,13 @@ func (s *ChangesetService) checkHotBaseChanges(ctx context.Context, cs *corev1.C
 			return err
 		}
 		for _, e := range changedEntries {
+			_, nearest, exists, err := resolver.Nearest(ctx, headRootTree, account, e.Path)
+			if err != nil {
+				return err
+			}
+			if !exists || nearest == nil || nearest.Dir != mf.Dir {
+				continue
+			}
 			if _, ok := mf.MatchBaseChangeRecheck(e.Path); ok {
 				return storage.NewSubmitBlockedError(
 					storage.SubmitBlockCodeStalePathBase,
@@ -364,6 +385,13 @@ func (s *ChangesetService) checkHotBaseChanges(ctx context.Context, cs *corev1.C
 			}
 		}
 		for _, rp := range removedPaths {
+			_, nearest, exists, err := resolver.Nearest(ctx, headRootTree, account, rp)
+			if err != nil {
+				return err
+			}
+			if !exists || nearest == nil || nearest.Dir != mf.Dir {
+				continue
+			}
 			if _, ok := mf.MatchBaseChangeRecheck(rp); ok {
 				return storage.NewSubmitBlockedError(
 					storage.SubmitBlockCodeStalePathBase,

@@ -31,6 +31,9 @@ const (
 	MergeStrategy_MERGE_STRATEGY_OURS        MergeStrategy = 3
 	MergeStrategy_MERGE_STRATEGY_RECHECK     MergeStrategy = 4
 	MergeStrategy_MERGE_STRATEGY_REGENERATE  MergeStrategy = 5
+	MergeStrategy_MERGE_STRATEGY_AST         MergeStrategy = 6
+	MergeStrategy_MERGE_STRATEGY_LINE        MergeStrategy = 7
+	MergeStrategy_MERGE_STRATEGY_FAIL        MergeStrategy = 8
 )
 
 // Enum value maps for MergeStrategy.
@@ -42,6 +45,9 @@ var (
 		3: "MERGE_STRATEGY_OURS",
 		4: "MERGE_STRATEGY_RECHECK",
 		5: "MERGE_STRATEGY_REGENERATE",
+		6: "MERGE_STRATEGY_AST",
+		7: "MERGE_STRATEGY_LINE",
+		8: "MERGE_STRATEGY_FAIL",
 	}
 	MergeStrategy_value = map[string]int32{
 		"MERGE_STRATEGY_UNSPECIFIED": 0,
@@ -50,6 +56,9 @@ var (
 		"MERGE_STRATEGY_OURS":        3,
 		"MERGE_STRATEGY_RECHECK":     4,
 		"MERGE_STRATEGY_REGENERATE":  5,
+		"MERGE_STRATEGY_AST":         6,
+		"MERGE_STRATEGY_LINE":        7,
+		"MERGE_STRATEGY_FAIL":        8,
 	}
 )
 
@@ -81,14 +90,14 @@ func (MergeStrategy) EnumDescriptor() ([]byte, []int) {
 }
 
 // MergeFile is the canonical schema for .gitslice/merge.yaml.
-// Configures conflict resolution and post-merge recheck strategies for hot files such as lockfiles and generated outputs.
+// Configures per-folder and per-path merge policies (AST/structural, strict line-only, fail-on-both-modified) and hot-file conflict resolution strategies.
 type MergeFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Schema version; must be 1.
 	Version int32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
 	// Owning folder path populated by the parser.
 	Dir string `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
-	// Ordered list of path-based conflict resolution and hot-file rules (first matching rule wins).
+	// Ordered list of path-based merge policy and hot-file conflict resolution rules (first matching rule wins).
 	Rules         []*MergeRule `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -145,12 +154,12 @@ func (x *MergeFile) GetRules() []*MergeRule {
 	return nil
 }
 
-// MergeRule maps path globs to a conflict resolution or hot-file verification strategy.
+// MergeRule maps path globs to a merge policy or hot-file conflict resolution strategy.
 type MergeRule struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Relative doublestar globs (for example, "go.sum", "**/pnpm-lock.yaml") matched against paths under this folder.
+	// Relative doublestar globs (for example, "**", "go.sum", "**/pnpm-lock.yaml") matched against paths under this folder.
 	Paths []string `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
-	// Conflict resolution strategy: union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
+	// Merge and conflict resolution strategy: ast (3-way line merge with AST/structural auto-merge fallback; implicit default), line (strict 3-way text merge only, disables AST/structural auto-merge), fail (never auto-merge when both sides modified the path; always emit a conflict), union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
 	Merge MergeStrategy `protobuf:"varint,2,opt,name=merge,proto3,enum=gitslice.config.v1.MergeStrategy" json:"merge,omitempty"`
 	// Check names from .gitslice/checks.yaml that must re-run and pass on the post-merge tree.
 	Recheck []string `protobuf:"bytes,3,rep,name=recheck,proto3" json:"recheck,omitempty"`
@@ -246,22 +255,25 @@ const file_proto_config_v1_merge_proto_rawDesc = "" +
 	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x123\n" +
 	"\x05rules\x18\x03 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rules:\xd9\x01\xca\xf3\x18\xd4\x01\n" +
 	"\n" +
-	"merge.yaml\x12\x05merge\x1a\x14.gitslice/merge.yaml\"\bconcepts*\x0eConcepts guide2\x8e\x01Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base.\"\xbd\x02\n" +
+	"merge.yaml\x12\x05merge\x1a\x14.gitslice/merge.yaml\"\bconcepts*\x0eConcepts guide2\x8e\x01Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base.\"\xce\x02\n" +
 	"\tMergeRule\x12\x1c\n" +
-	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x85\x01\n" +
-	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyBL\xca\xf3\x18H\x12\x06string\x18\x01*\x05union*\x06newest*\x04ours*\arecheck*\n" +
+	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x96\x01\n" +
+	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyB]\xca\xf3\x18Y\x12\x06string\x18\x01*\x03ast*\x04line*\x04fail*\x05union*\x06newest*\x04ours*\arecheck*\n" +
 	"regenerate*\x12regenerate:<check>R\x05merge\x12\x18\n" +
 	"\arecheck\x18\x03 \x03(\tR\arecheck\x12\x18\n" +
 	"\acommand\x18\x04 \x01(\tR\acommand\x12\x14\n" +
 	"\x05check\x18\x05 \x01(\tR\x05check\x12@\n" +
-	"\x16recheck_on_base_change\x18\x06 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13recheckOnBaseChange*\xb8\x01\n" +
+	"\x16recheck_on_base_change\x18\x06 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13recheckOnBaseChange*\x82\x02\n" +
 	"\rMergeStrategy\x12\x1e\n" +
 	"\x1aMERGE_STRATEGY_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14MERGE_STRATEGY_UNION\x10\x01\x12\x19\n" +
 	"\x15MERGE_STRATEGY_NEWEST\x10\x02\x12\x17\n" +
 	"\x13MERGE_STRATEGY_OURS\x10\x03\x12\x1a\n" +
 	"\x16MERGE_STRATEGY_RECHECK\x10\x04\x12\x1d\n" +
-	"\x19MERGE_STRATEGY_REGENERATE\x10\x05B/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
+	"\x19MERGE_STRATEGY_REGENERATE\x10\x05\x12\x16\n" +
+	"\x12MERGE_STRATEGY_AST\x10\x06\x12\x17\n" +
+	"\x13MERGE_STRATEGY_LINE\x10\a\x12\x17\n" +
+	"\x13MERGE_STRATEGY_FAIL\x10\bB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
 
 var (
 	file_proto_config_v1_merge_proto_rawDescOnce sync.Once

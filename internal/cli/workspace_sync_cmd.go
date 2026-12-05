@@ -1057,9 +1057,22 @@ func (r Runner) writeWorkspaceSyncOutput(opts commandOptions, oldBaseCommitID, n
 		fmt.Fprintf(r.Stdout, "updated: %s\n", strings.Join(output.RestackedChangesets, ", "))
 	}
 	if output.ConflictCount > 0 {
+		classByPath := make(map[string]string, len(output.Conflicts))
+		for _, c := range output.Conflicts {
+			if c.Path != "" && c.ConflictClass != "" {
+				classByPath[c.Path] = c.ConflictClass
+			}
+		}
 		fmt.Fprintf(r.Stdout, "conflicts: %d path(s)\n", output.ConflictCount)
 		for _, p := range output.ConflictPaths {
-			fmt.Fprintf(r.Stdout, "  %s\n", p)
+			switch classByPath[p] {
+			case "sync_manual", "restack_manual":
+				fmt.Fprintf(r.Stdout, "  %s (merge: fail — manual resolution required)\n", p)
+			case "sync_regenerate", "restack_regenerate":
+				fmt.Fprintf(r.Stdout, "  %s (merge: regenerate — regeneration required)\n", p)
+			default:
+				fmt.Fprintf(r.Stdout, "  %s\n", p)
+			}
 		}
 	}
 	for _, guide := range output.AncestorAgentGuides {

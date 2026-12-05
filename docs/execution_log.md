@@ -11145,8 +11145,6 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/gs
 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/gs
 gs validate --local
 ```
-
-
 ## 2026-12-04 — Stack View Panel in Changeset Review (`StackStrip`) + Public `GetStack` Reads
 
 Goal: Add a responsive stack view panel (`StackStrip`) to the changeset review page (`/cs/$id`) with first-class mobile ergonomics and public-slice read support.
@@ -11163,4 +11161,37 @@ gofmt -l service/changeset_stack.go service/stack_service_test.go
 go vet ./service
 go test -count=1 ./service -run TestGetStack
 (cd web && pnpm run build && TZ=UTC pnpm exec vitest run src/routes/changeset-detail/StackStrip.test.tsx src/routes/ChangesetDetailPage.review.test.tsx src/routes/ChangesetDetailPage.diff.test.tsx src/routes/ChangesetDetailPage.linksAndConversation.test.tsx src/routes/changeset-detail/HeaderCard.test.tsx src/routes/routerChunks.test.ts src/routes/loaders/loaders.test.ts)
+```
+
+## 2026-12-05 — Per-Folder Merge Policies (`ast`, `line`, `fail`) in `.gitslice/merge.yaml`
+
+Goal: Extend `.gitslice/merge.yaml` with per-folder and per-path merge strategies `ast`, `line`, and `fail` across protobuf schema/validation, server (`Restack`, `merge_on_submit`, `merge_rules_eval`), and local CLI (`gs sync`), while keeping all existing hot-file strategies (`union`, `newest`, `ours`, `recheck`, `regenerate[:<check>]`) backward-compatible.
+
+Decisions:
+
+- **Schema & Validation (`proto/config/v1/merge.proto`, `internal/mergerules/mergerules.go`, `internal/configvalidate/convert.go`)**:
+  - Appended `MERGE_STRATEGY_AST = 6`, `MERGE_STRATEGY_LINE = 7`, and `MERGE_STRATEGY_FAIL = 8` to `MergeStrategy` without renumbering existing values; regenerated `proto/config/v1/merge.pb.go` and `web/src/routes/doc/configReferenceData.generated.ts`.
+  - Allowed optional `recheck: [...]` and `recheck_on_base_change: true` on `ast`, `line`, and `fail` rules while keeping `command`/`check` restricted to `merge: regenerate`.
+  - Tightened `File.MatchBaseChangeRecheck` to honor first-matching-rule-wins via `MatchRule`, and updated `service/merge_rules_eval.go` to check nearest `.gitslice/merge.yaml` ownership so subfolder overrides without `recheck_on_base_change` do not falsely trigger parent-folder hot-base blocks.
+- **Server Enforcement (`service/restack_merge.go`, `service/submit_merge.go`, `service/merge_rules_eval.go`)**:
+  - `fail`: refuses auto-merge whenever both sides modified a path (even disjoint edits), emitting `restack_manual` (with structured `ConflictHunk`s when overlapping) while keeping the patchset's copy unmodified and still allowing identical edits (`upstream.ContentHash == edit.ContentHash`). `merge_on_submit` returns an explicit `merge: fail` refusal directing the author to `gs sync`.
+  - `line`: runs strict 3-way text merge only, skipping `internal/merge.TryAutoMerge`.
+  - `ast`: runs 3-way line merge with `internal/merge.TryAutoMerge` fallback (same as implicit default) and triggers configured `recheck` checks and `recheck_on_base_change` rules cleanly.
+- **CLI Enforcement (`internal/cli/workspace_sync_plan.go`, `internal/cli/sync_merge_rules.go`, `internal/cli/workspace_sync_cmd.go`)**:
+  - Mirrored exact `fail` (`sync_manual` with structured `Hunks` when overlapping), `line` (skip `TryAutoMerge`), and `ast` (allow `TryAutoMerge` + record `recheck` paths/checks) semantics in `gs sync` and annotated manual/regenerate conflicts clearly in human-readable sync output.
+- **Docs & Tests**: Added unit tests across `internal/mergerules`, `internal/configvalidate`, `service/restack_merge_test.go`, `service/hot_file_merge_rules_test.go`, and `internal/cli/workspace_sync_merge_test.go`, and synced `web/src/routes/doc/configExamples.ts`, `web/src/routes/doc/ConceptsDoc.tsx`, `docs/design/07_conflict_resolution.md`, and byte-identical `web/public/SKILL.md` / `plugins/gitslice/skills/gitslice/SKILL.md`.
+
+Verification:
+
+```bash
+gofmt -l internal/mergerules internal/configvalidate service internal/cli
+go vet ./...
+go test -count=1 ./internal/mergerules ./internal/configvalidate ./internal/merge/... ./service ./server ./internal/cli
+go test -count=1 ./internal/configvalidate -run TestSupportedConfigsAreDocumentedInWebDocs
+go test -count=1 ./internal/cli -run "TestPublicCommandsAreDocumentedInCLIReference|TestSchema|TestPluginSkillMatchesPublicSkill"
+go build ./cmd/...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/gs
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/gs
+(cd web && pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm exec vitest run --testTimeout=30000 src/routes/DocPage.test.tsx src/routes/blog/renderPost.test.ts)
+gs validate --local
 ```

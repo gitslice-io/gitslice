@@ -38,6 +38,17 @@ import (
 type Strategy string
 
 const (
+	// AST runs 3-way line merge with AST/structural auto-merge fallback
+	// (internal/merge.TryAutoMerge), which is also the implicit default when
+	// no rule matches. Optional recheck and recheck_on_base_change fields may
+	// require verification checks after merges.
+	AST Strategy = "ast"
+	// Line runs strict 3-way text merge only, explicitly disabling
+	// AST/structural auto-merge for matching paths or an entire folder.
+	Line Strategy = "line"
+	// Fail never auto-merges when both sides modified the path (not even a
+	// clean 3-way line merge), always emitting a conflict.
+	Fail Strategy = "fail"
 	// Union keeps the lines either side added and drops the lines either
 	// side removed (go.sum, other line sets).
 	Union Strategy = "union"
@@ -125,6 +136,12 @@ func Parse(dir string, data []byte) (*File, error) {
 
 		var s Strategy
 		switch {
+		case mergeRaw == string(AST):
+			s = AST
+		case mergeRaw == string(Line):
+			s = Line
+		case mergeRaw == string(Fail):
+			s = Fail
 		case mergeRaw == string(Union):
 			s = Union
 		case mergeRaw == string(Newest):
@@ -146,7 +163,7 @@ func Parse(dir string, data []byte) (*File, error) {
 			}
 			chk = inlineCheck
 		default:
-			return nil, fmt.Errorf("rule %d: merge must be union, newest, ours, recheck, regenerate, or regenerate:<check>, not %q", i+1, r.Merge)
+			return nil, fmt.Errorf("rule %d: merge must be ast, line, fail, union, newest, ours, recheck, regenerate, or regenerate:<check>, not %q", i+1, r.Merge)
 		}
 
 		if s == Regenerate {
@@ -242,26 +259,14 @@ func (f *File) HasBaseChangeRecheck() bool {
 	return false
 }
 
-// MatchBaseChangeRecheck returns the first rule in f with
-// recheck_on_base_change: true whose paths match p.
+// MatchBaseChangeRecheck returns the winning rule in f for p when that rule
+// sets recheck_on_base_change: true (first matching rule wins).
 func (f *File) MatchBaseChangeRecheck(p string) (Rule, bool) {
-	if f == nil {
+	rule, ok := f.MatchRule(p)
+	if !ok || !rule.RecheckOnBaseChange {
 		return Rule{}, false
 	}
-	dir := strings.TrimSuffix(f.Dir, "/") + "/"
-	if !strings.HasPrefix(p, dir) {
-		return Rule{}, false
-	}
-	rel := strings.TrimPrefix(p, dir)
-	for _, rule := range f.Rules {
-		if !rule.RecheckOnBaseChange {
-			continue
-		}
-		if rule.MatchesRel(rel) {
-			return rule, true
-		}
-	}
-	return Rule{}, false
+	return rule, true
 }
 
 // ConfigPaths are the rules files that could apply to p, nearest first,

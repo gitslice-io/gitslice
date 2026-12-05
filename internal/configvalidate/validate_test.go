@@ -341,17 +341,26 @@ rules:
   - paths: ["package-lock.json"]
     merge: regenerate:regen-npm
     command: "npm install --package-lock-only"
+  - paths: ["src/smart/**"]
+    merge: ast
+    recheck: ["web-typecheck"]
+    recheck_on_base_change: true
+  - paths: ["src/strict/**"]
+    merge: line
+    recheck: ["web-unit"]
+  - paths: ["migrations/**"]
+    merge: fail
 `)
 
 	res := ValidateFile("web/.gitslice/merge.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid merge file, got issues: %+v", res.GetIssues())
 	}
-	if res.GetEntryCount() != 5 {
-		t.Fatalf("entry_count = %d, want 5", res.GetEntryCount())
+	if res.GetEntryCount() != 8 {
+		t.Fatalf("entry_count = %d, want 8", res.GetEntryCount())
 	}
 	pb := res.GetMerge()
-	if pb == nil || pb.GetVersion() != 1 || pb.GetDir() != "/web" || len(pb.GetRules()) != 5 {
+	if pb == nil || pb.GetVersion() != 1 || pb.GetDir() != "/web" || len(pb.GetRules()) != 8 {
 		t.Fatalf("merge proto = %+v", pb)
 	}
 	wantStrategies := []configv1.MergeStrategy{
@@ -360,6 +369,9 @@ rules:
 		configv1.MergeStrategy_MERGE_STRATEGY_OURS,
 		configv1.MergeStrategy_MERGE_STRATEGY_RECHECK,
 		configv1.MergeStrategy_MERGE_STRATEGY_REGENERATE,
+		configv1.MergeStrategy_MERGE_STRATEGY_AST,
+		configv1.MergeStrategy_MERGE_STRATEGY_LINE,
+		configv1.MergeStrategy_MERGE_STRATEGY_FAIL,
 	}
 	for i, want := range wantStrategies {
 		if got := pb.GetRules()[i].GetMerge(); got != want {
@@ -371,6 +383,12 @@ rules:
 	}
 	if pb.GetRules()[4].GetCheck() != "regen-npm" || pb.GetRules()[4].GetCommand() != "npm install --package-lock-only" {
 		t.Errorf("regenerate rule proto = %+v", pb.GetRules()[4])
+	}
+	if !pb.GetRules()[5].GetRecheckOnBaseChange() || len(pb.GetRules()[5].GetRecheck()) != 1 || pb.GetRules()[5].GetRecheck()[0] != "web-typecheck" {
+		t.Errorf("ast rule proto = %+v", pb.GetRules()[5])
+	}
+	if len(pb.GetRules()[6].GetRecheck()) != 1 || pb.GetRules()[6].GetRecheck()[0] != "web-unit" {
+		t.Errorf("line rule proto = %+v", pb.GetRules()[6])
 	}
 
 	assertProtoRoundTrip(t, pb)

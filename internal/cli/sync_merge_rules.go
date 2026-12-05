@@ -93,8 +93,8 @@ func (r Runner) applyMatchedSyncMergeRule(ctx context.Context, repo corev1.Repos
 		plan.MergedPaths = appendUniqueString(plan.MergedPaths, conflict.Path)
 		recordSyncRecheck(plan, conflict.Path, matched.Rule.Recheck)
 		return true, nil
-	case mergerules.Recheck:
-		// Overlapping edits on a merge: recheck file still conflict.
+	case mergerules.AST, mergerules.Line, mergerules.Fail, mergerules.Recheck:
+		// Overlapping edits that line/AST merge could not resolve (or fail rules) still conflict.
 		return false, nil
 	}
 	return false, nil

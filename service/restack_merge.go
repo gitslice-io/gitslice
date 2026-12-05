@@ -180,6 +180,32 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 		return edit, "restack_regenerate", nil, nil
 	}
 
+	// merge: fail NEVER auto-merges when both sides modified the path (not even
+	// a clean 3-way line merge); always emit a restack_manual conflict (with
+	// structured hunks if overlapping lines exist) and keep the patchset's copy.
+	if hasRule && matched.Rule.Strategy == mergerules.Fail {
+		var hunks []*corev1.ConflictHunk
+		base, baseOK, err := s.restackContent(ctx, old.GetContentHash())
+		if err != nil {
+			return nil, "", nil, err
+		}
+		ours, oursOK, err := s.restackContent(ctx, edit.GetContentHash())
+		if err != nil {
+			return nil, "", nil, err
+		}
+		theirs, theirsOK, err := s.restackContent(ctx, upstream.GetContentHash())
+		if err != nil {
+			return nil, "", nil, err
+		}
+		if baseOK && oursOK && theirsOK {
+			_, rawHunks := diffutil.Merge3WithHunks(base, ours, theirs, "changeset", "upstream")
+			if len(rawHunks) > 0 {
+				hunks = merge.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, rawHunks)
+			}
+		}
+		return edit, "restack_manual", hunks, nil
+	}
+
 	base, ok, err := s.restackContent(ctx, old.GetContentHash())
 	if err != nil || !ok {
 		return edit, "restack_binary", nil, err
@@ -194,7 +220,8 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 	}
 	merged, rawHunks := diffutil.Merge3WithHunks(base, ours, theirs, "changeset", "upstream")
 	clean := len(rawHunks) == 0
-	if !clean && (!hasRule || matched.Rule.Strategy == mergerules.Recheck) {
+	allowStructuredMerge := !hasRule || matched.Rule.Strategy == mergerules.AST || matched.Rule.Strategy == mergerules.Recheck
+	if !clean && allowStructuredMerge {
 		if autoMerged, ok := merge.TryAutoMerge(edit.GetPath(), base, ours, theirs); ok {
 			merged, clean, rawHunks = autoMerged, true, nil
 		}
@@ -208,8 +235,8 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 			merged, clean, rawHunks = theirs, true, nil
 		case mergerules.Ours:
 			return edit, "", nil, nil
-		case mergerules.Recheck:
-			// Overlapping edits still conflict; author must resolve & re-check.
+		case mergerules.AST, mergerules.Line, mergerules.Recheck:
+			// Overlapping edits that line/AST merge could not resolve still conflict.
 		}
 	}
 	stored, err := s.blobs().uploadBlobs(ctx, cs.GetAuthoringSlice(), []*corev1.UploadBlobsEntry{{Data: merged}})

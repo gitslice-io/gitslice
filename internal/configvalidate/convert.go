@@ -377,6 +377,12 @@ func AgentToProto(f *agentconfig.File) *configv1.AgentFile {
 
 func mergeStrategyToProto(s mergerules.Strategy) configv1.MergeStrategy {
 	switch s {
+	case mergerules.AST:
+		return configv1.MergeStrategy_MERGE_STRATEGY_AST
+	case mergerules.Line:
+		return configv1.MergeStrategy_MERGE_STRATEGY_LINE
+	case mergerules.Fail:
+		return configv1.MergeStrategy_MERGE_STRATEGY_FAIL
 	case mergerules.Union:
 		return configv1.MergeStrategy_MERGE_STRATEGY_UNION
 	case mergerules.Newest:

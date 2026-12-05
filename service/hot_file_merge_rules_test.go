@@ -476,3 +476,189 @@ rules:
 		t.Fatalf("landed package-lock.json = %q, err = %v", string(gotLock.Data), err)
 	}
 }
+
+func TestMergePolicyASTWithRecheckRunsASTMergeAndRequiresChecks(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "ast-recheck"}
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/astapp"}, "private", 0)
+	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Slices.SetCIDaemons(ctx, slice.Id, []string{"daemon-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Agents.ExposeDaemon(ctx, "daemon-1", slice.Id, "test"); err != nil {
+		t.Fatal(err)
+	}
+	conn := handlers.Agent.hub.RegisterDaemon("daemon-1", "daemon-1/inst", 0)
+	defer handlers.Agent.hub.UnregisterDaemon(conn)
+
+	baseGo := `package astapp
+
+import "fmt"
+
+func Base() string {
+	return fmt.Sprint("base")
+}
+`
+	oursGo := `package astapp
+
+import (
+	"fmt"
+	"strings"
+)
+
+func Base() string {
+	return fmt.Sprint("base")
+}
+
+func OursFunc(s string) string {
+	return strings.TrimSpace(s)
+}
+`
+	theirsGo := `package astapp
+
+import (
+	"fmt"
+	"strconv"
+)
+
+func Base() string {
+	return fmt.Sprint("base")
+}
+
+func TheirsFunc(n int) string {
+	return strconv.Itoa(n)
+}
+`
+
+	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/astapp/.gitslice/checks.yaml": `version: 1
+checks:
+  ast-verify:
+    started_by: automation
+    run: "go test ./..."
+`,
+		"/acme/astapp/.gitslice/merge.yaml": `version: 1
+rules:
+  - paths: ["**/*.go"]
+    merge: ast
+    recheck: ["astapp/ast-verify"]
+`,
+		"/acme/astapp/handler.go": baseGo,
+	}, "seed astapp with ast + recheck rule")
+
+	cs, _ := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
+		"/acme/astapp/handler.go": oursGo,
+	}, "ours ast addition")
+
+	// Upstream lands concurrent import + EOF function (requires AST auto-merge).
+	landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/astapp/handler.go": theirsGo,
+	}, "theirs ast addition")
+
+	// Submit triggers merge_on_submit -> AST merges cleanly -> MUST dispatch and require astapp/ast-verify!
+	_, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               cs.Id,
+		ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
+	})
+	if err == nil || !strings.Contains(err.Error(), "astapp/ast-verify") {
+		t.Fatalf("SubmitChangeset err = %v, want pending astapp/ast-verify after AST merge", err)
+	}
+
+	dispatch := waitForRunChecksMessage(t, conn)
+	if len(dispatch.GetChecks()) != 1 || dispatch.GetChecks()[0].GetName() != "astapp/ast-verify" {
+		t.Fatalf("dispatched checks = %+v, want [astapp/ast-verify]", dispatch.GetChecks())
+	}
+
+	handlers.Agent.handleCheckRunUpdate(ctx, "daemon-1", conn, &corev1.CheckRunUpdate{
+		RunId:     dispatch.GetChecks()[0].GetRunId(),
+		Status:    "passed",
+		ExitCode:  0,
+		ClientSeq: 1,
+		Final:     true,
+		Summary:   "ast merge verified",
+	})
+
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               cs.Id,
+		ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
+	}); err != nil {
+		t.Fatalf("SubmitChangeset after ast-verify passed: %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 10); err != nil {
+		t.Fatalf("PublishPending: %v", err)
+	}
+	head, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+	got, err := handlers.Repository.ReadFile(ctx, &corev1.ReadFileRequest{CommitId: head.CommitId, Path: "/acme/astapp/handler.go"})
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	for _, want := range []string{`"fmt"`, `"strconv"`, `"strings"`, "func OursFunc(", "func TheirsFunc("} {
+		if !strings.Contains(string(got.Data), want) {
+			t.Fatalf("landed AST-merged handler.go missing %q:\n%s", want, string(got.Data))
+		}
+	}
+}
+
+func TestMergePolicyLineRecheckOnBaseChangeSubfolderOverride(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "line-base-sub"}
+	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/svc"}, "private", 0)
+
+	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/svc/.gitslice/merge.yaml": `version: 1
+rules:
+  - paths: ["**"]
+    merge: line
+    recheck_on_base_change: true
+`,
+		"/acme/svc/sub/.gitslice/merge.yaml": `version: 1
+rules:
+  - paths: ["**"]
+    merge: ast
+`,
+		"/acme/svc/a.go":     "package svc\n",
+		"/acme/svc/b.go":     "package svc\n",
+		"/acme/svc/sub/c.go": "package sub\n",
+	}, "seed svc with subfolder override")
+
+	cs, _ := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
+		"/acme/svc/a.go": "package svc\n// ours\n",
+	}, "edit a.go")
+	loadedCS, err := handlers.Changeset.GetChangeset(ctx, &corev1.GetChangesetRequest{ChangesetId: cs.Id})
+	if err != nil {
+		t.Fatalf("GetChangeset: %v", err)
+	}
+
+	// Landing a change inside /acme/svc/sub/c.go (which overrides merge.yaml without
+	// recheck_on_base_change) must NOT block cs.
+	headSub := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/svc/sub/c.go": "package sub\n// theirs\n",
+	}, "edit sub/c.go")
+	if err := handlers.Changeset.checkHotBaseChanges(ctx, loadedCS, headSub); err != nil {
+		t.Fatalf("subfolder without recheck_on_base_change triggered hot base block: %v", err)
+	}
+
+	// Landing a change to /acme/svc/b.go (governed by /acme/svc/.gitslice/merge.yaml)
+	// MUST block cs with stale-base error.
+	headParent := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/svc/b.go": "package svc\n// theirs\n",
+	}, "edit b.go")
+	if err := handlers.Changeset.checkHotBaseChanges(ctx, loadedCS, headParent); err == nil || !strings.Contains(err.Error(), "hot file /acme/svc/b.go changed on base") {
+		t.Fatalf("checkHotBaseChanges(parent) err = %v, want hot file /acme/svc/b.go error", err)
+	}
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               cs.Id,
+		ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
+	}); err == nil || !strings.Contains(err.Error(), "hot file /acme/svc/b.go changed on base") {
+		t.Fatalf("SubmitChangeset(parent) err = %v, want hot file /acme/svc/b.go error", err)
+	}
+}

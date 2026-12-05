@@ -1053,7 +1053,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
     "filename": "merge.yaml",
     "slug": "merge",
     "title": ".gitslice/merge.yaml",
-    "summary": "Configures conflict resolution and post-merge recheck strategies for hot files such as lockfiles and generated outputs.",
+    "summary": "Configures per-folder and per-path merge policies (AST/structural, strict line-only, fail-on-both-modified) and hot-file conflict resolution strategies.",
     "resolution": "Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base.",
     "guideSection": "concepts",
     "guideLabel": "Concepts guide",
@@ -1064,7 +1064,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
         "id": "merge-mergefile",
         "path": "Top-level",
         "messageName": "MergeFile",
-        "description": "Configures conflict resolution and post-merge recheck strategies for hot files such as lockfiles and generated outputs.",
+        "description": "Configures per-folder and per-path merge policies (AST/structural, strict line-only, fail-on-both-modified) and hot-file conflict resolution strategies.",
         "fields": [
           {
             "key": "version",
@@ -1078,7 +1078,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "rules",
             "type": "MergeRule[]",
-            "description": "Ordered list of path-based conflict resolution and hot-file rules (first matching rule wins).",
+            "description": "Ordered list of path-based merge policy and hot-file conflict resolution rules (first matching rule wins).",
             "refObjectId": "merge-mergerule"
           }
         ]
@@ -1087,19 +1087,22 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
         "id": "merge-mergerule",
         "path": "rules[]",
         "messageName": "MergeRule",
-        "description": "Maps path globs to a conflict resolution or hot-file verification strategy.",
+        "description": "Maps path globs to a merge policy or hot-file conflict resolution strategy.",
         "fields": [
           {
             "key": "paths",
             "type": "string[]",
             "required": true,
-            "description": "Relative doublestar globs (for example, \"go.sum\", \"**/pnpm-lock.yaml\") matched against paths under this folder."
+            "description": "Relative doublestar globs (for example, \"**\", \"go.sum\", \"**/pnpm-lock.yaml\") matched against paths under this folder."
           },
           {
             "key": "merge",
             "type": "string",
             "required": true,
             "allowedValues": [
+              "ast",
+              "line",
+              "fail",
               "union",
               "newest",
               "ours",
@@ -1107,7 +1110,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
               "regenerate",
               "regenerate:<check>"
             ],
-            "description": "Conflict resolution strategy: union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command)."
+            "description": "Merge and conflict resolution strategy: ast (3-way line merge with AST/structural auto-merge fallback; implicit default), line (strict 3-way text merge only, disables AST/structural auto-merge), fail (never auto-merge when both sides modified the path; always emit a conflict), union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command)."
           },
           {
             "key": "recheck",

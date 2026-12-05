@@ -267,8 +267,9 @@ Rust `.rs`, Java `.java`, C# `.cs`,
 C/C++ `.c`/`.h`/`.cc`/`.cpp`/`.cxx`/`.hpp`/`.hh`/`.hxx`, JSON `.json`, JSONC
 `.jsonc`/`tsconfig*.json`/`jsconfig.json`/`.vscode/*.json`, YAML `.yaml`/`.yml`,
 TOML `.toml`, Protobuf `.proto`, `go.mod`, or HCL/Terraform
-`.tf`/`.hcl`/`.tfvars`) and no explicit `.gitslice/merge.yaml` conflict rule
-overrides it (`regenerate` still never trusts auto-merge;
+`.tf`/`.hcl`/`.tfvars`) and no explicit `.gitslice/merge.yaml` rule
+overrides it (`fail` never auto-merges; `line` skips AST/structural fallback;
+`ast` and `recheck` allow it; `regenerate` never trusts auto-merge;
 `union`/`newest`/`ours` take precedence), `gs sync` attempts the same
 deterministic structured auto-merge fallback (`internal/merge`) used on the
 server before declaring a conflict. Remaining conflicts record structured
@@ -314,7 +315,7 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
   (`diffutil.Merge3WithHunks`, base, the patchset's version, the new base's). A
   clean merge becomes the edit; if lines overlap:
   1. When no `.gitslice/merge.yaml` rule overrides it (or the rule is
-     `recheck`), a deterministic, fail-safe structured auto-merge
+     `ast` or `recheck`), a deterministic, fail-safe structured auto-merge
      (`internal/merge.TryAutoMerge`) is attempted:
      - **Go (`.go`)**: `go/parser` + `go/ast` + `go/format` merges concurrent
        additions/removals in `import (...)` blocks (deduplicated & sorted) and
@@ -416,10 +417,15 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        attributes inside matching `locals { ... }` blocks, and `.tfvars`
        attributes; fails safe on overlapping edits to the same block, duplicate
        block labels or attribute keys, floating comments, or syntax errors.
-     - `.gitslice/merge.yaml` rules take precedence: `regenerate` **never**
-       runs line or structured auto-merge; `union`, `newest`, and `ours` apply
-       when line merge conflicts; `recheck` still requires verification checks
-       on any cleanly auto-merged file.
+     - `.gitslice/merge.yaml` rules take precedence: `fail` **never**
+       auto-merges when both sides modified the file (emitting `restack_manual` /
+       `sync_manual`, while still allowing identical changes); `line` runs strict
+       3-way text merge only and explicitly skips `internal/merge.TryAutoMerge`;
+       `ast` runs 3-way line merge with AST/structural fallback (and honors any
+       `recheck` / `recheck_on_base_change`); `regenerate` **never** runs line
+       or structured auto-merge; `union`, `newest`, and `ours` apply when line
+       merge conflicts; `recheck` still requires verification checks on any
+       cleanly auto-merged file.
   2. If still unresolved, the merged file carries conflict markers
      (`<<<<<<< changeset`, `=======`, `>>>>>>> upstream`) and `PatchsetConflict`
      records bounded, symbol-enriched `ConflictHunk` entries (`start_line`,
@@ -478,11 +484,13 @@ What lands includes upstream's changes, so the workspace's files are not the
 new base: `gs submit` notes that the server merged the changeset and leaves the
 workspace's base as it was, for `gs sync` to bring the merge in cleanly.
 
-### 7.5 Merge Rules For Lockfiles And Generated Files
+### 7.5 Per-Folder Merge Policies & Hot-File Rules (`.gitslice/merge.yaml`)
 
-Some files merge badly line by line, or can produce a textually "clean" 3-way
-merge that is still semantically wrong (lockfiles, generated code, schemas).
-A folder can configure per-path rules in `.gitslice/merge.yaml`:
+Folders can control both general merge policies (`ast`, `line`, `fail`) and
+hot-file conflict resolution for files that merge poorly line by line or can
+produce a textually "clean" 3-way merge that is still semantically wrong
+(lockfiles, generated code, schemas). Configure per-folder and per-path rules
+in `.gitslice/merge.yaml`:
 
 ```yaml
 version: 1
@@ -501,13 +509,40 @@ rules:
     merge: newest     # the new base's version
   - paths: ["docs/generated/**"]
     merge: ours       # the change's version
+  - paths: ["migrations/**"]
+    merge: fail       # never auto-merge when both sides modified the file (not even disjoint edits)
+  - paths: ["strict/**"]
+    merge: line       # strict 3-way text merge only (disables AST/structural auto-merge)
+  - paths: ["**"]
+    merge: ast        # 3-way text merge + AST/structural fallback (implicit default)
+    recheck: ["unit"] # optional checks required after merges under this rule
 ```
 
 - Patterns are doublestar globs relative to the folder holding `.gitslice`.
   The nearest `merge.yaml` above a path decides, and in it the first matching
-  rule wins.
+  rule wins. A parent folder can set `paths: ["**"]` with `merge: line` to
+  disable AST auto-merge across a subtree, while a subfolder's own
+  `.gitslice/merge.yaml` can override back to `merge: ast`.
 - They are read from the new base, which has landed: a change cannot set the
   rules of its own merge.
+- `ast` runs 3-way line merge with AST/structural auto-merge fallback
+  (`internal/merge.TryAutoMerge`), matching the implicit default when no rule
+  matches. Rules with `merge: ast` may also specify optional `recheck: [...]`
+  checks and `recheck_on_base_change: true` to verify merged trees in CI (and
+  surface `recheck_paths`/`recheck_checks` in `gs sync`).
+- `line` runs strict 3-way text merge only, explicitly skipping
+  `internal/merge.TryAutoMerge` on both server (`Restack` / `merge_on_submit`)
+  and local `gs sync`. Optional `recheck: [...]` and `recheck_on_base_change`
+  are also honored.
+- `fail` **never** auto-merges when both sides modified the path — not even a
+  clean disjoint 3-way text merge (identical changes where both sides wrote the
+  exact same content still succeed cleanly). On the server, `Restack` emits a
+  `restack_manual` conflict (preserving the patchset's copy and populating
+  structured `ConflictHunk`s when edits overlap) and `merge_on_submit` refuses
+  submit with an explicit `merge: fail` message directing the author to
+  `gs sync`. Locally, `gs sync` emits a `sync_manual` conflict (with structured
+  `Hunks` if overlapping) and materializes 3-way conflict markers for manual
+  resolution.
 - `union`, `newest`, and `ours` apply when a line merge would leave conflict
   markers, both on the server (restacking a dependency tree, merge on submit)
   and in `gs sync`. Any `recheck: [...]` checks listed on a rule are required
@@ -539,11 +574,14 @@ rules:
   stale (`stale_path_base`) even if the changeset did not touch that file —
   triggering `merge_on_submit` rebase + CI re-run (or prompting `gs sync`)
   without invalidating unrelated slices when the global root hash moves.
+  Subfolder `.gitslice/merge.yaml` overrides are respected when evaluating base
+  changes.
 
 Code: `internal/mergerules`; `service/merge_rules_eval.go`,
-`service/merge_regenerate_writeback.go`, `service/restack_merge.go` (server);
+`service/merge_regenerate_writeback.go`, `service/restack_merge.go`,
+`service/submit_merge.go` (server);
 `internal/agentd/daemon_checks.go` (CI daemon capture);
-`internal/cli/sync_merge_rules.go` (`gs sync`).
+`internal/cli/workspace_sync_plan.go`, `internal/cli/sync_merge_rules.go` (`gs sync`).
 
 ### 7.6 Path-Disjoint Check Carryover, Transient Flake Auto-Retry & Speculative Land Queue
 
