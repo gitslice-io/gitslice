@@ -79,9 +79,10 @@ export const docNavGroups: DocNavGroup[] = [
         groupTitle: "Get started",
         title: "vs. Git Worktrees",
         description:
-          "Compare Git worktrees against Gitslice CoW slices, kext-less macOS lazy mounts, and parallel agent landing.",
+          "Compare Git worktrees against Gitslice multi-workspace workflows: branchless CoW/lazy checkouts, cross-workspace stacking, 48-language AST merge, and capability leases.",
         toc: [
           { id: "comparison", title: "Side-by-side comparison" },
+          { id: "multi-workspace-workflow", title: "Multi-workspace workflow" },
           { id: "benchmarks", title: "Measured benchmarks" },
           { id: "when-git-worktree", title: "When plain git worktree is better" },
           { id: "side-by-side", title: "Run alongside GitHub PRs" }
