@@ -1,11 +1,20 @@
 package postgres
 
 import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/go-sql-driver/mysql"
+
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore/filesystem"
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/storage"
 )
 
@@ -225,5 +234,218 @@ func TestMigrateConcurrentRunsApplyOnce(t *testing.T) {
 	}
 	if err := lockTx.Commit(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMigration0083PerAccountRefsValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	my := findMigration(loadMigrationsFor(mysqlDialect), "0083_per_account_refs.sql")
+	if len(my.statements) == 0 {
+		t.Fatal("mysql 0083_per_account_refs.sql has no statements")
+	}
+	for i, stmt := range my.statements {
+		var sqlLines []string
+		for _, line := range strings.Split(stmt, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				sqlLines = append(sqlLines, trimmed)
+			}
+		}
+		if len(sqlLines) == 0 {
+			t.Fatalf("mysql 0083_per_account_refs.sql statement %d is comment-only: %q", i, stmt)
+		}
+		upper := strings.ToUpper(strings.Join(sqlLines, " "))
+		if upper == "DROP TABLE PATH_HEADS" {
+			t.Fatalf("mysql 0083_per_account_refs.sql must use atomic RENAME TABLE swap, not DROP TABLE path_heads")
+		}
+	}
+	joined := strings.Join(my.statements, ";\n")
+	for _, want := range []string{
+		"RENAME TABLE path_heads TO path_heads_old, path_heads_v2 TO path_heads",
+		"DROP TABLE path_heads_old",
+		"ADD CONSTRAINT path_heads_accepted_changeset_id_fkey",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("mysql 0083_per_account_refs.sql missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestMySQLMigration0083PopulatedPathHeadsUpgrade(t *testing.T) {
+	rawURL := strings.TrimSpace(os.Getenv("GITSLICE_TEST_MYSQL_URL"))
+	if rawURL == "" {
+		t.Skip("GITSLICE_TEST_MYSQL_URL is not set")
+	}
+	ctx := context.Background()
+	baseDSN, err := NormalizeMySQLDSN(rawURL)
+	if err != nil {
+		t.Fatalf("NormalizeMySQLDSN: %v", err)
+	}
+	baseCfg, err := mysql.ParseDSN(baseDSN)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	adminDB, err := sql.Open("mysql", baseDSN)
+	if err != nil {
+		t.Fatalf("open mysql admin db: %v", err)
+	}
+	if err := adminDB.PingContext(ctx); err != nil {
+		_ = adminDB.Close()
+		t.Fatalf("ping mysql admin db: %v", err)
+	}
+	id, err := objectid.RandomID("gs")
+	if err != nil {
+		_ = adminDB.Close()
+		t.Fatalf("RandomID: %v", err)
+	}
+	dbName := "test_m83_" + strings.ReplaceAll(id, "-", "_")
+	if len(dbName) > 48 {
+		dbName = dbName[:48]
+	}
+	if _, err := adminDB.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", dbName)); err != nil {
+		_ = adminDB.Close()
+		t.Fatalf("create test database %s: %v", dbName, err)
+	}
+
+	testCfg := *baseCfg
+	testCfg.DBName = dbName
+	isTiDB := strings.HasPrefix(strings.ToLower(rawURL), "tidb://")
+	var store *DB
+	if isTiDB {
+		store, err = OpenTiDB(ctx, testCfg.FormatDSN())
+	} else {
+		store, err = OpenMySQL(ctx, testCfg.FormatDSN())
+	}
+	if err != nil {
+		_, _ = adminDB.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
+		_ = adminDB.Close()
+		t.Fatalf("open mysql/tidb: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = store.Close()
+		_, _ = adminDB.ExecContext(context.Background(), fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
+		_ = adminDB.Close()
+	})
+
+	objectStore, err := filesystem.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("filesystem.New: %v", err)
+	}
+	store.SetTreeStore(treestore.New(objectStore))
+
+	// Apply every MySQL migration prior to 0083_per_account_refs.sql.
+	if err := store.ensureMigrationTables(ctx); err != nil {
+		t.Fatalf("ensureMigrationTables: %v", err)
+	}
+	for _, m := range loadMigrationsFor(store.Dialect()) {
+		if m.filename >= "0083_per_account_refs.sql" {
+			break
+		}
+		if err := store.applyMigration(ctx, m); err != nil {
+			t.Fatalf("pre-0083 migration %s: %v", m.filename, err)
+		}
+	}
+
+	// Populate legacy accounts, subjects, changesets, and path_heads rows.
+	if _, err := store.db.ExecContext(ctx, `
+		insert into accounts (id, slug, kind)
+		values ($1, $2, $3)
+	`, "acct_acme", "acme", "organization"); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+		insert into subjects (id, kind, display_name)
+		values ($1, $2, $3)
+	`, "user_alice", "user", "Alice"); err != nil {
+		t.Fatalf("seed subject: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+		insert into changesets (
+			id, authoring_account, authoring_slice, authoring_slice_id,
+			author_subject_id, target_ref, base_commit_id, title, description,
+			status, affected_paths, number
+		)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	`, "cs_pre83", "acme", "app", "slice_acme_app", "user_alice", DefaultTargetRef, "sha256:base", "Pre-83", "", "submitted", `["/acme/app/a.txt"]`, 1); err != nil {
+		t.Fatalf("seed changeset: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+		insert into path_heads (path, `+"`exists`"+`, entry_fingerprint, blob_id, content_hash, mode, size, accepted_changeset_id, accepted_patchset_id)
+		values
+			($1, 1, $2, $3, $4, 420, 12, $5, $6),
+			($7, 0, $8, null, null, null, null, null, null)
+	`, "/acme/app/a.txt", "fp:a", "sha256:bloba", "sha256:hasha", "cs_pre83", "ps_1", "/acme/app/deleted.txt", "fp:del"); err != nil {
+		t.Fatalf("seed path_heads: %v", err)
+	}
+
+	// Run full Migrate() to apply 0083_per_account_refs.sql via atomic RENAME TABLE swap.
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate through 0083 failed: %v", err)
+	}
+
+	// 1. Existing rows must be preserved with target_ref='refs/global/main'.
+	var gotRef, gotFP, gotCS string
+	var gotExists bool
+	if err := store.db.QueryRowContext(ctx, `
+		select target_ref, `+"`exists`"+`, entry_fingerprint, coalesce(accepted_changeset_id, '')
+		from path_heads
+		where target_ref = $1 and path = $2
+	`, DefaultTargetRef, "/acme/app/a.txt").Scan(&gotRef, &gotExists, &gotFP, &gotCS); err != nil {
+		t.Fatalf("query migrated row a.txt: %v", err)
+	}
+	if gotRef != DefaultTargetRef || !gotExists || gotFP != "fp:a" || gotCS != "cs_pre83" {
+		t.Fatalf("migrated row a.txt = (%q, %v, %q, %q), want (%q, true, fp:a, cs_pre83)", gotRef, gotExists, gotFP, gotCS, DefaultTargetRef)
+	}
+	var deletedCount int
+	if err := store.db.QueryRowContext(ctx, `
+		select count(*) from path_heads where target_ref = $1 and path = $2 and `+"`exists`"+` = 0
+	`, DefaultTargetRef, "/acme/app/deleted.txt").Scan(&deletedCount); err != nil || deletedCount != 1 {
+		t.Fatalf("migrated deleted row count = (%d, %v), want 1", deletedCount, err)
+	}
+
+	// 2. Temporary swap tables must not remain behind.
+	var leftover int
+	if err := store.db.QueryRowContext(ctx, `
+		select count(*)
+		from information_schema.tables
+		where table_schema = database()
+		  and table_name in ('path_heads_old', 'path_heads_v2')
+	`).Scan(&leftover); err != nil || leftover != 0 {
+		t.Fatalf("leftover swap tables = (%d, %v), want 0", leftover, err)
+	}
+
+	// 3. Composite PK (target_ref, path) permits same path under another target_ref.
+	if _, err := store.db.ExecContext(ctx, `
+		insert into path_heads (target_ref, path, `+"`exists`"+`, entry_fingerprint, accepted_changeset_id)
+		values ($1, $2, 1, $3, $4)
+	`, storage.AccountMainRef("acme"), "/acme/app/a.txt", "fp:a-acct", "cs_pre83"); err != nil {
+		t.Fatalf("insert same path under per-account ref failed: %v", err)
+	}
+
+	// 4. FK path_heads_accepted_changeset_id_fkey must still be present and enforced.
+	if _, err := store.db.ExecContext(ctx, `
+		insert into path_heads (target_ref, path, `+"`exists`"+`, entry_fingerprint, accepted_changeset_id)
+		values ($1, $2, 1, $3, $4)
+	`, storage.AccountMainRef("acme"), "/acme/app/badfk.txt", "fp:bad", "cs_does_not_exist"); err == nil {
+		t.Fatal("expected FK violation for nonexistent accepted_changeset_id, got nil")
+	}
+
+	// 5. accounts.default_target_ref defaulted to refs/global/main.
+	var acctDefaultRef string
+	if err := store.db.QueryRowContext(ctx, `select default_target_ref from accounts where id = $1`, "acct_acme").Scan(&acctDefaultRef); err != nil {
+		t.Fatalf("query accounts.default_target_ref: %v", err)
+	}
+	if acctDefaultRef != DefaultTargetRef {
+		t.Fatalf("accounts.default_target_ref = %q, want %q", acctDefaultRef, DefaultTargetRef)
 	}
 }

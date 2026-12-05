@@ -85,9 +85,9 @@ func newLeasedPublisherRunner(
 						sampleDepth(stepCtx)
 					}
 				}, func(stepCtx context.Context) (int, error) {
-					published, err := changesets.PublishPending(stepCtx, batchSize)
+					published, err := changesets.PublishPendingForRef(stepCtx, pinnedRef, batchSize)
 					if err != nil && stepCtx.Err() == nil {
-						slog.Warn("pending publish batch failed", "error", err)
+						slog.Warn("pending publish batch failed", "target_ref", pinnedRef, "error", err)
 					}
 					return published, err
 				})

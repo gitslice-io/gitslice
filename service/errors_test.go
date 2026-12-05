@@ -150,17 +150,115 @@ func TestGRPCErrorMapping(t *testing.T) {
 	}
 }
 
-func TestRequireDefaultTargetRef(t *testing.T) {
+type fakeAccountRefLookup struct {
+	refs map[string]string
+	err  error
+}
+
+func (f fakeAccountRefLookup) AccountDefaultTargetRef(_ context.Context, accountSlug string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	ref, ok := f.refs[accountSlug]
+	if !ok {
+		return "", storage.ErrNotFound
+	}
+	return ref, nil
+}
+
+func TestResolveSliceAndAccountTargetRef(t *testing.T) {
 	t.Parallel()
 
-	if err := requireDefaultTargetRef(""); err != nil {
-		t.Fatalf("requireDefaultTargetRef(\"\") = %v, want nil", err)
+	ctx := context.Background()
+	lookup := fakeAccountRefLookup{
+		refs: map[string]string{
+			"alice": storage.AccountMainRef("alice"),
+			"acme":  storage.DefaultTargetRef,
+		},
 	}
-	if err := requireDefaultTargetRef(storage.DefaultTargetRef); err != nil {
-		t.Fatalf("requireDefaultTargetRef(%q) = %v, want nil", storage.DefaultTargetRef, err)
+
+	singleAliceSlice := &corev1.Slice{
+		Ref: &corev1.SliceRef{Account: "alice", Slice: "app"},
+		Definition: &corev1.SliceDefinition{
+			IncludedPaths: []string{"/alice/app"},
+		},
 	}
-	err := requireDefaultTargetRef("refs/heads/feature")
-	if status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("requireDefaultTargetRef(invalid) code = %v, want InvalidArgument", status.Code(err))
+	singleAcmeSlice := &corev1.Slice{
+		Ref: &corev1.SliceRef{Account: "acme", Slice: "core"},
+		Definition: &corev1.SliceDefinition{
+			IncludedPaths: []string{"/acme/core"},
+		},
 	}
+	multiAccountSlice := &corev1.Slice{
+		Ref: &corev1.SliceRef{Account: "alice", Slice: "shared"},
+		Definition: &corev1.SliceDefinition{
+			IncludedPaths: []string{"/alice/app", "/acme/lib"},
+		},
+	}
+
+	t.Run("single-account slice maps empty and legacy global ref to account default", func(t *testing.T) {
+		t.Parallel()
+		for _, requested := range []string{"", "  ", storage.DefaultTargetRef, " " + storage.DefaultTargetRef + " "} {
+			got, err := resolveSliceTargetRef(ctx, lookup, singleAliceSlice, requested)
+			if err != nil {
+				t.Fatalf("resolveSliceTargetRef(alice, %q) err = %v", requested, err)
+			}
+			if want := storage.AccountMainRef("alice"); got != want {
+				t.Fatalf("resolveSliceTargetRef(alice, %q) = %q, want %q", requested, got, want)
+			}
+
+			gotAcme, err := resolveSliceTargetRef(ctx, lookup, singleAcmeSlice, requested)
+			if err != nil {
+				t.Fatalf("resolveSliceTargetRef(acme, %q) err = %v", requested, err)
+			}
+			if gotAcme != storage.DefaultTargetRef {
+				t.Fatalf("resolveSliceTargetRef(acme, %q) = %q, want %q", requested, gotAcme, storage.DefaultTargetRef)
+			}
+		}
+	})
+
+	t.Run("single-account slice accepts explicit own account ref and rejects others", func(t *testing.T) {
+		t.Parallel()
+		got, err := resolveSliceTargetRef(ctx, lookup, singleAcmeSlice, storage.AccountMainRef("acme"))
+		if err != nil {
+			t.Fatalf("resolveSliceTargetRef(acme, explicit) err = %v", err)
+		}
+		if want := storage.AccountMainRef("acme"); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+
+		for _, bad := range []string{storage.AccountMainRef("bob"), "refs/heads/feature"} {
+			if _, err := resolveSliceTargetRef(ctx, lookup, singleAliceSlice, bad); status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("resolveSliceTargetRef(alice, %q) code = %v, want InvalidArgument", bad, status.Code(err))
+			}
+		}
+	})
+
+	t.Run("multi-account slice stays on global main and rejects per-account refs", func(t *testing.T) {
+		t.Parallel()
+		for _, requested := range []string{"", storage.DefaultTargetRef} {
+			got, err := resolveSliceTargetRef(ctx, lookup, multiAccountSlice, requested)
+			if err != nil || got != storage.DefaultTargetRef {
+				t.Fatalf("resolveSliceTargetRef(multi, %q) = (%q, %v), want (%q, nil)", requested, got, err, storage.DefaultTargetRef)
+			}
+		}
+		if _, err := resolveSliceTargetRef(ctx, lookup, multiAccountSlice, storage.AccountMainRef("alice")); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("resolveSliceTargetRef(multi, alice ref) code = %v, want InvalidArgument", status.Code(err))
+		}
+	})
+
+	t.Run("resolveAccountTargetRef handles empty slug and lookup errors", func(t *testing.T) {
+		t.Parallel()
+		got, err := resolveAccountTargetRef(ctx, lookup, "", "")
+		if err != nil || got != storage.DefaultTargetRef {
+			t.Fatalf("resolveAccountTargetRef(\"\", \"\") = (%q, %v), want (%q, nil)", got, err, storage.DefaultTargetRef)
+		}
+		if _, err := resolveAccountTargetRef(ctx, lookup, "", "refs/heads/feature"); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("resolveAccountTargetRef(\"\", invalid) code = %v, want InvalidArgument", status.Code(err))
+		}
+		brokenLookup := fakeAccountRefLookup{err: errors.New("db unavailable")}
+		if _, err := resolveAccountTargetRef(ctx, brokenLookup, "alice", ""); status.Code(err) != codes.Internal {
+			t.Fatalf("resolveAccountTargetRef with broken lookup code = %v, want Internal", status.Code(err))
+		}
+	})
 }

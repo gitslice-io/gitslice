@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -439,7 +440,11 @@ func WaitForPublished(ctx context.Context, changesets storage.ChangesetStore, ch
 		if cs.Status == "submitted" && cs.CommitId != "" {
 			return cs.CommitId, nil
 		}
-		if _, err := changesets.PublishPending(ctx, 128); err != nil && !errors.Is(err, storage.ErrConflict) {
+		targetRef := strings.TrimSpace(cs.GetTargetRef())
+		if targetRef == "" {
+			targetRef = storage.DefaultTargetRef
+		}
+		if _, err := changesets.PublishPendingForRef(ctx, targetRef, 128); err != nil && !errors.Is(err, storage.ErrConflict) {
 			return "", err
 		}
 		if time.Now().After(deadline) {

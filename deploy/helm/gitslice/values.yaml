@@ -36,6 +36,17 @@ server:
   gitCache:
     maxBytes: "2147483648" # 2 GiB bounded LRU eviction
     emptyDirSizeLimit: "3Gi"
+  storage:
+    # In-memory object store LRU budget in bytes (256 MiB default).
+    objectCacheBytes: "268435456"
+    # Merkle tree node format written on mutations: auto | v1 | v2.
+    treeFormat: "auto"
+    # Directory entry count above which auto/v2 writes chunked binary Prolly-tree nodes.
+    treeMaxFlatEntries: 1024
+    # Entry capacity of the 64-way lock-striped packed object location LRU cache.
+    packedLocCacheSize: 524288
+    # Initialize newly created accounts with isolated refs/accounts/<account>/main refs.
+    perAccountRefs: false
   ha:
     disableIdleSleep: true
     clusterBus: "postgres" # auto | postgres | none
@@ -76,9 +87,12 @@ web:
 
 database:
   # Name of an existing Kubernetes Secret containing `database-url`
-  # (and optional `cluster-bus-database-url` for non-pooled PgBouncer setups).
+  # (and optional `read-database-url` for a read replica, or
+  # `cluster-bus-database-url` for non-pooled PgBouncer setups).
   existingSecret: "gitslice-db"
   urlKey: "database-url"
+  readUrlKey: ""
+  readMaxOpenConns: 0
   clusterBusUrlKey: ""
 
 objectStore:

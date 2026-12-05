@@ -89,6 +89,30 @@ helm upgrade --install gitslice ./deploy/helm/gitslice \
 
 Helm runs `gitslice-server -migrate-only` as a `pre-install` / `pre-upgrade` Job before rolling out new server pods.
 
+### 4. Upgrading through Migration `0083_per_account_refs.sql`
+
+Migration `0083_per_account_refs.sql` introduces per-account refs (`refs/accounts/<account>/main`) and changes `path_heads`'s primary key from `(path)` to `(target_ref, path)`:
+
+- **PostgreSQL:** Older `gitslice-server` pods execute `INSERT INTO path_heads (...) ON CONFLICT (path) DO UPDATE ...`, which fails once `path_heads_pkey` changes to `(target_ref, path)`. Drain or scale down pre-`0083` server pods before or alongside running `-migrate-only` / Helm `pre-upgrade`, then roll out the new pods.
+- **MySQL / TiDB:** `0083_per_account_refs.sql` rebuilds `path_heads` using an atomic multi-table swap (`RENAME TABLE path_heads TO path_heads_old, path_heads_v2 TO path_heads; DROP TABLE path_heads_old;`) so there is zero missing-table window; draining pre-`0083` pods during the brief copy/swap still avoids concurrent writes against the legacy schema.
+- Existing accounts remain on `refs/global/main` after migration until `GITSLICE_PER_ACCOUNT_REFS=1` (`server.storage.perAccountRefs=true` in Helm) is enabled for newly created accounts or individual accounts are migrated.
+
+---
+
+## Horizontal Scaling & Storage Tuning
+
+All scaling knobs default to safe values matching `server/config.go` and are exposed in both `deploy/helm/gitslice/values.yaml` and `deploy/docker-compose/`:
+
+| Environment Variable | Helm Value | Default | Purpose |
+| --- | --- | --- | --- |
+| `GITSLICE_READ_DATABASE_URL` | `database.readUrlKey` (Secret key) | unset (primary DB) | Optional read replica URL for lag-tolerant read-only queries (`GetCommit`, tree/diff/blame/search metadata, packed object location lookups). |
+| `GITSLICE_READ_DB_MAX_OPEN_CONNS` | `database.readMaxOpenConns` | `0` (backend default) | Max open connections on the read-replica pool. |
+| `GITSLICE_OBJECT_CACHE_BYTES` | `server.storage.objectCacheBytes` | `268435456` (256 MiB) | In-memory object store LRU budget (bytes; `0` disables). |
+| `GITSLICE_TREE_FORMAT` | `server.storage.treeFormat` | `auto` | Merkle tree format written on mutations: `auto` (v1 flat <= threshold, chunked binary `gitslice.tree.v2` Prolly-tree above), `v1`, or `v2`. All modes read both v1 and v2 transparently. |
+| `GITSLICE_TREE_MAX_FLAT_ENTRIES` | `server.storage.treeMaxFlatEntries` | `1024` | Directory entry count above which `auto` and `v2` write chunked binary Prolly-tree nodes. |
+| `GITSLICE_PACKED_LOC_CACHE_SIZE` | `server.storage.packedLocCacheSize` | `524288` | Entry capacity of the 64-way lock-striped packed object location LRU cache. |
+| `GITSLICE_PER_ACCOUNT_REFS` | `server.storage.perAccountRefs` | `0` (`false`) | When `1`/`true`, newly created accounts initialize an isolated `refs/accounts/<account>/main` ref instead of sharing `refs/global/main`, eliminating cross-account commit serialization. |
+
 ---
 
 ## Enterprise Networking & Air-Gapped Configuration

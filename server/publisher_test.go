@@ -228,6 +228,10 @@ func (s *blockingPublisherStore) PublishPending(context.Context, int) (int, erro
 	return 0, nil
 }
 
+func (s *blockingPublisherStore) PublishPendingForRef(ctx context.Context, _ string, limit int) (int, error) {
+	return s.PublishPending(ctx, limit)
+}
+
 func (s *blockingPublisherStore) PendingPublishDepth(context.Context) (int, error) {
 	s.depthCalls.Add(1)
 	return 0, nil
@@ -260,6 +264,10 @@ func (s *fakePublisherChangesetStore) PublishPending(context.Context, int) (int,
 		s.allOnce.Do(func() { close(s.allDone) })
 	}
 	return published, nil
+}
+
+func (s *fakePublisherChangesetStore) PublishPendingForRef(ctx context.Context, _ string, limit int) (int, error) {
+	return s.PublishPending(ctx, limit)
 }
 
 func (s *fakePublisherChangesetStore) PendingPublishDepth(context.Context) (int, error) {

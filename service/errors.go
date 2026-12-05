@@ -57,14 +57,6 @@ func resolveAccountTargetRef(ctx context.Context, auth any, account, requestedRe
 	return "", status.Errorf(codes.InvalidArgument, "target ref %q is not supported for account %s", requestedRef, slug)
 }
 
-// requireDefaultTargetRef validates callers that only support refs/global/main.
-func requireDefaultTargetRef(ref string) error {
-	if ref != "" && ref != storage.DefaultTargetRef {
-		return status.Errorf(codes.InvalidArgument, "target ref %q is not supported; only %s is available", ref, storage.DefaultTargetRef)
-	}
-	return nil
-}
-
 func grpcError(err error) error {
 	if err == nil {
 		return nil

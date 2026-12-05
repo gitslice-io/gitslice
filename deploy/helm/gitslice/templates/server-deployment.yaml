@@ -58,6 +58,27 @@ spec:
               value: "/var/cache/gitslice/git"
             - name: GITSLICE_GIT_CACHE_MAX_BYTES
               value: {{ .Values.server.gitCache.maxBytes | quote }}
+            {{- if .Values.database.readUrlKey }}
+            - name: GITSLICE_READ_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret | quote }}
+                  key: {{ .Values.database.readUrlKey | quote }}
+            {{- end }}
+            {{- if gt (int .Values.database.readMaxOpenConns) 0 }}
+            - name: GITSLICE_READ_DB_MAX_OPEN_CONNS
+              value: {{ .Values.database.readMaxOpenConns | quote }}
+            {{- end }}
+            - name: GITSLICE_OBJECT_CACHE_BYTES
+              value: {{ .Values.server.storage.objectCacheBytes | quote }}
+            - name: GITSLICE_TREE_FORMAT
+              value: {{ .Values.server.storage.treeFormat | quote }}
+            - name: GITSLICE_TREE_MAX_FLAT_ENTRIES
+              value: {{ .Values.server.storage.treeMaxFlatEntries | quote }}
+            - name: GITSLICE_PACKED_LOC_CACHE_SIZE
+              value: {{ .Values.server.storage.packedLocCacheSize | quote }}
+            - name: GITSLICE_PER_ACCOUNT_REFS
+              value: {{ ternary "1" "0" .Values.server.storage.perAccountRefs | quote }}
             {{- if .Values.server.goMemLimit }}
             - name: GOMEMLIMIT
               value: {{ .Values.server.goMemLimit | quote }}

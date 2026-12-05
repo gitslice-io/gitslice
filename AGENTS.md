@@ -84,6 +84,21 @@ Update every affected surface in the same changeset (see `.agents/skills/doc-and
 
 Record the goal, key decisions/tradeoffs, verification findings, and exact verification commands in the **changeset description** (`gs create --description ...`) for changes affecting architecture, data model, validation, concurrency, API shape, or test coverage, and update the relevant `docs/design/*.md` when architecture or invariants change. Do not maintain a shared append-only execution log file, which serializes parallel changesets on base conflicts.
 
+## Production Deployment & Rollback
+
+Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect rollout status and trigger production deployments or rollbacks directly through `gs auto` (defined in `.gitslice/automations.yaml` and `ops/vm/`) without holding local GCP or Cloudflare credentials — deployment secrets stay inside the automation runner and Cloud Build webhook.
+
+- **Inspect rollout status & logs:** `gs auto list`, `gs auto runs`, `gs auto logs <run-id>`
+- **Automatic on push to `main`:**
+  - `deploy-server-vm` (`@gitslice/prod-vm-runners`): builds a static Linux amd64 `gitslice-server` binary and runs `ops/vm/activate.sh` (migrations -> blue/green slot warmup -> nginx switch -> drain old slot).
+  - `deploy-web` (`web/**`): builds and deploys `gitslice.io` via Cloudflare Workers.
+  - `deploy-dispatcher` / `deploy-dispatcher-images`: deploys the automation dispatcher Worker or rebuilds its BashRunner container images.
+- **Manual deploy & rollback runbooks (`gs auto run <name> --follow`):**
+  - `deploy-server` / `rollback-server` — Cloud Run `gitslice-prod` via the Cloud Build webhook (`ops/runbook.js`).
+  - `deploy-server-vm` / `rollback-server-vm` — single-VM production backend (`rollback-server-vm` accepts `release=previous|<sha>`).
+  - `deploy-web` / `rollback-web`, `deploy-doorbell`, `deploy-edge-cache`, `sync-edge-cache-secret`, `publish-releases`, plus no-op health checks `ops-selftest` and `cloudflare-selftest`.
+- **Safety:** Always confirm user intent before running manual production deploys or rollbacks, and verify the live result with `gs auto runs` and `gs auto logs <run-id>`.
+
 ## Verification
 
 Default local gate:
