@@ -379,6 +379,20 @@ func conflictSideText(label string, data []byte, exists bool) string {
 func workspaceConflictsToProto(conflicts []WorkspaceConflict) []*corev1.PatchsetConflict {
 	out := make([]*corev1.PatchsetConflict, 0, len(conflicts))
 	for _, conflict := range conflicts {
+		var hunks []*corev1.ConflictHunk
+		if len(conflict.Hunks) > 0 {
+			hunks = make([]*corev1.ConflictHunk, 0, len(conflict.Hunks))
+			for _, h := range conflict.Hunks {
+				hunks = append(hunks, &corev1.ConflictHunk{
+					StartLine: int32(h.StartLine),
+					EndLine:   int32(h.EndLine),
+					Base:      h.Base,
+					Ours:      h.Ours,
+					Theirs:    h.Theirs,
+					Symbol:    h.Symbol,
+				})
+			}
+		}
 		out = append(out, &corev1.PatchsetConflict{
 			Path:              conflict.Path,
 			ConflictClass:     conflict.ConflictClass,
@@ -390,6 +404,7 @@ func workspaceConflictsToProto(conflicts []WorkspaceConflict) []*corev1.Patchset
 			BaseContentHash:   conflict.BaseContentHash,
 			LocalContentHash:  conflict.LocalContentHash,
 			RemoteContentHash: conflict.RemoteContentHash,
+			Hunks:             hunks,
 		})
 	}
 	return out
@@ -400,6 +415,23 @@ func workspaceConflictsFromProto(conflicts []*corev1.PatchsetConflict) []Workspa
 	for _, conflict := range conflicts {
 		if conflict == nil {
 			continue
+		}
+		var hunks []workspace.ConflictHunk
+		if len(conflict.GetHunks()) > 0 {
+			hunks = make([]workspace.ConflictHunk, 0, len(conflict.GetHunks()))
+			for _, h := range conflict.GetHunks() {
+				if h == nil {
+					continue
+				}
+				hunks = append(hunks, workspace.ConflictHunk{
+					StartLine: int(h.GetStartLine()),
+					EndLine:   int(h.GetEndLine()),
+					Base:      h.GetBase(),
+					Ours:      h.GetOurs(),
+					Theirs:    h.GetTheirs(),
+					Symbol:    h.GetSymbol(),
+				})
+			}
 		}
 		out = append(out, WorkspaceConflict{
 			Path:              conflict.Path,
@@ -412,6 +444,7 @@ func workspaceConflictsFromProto(conflicts []*corev1.PatchsetConflict) []Workspa
 			BaseContentHash:   conflict.BaseContentHash,
 			LocalContentHash:  conflict.LocalContentHash,
 			RemoteContentHash: conflict.RemoteContentHash,
+			Hunks:             hunks,
 		})
 	}
 	return out

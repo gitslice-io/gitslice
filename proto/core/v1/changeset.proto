@@ -210,6 +210,15 @@ message PathBase {
   string check = 11;
 }
 
+message ConflictHunk {
+  int32 start_line = 1;
+  int32 end_line = 2;
+  string base = 3;
+  string ours = 4;
+  string theirs = 5;
+  string symbol = 6;
+}
+
 message PatchsetConflict {
   string path = 1;
   string conflict_class = 2;
@@ -221,6 +230,7 @@ message PatchsetConflict {
   string base_content_hash = 8;
   string local_content_hash = 9;
   string remote_content_hash = 10;
+  repeated ConflictHunk hunks = 11;
 }
 
 message PathSetEntry {

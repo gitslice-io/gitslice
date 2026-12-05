@@ -91,3 +91,65 @@ func TestMerge3BlockRewrite(t *testing.T) {
 		t.Fatalf("Merge3 = clean %v\n%s\nwant conflict\n%s", clean, got, want)
 	}
 }
+
+func TestMerge3WithHunks(t *testing.T) {
+	base := "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"
+
+	// Clean merge yields no hunks.
+	merged, hunks := Merge3WithHunks(
+		[]byte(base),
+		[]byte("L1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"),
+		[]byte("l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nL10\n"),
+		"ours", "theirs",
+	)
+	if len(hunks) != 0 {
+		t.Fatalf("expected 0 hunks for clean merge, got %+v", hunks)
+	}
+	if string(merged) != "L1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nL10\n" {
+		t.Fatalf("unexpected merged content: %q", string(merged))
+	}
+
+	// Multiple disjoint conflicts: verify exact 1-based StartLine/EndLine and Base/Ours/Theirs payloads.
+	ours := "l1\nOURS2a\nOURS2b\nl3\nl4\nl5\nl6\nl7\nl8\nOURS9\nl10\n"
+	theirs := "l1\nTHEIRS2\nl3\nl4\nl5\nl6\nl7\nl8\nTHEIRS9\nl10\n"
+	merged, hunks = Merge3WithHunks([]byte(base), []byte(ours), []byte(theirs), "ours", "theirs")
+	if len(hunks) != 2 {
+		t.Fatalf("expected 2 hunks, got %d: %+v\nmerged:\n%s", len(hunks), hunks, string(merged))
+	}
+
+	mergedLines := strings.Split(strings.TrimSuffix(string(merged), "\n"), "\n")
+	// First conflict starts at line 2 ("<<<<<<< ours") and ends at line 7 (">>>>>>> theirs"):
+	// 1: l1
+	// 2: <<<<<<< ours
+	// 3: OURS2a
+	// 4: OURS2b
+	// 5: =======
+	// 6: THEIRS2
+	// 7: >>>>>>> theirs
+	if hunks[0].StartLine != 2 || hunks[0].EndLine != 7 {
+		t.Fatalf("hunk[0] lines = [%d, %d], want [2, 7]", hunks[0].StartLine, hunks[0].EndLine)
+	}
+	if hunks[0].BaseStartLine != 2 || hunks[0].BaseEndLine != 2 {
+		t.Fatalf("hunk[0] base lines = [%d, %d], want [2, 2]", hunks[0].BaseStartLine, hunks[0].BaseEndLine)
+	}
+	if hunks[0].Base != "l2\n" || hunks[0].Ours != "OURS2a\nOURS2b\n" || hunks[0].Theirs != "THEIRS2\n" {
+		t.Fatalf("hunk[0] content = %+v", hunks[0])
+	}
+	if mergedLines[hunks[0].StartLine-1] != "<<<<<<< ours" || mergedLines[hunks[0].EndLine-1] != ">>>>>>> theirs" {
+		t.Fatalf("hunk[0] line markers mismatch: start=%q end=%q", mergedLines[hunks[0].StartLine-1], mergedLines[hunks[0].EndLine-1])
+	}
+
+	// Second conflict: 6 unchanged lines (l3..l8) at lines 8..13, then conflict at 14..18.
+	if hunks[1].StartLine != 14 || hunks[1].EndLine != 18 {
+		t.Fatalf("hunk[1] lines = [%d, %d], want [14, 18]", hunks[1].StartLine, hunks[1].EndLine)
+	}
+	if hunks[1].BaseStartLine != 9 || hunks[1].BaseEndLine != 9 {
+		t.Fatalf("hunk[1] base lines = [%d, %d], want [9, 9]", hunks[1].BaseStartLine, hunks[1].BaseEndLine)
+	}
+	if hunks[1].Base != "l9\n" || hunks[1].Ours != "OURS9\n" || hunks[1].Theirs != "THEIRS9\n" {
+		t.Fatalf("hunk[1] content = %+v", hunks[1])
+	}
+	if mergedLines[hunks[1].StartLine-1] != "<<<<<<< ours" || mergedLines[hunks[1].EndLine-1] != ">>>>>>> theirs" {
+		t.Fatalf("hunk[1] line markers mismatch: start=%q end=%q", mergedLines[hunks[1].StartLine-1], mergedLines[hunks[1].EndLine-1])
+	}
+}

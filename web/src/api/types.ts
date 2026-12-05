@@ -107,6 +107,7 @@ export type FileEdit = NormalizedMessage<ChangesetProto.FileEdit>;
 export type PathCoverage = NormalizedMessage<ChangesetProto.PathCoverage>;
 export type PathBase = NormalizedMessage<ChangesetProto.PathBase>;
 export type PathSetEntry = NormalizedMessage<ChangesetProto.PathSetEntry>;
+export type ConflictHunk = NormalizedMessage<ChangesetProto.ConflictHunk>;
 export type PatchsetConflict = NormalizedMessage<ChangesetProto.PatchsetConflict>;
 export type Patchset = NormalizedMessage<ChangesetProto.Patchset>;
 export type ChangesetApproval = NormalizedMessage<ChangesetProto.ChangesetApproval>;

@@ -260,12 +260,21 @@ R: the latest remote slice projection
 
 The merge result is written back to the workspace. Non-conflicting remote
 updates are applied, non-conflicting local edits are preserved, and conflicting
-paths are materialized as explicit local conflicts. The workspace conflict
-record (`.gs/conflicts.json`) records:
+paths are materialized as explicit local conflicts. When a line-level merge
+conflicts on a supported format (Go `.go`, JSON `.json`, or YAML `.yaml`/`.yml`)
+and no explicit `.gitslice/merge.yaml` conflict rule overrides it (`regenerate`
+still never trusts auto-merge; `union`/`newest`/`ours` take precedence),
+`gs sync` attempts the same deterministic structured auto-merge fallback
+(`internal/merge`) used on the server before declaring a conflict. Remaining
+conflicts record structured per-hunk details in `.gs/conflicts.json` and
+`gs sync --json` (`conflicts[].hunks`):
 
 - old base commit `B` and new base commit `R`
 - path and conflict class
 - local, remote, and base fingerprints/content hashes
+- structured conflict hunks (`start_line`, `end_line`, `base`, `ours`, `theirs`,
+  and enclosing `symbol` via `internal/codesearch.ExtractSymbols`), bounded in
+  count and payload bytes so large files never bloat metadata
 
 If a draft changeset is associated with the workspace, sync creates a new
 patchset on that changeset recording the cleanly rebased edits plus conflict
@@ -296,11 +305,34 @@ patchset. Because a patchset's edits are whole files, restack compares each
 edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
 
 - unchanged upstream: the edit is replayed;
-- a text file both sides changed: a three-way line merge (`diffutil.Merge3`,
-  base, the patchset's version, the new base's). A clean merge becomes the
-  edit; overlapping changes fall back to `.gitslice/merge.yaml` (§7.5) if a
-  rule matches, otherwise are written with conflict markers
-  (`<<<<<<< changeset`, `=======`, `>>>>>>> upstream`) and recorded as a conflict;
+- a text file both sides changed: a three-way line merge
+  (`diffutil.Merge3WithHunks`, base, the patchset's version, the new base's). A
+  clean merge becomes the edit; if lines overlap:
+  1. When no `.gitslice/merge.yaml` rule overrides it (or the rule is
+     `recheck`), a deterministic, fail-safe structured auto-merge
+     (`internal/merge.TryAutoMerge`) is attempted:
+     - **Go (`.go`)**: `go/parser` + `go/ast` + `go/format` merges concurrent
+       additions/removals in `import (...)` blocks (deduplicated & sorted) and
+       concurrent additions of distinct top-level declarations (functions,
+       methods, types, vars, consts) that collided at EOF or adjacent lines,
+       re-parsing the formatted output to guarantee validity and failing safe
+       whenever both sides modify the same declaration body, use conflicting
+       aliases/cgo, or fail to parse cleanly.
+     - **JSON / YAML (`.json`, `.yaml`, `.yml`)**: key-level 3-way merge on
+       JSON objects and YAML mappings for independent sibling key
+       additions/modifications/deletions, failing safe on same-key value
+       conflicts, modify/delete clashes, duplicate keys, anchors/aliases,
+       multi-document streams, or invalid syntax.
+     - `.gitslice/merge.yaml` rules take precedence: `regenerate` **never**
+       runs line or structured auto-merge; `union`, `newest`, and `ours` apply
+       when line merge conflicts; `recheck` still requires verification checks
+       on any cleanly auto-merged file.
+  2. If still unresolved, the merged file carries conflict markers
+     (`<<<<<<< changeset`, `=======`, `>>>>>>> upstream`) and `PatchsetConflict`
+     records bounded, symbol-enriched `ConflictHunk` entries (`start_line`,
+     `end_line`, `base`, `ours`, `theirs`, `symbol`, surfaced in
+     `PatchsetConflict.hunks`, `gs sync --json`, and MCP `get_changeset`'s
+     `conflict_details`);
 - anything else both sides changed (binary or over 4 MiB, deleted on one side,
   added on both, a move): a conflict that keeps the patchset's version (unless
   a merge rule resolves it).

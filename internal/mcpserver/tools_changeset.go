@@ -351,11 +351,45 @@ func (b *Backend) getChangeset(ctx context.Context, raw json.RawMessage) (any, e
 		}
 		out["changed_paths"] = current.GetChangedPaths()
 		var conflicts []string
+		var conflictDetails []map[string]any
 		for _, conflict := range current.GetConflicts() {
+			if conflict == nil {
+				continue
+			}
 			conflicts = append(conflicts, conflict.GetPath())
+			detail := map[string]any{
+				"path": conflict.GetPath(),
+			}
+			if conflict.GetConflictClass() != "" {
+				detail["conflict_class"] = conflict.GetConflictClass()
+			}
+			if len(conflict.GetHunks()) > 0 {
+				hunks := make([]map[string]any, 0, len(conflict.GetHunks()))
+				for _, h := range conflict.GetHunks() {
+					if h == nil {
+						continue
+					}
+					item := map[string]any{
+						"start_line": h.GetStartLine(),
+						"end_line":   h.GetEndLine(),
+						"base":       h.GetBase(),
+						"ours":       h.GetOurs(),
+						"theirs":     h.GetTheirs(),
+					}
+					if h.GetSymbol() != "" {
+						item["symbol"] = h.GetSymbol()
+					}
+					hunks = append(hunks, item)
+				}
+				if len(hunks) > 0 {
+					detail["hunks"] = hunks
+				}
+			}
+			conflictDetails = append(conflictDetails, detail)
 		}
 		if len(conflicts) > 0 {
 			out["conflicts"] = conflicts
+			out["conflict_details"] = conflictDetails
 		}
 		if cc := b.checks(); cc != nil {
 			runs, err := cc.ListCheckRuns(b.ctx(ctx), &corev1.ListCheckRunsRequest{ChangesetId: cs.GetId(), PatchsetId: current.GetId()})

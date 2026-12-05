@@ -18,25 +18,26 @@ import (
 )
 
 type workspaceSyncOutput struct {
-	Workspace            string   `json:"workspace"`
-	PreviousBaseCommitID string   `json:"previous_base_commit_id"`
-	NewBaseCommitID      string   `json:"new_base_commit_id"`
-	Status               string   `json:"status"`
-	UpdatedPathCount     int      `json:"updated_path_count"`
-	UpdatedPaths         []string `json:"updated_paths"`
-	LocalPathCount       int      `json:"local_path_count"`
-	LocalPaths           []string `json:"local_paths"`
-	MergedPathCount      int      `json:"merged_path_count"`
-	MergedPaths          []string `json:"merged_paths"`
-	ConflictCount        int      `json:"conflict_count"`
-	ConflictPaths        []string `json:"conflict_paths"`
-	MergeStrategy        string   `json:"merge_strategy"`
-	ChangesetID          string   `json:"changeset_id,omitempty"`
-	PatchsetID           string   `json:"patchset_id,omitempty"`
-	PatchsetNumber       int64    `json:"patchset_number,omitempty"`
-	RestackedChangesets  []string `json:"updated_changesets,omitempty"`
-	LandedChangesetID    string   `json:"landed_changeset_id,omitempty"`
-	LandedStackID        string   `json:"landed_stack_id,omitempty"`
+	Workspace            string              `json:"workspace"`
+	PreviousBaseCommitID string              `json:"previous_base_commit_id"`
+	NewBaseCommitID      string              `json:"new_base_commit_id"`
+	Status               string              `json:"status"`
+	UpdatedPathCount     int                 `json:"updated_path_count"`
+	UpdatedPaths         []string            `json:"updated_paths"`
+	LocalPathCount       int                 `json:"local_path_count"`
+	LocalPaths           []string            `json:"local_paths"`
+	MergedPathCount      int                 `json:"merged_path_count"`
+	MergedPaths          []string            `json:"merged_paths"`
+	ConflictCount        int                 `json:"conflict_count"`
+	ConflictPaths        []string            `json:"conflict_paths"`
+	Conflicts            []WorkspaceConflict `json:"conflicts,omitempty"`
+	MergeStrategy        string              `json:"merge_strategy"`
+	ChangesetID          string              `json:"changeset_id,omitempty"`
+	PatchsetID           string              `json:"patchset_id,omitempty"`
+	PatchsetNumber       int64               `json:"patchset_number,omitempty"`
+	RestackedChangesets  []string            `json:"updated_changesets,omitempty"`
+	LandedChangesetID    string              `json:"landed_changeset_id,omitempty"`
+	LandedStackID        string              `json:"landed_stack_id,omitempty"`
 	// BackupDir holds copies of the uncommitted edits a sync merged into,
 	// taken before it changed them (a checkout with no changeset).
 	BackupDir           string                 `json:"backup_dir,omitempty"`
@@ -322,6 +323,7 @@ func (r Runner) runLazyMovingSync(
 		MergedPathCount:      len(plan.MergedPaths),
 		ConflictPaths:        workspaceConflictPaths(plan.Conflicts),
 		ConflictCount:        len(plan.Conflicts),
+		Conflicts:            plan.Conflicts,
 		MergeStrategy:        mergeStrategy,
 		RecheckPaths:         plan.RecheckPaths,
 		RecheckChecks:        plan.RecheckChecks,
@@ -690,6 +692,7 @@ func (r Runner) runWorkspaceSyncWithDriver(
 		MergedPathCount:      len(plan.MergedPaths),
 		ConflictPaths:        workspaceConflictPaths(plan.Conflicts),
 		ConflictCount:        len(plan.Conflicts),
+		Conflicts:            plan.Conflicts,
 		MergeStrategy:        mergeStrategy,
 		LandedChangesetID:    landedChangesetID,
 		LandedStackID:        landedStackID,
@@ -801,6 +804,9 @@ func (r Runner) runWorkspaceSyncWithDriver(
 					output.ConflictPaths = append(output.ConflictPaths, conflict.GetPath())
 					output.ConflictCount++
 					output.Status = "conflicts"
+				}
+				if len(patchset.GetConflicts()) > 0 {
+					output.Conflicts = append(output.Conflicts, workspaceConflictsFromProto(patchset.GetConflicts())...)
 				}
 			}
 			if cs.Id == state.CurrentChangesetID {

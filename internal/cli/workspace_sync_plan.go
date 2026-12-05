@@ -8,6 +8,8 @@ import (
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/core/diffutil"
+	"gitslice.io/gitslice/internal/merge"
 	"gitslice.io/gitslice/internal/mergerules"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -153,7 +155,8 @@ func (r Runner) applyWorkspaceSyncMergeStrategyWithOptions(ctx context.Context, 
 				continue
 			}
 
-			merged, ok, err := r.tryLineMergeWorkspaceConflict(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict)
+			allowStructuredMerge := !hasRule || matched.Rule.Strategy == mergerules.Recheck
+			merged, hunks, ok, err := r.tryLineMergeWorkspaceConflictWithOptions(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict, allowStructuredMerge)
 			if err != nil {
 				return err
 			}
@@ -167,6 +170,7 @@ func (r Runner) applyWorkspaceSyncMergeStrategyWithOptions(ctx context.Context, 
 						continue
 					}
 				}
+				conflict.Hunks = hunks
 				remaining = append(remaining, conflict)
 				continue
 			}
@@ -190,45 +194,57 @@ func (r Runner) applyWorkspaceSyncMergeStrategyWithOptions(ctx context.Context, 
 }
 
 func (r Runner) tryLineMergeWorkspaceConflict(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict) (mergedWorkspaceFile, bool, error) {
+	merged, _, ok, err := r.tryLineMergeWorkspaceConflictWithOptions(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict, true)
+	return merged, ok, err
+}
+
+func (r Runner) tryLineMergeWorkspaceConflictWithOptions(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict, allowStructuredMerge bool) (mergedWorkspaceFile, []workspace.ConflictHunk, bool, error) {
 	baseFile, baseOK := base.Files[conflict.Path]
 	localFile, localOK := current[conflict.Path]
 	remoteFile, remoteOK := remote[conflict.Path]
 	if !baseOK || !localOK || !remoteOK {
-		return mergedWorkspaceFile{}, false, nil
+		return mergedWorkspaceFile{}, nil, false, nil
 	}
 	baseMode := normalizedSnapshotMode(baseFile.Mode)
 	localMode := normalizedSnapshotMode(localFile.Mode)
 	remoteMode := normalizedSnapshotMode(remoteFile.Mode)
 	if baseMode != localMode || baseMode != remoteMode {
-		return mergedWorkspaceFile{}, false, nil
+		return mergedWorkspaceFile{}, nil, false, nil
 	}
 	baseData, baseExists, err := r.remoteFileBytes(ctx, repo, cache, oldBaseCommitID, baseFile, true)
 	if err != nil {
-		return mergedWorkspaceFile{}, false, err
+		return mergedWorkspaceFile{}, nil, false, err
 	}
 	localData, localExists, err := localWorkspaceFileBytes(localFile, true)
 	if err != nil {
-		return mergedWorkspaceFile{}, false, err
+		return mergedWorkspaceFile{}, nil, false, err
 	}
 	remoteData, remoteExists, err := r.remoteFileBytes(ctx, repo, cache, newBaseCommitID, remoteFile.BaseSnapshotFile, true)
 	if err != nil {
-		return mergedWorkspaceFile{}, false, err
+		return mergedWorkspaceFile{}, nil, false, err
 	}
 	if !baseExists || !localExists || !remoteExists {
-		return mergedWorkspaceFile{}, false, nil
+		return mergedWorkspaceFile{}, nil, false, nil
 	}
 	if !isTextConflictSide(baseData, true) || !isTextConflictSide(localData, true) || !isTextConflictSide(remoteData, true) {
-		return mergedWorkspaceFile{}, false, nil
+		return mergedWorkspaceFile{}, nil, false, nil
 	}
 	merged, ok := workspace.MergeTextLines(baseData, localData, remoteData)
+	if !ok && allowStructuredMerge {
+		if autoMerged, autoOK := merge.TryAutoMerge(conflict.Path, baseData, localData, remoteData); autoOK {
+			merged, ok = autoMerged, true
+		}
+	}
 	if !ok {
-		return mergedWorkspaceFile{}, false, nil
+		_, rawHunks := diffutil.Merge3WithHunks(baseData, localData, remoteData, "gitslice local", "gitslice remote")
+		hunks := merge.BuildWorkspaceConflictHunks(conflict.Path, baseData, localData, remoteData, rawHunks)
+		return mergedWorkspaceFile{}, hunks, false, nil
 	}
 	return mergedWorkspaceFile{
 		Path: conflict.Path,
 		Data: merged,
 		Mode: localMode,
-	}, true, nil
+	}, nil, true, nil
 }
 
 func prefetchSyncPlanBlobs(

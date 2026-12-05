@@ -5,6 +5,21 @@ import (
 	"strings"
 )
 
+// ConflictHunk describes one unresolved conflict region produced by
+// Merge3WithHunks. StartLine and EndLine are 1-based inclusive line numbers in
+// the merged output (spanning from the opening marker line through the closing
+// marker line). BaseStartLine and BaseEndLine are the corresponding 1-based
+// line numbers in base.
+type ConflictHunk struct {
+	StartLine     int
+	EndLine       int
+	BaseStartLine int
+	BaseEndLine   int
+	Base          string
+	Ours          string
+	Theirs        string
+}
+
 // Merge3 merges two versions of a text file that both changed base: changes
 // to different lines are combined; where both sides changed the same lines
 // (or lines next to each other) differently, the region is written with
@@ -12,11 +27,19 @@ import (
 // MatchLines, so the merge needs memory in proportion to the edits, not to
 // the file's size squared.
 func Merge3(base, ours, theirs []byte, oursLabel, theirsLabel string) (merged []byte, clean bool) {
+	merged, hunks := Merge3WithHunks(base, ours, theirs, oursLabel, theirsLabel)
+	return merged, len(hunks) == 0
+}
+
+// Merge3WithHunks performs the same three-way line merge as Merge3 and returns
+// the structured list of unresolved conflict hunks alongside the merged output.
+// A clean merge returns a nil hunks slice.
+func Merge3WithHunks(base, ours, theirs []byte, oursLabel, theirsLabel string) (merged []byte, hunks []ConflictHunk) {
 	switch {
 	case bytes.Equal(ours, theirs), bytes.Equal(base, theirs):
-		return ours, true
+		return ours, nil
 	case bytes.Equal(base, ours):
-		return theirs, true
+		return theirs, nil
 	}
 	baseLines := splitLines(base)
 	oursHunks := lineHunks(baseLines, splitLines(ours))
@@ -82,7 +105,6 @@ func Merge3(base, ours, theirs []byte, oursLabel, theirsLabel string) (merged []
 	}
 
 	var out []string
-	clean = true
 	pos := 0
 	for _, c := range clusters {
 		out = append(out, baseLines[pos:c.start]...)
@@ -92,17 +114,31 @@ func Merge3(base, ours, theirs []byte, oursLabel, theirsLabel string) (merged []
 		case !c.conflict:
 			out = append(out, c.oursSide...)
 		default:
-			clean = false
+			startLine := len(out) + 1
 			out = append(out, "<<<<<<< "+oursLabel+"\n")
 			out = append(out, terminated(c.oursSide)...)
 			out = append(out, "=======\n")
 			out = append(out, terminated(c.theirsSide)...)
 			out = append(out, ">>>>>>> "+theirsLabel+"\n")
+			endLine := len(out)
+			baseEndLine := c.end
+			if baseEndLine <= c.start {
+				baseEndLine = c.start + 1
+			}
+			hunks = append(hunks, ConflictHunk{
+				StartLine:     startLine,
+				EndLine:       endLine,
+				BaseStartLine: c.start + 1,
+				BaseEndLine:   baseEndLine,
+				Base:          strings.Join(baseLines[c.start:c.end], ""),
+				Ours:          strings.Join(c.oursSide, ""),
+				Theirs:        strings.Join(c.theirsSide, ""),
+			})
 		}
 		pos = c.end
 	}
 	out = append(out, baseLines[pos:]...)
-	return []byte(strings.Join(out, "")), clean
+	return []byte(strings.Join(out, "")), hunks
 }
 
 // conflictContext is how many unchanged lines must separate a conflict from

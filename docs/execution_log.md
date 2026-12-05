@@ -10993,3 +10993,32 @@ for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /de
 (cd web && pnpm run build && TZ=UTC pnpm test)
 gs validate --local
 ```
+
+## 2026-12-04 — Language/Format-Aware Auto-Merge and Structured Conflict Hunks
+
+Goal: Reduce false merge conflicts for concurrent Go, JSON, and YAML edits across server-side restack / `merge_on_submit` and client-side `gs sync`, and enrich remaining conflicts with bounded, symbol-aware structured conflict hunks across protobuf, CLI JSON output, and MCP.
+
+Decisions:
+
+- **Structured conflict hunk extraction (`core/diffutil/merge3.go`)**: Added `ConflictHunk` (`StartLine`, `EndLine`, `BaseStartLine`, `BaseEndLine`, `Base`, `Ours`, `Theirs`) and `Merge3WithHunks` while keeping `Merge3` byte-identical for existing callers.
+- **Deterministic structured auto-merge (`internal/merge/`)**:
+  - `ast_go.go`: Uses `go/parser` + `go/ast` + `go/format` to merge concurrent additions/removals in `import (...)` blocks (deduplicated and sorted) and concurrent additions of distinct top-level declarations (functions, methods, types, vars, consts) that collided at EOF or adjacent lines. Uses a two-stage strategy (AST import merge + line-merged body when body is clean, falling back to full top-level declaration merge), verifies every merged file via `go/format.Source` and `go/parser.ParseFile`, and fails safe on same-declaration edits, conflicting aliases, cgo, unattached inter-declaration comments, or syntax errors.
+  - `json_yaml.go`: Performs ordered key-level 3-way merge on JSON objects (preserving key order and `json.Number` precision) and YAML mappings (`gopkg.in/yaml.v3` `*yaml.Node` trees), failing safe on same-key value conflicts, modify/delete clashes, duplicate keys, YAML anchors/aliases/merge keys, multi-document streams, or invalid syntax.
+  - `hunks.go`: Enriches `diffutil.ConflictHunk` entries with enclosing symbol names via `internal/codesearch.ExtractSymbols` (paired with exact Go AST declaration end lines for `.go` files) and caps hunk count (`32`), per-side bytes (`4096`), and cumulative bytes per file (`32768`) on UTF-8 rune boundaries.
+- **Consistent server + client wiring and `.gitslice/merge.yaml` precedence**:
+  - Wired `merge.TryAutoMerge` and `merge.BuildProtoConflictHunks` into `service/restack_merge.go` (covering both `Restack` and `merge_on_submit`) and `internal/cli/workspace_sync_plan.go` (`gs sync`).
+  - `.gitslice/merge.yaml` rules retain strict precedence: `regenerate` never runs line or structured auto-merge; explicit `union`, `newest`, and `ours` rules apply on line conflicts; `recheck` still requires configured checks on cleanly auto-merged files.
+- **Proto, CLI JSON, and MCP surfaces**: Added `ConflictHunk` and `repeated ConflictHunk hunks = 11` on `PatchsetConflict` in `proto/core/v1/changeset.proto` (regenerated Go, Connect, server adapters, and `web/src/gen`, plus `web/src/api/types.ts` export; stored cleanly in existing JSON `conflicts` column with zero SQL migrations). Added `Hunks` to `workspace.Conflict`, exposed `conflicts` in `gs sync --json`, and surfaced `conflict_details` (preserving `conflicts` string list) in MCP `get_changeset`.
+
+Verification:
+
+```bash
+make proto
+go generate ./server
+gofmt -l core/diffutil internal/merge internal/workspace service internal/cli internal/mcpserver
+(cd core && go test -count=1 ./diffutil && go vet ./...)
+go test -count=1 ./internal/merge/... ./internal/mergerules ./service ./server ./internal/cli ./internal/mcpserver
+go build ./cmd/...
+(cd web && pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm test)
+gs validate --local
+```

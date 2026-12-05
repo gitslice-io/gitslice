@@ -91,18 +91,29 @@ type ConflictState struct {
 	Conflicts       []Conflict `json:"conflicts"`
 }
 
+// ConflictHunk describes one unresolved conflict region within a file.
+type ConflictHunk struct {
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	Base      string `json:"base,omitempty"`
+	Ours      string `json:"ours,omitempty"`
+	Theirs    string `json:"theirs,omitempty"`
+	Symbol    string `json:"symbol,omitempty"`
+}
+
 // Conflict describes a single file conflict recorded in ConflictState.
 type Conflict struct {
-	Path              string `json:"path"`
-	ConflictClass     string `json:"conflict_class"`
-	OldBaseCommitID   string `json:"old_base_commit_id"`
-	NewBaseCommitID   string `json:"new_base_commit_id"`
-	BaseFingerprint   string `json:"base_fingerprint,omitempty"`
-	LocalFingerprint  string `json:"local_fingerprint,omitempty"`
-	RemoteFingerprint string `json:"remote_fingerprint,omitempty"`
-	BaseContentHash   string `json:"base_content_hash,omitempty"`
-	LocalContentHash  string `json:"local_content_hash,omitempty"`
-	RemoteContentHash string `json:"remote_content_hash,omitempty"`
+	Path              string         `json:"path"`
+	ConflictClass     string         `json:"conflict_class"`
+	OldBaseCommitID   string         `json:"old_base_commit_id"`
+	NewBaseCommitID   string         `json:"new_base_commit_id"`
+	BaseFingerprint   string         `json:"base_fingerprint,omitempty"`
+	LocalFingerprint  string         `json:"local_fingerprint,omitempty"`
+	RemoteFingerprint string         `json:"remote_fingerprint,omitempty"`
+	BaseContentHash   string         `json:"base_content_hash,omitempty"`
+	LocalContentHash  string         `json:"local_content_hash,omitempty"`
+	RemoteContentHash string         `json:"remote_content_hash,omitempty"`
+	Hunks             []ConflictHunk `json:"hunks,omitempty"`
 }
 
 // BaseSnapshot is the persisted .gs/base_snapshot.json file table.

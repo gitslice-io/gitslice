@@ -7,6 +7,7 @@ import (
 
 	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/internal/merge"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/proto/core/v1"
 )
@@ -17,13 +18,14 @@ const restackMergeMaxBytes = 4 << 20
 
 // rebaseEdits takes a patchset's edits onto a new base (design/07_conflict_resolution.md).
 // An edit's path that the new base has not changed since the patchset's own
-// base keeps the edit. A text file both sides changed is merged line by line:
+// base keeps the edit. A text file both sides changed is merged line by line
+// (with a deterministic structured fallback for Go AST and JSON/YAML mappings):
 // the merge replaces the edit, and where the changes overlap it carries
-// conflict markers and the path is a conflict. Anything else both sides
-// changed (a binary or large file, a delete, a move, a file added on both
-// sides) is a conflict that keeps the patchset's version. Restack used to
-// replay the edits as they were, so a file changed upstream was silently
-// overwritten with the patchset's copy.
+// conflict markers and the path is a conflict with structured hunks. Anything
+// else both sides changed (a binary or large file, a delete, a move, a file
+// added on both sides) is a conflict that keeps the patchset's version. Restack
+// used to replay the edits as they were, so a file changed upstream was
+// silently overwritten with the patchset's copy.
 func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Changeset, patchset *corev1.Patchset, newBaseCommitID, newBaseTreeID string) ([]*corev1.FileEdit, []*corev1.PatchsetConflict, error) {
 	oldBases := map[string]*corev1.PathBase{}
 	for _, base := range patchset.GetPathBases() {
@@ -47,7 +49,7 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 		}
 		return current.GetEntryFingerprint() != old.GetEntryFingerprint(), nil
 	}
-	conflict := func(p, class string, edit *corev1.FileEdit) *corev1.PatchsetConflict {
+	conflict := func(p, class string, edit *corev1.FileEdit, hunks []*corev1.ConflictHunk) *corev1.PatchsetConflict {
 		out := &corev1.PatchsetConflict{
 			Path:              p,
 			ConflictClass:     class,
@@ -57,6 +59,7 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 			RemoteFingerprint: newBases[p].GetEntryFingerprint(),
 			BaseContentHash:   oldBases[p].GetContentHash(),
 			RemoteContentHash: newBases[p].GetContentHash(),
+			Hunks:             hunks,
 		}
 		if edit != nil && edit.GetOp() != "delete" {
 			out.LocalContentHash = edit.GetContentHash()
@@ -100,7 +103,7 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 				return nil, nil, err
 			}
 			if changed || oldChanged {
-				conflicts = append(conflicts, conflict(p, "restack_rename", edit))
+				conflicts = append(conflicts, conflict(p, "restack_rename", edit, nil))
 			}
 			edits = append(edits, edit)
 		case "delete":
@@ -110,7 +113,7 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 			case !newBases[p].GetExists():
 				// Deleted upstream too: nothing left to delete.
 			default:
-				conflicts = append(conflicts, conflict(p, "restack_modify_delete", edit))
+				conflicts = append(conflicts, conflict(p, "restack_modify_delete", edit, nil))
 				edits = append(edits, edit)
 			}
 		default:
@@ -118,12 +121,12 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 				edits = append(edits, edit)
 				continue
 			}
-			merged, class, err := s.mergeUpstream(ctx, cs, newBaseCommitID, newBaseTreeID, edit, oldBases[p], newBases[p], rules)
+			merged, class, hunks, err := s.mergeUpstream(ctx, cs, newBaseCommitID, newBaseTreeID, edit, oldBases[p], newBases[p], rules)
 			if err != nil {
 				return nil, nil, err
 			}
 			if class != "" {
-				conflicts = append(conflicts, conflict(p, class, edit))
+				conflicts = append(conflicts, conflict(p, class, edit, hunks))
 			}
 			edits = append(edits, merged)
 		}
@@ -132,14 +135,15 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 }
 
 // mergeUpstream merges an edit of a file with the file's upstream change.
-// class is empty for a clean merge, else the conflict's class; the returned
+// class is empty for a clean merge, else the conflict's class; hunks carries
+// structured conflict regions when class is "restack_content"; the returned
 // edit is what the patchset keeps (the merge, or the patchset's own version).
-func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Changeset, newBaseCommitID, newBaseTreeID string, edit *corev1.FileEdit, old, upstream *corev1.PathBase, rules func(string) (mergerules.MatchedRule, bool, error)) (*corev1.FileEdit, string, error) {
+func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Changeset, newBaseCommitID, newBaseTreeID string, edit *corev1.FileEdit, old, upstream *corev1.PathBase, rules func(string) (mergerules.MatchedRule, bool, error)) (*corev1.FileEdit, string, []*corev1.ConflictHunk, error) {
 	if upstream.GetExists() && upstream.GetEntryKind() == "file" && upstream.GetContentHash() == edit.GetContentHash() {
-		return edit, "", nil // the same change landed upstream
+		return edit, "", nil, nil // the same change landed upstream
 	}
 	if !old.GetExists() || old.GetEntryKind() != "file" || !upstream.GetExists() || upstream.GetEntryKind() != "file" {
-		return edit, "restack_add_delete", nil
+		return edit, "restack_add_delete", nil, nil
 	}
 
 	var matched mergerules.MatchedRule
@@ -148,70 +152,77 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 		var err error
 		matched, hasRule, err = rules(edit.GetPath())
 		if err != nil {
-			return nil, "", err
+			return nil, "", nil, err
 		}
 	}
 
-	// merge: regenerate NEVER trusts a 3-way text merge (even a textually clean
-	// one). When a CI daemon can run the configured regenerator check, start
-	// from upstream's version as a clean placeholder so the check regenerates
-	// and writes back the file into a submit_regenerate patchset. Otherwise,
-	// fail explicitly so the author regenerates locally via gs sync.
+	// merge: regenerate NEVER trusts a 3-way text or structured merge (even a
+	// clean one). When a CI daemon can run the configured regenerator check,
+	// start from upstream's version as a clean placeholder so the check
+	// regenerates and writes back the file into a submit_regenerate patchset.
+	// Otherwise, fail explicitly so the author regenerates locally via gs sync.
 	if hasRule && matched.Rule.Strategy == mergerules.Regenerate {
 		if matched.Rule.Check != "" && s.canRunRegenerateCheck(ctx, cs, newBaseCommitID, newBaseTreeID, edit.GetPath(), matched.Rule.Check) {
 			theirs, ok, err := s.restackContent(ctx, upstream.GetContentHash())
 			if err != nil {
-				return nil, "", err
+				return nil, "", nil, err
 			}
 			if ok {
 				stored, err := s.blobs().uploadBlobs(ctx, cs.GetAuthoringSlice(), []*corev1.UploadBlobsEntry{{Data: theirs}})
 				if err != nil {
-					return nil, "", err
+					return nil, "", nil, err
 				}
 				out := cloneFileEdits([]*corev1.FileEdit{edit})[0]
 				out.BlobId, out.ContentHash = stored[0].GetBlobId(), stored[0].GetContentHash()
-				return out, "", nil
+				return out, "", nil, nil
 			}
 		}
-		return edit, "restack_regenerate", nil
+		return edit, "restack_regenerate", nil, nil
 	}
 
 	base, ok, err := s.restackContent(ctx, old.GetContentHash())
 	if err != nil || !ok {
-		return edit, "restack_binary", err
+		return edit, "restack_binary", nil, err
 	}
 	ours, ok, err := s.restackContent(ctx, edit.GetContentHash())
 	if err != nil || !ok {
-		return edit, "restack_binary", err
+		return edit, "restack_binary", nil, err
 	}
 	theirs, ok, err := s.restackContent(ctx, upstream.GetContentHash())
 	if err != nil || !ok {
-		return edit, "restack_binary", err
+		return edit, "restack_binary", nil, err
 	}
-	merged, clean := diffutil.Merge3(base, ours, theirs, "changeset", "upstream")
+	merged, rawHunks := diffutil.Merge3WithHunks(base, ours, theirs, "changeset", "upstream")
+	clean := len(rawHunks) == 0
+	if !clean && (!hasRule || matched.Rule.Strategy == mergerules.Recheck) {
+		if autoMerged, ok := merge.TryAutoMerge(edit.GetPath(), base, ours, theirs); ok {
+			merged, clean, rawHunks = autoMerged, true, nil
+		}
+	}
 	if !clean && hasRule {
-		// A merge rule for the path resolves what the line merge could not.
+		// A merge rule for the path resolves what the line/structured merge could not.
 		switch matched.Rule.Strategy {
 		case mergerules.Union:
-			merged, clean = mergerules.MergeUnion(base, ours, theirs), true
+			merged, clean, rawHunks = mergerules.MergeUnion(base, ours, theirs), true, nil
 		case mergerules.Newest:
-			merged, clean = theirs, true
+			merged, clean, rawHunks = theirs, true, nil
 		case mergerules.Ours:
-			return edit, "", nil
+			return edit, "", nil, nil
 		case mergerules.Recheck:
 			// Overlapping edits still conflict; author must resolve & re-check.
 		}
 	}
 	stored, err := s.blobs().uploadBlobs(ctx, cs.GetAuthoringSlice(), []*corev1.UploadBlobsEntry{{Data: merged}})
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	out := cloneFileEdits([]*corev1.FileEdit{edit})[0]
 	out.BlobId, out.ContentHash = stored[0].GetBlobId(), stored[0].GetContentHash()
 	if !clean {
-		return out, "restack_content", nil
+		hunks := merge.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, rawHunks)
+		return out, "restack_content", hunks, nil
 	}
-	return out, "", nil
+	return out, "", nil, nil
 }
 
 // restackContent reads a text file's content; ok is false for a binary file
