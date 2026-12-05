@@ -11022,3 +11022,29 @@ go build ./cmd/...
 (cd web && pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm test)
 gs validate --local
 ```
+
+## 2026-12-04 — Schema & Config Structural Auto-Merge (Protobuf, TOML, JSONC, go.mod, HCL/Terraform)
+
+Goal: Extend `internal/merge.TryAutoMerge` with pure-Go, zero-new-dependency, strictly fail-safe structural three-way auto-mergers for `.proto`, `.toml`, JSONC (`.jsonc`, `tsconfig*.json`, `jsconfig.json`, `.vscode/*.json`), `go.mod`, and HCL2/Terraform (`.tf`, `.hcl`, `.tfvars`) files.
+
+Decisions:
+
+- **Protobuf (`internal/merge/ast_proto.go`)**: Pure-Go lexer, structural parser, semantic validator, and 3-way merger covering `syntax`/`edition`, `package`, deduplicated canonically sorted `import`s, `option`, `service` (`rpc`), `message` (fields, `map<...>`, `oneof`, nested `message`/`enum`, `reserved`, `extensions`), and `enum` definitions. Enforces post-merge round-trip parsing and strict semantic validation: fails safe `(nil, false)` on any duplicate field or enum tag number (including across `oneof`s and concurrent additions under `allow_alias`), implementation-reserved tags (`19000..19999`), reused `reserved` tags or names, overlapping `reserved` ranges, top-level/nested symbol collisions, floating comments inside modified containers, or syntax errors.
+- **TOML (`internal/merge/toml.go`)**: Pure-Go TOML v1.0 parser, semantic key-path tree validator, and section/key-level 3-way merger supporting `[table]`, `[a.b]`, dotted keys, recursive inline table merging (e.g. `Cargo.toml` dependency tables), arrays, multi-line strings, numbers, booleans, and RFC 3339 date-times while preserving section order and verbatim untouched sections. Fails safe on same-key value conflicts, delete/modify clashes, duplicate keys, cross-section dotted-key vs `[table]` collisions, conflicting `[[array.of.tables]]` edits, floating comments inside modified sections, or invalid TOML syntax.
+- **JSONC (`internal/merge/jsonc.go`)**: Pure-Go JSONC lexer/parser and ordered object 3-way merger dispatched for `.jsonc`, `tsconfig.json`, `tsconfig.*.json`, `jsconfig.json`, and `.vscode/*.json` (while preserving strict RFC 8259 `mergeJSON` for standard `.json`). Preserves `//` and `/* */` comments, trailing commas, and exact number literals; fails safe on same-key or comment conflicts, detached floating comments inside modified objects, duplicate keys, or invalid syntax.
+- **`go.mod` (`internal/merge/gomod.go`)**: Pure-Go `go.mod` structural merger handling `module`, `go`, `toolchain`, `godebug`, `require`, `exclude`, `replace`, `retract`, and `tool` directives across single-line and block forms, keeping `// indirect` annotations accurate and sorting canonically (direct then indirect `require` blocks). Fails safe on conflicting module versions/targets/header directives, delete/modify clashes, duplicate keys, floating comments, or invalid syntax.
+- **HCL2 / Terraform (`internal/merge/hcl.go`)**: Pure-Go HCL2 lexer/parser handling `#`, `//`, `/* */` comments, quoted strings with nested `${...}`/`%{...}` template expressions and `$${`/`%%{` escapes, `<<EOF`/`<<-EOF` heredocs, and balanced `{}`, `[]`, `()` delimiters. Merges distinct top-level blocks (keyed by type + labels), distinct attributes inside matching `locals { ... }` blocks, and `.tfvars` attribute files; fails safe on overlapping edits to the same non-`locals` block, duplicate block labels or attributes, floating comments, or syntax errors.
+- **Dispatch & Docs (`internal/merge/merge.go`, `docs/design/07_conflict_resolution.md`)**: Wired filename- and extension-based routing into `TryAutoMerge` with zero changes to `go.mod`/`go.sum`, maintaining `CGO_ENABLED=0` cross-compilation for `darwin/arm64` and `windows/arm64`.
+
+Verification:
+
+```bash
+gofmt -l internal/merge
+go vet ./internal/merge ./service ./internal/cli
+go test -count=1 ./internal/merge/...
+go test -count=1 ./internal/merge/... ./service ./internal/cli -run "TestWorkspaceSync|TestApplyWorkspaceSync|TestCmdGSBinaryDoesNotLinkServerStorageStack|TestExtractedCLILibrariesHaveNoCLIDependencies"
+go build ./cmd/...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/gs
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/gs
+/home/antigravity/.local/bin/gs validate --local
+```

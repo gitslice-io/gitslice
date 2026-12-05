@@ -260,14 +260,15 @@ R: the latest remote slice projection
 
 The merge result is written back to the workspace. Non-conflicting remote
 updates are applied, non-conflicting local edits are preserved, and conflicting
-paths are materialized as explicit local conflicts. When a line-level merge
-conflicts on a supported format (Go `.go`, JSON `.json`, or YAML `.yaml`/`.yml`)
-and no explicit `.gitslice/merge.yaml` conflict rule overrides it (`regenerate`
-still never trusts auto-merge; `union`/`newest`/`ours` take precedence),
-`gs sync` attempts the same deterministic structured auto-merge fallback
-(`internal/merge`) used on the server before declaring a conflict. Remaining
-conflicts record structured per-hunk details in `.gs/conflicts.json` and
-`gs sync --json` (`conflicts[].hunks`):
+paths are materialized as explicit local conflicts. When a line-level merge conflicts on a supported format (Go `.go`,
+JSON `.json`, JSONC `.jsonc`/`tsconfig*.json`/`jsconfig.json`/`.vscode/*.json`,
+YAML `.yaml`/`.yml`, TOML `.toml`, Protobuf `.proto`, `go.mod`, or
+HCL/Terraform `.tf`/`.hcl`/`.tfvars`) and no explicit `.gitslice/merge.yaml`
+conflict rule overrides it (`regenerate` still never trusts auto-merge;
+`union`/`newest`/`ours` take precedence), `gs sync` attempts the same
+deterministic structured auto-merge fallback (`internal/merge`) used on the
+server before declaring a conflict. Remaining conflicts record structured
+per-hunk details in `.gs/conflicts.json` and `gs sync --json` (`conflicts[].hunks`):
 
 - old base commit `B` and new base commit `R`
 - path and conflict class
@@ -323,6 +324,38 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        additions/modifications/deletions, failing safe on same-key value
        conflicts, modify/delete clashes, duplicate keys, anchors/aliases,
        multi-document streams, or invalid syntax.
+     - **JSONC (`.jsonc`, `tsconfig.json`, `tsconfig.*.json`, `jsconfig.json`, `.vscode/*.json`)**:
+       pure-Go JSONC object 3-way merge preserving `//` and `/* */` comments and
+       trailing commas across non-overlapping key edits, failing safe on
+       same-key or comment conflicts, detached floating comments inside modified
+       objects, duplicate keys, or invalid syntax.
+     - **TOML (`.toml`)**: pure-Go TOML v1.0 parser and section/key-level 3-way
+       merger supporting `[table]`, `[a.b]`, dotted keys, inline tables, arrays,
+       strings, numbers, booleans, and date-times while preserving section order;
+       fails safe on same-key conflicts, delete/modify clashes, duplicate keys,
+       cross-section key/table collisions, conflicting `[[array.of.tables]]`
+       edits, floating comments in modified sections, or invalid syntax.
+     - **Protobuf (`.proto`)**: pure-Go structural parser and 3-way merger for
+       `syntax`/`edition`, `package`, deduplicated sorted `import` directives,
+       options, `service` (`rpc`), `message` (fields, `map<...>`, `oneof`,
+       nested `message`/`enum`, `reserved`, `extensions`), and `enum` values;
+       fails safe on duplicate field/enum tag numbers (including across
+       `oneof`s and concurrent `allow_alias` additions), reused `reserved` tags
+       or names, overlapping `reserved` ranges, symbol collisions, floating
+       comments inside modified blocks, or invalid syntax.
+     - **`go.mod`**: pure-Go structural 3-way merger for `module`, `go`,
+       `toolchain`, `godebug`, `require` (grouping direct and `// indirect`
+       canonically and reconciling single-line vs block forms), `exclude`,
+       `replace`, `retract`, and `tool` directives; fails safe on conflicting
+       versions/targets/header directives, delete/modify clashes, duplicate
+       keys, floating block comments, or invalid syntax.
+     - **HCL / Terraform (`.tf`, `.hcl`, `.tfvars`)**: pure-Go HCL2 structural
+       parser (handling `#`, `//`, `/* */` comments, template-interpolated
+       quoted strings, `<<EOF`/`<<-EOF` heredocs, and balanced delimiters)
+       merging distinct top-level blocks (keyed by type + labels), distinct
+       attributes inside matching `locals { ... }` blocks, and `.tfvars`
+       attributes; fails safe on overlapping edits to the same block, duplicate
+       block labels or attribute keys, floating comments, or syntax errors.
      - `.gitslice/merge.yaml` rules take precedence: `regenerate` **never**
        runs line or structured auto-merge; `union`, `newest`, and `ours` apply
        when line merge conflicts; `recheck` still requires verification checks
