@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/checks"
 	"gopkg.in/yaml.v3"
 )
 
@@ -119,22 +118,14 @@ func discoverRepoGoModules(t *testing.T, root string) []string {
 }
 
 // TestRepositoryCIAndGitHubActionsParity enforces parity between Gitslice CI
-// (.gitslice/checks.yaml + subfolder checks.yaml + ci/Dockerfile) and
-// .github/workflows/ci.yml so Go modules, DB service versions, Worker/Web
+// (.gitslice/automations.yaml + subfolder automations.yaml + ci/Dockerfile)
+// and .github/workflows/ci.yml so Go modules, DB service versions, Worker/Web
 // suites, and newly added CI jobs never silently drift apart.
 func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 	root := filepath.Clean("../..")
 	wf := loadRepoGitHubCIWorkflow(t, root)
 
-	// 1. Parse root .gitslice/checks.yaml and .gitslice/automations.yaml.
-	rootChecksRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "checks.yaml"))
-	if err != nil {
-		t.Fatalf("read .gitslice/checks.yaml: %v", err)
-	}
-	rootChecks, err := checks.Parse(rootChecksRaw)
-	if err != nil {
-		t.Fatalf("parse .gitslice/checks.yaml: %v", err)
-	}
+	// 1. Parse root .gitslice/automations.yaml.
 	rootAutoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
 	if err != nil {
 		t.Fatalf("read .gitslice/automations.yaml: %v", err)
@@ -144,18 +135,21 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
 	}
 
-	// Root "ci" automation must trigger every check defined in root .gitslice/checks.yaml.
-	ciAuto, ok := rootAuto.Automations["ci"]
-	if !ok {
-		t.Fatal(".gitslice/automations.yaml missing root 'ci' automation")
-	}
-	for checkName := range rootChecks.Checks {
-		if !slices.Contains(ciAuto.Action.Check, checkName) {
-			t.Errorf(".gitslice/automations.yaml ci automation missing check %q defined in .gitslice/checks.yaml", checkName)
+	// Verify every expected Go CI automation exists, is required, and uses daemon container bash.
+	for _, checkName := range []string{"gofmt", "vet", "test", "build", "proto", "e2e-postgres", "e2e-cli", "e2e-rpc", "e2e-mysql", "e2e-tidb"} {
+		auto, ok := rootAuto.Automations[checkName]
+		if !ok {
+			t.Fatalf(".gitslice/automations.yaml missing required CI automation %q", checkName)
+		}
+		if !auto.Required {
+			t.Errorf(".gitslice/automations.yaml automation %q must be required: true", checkName)
+		}
+		if auto.Action.Kind != ActionBash || !auto.Action.Bash.UsesDaemonContainer() {
+			t.Errorf(".gitslice/automations.yaml automation %q must be a daemon-container action.bash", checkName)
 		}
 	}
 
-	// 2. Go module parity across repo go.mod files, ops/ci/Dockerfile, .gitslice/checks.yaml, and ci.yml.
+	// 2. Go module parity across repo go.mod files, ops/ci/Dockerfile, .gitslice/automations.yaml, and ci.yml.
 	goMods := discoverRepoGoModules(t, root)
 	if len(goMods) == 0 {
 		t.Fatal("discovered no go.mod files")
@@ -182,14 +176,11 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 			ghBuildAll += "\n" + step.Run
 		}
 	}
-	vetCheck, hasVet := rootChecks.Checks["vet"]
-	testCheck, hasTest := rootChecks.Checks["test"]
-	buildCheck, hasBuild := rootChecks.Checks["build"]
-	if !hasVet || !hasTest || !hasBuild {
-		t.Fatal(".gitslice/checks.yaml must define vet, test, and build checks")
-	}
-	if rootChecks.Defaults.Build == nil {
-		t.Fatal(".gitslice/checks.yaml must define defaults.build")
+	vetAuto := rootAuto.Automations["vet"]
+	testAuto := rootAuto.Automations["test"]
+	buildAuto := rootAuto.Automations["build"]
+	if rootAuto.Defaults == nil || rootAuto.Defaults.Build == nil {
+		t.Fatal(".gitslice/automations.yaml must define defaults.build")
 	}
 
 	for _, modDir := range goMods {
@@ -199,18 +190,18 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 			goModPath = modDir + "/go.mod"
 			goSumPath = modDir + "/go.sum"
 		}
-		if !slices.Contains(rootChecks.Defaults.Build.Inputs, goModPath) || !slices.Contains(rootChecks.Defaults.Build.Inputs, goSumPath) {
-			t.Errorf(".gitslice/checks.yaml defaults.build.inputs missing %s / %s", goModPath, goSumPath)
+		if !slices.Contains(rootAuto.Defaults.Build.Inputs, goModPath) || !slices.Contains(rootAuto.Defaults.Build.Inputs, goSumPath) {
+			t.Errorf(".gitslice/automations.yaml defaults.build.inputs missing %s / %s", goModPath, goSumPath)
 		}
 		if !strings.Contains(dockerfile, goModPath) {
 			t.Errorf("ci/Dockerfile missing %s", goModPath)
 		}
 		if modDir != "." {
-			if !strings.Contains(vetCheck.Run, modDir) {
-				t.Errorf(".gitslice/checks.yaml vet check missing Go module %q", modDir)
+			if !strings.Contains(vetAuto.Action.Bash.Run, modDir) {
+				t.Errorf(".gitslice/automations.yaml vet automation missing Go module %q", modDir)
 			}
-			if !strings.Contains(testCheck.Run, modDir) {
-				t.Errorf(".gitslice/checks.yaml test check missing Go module %q", modDir)
+			if !strings.Contains(testAuto.Action.Bash.Run, modDir) {
+				t.Errorf(".gitslice/automations.yaml test automation missing Go module %q", modDir)
 			}
 			if !strings.Contains(ghVetRun, modDir) {
 				t.Errorf(".github/workflows/ci.yml go vet step missing Go module %q", modDir)
@@ -221,8 +212,8 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 		}
 	}
 	for _, targetOS := range []string{"darwin", "windows"} {
-		if !strings.Contains(buildCheck.Run, targetOS) {
-			t.Errorf(".gitslice/checks.yaml build check missing cross-OS target %q", targetOS)
+		if !strings.Contains(buildAuto.Action.Bash.Run, targetOS) {
+			t.Errorf(".gitslice/automations.yaml build automation missing cross-OS target %q", targetOS)
 		}
 		if !strings.Contains(ghBuildAll, targetOS) {
 			t.Errorf(".github/workflows/ci.yml go build step missing cross-OS target %q", targetOS)
@@ -237,13 +228,13 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 			continue
 		}
 		ghImg := ghJobSpec.Services[svcName].Image
-		gsSvc, ok := rootChecks.Services[svcName]
+		gsSvc, ok := rootAuto.Services[svcName]
 		if !ok {
-			t.Errorf(".gitslice/checks.yaml missing service %q", svcName)
+			t.Errorf(".gitslice/automations.yaml missing service %q", svcName)
 			continue
 		}
 		if gsSvc.Image != ghImg {
-			t.Errorf("service %q image drift: .gitslice/checks.yaml=%q vs .github/workflows/ci.yml=%q", svcName, gsSvc.Image, ghImg)
+			t.Errorf("service %q image drift: .gitslice/automations.yaml=%q vs .github/workflows/ci.yml=%q", svcName, gsSvc.Image, ghImg)
 		}
 	}
 	var ghPGSteps string
@@ -255,18 +246,18 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 		"e2e-cli":      "./tests/cli",
 		"e2e-rpc":      "./tests/rpc",
 	} {
-		chk, ok := rootChecks.Checks[checkName]
-		if !ok || !strings.Contains(chk.Run, pkg) {
-			t.Errorf(".gitslice/checks.yaml check %q missing package %s", checkName, pkg)
+		auto, ok := rootAuto.Automations[checkName]
+		if !ok || auto.Action.Bash == nil || !strings.Contains(auto.Action.Bash.Run, pkg) {
+			t.Errorf(".gitslice/automations.yaml automation %q missing package %s", checkName, pkg)
 		}
 		if !strings.Contains(ghPGSteps, pkg) {
 			t.Errorf(".github/workflows/ci.yml postgres job missing package %s", pkg)
 		}
 	}
 	for _, dbCheck := range []string{"e2e-mysql", "e2e-tidb"} {
-		chk, ok := rootChecks.Checks[dbCheck]
-		if !ok || !strings.Contains(chk.Run, "TestNormalizeMySQLDSN|TestMySQL") {
-			t.Errorf(".gitslice/checks.yaml check %q missing MySQL/TiDB test filter", dbCheck)
+		auto, ok := rootAuto.Automations[dbCheck]
+		if !ok || auto.Action.Bash == nil || !strings.Contains(auto.Action.Bash.Run, "TestNormalizeMySQLDSN|TestMySQL") {
+			t.Errorf(".gitslice/automations.yaml automation %q missing MySQL/TiDB test filter", dbCheck)
 		}
 	}
 
@@ -284,23 +275,9 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 	}
 	sort.Strings(folderSuites)
 	for _, dir := range folderSuites {
-		checksPath := filepath.Join(root, dir, ".gitslice", "checks.yaml")
 		autoPath := filepath.Join(root, dir, ".gitslice", "automations.yaml")
 		dfPath := filepath.Join(root, dir, "ci", "Dockerfile")
 
-		chkBytes, err := os.ReadFile(checksPath)
-		if err != nil {
-			t.Errorf("missing Gitslice CI checks for %s (%s): %v", dir, checksPath, err)
-			continue
-		}
-		chkFile, err := checks.Parse(chkBytes)
-		if err != nil {
-			t.Errorf("parse %s: %v", checksPath, err)
-			continue
-		}
-		if len(chkFile.Checks) == 0 {
-			t.Errorf("%s defines no checks", checksPath)
-		}
 		autoBytes, err := os.ReadFile(autoPath)
 		if err != nil {
 			t.Errorf("missing Gitslice CI automation for %s (%s): %v", dir, autoPath, err)
@@ -311,21 +288,21 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 			t.Errorf("parse %s: %v", autoPath, err)
 			continue
 		}
-		dirCI, ok := autoFile.Automations["ci"]
-		if !ok {
-			t.Errorf("%s missing 'ci' automation", autoPath)
-			continue
-		}
-		if !slices.Contains(dirCI.On, EventChangesetCreated) || !slices.Contains(dirCI.On, EventChangesetUpdated) {
-			t.Errorf("%s ci automation must trigger on changeset.created and changeset.updated, got %v", autoPath, dirCI.On)
-		}
-		for name, c := range chkFile.Checks {
-			if !c.Required {
-				t.Errorf("%s check %q must be required: true", checksPath, name)
+		requiredCount := 0
+		for name, a := range autoFile.Automations {
+			if !a.Required {
+				continue
 			}
-			if !slices.Contains(dirCI.Action.Check, name) {
-				t.Errorf("%s ci automation missing check %q", autoPath, name)
+			requiredCount++
+			if !slices.Contains(a.On, EventChangesetCreated) || !slices.Contains(a.On, EventChangesetUpdated) {
+				t.Errorf("%s required automation %q must trigger on changeset.created and changeset.updated, got %v", autoPath, name, a.On)
 			}
+			if a.Action.Kind != ActionBash || !a.Action.Bash.UsesDaemonContainer() {
+				t.Errorf("%s required automation %q must be a daemon-container action.bash", autoPath, name)
+			}
+		}
+		if requiredCount == 0 {
+			t.Errorf("%s must define at least one required: true CI automation", autoPath)
 		}
 		if _, err := os.Stat(dfPath); err != nil {
 			t.Errorf("missing CI Dockerfile for %s (%s): %v", dir, dfPath, err)
@@ -486,13 +463,13 @@ func TestGitHubCIPathFilterSyncedWithGitsliceChecks(t *testing.T) {
 		t.Fatalf("parse --dump-rules JSON: %v\n%s", err, dumpOut)
 	}
 
-	rootChecksRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "checks.yaml"))
+	rootAutoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
 	if err != nil {
-		t.Fatalf("read .gitslice/checks.yaml: %v", err)
+		t.Fatalf("read .gitslice/automations.yaml: %v", err)
 	}
-	rootChecks, err := checks.Parse(rootChecksRaw)
+	rootAuto, err := Parse(rootAutoRaw)
 	if err != nil {
-		t.Fatalf("parse .gitslice/checks.yaml: %v", err)
+		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
 	}
 
 	checkGroups := map[string][]string{
@@ -505,13 +482,13 @@ func TestGitHubCIPathFilterSyncedWithGitsliceChecks(t *testing.T) {
 	for jobKey, checkNames := range checkGroups {
 		gotPatterns := rules[jobKey]
 		for _, checkName := range checkNames {
-			chk, ok := rootChecks.Checks[checkName]
+			auto, ok := rootAuto.Automations[checkName]
 			if !ok {
-				t.Fatalf("missing root check %q", checkName)
+				t.Fatalf("missing root automation %q", checkName)
 			}
-			for _, pat := range chk.Paths {
+			for _, pat := range auto.Paths {
 				if !slices.Contains(gotPatterns, pat) {
-					t.Errorf("gh-path-filter rule %q missing path %q from .gitslice/checks.yaml check %q (got %v)", jobKey, pat, checkName, gotPatterns)
+					t.Errorf("gh-path-filter rule %q missing path %q from .gitslice/automations.yaml automation %q (got %v)", jobKey, pat, checkName, gotPatterns)
 				}
 			}
 		}

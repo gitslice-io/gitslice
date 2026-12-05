@@ -15,16 +15,16 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadJobPatterns: %v", err)
 	}
-	rootProto, err := loadChecksProto(repoRoot, "")
+	rootProto, err := loadAutomationsProto(repoRoot, "")
 	if err != nil {
-		t.Fatalf("loadChecksProto: %v", err)
+		t.Fatalf("loadAutomationsProto: %v", err)
 	}
 	for jobKey, group := range rootCheckGroups {
 		for _, checkName := range group.checkNames {
-			chk := rootProto.GetChecks()[checkName]
-			for _, pat := range chk.GetPaths() {
+			auto := rootProto.GetAutomations()[checkName]
+			for _, pat := range auto.GetPaths() {
 				if !slices.Contains(rules[jobKey], pat) {
-					t.Errorf("job %q missing proto path %q from check %q (got %v)", jobKey, pat, checkName, rules[jobKey])
+					t.Errorf("job %q missing proto path %q from automation %q (got %v)", jobKey, pat, checkName, rules[jobKey])
 				}
 			}
 		}

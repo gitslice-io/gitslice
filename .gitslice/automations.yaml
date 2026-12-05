@@ -1,15 +1,146 @@
-# Automations for the Gitslice source (design/34 & design/37).
+# Automations and CI checks for the Gitslice source (docs/design/34_automations.md).
 version: 1
 
+defaults:
+  required: true
+  timeout: "20m"
+  build:
+    dockerfile: ops/ci/Dockerfile
+    inputs:
+      - go.mod
+      - go.sum
+      - core/go.mod
+      - core/go.sum
+      - vfs/go.mod
+      - vfs/go.sum
+      - client/go.mod
+      - client/go.sum
+      - client/fusefs/go.mod
+      - client/fusefs/go.sum
+      - client/nfsfs/go.mod
+      - client/nfsfs/go.sum
+      - ops/proto/versions.env
+      - ops/proto/install-tools.sh
+  # Shared by every Go CI automation here, so vet, test and build reuse compiled packages.
+  cache: ["/cache/go-build"]
+  env:
+    GOFLAGS: "-mod=readonly -buildvcs=false -trimpath"
+
+services:
+  postgres:
+    image: postgres:16
+    env:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ready: "pg_isready -U postgres -h 127.0.0.1"
+  mysql:
+    image: mysql:8.0
+    env:
+      MYSQL_ROOT_PASSWORD: gitslice
+      MYSQL_DATABASE: gitslice_test
+    ready: "mysqladmin ping -h 127.0.0.1 -P 3306 -uroot -pgitslice --silent"
+    ready_timeout: "90s"
+    memory: "2g"
+  tidb:
+    image: pingcap/tidb:v8.5.1
+    ready: "curl -sf http://127.0.0.1:10080/status"
+    ready_timeout: "90s"
+    memory: "2g"
+
 automations:
-  # CI: the checks of .gitslice/checks.yaml run on the account's CI runner pool
-  # for every new patchset. Each check's own paths still decide whether it runs.
-  # The web app's checks have their own automation in web/.gitslice/automations.yaml.
-  ci:
-    description: Run Go formatting, vet, unit tests, builds, and parallel Postgres/MySQL/TiDB e2e checks
+  # Go CI automations: mirror .github/workflows/ci.yml and run on the account's
+  # automation daemon pool in the image built from ops/ci/Dockerfile.
+  gofmt:
+    description: "gofmt reports no unformatted Go files"
     on: [changeset.created, changeset.updated, manual]
+    paths: ["**/*.go"]
     action:
-      check: [gofmt, vet, test, build, proto, e2e-postgres, e2e-cli, e2e-rpc, e2e-mysql, e2e-tidb]
+      bash:
+        run: 'files="$(gofmt -l $(find . -name "*.go" -not -path "./web/*"))"; if [ -n "$files" ]; then echo "$files"; exit 1; fi'
+
+  vet:
+    description: "go vet across all Go modules"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum"]
+    action:
+      bash:
+        run: 'for dir in . core vfs client client/fusefs client/nfsfs; do (cd "$dir" && go vet ./...) || exit 1; done'
+
+  test:
+    description: "Go unit tests across all Go modules"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**", "internal/postgres/migrations_mysql/**"]
+    action:
+      bash:
+        run: 'for dir in core vfs client client/fusefs client/nfsfs .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL go test ./...) || exit 1; done'
+
+  build:
+    description: "Build the gs CLI and server, and gs for macOS and Windows"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum"]
+    action:
+      bash:
+        run: "go build ./cmd/... && for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done"
+
+  proto:
+    description: "buf lint, buf format, and Go protobuf stub freshness"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["proto/**", "buf.yaml", "buf.gen.yaml", "buf.gen.web.yaml", "ops/proto/**"]
+    action:
+      bash:
+        run: |
+          set -eu
+          buf lint
+          buf format --diff --exit-code
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cp -R proto "$tmp/proto"
+          buf generate
+          diff -ru "$tmp/proto" proto
+
+  e2e-postgres:
+    description: "PostgreSQL storage end-to-end tests"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]
+    action:
+      bash:
+        services: [postgres]
+        run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./internal/postgres'
+
+  e2e-cli:
+    description: "CLI end-to-end tests against PostgreSQL"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]
+    action:
+      bash:
+        services: [postgres]
+        run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/cli'
+
+  e2e-rpc:
+    description: "RPC end-to-end tests against PostgreSQL"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**"]
+    action:
+      bash:
+        services: [postgres]
+        run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/rpc'
+
+  e2e-mysql:
+    description: "MySQL 8.0 storage migration, conformance, and extended store tests"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["internal/postgres/**", "internal/sqldb/**", "internal/storage/**", "go.mod", "go.sum"]
+    action:
+      bash:
+        services: [mysql]
+        run: 'GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@mysql:3306/gitslice_test" go test -count=1 ./internal/postgres -run "TestNormalizeMySQLDSN|TestMySQL"'
+
+  e2e-tidb:
+    description: "TiDB storage migration, conformance, and extended store tests"
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["internal/postgres/**", "internal/sqldb/**", "internal/storage/**", "go.mod", "go.sum"]
+    action:
+      bash:
+        services: [tidb]
+        run: 'GITSLICE_TEST_MYSQL_URL="tidb://root@tidb:4000/test" go test -count=1 ./internal/postgres -run "TestNormalizeMySQLDSN|TestMySQL"'
 
   # Releases (design/21 "Releases"): a new vX.Y.Z tag (gs tag create) runs
   # the reporting worker ops/runbook.js, like the runbooks below. The ops

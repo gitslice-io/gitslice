@@ -1,10 +1,18 @@
-# Automations for the web app (design/34_triggers.md).
+# Automations and CI checks for the web app; mirrors the "web" job in
+# .github/workflows/ci.yml.
 version: 1
 
 automations:
-  # CI: web/.gitslice/checks.yaml's build on the slice's CI daemon, for every
-  # patchset that changes the web app.
-  ci:
+  build:
+    description: "Type-check, build and test the web app"
     on: [changeset.created, changeset.updated, manual]
+    required: true
+    timeout: "20m"
     action:
-      check: [build]
+      bash:
+        build:
+          dockerfile: ci/Dockerfile
+          inputs: [package.json, pnpm-lock.yaml, pnpm-workspace.yaml]
+        # The image's install, unless the tree brings its own (gs ci in a
+        # workspace that ran pnpm install).
+        run: "[ -e node_modules ] || ln -s /deps/node_modules node_modules; pnpm run build && pnpm test"

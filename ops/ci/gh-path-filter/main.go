@@ -1,7 +1,8 @@
 // Command gh-path-filter evaluates which GitHub Actions CI jobs should run for
-// a set of changed repository files by loading `.gitslice/checks.yaml` files
-// through Gitslice's compiled protobuf schema (`proto/config/v1.ChecksFile`)
-// and resolving matches via `internal/checks.ResolvePlan`.
+// a set of changed repository files by loading `.gitslice/automations.yaml`
+// files through Gitslice's compiled protobuf schema
+// (`proto/config/v1.AutomationsFile`) and resolving matches via
+// `internal/automationspec.ResolveChangesetBash`.
 package main
 
 import (
@@ -18,10 +19,12 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"gitslice.io/gitslice/internal/checks"
+	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/configvalidate"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 )
+
+const repoFilterAccount = "repo"
 
 type rootCheckGroup struct {
 	checkNames []string
@@ -64,7 +67,7 @@ var selfhostE2EExtraGlobs = []string{
 var forceAllGlobs = []string{
 	".github/workflows/ci.yml",
 	"ops/ci/gh-path-filter/**",
-	".gitslice/checks.yaml",
+	".gitslice/automations.yaml",
 }
 
 type osTreeReader struct {
@@ -72,31 +75,33 @@ type osTreeReader struct {
 }
 
 func (r osTreeReader) ReadFile(_ context.Context, _, logicalPath string) ([]byte, error) {
-	rel := strings.TrimPrefix(path.Clean("/"+logicalPath), "/")
+	cleaned := path.Clean("/" + strings.TrimPrefix(logicalPath, "/"))
+	rel := strings.TrimPrefix(cleaned, "/"+repoFilterAccount)
+	rel = strings.TrimPrefix(rel, "/")
 	if rel == "" {
-		return nil, checks.ErrNotFound
+		return nil, automationspec.ErrNotFound
 	}
 	data, err := os.ReadFile(filepath.Join(r.repoRoot, filepath.FromSlash(rel)))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, checks.ErrNotFound
+		return nil, automationspec.ErrNotFound
 	}
 	return data, err
 }
 
-func loadChecksProto(repoRoot, folder string) (*configv1.ChecksFile, error) {
-	rel := filepath.Join(".gitslice", "checks.yaml")
+func loadAutomationsProto(repoRoot, folder string) (*configv1.AutomationsFile, error) {
+	rel := filepath.Join(".gitslice", "automations.yaml")
 	if folder != "" {
-		rel = filepath.Join(filepath.FromSlash(folder), ".gitslice", "checks.yaml")
+		rel = filepath.Join(filepath.FromSlash(folder), ".gitslice", "automations.yaml")
 	}
 	raw, err := os.ReadFile(filepath.Join(repoRoot, rel))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", rel, err)
 	}
-	parsed, err := checks.Parse(raw)
+	parsed, err := automationspec.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", rel, err)
 	}
-	return configvalidate.ChecksToProto(parsed), nil
+	return configvalidate.AutomationsToProto(parsed), nil
 }
 
 func dedupeStrings(items []string) []string {
@@ -113,24 +118,24 @@ func dedupeStrings(items []string) []string {
 }
 
 func loadJobPatterns(repoRoot string) (map[string][]string, error) {
-	rootProto, err := loadChecksProto(repoRoot, "")
+	rootProto, err := loadAutomationsProto(repoRoot, "")
 	if err != nil {
 		return nil, err
 	}
-	rootChecks := rootProto.GetChecks()
+	rootAutos := rootProto.GetAutomations()
 
 	patterns := make(map[string][]string, len(rootCheckGroups)+len(folderCheckJobs)+1)
 	for jobKey, group := range rootCheckGroups {
 		var globs []string
 		for _, checkName := range group.checkNames {
-			chk, ok := rootChecks[checkName]
+			auto, ok := rootAutos[checkName]
 			if !ok {
-				return nil, fmt.Errorf(".gitslice/checks.yaml missing check %q required by job %q", checkName, jobKey)
+				return nil, fmt.Errorf(".gitslice/automations.yaml missing automation %q required by job %q", checkName, jobKey)
 			}
-			if len(chk.GetPaths()) == 0 {
+			if len(auto.GetPaths()) == 0 {
 				globs = append(globs, "**")
 			} else {
-				globs = append(globs, chk.GetPaths()...)
+				globs = append(globs, auto.GetPaths()...)
 			}
 		}
 		globs = append(globs, group.extraGlobs...)
@@ -138,17 +143,20 @@ func loadJobPatterns(repoRoot string) (map[string][]string, error) {
 	}
 
 	for jobKey, folder := range folderCheckJobs {
-		folderProto, err := loadChecksProto(repoRoot, folder)
+		folderProto, err := loadAutomationsProto(repoRoot, folder)
 		if err != nil {
 			return nil, err
 		}
 		var globs []string
-		for _, chk := range folderProto.GetChecks() {
-			if len(chk.GetPaths()) == 0 {
+		for _, auto := range folderProto.GetAutomations() {
+			if !auto.GetRequired() {
+				continue
+			}
+			if len(auto.GetPaths()) == 0 {
 				globs = append(globs, folder+"/**")
 				continue
 			}
-			for _, p := range chk.GetPaths() {
+			for _, p := range auto.GetPaths() {
 				globs = append(globs, path.Join(folder, strings.TrimPrefix(p, "/")))
 			}
 		}
@@ -186,7 +194,7 @@ func matchAnyGlob(filePath string, globs []string) (bool, error) {
 }
 
 func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, forceAll bool) (map[string]bool, error) {
-	// Validate every checks.yaml via compiled proto up front so broken configs fail fast.
+	// Validate every automations.yaml via compiled proto up front so broken configs fail fast.
 	jobPatterns, err := loadJobPatterns(repoRoot)
 	if err != nil {
 		return nil, err
@@ -198,12 +206,15 @@ func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, f
 	}
 
 	var normalized []string
+	var canonicalPaths []string
 	for _, f := range changedFiles {
 		trimmed := strings.TrimSpace(f)
 		if trimmed == "" {
 			continue
 		}
-		normalized = append(normalized, strings.TrimPrefix(path.Clean("/"+trimmed), "/"))
+		rel := strings.TrimPrefix(path.Clean("/"+trimmed), "/")
+		normalized = append(normalized, rel)
+		canonicalPaths = append(canonicalPaths, "/"+repoFilterAccount+"/"+rel)
 	}
 
 	if !forceAll {
@@ -228,22 +239,19 @@ func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, f
 		return results, nil
 	}
 
-	// Resolve applicable Gitslice checks directly via internal/checks.ResolvePlan
-	// (the exact same resolver and doublestar matcher used by Gitslice CI).
-	plan, err := checks.ResolvePlan(ctx, osTreeReader{repoRoot: repoRoot}, "working-tree", normalized, []string{"/"}, nil)
+	// Resolve applicable Gitslice CI automations directly via
+	// internal/automationspec.ResolveChangesetBash (the exact same resolver and
+	// doublestar matcher used by Gitslice).
+	matches, err := automationspec.ResolveChangesetBash(ctx, osTreeReader{repoRoot: repoRoot}, "working-tree", repoFilterAccount, automationspec.DefaultRef, canonicalPaths)
 	if err != nil {
-		return nil, fmt.Errorf("resolve Gitslice checks plan: %w", err)
-	}
-	if len(plan.Errored) > 0 {
-		return nil, fmt.Errorf("Gitslice checks plan reported error on %s: %s", plan.Errored[0].Name, plan.Errored[0].Reason)
+		return nil, fmt.Errorf("resolve Gitslice CI automations: %w", err)
 	}
 
-	matchedChecks := make(map[string]bool, len(plan.Runnable)+len(plan.Triggered))
-	for _, spec := range plan.Runnable {
-		matchedChecks[spec.Name] = true
-	}
-	for _, spec := range plan.Triggered {
-		matchedChecks[spec.Name] = true
+	matchedChecks := make(map[string]bool, len(matches))
+	for _, m := range matches {
+		if m.Automation.Required {
+			matchedChecks[m.ID] = true
+		}
 	}
 
 	for jobKey, group := range rootCheckGroups {
@@ -338,7 +346,7 @@ func writeGitHubOutput(path string, results map[string]bool) error {
 }
 
 func main() {
-	repoRootFlag := flag.String("repo-root", ".", "Repository root containing .gitslice/checks.yaml")
+	repoRootFlag := flag.String("repo-root", ".", "Repository root containing .gitslice/automations.yaml")
 	allFlag := flag.Bool("all", false, "Enable every job unconditionally")
 	dumpRulesFlag := flag.Bool("dump-rules", false, "Print proto-derived job->glob rules as JSON and exit")
 	jsonFlag := flag.Bool("json", false, "Print evaluated job booleans as JSON")
