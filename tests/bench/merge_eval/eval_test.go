@@ -61,19 +61,30 @@ func TestCorpusSanityAndGitsliceInvariants(t *testing.T) {
 		}
 	}
 
-	// Gitslice must never silently produce invalid/corrupted clean merges on Category A.
-	gs := summary["gitslice"]
-	if gs.CategoryACleanInvalid != 0 {
-		t.Errorf("gitslice produced %d invalid clean merges on Category A", gs.CategoryACleanInvalid)
-	}
-
-	// Gitslice must catch 100% of Category B semantic hazards (both adjacent and non-adjacent).
+	// Gitslice must resolve 42/42 Category A scenarios cleanly with 0 invalid outputs
+	// and catch 24/24 Category B semantic hazards (0 false negatives) in both
+	// production pipeline mode and direct AST mode.
 	for _, tool := range []string{"gitslice", "gitslice_ast_direct"} {
 		agg := summary[tool]
-		if agg.CategoryBFalseNegatives != 0 {
+		if agg.CategoryACleanInvalid != 0 {
+			t.Errorf("%s produced %d invalid clean merges on Category A", tool, agg.CategoryACleanInvalid)
+		}
+		if agg.CategoryATotal != 42 || agg.CategoryACleanValid != 42 {
+			t.Errorf("%s Category A clean & valid = %d/%d, want 42/42", tool, agg.CategoryACleanValid, agg.CategoryATotal)
+			for _, r := range results {
+				if r.Category == CategoryCompatible {
+					o := r.Outcomes[tool]
+					if o.Status != "clean" || !o.Valid {
+						t.Errorf("  %s failed Category A %q: status=%s valid=%v note=%q", tool, r.ID, o.Status, o.Valid, o.ValidationNote)
+					}
+				}
+			}
+		}
+		if agg.CategoryBTotal != 24 || agg.CategoryBFalseNegatives != 0 {
+			t.Errorf("%s Category B caught = %d/%d (%d FNs), want 24/24 (0 FNs)", tool, agg.CategoryBCaught, agg.CategoryBTotal, agg.CategoryBFalseNegatives)
 			for _, r := range results {
 				if r.Category == CategoryHazard && r.Outcomes[tool].FalseNegative {
-					t.Errorf("%s false negative on hazard %q (%s)", tool, r.ID, r.HazardKind)
+					t.Errorf("  %s false negative on hazard %q (%s)", tool, r.ID, r.HazardKind)
 				}
 			}
 		}

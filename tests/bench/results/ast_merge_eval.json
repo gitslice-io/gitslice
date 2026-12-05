@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05T06:24:51.427530761Z",
+  "generated_at": "2026-12-05T15:14:50.331147985Z",
   "hardware": {
     "os": "linux",
     "arch": "amd64",
@@ -72,12 +72,12 @@
       "execution_mode": "in-process",
       "version": "gitslice internal/merge (pure-Go, go1.24.3)",
       "category_a_total": 42,
-      "category_a_clean": 39,
-      "category_a_clean_valid": 39,
+      "category_a_clean": 42,
+      "category_a_clean_valid": 42,
       "category_a_clean_invalid": 0,
-      "category_a_conflict": 3,
+      "category_a_conflict": 0,
       "category_a_error": 0,
-      "false_conflict_elimination_pct": 92.9,
+      "false_conflict_elimination_pct": 100,
       "category_b_total": 24,
       "category_b_adjacent_total": 22,
       "category_b_non_adjacent_total": 2,
@@ -93,12 +93,12 @@
       "execution_mode": "in-process",
       "version": "gitslice internal/merge (pure-Go, go1.24.3)",
       "category_a_total": 42,
-      "category_a_clean": 39,
-      "category_a_clean_valid": 39,
+      "category_a_clean": 42,
+      "category_a_clean_valid": 42,
       "category_a_clean_invalid": 0,
-      "category_a_conflict": 3,
+      "category_a_conflict": 0,
       "category_a_error": 0,
-      "false_conflict_elimination_pct": 92.9,
+      "false_conflict_elimination_pct": 100,
       "category_b_total": 24,
       "category_b_adjacent_total": 22,
       "category_b_non_adjacent_total": 2,
@@ -158,8 +158,8 @@
       "category_a_total": 4,
       "category_b_total": 4,
       "clean_valid_by_tool": {
-        "gitslice": 3,
-        "gitslice_ast_direct": 3,
+        "gitslice": 4,
+        "gitslice_ast_direct": 4,
         "mergiraf": 3,
         "weave": 3
       },
@@ -174,8 +174,8 @@
       "category_a_total": 4,
       "category_b_total": 2,
       "clean_valid_by_tool": {
-        "gitslice": 3,
-        "gitslice_ast_direct": 3,
+        "gitslice": 4,
+        "gitslice_ast_direct": 4,
         "mergiraf": 2,
         "weave": 4
       },
@@ -198,8 +198,8 @@
       "category_a_total": 4,
       "category_b_total": 2,
       "clean_valid_by_tool": {
-        "gitslice": 3,
-        "gitslice_ast_direct": 3,
+        "gitslice": 4,
+        "gitslice_ast_direct": 4,
         "mergiraf": 1,
         "weave": 4
       },
@@ -351,14 +351,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 16,
+          "duration_us": 13,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3835,
+          "duration_us": 4809,
           "exit_code": 2
         },
         "gitslice": {
@@ -366,7 +366,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 487,
+          "duration_us": 549,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -374,7 +374,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 292,
+          "duration_us": 296,
           "exit_code": 0
         },
         "mergiraf": {
@@ -382,14 +382,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 18386,
+          "duration_us": 42630,
           "exit_code": 0
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 11008,
+          "duration_us": 24565,
           "exit_code": 1
         }
       }
@@ -406,14 +406,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 24,
+          "duration_us": 8,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3834,
+          "duration_us": 5945,
           "exit_code": 1
         },
         "gitslice": {
@@ -421,7 +421,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 534,
+          "duration_us": 442,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -429,7 +429,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 328,
+          "duration_us": 371,
           "exit_code": 0
         },
         "mergiraf": {
@@ -437,7 +437,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 16573,
+          "duration_us": 20147,
           "exit_code": 0
         },
         "weave": {
@@ -445,7 +445,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5482,
+          "duration_us": 8491,
           "exit_code": 0
         }
       }
@@ -462,14 +462,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 11,
+          "duration_us": 8,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3765,
+          "duration_us": 4391,
           "exit_code": 1
         },
         "gitslice": {
@@ -477,7 +477,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 405,
+          "duration_us": 483,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -485,14 +485,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 227,
+          "duration_us": 235,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 16907,
+          "duration_us": 22636,
           "exit_code": 1
         },
         "weave": {
@@ -500,7 +500,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5067,
+          "duration_us": 5109,
           "exit_code": 0
         }
       }
@@ -518,36 +518,38 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 7,
+          "duration_us": 6,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3704,
+          "duration_us": 3622,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
-          "status": "conflict",
-          "valid": false,
-          "duration_us": 257,
-          "exit_code": 1
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 685,
+          "exit_code": 0
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
-          "status": "conflict",
-          "valid": false,
-          "duration_us": 175,
-          "exit_code": 1
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 416,
+          "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 15868,
+          "duration_us": 18621,
           "exit_code": 0
         },
         "weave": {
@@ -555,7 +557,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5518,
+          "duration_us": 6367,
           "exit_code": 0
         }
       }
@@ -572,14 +574,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 13,
+          "duration_us": 12,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3671,
+          "duration_us": 4101,
           "exit_code": 2
         },
         "gitslice": {
@@ -587,7 +589,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 457,
+          "duration_us": 509,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -595,14 +597,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 430,
+          "duration_us": 346,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 23288,
+          "duration_us": 24030,
           "exit_code": 1
         },
         "weave": {
@@ -610,7 +612,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 6044,
+          "duration_us": 5867,
           "exit_code": 0
         }
       }
@@ -627,14 +629,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 254,
+          "duration_us": 19,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3871,
+          "duration_us": 3597,
           "exit_code": 2
         },
         "gitslice": {
@@ -642,7 +644,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 524,
+          "duration_us": 1550,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -650,14 +652,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 1028,
+          "duration_us": 1323,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 25756,
+          "duration_us": 28521,
           "exit_code": 1
         },
         "weave": {
@@ -665,7 +667,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5987,
+          "duration_us": 6211,
           "exit_code": 0
         }
       }
@@ -682,14 +684,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 7,
+          "duration_us": 6,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3892,
+          "duration_us": 3767,
           "exit_code": 1
         },
         "gitslice": {
@@ -697,7 +699,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 337,
+          "duration_us": 466,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -705,7 +707,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 202,
+          "duration_us": 176,
           "exit_code": 0
         },
         "mergiraf": {
@@ -713,7 +715,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 16672,
+          "duration_us": 19019,
           "exit_code": 0
         },
         "weave": {
@@ -724,7 +726,7 @@
           "warnings": [
             "weave-warning: {\"entity\":\"ApiClient\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"usersUrl\"],\"ours_changed\":[],\"theirs_added\":[\"metricsUrl\"],\"theirs_changed\":[]},\"file\":\"src/client/api.ts\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `ApiClient` — both sides changed different siblings (ours added `usersUrl`; theirs added `metricsUrl`); confirm they are meant to coexist\",\"related\":[]}"
           ],
-          "duration_us": 5623,
+          "duration_us": 6234,
           "exit_code": 0
         }
       }
@@ -742,36 +744,38 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 6,
+          "duration_us": 5,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3695,
+          "duration_us": 3746,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
-          "status": "conflict",
-          "valid": false,
-          "duration_us": 94,
-          "exit_code": 1
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 568,
+          "exit_code": 0
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
-          "status": "conflict",
-          "valid": false,
-          "duration_us": 31,
-          "exit_code": 1
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 366,
+          "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 16173,
+          "duration_us": 17562,
           "exit_code": 0
         },
         "weave": {
@@ -779,7 +783,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 4798,
+          "duration_us": 5134,
           "exit_code": 0
         }
       }
@@ -796,14 +800,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 28,
+          "duration_us": 77,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3549,
+          "duration_us": 3888,
           "exit_code": 2
         },
         "gitslice": {
@@ -811,7 +815,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 258,
+          "duration_us": 385,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -819,14 +823,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 184,
+          "duration_us": 172,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 190249,
+          "duration_us": 190833,
           "exit_code": 1
         },
         "weave": {
@@ -834,7 +838,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 6887,
+          "duration_us": 5676,
           "exit_code": 0
         }
       }
@@ -851,14 +855,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 36,
+          "duration_us": 119,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3797,
+          "duration_us": 4399,
           "exit_code": 1
         },
         "gitslice": {
@@ -866,7 +870,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 315,
+          "duration_us": 296,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -874,7 +878,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 288,
+          "duration_us": 255,
           "exit_code": 0
         },
         "mergiraf": {
@@ -882,7 +886,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 96617,
+          "duration_us": 105075,
           "exit_code": 0
         },
         "weave": {
@@ -893,7 +897,7 @@
           "warnings": [
             "weave-warning: {\"entity\":\"MemoryStore\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"set\"],\"ours_changed\":[],\"theirs_added\":[\"has\"],\"theirs_changed\":[]},\"file\":\"lib/store.js\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `MemoryStore` — both sides changed different siblings (ours added `set`; theirs added `has`); confirm they are meant to coexist\",\"related\":[]}"
           ],
-          "duration_us": 5640,
+          "duration_us": 5794,
           "exit_code": 0
         }
       }
@@ -917,7 +921,7 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4118,
+          "duration_us": 3742,
           "exit_code": 1
         },
         "gitslice": {
@@ -925,7 +929,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 122,
+          "duration_us": 100,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -933,14 +937,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 143,
+          "duration_us": 138,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 185150,
+          "duration_us": 191474,
           "exit_code": 1
         },
         "weave": {
@@ -948,7 +952,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5492,
+          "duration_us": 4893,
           "exit_code": 0
         }
       }
@@ -965,14 +969,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 67,
+          "duration_us": 24,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 6077,
+          "duration_us": 3695,
           "exit_code": 2
         },
         "gitslice": {
@@ -980,7 +984,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 944,
+          "duration_us": 224,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -988,14 +992,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 267,
+          "duration_us": 403,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 174512,
+          "duration_us": 158903,
           "exit_code": 1
         },
         "weave": {
@@ -1003,7 +1007,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 8679,
+          "duration_us": 6231,
           "exit_code": 0
         }
       }
@@ -1020,14 +1024,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 22,
+          "duration_us": 17,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 6265,
+          "duration_us": 3729,
           "exit_code": 1
         },
         "gitslice": {
@@ -1035,7 +1039,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 1134,
+          "duration_us": 399,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1043,7 +1047,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 628,
+          "duration_us": 268,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1051,7 +1055,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 93892,
+          "duration_us": 80118,
           "exit_code": 0
         },
         "weave": {
@@ -1062,7 +1066,7 @@
           "warnings": [
             "weave-warning: {\"entity\":\"UserRepo\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"exists\"],\"ours_changed\":[],\"theirs_added\":[\"count\"],\"theirs_changed\":[]},\"file\":\"app/repository.py\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `UserRepo` — both sides changed different siblings (ours added `exists`; theirs added `count`); confirm they are meant to coexist\",\"related\":[]}"
           ],
-          "duration_us": 5695,
+          "duration_us": 5990,
           "exit_code": 0
         }
       }
@@ -1079,14 +1083,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 16,
+          "duration_us": 35,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3969,
+          "duration_us": 3786,
           "exit_code": 1
         },
         "gitslice": {
@@ -1094,7 +1098,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 147,
+          "duration_us": 217,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1102,14 +1106,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 144,
+          "duration_us": 261,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 162177,
+          "duration_us": 154141,
           "exit_code": 1
         },
         "weave": {
@@ -1117,7 +1121,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5401,
+          "duration_us": 5592,
           "exit_code": 0
         }
       }
@@ -1135,35 +1139,37 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3,
+          "duration_us": 12,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3899,
+          "duration_us": 3829,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
-          "status": "conflict",
-          "valid": false,
-          "duration_us": 54,
-          "exit_code": 1
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 141,
+          "exit_code": 0
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
-          "status": "conflict",
-          "valid": false,
-          "duration_us": 20,
-          "exit_code": 1
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 132,
+          "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 160913,
+          "duration_us": 158399,
           "exit_code": 1
         },
         "weave": {
@@ -1171,7 +1177,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 4936,
+          "duration_us": 5549,
           "exit_code": 0
         }
       }
@@ -1188,14 +1194,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 12,
+          "duration_us": 13,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4104,
+          "duration_us": 3827,
           "exit_code": 2
         },
         "gitslice": {
@@ -1203,7 +1209,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 172,
+          "duration_us": 194,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1211,7 +1217,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 131,
+          "duration_us": 174,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1219,7 +1225,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 205949,
+          "duration_us": 183855,
           "exit_code": 0
         },
         "weave": {
@@ -1227,7 +1233,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5332,
+          "duration_us": 6247,
           "exit_code": 0
         }
       }
@@ -1244,14 +1250,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 7,
+          "duration_us": 16,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3945,
+          "duration_us": 3973,
           "exit_code": 1
         },
         "gitslice": {
@@ -1259,7 +1265,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 238,
+          "duration_us": 280,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1267,7 +1273,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 118,
+          "duration_us": 134,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1275,7 +1281,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 186926,
+          "duration_us": 181142,
           "exit_code": 0
         },
         "weave": {
@@ -1286,7 +1292,7 @@
           "warnings": [
             "weave-warning: {\"entity\":\"Counter\",\"entity_type\":\"impl\",\"evidence\":{\"ours_added\":[\"inc\"],\"ours_changed\":[],\"theirs_added\":[\"reset\"],\"theirs_changed\":[]},\"file\":\"src/counter.rs\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged impl `Counter` — both sides changed different siblings (ours added `inc`; theirs added `reset`); confirm they are meant to coexist\",\"related\":[]}"
           ],
-          "duration_us": 5964,
+          "duration_us": 6131,
           "exit_code": 0
         }
       }
@@ -1303,14 +1309,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4,
+          "duration_us": 13,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3662,
+          "duration_us": 3678,
           "exit_code": 1
         },
         "gitslice": {
@@ -1318,7 +1324,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 110,
+          "duration_us": 67,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1326,7 +1332,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 66,
+          "duration_us": 41,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1334,7 +1340,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 183434,
+          "duration_us": 177487,
           "exit_code": 0
         },
         "weave": {
@@ -1342,7 +1348,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 4780,
+          "duration_us": 5000,
           "exit_code": 0
         }
       }
@@ -1359,14 +1365,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 16,
+          "duration_us": 15,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3743,
+          "duration_us": 4134,
           "exit_code": 2
         },
         "gitslice": {
@@ -1374,7 +1380,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 588,
+          "duration_us": 241,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1382,7 +1388,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 311,
+          "duration_us": 133,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1390,7 +1396,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 20105,
+          "duration_us": 19243,
           "exit_code": 0
         },
         "weave": {
@@ -1401,7 +1407,7 @@
           "warnings": [
             "weave-warning: {\"entity\":\"OrderService\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"countMap\"],\"ours_changed\":[],\"theirs_added\":[\"countSet\"],\"theirs_changed\":[]},\"file\":\"src/main/java/com/acme/OrderService.java\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `OrderService` — both sides changed different siblings (ours added `countMap`; theirs added `countSet`); confirm they are meant to coexist\",\"related\":[]}"
           ],
-          "duration_us": 5898,
+          "duration_us": 5833,
           "exit_code": 0
         }
       }
@@ -1425,7 +1431,7 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4004,
+          "duration_us": 3468,
           "exit_code": 1
         },
         "gitslice": {
@@ -1433,7 +1439,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 682,
+          "duration_us": 163,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1441,7 +1447,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 141,
+          "duration_us": 113,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1449,14 +1455,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 18989,
+          "duration_us": 17610,
           "exit_code": 0
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 9647,
+          "duration_us": 10318,
           "exit_code": 1
         }
       }
@@ -1473,14 +1479,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 22,
+          "duration_us": 9,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3758,
+          "duration_us": 3568,
           "exit_code": 1
         },
         "gitslice": {
@@ -1488,7 +1494,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 237,
+          "duration_us": 208,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1496,7 +1502,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 160,
+          "duration_us": 119,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1504,7 +1510,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 20687,
+          "duration_us": 18632,
           "exit_code": 0
         },
         "weave": {
@@ -1515,7 +1521,7 @@
           "warnings": [
             "weave-warning: {\"entity\":\"UserEntity\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"cacheKey\"],\"ours_changed\":[],\"theirs_added\":[\"isValid\"],\"theirs_changed\":[]},\"file\":\"src/main/java/com/acme/UserEntity.java\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `UserEntity` — both sides changed different siblings (ours added `cacheKey`; theirs added `isValid`); confirm they are meant to coexist\",\"related\":[]}"
           ],
-          "duration_us": 6348,
+          "duration_us": 5735,
           "exit_code": 0
         }
       }
@@ -1532,14 +1538,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 13,
+          "duration_us": 17,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3674,
+          "duration_us": 3515,
           "exit_code": 2
         },
         "gitslice": {
@@ -1547,7 +1553,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 239,
+          "duration_us": 2096,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1555,7 +1561,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 127,
+          "duration_us": 330,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1563,7 +1569,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 19312,
+          "duration_us": 17754,
           "exit_code": 0
         },
         "weave": {
@@ -1574,7 +1580,7 @@
           "warnings": [
             "weave-warning: {\"entity\":\"BillingService\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"ItemCount\"],\"ours_changed\":[],\"theirs_added\":[\"FormatUsd\"],\"theirs_changed\":[]},\"file\":\"src/Billing/BillingService.cs\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `BillingService` — both sides changed different siblings (ours added `ItemCount`; theirs added `FormatUsd`); confirm they are meant to coexist\",\"related\":[]}"
           ],
-          "duration_us": 6077,
+          "duration_us": 16453,
           "exit_code": 0
         }
       }
@@ -1591,14 +1597,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 8,
+          "duration_us": 6,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3752,
+          "duration_us": 3665,
           "exit_code": 1
         },
         "gitslice": {
@@ -1606,7 +1612,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 185,
+          "duration_us": 158,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1614,7 +1620,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 98,
+          "duration_us": 97,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1622,14 +1628,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 18361,
+          "duration_us": 17913,
           "exit_code": 0
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 17303,
+          "duration_us": 16870,
           "exit_code": 1
         }
       }
@@ -1646,14 +1652,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3,
+          "duration_us": 4,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3612,
+          "duration_us": 3558,
           "exit_code": 1
         },
         "gitslice": {
@@ -1661,7 +1667,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 92,
+          "duration_us": 93,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1669,7 +1675,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 96,
+          "duration_us": 59,
           "exit_code": 0
         },
         "mergiraf": {
@@ -1677,7 +1683,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 14883,
+          "duration_us": 14008,
           "exit_code": 0
         },
         "weave": {
@@ -1685,7 +1691,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5340,
+          "duration_us": 4916,
           "exit_code": 0
         }
       }
@@ -1702,14 +1708,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 14,
+          "duration_us": 16,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3696,
+          "duration_us": 3589,
           "exit_code": 2
         },
         "gitslice": {
@@ -1717,7 +1723,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 205,
+          "duration_us": 327,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1725,14 +1731,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 171,
+          "duration_us": 140,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 24547,
+          "duration_us": 29016,
           "exit_code": 1
         },
         "weave": {
@@ -1740,7 +1746,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 6035,
+          "duration_us": 6368,
           "exit_code": 0
         }
       }
@@ -1757,14 +1763,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 10,
+          "duration_us": 120,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3857,
+          "duration_us": 3724,
           "exit_code": 1
         },
         "gitslice": {
@@ -1772,7 +1778,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 227,
+          "duration_us": 170,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1780,14 +1786,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 104,
+          "duration_us": 412,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 20025,
+          "duration_us": 19661,
           "exit_code": 1
         },
         "weave": {
@@ -1795,7 +1801,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5266,
+          "duration_us": 5230,
           "exit_code": 0
         }
       }
@@ -1812,14 +1818,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 7,
+          "duration_us": 5,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3834,
+          "duration_us": 3648,
           "exit_code": 1
         },
         "gitslice": {
@@ -1827,7 +1833,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 121,
+          "duration_us": 177,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1835,21 +1841,21 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 71,
+          "duration_us": 73,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 20160,
+          "duration_us": 17645,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 17726,
+          "duration_us": 13573,
           "exit_code": 1
         }
       }
@@ -1866,14 +1872,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 12,
+          "duration_us": 9,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3778,
+          "duration_us": 3422,
           "exit_code": 1
         },
         "gitslice": {
@@ -1881,7 +1887,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 114,
+          "duration_us": 108,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1889,21 +1895,21 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 83,
+          "duration_us": 77,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 10473,
+          "duration_us": 9548,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 13208,
+          "duration_us": 11586,
           "exit_code": 1
         }
       }
@@ -1920,14 +1926,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 20,
+          "duration_us": 21,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3698,
+          "duration_us": 3432,
           "exit_code": 1
         },
         "gitslice": {
@@ -1935,7 +1941,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 124,
+          "duration_us": 179,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1943,21 +1949,21 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 67,
+          "duration_us": 78,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 10289,
+          "duration_us": 9841,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 13093,
+          "duration_us": 12756,
           "exit_code": 1
         }
       }
@@ -1974,14 +1980,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 24,
+          "duration_us": 28,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3826,
+          "duration_us": 3475,
           "exit_code": 2
         },
         "gitslice": {
@@ -1989,7 +1995,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 202,
+          "duration_us": 156,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -1997,21 +2003,21 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 164,
+          "duration_us": 165,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 10855,
+          "duration_us": 9648,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 14506,
+          "duration_us": 12648,
           "exit_code": 1
         }
       }
@@ -2028,14 +2034,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 9,
+          "duration_us": 11,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4303,
+          "duration_us": 3439,
           "exit_code": 1
         },
         "gitslice": {
@@ -2043,7 +2049,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 134,
+          "duration_us": 154,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2051,7 +2057,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 54,
+          "duration_us": 50,
           "exit_code": 0
         },
         "mergiraf": {
@@ -2059,7 +2065,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 16372,
+          "duration_us": 15197,
           "exit_code": 0
         },
         "weave": {
@@ -2067,7 +2073,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 10036,
+          "duration_us": 8335,
           "exit_code": 0
         }
       }
@@ -2084,14 +2090,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 9,
+          "duration_us": 8,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4022,
+          "duration_us": 3472,
           "exit_code": 1
         },
         "gitslice": {
@@ -2099,7 +2105,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 162,
+          "duration_us": 78,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2107,7 +2113,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 37,
+          "duration_us": 35,
           "exit_code": 0
         },
         "mergiraf": {
@@ -2115,7 +2121,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 17620,
+          "duration_us": 15630,
           "exit_code": 0
         },
         "weave": {
@@ -2123,7 +2129,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 9813,
+          "duration_us": 8101,
           "exit_code": 0
         }
       }
@@ -2147,7 +2153,7 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3858,
+          "duration_us": 3921,
           "exit_code": 1
         },
         "gitslice": {
@@ -2155,7 +2161,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 123,
+          "duration_us": 116,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2171,14 +2177,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 17328,
+          "duration_us": 16509,
           "exit_code": 0
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 8485,
+          "duration_us": 7885,
           "exit_code": 1
         }
       }
@@ -2195,14 +2201,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 13,
+          "duration_us": 83,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3800,
+          "duration_us": 3824,
           "exit_code": 1
         },
         "gitslice": {
@@ -2210,7 +2216,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 91,
+          "duration_us": 251,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2218,7 +2224,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 350,
+          "duration_us": 149,
           "exit_code": 0
         },
         "mergiraf": {
@@ -2226,7 +2232,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 14450,
+          "duration_us": 13538,
           "exit_code": 0
         },
         "weave": {
@@ -2234,7 +2240,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5759,
+          "duration_us": 3960,
           "exit_code": 0
         }
       }
@@ -2258,7 +2264,7 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4100,
+          "duration_us": 3411,
           "exit_code": 1
         },
         "gitslice": {
@@ -2266,7 +2272,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 204,
+          "duration_us": 208,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2274,7 +2280,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 209,
+          "duration_us": 199,
           "exit_code": 0
         },
         "mergiraf": {
@@ -2282,7 +2288,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 16453,
+          "duration_us": 13283,
           "exit_code": 0
         },
         "weave": {
@@ -2290,7 +2296,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 8608,
+          "duration_us": 8133,
           "exit_code": 0
         }
       }
@@ -2314,7 +2320,7 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3615,
+          "duration_us": 3509,
           "exit_code": 1
         },
         "gitslice": {
@@ -2322,7 +2328,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 208,
+          "duration_us": 266,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2330,7 +2336,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 126,
+          "duration_us": 127,
           "exit_code": 0
         },
         "mergiraf": {
@@ -2338,7 +2344,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 15972,
+          "duration_us": 14093,
           "exit_code": 0
         },
         "weave": {
@@ -2346,7 +2352,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 8735,
+          "duration_us": 8329,
           "exit_code": 0
         }
       }
@@ -2363,14 +2369,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 15,
+          "duration_us": 80,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4319,
+          "duration_us": 3858,
           "exit_code": 1
         },
         "gitslice": {
@@ -2378,7 +2384,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 216,
+          "duration_us": 100,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2386,7 +2392,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 86,
+          "duration_us": 235,
           "exit_code": 0
         },
         "mergiraf": {
@@ -2394,7 +2400,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 17806,
+          "duration_us": 15355,
           "exit_code": 0
         },
         "weave": {
@@ -2402,7 +2408,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 9108,
+          "duration_us": 9280,
           "exit_code": 0
         }
       }
@@ -2419,14 +2425,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 16,
+          "duration_us": 14,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3838,
+          "duration_us": 3598,
           "exit_code": 1
         },
         "gitslice": {
@@ -2434,7 +2440,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 131,
+          "duration_us": 111,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2442,7 +2448,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 99,
+          "duration_us": 94,
           "exit_code": 0
         },
         "mergiraf": {
@@ -2450,7 +2456,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 17862,
+          "duration_us": 18182,
           "exit_code": 0
         },
         "weave": {
@@ -2458,7 +2464,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 4446,
+          "duration_us": 4908,
           "exit_code": 0
         }
       }
@@ -2482,7 +2488,7 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 4005,
+          "duration_us": 5637,
           "exit_code": 1
         },
         "gitslice": {
@@ -2490,7 +2496,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 64,
+          "duration_us": 83,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2498,7 +2504,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 27,
+          "duration_us": 23,
           "exit_code": 0
         },
         "mergiraf": {
@@ -2506,14 +2512,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 14620,
+          "duration_us": 17511,
           "exit_code": 0
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 11356,
+          "duration_us": 14894,
           "exit_code": 1
         }
       }
@@ -2537,7 +2543,7 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3590,
+          "duration_us": 3558,
           "exit_code": 1
         },
         "gitslice": {
@@ -2545,7 +2551,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 72,
+          "duration_us": 65,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2553,21 +2559,21 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 27,
+          "duration_us": 30,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 14601,
+          "duration_us": 14351,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 11393,
+          "duration_us": 11067,
           "exit_code": 1
         }
       }
@@ -2584,14 +2590,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 5,
+          "duration_us": 7,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3630,
+          "duration_us": 3338,
           "exit_code": 1
         },
         "gitslice": {
@@ -2599,7 +2605,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 103,
+          "duration_us": 85,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2607,14 +2613,14 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 51,
+          "duration_us": 46,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 17977,
+          "duration_us": 17081,
           "exit_code": 1
         },
         "weave": {
@@ -2622,7 +2628,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 5091,
+          "duration_us": 10808,
           "exit_code": 0
         }
       }
@@ -2639,14 +2645,14 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": false,
-          "duration_us": 13,
+          "duration_us": 16,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": false,
-          "duration_us": 3754,
+          "duration_us": 3670,
           "exit_code": 2
         },
         "gitslice": {
@@ -2654,7 +2660,7 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 130,
+          "duration_us": 177,
           "exit_code": 0
         },
         "gitslice_ast_direct": {
@@ -2662,21 +2668,21 @@
           "status": "clean",
           "valid": true,
           "validation_note": "ok",
-          "duration_us": 56,
+          "duration_us": 108,
           "exit_code": 0
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": false,
-          "duration_us": 22468,
+          "duration_us": 23290,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": false,
-          "duration_us": 10222,
+          "duration_us": 10038,
           "exit_code": 1
         }
       }
@@ -2694,42 +2700,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 7,
+          "duration_us": 5,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3717,
+          "duration_us": 3680,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 166,
+          "duration_us": 66,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 28,
+          "duration_us": 27,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 10289,
+          "duration_us": 10290,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 11934,
+          "duration_us": 14070,
           "exit_code": 1
         }
       }
@@ -2747,42 +2753,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 7,
+          "duration_us": 8,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3466,
+          "duration_us": 4178,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 158,
+          "duration_us": 82,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 36,
+          "duration_us": 25,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 10105,
+          "duration_us": 10228,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 12593,
+          "duration_us": 11842,
           "exit_code": 1
         }
       }
@@ -2800,42 +2806,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 7,
+          "duration_us": 18,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3963,
+          "duration_us": 4070,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 74,
+          "duration_us": 72,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 26,
+          "duration_us": 27,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 10686,
+          "duration_us": 10715,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 12198,
+          "duration_us": 12210,
           "exit_code": 1
         }
       }
@@ -2860,35 +2866,35 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3742,
+          "duration_us": 3471,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 61,
+          "duration_us": 49,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 15,
+          "duration_us": 28,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 15484,
+          "duration_us": 15057,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 8916,
+          "duration_us": 9041,
           "exit_code": 1
         }
       }
@@ -2913,35 +2919,35 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3745,
+          "duration_us": 3565,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 221,
+          "duration_us": 218,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 95,
+          "duration_us": 212,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 16881,
+          "duration_us": 16292,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 9059,
+          "duration_us": 8793,
           "exit_code": 1
         }
       }
@@ -2959,42 +2965,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 6,
+          "duration_us": 3,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3601,
+          "duration_us": 3441,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 63,
+          "duration_us": 116,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 61,
+          "duration_us": 28,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 17951,
+          "duration_us": 20536,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 12491,
+          "duration_us": 13634,
           "exit_code": 1
         }
       }
@@ -3012,42 +3018,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 4,
+          "duration_us": 9,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3684,
+          "duration_us": 5385,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 49,
+          "duration_us": 80,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 71,
+          "duration_us": 208,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 122670,
+          "duration_us": 120543,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 15657,
+          "duration_us": 17380,
           "exit_code": 1
         }
       }
@@ -3072,35 +3078,35 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3614,
+          "duration_us": 3774,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 57,
+          "duration_us": 69,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 61,
+          "duration_us": 25,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 390814,
+          "duration_us": 391783,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 9172,
+          "duration_us": 9426,
           "exit_code": 1
         }
       }
@@ -3125,7 +3131,7 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3684,
+          "duration_us": 3645,
           "exit_code": 1
         },
         "gitslice": {
@@ -3139,21 +3145,21 @@
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 49,
+          "duration_us": 58,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 23237,
+          "duration_us": 22462,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 9703,
+          "duration_us": 9608,
           "exit_code": 1
         }
       }
@@ -3171,42 +3177,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 7,
+          "duration_us": 12,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3548,
+          "duration_us": 3693,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 70,
+          "duration_us": 75,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 110,
+          "duration_us": 33,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 21894,
+          "duration_us": 20990,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 9344,
+          "duration_us": 9062,
           "exit_code": 1
         }
       }
@@ -3224,42 +3230,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 4,
+          "duration_us": 10,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3646,
+          "duration_us": 3443,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 146,
+          "duration_us": 1057,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 57,
+          "duration_us": 595,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 17811,
+          "duration_us": 16568,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 8905,
+          "duration_us": 9074,
           "exit_code": 1
         }
       }
@@ -3277,42 +3283,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 4,
+          "duration_us": 5,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 4627,
+          "duration_us": 3413,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 119,
+          "duration_us": 129,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 40,
+          "duration_us": 65,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 21570,
+          "duration_us": 19292,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 17509,
+          "duration_us": 16901,
           "exit_code": 1
         }
       }
@@ -3337,35 +3343,35 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3805,
+          "duration_us": 3417,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 44,
+          "duration_us": 82,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 17,
+          "duration_us": 23,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 161615,
+          "duration_us": 161297,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 9059,
+          "duration_us": 9658,
           "exit_code": 1
         }
       }
@@ -3390,35 +3396,35 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3597,
+          "duration_us": 3705,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 43,
+          "duration_us": 42,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 15,
+          "duration_us": 21,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 380128,
+          "duration_us": 368992,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 9480,
+          "duration_us": 9148,
           "exit_code": 1
         }
       }
@@ -3443,14 +3449,14 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3798,
+          "duration_us": 3931,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 55,
+          "duration_us": 48,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
@@ -3464,14 +3470,14 @@
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 15852,
+          "duration_us": 15161,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 7920,
+          "duration_us": 8032,
           "exit_code": 1
         }
       }
@@ -3489,42 +3495,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 5,
+          "duration_us": 8,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3726,
+          "duration_us": 3676,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 47,
+          "duration_us": 101,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 12,
+          "duration_us": 20,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 15886,
+          "duration_us": 15633,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 4301,
+          "duration_us": 5382,
           "exit_code": 1
         }
       }
@@ -3542,42 +3548,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 6,
+          "duration_us": 5,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3816,
+          "duration_us": 3890,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 53,
+          "duration_us": 49,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 18,
+          "duration_us": 15,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 17360,
+          "duration_us": 18259,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 8902,
+          "duration_us": 8550,
           "exit_code": 1
         }
       }
@@ -3602,35 +3608,35 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3648,
+          "duration_us": 3573,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 96,
+          "duration_us": 109,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 53,
+          "duration_us": 51,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 16125,
+          "duration_us": 15852,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 8914,
+          "duration_us": 8862,
           "exit_code": 1
         }
       }
@@ -3648,42 +3654,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 6,
+          "duration_us": 5,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3745,
+          "duration_us": 4603,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 52,
+          "duration_us": 45,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 20,
+          "duration_us": 21,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 16038,
+          "duration_us": 16325,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 9626,
+          "duration_us": 8214,
           "exit_code": 1
         }
       }
@@ -3708,14 +3714,14 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3763,
+          "duration_us": 3502,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 33,
+          "duration_us": 35,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
@@ -3729,14 +3735,14 @@
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 14688,
+          "duration_us": 14627,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 11502,
+          "duration_us": 11696,
           "exit_code": 1
         }
       }
@@ -3754,42 +3760,42 @@
           "tool": "diffutil_line",
           "status": "conflict",
           "valid": true,
-          "duration_us": 5,
+          "duration_us": 6,
           "exit_code": 1
         },
         "git_merge_file": {
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3533,
+          "duration_us": 3684,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 56,
+          "duration_us": 44,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 16,
+          "duration_us": 18,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 18979,
+          "duration_us": 17421,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 10328,
+          "duration_us": 9532,
           "exit_code": 1
         }
       }
@@ -3814,28 +3820,28 @@
           "tool": "git_merge_file",
           "status": "conflict",
           "valid": true,
-          "duration_us": 3818,
+          "duration_us": 3590,
           "exit_code": 1
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 106,
+          "duration_us": 132,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 31,
+          "duration_us": 33,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 11480,
+          "duration_us": 11685,
           "exit_code": 1
         },
         "weave": {
@@ -3844,7 +3850,7 @@
           "valid": false,
           "false_negative": true,
           "validation_note": "silent clean merge on semantic hazard",
-          "duration_us": 4711,
+          "duration_us": 5041,
           "exit_code": 0
         }
       }
@@ -3865,7 +3871,7 @@
           "valid": false,
           "false_negative": true,
           "validation_note": "silent clean merge on semantic hazard",
-          "duration_us": 10,
+          "duration_us": 9,
           "exit_code": 0
         },
         "git_merge_file": {
@@ -3874,21 +3880,21 @@
           "valid": false,
           "false_negative": true,
           "validation_note": "silent clean merge on semantic hazard",
-          "duration_us": 3860,
+          "duration_us": 3710,
           "exit_code": 0
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 98,
+          "duration_us": 84,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 67,
+          "duration_us": 69,
           "exit_code": 1
         },
         "mergiraf": {
@@ -3897,7 +3903,7 @@
           "valid": false,
           "false_negative": true,
           "validation_note": "silent clean merge on semantic hazard",
-          "duration_us": 10313,
+          "duration_us": 10750,
           "exit_code": 0
         },
         "weave": {
@@ -3906,7 +3912,7 @@
           "valid": false,
           "false_negative": true,
           "validation_note": "silent clean merge on semantic hazard",
-          "duration_us": 8700,
+          "duration_us": 9283,
           "exit_code": 0
         }
       }
@@ -3927,7 +3933,7 @@
           "valid": false,
           "false_negative": true,
           "validation_note": "silent clean merge on semantic hazard",
-          "duration_us": 10,
+          "duration_us": 19,
           "exit_code": 0
         },
         "git_merge_file": {
@@ -3936,35 +3942,35 @@
           "valid": false,
           "false_negative": true,
           "validation_note": "silent clean merge on semantic hazard",
-          "duration_us": 4050,
+          "duration_us": 3754,
           "exit_code": 0
         },
         "gitslice": {
           "tool": "gitslice",
           "status": "conflict",
           "valid": true,
-          "duration_us": 90,
+          "duration_us": 213,
           "exit_code": 1
         },
         "gitslice_ast_direct": {
           "tool": "gitslice_ast_direct",
           "status": "conflict",
           "valid": true,
-          "duration_us": 298,
+          "duration_us": 365,
           "exit_code": 1
         },
         "mergiraf": {
           "tool": "mergiraf",
           "status": "conflict",
           "valid": true,
-          "duration_us": 14761,
+          "duration_us": 15907,
           "exit_code": 1
         },
         "weave": {
           "tool": "weave",
           "status": "conflict",
           "valid": true,
-          "duration_us": 9352,
+          "duration_us": 9665,
           "exit_code": 1
         }
       }
@@ -3980,12 +3986,12 @@
       "bytes": 905,
       "iterations": 200,
       "resolved_clean": true,
-      "median_ms": 1.162,
-      "p95_ms": 2.503,
-      "mean_ms": 1.417,
-      "min_ms": 1.04,
-      "max_ms": 4.921,
-      "files_per_sec": 860.6
+      "median_ms": 1.157,
+      "p95_ms": 2.474,
+      "mean_ms": 1.393,
+      "min_ms": 1.025,
+      "max_ms": 3.199,
+      "files_per_sec": 864.4
     },
     {
       "tool": "gitslice",
@@ -3996,12 +4002,12 @@
       "bytes": 905,
       "iterations": 200,
       "resolved_clean": true,
-      "median_ms": 1.197,
-      "p95_ms": 2.592,
-      "mean_ms": 1.468,
-      "min_ms": 1.082,
-      "max_ms": 6.151,
-      "files_per_sec": 835.2
+      "median_ms": 1.232,
+      "p95_ms": 3.09,
+      "mean_ms": 1.525,
+      "min_ms": 1.052,
+      "max_ms": 4.813,
+      "files_per_sec": 811.4
     },
     {
       "tool": "diffutil_line",
@@ -4010,110 +4016,110 @@
       "size_label": "small",
       "lines": 61,
       "bytes": 905,
+      "iterations": 200,
+      "resolved_clean": false,
+      "median_ms": 0.026,
+      "p95_ms": 0.19,
+      "mean_ms": 0.046,
+      "min_ms": 0.021,
+      "max_ms": 0.534,
+      "files_per_sec": 38333.3
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 3.529,
+      "p95_ms": 4.333,
+      "mean_ms": 3.595,
+      "min_ms": 3.313,
+      "max_ms": 4.76,
+      "files_per_sec": 283.3
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 25.37,
+      "p95_ms": 28.085,
+      "mean_ms": 25.603,
+      "min_ms": 24.275,
+      "max_ms": 28.148,
+      "files_per_sec": 39.4
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 16.063,
+      "p95_ms": 19.439,
+      "mean_ms": 16.398,
+      "min_ms": 15.763,
+      "max_ms": 20.169,
+      "files_per_sec": 62.3
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 0.668,
+      "p95_ms": 1.556,
+      "mean_ms": 0.79,
+      "min_ms": 0.296,
+      "max_ms": 2.546,
+      "files_per_sec": 1496.9
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 0.65,
+      "p95_ms": 1.316,
+      "mean_ms": 0.731,
+      "min_ms": 0.33,
+      "max_ms": 2.806,
+      "files_per_sec": 1537.6
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
       "iterations": 200,
       "resolved_clean": false,
       "median_ms": 0.027,
-      "p95_ms": 0.17,
-      "mean_ms": 0.066,
-      "min_ms": 0.023,
-      "max_ms": 2.716,
-      "files_per_sec": 36878.6
-    },
-    {
-      "tool": "git_merge_file",
-      "execution_mode": "subprocess",
-      "language": "Go",
-      "size_label": "small",
-      "lines": 61,
-      "bytes": 905,
-      "iterations": 30,
-      "resolved_clean": false,
-      "median_ms": 3.555,
-      "p95_ms": 4.683,
-      "mean_ms": 3.724,
-      "min_ms": 3.315,
-      "max_ms": 4.823,
-      "files_per_sec": 281.3
-    },
-    {
-      "tool": "mergiraf",
-      "execution_mode": "subprocess",
-      "language": "Go",
-      "size_label": "small",
-      "lines": 61,
-      "bytes": 905,
-      "iterations": 30,
-      "resolved_clean": true,
-      "median_ms": 25.156,
-      "p95_ms": 29.225,
-      "mean_ms": 25.742,
-      "min_ms": 24.393,
-      "max_ms": 30.435,
-      "files_per_sec": 39.8
-    },
-    {
-      "tool": "weave",
-      "execution_mode": "subprocess",
-      "language": "Go",
-      "size_label": "small",
-      "lines": 61,
-      "bytes": 905,
-      "iterations": 30,
-      "resolved_clean": false,
-      "median_ms": 16.617,
-      "p95_ms": 20.77,
-      "mean_ms": 17.482,
-      "min_ms": 16.094,
-      "max_ms": 21.227,
-      "files_per_sec": 60.2
-    },
-    {
-      "tool": "gitslice_ast_direct",
-      "execution_mode": "in-process",
-      "language": "TypeScript",
-      "size_label": "small",
-      "lines": 57,
-      "bytes": 1001,
-      "iterations": 200,
-      "resolved_clean": true,
-      "median_ms": 0.704,
-      "p95_ms": 1.908,
-      "mean_ms": 0.851,
-      "min_ms": 0.323,
-      "max_ms": 5.499,
-      "files_per_sec": 1419.8
-    },
-    {
-      "tool": "gitslice",
-      "execution_mode": "in-process",
-      "language": "TypeScript",
-      "size_label": "small",
-      "lines": 57,
-      "bytes": 1001,
-      "iterations": 200,
-      "resolved_clean": true,
-      "median_ms": 0.738,
-      "p95_ms": 1.48,
-      "mean_ms": 0.818,
-      "min_ms": 0.352,
-      "max_ms": 4.94,
-      "files_per_sec": 1354.7
-    },
-    {
-      "tool": "diffutil_line",
-      "execution_mode": "in-process",
-      "language": "TypeScript",
-      "size_label": "small",
-      "lines": 57,
-      "bytes": 1001,
-      "iterations": 200,
-      "resolved_clean": false,
-      "median_ms": 0.024,
-      "p95_ms": 0.12,
-      "mean_ms": 0.038,
-      "min_ms": 0.021,
-      "max_ms": 0.26,
-      "files_per_sec": 42351.3
+      "p95_ms": 0.151,
+      "mean_ms": 0.045,
+      "min_ms": 0.02,
+      "max_ms": 0.398,
+      "files_per_sec": 37207.9
     },
     {
       "tool": "git_merge_file",
@@ -4124,12 +4130,12 @@
       "bytes": 1001,
       "iterations": 30,
       "resolved_clean": false,
-      "median_ms": 3.574,
-      "p95_ms": 3.797,
-      "mean_ms": 3.58,
-      "min_ms": 3.382,
-      "max_ms": 3.89,
-      "files_per_sec": 279.8
+      "median_ms": 3.349,
+      "p95_ms": 3.569,
+      "mean_ms": 3.389,
+      "min_ms": 3.211,
+      "max_ms": 3.679,
+      "files_per_sec": 298.6
     },
     {
       "tool": "mergiraf",
@@ -4140,12 +4146,12 @@
       "bytes": 1001,
       "iterations": 30,
       "resolved_clean": false,
-      "median_ms": 44.189,
-      "p95_ms": 46.641,
-      "mean_ms": 44.41,
-      "min_ms": 41.766,
-      "max_ms": 49.017,
-      "files_per_sec": 22.6
+      "median_ms": 42.933,
+      "p95_ms": 49.424,
+      "mean_ms": 43.259,
+      "min_ms": 40.362,
+      "max_ms": 49.653,
+      "files_per_sec": 23.3
     },
     {
       "tool": "weave",
@@ -4156,12 +4162,12 @@
       "bytes": 1001,
       "iterations": 30,
       "resolved_clean": true,
-      "median_ms": 10.139,
-      "p95_ms": 11.19,
-      "mean_ms": 10.324,
-      "min_ms": 9.763,
-      "max_ms": 11.736,
-      "files_per_sec": 98.6
+      "median_ms": 13.124,
+      "p95_ms": 14.786,
+      "mean_ms": 12.029,
+      "min_ms": 9.49,
+      "max_ms": 14.978,
+      "files_per_sec": 76.2
     },
     {
       "tool": "gitslice_ast_direct",
@@ -4172,12 +4178,12 @@
       "bytes": 1484,
       "iterations": 200,
       "resolved_clean": true,
-      "median_ms": 0.484,
-      "p95_ms": 1.111,
-      "mean_ms": 0.566,
-      "min_ms": 0.427,
-      "max_ms": 1.689,
-      "files_per_sec": 2064.2
+      "median_ms": 0.456,
+      "p95_ms": 1.072,
+      "mean_ms": 0.524,
+      "min_ms": 0.409,
+      "max_ms": 1.519,
+      "files_per_sec": 2195.3
     },
     {
       "tool": "gitslice",
@@ -4188,12 +4194,12 @@
       "bytes": 1484,
       "iterations": 200,
       "resolved_clean": true,
-      "median_ms": 0.496,
-      "p95_ms": 1.44,
-      "mean_ms": 0.608,
-      "min_ms": 0.439,
-      "max_ms": 2.781,
-      "files_per_sec": 2016
+      "median_ms": 0.475,
+      "p95_ms": 1.387,
+      "mean_ms": 0.556,
+      "min_ms": 0.433,
+      "max_ms": 1.566,
+      "files_per_sec": 2105.5
     },
     {
       "tool": "diffutil_line",
@@ -4205,11 +4211,11 @@
       "iterations": 200,
       "resolved_clean": false,
       "median_ms": 0.022,
-      "p95_ms": 0.066,
-      "mean_ms": 0.033,
-      "min_ms": 0.019,
-      "max_ms": 0.323,
-      "files_per_sec": 46212.9
+      "p95_ms": 0.112,
+      "mean_ms": 0.037,
+      "min_ms": 0.018,
+      "max_ms": 0.476,
+      "files_per_sec": 45758.2
     },
     {
       "tool": "git_merge_file",
@@ -4220,12 +4226,12 @@
       "bytes": 1484,
       "iterations": 30,
       "resolved_clean": false,
-      "median_ms": 3.487,
-      "p95_ms": 4.056,
-      "mean_ms": 3.564,
-      "min_ms": 3.32,
-      "max_ms": 4.269,
-      "files_per_sec": 286.8
+      "median_ms": 3.448,
+      "p95_ms": 3.796,
+      "mean_ms": 3.473,
+      "min_ms": 3.263,
+      "max_ms": 3.842,
+      "files_per_sec": 290
     },
     {
       "tool": "mergiraf",
@@ -4236,12 +4242,12 @@
       "bytes": 1484,
       "iterations": 30,
       "resolved_clean": true,
-      "median_ms": 29.087,
-      "p95_ms": 40.135,
-      "mean_ms": 30.056,
-      "min_ms": 26.662,
-      "max_ms": 41.199,
-      "files_per_sec": 34.4
+      "median_ms": 29.604,
+      "p95_ms": 36.192,
+      "mean_ms": 30.025,
+      "min_ms": 28.075,
+      "max_ms": 36.6,
+      "files_per_sec": 33.8
     },
     {
       "tool": "weave",
@@ -4252,12 +4258,12 @@
       "bytes": 1484,
       "iterations": 30,
       "resolved_clean": true,
-      "median_ms": 11.836,
-      "p95_ms": 12.557,
-      "mean_ms": 11.907,
-      "min_ms": 11.366,
-      "max_ms": 12.779,
-      "files_per_sec": 84.5
+      "median_ms": 11.412,
+      "p95_ms": 12.174,
+      "mean_ms": 11.551,
+      "min_ms": 11.125,
+      "max_ms": 12.461,
+      "files_per_sec": 87.6
     },
     {
       "tool": "gitslice_ast_direct",
@@ -4268,12 +4274,12 @@
       "bytes": 7118,
       "iterations": 200,
       "resolved_clean": true,
-      "median_ms": 9.565,
-      "p95_ms": 11.476,
-      "mean_ms": 9.851,
-      "min_ms": 8.588,
-      "max_ms": 23.463,
-      "files_per_sec": 104.5
+      "median_ms": 9.007,
+      "p95_ms": 11.294,
+      "mean_ms": 9.324,
+      "min_ms": 8.223,
+      "max_ms": 14.155,
+      "files_per_sec": 111
     },
     {
       "tool": "gitslice",
@@ -4284,12 +4290,12 @@
       "bytes": 7118,
       "iterations": 200,
       "resolved_clean": true,
-      "median_ms": 9.641,
-      "p95_ms": 11.001,
-      "mean_ms": 9.823,
-      "min_ms": 8.726,
-      "max_ms": 13.129,
-      "files_per_sec": 103.7
+      "median_ms": 11.703,
+      "p95_ms": 18.22,
+      "mean_ms": 12.451,
+      "min_ms": 8.597,
+      "max_ms": 30.257,
+      "files_per_sec": 85.4
     },
     {
       "tool": "diffutil_line",
@@ -4300,204 +4306,204 @@
       "bytes": 7118,
       "iterations": 200,
       "resolved_clean": false,
-      "median_ms": 0.16,
-      "p95_ms": 0.628,
-      "mean_ms": 0.241,
+      "median_ms": 0.199,
+      "p95_ms": 0.771,
+      "mean_ms": 0.347,
+      "min_ms": 0.118,
+      "max_ms": 4.815,
+      "files_per_sec": 5037
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 4.21,
+      "p95_ms": 8.333,
+      "mean_ms": 5.023,
+      "min_ms": 3.763,
+      "max_ms": 8.689,
+      "files_per_sec": 237.5
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 101.202,
+      "p95_ms": 205.908,
+      "mean_ms": 111.762,
+      "min_ms": 83.625,
+      "max_ms": 251.786,
+      "files_per_sec": 9.9
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 65.191,
+      "p95_ms": 77.313,
+      "mean_ms": 66.721,
+      "min_ms": 59.827,
+      "max_ms": 88.194,
+      "files_per_sec": 15.3
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 6.824,
+      "p95_ms": 11.791,
+      "mean_ms": 7.318,
+      "min_ms": 4.309,
+      "max_ms": 20.487,
+      "files_per_sec": 146.5
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 8.385,
+      "p95_ms": 16.798,
+      "mean_ms": 9.618,
+      "min_ms": 4.931,
+      "max_ms": 30.97,
+      "files_per_sec": 119.3
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 200,
+      "resolved_clean": false,
+      "median_ms": 0.286,
+      "p95_ms": 1.652,
+      "mean_ms": 0.489,
       "min_ms": 0.121,
-      "max_ms": 0.88,
-      "files_per_sec": 6255.4
+      "max_ms": 5.081,
+      "files_per_sec": 3497
     },
     {
       "tool": "git_merge_file",
       "execution_mode": "subprocess",
-      "language": "Go",
+      "language": "TypeScript",
       "size_label": "medium",
-      "lines": 460,
-      "bytes": 7118,
+      "lines": 456,
+      "bytes": 7898,
       "iterations": 30,
       "resolved_clean": false,
-      "median_ms": 3.691,
-      "p95_ms": 4.394,
-      "mean_ms": 3.745,
-      "min_ms": 3.435,
-      "max_ms": 4.447,
-      "files_per_sec": 270.9
+      "median_ms": 4.019,
+      "p95_ms": 7.609,
+      "mean_ms": 4.567,
+      "min_ms": 3.5,
+      "max_ms": 7.649,
+      "files_per_sec": 248.8
     },
     {
       "tool": "mergiraf",
       "execution_mode": "subprocess",
-      "language": "Go",
+      "language": "TypeScript",
       "size_label": "medium",
-      "lines": 460,
-      "bytes": 7118,
+      "lines": 456,
+      "bytes": 7898,
       "iterations": 30,
-      "resolved_clean": true,
-      "median_ms": 94.11,
-      "p95_ms": 98.981,
-      "mean_ms": 94.393,
-      "min_ms": 84.831,
-      "max_ms": 99.473,
-      "files_per_sec": 10.6
+      "resolved_clean": false,
+      "median_ms": 220.559,
+      "p95_ms": 302.707,
+      "mean_ms": 228.004,
+      "min_ms": 199.203,
+      "max_ms": 306.736,
+      "files_per_sec": 4.5
     },
     {
       "tool": "weave",
       "execution_mode": "subprocess",
-      "language": "Go",
+      "language": "TypeScript",
       "size_label": "medium",
-      "lines": 460,
-      "bytes": 7118,
+      "lines": 456,
+      "bytes": 7898,
       "iterations": 30,
-      "resolved_clean": false,
-      "median_ms": 60.761,
-      "p95_ms": 67.098,
-      "mean_ms": 62.015,
-      "min_ms": 59.403,
-      "max_ms": 67.16,
-      "files_per_sec": 16.5
+      "resolved_clean": true,
+      "median_ms": 41.172,
+      "p95_ms": 46.435,
+      "mean_ms": 42.296,
+      "min_ms": 38.949,
+      "max_ms": 49.364,
+      "files_per_sec": 24.3
     },
     {
       "tool": "gitslice_ast_direct",
       "execution_mode": "in-process",
-      "language": "TypeScript",
+      "language": "JSON",
       "size_label": "medium",
-      "lines": 456,
-      "bytes": 7898,
+      "lines": 395,
+      "bytes": 11744,
       "iterations": 200,
       "resolved_clean": true,
-      "median_ms": 6.029,
-      "p95_ms": 9.309,
-      "mean_ms": 6.541,
-      "min_ms": 4.154,
-      "max_ms": 15.342,
-      "files_per_sec": 165.9
+      "median_ms": 4.866,
+      "p95_ms": 8.364,
+      "mean_ms": 5.141,
+      "min_ms": 3.355,
+      "max_ms": 14.088,
+      "files_per_sec": 205.5
     },
     {
       "tool": "gitslice",
       "execution_mode": "in-process",
-      "language": "TypeScript",
+      "language": "JSON",
       "size_label": "medium",
-      "lines": 456,
-      "bytes": 7898,
+      "lines": 395,
+      "bytes": 11744,
       "iterations": 200,
       "resolved_clean": true,
-      "median_ms": 7.074,
-      "p95_ms": 10.824,
-      "mean_ms": 7.415,
-      "min_ms": 4.698,
-      "max_ms": 13.627,
-      "files_per_sec": 141.4
+      "median_ms": 5.351,
+      "p95_ms": 7.723,
+      "mean_ms": 5.523,
+      "min_ms": 3.498,
+      "max_ms": 13.951,
+      "files_per_sec": 186.9
     },
     {
       "tool": "diffutil_line",
       "execution_mode": "in-process",
-      "language": "TypeScript",
+      "language": "JSON",
       "size_label": "medium",
-      "lines": 456,
-      "bytes": 7898,
+      "lines": 395,
+      "bytes": 11744,
       "iterations": 200,
       "resolved_clean": false,
-      "median_ms": 0.165,
-      "p95_ms": 0.694,
-      "mean_ms": 0.253,
+      "median_ms": 0.163,
+      "p95_ms": 0.763,
+      "mean_ms": 0.277,
       "min_ms": 0.123,
-      "max_ms": 0.96,
-      "files_per_sec": 6076.1
-    },
-    {
-      "tool": "git_merge_file",
-      "execution_mode": "subprocess",
-      "language": "TypeScript",
-      "size_label": "medium",
-      "lines": 456,
-      "bytes": 7898,
-      "iterations": 30,
-      "resolved_clean": false,
-      "median_ms": 3.782,
-      "p95_ms": 4.952,
-      "mean_ms": 3.909,
-      "min_ms": 3.598,
-      "max_ms": 4.995,
-      "files_per_sec": 264.4
-    },
-    {
-      "tool": "mergiraf",
-      "execution_mode": "subprocess",
-      "language": "TypeScript",
-      "size_label": "medium",
-      "lines": 456,
-      "bytes": 7898,
-      "iterations": 30,
-      "resolved_clean": false,
-      "median_ms": 201.466,
-      "p95_ms": 207.803,
-      "mean_ms": 202.039,
-      "min_ms": 197.295,
-      "max_ms": 210.809,
-      "files_per_sec": 5
-    },
-    {
-      "tool": "weave",
-      "execution_mode": "subprocess",
-      "language": "TypeScript",
-      "size_label": "medium",
-      "lines": 456,
-      "bytes": 7898,
-      "iterations": 30,
-      "resolved_clean": true,
-      "median_ms": 45.26,
-      "p95_ms": 48.856,
-      "mean_ms": 45.567,
-      "min_ms": 40.855,
-      "max_ms": 50.396,
-      "files_per_sec": 22.1
-    },
-    {
-      "tool": "gitslice_ast_direct",
-      "execution_mode": "in-process",
-      "language": "JSON",
-      "size_label": "medium",
-      "lines": 395,
-      "bytes": 11744,
-      "iterations": 200,
-      "resolved_clean": true,
-      "median_ms": 4.444,
-      "p95_ms": 5.923,
-      "mean_ms": 4.409,
-      "min_ms": 3.389,
-      "max_ms": 9.578,
-      "files_per_sec": 225
-    },
-    {
-      "tool": "gitslice",
-      "execution_mode": "in-process",
-      "language": "JSON",
-      "size_label": "medium",
-      "lines": 395,
-      "bytes": 11744,
-      "iterations": 200,
-      "resolved_clean": true,
-      "median_ms": 4.572,
-      "p95_ms": 5.162,
-      "mean_ms": 4.481,
-      "min_ms": 3.491,
-      "max_ms": 11.496,
-      "files_per_sec": 218.7
-    },
-    {
-      "tool": "diffutil_line",
-      "execution_mode": "in-process",
-      "language": "JSON",
-      "size_label": "medium",
-      "lines": 395,
-      "bytes": 11744,
-      "iterations": 200,
-      "resolved_clean": false,
-      "median_ms": 0.143,
-      "p95_ms": 0.586,
-      "mean_ms": 0.222,
-      "min_ms": 0.124,
-      "max_ms": 0.947,
-      "files_per_sec": 7014.7
+      "max_ms": 2.564,
+      "files_per_sec": 6137.9
     },
     {
       "tool": "git_merge_file",
@@ -4508,12 +4514,12 @@
       "bytes": 11744,
       "iterations": 30,
       "resolved_clean": false,
-      "median_ms": 3.763,
-      "p95_ms": 5.89,
-      "mean_ms": 4.122,
-      "min_ms": 3.511,
-      "max_ms": 5.92,
-      "files_per_sec": 265.8
+      "median_ms": 4.008,
+      "p95_ms": 7.374,
+      "mean_ms": 4.53,
+      "min_ms": 3.638,
+      "max_ms": 7.999,
+      "files_per_sec": 249.5
     },
     {
       "tool": "mergiraf",
@@ -4524,12 +4530,12 @@
       "bytes": 11744,
       "iterations": 30,
       "resolved_clean": true,
-      "median_ms": 137.632,
-      "p95_ms": 156.045,
-      "mean_ms": 141.012,
-      "min_ms": 133.717,
-      "max_ms": 156.119,
-      "files_per_sec": 7.3
+      "median_ms": 148.803,
+      "p95_ms": 177.731,
+      "mean_ms": 152.301,
+      "min_ms": 132.482,
+      "max_ms": 194.179,
+      "files_per_sec": 6.7
     },
     {
       "tool": "weave",
@@ -4540,12 +4546,12 @@
       "bytes": 11744,
       "iterations": 30,
       "resolved_clean": true,
-      "median_ms": 37.359,
-      "p95_ms": 38.658,
-      "mean_ms": 37.526,
-      "min_ms": 36.538,
-      "max_ms": 40.387,
-      "files_per_sec": 26.8
+      "median_ms": 37.117,
+      "p95_ms": 41.07,
+      "mean_ms": 37.667,
+      "min_ms": 36.367,
+      "max_ms": 42.453,
+      "files_per_sec": 26.9
     },
     {
       "tool": "gitslice_ast_direct",
@@ -4556,12 +4562,12 @@
       "bytes": 36003,
       "iterations": 50,
       "resolved_clean": true,
-      "median_ms": 53.634,
-      "p95_ms": 65.669,
-      "mean_ms": 55.08,
-      "min_ms": 50.954,
-      "max_ms": 67.017,
-      "files_per_sec": 18.6
+      "median_ms": 51.77,
+      "p95_ms": 59.467,
+      "mean_ms": 52.87,
+      "min_ms": 48.248,
+      "max_ms": 66.512,
+      "files_per_sec": 19.3
     },
     {
       "tool": "gitslice",
@@ -4572,12 +4578,12 @@
       "bytes": 36003,
       "iterations": 50,
       "resolved_clean": true,
-      "median_ms": 54.147,
-      "p95_ms": 60.535,
-      "mean_ms": 54.555,
-      "min_ms": 50.984,
-      "max_ms": 61.1,
-      "files_per_sec": 18.5
+      "median_ms": 53.323,
+      "p95_ms": 65.251,
+      "mean_ms": 55.199,
+      "min_ms": 49.148,
+      "max_ms": 79.015,
+      "files_per_sec": 18.8
     },
     {
       "tool": "diffutil_line",
@@ -4588,12 +4594,12 @@
       "bytes": 36003,
       "iterations": 50,
       "resolved_clean": false,
-      "median_ms": 1.202,
-      "p95_ms": 1.733,
-      "mean_ms": 1.224,
+      "median_ms": 1.131,
+      "p95_ms": 1.906,
+      "mean_ms": 1.175,
       "min_ms": 0.605,
-      "max_ms": 2.475,
-      "files_per_sec": 832
+      "max_ms": 2.18,
+      "files_per_sec": 883.8
     },
     {
       "tool": "git_merge_file",
@@ -4604,12 +4610,12 @@
       "bytes": 36003,
       "iterations": 15,
       "resolved_clean": false,
-      "median_ms": 4.496,
-      "p95_ms": 5.085,
-      "mean_ms": 4.593,
-      "min_ms": 4.34,
-      "max_ms": 5.085,
-      "files_per_sec": 222.4
+      "median_ms": 4.435,
+      "p95_ms": 5.457,
+      "mean_ms": 4.498,
+      "min_ms": 4.23,
+      "max_ms": 5.457,
+      "files_per_sec": 225.5
     },
     {
       "tool": "mergiraf",
@@ -4620,11 +4626,11 @@
       "bytes": 36003,
       "iterations": 15,
       "resolved_clean": true,
-      "median_ms": 552.17,
-      "p95_ms": 575.262,
-      "mean_ms": 554.801,
-      "min_ms": 542.559,
-      "max_ms": 575.262,
+      "median_ms": 544.89,
+      "p95_ms": 583.104,
+      "mean_ms": 546.079,
+      "min_ms": 525.565,
+      "max_ms": 583.104,
       "files_per_sec": 1.8
     },
     {
@@ -4636,11 +4642,11 @@
       "bytes": 36003,
       "iterations": 15,
       "resolved_clean": false,
-      "median_ms": 273.859,
-      "p95_ms": 285.695,
-      "mean_ms": 275.342,
-      "min_ms": 268.046,
-      "max_ms": 285.695,
+      "median_ms": 267.732,
+      "p95_ms": 282.74,
+      "mean_ms": 268.917,
+      "min_ms": 263.776,
+      "max_ms": 282.74,
       "files_per_sec": 3.7
     },
     {
@@ -4652,12 +4658,12 @@
       "bytes": 39963,
       "iterations": 50,
       "resolved_clean": true,
-      "median_ms": 46.265,
-      "p95_ms": 58.002,
-      "mean_ms": 47.316,
-      "min_ms": 38.982,
-      "max_ms": 63.85,
-      "files_per_sec": 21.6
+      "median_ms": 42.817,
+      "p95_ms": 58.33,
+      "mean_ms": 44.078,
+      "min_ms": 37.909,
+      "max_ms": 63.696,
+      "files_per_sec": 23.4
     },
     {
       "tool": "gitslice",
@@ -4668,12 +4674,12 @@
       "bytes": 39963,
       "iterations": 50,
       "resolved_clean": true,
-      "median_ms": 49.119,
-      "p95_ms": 58.032,
-      "mean_ms": 49.141,
-      "min_ms": 40.739,
-      "max_ms": 60.453,
-      "files_per_sec": 20.4
+      "median_ms": 44.628,
+      "p95_ms": 53.087,
+      "mean_ms": 45.486,
+      "min_ms": 37.39,
+      "max_ms": 56.068,
+      "files_per_sec": 22.4
     },
     {
       "tool": "diffutil_line",
@@ -4684,12 +4690,12 @@
       "bytes": 39963,
       "iterations": 50,
       "resolved_clean": false,
-      "median_ms": 1.195,
-      "p95_ms": 1.969,
-      "mean_ms": 1.234,
-      "min_ms": 0.611,
-      "max_ms": 2.553,
-      "files_per_sec": 836.8
+      "median_ms": 1.217,
+      "p95_ms": 1.93,
+      "mean_ms": 1.231,
+      "min_ms": 0.592,
+      "max_ms": 2.257,
+      "files_per_sec": 821.9
     },
     {
       "tool": "git_merge_file",
@@ -4700,12 +4706,12 @@
       "bytes": 39963,
       "iterations": 15,
       "resolved_clean": false,
-      "median_ms": 4.536,
-      "p95_ms": 5.558,
-      "mean_ms": 4.653,
-      "min_ms": 4.36,
-      "max_ms": 5.558,
-      "files_per_sec": 220.5
+      "median_ms": 4.571,
+      "p95_ms": 6.022,
+      "mean_ms": 4.806,
+      "min_ms": 4.218,
+      "max_ms": 6.022,
+      "files_per_sec": 218.8
     },
     {
       "tool": "mergiraf",
@@ -4716,11 +4722,11 @@
       "bytes": 39963,
       "iterations": 15,
       "resolved_clean": false,
-      "median_ms": 1768.315,
-      "p95_ms": 1813.696,
-      "mean_ms": 1768.058,
-      "min_ms": 1730.185,
-      "max_ms": 1813.696,
+      "median_ms": 1688.622,
+      "p95_ms": 1776.09,
+      "mean_ms": 1692.165,
+      "min_ms": 1650.863,
+      "max_ms": 1776.09,
       "files_per_sec": 0.6
     },
     {
@@ -4732,12 +4738,12 @@
       "bytes": 39963,
       "iterations": 15,
       "resolved_clean": true,
-      "median_ms": 188.384,
-      "p95_ms": 202.728,
-      "mean_ms": 188.604,
-      "min_ms": 182.311,
-      "max_ms": 202.728,
-      "files_per_sec": 5.3
+      "median_ms": 190.63,
+      "p95_ms": 210.235,
+      "mean_ms": 194.346,
+      "min_ms": 180.017,
+      "max_ms": 210.235,
+      "files_per_sec": 5.2
     },
     {
       "tool": "gitslice_ast_direct",
@@ -4748,12 +4754,12 @@
       "bytes": 59444,
       "iterations": 50,
       "resolved_clean": true,
-      "median_ms": 24.849,
-      "p95_ms": 29.308,
-      "mean_ms": 25.297,
-      "min_ms": 21.875,
-      "max_ms": 35.307,
-      "files_per_sec": 40.2
+      "median_ms": 25.284,
+      "p95_ms": 32.605,
+      "mean_ms": 26.521,
+      "min_ms": 22.177,
+      "max_ms": 54.696,
+      "files_per_sec": 39.6
     },
     {
       "tool": "gitslice",
@@ -4764,12 +4770,12 @@
       "bytes": 59444,
       "iterations": 50,
       "resolved_clean": true,
-      "median_ms": 26.652,
-      "p95_ms": 34.487,
-      "mean_ms": 27.398,
-      "min_ms": 24.041,
-      "max_ms": 38.47,
-      "files_per_sec": 37.5
+      "median_ms": 26.595,
+      "p95_ms": 31.52,
+      "mean_ms": 27.047,
+      "min_ms": 23.667,
+      "max_ms": 35.12,
+      "files_per_sec": 37.6
     },
     {
       "tool": "diffutil_line",
@@ -4780,12 +4786,12 @@
       "bytes": 59444,
       "iterations": 50,
       "resolved_clean": false,
-      "median_ms": 2.016,
-      "p95_ms": 3.538,
-      "mean_ms": 2.019,
-      "min_ms": 0.961,
-      "max_ms": 3.888,
-      "files_per_sec": 496
+      "median_ms": 1.504,
+      "p95_ms": 2.27,
+      "mean_ms": 1.558,
+      "min_ms": 0.959,
+      "max_ms": 2.387,
+      "files_per_sec": 665
     },
     {
       "tool": "git_merge_file",
@@ -4796,12 +4802,12 @@
       "bytes": 59444,
       "iterations": 15,
       "resolved_clean": false,
-      "median_ms": 4.387,
-      "p95_ms": 5.752,
-      "mean_ms": 4.684,
-      "min_ms": 4.203,
-      "max_ms": 5.752,
-      "files_per_sec": 228
+      "median_ms": 4.307,
+      "p95_ms": 5.121,
+      "mean_ms": 4.418,
+      "min_ms": 4.121,
+      "max_ms": 5.121,
+      "files_per_sec": 232.2
     },
     {
       "tool": "mergiraf",
@@ -4812,11 +4818,11 @@
       "bytes": 59444,
       "iterations": 15,
       "resolved_clean": true,
-      "median_ms": 1288.18,
-      "p95_ms": 1342.668,
-      "mean_ms": 1288.064,
-      "min_ms": 1244.477,
-      "max_ms": 1342.668,
+      "median_ms": 1236.458,
+      "p95_ms": 1316.206,
+      "mean_ms": 1243.228,
+      "min_ms": 1171.127,
+      "max_ms": 1316.206,
       "files_per_sec": 0.8
     },
     {
@@ -4828,12 +4834,12 @@
       "bytes": 59444,
       "iterations": 15,
       "resolved_clean": true,
-      "median_ms": 127.734,
-      "p95_ms": 134.505,
-      "mean_ms": 128.385,
-      "min_ms": 125.512,
-      "max_ms": 134.505,
-      "files_per_sec": 7.8
+      "median_ms": 126.767,
+      "p95_ms": 136.663,
+      "mean_ms": 127.972,
+      "min_ms": 124.863,
+      "max_ms": 136.663,
+      "files_per_sec": 7.9
     }
   ],
   "subprocess_startup_baselines": [
@@ -4841,22 +4847,22 @@
       "tool": "git_merge_file",
       "command": "git --version",
       "iterations": 30,
-      "median_ms": 3.209,
-      "p95_ms": 4.3
+      "median_ms": 3.159,
+      "p95_ms": 3.471
     },
     {
       "tool": "mergiraf",
       "command": "mergiraf --version",
       "iterations": 30,
-      "median_ms": 1.37,
-      "p95_ms": 1.965
+      "median_ms": 1.34,
+      "p95_ms": 1.424
     },
     {
       "tool": "weave",
       "command": "weave-driver --version",
       "iterations": 30,
-      "median_ms": 3.132,
-      "p95_ms": 3.257
+      "median_ms": 3.161,
+      "p95_ms": 3.431
     }
   ]
 }

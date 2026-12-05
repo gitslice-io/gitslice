@@ -48,7 +48,7 @@ func WriteMarkdownReport(path string, report EvalReport) error {
 
 	// Section 2: Overall Summary Table
 	b.WriteString("## 2. Overall Comparative Summary (66 Scenarios)\n\n")
-	b.WriteString("- **Category A (42 scenarios):** Compatible concurrent edits across all 15 formats supported by Gitslice where standard line merge (`git merge-file`) conflicts. Includes 3 intra-function expression/literal stretch scenarios (`go_intra_func_map_literal`, `ts_intra_func_object_literal`, `py_dict_literal_in_func`). Every clean output is verified for syntax validity, zero conflict markers, and preservation of both sides' edits.\n")
+	b.WriteString("- **Category A (42 scenarios):** Compatible concurrent edits across 15 core evaluated formats (out of Gitslice's 48 supported language/format families) where standard line merge (`git merge-file`) conflicts. Includes 3 intra-function keyed-literal stretch scenarios (`go_intra_func_map_literal`, `ts_intra_func_object_literal`, `py_dict_literal_in_func`). Every clean output is verified for syntax validity, zero conflict markers, and preservation of both sides' edits.\n")
 	b.WriteString("- **Category B (24 scenarios):** Semantic hazards & true conflicts that **must conflict** (22 overlapping/adjacent hazards + 2 non-adjacent semantic collisions where distant lines hide duplicate Protobuf field tags or duplicate Go functions). Any silent `exit 0` / clean result is counted as a **False Negative (FN)**.\n\n")
 
 	b.WriteString("| Tool | Mode | Cat A Clean & Valid | Cat A False-Conflict Elim. | Cat A Silent Corrupt/Drop | Cat B Adjacent Caught (22) | Cat B Non-Adj Caught (2) | Cat B Total FNs (lower=safer) |\n")
@@ -70,7 +70,7 @@ func WriteMarkdownReport(path string, report EvalReport) error {
 	b.WriteString("\n")
 
 	// Section 3: Per-Language Breakdown
-	b.WriteString("## 3. Per-Language Breakdown (All 15 Gitslice Formats)\n\n")
+	b.WriteString("## 3. Per-Language Breakdown (15 Core Evaluated Formats)\n\n")
 	b.WriteString("Cells show `Cat A Clean&Valid` (and `FN` count in parentheses if > 0 for Category B).\n\n")
 	b.WriteString("| Language / Format | Cat A | Cat B |")
 	for _, tool := range report.ToolsEvaluated {
@@ -297,8 +297,9 @@ func writeFindings(b *bytes.Buffer, report EvalReport) {
 	}
 
 	b.WriteString("### Where Gitslice Excels\n\n")
-	fmt.Fprintf(b, "- **Highest overall false-conflict elimination across Gitslice's 15 core formats:** Gitslice resolves **%d/%d (%.1f%%)** of Category A compatible concurrent edits cleanly with **0 silent drops or syntax corruptions** (vs **%d/%d** for `git merge-file`",
+	fmt.Fprintf(b, "- **Highest overall false-conflict elimination across all 15 evaluated formats:** Gitslice resolves **%d/%d (%.1f%%)** of Category A compatible concurrent edits cleanly with **%d silent drops or syntax corruptions** (vs **%d/%d** for `git merge-file`",
 		gs.CategoryACleanValid, gs.CategoryATotal, gs.FalseConflictEliminationPct,
+		gs.CategoryACleanInvalid,
 		gitS.CategoryACleanValid, gitS.CategoryATotal)
 	if hasWv {
 		fmt.Fprintf(b, ", **%d/%d (%.1f%%)** for Weave", wv.CategoryACleanValid, wv.CategoryATotal, wv.FalseConflictEliminationPct)
@@ -307,15 +308,28 @@ func writeFindings(b *bytes.Buffer, report EvalReport) {
 		fmt.Fprintf(b, ", and **%d/%d (%.1f%%)** for Mergiraf", mg.CategoryACleanValid, mg.CategoryATotal, mg.FalseConflictEliminationPct)
 	}
 	var gsNonStretchPass, gsNonStretchTotal int
+	var gsStretchPass, gsStretchTotal int
 	for _, sc := range report.Scenarios {
-		if sc.Category == CategoryCompatible && !sc.StretchCase {
-			gsNonStretchTotal++
-			if sc.Outcomes["gitslice"].Status == "clean" && sc.Outcomes["gitslice"].Valid {
-				gsNonStretchPass++
+		if sc.Category == CategoryCompatible {
+			pass := sc.Outcomes["gitslice"].Status == "clean" && sc.Outcomes["gitslice"].Valid
+			if sc.StretchCase {
+				gsStretchTotal++
+				if pass {
+					gsStretchPass++
+				}
+			} else {
+				gsNonStretchTotal++
+				if pass {
+					gsNonStretchPass++
+				}
 			}
 		}
 	}
-	if gsNonStretchTotal > 0 {
+	if gsNonStretchTotal > 0 && gsStretchTotal > 0 && gsStretchPass == gsStretchTotal {
+		fmt.Fprintf(b, "), including **%d/%d (%.1f%%)** of all declaration, import, class/`impl` member, Protobuf, config, `go.mod`, and HCL scenarios AND **%d/%d** intra-function keyed-literal stretch cases (`go_intra_func_map_literal`, `ts_intra_func_object_literal`, `py_dict_literal_in_func`) via safe intra-function keyed-literal merging.\n",
+			gsNonStretchPass, gsNonStretchTotal, 100.0*float64(gsNonStretchPass)/float64(gsNonStretchTotal),
+			gsStretchPass, gsStretchTotal)
+	} else if gsNonStretchTotal > 0 {
 		fmt.Fprintf(b, "), including **%d/%d (%.1f%%)** of all non-stretch declaration, import, class/`impl` member, Protobuf, config, `go.mod`, and HCL scenarios.\n",
 			gsNonStretchPass, gsNonStretchTotal, 100.0*float64(gsNonStretchPass)/float64(gsNonStretchTotal))
 	} else {
@@ -329,22 +343,29 @@ func writeFindings(b *bytes.Buffer, report EvalReport) {
 		gs.CategoryBCaught, gs.CategoryBTotal, gs.CategoryBSafetyPct, gs.CategoryBFalseNegatives,
 		gs.CategoryBAdjacentTotal-gs.CategoryBAdjacentFN, gs.CategoryBAdjacentTotal,
 		gs.CategoryBNonAdjacentTotal-gs.CategoryBNonAdjacentFN, gs.CategoryBNonAdjacentTotal)
-	b.WriteString("- **Orders-of-magnitude faster in-process execution & zero external dependencies:** Running pure Go in-process (`internal/merge.TryAutoMerge` + `ValidateMerged`) avoids both subprocess spawn overhead and Tree-sitter AST reconciliation costs on large files, with zero CGO or third-party runtime binaries to deploy.\n\n")
+	b.WriteString("- **Broad pure-Go language coverage with zero CGO or external parser dependencies:** Gitslice supports **48 language/format families (90+ extensions & canonical filenames)** in pure Go with zero CGO and zero external parser binaries — full parity with Mergiraf's 47 languages plus Weave's Swift, plus Protobuf and JSONC.\n")
+	b.WriteString("- **Orders-of-magnitude faster in-process execution:** Running pure Go in-process (`internal/merge.TryAutoMerge` + `ValidateMerged`) inside both the Gitslice server (`merge_on_submit` / `Restack`) and `gs sync` CLI avoids both subprocess spawn overhead and Tree-sitter AST reconciliation costs on large files.\n\n")
 
-	b.WriteString("### Where External Tools (Mergiraf & Weave) Beat Gitslice\n\n")
+	b.WriteString("### Honest Limitations & Where External Tools (Mergiraf & Weave) Shine\n\n")
 	if len(extBeatsGSStretch) > 0 {
-		fmt.Fprintf(b, "- **Intra-function expression & literal merges (%d stretch scenarios):** %s. Because Gitslice's AST mergers operate conservatively at import/declaration/class-member granularity and refuse intra-function conflicts, Weave (element-union) and Mergiraf (fine-grained Tree-sitter AST) resolve concurrent edits *inside* a single function's map/object/dict literal.\n",
+		fmt.Fprintf(b, "- **Intra-function expression & literal merges (%d stretch scenarios):** %s. Weave (element-union) and Mergiraf (fine-grained Tree-sitter AST) resolved these intra-function literal cases.\n",
 			len(extBeatsGSStretch), joinList(extBeatsGSStretch))
 	}
 	if len(extBeatsGSClass) > 0 {
 		fmt.Fprintf(b, "- **Additional non-stretch scenarios resolved by external tools (%d):** %s.\n",
 			len(extBeatsGSClass), joinList(extBeatsGSClass))
 	}
-	if hasMg {
-		fmt.Fprintf(b, "- **Breadth of language coverage (Mergiraf `%s`):** Mergiraf supports 40+ Tree-sitter grammars out of the box (including Kotlin, Ruby, PHP, Nix, Bash, Markdown, HTML/XML, OCaml, Haskell, Starlark, CMake, Scala, Dart, Solidity, etc.) beyond Gitslice's current 15 formats.\n", mg.Version)
-	}
-	if hasWv {
-		fmt.Fprintf(b, "- **Entity-level conflict diagnostics (Weave `%s`):** Weave parses full entity tables up front and emits structured `refused_by:` / `weave-warning:` conflict explanations directly in conflict markers and `weave explain`.\n", wv.Version)
+	b.WriteString("- **Arbitrary intra-function statement & expression merges (outside keyed literals):** While Gitslice safely merges concurrent edits inside uniquely keyed map/object/dict literals when everything else in the function is identical, it still conservatively refuses arbitrary intra-function statement or expression merges (such as concurrent logic edits in the same function body) to avoid silent semantic bugs. Fine-grained Tree-sitter mergers like Mergiraf can attempt deeper statement-level merges, trading off higher false-negative risk.\n")
+	b.WriteString("- **Cross-file semantic conflicts:** Single-file AST merging (in Gitslice, Mergiraf, or Weave) cannot detect cross-file breakages such as a renamed function signature in one file and an un-updated caller in another. In Gitslice, cross-file semantic verification is enforced by required CI checks and `.gitslice/merge.yaml` `recheck: [...]` policies on the post-merge tree.\n")
+	if hasMg || hasWv {
+		b.WriteString("- **Standalone Git/jj workflow & CLI diagnostics:** ")
+		if hasMg && hasWv {
+			fmt.Fprintf(b, "For teams working directly on raw Git or Jujutsu without Gitslice, Mergiraf (`%s`) and Weave (`%s`) run as drop-in client-side `.gitattributes` merge drivers, and Weave additionally provides standalone CLI `weave explain` diagnostics and `refused_by:` / `weave-warning:` conflict annotations (whereas Gitslice surfaces symbol-enriched `ConflictHunk`s natively in `PatchsetConflict`, `gs sync --json`, and MCP `get_changeset`).\n", mg.Version, wv.Version)
+		} else if hasWv {
+			fmt.Fprintf(b, "Weave (`%s`) runs as a drop-in client-side Git/jj merge driver and provides standalone CLI `weave explain` diagnostics and `refused_by:` / `weave-warning:` conflict annotations.\n", wv.Version)
+		} else {
+			fmt.Fprintf(b, "Mergiraf (`%s`) runs as a drop-in client-side `.gitattributes` merge driver for raw Git and Jujutsu repositories.\n", mg.Version)
+		}
 	}
 	b.WriteString("\n")
 

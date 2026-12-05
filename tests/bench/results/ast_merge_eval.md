@@ -4,7 +4,7 @@ Comparative evaluation of Gitslice's pure-Go `internal/merge` engine against sta
 
 ## 1. Environment & Tool Versions
 
-- **Generated (UTC):** `2026-12-05T06:24:51Z`
+- **Generated (UTC):** `2026-12-05T15:14:50Z`
 - **OS / Arch:** `linux/amd64` (`Linux 6.18.65`)
 - **CPU:** `Intel(R) Xeon(R) CPU @ 2.30GHz` (2 vCPUs)
 - **Go Toolchain:** `go1.24.3`
@@ -20,28 +20,28 @@ Comparative evaluation of Gitslice's pure-Go `internal/merge` engine against sta
 
 ## 2. Overall Comparative Summary (66 Scenarios)
 
-- **Category A (42 scenarios):** Compatible concurrent edits across all 15 formats supported by Gitslice where standard line merge (`git merge-file`) conflicts. Includes 3 intra-function expression/literal stretch scenarios (`go_intra_func_map_literal`, `ts_intra_func_object_literal`, `py_dict_literal_in_func`). Every clean output is verified for syntax validity, zero conflict markers, and preservation of both sides' edits.
+- **Category A (42 scenarios):** Compatible concurrent edits across 15 core evaluated formats (out of Gitslice's 48 supported language/format families) where standard line merge (`git merge-file`) conflicts. Includes 3 intra-function keyed-literal stretch scenarios (`go_intra_func_map_literal`, `ts_intra_func_object_literal`, `py_dict_literal_in_func`). Every clean output is verified for syntax validity, zero conflict markers, and preservation of both sides' edits.
 - **Category B (24 scenarios):** Semantic hazards & true conflicts that **must conflict** (22 overlapping/adjacent hazards + 2 non-adjacent semantic collisions where distant lines hide duplicate Protobuf field tags or duplicate Go functions). Any silent `exit 0` / clean result is counted as a **False Negative (FN)**.
 
 | Tool | Mode | Cat A Clean & Valid | Cat A False-Conflict Elim. | Cat A Silent Corrupt/Drop | Cat B Adjacent Caught (22) | Cat B Non-Adj Caught (2) | Cat B Total FNs (lower=safer) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `gitslice` | in-process | 39 / 42 | **92.9%** | 0 | 22 / 22 (100.0%) | 2 / 2 | **0** |
-| `gitslice_ast_direct` | in-process | 39 / 42 | **92.9%** | 0 | 22 / 22 (100.0%) | 2 / 2 | **0** |
+| `gitslice` | in-process | 42 / 42 | **100.0%** | 0 | 22 / 22 (100.0%) | 2 / 2 | **0** |
+| `gitslice_ast_direct` | in-process | 42 / 42 | **100.0%** | 0 | 22 / 22 (100.0%) | 2 / 2 | **0** |
 | `diffutil_line` | in-process | 0 / 42 | **0.0%** | 0 | 22 / 22 (100.0%) | 0 / 2 | **2** |
 | `git_merge_file` | subprocess | 0 / 42 | **0.0%** | 0 | 22 / 22 (100.0%) | 0 / 2 | **2** |
 | `mergiraf` | subprocess | 25 / 42 | **59.5%** | 0 | 22 / 22 (100.0%) | 1 / 2 | **1** |
 | `weave` | subprocess | 31 / 42 | **73.8%** | 0 | 21 / 22 (95.5%) | 1 / 2 | **2** |
 
-## 3. Per-Language Breakdown (All 15 Gitslice Formats)
+## 3. Per-Language Breakdown (15 Core Evaluated Formats)
 
 Cells show `Cat A Clean&Valid` (and `FN` count in parentheses if > 0 for Category B).
 
 | Language / Format | Cat A | Cat B | `gitslice` | `gitslice_ast_direct` | `diffutil_line` | `git_merge_file` | `mergiraf` | `weave` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Go | 4 | 4 | 3/4 | 3/4 | 0/4 (1 FN) | 0/4 (1 FN) | 3/4 | 3/4 (1 FN) |
-| TypeScript/TSX | 4 | 2 | 3/4 | 3/4 | 0/4 | 0/4 | 2/4 | 4/4 |
+| Go | 4 | 4 | 4/4 | 4/4 | 0/4 (1 FN) | 0/4 (1 FN) | 3/4 | 3/4 (1 FN) |
+| TypeScript/TSX | 4 | 2 | 4/4 | 4/4 | 0/4 | 0/4 | 2/4 | 4/4 |
 | JavaScript | 3 | 0 | 3/3 | 3/3 | 0/3 | 0/3 | 1/3 | 3/3 |
-| Python | 4 | 2 | 3/4 | 3/4 | 0/4 | 0/4 | 1/4 | 4/4 |
+| Python | 4 | 2 | 4/4 | 4/4 | 0/4 | 0/4 | 1/4 | 4/4 |
 | Rust | 3 | 2 | 3/3 | 3/3 | 0/3 | 0/3 | 3/3 | 3/3 |
 | Java | 3 | 1 | 3/3 | 3/3 | 0/3 | 0/3 | 3/3 | 2/3 |
 | C# | 3 | 1 | 3/3 | 3/3 | 0/3 | 0/3 | 3/3 | 2/3 |
@@ -63,18 +63,18 @@ Legend: `PASS` = clean merge verified valid; `CONFLICT` = safe fallback to confl
 | `go_imports_and_eof_funcs` | Go |  | PASS | PASS | CONFLICT | CONFLICT | PASS | CONFLICT |
 | `go_struct_methods_eof` | Go |  | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
 | `go_types_and_consts_eof` | Go |  | PASS | PASS | CONFLICT | CONFLICT | CONFLICT | PASS |
-| `go_intra_func_map_literal` | Go | yes | CONFLICT | CONFLICT | CONFLICT | CONFLICT | PASS | PASS |
+| `go_intra_func_map_literal` | Go | yes | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
 | `ts_imports_and_exports` | TypeScript/TSX |  | PASS | PASS | CONFLICT | CONFLICT | CONFLICT | PASS |
 | `tsx_components_and_imports` | TypeScript/TSX |  | PASS | PASS | CONFLICT | CONFLICT | CONFLICT | PASS |
 | `ts_class_sibling_methods` | TypeScript/TSX |  | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
-| `ts_intra_func_object_literal` | TypeScript/TSX | yes | CONFLICT | CONFLICT | CONFLICT | CONFLICT | PASS | PASS |
+| `ts_intra_func_object_literal` | TypeScript/TSX | yes | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
 | `js_esm_imports_and_exports` | JavaScript |  | PASS | PASS | CONFLICT | CONFLICT | CONFLICT | PASS |
 | `js_class_sibling_methods` | JavaScript |  | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
 | `js_commonjs_functions` | JavaScript |  | PASS | PASS | CONFLICT | CONFLICT | CONFLICT | PASS |
 | `py_imports_and_eof_defs` | Python |  | PASS | PASS | CONFLICT | CONFLICT | CONFLICT | PASS |
 | `py_class_sibling_methods` | Python |  | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
 | `py_decorated_async_defs` | Python |  | PASS | PASS | CONFLICT | CONFLICT | CONFLICT | PASS |
-| `py_dict_literal_in_func` | Python | yes | CONFLICT | CONFLICT | CONFLICT | CONFLICT | CONFLICT | PASS |
+| `py_dict_literal_in_func` | Python | yes | PASS | PASS | CONFLICT | CONFLICT | CONFLICT | PASS |
 | `rs_uses_and_eof_fns` | Rust |  | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
 | `rs_impl_sibling_methods` | Rust |  | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
 | `rs_struct_and_trait_eof` | Rust |  | PASS | PASS | CONFLICT | CONFLICT | PASS | PASS |
@@ -144,83 +144,84 @@ Per-file merge latency on realistic concurrent-edit conflicts (concurrent import
 
 | Tool | Command | Iterations | Median (ms) | p95 (ms) |
 |---|---|---:|---:|---:|
-| `git_merge_file` | `git --version` | 30 | 3.209 | 4.300 |
-| `mergiraf` | `mergiraf --version` | 30 | 1.370 | 1.965 |
-| `weave` | `weave-driver --version` | 30 | 3.132 | 3.257 |
+| `git_merge_file` | `git --version` | 30 | 3.159 | 3.471 |
+| `mergiraf` | `mergiraf --version` | 30 | 1.340 | 1.424 |
+| `weave` | `weave-driver --version` | 30 | 3.161 | 3.431 |
 
 ### Per-File Merge Latency (Median, p95, Throughput)
 
 | Language | Size | Lines | Tool | Mode | Clean? | Median (ms) | p95 (ms) | Throughput (files/s) |
 |---|---|---:|---|---|:---:|---:|---:|---:|
-| Go | small | 61 | `gitslice_ast_direct` | in-process | clean | 1.162 | 2.503 | 860.6 |
-| Go | small | 61 | `gitslice` | in-process | clean | 1.197 | 2.592 | 835.2 |
-| Go | small | 61 | `diffutil_line` | in-process | conflict | 0.027 | 0.170 | 36878.6 |
-| Go | small | 61 | `git_merge_file` | subprocess | conflict | 3.555 | 4.683 | 281.3 |
-| Go | small | 61 | `mergiraf` | subprocess | clean | 25.156 | 29.225 | 39.8 |
-| Go | small | 61 | `weave` | subprocess | conflict | 16.617 | 20.770 | 60.2 |
-| TypeScript | small | 57 | `gitslice_ast_direct` | in-process | clean | 0.704 | 1.908 | 1419.8 |
-| TypeScript | small | 57 | `gitslice` | in-process | clean | 0.738 | 1.480 | 1354.7 |
-| TypeScript | small | 57 | `diffutil_line` | in-process | conflict | 0.024 | 0.120 | 42351.3 |
-| TypeScript | small | 57 | `git_merge_file` | subprocess | conflict | 3.574 | 3.797 | 279.8 |
-| TypeScript | small | 57 | `mergiraf` | subprocess | conflict | 44.189 | 46.641 | 22.6 |
-| TypeScript | small | 57 | `weave` | subprocess | clean | 10.139 | 11.190 | 98.6 |
-| JSON | small | 53 | `gitslice_ast_direct` | in-process | clean | 0.484 | 1.111 | 2064.2 |
-| JSON | small | 53 | `gitslice` | in-process | clean | 0.496 | 1.440 | 2016.0 |
-| JSON | small | 53 | `diffutil_line` | in-process | conflict | 0.022 | 0.066 | 46212.9 |
-| JSON | small | 53 | `git_merge_file` | subprocess | conflict | 3.487 | 4.056 | 286.8 |
-| JSON | small | 53 | `mergiraf` | subprocess | clean | 29.087 | 40.135 | 34.4 |
-| JSON | small | 53 | `weave` | subprocess | clean | 11.836 | 12.557 | 84.5 |
-| Go | medium | 460 | `gitslice_ast_direct` | in-process | clean | 9.565 | 11.476 | 104.5 |
-| Go | medium | 460 | `gitslice` | in-process | clean | 9.641 | 11.001 | 103.7 |
-| Go | medium | 460 | `diffutil_line` | in-process | conflict | 0.160 | 0.628 | 6255.4 |
-| Go | medium | 460 | `git_merge_file` | subprocess | conflict | 3.691 | 4.394 | 270.9 |
-| Go | medium | 460 | `mergiraf` | subprocess | clean | 94.110 | 98.981 | 10.6 |
-| Go | medium | 460 | `weave` | subprocess | conflict | 60.761 | 67.098 | 16.5 |
-| TypeScript | medium | 456 | `gitslice_ast_direct` | in-process | clean | 6.029 | 9.309 | 165.9 |
-| TypeScript | medium | 456 | `gitslice` | in-process | clean | 7.074 | 10.824 | 141.4 |
-| TypeScript | medium | 456 | `diffutil_line` | in-process | conflict | 0.165 | 0.694 | 6076.1 |
-| TypeScript | medium | 456 | `git_merge_file` | subprocess | conflict | 3.782 | 4.952 | 264.4 |
-| TypeScript | medium | 456 | `mergiraf` | subprocess | conflict | 201.466 | 207.803 | 5.0 |
-| TypeScript | medium | 456 | `weave` | subprocess | clean | 45.260 | 48.856 | 22.1 |
-| JSON | medium | 395 | `gitslice_ast_direct` | in-process | clean | 4.444 | 5.923 | 225.0 |
-| JSON | medium | 395 | `gitslice` | in-process | clean | 4.572 | 5.162 | 218.7 |
-| JSON | medium | 395 | `diffutil_line` | in-process | conflict | 0.143 | 0.586 | 7014.7 |
-| JSON | medium | 395 | `git_merge_file` | subprocess | conflict | 3.763 | 5.890 | 265.8 |
-| JSON | medium | 395 | `mergiraf` | subprocess | clean | 137.632 | 156.045 | 7.3 |
-| JSON | medium | 395 | `weave` | subprocess | clean | 37.359 | 38.658 | 26.8 |
-| Go | large | 2315 | `gitslice_ast_direct` | in-process | clean | 53.634 | 65.669 | 18.6 |
-| Go | large | 2315 | `gitslice` | in-process | clean | 54.147 | 60.535 | 18.5 |
-| Go | large | 2315 | `diffutil_line` | in-process | conflict | 1.202 | 1.733 | 832.0 |
-| Go | large | 2315 | `git_merge_file` | subprocess | conflict | 4.496 | 5.085 | 222.4 |
-| Go | large | 2315 | `mergiraf` | subprocess | clean | 552.170 | 575.262 | 1.8 |
-| Go | large | 2315 | `weave` | subprocess | conflict | 273.859 | 285.695 | 3.7 |
-| TypeScript | large | 2311 | `gitslice_ast_direct` | in-process | clean | 46.265 | 58.002 | 21.6 |
-| TypeScript | large | 2311 | `gitslice` | in-process | clean | 49.119 | 58.032 | 20.4 |
-| TypeScript | large | 2311 | `diffutil_line` | in-process | conflict | 1.195 | 1.969 | 836.8 |
-| TypeScript | large | 2311 | `git_merge_file` | subprocess | conflict | 4.536 | 5.558 | 220.5 |
-| TypeScript | large | 2311 | `mergiraf` | subprocess | conflict | 1768.315 | 1813.696 | 0.6 |
-| TypeScript | large | 2311 | `weave` | subprocess | clean | 188.384 | 202.728 | 5.3 |
-| JSON | large | 1985 | `gitslice_ast_direct` | in-process | clean | 24.849 | 29.308 | 40.2 |
-| JSON | large | 1985 | `gitslice` | in-process | clean | 26.652 | 34.487 | 37.5 |
-| JSON | large | 1985 | `diffutil_line` | in-process | conflict | 2.016 | 3.538 | 496.0 |
-| JSON | large | 1985 | `git_merge_file` | subprocess | conflict | 4.387 | 5.752 | 228.0 |
-| JSON | large | 1985 | `mergiraf` | subprocess | clean | 1288.180 | 1342.668 | 0.8 |
-| JSON | large | 1985 | `weave` | subprocess | clean | 127.734 | 134.505 | 7.8 |
+| Go | small | 61 | `gitslice_ast_direct` | in-process | clean | 1.157 | 2.474 | 864.4 |
+| Go | small | 61 | `gitslice` | in-process | clean | 1.232 | 3.090 | 811.4 |
+| Go | small | 61 | `diffutil_line` | in-process | conflict | 0.026 | 0.190 | 38333.3 |
+| Go | small | 61 | `git_merge_file` | subprocess | conflict | 3.529 | 4.333 | 283.3 |
+| Go | small | 61 | `mergiraf` | subprocess | clean | 25.370 | 28.085 | 39.4 |
+| Go | small | 61 | `weave` | subprocess | conflict | 16.063 | 19.439 | 62.3 |
+| TypeScript | small | 57 | `gitslice_ast_direct` | in-process | clean | 0.668 | 1.556 | 1496.9 |
+| TypeScript | small | 57 | `gitslice` | in-process | clean | 0.650 | 1.316 | 1537.6 |
+| TypeScript | small | 57 | `diffutil_line` | in-process | conflict | 0.027 | 0.151 | 37207.9 |
+| TypeScript | small | 57 | `git_merge_file` | subprocess | conflict | 3.349 | 3.569 | 298.6 |
+| TypeScript | small | 57 | `mergiraf` | subprocess | conflict | 42.933 | 49.424 | 23.3 |
+| TypeScript | small | 57 | `weave` | subprocess | clean | 13.124 | 14.786 | 76.2 |
+| JSON | small | 53 | `gitslice_ast_direct` | in-process | clean | 0.456 | 1.072 | 2195.3 |
+| JSON | small | 53 | `gitslice` | in-process | clean | 0.475 | 1.387 | 2105.5 |
+| JSON | small | 53 | `diffutil_line` | in-process | conflict | 0.022 | 0.112 | 45758.2 |
+| JSON | small | 53 | `git_merge_file` | subprocess | conflict | 3.448 | 3.796 | 290.0 |
+| JSON | small | 53 | `mergiraf` | subprocess | clean | 29.604 | 36.192 | 33.8 |
+| JSON | small | 53 | `weave` | subprocess | clean | 11.412 | 12.174 | 87.6 |
+| Go | medium | 460 | `gitslice_ast_direct` | in-process | clean | 9.007 | 11.294 | 111.0 |
+| Go | medium | 460 | `gitslice` | in-process | clean | 11.703 | 18.220 | 85.4 |
+| Go | medium | 460 | `diffutil_line` | in-process | conflict | 0.199 | 0.771 | 5037.0 |
+| Go | medium | 460 | `git_merge_file` | subprocess | conflict | 4.210 | 8.333 | 237.5 |
+| Go | medium | 460 | `mergiraf` | subprocess | clean | 101.202 | 205.908 | 9.9 |
+| Go | medium | 460 | `weave` | subprocess | conflict | 65.191 | 77.313 | 15.3 |
+| TypeScript | medium | 456 | `gitslice_ast_direct` | in-process | clean | 6.824 | 11.791 | 146.5 |
+| TypeScript | medium | 456 | `gitslice` | in-process | clean | 8.385 | 16.798 | 119.3 |
+| TypeScript | medium | 456 | `diffutil_line` | in-process | conflict | 0.286 | 1.652 | 3497.0 |
+| TypeScript | medium | 456 | `git_merge_file` | subprocess | conflict | 4.019 | 7.609 | 248.8 |
+| TypeScript | medium | 456 | `mergiraf` | subprocess | conflict | 220.559 | 302.707 | 4.5 |
+| TypeScript | medium | 456 | `weave` | subprocess | clean | 41.172 | 46.435 | 24.3 |
+| JSON | medium | 395 | `gitslice_ast_direct` | in-process | clean | 4.866 | 8.364 | 205.5 |
+| JSON | medium | 395 | `gitslice` | in-process | clean | 5.351 | 7.723 | 186.9 |
+| JSON | medium | 395 | `diffutil_line` | in-process | conflict | 0.163 | 0.763 | 6137.9 |
+| JSON | medium | 395 | `git_merge_file` | subprocess | conflict | 4.008 | 7.374 | 249.5 |
+| JSON | medium | 395 | `mergiraf` | subprocess | clean | 148.803 | 177.731 | 6.7 |
+| JSON | medium | 395 | `weave` | subprocess | clean | 37.117 | 41.070 | 26.9 |
+| Go | large | 2315 | `gitslice_ast_direct` | in-process | clean | 51.770 | 59.467 | 19.3 |
+| Go | large | 2315 | `gitslice` | in-process | clean | 53.323 | 65.251 | 18.8 |
+| Go | large | 2315 | `diffutil_line` | in-process | conflict | 1.131 | 1.906 | 883.8 |
+| Go | large | 2315 | `git_merge_file` | subprocess | conflict | 4.435 | 5.457 | 225.5 |
+| Go | large | 2315 | `mergiraf` | subprocess | clean | 544.890 | 583.104 | 1.8 |
+| Go | large | 2315 | `weave` | subprocess | conflict | 267.732 | 282.740 | 3.7 |
+| TypeScript | large | 2311 | `gitslice_ast_direct` | in-process | clean | 42.817 | 58.330 | 23.4 |
+| TypeScript | large | 2311 | `gitslice` | in-process | clean | 44.628 | 53.087 | 22.4 |
+| TypeScript | large | 2311 | `diffutil_line` | in-process | conflict | 1.217 | 1.930 | 821.9 |
+| TypeScript | large | 2311 | `git_merge_file` | subprocess | conflict | 4.571 | 6.022 | 218.8 |
+| TypeScript | large | 2311 | `mergiraf` | subprocess | conflict | 1688.622 | 1776.090 | 0.6 |
+| TypeScript | large | 2311 | `weave` | subprocess | clean | 190.630 | 210.235 | 5.2 |
+| JSON | large | 1985 | `gitslice_ast_direct` | in-process | clean | 25.284 | 32.605 | 39.6 |
+| JSON | large | 1985 | `gitslice` | in-process | clean | 26.595 | 31.520 | 37.6 |
+| JSON | large | 1985 | `diffutil_line` | in-process | conflict | 1.504 | 2.270 | 665.0 |
+| JSON | large | 1985 | `git_merge_file` | subprocess | conflict | 4.307 | 5.121 | 232.2 |
+| JSON | large | 1985 | `mergiraf` | subprocess | clean | 1236.458 | 1316.206 | 0.8 |
+| JSON | large | 1985 | `weave` | subprocess | clean | 126.767 | 136.663 | 7.9 |
 
 ## 7. Honest Comparison: Strengths, Limitations & Key Findings
 
 ### Where Gitslice Excels
 
-- **Highest overall false-conflict elimination across Gitslice's 15 core formats:** Gitslice resolves **39/42 (92.9%)** of Category A compatible concurrent edits cleanly with **0 silent drops or syntax corruptions** (vs **0/42** for `git merge-file`, **31/42 (73.8%)** for Weave, and **25/42 (59.5%)** for Mergiraf), including **39/39 (100.0%)** of all non-stretch declaration, import, class/`impl` member, Protobuf, config, `go.mod`, and HCL scenarios.
+- **Highest overall false-conflict elimination across all 15 evaluated formats:** Gitslice resolves **42/42 (100.0%)** of Category A compatible concurrent edits cleanly with **0 silent drops or syntax corruptions** (vs **0/42** for `git merge-file`, **31/42 (73.8%)** for Weave, and **25/42 (59.5%)** for Mergiraf), including **39/39 (100.0%)** of all declaration, import, class/`impl` member, Protobuf, config, `go.mod`, and HCL scenarios AND **3/3** intra-function keyed-literal stretch cases (`go_intra_func_map_literal`, `ts_intra_func_object_literal`, `py_dict_literal_in_func`) via safe intra-function keyed-literal merging.
 - **Scenarios resolved ONLY by Gitslice (6):** `cpp_namespace_funcs`, `proto_message_distinct_tags`, `proto_service_imports_and_rpcs`, `proto_enum_and_nested_message`, `gomod_require_and_replace`, `hcl_locals_and_variables` — notably **Protobuf** (`.proto` message fields, service RPCs, imports, enums, nested messages), **`go.mod`** single-line-to-block require + replace merges, **C++ namespace** functions, and **HCL `locals` + `variable`** merges.
 - **Highest semantic hazard safety (24/24, 100.0% — 0 false negatives):** Gitslice catches **22/22** overlapping/adjacent Category B hazards AND **2/2** non-adjacent semantic collisions (via post-line-merge `merge.ValidateMerged`), catching Protobuf duplicate wire tags (`= 15`, both adjacent and distant), reused `reserved` tags, duplicate enum numbers, C/C++ `#ifdef`-guarded `#include` ordering hazards, Java JVM type-erasure overload clashes (`List<String>` vs `List<Integer>`), duplicate symbol definitions (both adjacent and distant), config conflicts, and invalid syntax inputs.
-- **Orders-of-magnitude faster in-process execution & zero external dependencies:** Running pure Go in-process (`internal/merge.TryAutoMerge` + `ValidateMerged`) avoids both subprocess spawn overhead and Tree-sitter AST reconciliation costs on large files, with zero CGO or third-party runtime binaries to deploy.
+- **Broad pure-Go language coverage with zero CGO or external parser dependencies:** Gitslice supports **48 language/format families (90+ extensions & canonical filenames)** in pure Go with zero CGO and zero external parser binaries — full parity with Mergiraf's 47 languages plus Weave's Swift, plus Protobuf and JSONC.
+- **Orders-of-magnitude faster in-process execution:** Running pure Go in-process (`internal/merge.TryAutoMerge` + `ValidateMerged`) inside both the Gitslice server (`merge_on_submit` / `Restack`) and `gs sync` CLI avoids both subprocess spawn overhead and Tree-sitter AST reconciliation costs on large files.
 
-### Where External Tools (Mergiraf & Weave) Beat Gitslice
+### Honest Limitations & Where External Tools (Mergiraf & Weave) Shine
 
-- **Intra-function expression & literal merges (3 stretch scenarios):** `go_intra_func_map_literal`, `ts_intra_func_object_literal`, `py_dict_literal_in_func`. Because Gitslice's AST mergers operate conservatively at import/declaration/class-member granularity and refuse intra-function conflicts, Weave (element-union) and Mergiraf (fine-grained Tree-sitter AST) resolve concurrent edits *inside* a single function's map/object/dict literal.
-- **Breadth of language coverage (Mergiraf `mergiraf 0.20.0`):** Mergiraf supports 40+ Tree-sitter grammars out of the box (including Kotlin, Ruby, PHP, Nix, Bash, Markdown, HTML/XML, OCaml, Haskell, Starlark, CMake, Scala, Dart, Solidity, etc.) beyond Gitslice's current 15 formats.
-- **Entity-level conflict diagnostics (Weave `weave-driver 0.7.1`):** Weave parses full entity tables up front and emits structured `refused_by:` / `weave-warning:` conflict explanations directly in conflict markers and `weave explain`.
+- **Arbitrary intra-function statement & expression merges (outside keyed literals):** While Gitslice safely merges concurrent edits inside uniquely keyed map/object/dict literals when everything else in the function is identical, it still conservatively refuses arbitrary intra-function statement or expression merges (such as concurrent logic edits in the same function body) to avoid silent semantic bugs. Fine-grained Tree-sitter mergers like Mergiraf can attempt deeper statement-level merges, trading off higher false-negative risk.
+- **Cross-file semantic conflicts:** Single-file AST merging (in Gitslice, Mergiraf, or Weave) cannot detect cross-file breakages such as a renamed function signature in one file and an un-updated caller in another. In Gitslice, cross-file semantic verification is enforced by required CI checks and `.gitslice/merge.yaml` `recheck: [...]` policies on the post-merge tree.
+- **Standalone Git/jj workflow & CLI diagnostics:** For teams working directly on raw Git or Jujutsu without Gitslice, Mergiraf (`mergiraf 0.20.0`) and Weave (`weave-driver 0.7.1`) run as drop-in client-side `.gitattributes` merge drivers, and Weave additionally provides standalone CLI `weave explain` diagnostics and `refused_by:` / `weave-warning:` conflict annotations (whereas Gitslice surfaces symbol-enriched `ConflictHunk`s natively in `PatchsetConflict`, `gs sync --json`, and MCP `get_changeset`).
 
 ### Surprising & Notable Findings from This Eval
 
