@@ -273,8 +273,13 @@ R `.R`/`.r`/`.Rprofile`, MATLAB `.m`, Fortran `.f`/`.for`/`.f90`, Haskell `.hs`,
 OCaml `.ml`/`.mli`, Erlang `.erl`/`.hrl`/`.escript`, Scheme `.scm`, Nix `.nix`,
 JSON `.json`, JSONC
 `.jsonc`/`tsconfig*.json`/`jsconfig.json`/`.vscode/*.json`, YAML `.yaml`/`.yml`,
-TOML `.toml`, Protobuf `.proto`, `go.mod`, or HCL/Terraform
-`.tf`/`.hcl`/`.tfvars`) and no explicit `.gitslice/merge.yaml` rule
+TOML `.toml`, Protobuf `.proto`, `go.mod`, `go.sum`/`go.work.sum`,
+HCL/Terraform `.tf`/`.hcl`/`.tfvars`, Starlark/Bazel/Buck
+`.bzl`/`.bxl`/`.bazel`/`.star`/`.sky`/`BUILD`/`BUILD.bazel`/`WORKSPACE`/`WORKSPACE.bazel`/`BUCK`/`PACKAGE`,
+GNU Make `Makefile`/`GNUmakefile`/`.mk`, CMake `CMakeLists.txt`/`.cmake`,
+pip requirements `requirements.txt`/`requirements-*.txt`/`requirements_*.txt`,
+INI `.ini`/`.cfg`, Java `.properties`, XML/XHTML `.xml`/`.xhtml`, HTML
+`.html`/`.htm`, or Markdown `.md`) and no explicit `.gitslice/merge.yaml` rule
 overrides it (`fail` never auto-merges; `line` skips AST/structural fallback;
 `ast` and `recheck` allow it; `regenerate` never trusts auto-merge;
 `union`/`newest`/`ours` take precedence), `gs sync` attempts the same
@@ -332,14 +337,19 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
   `@overload`/`@property`+`@x.setter`, Rust inherent+trait `impl`s/`#[cfg]`,
   Java/C#/C++/Kotlin/Swift/Scala/Solidity distinct overloads, Kotlin `init`
   blocks, Swift `extension`s, QML unnamed child items, SystemVerilog unlabeled
-  `always_*` blocks, or DTS `&ref` overlays, or duplicate
-  JSON/JSONC/YAML/TOML/`go.mod`/HCL keys), the line merge is rejected and
-  surfaced as a structured semantic conflict preserving both sides and the exact
-  hazard reason (lexer/delimiter checks always act as hard gates, while
-  conservative structural parsers only reject a failed structural parse when
-  both sides parsed cleanly so valid out-of-subset constructs such as Python
-  interleaved imports, HCL repeated `provider` blocks, mixed HTML/PHP templates,
-  or Scala 3 significant-indentation blocks never false-positive). A validated
+  `always_*` blocks, or DTS `&ref` overlays, duplicate
+  JSON/JSONC/YAML/TOML/`go.mod`/HCL/INI/`.properties` keys, `go.sum`
+  conflicting checksums for the same `(module, version)`, duplicate
+  Bazel/Starlark target names or Make targets or CMake functions/macros/targets,
+  duplicate PEP-503 pip package pins, malformed XML/HTML or duplicate HTML
+  `id`s, or unclosed Markdown code fences/invalid YAML frontmatter), the line
+  merge is rejected and surfaced as a structured semantic conflict preserving
+  both sides and the exact hazard reason (lexer/delimiter checks always act as
+  hard gates, while conservative structural parsers only reject a failed
+  structural parse when both sides parsed cleanly so valid out-of-subset
+  constructs such as Python interleaved imports, HCL repeated `provider` blocks,
+  mixed HTML/PHP templates, Scala 3 significant-indentation blocks, pip VCS
+  URLs, or HTML5 optional closing tags never false-positive). A validated
   clean merge becomes the edit; if lines overlap:
   1. When no `.gitslice/merge.yaml` rule overrides it (or the rule is
      `ast` or `recheck`), a deterministic, fail-safe structured auto-merge
@@ -591,6 +601,11 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        `replace`, `retract`, and `tool` directives; fails safe on conflicting
        versions/targets/header directives, delete/modify clashes, duplicate
        keys, floating block comments, or invalid syntax.
+     - **`go.sum` / `go.work.sum`**: pure-Go `(module, version)` checksum
+       merger emitting canonical sorted lines for distinct additions/removals,
+       failing safe whenever both sides carry differing checksums for the same
+       `(module, version)` or any line is malformed (while respecting explicit
+       `.gitslice/merge.yaml` overrides such as `union` or `regenerate`).
      - **HCL / Terraform (`.tf`, `.hcl`, `.tfvars`)**: pure-Go HCL2 structural
        parser (handling `#`, `//`, `/* */` comments, template-interpolated
        quoted strings, `<<EOF`/`<<-EOF` heredocs, and balanced delimiters)
@@ -598,6 +613,56 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        attributes inside matching `locals { ... }` blocks, and `.tfvars`
        attributes; fails safe on overlapping edits to the same block, duplicate
        block labels or attribute keys, floating comments, or syntax errors.
+     - **Starlark / Bazel / Buck (`.bzl`, `.bxl`, `.bazel`, `.star`, `.sky`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `WORKSPACE.bazel`, `BUCK`, `PACKAGE`)**:
+       pure-Go structural merger for `load("...", ...)` blocks (deduplicating
+       and merging distinct loaded symbols from the same `.bzl` module while
+       keeping positional args before aliases), distinct top-level `def`
+       functions, and distinct named build targets keyed by `name = "..."`
+       (including 3-way set/list merging of pure string-literal list attributes
+       such as `srcs = [...]` and `deps = [...]` on the same target); fails safe
+       on duplicate target `name`s, load local-symbol collisions, conflicting
+       scalar/expression attributes, or unbalanced syntax.
+     - **GNU Make (`Makefile`, `GNUmakefile`, `.mk`)**: pure-Go structural
+       merger for distinct variable assignments (`VAR := ...`, `VAR ?= ...`,
+       `define`..`endef`), `.PHONY` target lists, and distinct `target: deps` +
+       tab-indented recipe blocks (preserving comments and `\` continuations);
+       fails safe on `ifeq`/`ifdef` conditional blocks modified on both sides,
+       duplicate targets, same-variable/same-target conflicts, or unbalanced
+       conditionals.
+     - **CMake (`CMakeLists.txt`, `.cmake`)**: pure-Go structural merger for
+       contiguous `find_package`/`include`/`add_subdirectory` blocks, distinct
+       `function(...)...endfunction()` and `macro(...)...endmacro()` blocks,
+       and distinct `add_library`/`add_executable` targets (with attached
+       companion `target_*` calls); fails safe on `if(...)...endif()` modified
+       on both sides, duplicate definitions, or unbalanced blocks.
+     - **pip requirements (`requirements.txt`, `requirements-*.txt`, `requirements_*.txt`)**:
+       pure-Go PEP-503 normalized (`foo-bar` == `foo_bar` == `Foo.Bar`)
+       requirement merger preserving constraints, extras, `\`-continued hashes,
+       and comments; fails safe on differing version specs for the same
+       normalized package, delete-vs-modify clashes, duplicate pins, or
+       conflicting `-r`/`-c`/`--index-url` option flags.
+     - **INI (`.ini`, `.cfg`) & Java `.properties` (`.properties`)**: pure-Go
+       section/key 3-way merger preserving comments (`#`/`;`/`!`), delimiters
+       (`=`/`:`), and multiline continuations (indented in INI/cfg, trailing
+       `\` in `.properties`); fails safe on same-key value conflicts,
+       delete-vs-modify clashes, duplicate sections/keys, or invalid syntax.
+     - **XML / XHTML (`.xml`, `.xhtml`) & HTML (`.html`, `.htm`)**:
+       stdlib `encoding/xml`-validated DOM 3-way merger for XML/XHTML merging
+       distinct attributes and uniquely keyed child elements (Maven
+       `<dependency>` by `groupId:artifactId`, MSBuild `<PackageReference
+       Include="...">`, `id`/`name`/`key` attributes, and unique sibling tags),
+       plus a strict pure-Go HTML5 parser handling void elements (`<meta>`,
+       `<link>`, `<br>`, `<hr>`, `<img>`, `<input>`) to merge distinct
+       `<link>`/`<meta>`/`<script>` additions in `<head>` and uniquely `id`-keyed
+       elements; strictly fails safe on conflicting attributes/text, mixed
+       content, duplicate keys, ambiguous unkeyed sibling order, or malformed
+       markup.
+     - **Markdown (`.md`)**: pure-Go ATX heading (`#`..`######`, ignoring `#`
+       inside ```` ``` ```` / `~~~` fenced code blocks) section-tree 3-way
+       merger with YAML frontmatter merged via `mergeYAML`; merges concurrent
+       additions of or edits to distinct sections cleanly while falling back
+       safely on overlapping edits inside the same section, conflicting
+       frontmatter keys, or unclosed fenced code blocks.
      - `.gitslice/merge.yaml` rules take precedence: `fail` **never**
        auto-merges when both sides modified the file (emitting `restack_manual` /
        `sync_manual`, while still allowing identical changes); `line` runs strict

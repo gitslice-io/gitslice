@@ -3,8 +3,9 @@
 // Python, Rust, Java, C#, C/C++, Kotlin, Swift, Dart, Scala, PHP, Solidity,
 // Gleam, QML, SystemVerilog, Devicetree Source, Ruby, Elixir, Lua, Bash/Shell,
 // R, MATLAB, Fortran, Haskell, OCaml, Erlang, Scheme, Nix, JSON, JSONC, YAML,
-// TOML, Protobuf, go.mod, HCL/Terraform) and structured conflict hunk
-// enrichment with enclosing symbol lookup.
+// TOML, Protobuf, go.mod, go.sum, HCL/Terraform, Starlark/Bazel/Buck, GNU Make,
+// CMake, pip requirements, INI, Java .properties, XML/XHTML, HTML, Markdown)
+// and structured conflict hunk enrichment with enclosing symbol lookup.
 package merge
 
 import (
@@ -29,9 +30,26 @@ func TryAutoMerge(filePath string, base, ours, theirs []byte) ([]byte, bool) {
 
 func tryAutoMergeRaw(filePath string, base, ours, theirs []byte) ([]byte, bool) {
 	normPath := strings.ReplaceAll(filePath, "\\", "/")
-	baseName := strings.ToLower(path.Base(normPath))
+	origBase := path.Base(normPath)
+	baseName := strings.ToLower(origBase)
+	ext := strings.ToLower(path.Ext(baseName))
 	if baseName == "go.mod" {
 		return mergeGoMod(base, ours, theirs)
+	}
+	if isGoSumPath(baseName) {
+		return mergeGoSum(base, ours, theirs)
+	}
+	if isStarlarkPath(origBase, baseName, ext) {
+		return mergeStarlark(base, ours, theirs)
+	}
+	if isMakePath(baseName, ext) {
+		return mergeMake(base, ours, theirs)
+	}
+	if isCMakePath(baseName, ext) {
+		return mergeCMake(base, ours, theirs)
+	}
+	if isPipRequirementsPath(baseName) {
+		return mergePipRequirements(base, ours, theirs)
 	}
 	if baseName == "pkgbuild" {
 		return mergeBashAST(base, ours, theirs)
@@ -42,7 +60,6 @@ func tryAutoMergeRaw(filePath string, base, ours, theirs []byte) ([]byte, bool) 
 	if isJSONCPath(normPath, baseName) {
 		return mergeJSONC(base, ours, theirs)
 	}
-	ext := strings.ToLower(path.Ext(baseName))
 	switch ext {
 	case ".go":
 		return mergeGoAST(filePath, base, ours, theirs)
@@ -96,9 +113,54 @@ func tryAutoMergeRaw(filePath string, base, ours, theirs []byte) ([]byte, bool) 
 		return mergeTOML(base, ours, theirs)
 	case ".tf", ".hcl", ".tfvars":
 		return mergeHCL(base, ours, theirs)
+	case ".ini", ".cfg":
+		return mergeINI(base, ours, theirs)
+	case ".properties":
+		return mergeProperties(base, ours, theirs)
+	case ".xml", ".xhtml":
+		return mergeXML(base, ours, theirs)
+	case ".html", ".htm":
+		return mergeHTML(base, ours, theirs)
+	case ".md":
+		return mergeMarkdown(base, ours, theirs)
 	default:
 		return nil, false
 	}
+}
+
+func isGoSumPath(lowerBase string) bool {
+	return lowerBase == "go.sum" || lowerBase == "go.work.sum"
+}
+
+func isStarlarkPath(origBase, lowerBase, ext string) bool {
+	switch origBase {
+	case "BUILD", "WORKSPACE", "BUCK", "PACKAGE":
+		return true
+	}
+	if lowerBase == "build.bazel" || lowerBase == "workspace.bazel" {
+		return true
+	}
+	switch ext {
+	case ".bzl", ".bxl", ".bazel", ".star", ".sky":
+		return true
+	}
+	return false
+}
+
+func isMakePath(lowerBase, ext string) bool {
+	return lowerBase == "makefile" || lowerBase == "gnumakefile" || ext == ".mk"
+}
+
+func isCMakePath(lowerBase, ext string) bool {
+	return lowerBase == "cmakelists.txt" || ext == ".cmake"
+}
+
+func isPipRequirementsPath(lowerBase string) bool {
+	if lowerBase == "requirements.txt" {
+		return true
+	}
+	return (strings.HasPrefix(lowerBase, "requirements-") || strings.HasPrefix(lowerBase, "requirements_")) &&
+		strings.HasSuffix(lowerBase, ".txt")
 }
 
 func isJSONCPath(normPath, lowerBase string) bool {

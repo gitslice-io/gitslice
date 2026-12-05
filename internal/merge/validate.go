@@ -33,9 +33,26 @@ func ValidateMerged(filePath string, base, ours, theirs, merged []byte) (reason 
 	}
 
 	normPath := strings.ReplaceAll(filePath, "\\", "/")
-	baseName := strings.ToLower(path.Base(normPath))
+	origBase := path.Base(normPath)
+	baseName := strings.ToLower(origBase)
+	ext := strings.ToLower(path.Ext(baseName))
 	if baseName == "go.mod" {
 		return validateGoModMerged(base, merged)
+	}
+	if isGoSumPath(baseName) {
+		return validateGoSumMerged(base, merged)
+	}
+	if isStarlarkPath(origBase, baseName, ext) {
+		return validateStarlarkMerged(base, ours, theirs, merged)
+	}
+	if isMakePath(baseName, ext) {
+		return validateMakeMerged(base, ours, theirs, merged)
+	}
+	if isCMakePath(baseName, ext) {
+		return validateCMakeMerged(base, ours, theirs, merged)
+	}
+	if isPipRequirementsPath(baseName) {
+		return validatePipMerged(base, ours, theirs, merged)
 	}
 	if baseName == "pkgbuild" {
 		return validateBashMerged(base, ours, theirs, merged)
@@ -46,7 +63,6 @@ func ValidateMerged(filePath string, base, ours, theirs, merged []byte) (reason 
 	if isJSONCPath(normPath, baseName) {
 		return validateJSONCMerged(base, merged)
 	}
-	ext := strings.ToLower(path.Ext(baseName))
 	switch ext {
 	case ".proto":
 		return validateProtoMerged(base, merged)
@@ -100,6 +116,16 @@ func ValidateMerged(filePath string, base, ours, theirs, merged []byte) (reason 
 		return validateTOMLMerged(base, merged)
 	case ".tf", ".hcl", ".tfvars":
 		return validateHCLMerged(base, ours, theirs, merged)
+	case ".ini", ".cfg":
+		return validateINIMerged(base, ours, theirs, merged)
+	case ".properties":
+		return validatePropertiesMerged(base, ours, theirs, merged)
+	case ".xml", ".xhtml":
+		return validateXMLMerged(base, merged)
+	case ".html", ".htm":
+		return validateHTMLMerged(base, ours, theirs, merged)
+	case ".md":
+		return validateMarkdownMerged(base, merged)
 	default:
 		return "", true
 	}
