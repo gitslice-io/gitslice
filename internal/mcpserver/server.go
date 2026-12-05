@@ -161,9 +161,11 @@ func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 			"serverInfo":      map[string]any{"name": "gitslice", "version": s.Version},
 			"instructions": "Gitslice tools work on slices of one repository without a checkout. Paths are repository paths " +
 				"such as /acme/app/main.go; a path without a leading slash is taken inside the slice's included folder. " +
-				"Changes are changesets: create_changeset makes one (and submits it with submit: true); a submit can be " +
-				"refused for a reason it names (a required check without a result, a conflict), and get_changeset says " +
-				"where it stands.",
+				"Changes are changesets: create_changeset makes one (supporting op: \"patch\" search-and-replace as well as " +
+				"write/delete/move/copy/mkdir, and submit: true), update_changeset pushes a new patchset to an open draft " +
+				"(defaulting to overlay mode so untouched edits from the prior patchset are preserved), validate_changeset " +
+				"checks .gitslice/*.yaml configs, slice bounds, path overlaps, and submit readiness without mutating state, " +
+				"and get_changeset says where a changeset stands.",
 		}, nil
 	case "notifications/initialized", "notifications/cancelled", "ping":
 		return map[string]any{}, nil

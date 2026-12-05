@@ -10874,3 +10874,25 @@ go build ./cmd/...
 gs validate --local
 (cd web && pnpm run build && TZ=UTC pnpm test)
 ```
+
+
+## 2026-12-04 — Zero-workspace MCP ergonomics (`op: "patch"`, `update_changeset`, `validate_changeset`)
+
+Goal: Eliminate full-file rewrites and local-checkout requirements for zero-workspace MCP agents iterating on draft changesets, while adding non-mutating dry-run and readiness validation.
+
+Decisions:
+
+- **Partial search-and-replace edit op (`op: "patch"`, `internal/mcpserver/edits.go`, `tools_changeset.go`, `tools.go`, `hosted_http.go`, `internal/cli/mcp.go`)**: Added `op: "patch"` with ordered `replacements: [{old_text, new_text, replace_all?}]` across `create_changeset`, `update_changeset`, and dry-run `validate_changeset`. Wired optional `FetchSingleAtTree` in both hosted HTTP MCP (`ReadFile` with `RootTreeId`) and local `gs mcp` (`TransferManager.fetchSingleTarget`) so `patch` reads accurately from a base commit, a parent patchset's `ResultTreeId`, or an existing changeset's current patchset `ResultTreeId`. Fails closed before any server mutation or blob upload on missing files, binary files, empty `old_text`, missing substrings (`patch_not_found`), or ambiguous multi-matches when `replace_all` is false (`patch_ambiguous`), and tracks an in-memory overlay across chained edits (`write`/`patch`/`copy`/`move`/`delete`).
+- **Draft iteration tool (`update_changeset`, `internal/mcpserver/tools_changeset.go`, `tools.go`)**: Pushes a new patchset onto an existing open draft changeset without a checkout, resolving slice and stacked parent patchset state automatically. Defaults to `mode: "overlay"` (composing incoming edits on top of the current patchset so untouched files in a multi-file draft are preserved and superseded single-file upserts compact cleanly while respecting `copy`/`rename` dependencies) alongside `mode: "replace"`, optimistic concurrency via `expected_patchset` (ID, handle, or patchset number) + `ExpectedCurrentPatchsetId`, stale-parent protection in stacked overlay mode, and optional `submit: true`.
+- **Dry-run & readiness validation tool (`validate_changeset`, `internal/mcpserver/tools_validate.go`, `clients.go`, `tools.go`)**: Validates an existing changeset, a candidate `edits` array, or both (`changeset_overlay_dry_run`) with zero server mutations or blob uploads. Runs `internal/configvalidate` on touched `.gitslice/*.yaml` configs (including cross-file `automations.yaml` ↔ `checks.yaml` check reference validation), checks slice path bounds, reports advisory overlaps against open changesets and active path intents via `internal/intents.FindPathOverlaps`, and surfaces submit readiness (`submit_ready`, `approvals`, `checks`, `conflicts`, `submit_blocked_reason`) for existing changesets.
+- **Docs & parity**: Updated `web/public/SKILL.md`, synced `plugins/gitslice/skills/gitslice/SKILL.md`, `web/public/llms.txt`, `web/src/routes/doc/AgentsDoc.tsx`, and MCP `initialize` instructions.
+
+Verification:
+
+```bash
+gofmt -l internal/mcpserver internal/cli/mcp.go
+go test -count=1 ./internal/mcpserver ./internal/configvalidate
+go build ./cmd/...
+gs validate --local
+(cd web && pnpm run build && TZ=UTC pnpm test)
+```

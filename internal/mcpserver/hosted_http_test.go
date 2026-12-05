@@ -130,7 +130,26 @@ func (f *fakeHostedChangesets) AbandonChangeset(_ context.Context, _ *corev1.Aba
 }
 
 func (f *fakeHostedChangesets) GetChangeset(_ context.Context, _ *corev1.GetChangesetRequest) (*corev1.Changeset, error) {
-	return &corev1.Changeset{Id: "cs-42", Status: "draft", CurrentPatchsetId: "ps-1"}, nil
+	return &corev1.Changeset{
+		Id:                "cs-42",
+		AuthoringSlice:    &corev1.SliceRef{Account: "alice", Slice: "main"},
+		Status:            "draft",
+		CurrentPatchsetId: "ps-1",
+		Patchsets: []*corev1.Patchset{{
+			Id:           "ps-1",
+			Number:       1,
+			BaseCommitId: "commit-1",
+			ChangedPaths: []string{"/hello.txt"},
+		}},
+	}, nil
+}
+
+func (f *fakeHostedChangesets) ListChangesets(_ context.Context, _ *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error) {
+	return &corev1.ListChangesetsResponse{}, nil
+}
+
+func (f *fakeHostedChangesets) ListPathIntents(_ context.Context, _ *corev1.ListPathIntentsRequest) (*corev1.ListPathIntentsResponse, error) {
+	return &corev1.ListPathIntentsResponse{}, nil
 }
 
 func (f *fakeHostedChangesets) SubmitChangeset(_ context.Context, _ *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error) {
@@ -310,6 +329,52 @@ func TestNewHostedHTTPHandler_InitializeNotificationAndTools(t *testing.T) {
 	defaultH.ServeHTTP(defRec, defReq)
 	if !strings.Contains(defRec.Body.String(), "https://gitslice.io/") {
 		t.Fatalf("expected default WebBaseURL in response, got: %s", defRec.Body.String())
+	}
+
+	// 8. tools/list advertises update_changeset and validate_changeset.
+	listRec := post("/mcp?slice=alice/main", "", `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"update_changeset"`) || !strings.Contains(listRec.Body.String(), `"validate_changeset"`) {
+		t.Fatalf("tools/list missing new tools: status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+
+	// 9. update_changeset with op: "patch" patches hello.txt over hosted HTTP.
+	updatePayload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_changeset",
+			"arguments": map[string]any{
+				"changeset": "cs-42",
+				"edits": []map[string]any{
+					{"op": "patch", "path": "hello.txt", "replacements": []map[string]any{{"old_text": "hosted mcp", "new_text": "patched mcp"}}},
+				},
+			},
+		},
+	})
+	updateRec := post("/mcp?slice=alice/main", "", string(updatePayload))
+	if updateRec.Code != http.StatusOK || strings.Contains(updateRec.Body.String(), `"isError":true`) {
+		t.Fatalf("update_changeset failed: status=%d body=%s", updateRec.Code, updateRec.Body.String())
+	}
+	if !strings.Contains(updateRec.Body.String(), `"mode":"overlay"`) {
+		t.Fatalf("expected overlay mode in response: %s", updateRec.Body.String())
+	}
+
+	// 10. validate_changeset dry-runs without mutating server state.
+	validatePayload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "validate_changeset",
+			"arguments": map[string]any{
+				"changeset": "cs-42",
+			},
+		},
+	})
+	valRec := post("/mcp?slice=alice/main", "", string(validatePayload))
+	if valRec.Code != http.StatusOK || strings.Contains(valRec.Body.String(), `"isError":true`) || !strings.Contains(valRec.Body.String(), `"submit_ready":true`) {
+		t.Fatalf("validate_changeset failed: status=%d body=%s", valRec.Code, valRec.Body.String())
 	}
 }
 

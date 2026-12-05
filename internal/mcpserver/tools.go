@@ -37,22 +37,23 @@ type ReadTarget struct {
 
 // BackendDeps configures an MCP tool Backend.
 type BackendDeps struct {
-	Conn            *grpc.ClientConn
-	Slices          SliceClient
-	Repo            RepositoryClient
-	Changesets      ChangesetClient
-	Checks          CheckClient
-	Stacks          StackClient
-	AuthCtx         func(ctx context.Context) context.Context
-	Cache           *clientcache.ObjectCache
-	DefaultSlice    string
-	ResolveSliceRef func(ctx context.Context, value string) (*corev1.SliceRef, error)
-	FetchSingle     func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error)
-	PrefetchToCache func(ctx context.Context, slice *corev1.SliceRef, commitID string, targets []ReadTarget) (map[string][]byte, error)
-	ReadCached      func(hash string) ([]byte, bool, error)
-	UploadEdits     func(ctx context.Context, slice *corev1.SliceRef, edits []*corev1.FileEdit, byHash map[string][]byte) error
-	LatestCheckRuns func(runs []*corev1.CheckRun, patchsetID string) []*corev1.CheckRun
-	WebResourceURL  func(path string) string
+	Conn              *grpc.ClientConn
+	Slices            SliceClient
+	Repo              RepositoryClient
+	Changesets        ChangesetClient
+	Checks            CheckClient
+	Stacks            StackClient
+	AuthCtx           func(ctx context.Context) context.Context
+	Cache             *clientcache.ObjectCache
+	DefaultSlice      string
+	ResolveSliceRef   func(ctx context.Context, value string) (*corev1.SliceRef, error)
+	FetchSingle       func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error)
+	FetchSingleAtTree func(ctx context.Context, slice *corev1.SliceRef, commitID, rootTreeID, path string) ([]byte, bool, error)
+	PrefetchToCache   func(ctx context.Context, slice *corev1.SliceRef, commitID string, targets []ReadTarget) (map[string][]byte, error)
+	ReadCached        func(hash string) ([]byte, bool, error)
+	UploadEdits       func(ctx context.Context, slice *corev1.SliceRef, edits []*corev1.FileEdit, byHash map[string][]byte) error
+	LatestCheckRuns   func(runs []*corev1.CheckRun, patchsetID string) []*corev1.CheckRun
+	WebResourceURL    func(path string) string
 }
 
 // Backend implements Gitslice's MCP tool suite against a gRPC connection and
@@ -191,9 +192,10 @@ func (b *Backend) Tools() []Tool {
 		},
 		{
 			Name: "create_changeset",
-			Description: "Make a changeset of edits on the latest commit, and submit it with submit: true. Each edit is " +
-				`{"op":"write","path":...,"content":...}, {"op":"delete","path":...}, {"op":"move","from":...,"path":...}, ` +
-				`{"op":"copy","from":...,"path":...} or {"op":"mkdir","path":...}. A submit that is refused leaves the ` +
+			Description: "Make a changeset of edits on the latest commit (or stacked on parent_changeset), and submit it with submit: true. Each edit is " +
+				`{"op":"write","path":...,"content":...}, {"op":"patch","path":...,"replacements":[{"old_text":...,"new_text":...,"replace_all":false}]}, ` +
+				`{"op":"delete","path":...}, {"op":"move","from":...,"path":...}, {"op":"copy","from":...,"path":...} or {"op":"mkdir","path":...}. ` +
+				"Prefer op: \"patch\" for partial edits on existing files so you do not rewrite entire files. A submit that is refused leaves the " +
 				"changeset open and says why (status blocked, blocked_reason); a required check without a result yet is the usual reason, and submit_changeset tries again.",
 			InputSchema: Schema([]string{"title", "edits"}, map[string]any{
 				"title":            Str("Changeset title: one line, like a commit subject."),
@@ -202,16 +204,50 @@ func (b *Backend) Tools() []Tool {
 				"parent_changeset": Str("Optional parent changeset id or handle to stack this changeset on top of (starts parallel CI without waiting on the parent)."),
 				"submit":           map[string]any{"type": "boolean", "description": "Submit after creating it."},
 				"edits": map[string]any{
-					"type": "array",
-					"items": Schema([]string{"op", "path"}, map[string]any{
-						"op":      map[string]any{"type": "string", "enum": []string{"write", "delete", "move", "copy", "mkdir"}},
-						"path":    Str("The path written, deleted, made, or moved/copied to."),
-						"from":    Str("For move and copy: the source path."),
-						"content": Str("For write: the whole new file, as text."),
-					}),
+					"type":  "array",
+					"items": editItemsSchema(),
 				},
 			}),
 			Call: b.createChangeset,
+		},
+		{
+			Name: "update_changeset",
+			Description: "Push a new patchset to an existing open draft changeset without a local checkout. " +
+				"In default mode \"overlay\", new edits are overlaid onto the changeset's current patchset so untouched edits from earlier patchsets are preserved " +
+				"(and op: \"patch\" reads from the current patchset's tree). In mode \"replace\", edits replace the entire patchset against the changeset's base commit or parent patchset. " +
+				"Supports optional expected_patchset optimistic concurrency check and submit: true.",
+			InputSchema: Schema([]string{"changeset", "edits"}, map[string]any{
+				"changeset": Str("Existing open draft changeset id or handle, such as 8b4ee46085."),
+				"mode": map[string]any{
+					"type":        "string",
+					"enum":        []string{"overlay", "replace"},
+					"description": "How to apply edits: \"overlay\" (default) preserves untouched edits from the current patchset; \"replace\" replaces all edits against the base commit/parent patchset.",
+				},
+				"expected_patchset": Str("Optional optimistic concurrency guard: expected current patchset id, handle, or patchset number (e.g. \"2\"). Fails if another patchset was pushed."),
+				"submit":            map[string]any{"type": "boolean", "description": "Submit after pushing the new patchset."},
+				"edits": map[string]any{
+					"type":  "array",
+					"items": editItemsSchema(),
+				},
+			}),
+			Call: b.updateChangeset,
+		},
+		{
+			Name: "validate_changeset",
+			Description: "Dry-run validate either an existing open changeset, a candidate set of edits, or both (dry-run overlay on an existing changeset) without mutating server state. " +
+				"Runs .gitslice/*.yaml schema validation (checks, hooks, automations, owners, merge, agent), checks slice path bounds and path overlaps against open changesets and active path intents, " +
+				"and reports current submit readiness (approvals, checks, conflicts, submit_blocked_reason) for an existing changeset.",
+			InputSchema: Schema(nil, map[string]any{
+				"changeset":        Str("Optional existing changeset id or handle to validate (and report submit readiness for)."),
+				"slice":            Str(sliceArg + " Optional when changeset is given (inferred from the changeset's authoring slice)."),
+				"parent_changeset": Str("Optional parent changeset id or handle when dry-run validating stacked edits."),
+				"edits": map[string]any{
+					"type":        "array",
+					"description": "Optional candidate edits to dry-run validate (write, patch, delete, move, copy, mkdir) without creating a patchset or uploading blobs.",
+					"items":       editItemsSchema(),
+				},
+			}),
+			Call: b.validateChangeset,
 		},
 		{
 			Name:        "get_changeset",
@@ -263,6 +299,24 @@ func (b *Backend) Tools() []Tool {
 	}
 }
 
+func editItemsSchema() map[string]any {
+	return Schema([]string{"op", "path"}, map[string]any{
+		"op":      map[string]any{"type": "string", "enum": []string{"write", "patch", "delete", "move", "copy", "mkdir"}},
+		"path":    Str("The path written, patched, deleted, made, or moved/copied to."),
+		"from":    Str("For move and copy: the source path."),
+		"content": Str("For write: the whole new file, as text."),
+		"replacements": map[string]any{
+			"type":        "array",
+			"description": "For patch: ordered search-and-replace hunks applied to the current file text.",
+			"items": Schema([]string{"old_text", "new_text"}, map[string]any{
+				"old_text":    Str("Exact substring to find in the file. Must be non-empty and match unambiguously unless replace_all is true."),
+				"new_text":    Str("Replacement text (may be empty to delete old_text)."),
+				"replace_all": map[string]any{"type": "boolean", "description": "Replace every occurrence of old_text instead of requiring a unique match (default false)."},
+			}),
+		},
+	})
+}
+
 // Slice holds a resolved slice reference and its included repository folders.
 type Slice struct {
 	Ref      *corev1.SliceRef
@@ -281,11 +335,28 @@ func (b *Backend) slice(ctx context.Context, name string) (Slice, error) {
 	if err != nil {
 		return Slice{}, err
 	}
+	return b.sliceFromRef(ctx, ref)
+}
+
+func (b *Backend) sliceFromRef(ctx context.Context, ref *corev1.SliceRef) (Slice, error) {
+	if ref == nil || (strings.TrimSpace(ref.GetAccount()) == "" && strings.TrimSpace(ref.GetSlice()) == "") {
+		return Slice{}, newUserError("slice_required", "no slice given", "Pass slice (account/slice) in the call, or start gs mcp with --slice.")
+	}
 	resolved, err := b.slices().ResolveSlice(b.ctx(ctx), &corev1.ResolveSliceRequest{Ref: ref})
 	if err != nil {
 		return Slice{}, err
 	}
 	return Slice{Ref: resolved.GetRef(), Included: resolved.GetDefinition().GetIncludedPaths()}, nil
+}
+
+func (b *Backend) fetchSingle(ctx context.Context, slice *corev1.SliceRef, commitID, rootTreeID, p string) ([]byte, bool, error) {
+	if b.deps.FetchSingleAtTree != nil && (rootTreeID != "" || b.deps.FetchSingle == nil) {
+		return b.deps.FetchSingleAtTree(b.ctx(ctx), slice, commitID, rootTreeID, p)
+	}
+	if b.deps.FetchSingle != nil {
+		return b.deps.FetchSingle(b.ctx(ctx), slice, commitID, p)
+	}
+	return nil, false, newUserError("file_read_unavailable", "file reads are not configured on this MCP server", "")
 }
 
 // RepoPath makes p a repository path: absolute as given, or inside the slice's

@@ -6,22 +6,36 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	grpcstatus "google.golang.org/grpc/status"
 
-	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 var pendingCheckPattern = regexp.MustCompile(`required check "([^"]+)" has no result`)
 
-type EditSpec struct {
-	Op      string  `json:"op"`
-	Path    string  `json:"path"`
-	From    string  `json:"from"`
-	Content *string `json:"content"`
+type flexString string
+
+func (f *flexString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		*f = flexString(s)
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(data, &n); err == nil {
+		*f = flexString(strconv.FormatInt(n, 10))
+		return nil
+	}
+	return fmt.Errorf("expected string or integer, got %s", trimmed)
 }
 
 func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -48,10 +62,12 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 	}
 	client := b.changesets()
 	var (
-		commit            string
-		stackID           string
-		parentChangesetID string
-		parentPatchsetID  string
+		commit             string
+		stackID            string
+		parentChangesetID  string
+		parentPatchsetID   string
+		parentResultTreeID string
+		parentEdits        []*corev1.FileEdit
 	)
 	if parentArg := strings.TrimSpace(args.ParentChangeset); parentArg != "" {
 		parentCS, err := client.GetChangeset(b.ctx(ctx), &corev1.GetChangesetRequest{ChangesetId: parentArg})
@@ -64,11 +80,10 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 		}
 		parentChangesetID = parentCS.GetId()
 		parentPatchsetID = parentCur.GetId()
+		parentResultTreeID = parentCur.GetResultTreeId()
+		parentEdits = parentCur.GetFileEdits()
 		stackID = parentCS.GetStackId()
-		commit = parentCur.GetBaseCommitId()
-		if commit == "" {
-			commit = parentCS.GetBaseCommitId()
-		}
+		commit = firstNonEmpty(parentCur.GetBaseCommitId(), parentCS.GetBaseCommitId())
 	}
 	if commit == "" {
 		commit, err = b.head(ctx)
@@ -76,7 +91,12 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 			return nil, err
 		}
 	}
-	edits, err := b.FileEdits(ctx, s, args.Edits)
+	built, err := b.buildFileEdits(ctx, s, editBuildOptions{
+		commitID:   commit,
+		rootTreeID: parentResultTreeID,
+		priorEdits: parentEdits,
+		upload:     true,
+	}, args.Edits)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +116,7 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 	updateReq := &corev1.UpdateChangesetRequest{
 		ChangesetId:  cs.GetId(),
 		BaseCommitId: commit,
-		FileEdits:    edits,
+		FileEdits:    built.fileEdits,
 	}
 	if parentPatchsetID != "" {
 		updateReq.BaseKind = "patchset"
@@ -110,6 +130,9 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 	}
 	out := b.changesetHeader(cs)
 	out["patchset"] = patchset.GetNumber()
+	if patchset.GetId() != "" {
+		out["patchset_id"] = patchset.GetId()
+	}
 	out["changed_paths"] = patchset.GetChangedPaths()
 	out["status"] = "draft"
 	if args.Submit {
@@ -120,51 +143,183 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 	return out, nil
 }
 
-func (b *Backend) FileEdits(ctx context.Context, s Slice, edits []EditSpec) ([]*corev1.FileEdit, error) {
-	out := make([]*corev1.FileEdit, 0, len(edits))
-	writeDataByHash := map[string][]byte{}
-	for i, edit := range edits {
-		p, err := s.RepoPath(edit.Path)
+func (b *Backend) updateChangeset(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Changeset        string     `json:"changeset"`
+		Mode             string     `json:"mode"`
+		ExpectedPatchset flexString `json:"expected_patchset"`
+		Submit           bool       `json:"submit"`
+		Edits            []EditSpec `json:"edits"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, badArgs(err)
+	}
+	csArg := strings.TrimSpace(args.Changeset)
+	if csArg == "" {
+		return nil, newUserError("changeset_required", "update_changeset requires changeset", "Pass a changeset id or handle, such as 8b4ee46085.")
+	}
+	if len(args.Edits) == 0 || len(args.Edits) > mcpMaxEditsPerCall {
+		return nil, newUserError("invalid_edits", fmt.Sprintf("pass 1 to %d edits", mcpMaxEditsPerCall), "")
+	}
+	mode := strings.ToLower(strings.TrimSpace(args.Mode))
+	if mode == "" {
+		mode = "overlay"
+	}
+	if mode != "overlay" && mode != "replace" {
+		return nil, newUserError("invalid_mode", fmt.Sprintf("unsupported update mode %q", args.Mode), `Use "overlay" (default) or "replace".`)
+	}
+
+	client := b.changesets()
+	cs, err := client.GetChangeset(b.ctx(ctx), &corev1.GetChangesetRequest{ChangesetId: csArg})
+	if err != nil {
+		return nil, err
+	}
+	if st := cs.GetStatus(); st != "" && st != "draft" && st != "open" {
+		return nil, newUserError("changeset_not_open", fmt.Sprintf("changeset %s has status %q and cannot be updated", csArg, st), "Only open draft changesets can receive new patchsets.")
+	}
+	current := currentPatchset(cs)
+	if expected := strings.TrimSpace(string(args.ExpectedPatchset)); expected != "" {
+		if current == nil || !patchsetMatchesExpected(current, expected) {
+			currentDesc := "none"
+			if current != nil {
+				currentDesc = fmt.Sprintf("#%d (%s)", current.GetNumber(), current.GetId())
+			}
+			return nil, newUserError("patchset_mismatch", fmt.Sprintf("expected patchset %s, but current patchset is %s", expected, currentDesc), "Call get_changeset to inspect the latest patchset before retrying.")
+		}
+	}
+
+	s, err := b.sliceFromRef(ctx, cs.GetAuthoringSlice())
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		baseCommitID       string
+		baseKind           string
+		basePatchsetID     string
+		parentResultTreeID string
+		parentEdits        []*corev1.FileEdit
+	)
+	if parentID := strings.TrimSpace(cs.GetParentChangesetId()); parentID != "" {
+		parentCS, err := client.GetChangeset(b.ctx(ctx), &corev1.GetChangesetRequest{ChangesetId: parentID})
 		if err != nil {
 			return nil, err
 		}
-		switch edit.Op {
-		case "write":
-			if edit.Content == nil {
-				return nil, newUserError("content_required", fmt.Sprintf("edit %d writes %s without content", i+1, p), "Pass the whole new file as content.")
-			}
-			data := []byte(*edit.Content)
-			hash := objectid.RawContentHash(data)
-			if _, seen := writeDataByHash[hash]; !seen {
-				writeDataByHash[hash] = data
-				if b.deps.Cache != nil {
-					_, _ = b.deps.Cache.PutBytes(data)
-				}
-			}
-			out = append(out, &corev1.FileEdit{Op: "upsert", Path: p, ContentHash: hash, Mode: 0o100644})
-		case "delete", "mkdir":
-			out = append(out, &corev1.FileEdit{Op: edit.Op, Path: p})
-		case "move", "copy":
-			from, err := s.RepoPath(edit.From)
-			if err != nil || strings.TrimSpace(edit.From) == "" {
-				return nil, newUserError("from_required", fmt.Sprintf("edit %d (%s) needs from, the source path", i+1, edit.Op), "")
-			}
-			op := "copy"
-			if edit.Op == "move" {
-				op = "rename"
-			}
-			out = append(out, &corev1.FileEdit{Op: op, OldPath: from, Path: p})
-		default:
-			return nil, newUserError("invalid_op", fmt.Sprintf("edit %d has op %q", i+1, edit.Op), "Use write, delete, move, copy or mkdir.")
+		if parentCS.GetStatus() == "abandoned" {
+			return nil, newUserError("parent_abandoned", fmt.Sprintf("parent changeset %s is abandoned", parentID), "Detach or reparent this changeset before updating it.")
+		}
+		parentCur := currentPatchset(parentCS)
+		if parentCur == nil {
+			return nil, newUserError("parent_has_no_patchset", fmt.Sprintf("parent changeset %s has no patchset yet", parentID), "")
+		}
+		if mode == "overlay" && current != nil && current.GetBasePatchsetId() != "" && current.GetBasePatchsetId() != parentCur.GetId() {
+			parentHandle := firstNonEmpty(model.ShortChangesetID(parentCS.GetId()), parentCS.GetId())
+			return nil, newUserError("parent_patchset_stale",
+				fmt.Sprintf("parent changeset %s moved to patchset #%d; restack before overlaying edits", parentHandle, parentCur.GetNumber()),
+				`Run restack on this stack first, or pass mode: "replace" with a complete edit set against the current parent.`)
+		}
+		baseKind = "patchset"
+		basePatchsetID = parentCur.GetId()
+		parentResultTreeID = parentCur.GetResultTreeId()
+		parentEdits = parentCur.GetFileEdits()
+		baseCommitID = firstNonEmpty(parentCur.GetBaseCommitId(), parentCS.GetBaseCommitId(), cs.GetBaseCommitId())
+	} else {
+		if current != nil {
+			baseCommitID = current.GetBaseCommitId()
+		}
+		baseCommitID = firstNonEmpty(baseCommitID, cs.GetBaseCommitId())
+	}
+	if baseCommitID == "" {
+		baseCommitID, err = b.head(ctx)
+		if err != nil {
+			return nil, err
 		}
 	}
-	if len(writeDataByHash) == 0 {
-		return out, nil
+
+	buildOpts := editBuildOptions{
+		commitID: baseCommitID,
+		upload:   true,
 	}
-	if err := b.deps.UploadEdits(b.ctx(ctx), s.Ref, out, writeDataByHash); err != nil {
+	if mode == "overlay" && current != nil {
+		buildOpts.rootTreeID = firstNonEmpty(current.GetResultTreeId(), parentResultTreeID)
+		buildOpts.priorEdits = current.GetFileEdits()
+	} else {
+		buildOpts.rootTreeID = parentResultTreeID
+		buildOpts.priorEdits = parentEdits
+	}
+
+	built, err := b.buildFileEdits(ctx, s, buildOpts, args.Edits)
+	if err != nil {
 		return nil, err
 	}
+
+	finalEdits := built.fileEdits
+	if mode == "overlay" && current != nil && len(current.GetFileEdits()) > 0 {
+		finalEdits = mergeOverlayEdits(current.GetFileEdits(), current.GetPathBases(), built.fileEdits)
+		if len(finalEdits) == 0 {
+			return nil, newUserError("no_effective_changes", "overlay edits cancelled all changes in the changeset", "Include at least one net edit or abandon the changeset.")
+		}
+	}
+
+	updateReq := &corev1.UpdateChangesetRequest{
+		ChangesetId:  cs.GetId(),
+		BaseCommitId: baseCommitID,
+		FileEdits:    finalEdits,
+	}
+	if current != nil && current.GetId() != "" {
+		updateReq.ExpectedCurrentPatchsetId = current.GetId()
+	}
+	if basePatchsetID != "" {
+		updateReq.BaseKind = baseKind
+		updateReq.BasePatchsetId = basePatchsetID
+		updateReq.ExpectedParentPatchsetId = basePatchsetID
+	}
+
+	patchset, err := client.UpdateChangeset(b.ctx(ctx), updateReq)
+	if err != nil {
+		return nil, err
+	}
+
+	out := b.changesetHeader(cs)
+	out["patchset"] = patchset.GetNumber()
+	if patchset.GetId() != "" {
+		out["patchset_id"] = patchset.GetId()
+	}
+	out["mode"] = mode
+	out["changed_paths"] = patchset.GetChangedPaths()
+	out["status"] = "draft"
+	if args.Submit {
+		for key, value := range b.submit(ctx, cs.GetId(), patchset.GetId()) {
+			out[key] = value
+		}
+	}
 	return out, nil
+}
+
+func patchsetMatchesExpected(ps *corev1.Patchset, expected string) bool {
+	if ps == nil {
+		return false
+	}
+	expected = strings.TrimSpace(expected)
+	if expected == "" {
+		return true
+	}
+	if ps.GetId() == expected || (ps.GetHandle() != "" && ps.GetHandle() == expected) {
+		return true
+	}
+	if ps.GetNumber() > 0 && strconv.FormatInt(ps.GetNumber(), 10) == expected {
+		return true
+	}
+	return false
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func (b *Backend) getChangeset(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -188,6 +343,9 @@ func (b *Backend) getChangeset(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	if current := currentPatchset(cs); current != nil {
 		out["patchset"] = current.GetNumber()
+		if current.GetId() != "" {
+			out["patchset_id"] = current.GetId()
+		}
 		if current.GetKind() != "" {
 			out["patchset_kind"] = current.GetKind()
 		}
@@ -199,21 +357,23 @@ func (b *Backend) getChangeset(ctx context.Context, raw json.RawMessage) (any, e
 		if len(conflicts) > 0 {
 			out["conflicts"] = conflicts
 		}
-		runs, err := b.checks().ListCheckRuns(b.ctx(ctx), &corev1.ListCheckRunsRequest{ChangesetId: cs.GetId(), PatchsetId: current.GetId()})
-		if err == nil {
-			dedup := b.deps.LatestCheckRuns
-			if dedup == nil {
-				dedup = LatestPatchsetCheckRuns
-			}
-			checks := []map[string]any{}
-			for _, run := range dedup(runs.GetRuns(), current.GetId()) {
-				check := map[string]any{"name": run.GetCheckName(), "status": run.GetStatus()}
-				if run.GetSummary() != "" {
-					check["summary"] = run.GetSummary()
+		if cc := b.checks(); cc != nil {
+			runs, err := cc.ListCheckRuns(b.ctx(ctx), &corev1.ListCheckRunsRequest{ChangesetId: cs.GetId(), PatchsetId: current.GetId()})
+			if err == nil {
+				dedup := b.deps.LatestCheckRuns
+				if dedup == nil {
+					dedup = LatestPatchsetCheckRuns
 				}
-				checks = append(checks, check)
+				checks := []map[string]any{}
+				for _, run := range dedup(runs.GetRuns(), current.GetId()) {
+					check := map[string]any{"name": run.GetCheckName(), "status": run.GetStatus()}
+					if run.GetSummary() != "" {
+						check["summary"] = run.GetSummary()
+					}
+					checks = append(checks, check)
+				}
+				out["checks"] = checks
 			}
-			out["checks"] = checks
 		}
 	}
 	return out, nil

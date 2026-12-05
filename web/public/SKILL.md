@@ -170,8 +170,22 @@ checking out a workspace:
 - **Local stdio MCP:** `gs mcp --slice <account>/<slice>`.
 
 Available MCP tools: `read_file`, `list_directory`, `codebase_map`, `search_code`,
-`find_symbols`, `search`, `history`, `blame`, `create_changeset`, `get_changeset`,
-`submit_changeset`, `get_stack`, `restack`, `submit_stack`.
+`find_symbols`, `search`, `history`, `blame`, `create_changeset`, `update_changeset`,
+`validate_changeset`, `get_changeset`, `submit_changeset`, `get_stack`, `restack`,
+`submit_stack`.
+
+- **Partial edits (`op: "patch"`):** Both `create_changeset` and `update_changeset` accept
+  `{"op": "patch", "path": "...", "replacements": [{"old_text": "...", "new_text": "...", "replace_all": false}]}`
+  to apply ordered search-and-replace edits without rewriting entire files (fails closed if
+  `old_text` is missing or ambiguous when `replace_all` is false).
+- **Iterating on an open draft (`update_changeset`):** Pushes a new patchset to an existing
+  draft without a local checkout. Defaults to `mode: "overlay"` (preserves untouched edits
+  from the current patchset; use `mode: "replace"` to replace all edits against the base
+  commit or parent patchset), with optional `expected_patchset` and `submit: true`.
+- **Dry-run & readiness validation (`validate_changeset`):** Validates an existing open
+  `changeset`, a dry-run `edits` array, or both without mutating server state — checking
+  `.gitslice/*.yaml` configs, slice path bounds, overlaps against open changesets/path
+  intents, and submit readiness (approvals, checks, conflicts, `submit_blocked_reason`).
 
 ## 5. Collaboration & Feedback
 

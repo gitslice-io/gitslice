@@ -267,7 +267,7 @@ gs mcp --slice acme/payments
 # Optional: log every server and tool call as JSON lines
 GS_TRACE=/tmp/gs-mcp-trace.jsonl gs mcp --slice acme/payments`}</CommandBlock>
         <p>
-          Exposed tools (14 total): <InlineCode>read_file</InlineCode>,{" "}
+          Exposed tools (16 total): <InlineCode>read_file</InlineCode>,{" "}
           <InlineCode>list_directory</InlineCode>, <InlineCode>codebase_map</InlineCode>{" "}
           (commit-exact directory map with language counts and spotted{" "}
           <InlineCode>AGENTS.md</InlineCode>/<InlineCode>CLAUDE.md</InlineCode>/
@@ -276,9 +276,15 @@ GS_TRACE=/tmp/gs-mcp-trace.jsonl gs mcp --slice acme/payments`}</CommandBlock>
           column, and scan stats), <InlineCode>find_symbols</InlineCode> (commit-exact symbol
           lookup via Go AST + multi-language matchers), <InlineCode>search</InlineCode> (line regex,
           like <InlineCode>grep -n</InlineCode>), <InlineCode>history</InlineCode>,{" "}
-          <InlineCode>blame</InlineCode>, <InlineCode>create_changeset</InlineCode> (write, delete,
-          move, copy, mkdir, with optional <InlineCode>parent_changeset</InlineCode> and{" "}
-          <InlineCode>submit: true</InlineCode>), <InlineCode>get_changeset</InlineCode>,{" "}
+          <InlineCode>blame</InlineCode>, <InlineCode>create_changeset</InlineCode> (write,{" "}
+          <InlineCode>patch</InlineCode> search-and-replace, delete, move, copy, mkdir, with
+          optional <InlineCode>parent_changeset</InlineCode> and{" "}
+          <InlineCode>submit: true</InlineCode>), <InlineCode>update_changeset</InlineCode> (push a
+          new patchset to an open draft in <InlineCode>overlay</InlineCode> or{" "}
+          <InlineCode>replace</InlineCode> mode with optional{" "}
+          <InlineCode>expected_patchset</InlineCode>), <InlineCode>validate_changeset</InlineCode>{" "}
+          (dry-run <InlineCode>.gitslice/*.yaml</InlineCode> validation, slice path bounds,
+          overlaps, and submit readiness), <InlineCode>get_changeset</InlineCode>,{" "}
           <InlineCode>submit_changeset</InlineCode>, <InlineCode>get_stack</InlineCode>,{" "}
           <InlineCode>restack</InlineCode>, and <InlineCode>submit_stack</InlineCode>. Blocked
           submits return structured reasons (pending checks, missing approvals, or conflict paths).

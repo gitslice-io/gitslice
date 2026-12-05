@@ -27,6 +27,8 @@ type ChangesetClient interface {
 	UpdateChangeset(ctx context.Context, req *corev1.UpdateChangesetRequest) (*corev1.Patchset, error)
 	AbandonChangeset(ctx context.Context, req *corev1.AbandonChangesetRequest) (*corev1.Empty, error)
 	GetChangeset(ctx context.Context, req *corev1.GetChangesetRequest) (*corev1.Changeset, error)
+	ListChangesets(ctx context.Context, req *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error)
+	ListPathIntents(ctx context.Context, req *corev1.ListPathIntentsRequest) (*corev1.ListPathIntentsResponse, error)
 	SubmitChangeset(ctx context.Context, req *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error)
 }
 
@@ -81,6 +83,12 @@ func (g grpcChangesetClient) AbandonChangeset(ctx context.Context, req *corev1.A
 func (g grpcChangesetClient) GetChangeset(ctx context.Context, req *corev1.GetChangesetRequest) (*corev1.Changeset, error) {
 	return g.c.GetChangeset(ctx, req)
 }
+func (g grpcChangesetClient) ListChangesets(ctx context.Context, req *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error) {
+	return g.c.ListChangesets(ctx, req)
+}
+func (g grpcChangesetClient) ListPathIntents(ctx context.Context, req *corev1.ListPathIntentsRequest) (*corev1.ListPathIntentsResponse, error) {
+	return g.c.ListPathIntents(ctx, req)
+}
 func (g grpcChangesetClient) SubmitChangeset(ctx context.Context, req *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error) {
 	return g.c.SubmitChangeset(ctx, req)
 }
@@ -132,6 +140,9 @@ func (b *Backend) changesets() ChangesetClient {
 func (b *Backend) checks() CheckClient {
 	if b.deps.Checks != nil {
 		return b.deps.Checks
+	}
+	if b.deps.Conn == nil {
+		return nil
 	}
 	return grpcCheckClient{c: corev1.NewCheckServiceClient(b.deps.Conn)}
 }

@@ -125,6 +125,21 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 				}
 				return resp.GetData(), true, nil
 			},
+			FetchSingleAtTree: func(ctx context.Context, slice *corev1.SliceRef, commitID, rootTreeID, path string) ([]byte, bool, error) {
+				resp, err := files.ReadFile(ctx, &corev1.ReadFileRequest{
+					CommitId:   commitID,
+					RootTreeId: rootTreeID,
+					Path:       path,
+					Slice:      slice,
+				})
+				if grpcstatus.Code(err) == codes.NotFound {
+					return nil, false, nil
+				}
+				if err != nil {
+					return nil, false, err
+				}
+				return resp.GetData(), true, nil
+			},
 			PrefetchToCache: func(ctx context.Context, slice *corev1.SliceRef, commitID string, targets []ReadTarget) (map[string][]byte, error) {
 				out := make(map[string][]byte, len(targets))
 				if len(targets) == 0 {

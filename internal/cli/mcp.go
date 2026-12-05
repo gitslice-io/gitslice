@@ -50,6 +50,9 @@ func (r Runner) newSessionMCPBackend(s *Session, cache *clientcache.ObjectCache,
 		FetchSingle: func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error) {
 			return fetchSingleRemoteTarget(ctx, repoClient, blobClient, slice, cache, commitID, remoteReadTarget{Path: path})
 		},
+		FetchSingleAtTree: func(ctx context.Context, slice *corev1.SliceRef, commitID, rootTreeID, path string) ([]byte, bool, error) {
+			return NewTransferManager(repoClient, blobClient, slice, cache).fetchSingleTarget(ctx, commitID, rootTreeID, remoteReadTarget{Path: path})
+		},
 		PrefetchToCache: func(ctx context.Context, slice *corev1.SliceRef, commitID string, targets []mcpserver.ReadTarget) (map[string][]byte, error) {
 			conv := make([]remoteReadTarget, len(targets))
 			for i, t := range targets {

@@ -246,7 +246,9 @@ Tools: read_file, list_directory, codebase_map (commit-exact directory/language/
 search_code (commit-exact bounded literal/regex search with line/column/stats),
 find_symbols (commit-exact Go AST + multi-language symbol lookup),
 search (regex per line, like grep -n), history, blame,
-create_changeset (edits: write, delete, move, copy, mkdir; submit: true submits it),
+create_changeset (edits: write, patch [search-and-replace], delete, move, copy, mkdir; submit: true submits it),
+update_changeset (push a new patchset to an open draft without a checkout; mode: overlay [default] or replace, optional expected_patchset and submit: true),
+validate_changeset (dry-run validate .gitslice/*.yaml configs, slice path bounds, overlaps against open changesets/path intents, and submit readiness),
 get_changeset, submit_changeset, get_stack, restack, and submit_stack. A submit that
 cannot land yet answers status "blocked" with the reason (for example a
 required check without a result); call submit_changeset again later. Set

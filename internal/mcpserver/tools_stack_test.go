@@ -60,6 +60,12 @@ func (f *fakeStackMCPClients) AbandonChangeset(_ context.Context, _ *corev1.Aban
 func (f *fakeStackMCPClients) GetChangeset(_ context.Context, _ *corev1.GetChangesetRequest) (*corev1.Changeset, error) {
 	return f.parentCS, nil
 }
+func (f *fakeStackMCPClients) ListChangesets(_ context.Context, _ *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error) {
+	return &corev1.ListChangesetsResponse{}, nil
+}
+func (f *fakeStackMCPClients) ListPathIntents(_ context.Context, _ *corev1.ListPathIntentsRequest) (*corev1.ListPathIntentsResponse, error) {
+	return &corev1.ListPathIntentsResponse{}, nil
+}
 func (f *fakeStackMCPClients) SubmitChangeset(_ context.Context, _ *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error) {
 	return &corev1.SubmitChangesetResponse{Status: "pending_publish"}, nil
 }
