@@ -512,6 +512,9 @@ func (s *Service) SearchCodeAtCommit(ctx context.Context, commitID string, req S
 		return nil, false, err
 	}
 	if !ok {
+		if len(req.PathPrefixes) > 0 && ScopeForPrefixes(req.PathPrefixes) == "" {
+			return s.searchCodeMultiScope(ctx, commitID, req)
+		}
 		return nil, false, nil
 	}
 	req.Delta = delta
@@ -526,6 +529,122 @@ func (s *Service) SearchCodeAtCommit(ctx context.Context, commitID string, req S
 	}
 	recordQueryMetrics("search_code", "ok", res.Stats)
 	return res, true, nil
+}
+
+const (
+	maxMultiScopeFanout = 16
+	multiScopeConc      = 4
+)
+
+func groupPrefixesByScope(rawPrefixes []string) map[string][]string {
+	norm := NormalizePathPrefixes(rawPrefixes)
+	if len(norm) == 0 {
+		return nil
+	}
+	groups := make(map[string][]string)
+	for _, p := range norm {
+		seg := p
+		if slash := strings.IndexByte(seg, '/'); slash >= 0 {
+			seg = seg[:slash]
+		}
+		scope := cleanScope(seg)
+		if scope == "" {
+			return nil
+		}
+		groups[scope] = append(groups[scope], "/"+p)
+	}
+	return groups
+}
+
+// searchCodeMultiScope handles multi-account queries while the unified global
+// manifest is still cold by pruning empty account roots and fanning out across
+// per-account scoped manifests. Returns used=false if any non-empty account is
+// still unindexed (while triggering background warm-up for it).
+func (s *Service) searchCodeMultiScope(ctx context.Context, commitID string, req SearchCodeRequest) (*SearchCodeResult, bool, error) {
+	groups := groupPrefixesByScope(req.PathPrefixes)
+	if len(groups) < 2 || len(groups) > maxMultiScopeFanout {
+		return nil, false, nil
+	}
+	commit, err := s.commits.GetCommit(ctx, strings.TrimSpace(commitID))
+	if err != nil || commit.GetRootTreeId() == "" {
+		return nil, false, nil
+	}
+
+	scopes := make([]string, 0, len(groups))
+	for sc := range groups {
+		_, exists, err := s.resolveScopeTreeID(ctx, commit.GetRootTreeId(), sc)
+		if err != nil {
+			return nil, false, err
+		}
+		if exists {
+			scopes = append(scopes, sc)
+		}
+	}
+	if len(scopes) == 0 {
+		return &SearchCodeResult{}, true, nil
+	}
+	sort.Strings(scopes)
+
+	maxResults := req.MaxResults
+	if maxResults <= 0 {
+		maxResults = defaultMaxResults
+	}
+
+	type scopeResult struct {
+		res  *SearchCodeResult
+		used bool
+	}
+	results := make([]scopeResult, len(scopes))
+	eg, gctx := errgroup.WithContext(ctx)
+	eg.SetLimit(multiScopeConc)
+	for i, sc := range scopes {
+		eg.Go(func() error {
+			subReq := req
+			subReq.PathPrefixes = groups[sc]
+			subReq.Delta = nil
+			subRes, used, err := s.SearchCodeAtCommit(gctx, commitID, subReq)
+			if err != nil {
+				return err
+			}
+			results[i] = scopeResult{res: subRes, used: used}
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		return nil, true, err
+	}
+
+	merged := &SearchCodeResult{}
+	for _, sr := range results {
+		if !sr.used || sr.res == nil {
+			// At least one non-empty account had no scoped manifest yet;
+			// background warm-up was triggered by the recursive call above.
+			return nil, false, nil
+		}
+		merged.Stats.ShardsTotal += sr.res.Stats.ShardsTotal
+		merged.Stats.ShardsRouted += sr.res.Stats.ShardsRouted
+		merged.Stats.ShardsMatchedTOC += sr.res.Stats.ShardsMatchedTOC
+		merged.Stats.TOCCacheHits += sr.res.Stats.TOCCacheHits
+		merged.Stats.TOCCacheMisses += sr.res.Stats.TOCCacheMisses
+		merged.Stats.TOCBytesRead += sr.res.Stats.TOCBytesRead
+		merged.Stats.RangeReads += sr.res.Stats.RangeReads
+		merged.Stats.BytesRead += sr.res.Stats.BytesRead
+		merged.Stats.FileBlocksRead += sr.res.Stats.FileBlocksRead
+		merged.Stats.CandidatesChecked += sr.res.Stats.CandidatesChecked
+		merged.Stats.BlobsFetched += sr.res.Stats.BlobsFetched
+		merged.Stats.DeltaFilesScanned += sr.res.Stats.DeltaFilesScanned
+		if sr.res.Truncated {
+			merged.Truncated = true
+		}
+		for _, m := range sr.res.Matches {
+			if len(merged.Matches) >= maxResults {
+				merged.Truncated = true
+				break
+			}
+			merged.Matches = append(merged.Matches, m)
+		}
+	}
+	return merged, true, nil
 }
 
 // FindSymbolsAtCommit runs a commit-exact stateless exact-name FindSymbols

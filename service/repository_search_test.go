@@ -357,3 +357,47 @@ func TestRepositoryServiceSearchCode_ValidationAndScopedKey(t *testing.T) {
 		}
 	}
 }
+
+func TestRepositoryServiceSearchCode_MultiAccountScopedFallback(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, mem, commit := setupSearchCodeFixture(t, false)
+
+	// Give alice an extra empty personal account (no files in tree) in addition to acme + sharedorg/sdk.
+	mem.AddAccount("user_alice", "alicepersonal")
+
+	// Build ONLY per-account scoped manifests (no unified global manifest).
+	searchSvc, err := searchshard.NewService(searchshard.ServiceConfig{
+		Objects: mem.Objects,
+		Commits: repo,
+		Trees:   repo.trees,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := searchSvc.IndexScopeCommit(ctx, "acme", commit.Id); err != nil {
+		t.Fatalf("IndexScopeCommit(acme): %v", err)
+	}
+	if _, err := searchSvc.IndexScopeCommit(ctx, "sharedorg", commit.Id); err != nil {
+		t.Fatalf("IndexScopeCommit(sharedorg): %v", err)
+	}
+	svc.SearchIndex = searchSvc
+
+	aliceCtx := authctx.WithSubjectID(ctx, "user_alice")
+	resp, err := svc.SearchCode(aliceCtx, &corev1.SearchCodeRequest{
+		Query: "WidgetToken",
+	})
+	if err != nil {
+		t.Fatalf("multi-account scoped global search: %v", err)
+	}
+	if resp.IndexSource != "searchshard" {
+		t.Fatalf("IndexSource = %q, want searchshard", resp.IndexSource)
+	}
+	if len(resp.Matches) != 4 {
+		t.Fatalf("got %d matches (%+v), want 4 across acme + sharedorg/sdk (ignoring empty alicepersonal)", len(resp.Matches), resp.Matches)
+	}
+	for _, m := range resp.Matches {
+		if strings.HasPrefix(m.Path, "/secretorg/") {
+			t.Fatalf("leaked unauthorized tenant path: %s", m.Path)
+		}
+	}
+}
