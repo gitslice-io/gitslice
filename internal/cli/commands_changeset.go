@@ -58,7 +58,7 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	}
 	csCreateCmd.Flags().StringVar(&createTitle, "title", createTitle, "changeset title")
 	csCreateCmd.Flags().StringVarP(&createMessage, "message", "m", createMessage, "changeset title (alias for --title)")
-	csCreateCmd.Flags().StringVar(&createDescription, "description", createDescription, "changeset description (Markdown)")
+	csCreateCmd.Flags().StringVarP(&createDescription, "description", "d", createDescription, "changeset description (Markdown)")
 	csCreateCmd.Flags().StringVar(&createDescriptionFile, "description-file", createDescriptionFile, "read the description from a file, or standard input with -")
 	csCreateCmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
 	csCreateCmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
@@ -94,11 +94,12 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 	}
 	csUpdateCmd.Flags().StringArrayVar(&csUpdateExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
 	csSubmitNoWatch := false
+	csSubmitWaitAll := false
 	csSubmitWatchTimeout := "15m"
 	csSubmitCmd := &cobra.Command{
 		Use:   "submit [changeset]",
 		Short: "Submit the current changeset",
-		Args:  maxArgs(1, "gs cs submit [changeset] [--no-watch] [--watch-timeout 15m]"),
+		Args:  maxArgs(1, "gs cs submit [changeset] [--no-watch] [--wait-all] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
@@ -108,10 +109,13 @@ func (r Runner) changesetCommand(opts *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return r.runChangesetSubmit(cmd.Context(), *opts, id, !csSubmitNoWatch, watchTimeout)
+			runner := r
+			runner.waitAllChecks = csSubmitWaitAll
+			return runner.runChangesetSubmit(cmd.Context(), *opts, id, !csSubmitNoWatch, watchTimeout)
 		},
 	}
 	csSubmitCmd.Flags().BoolVar(&csSubmitNoWatch, "no-watch", csSubmitNoWatch, "return after submit is accepted without waiting for publish")
+	csSubmitCmd.Flags().BoolVar(&csSubmitWaitAll, "wait-all", csSubmitWaitAll, "wait for all in-flight required checks to finish before reporting failures")
 	csSubmitCmd.Flags().StringVar(&csSubmitWatchTimeout, "watch-timeout", csSubmitWatchTimeout, "maximum time to wait for required checks that have not reported, and for publish")
 	csStatusWatch := false
 	csStatusWatchTimeout := "5m"

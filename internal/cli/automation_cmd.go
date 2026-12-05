@@ -35,18 +35,19 @@ func (r Runner) automationCommand(opts *commandOptions) *cobra.Command {
 	}
 	lsCmd.Flags().StringVar(&lsRef, "ref", "", "read the definitions at this ref (default refs/global/main)")
 
-	var runsAccount, runsAuto, runsChangeset string
+	var runsAccount, runsAuto, runsChangeset, runsEvent string
 	var runsLimit int
 	runsCmd := &cobra.Command{
 		Use:   "runs",
 		Short: "List automation runs of a changeset, an automation or an account, newest first",
-		Args:  noArgs("gs automation runs [--changeset <id>] [--automation <id>] [--account <account>] [--limit n]"),
+		Args:  noArgs("gs automation runs [--changeset <id>] [--automation <id>] [--event <kind>] [--account <account>] [--limit n]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runAutomationRuns(cmd.Context(), *opts, runsAccount, runsAuto, runsChangeset, runsLimit)
+			return r.runAutomationRuns(cmd.Context(), *opts, runsAccount, runsAuto, runsChangeset, runsEvent, runsLimit)
 		},
 	}
 	runsCmd.Flags().StringVar(&runsChangeset, "changeset", "", "runs about this changeset")
 	runsCmd.Flags().StringVar(&runsAuto, "automation", "", "runs of this automation id, such as services/billing/deploy")
+	runsCmd.Flags().StringVar(&runsEvent, "event", "", "filter runs by event kind, such as push or changeset.created")
 	runsCmd.Flags().StringVar(&runsAccount, "account", "", "the account (default: the workspace's account, else your active account)")
 	runsCmd.Flags().IntVar(&runsLimit, "limit", 20, "how many runs")
 
@@ -60,14 +61,21 @@ func (r Runner) automationCommand(opts *commandOptions) *cobra.Command {
 	}
 
 	var logsFollow bool
+	var logsChangeset, logsEvent string
 	logsCmd := &cobra.Command{
-		Use:   "logs <run-id>",
-		Short: "Print an automation run's log",
-		Args:  exactArgs(1, "gs automation logs <run-id> [--follow]"),
+		Use:   "logs [changeset] <run-id|automation>",
+		Short: "Print an automation run's log (by run id, or by changeset and automation name)",
+		Args:  rangeArgs(0, 2, "gs automation logs <run-id> [--follow] | gs automation logs --changeset <id> [automation] [--event push] [--follow]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runAutomationLogs(cmd.Context(), *opts, args[0], logsFollow)
+			cs, target, err := resolveAutomationLogsArgs(logsChangeset, args)
+			if err != nil {
+				return err
+			}
+			return r.runAutomationLogs(cmd.Context(), *opts, cs, target, logsEvent, logsFollow)
 		},
 	}
+	logsCmd.Flags().StringVar(&logsChangeset, "changeset", "", "resolve the automation run belonging to this changeset")
+	logsCmd.Flags().StringVar(&logsEvent, "event", "", "with --changeset, filter by event kind (e.g. push)")
 	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "stream logs until the run finishes")
 
 	var runAccount, runRef, runChangeset string

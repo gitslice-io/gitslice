@@ -140,6 +140,7 @@ func (r Runner) retrySubmitWhileChecksPending(
 		daemons = newCheckDaemonWatch(progressOut)
 	}
 	progress := newCheckProgressWatch(progressOut)
+	progress.waitAll = r.waitAllChecks
 	progress.localRequired = r.workspaceRequiredChecksForChangeset
 	for {
 		check, checkChangeset, err := attempt(time.Until(deadline))
@@ -154,8 +155,10 @@ func (r Runner) retrySubmitWhileChecksPending(
 			fmt.Fprintf(progressOut, "waiting for required check %q to pass...\n", check)
 		}
 		if err := progress.poll(ctx, conn, cfg, checkChangeset, check); err != nil {
-			if progressOut != nil && progress.lastFailed != nil {
-				r.printCheckRunLogTail(ctx, conn, cfg, progress.lastFailed)
+			if progressOut != nil {
+				for _, failedRun := range progress.failedRuns {
+					r.printCheckRunLogTail(ctx, conn, cfg, failedRun)
+				}
 			}
 			return err
 		}
@@ -215,10 +218,12 @@ type watchedChangesetChecks struct {
 type checkProgressWatch struct {
 	out           io.Writer
 	startedAt     time.Time
+	waitAll       bool
 	localRequired func(context.Context, *corev1.Changeset) map[string]bool
 	meta          map[string]*watchedChangesetChecks
 	seen          map[string]map[string]string // changesetID -> checkName -> last status
 	lastFailed    *corev1.CheckRun
+	failedRuns    []*corev1.CheckRun
 }
 
 func newCheckProgressWatch(out io.Writer) *checkProgressWatch {
@@ -289,7 +294,8 @@ func (w *checkProgressWatch) observe(changesetID, pendingCheck string, required 
 			passedRuns++
 		}
 	}
-	var firstFailure *corev1.CheckRun
+	var failed []*corev1.CheckRun
+	hasPendingRequired := false
 	for _, run := range runs {
 		if run == nil {
 			continue
@@ -326,15 +332,27 @@ func (w *checkProgressWatch) observe(changesetID, pendingCheck string, required 
 				fmt.Fprintf(w.out, "check %s: %s%s\n", name, st, detail)
 			}
 		}
-		if firstFailure == nil && isFailedCheckStatus(st) && (required[name] || name == pendingCheck) {
-			firstFailure = run
+		isReq := required[name] || name == pendingCheck
+		if isReq && (st == "queued" || st == "running") {
+			hasPendingRequired = true
+		}
+		if isReq && isFailedCheckStatus(st) {
+			failed = append(failed, run)
 		}
 	}
-	if firstFailure != nil {
-		w.lastFailed = firstFailure
+	if len(failed) == 0 {
+		return nil
+	}
+	if w.waitAll && hasPendingRequired {
+		return nil
+	}
+	w.lastFailed = failed[0]
+	w.failedRuns = failed
+	shortCS := firstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
+	if len(failed) == 1 {
+		firstFailure := failed[0]
 		name := strings.TrimSpace(firstFailure.GetCheckName())
 		st := strings.ToLower(strings.TrimSpace(firstFailure.GetStatus()))
-		shortCS := firstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
 		hint := fmt.Sprintf("Run gs check rerun %s %s to retry.", shortCS, name)
 		if runID := strings.TrimSpace(firstFailure.GetId()); runID != "" {
 			hint = fmt.Sprintf("Run gs check logs %s to inspect, or gs check rerun %s %s to retry.", runID, shortCS, name)
@@ -345,7 +363,13 @@ func (w *checkProgressWatch) observe(changesetID, pendingCheck string, required 
 		}
 		return userError("required_check_failed", msg, hint)
 	}
-	return nil
+	names := make([]string, 0, len(failed))
+	for _, run := range failed {
+		names = append(names, strings.TrimSpace(run.GetCheckName()))
+	}
+	msg := fmt.Sprintf("%d required checks failed: %s", len(failed), strings.Join(names, ", "))
+	hint := fmt.Sprintf("Run gs check rerun %s --failed to retry all failed checks, or gs check list %s to inspect.", shortCS, shortCS)
+	return userError("required_check_failed", msg, hint)
 }
 
 func formatCheckRunDuration(durationMs int64) string {

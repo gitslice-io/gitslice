@@ -232,6 +232,10 @@ export const commandGroups: CommandGroup[] = [
     commands: [
       ["gs log", "List recent accepted native commits."],
       ["gs blame <path>", "Show which commit and changeset last modified each line (--lines 10,20, --json)."],
+      [
+        "gs search <query>",
+        "Search source code across the workspace slice, --account, or --all accessible accounts (--glob, --regex, --path, --case-sensitive, --json)."
+      ],
       ["gs show <commit|changeset>", "Inspect an accepted native commit or a changeset by ID or handle."],
       ["gs browse [--print] [path|slice]", "Open or print a verified web URL for a slice or file (warns if private)."],
       ["gs import <source> --mount <path>", "Import an existing Git repository into Gitslice (--mode shallow|deep)."],
@@ -253,8 +257,8 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs ci", "Run applicable .gitslice/checks.yaml checks locally against pending workspace edits."],
       [
-        "gs check list|status | logs [cs] <check> | rerun [cs] <check>",
-        "Inspect a changeset's check runs, stream or filter logs (--tail, --grep, --context, --follow), or rerun a check."
+        "gs check list|status | logs [cs] <check> | rerun [cs] <check|--failed>",
+        "Inspect a changeset's check runs, stream or filter logs (--tail, --grep, --context, --follow), or rerun a check or all --failed checks."
       ],
       [
         "gs check allow [changeset]",
@@ -316,9 +320,9 @@ export const commandGroups: CommandGroup[] = [
       ["gs auto ls [folder]", "List automations that apply at a folder (its own and ancestor folders)."],
       ["gs auto validate [file|dir]", "Validate .gitslice/automations.yaml syntax, expressions, and runtime policies before uploading."],
       ["gs auto inspect <uses-ref>", "Inspect a reusable automation template's inputs, secret slots, network hosts, commit, and available tags."],
-      ["gs auto runs --changeset <id>", "List automation runs for a changeset (or --automation, --account), newest first."],
+      ["gs auto runs --changeset <id> [--event push]", "List automation runs for a changeset (or --automation, --account, --event), newest first."],
       ["gs auto show <run-id>", "Inspect status, actor attribution, inputs, template provenance, outputs, and pipeline steps for a run."],
-      ["gs auto logs <run-id> [--follow]", "Print or stream an automation run's stdout/stderr log output (including pipeline child steps)."],
+      ["gs auto logs <run-id> | --changeset <id> [automation] [--follow]", "Print or stream an automation run's stdout/stderr log output (automatically following collapsed/superseded runs and pipeline child steps)."],
       ["gs auto run <id> [-i k=v] [--yes] [-f]", "Invoke a manual automation with typed inputs, optional confirmation, and live log streaming."],
       ["gs auto rerun | cancel <run-id>", "Rerun a finished automation for the same event, or cancel an active run."]
     ]

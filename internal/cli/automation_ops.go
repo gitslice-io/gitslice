@@ -84,21 +84,33 @@ func (r Runner) runAutomationList(ctx context.Context, opts commandOptions, rawF
 	return nil
 }
 
-func (r Runner) runAutomationRuns(ctx context.Context, opts commandOptions, account, automation, changeset string, limit int) error {
+func (r Runner) runAutomationRuns(ctx context.Context, opts commandOptions, account, automation, changeset, eventKind string, limit int) error {
+	automation = strings.TrimSpace(automation)
+	eventKind = strings.TrimSpace(eventKind)
 	var resp *corev1.ListAutomationRunsResponse
 	if err := r.withSession(ctx, func(s *Session) error {
-		req := &corev1.ListAutomationRunsRequest{AutomationId: strings.TrimSpace(automation), Limit: int32(limit)}
+		reqLimit := int32(limit)
+		if eventKind != "" && reqLimit > 0 && reqLimit < 200 {
+			reqLimit = 200
+		}
+		req := &corev1.ListAutomationRunsRequest{Limit: reqLimit}
 		if changeset != "" {
 			id, err := s.fullAutomationChangesetID(changeset)
 			if err != nil {
 				return err
 			}
 			req.ChangesetId = id
+			// Only pass exact automation_id to the server if it already looks like a
+			// full path; otherwise filter client-side so short names like "deploy-web" match.
+			if strings.Contains(automation, "/") {
+				req.AutomationId = automation
+			}
 		} else {
 			var err error
 			if req.Account, err = r.resolveAutomationAccount(s, account); err != nil {
 				return err
 			}
+			req.AutomationId = automation
 			if req.AutomationId != "" && !strings.Contains(req.AutomationId, "/") {
 				resolvedID, _ := r.resolveAutomationIDAndDef(s, req.Account, req.AutomationId, "", false)
 				req.AutomationId = resolvedID
@@ -110,8 +122,21 @@ func (r Runner) runAutomationRuns(ctx context.Context, opts commandOptions, acco
 	}); err != nil {
 		return err
 	}
-	out := make([]automationRunOutput, 0, len(resp.Runs))
+	filtered := make([]*corev1.AutomationRun, 0, len(resp.Runs))
 	for _, run := range resp.Runs {
+		if changeset != "" && automation != "" && !automationNameMatches(run.GetAutomationId(), automation) {
+			continue
+		}
+		if eventKind != "" && !strings.EqualFold(run.GetEventKind(), eventKind) {
+			continue
+		}
+		filtered = append(filtered, run)
+		if limit > 0 && len(filtered) >= limit {
+			break
+		}
+	}
+	out := make([]automationRunOutput, 0, len(filtered))
+	for _, run := range filtered {
 		out = append(out, automationRunToOutput(run))
 	}
 	if opts.JSONOutput() {
@@ -216,7 +241,219 @@ func (r Runner) runAutomationInspect(ctx context.Context, opts commandOptions, r
 	return nil
 }
 
-func (r Runner) runAutomationLogs(ctx context.Context, opts commandOptions, runID string, follow bool) error {
+func resolveAutomationLogsArgs(flagChangeset string, args []string) (changeset, target string, err error) {
+	flagChangeset = strings.TrimSpace(flagChangeset)
+	switch len(args) {
+	case 0:
+		if flagChangeset == "" {
+			return "", "", userError("invalid_args", "pass a run id or --changeset <id> [automation]", "Usage: gs automation logs <run-id> [--follow] | gs automation logs --changeset <id> [automation] [--follow]")
+		}
+		return flagChangeset, "", nil
+	case 1:
+		return flagChangeset, strings.TrimSpace(args[0]), nil
+	case 2:
+		if flagChangeset != "" {
+			return "", "", userError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs automation logs [changeset] <automation> [--follow]")
+		}
+		return strings.TrimSpace(args[0]), strings.TrimSpace(args[1]), nil
+	default:
+		return "", "", userError("invalid_args", fmt.Sprintf("expected at most 2 arguments, got %d", len(args)), "Usage: gs automation logs [changeset] <run-id|automation> [--follow]")
+	}
+}
+
+func automationNameMatches(fullID, query string) bool {
+	fullID = strings.TrimSpace(fullID)
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return true
+	}
+	if fullID == query {
+		return true
+	}
+	if idx := strings.LastIndex(fullID, "/"); idx >= 0 && fullID[idx+1:] == query {
+		return true
+	}
+	return false
+}
+
+const supersededQueuedPrefix = "superseded by newer queued run "
+
+func extractSupersededRunID(run *corev1.AutomationRun) string {
+	if run == nil || run.GetStatus() != "canceled" {
+		return ""
+	}
+	errText := strings.TrimSpace(run.GetError())
+	if !strings.HasPrefix(errText, supersededQueuedPrefix) {
+		return ""
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(errText, supersededQueuedPrefix))
+	fields := strings.Fields(rest)
+	if len(fields) == 0 || !strings.HasPrefix(fields[0], "arun_") {
+		return ""
+	}
+	return fields[0]
+}
+
+// resolveSupersedingRun follows a collapse-queued supersession chain (up to 8
+// hops) so callers asking for a changeset's deploy logs reach the coalesced
+// run that actually shipped the changeset.
+func resolveSupersedingRun(s *Session, run *corev1.AutomationRun) (resolved *corev1.AutomationRun, collapsedFrom string) {
+	if run == nil {
+		return nil, ""
+	}
+	cur := run
+	seen := map[string]bool{cur.GetId(): true}
+	for hop := 0; hop < 8; hop++ {
+		nextID := extractSupersededRunID(cur)
+		if nextID == "" || seen[nextID] {
+			break
+		}
+		nextRun, err := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: nextID})
+		if err != nil || nextRun == nil {
+			break
+		}
+		if collapsedFrom == "" {
+			collapsedFrom = cur.GetId()
+		}
+		seen[nextID] = true
+		cur = nextRun
+	}
+	return cur, collapsedFrom
+}
+
+func selectChangesetAutomationRun(runs []*corev1.AutomationRun, changesetLabel, target, eventKind string) (*corev1.AutomationRun, error) {
+	target = strings.TrimSpace(target)
+	eventKind = strings.TrimSpace(eventKind)
+	var matches []*corev1.AutomationRun
+	for _, run := range runs {
+		if target != "" && !automationNameMatches(run.GetAutomationId(), target) {
+			continue
+		}
+		if eventKind != "" && !strings.EqualFold(run.GetEventKind(), eventKind) {
+			continue
+		}
+		matches = append(matches, run)
+	}
+	if len(matches) == 0 {
+		if target != "" {
+			return nil, userError("automation_run_not_found",
+				fmt.Sprintf("no automation run matching %q for changeset %s", target, changesetLabel),
+				fmt.Sprintf("Run gs auto runs --changeset %s to see all runs for this changeset.", changesetLabel))
+		}
+		return nil, userError("automation_run_not_found",
+			fmt.Sprintf("no automation runs found for changeset %s", changesetLabel),
+			fmt.Sprintf("Run gs auto runs --changeset %s to inspect runs.", changesetLabel))
+	}
+	// If the caller named a specific automation, newest matching run wins
+	// (preferring push runs over earlier changeset runs when no --event was set).
+	if target != "" {
+		if eventKind == "" {
+			for _, run := range matches {
+				if run.GetEventKind() == "push" {
+					return run, nil
+				}
+			}
+		}
+		return matches[0], nil
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	// Multiple automations ran for this changeset: list them so the caller can pick one.
+	var names []string
+	seen := map[string]bool{}
+	for _, run := range matches {
+		label := fmt.Sprintf("%s (%s, %s)", run.GetAutomationId(), run.GetEventKind(), run.GetId())
+		if !seen[run.GetAutomationId()+"/"+run.GetEventKind()] {
+			seen[run.GetAutomationId()+"/"+run.GetEventKind()] = true
+			names = append(names, label)
+		}
+	}
+	return nil, userError("ambiguous_automation_run",
+		fmt.Sprintf("multiple automation runs exist for changeset %s: %s", changesetLabel, strings.Join(names, ", ")),
+		fmt.Sprintf("Pass the automation name or run id: gs auto logs --changeset %s <automation> [--follow]", changesetLabel))
+}
+
+func (r Runner) resolveAutomationLogRun(ctx context.Context, changeset, target, eventKind string, waitForAppear bool) (runID, collapsedFrom string, err error) {
+	changeset = strings.TrimSpace(changeset)
+	target = strings.TrimSpace(target)
+	if changeset == "" && strings.HasPrefix(target, "arun_") {
+		// Direct run ID lookup: check if it was collapsed into a newer run.
+		if err := r.withSession(ctx, func(s *Session) error {
+			run, gerr := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: target})
+			if gerr != nil {
+				// Let the caller's log fetch return the server error if GetAutomationRun fails.
+				runID = target
+				return nil
+			}
+			resolved, from := resolveSupersedingRun(s, run)
+			runID = resolved.GetId()
+			collapsedFrom = from
+			return nil
+		}); err != nil {
+			return "", "", err
+		}
+		return runID, collapsedFrom, nil
+	}
+	if changeset == "" {
+		return target, "", nil
+	}
+
+	// Resolve by changeset (+ optional automation name / event kind). When
+	// --follow is requested immediately after gs submit, wait briefly for
+	// async push fan-out to create the run row.
+	deadline := time.Now()
+	if waitForAppear {
+		deadline = deadline.Add(10 * time.Second)
+	}
+	var lastErr error
+	for {
+		err := r.withSession(ctx, func(s *Session) error {
+			fullID, ferr := s.fullAutomationChangesetID(changeset)
+			if ferr != nil {
+				return ferr
+			}
+			resp, lerr := s.Automation().ListAutomationRuns(s.Ctx(), &corev1.ListAutomationRunsRequest{
+				ChangesetId: fullID,
+				Limit:       100,
+			})
+			if lerr != nil {
+				return automationError(lerr)
+			}
+			chosen, serr := selectChangesetAutomationRun(resp.GetRuns(), changeset, target, eventKind)
+			if serr != nil {
+				return serr
+			}
+			resolved, from := resolveSupersedingRun(s, chosen)
+			runID = resolved.GetId()
+			collapsedFrom = from
+			return nil
+		})
+		if err == nil {
+			return runID, collapsedFrom, nil
+		}
+		lastErr = err
+		if !waitForAppear || !isUserErrorCode(err, "automation_run_not_found") || time.Now().After(deadline) {
+			return "", "", lastErr
+		}
+		if serr := sleepWithContext(ctx, 500*time.Millisecond); serr != nil {
+			return "", "", serr
+		}
+	}
+}
+
+func (r Runner) runAutomationLogs(ctx context.Context, opts commandOptions, changeset, target, eventKind string, follow bool) error {
+	runID, collapsedFrom, err := r.resolveAutomationLogRun(ctx, changeset, target, eventKind, follow)
+	if err != nil {
+		return err
+	}
+	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() {
+		if changeset != "" {
+			fmt.Fprintf(r.stderr(), "note: run %s for changeset %s was collapsed into %s (showing %s)\n", collapsedFrom, changeset, runID, runID)
+		} else {
+			fmt.Fprintf(r.stderr(), "note: run %s was collapsed into %s (showing %s)\n", collapsedFrom, runID, runID)
+		}
+	}
 	if follow && !opts.JSONOutput() {
 		_, err := r.followAutomationRun(ctx, runID)
 		return err
@@ -243,7 +480,11 @@ func (r Runner) runAutomationLogs(ctx context.Context, opts commandOptions, runI
 		for _, l := range all {
 			lines = append(lines, map[string]any{"seq": l.Seq, "stream": l.Stream, "chunk": l.Chunk, "created_at": l.CreatedAt})
 		}
-		return r.writeJSONOutput(opts, map[string]any{"logs": lines})
+		payload := map[string]any{"run_id": runID, "logs": lines}
+		if collapsedFrom != "" {
+			payload["collapsed_from"] = collapsedFrom
+		}
+		return r.writeJSONOutput(opts, payload)
 	}
 	for _, l := range all {
 		r.printRunLogChunk(l)

@@ -122,6 +122,7 @@ func (r Runner) runChangesetCreateWithOptions(ctx context.Context, opts commandO
 		fmt.Fprintf(r.Stdout, "view: %s\n", webURL)
 	}
 	printOverlapWarnings(r.Stdout, warnings)
+	r.writeCreateAutomationsHint(ctx, conn, cfg, cs.Id, label)
 	return nil
 }
 
@@ -620,13 +621,17 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		patchset.GetChangedPaths(),
 		excludeChangesetIDsFromStack(cs.Id, activeStack),
 	)
+	label := firstNonEmpty(displayChangesetID(cs), cs.Id)
 	if !opts.JSONOutput() && !opts.Quiet {
-		fmt.Fprintf(r.Stdout, "created %s patchset %d\n", firstNonEmpty(displayChangesetID(cs), cs.Id), patchset.Number)
+		fmt.Fprintf(r.Stdout, "created %s patchset %d\n", label, patchset.Number)
 		if link != "" {
 			fmt.Fprintf(r.Stdout, "view: %s\n", link)
 		}
 		fmt.Fprintf(r.Stdout, "dependencies: %s\n", stackID)
 		printOverlapWarnings(r.Stdout, warnings)
+		if !submit.enabled {
+			r.writeCreateAutomationsHint(ctx, conn, cfg, cs.Id, label)
+		}
 	}
 	out := changesetOutput{
 		ChangesetID:     cs.Id,
@@ -650,10 +655,14 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		result := submitDependenciesOutputFromProto(res)
 		out.Submit = &result
 		if res.Status == "partial" {
-			submitErr = userError("submit_blocked", "created "+firstNonEmpty(displayChangesetID(cs), cs.Id)+" but could not submit it", "Fix what blocks it, then run gs submit.")
+			submitErr = userError("submit_blocked", "created "+label+" but could not submit it", "Fix what blocks it, then run gs submit.")
 		}
 		if !opts.JSONOutput() && !opts.Quiet {
 			r.writeSubmitResultsText(res)
+			if submitErr == nil {
+				postAutomations := r.fetchPostSubmitAutomations(ctx, conn, cfg, cs.Id)
+				r.writePostSubmitAutomationsHint(label, postAutomations)
+			}
 		}
 		r.reportFailingChecks(ctx, conn, cfg, opts, res)
 	}

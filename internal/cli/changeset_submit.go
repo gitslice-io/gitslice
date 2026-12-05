@@ -172,8 +172,10 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 	handle := firstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
 	webURL := webResourceURL("/cs/" + handle)
 	reflectSuggested, reflectHint := false, ""
+	var postAutomations []postSubmitAutomationOutput
 	if status == "submitted" {
 		reflectSuggested, reflectHint = reflectionHintForChangeset(landedCS)
+		postAutomations = r.fetchPostSubmitAutomations(ctx, conn, cfg, firstNonEmpty(landedCS.GetId(), cs.GetId(), changesetID))
 	}
 	if opts.JSONOutput() {
 		// changeset and changeset_url name the changeset; commit_id is the
@@ -188,6 +190,9 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 			"new_ref_commit_id": refCommitID,
 			"status":            status,
 			"web_url":           webURL,
+		}
+		if len(postAutomations) > 0 {
+			payload["triggered_automations"] = postAutomations
 		}
 		if reflectSuggested {
 			payload["reflection_suggested"] = true
@@ -216,10 +221,144 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 	if commitID != "" {
 		fmt.Fprintf(r.Stdout, "landed as commit %s (a commit id, not a changeset id; share the view link)\n", commitID)
 	}
+	r.writePostSubmitAutomationsHint(handle, postAutomations)
 	if reflectSuggested {
 		fmt.Fprintf(r.Stdout, "hint: %s\n", reflectHint)
 	}
 	return nil
+}
+
+type postSubmitAutomationOutput struct {
+	RunID      string `json:"run_id"`
+	Automation string `json:"automation"`
+	Event      string `json:"event"`
+	Status     string `json:"status"`
+}
+
+func (r Runner) fetchChangesetAutomations(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, changesetID string, eventKinds ...string) []postSubmitAutomationOutput {
+	if conn == nil || strings.TrimSpace(changesetID) == "" {
+		return nil
+	}
+	want := make(map[string]bool, len(eventKinds))
+	for _, k := range eventKinds {
+		want[k] = true
+	}
+	callCtx, cancel := context.WithTimeout(authContext(ctx, cfg), 2*time.Second)
+	defer cancel()
+	resp, err := corev1.NewAutomationServiceClient(conn).ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+		ChangesetId: changesetID,
+		Limit:       20,
+	})
+	if err != nil {
+		return nil
+	}
+	var out []postSubmitAutomationOutput
+	for _, run := range resp.GetRuns() {
+		if run == nil {
+			continue
+		}
+		ev := strings.TrimSpace(run.GetEventKind())
+		if len(want) > 0 && !want[ev] {
+			continue
+		}
+		out = append(out, postSubmitAutomationOutput{
+			RunID:      run.GetId(),
+			Automation: run.GetAutomationId(),
+			Event:      ev,
+			Status:     run.GetStatus(),
+		})
+	}
+	return out
+}
+
+func (r Runner) fetchPostSubmitAutomations(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, changesetID string) []postSubmitAutomationOutput {
+	if conn == nil || strings.TrimSpace(changesetID) == "" {
+		return nil
+	}
+	client := corev1.NewAutomationServiceClient(conn)
+	filterPost := func(runs []*corev1.AutomationRun) []postSubmitAutomationOutput {
+		var out []postSubmitAutomationOutput
+		for _, run := range runs {
+			if run == nil {
+				continue
+			}
+			ev := strings.TrimSpace(run.GetEventKind())
+			if ev != "push" && ev != "changeset.submitted" {
+				continue
+			}
+			out = append(out, postSubmitAutomationOutput{
+				RunID:      run.GetId(),
+				Automation: run.GetAutomationId(),
+				Event:      ev,
+				Status:     run.GetStatus(),
+			})
+		}
+		return out
+	}
+
+	callCtx, cancel := context.WithTimeout(authContext(ctx, cfg), 2*time.Second)
+	defer cancel()
+	resp, err := client.ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+		ChangesetId: changesetID,
+		Limit:       20,
+	})
+	if err != nil {
+		return nil
+	}
+	post := filterPost(resp.GetRuns())
+	// Push automations are enqueued asynchronously via the outbox right after
+	// publish. If this repo already ran automations on the changeset (e.g. CI),
+	// pause briefly once so freshly queued push deploys show up in the summary.
+	if len(post) == 0 && len(resp.GetRuns()) > 0 {
+		if sleepWithContext(callCtx, 300*time.Millisecond) == nil {
+			if retryResp, rerr := client.ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+				ChangesetId: changesetID,
+				Limit:       20,
+			}); rerr == nil {
+				post = filterPost(retryResp.GetRuns())
+			}
+		}
+	}
+	return post
+}
+
+func (r Runner) writePostSubmitAutomationsHint(handle string, runs []postSubmitAutomationOutput) {
+	if strings.TrimSpace(handle) == "" {
+		return
+	}
+	if len(runs) == 0 {
+		fmt.Fprintf(r.Stdout, "hint: Run gs auto runs --changeset %s to check post-submit automations.\n", handle)
+		return
+	}
+	fmt.Fprintln(r.Stdout, "triggered automations:")
+	for _, run := range runs {
+		fmt.Fprintf(r.Stdout, "  %-24s %s (%s)\n", run.Automation, run.RunID, run.Status)
+	}
+	if len(runs) == 1 {
+		fmt.Fprintf(r.Stdout, "hint: Run gs auto logs --changeset %s %s --follow (or gs auto runs --changeset %s) to watch.\n", handle, runs[0].Automation, handle)
+		return
+	}
+	fmt.Fprintf(r.Stdout, "hint: Run gs auto logs --changeset %s <automation> --follow (or gs auto runs --changeset %s) to watch.\n", handle, handle)
+}
+
+func (r Runner) writeCreateAutomationsHint(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, changesetID, handle string) {
+	if strings.TrimSpace(handle) == "" {
+		return
+	}
+	runs := r.fetchChangesetAutomations(ctx, conn, cfg, changesetID, "changeset.created", "changeset.updated", "changeset.mirrored")
+	if len(runs) > 0 {
+		fmt.Fprintln(r.Stdout, "triggered automations:")
+		for _, run := range runs {
+			fmt.Fprintf(r.Stdout, "  %-24s %s (%s)\n", run.Automation, run.RunID, run.Status)
+		}
+		if len(runs) == 1 {
+			fmt.Fprintf(r.Stdout, "hint: Run gs auto logs --changeset %s %s --follow (or gs check list %s) to watch.\n", handle, runs[0].Automation, handle)
+			return
+		}
+		fmt.Fprintf(r.Stdout, "hint: Run gs auto logs --changeset %s <automation> --follow (or gs check list %s) to watch.\n", handle, handle)
+		return
+	}
+	fmt.Fprintf(r.Stdout, "hint: Run gs check list %s or gs auto runs --changeset %s to watch checks and automations.\n", handle, handle)
 }
 
 func (r Runner) runStackSubmit(ctx context.Context, opts commandOptions, requestedID string, stackFlag bool, subtree string, watch bool, watchTimeout time.Duration) error {
@@ -404,6 +543,15 @@ func (r Runner) runStackSubmitActivePath(ctx context.Context, opts commandOption
 		return userError("submit_blocked", "could not submit every changeset", "Fix what blocks it (above), then run gs submit again.")
 	}
 	if !opts.Quiet && !opts.JSONOutput() {
+		for i := len(res.Results) - 1; i >= 0; i-- {
+			item := res.Results[i]
+			if item != nil && item.Status == "submitted" && strings.TrimSpace(item.ChangesetId) != "" {
+				handle := firstNonEmpty(model.ShortChangesetID(item.ChangesetId), item.ChangesetId)
+				postAutomations := r.fetchPostSubmitAutomations(ctx, conn, cfg, item.ChangesetId)
+				r.writePostSubmitAutomationsHint(handle, postAutomations)
+				break
+			}
+		}
 		if suggested, hint := r.stackReflectionHint(ctx, conn, cfg, res); suggested {
 			fmt.Fprintf(r.Stdout, "hint: %s\n", hint)
 		}

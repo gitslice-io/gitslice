@@ -69,11 +69,25 @@ func (r Runner) checkCommand(opts *commandOptions) *cobra.Command {
 	logsCmd.Flags().StringVar(&logsGrep, "grep", "", "print only lines matching this regular expression")
 	logsCmd.Flags().IntVar(&logsContext, "context", 0, "with --grep, include n lines of surrounding context")
 	rerunChangeset := ""
+	rerunFailed := false
 	rerunCmd := &cobra.Command{
-		Use:   "rerun [changeset] <check|run-id>",
-		Short: "Run a check again on the changeset's current patchset",
-		Args:  rangeArgs(1, 2, "gs check rerun [changeset] <check|run-id> [--changeset c]"),
+		Use:   "rerun [changeset] [check|run-id]",
+		Short: "Run a check (or all --failed checks) again on the changeset's current patchset",
+		Args:  rangeArgs(0, 2, "gs check rerun [changeset] <check|run-id> [--changeset c] | gs check rerun [changeset] --failed"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if rerunFailed {
+				cs := strings.TrimSpace(rerunChangeset)
+				if len(args) > 1 {
+					return userError("invalid_args", "cannot pass a specific check name together with --failed", "Usage: gs check rerun [changeset] --failed")
+				}
+				if len(args) == 1 {
+					if cs != "" {
+						return userError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs check rerun [changeset] --failed")
+					}
+					cs = strings.TrimSpace(args[0])
+				}
+				return r.runCheckRerunFailed(cmd.Context(), *opts, cs)
+			}
 			cs, target, err := resolveCheckCommandArgs(rerunChangeset, args, "gs check rerun [changeset] <check|run-id>")
 			if err != nil {
 				return err
@@ -82,6 +96,7 @@ func (r Runner) checkCommand(opts *commandOptions) *cobra.Command {
 		},
 	}
 	rerunCmd.Flags().StringVar(&rerunChangeset, "changeset", "", "changeset whose check to rerun (default: the workspace's)")
+	rerunCmd.Flags().BoolVar(&rerunFailed, "failed", false, "rerun all failed, errored, or canceled checks on the changeset's current patchset")
 	allowPatchset := ""
 	allowCmd := &cobra.Command{
 		Use:   "allow [changeset]",
@@ -440,6 +455,83 @@ func (r Runner) runCheckRerun(ctx context.Context, opts commandOptions, changese
 		}
 		if !opts.Quiet {
 			fmt.Fprintf(r.Stdout, "rerunning %s as %s (attempt %d); gs check logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
+		}
+		return nil
+	})
+}
+
+func (r Runner) runCheckRerunFailed(ctx context.Context, opts commandOptions, changeset string) error {
+	return r.withSession(ctx, func(s *Session) error {
+		cs, runs, err := s.latestCheckRuns(changeset)
+		if err != nil {
+			return err
+		}
+		csLabel := firstNonEmpty(displayChangesetID(cs), cs.GetId())
+		var failed []*corev1.CheckRun
+		for _, run := range runs {
+			if run != nil && isFailedCheckStatus(run.GetStatus()) {
+				failed = append(failed, run)
+			}
+		}
+		if len(failed) == 0 {
+			if opts.JSONOutput() {
+				return r.writeJSONOutput(opts, map[string]any{
+					"changeset":    csLabel,
+					"rerun_checks": []checkRunOutput{},
+				})
+			}
+			if !opts.Quiet {
+				fmt.Fprintf(r.Stdout, "no failed checks on %s's current patchset\n", csLabel)
+			}
+			return nil
+		}
+		type skippedCheck struct {
+			Name  string `json:"name"`
+			RunID string `json:"run_id"`
+			Error string `json:"error"`
+		}
+		rerun := make([]checkRunOutput, 0, len(failed))
+		var skipped []skippedCheck
+		for _, run := range failed {
+			next, rerr := s.Check().RerunCheck(s.Ctx(), &corev1.RerunCheckRequest{RunId: run.GetId()})
+			if rerr != nil {
+				skipped = append(skipped, skippedCheck{
+					Name:  run.GetCheckName(),
+					RunID: run.GetId(),
+					Error: cliSubmitBlockReason(rerr),
+				})
+				continue
+			}
+			rerun = append(rerun, checkRunOutput{
+				Name:    next.GetCheckName(),
+				Status:  next.GetStatus(),
+				RunID:   next.GetId(),
+				Attempt: next.GetAttempt(),
+			})
+		}
+		if opts.JSONOutput() {
+			payload := map[string]any{
+				"changeset":    csLabel,
+				"rerun_checks": rerun,
+			}
+			if len(skipped) > 0 {
+				payload["skipped"] = skipped
+			}
+			if err := r.writeJSONOutput(opts, payload); err != nil {
+				return err
+			}
+		} else if !opts.Quiet {
+			for _, out := range rerun {
+				fmt.Fprintf(r.Stdout, "rerunning %s as %s (attempt %d); gs check logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
+			}
+			for _, sk := range skipped {
+				fmt.Fprintf(r.stderr(), "could not rerun %s (%s): %s\n", sk.Name, sk.RunID, sk.Error)
+			}
+		}
+		if len(rerun) == 0 && len(skipped) > 0 {
+			return userError("rerun_failed",
+				fmt.Sprintf("could not rerun any of the %d failed check(s) on %s", len(skipped), csLabel),
+				"External checks such as github-ci require a new patchset or retrying from their provider.")
 		}
 		return nil
 	})

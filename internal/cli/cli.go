@@ -42,6 +42,9 @@ type Runner struct {
 	// excludePatterns filters workspace paths out of snapshotEditsFromSourceWithStats
 	// when --exclude is passed to create/modify commands.
 	excludePatterns []string
+	// waitAllChecks keeps gs submit waiting for remaining in-flight required
+	// checks to settle before reporting failures (--wait-all).
+	waitAllChecks bool
 }
 
 func Main(args []string, stdout, stderr io.Writer) int {
@@ -174,6 +177,7 @@ func (r Runner) rootCommand() *cobra.Command {
 	addGroup(groupWorkspace, r.statusCommands(opts)...)
 	addGroup(groupWorkspace, r.historyCommands(opts)...)
 	addGroup(groupWorkspace, r.blameCommand(opts))
+	addGroup(groupWorkspace, r.searchCommand(opts))
 	addGroup(groupWorkspace, r.hooksCommand(opts))
 	addGroup(groupChangesets, r.stackCommands(opts)...)
 	addGroup(groupChangesets,

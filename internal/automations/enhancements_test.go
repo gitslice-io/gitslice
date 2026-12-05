@@ -182,16 +182,29 @@ func TestCollapseQueuedCancelsOnlyQueuedRuns(t *testing.T) {
 		t.Fatalf("ClaimAutomationRun: %v", err)
 	}
 
-	// Collapsing queued runs in group "prod" must keep e1 running and cancel e2.
-	engine.collapseQueued(ctx, "acme", "deploy", "prod")
+	// Collapsing queued runs in group "prod" must keep e1 running, cancel e2 with the superseding id, and preserve e3.
+	e3, err := store.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{Account: "acme", AutomationID: "deploy", Folder: "/acme", Action: ActionBash, EventID: "e3", EventKind: EventPush, ConcurrencyGroup: "prod", Status: storage.AutomationRunQueued},
+	})
+	if err != nil || len(e3) != 1 {
+		t.Fatalf("CreateAutomationRuns(e3): %v (%d)", err, len(e3))
+	}
+	engine.collapseQueued(ctx, "acme", "deploy", "prod", e3[0].ID)
 
 	r1, _ := store.GetAutomationRun(ctx, created[0].ID)
 	r2, _ := store.GetAutomationRun(ctx, created[1].ID)
+	r3, _ := store.GetAutomationRun(ctx, e3[0].ID)
 	if r1.Status != storage.AutomationRunRunning {
 		t.Fatalf("running deploy was modified: status = %s, want running", r1.Status)
 	}
 	if r2.Status != storage.AutomationRunCanceled {
 		t.Fatalf("queued deploy status = %s, want canceled", r2.Status)
+	}
+	if r2.Error != "superseded by newer queued run "+e3[0].ID {
+		t.Fatalf("canceled deploy error = %q, want superseding run id %q", r2.Error, e3[0].ID)
+	}
+	if r3.Status != storage.AutomationRunQueued {
+		t.Fatalf("superseding deploy status = %s, want queued", r3.Status)
 	}
 }
 

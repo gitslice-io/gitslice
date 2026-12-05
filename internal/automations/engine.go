@@ -451,6 +451,7 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 				Error: problem.Message, Spec: []byte("{}"), Payload: envelope,
 			})
 		}
+		var collapseIdx []int
 		for _, m := range matches {
 			if info.account+":"+m.ID == parentAutomation {
 				continue // an automation never sets itself off
@@ -470,12 +471,24 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 				e.cancelSuperseded(ctx, info.account, m.ID, info.changesetID, info.patchsetID)
 			}
 			if m.Automation.Concurrency == ConcurrencyCollapseQueued {
-				e.collapseQueued(ctx, info.account, m.ID, m.Automation.ConcurrencyGroup)
+				collapseIdx = append(collapseIdx, len(runs))
 			}
 			runs = append(runs, run)
 		}
-		if _, err := e.stores.Automations.CreateAutomationRuns(ctx, runs); err != nil {
+		created, err := e.stores.Automations.CreateAutomationRuns(ctx, runs)
+		if err != nil {
 			return err
+		}
+		if len(collapseIdx) > 0 && len(created) > 0 {
+			collapseByKey := make(map[string]struct{}, len(collapseIdx))
+			for _, idx := range collapseIdx {
+				collapseByKey[runs[idx].AutomationID] = struct{}{}
+			}
+			for _, cr := range created {
+				if _, ok := collapseByKey[cr.AutomationID]; ok {
+					e.collapseQueued(ctx, cr.Account, cr.AutomationID, cr.ConcurrencyGroup, cr.ID)
+				}
+			}
 		}
 	}
 	return nil
@@ -607,8 +620,10 @@ func (e *Engine) cancelSuperseded(ctx context.Context, account, triggerID, chang
 
 // collapseQueued cancels older queued runs in the same concurrency group (or
 // for the same automation when no group is set), leaving any running or
-// waiting run untouched so an in-flight deploy finishes cleanly.
-func (e *Engine) collapseQueued(ctx context.Context, account, triggerID, concurrencyGroup string) {
+// waiting run untouched so an in-flight deploy finishes cleanly. When
+// supersededByRunID is non-empty, that run is preserved and named in each
+// canceled run's reason so callers can follow the coalesced run directly.
+func (e *Engine) collapseQueued(ctx context.Context, account, triggerID, concurrencyGroup, supersededByRunID string) {
 	var open []storage.AutomationRun
 	var err error
 	if concurrencyGroup != "" {
@@ -619,10 +634,22 @@ func (e *Engine) collapseQueued(ctx context.Context, account, triggerID, concurr
 	if err != nil {
 		return
 	}
+	reason := "superseded by a newer queued run"
+	if supersededByRunID != "" {
+		reason = "superseded by newer queued run " + supersededByRunID
+	}
 	for _, run := range open {
-		if run.Status == storage.AutomationRunQueued {
-			e.Cancel(ctx, run, "superseded by a newer queued run")
+		if run.Status != storage.AutomationRunQueued || (supersededByRunID != "" && run.ID == supersededByRunID) {
+			continue
 		}
+		updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{
+			Status: storage.AutomationRunCanceled,
+			Error:  reason,
+		})
+		if err != nil {
+			continue
+		}
+		e.CloseChecks(ctx, *updated, "canceled", reason)
 	}
 }
 

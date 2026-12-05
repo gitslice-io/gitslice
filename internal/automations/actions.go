@@ -538,15 +538,15 @@ func (e *Engine) NewManualRun(ctx context.Context, account, triggerID, ref, chan
 	if err != nil {
 		return nil, err
 	}
-	if match.Automation.Concurrency == ConcurrencyCollapseQueued {
-		e.collapseQueued(ctx, account, match.ID, match.Automation.ConcurrencyGroup)
-	}
 	created, err := e.stores.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{run})
 	if err != nil {
 		return nil, err
 	}
 	if len(created) == 0 {
 		return nil, storage.ErrConflict
+	}
+	if match.Automation.Concurrency == ConcurrencyCollapseQueued {
+		e.collapseQueued(ctx, account, match.ID, match.Automation.ConcurrencyGroup, created[0].ID)
 	}
 	return &created[0], nil
 }

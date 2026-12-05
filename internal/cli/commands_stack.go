@@ -69,7 +69,7 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	}
 	createCmd.Flags().StringVarP(&createMessage, "message", "m", createMessage, "changeset title: one line, like a commit subject. A message of several lines is split: the first line is the title, the rest the description")
 	createCmd.Flags().StringVar(&createTitle, "title", createTitle, "alias for --message")
-	createCmd.Flags().StringVar(&createDescription, "description", createDescription, "changeset description (Markdown): what and why, shown on its page and, after the title, in the commit message")
+	createCmd.Flags().StringVarP(&createDescription, "description", "d", createDescription, "changeset description (Markdown): what and why, shown on its page and, after the title, in the commit message")
 	createCmd.Flags().StringVar(&createDescriptionFile, "description-file", createDescriptionFile, "read the description from a file, or from standard input with -")
 	createCmd.Flags().StringVar(&createParent, "base", createParent, "base changeset id or handle")
 	createCmd.Flags().BoolVar(&createRoot, "root", createRoot, "start a new dependency tree instead of stacking on the active changeset (file paths are not affected)")
@@ -141,11 +141,12 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 	submitStackAlias := false
 	submitSubtree := ""
 	submitNoWatch := false
+	submitWaitAll := false
 	submitWatchTimeout := "15m"
 	submitCmd := &cobra.Command{
 		Use:   "submit [changeset]",
 		Short: "Submit the active changeset or dependent changesets",
-		Args:  maxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--no-watch]"),
+		Args:  maxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--no-watch] [--wait-all]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
@@ -155,13 +156,16 @@ func (r Runner) stackCommands(opts *commandOptions) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			return r.runStackSubmit(cmd.Context(), *opts, id, submitStack || submitStackAlias, submitSubtree, !submitNoWatch, watchTimeout)
+			runner := r
+			runner.waitAllChecks = submitWaitAll
+			return runner.runStackSubmit(cmd.Context(), *opts, id, submitStack || submitStackAlias, submitSubtree, !submitNoWatch, watchTimeout)
 		},
 	}
 	submitCmd.Flags().BoolVar(&submitStackAlias, "stack", submitStackAlias, "submit the entire stack together (alias for --with-dependencies)")
 	submitCmd.Flags().BoolVar(&submitStack, "with-dependencies", submitStack, "submit dependent changesets together")
 	submitCmd.Flags().StringVar(&submitSubtree, "subtree", submitSubtree, "submit one dependency subtree")
 	submitCmd.Flags().BoolVar(&submitNoWatch, "no-watch", submitNoWatch, "return after submit is accepted without waiting for publish")
+	submitCmd.Flags().BoolVar(&submitWaitAll, "wait-all", submitWaitAll, "wait for all in-flight required checks to finish before reporting failures")
 	submitCmd.Flags().StringVar(&submitWatchTimeout, "watch-timeout", submitWatchTimeout, "maximum time to wait for required checks that have not reported, and for publish")
 
 	depsCmd := &cobra.Command{
