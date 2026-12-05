@@ -50,7 +50,7 @@ The implemented CLI (`internal/cli/cli.go`, `commands_*.go`) organizes commands 
 ### 3.1 Workspace, Changeset, and History Workflow (Top-Level)
 
 ```text
-gs init <slice|account:slice> [dir] [--lazy] [--read-only] [--prefetch <glob>]
+gs init [slice|account:slice] [dir] [--changeset <id-or-handle>] [--lazy] [--read-only] [--prefetch <glob>]
 gs status [--local] [--relative]                  # alias: st
 gs diff [commit-or-changeset] [commit] [--against <other-cs>] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs cs diff [changeset] [--patchset ps] [--from ps --to ps] [--name-only] [--stat] [-U n]
@@ -247,7 +247,8 @@ User aliases expand the first command token once before Cobra flag parsing (no s
 
 ```bash
 gs init <slice|account:slice> [dir]
-gs init --lazy <slice|account:slice> [dir] [--read-only] [--prefetch <glob>]
+gs init [slice|account:slice] [dir] --changeset <id-or-handle>
+gs init --lazy <slice|account:slice> [dir] [--changeset <id-or-handle>] [--read-only] [--prefetch <glob>]
 gs workspace hydrate <path> [path...]
 gs workspace delete [dir] [--force]
 gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--dry-run]
@@ -255,6 +256,7 @@ gs sync [--merge line|manual|ours|theirs]
 ```
 
 - **Full checkout (`gs init`)**: requires an empty target directory (creating `[dir]` if provided), binds the workspace to one slice, hydrates included paths through the global object cache, and preserves canonical account-rooted paths below the workspace root (e.g. `/nic/hello/readme.md` -> `nic/hello/readme.md`).
+- **Materialize an open changeset (`gs init --changeset <id-or-handle>`)**: initializes a fresh workspace directly at the changeset's base commit (inferring the slice when omitted), hydrates its base plus effective edits through the changeset, and records `ActiveStackID`, `CurrentChangesetID`, and `CurrentPatchsetID` in `.gs/state.json` (also works with `--lazy`).
 - **Lazy workspace (`gs init --lazy`)**: mounts the slice via FUSE on Linux and macOS (see [30_lazy_workspaces.md](30_lazy_workspaces.md)). Only the directory listing is fetched upfront; file contents are fetched on first read with tree-walk readahead and stored in the shared object cache. Local edits stay in the workspace's local overlay until `gs create` or `gs modify`. A single background supervisor (`gs mountd`) serves all lazy workspaces for the user and exits when the last is unmounted. `gs mount`, `gs unmount`, `gs fetch`, `gs restore`, `gs checkpoint`, `gs rewind`, and `gs fork` manage lazy mounts and local edit checkpoints.
 
 Workspace metadata under `.gs/`:

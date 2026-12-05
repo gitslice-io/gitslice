@@ -70,6 +70,7 @@ func (r Runner) runStackMoveWithOptions(ctx context.Context, opts commandOptions
 	}
 
 	restackStartID := moved.ChangesetId
+	targetStackID := state.ActiveStackID
 	switch {
 	case moveOpts.Down:
 		if strings.TrimSpace(moved.ParentChangesetId) == "" {
@@ -118,27 +119,45 @@ func (r Runner) runStackMoveWithOptions(ctx context.Context, opts commandOptions
 			if err != nil {
 				return err
 			}
+			if parent.AuthoringSlice != nil && (parent.AuthoringSlice.Account != ws.Account || parent.AuthoringSlice.Slice != ws.Slice) {
+				return userError(
+					"slice_mismatch",
+					fmt.Sprintf("target changeset %s belongs to %s:%s, not %s:%s", firstNonEmpty(displayChangesetID(parent), parent.Id), parent.AuthoringSlice.Account, parent.AuthoringSlice.Slice, ws.Account, ws.Slice),
+					"Cannot move a changeset onto a changeset in a different slice.",
+				)
+			}
+			if parent.Status == "abandoned" || parent.Status == "submitted" {
+				return userError("invalid_move", fmt.Sprintf("target changeset is %s", parent.Status), "Choose an open draft changeset.")
+			}
+			if strings.TrimSpace(parent.StackId) == "" && stackEntryByChangesetSelector(stack, parent.Id) == nil {
+				return userError("invalid_move", "target changeset is not in a dependency tree", "Choose a changeset in an open dependency tree, or run gs move --onto root.")
+			}
 			parentID = parent.Id
 			parentPatchsetID = parent.CurrentPatchsetId
 		}
-		if _, err := stackClient.ReparentStackEntry(callCtx, &corev1.ReparentStackEntryRequest{
+		reparented, err := stackClient.ReparentStackEntry(callCtx, &corev1.ReparentStackEntryRequest{
 			StackId:              state.ActiveStackID,
 			ChangesetId:          moved.ChangesetId,
 			NewParentChangesetId: parentID,
 			NewParentPatchsetId:  parentPatchsetID,
 			SiblingOrder:         moveOpts.Order,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if reparented != nil && strings.TrimSpace(reparented.Id) != "" {
+			targetStackID = reparented.Id
 		}
 	}
 
 	restacked, err := stackClient.Restack(callCtx, &corev1.RestackRequest{
-		StackId:          state.ActiveStackID,
+		StackId:          targetStackID,
 		StartChangesetId: restackStartID,
 	})
 	if err != nil {
 		return err
 	}
+	state.ActiveStackID = targetStackID
 	updated, restackedIDs, firstConflict, err := r.finishStackTopologyEdit(ctx, conn, cfg, ws, &state, stackClient, moved.ChangesetId, restacked)
 	if err != nil {
 		return err

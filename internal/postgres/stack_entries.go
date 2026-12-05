@@ -73,27 +73,102 @@ func attachStackEntryTx(ctx context.Context, tx *sql.Tx, changesetID, stackID, p
 			for update
 		`, stackID, parentChangesetID).Scan(&parentStatus, &parentCurrentPatchsetID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: parent changeset is not in stack", ErrInvalid)
-		}
-		if err != nil {
+			if stack.RootEntryID.Valid {
+				return fmt.Errorf("%w: parent changeset is not in stack", ErrInvalid)
+			}
+			var parentStackID sql.NullString
+			var parentSliceID, parentTargetRef, parentBaseCommitID string
+			err = tx.QueryRowContext(ctx, `
+				select status, current_patchset_id, stack_id, authoring_slice_id, target_ref, base_commit_id
+				from changesets
+				where id = $1
+				for update
+			`, parentChangesetID).Scan(&parentStatus, &parentCurrentPatchsetID, &parentStackID, &parentSliceID, &parentTargetRef, &parentBaseCommitID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: parent changeset is not in stack", ErrInvalid)
+			}
+			if err != nil {
+				return err
+			}
+			if parentStackID.Valid && strings.TrimSpace(parentStackID.String) != "" {
+				return fmt.Errorf("%w: parent changeset is not in stack", ErrInvalid)
+			}
+			if parentSliceID != stack.SliceID || parentTargetRef != stack.TargetRef {
+				return fmt.Errorf("%w: changeset stack slice and target ref must match", ErrInvalid)
+			}
+			if parentStatus != "draft" {
+				return fmt.Errorf("%w: parent changeset is not an open draft", ErrConflict)
+			}
+			if parentPatchsetID == "" {
+				parentPatchsetID = parentCurrentPatchsetID.String
+			}
+			if !parentCurrentPatchsetID.Valid || parentPatchsetID == "" || parentPatchsetID != parentCurrentPatchsetID.String {
+				return fmt.Errorf("%w: parent patchset is not current", ErrConflict)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				insert into changeset_stack_entries(
+					stack_id, changeset_id, parent_changeset_id, parent_patchset_id,
+					sibling_order, display_order, depth, state, created_at, updated_at
+				)
+				values ($1, $2, null, null, 1, 1, 0, 'draft', now(), now())
+			`, stackID, parentChangesetID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				update changesets
+				set stack_id = $1,
+				    stack_order = 1,
+				    stack_depth = 0,
+				    sibling_order = 1,
+				    parent_changeset_id = null,
+				    parent_patchset_id = null,
+				    base_kind = 'commit',
+				    updated_at = now()
+				where id = $2
+			`, stackID, parentChangesetID); err != nil {
+				return err
+			}
+			if strings.TrimSpace(parentBaseCommitID) != "" {
+				if _, err := tx.ExecContext(ctx, `
+					update changeset_stacks
+					set root_entry_changeset_id = $2,
+					    base_commit_id = $3,
+					    updated_at = now()
+					where id = $1
+				`, stackID, parentChangesetID, strings.TrimSpace(parentBaseCommitID)); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, `
+					update changeset_stacks
+					set root_entry_changeset_id = $2,
+					    updated_at = now()
+					where id = $1
+				`, stackID, parentChangesetID); err != nil {
+					return err
+				}
+			}
+			depth = 1
+		} else if err != nil {
 			return err
-		}
-		if parentStatus == "abandoned" {
-			return fmt.Errorf("%w: parent changeset is abandoned", ErrConflict)
-		}
-		if parentPatchsetID == "" {
-			parentPatchsetID = parentCurrentPatchsetID.String
-		}
-		if !parentCurrentPatchsetID.Valid || parentPatchsetID == "" || parentPatchsetID != parentCurrentPatchsetID.String {
-			return fmt.Errorf("%w: parent patchset is not current", ErrConflict)
-		}
-		err = tx.QueryRowContext(ctx, `
-			select depth + 1
-			from changeset_stack_entries
-			where stack_id = $1 and changeset_id = $2
-		`, stackID, parentChangesetID).Scan(&depth)
-		if err != nil {
-			return err
+		} else {
+			if parentStatus == "abandoned" {
+				return fmt.Errorf("%w: parent changeset is abandoned", ErrConflict)
+			}
+			if parentPatchsetID == "" {
+				parentPatchsetID = parentCurrentPatchsetID.String
+			}
+			if !parentCurrentPatchsetID.Valid || parentPatchsetID == "" || parentPatchsetID != parentCurrentPatchsetID.String {
+				return fmt.Errorf("%w: parent patchset is not current", ErrConflict)
+			}
+			err = tx.QueryRowContext(ctx, `
+				select depth + 1
+				from changeset_stack_entries
+				where stack_id = $1 and changeset_id = $2
+			`, stackID, parentChangesetID).Scan(&depth)
+			if err != nil {
+				return err
+			}
 		}
 	}
 

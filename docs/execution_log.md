@@ -10918,3 +10918,28 @@ go test -count=1 ./internal/cli -run "TestCmdGSBinaryDoesNotLinkServerStorageSta
 go build ./cmd/...
 gs validate --local
 ```
+
+
+## 2026-12-04 — Cross-Workspace Stacking (`gs create --base`, `gs init --changeset`, Cross-Stack `gs move --onto`)
+
+Goal: Support composing and reparenting stacked changesets seamlessly across isolated workspaces and open stacks on the same slice without wire-breaking protobuf changes.
+
+Decisions:
+
+- **Cross-workspace `gs create --base <id-or-handle>` (`internal/cli/changeset_create.go`, `edit_source_overlay.go`, `stack.go`, `internal/postgres/stack_entries.go`, `internal/storage/memory/stack_state.go`, `service/changeset_stack.go`)**: Resolves the target parent changeset and its `StackId` on the server (including handles/IDs and both standard and lazy workspaces), attaches to the parent's stack instead of creating an empty stack, and computes deltas cleanly against the parent's effective tree without reverting untouched parent files (materializing untouched parent files into standard workspaces and live lazy overlays after create). When the parent is a standalone open draft (`StackId == ""`), `AddStackEntry` on an empty stack atomically adopts the standalone draft as the stack root while enforcing `authorizeChangesetForAction(..., authz.ActionPropose)` on the adopted parent.
+- **Materialize open changeset into fresh workspace (`gs init --changeset <id-or-handle>`) (`internal/cli/commands_workspace.go`, `workspace_init.go`, `hydrate_fetch.go`, `mount_ops_cmd.go`, `mount_run.go`)**: Added `--changeset <id-or-handle>` to `gs init` (supporting both standard checkouts and `--lazy`, inferring the slice when omitted, validating slice match when given, and rejecting submitted/abandoned changesets). Checks out the changeset's base commit (`receiveCheckoutAt` / `receiveCheckoutListingAt`), applies the effective edits through the changeset onto the working tree while keeping `.gs/base_snapshot.json` at the base commit, and records `ActiveStackID`, `CurrentChangesetID`, and `CurrentPatchsetID` in `.gs/state.json`.
+- **Cross-stack reparenting in `gs move [cs] --onto <cs-in-other-stack>` (`service/changeset_stack.go`, `internal/postgres/stack_store.go`, `internal/storage/memory/stack_store.go`, `internal/cli/stack_edit.go`, `stack_reorder.go`)**: Extended `ReparentStackEntry` (preserving exact wire compatibility with zero `.proto` edits) to move a draft changeset and its draft subtree onto an open parent in another open stack on the same slice. Locks source and target stacks in lexicographical ID order to avoid deadlocks, migrates `changeset_stack_entries` using negative temporary `display_order`/`sibling_order` values to satisfy PostgreSQL and MySQL unique constraints, authorizes target stack attachment via `authorizeAddEntry`, closes an emptied source stack, restacks in the destination stack, and aligns local workspace base snapshots when moving onto a stack with a different `BaseCommitId`.
+- **Tests & feature surfaces**: Added service tests (`service/stack_cross_stack_test.go`), memory store tests (`internal/storage/memory/stack_cross_stack_test.go`), and end-to-end CLI tests (`internal/cli/cross_workspace_stack_test.go`), and synced `web/src/routes/doc/cliReferenceData.ts`, `web/src/routes/doc/ConceptsDoc.tsx`, `docs/design/04_cli_design.md`, `docs/design/15_stacked_changesets.md`, `web/public/SKILL.md`, and `plugins/gitslice/skills/gitslice/SKILL.md`.
+
+Verification:
+
+```bash
+gofmt -l internal/postgres/ internal/storage/memory/ service/ internal/cli/
+go vet ./service ./internal/cli ./internal/postgres ./internal/storage/...
+go test -count=1 ./service ./internal/cli ./internal/postgres ./internal/storage/...
+go test -count=1 ./internal/cli -run "TestPublicCommandsAreDocumentedInCLIReference|TestSchema|TestPluginSkillMatchesPublicSkill"
+go build ./cmd/...
+for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done
+gs validate --local
+(cd web && pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm exec vitest run src/routes/DocPage.test.tsx src/routes/blog/renderPost.test.ts)
+```

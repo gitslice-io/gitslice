@@ -255,9 +255,22 @@ Key behavior:
   CLI switches the workspace to that conflicted changeset, materializes conflict
   markers, and guides the user to run `gs restack --continue` once markers are
   resolved.
+- `gs init --changeset <id-or-handle> [dir]` materializes an open changeset
+  directly into a fresh workspace at its base commit with its effective edits
+  applied and sets `ActiveStackID`, `CurrentChangesetID`, and
+  `CurrentPatchsetID` in `.gs/state.json` (inferring the slice when omitted, and
+  supporting `--lazy` as well).
+- `gs create --base <id-or-handle>` resolves the parent changeset and its stack
+  on the server across workspaces (both standard and lazy), adopting a
+  standalone draft parent into a new stack if needed, computing the delta
+  cleanly against the parent's effective tree without reverting untouched parent
+  files, and attaching the workspace to the parent's stack.
 - `gs move` supports `--up` (swap one step toward tip), `--down` (swap one step
   toward base), `--before <changeset>` (splice immediately below `<changeset>`),
-  and `--onto <base|root> [--order <n>]`; `gs reorder <cs1> <cs2> ...` re-links
+  and `--onto <base|root> [--order <n>]` (including reparenting a changeset and
+  its subtree onto an open parent changeset in another open stack on the same
+  slice, closing an emptied source stack, aligning base commits, and restacking
+  in the destination stack); `gs reorder <cs1> <cs2> ...` re-links
   an entire chain in bottom-to-top order using cycle-free `ReparentStackEntry`
   updates followed by a single `Restack`.
 - `gs sync` in a workspace with a dependency tree reconstructs pre-sync

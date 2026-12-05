@@ -233,38 +233,88 @@ func (s *ChangesetStore) MoveStackEntry(ctx context.Context, req *corev1.MoveSta
 }
 
 func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.ReparentStackEntryRequest) (*corev1.ChangesetStack, error) {
-	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		entry, status, err := lockStackEntryForMutationTx(ctx, tx, req.StackId, req.ChangesetId)
+	sourceStackID := strings.TrimSpace(req.StackId)
+	changesetID := strings.TrimSpace(req.ChangesetId)
+	newParentID := strings.TrimSpace(req.NewParentChangesetId)
+	resultStackID, err := inTx(ctx, s.db, func(tx *sql.Tx) (string, error) {
+		var hintedTargetStackID string
+		if newParentID != "" {
+			var parentStack sql.NullString
+			err := tx.QueryRowContext(ctx, `select stack_id from changesets where id = $1`, newParentID).Scan(&parentStack)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			if parentStack.Valid {
+				hintedTargetStackID = strings.TrimSpace(parentStack.String)
+			}
+		}
+		type stackMeta struct {
+			ID        string
+			SliceID   string
+			TargetRef string
+			Status    string
+		}
+		lockStack := func(id string) (stackMeta, error) {
+			var m stackMeta
+			err := tx.QueryRowContext(ctx, `
+				select id, authoring_slice_id, target_ref, status
+				from changeset_stacks
+				where id = $1
+				for update
+			`, id).Scan(&m.ID, &m.SliceID, &m.TargetRef, &m.Status)
+			if errors.Is(err, sql.ErrNoRows) {
+				return stackMeta{}, ErrNotFound
+			}
+			return m, err
+		}
+
+		// Lock stacks in deterministic order when moving across stacks to avoid deadlocks.
+		var sourceMeta, targetMeta stackMeta
+		crossStackHint := hintedTargetStackID != "" && hintedTargetStackID != sourceStackID
+		if crossStackHint {
+			firstID, secondID := sourceStackID, hintedTargetStackID
+			if firstID > secondID {
+				firstID, secondID = secondID, firstID
+			}
+			firstMeta, err := lockStack(firstID)
+			if err != nil {
+				return "", err
+			}
+			secondMeta, err := lockStack(secondID)
+			if err != nil {
+				return "", err
+			}
+			if firstID == sourceStackID {
+				sourceMeta, targetMeta = firstMeta, secondMeta
+			} else {
+				targetMeta, sourceMeta = firstMeta, secondMeta
+			}
+		} else {
+			var err error
+			sourceMeta, err = lockStack(sourceStackID)
+			if err != nil {
+				return "", err
+			}
+		}
+
+		entry, status, err := lockStackEntryForMutationTx(ctx, tx, sourceStackID, changesetID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if status != "draft" {
-			return ErrConflict
+			return "", ErrConflict
 		}
-		entries, err := stackEntriesForMutationTx(ctx, tx, req.StackId)
+		entries, err := stackEntriesForMutationTx(ctx, tx, sourceStackID)
 		if err != nil {
-			return err
+			return "", err
 		}
-		newParentID := strings.TrimSpace(req.NewParentChangesetId)
 		newParentPatchsetID := strings.TrimSpace(req.NewParentPatchsetId)
 		if newParentID == "" {
-			var exists bool
-			if err := tx.QueryRowContext(ctx, `
-				select exists(select 1 from changeset_stacks where id = $1)
-			`, req.StackId).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				return ErrNotFound
-			}
 			newParentPatchsetID = ""
-		} else {
-			parent, ok := entries[newParentID]
-			if !ok || parent.ChangesetID == "" {
-				return ErrInvalid
-			}
+		} else if parent, ok := entries[newParentID]; ok && parent.ChangesetID != "" {
+			// Same-stack reparent.
 			if stackEntryHasAncestor(entries, newParentID, entry.ChangesetID) {
-				return ErrConflict
+				return "", ErrConflict
 			}
 			var parentStatus string
 			var parentCurrentPatchsetID sql.NullString
@@ -275,21 +325,175 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 				for update
 			`, newParentID).Scan(&parentStatus, &parentCurrentPatchsetID)
 			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
+				return "", ErrNotFound
 			}
 			if err != nil {
-				return err
+				return "", err
 			}
 			if parentStatus == "abandoned" {
-				return ErrConflict
+				return "", ErrConflict
 			}
 			if newParentPatchsetID == "" {
 				newParentPatchsetID = parentCurrentPatchsetID.String
 			}
 			if !parentCurrentPatchsetID.Valid || newParentPatchsetID == "" || newParentPatchsetID != parentCurrentPatchsetID.String {
-				return ErrConflict
+				return "", ErrConflict
 			}
+		} else {
+			// Cross-stack reparent onto a parent in another open stack on the same slice.
+			var parentStatus string
+			var parentCurrentPatchsetID, parentStackID sql.NullString
+			err := tx.QueryRowContext(ctx, `
+				select status, current_patchset_id, stack_id
+				from changesets
+				where id = $1
+				for update
+			`, newParentID).Scan(&parentStatus, &parentCurrentPatchsetID, &parentStackID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", ErrInvalid
+			}
+			if err != nil {
+				return "", err
+			}
+			targetStackID := strings.TrimSpace(parentStackID.String)
+			if !parentStackID.Valid || targetStackID == "" || targetStackID == sourceStackID {
+				return "", ErrInvalid
+			}
+			if !crossStackHint || targetMeta.ID != targetStackID {
+				targetMeta, err = lockStack(targetStackID)
+				if err != nil {
+					if errors.Is(err, ErrNotFound) {
+						return "", ErrInvalid
+					}
+					return "", err
+				}
+			}
+			if targetMeta.Status == "closed" {
+				return "", fmt.Errorf("%w: target stack is closed", ErrConflict)
+			}
+			if targetMeta.SliceID != sourceMeta.SliceID || targetMeta.TargetRef != sourceMeta.TargetRef {
+				return "", fmt.Errorf("%w: cannot reparent across different slices", ErrInvalid)
+			}
+			if parentStatus == "abandoned" || parentStatus == "submitted" {
+				return "", ErrConflict
+			}
+			if newParentPatchsetID == "" {
+				newParentPatchsetID = parentCurrentPatchsetID.String
+			}
+			if !parentCurrentPatchsetID.Valid || newParentPatchsetID == "" || newParentPatchsetID != parentCurrentPatchsetID.String {
+				return "", ErrConflict
+			}
+			targetEntries, err := stackEntriesForMutationTx(ctx, tx, targetStackID)
+			if err != nil {
+				return "", err
+			}
+			if _, ok := targetEntries[newParentID]; !ok {
+				return "", ErrInvalid
+			}
+			descendants := stackSubtreeChangesetIDs(entries, entry.ChangesetID)
+			for _, id := range descendants {
+				var descStatus string
+				err := tx.QueryRowContext(ctx, `
+					select status
+					from changesets
+					where id = $1
+					for update
+				`, id).Scan(&descStatus)
+				if errors.Is(err, sql.ErrNoRows) {
+					return "", ErrNotFound
+				}
+				if err != nil {
+					return "", err
+				}
+				if descStatus != "draft" {
+					return "", ErrConflict
+				}
+			}
+			// Move the subtree into targetStackID using unique negative temporary
+			// display_order and sibling_order values so unique constraints on
+			// (stack_id, display_order) and (stack_id, parent_changeset_id, sibling_order)
+			// are never violated before recomputation.
+			for i, id := range descendants {
+				tempDisplay := int64(-2000000 - i)
+				if id == entry.ChangesetID {
+					if _, err := tx.ExecContext(ctx, `
+						update changeset_stack_entries
+						set stack_id = $2,
+						    parent_changeset_id = $4,
+						    parent_patchset_id = $5,
+						    sibling_order = -2000000,
+						    display_order = $6,
+						    state = 'needs_restack',
+						    updated_at = now()
+						where stack_id = $1 and changeset_id = $3
+					`, sourceStackID, targetStackID, id, newParentID, newParentPatchsetID, tempDisplay); err != nil {
+						return "", err
+					}
+					if _, err := tx.ExecContext(ctx, `
+						update changesets
+						set stack_id = $2,
+						    parent_changeset_id = $4,
+						    parent_patchset_id = $5,
+						    base_kind = 'patchset',
+						    sibling_order = -2000000,
+						    updated_at = now()
+						where stack_id = $1 and id = $3
+					`, sourceStackID, targetStackID, id, newParentID, newParentPatchsetID); err != nil {
+						return "", err
+					}
+				} else {
+					if _, err := tx.ExecContext(ctx, `
+						update changeset_stack_entries
+						set stack_id = $2,
+						    display_order = $4,
+						    state = 'needs_restack',
+						    updated_at = now()
+						where stack_id = $1 and changeset_id = $3
+					`, sourceStackID, targetStackID, id, tempDisplay); err != nil {
+						return "", err
+					}
+					if _, err := tx.ExecContext(ctx, `
+						update changesets
+						set stack_id = $2,
+						    updated_at = now()
+						where stack_id = $1 and id = $3
+					`, sourceStackID, targetStackID, id); err != nil {
+						return "", err
+					}
+				}
+			}
+			if err := recomputeStackDisplayTx(ctx, tx, sourceStackID); err != nil {
+				return "", err
+			}
+			if err := refreshStackRootAndActiveTx(ctx, tx, sourceStackID, ""); err != nil {
+				return "", err
+			}
+			if err := refreshClosedStackStatusTx(ctx, tx, sourceStackID); err != nil {
+				return "", err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				update changeset_stacks
+				set status = 'closed',
+				    updated_at = now()
+				where id = $1
+				  and not exists (
+				    select 1 from changeset_stack_entries where stack_id = $1
+				  )
+			`, sourceStackID); err != nil {
+				return "", err
+			}
+			if err := reorderStackSiblingsTx(ctx, tx, targetStackID, newParentID, entry.ChangesetID, req.SiblingOrder); err != nil {
+				return "", err
+			}
+			if err := recomputeStackDisplayTx(ctx, tx, targetStackID); err != nil {
+				return "", err
+			}
+			if err := refreshStackRootAndActiveTx(ctx, tx, targetStackID, entry.ChangesetID); err != nil {
+				return "", err
+			}
+			return targetStackID, nil
 		}
+
 		if _, err := tx.ExecContext(ctx, `
 			update changeset_stack_entries
 			set parent_changeset_id = $3,
@@ -298,8 +502,8 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 			    state = 'needs_restack',
 			    updated_at = now()
 			where stack_id = $1 and changeset_id = $2
-		`, req.StackId, entry.ChangesetID, nullString(newParentID), nullString(newParentPatchsetID)); err != nil {
-			return err
+		`, sourceStackID, entry.ChangesetID, nullString(newParentID), nullString(newParentPatchsetID)); err != nil {
+			return "", err
 		}
 		baseKind := "patchset"
 		if newParentID == "" {
@@ -313,23 +517,27 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 			    sibling_order = -1,
 			    updated_at = now()
 			where stack_id = $1 and id = $2
-		`, req.StackId, entry.ChangesetID, nullString(newParentID), nullString(newParentPatchsetID), baseKind); err != nil {
-			return err
+		`, sourceStackID, entry.ChangesetID, nullString(newParentID), nullString(newParentPatchsetID), baseKind); err != nil {
+			return "", err
 		}
-		if err := markSubtreeNeedsRestackTx(ctx, tx, req.StackId, entry.ChangesetID); err != nil {
-			return err
+		if err := markSubtreeNeedsRestackTx(ctx, tx, sourceStackID, entry.ChangesetID); err != nil {
+			return "", err
 		}
-		if err := reorderStackSiblingsTx(ctx, tx, req.StackId, newParentID, entry.ChangesetID, req.SiblingOrder); err != nil {
-			return err
+		if err := reorderStackSiblingsTx(ctx, tx, sourceStackID, newParentID, entry.ChangesetID, req.SiblingOrder); err != nil {
+			return "", err
 		}
-		if err := recomputeStackDisplayTx(ctx, tx, req.StackId); err != nil {
-			return err
+		if err := recomputeStackDisplayTx(ctx, tx, sourceStackID); err != nil {
+			return "", err
 		}
-		return refreshStackRootAndActiveTx(ctx, tx, req.StackId, entry.ChangesetID)
-	}); err != nil {
+		if err := refreshStackRootAndActiveTx(ctx, tx, sourceStackID, entry.ChangesetID); err != nil {
+			return "", err
+		}
+		return sourceStackID, nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return s.GetStack(ctx, req.StackId)
+	return s.GetStack(ctx, resultStackID)
 }
 
 func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string, req *corev1.DetachStackEntryRequest) (*corev1.DetachStackEntryResponse, error) {

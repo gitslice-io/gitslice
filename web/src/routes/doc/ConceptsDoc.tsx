@@ -97,16 +97,26 @@ Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native
           independent stack or <InlineCode>--sibling</InlineCode> to branch beside the active
           changeset). Dependency relationships live on the server, not in local Git branch names:
         </p>
-        <CommandBlock label="stacked changeset commands" lang="bash">{`gs stack                                # inspect titles, check tallies, approvals, and links
+        <CommandBlock label="stacked changeset commands" lang="bash">{`gs init --changeset <cs> [dir]          # materialize an open changeset into a fresh workspace
+gs create --base <cs> -m "next layer"   # stack onto any open changeset across workspaces
+gs stack                                # inspect titles, check tallies, approvals, and links
 gs up | gs down | gs top | gs bottom    # switch layers cleanly in the workspace
 gs cs diff [changeset]                  # diff only this layer against its parent changeset
 gs diff --against <other-cs>            # compare overlapping paths against another open changeset
 gs move --down | --up | --before <cs>   # swap or splice changesets in one server restack
+gs move [cs] --onto <cs-in-other-stack> # reparent a subtree across open stacks on the same slice
 gs reorder <cs1> <cs2> <cs3>            # reorder a chain from base to top in a single pass
 gs restack                              # replay dependents; stops at the first conflicted layer
 gs restack --continue                   # upload resolved conflict edits and resume upward
 gs submit                               # land base-to-active path, reusing tree-identical checks`}</CommandBlock>
         <ul className="mt-2 space-y-2.5">
+          <BulletPoint label="Cross-workspace & cross-stack composition:">
+            Agents and teammates can spin up a fresh workspace directly on an open changeset with{" "}
+            <InlineCode>gs init --changeset &lt;id-or-handle&gt;</InlineCode>, attach a new child to
+            any open changeset via <InlineCode>gs create --base &lt;cs&gt;</InlineCode>, or reparent
+            a subtree onto another open stack in the same slice with{" "}
+            <InlineCode>gs move [cs] --onto &lt;cs&gt;</InlineCode>.
+          </BulletPoint>
           <BulletPoint label="Automatic promotion on partial landings:">
             When the bottom changeset of a stack lands, open children automatically advance onto the
             landed commit. Running <InlineCode>gs sync</InlineCode> updates the workspace to the

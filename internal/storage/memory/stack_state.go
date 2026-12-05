@@ -43,21 +43,60 @@ func (b *backend) attachChangesetToStackLocked(cs *corev1.Changeset, stackID, pa
 	var parentEntry *corev1.ChangesetStackEntry
 	if parentChangesetID != "" {
 		parent := b.changesets[parentChangesetID]
-		if parent == nil || parent.StackId != stack.Id {
+		if parent == nil {
 			return storage.ErrInvalid
 		}
-		if parent.Status == "abandoned" {
-			return storage.ErrConflict
-		}
-		parentEntry = stackEntryByChangeset(stack, parentChangesetID)
-		if parentEntry == nil {
-			return storage.ErrInvalid
-		}
-		if parentPatchsetID == "" {
-			parentPatchsetID = parent.CurrentPatchsetId
-		}
-		if parentPatchsetID == "" || parentPatchsetID != parent.CurrentPatchsetId {
-			return storage.ErrConflict
+		if parent.StackId == "" && stack.RootEntryId == "" && len(stack.Entries) == 0 {
+			if !sameSliceRef(stack.AuthoringSlice, parent.AuthoringSlice) || stack.TargetRef != parent.TargetRef {
+				return storage.ErrInvalid
+			}
+			if parent.Status != "draft" {
+				return storage.ErrConflict
+			}
+			if parentPatchsetID == "" {
+				parentPatchsetID = parent.CurrentPatchsetId
+			}
+			if parentPatchsetID == "" || parentPatchsetID != parent.CurrentPatchsetId {
+				return storage.ErrConflict
+			}
+			rootEntry := &corev1.ChangesetStackEntry{
+				StackId:      stack.Id,
+				ChangesetId:  parent.Id,
+				SiblingOrder: 1,
+				DisplayOrder: 1,
+				Depth:        0,
+				State:        "draft",
+			}
+			parent.StackId = stack.Id
+			parent.StackOrder = 1
+			parent.StackDepth = 0
+			parent.SiblingOrder = 1
+			parent.ParentChangesetId = ""
+			parent.ParentPatchsetId = ""
+			parent.BaseKind = "commit"
+			if strings.TrimSpace(parent.BaseCommitId) != "" {
+				stack.BaseCommitId = strings.TrimSpace(parent.BaseCommitId)
+			}
+			stack.RootEntryId = parent.Id
+			stack.Entries = append(stack.Entries, cloneStackEntry(rootEntry))
+			parentEntry = rootEntry
+		} else {
+			if parent.StackId != stack.Id {
+				return storage.ErrInvalid
+			}
+			if parent.Status == "abandoned" {
+				return storage.ErrConflict
+			}
+			parentEntry = stackEntryByChangeset(stack, parentChangesetID)
+			if parentEntry == nil {
+				return storage.ErrInvalid
+			}
+			if parentPatchsetID == "" {
+				parentPatchsetID = parent.CurrentPatchsetId
+			}
+			if parentPatchsetID == "" || parentPatchsetID != parent.CurrentPatchsetId {
+				return storage.ErrConflict
+			}
 		}
 	} else if stack.RootEntryId != "" {
 		return storage.ErrConflict

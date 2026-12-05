@@ -138,11 +138,14 @@ Why stacking is fast and safe:
 Additional stack navigation & editing commands:
 
 ```sh
+gs init --changeset <cs> ./work-next            # materialize an open changeset into a fresh workspace
+gs create --base <cs> --all -m "follow-up"      # stack onto any open changeset across workspaces/stacks
 gs up | gs down [n] | gs top | gs bottom        # switch layers cleanly in the workspace
 gs switch <changeset>                           # jump directly to any entry in the stack
 gs cs diff [changeset]                          # diff only the active layer against its parent
 gs diff --against <other-cs>                    # compare overlapping paths vs another open changeset
 gs move --down | --up | --before <cs>           # swap or splice layers in one server restack
+gs move [cs] --onto <cs-in-other-stack>         # reparent a subtree across open stacks on the same slice
 gs reorder <cs1> <cs2> <cs3>                    # reorder a chain from base to top in one pass
 gs detach <cs>                                  # split a subtree into its own independent stack
 ```

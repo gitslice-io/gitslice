@@ -199,6 +199,10 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 	stackClient := corev1.NewChangesetStackServiceClient(conn)
 	changesetClient := corev1.NewChangesetServiceClient(conn)
 
+	if root && strings.TrimSpace(parentSelector) != "" {
+		return userError("invalid_args", "use --root or --base, not both", "")
+	}
+	explicitBase := strings.TrimSpace(parentSelector) != ""
 	if state.ActiveStackID == "" && state.CurrentChangesetID != "" {
 		existingCS, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: state.CurrentChangesetID})
 		switch {
@@ -212,7 +216,7 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 			state.CurrentPatchsetID = ""
 		case err != nil:
 			return err
-		default:
+		case !explicitBase:
 			label := firstNonEmpty(displayChangesetID(existingCS), model.ShortChangesetID(existingCS.GetId()), existingCS.GetId())
 			return userError("workspace_changeset_exists",
 				"workspace already has standalone draft changeset "+label,
@@ -220,7 +224,20 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		}
 	}
 
-	stackID := state.ActiveStackID
+	prevStackID := state.ActiveStackID
+	prevChangesetID := state.CurrentChangesetID
+	var oldStack *corev1.ChangesetStack
+	if prevStackID != "" {
+		oldStack, err = stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: prevStackID})
+		if err != nil {
+			if !explicitBase {
+				return err
+			}
+			oldStack = nil
+		}
+	}
+
+	stackID := prevStackID
 	var stack *corev1.ChangesetStack
 	newStack := root || stackID == ""
 	if newStack {
@@ -228,75 +245,181 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		// until then it has no entries, as a new one would.
 		stack = &corev1.ChangesetStack{BaseCommitId: state.BaseCommitID}
 	} else {
-		stack, err = stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: stackID})
-		if err != nil {
-			return err
-		}
+		stack = oldStack
 	}
 
 	parentID := strings.TrimSpace(parentSelector)
 	parentPatchsetID := ""
-	if !root && parentID == "" && state.CurrentChangesetID != "" {
-		parentID = state.CurrentChangesetID
-	}
-	if sibling && parentID != "" {
-		parentEntry := stackEntryByChangesetSelector(stack, parentID)
-		if parentEntry == nil {
-			return userError("stack_entry_not_found", "active changeset not found", "Run gs deps to inspect available changesets.")
-		}
-		parentID = parentEntry.ParentChangesetId
-	}
 	baseCommitID := state.BaseCommitID
 	baseStack := stack
-	baseParentID := parentID
+	baseParentID := ""
 	advanceBaseSnapshot := false
-	if !newStack && stack.Status == "closed" && strings.TrimSpace(parentSelector) == "" && !sibling {
-		// The workspace's previous stack has closed (all entries landed or
-		// abandoned). Start a fresh stack instead of trying to attach a draft
-		// onto a closed stack.
-		newStack = true
-		if parentID != "" {
-			if prev, getErr := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: parentID}); getErr == nil {
-				if prev.Status == "submitted" && prev.CommitId != "" {
-					baseCommitID = prev.CommitId
-					if lazy, lazyErr := r.currentLazyWorkspace(); lazyErr == nil && lazy == nil {
-						advanceBaseSnapshot = true
-					}
-				} else {
-					baseParentID = ""
-				}
-			} else {
-				baseParentID = ""
-			}
-		}
-		parentID = ""
-		parentPatchsetID = ""
-		stack = &corev1.ChangesetStack{BaseCommitId: baseCommitID}
-	}
-	if parentID != "" {
+	var adoptStandaloneParent *corev1.Changeset
+
+	if explicitBase {
 		parent, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: parentID})
 		if err != nil {
 			return err
 		}
+		if parent.AuthoringSlice != nil && (parent.AuthoringSlice.Account != ws.Account || parent.AuthoringSlice.Slice != ws.Slice) {
+			return userError(
+				"slice_mismatch",
+				fmt.Sprintf("base changeset %s belongs to %s:%s, not %s:%s", firstNonEmpty(displayChangesetID(parent), parent.Id), parent.AuthoringSlice.Account, parent.AuthoringSlice.Slice, ws.Account, ws.Slice),
+				"Workspaces cannot stack across slices.",
+			)
+		}
+		if parent.Status == "abandoned" {
+			return userError("invalid_base", "base changeset is abandoned", "Choose an open changeset or run gs sync.")
+		}
+		if parent.Status == "submitted" {
+			return userError("invalid_base", "base changeset is already submitted", "Run gs sync and create a new changeset without --base.")
+		}
+		if strings.TrimSpace(parent.StackId) != "" {
+			if oldStack != nil && oldStack.Id == parent.StackId {
+				stack = oldStack
+			} else {
+				stack, err = stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: parent.StackId})
+				if err != nil {
+					return err
+				}
+			}
+			if stack.Status == "closed" {
+				return userError("invalid_base", "base changeset's dependency tree is closed", "Run gs sync and create a new changeset without --base.")
+			}
+			stackID = stack.Id
+			newStack = false
+			baseStack = stack
+		} else {
+			// Parent is a standalone draft: build a synthetic base stack so we
+			// compute edits against its tree first, and adopt it as root when
+			// creating the new stack on the server.
+			adoptStandaloneParent = parent
+			stackID = ""
+			newStack = true
+			baseStack = &corev1.ChangesetStack{
+				BaseCommitId: firstNonEmpty(parent.BaseCommitId, state.BaseCommitID),
+				RootEntryId:  parent.Id,
+				Entries: []*corev1.ChangesetStackEntry{{
+					ChangesetId: parent.Id,
+					Changeset:   parent,
+				}},
+			}
+			stack = baseStack
+		}
 		parentID = parent.Id
 		parentPatchsetID = parent.CurrentPatchsetId
-		if parentPatchsetID == "" {
+		baseCommitID = firstNonEmpty(baseStack.BaseCommitId, parent.BaseCommitId, state.BaseCommitID)
+		if sibling && parentID != "" {
+			parentEntry := stackEntryByChangesetSelector(baseStack, parentID)
+			if parentEntry == nil {
+				return userError("stack_entry_not_found", "base changeset not found", "Run gs deps to inspect available changesets.")
+			}
+			parentID = parentEntry.ParentChangesetId
+			parentPatchsetID = ""
+			if parentID == "" {
+				adoptStandaloneParent = nil
+			} else {
+				parent, err = changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: parentID})
+				if err != nil {
+					return err
+				}
+				parentID = parent.Id
+				parentPatchsetID = parent.CurrentPatchsetId
+			}
+		}
+		if parentID != "" && parentPatchsetID == "" {
 			return userError("parent_has_no_patchset", "base changeset has no current patchset", "Run gs modify on the parent before creating a child.")
+		}
+		baseParentID = parentID
+	} else {
+		if !root && state.CurrentChangesetID != "" {
+			parentID = state.CurrentChangesetID
+		}
+		if sibling && parentID != "" {
+			parentEntry := stackEntryByChangesetSelector(stack, parentID)
+			if parentEntry == nil {
+				return userError("stack_entry_not_found", "active changeset not found", "Run gs deps to inspect available changesets.")
+			}
+			parentID = parentEntry.ParentChangesetId
+		}
+		baseParentID = parentID
+		if !newStack && stack.Status == "closed" && !sibling {
+			// The workspace's previous stack has closed (all entries landed or
+			// abandoned). Start a fresh stack instead of trying to attach a draft
+			// onto a closed stack.
+			newStack = true
+			if parentID != "" {
+				if prev, getErr := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: parentID}); getErr == nil {
+					if prev.Status == "submitted" && prev.CommitId != "" {
+						baseCommitID = prev.CommitId
+						if lazy, lazyErr := r.currentLazyWorkspace(); lazyErr == nil && lazy == nil {
+							advanceBaseSnapshot = true
+						}
+					} else {
+						baseParentID = ""
+					}
+				} else {
+					baseParentID = ""
+				}
+			}
+			parentID = ""
+			parentPatchsetID = ""
+			stack = &corev1.ChangesetStack{BaseCommitId: baseCommitID}
+		}
+		if parentID != "" {
+			parent, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: parentID})
+			if err != nil {
+				return err
+			}
+			parentID = parent.Id
+			parentPatchsetID = parent.CurrentPatchsetId
+			baseParentID = parentID
+			if parentPatchsetID == "" {
+				return userError("parent_has_no_patchset", "base changeset has no current patchset", "Run gs modify on the parent before creating a child.")
+			}
 		}
 	}
 
+	crossWorkspaceAttach := explicitBase && baseParentID != "" && (prevStackID == "" || prevStackID != stackID || prevChangesetID != baseParentID)
+
 	var (
-		base        BaseSnapshot
-		edits       []*corev1.FileEdit
-		rescanEdits func() ([]*corev1.FileEdit, error)
+		base                 BaseSnapshot
+		parentEffectiveBase  BaseSnapshot
+		untouchedParentPaths map[string]bool
+		lazyAncestorEdits    []*corev1.FileEdit
+		isLazyWorkspace      bool
+		edits                []*corev1.FileEdit
+		rescanEdits          func() ([]*corev1.FileEdit, error)
 	)
 	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
 		return err
 	} else if isLazy {
+		isLazyWorkspace = true
 		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.rec.BaseCommit, ws.BaseCommitID)
 		ancestorEdits, err := r.resolveStackAncestorEdits(ctx, conn, cfg, ancestorBaseCommit, baseStack, baseParentID)
 		if err != nil {
 			return err
+		}
+		lazyAncestorEdits = ancestorEdits
+		var allowedTouchedPaths map[string]bool
+		if crossWorkspaceAttach {
+			source.ignoreUntouchedAncestors = true
+			if prevStackID != "" && oldStack != nil && prevChangesetID != "" && prevStackID != stackID {
+				prevEdits, prevErr := r.resolveStackAncestorEdits(ctx, conn, cfg, ancestorBaseCommit, oldStack, prevChangesetID)
+				if prevErr == nil {
+					prevSource := source
+					prevSource.ancestorEdits = prevEdits
+					prevSource.ignoreUntouchedAncestors = false
+					if prevFound, prevScanErr := prevSource.edits(ctx, BaseSnapshot{}, defaultCaptureHashConcurrency()); prevScanErr == nil {
+						allowedTouchedPaths = make(map[string]bool, len(prevFound.edits))
+						for _, e := range prevFound.edits {
+							if e != nil && e.Path != "" {
+								allowedTouchedPaths[e.Path] = true
+							}
+						}
+					}
+				}
+			}
 		}
 		source.ancestorEdits = ancestorEdits
 		scan := func() ([]*corev1.FileEdit, error) {
@@ -308,7 +431,16 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 			if scanErr != nil {
 				return nil, scanErr
 			}
-			return found.edits, nil
+			if allowedTouchedPaths == nil {
+				return found.edits, nil
+			}
+			filtered := make([]*corev1.FileEdit, 0, len(found.edits))
+			for _, e := range found.edits {
+				if e != nil && allowedTouchedPaths[e.Path] {
+					filtered = append(filtered, e)
+				}
+			}
+			return filtered, nil
 		}
 		edits, err = scan()
 		if err != nil {
@@ -316,9 +448,57 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		}
 		rescanEdits = scan
 	} else {
-		base, err = r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, baseStack, baseParentID)
+		localBase, err := r.readBaseSnapshot()
 		if err != nil {
 			return err
+		}
+		parentEffectiveBase, err = r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, localBase, baseStack, baseParentID)
+		if err != nil {
+			return err
+		}
+		base = parentEffectiveBase
+		if crossWorkspaceAttach {
+			prevEffectiveBase := localBase
+			if prevStackID != "" && oldStack != nil && prevChangesetID != "" {
+				if prevSnap, prevErr := r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, localBase, oldStack, prevChangesetID); prevErr == nil {
+					prevEffectiveBase = prevSnap
+				}
+			}
+			diskFiles, err := r.scanWorkspaceFiles(ws, localBase.Files)
+			if err != nil {
+				return err
+			}
+			adjustedFiles := make(map[string]BaseSnapshotFile, len(parentEffectiveBase.Files))
+			for k, v := range parentEffectiveBase.Files {
+				adjustedFiles[k] = v
+			}
+			diffPaths := map[string]struct{}{}
+			for p := range parentEffectiveBase.Files {
+				diffPaths[p] = struct{}{}
+			}
+			for p := range prevEffectiveBase.Files {
+				diffPaths[p] = struct{}{}
+			}
+			untouchedParentPaths = map[string]bool{}
+			for p := range diffPaths {
+				parentFile, parentOK := parentEffectiveBase.Files[p]
+				prevFile, prevOK := prevEffectiveBase.Files[p]
+				if sameSnapshotFile(parentFile, parentOK, prevFile, prevOK) {
+					continue
+				}
+				diskFile, diskOK := diskFiles[p]
+				if sameSnapshotFile(diskFile.BaseSnapshotFile, diskOK, prevFile, prevOK) {
+					// This workspace never modified p relative to its prior base;
+					// preserve parent's version of p instead of reverting/deleting it.
+					if prevOK {
+						adjustedFiles[p] = prevFile
+					} else {
+						delete(adjustedFiles, p)
+					}
+					untouchedParentPaths[p] = true
+				}
+			}
+			base = BaseSnapshot{CommitID: parentEffectiveBase.CommitID, Files: adjustedFiles}
 		}
 		scan := func() ([]*corev1.FileEdit, error) {
 			e, _, scanErr := r.snapshotEditsReviewed(ctx, conn, cfg, ws, base, r.reviewEdits(opts, ws, base, review))
@@ -352,11 +532,17 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		}
 	}
 	if newStack {
+		stackTitle := title
+		stackBaseCommitID := baseCommitID
+		if adoptStandaloneParent != nil {
+			stackTitle = firstNonEmpty(strings.TrimSpace(adoptStandaloneParent.Title), title)
+			stackBaseCommitID = firstNonEmpty(adoptStandaloneParent.BaseCommitId, baseCommitID)
+		}
 		stack, err = stackClient.CreateStack(callCtx, &corev1.CreateStackRequest{
 			AuthoringSlice: &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
 			TargetRef:      model.DefaultTargetRef,
-			BaseCommitId:   baseCommitID,
-			Title:          title,
+			BaseCommitId:   stackBaseCommitID,
+			Title:          stackTitle,
 		})
 		if err != nil {
 			return err
@@ -374,9 +560,10 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		return err
 	}
 	updateReq := &corev1.UpdateChangesetRequest{
-		ChangesetId:  cs.Id,
-		BaseCommitId: baseCommitID,
-		FileEdits:    edits,
+		ChangesetId:    cs.Id,
+		BaseCommitId:   baseCommitID,
+		FileEdits:      edits,
+		ConversationId: ws.ConversationID,
 	}
 	if parentPatchsetID != "" {
 		updateReq.BaseKind = "patchset"
@@ -392,6 +579,26 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		base.CommitID = baseCommitID
 		if err := r.writeBaseSnapshot(base); err != nil {
 			return err
+		}
+	}
+	if crossWorkspaceAttach {
+		if !isLazyWorkspace && len(untouchedParentPaths) > 0 {
+			if wsRoot, rootErr := r.workspaceRoot(); rootErr == nil {
+				if err := r.materializeSnapshotDeltaAt(ctx, conn, cfg, ws, wsRoot, base, parentEffectiveBase, untouchedParentPaths); err != nil {
+					return err
+				}
+			}
+		} else if isLazyWorkspace && len(lazyAncestorEdits) > 0 {
+			if lazy, lazyErr := r.currentLazyWorkspace(); lazyErr == nil && lazy != nil {
+				if editsSnap, snapErr := lazy.fetchEditsSnapshotAllowOffline(); snapErr == nil && editsSnap.liveMount {
+					combinedEdits := make([]*corev1.FileEdit, 0, len(lazyAncestorEdits)+len(edits))
+					combinedEdits = append(combinedEdits, lazyAncestorEdits...)
+					combinedEdits = append(combinedEdits, edits...)
+					if diff, diffErr := r.lazyFileEditsDiff(ctx, conn, cfg, ws, lazy, nil, combinedEdits); diffErr == nil {
+						_ = r.switchLazyWorkspaceWithDiff(ctx, lazy, ws, nil, diff, lazySwitchOptions{editsSnap: editsSnap, skipAutoCheckpoint: true})
+					}
+				}
+			}
 		}
 	}
 	state.ActiveStackID = stackID

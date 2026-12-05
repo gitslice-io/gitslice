@@ -124,10 +124,14 @@ export const commandGroups: CommandGroup[] = [
         "gs init <account>/<slice> [dir]",
         "Create a full workspace checkout in dir (created if missing) or the current empty directory."
       ],
+      [
+        "gs init [account/slice] [dir] --changeset <id-or-handle>",
+        "Materialize an open changeset (and its stack base/ancestors) directly into a fresh workspace, setting ActiveStackID and CurrentChangesetID (infers the slice when omitted; also works with --lazy)."
+      ],
       ["gs -C <dir> <command>", "Run any gs command as if it started in dir, like git -C."],
       [
         "gs init --lazy <account>/<slice> [dir]",
-        "Mount a slice on demand with FUSE (Linux and macOS). Fetches the listing up front and file contents on first read; supports --prefetch <glob> and --read-only."
+        "Mount a slice on demand with FUSE (Linux and macOS). Fetches the listing up front and file contents on first read; supports --prefetch <glob>, --read-only, and --changeset <id-or-handle>."
       ],
       ["gs sync", "Sync the workspace to the latest remote base commit and advance open stack entries (--merge line|manual|ours|theirs, --no-regenerate)."],
       ["gs status", "Show pending local workspace edits against the base snapshot."],
@@ -171,7 +175,7 @@ export const commandGroups: CommandGroup[] = [
     id: "changesets",
     title: "Changesets & stacks",
     commands: [
-      ["gs create -m <title> [--no-verify]", "Create a changeset from pending edits (stacking on the active changeset unless --root or --sibling is set) and print its link; pass --no-verify to skip local .gitslice/hooks.yaml hooks."],
+      ["gs create -m <title> [--base <cs>] [--no-verify]", "Create a changeset from pending edits (stacking on the active changeset unless --root, --sibling, or --base <id-or-handle> is set; --base attaches across workspaces and adopts standalone drafts) and print its link; pass --no-verify to skip local .gitslice/hooks.yaml hooks."],
       [
         "gs create --all --message <title> --submit",
         "Create and land in one step (-m shorthand supported): streams live check progress, fails fast on required check errors, and submits."
@@ -202,7 +206,7 @@ export const commandGroups: CommandGroup[] = [
       ],
       [
         "gs move [cs] (--up | --down | --before <cs> | --onto <base|root>)",
-        "Swap one step up/down, splice before another changeset, or reparent onto a new base with a single restack."
+        "Swap one step up/down, splice before another changeset, or reparent a changeset and its subtree onto a base in the same or another open stack on the same slice with a single restack."
       ],
       [
         "gs reorder <cs1> <cs2> [cs3...]",

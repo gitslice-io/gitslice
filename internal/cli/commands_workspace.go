@@ -8,6 +8,7 @@ import (
 // workspaceCommands builds gs init, gs workspace and gs sync.
 func (r Runner) workspaceCommands(opts *commandOptions) []*cobra.Command {
 	initLazy, initReadOnly, initLazyTree, initBackend := false, false, false, "auto"
+	initChangeset := ""
 	var initPrefetch []string
 	initCmd := &cobra.Command{
 		Use:   "init <slice|account:slice> [dir]",
@@ -17,6 +18,10 @@ func (r Runner) workspaceCommands(opts *commandOptions) []*cobra.Command {
 Without --lazy, gs init checks the slice out into dir (created if missing) or
 the current directory, which must be empty: every file is downloaded, which
 grows with the slice.
+
+With --changeset <id-or-handle>, gs init materializes an open changeset directly
+into the new workspace at its base commit with its effective edits applied and
+sets it as the active changeset (inferring the slice when omitted).
 
 With --lazy, gs init mounts the slice at dir (default: the current, empty
 directory) as a lazy workspace (Linux FUSE; macOS kext-less local NFSv3 by
@@ -32,26 +37,26 @@ process shared by all your lazy workspaces, which exits when the last is
 unmounted. After a reboot or gs unmount, gs mount <dir> brings the workspace back
 with its edits. --prefetch <glob> (relative to the mount, repeatable) fetches
 matching files in the background; --read-only refuses writes.`,
-		Args: rangeArgs(1, 2, "gs init <slice|account:slice> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
+		Args: maxArgs(2, "gs init <slice|account:slice> [dir] [--changeset <id-or-handle>]  |  gs init --changeset <id-or-handle> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			sliceArg, dirArg, err := parseInitPositionalArgs(args, initChangeset)
+			if err != nil {
+				return err
+			}
 			if !initLazy {
 				if initReadOnly || len(initPrefetch) > 0 || cmd.Flags().Changed("backend") || initLazyTree {
 					return userError("invalid_args", "--read-only, --prefetch, --backend, and --lazy-tree apply to lazy workspaces only", "Add --lazy.")
 				}
-				if len(args) == 2 {
-					into, err := r.prepareInitDir(args[1])
+				if dirArg != "" {
+					into, err := r.prepareInitDir(dirArg)
 					if err != nil {
 						return err
 					}
 					sub := r
 					sub.Dir = into
-					return sub.runWorkspaceInit(cmd.Context(), *opts, args[0], "")
+					return sub.runWorkspaceInitWithChangeset(cmd.Context(), *opts, sliceArg, "", initChangeset)
 				}
-				return r.runWorkspaceInit(cmd.Context(), *opts, args[0], "")
-			}
-			dir := ""
-			if len(args) == 2 {
-				dir = args[1]
+				return r.runWorkspaceInitWithChangeset(cmd.Context(), *opts, sliceArg, "", initChangeset)
 			}
 			var readOnlySetting *bool
 			if cmd.Flags().Changed("read-only") {
@@ -65,9 +70,10 @@ matching files in the background; --read-only refuses writes.`,
 			if cmd.Flags().Changed("lazy-tree") {
 				lazyTreeSetting = &initLazyTree
 			}
-			return r.runInitLazyWithOptions(cmd.Context(), *opts, args[0], dir, readOnlySetting, initPrefetch, backendSetting, lazyTreeSetting)
+			return r.runInitLazyWithChangeset(cmd.Context(), *opts, sliceArg, dirArg, readOnlySetting, initPrefetch, backendSetting, lazyTreeSetting, initChangeset)
 		},
 	}
+	initCmd.Flags().StringVar(&initChangeset, "changeset", "", "materialize an open changeset (id or handle) into the new workspace")
 	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a lazy workspace (FUSE or local NFSv3) instead of checking it out")
 	initCmd.Flags().BoolVar(&initReadOnly, "read-only", false, "with --lazy, refuse writes")
 	initCmd.Flags().StringArrayVar(&initPrefetch, "prefetch", nil, "with --lazy, fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable")

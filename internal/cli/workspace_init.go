@@ -9,9 +9,113 @@ import (
 
 	wsmeta "gitslice.io/gitslice/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc"
 )
 
+func parseInitPositionalArgs(args []string, changeset string) (sliceArg, dirArg string, err error) {
+	hasChangeset := strings.TrimSpace(changeset) != ""
+	switch len(args) {
+	case 0:
+		if !hasChangeset {
+			return "", "", userError("invalid_args", "init requires a slice argument", "Usage: gs init <slice|account:slice> [dir]  |  gs init --changeset <id-or-handle> [dir]")
+		}
+		return "", "", nil
+	case 1:
+		arg := strings.TrimSpace(args[0])
+		if hasChangeset && isExplicitInitDirArg(arg) {
+			return "", arg, nil
+		}
+		return arg, "", nil
+	case 2:
+		return strings.TrimSpace(args[0]), strings.TrimSpace(args[1]), nil
+	default:
+		return "", "", userError("invalid_args", "too many arguments", "Usage: gs init <slice|account:slice> [dir] [--changeset <id-or-handle>]")
+	}
+}
+
+func isExplicitInitDirArg(arg string) bool {
+	if arg == "." || arg == ".." {
+		return true
+	}
+	if filepath.IsAbs(arg) || strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") {
+		return true
+	}
+	return false
+}
+
+type initChangesetTarget struct {
+	cs           *corev1.Changeset
+	stack        *corev1.ChangesetStack
+	baseCommitID string
+}
+
+func (r Runner) resolveInitChangesetTarget(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, sliceRef, changesetSelector string) (*initChangesetTarget, *corev1.SliceRef, error) {
+	changesetSelector = strings.TrimSpace(changesetSelector)
+	if changesetSelector == "" {
+		ref, err := r.resolveSliceRefInput(ctx, cfg, conn, sliceRef)
+		return nil, ref, err
+	}
+	cs, err := corev1.NewChangesetServiceClient(conn).GetChangeset(ctx, &corev1.GetChangesetRequest{ChangesetId: changesetSelector})
+	if err != nil {
+		return nil, nil, err
+	}
+	label := firstNonEmpty(displayChangesetID(cs), cs.Id)
+	if cs.Status == "submitted" || cs.Status == "abandoned" {
+		return nil, nil, userError(
+			"invalid_changeset_status",
+			fmt.Sprintf("changeset %s is %s; only open changesets can be initialized", label, cs.Status),
+			"Initialize the slice directly with gs init <slice>.",
+		)
+	}
+	if cs.AuthoringSlice == nil || strings.TrimSpace(cs.AuthoringSlice.Account) == "" || strings.TrimSpace(cs.AuthoringSlice.Slice) == "" {
+		return nil, nil, userError("invalid_changeset", fmt.Sprintf("changeset %s has no authoring slice", label), "")
+	}
+	var ref *corev1.SliceRef
+	if strings.TrimSpace(sliceRef) != "" {
+		ref, err = r.resolveSliceRefInput(ctx, cfg, conn, sliceRef)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ref.Account != cs.AuthoringSlice.Account || ref.Slice != cs.AuthoringSlice.Slice {
+			return nil, nil, userError(
+				"slice_mismatch",
+				fmt.Sprintf("changeset %s belongs to %s:%s, not %s:%s", label, cs.AuthoringSlice.Account, cs.AuthoringSlice.Slice, ref.Account, ref.Slice),
+				"Pass the matching slice or omit the slice argument when using --changeset.",
+			)
+		}
+	} else {
+		ref = &corev1.SliceRef{Account: cs.AuthoringSlice.Account, Slice: cs.AuthoringSlice.Slice}
+	}
+	baseCommitID := strings.TrimSpace(cs.BaseCommitId)
+	var targetStack *corev1.ChangesetStack
+	if strings.TrimSpace(cs.StackId) != "" {
+		targetStack, err = corev1.NewChangesetStackServiceClient(conn).GetStack(ctx, &corev1.GetStackRequest{StackId: cs.StackId})
+		if err != nil {
+			return nil, nil, err
+		}
+		baseCommitID = firstNonEmpty(strings.TrimSpace(targetStack.BaseCommitId), baseCommitID)
+	} else {
+		targetStack = &corev1.ChangesetStack{
+			BaseCommitId: baseCommitID,
+			RootEntryId:  cs.Id,
+			Entries: []*corev1.ChangesetStackEntry{{
+				ChangesetId: cs.Id,
+				Changeset:   cs,
+			}},
+		}
+	}
+	return &initChangesetTarget{
+		cs:           cs,
+		stack:        targetStack,
+		baseCommitID: baseCommitID,
+	}, ref, nil
+}
+
 func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, sliceRef, agentConversationID string) error {
+	return r.runWorkspaceInitWithChangeset(ctx, opts, sliceRef, agentConversationID, "")
+}
+
+func (r Runner) runWorkspaceInitWithChangeset(ctx context.Context, opts commandOptions, sliceRef, agentConversationID, changesetSelector string) error {
 	cfg, err := r.readUserConfig()
 	if err != nil {
 		return err
@@ -29,13 +133,17 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 	}
 	defer conn.Close()
 	callCtx := authContext(ctx, cfg)
-	ref, err := r.resolveSliceRefInput(callCtx, cfg, conn, sliceRef)
+	target, ref, err := r.resolveInitChangesetTarget(callCtx, cfg, conn, sliceRef, changesetSelector)
 	if err != nil {
 		return err
 	}
-	// One streamed call gives the slice, the head, the listing and, into an
+	checkoutCommitID := ""
+	if target != nil {
+		checkoutCommitID = target.baseCommitID
+	}
+	// One streamed call gives the slice, the base commit, the listing and, into an
 	// empty cache, the files.
-	checkout, err := receiveCheckout(callCtx, conn, ref, cache)
+	checkout, err := receiveCheckoutAt(callCtx, conn, ref, checkoutCommitID, cache)
 	if err != nil {
 		return err
 	}
@@ -48,6 +156,12 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 		IncludedPaths:  slice.Definition.IncludedPaths,
 		BaseCommitID:   commitID,
 		ConversationID: strings.TrimSpace(agentConversationID),
+	}
+	wsState := WorkspaceState{BaseCommitID: commitID}
+	if target != nil {
+		wsState.ActiveStackID = target.cs.StackId
+		wsState.CurrentChangesetID = target.cs.Id
+		wsState.CurrentPatchsetID = target.cs.CurrentPatchsetId
 	}
 	root := r.cwd()
 	gsDir := filepath.Join(root, ".gs")
@@ -69,7 +183,7 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 	if err := os.MkdirAll(gsDir, 0o755); err != nil {
 		return err
 	}
-	if err := writeJSONFile(filepath.Join(gsDir, "state.json"), WorkspaceState{BaseCommitID: commitID}, 0o644); err != nil {
+	if err := writeJSONFile(filepath.Join(gsDir, "state.json"), wsState, 0o644); err != nil {
 		return err
 	}
 	if err := wsmeta.WriteBaseSnapshot(root, BaseSnapshot{CommitID: commitID, Files: map[string]BaseSnapshotFile{}}); err != nil {
@@ -78,6 +192,22 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 	hydrated, err := r.hydrateListing(callCtx, conn, root, workspace, checkout, cache)
 	if err != nil {
 		return err
+	}
+	if target != nil {
+		baseSnapshot, err := wsmeta.ReadBaseSnapshot(root)
+		if err != nil {
+			return err
+		}
+		effectiveSnapshot, err := r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, workspace, baseSnapshot, target.stack, target.cs.Id)
+		if err != nil {
+			return err
+		}
+		if err := r.materializeSnapshotDeltaAt(ctx, conn, cfg, workspace, root, baseSnapshot, effectiveSnapshot, nil); err != nil {
+			return err
+		}
+		if target.cs.StackId != "" {
+			_ = writeJSONFile(filepath.Join(gsDir, "dependency-tree.json"), target.stack, 0o644)
+		}
 	}
 	// Write .gs/slice.json last so an aborted init never looks like an
 	// initialized workspace.
@@ -109,6 +239,18 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 			"included_paths":      slice.Definition.IncludedPaths,
 			"files_under":         workspaceFilesLocation(slice.Definition.IncludedPaths),
 		}
+		if target != nil {
+			payload["changeset_id"] = target.cs.Id
+			if handle := displayChangesetID(target.cs); handle != "" {
+				payload["changeset_handle"] = handle
+			}
+			if target.cs.CurrentPatchsetId != "" {
+				payload["patchset_id"] = target.cs.CurrentPatchsetId
+			}
+			if target.cs.StackId != "" {
+				payload["stack_id"] = target.cs.StackId
+			}
+		}
 		if len(guides) > 0 {
 			payload["agent_guides"] = guides
 		}
@@ -127,6 +269,12 @@ func (r Runner) runWorkspaceInit(ctx context.Context, opts commandOptions, slice
 		return nil
 	}
 	fmt.Fprintf(r.Stdout, "initialized workspace for %s:%s\n", ref.Account, ref.Slice)
+	if target != nil {
+		fmt.Fprintf(r.Stdout, "active changeset: %s\n", firstNonEmpty(displayChangesetID(target.cs), target.cs.Id))
+		if target.cs.StackId != "" {
+			fmt.Fprintf(r.Stdout, "dependencies: %s\n", target.cs.StackId)
+		}
+	}
 	if where := workspaceFilesLocation(slice.Definition.IncludedPaths); where != "" {
 		fmt.Fprintf(r.Stdout, "files are under %s\n", where)
 	}

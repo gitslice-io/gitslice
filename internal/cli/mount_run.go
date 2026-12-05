@@ -26,6 +26,7 @@ type mountRunOptions struct {
 	agentConversationID string
 	backend             *string
 	lazyTree            *bool
+	changesetArg        string
 }
 
 func isLazyTreeEnv(getenv func(string) string) bool {
@@ -85,7 +86,7 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 		}
 	}
 	wantLazyTree := (cfg.lazyTree != nil && *cfg.lazyTree) || isLazyTreeEnv(r.Getenv)
-	rec, created, err := r.mountRecordForWithOptions(ctx, sliceArg, dir, workspaceID, strings.TrimSpace(agentConversationID), wantLazyTree, !opts.Quiet && !opts.JSONOutput())
+	rec, created, target, err := r.mountRecordForWithChangeset(ctx, sliceArg, dir, workspaceID, strings.TrimSpace(agentConversationID), strings.TrimSpace(cfg.changesetArg), wantLazyTree, !opts.Quiet && !opts.JSONOutput())
 	if err != nil {
 		return err
 	}
@@ -158,8 +159,28 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 	if err := r.attachViaSupervisor(rec); err != nil {
 		return err
 	}
+	if target != nil {
+		sub := r
+		sub.Dir = rec.MountPath
+		if err := sub.applyInitChangesetToLazyWorkspace(ctx, rec, target); err != nil {
+			return err
+		}
+	}
 	if opts.JSONOutput() {
-		return r.writeJSONOutput(opts, map[string]any{"id": rec.ID, "ref": rec.Account + ":" + rec.Slice, "mount_path": rec.MountPath, "base_commit": rec.BaseCommit, "files": rec.Files})
+		payload := map[string]any{"id": rec.ID, "ref": rec.Account + ":" + rec.Slice, "mount_path": rec.MountPath, "base_commit": rec.BaseCommit, "files": rec.Files}
+		if target != nil {
+			payload["changeset_id"] = target.cs.Id
+			if handle := displayChangesetID(target.cs); handle != "" {
+				payload["changeset_handle"] = handle
+			}
+			if target.cs.CurrentPatchsetId != "" {
+				payload["patchset_id"] = target.cs.CurrentPatchsetId
+			}
+			if target.cs.StackId != "" {
+				payload["stack_id"] = target.cs.StackId
+			}
+		}
+		return r.writeJSONOutput(opts, payload)
 	}
 	if !opts.Quiet {
 		mode := "edits stay on this machine until gs create"
@@ -167,7 +188,56 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 			mode = "read-only"
 		}
 		fmt.Fprintf(r.Stdout, "mounted %s:%s at %s (%d files, fetched on first read; %s)\n", rec.Account, rec.Slice, rec.MountPath, rec.Files, mode)
+		if target != nil {
+			fmt.Fprintf(r.Stdout, "active changeset: %s\n", firstNonEmpty(displayChangesetID(target.cs), target.cs.Id))
+			if target.cs.StackId != "" {
+				fmt.Fprintf(r.Stdout, "dependencies: %s\n", target.cs.StackId)
+			}
+		}
 		fmt.Fprintf(r.Stdout, "workspace %s; gs unmount %s to stop\n", rec.ID, rec.MountPath)
+	}
+	return nil
+}
+
+func (r Runner) applyInitChangesetToLazyWorkspace(ctx context.Context, rec mountRecord, target *initChangesetTarget) error {
+	userCfg, conn, _, err := r.authenticatedConn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	ws := WorkspaceConfig{
+		Account:        rec.Account,
+		Slice:          rec.Slice,
+		SliceID:        rec.SliceID,
+		DefinitionHash: rec.DefinitionHash,
+		IncludedPaths:  rec.IncludedPaths,
+		BaseCommitID:   rec.BaseCommit,
+		ConversationID: rec.ConversationID,
+	}
+	ancestorEdits, err := r.resolveStackAncestorEdits(ctx, conn, userCfg, rec.BaseCommit, target.stack, target.cs.Id)
+	if err != nil {
+		return err
+	}
+	lw := &lazyWorkspace{r: r, rec: rec, root: rec.MountPath}
+	diff, err := r.lazyFileEditsDiff(ctx, conn, userCfg, ws, lw, nil, ancestorEdits)
+	if err != nil {
+		return err
+	}
+	if err := r.switchLazyWorkspaceWithDiff(ctx, lw, ws, nil, diff, lazySwitchOptions{skipAutoCheckpoint: true}); err != nil {
+		return err
+	}
+	gsDir := r.mountGsDir(rec.ID)
+	wsState := WorkspaceState{
+		BaseCommitID:       rec.BaseCommit,
+		ActiveStackID:      target.cs.StackId,
+		CurrentChangesetID: target.cs.Id,
+		CurrentPatchsetID:  target.cs.CurrentPatchsetId,
+	}
+	if err := writeJSONFile(filepath.Join(gsDir, "state.json"), wsState, 0o644); err != nil {
+		return err
+	}
+	if target.cs.StackId != "" {
+		_ = writeJSONFile(filepath.Join(gsDir, "dependency-tree.json"), target.stack, 0o644)
 	}
 	return nil
 }
@@ -179,84 +249,95 @@ func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, 
 }
 
 func (r Runner) mountRecordForWithOptions(ctx context.Context, sliceArg, dir, workspaceID, conversationID string, lazyTree, progress bool) (rec mountRecord, created bool, err error) {
+	rec, created, _, err = r.mountRecordForWithChangeset(ctx, sliceArg, dir, workspaceID, conversationID, "", lazyTree, progress)
+	return rec, created, err
+}
+
+func (r Runner) mountRecordForWithChangeset(ctx context.Context, sliceArg, dir, workspaceID, conversationID, changesetArg string, lazyTree, progress bool) (rec mountRecord, created bool, target *initChangesetTarget, err error) {
 	if workspaceID != "" {
 		found, err := r.readMountRecord(workspaceID)
 		if err != nil {
-			return rec, false, userError("not_a_lazy_workspace", "no lazy workspace "+workspaceID, "Run gs mount list.")
+			return rec, false, nil, userError("not_a_lazy_workspace", "no lazy workspace "+workspaceID, "Run gs mount list.")
 		}
 		if found.MountPath != "" && found.MountPath != dir {
 			if isMounted(found.MountPath) {
-				return rec, false, userError("already_mounted", "lazy workspace "+found.ID+" is already mounted at "+found.MountPath, "Run gs unmount "+found.MountPath+" before mounting it at another path.")
+				return rec, false, nil, userError("already_mounted", "lazy workspace "+found.ID+" is already mounted at "+found.MountPath, "Run gs unmount "+found.MountPath+" before mounting it at another path.")
 			}
 			if _, err := r.callMountDaemon(found.ID, mountControlRequest{Op: "status"}); err == nil {
-				return rec, false, userError("already_mounted", "lazy workspace "+found.ID+" is already mounted at "+found.MountPath, "Run gs unmount "+found.MountPath+" before mounting it at another path.")
+				return rec, false, nil, userError("already_mounted", "lazy workspace "+found.ID+" is already mounted at "+found.MountPath, "Run gs unmount "+found.MountPath+" before mounting it at another path.")
 			}
 		}
 		records, err := r.mountRecords()
 		if err != nil {
-			return rec, false, err
+			return rec, false, nil, err
 		}
 		for _, existing := range records {
 			if existing.MountPath == dir && existing.ID != found.ID {
-				return rec, false, userError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+":"+existing.Slice, "Use another directory, or discard the other workspace first.")
+				return rec, false, nil, userError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+":"+existing.Slice, "Use another directory, or discard the other workspace first.")
 			}
 		}
-		return found, false, nil
+		return found, false, nil, nil
 	}
 	records, err := r.mountRecords()
 	if err != nil {
-		return rec, false, err
+		return rec, false, nil, err
 	}
 	for _, existing := range records {
 		if existing.MountPath == dir {
 			if sliceArg != "" && !strings.EqualFold(strings.ReplaceAll(sliceArg, "/", ":"), existing.Account+":"+existing.Slice) && !strings.EqualFold(sliceArg, existing.Slice) {
-				return rec, false, userError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+":"+existing.Slice, "Use another directory, or gs mount "+existing.Account+":"+existing.Slice+" "+dir+" to re-attach it.")
+				return rec, false, nil, userError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+":"+existing.Slice, "Use another directory, or gs mount "+existing.Account+":"+existing.Slice+" "+dir+" to re-attach it.")
 			}
-			return existing, false, nil
+			return existing, false, nil, nil
 		}
 	}
-	if sliceArg == "" {
-		return rec, false, userError("slice_required", "no lazy workspace at "+dir, "Run gs mount <slice|account:slice> "+dir+".")
+	if sliceArg == "" && changesetArg == "" {
+		return rec, false, nil, userError("slice_required", "no lazy workspace at "+dir, "Run gs mount <slice|account:slice> "+dir+".")
 	}
 	cfg, conn, callCtx, err := r.authenticatedConn(ctx)
 	if err != nil {
-		return rec, false, err
+		return rec, false, nil, err
 	}
 	defer conn.Close()
-	if progress {
-		fmt.Fprintf(r.stderr(), "listing %s...\n", sliceArg)
-	}
-	ref, err := r.resolveSliceRefInput(callCtx, cfg, conn, sliceArg)
+	target, ref, err := r.resolveInitChangesetTarget(callCtx, cfg, conn, sliceArg, changesetArg)
 	if err != nil {
-		return rec, false, err
+		return rec, false, nil, err
+	}
+	if progress {
+		fmt.Fprintf(r.stderr(), "listing %s:%s...\n", ref.Account, ref.Slice)
+	}
+	checkoutCommitID := ""
+	if target != nil {
+		checkoutCommitID = target.baseCommitID
 	}
 	if lazyTree {
 		var hdr *receivedCheckout
 		if err = retryUnavailable(callCtx, listingRetryBackoff, func() (err error) {
-			hdr, err = receiveCheckoutHeader(callCtx, conn, ref)
+			hdr, err = receiveCheckoutHeaderAt(callCtx, conn, ref, checkoutCommitID)
 			return err
 		}); err != nil {
-			return rec, false, err
+			return rec, false, nil, err
 		}
 		loader := mountd.NewConnTreeLoader(conn, ref)
 		rootEntries, listErr := loader.ListDir(callCtx, hdr.commitID, "/")
 		if listErr != nil {
-			return rec, false, listErr
+			return rec, false, nil, listErr
 		}
-		return r.createLazyTreeMountRecord(cfg.ServerAddr, dir, conversationID, hdr, rootEntries)
+		rec, created, err = r.createLazyTreeMountRecord(cfg.ServerAddr, dir, conversationID, hdr, rootEntries)
+		return rec, created, target, err
 	}
 	cache, err := r.objectCache()
 	if err != nil {
-		return rec, false, err
+		return rec, false, nil, err
 	}
 	var checkout *receivedCheckout
 	if err = retryUnavailable(callCtx, listingRetryBackoff, func() (err error) {
-		checkout, err = receiveCheckoutListing(callCtx, conn, ref, cache)
+		checkout, err = receiveCheckoutListingAt(callCtx, conn, ref, checkoutCommitID, cache)
 		return err
 	}); err != nil {
-		return rec, false, err
+		return rec, false, nil, err
 	}
-	return r.createMountRecord(cfg.ServerAddr, dir, conversationID, checkout)
+	rec, created, err = r.createMountRecord(cfg.ServerAddr, dir, conversationID, checkout)
+	return rec, created, target, err
 }
 
 func (r Runner) createLazyTreeMountRecord(serverAddr, dir, conversationID string, hdr *receivedCheckout, rootEntries []lazyfs.BaseEntry) (rec mountRecord, created bool, err error) {

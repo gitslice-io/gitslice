@@ -167,6 +167,20 @@ func (s *ChangesetStackService) ReparentStackEntry(ctx context.Context, req *cor
 	} else if err := s.authorizeStackOwner(ctx, subjectID, stack, authz.ActionPropose); err != nil {
 		return nil, err
 	}
+	if newParentID := strings.TrimSpace(req.NewParentChangesetId); newParentID != "" && stackEntryByID(stack, newParentID) == nil {
+		if newParent, getErr := s.Changesets.Get(ctx, newParentID); getErr == nil && newParent != nil && strings.TrimSpace(newParent.StackId) != "" && newParent.StackId != stack.Id {
+			targetStack, err := s.getStackWithSlice(ctx, newParent.StackId, authz.ActionPropose)
+			if err != nil {
+				return nil, err
+			}
+			if !sameSliceRef(stack.AuthoringSlice, targetStack.AuthoringSlice) || stack.TargetRef != targetStack.TargetRef {
+				return nil, status.Error(codes.InvalidArgument, "cannot reparent across different slices")
+			}
+			if err := s.authorizeAddEntry(ctx, subjectID, targetStack, newParentID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	stack, err = s.Changesets.ReparentStackEntry(ctx, req)
 	if err != nil {
 		return nil, grpcError(err)
@@ -210,7 +224,8 @@ func (s *ChangesetStackService) DetachStackEntry(ctx context.Context, req *corev
 
 // authorizeAddEntry checks who may add a changeset to a stack: an owner of the
 // parent entry (or of the stack), as AddStackEntry and CreateChangeset with a
-// stack_id both require.
+// stack_id both require. When adopting a standalone draft as the root of an
+// empty stack, the caller must also own that standalone changeset.
 func (s *ChangesetStackService) authorizeAddEntry(ctx context.Context, subjectID string, stack *corev1.ChangesetStack, parentChangesetID string) error {
 	parentID := strings.TrimSpace(parentChangesetID)
 	if parentID != "" {
@@ -226,6 +241,14 @@ func (s *ChangesetStackService) authorizeAddEntry(ctx context.Context, subjectID
 				return err
 			}
 			return nil
+		}
+		if stack.RootEntryId == "" && len(stack.Entries) == 0 {
+			if parentCS, getErr := s.Changesets.Get(ctx, parentID); getErr == nil && parentCS != nil && strings.TrimSpace(parentCS.StackId) == "" {
+				changesets := s.changesetService()
+				if _, err := changesets.authorizeChangesetForAction(ctx, subjectID, parentCS, authz.ActionPropose); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return s.authorizeStackOwner(ctx, subjectID, stack, authz.ActionPropose)

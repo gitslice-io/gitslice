@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gitslice.io/gitslice/client/lazyfs"
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -479,28 +480,87 @@ func (r Runner) finishStackTopologyEdit(
 			Conflicts:       workspaceConflictsFromProto(firstConflictPatchset.Conflicts),
 		}
 	}
-	targetSnapshot, err := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, updated, targetChangesetID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if err := r.materializeWorkspaceSnapshot(ctx, conn, cfg, ws, targetSnapshot); err != nil {
-		return nil, nil, nil, err
+	var (
+		targetSnapshot BaseSnapshot
+		newBase        *BaseSnapshot
+	)
+	if updated.BaseCommitId != "" && state.BaseCommitID != "" && updated.BaseCommitId != state.BaseCommitID {
+		if lazy, lazyErr := r.currentLazyWorkspace(); lazyErr != nil {
+			return nil, nil, nil, lazyErr
+		} else if lazy != nil {
+			cache, err := r.objectCache()
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			checkout, err := receiveCheckoutListingAt(callCtx, conn, &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}, updated.BaseCommitId, cache)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			newManifest, err := lazyfs.NewManifest(updated.BaseCommitId, manifestEntries(checkout.entries))
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			snap := manifestSnapshot(newManifest)
+			newBase = &snap
+			targetSnapshot, err = r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, snap, updated, targetChangesetID)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if err := r.switchLazyWorkspace(ctx, conn, cfg, ws, lazy, newManifest, targetSnapshot); err != nil {
+				return nil, nil, nil, err
+			}
+		} else {
+			remoteFiles, err := r.remoteWorkspaceFiles(callCtx, corev1.NewRepositoryServiceClient(conn), ws, updated.BaseCommitId)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			snap := BaseSnapshot{CommitID: updated.BaseCommitId, Files: remoteBaseSnapshotFiles(remoteFiles)}
+			newBase = &snap
+			targetSnapshot, err = r.stackSnapshotThroughChangesetFromBase(ctx, conn, cfg, ws, snap, updated, targetChangesetID)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if err := r.materializeWorkspaceSnapshot(ctx, conn, cfg, ws, targetSnapshot); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		state.BaseCommitID = updated.BaseCommitId
+		ws.BaseCommitID = updated.BaseCommitId
+	} else {
+		targetSnapshot, err = r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, updated, targetChangesetID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if err := r.materializeWorkspaceSnapshot(ctx, conn, cfg, ws, targetSnapshot); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	if conflictState != nil {
 		if err := r.materializeStackRestackConflicts(ctx, conn, cfg, ws, conflictState.Conflicts); err != nil {
 			return nil, nil, nil, err
 		}
 	}
-	if err := r.writeWorkspaceState(*state); err != nil {
-		return nil, nil, nil, err
-	}
-	if conflictState != nil {
-		if err := r.writeWorkspaceConflictState(*conflictState); err != nil {
+	if newBase != nil {
+		conflictUpdate := conflictState
+		if conflictUpdate == nil {
+			conflictUpdate = &WorkspaceConflictState{}
+		}
+		metaStore := &WorkspaceMetadataStore{r: r}
+		if err := metaStore.CommitBase(ws, *state, *newBase, conflictUpdate); err != nil {
 			return nil, nil, nil, err
 		}
 	} else {
-		if err := r.clearWorkspaceConflictState(); err != nil {
+		if err := r.writeWorkspaceState(*state); err != nil {
 			return nil, nil, nil, err
+		}
+		if conflictState != nil {
+			if err := r.writeWorkspaceConflictState(*conflictState); err != nil {
+				return nil, nil, nil, err
+			}
+		} else {
+			if err := r.clearWorkspaceConflictState(); err != nil {
+				return nil, nil, nil, err
+			}
 		}
 	}
 	return updated, restackedIDs, firstConflict, nil

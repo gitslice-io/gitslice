@@ -38,6 +38,9 @@ type overlayEditSource struct {
 	// ancestorEdits, when non-empty with useLayerBase, are the ordered file
 	// edits of ancestor changesets on top of the layer's base commit.
 	ancestorEdits []*corev1.FileEdit
+	// ignoreUntouchedAncestors skips ancestor paths that have no local overlay
+	// edit when stacking from a workspace that has not materialized the parent.
+	ignoreUntouchedAncestors bool
 	// redirects, when set (or provided by fs via redirectView), excludes build
 	// output redirections (such as redirection symlinks) from workspace edits.
 	redirects []mountd.Redirect
@@ -168,18 +171,20 @@ func (s overlayEditSource) edits(ctx context.Context, base BaseSnapshot, _ int) 
 		if err != nil {
 			return found, err
 		}
-		for p := range delta {
-			if _, ok := states[p]; ok {
-				continue
-			}
-			m, err := loadManifest()
-			if err != nil {
-				return found, err
-			}
-			if entry, ok := m.Lookup(p); ok && entry.Kind != lazyfs.KindDir {
-				states[p] = overlayState{exists: true, hash: entry.ContentHash, mode: entry.Mode}
-			} else {
-				states[p] = overlayState{}
+		if !s.ignoreUntouchedAncestors {
+			for p := range delta {
+				if _, ok := states[p]; ok {
+					continue
+				}
+				m, err := loadManifest()
+				if err != nil {
+					return found, err
+				}
+				if entry, ok := m.Lookup(p); ok && entry.Kind != lazyfs.KindDir {
+					states[p] = overlayState{exists: true, hash: entry.ContentHash, mode: entry.Mode}
+				} else {
+					states[p] = overlayState{}
+				}
 			}
 		}
 	}

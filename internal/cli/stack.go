@@ -417,6 +417,82 @@ func (r Runner) materializeWorkspaceSnapshot(ctx context.Context, conn *grpc.Cli
 	return nil
 }
 
+// materializeSnapshotDeltaAt applies only the file additions, updates, and
+// deletions needed to move root from fromSnapshot to toSnapshot (restricted to
+// onlyPaths when non-nil). It does not modify .gs/base_snapshot.json.
+func (r Runner) materializeSnapshotDeltaAt(
+	ctx context.Context,
+	conn *grpc.ClientConn,
+	cfg UserConfig,
+	ws WorkspaceConfig,
+	root string,
+	fromSnapshot, toSnapshot BaseSnapshot,
+	onlyPaths map[string]bool,
+) error {
+	pathSet := map[string]struct{}{}
+	if onlyPaths != nil {
+		for p := range onlyPaths {
+			pathSet[p] = struct{}{}
+		}
+	} else {
+		for p := range fromSnapshot.Files {
+			pathSet[p] = struct{}{}
+		}
+		for p := range toSnapshot.Files {
+			pathSet[p] = struct{}{}
+		}
+	}
+	var toDelete []string
+	var toWrite []BaseSnapshotFile
+	for p := range pathSet {
+		fromFile, fromOK := fromSnapshot.Files[p]
+		toFile, toOK := toSnapshot.Files[p]
+		if sameSnapshotFile(fromFile, fromOK, toFile, toOK) {
+			continue
+		}
+		if !toOK {
+			toDelete = append(toDelete, p)
+		} else {
+			toWrite = append(toWrite, toFile)
+		}
+	}
+	if len(toDelete) == 0 && len(toWrite) == 0 {
+		return nil
+	}
+	sort.Strings(toDelete)
+	for _, p := range toDelete {
+		rel := fromSnapshot.Files[p].RelPath
+		if rel == "" {
+			var err error
+			rel, err = workspaceRelPath(ws, p)
+			if err != nil {
+				return err
+			}
+		}
+		if err := ensureNotReservedGsPath(rel); err != nil {
+			return err
+		}
+		if err := removeConfinedWorkspaceFile(root, rel); err != nil {
+			return err
+		}
+	}
+	if len(toWrite) == 0 {
+		return nil
+	}
+	cache, err := r.objectCache()
+	if err != nil {
+		return err
+	}
+	blob := corev1.NewBlobServiceClient(conn)
+	sort.Slice(toWrite, func(i, j int) bool { return toWrite[i].Path < toWrite[j].Path })
+	for _, file := range toWrite {
+		if err := r.writeSnapshotFile(ctx, blob, cache, cfg, ws, root, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r Runner) writeSnapshotFile(ctx context.Context, blob corev1.BlobServiceClient, cache *clientcache.ObjectCache, cfg UserConfig, ws WorkspaceConfig, root string, file BaseSnapshotFile) error {
 	if file.ContentHash == "" {
 		return nil

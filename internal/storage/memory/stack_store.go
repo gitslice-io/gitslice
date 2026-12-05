@@ -170,10 +170,9 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 	newParentPatchsetID := strings.TrimSpace(req.NewParentPatchsetId)
 	if newParentID == "" {
 		newParentPatchsetID = ""
-	} else {
-		parentEntry := stackEntryByChangeset(stack, newParentID)
+	} else if parentEntry := stackEntryByChangeset(stack, newParentID); parentEntry != nil {
 		parent := s.b.changesets[newParentID]
-		if parentEntry == nil || parent == nil {
+		if parent == nil {
 			return nil, storage.ErrInvalid
 		}
 		if parent.Status == "abandoned" {
@@ -188,6 +187,87 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 		if newParentPatchsetID == "" || newParentPatchsetID != parent.CurrentPatchsetId {
 			return nil, storage.ErrConflict
 		}
+	} else {
+		// Cross-stack reparent onto a parent in another open stack on the same slice.
+		parent := s.b.changesets[newParentID]
+		if parent == nil || strings.TrimSpace(parent.StackId) == "" || parent.StackId == stack.Id {
+			return nil, storage.ErrInvalid
+		}
+		targetStack := s.b.stacks[strings.TrimSpace(parent.StackId)]
+		if targetStack == nil {
+			return nil, storage.ErrInvalid
+		}
+		if targetStack.Status == "closed" {
+			return nil, storage.ErrConflict
+		}
+		if !sameSliceRef(stack.AuthoringSlice, targetStack.AuthoringSlice) || stack.TargetRef != targetStack.TargetRef {
+			return nil, storage.ErrInvalid
+		}
+		if parent.Status == "abandoned" || parent.Status == "submitted" {
+			return nil, storage.ErrConflict
+		}
+		if stackEntryByChangeset(targetStack, newParentID) == nil {
+			return nil, storage.ErrInvalid
+		}
+		if newParentPatchsetID == "" {
+			newParentPatchsetID = parent.CurrentPatchsetId
+		}
+		if newParentPatchsetID == "" || newParentPatchsetID != parent.CurrentPatchsetId {
+			return nil, storage.ErrConflict
+		}
+		descendants := s.b.stackSubtreeIDsLocked(stack, entry.ChangesetId)
+		for id := range descendants {
+			descCS := s.b.changesets[id]
+			if descCS == nil {
+				return nil, storage.ErrNotFound
+			}
+			if descCS.Status != "draft" {
+				return nil, storage.ErrConflict
+			}
+		}
+		remaining := make([]*corev1.ChangesetStackEntry, 0, len(stack.Entries)-len(descendants))
+		var movedEntry *corev1.ChangesetStackEntry
+		for _, candidate := range stack.Entries {
+			if candidate == nil {
+				continue
+			}
+			if _, ok := descendants[candidate.ChangesetId]; ok {
+				next := cloneStackEntry(candidate)
+				next.StackId = targetStack.Id
+				next.State = "needs_restack"
+				if next.ChangesetId == entry.ChangesetId {
+					next.ParentChangesetId = newParentID
+					next.ParentPatchsetId = newParentPatchsetID
+					movedEntry = next
+				}
+				targetStack.Entries = append(targetStack.Entries, next)
+				if descCS := s.b.changesets[next.ChangesetId]; descCS != nil {
+					descCS.StackId = targetStack.Id
+					if next.ChangesetId == entry.ChangesetId {
+						descCS.ParentChangesetId = newParentID
+						descCS.ParentPatchsetId = newParentPatchsetID
+						descCS.BaseKind = "patchset"
+					}
+				}
+				continue
+			}
+			remaining = append(remaining, candidate)
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		stack.Entries = remaining
+		stack.UpdatedAt = now
+		s.b.recomputeStackDisplayLocked(stack)
+		s.b.refreshStackRootAndActiveLocked(stack, "")
+		if len(stack.Entries) == 0 {
+			stack.Status = "closed"
+			stack.UpdatedAt = now
+		} else {
+			s.b.refreshStackStatusLocked(stack.Id)
+		}
+		s.b.reorderStackSiblingLocked(targetStack, movedEntry, req.SiblingOrder)
+		s.b.recomputeStackDisplayLocked(targetStack)
+		s.b.refreshStackRootAndActiveLocked(targetStack, entry.ChangesetId)
+		return s.b.hydrateStackLocked(targetStack), nil
 	}
 	entry.ParentChangesetId = newParentID
 	entry.ParentPatchsetId = newParentPatchsetID

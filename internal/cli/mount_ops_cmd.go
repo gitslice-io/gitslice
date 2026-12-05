@@ -186,17 +186,22 @@ func (r Runner) runInitLazy(ctx context.Context, opts commandOptions, sliceArg, 
 }
 
 func (r Runner) runInitLazyWithOptions(ctx context.Context, opts commandOptions, sliceArg, dirArg string, readOnly *bool, prefetch []string, backend *string, lazyTree *bool) error {
+	return r.runInitLazyWithChangeset(ctx, opts, sliceArg, dirArg, readOnly, prefetch, backend, lazyTree, "")
+}
+
+func (r Runner) runInitLazyWithChangeset(ctx context.Context, opts commandOptions, sliceArg, dirArg string, readOnly *bool, prefetch []string, backend *string, lazyTree *bool, changeset string) error {
 	atCurrent := strings.TrimSpace(dirArg) == ""
 	if atCurrent {
 		dirArg = r.cwd()
 	}
 	if err := r.runMountWithOptions(ctx, opts, mountRunOptions{
-		sliceArg: sliceArg,
-		dirArg:   dirArg,
-		readOnly: readOnly,
-		prefetch: prefetch,
-		backend:  backend,
-		lazyTree: lazyTree,
+		sliceArg:     sliceArg,
+		dirArg:       dirArg,
+		readOnly:     readOnly,
+		prefetch:     prefetch,
+		backend:      backend,
+		lazyTree:     lazyTree,
+		changesetArg: changeset,
 	}); err != nil {
 		return err
 	}

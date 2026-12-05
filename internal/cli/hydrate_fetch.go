@@ -38,7 +38,12 @@ type receivedCheckout struct {
 // sandbox): a warm cache fetches just what it lacks, afterwards. Content goes
 // into the cache, checked against its hash.
 func receiveCheckout(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, cache *clientcache.ObjectCache) (*receivedCheckout, error) {
-	return receiveCheckoutStream(ctx, conn, ref, "", cache, cache.Empty())
+	return receiveCheckoutAt(ctx, conn, ref, "", cache)
+}
+
+// receiveCheckoutAt is receiveCheckout pinned to a specific commit id (or head when empty).
+func receiveCheckoutAt(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string, cache *clientcache.ObjectCache) (*receivedCheckout, error) {
+	return receiveCheckoutStream(ctx, conn, ref, commitID, cache, cache.Empty())
 }
 
 // receiveCheckoutListing reads the listing only, never the content: what a
@@ -56,10 +61,16 @@ func receiveCheckoutListingAt(ctx context.Context, conn *grpc.ClientConn, ref *c
 // and head commit ID) and cancels the stream before any tree entries are sent.
 // Used by --lazy-tree mounts to avoid downloading the entire tree listing up front.
 func receiveCheckoutHeader(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef) (*receivedCheckout, error) {
+	return receiveCheckoutHeaderAt(ctx, conn, ref, "")
+}
+
+// receiveCheckoutHeaderAt is receiveCheckoutHeader at a specific commit id (or head when empty).
+func receiveCheckoutHeaderAt(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string) (*receivedCheckout, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := corev1.NewRepositoryServiceClient(conn).Checkout(streamCtx, &corev1.CheckoutRequest{
 		Slice:          ref,
+		CommitId:       commitID,
 		IncludeContent: false,
 	}, grpc.UseCompressor(gzip.Name))
 	if err != nil {
