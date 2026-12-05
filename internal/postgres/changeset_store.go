@@ -683,13 +683,3 @@ func currentPatchset(cs *corev1.Changeset) *corev1.Patchset {
 	}
 	return cs.Patchsets[len(cs.Patchsets)-1]
 }
-
-func pathInAnyPrefix(prefixes []string, p string) bool {
-	for _, prefix := range prefixes {
-		prefix = strings.TrimRight(prefix, "/")
-		if p == prefix || strings.HasPrefix(p, prefix+"/") {
-			return true
-		}
-	}
-	return false
-}

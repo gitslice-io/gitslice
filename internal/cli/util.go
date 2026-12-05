@@ -57,14 +57,6 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func snapshotFiles(current map[string]workingFile) map[string]BaseSnapshotFile {
-	out := make(map[string]BaseSnapshotFile, len(current))
-	for p, file := range current {
-		out[p] = file.BaseSnapshotFile
-	}
-	return out
-}
-
 func sortFileEdits(edits []*corev1.FileEdit) {
 	sort.Slice(edits, func(i, j int) bool {
 		if edits[i].Path == edits[j].Path {

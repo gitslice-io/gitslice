@@ -233,22 +233,6 @@ func (s *BlobStore) PathsByContentHash(ctx context.Context, contentHashes []stri
 	return out, err
 }
 
-func getBlobTx(ctx context.Context, tx *sql.Tx, blobID string) (*corev1.BlobRecord, error) {
-	var blob corev1.BlobRecord
-	err := tx.QueryRowContext(ctx, `
-		select id, content_hash, size, storage_location, state
-		from blobs
-		where id = $1 and state = 'available'
-	`, blobID).Scan(&blob.Id, &blob.ContentHash, &blob.Size, &blob.StorageLocation, &blob.State)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &blob, nil
-}
-
 func (s *BlobStore) SetGitBlobIDs(ctx context.Context, ids map[string]string) error {
 	if len(ids) == 0 {
 		return nil

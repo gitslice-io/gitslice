@@ -207,11 +207,6 @@ func (r Runner) applyWorkspaceSyncMergeStrategyWithOptions(ctx context.Context, 
 	return nil
 }
 
-func (r Runner) tryLineMergeWorkspaceConflict(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict) (mergedWorkspaceFile, bool, error) {
-	merged, _, ok, err := r.tryLineMergeWorkspaceConflictWithOptions(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict, true)
-	return merged, ok, err
-}
-
 func (r Runner) workspaceConflictHunks(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict) ([]workspace.ConflictHunk, error) {
 	baseFile, baseOK := base.Files[conflict.Path]
 	localFile, localOK := current[conflict.Path]

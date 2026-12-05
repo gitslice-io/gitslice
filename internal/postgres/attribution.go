@@ -31,14 +31,6 @@ func resolveAttributionQuery(ctx context.Context, q dbtx, fallbackSubjectID stri
 	return attr.Normalize()
 }
 
-func (s *ChangesetStore) listApprovals(ctx context.Context, changesetID string) ([]*corev1.ChangesetApproval, error) {
-	byCS, err := s.listApprovalsForChangesets(ctx, []string{changesetID})
-	if err != nil {
-		return nil, err
-	}
-	return byCS[changesetID], nil
-}
-
 func (s *ChangesetStore) listApprovalsForChangesets(ctx context.Context, changesetIDs []string) (map[string][]*corev1.ChangesetApproval, error) {
 	out := make(map[string][]*corev1.ChangesetApproval, len(changesetIDs))
 	if len(changesetIDs) == 0 {

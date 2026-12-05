@@ -503,17 +503,6 @@ func (s *SliceStore) CoveringIDsByPath(ctx context.Context, changedPaths []strin
 	return storage.AssembleCoverageByPath(changedPaths, byPrefix), nil
 }
 
-func (s *SliceStore) requireSliceExists(ctx context.Context, sliceID string) error {
-	var exists bool
-	if err := s.db.QueryRowContext(ctx, `select exists(select 1 from slices where id = $1)`, sliceID).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return ErrNotFound
-	}
-	return nil
-}
-
 func appendSliceDefinitionVersionTx(ctx context.Context, tx *sql.Tx, sliceID string, version int64, definitionHash, visibility string, includedPaths []string, requiredApprovals, requiredHumanApprovals int32, approvers, createdBy string) error {
 	includedJSON, err := encodeJSON(includedPaths)
 	if err != nil {

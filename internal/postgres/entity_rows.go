@@ -12,64 +12,6 @@ import (
 	"gitslice.io/gitslice/internal/sqldb"
 )
 
-func (s *ChangesetStore) ensurePathEntityTx(ctx context.Context, tx *sql.Tx, targetRef, baseCommitID, p string) (*pathEntity, error) {
-	entity, err := getCurrentPathEntityTx(ctx, tx, targetRef, p)
-	if err == nil {
-		return entity, nil
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return nil, err
-	}
-	entry, err := s.repository.getEntryAtCommitTx(ctx, tx, baseCommitID, p)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	kind := entry.Kind
-	contentHash := ""
-	mode := uint32(0)
-	if kind == "file" {
-		contentHash = entry.ContentHash
-		mode = entry.Mode
-	}
-	entity, err = s.createEntityTx(ctx, tx, "", p, kind, contentHash, mode)
-	if err != nil {
-		return nil, err
-	}
-	if err := upsertCurrentPathEntityTx(ctx, tx, dialectForDB(s.db), targetRef, *entity); err != nil {
-		return nil, err
-	}
-	return entity, nil
-}
-
-func (s *ChangesetStore) createEntityTx(ctx context.Context, tx *sql.Tx, commitID, p, kind, contentHash string, mode uint32) (*pathEntity, error) {
-	accountID, err := accountIDForPathTx(ctx, tx, p)
-	if err != nil {
-		return nil, err
-	}
-	entityID, err := objectid.RandomID("ent")
-	if err != nil {
-		return nil, err
-	}
-	var created any
-	if commitID != "" {
-		created = commitID
-	}
-	q := dialectForDB(s.db).UpsertDoNothingSQL(
-		"fs_entities",
-		[]string{"account_id", "entity_id", "kind", "created_commit_id"},
-		nil,
-		1,
-	)
-	_, err = tx.ExecContext(ctx, q, accountID, entityID, kind, created)
-	if err != nil {
-		return nil, err
-	}
-	return &pathEntity{Path: p, AccountID: accountID, EntityID: entityID, Kind: kind, ContentHash: contentHash, Mode: mode}, nil
-}
-
 func insertFSEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, created []stagedEntityCreation) error {
 	if len(created) == 0 {
 		return nil
@@ -204,28 +146,6 @@ func getCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, targetRef string,
 		return rows.Err()
 	})
 	return out, err
-}
-
-func getCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, targetRef, p string) (*pathEntity, error) {
-	var entity pathEntity
-	var contentHash sql.NullString
-	var mode sql.NullInt64
-	err := tx.QueryRowContext(ctx, `
-		select path, account_id, entity_id, kind, content_hash, mode
-		from current_path_entities
-		where target_ref = $1 and path = $2
-	`, targetRef, p).Scan(&entity.Path, &entity.AccountID, &entity.EntityID, &entity.Kind, &contentHash, &mode)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	entity.ContentHash = contentHash.String
-	if mode.Valid && mode.Int64 > 0 {
-		entity.Mode = uint32(mode.Int64)
-	}
-	return &entity, nil
 }
 
 func upsertCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, entity pathEntity) error {
@@ -406,15 +326,6 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 		return err
 	}
 	return upsertCurrentPathEntitiesTx(ctx, tx, d, targetRef, entities)
-}
-
-func markEntityDeletedTx(ctx context.Context, tx *sql.Tx, entity pathEntity, commitID string) error {
-	_, err := tx.ExecContext(ctx, `
-		update fs_entities
-		set deleted_commit_id = $3
-		where account_id = $1 and entity_id = $2
-	`, entity.AccountID, entity.EntityID, commitID)
-	return err
 }
 
 func markEntitiesDeletedTx(ctx context.Context, tx *sql.Tx, deleted []stagedEntityDeletion) error {

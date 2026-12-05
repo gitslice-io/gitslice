@@ -99,18 +99,6 @@ func (s *memObjectStore) getCountKey(key string) int {
 	return s.gets[key]
 }
 
-func (s *memObjectStore) keysWithPrefix(prefix string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []string
-	for k := range s.objects {
-		if strings.HasPrefix(k, prefix) {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
 // cloneTreesOnly returns a new memObjectStore containing only "trees/" objects
 // (and no "derived/" artifacts), for full from-scratch equivalence checks.
 func (s *memObjectStore) cloneTreesOnly() *memObjectStore {

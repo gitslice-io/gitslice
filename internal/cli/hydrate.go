@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"gitslice.io/gitslice/internal/cli/clibase"
 	"gitslice.io/gitslice/internal/workspace"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -424,18 +423,4 @@ func (h *workspaceHydrator) recordFile(entry *corev1.TreeEntry, rel, target stri
 	}
 	h.mu.Unlock()
 	h.progress.Add(1)
-}
-
-// writeWorkspaceFile materializes one file. A symlink whose target is a
-// safe relative path inside the workspace becomes a real symlink (its content
-// is the link target, as in Git). Other symlinks are written as regular files
-// containing the target; the workspace scan treats that fallback as unchanged.
-// A regular file never writes through an existing symlink at the same path.
-func writeWorkspaceFile(target string, mode uint32, r io.Reader) (int64, error) {
-	root, rel, err := workspace.InferConfiningRootForTarget(target)
-	if err != nil {
-		return 0, err
-	}
-	_, n, err := writeConfinedWorkspaceFile(root, rel, mode, r)
-	return n, err
 }

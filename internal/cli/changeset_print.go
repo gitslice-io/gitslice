@@ -51,7 +51,7 @@ func printChangesetDetails(w io.Writer, cs *corev1.Changeset, explain bool) {
 			fmt.Fprintf(w, "approved_by: %s\n", strings.Join(appLabels, ", "))
 		}
 	}
-	fmt.Fprintf(w, "authoring_slice: %s\n", changesetSliceLabel(cs.AuthoringSlice))
+	fmt.Fprintf(w, "authoring_slice: %s\n", sliceRefLabel(cs.AuthoringSlice))
 	if cs.TargetRef != "" {
 		fmt.Fprintf(w, "target_ref: %s\n", cs.TargetRef)
 	}
@@ -243,13 +243,6 @@ func pathSetEntryPaths(entries []*corev1.PathSetEntry) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func changesetSliceLabel(ref *corev1.SliceRef) string {
-	if ref == nil {
-		return ""
-	}
-	return ref.Account + ":" + ref.Slice
 }
 
 func changedPathsFromEdits(edits []*corev1.FileEdit) []string {

@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"io"
 	"strings"
 	"testing"
 )
@@ -56,20 +54,4 @@ func TestBrowsePrintsWebURL(t *testing.T) {
 			}
 		})
 	}
-}
-
-func readSignupApprovalURL(t *testing.T, r io.Reader) string {
-	t.Helper()
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "http://") || strings.HasPrefix(line, "https://") {
-			return line
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	t.Fatal("approval URL was not printed")
-	return ""
 }

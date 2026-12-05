@@ -430,11 +430,6 @@ func removeTestContainer(t *testing.T, runtime, name string) {
 	_ = exec.Command(runtime, "rm", "-f", name).Run()
 }
 
-func removeTestVolume(t *testing.T, runtime, name string) {
-	t.Helper()
-	_ = exec.Command(runtime, "volume", "rm", "-f", name).Run()
-}
-
 func runningDockerContainerNamesByPrefix(docker, prefix string) ([]string, error) {
 	out, err := exec.Command(docker, "ps", "--filter", "name="+prefix, "--format", "{{.Names}}").Output()
 	if err != nil {

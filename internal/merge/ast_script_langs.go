@@ -4440,18 +4440,6 @@ func parseBashFile(src string) (*bashParsedFile, bool) {
 	return res, true
 }
 
-func scriptSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 func mergeBashAST(base, ours, theirs []byte) ([]byte, bool) {
 	bStr, oStr, tStr, useCRLF, ok := scriptPrep3Way(base, ours, theirs)
 	if !ok {
@@ -4472,7 +4460,7 @@ func mergeBashAST(base, ours, theirs []byte) ([]byte, bool) {
 
 	// STRICT IMPERATIVE SAFETY: Only merge when top-level imperative statements
 	// outside functions are completely unchanged across base, ours, and theirs.
-	if !scriptSlicesEqual(b.imperative, o.imperative) || !scriptSlicesEqual(b.imperative, t.imperative) {
+	if !stringSlicesEqual(b.imperative, o.imperative) || !stringSlicesEqual(b.imperative, t.imperative) {
 		return nil, false
 	}
 
@@ -4981,7 +4969,7 @@ func mergeRLangAST(base, ours, theirs []byte) ([]byte, bool) {
 		return nil, false
 	}
 
-	if scriptSlicesEqual(b.imperative, o.imperative) && scriptSlicesEqual(b.imperative, t.imperative) {
+	if stringSlicesEqual(b.imperative, o.imperative) && stringSlicesEqual(b.imperative, t.imperative) {
 		if mergedBody, clean := diffutil.Merge3([]byte(bStr[b.bodyOffset:]), []byte(oStr[o.bodyOffset:]), []byte(tStr[t.bodyOffset:]), "ours", "theirs"); clean {
 			assembled := scriptAssembleSections(string(mergedHeader), mergedLibs, string(mergedBody))
 			if _, ok := rLangLex(string(assembled)); ok {
@@ -5829,7 +5817,7 @@ func mergeMatlabAST(base, ours, theirs []byte) ([]byte, bool) {
 		return nil, false
 	}
 	// Fail safe on script-style .m files when top-level imperative statements changed.
-	if !scriptSlicesEqual(b.imperative, o.imperative) || !scriptSlicesEqual(b.imperative, t.imperative) {
+	if !stringSlicesEqual(b.imperative, o.imperative) || !stringSlicesEqual(b.imperative, t.imperative) {
 		return nil, false
 	}
 	if b.hasFloat || o.hasFloat || t.hasFloat ||

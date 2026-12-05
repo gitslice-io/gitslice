@@ -30,10 +30,6 @@ func RequireContainerChecks() bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
-func requireContainerChecks() bool {
-	return RequireContainerChecks()
-}
-
 func isBlockedHostEnvKey(key string) bool {
 	upper := strings.ToUpper(key)
 	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {

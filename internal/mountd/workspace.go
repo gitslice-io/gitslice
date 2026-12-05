@@ -663,12 +663,6 @@ func (w *AttachedWorkspace) handleRedirectRemove(req ControlRequest, reply *Cont
 	return nil
 }
 
-func (w *AttachedWorkspace) baseDigest() string {
-	w.moveMu.RLock()
-	defer w.moveMu.RUnlock()
-	return w.cachedBaseDigest
-}
-
 // PopulateReplyBaseFiles fills reply.BaseFilesDigest and reply.BaseFiles for edited paths.
 func PopulateReplyBaseFiles(reply *ControlReply, manifest *lazyfs.Manifest, digest string, edits []lazyfs.Edit) {
 	reply.BaseFilesDigest = digest

@@ -6,7 +6,6 @@ import (
 	"gitslice.io/gitslice/internal/workspace"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -243,20 +242,6 @@ func hashWorkspaceFiles(ctx context.Context, paths []string, concurrency int, ha
 		return nil, err
 	}
 	return objects, nil
-}
-
-// trackedDirectories returns the workspace-relative directories that hold at
-// least one tracked file.
-func trackedDirectories(snapshots ...map[string]BaseSnapshotFile) map[string]bool {
-	dirs := map[string]bool{}
-	for _, files := range snapshots {
-		for _, file := range files {
-			for dir := path.Dir(file.RelPath); dir != "." && dir != "/" && dir != "" && !dirs[dir]; dir = path.Dir(dir) {
-				dirs[dir] = true
-			}
-		}
-	}
-	return dirs
 }
 
 func workspaceWalkWorkers(hint int) int {

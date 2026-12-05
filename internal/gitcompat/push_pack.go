@@ -165,11 +165,6 @@ func resolvePushBase(ctx context.Context, repoDir string, projection *Projection
 	return "", nil
 }
 
-func gitFilesAtPaths(ctx context.Context, repoDir, commitID string, gitPaths []string) (map[string]pushedGitFile, error) {
-	remaining := maxPushTotalBytes
-	return gitFilesAtPathsWithLimits(ctx, repoDir, commitID, gitPaths, &remaining, maxPushBlobBytes)
-}
-
 func gitFilesAtPathsWithLimits(ctx context.Context, repoDir, commitID string, gitPaths []string, remainingBytes *int64, maxBlobBytes int64) (map[string]pushedGitFile, error) {
 	snapshot := map[string]pushedGitFile{}
 	if len(gitPaths) == 0 {
@@ -320,11 +315,6 @@ func parseGitDiffNameStatus(raw []byte) ([]string, []string, error) {
 	sort.Strings(deleted)
 	sort.Strings(upserts)
 	return deleted, upserts, nil
-}
-
-func gitBlobContents(ctx context.Context, repoDir string, blobIDs []string) (map[string][]byte, error) {
-	remaining := maxPushTotalBytes
-	return gitBlobContentsWithLimits(ctx, repoDir, blobIDs, &remaining, maxPushBlobBytes)
 }
 
 func gitBlobContentsWithLimits(ctx context.Context, repoDir string, blobIDs []string, remainingBytes *int64, maxBlobBytes int64) (map[string][]byte, error) {

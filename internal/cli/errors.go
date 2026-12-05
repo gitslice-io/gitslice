@@ -90,13 +90,9 @@ func (r Runner) enhanceCommandError(err error) error {
 	return clibase.ApplyDomainErrorOverride(mapped, st.Code(), st.Message(), overrides)
 }
 
-// unauthenticatedError says which of the two ways a request goes
+// unauthenticatedCommandError says which of the two ways a request goes
 // unauthenticated this was: no saved token (private slices need a signed-in
 // member), or a token the server did not accept.
-func (r Runner) unauthenticatedError(err error) error {
-	return r.unauthenticatedCommandError(err)
-}
-
 func (r Runner) unauthenticatedCommandError(err error) commandError {
 	cfg, _ := r.readPartialUserConfig()
 	if strings.TrimSpace(cfg.Token) == "" {
@@ -126,12 +122,8 @@ func (r Runner) authRecoveryHint() string {
 	return "The token may have expired or been revoked, or be for another server. Run gs auth status to inspect the saved token; if it is invalid, run gs auth login (or gs auth register-agent for an agent). gs doctor checks the whole setup."
 }
 
-// permissionDeniedError explains a request the server refused for the
+// permissionDeniedCommandError explains a request the server refused for the
 // signed-in subject, and how to get access.
-func (r Runner) permissionDeniedError(err error) error {
-	return r.permissionDeniedCommandError(err)
-}
-
 func (r Runner) permissionDeniedCommandError(err error) commandError {
 	cfg, _ := r.readPartialUserConfig()
 	message := "permission denied"

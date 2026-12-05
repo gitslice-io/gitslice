@@ -28,16 +28,6 @@ func fileEntryFromTree(entry treestore.FileEntry) FileEntry {
 	}
 }
 
-func fileEntryToTree(entry FileEntry) treestore.FileEntry {
-	return treestore.FileEntry{
-		Path:        entry.Path,
-		BlobID:      entry.BlobID,
-		ContentHash: entry.ContentHash,
-		Mode:        entry.Mode,
-		Size:        entry.Size,
-	}
-}
-
 func treeEntryFromTree(entry treestore.TreeEntry) TreeEntry {
 	return TreeEntry{
 		Path:        entry.Path,

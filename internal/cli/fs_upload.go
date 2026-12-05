@@ -439,14 +439,6 @@ func uploadFileMode(mode fs.FileMode) uint32 {
 	return 0o100644
 }
 
-func (r Runner) uploadLocalFiles(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, sliceRef *corev1.SliceRef, files []localUploadFile, concurrency int) ([]*corev1.FileEdit, error) {
-	files = append([]localUploadFile(nil), files...)
-	if err := hashLocalUploadFiles(ctx, files, boundedUploadConcurrency(concurrency, len(files))); err != nil {
-		return nil, err
-	}
-	return r.uploadHashedLocalFiles(ctx, cfg, conn, sliceRef, files, concurrency)
-}
-
 func (r Runner) uploadHashedLocalFiles(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, sliceRef *corev1.SliceRef, files []localUploadFile, concurrency int) ([]*corev1.FileEdit, error) {
 	edits := make([]*corev1.FileEdit, 0, len(files))
 	for _, file := range files {

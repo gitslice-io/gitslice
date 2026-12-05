@@ -11,14 +11,6 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-func (s *ChangesetStore) listCollaborators(ctx context.Context, changesetID string) ([]string, error) {
-	byCS, err := s.listCollaboratorsForChangesets(ctx, []string{changesetID})
-	if err != nil {
-		return nil, err
-	}
-	return byCS[changesetID], nil
-}
-
 func (s *ChangesetStore) listCollaboratorsForChangesets(ctx context.Context, ids []string) (map[string][]string, error) {
 	out := make(map[string][]string, len(ids))
 	if len(ids) == 0 {

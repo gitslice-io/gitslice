@@ -10,7 +10,6 @@ import (
 	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/internal/cli/clibase"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
@@ -159,7 +158,7 @@ func (r Runner) runDiffAgainst(ctx context.Context, opts commandOptions, sourceA
 			AgainstHandle:        againstHandle,
 			AgainstTitle:         otherCS.GetTitle(),
 			OverlappingPathCount: len(overlapping),
-			OverlappingPaths:     nonNilDiffStrings(overlapping),
+			OverlappingPaths:     nonNilStrings(overlapping),
 			OurOnlyPaths:         ourOnly,
 			AgainstOnlyPaths:     againstOnly,
 			Diff:                 diffText,
@@ -257,12 +256,3 @@ func uniqueSortedStrings(in []string) []string {
 	sort.Strings(out)
 	return out
 }
-
-func nonNilDiffStrings(in []string) []string {
-	if in == nil {
-		return []string{}
-	}
-	return in
-}
-
-var _ *grpc.ClientConn

@@ -35,15 +35,11 @@ type receivedCheckout struct {
 	deltaEntries, deltaRemoved int
 }
 
-// receiveCheckout reads a Checkout stream (design/28_benchmarks.md). It asks
-// for the files too only when the client cache is empty (a fresh machine or
-// sandbox): a warm cache fetches just what it lacks, afterwards. Content goes
-// into the cache, checked against its hash.
-func receiveCheckout(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, cache *clientcache.ObjectCache) (*receivedCheckout, error) {
-	return receiveCheckoutAt(ctx, conn, ref, "", cache)
-}
-
-// receiveCheckoutAt is receiveCheckout pinned to a specific commit id (or head when empty).
+// receiveCheckoutAt reads a Checkout stream (design/28_benchmarks.md) pinned
+// to a specific commit id (or head when empty). It asks for the files too only
+// when the client cache is empty (a fresh machine or sandbox): a warm cache
+// fetches just what it lacks, afterwards. Content goes into the cache, checked
+// against its hash.
 func receiveCheckoutAt(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string, cache *clientcache.ObjectCache) (*receivedCheckout, error) {
 	return receiveCheckoutStream(ctx, conn, ref, commitID, cache, cache.Empty())
 }

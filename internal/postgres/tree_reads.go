@@ -43,14 +43,6 @@ func rootTreeIDForCommitTx(ctx context.Context, tx *sql.Tx, commitID string) (st
 	return rootTreeID, err
 }
 
-func (s *RepositoryStore) getFileAtCommitTx(ctx context.Context, tx *sql.Tx, commitID, p string) (*FileEntry, error) {
-	rootTreeID, err := rootTreeIDForCommitTx(ctx, tx, commitID)
-	if err != nil {
-		return nil, err
-	}
-	return s.getFileFromTree(ctx, rootTreeID, p)
-}
-
 func (s *RepositoryStore) getEntryAtCommitTx(ctx context.Context, tx *sql.Tx, commitID, p string) (*TreeEntry, error) {
 	rootTreeID, err := rootTreeIDForCommitTx(ctx, tx, commitID)
 	if err != nil {

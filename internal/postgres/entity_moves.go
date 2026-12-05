@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -79,28 +78,4 @@ func (s *ChangesetStore) inferExactMovesTx(ctx context.Context, tx *sql.Tx, stag
 
 func exactMoveKey(contentHash string, mode uint32) string {
 	return contentHash + "\x00" + fmt.Sprint(mode)
-}
-
-func (s *ChangesetStore) moveEntityTx(ctx context.Context, tx *sql.Tx, targetRef string, entity pathEntity, oldPath, newPath, commitID string, committedAt time.Time, source, contentHash string, mode uint32) error {
-	entity.Path = newPath
-	if contentHash != "" {
-		entity.ContentHash = contentHash
-	}
-	if mode != 0 {
-		entity.Mode = mode
-	}
-	d := dialectForDB(s.db)
-	if err := moveCurrentPathEntityTx(ctx, tx, d, targetRef, oldPath, newPath, entity); err != nil {
-		return err
-	}
-	return insertEntityChangeTx(ctx, tx, d, targetRef, commitID, entityChange{
-		Entity:      entity,
-		Path:        newPath,
-		OldPath:     oldPath,
-		ChangeKind:  "moved",
-		Source:      source,
-		Confidence:  100,
-		ContentHash: entity.ContentHash,
-		Mode:        entity.Mode,
-	}, committedAt)
 }

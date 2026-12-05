@@ -702,10 +702,6 @@ func outboxLockKeyForRef(targetRef string) string {
 	return storage.FormatLeaseName("__tx_lock:outbox", targetRef)
 }
 
-func lockOutboxProcessorTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect) error {
-	return lockOutboxProcessorForRefTx(ctx, tx, d, "")
-}
-
 func lockOutboxProcessorForRefTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string) error {
 	lockKey := outboxLockKeyForRef(targetRef)
 	epoch := time.Unix(0, 0).UTC()

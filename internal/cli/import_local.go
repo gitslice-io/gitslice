@@ -24,7 +24,6 @@ const (
 	defaultLocalImportBatchSize = 250
 	maxLocalImportBatchSize     = 1000
 	localImportMaxBatchEdits    = 20000
-	localImportBlobChunkBytes   = 32 << 20
 	localImportBlobChunkCount   = 4096
 	localImportMaxBlobBytes     = 100 << 20
 )

@@ -36,18 +36,10 @@ func (r Runner) lookupSyncMergeRule(ctx context.Context, repo corev1.RepositoryS
 	})
 }
 
-// applySyncMergeRule resolves a sync conflict by the path's rule in
+// applyMatchedSyncMergeRule resolves a sync conflict by a matched rule in
 // .gitslice/merge.yaml, read from the new base: union merges the lines,
 // newest takes the new base's version, ours keeps the workspace's. It
 // reports whether a rule resolved the conflict.
-func (r Runner) applySyncMergeRule(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict, plan *workspaceSyncPlan) (bool, error) {
-	matched, ok, err := r.lookupSyncMergeRule(ctx, repo, cache, newBaseCommitID, remote, conflict.Path)
-	if err != nil || !ok {
-		return false, err
-	}
-	return r.applyMatchedSyncMergeRule(ctx, repo, cache, oldBaseCommitID, newBaseCommitID, base, current, remote, conflict, matched, plan)
-}
-
 func (r Runner) applyMatchedSyncMergeRule(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile, conflict WorkspaceConflict, matched mergerules.MatchedRule, plan *workspaceSyncPlan) (bool, error) {
 	remoteFile, remoteOK := remote[conflict.Path]
 	switch matched.Rule.Strategy {

@@ -7,7 +7,6 @@ import (
 
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"google.golang.org/grpc"
 )
 
 type stackOverviewEntry struct {
@@ -201,6 +200,3 @@ func summarizeApprovalsOneLine(cs *corev1.Changeset) string {
 	}
 	return ""
 }
-
-// Unused import guard for grpc when needed in future extensions.
-var _ *grpc.ClientConn

@@ -100,61 +100,6 @@ func immediateDirectoryEntries(prefix string, files []storage.FileEntry) []*core
 	return out
 }
 
-// immediateProjectedDirectoryEntries reconstructs direct child entries for
-// prefix from a projected tree-entry list. Unlike the file-only projection
-// helper, this preserves empty directories that are explicitly present in the
-// repository tree.
-func immediateProjectedDirectoryEntries(prefix string, entries []storage.TreeEntry) []*corev1.TreeEntry {
-	prefix = strings.TrimRight(prefix, "/")
-	if prefix == "" {
-		prefix = "/"
-	}
-	byPath := map[string]*corev1.TreeEntry{}
-	for _, entry := range entries {
-		rel, ok := relativeDirectoryPath(prefix, entry.Path)
-		if !ok {
-			continue
-		}
-		if rel == "" {
-			if entry.Kind != "directory" {
-				byPath[entry.Path] = treeEntryFromRepositoryEntry(entry)
-			}
-			continue
-		}
-		parts := strings.Split(rel, "/")
-		childPath := strings.TrimRight(prefix, "/") + "/" + parts[0]
-		if prefix == "/" {
-			childPath = "/" + parts[0]
-		}
-		if len(parts) == 1 {
-			child := entry
-			if child.Kind == "directory" {
-				child.TreeID = projectedDirectoryTreeID(childPath, entries)
-			}
-			byPath[childPath] = treeEntryFromRepositoryEntry(child)
-			continue
-		}
-		if _, ok := byPath[childPath]; !ok {
-			byPath[childPath] = &corev1.TreeEntry{
-				Path:   childPath,
-				Name:   parts[0],
-				Kind:   corev1.EntryKind_ENTRY_KIND_DIRECTORY,
-				TreeId: projectedDirectoryTreeID(childPath, entries),
-			}
-		}
-	}
-	paths := make([]string, 0, len(byPath))
-	for p := range byPath {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	out := make([]*corev1.TreeEntry, 0, len(paths))
-	for _, p := range paths {
-		out = append(out, byPath[p])
-	}
-	return out
-}
-
 func paginateDirectoryEntries(entries []*corev1.TreeEntry, pageSize int32, cursor string) ([]*corev1.TreeEntry, string) {
 	entries = append([]*corev1.TreeEntry(nil), entries...)
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -224,64 +169,6 @@ func immediateChildPath(prefix, child string) (string, bool) {
 		return "/" + segment, true
 	}
 	return strings.TrimRight(prefix, "/") + "/" + segment, true
-}
-
-func projectedDirectoryTreeID(prefix string, entries []storage.TreeEntry) string {
-	uiEntries := immediateProjectedDirectoryEntriesNoTree(prefix, entries)
-	idEntries := make([]objectid.TreeEntry, 0, len(uiEntries))
-	for _, entry := range uiEntries {
-		idEntries = append(idEntries, objectid.TreeEntry{
-			Name:        entry.Name,
-			Kind:        projectedObjectKind(entry.Kind),
-			Mode:        entry.Mode,
-			BlobID:      entry.BlobId,
-			Size:        entry.Size,
-			ContentHash: entry.ContentHash,
-		})
-	}
-	return objectid.TreeID(idEntries)
-}
-
-func immediateProjectedDirectoryEntriesNoTree(prefix string, entries []storage.TreeEntry) []*corev1.TreeEntry {
-	prefix = strings.TrimRight(prefix, "/")
-	if prefix == "" {
-		prefix = "/"
-	}
-	byPath := map[string]*corev1.TreeEntry{}
-	for _, entry := range entries {
-		rel, ok := relativeDirectoryPath(prefix, entry.Path)
-		if !ok {
-			continue
-		}
-		if rel == "" {
-			if entry.Kind != "directory" {
-				byPath[entry.Path] = treeEntryFromRepositoryEntry(entry)
-			}
-			continue
-		}
-		parts := strings.Split(rel, "/")
-		childPath := strings.TrimRight(prefix, "/") + "/" + parts[0]
-		if prefix == "/" {
-			childPath = "/" + parts[0]
-		}
-		if len(parts) == 1 {
-			byPath[childPath] = treeEntryFromRepositoryEntry(entry)
-			continue
-		}
-		if _, ok := byPath[childPath]; !ok {
-			byPath[childPath] = &corev1.TreeEntry{Path: childPath, Name: parts[0], Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY}
-		}
-	}
-	paths := make([]string, 0, len(byPath))
-	for p := range byPath {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	out := make([]*corev1.TreeEntry, 0, len(paths))
-	for _, p := range paths {
-		out = append(out, byPath[p])
-	}
-	return out
 }
 
 func projectedObjectKind(kind corev1.EntryKind) string {

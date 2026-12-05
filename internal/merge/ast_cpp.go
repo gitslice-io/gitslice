@@ -232,7 +232,7 @@ func lexCpp(src []byte) ([]cppToken, bool) {
 			i++
 			for i < n {
 				ch := src[i]
-				if ch == '\'' && i+1 < n && isHexOrDigit(src[i+1]) {
+				if ch == '\'' && i+1 < n && isHexDigit(src[i+1]) {
 					i += 2
 					continue
 				}
@@ -302,10 +302,6 @@ func lexCpp(src []byte) ([]cppToken, bool) {
 		return nil, false
 	}
 	return toks, true
-}
-
-func isHexOrDigit(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 func cppLiteralPrefixLen(src []byte, i int) int {

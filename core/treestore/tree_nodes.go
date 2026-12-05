@@ -101,14 +101,6 @@ func (s *Store) decodeNode(ctx context.Context, treeID string) (Node, error) {
 	return decodeTreeBytes(data)
 }
 
-func (s *Store) writeNode(ctx context.Context, node Node) (string, error) {
-	if node.isInternal() {
-		id, _, err := s.writeV2InternalNode(ctx, node.height, node.chunks)
-		return id, err
-	}
-	return s.writeDirectoryEntries(ctx, node.Entries)
-}
-
 func (s *Store) writeV1Node(ctx context.Context, entries []Entry) (string, error) {
 	sortEntries(entries)
 	treeID, payload := encodeTreeNodeAndID(entries)
@@ -195,32 +187,6 @@ func findEntry(entries []Entry, name string) (Entry, bool) {
 		return entries[i], true
 	}
 	return Entry{}, false
-}
-
-func upsertEntry(entries []Entry, entry Entry) []Entry {
-	i := sort.Search(len(entries), func(i int) bool {
-		return entries[i].Name >= entry.Name
-	})
-	if i < len(entries) && entries[i].Name == entry.Name {
-		entries[i] = entry
-		return entries
-	}
-	entries = append(entries, Entry{})
-	copy(entries[i+1:], entries[i:])
-	entries[i] = entry
-	return entries
-}
-
-func removeEntry(entries []Entry, name string) []Entry {
-	i := sort.Search(len(entries), func(i int) bool {
-		return entries[i].Name >= name
-	})
-	if i < len(entries) && entries[i].Name == name {
-		copy(entries[i:], entries[i+1:])
-		entries[len(entries)-1] = Entry{}
-		return entries[:len(entries)-1]
-	}
-	return entries
 }
 
 func sortEntries(entries []Entry) {

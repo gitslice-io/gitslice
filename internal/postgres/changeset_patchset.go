@@ -231,14 +231,6 @@ const patchsetSelectColumns = `id, changeset_id, number, base_commit_id, author_
 		       authoring_conversation_id, authoring_conversation_seq,
 		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id`
 
-func (s *ChangesetStore) listPatchsets(ctx context.Context, changesetID string) ([]*corev1.Patchset, error) {
-	byCS, err := s.listPatchsetsForChangesets(ctx, []string{changesetID})
-	if err != nil {
-		return nil, err
-	}
-	return byCS[changesetID], nil
-}
-
 func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changesetIDs []string) (map[string][]*corev1.Patchset, error) {
 	out := make(map[string][]*corev1.Patchset, len(changesetIDs))
 	if len(changesetIDs) == 0 {

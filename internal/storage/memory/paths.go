@@ -25,15 +25,6 @@ func pathContains(prefix, p string) bool {
 	return p == prefix || strings.HasPrefix(p, prefix+"/")
 }
 
-func pathInAnyPrefix(prefixes []string, p string) bool {
-	for _, prefix := range prefixes {
-		if pathContains(prefix, p) {
-			return true
-		}
-	}
-	return false
-}
-
 func hasDescendant(files map[string]storage.FileEntry, prefix string) bool {
 	for p := range files {
 		if pathContains(prefix, p) {

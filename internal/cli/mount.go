@@ -22,8 +22,6 @@ type (
 	mountControlRequest = mountd.ControlRequest
 	mountControlReply   = mountd.ControlReply
 	mountResolution     = mountd.Resolution
-	mountdRequest       = mountd.SupervisorRequest
-	mountdReply         = mountd.SupervisorReply
 )
 
 var (
@@ -33,7 +31,6 @@ var (
 	isValidMountID         = mountd.IsValidID
 	validateMountID        = mountd.ValidateID
 	newMountID             = mountd.NewID
-	prefetchEntries        = mountd.PrefetchEntries
 	manifestFileCount      = mountd.ManifestFileCount
 	writeManifest          = mountd.WriteManifest
 	readManifest           = mountd.ReadManifest
@@ -46,7 +43,6 @@ var (
 	serveMountControl      = mountd.ServeMountControl
 	isMounted              = mountd.IsMounted
 	forceUnmount           = mountd.ForceUnmount
-	callMountd             = mountd.CallSupervisor
 )
 
 func (r Runner) mountsRoot() string {
@@ -98,10 +94,6 @@ func (r Runner) mountManifestPath(id, commitID string) string {
 
 func (r Runner) loadMountManifest(rec mountRecord) (*lazyfs.Manifest, error) {
 	return mountd.LoadManifest(r.mountsRoot(), rec)
-}
-
-func (r Runner) removeStaleManifests(id string, keep ...string) {
-	mountd.RemoveStaleManifests(r.mountsRoot(), id, keep...)
 }
 
 func (r Runner) callMountDaemon(id string, req mountControlRequest) (mountControlReply, error) {
@@ -233,10 +225,6 @@ func (r Runner) runMountSupervisor(ctx context.Context) error {
 
 func (r Runner) runMountSupervisorTakeover(ctx context.Context) error {
 	return r.mountEnv(ctx).RunSupervisorWithTakeover(ctx)
-}
-
-func fetchBaseFiles(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache) (int, int64, error) {
-	return fetchBaseFilesWithOptions(ctx, conn, slice, commitID, entries, cache, false)
 }
 
 func fetchBaseFilesWithOptions(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache, skipExistingCheck bool) (int, int64, error) {

@@ -108,16 +108,6 @@ func (h HostCallbacks) insecureFromContext(ctx context.Context) bool {
 	return h.Insecure
 }
 
-func (h HostCallbacks) envServerAddr() string {
-	if h.EnvServerAddr != nil {
-		return h.EnvServerAddr()
-	}
-	if v := strings.TrimSpace(os.Getenv("GS_SERVER_ADDR")); v != "" {
-		return v
-	}
-	return strings.TrimSpace(os.Getenv("GITSLICE_SERVER_ADDR"))
-}
-
 func (h HostCallbacks) objectCache() (*clientcache.ObjectCache, error) {
 	if h.ObjectCache != nil {
 		return h.ObjectCache()

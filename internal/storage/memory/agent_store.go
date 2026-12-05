@@ -217,10 +217,6 @@ func (s *AgentStore) RenameDaemon(ctx context.Context, daemonID, displayName str
 	return s.b.cloneDaemon(d), nil
 }
 
-func cloneDaemon(d *corev1.AgentDaemon) *corev1.AgentDaemon {
-	return cloneDaemonUntil(d, time.Time{})
-}
-
 // cloneDaemon clones a daemon with the status it is shown with, counting
 // its wait on the doorbell.
 func (b *backend) cloneDaemon(d *corev1.AgentDaemon) *corev1.AgentDaemon {

@@ -18,23 +18,17 @@ type (
 	commandOptions    = clibase.Options
 	diffContextOption = clibase.DiffContext
 	commandError      = clibase.Error
-	userCodedError    = clibase.UserCodedError
 	errorResponse     = clibase.ErrorResponse
 	errorBody         = clibase.ErrorBody
 )
 
 const (
-	ansiReset  = clibase.AnsiReset
 	ansiDim    = clibase.AnsiDim
 	ansiBlue   = clibase.AnsiBlue
-	ansiCyan   = clibase.AnsiCyan
 	ansiGreen  = clibase.AnsiGreen
 	ansiRed    = clibase.AnsiRed
 	ansiYellow = clibase.AnsiYellow
 
-	schemaGroupAnnotation      = clibase.SchemaGroupAnnotation
-	schemaExcludedAnnotation   = clibase.SchemaExcludedAnnotation
-	schemaCollapsedAnnotation  = clibase.SchemaCollapsedAnnotation
 	schemaUseAnnotation        = clibase.SchemaUseAnnotation
 	schemaSummaryAnnotation    = clibase.SchemaSummaryAnnotation
 	schemaOutputAnnotation     = clibase.SchemaOutputAnnotation

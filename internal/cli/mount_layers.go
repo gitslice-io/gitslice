@@ -221,19 +221,6 @@ func (lw *lazyWorkspace) call(req mountControlRequest) (mountControlReply, error
 	return reply, err
 }
 
-// rawEdits returns every change in the local layer, untracked and ignored
-// files included.
-func (lw *lazyWorkspace) rawEdits() ([]lazyfs.Edit, error) {
-	reply, err := lw.call(mountControlRequest{Op: "edits"})
-	if err != nil {
-		return nil, err
-	}
-	if reply.BaseCommit != "" && reply.BaseCommit != lw.baseCommit() {
-		return nil, userError("workspace_changed", "the lazy workspace moved to another base meanwhile", "Run the command again.")
-	}
-	return reply.Edits, nil
-}
-
 // layerView reads the workspace's layers through its daemon.
 func (lw *lazyWorkspace) layerView() *daemonLayerView {
 	return lw.r.newDaemonLayerView(lw.rec, lw.root, lw.manifest)

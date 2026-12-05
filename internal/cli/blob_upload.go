@@ -117,32 +117,6 @@ func ensureCachedBlobFromWorkingFile(cache *clientcache.ObjectCache, hash string
 	return nil
 }
 
-func uploadCachedBlobsWithFallback(ctx context.Context, blobClient corev1.BlobServiceClient, sliceRef *corev1.SliceRef, cache *clientcache.ObjectCache, hashes []string, filesByHash map[string]workingFile, concurrency int) (map[string]*corev1.UploadBlobResponse, error) {
-	blobs := make([]pendingBlobUpload, 0, len(hashes))
-	for _, hash := range hashes {
-		if err := ensureCachedBlobFromWorkingFile(cache, hash, filesByHash); err != nil {
-			return nil, err
-		}
-		cachePath, err := cache.Path(hash)
-		if err != nil {
-			return nil, err
-		}
-		info, err := os.Stat(cachePath)
-		if err != nil {
-			return nil, fmt.Errorf("stat cached object %s: %w", hash, err)
-		}
-		blobs = append(blobs, pendingBlobUpload{
-			hash: hash,
-			size: info.Size(),
-			read: func() ([]byte, error) { return cache.Read(hash) },
-			uploadOne: func() (*corev1.UploadBlobResponse, error) {
-				return uploadCachedBlob(ctx, blobClient, sliceRef, cache, hash)
-			},
-		})
-	}
-	return uploadBlobsInBatches(ctx, blobClient, sliceRef, blobs, concurrency)
-}
-
 const uploadBatchBytes = 16 << 20
 
 // uploadBatchBlobs is how many blobs one UploadBlobs call takes at most (a

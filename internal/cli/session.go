@@ -330,16 +330,6 @@ func (r Runner) withConfigSession(ctx context.Context, cfg UserConfig, fn func(s
 	return fn(s)
 }
 
-func (r Runner) withWorkspaceSession(ctx context.Context, fn func(s *Session, ws WorkspaceConfig, state WorkspaceState) error) error {
-	cfg, ws, state, err := r.loadLocalState()
-	if err != nil {
-		return err
-	}
-	return r.withConfigSession(ctx, cfg, func(s *Session) error {
-		return fn(s, ws, state)
-	})
-}
-
 func (r Runner) withSession(ctx context.Context, fn func(s *Session) error) error {
 	cfg, err := r.readUserConfig()
 	if err != nil {

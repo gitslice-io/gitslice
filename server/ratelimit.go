@@ -189,13 +189,6 @@ func newGRPCRateLimiter(cfg Config) *ratelimit.Limiter {
 	return ratelimit.New(cfg.RateLimit.PerSubjectRPS, serverRateLimitBurst(cfg.RateLimit.PerSubjectBurst), rateLimitBucketTTL)
 }
 
-func newAgentSignupLimiter(cfg Config) *ratelimit.Limiter {
-	if cfg.RateLimit.Disabled || cfg.Auth.AgentSignupPerHour <= 0 {
-		return nil
-	}
-	return ratelimit.New(float64(cfg.Auth.AgentSignupPerHour)/3600, cfg.Auth.AgentSignupPerHour, agentSignupBucketTTL)
-}
-
 func grpcPeerIPKey(ctx context.Context) string {
 	return grpcPeerIPKeyWithProxies(ctx, trustedProxies{})
 }

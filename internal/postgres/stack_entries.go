@@ -235,10 +235,6 @@ func attachStackEntryTx(ctx context.Context, tx *sql.Tx, changesetID, stackID, p
 	return err
 }
 
-func (s *ChangesetStore) baseTreeForPatchsetTx(ctx context.Context, tx *sql.Tx, patchset *corev1.Patchset) (string, error) {
-	return s.baseTreeForPatchset(ctx, tx, patchset)
-}
-
 func (s *ChangesetStore) baseTreeForPatchset(ctx context.Context, queryer dbtx, patchset *corev1.Patchset) (string, error) {
 	if patchset.BaseTreeId != "" {
 		return patchset.BaseTreeId, nil
@@ -450,15 +446,6 @@ func stackSubtreeChangesetIDs(entries map[string]stackEntryMutationRow, rootChan
 	}
 	sort.Strings(out)
 	return out
-}
-
-func stackChangesetIDInList(ids []string, want string) bool {
-	for _, id := range ids {
-		if id == want {
-			return true
-		}
-	}
-	return false
 }
 
 func reorderStackSiblingsTx(ctx context.Context, tx *sql.Tx, stackID, parentChangesetID, movedChangesetID string, requestedOrder int64) error {

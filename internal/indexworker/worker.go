@@ -16,8 +16,6 @@ import (
 
 const (
 	defaultBatchSize               = 128
-	defaultInterval                = bgloop.DefaultBaseInterval
-	defaultMaxInterval             = bgloop.DefaultMaxInterval
 	errorRetryInterval             = bgloop.DefaultErrorRetryInterval
 	depthSampleInterval            = bgloop.DefaultDepthSampleInterval
 	defaultOutboxTTL               = 15 * time.Second

@@ -4,7 +4,6 @@ import (
 	"context"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"google.golang.org/grpc"
 )
 
 // SliceClient, RepositoryClient, ChangesetClient, and CheckClient are minimal
@@ -156,6 +155,3 @@ func (b *Backend) stacks() StackClient {
 	}
 	return grpcStackClient{c: corev1.NewChangesetStackServiceClient(b.deps.Conn)}
 }
-
-// ensure grpc import used when only Conn field is referenced
-var _ *grpc.ClientConn

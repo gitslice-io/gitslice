@@ -164,10 +164,6 @@ func (s *EventStore) PruneEvents(ctx context.Context, before time.Time) error {
 	return err
 }
 
-type queryRower interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
 func nonNil(values []string) []string {
 	if values == nil {
 		return []string{}

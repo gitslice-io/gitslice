@@ -12,23 +12,6 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-func scanCommitRow(rows *sql.Rows) (*corev1.Commit, error) {
-	var commit corev1.Commit
-	var parentJSON, changedJSON []byte
-	var createdAt time.Time
-	if err := rows.Scan(&commit.Id, &parentJSON, &commit.RootTreeId, &commit.Author, &commit.Message, &createdAt, &changedJSON); err != nil {
-		return nil, err
-	}
-	commit.CreatedAt = formatTime(createdAt)
-	if err := decodeJSON(parentJSON, &commit.ParentIds); err != nil {
-		return nil, err
-	}
-	if err := decodeJSON(changedJSON, &commit.ChangedPaths); err != nil {
-		return nil, err
-	}
-	return &commit, nil
-}
-
 func scanCommitHitRow(rows *sql.Rows) (*corev1.Commit, time.Time, error) {
 	var commit corev1.Commit
 	var parentJSON, changedJSON []byte

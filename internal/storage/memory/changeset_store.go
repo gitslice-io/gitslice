@@ -603,15 +603,6 @@ func patchsetRequirementKey(changesetID, patchsetID string) string {
 	return changesetID + "\x00" + patchsetID
 }
 
-func sortedChangesets(changesets map[string]*corev1.Changeset) []*corev1.Changeset {
-	out := make([]*corev1.Changeset, 0, len(changesets))
-	for _, cs := range changesets {
-		out = append(out, cs)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Id < out[j].Id })
-	return out
-}
-
 func currentPatchset(cs *corev1.Changeset) *corev1.Patchset {
 	for _, patchset := range cs.Patchsets {
 		if patchset.Id == cs.CurrentPatchsetId {

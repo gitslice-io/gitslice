@@ -28,16 +28,6 @@ func (c *countingObjectStore) Get(ctx context.Context, key string, off, length i
 	return c.ObjectStore.Get(ctx, key, off, length)
 }
 
-func (c *countingObjectStore) totalGets() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	n := 0
-	for _, v := range c.gets {
-		n += v
-	}
-	return n
-}
-
 func (c *countingObjectStore) getCount(key string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

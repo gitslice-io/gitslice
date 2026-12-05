@@ -374,20 +374,6 @@ func (r Runner) commitDiffFiltered(ctx context.Context, cfg UserConfig, conn *gr
 	return oldCommit, newCommit, changed, b.String(), nil
 }
 
-func (r Runner) commitDiffFile(ctx context.Context, repo corev1.RepositoryServiceClient, commit *corev1.Commit, p string) (diffutil.File, error) {
-	if commit == nil || commit.Id == "" {
-		return diffutil.File{Path: p}, nil
-	}
-	read, err := repo.ReadFile(ctx, &corev1.ReadFileRequest{CommitId: commit.Id, Path: p})
-	if grpcstatus.Code(err) == codes.NotFound {
-		return diffutil.File{Path: p}, nil
-	}
-	if err != nil {
-		return diffutil.File{}, err
-	}
-	return diffutil.File{Path: p, Exists: true, Data: read.Data}, nil
-}
-
 func commitDiffChangedPaths(oldCommit, newCommit *corev1.Commit) []string {
 	seen := map[string]struct{}{}
 	for _, commit := range []*corev1.Commit{oldCommit, newCommit} {

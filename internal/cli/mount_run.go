@@ -242,17 +242,8 @@ func (r Runner) applyInitChangesetToLazyWorkspace(ctx context.Context, rec mount
 	return nil
 }
 
-// mountRecordFor returns the workspace to mount at dir: the one named, the one
-// last mounted at dir, or a new one for the slice.
-func (r Runner) mountRecordFor(ctx context.Context, sliceArg, dir, workspaceID, conversationID string, progress bool) (rec mountRecord, created bool, err error) {
-	return r.mountRecordForWithOptions(ctx, sliceArg, dir, workspaceID, conversationID, false, progress)
-}
-
-func (r Runner) mountRecordForWithOptions(ctx context.Context, sliceArg, dir, workspaceID, conversationID string, lazyTree, progress bool) (rec mountRecord, created bool, err error) {
-	rec, created, _, err = r.mountRecordForWithChangeset(ctx, sliceArg, dir, workspaceID, conversationID, "", lazyTree, progress)
-	return rec, created, err
-}
-
+// mountRecordForWithChangeset returns the workspace to mount at dir: the one
+// named, the one last mounted at dir, or a new one for the slice.
 func (r Runner) mountRecordForWithChangeset(ctx context.Context, sliceArg, dir, workspaceID, conversationID, changesetArg string, lazyTree, progress bool) (rec mountRecord, created bool, target *initChangesetTarget, err error) {
 	if workspaceID != "" {
 		found, err := r.readMountRecord(workspaceID)

@@ -522,38 +522,6 @@ func insertInitialPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, 
 	})
 }
 
-type pathHeadBatch struct {
-	paths             []string
-	exists            []bool
-	entryFingerprints []string
-	blobIDs           []string
-	contentHashes     []string
-	modes             []int64
-	sizes             []int64
-}
-
-func newPathHeadBatch(heads []PathHead) pathHeadBatch {
-	batch := pathHeadBatch{
-		paths:             make([]string, 0, len(heads)),
-		exists:            make([]bool, 0, len(heads)),
-		entryFingerprints: make([]string, 0, len(heads)),
-		blobIDs:           make([]string, 0, len(heads)),
-		contentHashes:     make([]string, 0, len(heads)),
-		modes:             make([]int64, 0, len(heads)),
-		sizes:             make([]int64, 0, len(heads)),
-	}
-	for _, head := range heads {
-		batch.paths = append(batch.paths, head.Path)
-		batch.exists = append(batch.exists, head.Exists)
-		batch.entryFingerprints = append(batch.entryFingerprints, head.EntryFingerprint)
-		batch.blobIDs = append(batch.blobIDs, head.BlobID)
-		batch.contentHashes = append(batch.contentHashes, head.ContentHash)
-		batch.modes = append(batch.modes, int64(head.Mode))
-		batch.sizes = append(batch.sizes, head.Size)
-	}
-	return batch
-}
-
 func normalizedPathHeads(heads []PathHead) []PathHead {
 	byPath := make(map[string]PathHead, len(heads))
 	for _, head := range heads {

@@ -171,17 +171,6 @@ func submitRequirementsAndIncludedPathsForSliceTx(ctx context.Context, q dbtx, s
 	return req, included, err
 }
 
-func activeSliceRequirementsAndIncludedPathsTx(ctx context.Context, q dbtx, sliceID string) (*corev1.SubmitRequirements, []string, error) {
-	req, included, archived, deleted, err := sliceSubmitMetadataTx(ctx, q, sliceID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := storage.ValidateSubmitSliceState(archived, deleted); err != nil {
-		return nil, nil, err
-	}
-	return req, included, nil
-}
-
 func sliceSubmitMetadataTx(ctx context.Context, q dbtx, sliceID string) (*corev1.SubmitRequirements, []string, bool, bool, error) {
 	var requiredApprovals, requiredHumanApprovals int64
 	var included []string

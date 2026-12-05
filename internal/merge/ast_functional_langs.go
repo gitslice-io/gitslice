@@ -3037,7 +3037,7 @@ func mergeSchemeAST(base, ours, theirs []byte) ([]byte, bool) {
 		mergedImps = scriptJoinDecls(mergedImpDecls, "\n")
 	}
 
-	if scriptSlicesEqual(b.imperative, o.imperative) && scriptSlicesEqual(b.imperative, t.imperative) {
+	if stringSlicesEqual(b.imperative, o.imperative) && stringSlicesEqual(b.imperative, t.imperative) {
 		if mergedBody, clean := diffutil.Merge3([]byte(bStr[b.bodyOffset:]), []byte(oStr[o.bodyOffset:]), []byte(tStr[t.bodyOffset:]), "ours", "theirs"); clean {
 			assembled := scriptAssembleSections(string(mergedHdr), mergedImps, string(mergedBody))
 			if _, ok := parseSchemeFile(string(assembled)); ok {

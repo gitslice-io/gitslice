@@ -123,14 +123,6 @@ func jsonVal[T any](val T) jsonColumn[T] {
 	return sqldb.JSONVal(val)
 }
 
-func rowLockNoKeyUpdate() string {
-	return defaultDialect.RowLock(sqldb.RowLockNoKeyUpdate)
-}
-
-func rowLockNoKeyUpdateFor(db *sql.DB) string {
-	return dialectForDB(db).RowLock(sqldb.RowLockNoKeyUpdate)
-}
-
 func rowLockNoKeyUpdateDialect(d sqldb.Dialect) string {
 	return dialectOrDefault(d).RowLock(sqldb.RowLockNoKeyUpdate)
 }

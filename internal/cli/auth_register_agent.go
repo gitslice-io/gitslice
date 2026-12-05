@@ -259,14 +259,11 @@ func parseSimpleSliceRef(raw string) (account, slice string, ok bool) {
 	return account, slice, true
 }
 
-// agentClaimInstructions is what the agent passes on to its human owner. The
-// email must match the one given at registration exactly, and it must be a
-// verified email of the account the human signs in with. A person who signed
-// up under another address is the usual reason a claim never shows up.
-func agentClaimInstructions(email, claimURL, agentSubjectID string) string {
-	return agentClaimInstructionsWithSlice(email, claimURL, agentSubjectID, "", "")
-}
-
+// agentClaimInstructionsWithSlice builds the instructions an agent passes on
+// to its human owner. The email must match the one given at registration
+// exactly, and it must be a verified email of the account the human signs in
+// with. A person who signed up under another address is the usual reason a
+// claim never shows up.
 func agentClaimInstructionsWithSlice(email, claimURL, agentSubjectID, requestedSlice, requestedRole string) string {
 	sliceLine := ""
 	if requestedSlice != "" {
