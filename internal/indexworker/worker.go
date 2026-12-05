@@ -37,6 +37,10 @@ type Worker struct {
 	derivedNames []string
 	searchIdx    SearchIndexer
 	derivedCh    chan string
+
+	searchMu     sync.Mutex
+	searchLatest string
+	searchNotify chan struct{}
 }
 
 func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval time.Duration) *Worker {
@@ -44,9 +48,10 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 		batchSize = defaultBatchSize
 	}
 	w := &Worker{
-		store:     store,
-		batchSize: batchSize,
-		derivedCh: make(chan string, derivedQueueCap),
+		store:        store,
+		batchSize:    batchSize,
+		derivedCh:    make(chan string, derivedQueueCap),
+		searchNotify: make(chan struct{}, 1),
 	}
 	w.loop = bgloop.New(bgloop.Config{
 		Name:                "indexworker",
@@ -96,28 +101,40 @@ func (w *Worker) SetSearchIndexer(idx SearchIndexer) {
 }
 
 // EnqueueDerivedCommits schedules commitIDs for asynchronous derived-data and
-// searchshard indexing without blocking. When neither derived.Manager nor
-// SearchIndexer is configured or the bounded queue is full, hints are dropped
-// safely (derivation still runs lazily on demand and search uses commit-exact
-// delta overlays).
+// searchshard indexing without blocking. Derived backfill and searchshard
+// compaction run on independent goroutines so neither blocks the other.
 func (w *Worker) EnqueueDerivedCommits(commitIDs ...string) {
 	if len(commitIDs) == 0 {
 		return
 	}
 	w.derivedMu.RLock()
-	hasWork := w.derivedMgr != nil || w.searchIdx != nil
+	hasDerived := w.derivedMgr != nil
+	hasSearch := w.searchIdx != nil
 	w.derivedMu.RUnlock()
-	if !hasWork {
+	if !hasDerived && !hasSearch {
 		return
 	}
+	var latestSearch string
 	for _, commitID := range commitIDs {
 		if commitID == "" {
 			continue
 		}
+		latestSearch = commitID
+		if hasDerived {
+			select {
+			case w.derivedCh <- commitID:
+			default:
+				slog.Warn("derived data async queue full, dropping warm-up hint", "commit_id", commitID)
+			}
+		}
+	}
+	if hasSearch && latestSearch != "" {
+		w.searchMu.Lock()
+		w.searchLatest = latestSearch
+		w.searchMu.Unlock()
 		select {
-		case w.derivedCh <- commitID:
+		case w.searchNotify <- struct{}{}:
 		default:
-			slog.Warn("derived data async queue full, dropping warm-up hint", "commit_id", commitID)
 		}
 	}
 }
@@ -128,10 +145,14 @@ func (w *Worker) Nudge() {
 
 func (w *Worker) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		w.runDerivedLoop(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		w.runSearchLoop(ctx)
 	}()
 	w.loop.Run(ctx)
 	wg.Wait()
@@ -159,27 +180,42 @@ func (w *Worker) runDerivedLoop(ctx context.Context) {
 	}
 }
 
+func (w *Worker) runSearchLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.searchNotify:
+			w.searchMu.Lock()
+			commitID := w.searchLatest
+			w.searchLatest = ""
+			w.searchMu.Unlock()
+			if commitID == "" {
+				continue
+			}
+			w.derivedMu.RLock()
+			searchIdx := w.searchIdx
+			w.derivedMu.RUnlock()
+			if searchIdx == nil {
+				continue
+			}
+			if err := searchIdx.IndexCommit(ctx, commitID); err != nil && ctx.Err() == nil {
+				slog.Warn("async searchshard indexing failed", "commit_id", commitID, "error", err)
+			}
+		}
+	}
+}
+
 func (w *Worker) deriveBatch(ctx context.Context, commitIDs []string) {
 	w.derivedMu.RLock()
 	mgr := w.derivedMgr
 	names := append([]string(nil), w.derivedNames...)
-	searchIdx := w.searchIdx
 	w.derivedMu.RUnlock()
-	if len(commitIDs) == 0 {
+	if len(commitIDs) == 0 || mgr == nil {
 		return
 	}
-	if mgr != nil {
-		if err := mgr.Backfill(ctx, commitIDs, names); err != nil && ctx.Err() == nil {
-			slog.Warn("async derived data backfill failed", "commits", len(commitIDs), "error", err)
-		}
-	}
-	if searchIdx != nil {
-		// Compact the latest commit in the coalesced batch; intermediate
-		// commits remain 100% searchable via treestore delta overlays.
-		latest := commitIDs[len(commitIDs)-1]
-		if err := searchIdx.IndexCommit(ctx, latest); err != nil && ctx.Err() == nil {
-			slog.Warn("async searchshard indexing failed", "commit_id", latest, "error", err)
-		}
+	if err := mgr.Backfill(ctx, commitIDs, names); err != nil && ctx.Err() == nil {
+		slog.Warn("async derived data backfill failed", "commits", len(commitIDs), "error", err)
 	}
 }
 

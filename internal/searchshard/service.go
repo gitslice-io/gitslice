@@ -431,7 +431,15 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 		if len(baseManifest.Shards) > 0 {
 			newManifest, manifestID, rebuilt, reused, ok, err := s.compactIncremental(ctx, scope, commitID, basePtr.RootTreeID, rootTreeID, baseManifest)
 			if err != nil {
-				return nil, err
+				if ctx.Err() != nil {
+					return nil, err
+				}
+				slog.Warn("searchshard incremental compaction failed, falling back to full build",
+					"scope", scope,
+					"commit_id", commitID,
+					"error", err,
+				)
+				ok = false
 			}
 			if ok {
 				ptr := &CommitManifestPointer{
@@ -742,12 +750,22 @@ func (s *Service) resolveManifestAndDelta(
 		upsertedEntries = append(upsertedEntries, ch)
 	}
 
+	const autoCompactDeltaFiles = 16
 	if len(upsertedEntries) > s.maxDeltaFiles {
 		// Trigger background catch-up compaction for this scope and fall back cleanly.
 		if activeScope != "" {
 			s.triggerWarmup(activeScope, commitID)
+		} else if reqScope != "" {
+			s.triggerWarmup(reqScope, commitID)
 		}
 		return nil, nil, false, nil
+	}
+	if len(upsertedEntries) >= autoCompactDeltaFiles {
+		if activeScope != "" {
+			s.triggerWarmup(activeScope, commitID)
+		} else {
+			s.triggerWarmup("", commitID)
+		}
 	}
 
 	upserted, err := s.fetchTreeEntries(ctx, upsertedEntries)
