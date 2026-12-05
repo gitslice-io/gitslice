@@ -26,7 +26,7 @@ func (s *RepositoryStore) materializedHeadCommit(ctx context.Context, targetRef 
 		targetRef = DefaultTargetRef
 	}
 	var commitID string
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB().QueryRowContext(ctx, `
 		select commit_id
 		from ref_materialized_heads
 		where target_ref = $1
@@ -108,7 +108,7 @@ func (s *RepositoryStore) materializedPathEntryAt(ctx context.Context, targetRef
 	var markerCommitID string
 	var entryPath, kind, contentHash, blobID sql.NullString
 	var mode, size sql.NullInt64
-	err = s.db.QueryRowContext(ctx, `
+	err = s.readDB().QueryRowContext(ctx, `
 		select h.commit_id, cpe.path, cpe.kind, cpe.content_hash, cpe.mode, b.id, b.size
 		from ref_materialized_heads h
 		left join current_path_entities cpe on cpe.target_ref = h.target_ref and cpe.path = $2

@@ -369,8 +369,12 @@ func (s *AuthStore) DeleteAccountInvitation(ctx context.Context, accountSlug, su
 }
 
 func (s *AuthStore) GetAccountProfile(ctx context.Context, accountSlug string) (*storage.AccountProfile, error) {
+	return s.getAccountProfile(ctx, s.readDB(), accountSlug)
+}
+
+func (s *AuthStore) getAccountProfile(ctx context.Context, q dbtx, accountSlug string) (*storage.AccountProfile, error) {
 	var profile storage.AccountProfile
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		select slug, kind, display_name, coalesce(description, ''), website, created_at, avatar_key from accounts where slug = $1
 	`, strings.TrimSpace(accountSlug)).Scan(&profile.Account, &profile.Kind, &profile.DisplayName, &profile.Description, &profile.Website, &profile.CreatedAt, &profile.AvatarKey)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -394,7 +398,7 @@ func (s *AuthStore) UpdateAccountProfile(ctx context.Context, accountSlug string
 	} else if affected == 0 {
 		return nil, ErrNotFound
 	}
-	return s.GetAccountProfile(ctx, accountSlug)
+	return s.getAccountProfile(ctx, s.db, accountSlug)
 }
 
 func (s *AuthStore) SetAccountAvatar(ctx context.Context, accountSlug, avatarKey string) (string, error) {

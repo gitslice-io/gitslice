@@ -4,9 +4,22 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"gitslice.io/gitslice/internal/sqldb"
 )
 
+func pathOrderByExpr(d sqldb.Dialect) string {
+	if isMySQLDialect(d) {
+		return "path"
+	}
+	return `path collate "C"`
+}
+
 func (s *RepositoryStore) CurrentPathEntitiesByPrefixes(ctx context.Context, refName string, prefixes []string) ([]CurrentPathEntity, error) {
+	return s.CurrentPathEntitiesByPrefixesLimited(ctx, refName, prefixes, 0)
+}
+
+func (s *RepositoryStore) CurrentPathEntitiesByPrefixesLimited(ctx context.Context, refName string, prefixes []string, limit int) ([]CurrentPathEntity, error) {
 	if refName == "" {
 		refName = DefaultTargetRef
 	}
@@ -14,12 +27,18 @@ func (s *RepositoryStore) CurrentPathEntitiesByPrefixes(ctx context.Context, ref
 	if len(prefixes) == 0 {
 		return nil, nil
 	}
+	db := s.readDB()
 	where, args := currentPathEntityPrefixWhere(refName, prefixes)
-	rows, err := s.db.QueryContext(ctx, `
+	limitClause := ""
+	if limit > 0 {
+		args = append(args, limit)
+		limitClause = fmt.Sprintf("\n\t\tlimit $%d", len(args))
+	}
+	rows, err := db.QueryContext(ctx, `
 		select path, account_id, entity_id, kind, coalesce(content_hash, ''), coalesce(mode, 0)
 		from current_path_entities cpe
 		where `+where+`
-		order by path collate "C"
+		order by `+pathOrderByExpr(dialectForDB(db))+limitClause+`
 	`, args...)
 	if err != nil {
 		return nil, err
@@ -66,11 +85,12 @@ func (s *RepositoryStore) CurrentPathEntitiesByPaths(ctx context.Context, refNam
 		args = append(args, p)
 		placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	db := s.readDB()
+	rows, err := db.QueryContext(ctx, `
 		select path, account_id, entity_id, kind, coalesce(content_hash, ''), coalesce(mode, 0)
 		from current_path_entities
 		where target_ref = $1 and path in (`+strings.Join(placeholders, ", ")+`)
-		order by path collate "C"
+		order by `+pathOrderByExpr(dialectForDB(db))+`
 	`, args...)
 	if err != nil {
 		return nil, err

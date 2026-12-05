@@ -12,13 +12,22 @@ import (
 )
 
 func init() {
-	storage.RegisterDriver(storage.DefaultDriver, OpenBackend)
+	storage.RegisterDriverWithOptions(storage.DefaultDriver, OpenBackendWithOptions)
 }
 
 // OpenBackend opens a PostgreSQL database and returns it as a backend-agnostic
 // storage.Backend.
 func OpenBackend(ctx context.Context, databaseURL string) (storage.Backend, error) {
-	db, err := Open(ctx, databaseURL)
+	return OpenBackendWithOptions(ctx, databaseURL, storage.OpenOptions{})
+}
+
+// OpenBackendWithOptions opens a PostgreSQL database with optional pool
+// configuration (such as a read-replica URL) and returns a storage.Backend.
+func OpenBackendWithOptions(ctx context.Context, databaseURL string, opts storage.OpenOptions) (storage.Backend, error) {
+	db, err := OpenWithOptions(ctx, databaseURL, DBOptions{
+		ReadDatabaseURL:  opts.ReadDatabaseURL,
+		ReadMaxOpenConns: opts.ReadMaxOpenConns,
+	})
 	if err != nil {
 		return nil, err
 	}

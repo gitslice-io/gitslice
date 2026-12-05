@@ -472,6 +472,10 @@ func (s *RepositoryStore) ListCommitPageByEntityRefsOrPathPrefixes(ctx context.C
 }
 
 func (s *RepositoryStore) CurrentPathEntitiesByPrefixes(ctx context.Context, refName string, prefixes []string) ([]storage.CurrentPathEntity, error) {
+	return s.CurrentPathEntitiesByPrefixesLimited(ctx, refName, prefixes, 0)
+}
+
+func (s *RepositoryStore) CurrentPathEntitiesByPrefixesLimited(ctx context.Context, refName string, prefixes []string, limit int) ([]storage.CurrentPathEntity, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	var out []storage.CurrentPathEntity
@@ -482,6 +486,12 @@ func (s *RepositoryStore) CurrentPathEntitiesByPrefixes(ctx context.Context, ref
 				break
 			}
 		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Path < out[j].Path
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }

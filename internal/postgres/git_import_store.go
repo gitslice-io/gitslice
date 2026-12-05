@@ -155,7 +155,7 @@ func (s *RepositoryStore) GitImportsForCommits(ctx context.Context, nativeCommit
 		return out, nil
 	}
 	inSQL, inArgs := inClauseStrings(1, nativeCommitIDs)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		select `+gitImportCommitColumns+`
 		from git_import_commits
 		where native_commit_id in (`+inSQL+`)

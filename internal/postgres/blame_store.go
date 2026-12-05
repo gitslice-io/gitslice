@@ -14,7 +14,15 @@ import (
 
 // BlameStore keeps blame snapshots (design/27_blame.md).
 type BlameStore struct {
-	db *sql.DB
+	db       *sql.DB
+	readPool *sql.DB
+}
+
+func (s *BlameStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 // blameSnapshotData is a snapshot as stored: owners as runs of lines, each
@@ -95,7 +103,7 @@ func (s *BlameStore) BlameSnapshots(ctx context.Context, commitIDs []string) (ma
 		return out, nil
 	}
 	inSQL, inArgs := inClauseStrings(1, commitIDs)
-	rows, err := s.db.QueryContext(ctx, `select commit_id, path, data from blame_snapshots where commit_id in (`+inSQL+`)`, inArgs...)
+	rows, err := s.readDB().QueryContext(ctx, `select commit_id, path, data from blame_snapshots where commit_id in (`+inSQL+`)`, inArgs...)
 	if err != nil {
 		return nil, err
 	}

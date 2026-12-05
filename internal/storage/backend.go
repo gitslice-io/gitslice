@@ -100,12 +100,27 @@ type ClusterBusProvider interface {
 	NewClusterBus(databaseURL, channel, origin string) (clusterbus.Bus, error)
 }
 
+// OpenOptions configures optional database pool behavior such as a
+// read-replica connection pool.
+type OpenOptions struct {
+	// ReadDatabaseURL optionally points to a read replica for lag-tolerant
+	// read-only queries. When empty, all queries use the primary pool.
+	ReadDatabaseURL string
+	// ReadMaxOpenConns caps open connections on the read-replica pool when
+	// ReadDatabaseURL is set. Zero uses the backend default.
+	ReadMaxOpenConns int
+}
+
 // OpenFunc opens a metadata storage backend from a driver-specific DSN/URL.
 type OpenFunc func(ctx context.Context, databaseURL string) (Backend, error)
 
+// OpenWithOptionsFunc opens a metadata storage backend from a driver-specific
+// DSN/URL and optional pool configuration.
+type OpenWithOptionsFunc func(ctx context.Context, databaseURL string, opts OpenOptions) (Backend, error)
+
 var (
 	driversMu sync.RWMutex
-	drivers   = map[string]OpenFunc{}
+	drivers   = map[string]OpenWithOptionsFunc{}
 )
 
 // NormalizeDriver returns the canonical lowercase driver name, defaulting to
@@ -141,6 +156,17 @@ func InferDriver(driver, databaseURL string) string {
 
 // RegisterDriver registers a storage backend opener by driver name.
 func RegisterDriver(name string, open OpenFunc) {
+	if open == nil {
+		panic("storage: driver opener must not be nil")
+	}
+	RegisterDriverWithOptions(name, func(ctx context.Context, databaseURL string, _ OpenOptions) (Backend, error) {
+		return open(ctx, databaseURL)
+	})
+}
+
+// RegisterDriverWithOptions registers a storage backend opener that accepts
+// optional pool configuration such as a read-replica URL.
+func RegisterDriverWithOptions(name string, open OpenWithOptionsFunc) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		panic("storage: driver name must not be empty")
@@ -177,6 +203,12 @@ func RegisteredDrivers() []string {
 // Open opens a metadata storage backend using the named registered driver
 // (or infers the driver from databaseURL when driver is empty).
 func Open(ctx context.Context, driver, databaseURL string) (Backend, error) {
+	return OpenWithOptions(ctx, driver, databaseURL, OpenOptions{})
+}
+
+// OpenWithOptions opens a metadata storage backend with additional pool
+// options using the named registered driver (or inferred from databaseURL).
+func OpenWithOptions(ctx context.Context, driver, databaseURL string, opts OpenOptions) (Backend, error) {
 	name := InferDriver(driver, databaseURL)
 	driversMu.RLock()
 	opener, ok := drivers[name]
@@ -184,5 +216,5 @@ func Open(ctx context.Context, driver, databaseURL string) (Backend, error) {
 	if !ok {
 		return nil, fmt.Errorf("storage: unknown database driver %q (registered: %s)", name, strings.Join(RegisteredDrivers(), ", "))
 	}
-	return opener(ctx, databaseURL)
+	return opener(ctx, databaseURL, opts)
 }

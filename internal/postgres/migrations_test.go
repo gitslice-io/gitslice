@@ -25,6 +25,99 @@ func TestPostgresAndMySQLMigrationsParity(t *testing.T) {
 	}
 }
 
+func TestMigration0082ScalingIndexesValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	pg := findMigration(loadMigrationsFor(defaultDialect), "0082_scaling_indexes.sql")
+	pgJoined := strings.Join(pg.statements, ";\n")
+	for _, want := range []string{
+		"idx_current_path_entities_automations_yaml",
+		"%/.gitslice/automations.yaml",
+		"idx_path_heads_accepted_changeset",
+		"idx_blobs_missing_git_blob_id",
+		"DROP INDEX IF EXISTS idx_current_path_entities_ref_prefix",
+	} {
+		if !strings.Contains(pgJoined, want) {
+			t.Fatalf("postgres 0082_scaling_indexes.sql missing %q:\n%s", want, pgJoined)
+		}
+	}
+
+	my := findMigration(loadMigrationsFor(mysqlDialect), "0082_scaling_indexes.sql")
+	if len(my.statements) == 0 {
+		t.Fatal("mysql 0082_scaling_indexes.sql has no statements")
+	}
+	for i, stmt := range my.statements {
+		// Guard against trailing comment-only chunks which MySQL rejects (1065).
+		var sqlLines []string
+		for _, line := range strings.Split(stmt, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				sqlLines = append(sqlLines, trimmed)
+			}
+		}
+		if len(sqlLines) == 0 {
+			t.Fatalf("mysql 0082_scaling_indexes.sql statement %d is comment-only: %q", i, stmt)
+		}
+		upperSQL := strings.ToUpper(strings.Join(sqlLines, " "))
+		// MySQL 8.0 rejects CREATE INDEX IF NOT EXISTS and DROP INDEX IF EXISTS.
+		if strings.Contains(upperSQL, "CREATE INDEX IF NOT EXISTS") {
+			t.Fatalf("mysql 0082_scaling_indexes.sql uses unsupported CREATE INDEX IF NOT EXISTS: %s", stmt)
+		}
+		if strings.Contains(upperSQL, "DROP INDEX") {
+			t.Fatalf("mysql 0082_scaling_indexes.sql uses non-idempotent DROP INDEX: %s", stmt)
+		}
+		if strings.Contains(upperSQL, " WHERE ") {
+			t.Fatalf("mysql 0082_scaling_indexes.sql uses unsupported partial index WHERE clause: %s", stmt)
+		}
+	}
+	myJoined := strings.Join(my.statements, ";\n")
+	for _, want := range []string{
+		"idx_path_heads_accepted_changeset ON path_heads (accepted_changeset_id)",
+		"idx_blobs_missing_git_blob_id ON blobs (state, git_blob_id, created_at, id)",
+	} {
+		if !strings.Contains(myJoined, want) {
+			t.Fatalf("mysql 0082_scaling_indexes.sql missing %q:\n%s", want, myJoined)
+		}
+	}
+}
+
+func TestMigration0082ScalingIndexesApplied(t *testing.T) {
+	ctx, store := newPostgresTestStore(t)
+
+	checkIndex := func(name string, wantExists bool) {
+		t.Helper()
+		var exists bool
+		err := store.db.QueryRowContext(ctx, `
+			select exists(
+				select 1
+				from pg_indexes
+				where schemaname = current_schema()
+				  and indexname = $1
+			)
+		`, name).Scan(&exists)
+		if err != nil {
+			t.Fatalf("check index %s: %v", name, err)
+		}
+		if exists != wantExists {
+			t.Fatalf("index %s exists = %v, want %v", name, exists, wantExists)
+		}
+	}
+
+	checkIndex("idx_current_path_entities_automations_yaml", true)
+	checkIndex("idx_path_heads_accepted_changeset", true)
+	checkIndex("idx_blobs_missing_git_blob_id", true)
+	checkIndex("idx_current_path_entities_ref_prefix", false)
+}
+
 func TestMigrationsTrackedOncePreservesBlameSnapshots(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
 

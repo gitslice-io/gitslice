@@ -14,8 +14,16 @@ import (
 )
 
 type RepositoryStore struct {
-	db    *sql.DB
-	trees *treestore.Store
+	db       *sql.DB
+	readPool *sql.DB
+	trees    *treestore.Store
+}
+
+func (s *RepositoryStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 type CommitListPage = storage.CommitListPage
@@ -25,9 +33,13 @@ type HistoryEntityRef = storage.HistoryEntityRef
 type CurrentPathEntity = storage.CurrentPathEntity
 
 func (s *RepositoryStore) GetRef(ctx context.Context, name string) (*corev1.Ref, error) {
+	return s.getRefFrom(ctx, s.db, name)
+}
+
+func (s *RepositoryStore) getRefFrom(ctx context.Context, q dbtx, name string) (*corev1.Ref, error) {
 	var ref corev1.Ref
 	var updatedAt time.Time
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		select name, commit_id, updated_at, coalesce(updated_by, '')
 		from refs
 		where name = $1
@@ -43,10 +55,18 @@ func (s *RepositoryStore) GetRef(ctx context.Context, name string) (*corev1.Ref,
 }
 
 func (s *RepositoryStore) GetCommit(ctx context.Context, commitID string) (*corev1.Commit, error) {
+	commit, err := getCommitFrom(ctx, s.readDB(), commitID)
+	if errors.Is(err, ErrNotFound) && s.readPool != nil && s.readPool != s.db {
+		return getCommitFrom(ctx, s.db, commitID)
+	}
+	return commit, err
+}
+
+func getCommitFrom(ctx context.Context, q dbtx, commitID string) (*corev1.Commit, error) {
 	var commit corev1.Commit
 	var parentJSON, changedJSON []byte
 	var createdAt time.Time
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		select id, parent_ids, root_tree_id, coalesce(author_subject_id, ''),
 		       message, created_at, changed_paths
 		from commits
@@ -74,9 +94,43 @@ func (s *RepositoryStore) GetCommits(ctx context.Context, commitIDs []string) (m
 	if len(commitIDs) == 0 {
 		return out, nil
 	}
-	err := sqldb.ChunkSlice(commitIDs, 1000, func(chunk []string) error {
+	uniqueIDs := uniqueStringsPreservingOrder(commitIDs)
+	if err := getCommitsFrom(ctx, s.readDB(), uniqueIDs, out); err != nil {
+		return nil, err
+	}
+	if s.readPool != nil && s.readPool != s.db && len(out) < len(uniqueIDs) {
+		missing := make([]string, 0, len(uniqueIDs)-len(out))
+		for _, id := range uniqueIDs {
+			if _, ok := out[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			if err := getCommitsFrom(ctx, s.db, missing, out); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+func uniqueStringsPreservingOrder(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+func getCommitsFrom(ctx context.Context, q dbtx, commitIDs []string, out map[string]*corev1.Commit) error {
+	return sqldb.ChunkSlice(commitIDs, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select id, parent_ids, root_tree_id, coalesce(author_subject_id, ''),
 			       message, created_at, changed_paths
 			from commits
@@ -104,7 +158,6 @@ func (s *RepositoryStore) GetCommits(ctx context.Context, commitIDs []string) (m
 		}
 		return rows.Err()
 	})
-	return out, err
 }
 
 func (s *RepositoryStore) GetFile(ctx context.Context, commitID, p string) (*FileEntry, error) {
@@ -126,8 +179,19 @@ func (s *RepositoryStore) HasCommitWithRootTree(ctx context.Context, rootTreeID 
 	if rootTreeID == "" {
 		return false, nil
 	}
+	exists, err := hasCommitWithRootTreeFrom(ctx, s.readDB(), rootTreeID)
+	if err != nil || exists {
+		return exists, err
+	}
+	if s.readPool != nil && s.readPool != s.db {
+		return hasCommitWithRootTreeFrom(ctx, s.db, rootTreeID)
+	}
+	return false, nil
+}
+
+func hasCommitWithRootTreeFrom(ctx context.Context, q dbtx, rootTreeID string) (bool, error) {
 	var exists bool
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		select exists(select 1 from commits where root_tree_id = $1)
 	`, rootTreeID).Scan(&exists)
 	return exists, err
@@ -265,7 +329,7 @@ func (s *RepositoryStore) FileChanges(ctx context.Context, refName string, commi
 	err := sqldb.ChunkSlice(commitIDs, 1000, func(chunk []string) error {
 		inSQL, inArgs := inClauseStrings(2, chunk)
 		args := append([]any{refName}, inArgs...)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := s.readDB().QueryContext(ctx, `
 			select commit_id, path, coalesce(old_path, ''), change_kind, coalesce(content_hash, '')
 			from commit_entity_changes
 			where target_ref = $1 and commit_id in (`+inSQL+`) and kind = 'file'

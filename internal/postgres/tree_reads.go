@@ -10,8 +10,16 @@ import (
 )
 
 func (s *RepositoryStore) rootTreeIDForCommit(ctx context.Context, commitID string) (string, error) {
+	rootTreeID, err := rootTreeIDForCommitFrom(ctx, s.readDB(), commitID)
+	if errors.Is(err, ErrNotFound) && s.readPool != nil && s.readPool != s.db {
+		return rootTreeIDForCommitFrom(ctx, s.db, commitID)
+	}
+	return rootTreeID, err
+}
+
+func rootTreeIDForCommitFrom(ctx context.Context, q dbtx, commitID string) (string, error) {
 	var rootTreeID string
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		select root_tree_id
 		from commits
 		where id = $1

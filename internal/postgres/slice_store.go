@@ -16,8 +16,16 @@ import (
 )
 
 type SliceStore struct {
-	db      *sql.DB
-	Secrets *secretbox.Box
+	db       *sql.DB
+	readPool *sql.DB
+	Secrets  *secretbox.Box
+}
+
+func (s *SliceStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 func sliceSelectColumnsFor(d sqldb.Dialect) string {
@@ -37,7 +45,11 @@ func sliceSelectColumnsFor(d sqldb.Dialect) string {
 }
 
 func (s *SliceStore) hydrateSlices(ctx context.Context, slices []*corev1.Slice) error {
-	if !isMySQLDB(s.db) || len(slices) == 0 {
+	return s.hydrateSlicesWith(ctx, s.db, slices)
+}
+
+func (s *SliceStore) hydrateSlicesWith(ctx context.Context, q *sql.DB, slices []*corev1.Slice) error {
+	if !isMySQLDB(q) || len(slices) == 0 {
 		return nil
 	}
 	byID := make(map[string]*corev1.Slice, len(slices))
@@ -57,7 +69,7 @@ func (s *SliceStore) hydrateSlices(ctx context.Context, slices []*corev1.Slice) 
 	}
 	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select p.slice_id, p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)
 			from slice_ci_daemons p
 			left join agent_daemons d on d.id = p.daemon_id
@@ -84,7 +96,7 @@ func (s *SliceStore) hydrateSlices(ctx context.Context, slices []*corev1.Slice) 
 	}
 	return sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select slice_id, slug
 			from slice_aliases
 			where slice_id in (`+inSQL+`)
@@ -251,8 +263,9 @@ func (s *SliceStore) list(ctx context.Context, account, after string, limit int,
 	if limit <= 0 || limit > 1000 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		select `+sliceSelectColumnsFor(dialectForDB(s.db))+`,
+	db := s.readDB()
+	rows, err := db.QueryContext(ctx, `
+		select `+sliceSelectColumnsFor(dialectForDB(db))+`,
 		       slices.created_at,
 		       coalesce((select max(c.updated_at) from changesets c
 		                 where c.authoring_slice_id = slices.id and c.status = 'submitted'), slices.created_at)
@@ -290,7 +303,7 @@ func (s *SliceStore) list(ctx context.Context, account, after string, limit int,
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.hydrateSlices(ctx, out); err != nil {
+	if err := s.hydrateSlicesWith(ctx, db, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -318,7 +331,7 @@ func (s *SliceStore) ListDefinitionVersions(ctx context.Context, sliceID string,
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		select slice_id, version, definition_hash, visibility, included_paths,
 		       required_approvals, required_human_approvals, approvers_group, created_at, coalesce(created_by, '')
 		from slice_definition_versions

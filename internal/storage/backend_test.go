@@ -42,3 +42,40 @@ func TestDriverRegistry(t *testing.T) {
 		t.Fatalf("expected unknown driver error, got %v", err)
 	}
 }
+
+func TestDriverRegistryOpenWithOptions(t *testing.T) {
+	const testDriver = "test_fake_opts_driver"
+	var gotDSN string
+	var gotOpts OpenOptions
+	RegisterDriverWithOptions(testDriver, func(ctx context.Context, dsn string, opts OpenOptions) (Backend, error) {
+		gotDSN = dsn
+		gotOpts = opts
+		return nil, nil
+	})
+	t.Cleanup(func() {
+		driversMu.Lock()
+		delete(drivers, testDriver)
+		driversMu.Unlock()
+	})
+
+	wantOpts := OpenOptions{
+		ReadDatabaseURL:  "fake://replica",
+		ReadMaxOpenConns: 12,
+	}
+	if _, err := OpenWithOptions(context.Background(), testDriver, "fake://primary", wantOpts); err != nil {
+		t.Fatalf("OpenWithOptions(%q): %v", testDriver, err)
+	}
+	if gotDSN != "fake://primary" {
+		t.Fatalf("dsn = %q, want fake://primary", gotDSN)
+	}
+	if gotOpts != wantOpts {
+		t.Fatalf("opts = %+v, want %+v", gotOpts, wantOpts)
+	}
+	// Plain Open passes empty options.
+	if _, err := Open(context.Background(), testDriver, "fake://primary2"); err != nil {
+		t.Fatalf("Open(%q): %v", testDriver, err)
+	}
+	if gotOpts != (OpenOptions{}) {
+		t.Fatalf("Open() opts = %+v, want zero OpenOptions", gotOpts)
+	}
+}

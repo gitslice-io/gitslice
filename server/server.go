@@ -86,7 +86,10 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 	if secrets == nil {
 		slog.Warn("GITSLICE_SECRETS_KEY is unset; secret storage and signed self-requests are disabled (set GITSLICE_REQUIRE_SECRETS_KEY=1 in production)")
 	}
-	db, err := storage.Open(ctx, cfg.Storage.DatabaseDriver, cfg.Storage.DatabaseURL)
+	db, err := storage.OpenWithOptions(ctx, cfg.Storage.DatabaseDriver, cfg.Storage.DatabaseURL, storage.OpenOptions{
+		ReadDatabaseURL:  cfg.Storage.ReadDatabaseURL,
+		ReadMaxOpenConns: cfg.Storage.ReadMaxOpenConns,
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -101,10 +101,19 @@ func intersectPathPrefixes(pathFilter string, prefixes []string) []string {
 	return out
 }
 
+// maxHistoryMoveTrackEntities caps how many descendant entities a directory
+// history query expands for cross-move tracking. Larger directories fall back
+// to indexed path-prefix history (ListCommitPageByPathPrefixes) instead of
+// binding tens of thousands of entity IDs into SQL parameters.
+const maxHistoryMoveTrackEntities = 256
+
 func (s *RepositoryService) historyEntityRefsForPathPrefixes(ctx context.Context, refName, pathFilter string, prefixes []string) ([]storage.HistoryEntityRef, bool, error) {
-	entities, err := s.Repository.CurrentPathEntitiesByPrefixes(ctx, refName, prefixes)
+	entities, err := s.Repository.CurrentPathEntitiesByPrefixesLimited(ctx, refName, prefixes, maxHistoryMoveTrackEntities+1)
 	if err != nil {
 		return nil, false, grpcError(err)
+	}
+	if len(entities) > maxHistoryMoveTrackEntities {
+		return nil, false, nil
 	}
 	exactEntities, err := s.Repository.CurrentPathEntitiesByPaths(ctx, refName, []string{pathFilter})
 	if err != nil {

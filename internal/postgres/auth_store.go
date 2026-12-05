@@ -16,9 +16,17 @@ import (
 )
 
 type AuthStore struct {
-	db      *sql.DB
-	trees   *treestore.Store
-	Secrets *secretbox.Box
+	db       *sql.DB
+	readPool *sql.DB
+	trees    *treestore.Store
+	Secrets  *secretbox.Box
+}
+
+func (s *AuthStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*authctx.Principal, error) {

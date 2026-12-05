@@ -12,7 +12,15 @@ import (
 )
 
 type BlobStore struct {
-	db *sql.DB
+	db       *sql.DB
+	readPool *sql.DB
+}
+
+func (s *BlobStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 func (s *BlobStore) Upsert(ctx context.Context, blobID, contentHash string, size int64, storageLocation string) error {
@@ -291,7 +299,7 @@ func (s *BlobStore) GitBlobIDs(ctx context.Context, contentHashes []string) (map
 }
 
 func (s *BlobStore) ListMissingGitBlobIDs(ctx context.Context, limit int) ([]*corev1.BlobRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		select id, content_hash, size, storage_location, state
 		from blobs
 		where git_blob_id is null and state = 'available'

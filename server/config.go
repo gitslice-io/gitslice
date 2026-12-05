@@ -114,8 +114,15 @@ type StorageConfig struct {
 	// DatabaseDriver selects the metadata storage backend driver
 	// (GITSLICE_DATABASE_DRIVER: "postgres", "mysql", or "tidb"; when empty,
 	// inferred from DatabaseURL scheme or defaults to "postgres").
-	DatabaseDriver     string
-	DatabaseURL        string
+	DatabaseDriver string
+	DatabaseURL    string
+	// ReadDatabaseURL optionally points to a read replica for lag-tolerant
+	// read-only queries (GITSLICE_READ_DATABASE_URL). When empty, all reads
+	// reuse the primary DatabaseURL pool.
+	ReadDatabaseURL string
+	// ReadMaxOpenConns caps open connections on the read-replica pool
+	// (GITSLICE_READ_DB_MAX_OPEN_CONNS). Zero uses the backend default.
+	ReadMaxOpenConns   int
 	RunMigrations      bool
 	ObjectStoreType    string
 	ObjectStoreRoot    string
@@ -246,6 +253,8 @@ func ConfigFromEnv() Config {
 		Storage: StorageConfig{
 			DatabaseDriver:     strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_DATABASE_DRIVER"))),
 			DatabaseURL:        os.Getenv("GITSLICE_DATABASE_URL"),
+			ReadDatabaseURL:    strings.TrimSpace(os.Getenv("GITSLICE_READ_DATABASE_URL")),
+			ReadMaxOpenConns:   intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_READ_DB_MAX_OPEN_CONNS")), 0),
 			RunMigrations:      os.Getenv("GITSLICE_RUN_MIGRATIONS") != "0",
 			ObjectStoreType:    os.Getenv("OBJECT_STORE_TYPE"),
 			ObjectStoreRoot:    os.Getenv("GITSLICE_OBJECT_STORE_ROOT"),
@@ -419,6 +428,15 @@ func (c Config) Validate() error {
 	effectiveDriver := storage.InferDriver(c.Storage.DatabaseDriver, c.Storage.DatabaseURL)
 	if !storage.HasDriver(effectiveDriver) {
 		return fmt.Errorf("GITSLICE_DATABASE_DRIVER %q is not supported (available: %s)", effectiveDriver, strings.Join(storage.RegisteredDrivers(), ", "))
+	}
+	if c.Storage.ReadMaxOpenConns < 0 {
+		return fmt.Errorf("GITSLICE_READ_DB_MAX_OPEN_CONNS must be non-negative")
+	}
+	if readURL := strings.TrimSpace(c.Storage.ReadDatabaseURL); readURL != "" && strings.TrimSpace(c.Storage.DatabaseDriver) == "" {
+		readDriver := storage.InferDriver("", readURL)
+		if readDriver != effectiveDriver {
+			return fmt.Errorf("GITSLICE_READ_DATABASE_URL driver %q does not match GITSLICE_DATABASE_URL driver %q", readDriver, effectiveDriver)
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Storage.ObjectStoreType)) {
 	case "", "filesystem", "r2", "s3":

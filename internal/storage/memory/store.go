@@ -304,6 +304,14 @@ func (s *Stores) PutCommitWithFiles(commitID string, files []storage.FileEntry, 
 	s.backend.putCommitWithFilesLocked(commitID, files, changedPaths, "memory commit")
 }
 
+func (s *Stores) SetCommitCreatedAt(commitID string, createdAt time.Time) {
+	s.backend.mu.Lock()
+	defer s.backend.mu.Unlock()
+	if c, ok := s.backend.commits[commitID]; ok {
+		c.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+	}
+}
+
 func (s *Stores) PutObject(key string, data []byte) {
 	s.backend.mu.Lock()
 	defer s.backend.mu.Unlock()

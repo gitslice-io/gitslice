@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -90,7 +91,11 @@ func (s *RepositoryStore) ListCommitPage(ctx context.Context, refName string, li
 	if err != nil {
 		return nil, err
 	}
-	ref, err := s.GetRef(ctx, refName)
+	// Read the ref head and commit chain from the same pool (readDB) so a
+	// freshly published primary head that has not yet replicated to a read
+	// replica cannot cause ErrNotFound while walking its commits.
+	db := s.readDB()
+	ref, err := s.getRefFrom(ctx, db, refName)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +119,7 @@ func (s *RepositoryStore) ListCommitPage(ctx context.Context, refName string, li
 				break
 			}
 			seen[curr] = true
-			nextID, exists, err := loadFirstParentID(ctx, s.db, curr)
+			nextID, exists, err := loadFirstParentID(ctx, db, curr)
 			if err != nil {
 				return nil, err
 			}
@@ -141,7 +146,7 @@ func (s *RepositoryStore) ListCommitPage(ctx context.Context, refName string, li
 			break
 		}
 		seen[curr] = true
-		commit, nextID, err := loadCommitWithFirstParent(ctx, s.db, curr)
+		commit, nextID, err := loadCommitWithFirstParent(ctx, db, curr)
 		if errors.Is(err, ErrNotFound) {
 			break
 		}
@@ -167,6 +172,46 @@ func (s *RepositoryStore) ListCommitPage(ctx context.Context, refName string, li
 	return &CommitListPage{Commits: commits, NextPageToken: nextToken}, nil
 }
 
+func buildListCommitPageByPathPrefixesQuery(refName string, prefixes []string, cursor *storage.CommitPageCursor, limit int) (string, []any, error) {
+	where, args := commitPathPrefixWhere(refName, prefixes)
+	innerCursorWhere := ""
+	outerCursorWhere := ""
+	if cursor != nil {
+		committedAt, err := cursor.CommittedAtTime()
+		if err != nil {
+			return "", nil, err
+		}
+		committedAtArg := len(args) + 1
+		commitIDArg := len(args) + 2
+		// Push the inclusive timestamp bound inside GROUP BY so the database
+		// can range-prune newer rows on (target_ref, path, committed_at DESC),
+		// while preserving exact (committed_at, commit_id) tie-breaking outside.
+		innerCursorWhere = fmt.Sprintf(" and cp.committed_at <= $%d", committedAtArg)
+		outerCursorWhere = fmt.Sprintf("where grouped.committed_at < $%d or (grouped.committed_at = $%d and grouped.commit_id < $%d)", committedAtArg, committedAtArg, commitIDArg)
+		args = append(args, committedAt, cursor.CommitID)
+	}
+	args = append(args, limit+1)
+	query := `
+		select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
+		       c.message, c.created_at, c.changed_paths, hits.committed_at
+		from (
+			select grouped.commit_id, grouped.committed_at
+			from (
+				select cp.commit_id, max(cp.committed_at) as committed_at
+				from commit_changed_paths cp
+				where ` + where + innerCursorWhere + `
+				group by cp.commit_id
+			) grouped
+			` + outerCursorWhere + `
+			order by grouped.committed_at desc, grouped.commit_id desc
+			limit $` + fmt.Sprint(len(args)) + `
+		) hits
+		join commits c on c.id = hits.commit_id
+		order by hits.committed_at desc, c.id desc
+	`
+	return query, args, nil
+}
+
 func (s *RepositoryStore) ListCommitPageByPathPrefixes(ctx context.Context, refName string, prefixes []string, limit int, pageToken string) (*CommitListPage, error) {
 	if refName == "" {
 		refName = DefaultTargetRef
@@ -180,33 +225,15 @@ func (s *RepositoryStore) ListCommitPageByPathPrefixes(ctx context.Context, refN
 	if len(prefixes) == 0 {
 		return s.ListCommitPage(ctx, refName, limit, pageToken)
 	}
-	where, args := commitPathPrefixWhere(refName, prefixes)
-	cursorWhere := ""
-	if cursor != nil {
-		committedAt, err := cursor.CommittedAtTime()
-		if err != nil {
-			return nil, err
-		}
-		committedAtArg := len(args) + 1
-		commitIDArg := len(args) + 2
-		cursorWhere = fmt.Sprintf("where hits.committed_at < $%d or (hits.committed_at = $%d and hits.commit_id < $%d)", committedAtArg, committedAtArg, commitIDArg)
-		args = append(args, committedAt, cursor.CommitID)
+	query, args, err := buildListCommitPageByPathPrefixesQuery(refName, prefixes, cursor, limit)
+	if err != nil {
+		return nil, err
 	}
-	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, `
-		select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
-		       c.message, c.created_at, c.changed_paths, hits.committed_at
-		from (
-			select cp.commit_id, max(cp.committed_at) as committed_at
-			from commit_changed_paths cp
-			where `+where+`
-			group by cp.commit_id
-		) hits
-		join commits c on c.id = hits.commit_id
-		`+cursorWhere+`
-		order by hits.committed_at desc, c.id desc
-		limit $`+fmt.Sprint(len(args))+`
-	`, args...)
+	return s.queryCommitHitPage(ctx, query, args, limit)
+}
+
+func (s *RepositoryStore) queryCommitHitPage(ctx context.Context, query string, args []any, limit int) (*CommitListPage, error) {
+	rows, err := s.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +278,17 @@ func (s *RepositoryStore) ListCommitChain(ctx context.Context, refName, stopComm
 		refName = DefaultTargetRef
 	}
 	prefixes = normalizeCommitPathPrefixes(prefixes)
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: !isMySQLDB(s.db)})
+	chain, err := s.listCommitChainFrom(ctx, s.readDB(), refName, stopCommitID, prefixes)
+	if s.readPool != nil && s.readPool != s.db {
+		if errors.Is(err, ErrNotFound) || (err == nil && stopCommitID != "" && !chain.FoundStop) {
+			return s.listCommitChainFrom(ctx, s.db, refName, stopCommitID, prefixes)
+		}
+	}
+	return chain, err
+}
+
+func (s *RepositoryStore) listCommitChainFrom(ctx context.Context, db *sql.DB, refName, stopCommitID string, prefixes []string) (*storage.CommitChain, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: !isMySQLDB(db)})
 	if err != nil {
 		return nil, err
 	}
@@ -306,6 +343,14 @@ func (s *RepositoryStore) CommitAncestry(ctx context.Context, startCommitID stri
 	if limit <= 0 {
 		limit = 1 << 30
 	}
+	out, err := commitAncestryFrom(ctx, s.readDB(), startCommitID, limit)
+	if errors.Is(err, ErrNotFound) && s.readPool != nil && s.readPool != s.db {
+		return commitAncestryFrom(ctx, s.db, startCommitID, limit)
+	}
+	return out, err
+}
+
+func commitAncestryFrom(ctx context.Context, q dbtx, startCommitID string, limit int) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	curr := startCommitID
@@ -314,7 +359,7 @@ func (s *RepositoryStore) CommitAncestry(ctx context.Context, startCommitID stri
 			break
 		}
 		seen[curr] = true
-		nextID, exists, err := loadFirstParentID(ctx, s.db, curr)
+		nextID, exists, err := loadFirstParentID(ctx, q, curr)
 		if err != nil {
 			return nil, err
 		}
@@ -344,6 +389,46 @@ func commitTouchesPrefixes(changed, prefixes []string) bool {
 	return false
 }
 
+func buildListCommitPageByEntityRefsQuery(d sqldb.Dialect, refName string, refs []HistoryEntityRef, cursor *storage.CommitPageCursor, limit int) (string, []any, error) {
+	where, args := commitEntityRefWhere(d, refName, refs)
+	innerCursorWhere := ""
+	outerCursorWhere := ""
+	if cursor != nil {
+		committedAt, err := cursor.CommittedAtTime()
+		if err != nil {
+			return "", nil, err
+		}
+		committedAtArg := len(args) + 1
+		commitIDArg := len(args) + 2
+		// Push the inclusive timestamp bound inside GROUP BY so the database
+		// can use (target_ref, account_id, entity_id, committed_at DESC) early,
+		// while preserving exact (committed_at, commit_id) tie-breaking outside.
+		innerCursorWhere = fmt.Sprintf(" and ce.committed_at <= $%d", committedAtArg)
+		outerCursorWhere = fmt.Sprintf("where grouped.committed_at < $%d or (grouped.committed_at = $%d and grouped.commit_id < $%d)", committedAtArg, committedAtArg, commitIDArg)
+		args = append(args, committedAt, cursor.CommitID)
+	}
+	args = append(args, limit+1)
+	query := `
+		select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
+		       c.message, c.created_at, c.changed_paths, hits.committed_at
+		from (
+			select grouped.commit_id, grouped.committed_at
+			from (
+				select ce.commit_id, max(ce.committed_at) as committed_at
+				from commit_entity_changes ce
+				where ` + where + innerCursorWhere + `
+				group by ce.commit_id
+			) grouped
+			` + outerCursorWhere + `
+			order by grouped.committed_at desc, grouped.commit_id desc
+			limit $` + fmt.Sprint(len(args)) + `
+		) hits
+		join commits c on c.id = hits.commit_id
+		order by hits.committed_at desc, c.id desc
+	`
+	return query, args, nil
+}
+
 func (s *RepositoryStore) ListCommitPageByEntityRefs(ctx context.Context, refName string, refs []HistoryEntityRef, limit int, pageToken string) (*CommitListPage, error) {
 	if refName == "" {
 		refName = DefaultTargetRef
@@ -357,66 +442,63 @@ func (s *RepositoryStore) ListCommitPageByEntityRefs(ctx context.Context, refNam
 	if len(refs) == 0 {
 		return &CommitListPage{}, nil
 	}
-	where, args := commitEntityRefWhere(dialectForDB(s.db), refName, refs)
-	cursorWhere := ""
-	if cursor != nil {
-		committedAt, err := cursor.CommittedAtTime()
-		if err != nil {
-			return nil, err
-		}
-		committedAtArg := len(args) + 1
-		commitIDArg := len(args) + 2
-		cursorWhere = fmt.Sprintf("where hits.committed_at < $%d or (hits.committed_at = $%d and hits.commit_id < $%d)", committedAtArg, committedAtArg, commitIDArg)
-		args = append(args, committedAt, cursor.CommitID)
-	}
-	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, `
-		select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
-		       c.message, c.created_at, c.changed_paths, hits.committed_at
-		from (
-			select ce.commit_id, max(ce.committed_at) as committed_at
-			from commit_entity_changes ce
-			where `+where+`
-			group by ce.commit_id
-		) hits
-		join commits c on c.id = hits.commit_id
-		`+cursorWhere+`
-		order by hits.committed_at desc, c.id desc
-		limit $`+fmt.Sprint(len(args))+`
-	`, args...)
+	query, args, err := buildListCommitPageByEntityRefsQuery(dialectForDB(s.readDB()), refName, refs, cursor, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	type commitHit struct {
-		commit      *corev1.Commit
-		committedAt time.Time
-	}
-	hits := make([]commitHit, 0, limit+1)
-	for rows.Next() {
-		commit, committedAt, err := scanCommitHitRow(rows)
+	return s.queryCommitHitPage(ctx, query, args, limit)
+}
+
+func buildListCommitPageByEntityRefsOrPathPrefixesQuery(d sqldb.Dialect, refName string, refs []HistoryEntityRef, prefixes []string, cursor *storage.CommitPageCursor, limit int) (string, []any, error) {
+	entityWhere, args := commitEntityRefWhere(d, refName, refs)
+	pathWhere, pathArgs := commitPathPrefixWhere(refName, prefixes)
+	pathOffset := len(args)
+	pathWhere = shiftPostgresPlaceholders(pathWhere, pathOffset)
+	args = append(args, pathArgs...)
+	innerEntityCursorWhere := ""
+	innerPathCursorWhere := ""
+	outerCursorWhere := ""
+	if cursor != nil {
+		committedAt, err := cursor.CommittedAtTime()
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
-		hits = append(hits, commitHit{commit: commit, committedAt: committedAt})
+		committedAtArg := len(args) + 1
+		commitIDArg := len(args) + 2
+		// Push the inclusive timestamp bound into both UNION ALL inputs before
+		// GROUP BY, keeping exact (committed_at, commit_id) tie-breaking outside.
+		innerEntityCursorWhere = fmt.Sprintf(" and ce.committed_at <= $%d", committedAtArg)
+		innerPathCursorWhere = fmt.Sprintf(" and cp.committed_at <= $%d", committedAtArg)
+		outerCursorWhere = fmt.Sprintf("where grouped.committed_at < $%d or (grouped.committed_at = $%d and grouped.commit_id < $%d)", committedAtArg, committedAtArg, commitIDArg)
+		args = append(args, committedAt, cursor.CommitID)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	nextToken := ""
-	if len(hits) > limit {
-		var err error
-		nextToken, err = encodeCommitPageToken(hits[limit-1].commit.Id, hits[limit-1].committedAt)
-		if err != nil {
-			return nil, err
-		}
-		hits = hits[:limit]
-	}
-	commits := make([]*corev1.Commit, 0, len(hits))
-	for _, hit := range hits {
-		commits = append(commits, hit.commit)
-	}
-	return &CommitListPage{Commits: commits, NextPageToken: nextToken}, nil
+	args = append(args, limit+1)
+	query := `
+		select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
+		       c.message, c.created_at, c.changed_paths, hits.committed_at
+		from (
+			select grouped.commit_id, grouped.committed_at
+			from (
+				select source.commit_id, max(source.committed_at) as committed_at
+				from (
+					select ce.commit_id, ce.committed_at
+					from commit_entity_changes ce
+					where ` + entityWhere + innerEntityCursorWhere + `
+					union all
+					select cp.commit_id, cp.committed_at
+					from commit_changed_paths cp
+					where ` + pathWhere + innerPathCursorWhere + `
+				) source
+				group by source.commit_id
+			) grouped
+			` + outerCursorWhere + `
+			order by grouped.committed_at desc, grouped.commit_id desc
+			limit $` + fmt.Sprint(len(args)) + `
+		) hits
+		join commits c on c.id = hits.commit_id
+		order by hits.committed_at desc, c.id desc
+	`
+	return query, args, nil
 }
 
 func (s *RepositoryStore) ListCommitPageByEntityRefsOrPathPrefixes(ctx context.Context, refName string, refs []HistoryEntityRef, prefixes []string, limit int, pageToken string) (*CommitListPage, error) {
@@ -436,75 +518,9 @@ func (s *RepositoryStore) ListCommitPageByEntityRefsOrPathPrefixes(ctx context.C
 	if err != nil {
 		return nil, err
 	}
-	entityWhere, args := commitEntityRefWhere(dialectForDB(s.db), refName, refs)
-	pathWhere, pathArgs := commitPathPrefixWhere(refName, prefixes)
-	pathOffset := len(args)
-	pathWhere = shiftPostgresPlaceholders(pathWhere, pathOffset)
-	args = append(args, pathArgs...)
-	cursorWhere := ""
-	if cursor != nil {
-		committedAt, err := cursor.CommittedAtTime()
-		if err != nil {
-			return nil, err
-		}
-		committedAtArg := len(args) + 1
-		commitIDArg := len(args) + 2
-		cursorWhere = fmt.Sprintf("where hits.committed_at < $%d or (hits.committed_at = $%d and hits.commit_id < $%d)", committedAtArg, committedAtArg, commitIDArg)
-		args = append(args, committedAt, cursor.CommitID)
-	}
-	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, `
-		select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
-		       c.message, c.created_at, c.changed_paths, hits.committed_at
-		from (
-			select source.commit_id, max(source.committed_at) as committed_at
-			from (
-				select ce.commit_id, ce.committed_at
-				from commit_entity_changes ce
-				where `+entityWhere+`
-				union all
-				select cp.commit_id, cp.committed_at
-				from commit_changed_paths cp
-				where `+pathWhere+`
-			) source
-			group by source.commit_id
-		) hits
-		join commits c on c.id = hits.commit_id
-		`+cursorWhere+`
-		order by hits.committed_at desc, c.id desc
-		limit $`+fmt.Sprint(len(args))+`
-	`, args...)
+	query, args, err := buildListCommitPageByEntityRefsOrPathPrefixesQuery(dialectForDB(s.readDB()), refName, refs, prefixes, cursor, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	type commitHit struct {
-		commit      *corev1.Commit
-		committedAt time.Time
-	}
-	hits := make([]commitHit, 0, limit+1)
-	for rows.Next() {
-		commit, committedAt, err := scanCommitHitRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		hits = append(hits, commitHit{commit: commit, committedAt: committedAt})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	nextToken := ""
-	if len(hits) > limit {
-		var err error
-		nextToken, err = encodeCommitPageToken(hits[limit-1].commit.Id, hits[limit-1].committedAt)
-		if err != nil {
-			return nil, err
-		}
-		hits = hits[:limit]
-	}
-	commits := make([]*corev1.Commit, 0, len(hits))
-	for _, hit := range hits {
-		commits = append(commits, hit.commit)
-	}
-	return &CommitListPage{Commits: commits, NextPageToken: nextToken}, nil
+	return s.queryCommitHitPage(ctx, query, args, limit)
 }

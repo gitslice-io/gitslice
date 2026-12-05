@@ -28,31 +28,59 @@ var (
 
 func init() {
 	sql.Register(mysqlRebindDriverName, sqldb.WrapQuestionRebindDriver(&mysql.MySQLDriver{}, true))
-	storage.RegisterDriver("mysql", OpenMySQLBackend)
-	storage.RegisterDriver("tidb", OpenTiDBBackend)
+	storage.RegisterDriverWithOptions("mysql", OpenMySQLBackendWithOptions)
+	storage.RegisterDriverWithOptions("tidb", OpenTiDBBackendWithOptions)
 }
 
 // OpenMySQL opens a MySQL 8.0+ metadata database using the shared SQL store.
 func OpenMySQL(ctx context.Context, databaseURL string) (*DB, error) {
-	dsn, err := NormalizeMySQLDSN(databaseURL)
-	if err != nil {
-		return nil, err
-	}
-	return OpenWithDialect(ctx, mysqlDialect, dsn)
+	return OpenMySQLWithOptions(ctx, databaseURL, DBOptions{})
+}
+
+// OpenMySQLWithOptions opens a MySQL 8.0+ metadata database with optional pool
+// configuration such as a read-replica DSN/URL.
+func OpenMySQLWithOptions(ctx context.Context, databaseURL string, opts DBOptions) (*DB, error) {
+	return openMySQLDialectWithOptions(ctx, mysqlDialect, databaseURL, opts)
 }
 
 // OpenTiDB opens a TiDB metadata database using the shared MySQL-compatible SQL store.
 func OpenTiDB(ctx context.Context, databaseURL string) (*DB, error) {
+	return OpenTiDBWithOptions(ctx, databaseURL, DBOptions{})
+}
+
+// OpenTiDBWithOptions opens a TiDB metadata database with optional pool
+// configuration such as a read-replica DSN/URL.
+func OpenTiDBWithOptions(ctx context.Context, databaseURL string, opts DBOptions) (*DB, error) {
+	return openMySQLDialectWithOptions(ctx, tidbDialect, databaseURL, opts)
+}
+
+func openMySQLDialectWithOptions(ctx context.Context, dialect sqldb.Dialect, databaseURL string, opts DBOptions) (*DB, error) {
 	dsn, err := NormalizeMySQLDSN(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	return OpenWithDialect(ctx, tidbDialect, dsn)
+	if strings.TrimSpace(opts.ReadDatabaseURL) != "" {
+		readDSN, err := NormalizeMySQLDSN(opts.ReadDatabaseURL)
+		if err != nil {
+			return nil, fmt.Errorf("read replica url: %w", err)
+		}
+		opts.ReadDatabaseURL = readDSN
+	}
+	return OpenWithDialectAndOptions(ctx, dialect, dsn, opts)
 }
 
 // OpenMySQLBackend opens a MySQL 8.0+ database and returns it as a storage.Backend.
 func OpenMySQLBackend(ctx context.Context, databaseURL string) (storage.Backend, error) {
-	db, err := OpenMySQL(ctx, databaseURL)
+	return OpenMySQLBackendWithOptions(ctx, databaseURL, storage.OpenOptions{})
+}
+
+// OpenMySQLBackendWithOptions opens a MySQL 8.0+ database with optional pool
+// configuration and returns it as a storage.Backend.
+func OpenMySQLBackendWithOptions(ctx context.Context, databaseURL string, opts storage.OpenOptions) (storage.Backend, error) {
+	db, err := OpenMySQLWithOptions(ctx, databaseURL, DBOptions{
+		ReadDatabaseURL:  opts.ReadDatabaseURL,
+		ReadMaxOpenConns: opts.ReadMaxOpenConns,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +89,16 @@ func OpenMySQLBackend(ctx context.Context, databaseURL string) (storage.Backend,
 
 // OpenTiDBBackend opens a TiDB database and returns it as a storage.Backend.
 func OpenTiDBBackend(ctx context.Context, databaseURL string) (storage.Backend, error) {
-	db, err := OpenTiDB(ctx, databaseURL)
+	return OpenTiDBBackendWithOptions(ctx, databaseURL, storage.OpenOptions{})
+}
+
+// OpenTiDBBackendWithOptions opens a TiDB database with optional pool
+// configuration and returns it as a storage.Backend.
+func OpenTiDBBackendWithOptions(ctx context.Context, databaseURL string, opts storage.OpenOptions) (storage.Backend, error) {
+	db, err := OpenTiDBWithOptions(ctx, databaseURL, DBOptions{
+		ReadDatabaseURL:  opts.ReadDatabaseURL,
+		ReadMaxOpenConns: opts.ReadMaxOpenConns,
+	})
 	if err != nil {
 		return nil, err
 	}

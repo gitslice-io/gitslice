@@ -13,8 +13,16 @@ const packedObjectInsertChunkSize = 1000
 
 // PackedObjectStore persists the packed_objects byte-range index in Postgres.
 type PackedObjectStore struct {
-	db      *sql.DB
-	writeDB *sql.DB
+	db       *sql.DB
+	readPool *sql.DB
+	writeDB  *sql.DB
+}
+
+func (s *PackedObjectStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 func (s *PackedObjectStore) recordDB() *sql.DB {
@@ -25,8 +33,19 @@ func (s *PackedObjectStore) recordDB() *sql.DB {
 }
 
 func (s *PackedObjectStore) Lookup(ctx context.Context, objectKey string) (packed.Location, bool, error) {
+	loc, found, err := lookupPackedObjectFrom(ctx, s.readDB(), objectKey)
+	if err != nil || found {
+		return loc, found, err
+	}
+	if s.readPool != nil && s.readPool != s.db {
+		return lookupPackedObjectFrom(ctx, s.db, objectKey)
+	}
+	return packed.Location{}, false, nil
+}
+
+func lookupPackedObjectFrom(ctx context.Context, q dbtx, objectKey string) (packed.Location, bool, error) {
 	var loc packed.Location
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		select pack_key, byte_offset, byte_length, codec, raw_length
 		from packed_objects
 		where object_key = $1

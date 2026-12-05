@@ -263,3 +263,45 @@ func TestConfigApplyDefaultsAndCIRunnerDaemonsSplitList(t *testing.T) {
 		t.Fatalf("CIRunnerDaemons = %#v, want %#v", got, want)
 	}
 }
+
+func TestReadDatabaseConfigFromEnvAndValidate(t *testing.T) {
+	t.Setenv("GITSLICE_READ_DATABASE_URL", "")
+	t.Setenv("GITSLICE_READ_DB_MAX_OPEN_CONNS", "")
+	emptyCfg := ConfigFromEnv()
+	if emptyCfg.Storage.ReadDatabaseURL != "" {
+		t.Fatalf("ReadDatabaseURL = %q, want empty", emptyCfg.Storage.ReadDatabaseURL)
+	}
+	if emptyCfg.Storage.ReadMaxOpenConns != 0 {
+		t.Fatalf("ReadMaxOpenConns = %d, want 0", emptyCfg.Storage.ReadMaxOpenConns)
+	}
+
+	t.Setenv("GITSLICE_READ_DATABASE_URL", " postgres://replica.example/db ")
+	t.Setenv("GITSLICE_READ_DB_MAX_OPEN_CONNS", "24")
+	envCfg := ConfigFromEnv()
+	if envCfg.Storage.ReadDatabaseURL != "postgres://replica.example/db" {
+		t.Fatalf("ReadDatabaseURL = %q, want trimmed url", envCfg.Storage.ReadDatabaseURL)
+	}
+	if envCfg.Storage.ReadMaxOpenConns != 24 {
+		t.Fatalf("ReadMaxOpenConns = %d, want 24", envCfg.Storage.ReadMaxOpenConns)
+	}
+
+	valid := baseValidConfig()
+	valid.Storage.ReadDatabaseURL = "postgres://replica.example/db"
+	valid.Storage.ReadMaxOpenConns = 16
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("Validate() with valid ReadDatabaseURL = %v, want nil", err)
+	}
+
+	negConns := baseValidConfig()
+	negConns.Storage.ReadMaxOpenConns = -1
+	if err := negConns.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_READ_DB_MAX_OPEN_CONNS") {
+		t.Fatalf("Validate() negative ReadMaxOpenConns = %v, want error", err)
+	}
+
+	mismatch := baseValidConfig()
+	mismatch.Storage.DatabaseURL = "postgres://primary.example/db"
+	mismatch.Storage.ReadDatabaseURL = "mysql://user:pass@replica.example/db"
+	if err := mismatch.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_READ_DATABASE_URL") {
+		t.Fatalf("Validate() mismatched ReadDatabaseURL driver = %v, want error", err)
+	}
+}
