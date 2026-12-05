@@ -363,6 +363,11 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 	h.AutomationRun.Engine = engine
 	if h.Changeset != nil && h.Changeset.dispatcher != nil {
 		engine.SetCheckLauncher(h.Changeset.dispatcher)
+		if engine != nil {
+			h.Changeset.dispatcher.onCheckRerun = engine.ReopenForCheckRerun
+		} else {
+			h.Changeset.dispatcher.onCheckRerun = nil
+		}
 	}
 	if engine != nil && engine.TemplateLookup() == nil {
 		engine.SetTemplateLookup(&sliceTemplateLookup{

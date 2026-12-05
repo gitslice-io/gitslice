@@ -41,6 +41,9 @@ type checkDispatcher struct {
 	// (Cloudflare runners, design/32 layer 2): they count as reachable
 	// with no process running.
 	onDemand map[string]bool
+	// onCheckRerun notifies the automation engine when a check owned by a
+	// check-action automation run is rerun so the parent run reopens to waiting.
+	onCheckRerun func(ctx context.Context, automationRunID string)
 
 	claimLocks keylock.Locker
 
@@ -597,6 +600,9 @@ func (d *checkDispatcher) enqueueCheckRun(ctx context.Context, cs *corev1.Change
 	})
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	if d.onCheckRerun != nil && prior.GetAutomationRunId() != "" {
+		d.onCheckRerun(ctx, prior.GetAutomationRunId())
 	}
 	for _, oldRun := range openToCancel {
 		if oldRun.GetId() == run.GetId() {

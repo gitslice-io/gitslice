@@ -126,8 +126,8 @@ func (e *Engine) launch(ctx context.Context, queued storage.AutomationRun) {
 	}
 }
 
-// ChecksOutcome is how a run ends once its checks are done: failed if one of
-// them failed or errored, else succeeded.
+// ChecksOutcome is how a run ends once its checks are done: failed if the
+// latest attempt of any check it owns failed or errored, else succeeded.
 func (e *Engine) ChecksOutcome(ctx context.Context, run storage.AutomationRun) string {
 	if run.ChangesetID == "" || e.stores.Checks == nil {
 		return storage.AutomationRunSucceeded
@@ -136,26 +136,91 @@ func (e *Engine) ChecksOutcome(ctx context.Context, run storage.AutomationRun) s
 	if err != nil {
 		return storage.AutomationRunSucceeded
 	}
+	latest := make(map[string]*corev1.CheckRun)
 	for _, check := range checks {
-		if check.GetAutomationRunId() == run.ID && (check.GetStatus() == "failed" || check.GetStatus() == "errored") {
+		if check.GetAutomationRunId() != run.ID {
+			continue
+		}
+		name := check.GetCheckName()
+		if prev, ok := latest[name]; !ok || check.GetAttempt() >= prev.GetAttempt() {
+			latest[name] = check
+		}
+	}
+	for _, check := range latest {
+		if check.GetStatus() == "failed" || check.GetStatus() == "errored" {
 			return storage.AutomationRunFailed
 		}
 	}
 	return storage.AutomationRunSucceeded
 }
 
+// ReopenForCheckRerun moves a finished check-action automation run back to
+// waiting when one of its checks is rerun (for example via gs check rerun or
+// AllowPatchsetSecrets), extending its deadline so FinishIfDone settles the
+// updated outcome once the rerun completes.
+func (e *Engine) ReopenForCheckRerun(ctx context.Context, runID string) {
+	if e == nil || e.stores.Automations == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	run, err := e.stores.Automations.GetAutomationRun(ctx, runID)
+	if err != nil || run == nil || run.Action != ActionCheck {
+		return
+	}
+	if !storage.AutomationRunFinal(run.Status) {
+		return
+	}
+	timeout := 30 * time.Minute
+	var spec RunSpec
+	if json.Unmarshal(run.Spec, &spec) == nil && spec.Automation.Timeout > 0 {
+		timeout = spec.Automation.Timeout
+	}
+	_, _ = e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{
+		storage.AutomationRunFailed,
+		storage.AutomationRunErrored,
+		storage.AutomationRunTimedOut,
+		storage.AutomationRunCanceled,
+		storage.AutomationRunSucceeded,
+	}, storage.AutomationRunUpdate{
+		Status:   storage.AutomationRunWaiting,
+		Error:    "",
+		Deadline: time.Now().Add(timeout),
+	})
+}
+
 // FinishIfDone ends a waiting or callback-claimed run once every check it
-// reported or launched has a result.
+// reported or launched has a result. For check-action runs, it also re-settles
+// a previously failed/errored/timed-out run when rerun child checks finish so
+// the parent automation stays consistent with its latest check attempts.
 func (e *Engine) FinishIfDone(ctx context.Context, runID string) {
 	run, err := e.stores.Automations.GetAutomationRun(ctx, runID)
 	if err != nil {
 		return
 	}
-	inCallback := run.Status == storage.AutomationRunRunning && !run.Deadline.IsZero()
-	if (run.Status != storage.AutomationRunWaiting && !inCallback) || len(e.OpenChecks(ctx, *run)) > 0 {
+	if len(e.OpenChecks(ctx, *run)) > 0 {
 		return
 	}
-	if updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunWaiting, storage.AutomationRunRunning}, storage.AutomationRunUpdate{Status: e.ChecksOutcome(ctx, *run), Error: run.Error}); err == nil {
+	inCallback := run.Status == storage.AutomationRunRunning && !run.Deadline.IsZero()
+	isOpen := run.Status == storage.AutomationRunWaiting || inCallback
+	canResettleCheck := run.Action == ActionCheck && storage.AutomationRunFinal(run.Status)
+	if !isOpen && !canResettleCheck {
+		return
+	}
+	outcome := e.ChecksOutcome(ctx, *run)
+	if !isOpen && outcome == run.Status {
+		return
+	}
+	errMsg := run.Error
+	if outcome == storage.AutomationRunSucceeded {
+		errMsg = ""
+	}
+	from := []string{storage.AutomationRunWaiting, storage.AutomationRunRunning}
+	if canResettleCheck {
+		from = append(from, run.Status)
+	}
+	if updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, from, storage.AutomationRunUpdate{
+		Status: outcome,
+		Error:  errMsg,
+	}); err == nil {
 		e.OnRunFinished(ctx, *updated)
 	}
 }

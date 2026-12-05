@@ -12,6 +12,7 @@ import (
 
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 func TestParseCollapseQueuedCacheRunsOnAndHTTPCallback(t *testing.T) {
@@ -291,5 +292,135 @@ func TestTokenKeySurvivesEngineRestart(t *testing.T) {
 	}
 	if before.CallbackSignature("trun_restart_1") != after.CallbackSignature("trun_restart_1") {
 		t.Fatalf("callback signature changed across restart")
+	}
+}
+
+func TestCheckActionAutomationReopensAndRecoversAfterCheckRerun(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	sl := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "app"}, []string{"/acme/app"}, "private")
+	mem.PutCommitWithFiles("sha256:base", []storage.FileEntry{
+		{Path: "/acme/app/main.go", ContentHash: "sha256:h1", Mode: 0o100644, Size: 10},
+	}, []string{"/acme/app/main.go"})
+	cs, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: sl.Ref,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   "sha256:base",
+		Title:          "title",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := mem.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		BaseCommitId: "sha256:base",
+		Author:       "user_alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	engine := NewEngine(Stores{Automations: mem.Automations, Checks: mem.Checks}, Options{})
+	created, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{
+			Account:      "acme",
+			AutomationID: "ci",
+			Folder:       "/acme",
+			Action:       ActionCheck,
+			EventID:      "evt_1",
+			EventKind:    storage.EventChangesetCreated,
+			ChangesetID:  cs.Id,
+			PatchsetID:   ps.Id,
+			Status:       storage.AutomationRunWaiting,
+			Spec:         []byte(`{"automation":{"timeout_ms":600000}}`),
+		},
+		{
+			Account:      "acme",
+			AutomationID: "deploy",
+			Folder:       "/acme",
+			Action:       ActionBash,
+			EventID:      "evt_2",
+			EventKind:    EventPush,
+			Status:       storage.AutomationRunFailed,
+			Error:        "exit 1",
+		},
+	})
+	if err != nil || len(created) != 2 {
+		t.Fatalf("CreateAutomationRuns: %v (%d)", err, len(created))
+	}
+	ciRunID := created[0].ID
+	bashRunID := created[1].ID
+
+	// Attempt 1: build passes, test fails -> parent ci transitions waiting -> failed.
+	buildRun, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id, PatchsetID: ps.Id, CheckName: "build", Provenance: "ci", Status: "passed", AutomationRunID: ciRunID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = buildRun
+	testAttempt1, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id, PatchsetID: ps.Id, CheckName: "test", Provenance: "ci", Status: "failed", AutomationRunID: ciRunID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.FinishIfDone(ctx, ciRunID)
+	got, _ := mem.Automations.GetAutomationRun(ctx, ciRunID)
+	if got.Status != storage.AutomationRunFailed {
+		t.Fatalf("after attempt 1 failure status = %s, want failed", got.Status)
+	}
+
+	// Non-check automation must NOT be reopened by ReopenForCheckRerun.
+	engine.ReopenForCheckRerun(ctx, bashRunID)
+	gotBash, _ := mem.Automations.GetAutomationRun(ctx, bashRunID)
+	if gotBash.Status != storage.AutomationRunFailed {
+		t.Fatalf("bash automation status changed to %s, want failed", gotBash.Status)
+	}
+
+	// Attempt 2: test is rerun (superseding attempt 1) -> ci reopens to waiting while running.
+	testAttempt2, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id, PatchsetID: ps.Id, CheckName: "test", Provenance: "ci", Status: "queued", AutomationRunID: ciRunID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if testAttempt2.GetAttempt() <= testAttempt1.GetAttempt() {
+		t.Fatalf("expected attempt 2 > attempt 1, got %d <= %d", testAttempt2.GetAttempt(), testAttempt1.GetAttempt())
+	}
+	engine.ReopenForCheckRerun(ctx, ciRunID)
+	got, _ = mem.Automations.GetAutomationRun(ctx, ciRunID)
+	if got.Status != storage.AutomationRunWaiting {
+		t.Fatalf("after check rerun status = %s, want waiting", got.Status)
+	}
+	// While attempt 2 is open, FinishIfDone must keep it waiting.
+	engine.FinishIfDone(ctx, ciRunID)
+	got, _ = mem.Automations.GetAutomationRun(ctx, ciRunID)
+	if got.Status != storage.AutomationRunWaiting {
+		t.Fatalf("while attempt 2 queued status = %s, want waiting", got.Status)
+	}
+
+	// Attempt 2 passes -> ci transitions waiting -> succeeded!
+	if _, err := mem.Checks.UpdateCheckRunStatus(ctx, testAttempt2.GetId(), "passed", 0, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	engine.FinishIfDone(ctx, ciRunID)
+	got, _ = mem.Automations.GetAutomationRun(ctx, ciRunID)
+	if got.Status != storage.AutomationRunSucceeded {
+		t.Fatalf("after attempt 2 passed status = %s, want succeeded", got.Status)
+	}
+
+	// Direct recovery safety net: even if ci was still marked failed when attempt 2 passed,
+	// FinishIfDone re-settles it to succeeded.
+	if _, err := mem.Automations.UpdateAutomationRun(ctx, ciRunID, []string{storage.AutomationRunSucceeded}, storage.AutomationRunUpdate{
+		Status: storage.AutomationRunFailed,
+		Error:  "stale failure",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine.FinishIfDone(ctx, ciRunID)
+	got, _ = mem.Automations.GetAutomationRun(ctx, ciRunID)
+	if got.Status != storage.AutomationRunSucceeded || got.Error != "" {
+		t.Fatalf("direct FinishIfDone recovery = (%s, %q), want (succeeded, \"\")", got.Status, got.Error)
 	}
 }
