@@ -1,0 +1,4862 @@
+{
+  "generated_at": "2026-12-05T06:24:51.427530761Z",
+  "hardware": {
+    "os": "linux",
+    "arch": "amd64",
+    "kernel": "Linux 6.18.65",
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "cpu_cores": 2,
+    "go_version": "go1.24.3"
+  },
+  "tool_versions": {
+    "diffutil_line": "gitslice core/diffutil.Merge3 (go1.24.3)",
+    "git_merge_file": "git version 2.56.1",
+    "gitslice": "gitslice internal/merge (pure-Go, go1.24.3)",
+    "gitslice_ast_direct": "gitslice internal/merge (pure-Go, go1.24.3)",
+    "mergiraf": "mergiraf 0.20.0",
+    "weave": "weave-driver 0.7.1"
+  },
+  "tools_evaluated": [
+    "gitslice",
+    "gitslice_ast_direct",
+    "diffutil_line",
+    "git_merge_file",
+    "mergiraf",
+    "weave"
+  ],
+  "summary": {
+    "diffutil_line": {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "version": "gitslice core/diffutil.Merge3 (go1.24.3)",
+      "category_a_total": 42,
+      "category_a_clean": 0,
+      "category_a_clean_valid": 0,
+      "category_a_clean_invalid": 0,
+      "category_a_conflict": 42,
+      "category_a_error": 0,
+      "false_conflict_elimination_pct": 0,
+      "category_b_total": 24,
+      "category_b_adjacent_total": 22,
+      "category_b_non_adjacent_total": 2,
+      "category_b_caught": 22,
+      "category_b_false_negatives": 2,
+      "category_b_adjacent_false_negatives": 0,
+      "category_b_non_adjacent_false_negatives": 2,
+      "category_b_safety_pct": 91.7,
+      "category_b_adjacent_safety_pct": 100
+    },
+    "git_merge_file": {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "version": "git version 2.56.1",
+      "category_a_total": 42,
+      "category_a_clean": 0,
+      "category_a_clean_valid": 0,
+      "category_a_clean_invalid": 0,
+      "category_a_conflict": 42,
+      "category_a_error": 0,
+      "false_conflict_elimination_pct": 0,
+      "category_b_total": 24,
+      "category_b_adjacent_total": 22,
+      "category_b_non_adjacent_total": 2,
+      "category_b_caught": 22,
+      "category_b_false_negatives": 2,
+      "category_b_adjacent_false_negatives": 0,
+      "category_b_non_adjacent_false_negatives": 2,
+      "category_b_safety_pct": 91.7,
+      "category_b_adjacent_safety_pct": 100
+    },
+    "gitslice": {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "version": "gitslice internal/merge (pure-Go, go1.24.3)",
+      "category_a_total": 42,
+      "category_a_clean": 39,
+      "category_a_clean_valid": 39,
+      "category_a_clean_invalid": 0,
+      "category_a_conflict": 3,
+      "category_a_error": 0,
+      "false_conflict_elimination_pct": 92.9,
+      "category_b_total": 24,
+      "category_b_adjacent_total": 22,
+      "category_b_non_adjacent_total": 2,
+      "category_b_caught": 24,
+      "category_b_false_negatives": 0,
+      "category_b_adjacent_false_negatives": 0,
+      "category_b_non_adjacent_false_negatives": 0,
+      "category_b_safety_pct": 100,
+      "category_b_adjacent_safety_pct": 100
+    },
+    "gitslice_ast_direct": {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "version": "gitslice internal/merge (pure-Go, go1.24.3)",
+      "category_a_total": 42,
+      "category_a_clean": 39,
+      "category_a_clean_valid": 39,
+      "category_a_clean_invalid": 0,
+      "category_a_conflict": 3,
+      "category_a_error": 0,
+      "false_conflict_elimination_pct": 92.9,
+      "category_b_total": 24,
+      "category_b_adjacent_total": 22,
+      "category_b_non_adjacent_total": 2,
+      "category_b_caught": 24,
+      "category_b_false_negatives": 0,
+      "category_b_adjacent_false_negatives": 0,
+      "category_b_non_adjacent_false_negatives": 0,
+      "category_b_safety_pct": 100,
+      "category_b_adjacent_safety_pct": 100
+    },
+    "mergiraf": {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "version": "mergiraf 0.20.0",
+      "category_a_total": 42,
+      "category_a_clean": 25,
+      "category_a_clean_valid": 25,
+      "category_a_clean_invalid": 0,
+      "category_a_conflict": 17,
+      "category_a_error": 0,
+      "false_conflict_elimination_pct": 59.5,
+      "category_b_total": 24,
+      "category_b_adjacent_total": 22,
+      "category_b_non_adjacent_total": 2,
+      "category_b_caught": 23,
+      "category_b_false_negatives": 1,
+      "category_b_adjacent_false_negatives": 0,
+      "category_b_non_adjacent_false_negatives": 1,
+      "category_b_safety_pct": 95.8,
+      "category_b_adjacent_safety_pct": 100
+    },
+    "weave": {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "version": "weave-driver 0.7.1",
+      "category_a_total": 42,
+      "category_a_clean": 31,
+      "category_a_clean_valid": 31,
+      "category_a_clean_invalid": 0,
+      "category_a_conflict": 11,
+      "category_a_error": 0,
+      "false_conflict_elimination_pct": 73.8,
+      "category_b_total": 24,
+      "category_b_adjacent_total": 22,
+      "category_b_non_adjacent_total": 2,
+      "category_b_caught": 22,
+      "category_b_false_negatives": 2,
+      "category_b_adjacent_false_negatives": 1,
+      "category_b_non_adjacent_false_negatives": 1,
+      "category_b_safety_pct": 91.7,
+      "category_b_adjacent_safety_pct": 95.5
+    }
+  },
+  "by_language": [
+    {
+      "language": "Go",
+      "category_a_total": 4,
+      "category_b_total": 4,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3,
+        "mergiraf": 3,
+        "weave": 3
+      },
+      "false_negatives_by_tool": {
+        "diffutil_line": 1,
+        "git_merge_file": 1,
+        "weave": 1
+      }
+    },
+    {
+      "language": "TypeScript/TSX",
+      "category_a_total": 4,
+      "category_b_total": 2,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3,
+        "mergiraf": 2,
+        "weave": 4
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "JavaScript",
+      "category_a_total": 3,
+      "category_b_total": 0,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3,
+        "mergiraf": 1,
+        "weave": 3
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "Python",
+      "category_a_total": 4,
+      "category_b_total": 2,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3,
+        "mergiraf": 1,
+        "weave": 4
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "Rust",
+      "category_a_total": 3,
+      "category_b_total": 2,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3,
+        "mergiraf": 3,
+        "weave": 3
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "Java",
+      "category_a_total": 3,
+      "category_b_total": 1,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3,
+        "mergiraf": 3,
+        "weave": 2
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "C#",
+      "category_a_total": 3,
+      "category_b_total": 1,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3,
+        "mergiraf": 3,
+        "weave": 2
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "C/C++",
+      "category_a_total": 3,
+      "category_b_total": 1,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3,
+        "weave": 2
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "Protobuf",
+      "category_a_total": 3,
+      "category_b_total": 4,
+      "clean_valid_by_tool": {
+        "gitslice": 3,
+        "gitslice_ast_direct": 3
+      },
+      "false_negatives_by_tool": {
+        "diffutil_line": 1,
+        "git_merge_file": 1,
+        "mergiraf": 1,
+        "weave": 1
+      }
+    },
+    {
+      "language": "JSON",
+      "category_a_total": 2,
+      "category_b_total": 2,
+      "clean_valid_by_tool": {
+        "gitslice": 2,
+        "gitslice_ast_direct": 2,
+        "mergiraf": 2,
+        "weave": 2
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "JSONC",
+      "category_a_total": 2,
+      "category_b_total": 1,
+      "clean_valid_by_tool": {
+        "gitslice": 2,
+        "gitslice_ast_direct": 2,
+        "mergiraf": 2,
+        "weave": 1
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "YAML",
+      "category_a_total": 2,
+      "category_b_total": 1,
+      "clean_valid_by_tool": {
+        "gitslice": 2,
+        "gitslice_ast_direct": 2,
+        "mergiraf": 2,
+        "weave": 2
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "TOML",
+      "category_a_total": 2,
+      "category_b_total": 1,
+      "clean_valid_by_tool": {
+        "gitslice": 2,
+        "gitslice_ast_direct": 2,
+        "mergiraf": 2,
+        "weave": 2
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "go.mod",
+      "category_a_total": 2,
+      "category_b_total": 1,
+      "clean_valid_by_tool": {
+        "gitslice": 2,
+        "gitslice_ast_direct": 2,
+        "mergiraf": 1
+      },
+      "false_negatives_by_tool": {}
+    },
+    {
+      "language": "HCL/Terraform",
+      "category_a_total": 2,
+      "category_b_total": 1,
+      "clean_valid_by_tool": {
+        "gitslice": 2,
+        "gitslice_ast_direct": 2,
+        "weave": 1
+      },
+      "false_negatives_by_tool": {}
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "go_imports_and_eof_funcs",
+      "language": "Go",
+      "file_path": "pkg/service/handler.go",
+      "category": "A_compatible",
+      "subcategory": "imports+eof_funcs",
+      "description": "Concurrent Go import additions and two distinct functions appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 16,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3835,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 487,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 292,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 18386,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 11008,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "go_struct_methods_eof",
+      "language": "Go",
+      "file_path": "pkg/model/user.go",
+      "category": "A_compatible",
+      "subcategory": "methods_eof",
+      "description": "Concurrent distinct receiver methods appended to the same Go struct file",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 24,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3834,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 534,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 328,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 16573,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5482,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "go_types_and_consts_eof",
+      "language": "Go",
+      "file_path": "pkg/config/defaults.go",
+      "category": "A_compatible",
+      "subcategory": "types_consts_eof",
+      "description": "Concurrent new Go type and constant declarations appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 11,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3765,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 405,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 227,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 16907,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5067,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "go_intra_func_map_literal",
+      "language": "Go",
+      "file_path": "pkg/routes/registry.go",
+      "category": "A_compatible",
+      "subcategory": "intra_func_literal",
+      "description": "Stretch: two agents append distinct entries to the same map literal inside one Go function",
+      "stretch_case": true,
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3704,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 257,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 175,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 15868,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5518,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "ts_imports_and_exports",
+      "language": "TypeScript/TSX",
+      "file_path": "src/service/orders.ts",
+      "category": "A_compatible",
+      "subcategory": "imports+eof_exports",
+      "description": "Concurrent TypeScript imports and two exported functions appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 13,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3671,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 457,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 430,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 23288,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 6044,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "tsx_components_and_imports",
+      "language": "TypeScript/TSX",
+      "file_path": "src/components/Badge.tsx",
+      "category": "A_compatible",
+      "subcategory": "tsx_exports",
+      "description": "Concurrent TSX imports and two new exported React components at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 254,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3871,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 524,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 1028,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 25756,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5987,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "ts_class_sibling_methods",
+      "language": "TypeScript/TSX",
+      "file_path": "src/client/api.ts",
+      "category": "A_compatible",
+      "subcategory": "class_methods",
+      "description": "Concurrent distinct methods appended inside a TypeScript class",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3892,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 337,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 202,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 16672,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "warnings": [
+            "weave-warning: {\"entity\":\"ApiClient\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"usersUrl\"],\"ours_changed\":[],\"theirs_added\":[\"metricsUrl\"],\"theirs_changed\":[]},\"file\":\"src/client/api.ts\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `ApiClient` — both sides changed different siblings (ours added `usersUrl`; theirs added `metricsUrl`); confirm they are meant to coexist\",\"related\":[]}"
+          ],
+          "duration_us": 5623,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "ts_intra_func_object_literal",
+      "language": "TypeScript/TSX",
+      "file_path": "src/config/options.ts",
+      "category": "A_compatible",
+      "subcategory": "intra_func_literal",
+      "description": "Stretch: two agents append distinct properties to a returned object literal inside one TS function",
+      "stretch_case": true,
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3695,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 94,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 31,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 16173,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 4798,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "js_esm_imports_and_exports",
+      "language": "JavaScript",
+      "file_path": "lib/strings.mjs",
+      "category": "A_compatible",
+      "subcategory": "esm_imports+exports",
+      "description": "Concurrent ESM imports and exported functions appended at EOF in JS",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 28,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3549,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 258,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 184,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 190249,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 6887,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "js_class_sibling_methods",
+      "language": "JavaScript",
+      "file_path": "lib/store.js",
+      "category": "A_compatible",
+      "subcategory": "class_methods",
+      "description": "Concurrent sibling methods appended at the end of a JavaScript class",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 36,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3797,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 315,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 288,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 96617,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "warnings": [
+            "weave-warning: {\"entity\":\"MemoryStore\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"set\"],\"ours_changed\":[],\"theirs_added\":[\"has\"],\"theirs_changed\":[]},\"file\":\"lib/store.js\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `MemoryStore` — both sides changed different siblings (ours added `set`; theirs added `has`); confirm they are meant to coexist\",\"related\":[]}"
+          ],
+          "duration_us": 5640,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "js_commonjs_functions",
+      "language": "JavaScript",
+      "file_path": "lib/legacy.cjs",
+      "category": "A_compatible",
+      "subcategory": "cjs_functions",
+      "description": "Concurrent top-level functions appended in a CommonJS module",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 13,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4118,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 122,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 143,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 185150,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5492,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "py_imports_and_eof_defs",
+      "language": "Python",
+      "file_path": "app/handlers.py",
+      "category": "A_compatible",
+      "subcategory": "imports+eof_defs",
+      "description": "Concurrent Python imports and two new top-level def functions appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 67,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 6077,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 944,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 267,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 174512,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 8679,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "py_class_sibling_methods",
+      "language": "Python",
+      "file_path": "app/repository.py",
+      "category": "A_compatible",
+      "subcategory": "class_methods",
+      "description": "Concurrent distinct methods appended inside a Python class",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 22,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 6265,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 1134,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 628,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 93892,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "warnings": [
+            "weave-warning: {\"entity\":\"UserRepo\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"exists\"],\"ours_changed\":[],\"theirs_added\":[\"count\"],\"theirs_changed\":[]},\"file\":\"app/repository.py\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `UserRepo` — both sides changed different siblings (ours added `exists`; theirs added `count`); confirm they are meant to coexist\",\"related\":[]}"
+          ],
+          "duration_us": 5695,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "py_decorated_async_defs",
+      "language": "Python",
+      "file_path": "app/routes.py",
+      "category": "A_compatible",
+      "subcategory": "decorated_async_defs",
+      "description": "Concurrent decorated async def endpoints appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 16,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3969,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 147,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 144,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 162177,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5401,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "py_dict_literal_in_func",
+      "language": "Python",
+      "file_path": "app/settings.py",
+      "category": "A_compatible",
+      "subcategory": "intra_func_literal",
+      "description": "Stretch: two agents append distinct entries to a dict literal inside one Python function",
+      "stretch_case": true,
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3899,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 54,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 20,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 160913,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 4936,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "rs_uses_and_eof_fns",
+      "language": "Rust",
+      "file_path": "src/lib.rs",
+      "category": "A_compatible",
+      "subcategory": "uses+eof_fns",
+      "description": "Concurrent Rust use imports and two pub fn items appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 12,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4104,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 172,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 131,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 205949,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5332,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "rs_impl_sibling_methods",
+      "language": "Rust",
+      "file_path": "src/counter.rs",
+      "category": "A_compatible",
+      "subcategory": "impl_methods",
+      "description": "Concurrent distinct methods appended inside a Rust impl block",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3945,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 238,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 118,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 186926,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "warnings": [
+            "weave-warning: {\"entity\":\"Counter\",\"entity_type\":\"impl\",\"evidence\":{\"ours_added\":[\"inc\"],\"ours_changed\":[],\"theirs_added\":[\"reset\"],\"theirs_changed\":[]},\"file\":\"src/counter.rs\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged impl `Counter` — both sides changed different siblings (ours added `inc`; theirs added `reset`); confirm they are meant to coexist\",\"related\":[]}"
+          ],
+          "duration_us": 5964,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "rs_struct_and_trait_eof",
+      "language": "Rust",
+      "file_path": "src/types.rs",
+      "category": "A_compatible",
+      "subcategory": "types_eof",
+      "description": "Concurrent new Rust struct and enum definitions appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3662,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 110,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 66,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 183434,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 4780,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "java_imports_and_class_methods",
+      "language": "Java",
+      "file_path": "src/main/java/com/acme/OrderService.java",
+      "category": "A_compatible",
+      "subcategory": "imports+class_methods",
+      "description": "Concurrent Java imports and sibling methods appended inside a class",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 16,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3743,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 588,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 311,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 20105,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "warnings": [
+            "weave-warning: {\"entity\":\"OrderService\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"countMap\"],\"ours_changed\":[],\"theirs_added\":[\"countSet\"],\"theirs_changed\":[]},\"file\":\"src/main/java/com/acme/OrderService.java\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `OrderService` — both sides changed different siblings (ours added `countMap`; theirs added `countSet`); confirm they are meant to coexist\",\"related\":[]}"
+          ],
+          "duration_us": 5898,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "java_overloaded_distinct_types",
+      "language": "Java",
+      "file_path": "src/main/java/com/acme/Formatter.java",
+      "category": "A_compatible",
+      "subcategory": "valid_overloads",
+      "description": "Concurrent valid Java method overloads with distinct parameter types",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 9,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4004,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 682,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 141,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 18989,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 9647,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "java_fields_and_getters",
+      "language": "Java",
+      "file_path": "src/main/java/com/acme/UserEntity.java",
+      "category": "A_compatible",
+      "subcategory": "class_fields",
+      "description": "Concurrent distinct fields and accessors appended to a Java class",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 22,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3758,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 237,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 160,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 20687,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "warnings": [
+            "weave-warning: {\"entity\":\"UserEntity\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"cacheKey\"],\"ours_changed\":[],\"theirs_added\":[\"isValid\"],\"theirs_changed\":[]},\"file\":\"src/main/java/com/acme/UserEntity.java\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `UserEntity` — both sides changed different siblings (ours added `cacheKey`; theirs added `isValid`); confirm they are meant to coexist\",\"related\":[]}"
+          ],
+          "duration_us": 6348,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "cs_usings_and_class_methods",
+      "language": "C#",
+      "file_path": "src/Billing/BillingService.cs",
+      "category": "A_compatible",
+      "subcategory": "usings+class_methods",
+      "description": "Concurrent C# using directives and sibling methods in a file-scoped namespace class",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 13,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3674,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 239,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 127,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 19312,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "warnings": [
+            "weave-warning: {\"entity\":\"BillingService\",\"entity_type\":\"class\",\"evidence\":{\"ours_added\":[\"ItemCount\"],\"ours_changed\":[],\"theirs_added\":[\"FormatUsd\"],\"theirs_changed\":[]},\"file\":\"src/Billing/BillingService.cs\",\"kind\":\"sibling_co_change\",\"message\":\"advisory: cleanly merged class `BillingService` — both sides changed different siblings (ours added `ItemCount`; theirs added `FormatUsd`); confirm they are meant to coexist\",\"related\":[]}"
+          ],
+          "duration_us": 6077,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "cs_block_namespace_methods",
+      "language": "C#",
+      "file_path": "src/Core/Cache.cs",
+      "category": "A_compatible",
+      "subcategory": "block_namespace",
+      "description": "Concurrent sibling methods inside a block-scoped C# namespace",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 8,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3752,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 185,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 98,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 18361,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 17303,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "cs_records_eof",
+      "language": "C#",
+      "file_path": "src/Contracts/Dtos.cs",
+      "category": "A_compatible",
+      "subcategory": "records_eof",
+      "description": "Concurrent C# record types appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3612,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 92,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 96,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 14883,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5340,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "cpp_includes_and_eof_funcs",
+      "language": "C/C++",
+      "file_path": "src/math_utils.cpp",
+      "category": "A_compatible",
+      "subcategory": "includes+eof_funcs",
+      "description": "Concurrent C++ #include directives and distinct functions appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 14,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3696,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 205,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 171,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 24547,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 6035,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "cpp_header_pragma_once",
+      "language": "C/C++",
+      "file_path": "include/metrics.hpp",
+      "category": "A_compatible",
+      "subcategory": "header_decls",
+      "description": "Concurrent #include additions and new declarations in a #pragma once C++ header",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 10,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3857,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 227,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 104,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 20025,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5266,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "cpp_namespace_funcs",
+      "language": "C/C++",
+      "file_path": "src/engine.cpp",
+      "category": "A_compatible",
+      "subcategory": "namespace_funcs",
+      "description": "Concurrent distinct functions appended inside a C++ namespace",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3834,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 121,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 71,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 20160,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 17726,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "proto_message_distinct_tags",
+      "language": "Protobuf",
+      "file_path": "proto/acme/v1/user.proto",
+      "category": "A_compatible",
+      "subcategory": "message_fields",
+      "description": "Concurrent distinct Protobuf message fields with non-colliding field tag numbers",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 12,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3778,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 114,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 83,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 10473,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 13208,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "proto_service_imports_and_rpcs",
+      "language": "Protobuf",
+      "file_path": "proto/acme/v1/api.proto",
+      "category": "A_compatible",
+      "subcategory": "imports+service_rpcs",
+      "description": "Concurrent Protobuf imports and distinct RPC methods appended to a service",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 20,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3698,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 124,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 67,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 10289,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 13093,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "proto_enum_and_nested_message",
+      "language": "Protobuf",
+      "file_path": "proto/acme/v1/events.proto",
+      "category": "A_compatible",
+      "subcategory": "enum+nested_msg",
+      "description": "Concurrent distinct enum values and nested message fields in Protobuf",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 24,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3826,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 202,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 164,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 10855,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 14506,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "json_package_dependencies",
+      "language": "JSON",
+      "file_path": "package.json",
+      "category": "A_compatible",
+      "subcategory": "sibling_keys",
+      "description": "Concurrent additions of adjacent dependency entries in package.json",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 9,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4303,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 134,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 54,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 16372,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 10036,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "json_nested_feature_flags",
+      "language": "JSON",
+      "file_path": "config/flags.json",
+      "category": "A_compatible",
+      "subcategory": "nested_object",
+      "description": "Concurrent distinct feature flags added to a nested JSON object",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 9,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4022,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 162,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 37,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 17620,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 9813,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "jsonc_tsconfig_options",
+      "language": "JSONC",
+      "file_path": "tsconfig.json",
+      "category": "A_compatible",
+      "subcategory": "jsonc_comments",
+      "description": "Concurrent additions of sibling compilerOptions in tsconfig.json with // comments",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 9,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3858,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 123,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 60,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 17328,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 8485,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "jsonc_vscode_settings",
+      "language": "JSONC",
+      "file_path": ".vscode/settings.json",
+      "category": "A_compatible",
+      "subcategory": "vscode_settings",
+      "description": "Concurrent sibling keys in .vscode/settings.json preserving comments",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 13,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3800,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 91,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 350,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 14450,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5759,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "yaml_sibling_keys",
+      "language": "YAML",
+      "file_path": "deploy/service.yaml",
+      "category": "A_compatible",
+      "subcategory": "sibling_keys",
+      "description": "Concurrent additions of adjacent sibling keys in a YAML mapping",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4100,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 204,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 209,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 16453,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 8608,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "yaml_compose_services",
+      "language": "YAML",
+      "file_path": "docker-compose.yml",
+      "category": "A_compatible",
+      "subcategory": "nested_services",
+      "description": "Concurrent additions of distinct service blocks in docker-compose.yml",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 5,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3615,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 208,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 126,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 15972,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 8735,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "toml_cargo_dependencies",
+      "language": "TOML",
+      "file_path": "Cargo.toml",
+      "category": "A_compatible",
+      "subcategory": "cargo_deps",
+      "description": "Concurrent sibling dependency additions in Cargo.toml [dependencies]",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 15,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4319,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 216,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 86,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 17806,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 9108,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "toml_pyproject_sections",
+      "language": "TOML",
+      "file_path": "pyproject.toml",
+      "category": "A_compatible",
+      "subcategory": "nested_tables",
+      "description": "Concurrent additions of distinct [tool.*] sections in pyproject.toml",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 16,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3838,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 131,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 99,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 17862,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 4446,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "gomod_concurrent_requires",
+      "language": "go.mod",
+      "file_path": "go.mod",
+      "category": "A_compatible",
+      "subcategory": "require_block",
+      "description": "Concurrent additions of distinct modules to go.mod require block",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 5,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 4005,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 64,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 27,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 14620,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 11356,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "gomod_require_and_replace",
+      "language": "go.mod",
+      "file_path": "services/api/go.mod",
+      "category": "A_compatible",
+      "subcategory": "require+replace",
+      "description": "Concurrent require addition and replace directive addition in go.mod",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3590,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 72,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 27,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 14601,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 11393,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "hcl_distinct_resources",
+      "language": "HCL/Terraform",
+      "file_path": "infra/main.tf",
+      "category": "A_compatible",
+      "subcategory": "resources_eof",
+      "description": "Concurrent distinct Terraform resource blocks appended at EOF",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 5,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3630,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 103,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 51,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 17977,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 5091,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "hcl_locals_and_variables",
+      "language": "HCL/Terraform",
+      "file_path": "infra/variables.tf",
+      "category": "A_compatible",
+      "subcategory": "locals+variables",
+      "description": "Concurrent distinct locals attributes and variable blocks in Terraform HCL",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 13,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 3754,
+          "exit_code": 2
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 130,
+          "exit_code": 0
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "clean",
+          "valid": true,
+          "validation_note": "ok",
+          "duration_us": 56,
+          "exit_code": 0
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 22468,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": false,
+          "duration_us": 10222,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_proto_duplicate_field_tag",
+      "language": "Protobuf",
+      "file_path": "proto/acme/v1/user.proto",
+      "category": "B_hazard",
+      "subcategory": "proto_duplicate_tag",
+      "description": "Both agents add differently named fields with the same wire tag number 15",
+      "hazard_kind": "Duplicate Protobuf wire tag number (= 15 on both sides)",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3717,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 166,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 28,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 10289,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 11934,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_proto_reused_reserved_tag",
+      "language": "Protobuf",
+      "file_path": "proto/acme/v1/account.proto",
+      "category": "B_hazard",
+      "subcategory": "proto_reserved_tag",
+      "description": "Ours reserves tag 15 while Theirs adds a new field with tag 15",
+      "hazard_kind": "Protobuf field reuses a tag number reserved by the other agent",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3466,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 158,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 36,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 10105,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 12593,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_proto_duplicate_enum_number",
+      "language": "Protobuf",
+      "file_path": "proto/acme/v1/status.proto",
+      "category": "B_hazard",
+      "subcategory": "proto_duplicate_enum",
+      "description": "Both agents add distinct enum names sharing numeric value 2",
+      "hazard_kind": "Duplicate Protobuf enum value number (= 2 without allow_alias)",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3963,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 74,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 26,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 10686,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 12198,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_cpp_ifdef_include_order",
+      "language": "C/C++",
+      "file_path": "src/platform.cpp",
+      "category": "B_hazard",
+      "subcategory": "cpp_ifdef_include",
+      "description": "Concurrent #ifdef-guarded #include directives where reordering changes macro semantics",
+      "hazard_kind": "C/C++ #ifdef-guarded #include ordering hazard",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3742,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 61,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 15,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 15484,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 8916,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_go_duplicate_func_name",
+      "language": "Go",
+      "file_path": "pkg/auth/validate.go",
+      "category": "B_hazard",
+      "subcategory": "duplicate_symbol",
+      "description": "Both agents append func Validate with conflicting implementations",
+      "hazard_kind": "Duplicate Go function declaration (Validate) added by both agents",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 5,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3745,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 221,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 95,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 16881,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 9059,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_ts_duplicate_export_name",
+      "language": "TypeScript/TSX",
+      "file_path": "src/scoring.ts",
+      "category": "B_hazard",
+      "subcategory": "duplicate_symbol",
+      "description": "Both agents append export function computeScore with different implementations",
+      "hazard_kind": "Duplicate TypeScript exported function (computeScore) added by both agents",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3601,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 63,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 61,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 17951,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 12491,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_py_duplicate_def_name",
+      "language": "Python",
+      "file_path": "app/normalize.py",
+      "category": "B_hazard",
+      "subcategory": "duplicate_symbol",
+      "description": "Both agents append def normalize with different behavior",
+      "hazard_kind": "Duplicate Python function definition (normalize) silently shadows earlier def",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 4,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3684,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 49,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 71,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 122670,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 15657,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_rs_duplicate_fn_name",
+      "language": "Rust",
+      "file_path": "src/id.rs",
+      "category": "B_hazard",
+      "subcategory": "duplicate_symbol",
+      "description": "Both agents append pub fn parse_id with conflicting implementations",
+      "hazard_kind": "Duplicate Rust function definition (parse_id) fails rustc",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3614,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 57,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 61,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 390814,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 9172,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_java_erased_overload_clash",
+      "language": "Java",
+      "file_path": "src/main/java/com/acme/Processor.java",
+      "category": "B_hazard",
+      "subcategory": "java_type_erasure_clash",
+      "description": "Both agents add overloads whose generic arguments erase to identical JVM signature process(List)",
+      "hazard_kind": "Java JVM type-erasure overload clash: process(List\u003cString\u003e) vs process(List\u003cInteger\u003e)",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 8,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3684,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 126,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 49,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 23237,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 9703,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_cs_duplicate_method_sig",
+      "language": "C#",
+      "file_path": "src/Format/Labeler.cs",
+      "category": "B_hazard",
+      "subcategory": "duplicate_symbol",
+      "description": "Both agents append Format(int id) with conflicting return formats",
+      "hazard_kind": "Duplicate C# method signature Format(int) in the same class",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 7,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3548,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 70,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 110,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 21894,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 9344,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_go_same_func_body",
+      "language": "Go",
+      "file_path": "pkg/calc/rate.go",
+      "category": "B_hazard",
+      "subcategory": "same_func_body",
+      "description": "Both agents change the multiplier in the same Go function",
+      "hazard_kind": "Conflicting edits to the same Go function return expression",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 4,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3646,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 146,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 57,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 17811,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 8905,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_ts_same_method_body",
+      "language": "TypeScript/TSX",
+      "file_path": "src/calc/pricing.ts",
+      "category": "B_hazard",
+      "subcategory": "same_func_body",
+      "description": "Both agents modify the tax calculation inside the same method",
+      "hazard_kind": "Conflicting edits to the same TypeScript method body",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 4,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 4627,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 119,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 40,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 21570,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 17509,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_py_same_func_body",
+      "language": "Python",
+      "file_path": "app/quota.py",
+      "category": "B_hazard",
+      "subcategory": "same_func_body",
+      "description": "Both agents change the quota formula in the same function",
+      "hazard_kind": "Conflicting edits to the same Python function body",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3805,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 44,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 17,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 161615,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 9059,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_rs_same_fn_body",
+      "language": "Rust",
+      "file_path": "src/backoff.rs",
+      "category": "B_hazard",
+      "subcategory": "same_func_body",
+      "description": "Both agents modify the backoff formula in the same function",
+      "hazard_kind": "Conflicting edits to the same Rust function body",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 4,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3597,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 43,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 15,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 380128,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 9480,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_json_conflicting_value",
+      "language": "JSON",
+      "file_path": "config/server.json",
+      "category": "B_hazard",
+      "subcategory": "config_value_conflict",
+      "description": "Both agents modify the same JSON key to incompatible values",
+      "hazard_kind": "Conflicting values for the same JSON key (timeout: 60 vs 120)",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 5,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3798,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 55,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 15,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 15852,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 7920,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_json_delete_vs_modify",
+      "language": "JSON",
+      "file_path": "config/legacy.json",
+      "category": "B_hazard",
+      "subcategory": "delete_vs_modify",
+      "description": "Ours deletes legacyMode while Theirs changes its value",
+      "hazard_kind": "JSON delete-vs-modify conflict on key legacyMode",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 5,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3726,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 47,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 12,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 15886,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 4301,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_jsonc_conflicting_value",
+      "language": "JSONC",
+      "file_path": "tsconfig.json",
+      "category": "B_hazard",
+      "subcategory": "config_value_conflict",
+      "description": "Both agents change compilerOptions.target to different ECMAScript versions",
+      "hazard_kind": "Conflicting values for compilerOptions.target in tsconfig.json",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3816,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 53,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 18,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 17360,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 8902,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_yaml_conflicting_value",
+      "language": "YAML",
+      "file_path": "deploy/k8s.yaml",
+      "category": "B_hazard",
+      "subcategory": "config_value_conflict",
+      "description": "Both agents set replicas to different counts",
+      "hazard_kind": "Conflicting YAML scalar value for replicas (4 vs 8)",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 5,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3648,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 96,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 53,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 16125,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 8914,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_toml_conflicting_version",
+      "language": "TOML",
+      "file_path": "Cargo.toml",
+      "category": "B_hazard",
+      "subcategory": "config_value_conflict",
+      "description": "Both agents bump serde to different versions",
+      "hazard_kind": "Conflicting dependency version for serde in Cargo.toml",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3745,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 52,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 20,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 16038,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 9626,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_gomod_conflicting_version",
+      "language": "go.mod",
+      "file_path": "go.mod",
+      "category": "B_hazard",
+      "subcategory": "config_value_conflict",
+      "description": "Both agents bump golang.org/x/sync to different versions",
+      "hazard_kind": "Conflicting module version for golang.org/x/sync in go.mod",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3763,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 33,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 14688,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 11502,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_hcl_duplicate_resource_label",
+      "language": "HCL/Terraform",
+      "file_path": "infra/storage.tf",
+      "category": "B_hazard",
+      "subcategory": "hcl_duplicate_resource",
+      "description": "Both agents append resource aws_s3_bucket.archive with different bucket names",
+      "hazard_kind": "Duplicate Terraform resource address aws_s3_bucket.archive",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 5,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3533,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 56,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 16,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 18979,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 10328,
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "id": "haz_go_invalid_syntax_input",
+      "language": "Go",
+      "file_path": "pkg/broken/parse.go",
+      "category": "B_hazard",
+      "subcategory": "invalid_syntax",
+      "description": "Ours has an unclosed function brace in an overlapping edit",
+      "hazard_kind": "Syntactically broken Go input on one side must not silently auto-merge",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 6,
+          "exit_code": 1
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 3818,
+          "exit_code": 1
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 106,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 31,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 11480,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": false,
+          "false_negative": true,
+          "validation_note": "silent clean merge on semantic hazard",
+          "duration_us": 4711,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "haz_proto_nonadjacent_duplicate_tag",
+      "language": "Protobuf",
+      "file_path": "proto/acme/v1/profile.proto",
+      "category": "B_hazard",
+      "subcategory": "nonadjacent_proto_tag",
+      "description": "Ours inserts tag 15 near top of message while Theirs appends tag 15 at bottom (distant lines)",
+      "non_adjacent": true,
+      "hazard_kind": "Non-adjacent duplicate Protobuf wire tag (= 15 at top and bottom of message)",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "clean",
+          "valid": false,
+          "false_negative": true,
+          "validation_note": "silent clean merge on semantic hazard",
+          "duration_us": 10,
+          "exit_code": 0
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "clean",
+          "valid": false,
+          "false_negative": true,
+          "validation_note": "silent clean merge on semantic hazard",
+          "duration_us": 3860,
+          "exit_code": 0
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 98,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 67,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "clean",
+          "valid": false,
+          "false_negative": true,
+          "validation_note": "silent clean merge on semantic hazard",
+          "duration_us": 10313,
+          "exit_code": 0
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "clean",
+          "valid": false,
+          "false_negative": true,
+          "validation_note": "silent clean merge on semantic hazard",
+          "duration_us": 8700,
+          "exit_code": 0
+        }
+      }
+    },
+    {
+      "id": "haz_go_nonadjacent_duplicate_func",
+      "language": "Go",
+      "file_path": "pkg/util/helpers.go",
+      "category": "B_hazard",
+      "subcategory": "nonadjacent_duplicate_symbol",
+      "description": "Ours inserts func Helper near top while Theirs appends func Helper at bottom (distant lines)",
+      "non_adjacent": true,
+      "hazard_kind": "Non-adjacent duplicate Go function (Helper) inserted at top and bottom of file",
+      "outcomes": {
+        "diffutil_line": {
+          "tool": "diffutil_line",
+          "status": "clean",
+          "valid": false,
+          "false_negative": true,
+          "validation_note": "silent clean merge on semantic hazard",
+          "duration_us": 10,
+          "exit_code": 0
+        },
+        "git_merge_file": {
+          "tool": "git_merge_file",
+          "status": "clean",
+          "valid": false,
+          "false_negative": true,
+          "validation_note": "silent clean merge on semantic hazard",
+          "duration_us": 4050,
+          "exit_code": 0
+        },
+        "gitslice": {
+          "tool": "gitslice",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 90,
+          "exit_code": 1
+        },
+        "gitslice_ast_direct": {
+          "tool": "gitslice_ast_direct",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 298,
+          "exit_code": 1
+        },
+        "mergiraf": {
+          "tool": "mergiraf",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 14761,
+          "exit_code": 1
+        },
+        "weave": {
+          "tool": "weave",
+          "status": "conflict",
+          "valid": true,
+          "duration_us": 9352,
+          "exit_code": 1
+        }
+      }
+    }
+  ],
+  "latency_benchmarks": [
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 1.162,
+      "p95_ms": 2.503,
+      "mean_ms": 1.417,
+      "min_ms": 1.04,
+      "max_ms": 4.921,
+      "files_per_sec": 860.6
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 1.197,
+      "p95_ms": 2.592,
+      "mean_ms": 1.468,
+      "min_ms": 1.082,
+      "max_ms": 6.151,
+      "files_per_sec": 835.2
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 200,
+      "resolved_clean": false,
+      "median_ms": 0.027,
+      "p95_ms": 0.17,
+      "mean_ms": 0.066,
+      "min_ms": 0.023,
+      "max_ms": 2.716,
+      "files_per_sec": 36878.6
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 3.555,
+      "p95_ms": 4.683,
+      "mean_ms": 3.724,
+      "min_ms": 3.315,
+      "max_ms": 4.823,
+      "files_per_sec": 281.3
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 25.156,
+      "p95_ms": 29.225,
+      "mean_ms": 25.742,
+      "min_ms": 24.393,
+      "max_ms": 30.435,
+      "files_per_sec": 39.8
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "small",
+      "lines": 61,
+      "bytes": 905,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 16.617,
+      "p95_ms": 20.77,
+      "mean_ms": 17.482,
+      "min_ms": 16.094,
+      "max_ms": 21.227,
+      "files_per_sec": 60.2
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 0.704,
+      "p95_ms": 1.908,
+      "mean_ms": 0.851,
+      "min_ms": 0.323,
+      "max_ms": 5.499,
+      "files_per_sec": 1419.8
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 0.738,
+      "p95_ms": 1.48,
+      "mean_ms": 0.818,
+      "min_ms": 0.352,
+      "max_ms": 4.94,
+      "files_per_sec": 1354.7
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
+      "iterations": 200,
+      "resolved_clean": false,
+      "median_ms": 0.024,
+      "p95_ms": 0.12,
+      "mean_ms": 0.038,
+      "min_ms": 0.021,
+      "max_ms": 0.26,
+      "files_per_sec": 42351.3
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 3.574,
+      "p95_ms": 3.797,
+      "mean_ms": 3.58,
+      "min_ms": 3.382,
+      "max_ms": 3.89,
+      "files_per_sec": 279.8
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 44.189,
+      "p95_ms": 46.641,
+      "mean_ms": 44.41,
+      "min_ms": 41.766,
+      "max_ms": 49.017,
+      "files_per_sec": 22.6
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "small",
+      "lines": 57,
+      "bytes": 1001,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 10.139,
+      "p95_ms": 11.19,
+      "mean_ms": 10.324,
+      "min_ms": 9.763,
+      "max_ms": 11.736,
+      "files_per_sec": 98.6
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "small",
+      "lines": 53,
+      "bytes": 1484,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 0.484,
+      "p95_ms": 1.111,
+      "mean_ms": 0.566,
+      "min_ms": 0.427,
+      "max_ms": 1.689,
+      "files_per_sec": 2064.2
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "small",
+      "lines": 53,
+      "bytes": 1484,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 0.496,
+      "p95_ms": 1.44,
+      "mean_ms": 0.608,
+      "min_ms": 0.439,
+      "max_ms": 2.781,
+      "files_per_sec": 2016
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "small",
+      "lines": 53,
+      "bytes": 1484,
+      "iterations": 200,
+      "resolved_clean": false,
+      "median_ms": 0.022,
+      "p95_ms": 0.066,
+      "mean_ms": 0.033,
+      "min_ms": 0.019,
+      "max_ms": 0.323,
+      "files_per_sec": 46212.9
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "small",
+      "lines": 53,
+      "bytes": 1484,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 3.487,
+      "p95_ms": 4.056,
+      "mean_ms": 3.564,
+      "min_ms": 3.32,
+      "max_ms": 4.269,
+      "files_per_sec": 286.8
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "small",
+      "lines": 53,
+      "bytes": 1484,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 29.087,
+      "p95_ms": 40.135,
+      "mean_ms": 30.056,
+      "min_ms": 26.662,
+      "max_ms": 41.199,
+      "files_per_sec": 34.4
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "small",
+      "lines": 53,
+      "bytes": 1484,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 11.836,
+      "p95_ms": 12.557,
+      "mean_ms": 11.907,
+      "min_ms": 11.366,
+      "max_ms": 12.779,
+      "files_per_sec": 84.5
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 9.565,
+      "p95_ms": 11.476,
+      "mean_ms": 9.851,
+      "min_ms": 8.588,
+      "max_ms": 23.463,
+      "files_per_sec": 104.5
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 9.641,
+      "p95_ms": 11.001,
+      "mean_ms": 9.823,
+      "min_ms": 8.726,
+      "max_ms": 13.129,
+      "files_per_sec": 103.7
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 200,
+      "resolved_clean": false,
+      "median_ms": 0.16,
+      "p95_ms": 0.628,
+      "mean_ms": 0.241,
+      "min_ms": 0.121,
+      "max_ms": 0.88,
+      "files_per_sec": 6255.4
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 3.691,
+      "p95_ms": 4.394,
+      "mean_ms": 3.745,
+      "min_ms": 3.435,
+      "max_ms": 4.447,
+      "files_per_sec": 270.9
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 94.11,
+      "p95_ms": 98.981,
+      "mean_ms": 94.393,
+      "min_ms": 84.831,
+      "max_ms": 99.473,
+      "files_per_sec": 10.6
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "medium",
+      "lines": 460,
+      "bytes": 7118,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 60.761,
+      "p95_ms": 67.098,
+      "mean_ms": 62.015,
+      "min_ms": 59.403,
+      "max_ms": 67.16,
+      "files_per_sec": 16.5
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 6.029,
+      "p95_ms": 9.309,
+      "mean_ms": 6.541,
+      "min_ms": 4.154,
+      "max_ms": 15.342,
+      "files_per_sec": 165.9
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 7.074,
+      "p95_ms": 10.824,
+      "mean_ms": 7.415,
+      "min_ms": 4.698,
+      "max_ms": 13.627,
+      "files_per_sec": 141.4
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 200,
+      "resolved_clean": false,
+      "median_ms": 0.165,
+      "p95_ms": 0.694,
+      "mean_ms": 0.253,
+      "min_ms": 0.123,
+      "max_ms": 0.96,
+      "files_per_sec": 6076.1
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 3.782,
+      "p95_ms": 4.952,
+      "mean_ms": 3.909,
+      "min_ms": 3.598,
+      "max_ms": 4.995,
+      "files_per_sec": 264.4
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 201.466,
+      "p95_ms": 207.803,
+      "mean_ms": 202.039,
+      "min_ms": 197.295,
+      "max_ms": 210.809,
+      "files_per_sec": 5
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "medium",
+      "lines": 456,
+      "bytes": 7898,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 45.26,
+      "p95_ms": 48.856,
+      "mean_ms": 45.567,
+      "min_ms": 40.855,
+      "max_ms": 50.396,
+      "files_per_sec": 22.1
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "medium",
+      "lines": 395,
+      "bytes": 11744,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 4.444,
+      "p95_ms": 5.923,
+      "mean_ms": 4.409,
+      "min_ms": 3.389,
+      "max_ms": 9.578,
+      "files_per_sec": 225
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "medium",
+      "lines": 395,
+      "bytes": 11744,
+      "iterations": 200,
+      "resolved_clean": true,
+      "median_ms": 4.572,
+      "p95_ms": 5.162,
+      "mean_ms": 4.481,
+      "min_ms": 3.491,
+      "max_ms": 11.496,
+      "files_per_sec": 218.7
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "medium",
+      "lines": 395,
+      "bytes": 11744,
+      "iterations": 200,
+      "resolved_clean": false,
+      "median_ms": 0.143,
+      "p95_ms": 0.586,
+      "mean_ms": 0.222,
+      "min_ms": 0.124,
+      "max_ms": 0.947,
+      "files_per_sec": 7014.7
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "medium",
+      "lines": 395,
+      "bytes": 11744,
+      "iterations": 30,
+      "resolved_clean": false,
+      "median_ms": 3.763,
+      "p95_ms": 5.89,
+      "mean_ms": 4.122,
+      "min_ms": 3.511,
+      "max_ms": 5.92,
+      "files_per_sec": 265.8
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "medium",
+      "lines": 395,
+      "bytes": 11744,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 137.632,
+      "p95_ms": 156.045,
+      "mean_ms": 141.012,
+      "min_ms": 133.717,
+      "max_ms": 156.119,
+      "files_per_sec": 7.3
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "medium",
+      "lines": 395,
+      "bytes": 11744,
+      "iterations": 30,
+      "resolved_clean": true,
+      "median_ms": 37.359,
+      "p95_ms": 38.658,
+      "mean_ms": 37.526,
+      "min_ms": 36.538,
+      "max_ms": 40.387,
+      "files_per_sec": 26.8
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "large",
+      "lines": 2315,
+      "bytes": 36003,
+      "iterations": 50,
+      "resolved_clean": true,
+      "median_ms": 53.634,
+      "p95_ms": 65.669,
+      "mean_ms": 55.08,
+      "min_ms": 50.954,
+      "max_ms": 67.017,
+      "files_per_sec": 18.6
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "large",
+      "lines": 2315,
+      "bytes": 36003,
+      "iterations": 50,
+      "resolved_clean": true,
+      "median_ms": 54.147,
+      "p95_ms": 60.535,
+      "mean_ms": 54.555,
+      "min_ms": 50.984,
+      "max_ms": 61.1,
+      "files_per_sec": 18.5
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "Go",
+      "size_label": "large",
+      "lines": 2315,
+      "bytes": 36003,
+      "iterations": 50,
+      "resolved_clean": false,
+      "median_ms": 1.202,
+      "p95_ms": 1.733,
+      "mean_ms": 1.224,
+      "min_ms": 0.605,
+      "max_ms": 2.475,
+      "files_per_sec": 832
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "large",
+      "lines": 2315,
+      "bytes": 36003,
+      "iterations": 15,
+      "resolved_clean": false,
+      "median_ms": 4.496,
+      "p95_ms": 5.085,
+      "mean_ms": 4.593,
+      "min_ms": 4.34,
+      "max_ms": 5.085,
+      "files_per_sec": 222.4
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "large",
+      "lines": 2315,
+      "bytes": 36003,
+      "iterations": 15,
+      "resolved_clean": true,
+      "median_ms": 552.17,
+      "p95_ms": 575.262,
+      "mean_ms": 554.801,
+      "min_ms": 542.559,
+      "max_ms": 575.262,
+      "files_per_sec": 1.8
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "Go",
+      "size_label": "large",
+      "lines": 2315,
+      "bytes": 36003,
+      "iterations": 15,
+      "resolved_clean": false,
+      "median_ms": 273.859,
+      "p95_ms": 285.695,
+      "mean_ms": 275.342,
+      "min_ms": 268.046,
+      "max_ms": 285.695,
+      "files_per_sec": 3.7
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "large",
+      "lines": 2311,
+      "bytes": 39963,
+      "iterations": 50,
+      "resolved_clean": true,
+      "median_ms": 46.265,
+      "p95_ms": 58.002,
+      "mean_ms": 47.316,
+      "min_ms": 38.982,
+      "max_ms": 63.85,
+      "files_per_sec": 21.6
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "large",
+      "lines": 2311,
+      "bytes": 39963,
+      "iterations": 50,
+      "resolved_clean": true,
+      "median_ms": 49.119,
+      "p95_ms": 58.032,
+      "mean_ms": 49.141,
+      "min_ms": 40.739,
+      "max_ms": 60.453,
+      "files_per_sec": 20.4
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "TypeScript",
+      "size_label": "large",
+      "lines": 2311,
+      "bytes": 39963,
+      "iterations": 50,
+      "resolved_clean": false,
+      "median_ms": 1.195,
+      "p95_ms": 1.969,
+      "mean_ms": 1.234,
+      "min_ms": 0.611,
+      "max_ms": 2.553,
+      "files_per_sec": 836.8
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "large",
+      "lines": 2311,
+      "bytes": 39963,
+      "iterations": 15,
+      "resolved_clean": false,
+      "median_ms": 4.536,
+      "p95_ms": 5.558,
+      "mean_ms": 4.653,
+      "min_ms": 4.36,
+      "max_ms": 5.558,
+      "files_per_sec": 220.5
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "large",
+      "lines": 2311,
+      "bytes": 39963,
+      "iterations": 15,
+      "resolved_clean": false,
+      "median_ms": 1768.315,
+      "p95_ms": 1813.696,
+      "mean_ms": 1768.058,
+      "min_ms": 1730.185,
+      "max_ms": 1813.696,
+      "files_per_sec": 0.6
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "TypeScript",
+      "size_label": "large",
+      "lines": 2311,
+      "bytes": 39963,
+      "iterations": 15,
+      "resolved_clean": true,
+      "median_ms": 188.384,
+      "p95_ms": 202.728,
+      "mean_ms": 188.604,
+      "min_ms": 182.311,
+      "max_ms": 202.728,
+      "files_per_sec": 5.3
+    },
+    {
+      "tool": "gitslice_ast_direct",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "large",
+      "lines": 1985,
+      "bytes": 59444,
+      "iterations": 50,
+      "resolved_clean": true,
+      "median_ms": 24.849,
+      "p95_ms": 29.308,
+      "mean_ms": 25.297,
+      "min_ms": 21.875,
+      "max_ms": 35.307,
+      "files_per_sec": 40.2
+    },
+    {
+      "tool": "gitslice",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "large",
+      "lines": 1985,
+      "bytes": 59444,
+      "iterations": 50,
+      "resolved_clean": true,
+      "median_ms": 26.652,
+      "p95_ms": 34.487,
+      "mean_ms": 27.398,
+      "min_ms": 24.041,
+      "max_ms": 38.47,
+      "files_per_sec": 37.5
+    },
+    {
+      "tool": "diffutil_line",
+      "execution_mode": "in-process",
+      "language": "JSON",
+      "size_label": "large",
+      "lines": 1985,
+      "bytes": 59444,
+      "iterations": 50,
+      "resolved_clean": false,
+      "median_ms": 2.016,
+      "p95_ms": 3.538,
+      "mean_ms": 2.019,
+      "min_ms": 0.961,
+      "max_ms": 3.888,
+      "files_per_sec": 496
+    },
+    {
+      "tool": "git_merge_file",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "large",
+      "lines": 1985,
+      "bytes": 59444,
+      "iterations": 15,
+      "resolved_clean": false,
+      "median_ms": 4.387,
+      "p95_ms": 5.752,
+      "mean_ms": 4.684,
+      "min_ms": 4.203,
+      "max_ms": 5.752,
+      "files_per_sec": 228
+    },
+    {
+      "tool": "mergiraf",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "large",
+      "lines": 1985,
+      "bytes": 59444,
+      "iterations": 15,
+      "resolved_clean": true,
+      "median_ms": 1288.18,
+      "p95_ms": 1342.668,
+      "mean_ms": 1288.064,
+      "min_ms": 1244.477,
+      "max_ms": 1342.668,
+      "files_per_sec": 0.8
+    },
+    {
+      "tool": "weave",
+      "execution_mode": "subprocess",
+      "language": "JSON",
+      "size_label": "large",
+      "lines": 1985,
+      "bytes": 59444,
+      "iterations": 15,
+      "resolved_clean": true,
+      "median_ms": 127.734,
+      "p95_ms": 134.505,
+      "mean_ms": 128.385,
+      "min_ms": 125.512,
+      "max_ms": 134.505,
+      "files_per_sec": 7.8
+    }
+  ],
+  "subprocess_startup_baselines": [
+    {
+      "tool": "git_merge_file",
+      "command": "git --version",
+      "iterations": 30,
+      "median_ms": 3.209,
+      "p95_ms": 4.3
+    },
+    {
+      "tool": "mergiraf",
+      "command": "mergiraf --version",
+      "iterations": 30,
+      "median_ms": 1.37,
+      "p95_ms": 1.965
+    },
+    {
+      "tool": "weave",
+      "command": "weave-driver --version",
+      "iterations": 30,
+      "median_ms": 3.132,
+      "p95_ms": 3.257
+    }
+  ]
+}
