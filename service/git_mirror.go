@@ -314,6 +314,9 @@ func (s *SliceService) PushSliceGitMirror(ctx context.Context, req *corev1.PushS
 	if err := runner.Mirrors.MarkGitMirrorsPending(ctx, []string{slice.GetId()}, true); err != nil {
 		return nil, grpcError(err)
 	}
+	if err := runner.Mirrors.ResetPendingChangesetMirrors(ctx, slice.GetId()); err != nil {
+		return nil, grpcError(err)
+	}
 	runner.Notify()
 	mirror, err := runner.Mirrors.GetGitMirror(ctx, slice.GetId())
 	if err != nil {

@@ -362,6 +362,33 @@ func (s *GitMirrorStore) ReleaseChangesetMirrorLease(ctx context.Context, sliceI
 	return nil
 }
 
+func (s *GitMirrorStore) RenewChangesetMirrorLease(ctx context.Context, sliceID, changesetID string, lease time.Duration) error {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := changesetMirrorKey{sliceID: strings.TrimSpace(sliceID), changesetID: strings.TrimSpace(changesetID)}
+	if t := s.changesetTasks[key]; t != nil && !t.LeaseUntil.IsZero() {
+		t.LeaseUntil = now.Add(lease)
+	}
+	return nil
+}
+
+func (s *GitMirrorStore) ResetPendingChangesetMirrors(ctx context.Context, sliceID string) error {
+	sliceID = strings.TrimSpace(sliceID)
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.changesetTasks {
+		if t.SliceID == sliceID && t.Pending() {
+			t.NextAttemptAt = now
+			t.Failures = 0
+			t.LeaseUntil = time.Time{}
+			t.UpdatedAt = now
+		}
+	}
+	return nil
+}
+
 func (s *GitMirrorStore) ListChangesetMirrors(ctx context.Context, sliceID string) ([]storage.GitMirrorChangesetTask, error) {
 	sliceID = strings.TrimSpace(sliceID)
 	s.mu.Lock()

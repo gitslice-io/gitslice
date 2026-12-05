@@ -22,10 +22,12 @@ import (
 )
 
 const (
-	mirrorLease       = 30 * time.Minute
-	mirrorPushTimeout = 25 * time.Minute
-	mirrorClaimBatch  = 5
-	maxMirrorError    = 2000
+	mirrorLease                 = 30 * time.Minute
+	changesetMirrorLease        = 2 * time.Minute
+	changesetLeaseRenewInterval = 40 * time.Second
+	mirrorPushTimeout           = 25 * time.Minute
+	mirrorClaimBatch            = 5
+	maxMirrorError              = 2000
 )
 
 // mirrorBackoff is the wait after the nth failure in a row; the last value
@@ -146,6 +148,11 @@ type Runner struct {
 	Nudge func()
 	// Now replaces the clock (tests).
 	Now func() time.Time
+
+	// changesetLease and changesetLeaseRenew override the default lease and
+	// push-scoped renewal interval for draft changeset mirror tasks (tests).
+	changesetLease      time.Duration
+	changesetLeaseRenew time.Duration
 
 	// mu guards Push, Pull, Request, and ChangesetPusher, which the server may
 	// set via SetPusher / SetPuller / SetChangesetPusher.
@@ -427,6 +434,57 @@ func (r *Runner) enqueueDueFollowPolls(ctx context.Context) {
 	}
 }
 
+func (r *Runner) changesetLeaseDuration() time.Duration {
+	if r != nil && r.changesetLease > 0 {
+		return r.changesetLease
+	}
+	return changesetMirrorLease
+}
+
+func (r *Runner) changesetLeaseRenewInterval() time.Duration {
+	if r != nil && r.changesetLeaseRenew > 0 {
+		return r.changesetLeaseRenew
+	}
+	return changesetLeaseRenewInterval
+}
+
+// startChangesetLeaseRenewer extends an active changeset mirror lease only while
+// a push/delete is running (zero background timers or DB traffic when idle).
+func (r *Runner) startChangesetLeaseRenewer(cleanupCtx context.Context, sliceID, changesetID string) func() {
+	lease := r.changesetLeaseDuration()
+	interval := r.changesetLeaseRenewInterval()
+	if r == nil || r.Mirrors == nil || lease <= 0 || interval <= 0 {
+		return func() {}
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				renewCtx, cancel := context.WithTimeout(cleanupCtx, 5*time.Second)
+				err := r.Mirrors.RenewChangesetMirrorLease(renewCtx, sliceID, changesetID, lease)
+				cancel()
+				if err != nil {
+					slog.WarnContext(cleanupCtx, "renew changeset git mirror lease", "slice", sliceID, "changeset", changesetID, "error", err)
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stop)
+			<-done
+		})
+	}
+}
+
 // DrainChangesets claims due per-changeset mirror push/delete tasks and
 // executes them via ChangesetPusher.
 func (r *Runner) DrainChangesets(ctx context.Context) {
@@ -437,28 +495,37 @@ func (r *Runner) DrainChangesets(ctx context.Context) {
 	if cp == nil {
 		return
 	}
-	due, err := r.Mirrors.ClaimDueChangesetMirrors(ctx, mirrorClaimBatch, mirrorLease)
+	due, err := r.Mirrors.ClaimDueChangesetMirrors(ctx, mirrorClaimBatch, r.changesetLeaseDuration())
 	if err != nil {
 		slog.WarnContext(ctx, "claim changeset git mirrors", "error", err)
 		return
 	}
 	for _, task := range due {
+		if ctx.Err() != nil {
+			_ = r.Mirrors.ReleaseChangesetMirrorLease(context.WithoutCancel(ctx), task.SliceID, task.ChangesetID)
+			continue
+		}
 		_ = r.runChangesetTask(ctx, task, cp)
+	}
+	if len(due) >= mirrorClaimBatch && ctx.Err() == nil {
+		r.Notify()
 	}
 }
 
 func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorChangesetTask, cp ChangesetPusher) error {
-	ctx = context.WithoutCancel(ctx)
+	cleanupCtx := context.WithoutCancel(ctx)
 	finished := false
+	stopRenew := func() {}
 	defer func() {
+		stopRenew()
 		if recovered := recover(); recovered != nil {
 			if !finished && r.Mirrors != nil {
-				_ = r.Mirrors.ReleaseChangesetMirrorLease(ctx, task.SliceID, task.ChangesetID)
+				_ = r.Mirrors.ReleaseChangesetMirrorLease(cleanupCtx, task.SliceID, task.ChangesetID)
 			}
 			panic(recovered)
 		}
 		if !finished && r.Mirrors != nil {
-			_ = r.Mirrors.ReleaseChangesetMirrorLease(ctx, task.SliceID, task.ChangesetID)
+			_ = r.Mirrors.ReleaseChangesetMirrorLease(cleanupCtx, task.SliceID, task.ChangesetID)
 		}
 	}()
 
@@ -494,14 +561,38 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		ref = task.Ref
 	}
 
+	finishOK := func(gitSHA, patchsetID, pushedRef string) error {
+		stopRenew()
+		if err := r.Mirrors.FinishChangesetMirror(cleanupCtx, task.SliceID, task.ChangesetID, task.PendingSeq, true, gitSHA, patchsetID, pushedRef, "", r.now()); err != nil {
+			return err
+		}
+		finished = true
+		if ctx.Err() == nil {
+			if after, err := r.Mirrors.GetChangesetMirrorByChangeset(cleanupCtx, task.ChangesetID); err == nil && after != nil && after.Pending() {
+				r.Notify() // a newer patchset or delete arrived while this task ran
+			}
+		}
+		return nil
+	}
+
 	failTask := func(taskErr error, patchsetID string) error {
+		if ctx.Err() != nil {
+			slog.InfoContext(cleanupCtx, "changeset git mirror task interrupted by shutdown; releasing lease",
+				"slice", account+"/"+sliceSlug,
+				"changeset", task.ChangesetID,
+				"action", task.Action,
+				"error", ctx.Err(),
+			)
+			return ctx.Err()
+		}
+		stopRenew()
 		msg := taskErr.Error()
 		if len(msg) > maxMirrorError {
 			msg = msg[:maxMirrorError] + "…"
 		}
 		wait := mirrorBackoff[min(task.Failures, len(mirrorBackoff)-1)]
 		now := r.now()
-		slog.WarnContext(ctx, "changeset git mirror task failed",
+		slog.WarnContext(cleanupCtx, "changeset git mirror task failed",
 			"slice", account+"/"+sliceSlug,
 			"changeset", task.ChangesetID,
 			"action", task.Action,
@@ -509,7 +600,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 			"retry_in", wait.String(),
 			"error", msg,
 		)
-		if ferr := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, false, "", patchsetID, ref, msg, now.Add(wait)); ferr != nil {
+		if ferr := r.Mirrors.FinishChangesetMirror(cleanupCtx, task.SliceID, task.ChangesetID, task.PendingSeq, false, "", patchsetID, ref, msg, now.Add(wait)); ferr != nil {
 			return ferr
 		}
 		finished = true
@@ -527,11 +618,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 
 	if action == storage.GitMirrorChangesetActionPush {
 		if !mirror.MirrorChangesets {
-			if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, "", task.PatchsetID, ref, "", r.now()); err != nil {
-				return err
-			}
-			finished = true
-			return nil
+			return finishOK("", task.PatchsetID, ref)
 		}
 		if r.Changesets == nil {
 			return failTask(errors.New("changeset store is not configured"), task.PatchsetID)
@@ -547,14 +634,12 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 			ps = selectChangesetPatchset(cs, task.PatchsetID)
 			if ps == nil || strings.TrimSpace(ps.GetResultTreeId()) == "" {
 				// Changeset has no materialized patchset yet; wait for AddPatchset.
-				if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, "", task.PatchsetID, ref, "", r.now()); err != nil {
-					return err
-				}
-				finished = true
-				return nil
+				return finishOK("", task.PatchsetID, ref)
 			}
 		}
 	}
+
+	stopRenew = r.startChangesetLeaseRenewer(cleanupCtx, task.SliceID, task.ChangesetID)
 
 	pushCtx, cancel := context.WithTimeout(ctx, mirrorPushTimeout)
 	defer cancel()
@@ -577,7 +662,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 						return failTask(closeErr, task.PatchsetID)
 					}
 					if info != nil {
-						_ = r.Mirrors.SetChangesetMirrorPR(ctx, task.SliceID, task.ChangesetID, storage.GitMirrorChangesetPR{
+						_ = r.Mirrors.SetChangesetMirrorPR(cleanupCtx, task.SliceID, task.ChangesetID, storage.GitMirrorChangesetPR{
 							Number:         info.Number,
 							URL:            info.URL,
 							State:          info.State,
@@ -590,11 +675,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		if err := cp.DeleteChangesetRef(pushCtx, account, sliceSlug, target, ref); err != nil {
 			return failTask(err, task.PatchsetID)
 		}
-		if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, "", task.PatchsetID, ref, "", r.now()); err != nil {
-			return err
-		}
-		finished = true
-		return nil
+		return finishOK("", task.PatchsetID, ref)
 
 	case storage.GitMirrorChangesetActionPush:
 		identity, err := r.resolveChangesetPRIdentity(ctx, mirror, target, cs, ps)
@@ -612,11 +693,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 					return failTask(err, ps.GetId())
 				}
 			}
-			if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, task.LastGitSHA, task.LastPatchsetID, task.Ref, "", r.now()); err != nil {
-				return err
-			}
-			finished = true
-			return nil
+			return finishOK(task.LastGitSHA, task.LastPatchsetID, task.Ref)
 		}
 		baseCommitID := ps.GetBaseCommitId()
 		if baseCommitID == "" {
@@ -652,11 +729,10 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 				return failTask(err, ps.GetId())
 			}
 		}
-		if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, gitSHA, ps.GetId(), pushedRef, "", r.now()); err != nil {
+		if err := finishOK(gitSHA, ps.GetId(), pushedRef); err != nil {
 			return err
 		}
-		finished = true
-		slog.InfoContext(ctx, "changeset git mirror pushed", "slice", account+"/"+sliceSlug, "changeset", cs.GetId(), "patchset", ps.GetId(), "ref", pushedRef, "sha", gitSHA)
+		slog.InfoContext(cleanupCtx, "changeset git mirror pushed", "slice", account+"/"+sliceSlug, "changeset", cs.GetId(), "patchset", ps.GetId(), "ref", pushedRef, "sha", gitSHA)
 
 		if r.Events != nil {
 			owner, repo := parseMirrorOwnerRepo(mirror.URL)
@@ -678,7 +754,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 				payload["pr_state"] = prInfo.State
 			}
 			dataBytes, _ := json.Marshal(payload)
-			if _, err := r.Events.AppendEvent(ctx, storage.Event{
+			if _, err := r.Events.AppendEvent(cleanupCtx, storage.Event{
 				Kind:         storage.EventChangesetMirrored,
 				SliceID:      mirror.SliceID,
 				ChangesetID:  cs.GetId(),
@@ -688,7 +764,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 				ChangedPaths: changedPathsFromPatchset(ps),
 				Data:         string(dataBytes),
 			}); err != nil {
-				slog.WarnContext(ctx, "append changeset.mirrored event", "slice", account+"/"+sliceSlug, "changeset", cs.GetId(), "error", err)
+				slog.WarnContext(cleanupCtx, "append changeset.mirrored event", "slice", account+"/"+sliceSlug, "changeset", cs.GetId(), "error", err)
 			} else {
 				r.Notify()
 			}
@@ -696,11 +772,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		return nil
 
 	default:
-		if err := r.Mirrors.FinishChangesetMirror(ctx, task.SliceID, task.ChangesetID, task.PendingSeq, true, "", task.PatchsetID, ref, "", r.now()); err != nil {
-			return err
-		}
-		finished = true
-		return nil
+		return finishOK("", task.PatchsetID, ref)
 	}
 }
 

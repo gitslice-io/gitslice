@@ -197,6 +197,13 @@ type GitMirrorChangesetStore interface {
 	// ReleaseChangesetMirrorLease clears an active lease without recording a
 	// failure so transient errors can retry immediately.
 	ReleaseChangesetMirrorLease(ctx context.Context, sliceID, changesetID string) error
+	// RenewChangesetMirrorLease extends an active lease while a push/delete is
+	// still running.
+	RenewChangesetMirrorLease(ctx context.Context, sliceID, changesetID string, lease time.Duration) error
+	// ResetPendingChangesetMirrors clears backoff, failure count, and any stale
+	// lease on pending changeset mirror tasks for a slice so a manual push
+	// retries them immediately.
+	ResetPendingChangesetMirrors(ctx context.Context, sliceID string) error
 	// ListChangesetMirrors returns all changeset mirror tasks for a slice.
 	ListChangesetMirrors(ctx context.Context, sliceID string) ([]GitMirrorChangesetTask, error)
 	// SetChangesetMirrorPR records or updates the linked external PR metadata

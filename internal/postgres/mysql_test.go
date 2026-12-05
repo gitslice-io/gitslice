@@ -453,6 +453,12 @@ func TestMySQLStoresExtended(t *testing.T) {
 		if err != nil || len(tasks) != 1 || tasks[0].ChangesetID != "cs_mirror_1" {
 			t.Fatalf("ClaimDueChangesetMirrors: err=%v tasks=%+v", err, tasks)
 		}
+		if err := b.GitMirrors().RenewChangesetMirrorLease(ctx, "slice_acme_payment", "cs_mirror_1", 2*time.Minute); err != nil {
+			t.Fatalf("RenewChangesetMirrorLease: %v", err)
+		}
+		if err := b.GitMirrors().ResetPendingChangesetMirrors(ctx, "slice_acme_payment"); err != nil {
+			t.Fatalf("ResetPendingChangesetMirrors: %v", err)
+		}
 		byCS, err := b.GitMirrors().GetChangesetMirrorsByChangesets(ctx, []string{"cs_mirror_1"})
 		if err != nil || byCS["cs_mirror_1"].ChangesetID != "cs_mirror_1" {
 			t.Fatalf("GetChangesetMirrorsByChangesets: err=%v byCS=%+v", err, byCS)

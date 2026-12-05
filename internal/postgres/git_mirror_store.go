@@ -392,6 +392,29 @@ func (s *GitMirrorStore) ReleaseChangesetMirrorLease(ctx context.Context, sliceI
 	return err
 }
 
+func (s *GitMirrorStore) RenewChangesetMirrorLease(ctx context.Context, sliceID, changesetID string, lease time.Duration) error {
+	leaseUntil := time.Now().UTC().Add(lease)
+	_, err := s.db.ExecContext(ctx, `
+		update git_mirror_changeset_refs
+		set lease_until = $3
+		where slice_id = $1 and changeset_id = $2 and lease_until is not null
+	`, strings.TrimSpace(sliceID), strings.TrimSpace(changesetID), leaseUntil)
+	return err
+}
+
+func (s *GitMirrorStore) ResetPendingChangesetMirrors(ctx context.Context, sliceID string) error {
+	now := time.Now().UTC()
+	_, err := s.db.ExecContext(ctx, `
+		update git_mirror_changeset_refs
+		set next_attempt_at = $2,
+			failures = 0,
+			lease_until = null,
+			updated_at = $2
+		where slice_id = $1 and pending_seq > pushed_seq
+	`, strings.TrimSpace(sliceID), now)
+	return err
+}
+
 func (s *GitMirrorStore) ListChangesetMirrors(ctx context.Context, sliceID string) ([]storage.GitMirrorChangesetTask, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		select t.slice_id, a.slug, s.slug, t.changeset_id, t.patchset_id, t.action, t.ref,

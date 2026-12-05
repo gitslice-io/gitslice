@@ -480,3 +480,54 @@ func TestSliceGitMirrorOpenPullRequestsRPCAndChangesetHydration(t *testing.T) {
 		t.Fatalf("expected FailedPrecondition with PR URL, got %v", err)
 	}
 }
+
+func TestPushSliceGitMirrorResetsPendingChangesetMirrors(t *testing.T) {
+	h, mirrors, _, _ := newGitMirrorHandlers(t)
+	ctx := subjectCtx("user_alice")
+
+	if _, err := h.Slice.SetSliceGitMirror(ctx, &corev1.SetSliceGitMirrorRequest{
+		Slice:            paymentRef,
+		Url:              "https://github.com/acme/payment.git",
+		MirrorChangesets: true,
+	}); err != nil {
+		t.Fatalf("SetSliceGitMirror: %v", err)
+	}
+	slice, err := h.Slice.Slices.Resolve(ctx, paymentRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create two stuck pending changeset mirror tasks: one in 1h backoff and
+	// one with a stale active lease.
+	if err := mirrors.Mirrors.EnqueueChangesetMirror(ctx, slice.Id, "cs_backoff", "ps_1", storage.GitMirrorChangesetActionPush); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirrors.Mirrors.EnqueueChangesetMirror(ctx, slice.Id, "cs_leased", "ps_1", storage.GitMirrorChangesetActionPush); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := mirrors.Mirrors.ClaimDueChangesetMirrors(ctx, 10, 30*time.Minute)
+	if err != nil || len(claimed) != 2 {
+		t.Fatalf("initial claim = %+v, %v", claimed, err)
+	}
+	if err := mirrors.Mirrors.FinishChangesetMirror(ctx, slice.Id, "cs_backoff", 1, false, "", "", "", "remote error", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := mirrors.Mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute); err != nil || len(due) != 0 {
+		t.Fatalf("expected 0 claimable before PushSliceGitMirror, got %+v, %v", due, err)
+	}
+
+	// Manual push (`gs slice mirror push`) must reset both pending tasks so
+	// they become immediately claimable.
+	if _, err := h.Slice.PushSliceGitMirror(ctx, &corev1.PushSliceGitMirrorRequest{Slice: paymentRef}); err != nil {
+		t.Fatalf("PushSliceGitMirror: %v", err)
+	}
+	reclaimed, err := mirrors.Mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute)
+	if err != nil || len(reclaimed) != 2 {
+		t.Fatalf("expected 2 claimable after PushSliceGitMirror, got %+v, %v", reclaimed, err)
+	}
+	for _, task := range reclaimed {
+		if task.Failures != 0 {
+			t.Errorf("task %s failures = %d, want 0", task.ChangesetID, task.Failures)
+		}
+	}
+}

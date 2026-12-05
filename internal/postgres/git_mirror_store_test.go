@@ -160,6 +160,21 @@ func TestGitMirrorChangesetStore(t *testing.T) {
 	if err != nil || len(claimed) != 1 || claimed[0].Action != storage.GitMirrorChangesetActionDelete {
 		t.Fatalf("claim delete = %+v, %v", claimed, err)
 	}
+	// RenewChangesetMirrorLease extends an active lease.
+	if err := mirrors.RenewChangesetMirrorLease(ctx, slice.Id, "cs_1", 5*time.Minute); err != nil {
+		t.Fatalf("RenewChangesetMirrorLease: %v", err)
+	}
+	if again, err := mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute); err != nil || len(again) != 0 {
+		t.Fatalf("claimed after renew: %+v, %v", again, err)
+	}
+	// ResetPendingChangesetMirrors clears stale lease and backoff on pending tasks.
+	if err := mirrors.ResetPendingChangesetMirrors(ctx, slice.Id); err != nil {
+		t.Fatalf("ResetPendingChangesetMirrors: %v", err)
+	}
+	claimed, err = mirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].Failures != 0 {
+		t.Fatalf("claim after ResetPendingChangesetMirrors = %+v, %v", claimed, err)
+	}
 	// Deleting the mirror cascades removal of git_mirror_changeset_refs rows.
 	if err := mirrors.DeleteGitMirror(ctx, slice.Id); err != nil {
 		t.Fatal(err)

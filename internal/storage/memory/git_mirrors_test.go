@@ -142,3 +142,88 @@ func TestGitMirrorChangesetSettingsAndQueue(t *testing.T) {
 		t.Fatalf("after DeleteGitMirror, tasks = %+v, %v", listed, err)
 	}
 }
+
+func TestGitMirrorChangesetRenewLeaseAndResetPending(t *testing.T) {
+	ctx := context.Background()
+	mem := New()
+	mem.AddAccount("user_alice", "acme")
+	slice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "app"}, []string{"/acme/app"}, "private")
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:          slice.Id,
+		URL:              "https://github.com/acme/app.git",
+		MirrorChangesets: true,
+		CreatedBy:        "user_alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Claim a task with a 2m lease, advance 90s, renew for 2m, then verify it
+	// stays leased past the original 2m deadline.
+	if err := mem.GitMirrors.EnqueueChangesetMirror(ctx, slice.Id, "cs_lease", "ps_1", storage.GitMirrorChangesetActionPush); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := mem.GitMirrors.ClaimDueChangesetMirrors(ctx, 10, 2*time.Minute)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("initial claim = %+v, %v", claimed, err)
+	}
+	now = now.Add(90 * time.Second)
+	if err := mem.GitMirrors.RenewChangesetMirrorLease(ctx, slice.Id, "cs_lease", 2*time.Minute); err != nil {
+		t.Fatalf("RenewChangesetMirrorLease: %v", err)
+	}
+	now = now.Add(60 * time.Second) // t+150s: past original 2m, within renewed 2m (t+210s)
+	if again, err := mem.GitMirrors.ClaimDueChangesetMirrors(ctx, 10, 2*time.Minute); err != nil || len(again) != 0 {
+		t.Fatalf("claimed before renewed lease expired: %+v, %v", again, err)
+	}
+
+	// Renewing an already-finished (unleased) task must NOT resurrect a lease.
+	if err := mem.GitMirrors.FinishChangesetMirror(ctx, slice.Id, "cs_lease", claimed[0].PendingSeq, true, "deadbeef", "ps_1", "refs/heads/gitslice/cs-cs_lease", "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.GitMirrors.RenewChangesetMirrorLease(ctx, slice.Id, "cs_lease", 2*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	got, err := mem.GitMirrors.GetChangesetMirrorByChangeset(ctx, "cs_lease")
+	if err != nil || !got.LeaseUntil.IsZero() {
+		t.Fatalf("renew resurrected lease on finished task: %+v, err=%v", got, err)
+	}
+
+	// ResetPendingChangesetMirrors clears backoff, failures, and stale leases
+	// on pending tasks while leaving completed tasks non-pending.
+	if err := mem.GitMirrors.EnqueueChangesetMirror(ctx, slice.Id, "cs_backoff", "ps_1", storage.GitMirrorChangesetActionPush); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.GitMirrors.EnqueueChangesetMirror(ctx, slice.Id, "cs_stale", "ps_1", storage.GitMirrorChangesetActionPush); err != nil {
+		t.Fatal(err)
+	}
+	due, err := mem.GitMirrors.ClaimDueChangesetMirrors(ctx, 10, 10*time.Minute)
+	if err != nil || len(due) != 2 {
+		t.Fatalf("claim two tasks = %+v, %v", due, err)
+	}
+	// Put cs_backoff into 1h backoff; leave cs_stale leased.
+	if err := mem.GitMirrors.FinishChangesetMirror(ctx, slice.Id, "cs_backoff", 1, false, "", "", "", "boom", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if none, err := mem.GitMirrors.ClaimDueChangesetMirrors(ctx, 10, 2*time.Minute); err != nil || len(none) != 0 {
+		t.Fatalf("expected 0 due before reset, got %+v, %v", none, err)
+	}
+
+	if err := mem.GitMirrors.ResetPendingChangesetMirrors(ctx, slice.Id); err != nil {
+		t.Fatalf("ResetPendingChangesetMirrors: %v", err)
+	}
+	reclaimed, err := mem.GitMirrors.ClaimDueChangesetMirrors(ctx, 10, 2*time.Minute)
+	if err != nil || len(reclaimed) != 2 {
+		t.Fatalf("expected 2 due after reset, got %+v, %v", reclaimed, err)
+	}
+	for _, task := range reclaimed {
+		if task.Failures != 0 {
+			t.Errorf("task %s failures = %d, want 0", task.ChangesetID, task.Failures)
+		}
+	}
+	doneTask, err := mem.GitMirrors.GetChangesetMirrorByChangeset(ctx, "cs_lease")
+	if err != nil || doneTask.Pending() {
+		t.Fatalf("completed task should remain non-pending: %+v, err=%v", doneTask, err)
+	}
+}
