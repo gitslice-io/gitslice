@@ -44,7 +44,7 @@ func (s *RepositoryService) GetDirectoryStats(
 	if err != nil {
 		return nil, err
 	}
-	commitID, err = s.resolveDerivedCommitID(ctx, commitID)
+	commitID, err = s.resolveDerivedCommitID(ctx, commitID, p)
 	if err != nil {
 		return nil, err
 	}
@@ -81,11 +81,11 @@ func (s *RepositoryService) DiffDirectorySkeleton(
 	if err != nil {
 		return nil, err
 	}
-	commitA, err = s.resolveDerivedCommitID(ctx, commitA)
+	commitA, err = s.resolveDerivedCommitID(ctx, commitA, p)
 	if err != nil {
 		return nil, err
 	}
-	commitB, err = s.resolveDerivedCommitID(ctx, commitB)
+	commitB, err = s.resolveDerivedCommitID(ctx, commitB, p)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func (s *RepositoryService) authorizeDerivedDirPath(ctx context.Context, sliceRe
 	return p, nil
 }
 
-func (s *RepositoryService) resolveDerivedCommitID(ctx context.Context, commitID string) (string, error) {
+func (s *RepositoryService) resolveDerivedCommitID(ctx context.Context, commitID, dirPath string) (string, error) {
 	commitID = strings.TrimSpace(commitID)
 	if commitID != "" {
 		return commitID, nil
@@ -190,7 +190,11 @@ func (s *RepositoryService) resolveDerivedCommitID(ctx context.Context, commitID
 	if s.Repository == nil {
 		return "", status.Error(codes.FailedPrecondition, "repository store is not configured")
 	}
-	ref, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	targetRef, err := resolveAccountTargetRef(ctx, s.Auth, accountSlugForRepositoryPath(dirPath), "")
+	if err != nil {
+		return "", err
+	}
+	ref, err := s.Repository.GetRef(ctx, targetRef)
 	if err != nil {
 		return "", grpcError(err)
 	}

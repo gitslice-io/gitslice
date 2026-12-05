@@ -31,27 +31,31 @@ type DBOptions struct {
 	// (GITSLICE_READ_DB_MAX_OPEN_CONNS). When non-positive, falls back to
 	// GITSLICE_READ_DB_MAX_OPEN_CONNS or defaultDBMaxOpenConns.
 	ReadMaxOpenConns int
+	// PerAccountRefs initializes newly created accounts with an isolated
+	// refs/accounts/<account>/main ref (GITSLICE_PER_ACCOUNT_REFS).
+	PerAccountRefs bool
 }
 
 type DB struct {
-	dialect       sqldb.Dialect
-	db            *sql.DB
-	readPool      *sql.DB
-	publishDB     *sql.DB
-	auth          *AuthStore
-	blobs         *BlobStore
-	repository    *RepositoryStore
-	slices        *SliceStore
-	changesets    *ChangesetStore
-	agents        *AgentStore
-	checks        *CheckStore
-	events        *EventStore
-	automations   *AutomationStore
-	feedback      *FeedbackStore
-	blames        *BlameStore
-	mirrors       *GitMirrorStore
-	packedObjects *PackedObjectStore
-	leases        *LeaseStore
+	dialect        sqldb.Dialect
+	db             *sql.DB
+	readPool       *sql.DB
+	publishDB      *sql.DB
+	perAccountRefs bool
+	auth           *AuthStore
+	blobs          *BlobStore
+	repository     *RepositoryStore
+	slices         *SliceStore
+	changesets     *ChangesetStore
+	agents         *AgentStore
+	checks         *CheckStore
+	events         *EventStore
+	automations    *AutomationStore
+	feedback       *FeedbackStore
+	blames         *BlameStore
+	mirrors        *GitMirrorStore
+	packedObjects  *PackedObjectStore
+	leases         *LeaseStore
 }
 
 func Open(ctx context.Context, databaseURL string) (*DB, error) {
@@ -163,7 +167,7 @@ func OpenWithDialectAndOptions(ctx context.Context, dialect sqldb.Dialect, datab
 	if readPool != nil {
 		registerDBDialect(readPool, dialect)
 	}
-	postgres := &DB{dialect: dialect, db: db, readPool: readPool, publishDB: publishDB}
+	postgres := &DB{dialect: dialect, db: db, readPool: readPool, publishDB: publishDB, perAccountRefs: opts.PerAccountRefs}
 	postgres.initStores()
 	return postgres, nil
 }
@@ -320,9 +324,21 @@ func (d *DB) Coordinator() *LeaseStore {
 	return d.leases
 }
 
+// SetPerAccountRefs enables or disables automatic per-account ref provisioning
+// on newly created accounts.
+func (d *DB) SetPerAccountRefs(enabled bool) {
+	if d == nil {
+		return
+	}
+	d.perAccountRefs = enabled
+	if d.auth != nil {
+		d.auth.perAccountRefs = enabled
+	}
+}
+
 func (d *DB) initStores() {
 	d.leases = &LeaseStore{db: d.db}
-	d.auth = &AuthStore{db: d.db, readPool: d.readPool}
+	d.auth = &AuthStore{db: d.db, readPool: d.readPool, perAccountRefs: d.perAccountRefs}
 	d.blobs = &BlobStore{db: d.db, readPool: d.readPool}
 	d.repository = &RepositoryStore{db: d.db, readPool: d.readPool, leases: d.leases}
 	d.slices = &SliceStore{db: d.db, readPool: d.readPool}

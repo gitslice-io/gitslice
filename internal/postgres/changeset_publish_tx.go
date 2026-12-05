@@ -255,7 +255,8 @@ func markPendingFailedTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, rows 
 	return nil
 }
 
-func reconcileFailedPathHeadsTx(ctx context.Context, tx *sql.Tx, rows []failedPathHeadReconcile) error {
+func reconcileFailedPathHeadsTx(ctx context.Context, tx *sql.Tx, targetRef string, rows []failedPathHeadReconcile) error {
+	targetRef = normalizeTargetRef(targetRef)
 	for _, row := range rows {
 		// Take FOR UPDATE before rolling back existence/kind so concurrent
 		// SubmitChangeset ancestor checks (FOR KEY SHARE) serialize cleanly.
@@ -263,9 +264,9 @@ func reconcileFailedPathHeadsTx(ctx context.Context, tx *sql.Tx, rows []failedPa
 		if err := tx.QueryRowContext(ctx, `
 			select path
 			from path_heads
-			where path = $1 and accepted_changeset_id = $2
+			where target_ref = $1 and path = $2 and accepted_changeset_id = $3
 			for update
-		`, row.Head.Path, row.ChangesetID).Scan(&lockedPath); err != nil {
+		`, targetRef, row.Head.Path, row.ChangesetID).Scan(&lockedPath); err != nil {
 			if err == sql.ErrNoRows {
 				continue
 			}
@@ -288,17 +289,17 @@ func reconcileFailedPathHeadsTx(ctx context.Context, tx *sql.Tx, rows []failedPa
 		}
 		if _, err := tx.ExecContext(ctx, `
 			update path_heads
-			set "exists" = $3,
-			    entry_fingerprint = $4,
-			    blob_id = $5,
-			    content_hash = $6,
-			    mode = $7,
-			    size = $8,
+			set "exists" = $4,
+			    entry_fingerprint = $5,
+			    blob_id = $6,
+			    content_hash = $7,
+			    mode = $8,
+			    size = $9,
 			    accepted_changeset_id = null,
 			    accepted_patchset_id = null,
 			    updated_at = now()
-			where path = $1 and accepted_changeset_id = $2
-		`, row.Head.Path, row.ChangesetID, row.Head.Exists, row.Head.EntryFingerprint, blobID, contentHash, mode, size); err != nil {
+			where target_ref = $1 and path = $2 and accepted_changeset_id = $3
+		`, targetRef, row.Head.Path, row.ChangesetID, row.Head.Exists, row.Head.EntryFingerprint, blobID, contentHash, mode, size); err != nil {
 			return err
 		}
 	}

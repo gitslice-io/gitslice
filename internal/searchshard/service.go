@@ -850,18 +850,16 @@ func (s *Service) resolveManifestAndDelta(
 		return nil, nil, false, nil
 	}
 
-	// Prefer the unified global path-sorted manifest first: it packs 100K+
-	// top-level folders into O(total bytes) shards so single-account,
-	// multi-account, and global cross-tenant queries all share 1 manifest.
 	reqScope := ScopeForPrefixes(rawPrefixes)
 	activeScope := ""
-	basePtr, baseManifest, err := s.findBaseManifest(ctx, "", commit)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	// Fast-start fallback: when no global manifest exists yet, serve from the
-	// per-account scoped manifest if warm.
-	if (basePtr == nil || baseManifest == nil) && reqScope != "" {
+	var (
+		basePtr      *CommitManifestPointer
+		baseManifest *Manifest
+	)
+	// For single-account queries, prefer a warm per-account scoped manifest
+	// first so commits on isolated per-account refs (whose root tree contains
+	// only /<account>) never diff against a multi-account global manifest.
+	if reqScope != "" {
 		sPtr, sManifest, sErr := s.findBaseManifest(ctx, reqScope, commit)
 		if sErr == nil && sPtr != nil && sManifest != nil {
 			basePtr, baseManifest = sPtr, sManifest
@@ -869,10 +867,23 @@ func (s *Service) resolveManifestAndDelta(
 		}
 	}
 	if basePtr == nil || baseManifest == nil {
-		// Trigger non-blocking background warm-up: unified global manifest (for
-		// cross-tenant & 100K-folder packing) plus fast per-account warmup.
+		// Fall back to the unified global path-sorted manifest: it packs 100K+
+		// top-level folders into O(total bytes) shards so single-account,
+		// multi-account, and global cross-tenant queries share 1 manifest.
+		basePtr, baseManifest, err = s.findBaseManifest(ctx, "", commit)
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
+	if basePtr == nil || baseManifest == nil {
+		// Trigger non-blocking background warm-up. For commits from an isolated
+		// per-account ref (1-entry root tree matching reqScope), only warm the
+		// account scope so we never overwrite the unified global manifest.
 		if reqScope != "" {
 			s.triggerWarmup(reqScope, commitID)
+			if entries, listErr := s.trees.ListDirectory(ctx, targetTreeID, "/"); listErr == nil && len(entries) == 1 && cleanScope(entries[0].Name) == reqScope {
+				return nil, nil, false, nil
+			}
 		}
 		s.triggerWarmup("", commitID)
 		return nil, nil, false, nil

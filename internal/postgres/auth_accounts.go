@@ -308,6 +308,12 @@ func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, 
 	if err := syncSliceIncludedPathsTx(ctx, tx, d, homeSliceID, homeIncludedPaths); err != nil {
 		return err
 	}
+	if s.perAccountRefs {
+		if err := initPerAccountRefTx(ctx, tx, d, accountID, slug, createdBy, s.trees); err != nil {
+			return err
+		}
+		return nil
+	}
 	if err := ensureAccountRootDirectoryTx(ctx, tx, d, slug, createdBy, s.trees); err != nil {
 		return err
 	}
@@ -430,7 +436,7 @@ func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, d sqldb.Diale
 		if err := insertCommitChangedPathsTx(ctx, tx, d, DefaultTargetRef, commitID, []string{accountRoot}, now); err != nil {
 			return err
 		}
-		if err := upsertPathHeadTx(ctx, tx, d, pathHeadFromTreeEntry(treeEntryFromTree(*entry)), "", ""); err != nil {
+		if err := upsertPathHeadTx(ctx, tx, d, DefaultTargetRef, pathHeadFromTreeEntry(treeEntryFromTree(*entry)), "", ""); err != nil {
 			return err
 		}
 		if err := recordAccountRootEntityUpdateTx(ctx, tx, d, currentCommitID, commitID, accountRoot, now); err != nil {

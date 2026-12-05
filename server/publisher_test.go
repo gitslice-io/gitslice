@@ -268,3 +268,131 @@ func (s *fakePublisherChangesetStore) PendingPublishDepth(context.Context) (int,
 	s.mu.Unlock()
 	return 0, nil
 }
+
+type parallelPerRefPublisherStore struct {
+	storage.ChangesetStore
+	mu          sync.Mutex
+	pendingRefs map[string]int
+	entered     map[string]chan struct{}
+	release     chan struct{}
+	calls       map[string]int
+}
+
+func (s *parallelPerRefPublisherStore) ListPendingPublishRefs(_ context.Context, limit int) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var refs []string
+	for ref, count := range s.pendingRefs {
+		if count > 0 {
+			refs = append(refs, ref)
+		}
+	}
+	if limit > 0 && len(refs) > limit {
+		refs = refs[:limit]
+	}
+	return refs, nil
+}
+
+func (s *parallelPerRefPublisherStore) PublishPendingForRef(_ context.Context, targetRef string, _ int) (int, error) {
+	s.mu.Lock()
+	s.calls[targetRef]++
+	ch := s.entered[targetRef]
+	delete(s.entered, targetRef)
+	n := s.pendingRefs[targetRef]
+	s.pendingRefs[targetRef] = 0
+	s.mu.Unlock()
+
+	if ch != nil {
+		close(ch)
+	}
+	if n > 0 && s.release != nil {
+		<-s.release
+	}
+	return n, nil
+}
+
+func (s *parallelPerRefPublisherStore) PendingPublishDepth(context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	total := 0
+	for _, n := range s.pendingRefs {
+		total += n
+	}
+	return total, nil
+}
+
+func TestParallelPerRefPublisherDrainsConcurrentlyWithPerRefLeases(t *testing.T) {
+	mem := memory.New()
+	leases := &countingLeaseCoordinator{inner: mem.Coordinator}
+	gate := activity.NewAlwaysAwake()
+
+	aliceRef := storage.AccountMainRef("alice")
+	bobRef := storage.AccountMainRef("bob")
+	enteredAlice := make(chan struct{})
+	enteredBob := make(chan struct{})
+	release := make(chan struct{})
+
+	store := &parallelPerRefPublisherStore{
+		pendingRefs: map[string]int{aliceRef: 2, bobRef: 3},
+		entered:     map[string]chan struct{}{aliceRef: enteredAlice, bobRef: enteredBob},
+		release:     release,
+		calls:       map[string]int{},
+	}
+
+	runner := newLeasedPublisherRunner(store, 10, 5*time.Millisecond, 50*time.Millisecond, nil, gate, leases, "pod-parallel", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.Run(ctx)
+	}()
+
+	// Both alice and bob MUST enter PublishPendingForRef concurrently (while release is still blocked!).
+	select {
+	case <-enteredAlice:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for alice ref publish")
+	}
+	select {
+	case <-enteredBob:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for bob ref publish concurrently with alice")
+	}
+
+	// Both per-ref leases must be held independently right now.
+	if ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.PublisherLeaseName(aliceRef), "other-pod", time.Second); err != nil || ok {
+		cancel()
+		t.Fatalf("alice lease unexpectedly acquired by other-pod while pod-parallel active: (%v, %v)", ok, err)
+	}
+	if ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.PublisherLeaseName(bobRef), "other-pod", time.Second); err != nil || ok {
+		cancel()
+		t.Fatalf("bob lease unexpectedly acquired by other-pod while pod-parallel active: (%v, %v)", ok, err)
+	}
+
+	// Unblock both and verify BOTH per-ref leases release promptly once drained empty.
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for _, refName := range []string{aliceRef, bobRef} {
+		for {
+			ok, err := mem.Coordinator.TryAcquireLease(context.Background(), storage.PublisherLeaseName(refName), "takeover", time.Second)
+			if err != nil {
+				cancel()
+				t.Fatalf("TryAcquireLease(%s): %v", refName, err)
+			}
+			if ok {
+				_ = mem.Coordinator.ReleaseLease(context.Background(), storage.PublisherLeaseName(refName), "takeover")
+				break
+			}
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatalf("lease for %s was not released promptly after draining empty", refName)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	cancel()
+	<-done
+}

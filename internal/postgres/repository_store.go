@@ -168,7 +168,7 @@ func getCommitsFrom(ctx context.Context, q dbtx, commitIDs []string, out map[str
 }
 
 func (s *RepositoryStore) GetFile(ctx context.Context, commitID, p string) (*FileEntry, error) {
-	if entry, handled, err := s.getFileFromMaterializedHead(ctx, DefaultTargetRef, commitID, p); handled {
+	if entry, handled, err := s.getFileFromMaterializedHead(ctx, "", commitID, p); handled {
 		return entry, err
 	}
 	rootTreeID, err := s.rootTreeIDForCommit(ctx, commitID)
@@ -310,7 +310,7 @@ func (s *RepositoryStore) DiffTreeAtTree(ctx context.Context, oldRootTreeID, new
 }
 
 func (s *RepositoryStore) GetEntry(ctx context.Context, commitID, p string) (*TreeEntry, error) {
-	if entry, handled, err := s.getEntryFromMaterializedHead(ctx, DefaultTargetRef, commitID, p); handled {
+	if entry, handled, err := s.getEntryFromMaterializedHead(ctx, "", commitID, p); handled {
 		return entry, err
 	}
 	rootTreeID, err := s.rootTreeIDForCommit(ctx, commitID)

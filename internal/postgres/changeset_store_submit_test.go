@@ -335,7 +335,7 @@ func TestBatchedPathHeadEditErrors(t *testing.T) {
 		{
 			name: "rename missing path",
 			prepare: func(ctx context.Context, tx *sql.Tx) error {
-				return upsertPathHeadsTx(ctx, tx, nil, []PathHead{{
+				return upsertPathHeadsTx(ctx, tx, nil, DefaultTargetRef, []PathHead{{
 					Path:             "/acme/payment/missing_rename.txt",
 					EntryFingerprint: MissingEntryFingerprint(),
 				}}, "", "")
@@ -370,7 +370,7 @@ func TestBatchedPathHeadEditErrors(t *testing.T) {
 			if err := tt.prepare(ctx, tx); err != nil {
 				t.Fatal(err)
 			}
-			if err := applyPathHeadEditsTx(ctx, tx, dialectForDB(store.db), "", "", tt.edits); !errors.Is(err, tt.wantErr) {
+			if err := applyPathHeadEditsTx(ctx, tx, dialectForDB(store.db), DefaultTargetRef, "", "", tt.edits); !errors.Is(err, tt.wantErr) {
 				t.Fatalf("applyPathHeadEditsTx err = %v, want %v", err, tt.wantErr)
 			}
 		})

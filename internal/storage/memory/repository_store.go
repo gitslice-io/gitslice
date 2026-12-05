@@ -27,6 +27,91 @@ func (s *RepositoryStore) GetRef(ctx context.Context, name string) (*corev1.Ref,
 	return cloneRef(ref), nil
 }
 
+func (s *RepositoryStore) ListRefs(ctx context.Context) ([]*corev1.Ref, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	names := make([]string, 0, len(s.b.refs))
+	for name := range s.b.refs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]*corev1.Ref, 0, len(names))
+	for _, name := range names {
+		if ref := s.b.refs[name]; ref != nil {
+			out = append(out, cloneRef(ref))
+		}
+	}
+	return out, nil
+}
+
+func (s *RepositoryStore) ListUnprocessedOutboxRefs(ctx context.Context, limit int) ([]string, error) {
+	return nil, nil
+}
+
+func (s *RepositoryStore) EnsureAccountRef(ctx context.Context, account string) (targetRef string, headCommitID string, err error) {
+	slug, err := storage.NormalizeSlug(account, "account")
+	if err != nil {
+		return "", "", err
+	}
+	targetRef = storage.AccountMainRef(slug)
+
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	if !s.b.orgAccounts[slug] && !s.b.accountSlugTakenLocked(slug) {
+		return "", "", storage.ErrNotFound
+	}
+	if existing := s.b.refs[targetRef]; existing != nil && existing.CommitId != "" {
+		s.b.accountDefaultRefs[slug] = targetRef
+		return targetRef, existing.CommitId, nil
+	}
+
+	accountRoot := "/" + slug
+	accountPrefix := accountRoot + "/"
+	forkFiles := map[string]storage.FileEntry{}
+	forkDirs := map[string]struct{}{}
+	hasAccountDir := false
+	if globalRef := s.b.refs[storage.DefaultTargetRef]; globalRef != nil {
+		for p, f := range s.b.commitFiles[globalRef.CommitId] {
+			if p == accountRoot || strings.HasPrefix(p, accountPrefix) {
+				forkFiles[p] = f
+				hasAccountDir = true
+			}
+		}
+		for d := range s.b.commitDirs[globalRef.CommitId] {
+			if d == accountRoot || strings.HasPrefix(d, accountPrefix) {
+				forkDirs[d] = struct{}{}
+				hasAccountDir = true
+			}
+		}
+	}
+	changedPaths := []string{}
+	if hasAccountDir {
+		forkDirs[accountRoot] = struct{}{}
+		changedPaths = []string{accountRoot}
+	}
+	commitID := s.b.nextIDLocked("commit")
+	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
+	commit := &corev1.Commit{
+		Id:           commitID,
+		RootTreeId:   "mem_tree_" + commitID,
+		Author:       "system",
+		Message:      "Initialize account ref " + targetRef,
+		CreatedAt:    createdAt,
+		ChangedPaths: changedPaths,
+	}
+	s.b.commits[commitID] = cloneCommit(commit)
+	s.b.commitFiles[commitID] = forkFiles
+	s.b.commitDirs[commitID] = forkDirs
+	s.b.refs[targetRef] = &corev1.Ref{
+		Name:      targetRef,
+		CommitId:  commitID,
+		UpdatedAt: createdAt,
+		UpdatedBy: "system",
+	}
+	s.b.accountDefaultRefs[slug] = targetRef
+	return targetRef, commitID, nil
+}
+
 func (s *RepositoryStore) RootTreeForCommit(ctx context.Context, commitID string) (string, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
@@ -721,6 +806,14 @@ func (s *RepositoryStore) FileChanges(ctx context.Context, refName string, commi
 }
 
 func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID string, dirPaths []string, message string) ([]string, error) {
+	return s.EnsureDirectoriesOnRef(ctx, storage.DefaultTargetRef, subjectID, dirPaths, message)
+}
+
+func (s *RepositoryStore) EnsureDirectoriesOnRef(ctx context.Context, targetRef, subjectID string, dirPaths []string, message string) ([]string, error) {
+	targetRef = strings.TrimSpace(targetRef)
+	if targetRef == "" {
+		targetRef = storage.DefaultTargetRef
+	}
 	candidates := storage.DirectoryHierarchy(dirPaths)
 	if len(candidates) == 0 {
 		return nil, nil
@@ -728,7 +821,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 
-	ref := s.b.refs[storage.DefaultTargetRef]
+	ref := s.b.refs[targetRef]
 	if ref == nil {
 		return nil, storage.ErrNotFound
 	}
@@ -776,8 +869,8 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 	s.b.commits[commitID] = cloneCommit(commit)
 	s.b.commitFiles[commitID] = nextFiles
 	s.b.commitDirs[commitID] = nextDirs
-	s.b.refs[storage.DefaultTargetRef] = &corev1.Ref{
-		Name:      storage.DefaultTargetRef,
+	s.b.refs[targetRef] = &corev1.Ref{
+		Name:      targetRef,
 		CommitId:  commitID,
 		UpdatedAt: createdAt,
 		UpdatedBy: subjectID,

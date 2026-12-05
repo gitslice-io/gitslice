@@ -272,7 +272,7 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 			provisionalExact = append(provisionalExact, h.Path)
 		}
 	}
-	hasProvisional, err := hasConflictingProvisionalPathHeadsTx(ctx, tx, provisionalExact, provisionalPrefixes)
+	hasProvisional, err := hasConflictingProvisionalPathHeadsTx(ctx, tx, targetRef, provisionalExact, provisionalPrefixes)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +285,7 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 	if err := insertBatchCommitChangedPathsTx(ctx, tx, dialect, targetRef, changedPathRows); err != nil {
 		return nil, err
 	}
-	if err := applyPublishPathHeadMutationsTx(ctx, tx, dialect, pathHeadMutations); err != nil {
+	if err := applyPublishPathHeadMutationsTx(ctx, tx, dialect, targetRef, pathHeadMutations); err != nil {
 		return nil, err
 	}
 	if err := insertGitImportBatchOutboxTx(ctx, tx, batchOutbox); err != nil {

@@ -45,6 +45,12 @@ func WrapChangesets(inner storage.ChangesetStore, emitter Emitter) storage.Chang
 	// The repository service drains the derived indexes through the same
 	// value; keep that working.
 	if indexes, ok := inner.(storage.DerivedIndexStore); ok {
+		if perRef, ok := inner.(storage.PerRefOutboxStore); ok {
+			return &changesetStoreWithPerRefIndexes{
+				changesetStoreWithIndexes: &changesetStoreWithIndexes{changesetStore: wrapped, DerivedIndexStore: indexes},
+				PerRefOutboxStore:         perRef,
+			}
+		}
 		return &changesetStoreWithIndexes{changesetStore: wrapped, DerivedIndexStore: indexes}
 	}
 	return wrapped
@@ -58,6 +64,11 @@ type changesetStore struct {
 type changesetStoreWithIndexes struct {
 	*changesetStore
 	storage.DerivedIndexStore
+}
+
+type changesetStoreWithPerRefIndexes struct {
+	*changesetStoreWithIndexes
+	storage.PerRefOutboxStore
 }
 
 func (s *changesetStore) Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error) {
@@ -101,6 +112,15 @@ func (s *changesetStore) ReportCheckResult(ctx context.Context, changesetID, sub
 // changeset.submitted events in the publishing transaction; fan them out.
 func (s *changesetStore) PublishPending(ctx context.Context, limit int) (int, error) {
 	published, err := s.ChangesetStore.PublishPending(ctx, limit)
+	if published > 0 {
+		s.emitter.Flush(ctx)
+	}
+	return published, err
+}
+
+// PublishPendingForRef lands submitted changesets for targetRef and flushes events.
+func (s *changesetStore) PublishPendingForRef(ctx context.Context, targetRef string, limit int) (int, error) {
+	published, err := s.ChangesetStore.PublishPendingForRef(ctx, targetRef, limit)
 	if published > 0 {
 		s.emitter.Flush(ctx)
 	}

@@ -3,6 +3,7 @@ package indexworker
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,19 +15,27 @@ import (
 )
 
 const (
-	defaultBatchSize    = 128
-	defaultInterval     = bgloop.DefaultBaseInterval
-	defaultMaxInterval  = bgloop.DefaultMaxInterval
-	errorRetryInterval  = bgloop.DefaultErrorRetryInterval
-	depthSampleInterval = bgloop.DefaultDepthSampleInterval
-	defaultOutboxTTL    = 15 * time.Second
-	derivedQueueCap     = 1024
+	defaultBatchSize               = 128
+	defaultInterval                = bgloop.DefaultBaseInterval
+	defaultMaxInterval             = bgloop.DefaultMaxInterval
+	errorRetryInterval             = bgloop.DefaultErrorRetryInterval
+	depthSampleInterval            = bgloop.DefaultDepthSampleInterval
+	defaultOutboxTTL               = 15 * time.Second
+	derivedQueueCap                = 1024
+	defaultMaxConcurrentOutboxRefs = 16
 )
 
 // SearchIndexer builds or incrementally compacts stateless search shards for
 // newly published commits without blocking submit or outbox draining.
 type SearchIndexer interface {
 	IndexCommit(ctx context.Context, commitID string) error
+}
+
+// RefSearchIndexer is optionally implemented by SearchIndexer to route commits
+// from per-account refs (refs/accounts/<account>/main) directly to their
+// account scope without touching the unified global manifest.
+type RefSearchIndexer interface {
+	IndexRefCommit(ctx context.Context, targetRef, commitID string) error
 }
 
 type Worker struct {
@@ -37,15 +46,21 @@ type Worker struct {
 	drain     *storage.DrainLease
 	wantDepth atomic.Bool
 
+	leaseMu    sync.Mutex
+	leaseCoord storage.LeaseCoordinator
+	leaseOwner string
+	pinnedRef  string
+	refLeases  map[string]*storage.DrainLease
+
 	derivedMu    sync.RWMutex
 	derivedMgr   *derived.Manager
 	derivedNames []string
 	searchIdx    SearchIndexer
 	derivedCh    chan string
 
-	searchMu     sync.Mutex
-	searchLatest string
-	searchNotify chan struct{}
+	searchMu          sync.Mutex
+	searchLatestByRef map[string]string
+	searchNotify      chan struct{}
 }
 
 func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval time.Duration) *Worker {
@@ -53,11 +68,13 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 		batchSize = defaultBatchSize
 	}
 	w := &Worker{
-		store:        store,
-		batchSize:    batchSize,
-		drain:        &storage.DrainLease{},
-		derivedCh:    make(chan string, derivedQueueCap),
-		searchNotify: make(chan struct{}, 1),
+		store:             store,
+		batchSize:         batchSize,
+		drain:             &storage.DrainLease{},
+		refLeases:         map[string]*storage.DrainLease{},
+		derivedCh:         make(chan string, derivedQueueCap),
+		searchLatestByRef: map[string]string{},
+		searchNotify:      make(chan struct{}, 1),
 	}
 	w.loop = bgloop.New(bgloop.Config{
 		Name:                "indexworker",
@@ -69,6 +86,7 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 		Step:                w.step,
 		OnStop: func() {
 			w.drain.Release(context.Background())
+			w.releaseAllRefLeases(context.Background())
 		},
 	})
 	return w
@@ -88,17 +106,59 @@ func (w *Worker) gateAwake() bool {
 	return activity.Default.Awake()
 }
 
-// SetLeaseCoordinator configures leader leasing ("outbox:global") so standby
-// replicas skip outbox draining cleanly instead of contending on
-// __tx_lock:outbox_processor.
+// SetLeaseCoordinator configures leader leasing ("outbox:<ref>" per active ref
+// when the store implements PerRefOutboxStore, or "outbox:global" otherwise) so
+// standby replicas skip outbox draining cleanly instead of contending on
+// __tx_lock:outbox.
 func (w *Worker) SetLeaseCoordinator(coord storage.LeaseCoordinator, owner string) {
 	w.SetLeaseCoordinatorForRef(coord, owner, "")
 }
 
 // SetLeaseCoordinatorForRef configures per-ref leader leasing ("outbox:<ref>",
-// or "outbox:global" when targetRef is empty).
+// or multi-ref / "outbox:global" when targetRef is empty).
 func (w *Worker) SetLeaseCoordinatorForRef(coord storage.LeaseCoordinator, owner, targetRef string) {
+	w.leaseMu.Lock()
+	w.leaseCoord = coord
+	w.leaseOwner = owner
+	w.pinnedRef = strings.TrimSpace(targetRef)
+	w.leaseMu.Unlock()
 	w.drain.Configure(coord, storage.OutboxLeaseName(targetRef), owner, defaultOutboxTTL, w.gateAwake)
+}
+
+func (w *Worker) leaseSettings() (storage.LeaseCoordinator, string, string) {
+	w.leaseMu.Lock()
+	defer w.leaseMu.Unlock()
+	return w.leaseCoord, w.leaseOwner, w.pinnedRef
+}
+
+func (w *Worker) getOrCreateRefLease(coord storage.LeaseCoordinator, owner, ref string) *storage.DrainLease {
+	w.leaseMu.Lock()
+	defer w.leaseMu.Unlock()
+	if d, ok := w.refLeases[ref]; ok {
+		return d
+	}
+	d := storage.NewDrainLease(coord, storage.OutboxLeaseName(ref), owner, defaultOutboxTTL, w.gateAwake)
+	w.refLeases[ref] = d
+	return d
+}
+
+func (w *Worker) releaseInactiveRefLeases(ctx context.Context, active map[string]struct{}) {
+	w.leaseMu.Lock()
+	var toRelease []*storage.DrainLease
+	for ref, d := range w.refLeases {
+		if _, ok := active[ref]; !ok {
+			toRelease = append(toRelease, d)
+			delete(w.refLeases, ref)
+		}
+	}
+	w.leaseMu.Unlock()
+	for _, d := range toRelease {
+		d.Release(ctx)
+	}
+}
+
+func (w *Worker) releaseAllRefLeases(ctx context.Context) {
+	w.releaseInactiveRefLeases(ctx, nil)
 }
 
 // SetDerivedManager optionally attaches a derived.Manager so newly published
@@ -134,6 +194,12 @@ func (w *Worker) SetSearchIndexer(idx SearchIndexer) {
 // searchshard indexing without blocking. Derived backfill and searchshard
 // compaction run on independent goroutines so neither blocks the other.
 func (w *Worker) EnqueueDerivedCommits(commitIDs ...string) {
+	w.EnqueueDerivedCommitsForRef("", commitIDs...)
+}
+
+// EnqueueDerivedCommitsForRef schedules commitIDs from targetRef for
+// asynchronous derived-data and ref-aware searchshard indexing.
+func (w *Worker) EnqueueDerivedCommitsForRef(targetRef string, commitIDs ...string) {
 	if len(commitIDs) == 0 {
 		return
 	}
@@ -160,7 +226,7 @@ func (w *Worker) EnqueueDerivedCommits(commitIDs ...string) {
 	}
 	if hasSearch && latestSearch != "" {
 		w.searchMu.Lock()
-		w.searchLatest = latestSearch
+		w.searchLatestByRef[strings.TrimSpace(targetRef)] = latestSearch
 		w.searchMu.Unlock()
 		select {
 		case w.searchNotify <- struct{}{}:
@@ -217,10 +283,10 @@ func (w *Worker) runSearchLoop(ctx context.Context) {
 			return
 		case <-w.searchNotify:
 			w.searchMu.Lock()
-			commitID := w.searchLatest
-			w.searchLatest = ""
+			pending := w.searchLatestByRef
+			w.searchLatestByRef = map[string]string{}
 			w.searchMu.Unlock()
-			if commitID == "" {
+			if len(pending) == 0 {
 				continue
 			}
 			w.derivedMu.RLock()
@@ -229,8 +295,20 @@ func (w *Worker) runSearchLoop(ctx context.Context) {
 			if searchIdx == nil {
 				continue
 			}
-			if err := searchIdx.IndexCommit(ctx, commitID); err != nil && ctx.Err() == nil {
-				slog.Warn("async searchshard indexing failed", "commit_id", commitID, "error", err)
+			refIdx, hasRefIdx := searchIdx.(RefSearchIndexer)
+			for targetRef, commitID := range pending {
+				if commitID == "" {
+					continue
+				}
+				var err error
+				if hasRefIdx {
+					err = refIdx.IndexRefCommit(ctx, targetRef, commitID)
+				} else {
+					err = searchIdx.IndexCommit(ctx, commitID)
+				}
+				if err != nil && ctx.Err() == nil {
+					slog.Warn("async searchshard indexing failed", "target_ref", targetRef, "commit_id", commitID, "error", err)
+				}
 			}
 		}
 	}
@@ -250,7 +328,8 @@ func (w *Worker) deriveBatch(ctx context.Context, commitIDs []string) {
 }
 
 func (w *Worker) sampleDepth(ctx context.Context) {
-	if w.drain.Enabled() {
+	coord, _, _ := w.leaseSettings()
+	if w.drain.Enabled() || coord != nil {
 		w.wantDepth.Store(true)
 		return
 	}
@@ -267,6 +346,29 @@ func (w *Worker) sampleDepthNow(ctx context.Context) {
 }
 
 func (w *Worker) step(ctx context.Context) (int, error) {
+	coord, owner, pinnedRef := w.leaseSettings()
+	if perRef, ok := w.store.(storage.PerRefOutboxStore); ok {
+		if pinnedRef != "" {
+			return w.drain.RunStep(ctx, func(stepCtx context.Context) {
+				if w.wantDepth.Swap(false) {
+					w.sampleDepthNow(stepCtx)
+				}
+			}, func(stepCtx context.Context) (int, error) {
+				result, err := perRef.ProcessOutboxForRef(stepCtx, pinnedRef, w.batchSize)
+				if err != nil && stepCtx.Err() == nil {
+					slog.Warn("outbox batch failed", "target_ref", pinnedRef, "error", err)
+				}
+				if err == nil {
+					storage.RecordOutboxProcessResult(result)
+					if len(result.CommitIDs) > 0 {
+						w.EnqueueDerivedCommitsForRef(pinnedRef, result.CommitIDs...)
+					}
+				}
+				return result.Processed, err
+			})
+		}
+		return w.stepPerRef(ctx, perRef, coord, owner)
+	}
 	return w.drain.RunStep(ctx, func(stepCtx context.Context) {
 		if w.wantDepth.Swap(false) {
 			w.sampleDepthNow(stepCtx)
@@ -284,4 +386,79 @@ func (w *Worker) step(ctx context.Context) (int, error) {
 		}
 		return result.Processed, err
 	})
+}
+
+func (w *Worker) stepPerRef(ctx context.Context, perRef storage.PerRefOutboxStore, coord storage.LeaseCoordinator, owner string) (int, error) {
+	refs, err := perRef.ListUnprocessedOutboxRefs(ctx, defaultMaxConcurrentOutboxRefs)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("list unprocessed outbox refs failed", "error", err)
+		}
+		return 0, err
+	}
+	if len(refs) == 0 {
+		w.releaseAllRefLeases(ctx)
+		if w.wantDepth.Swap(false) && coord == nil {
+			w.sampleDepthNow(ctx)
+		}
+		return 0, nil
+	}
+	active := make(map[string]struct{}, len(refs))
+	for _, ref := range refs {
+		active[ref] = struct{}{}
+	}
+	w.releaseInactiveRefLeases(ctx, active)
+
+	var (
+		totalProcessed atomic.Int64
+		firstErrMu     sync.Mutex
+		firstErr       error
+		wg             sync.WaitGroup
+	)
+	sem := make(chan struct{}, defaultMaxConcurrentOutboxRefs)
+	for _, ref := range refs {
+		ref := ref
+		drain := w.getOrCreateRefLease(coord, owner, ref)
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			processed, stepErr := drain.RunStep(ctx, func(stepCtx context.Context) {
+				if w.wantDepth.Swap(false) {
+					w.sampleDepthNow(stepCtx)
+				}
+			}, func(stepCtx context.Context) (int, error) {
+				result, err := perRef.ProcessOutboxForRef(stepCtx, ref, w.batchSize)
+				if err != nil && stepCtx.Err() == nil {
+					slog.Warn("outbox batch failed", "target_ref", ref, "error", err)
+				}
+				if err == nil {
+					storage.RecordOutboxProcessResult(result)
+					if len(result.CommitIDs) > 0 {
+						w.EnqueueDerivedCommitsForRef(ref, result.CommitIDs...)
+					}
+				}
+				return result.Processed, err
+			})
+			if processed > 0 {
+				totalProcessed.Add(int64(processed))
+			} else {
+				w.leaseMu.Lock()
+				if w.refLeases[ref] == drain {
+					delete(w.refLeases, ref)
+				}
+				w.leaseMu.Unlock()
+			}
+			if stepErr != nil {
+				firstErrMu.Lock()
+				if firstErr == nil {
+					firstErr = stepErr
+				}
+				firstErrMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return int(totalProcessed.Load()), firstErr
 }

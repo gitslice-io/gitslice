@@ -63,9 +63,13 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 	if !slice.GetMergeOnSubmit() {
 		return nil, nil
 	}
-	targetRef := cs.GetTargetRef()
+	targetRef := strings.TrimSpace(cs.GetTargetRef())
 	if targetRef == "" {
-		targetRef = storage.DefaultTargetRef
+		var refErr error
+		targetRef, refErr = resolveSliceTargetRef(ctx, s.Auth, slice, "")
+		if refErr != nil {
+			return nil, refErr
+		}
 	}
 	head, err := s.Repository.GetRef(ctx, targetRef)
 	if err != nil {

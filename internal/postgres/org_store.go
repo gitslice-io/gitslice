@@ -38,6 +38,22 @@ func (s *AuthStore) AccountKind(ctx context.Context, accountSlug string) (string
 	return kind, err
 }
 
+func (s *AuthStore) AccountDefaultTargetRef(ctx context.Context, accountSlug string) (string, error) {
+	var targetRef string
+	err := s.db.QueryRowContext(ctx, `select default_target_ref from accounts where slug = $1`, strings.TrimSpace(accountSlug)).Scan(&targetRef)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	targetRef = strings.TrimSpace(targetRef)
+	if targetRef == "" {
+		return DefaultTargetRef, nil
+	}
+	return targetRef, nil
+}
+
 func (s *AuthStore) CreateOrganization(ctx context.Context, slug string, ownerSubjectIDs []string, createdBy string) error {
 	slug = strings.TrimSpace(slug)
 	if slug == "" || len(ownerSubjectIDs) == 0 {

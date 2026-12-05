@@ -89,18 +89,92 @@ const (
 	maxOutboxAttempts  = 10
 )
 
+// ListUnprocessedOutboxRefs returns up to limit distinct target_ref values
+// that currently have unprocessed, non-failed outbox rows, ordered by oldest
+// outbox row id first.
+func (s *RepositoryStore) ListUnprocessedOutboxRefs(ctx context.Context, limit int) ([]string, error) {
+	return listUnprocessedOutboxRefs(ctx, s.db, limit)
+}
+
+// ListUnprocessedOutboxRefs returns up to limit distinct target_ref values
+// that currently have unprocessed, non-failed outbox rows.
+func (s *ChangesetStore) ListUnprocessedOutboxRefs(ctx context.Context, limit int) ([]string, error) {
+	return listUnprocessedOutboxRefs(ctx, s.db, limit)
+}
+
+func listUnprocessedOutboxRefs(ctx context.Context, db *sql.DB, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 64
+	}
+	rows, err := db.QueryContext(ctx, `
+		select target_ref
+		from outbox
+		where processed_at is null
+		  and failed_at is null
+		group by target_ref
+		order by min(id)
+		limit $1
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var refs []string
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
+}
+
 func (s *ChangesetStore) ProcessOutbox(ctx context.Context, limit int) (storage.OutboxProcessResult, error) {
+	if limit <= 0 {
+		limit = 64
+	}
+	refs, err := s.ListUnprocessedOutboxRefs(ctx, limit)
+	if err != nil {
+		return storage.OutboxProcessResult{}, err
+	}
+	var result storage.OutboxProcessResult
+	seenCommits := map[string]struct{}{}
+	for _, targetRef := range refs {
+		remaining := limit - (result.Processed + result.Failed)
+		if remaining <= 0 {
+			break
+		}
+		step, err := s.ProcessOutboxForRef(ctx, targetRef, remaining)
+		if err != nil {
+			return result, err
+		}
+		result.Processed += step.Processed
+		result.Failed += step.Failed
+		for _, commitID := range step.CommitIDs {
+			if _, ok := seenCommits[commitID]; !ok {
+				seenCommits[commitID] = struct{}{}
+				result.CommitIDs = append(result.CommitIDs, commitID)
+			}
+		}
+	}
+	return result, nil
+}
+
+// ProcessOutboxForRef drains up to limit unprocessed outbox rows for a single
+// targetRef under a per-ref lock (__tx_lock:outbox:<targetRef>) so concurrent
+// accounts never block each other.
+func (s *ChangesetStore) ProcessOutboxForRef(ctx context.Context, targetRef string, limit int) (storage.OutboxProcessResult, error) {
 	if limit <= 0 {
 		limit = 64
 	}
 	var result storage.OutboxProcessResult
 	var lastID int64
-	failedRefs := map[string]bool{}
 	seenCommits := map[string]struct{}{}
 	for result.Processed+result.Failed < limit {
 		remaining := limit - (result.Processed + result.Failed)
 		chunkLimit := min(remaining, outboxTxBatchLimit)
-		step, err := s.processOutboxBatch(ctx, lastID, chunkLimit, failedRefs)
+		step, err := s.processOutboxBatchForRef(ctx, targetRef, lastID, chunkLimit)
 		if err != nil {
 			return result, err
 		}
@@ -112,7 +186,7 @@ func (s *ChangesetStore) ProcessOutbox(ctx context.Context, limit int) (storage.
 				result.CommitIDs = append(result.CommitIDs, commitID)
 			}
 		}
-		if step.count == 0 {
+		if step.count == 0 || step.failed > 0 {
 			return result, nil
 		}
 		lastID = step.lastID
@@ -131,7 +205,7 @@ type outboxBatchStep struct {
 	commitIDs []string
 }
 
-func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, limit int, failedRefs map[string]bool) (outboxBatchStep, error) {
+func (s *ChangesetStore) processOutboxBatchForRef(ctx context.Context, targetRef string, lastID int64, limit int) (outboxBatchStep, error) {
 	type rawOutboxRow struct {
 		id      int64
 		kind    string
@@ -139,7 +213,7 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 	}
 	d := dialectForDB(s.db)
 	return inTx(ctx, s.db, func(tx *sql.Tx) (outboxBatchStep, error) {
-		if err := lockOutboxProcessorTx(ctx, tx, d); err != nil {
+		if err := lockOutboxProcessorForRefTx(ctx, tx, d, targetRef); err != nil {
 			return outboxBatchStep{}, err
 		}
 		rows, err := tx.QueryContext(ctx, `
@@ -147,11 +221,12 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 			from outbox
 			where processed_at is null
 			  and failed_at is null
-			  and id > $1
+			  and target_ref = $1
+			  and id > $2
 			order by id
-			limit $2
+			limit $3
 			for update skip locked
-		`, lastID, limit)
+		`, targetRef, lastID, limit)
 		if err != nil {
 			return outboxBatchStep{}, err
 		}
@@ -180,11 +255,6 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 				CommitID  string `json:"commit_id"`
 			}
 			_ = decodeJSON(row.payload, &refProbe)
-			if refProbe.TargetRef != "" && failedRefs[refProbe.TargetRef] {
-				// Preserve strict per-ref FIFO order so a later commit never
-				// advances ref_materialized_heads past an unapplied commit.
-				continue
-			}
 			if _, err := tx.ExecContext(ctx, `savepoint outbox_apply`); err != nil {
 				return step, err
 			}
@@ -202,11 +272,10 @@ func (s *ChangesetStore) processOutboxBatch(ctx context.Context, lastID int64, l
 				`, row.id, err.Error(), maxOutboxAttempts); attemptsErr != nil {
 					return step, fmt.Errorf("increment outbox attempts after row failure: %w", attemptsErr)
 				}
-				if refProbe.TargetRef != "" {
-					failedRefs[refProbe.TargetRef] = true
-				}
 				step.failed++
-				continue
+				// Preserve strict per-ref FIFO order so a later commit never
+				// advances ref_materialized_heads past an unapplied commit.
+				break
 			}
 			if _, err := tx.ExecContext(ctx, `release savepoint outbox_apply`); err != nil {
 				return step, err
@@ -455,7 +524,7 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 	}
 	d := dialectForDB(s.db)
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		if err := lockOutboxProcessorTx(ctx, tx, d); err != nil {
+		if err := lockOutboxProcessorForRefTx(ctx, tx, d, targetRef); err != nil {
 			return err
 		}
 
@@ -530,7 +599,14 @@ func backfillCurrentEntitiesFromHeadTreeTx(ctx context.Context, tx *sql.Tx, s *C
 	if err != nil {
 		return err
 	}
-	entries, err := s.trees.ListTree(ctx, rootTreeID, "/")
+	return backfillCurrentEntitiesFromTreeTx(ctx, tx, s.trees, dialectForDB(s.db), targetRef, commitID, rootTreeID, committedAt)
+}
+
+func backfillCurrentEntitiesFromTreeTx(ctx context.Context, tx *sql.Tx, trees *treestore.Store, d sqldb.Dialect, targetRef, commitID, rootTreeID string, committedAt time.Time) error {
+	if trees == nil || commitID == "" || rootTreeID == "" {
+		return nil
+	}
+	entries, err := trees.ListTree(ctx, rootTreeID, "/")
 	if err != nil {
 		return err
 	}
@@ -543,7 +619,7 @@ func backfillCurrentEntitiesFromHeadTreeTx(ctx context.Context, tx *sql.Tx, s *C
 		return err
 	}
 	now := time.Now().UTC()
-	d := dialectForDB(s.db)
+	d = dialectOrDefault(d)
 	return sqldb.ChunkSlice(entries, 500, func(chunk []treestore.TreeEntry) error {
 		type resolvedRow struct {
 			accountID string
@@ -618,7 +694,20 @@ func setMaterializedHeadTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, tar
 
 const outboxProcessorLockKey = "__tx_lock:outbox_processor"
 
+func outboxLockKeyForRef(targetRef string) string {
+	targetRef = strings.TrimSpace(targetRef)
+	if targetRef == "" {
+		return outboxProcessorLockKey
+	}
+	return storage.FormatLeaseName("__tx_lock:outbox", targetRef)
+}
+
 func lockOutboxProcessorTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect) error {
+	return lockOutboxProcessorForRefTx(ctx, tx, d, "")
+}
+
+func lockOutboxProcessorForRefTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string) error {
+	lockKey := outboxLockKeyForRef(targetRef)
 	epoch := time.Unix(0, 0).UTC()
 	q := dialectOrDefault(d).UpsertDoNothingSQL(
 		"worker_leases",
@@ -626,7 +715,7 @@ func lockOutboxProcessorTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect) err
 		[]string{"name"},
 		1,
 	)
-	if _, err := tx.ExecContext(ctx, q, outboxProcessorLockKey, "", epoch, epoch); err != nil {
+	if _, err := tx.ExecContext(ctx, q, lockKey, "", epoch, epoch); err != nil {
 		return err
 	}
 	var name string
@@ -635,7 +724,7 @@ func lockOutboxProcessorTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect) err
 		from worker_leases
 		where name = $1
 		for update
-	`, outboxProcessorLockKey).Scan(&name)
+	`, lockKey).Scan(&name)
 }
 
 func lockTargetOutboxRowsTx(ctx context.Context, tx *sql.Tx, targetRef string) error {

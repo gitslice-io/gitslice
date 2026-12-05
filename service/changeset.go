@@ -38,14 +38,11 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 	if req.AuthoringSlice == nil {
 		return nil, status.Error(codes.InvalidArgument, "authoring slice is required")
 	}
-	if err := requireDefaultTargetRef(req.TargetRef); err != nil {
+	slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.AuthoringSlice, authz.ActionPropose)
+	if err != nil {
 		return nil, err
 	}
-	targetRef := req.TargetRef
-	if targetRef == "" {
-		targetRef = storage.DefaultTargetRef
-	}
-	slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.AuthoringSlice, authz.ActionPropose)
+	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, req.TargetRef)
 	if err != nil {
 		return nil, err
 	}

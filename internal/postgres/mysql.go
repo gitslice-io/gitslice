@@ -80,6 +80,7 @@ func OpenMySQLBackendWithOptions(ctx context.Context, databaseURL string, opts s
 	db, err := OpenMySQLWithOptions(ctx, databaseURL, DBOptions{
 		ReadDatabaseURL:  opts.ReadDatabaseURL,
 		ReadMaxOpenConns: opts.ReadMaxOpenConns,
+		PerAccountRefs:   opts.PerAccountRefs,
 	})
 	if err != nil {
 		return nil, err
@@ -98,6 +99,7 @@ func OpenTiDBBackendWithOptions(ctx context.Context, databaseURL string, opts st
 	db, err := OpenTiDBWithOptions(ctx, databaseURL, DBOptions{
 		ReadDatabaseURL:  opts.ReadDatabaseURL,
 		ReadMaxOpenConns: opts.ReadMaxOpenConns,
+		PerAccountRefs:   opts.PerAccountRefs,
 	})
 	if err != nil {
 		return nil, err

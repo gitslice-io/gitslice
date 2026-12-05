@@ -308,10 +308,11 @@ func (d *DB) verifyPathHeadsAgainstCurrentRef(ctx context.Context, addFinding fu
 	}
 
 	rows, err := d.db.QueryContext(ctx, `
-		select path, exists, entry_fingerprint, blob_id, content_hash, mode, size
+		select path, "exists", entry_fingerprint, blob_id, content_hash, mode, size
 		from path_heads
+		where target_ref = $1
 		order by path
-	`)
+	`, DefaultTargetRef)
 	if err != nil {
 		return 0, err
 	}

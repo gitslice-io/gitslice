@@ -15,6 +15,7 @@ func isSharedAncestorPathBaseCheck(check string) bool {
 }
 
 func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sql.Tx, targetRef, currentCommitID string, bases []*corev1.PathBase) error {
+	targetRef = normalizeTargetRef(targetRef)
 	exclusiveSet := make(map[string]struct{}, len(bases))
 	for _, base := range bases {
 		if !isSharedAncestorPathBaseCheck(base.Check) {
@@ -38,11 +39,11 @@ func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sq
 	// do not serialize on the parent row, while still blocking any concurrent
 	// delete/replace (which locks the parent FOR UPDATE).
 	d := dialectForDB(s.db)
-	heads, err := getPathHeadsSharedTx(ctx, tx, d, sharedPaths)
+	heads, err := getPathHeadsSharedTx(ctx, tx, d, targetRef, sharedPaths)
 	if err != nil {
 		return err
 	}
-	exclusiveHeads, err := getPathHeadsTx(ctx, tx, exclusivePaths)
+	exclusiveHeads, err := getPathHeadsTx(ctx, tx, targetRef, exclusivePaths)
 	if err != nil {
 		return err
 	}
@@ -72,17 +73,17 @@ func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sq
 		if err != nil {
 			return err
 		}
-		if err := insertInitialPathHeadsTx(ctx, tx, d, initialHeads); err != nil {
+		if err := insertInitialPathHeadsTx(ctx, tx, d, targetRef, initialHeads); err != nil {
 			return err
 		}
-		initShared, err := getPathHeadsSharedTx(ctx, tx, d, missingShared)
+		initShared, err := getPathHeadsSharedTx(ctx, tx, d, targetRef, missingShared)
 		if err != nil {
 			return err
 		}
 		for p, head := range initShared {
 			heads[p] = head
 		}
-		initExclusive, err := getPathHeadsTx(ctx, tx, missingExclusive)
+		initExclusive, err := getPathHeadsTx(ctx, tx, targetRef, missingExclusive)
 		if err != nil {
 			return err
 		}
@@ -235,8 +236,8 @@ func validateAcceptedPathBase(head PathHead, base *corev1.PathBase) error {
 	return storage.ValidateAcceptedPathBase(head, base)
 }
 
-func getPathHeadsTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string]PathHead, error) {
-	return getPathHeadsLockedTx(ctx, tx, paths, "for update")
+func getPathHeadsTx(ctx context.Context, tx *sql.Tx, targetRef string, paths []string) (map[string]PathHead, error) {
+	return getPathHeadsLockedTx(ctx, tx, targetRef, paths, "for update")
 }
 
 // getPathHeadsSharedTx locks shared ancestor-directory rows with FOR KEY SHARE
@@ -245,21 +246,23 @@ func getPathHeadsTx(ctx context.Context, tx *sql.Tx, paths []string) (map[string
 // SHARE), whereas PublishPending's directory entry_fingerprint refresh only
 // updates non-key columns (FOR NO KEY UPDATE), which is compatible with FOR
 // KEY SHARE and therefore never starves behind concurrent SubmitChangeset waves.
-func getPathHeadsSharedTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, paths []string) (map[string]PathHead, error) {
-	return getPathHeadsLockedTx(ctx, tx, paths, dialectOrDefault(d).RowLock(sqldb.RowLockKeyShare))
+func getPathHeadsSharedTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, paths []string) (map[string]PathHead, error) {
+	return getPathHeadsLockedTx(ctx, tx, targetRef, paths, dialectOrDefault(d).RowLock(sqldb.RowLockKeyShare))
 }
 
-func getPathHeadsLockedTx(ctx context.Context, tx *sql.Tx, paths []string, lockClause string) (map[string]PathHead, error) {
+func getPathHeadsLockedTx(ctx context.Context, tx *sql.Tx, targetRef string, paths []string, lockClause string) (map[string]PathHead, error) {
+	targetRef = normalizeTargetRef(targetRef)
 	heads := make(map[string]PathHead, len(paths))
 	if len(paths) == 0 {
 		return heads, nil
 	}
 	err := sqldb.ChunkSlice(paths, 1000, func(chunk []string) error {
-		inSQL, args := inClauseStrings(1, chunk)
+		inSQL, inArgs := inClauseStrings(2, chunk)
+		args := append([]any{targetRef}, inArgs...)
 		rows, err := tx.QueryContext(ctx, `
 			select path, "exists", entry_fingerprint, blob_id, content_hash, mode, size
 			from path_heads
-			where path in (`+inSQL+`)
+			where target_ref = $1 and path in (`+inSQL+`)
 			order by path
 			`+lockClause, args...)
 		if err != nil {

@@ -80,7 +80,15 @@ func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceR
 		if len(missing) > 1 {
 			msg = fmt.Sprintf("Create directories for slice %s:%s", ref.Account, ref.Slice)
 		}
-		if _, err := s.Repository.EnsureDirectories(ctx, subjectID, missing, msg); err != nil {
+		targetRef, refErr := resolveSliceTargetRef(ctx, s.Auth, &corev1.Slice{Ref: ref, Definition: def}, "")
+		if refErr != nil {
+			return nil, refErr
+		}
+		if ensurer, ok := s.Repository.(storage.RefDirectoryEnsurer); ok {
+			if _, err := ensurer.EnsureDirectoriesOnRef(ctx, targetRef, subjectID, missing, msg); err != nil {
+				return nil, grpcError(err)
+			}
+		} else if _, err := s.Repository.EnsureDirectories(ctx, subjectID, missing, msg); err != nil {
 			return nil, grpcError(err)
 		}
 	}

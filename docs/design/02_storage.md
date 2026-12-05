@@ -249,33 +249,59 @@ A ref (`refs` table) is a mutable named pointer `(name, commit_id, version,
 updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
 `commit_id`:
 
-- **Default target ref**: `refs/global/main`.
+- **Default global ref**: `refs/global/main` (used by legacy accounts and
+  multi-account slices).
+- **Per-account main refs**: `refs/accounts/<account>/main` (migration
+  `0083_per_account_refs.sql`, controlled by `GITSLICE_PER_ACCOUNT_REFS=1` for
+  newly created accounts and `RepositoryStore.EnsureAccountRef` for lazy
+  zero-downtime forking of existing accounts).
+  - Each account ref's commit `root_tree_id` is a 1-entry root tree `/`
+    containing only `<account> -> <account_subtree_id>` (or an empty root tree
+    when new). Because canonical `/<account>/...` paths are preserved unchanged,
+    slices, workspaces, CLI clients (`gs v0.4.38`), MCP tools, Git projection,
+    and derived/search indexes require zero path-format changes.
+  - `accounts.default_target_ref` records each account's active main ref
+    (`refs/global/main` by default). Single-account slices transparently resolve
+    an empty `target_ref` or legacy `"refs/global/main"` to the account's
+    `default_target_ref`, while multi-account slices remain on
+    `refs/global/main`.
+  - `RepositoryService.GetRef` authorizes reads of
+    `refs/accounts/<account>/main` against account membership or readable/public
+    slice access so private tenants cannot observe each other's ref heads.
+  - Cross-account `CopyPath` copies files and directories across distinct
+    `target_ref`s by reusing content-addressed blobs without re-uploading bytes.
 - **Changeset refs (Git gateway)**:
   `refs/changes/{account}/{slice}/{changeset_number}/{patchset_number}` (and
   `refs/changes/new` as a Git push alias).
-- **Projected Git refs**: `refs/global/main` projects to `refs/heads/main` per
-  slice.
+- **Projected Git refs**: a slice's resolved native ref (`refs/global/main` or
+  `refs/accounts/<account>/main`) projects to `refs/heads/main` per slice.
 
 ---
 
 ## 5. 3-Stage Asynchronous Publish Pipeline (`internal/postgres/changeset_publish.go`)
 
 Submit admission and commit publication are decoupled so concurrent submits on
-disjoint paths do not serialize on R2 tree writes:
+disjoint paths do not serialize on R2 tree writes, and per-account refs
+eliminate cross-tenant contention across `refs`, `path_heads`,
+`pending_publish`, and `outbox`:
 
 1. **Admission (`SubmitChangeset`)**: validates requirements, approvals, and
-   checks; performs durable **path-head CAS** on `path_heads` (comparing each
-   changed path's base fingerprint and advancing it to the accepted post-patch
+   checks; performs durable **ref-scoped path-head CAS** on
+   `path_heads(target_ref, path)` (comparing each changed path's base
+   fingerprint on `cs.TargetRef` and advancing it to the accepted post-patch
    fingerprint); sets `changesets.status = 'pending_publish'`; and appends a
    `pending_publish` row in one PostgreSQL transaction.
-2. **Stage 1 — Claim (`claimPendingPublishBatch`)**: after
-   `reapStalePendingPublishClaims` resets any `publishing` rows older than
-   `pendingPublishClaimTimeout` (60s), opens a short transaction that selects
-   up to `limit` rows (`status = 'pending'`, ordered by `sequence`,
-   `FOR UPDATE SKIP LOCKED`), filters to the first row's `target_ref`, reads
-   the current `(refs.commit_id, commits.root_tree_id)`, marks the claimed rows
-   `status = 'publishing'`, and commits. **No DB locks are held during tree
-   building.**
+2. **Stage 1 — Parallel Per-Ref Claim (`ListPendingPublishRefs` +
+   `PublishPendingForRef`)**: `publisherRunner` discovers active pending
+   `target_ref`s and drains up to 16 refs in parallel, acquiring an independent
+   `DrainLease("publisher:" + targetRef)` per ref (strictly Idle-When-Unused;
+   leases are released immediately when a ref drains empty). For each ref, after
+   `reapStalePendingPublishClaimsForRef` resets `publishing` rows older than
+   `pendingPublishClaimTimeout` (60s), a short transaction claims up to `limit`
+   rows (`WHERE target_ref = $1 AND status = 'pending'`, ordered by `sequence`,
+   `FOR UPDATE SKIP LOCKED`), reads `(refs.commit_id, commits.root_tree_id)`,
+   marks them `status = 'publishing'`, and commits. **No DB locks are held
+   during tree building.**
 3. **Stage 2 — Build (`buildPendingPublishBatch`)**: outside any DB
    transaction, loads each claimed changeset and patchset, converts file edits
    to `[]treestore.FileEdit`, and calls **`treestore.ApplyEditChain(ctx,
@@ -283,19 +309,25 @@ disjoint paths do not serialize on R2 tree writes:
    sequence against a single in-memory `bufferingObjectStore` (so intermediate
    tree nodes are served from memory), prunes unreachable intermediate nodes,
    performs **one batched flush to R2**, and populates `treestore.nodeCache`.
-   It then computes deterministic `CommitID`s, `path_heads` mutations, outbox
-   payloads (`commit_published`), and event records. If any step fails,
-   `releasePendingPublishClaims` returns claimed rows to `pending`.
+   It then computes deterministic `CommitID`s, ref-scoped `path_heads`
+   mutations, outbox payloads (`commit_published`), and event records. If any
+   step fails, `releasePendingPublishClaims` returns claimed rows to `pending`.
 4. **Stage 3 — Finalize (`finalizePendingPublishBatch`)**: opens a short
    transaction that locks the target ref with **`SELECT commit_id FROM refs
    WHERE name = $1 FOR NO KEY UPDATE`** (not `FOR UPDATE`, preventing deadlocks
    with `FOR KEY SHARE` FK locks taken by concurrent `pending_publish`
    inserts), verifies `lockedCommitID == claim.OriginalCommitID` (resetting
    claims on CAS mismatch), locks the changesets, inserts `commits`, applies
-   `path_heads` mutations, marks `pending_publish` rows published and
-   changesets `submitted`, clears `path_intents`, refreshes stack statuses,
-   inserts `outbox` and event rows, and updates `refs` with CAS (`WHERE name =
-   $3 AND commit_id = $4`).
+   `path_heads` mutations scoped to `claim.TargetRef`, marks `pending_publish`
+   rows published and changesets `submitted`, clears `path_intents`, refreshes
+   stack statuses, inserts `outbox` and event rows, and updates `refs` with CAS
+   (`WHERE name = $3 AND commit_id = $4`).
+5. **Per-Ref Outbox & Derived Indexing (`internal/postgres/outbox.go`,
+   `internal/indexworker`)**: `indexworker.Worker` discovers unprocessed refs via
+   `ListUnprocessedOutboxRefs` and drains up to 16 refs in parallel under
+   per-ref leases (`DrainLease("outbox:" + targetRef)`) and per-ref transaction
+   locks (`__tx_lock:outbox:<targetRef>`), filtering `WHERE target_ref = $1` so
+   one account's derived-index backlog never stalls another account.
 
 ---
 

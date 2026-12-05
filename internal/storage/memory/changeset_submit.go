@@ -278,6 +278,42 @@ func (b *backend) applyMemoryFileEditsLocked(files map[string]storage.FileEntry,
 }
 
 func (s *ChangesetStore) PublishPending(ctx context.Context, limit int) (published int, err error) {
+	return s.publishPending(ctx, "", limit)
+}
+
+func (s *ChangesetStore) PublishPendingForRef(ctx context.Context, targetRef string, limit int) (published int, err error) {
+	return s.publishPending(ctx, strings.TrimSpace(targetRef), limit)
+}
+
+func (s *ChangesetStore) ListPendingPublishRefs(ctx context.Context, limit int) ([]string, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	if limit <= 0 {
+		limit = 64
+	}
+	seen := map[string]struct{}{}
+	var refs []string
+	for _, cs := range s.b.pendingChangesetsInSequenceLocked() {
+		if cs.Status != "pending_publish" {
+			continue
+		}
+		targetRef := strings.TrimSpace(cs.TargetRef)
+		if targetRef == "" {
+			targetRef = storage.DefaultTargetRef
+		}
+		if _, ok := seen[targetRef]; ok {
+			continue
+		}
+		seen[targetRef] = struct{}{}
+		refs = append(refs, targetRef)
+		if len(refs) >= limit {
+			break
+		}
+	}
+	return refs, nil
+}
+
+func (s *ChangesetStore) publishPending(ctx context.Context, filterRef string, limit int) (published int, err error) {
 	defer func() {
 		storage.RecordPublishBatch(published, err)
 	}()
@@ -297,9 +333,12 @@ func (s *ChangesetStore) PublishPending(ctx context.Context, limit int) (publish
 		if patchset == nil {
 			continue
 		}
-		targetRef := cs.TargetRef
+		targetRef := strings.TrimSpace(cs.TargetRef)
 		if targetRef == "" {
 			targetRef = storage.DefaultTargetRef
+		}
+		if filterRef != "" && targetRef != filterRef {
+			continue
 		}
 		ref := s.b.refs[targetRef]
 		if ref == nil {
@@ -315,7 +354,7 @@ func (s *ChangesetStore) PublishPending(ctx context.Context, limit int) (publish
 			files = append(files, file)
 		}
 		commitID := s.b.nextIDLocked("commit")
-		s.b.putCommitWithFilesAndDirsLocked(commitID, files, baseDirs, patchset.ChangedPaths, storage.CommitMessage(cs.Title, cs.Description))
+		s.b.putCommitOnRefWithFilesAndDirsLocked(targetRef, commitID, files, baseDirs, patchset.ChangedPaths, storage.CommitMessage(cs.Title, cs.Description))
 		cs.Status = "submitted"
 		cs.CommitId = commitID
 		s.b.clearSubmittedPathIntentsLocked(cs, patchset.ChangedPaths)
@@ -329,7 +368,7 @@ func (s *ChangesetStore) PublishPending(ctx context.Context, limit int) (publish
 			ChangesetID:  cs.Id,
 			PatchsetID:   patchset.Id,
 			CommitID:     commitID,
-			TargetRef:    cs.TargetRef,
+			TargetRef:    targetRef,
 			ChangedPaths: patchset.ChangedPaths,
 		}); err != nil {
 			return published, err
@@ -389,7 +428,7 @@ func (s *ChangesetStore) PublishGitImportBatch(ctx context.Context, in storage.G
 		if msg == "" {
 			msg = "Import git commit " + item.spec.GitCommitID
 		}
-		s.b.putCommitWithFilesAndDirsLocked(commitID, item.files, item.dirs, item.spec.ChangedPaths, msg)
+		s.b.putCommitOnRefWithFilesAndDirsLocked(targetRef, commitID, item.files, item.dirs, item.spec.ChangedPaths, msg)
 		if in.ImportID != "" {
 			record := storage.GitImportedCommitRecord{
 				ImportID:         in.ImportID,

@@ -343,3 +343,228 @@ func TestWorkerLeasedOutboxSkipsStandbyReleasesOnEmptyAndHonorsIdleGate(t *testi
 	cancelStandby()
 	<-standbyDone
 }
+
+type perRefOutboxStore struct {
+	mu      sync.Mutex
+	pending map[string][]string // targetRef -> commitIDs
+	entered map[string]chan struct{}
+	release chan struct{}
+}
+
+func (s *perRefOutboxStore) ProcessOutbox(context.Context, int) (storage.OutboxProcessResult, error) {
+	return storage.OutboxProcessResult{}, nil
+}
+
+func (s *perRefOutboxStore) OutboxDepth(context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, commits := range s.pending {
+		n += len(commits)
+	}
+	return n, nil
+}
+
+func (s *perRefOutboxStore) WaitForOutboxDrain(context.Context) error            { return nil }
+func (s *perRefOutboxStore) RebuildDerivedIndexes(context.Context, string) error { return nil }
+
+func (s *perRefOutboxStore) ListUnprocessedOutboxRefs(_ context.Context, limit int) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var refs []string
+	for ref, commits := range s.pending {
+		if len(commits) > 0 {
+			refs = append(refs, ref)
+		}
+	}
+	if limit > 0 && len(refs) > limit {
+		refs = refs[:limit]
+	}
+	return refs, nil
+}
+
+func (s *perRefOutboxStore) ProcessOutboxForRef(_ context.Context, targetRef string, _ int) (storage.OutboxProcessResult, error) {
+	s.mu.Lock()
+	ch := s.entered[targetRef]
+	delete(s.entered, targetRef)
+	commits := s.pending[targetRef]
+	delete(s.pending, targetRef)
+	s.mu.Unlock()
+
+	if ch != nil {
+		close(ch)
+	}
+	if len(commits) > 0 && s.release != nil {
+		<-s.release
+	}
+	return storage.OutboxProcessResult{
+		Processed: len(commits),
+		CommitIDs: commits,
+	}, nil
+}
+
+type multiKeyLeaseCoordinator struct {
+	mu     sync.Mutex
+	leases map[string]struct {
+		owner string
+		until time.Time
+	}
+}
+
+func newMultiKeyLeaseCoordinator() *multiKeyLeaseCoordinator {
+	return &multiKeyLeaseCoordinator{
+		leases: map[string]struct {
+			owner string
+			until time.Time
+		}{},
+	}
+}
+
+func (c *multiKeyLeaseCoordinator) TryAcquireLease(_ context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if cur, ok := c.leases[name]; ok && cur.owner != "" && cur.owner != owner && !cur.until.Before(now) {
+		return false, nil
+	}
+	c.leases[name] = struct {
+		owner string
+		until time.Time
+	}{owner: owner, until: now.Add(ttl)}
+	return true, nil
+}
+
+func (c *multiKeyLeaseCoordinator) ReleaseLease(_ context.Context, name, owner string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur, ok := c.leases[name]; ok && cur.owner == owner {
+		delete(c.leases, name)
+	}
+	return nil
+}
+
+func (c *multiKeyLeaseCoordinator) holder(name string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur, ok := c.leases[name]; ok && !cur.until.Before(time.Now()) {
+		return cur.owner
+	}
+	return ""
+}
+
+type recordingRefSearchIndexer struct {
+	mu      sync.Mutex
+	indexed map[string]string
+	doneCh  chan struct{}
+}
+
+func (r *recordingRefSearchIndexer) IndexCommit(_ context.Context, commitID string) error {
+	return r.IndexRefCommit(context.Background(), "", commitID)
+}
+
+func (r *recordingRefSearchIndexer) IndexRefCommit(_ context.Context, targetRef, commitID string) error {
+	r.mu.Lock()
+	r.indexed[targetRef] = commitID
+	ready := len(r.indexed) >= 2
+	r.mu.Unlock()
+	if ready {
+		select {
+		case r.doneCh <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+func TestWorkerParallelPerRefOutboxDrainsConcurrently(t *testing.T) {
+	aliceRef := storage.AccountMainRef("alice")
+	bobRef := storage.AccountMainRef("bob")
+	enteredAlice := make(chan struct{})
+	enteredBob := make(chan struct{})
+	release := make(chan struct{})
+
+	store := &perRefOutboxStore{
+		pending: map[string][]string{
+			aliceRef: {"commit_alice_1"},
+			bobRef:   {"commit_bob_1"},
+		},
+		entered: map[string]chan struct{}{
+			aliceRef: enteredAlice,
+			bobRef:   enteredBob,
+		},
+		release: release,
+	}
+	leases := newMultiKeyLeaseCoordinator()
+	searchRec := &recordingRefSearchIndexer{
+		indexed: map[string]string{},
+		doneCh:  make(chan struct{}, 1),
+	}
+
+	w := New(store, 16, 5*time.Millisecond, 50*time.Millisecond)
+	w.SetGate(activity.NewAlwaysAwake())
+	w.SetLeaseCoordinator(leases, "pod-a")
+	w.SetSearchIndexer(searchRec)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Run(ctx)
+	}()
+
+	// Both refs MUST enter ProcessOutboxForRef concurrently on separate per-ref leases.
+	select {
+	case <-enteredAlice:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for alice outbox processing")
+	}
+	select {
+	case <-enteredBob:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for bob outbox processing concurrently with alice")
+	}
+
+	if got := leases.holder(storage.OutboxLeaseName(aliceRef)); got != "pod-a" {
+		cancel()
+		t.Fatalf("alice outbox lease holder = %q, want pod-a", got)
+	}
+	if got := leases.holder(storage.OutboxLeaseName(bobRef)); got != "pod-a" {
+		cancel()
+		t.Fatalf("bob outbox lease holder = %q, want pod-a", got)
+	}
+
+	close(release)
+
+	// Wait for ref-aware search indexer to receive both refs.
+	select {
+	case <-searchRec.doneCh:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for RefSearchIndexer calls")
+	}
+	searchRec.mu.Lock()
+	gotAlice := searchRec.indexed[aliceRef]
+	gotBob := searchRec.indexed[bobRef]
+	searchRec.mu.Unlock()
+	if gotAlice != "commit_alice_1" || gotBob != "commit_bob_1" {
+		cancel()
+		t.Fatalf("RefSearchIndexer indexed = (alice:%q, bob:%q), want (commit_alice_1, commit_bob_1)", gotAlice, gotBob)
+	}
+
+	// Both per-ref leases must release promptly once outbox drains empty.
+	deadline := time.Now().Add(2 * time.Second)
+	for leases.holder(storage.OutboxLeaseName(aliceRef)) != "" || leases.holder(storage.OutboxLeaseName(bobRef)) != "" {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("per-ref outbox leases still held after drain: alice=%q bob=%q",
+				leases.holder(storage.OutboxLeaseName(aliceRef)),
+				leases.holder(storage.OutboxLeaseName(bobRef)))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	cancel()
+	<-done
+}

@@ -15,21 +15,22 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-func applyPublishPathHeadMutationsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, mutations []publishPathHeadMutation) error {
+func applyPublishPathHeadMutationsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, mutations []publishPathHeadMutation) error {
+	targetRef = normalizeTargetRef(targetRef)
 	for _, mutation := range mutations {
 		if mutation.DeletePath != "" {
-			if err := markPathHeadDeletedRecursiveTx(ctx, tx, d, mutation.DeletePath, mutation.ChangesetID, mutation.PatchsetID); err != nil {
+			if err := markPathHeadDeletedRecursiveTx(ctx, tx, d, targetRef, mutation.DeletePath, mutation.ChangesetID, mutation.PatchsetID); err != nil {
 				return err
 			}
 			continue
 		}
 		if len(mutation.Rows) > 0 {
-			if err := upsertPathHeadsBatchTx(ctx, tx, d, mutation.Rows); err != nil {
+			if err := upsertPathHeadsBatchTx(ctx, tx, d, targetRef, mutation.Rows); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := upsertPathHeadsTx(ctx, tx, d, mutation.Heads, mutation.ChangesetID, mutation.PatchsetID); err != nil {
+		if err := upsertPathHeadsTx(ctx, tx, d, targetRef, mutation.Heads, mutation.ChangesetID, mutation.PatchsetID); err != nil {
 			return err
 		}
 	}
@@ -141,7 +142,8 @@ func addPathHeadRefreshPath(seen map[string]bool, p string, recursiveSelf, inclu
 	}
 }
 
-func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, changesetID, patchsetID string, edits []*corev1.FileEdit) error {
+func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, changesetID, patchsetID string, edits []*corev1.FileEdit) error {
+	targetRef = normalizeTargetRef(targetRef)
 	writeSet := make(map[string]struct{}, len(edits)*2)
 	writePaths := make([]string, 0, len(edits)*2)
 	for _, edit := range edits {
@@ -166,11 +168,11 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, chan
 	// Existing ancestor directories are only checked for existence by
 	// ensureAncestorDirs and skipped when already present; locking them
 	// FOR SHARE avoids serializing disjoint file submits on a shared parent.
-	heads, err := getPathHeadsSharedTx(ctx, tx, d, uniqueSortedStrings(ancestorPaths))
+	heads, err := getPathHeadsSharedTx(ctx, tx, d, targetRef, uniqueSortedStrings(ancestorPaths))
 	if err != nil {
 		return err
 	}
-	writeHeads, err := getPathHeadsTx(ctx, tx, uniqueSortedStrings(writePaths))
+	writeHeads, err := getPathHeadsTx(ctx, tx, targetRef, uniqueSortedStrings(writePaths))
 	if err != nil {
 		return err
 	}
@@ -202,7 +204,7 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, chan
 		if len(dirty) == 0 {
 			return nil
 		}
-		if err := upsertPathHeadsTx(ctx, tx, d, pathHeadsFromMap(dirty), changesetID, patchsetID); err != nil {
+		if err := upsertPathHeadsTx(ctx, tx, d, targetRef, pathHeadsFromMap(dirty), changesetID, patchsetID); err != nil {
 			return err
 		}
 		clear(dirty)
@@ -212,7 +214,7 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, chan
 		if err := flushDirty(); err != nil {
 			return err
 		}
-		if err := markPathHeadDeletedRecursiveTx(ctx, tx, d, target, changesetID, patchsetID); err != nil {
+		if err := markPathHeadDeletedRecursiveTx(ctx, tx, d, targetRef, target, changesetID, patchsetID); err != nil {
 			return err
 		}
 		prefix := strings.TrimRight(target, "/") + "/"
@@ -284,10 +286,11 @@ type publishPathHeadRow struct {
 	PatchsetID  string
 }
 
-func upsertPathHeadsBatchTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, rows []publishPathHeadRow) error {
+func upsertPathHeadsBatchTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, rows []publishPathHeadRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	targetRef = normalizeTargetRef(targetRef)
 	byPath := make(map[string]publishPathHeadRow, len(rows))
 	for _, row := range rows {
 		byPath[row.Head.Path] = row
@@ -303,12 +306,12 @@ func upsertPathHeadsBatchTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, ro
 	return sqldb.ChunkSlice(normalized, 500, func(chunk []publishPathHeadRow) error {
 		q := d.UpsertDoUpdateSQL(
 			"path_heads",
-			[]string{"path", `"exists"`, "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
-			[]string{"path"},
+			[]string{"target_ref", "path", `"exists"`, "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
+			[]string{"target_ref", "path"},
 			[]string{`"exists"`, "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
 			len(chunk),
 		)
-		args := make([]any, 0, len(chunk)*10)
+		args := make([]any, 0, len(chunk)*11)
 		for _, row := range chunk {
 			var blobID, contentHash, mode, size any
 			if row.Head.Exists {
@@ -318,6 +321,7 @@ func upsertPathHeadsBatchTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, ro
 				size = row.Head.Size
 			}
 			args = append(args,
+				targetRef,
 				row.Head.Path,
 				row.Head.Exists,
 				row.Head.EntryFingerprint,
@@ -335,15 +339,16 @@ func upsertPathHeadsBatchTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, ro
 	})
 }
 
-func upsertPathHeadTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, head PathHead, changesetID, patchsetID string) error {
-	return upsertPathHeadsTx(ctx, tx, d, []PathHead{head}, changesetID, patchsetID)
+func upsertPathHeadTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, head PathHead, changesetID, patchsetID string) error {
+	return upsertPathHeadsTx(ctx, tx, d, targetRef, []PathHead{head}, changesetID, patchsetID)
 }
 
-func upsertPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, heads []PathHead, changesetID, patchsetID string) error {
+func upsertPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, heads []PathHead, changesetID, patchsetID string) error {
 	heads = normalizedPathHeads(heads)
 	if len(heads) == 0 {
 		return nil
 	}
+	targetRef = normalizeTargetRef(targetRef)
 	now := time.Now().UTC()
 	csID := nullString(changesetID)
 	psID := nullString(patchsetID)
@@ -351,12 +356,12 @@ func upsertPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, heads [
 	return sqldb.ChunkSlice(heads, 500, func(chunk []PathHead) error {
 		q := d.UpsertDoUpdateSQL(
 			"path_heads",
-			[]string{"path", `"exists"`, "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
-			[]string{"path"},
+			[]string{"target_ref", "path", `"exists"`, "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
+			[]string{"target_ref", "path"},
 			[]string{`"exists"`, "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
 			len(chunk),
 		)
-		args := make([]any, 0, len(chunk)*10)
+		args := make([]any, 0, len(chunk)*11)
 		for _, head := range chunk {
 			var blobID, contentHash, mode, size any
 			if head.Exists {
@@ -366,6 +371,7 @@ func upsertPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, heads [
 				size = head.Size
 			}
 			args = append(args,
+				targetRef,
 				head.Path,
 				head.Exists,
 				head.EntryFingerprint,
@@ -383,20 +389,23 @@ func upsertPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, heads [
 	})
 }
 
-func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, exactPaths, deletePrefixes []string) (bool, error) {
+func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, targetRef string, exactPaths, deletePrefixes []string) (bool, error) {
+	targetRef = normalizeTargetRef(targetRef)
 	if len(exactPaths) > 0 {
 		var conflict bool
 		err := sqldb.ChunkSlice(uniqueSortedStrings(exactPaths), 1000, func(chunk []string) error {
 			if conflict {
 				return nil
 			}
-			inSQL, args := inClauseStrings(1, chunk)
+			inSQL, inArgs := inClauseStrings(2, chunk)
+			args := append([]any{targetRef}, inArgs...)
 			return tx.QueryRowContext(ctx, `
 				select exists(
 					select 1
 					from path_heads ph
 					join pending_publish pp on pp.changeset_id = ph.accepted_changeset_id
-					where ph.path in (`+inSQL+`)
+					where ph.target_ref = $1
+					  and ph.path in (`+inSQL+`)
 					  and pp.status in ('pending', 'publishing')
 				)
 			`, args...).Scan(&conflict)
@@ -415,10 +424,11 @@ func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, exact
 				select 1
 				from path_heads ph
 				join pending_publish pp on pp.changeset_id = ph.accepted_changeset_id
-				where (ph.path = $1 or ph.path like $2 escape '\')
+				where ph.target_ref = $1
+				  and (ph.path = $2 or ph.path like $3 escape '\')
 				  and pp.status in ('pending', 'publishing')
 			)
-		`, prefix, likePrefixPattern(prefix)).Scan(&conflict)
+		`, targetRef, prefix, likePrefixPattern(prefix)).Scan(&conflict)
 		if err != nil {
 			return false, err
 		}
@@ -429,7 +439,8 @@ func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, exact
 	return false, nil
 }
 
-func markPathHeadDeletedRecursiveTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, p, changesetID, patchsetID string) error {
+func markPathHeadDeletedRecursiveTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, p, changesetID, patchsetID string) error {
+	targetRef = normalizeTargetRef(targetRef)
 	var acceptedChangesetID, acceptedPatchsetID any
 	if changesetID != "" {
 		acceptedChangesetID = changesetID
@@ -448,13 +459,12 @@ func markPathHeadDeletedRecursiveTx(ctx context.Context, tx *sql.Tx, d sqldb.Dia
 		    accepted_changeset_id = $2,
 		    accepted_patchset_id = $3,
 		    updated_at = now()
-		where path = $4 or path like $5
-		escape '\'
-	`, MissingEntryFingerprint(), acceptedChangesetID, acceptedPatchsetID, p, likePrefixPattern(p))
+		where target_ref = $4 and (path = $5 or path like $6 escape '\')
+	`, MissingEntryFingerprint(), acceptedChangesetID, acceptedPatchsetID, targetRef, p, likePrefixPattern(p))
 	if err != nil {
 		return err
 	}
-	return upsertPathHeadTx(ctx, tx, d, PathHead{
+	return upsertPathHeadTx(ctx, tx, d, targetRef, PathHead{
 		Path:             p,
 		Exists:           false,
 		EntryFingerprint: MissingEntryFingerprint(),
@@ -469,21 +479,22 @@ func likePrefixPattern(p string) string {
 	return prefix + "%"
 }
 
-func insertInitialPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, heads []PathHead) error {
+func insertInitialPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef string, heads []PathHead) error {
 	heads = normalizedPathHeads(heads)
 	if len(heads) == 0 {
 		return nil
 	}
+	targetRef = normalizeTargetRef(targetRef)
 	now := time.Now().UTC()
 	d = dialectOrDefault(d)
 	return sqldb.ChunkSlice(heads, 500, func(chunk []PathHead) error {
 		q := d.UpsertDoNothingSQL(
 			"path_heads",
-			[]string{"path", `"exists"`, "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
-			[]string{"path"},
+			[]string{"target_ref", "path", `"exists"`, "entry_fingerprint", "blob_id", "content_hash", "mode", "size", "accepted_changeset_id", "accepted_patchset_id", "updated_at"},
+			[]string{"target_ref", "path"},
 			len(chunk),
 		)
-		args := make([]any, 0, len(chunk)*10)
+		args := make([]any, 0, len(chunk)*11)
 		for _, head := range chunk {
 			var blobID, contentHash, mode, size any
 			if head.Exists {
@@ -493,6 +504,7 @@ func insertInitialPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, 
 				size = head.Size
 			}
 			args = append(args,
+				targetRef,
 				head.Path,
 				head.Exists,
 				head.EntryFingerprint,

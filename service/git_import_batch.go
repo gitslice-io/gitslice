@@ -50,12 +50,9 @@ func (s *RepositoryService) BeginGitImport(ctx context.Context, req *corev1.Begi
 	if mode != "shallow" && mode != "deep" {
 		return nil, status.Error(codes.InvalidArgument, "import mode must be shallow or deep")
 	}
-	if err := requireDefaultTargetRef(req.TargetRef); err != nil {
+	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, req.TargetRef)
+	if err != nil {
 		return nil, err
-	}
-	targetRef := req.TargetRef
-	if targetRef == "" {
-		targetRef = storage.DefaultTargetRef
 	}
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
@@ -146,12 +143,9 @@ func (s *RepositoryService) ImportGitCommitBatch(ctx context.Context, req *corev
 	if !paths.InAnyPrefix(slice.Definition.IncludedPaths, mountPath) {
 		return nil, status.Errorf(codes.FailedPrecondition, "mount path %s is outside slice %s/%s", mountPath, slice.Ref.Account, slice.Ref.Slice)
 	}
-	if err := requireDefaultTargetRef(req.TargetRef); err != nil {
+	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, req.TargetRef)
+	if err != nil {
 		return nil, err
-	}
-	targetRef := req.TargetRef
-	if targetRef == "" {
-		targetRef = storage.DefaultTargetRef
 	}
 	if len(req.Commits) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "at least one commit is required")
@@ -396,7 +390,8 @@ func (s *RepositoryService) CompleteGitImport(ctx context.Context, req *corev1.C
 	if !paths.InAnyPrefix(slice.Definition.IncludedPaths, mountPath) {
 		return nil, status.Errorf(codes.FailedPrecondition, "mount path %s is outside slice %s/%s", mountPath, slice.Ref.Account, slice.Ref.Slice)
 	}
-	if err := requireDefaultTargetRef(req.TargetRef); err != nil {
+	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, req.TargetRef)
+	if err != nil {
 		return nil, err
 	}
 	if drainer, ok := s.Changesets.(storage.DerivedIndexStore); ok {
@@ -405,10 +400,6 @@ func (s *RepositoryService) CompleteGitImport(ctx context.Context, req *corev1.C
 		}
 	}
 	if req.ImportId != "" {
-		targetRef := req.TargetRef
-		if strings.TrimSpace(targetRef) == "" {
-			targetRef = storage.DefaultTargetRef
-		}
 		if err := s.requireOwnedGitImport(ctx, req.ImportId, slice.Id, mountPath, targetRef); err != nil {
 			return nil, err
 		}

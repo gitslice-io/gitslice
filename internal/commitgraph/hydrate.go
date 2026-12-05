@@ -460,15 +460,30 @@ func (h *Hydrator) Run(ctx context.Context) {
 func (h *Hydrator) syncOnce(ctx context.Context) {
 	stepCtx, cancel := context.WithTimeout(ctx, hydratorStepTimeout)
 	defer cancel()
-	added, err := h.repo.HydrateRef(stepCtx, h.refName)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("commit graph async sync failed; queries will fall back to storage", "ref", h.refName, "error", err)
+	refNames := []string{h.refName}
+	if h.refName == storage.DefaultTargetRef {
+		if lister, ok := h.repo.RepositoryStore.(storage.RefLister); ok {
+			if refs, err := lister.ListRefs(stepCtx); err == nil && len(refs) > 0 {
+				refNames = refNames[:0]
+				for _, ref := range refs {
+					if ref != nil && strings.TrimSpace(ref.GetName()) != "" {
+						refNames = append(refNames, strings.TrimSpace(ref.GetName()))
+					}
+				}
+			}
 		}
-		return
 	}
-	if added > 0 {
-		slog.Info("commit graph synced", "ref", h.refName, "added", added, "commits", h.repo.dag.Len(), "segments", h.repo.dag.SegmentCount())
+	for _, refName := range refNames {
+		added, err := h.repo.HydrateRef(stepCtx, refName)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("commit graph async sync failed; queries will fall back to storage", "ref", refName, "error", err)
+			}
+			continue
+		}
+		if added > 0 {
+			slog.Info("commit graph synced", "ref", refName, "added", added, "commits", h.repo.dag.Len(), "segments", h.repo.dag.SegmentCount())
+		}
 	}
 }
 

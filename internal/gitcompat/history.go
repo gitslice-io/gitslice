@@ -33,14 +33,19 @@ func (p *Projector) updateHistory(ctx context.Context, repoPath, account, sliceS
 	if err != nil {
 		return nil, err
 	}
+	targetRef, err := storage.ResolveSliceDefaultTargetRef(ctx, p.auth, slice)
+	if err != nil {
+		return nil, err
+	}
 	state := loadProjectionState(repoPath)
-	if !p.stateUsable(ctx, repoPath, state, slice) {
+	if !p.stateUsable(ctx, repoPath, state, slice, targetRef) {
 		state = newProjectionState(account, sliceSlug, slice)
+		state.TargetRef = targetRef
 		if err := resetProjectedRepo(ctx, repoPath); err != nil {
 			return nil, err
 		}
 	}
-	chain, err := p.repository.ListCommitChain(ctx, storage.DefaultTargetRef, state.NativeHeadID, prefixes)
+	chain, err := p.repository.ListCommitChain(ctx, targetRef, state.NativeHeadID, prefixes)
 	if err != nil {
 		return nil, err
 	}
@@ -48,10 +53,11 @@ func (p *Projector) updateHistory(ctx context.Context, repoPath, account, sliceS
 		// The recorded native head is no longer on the ref's history, so the
 		// cache cannot be extended. Rebuild; determinism makes this safe.
 		state = newProjectionState(account, sliceSlug, slice)
+		state.TargetRef = targetRef
 		if err := resetProjectedRepo(ctx, repoPath); err != nil {
 			return nil, err
 		}
-		if chain, err = p.repository.ListCommitChain(ctx, storage.DefaultTargetRef, "", prefixes); err != nil {
+		if chain, err = p.repository.ListCommitChain(ctx, targetRef, "", prefixes); err != nil {
 			return nil, err
 		}
 	}
@@ -61,6 +67,7 @@ func (p *Projector) updateHistory(ctx context.Context, repoPath, account, sliceS
 			return nil, err
 		}
 		state.NativeHeadID = chain.HeadCommitID
+		state.TargetRef = targetRef
 		changed = true
 	}
 	tagsChanged, err := p.syncTags(ctx, repoPath, state, slice, prefixes)
@@ -111,8 +118,15 @@ func (p *Projector) projectedCommitAt(ctx context.Context, state *projectionStat
 // the repository on disk. A crash between fast-import and the state write
 // leaves the branch ahead of the state; that, like any mismatch, forces a
 // rebuild rather than guessing.
-func (p *Projector) stateUsable(ctx context.Context, repoPath string, state *projectionState, slice *corev1.Slice) bool {
+func (p *Projector) stateUsable(ctx context.Context, repoPath string, state *projectionState, slice *corev1.Slice, targetRef string) bool {
 	if state == nil || state.Version != projectionVersion || state.SliceID != slice.Id || state.DefinitionHash != slice.DefinitionHash || state.Files == nil {
+		return false
+	}
+	stateRef := strings.TrimSpace(state.TargetRef)
+	if stateRef == "" {
+		stateRef = storage.DefaultTargetRef
+	}
+	if stateRef != targetRef {
 		return false
 	}
 	head, err := gitOutput(ctx, repoPath, nil, "rev-parse", "--verify", "-q", projectedBranch)

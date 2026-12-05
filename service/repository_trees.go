@@ -75,6 +75,7 @@ func (s *RepositoryService) ReadTrees(ctx context.Context, req *corev1.ReadTrees
 		filterErr         error
 		containedPrefixes []string
 		enforceProjection bool
+		resolvedSlice     *corev1.Slice
 	)
 
 	if req.GetSlice() != nil {
@@ -85,6 +86,7 @@ func (s *RepositoryService) ReadTrees(ctx context.Context, req *corev1.ReadTrees
 		if err != nil {
 			return nil, err
 		}
+		resolvedSlice = slice
 		includedPrefixes, err := canonicalSliceIncludedPaths(slice)
 		if err != nil {
 			return nil, err
@@ -169,11 +171,11 @@ func (s *RepositoryService) ReadTrees(ctx context.Context, req *corev1.ReadTrees
 		}
 	} else {
 		if commitID == "" {
-			ref, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+			var err error
+			commitID, err = s.resolveReadHeadCommitID(ctx, resolvedSlice, accountSlugForRepositoryPath(p))
 			if err != nil {
-				return nil, grpcError(err)
+				return nil, err
 			}
-			commitID = ref.GetCommitId()
 		}
 		var err error
 		rootTreeID, err = s.Repository.RootTreeForCommit(ctx, commitID)

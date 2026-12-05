@@ -88,12 +88,9 @@ func (s *AutomationService) ListAutomations(ctx context.Context, req *corev1.Lis
 	if err := s.ensureAutomationFolderAccess(ctx, subjectID, account, folder, authz.ActionRead); err != nil {
 		return nil, err
 	}
-	ref := strings.TrimSpace(req.GetRef())
-	if err := requireDefaultTargetRef(ref); err != nil {
+	ref, err := resolveAccountTargetRef(ctx, s.Auth, account, req.GetRef())
+	if err != nil {
 		return nil, err
-	}
-	if ref == "" {
-		ref = automations.DefaultRef
 	}
 	head, err := s.Repository.GetRef(ctx, ref)
 	if err != nil {
@@ -260,8 +257,8 @@ func (s *AutomationService) RunAutomation(ctx context.Context, req *corev1.RunAu
 	if account == "" || automationID == "" {
 		return nil, status.Error(codes.InvalidArgument, "account and automation_id are required")
 	}
-	ref := strings.TrimSpace(req.GetRef())
-	if err := requireDefaultTargetRef(ref); err != nil {
+	ref, err := resolveAccountTargetRef(ctx, s.Auth, account, req.GetRef())
+	if err != nil {
 		return nil, err
 	}
 	folder := automations.FolderOf(account, automationID)

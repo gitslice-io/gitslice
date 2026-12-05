@@ -7,6 +7,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"gitslice.io/gitslice/internal/storage"
 )
 
 type materializedPathEntry struct {
@@ -100,21 +102,41 @@ func (s *RepositoryStore) getEntryFromMaterializedHead(ctx context.Context, targ
 // when the index reflects commitID; handled is false when it does not. The
 // marker and the entry are read in one statement, so one snapshot: read
 // separately, a commit published between the two reads could be served as
-// commitID's.
+// commitID's. When targetRef is empty, both DefaultTargetRef and the path's
+// per-account main ref are checked in one PK lookup.
 func (s *RepositoryStore) materializedPathEntryAt(ctx context.Context, targetRef, commitID, p string) (entry materializedPathEntry, found, handled bool, err error) {
-	if targetRef == "" {
-		targetRef = DefaultTargetRef
-	}
 	var markerCommitID string
 	var entryPath, kind, contentHash, blobID sql.NullString
 	var mode, size sql.NullInt64
-	err = s.readDB().QueryRowContext(ctx, `
-		select h.commit_id, cpe.path, cpe.kind, cpe.content_hash, cpe.mode, b.id, b.size
-		from ref_materialized_heads h
-		left join current_path_entities cpe on cpe.target_ref = h.target_ref and cpe.path = $2
-		left join blobs b on b.content_hash = cpe.content_hash
-		where h.target_ref = $1
-	`, targetRef, p).Scan(&markerCommitID, &entryPath, &kind, &contentHash, &mode, &blobID, &size)
+	if targetRef == "" {
+		acctRef := storage.AccountMainRef(accountSlugFromPath(p))
+		if acctRef != "" && acctRef != DefaultTargetRef {
+			err = s.readDB().QueryRowContext(ctx, `
+				select h.commit_id, cpe.path, cpe.kind, cpe.content_hash, cpe.mode, b.id, b.size
+				from ref_materialized_heads h
+				left join current_path_entities cpe on cpe.target_ref = h.target_ref and cpe.path = $3
+				left join blobs b on b.content_hash = cpe.content_hash
+				where h.target_ref in ($1, $2) and h.commit_id = $4
+				limit 1
+			`, DefaultTargetRef, acctRef, p, commitID).Scan(&markerCommitID, &entryPath, &kind, &contentHash, &mode, &blobID, &size)
+		} else {
+			err = s.readDB().QueryRowContext(ctx, `
+				select h.commit_id, cpe.path, cpe.kind, cpe.content_hash, cpe.mode, b.id, b.size
+				from ref_materialized_heads h
+				left join current_path_entities cpe on cpe.target_ref = h.target_ref and cpe.path = $2
+				left join blobs b on b.content_hash = cpe.content_hash
+				where h.target_ref = $1
+			`, DefaultTargetRef, p).Scan(&markerCommitID, &entryPath, &kind, &contentHash, &mode, &blobID, &size)
+		}
+	} else {
+		err = s.readDB().QueryRowContext(ctx, `
+			select h.commit_id, cpe.path, cpe.kind, cpe.content_hash, cpe.mode, b.id, b.size
+			from ref_materialized_heads h
+			left join current_path_entities cpe on cpe.target_ref = h.target_ref and cpe.path = $2
+			left join blobs b on b.content_hash = cpe.content_hash
+			where h.target_ref = $1
+		`, targetRef, p).Scan(&markerCommitID, &entryPath, &kind, &contentHash, &mode, &blobID, &size)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return materializedPathEntry{}, false, false, nil
 	}

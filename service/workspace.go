@@ -36,7 +36,11 @@ func (s *WorkspaceService) GetWorkspaceState(ctx context.Context, req *corev1.Ge
 	if err != nil {
 		return nil, err
 	}
-	target, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, "")
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.Repository.GetRef(ctx, targetRef)
 	if err != nil {
 		return nil, grpcError(err)
 	}
@@ -64,12 +68,17 @@ func (s *WorkspaceService) HydratePaths(ctx context.Context, req *corev1.Hydrate
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if account := accountSlugForRepositoryPath(p); account != "" {
+	account := accountSlugForRepositoryPath(p)
+	if account != "" {
 		if err := ensurePathRead(ctx, s.Auth, s.Slices, subjectID, account, p); err != nil {
 			return nil, err
 		}
 	}
-	target, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	targetRef, err := resolveAccountTargetRef(ctx, s.Auth, account, "")
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.Repository.GetRef(ctx, targetRef)
 	if err != nil {
 		return nil, grpcError(err)
 	}
@@ -99,7 +108,11 @@ func (s *WorkspaceService) ValidateWorkspaceDiff(ctx context.Context, req *corev
 	}
 	baseCommitID := req.BaseCommitId
 	if baseCommitID == "" {
-		target, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+		targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, "")
+		if err != nil {
+			return nil, err
+		}
+		target, err := s.Repository.GetRef(ctx, targetRef)
 		if err != nil {
 			return nil, grpcError(err)
 		}

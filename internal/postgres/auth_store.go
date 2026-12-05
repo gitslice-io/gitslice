@@ -16,10 +16,19 @@ import (
 )
 
 type AuthStore struct {
-	db       *sql.DB
-	readPool *sql.DB
-	trees    *treestore.Store
-	Secrets  *secretbox.Box
+	db             *sql.DB
+	readPool       *sql.DB
+	trees          *treestore.Store
+	Secrets        *secretbox.Box
+	perAccountRefs bool
+}
+
+// SetPerAccountRefs enables or disables automatic per-account ref provisioning
+// on newly created accounts.
+func (s *AuthStore) SetPerAccountRefs(enabled bool) {
+	if s != nil {
+		s.perAccountRefs = enabled
+	}
 }
 
 func (s *AuthStore) readDB() *sql.DB {

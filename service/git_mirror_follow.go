@@ -24,6 +24,7 @@ import (
 // Gitslice slice via gitmirror.FollowRepo + gitimport + PublishGitImportBatch,
 // automatically hydrating Git LFS objects and pinned Git submodules.
 type GitMirrorPuller struct {
+	Auth                storage.AccountRefLookup
 	Slices              storage.SliceStore
 	Repository          storage.RepositoryStore
 	Blobs               storage.BlobStore
@@ -123,8 +124,13 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 		}
 	}
 
+	targetRef, err := storage.ResolveSliceDefaultTargetRef(ctx, p.Auth, slice)
+	if err != nil {
+		return nil, err
+	}
+
 	if len(specs) == 0 {
-		ref, err := p.Repository.GetRef(ctx, storage.DefaultTargetRef)
+		ref, err := p.Repository.GetRef(ctx, targetRef)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +153,7 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 			mountPath,
 			slice.GetRef(),
 			slice.GetId(),
-			storage.DefaultTargetRef,
+			targetRef,
 			storage.GitMirrorModeFollow,
 			len(specs),
 		)
@@ -161,7 +167,7 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 		ImportID:  importID,
 		SubjectID: authorSubject,
 		SliceID:   slice.GetId(),
-		TargetRef: storage.DefaultTargetRef,
+		TargetRef: targetRef,
 		Commits:   specs,
 	})
 	if err != nil {
@@ -212,7 +218,11 @@ func (p *GitMirrorPuller) buildSnapshotCommitSpec(
 	commitSHA string,
 	known gitimport.KnownBlobs,
 ) (storage.GitImportCommitSpec, string, bool, error) {
-	ref, err := p.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	targetRef, err := storage.ResolveSliceDefaultTargetRef(ctx, p.Auth, slice)
+	if err != nil {
+		return storage.GitImportCommitSpec{}, "", false, err
+	}
+	ref, err := p.Repository.GetRef(ctx, targetRef)
 	if err != nil {
 		return storage.GitImportCommitSpec{}, "", false, err
 	}

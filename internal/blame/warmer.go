@@ -63,15 +63,15 @@ func (w *Warmer) interval() time.Duration {
 	return WarmInterval
 }
 
-// Run warms the blames of the files each landing on the default ref changed,
-// until ctx ends. It starts from the head as it is now, so a restart does not
-// warm the past.
+// Run warms the blames of the files each landing changed across all active
+// refs (refs/global/main and refs/accounts/*/main), until ctx ends. It starts
+// from each ref's current head, so a restart does not warm the past.
 func (w *Warmer) Run(ctx context.Context) {
 	if w == nil || w.Engine == nil || w.Engine.Blames == nil {
 		return
 	}
-	last := ""
-	retry := map[string]int{} // path -> tries so far
+	lastByRef := map[string]string{}
+	retryByRef := map[string]map[string]int{}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -86,16 +86,43 @@ func (w *Warmer) Run(ctx context.Context) {
 			return
 		}
 		storage.WithLease(ctx, w.Coordinator, "blame_warmer", w.Owner, 2*time.Minute, func(leaseCtx context.Context) {
-			last = w.WarmOnce(leaseCtx, last, retry)
+			refNames := []string{storage.DefaultTargetRef}
+			if lister, ok := w.Engine.Repository.(storage.RefLister); ok {
+				if refs, err := lister.ListRefs(leaseCtx); err == nil && len(refs) > 0 {
+					refNames = refNames[:0]
+					for _, ref := range refs {
+						if ref != nil && strings.TrimSpace(ref.GetName()) != "" {
+							refNames = append(refNames, strings.TrimSpace(ref.GetName()))
+						}
+					}
+				}
+			}
+			for _, refName := range refNames {
+				retry := retryByRef[refName]
+				if retry == nil {
+					retry = map[string]int{}
+					retryByRef[refName] = retry
+				}
+				lastByRef[refName] = w.WarmOnceForRef(leaseCtx, refName, lastByRef[refName], retry)
+			}
 		})
 		timer.Reset(w.interval())
 	}
 }
 
-// WarmOnce warms what changed since last, plus what is waiting to be tried
-// again, and returns the head it warmed for.
+// WarmOnce warms what changed on refs/global/main since last, plus what is
+// waiting to be tried again, and returns the head it warmed for.
 func (w *Warmer) WarmOnce(ctx context.Context, last string, retry map[string]int) string {
-	head, err := w.Engine.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	return w.WarmOnceForRef(ctx, storage.DefaultTargetRef, last, retry)
+}
+
+// WarmOnceForRef warms what changed on targetRef since last, plus what is
+// waiting to be tried again, and returns the head it warmed for.
+func (w *Warmer) WarmOnceForRef(ctx context.Context, targetRef, last string, retry map[string]int) string {
+	if strings.TrimSpace(targetRef) == "" {
+		targetRef = storage.DefaultTargetRef
+	}
+	head, err := w.Engine.Repository.GetRef(ctx, targetRef)
 	if err != nil {
 		return last
 	}
@@ -127,7 +154,7 @@ func (w *Warmer) WarmOnce(ctx context.Context, last string, retry map[string]int
 	group.SetLimit(WarmConcurrency)
 	for _, p := range files {
 		group.Go(func() error {
-			outcome := w.warmFile(ctx, head.CommitId, p)
+			outcome := w.warmFileForRef(ctx, targetRef, head.CommitId, p)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -144,7 +171,7 @@ func (w *Warmer) WarmOnce(ctx context.Context, last string, retry map[string]int
 		})
 	}
 	_ = group.Wait()
-	slog.Info("blame warm", "head", head.CommitId, "files", len(files), "stored", warmed, "again_later", deferred, "ms", time.Since(started).Milliseconds())
+	slog.Info("blame warm", "ref", targetRef, "head", head.CommitId, "files", len(files), "stored", warmed, "again_later", deferred, "ms", time.Since(started).Milliseconds())
 	return head.CommitId
 }
 
@@ -196,7 +223,7 @@ const (
 	warmTryAgain
 )
 
-func (w *Warmer) warmFile(ctx context.Context, head, p string) warmOutcome {
+func (w *Warmer) warmFileForRef(ctx context.Context, targetRef, head, p string) warmOutcome {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	entry, found, err := w.Engine.Entry(ctx, head, p)
@@ -205,11 +232,11 @@ func (w *Warmer) warmFile(ctx context.Context, head, p string) warmOutcome {
 	}
 	prefixes := []string{p}
 	filters := CommitFilters{Prefixes: prefixes, Filtered: true}
-	if refs, include, err := w.Engine.HistoryEntityRefsForPathPrefixes(ctx, storage.DefaultTargetRef, p, prefixes); err == nil && len(refs) > 0 {
+	if refs, include, err := w.Engine.HistoryEntityRefsForPathPrefixes(ctx, targetRef, p, prefixes); err == nil && len(refs) > 0 {
 		filters.EntityRefs = refs
 		filters.IncludePrefixesWithEntities = include
 	}
-	result, err := w.Engine.Walk(ctx, storage.DefaultTargetRef, filters, head, p, entry, nil)
+	result, err := w.Engine.Walk(ctx, targetRef, filters, head, p, entry, nil)
 	switch {
 	case err != nil:
 		return warmSkipped

@@ -109,6 +109,9 @@ type OpenOptions struct {
 	// ReadMaxOpenConns caps open connections on the read-replica pool when
 	// ReadDatabaseURL is set. Zero uses the backend default.
 	ReadMaxOpenConns int
+	// PerAccountRefs initializes newly created accounts with an isolated
+	// refs/accounts/<account>/main ref (GITSLICE_PER_ACCOUNT_REFS).
+	PerAccountRefs bool
 }
 
 // OpenFunc opens a metadata storage backend from a driver-specific DSN/URL.

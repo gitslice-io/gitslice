@@ -93,7 +93,11 @@ func (s *RepositoryService) SearchCode(ctx context.Context, req *corev1.SearchCo
 
 	commitID := strings.TrimSpace(req.GetCommitId())
 	if commitID == "" {
-		ref, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+		targetRef, refErr := resolveAccountTargetRef(ctx, s.Auth, singleAccountForPaths(scope.prefixes), "")
+		if refErr != nil {
+			return nil, refErr
+		}
+		ref, err := s.Repository.GetRef(ctx, targetRef)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				return &corev1.SearchCodeResponse{}, nil

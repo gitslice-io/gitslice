@@ -39,6 +39,7 @@ type AuthStore interface {
 	SubjectIDForUsername(ctx context.Context, username string) (string, error)
 	SubjectsByIDs(ctx context.Context, subjectIDs []string) (map[string]Subject, error)
 	AccountKind(ctx context.Context, accountSlug string) (string, error)
+	AccountDefaultTargetRef(ctx context.Context, accountSlug string) (string, error)
 	CreateOrganization(ctx context.Context, slug string, ownerSubjectIDs []string, createdBy string) error
 	ListAccountMembers(ctx context.Context, accountSlug string) ([]AccountMember, error)
 	SetAccountMemberRole(ctx context.Context, accountSlug, subjectID, role string) error
@@ -87,6 +88,8 @@ type ChangesetStore interface {
 	SubmitChangeset(ctx context.Context, in SubmitInput) (*corev1.SubmitChangesetResponse, error)
 	RecordSubmitBlockedReason(ctx context.Context, changesetID, expectedCurrentPatchsetID, reason string) error
 	PublishPending(ctx context.Context, limit int) (int, error)
+	PublishPendingForRef(ctx context.Context, targetRef string, limit int) (int, error)
+	ListPendingPublishRefs(ctx context.Context, limit int) ([]string, error)
 	PublishGitImportBatch(ctx context.Context, in GitImportBatchInput) ([]GitImportPublishedCommit, error)
 	PendingPublishDepth(ctx context.Context) (int, error)
 	MarkSubmittedFromExternal(ctx context.Context, changesetID, commitID string) (bool, error)
@@ -106,6 +109,8 @@ type DerivedIndexStore interface {
 
 type RepositoryStore interface {
 	GetRef(ctx context.Context, name string) (*corev1.Ref, error)
+	EnsureAccountRef(ctx context.Context, account string) (targetRef string, headCommitID string, err error)
+	ListUnprocessedOutboxRefs(ctx context.Context, limit int) ([]string, error)
 	RootTreeForCommit(ctx context.Context, commitID string) (string, error)
 	HasCommitWithRootTree(ctx context.Context, rootTreeID string) (bool, error)
 	GetFileAtTree(ctx context.Context, rootTreeID, p string) (*FileEntry, error)

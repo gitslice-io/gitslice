@@ -33,7 +33,10 @@ type projectionState struct {
 	Slice          string `json:"slice"`
 	SliceID        string `json:"slice_id"`
 	DefinitionHash string `json:"definition_hash"`
-	// NativeHeadID is the head of refs/global/main the projection reflects.
+	// TargetRef is the native ref (refs/global/main or refs/accounts/<account>/main)
+	// the projection reflects. Empty in legacy state files means refs/global/main.
+	TargetRef string `json:"target_ref,omitempty"`
+	// NativeHeadID is the head of TargetRef the projection reflects.
 	NativeHeadID string `json:"native_head_id"`
 	// GitHead is the projected head commit, "" while the history is empty.
 	GitHead string `json:"git_head"`

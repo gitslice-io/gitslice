@@ -238,7 +238,7 @@ func (s *RepositoryService) ResolveCommit(ctx context.Context, req *corev1.Resol
 		return nil, status.Error(codes.NotFound, "commit not found")
 	}
 	candidates, err := s.Repository.ResolveCommitCandidates(ctx, storage.CommitResolveFilter{
-		RefName:                     req.RefName,
+		RefName:                     filters.refName,
 		IDPrefix:                    idPrefix,
 		PathPrefixes:                filters.prefixes,
 		EntityRefs:                  filters.entityRefs,
@@ -271,7 +271,7 @@ func (s *RepositoryService) ListCommits(ctx context.Context, req *corev1.ListCom
 	if err != nil {
 		return nil, err
 	}
-	page, err := s.listCommitPage(ctx, req.RefName, filters, int(req.Limit), req.PageToken)
+	page, err := s.listCommitPage(ctx, filters.refName, filters, int(req.Limit), req.PageToken)
 	if err != nil {
 		return nil, err
 	}

@@ -694,7 +694,11 @@ func (s *EdgeReadService) resolveSliceSnapshot(
 	if resolvedRoot == "" && s.Repository != nil {
 		cid := strings.TrimSpace(commitID)
 		if cid == "" {
-			ref, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+			targetRef, refErr := resolveSliceTargetRef(ctx, s.Auth, slice, "")
+			if refErr != nil {
+				return sliceSnapshotObjects{}, refErr
+			}
+			ref, err := s.Repository.GetRef(ctx, targetRef)
 			if err != nil {
 				return sliceSnapshotObjects{}, err
 			}

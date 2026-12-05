@@ -22,6 +22,7 @@ func (s *RepositoryService) ReadFile(ctx context.Context, req *corev1.ReadFileRe
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	var resolvedSlice *corev1.Slice
 	if req.Slice != nil {
 		slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.Slice, authz.ActionRead)
 		if err != nil {
@@ -30,6 +31,7 @@ func (s *RepositoryService) ReadFile(ctx context.Context, req *corev1.ReadFileRe
 		if err := ensureRepositoryPathInSlice(slice, p); err != nil {
 			return nil, err
 		}
+		resolvedSlice = slice
 	} else {
 		if err := s.ensureRepositoryPathRead(ctx, subjectID, p); err != nil {
 			return nil, err
@@ -40,6 +42,13 @@ func (s *RepositoryService) ReadFile(ctx context.Context, req *corev1.ReadFileRe
 	}
 	req = cloneReadFileRequest(req)
 	req.Path = p
+	if strings.TrimSpace(req.CommitId) == "" && strings.TrimSpace(req.RootTreeId) == "" {
+		commitID, err := s.resolveReadHeadCommitID(ctx, resolvedSlice, accountSlugForRepositoryPath(p))
+		if err != nil {
+			return nil, err
+		}
+		req.CommitId = commitID
+	}
 	return readFile(ctx, s.Repository, s.ObjectStore, req)
 }
 
@@ -65,6 +74,7 @@ func (s *RepositoryService) ReadFiles(ctx context.Context, req *corev1.ReadFiles
 		}
 		canonical[i] = p
 	}
+	var resolvedSlice *corev1.Slice
 	if req.Slice != nil {
 		slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.Slice, authz.ActionRead)
 		if err != nil {
@@ -75,6 +85,7 @@ func (s *RepositoryService) ReadFiles(ctx context.Context, req *corev1.ReadFiles
 				return nil, err
 			}
 		}
+		resolvedSlice = slice
 	} else {
 		reads := pathReads{auth: s.Auth, slices: s.Slices, subjectID: subjectID}
 		for _, p := range canonical {
@@ -94,8 +105,17 @@ func (s *RepositoryService) ReadFiles(ctx context.Context, req *corev1.ReadFiles
 			return nil, err
 		}
 	} else {
+		commitID := strings.TrimSpace(req.GetCommitId())
+		if commitID == "" {
+			commonAccount := singleAccountForPaths(canonical)
+			var err error
+			commitID, err = s.resolveReadHeadCommitID(ctx, resolvedSlice, commonAccount)
+			if err != nil {
+				return nil, err
+			}
+		}
 		var err error
-		if rootTreeID, err = s.Repository.RootTreeForCommit(ctx, req.GetCommitId()); err != nil {
+		if rootTreeID, err = s.Repository.RootTreeForCommit(ctx, commitID); err != nil {
 			return nil, grpcError(err)
 		}
 	}
@@ -192,4 +212,20 @@ func readFile(ctx context.Context, repository storage.RepositoryStore, objectSto
 		return nil, status.Errorf(codes.ResourceExhausted, "file %s exceeds %d byte unary read limit", p, maxUnaryReadFileBytes)
 	}
 	return &corev1.ReadFileResponse{Data: data, Offset: req.Offset, ContentHash: entry.ContentHash}, nil
+}
+
+func singleAccountForPaths(pathsList []string) string {
+	common := ""
+	for _, p := range pathsList {
+		acct := accountSlugForRepositoryPath(p)
+		if acct == "" {
+			return ""
+		}
+		if common == "" {
+			common = acct
+		} else if common != acct {
+			return ""
+		}
+	}
+	return common
 }

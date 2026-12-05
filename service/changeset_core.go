@@ -46,7 +46,7 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 	if c == nil || c.gitMirrorRunner == nil || c.gitMirrorRunner.Mirrors == nil || cs == nil {
 		return nil
 	}
-	if target := strings.TrimSpace(cs.GetTargetRef()); target != "" && target != storage.DefaultTargetRef {
+	if target := strings.TrimSpace(cs.GetTargetRef()); target != "" && !storage.IsValidTargetRef(target) {
 		return nil
 	}
 	checkSliceID := func(sliceID string) error {

@@ -39,12 +39,21 @@ func (s *RepositoryService) ListDirectory(ctx context.Context, req *corev1.ListD
 	if err := s.ensureAuthorizedRootTree(ctx, subjectID, req.GetRootTreeId()); err != nil {
 		return nil, err
 	}
+	commitID := strings.TrimSpace(req.CommitId)
+	if commitID == "" && strings.TrimSpace(req.RootTreeId) == "" {
+		if acct := accountSlugForRepositoryPath(p); acct != "" {
+			commitID, err = s.resolveReadHeadCommitID(ctx, nil, acct)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	// The root mixes accounts with different readers, so it is listed a level
 	// at a time.
 	if req.Recursive && accountSlugForRepositoryPath(p) != "" {
-		return s.listTree(ctx, req, p)
+		return s.listTree(ctx, req, commitID, p)
 	}
-	entries, err := repositoryListDirectoryAtSource(ctx, s.Repository, req.CommitId, req.RootTreeId, p)
+	entries, err := repositoryListDirectoryAtSource(ctx, s.Repository, commitID, req.RootTreeId, p)
 	if err != nil {
 		return nil, grpcError(err)
 	}
@@ -86,17 +95,24 @@ func (s *RepositoryService) listSliceDirectory(ctx context.Context, subjectID st
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if req.Recursive && sliceIncludesPath(slice, p) {
-		return s.listTree(ctx, req, p)
+	commitID := strings.TrimSpace(req.CommitId)
+	if commitID == "" && strings.TrimSpace(req.RootTreeId) == "" {
+		commitID, err = s.resolveReadHeadCommitID(ctx, slice, "")
+		if err != nil {
+			return nil, err
+		}
 	}
-	if direct, ok, err := s.sliceContainedDirectoryEntries(ctx, slice, req.CommitId, req.RootTreeId, p); ok || err != nil {
+	if req.Recursive && sliceIncludesPath(slice, p) {
+		return s.listTree(ctx, req, commitID, p)
+	}
+	if direct, ok, err := s.sliceContainedDirectoryEntries(ctx, slice, commitID, req.RootTreeId, p); ok || err != nil {
 		if err != nil {
 			return nil, err
 		}
 		page, nextCursor := paginateDirectoryEntries(direct, req.PageSize, req.Cursor)
 		return &corev1.ListDirectoryResponse{Entries: page, NextCursor: nextCursor}, nil
 	}
-	projected, err := s.sliceProjectedDirectoryEntriesShallow(ctx, slice, req.CommitId, req.RootTreeId, p)
+	projected, err := s.sliceProjectedDirectoryEntriesShallow(ctx, slice, commitID, req.RootTreeId, p)
 	if err != nil {
 		return nil, err
 	}
@@ -121,11 +137,14 @@ const listTreeMaxPage = 10000
 // path (the cursor is the last path of the previous page), up to
 // listTreeMaxPage entries a page. Backed by WalkTreeAtTree keyset seeking so
 // paging large trees costs O(depth + pageSize) instead of O(N).
-func (s *RepositoryService) listTree(ctx context.Context, req *corev1.ListDirectoryRequest, p string) (*corev1.ListDirectoryResponse, error) {
+func (s *RepositoryService) listTree(ctx context.Context, req *corev1.ListDirectoryRequest, commitID, p string) (*corev1.ListDirectoryResponse, error) {
 	rootTreeID := strings.TrimSpace(req.GetRootTreeId())
 	if rootTreeID == "" {
+		if strings.TrimSpace(commitID) == "" {
+			commitID = req.GetCommitId()
+		}
 		var err error
-		if rootTreeID, err = s.Repository.RootTreeForCommit(ctx, req.GetCommitId()); err != nil {
+		if rootTreeID, err = s.Repository.RootTreeForCommit(ctx, commitID); err != nil {
 			return nil, grpcError(err)
 		}
 	}

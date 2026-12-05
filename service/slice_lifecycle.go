@@ -188,7 +188,11 @@ func (s *SliceService) pathsLeftWithoutASlice(ctx context.Context, slice *corev1
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	target, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, "")
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.Repository.GetRef(ctx, targetRef)
 	if err != nil {
 		return nil, grpcError(err)
 	}

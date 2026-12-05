@@ -46,7 +46,11 @@ func (s *RepositoryService) Checkout(req *corev1.CheckoutRequest, stream corev1.
 	}
 	commitID := strings.TrimSpace(req.GetCommitId())
 	if commitID == "" {
-		head, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+		targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, "")
+		if err != nil {
+			return err
+		}
+		head, err := s.Repository.GetRef(ctx, targetRef)
 		if err != nil {
 			return grpcError(err)
 		}

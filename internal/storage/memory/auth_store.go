@@ -294,6 +294,28 @@ func (s *AuthStore) AccountKind(ctx context.Context, accountSlug string) (string
 	return "", storage.ErrNotFound
 }
 
+func (s *AuthStore) SetPerAccountRefs(enabled bool) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	s.b.perAccountRefs = enabled
+}
+
+func (s *AuthStore) AccountDefaultTargetRef(ctx context.Context, accountSlug string) (string, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	accountSlug = strings.TrimSpace(accountSlug)
+	if accountSlug == "" {
+		return "", storage.ErrNotFound
+	}
+	if ref, ok := s.b.accountDefaultRefs[accountSlug]; ok && ref != "" {
+		return ref, nil
+	}
+	if s.b.orgAccounts[accountSlug] || s.b.accountSlugTakenLocked(accountSlug) {
+		return storage.DefaultTargetRef, nil
+	}
+	return "", storage.ErrNotFound
+}
+
 func (s *AuthStore) CreateOrganization(ctx context.Context, slug string, ownerSubjectIDs []string, createdBy string) error {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

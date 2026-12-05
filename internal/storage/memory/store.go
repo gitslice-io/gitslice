@@ -123,6 +123,19 @@ type backend struct {
 	checkRunLogs            map[string][]*corev1.CheckRunLog
 	patchsetSecretAllowance map[string]storage.PatchsetSecretAllowance
 	workerLeases            map[string]workerLeaseRecord
+	perAccountRefs          bool
+	accountDefaultRefs      map[string]string
+}
+
+// SetPerAccountRefs enables or disables automatic per-account ref provisioning
+// on newly created accounts.
+func (s *Stores) SetPerAccountRefs(enabled bool) {
+	if s == nil || s.backend == nil {
+		return
+	}
+	s.backend.mu.Lock()
+	defer s.backend.mu.Unlock()
+	s.backend.perAccountRefs = enabled
 }
 
 type cliLoginSession struct {
@@ -237,6 +250,7 @@ func New() *Stores {
 		checkRunLogs:            map[string][]*corev1.CheckRunLog{},
 		patchsetSecretAllowance: map[string]storage.PatchsetSecretAllowance{},
 		workerLeases:            map[string]workerLeaseRecord{},
+		accountDefaultRefs:      map[string]string{},
 	}
 	root := &corev1.Commit{
 		Id:         "mem_root",
@@ -420,11 +434,18 @@ func (b *backend) putCommitWithFilesLocked(commitID string, files []storage.File
 }
 
 func (b *backend) putCommitWithFilesAndDirsLocked(commitID string, files []storage.FileEntry, dirs map[string]struct{}, changedPaths []string, message string) {
+	b.putCommitOnRefWithFilesAndDirsLocked(storage.DefaultTargetRef, commitID, files, dirs, changedPaths, message)
+}
+
+func (b *backend) putCommitOnRefWithFilesAndDirsLocked(targetRef, commitID string, files []storage.FileEntry, dirs map[string]struct{}, changedPaths []string, message string) {
+	if strings.TrimSpace(targetRef) == "" {
+		targetRef = storage.DefaultTargetRef
+	}
 	if commitID == "" {
 		commitID = b.nextIDLocked("commit")
 	}
 	parent := ""
-	if ref := b.refs[storage.DefaultTargetRef]; ref != nil {
+	if ref := b.refs[targetRef]; ref != nil {
 		parent = ref.CommitId
 	}
 	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
@@ -461,12 +482,16 @@ func (b *backend) putCommitWithFilesAndDirsLocked(commitID string, files []stora
 	b.commits[commitID] = cloneCommit(commit)
 	b.commitFiles[commitID] = byPath
 	b.commitDirs[commitID] = dirs
-	b.refs[storage.DefaultTargetRef] = &corev1.Ref{Name: storage.DefaultTargetRef, CommitId: commitID, UpdatedAt: createdAt, UpdatedBy: "memory"}
+	b.refs[targetRef] = &corev1.Ref{Name: targetRef, CommitId: commitID, UpdatedAt: createdAt, UpdatedBy: "memory"}
 }
 
 func (b *backend) ensureAccountRootDirectoryLocked(accountSlug, subjectID string) {
 	accountSlug = strings.TrimSpace(accountSlug)
 	if accountSlug == "" {
+		return
+	}
+	if b.perAccountRefs || strings.HasPrefix(b.accountDefaultRefs[accountSlug], storage.AccountRefPrefix) {
+		b.initPerAccountRefLocked(accountSlug, subjectID)
 		return
 	}
 	ref := b.refs[storage.DefaultTargetRef]
@@ -500,6 +525,43 @@ func (b *backend) ensureAccountRootDirectoryLocked(accountSlug, subjectID string
 		Path:      accountRoot,
 		AccountID: accountSlug,
 		EntityID:  "ent_" + accountSlug,
+		Kind:      "directory",
+	}
+}
+
+func (b *backend) initPerAccountRefLocked(accountSlug, subjectID string) {
+	slug, err := storage.NormalizeSlug(accountSlug, "account")
+	if err != nil {
+		return
+	}
+	targetRef := storage.AccountMainRef(slug)
+	b.accountDefaultRefs[slug] = targetRef
+	if existing := b.refs[targetRef]; existing != nil && existing.CommitId != "" {
+		return
+	}
+	accountRoot := "/" + slug
+	commitID := b.nextIDLocked("commit")
+	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
+	author := strings.TrimSpace(subjectID)
+	if author == "" {
+		author = "system"
+	}
+	commit := &corev1.Commit{
+		Id:           commitID,
+		RootTreeId:   "mem_tree_" + commitID,
+		Author:       author,
+		Message:      "Create account root " + accountRoot,
+		CreatedAt:    createdAt,
+		ChangedPaths: []string{accountRoot},
+	}
+	b.commits[commitID] = cloneCommit(commit)
+	b.commitFiles[commitID] = map[string]storage.FileEntry{}
+	b.commitDirs[commitID] = map[string]struct{}{accountRoot: {}}
+	b.refs[targetRef] = &corev1.Ref{Name: targetRef, CommitId: commitID, UpdatedAt: createdAt, UpdatedBy: author}
+	b.entitiesByPath[accountRoot] = storage.CurrentPathEntity{
+		Path:      accountRoot,
+		AccountID: slug,
+		EntityID:  "ent_" + slug,
 		Kind:      "directory",
 	}
 }

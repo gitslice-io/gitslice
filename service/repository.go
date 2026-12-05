@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"gitslice.io/gitslice/internal/activity"
+	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/derived"
 	"gitslice.io/gitslice/internal/gitimport"
@@ -76,6 +77,7 @@ func (s *RepositoryService) ResolvePath(ctx context.Context, req *corev1.Resolve
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	var resolvedSlice *corev1.Slice
 	if req.Slice != nil {
 		slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.Slice, authz.ActionRead)
 		if err != nil {
@@ -84,6 +86,7 @@ func (s *RepositoryService) ResolvePath(ctx context.Context, req *corev1.Resolve
 		if err := ensureRepositoryPathInSlice(slice, p); err != nil {
 			return nil, err
 		}
+		resolvedSlice = slice
 	} else {
 		if err := s.ensureRepositoryPathRead(ctx, subjectID, p); err != nil {
 			return nil, err
@@ -94,7 +97,34 @@ func (s *RepositoryService) ResolvePath(ctx context.Context, req *corev1.Resolve
 	}
 	req = cloneResolvePathRequest(req)
 	req.Path = p
+	if strings.TrimSpace(req.CommitId) == "" && strings.TrimSpace(req.RootTreeId) == "" {
+		commitID, err := s.resolveReadHeadCommitID(ctx, resolvedSlice, accountSlugForRepositoryPath(p))
+		if err != nil {
+			return nil, err
+		}
+		req.CommitId = commitID
+	}
 	return resolvePath(ctx, s.Repository, req)
+}
+
+func (s *RepositoryService) resolveReadHeadCommitID(ctx context.Context, slice *corev1.Slice, account string) (string, error) {
+	var (
+		targetRef string
+		err       error
+	)
+	if slice != nil {
+		targetRef, err = resolveSliceTargetRef(ctx, s.Auth, slice, "")
+	} else {
+		targetRef, err = resolveAccountTargetRef(ctx, s.Auth, account, "")
+	}
+	if err != nil {
+		return "", err
+	}
+	head, err := s.Repository.GetRef(ctx, targetRef)
+	if err != nil {
+		return "", grpcError(err)
+	}
+	return strings.TrimSpace(head.GetCommitId()), nil
 }
 
 func resolvePath(ctx context.Context, repository storage.RepositoryStore, req *corev1.ResolvePathRequest) (*corev1.ResolvePathResponse, error) {
@@ -180,13 +210,56 @@ func cloneResolvePathRequest(req *corev1.ResolvePathRequest) *corev1.ResolvePath
 	return proto.Clone(req).(*corev1.ResolvePathRequest)
 }
 
+func (s *RepositoryService) authorizeAccountRefRead(ctx context.Context, subjectID, account string) error {
+	authErr := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionRead)
+	if authErr == nil {
+		return nil
+	}
+	if s.Slices == nil {
+		return authErr
+	}
+	authorizer := authz.New(s.Auth)
+	if p, ok := authctx.PrincipalFrom(ctx); ok && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope {
+		for _, sliceID := range p.SliceIDs {
+			slice, err := s.Slices.Get(ctx, sliceID)
+			if err != nil || slice == nil || slice.GetRef() == nil {
+				continue
+			}
+			if strings.EqualFold(slice.GetRef().GetAccount(), account) && authorizer.AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionRead) == nil {
+				return nil
+			}
+		}
+		return authErr
+	}
+	visibilityMode := "public"
+	if strings.TrimSpace(subjectID) != "" {
+		visibilityMode = "visible"
+	}
+	slices, _, err := s.Slices.ListSorted(ctx, account, visibilityMode, subjectID, "", 1, true, storage.SliceSortName)
+	if err != nil {
+		return authErr
+	}
+	for _, slice := range slices {
+		if authorizer.AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionRead) == nil {
+			return nil
+		}
+	}
+	return authErr
+}
+
 func (s *RepositoryService) GetRef(ctx context.Context, req *corev1.GetRefRequest) (*corev1.Ref, error) {
 	refName := strings.TrimSpace(req.GetRefName())
-	if err := requireDefaultTargetRef(refName); err != nil {
-		return nil, err
-	}
 	if refName == "" {
 		refName = storage.DefaultTargetRef
+	}
+	if refName != storage.DefaultTargetRef {
+		account, ok := storage.ParseAccountMainRef(refName)
+		if !ok {
+			return nil, status.Errorf(codes.InvalidArgument, "target ref %q is not supported", refName)
+		}
+		if err := s.authorizeAccountRefRead(ctx, optionalSubject(ctx), account); err != nil {
+			return nil, err
+		}
 	}
 	ref, err := s.Repository.GetRef(ctx, refName)
 	if err != nil {

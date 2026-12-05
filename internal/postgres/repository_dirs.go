@@ -22,10 +22,46 @@ const (
 )
 
 // EnsureDirectories creates any missing directories along dirPaths in a single
-// direct commit on refs/global/main, returning the newly created directory
-// paths in shallow-to-deep order. If any requested path or ancestor already
-// exists as a non-directory file, it returns ErrInvalid.
+// direct commit on the target ref (the account's default_target_ref when all
+// paths belong to a single account with a configured ref, otherwise
+// refs/global/main), returning the newly created directory paths in
+// shallow-to-deep order. If any requested path or ancestor already exists as a
+// non-directory file, it returns ErrInvalid.
 func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID string, dirPaths []string, message string) ([]string, error) {
+	targetRef := DefaultTargetRef
+	if acct := singleAccountForPaths(dirPaths); acct != "" {
+		var configured string
+		if err := s.db.QueryRowContext(ctx, `select default_target_ref from accounts where slug = $1`, acct).Scan(&configured); err == nil {
+			configured = strings.TrimSpace(configured)
+			if configured != "" && storage.IsValidTargetRef(configured) {
+				targetRef = configured
+			}
+		}
+	}
+	return s.EnsureDirectoriesOnRef(ctx, targetRef, subjectID, dirPaths, message)
+}
+
+func singleAccountForPaths(dirPaths []string) string {
+	var shared string
+	for _, p := range dirPaths {
+		slug := accountSlugFromPath(p)
+		if slug == "" {
+			return ""
+		}
+		if shared == "" {
+			shared = slug
+		} else if shared != slug {
+			return ""
+		}
+	}
+	return shared
+}
+
+// EnsureDirectoriesOnRef creates any missing directories along dirPaths in a
+// single direct commit on targetRef, returning the newly created directory
+// paths in shallow-to-deep order.
+func (s *RepositoryStore) EnsureDirectoriesOnRef(ctx context.Context, targetRef, subjectID string, dirPaths []string, message string) ([]string, error) {
+	targetRef = normalizeTargetRef(targetRef)
 	candidates := storage.DirectoryHierarchy(dirPaths)
 	if len(candidates) == 0 {
 		return nil, nil
@@ -48,7 +84,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			from refs r
 			join commits c on c.id = r.commit_id
 			where r.name = $1
-		`, DefaultTargetRef).Scan(&initialRootTreeID)
+		`, targetRef).Scan(&initialRootTreeID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -73,7 +109,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			return nil, nil
 		}
 
-		leaseName := storage.PublisherLeaseName(DefaultTargetRef)
+		leaseName := storage.PublisherLeaseName(targetRef)
 		leaseOwner, randErr := objectid.RandomID("dir")
 		if randErr != nil || leaseOwner == "" {
 			leaseOwner = "ensure_dirs"
@@ -92,7 +128,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			if ctx.Err() != nil {
 				return nil, leaseErr
 			}
-			slog.Debug("ensure directories publisher lease acquire failed; falling back to ref CAS", "ref", DefaultTargetRef, "error", leaseErr)
+			slog.Debug("ensure directories publisher lease acquire failed; falling back to ref CAS", "ref", targetRef, "error", leaseErr)
 		} else if acquired && releaseLease != nil {
 			stopRenew := storage.KeepLeaseAlive(ctx, s.leases, leaseName, leaseOwner, ensureDirsLeaseTTL)
 			defer func() {
@@ -110,7 +146,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			from refs r
 			join commits c on c.id = r.commit_id
 			where r.name = $1
-		`, DefaultTargetRef).Scan(&currentCommitID, &rootTreeID)
+		`, targetRef).Scan(&currentCommitID, &rootTreeID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -144,7 +180,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 		}
 
 		// Build and persist the new root tree in object storage BEFORE taking
-		// any row lock on refs so slow R2 writes cannot stall global ref publishers.
+		// any row lock on refs so slow R2 writes cannot stall ref publishers.
 		newRootTreeID, err := s.trees.ApplyEdits(ctx, rootTreeID, treeEdits)
 		if err != nil {
 			if strings.Contains(err.Error(), "is not a directory") {
@@ -173,7 +209,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			select commit_id
 			from refs
 			where name = $1
-			`+rowLockNoKeyUpdateDialect(d), DefaultTargetRef).Scan(&lockedCommitID)
+			`+rowLockNoKeyUpdateDialect(d), targetRef).Scan(&lockedCommitID)
 		if errors.Is(err, sql.ErrNoRows) {
 			_ = tx.Rollback()
 			return nil, ErrNotFound
@@ -190,7 +226,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 		for _, head := range heads {
 			checkPaths = append(checkPaths, head.Path)
 		}
-		hasProvisional, err := hasConflictingProvisionalPathHeadsTx(ctx, tx, checkPaths, missing)
+		hasProvisional, err := hasConflictingProvisionalPathHeadsTx(ctx, tx, targetRef, checkPaths, missing)
 		if err != nil {
 			_ = tx.Rollback()
 			return nil, err
@@ -233,7 +269,7 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			update refs
 			set commit_id = $1, version = version + 1, updated_at = $2, updated_by = $3
 			where name = $4 and commit_id = $5
-		`, commitID, now, subjectID, DefaultTargetRef, currentCommitID)
+		`, commitID, now, subjectID, targetRef, currentCommitID)
 		if err != nil {
 			_ = tx.Rollback()
 			return nil, err
@@ -247,15 +283,15 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 			_ = tx.Rollback()
 			continue
 		}
-		if err := insertCommitChangedPathsTx(ctx, tx, d, DefaultTargetRef, commitID, missing, now); err != nil {
+		if err := insertCommitChangedPathsTx(ctx, tx, d, targetRef, commitID, missing, now); err != nil {
 			_ = tx.Rollback()
 			return nil, err
 		}
-		if err := upsertPathHeadsTx(ctx, tx, d, heads, "", ""); err != nil {
+		if err := upsertPathHeadsTx(ctx, tx, d, targetRef, heads, "", ""); err != nil {
 			_ = tx.Rollback()
 			return nil, err
 		}
-		if err := recordDirectoriesEntityUpdatesTx(ctx, tx, d, currentCommitID, commitID, missing, fileEdits, now); err != nil {
+		if err := recordDirectoriesEntityUpdatesTx(ctx, tx, d, targetRef, currentCommitID, commitID, missing, fileEdits, now); err != nil {
 			_ = tx.Rollback()
 			return nil, err
 		}
@@ -267,7 +303,8 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 	return nil, ErrConflict
 }
 
-func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, baseCommitID, commitID string, createdDirs []string, fileEdits []*corev1.FileEdit, committedAt time.Time) error {
+func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, baseCommitID, commitID string, createdDirs []string, fileEdits []*corev1.FileEdit, committedAt time.Time) error {
+	targetRef = normalizeTargetRef(targetRef)
 	var hasPendingOutbox bool
 	if err := tx.QueryRowContext(ctx, `
 		select exists(
@@ -277,12 +314,12 @@ func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.D
 			  and kind in ($1, $2)
 			  and target_ref = $3
 		)
-	`, outboxKindCommitPublished, outboxKindGitImportBatchPublished, DefaultTargetRef).Scan(&hasPendingOutbox); err != nil {
+	`, outboxKindCommitPublished, outboxKindGitImportBatchPublished, targetRef).Scan(&hasPendingOutbox); err != nil {
 		return err
 	}
 	if hasPendingOutbox {
 		return insertCommitPublishedOutboxTx(ctx, tx, []commitPublishedPayload{{
-			TargetRef:    DefaultTargetRef,
+			TargetRef:    targetRef,
 			CommitID:     commitID,
 			BaseCommitID: baseCommitID,
 			ChangedPaths: createdDirs,
@@ -300,7 +337,7 @@ func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.D
 			select entity_id
 			from current_path_entities
 			where target_ref = $1 and path = $2
-		`, DefaultTargetRef, dirPath).Scan(&entityID)
+		`, targetRef, dirPath).Scan(&entityID)
 		if errors.Is(err, sql.ErrNoRows) {
 			entityID, err = objectid.RandomID("ent")
 			if err != nil {
@@ -323,10 +360,10 @@ func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.D
 			EntityID:  entityID,
 			Kind:      "directory",
 		}
-		if err := upsertCurrentPathEntityTx(ctx, tx, d, DefaultTargetRef, entity); err != nil {
+		if err := upsertCurrentPathEntityTx(ctx, tx, d, targetRef, entity); err != nil {
 			return err
 		}
-		if err := insertEntityChangeTx(ctx, tx, d, DefaultTargetRef, commitID, entityChange{
+		if err := insertEntityChangeTx(ctx, tx, d, targetRef, commitID, entityChange{
 			Entity:     entity,
 			Path:       dirPath,
 			ChangeKind: "added",
@@ -340,6 +377,6 @@ func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.D
 		update ref_materialized_heads
 		set commit_id = $2, updated_at = now()
 		where target_ref = $1 and commit_id = $3
-	`, DefaultTargetRef, commitID, baseCommitID)
+	`, targetRef, commitID, baseCommitID)
 	return err
 }

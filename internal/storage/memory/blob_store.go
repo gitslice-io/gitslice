@@ -152,13 +152,23 @@ func (s *BlobStore) PathsByContentHash(ctx context.Context, contentHashes []stri
 	for _, contentHash := range contentHashes {
 		wanted[contentHash] = struct{}{}
 	}
-	ref := s.b.refs[storage.DefaultTargetRef]
-	if ref == nil {
-		return out, nil
-	}
-	for path, file := range s.b.commitFiles[ref.CommitId] {
-		if _, ok := wanted[file.ContentHash]; ok {
-			out[file.ContentHash] = append(out[file.ContentHash], path)
+	seen := map[string]map[string]struct{}{}
+	for _, ref := range s.b.refs {
+		if ref == nil {
+			continue
+		}
+		for p, file := range s.b.commitFiles[ref.CommitId] {
+			if _, ok := wanted[file.ContentHash]; !ok {
+				continue
+			}
+			if seen[file.ContentHash] == nil {
+				seen[file.ContentHash] = map[string]struct{}{}
+			}
+			if _, dup := seen[file.ContentHash][p]; dup {
+				continue
+			}
+			seen[file.ContentHash][p] = struct{}{}
+			out[file.ContentHash] = append(out[file.ContentHash], p)
 		}
 	}
 	for contentHash := range out {

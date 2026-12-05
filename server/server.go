@@ -90,6 +90,7 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 	db, err := storage.OpenWithOptions(ctx, cfg.Storage.DatabaseDriver, cfg.Storage.DatabaseURL, storage.OpenOptions{
 		ReadDatabaseURL:  cfg.Storage.ReadDatabaseURL,
 		ReadMaxOpenConns: cfg.Storage.ReadMaxOpenConns,
+		PerAccountRefs:   cfg.Storage.PerAccountRefs,
 	})
 	if err != nil {
 		return nil, err
@@ -430,7 +431,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 			app.gate,
 			db.Coordinator(),
 			nodeID,
-			storage.DefaultTargetRef,
+			"",
 		)
 		db.Changesets().SetPendingPublishListener(app.pubRunner.Nudge)
 	}
@@ -499,6 +500,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	// starts so dispatcher never observes a nil handler.
 	gitMirrors.SetPusher(service.GitMirrorPusher(projector.PushMirror), mirrorRequest)
 	gitMirrors.SetPuller((&service.GitMirrorPuller{
+		Auth:                db.Auth(),
 		Slices:              db.Slices(),
 		Repository:          db.Repository(),
 		Blobs:               db.Blobs(),
@@ -826,6 +828,20 @@ func newObjectStore(cfg Config) (service.ObjectStore, error) {
 
 type searchIndexerAdapter struct {
 	svc *searchshard.Service
+}
+
+func (a searchIndexerAdapter) IndexRefCommit(ctx context.Context, targetRef, commitID string) error {
+	if a.svc == nil {
+		return nil
+	}
+	if account, ok := storage.ParseAccountMainRef(targetRef); ok {
+		_, err := a.svc.IndexScopeCommit(ctx, account, commitID)
+		if errors.Is(err, searchshard.ErrAutoIndexLimitExceeded) || errors.Is(err, searchshard.ErrIndexLeaseHeld) {
+			return nil
+		}
+		return err
+	}
+	return a.IndexCommit(ctx, commitID)
 }
 
 func (a searchIndexerAdapter) IndexCommit(ctx context.Context, commitID string) error {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"gitslice.io/gitslice/core/paths"
@@ -88,12 +87,17 @@ func (s *RepositoryService) BlameFile(ctx context.Context, req *corev1.BlameFile
 		pathAllowedCache[canonical] = allowed
 		return allowed
 	}
-	refName := strings.TrimSpace(req.GetRefName())
-	if err := requireDefaultTargetRef(refName); err != nil {
-		return nil, err
+	var (
+		refName string
+		refErr  error
+	)
+	if authorizedSlice != nil {
+		refName, refErr = resolveSliceTargetRef(ctx, s.Auth, authorizedSlice, req.GetRefName())
+	} else {
+		refName, refErr = resolveAccountTargetRef(ctx, s.Auth, accountSlugForRepositoryPath(p), req.GetRefName())
 	}
-	if refName == "" {
-		refName = storage.DefaultTargetRef
+	if refErr != nil {
+		return nil, refErr
 	}
 	trace.Mark("access")
 

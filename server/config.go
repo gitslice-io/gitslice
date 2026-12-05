@@ -146,6 +146,10 @@ type StorageConfig struct {
 	GitCacheMaxBytes   int64
 	SecretsKey         string
 	RequireSecretsKey  bool
+	// PerAccountRefs initializes newly created accounts with an isolated
+	// refs/accounts/<account>/main ref instead of sharing refs/global/main
+	// (GITSLICE_PER_ACCOUNT_REFS=1; default false).
+	PerAccountRefs bool
 }
 
 // AuthConfig configures caller authentication providers (dev, Clerk, OIDC, or
@@ -281,6 +285,7 @@ func ConfigFromEnv() Config {
 			GitCacheMaxBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_GIT_CACHE_MAX_BYTES"), 0),
 			SecretsKey:         os.Getenv("GITSLICE_SECRETS_KEY"),
 			RequireSecretsKey:  os.Getenv("GITSLICE_REQUIRE_SECRETS_KEY") == "1",
+			PerAccountRefs:     envEnabled(os.Getenv("GITSLICE_PER_ACCOUNT_REFS")),
 		},
 		Auth: AuthConfig{
 			Provider:           os.Getenv("AUTH_PROVIDER"),

@@ -13,6 +13,7 @@ import (
 )
 
 type listCommitFilters struct {
+	refName                     string
 	prefixes                    []string
 	entityRefs                  []storage.HistoryEntityRef
 	includePrefixesWithEntities bool
@@ -21,6 +22,7 @@ type listCommitFilters struct {
 
 func (s *RepositoryService) listCommitFilters(ctx context.Context, subjectID string, req *corev1.ListCommitsRequest) (listCommitFilters, error) {
 	var prefixes []string
+	var resolvedSlice *corev1.Slice
 	filtered := false
 	if req.Slice != nil {
 		filtered = true
@@ -31,6 +33,7 @@ func (s *RepositoryService) listCommitFilters(ctx context.Context, subjectID str
 		if err != nil {
 			return listCommitFilters{}, err
 		}
+		resolvedSlice = slice
 		for _, included := range slice.Definition.IncludedPaths {
 			prefix, err := repositoryReadPath(included)
 			if err != nil {
@@ -40,15 +43,49 @@ func (s *RepositoryService) listCommitFilters(ctx context.Context, subjectID str
 		}
 	}
 	pathFilter := strings.TrimSpace(req.Path)
+	resolveRef := func(accountHint string) (string, error) {
+		if resolvedSlice != nil {
+			return resolveSliceTargetRef(ctx, s.Auth, resolvedSlice, req.RefName)
+		}
+		if accountHint != "" {
+			return resolveAccountTargetRef(ctx, s.Auth, accountHint, req.RefName)
+		}
+		requested := strings.TrimSpace(req.RefName)
+		if requested == "" {
+			return storage.DefaultTargetRef, nil
+		}
+		if requested == storage.DefaultTargetRef {
+			return requested, nil
+		}
+		if account, ok := storage.ParseAccountMainRef(requested); ok {
+			if err := s.authorizeAccountRefRead(ctx, subjectID, account); err != nil {
+				return "", err
+			}
+			return requested, nil
+		}
+		return "", status.Errorf(codes.InvalidArgument, "target ref %q is not supported", requested)
+	}
 	if pathFilter == "" {
 		if len(prefixes) == 0 {
 			accountPrefixes, err := s.readableAccountPrefixes(ctx, subjectID)
 			if err != nil {
 				return listCommitFilters{}, err
 			}
-			return listCommitFilters{prefixes: accountPrefixes, filtered: true}, nil
+			accountHint := ""
+			if len(accountPrefixes) == 1 {
+				accountHint = accountSlugForRepositoryPath(accountPrefixes[0])
+			}
+			refName, err := resolveRef(accountHint)
+			if err != nil {
+				return listCommitFilters{}, err
+			}
+			return listCommitFilters{refName: refName, prefixes: accountPrefixes, filtered: true}, nil
 		}
-		return listCommitFilters{prefixes: prefixes, filtered: filtered}, nil
+		refName, err := resolveRef("")
+		if err != nil {
+			return listCommitFilters{}, err
+		}
+		return listCommitFilters{refName: refName, prefixes: prefixes, filtered: filtered}, nil
 	}
 	p, err := repositoryReadPath(pathFilter)
 	if err != nil {
@@ -60,7 +97,15 @@ func (s *RepositoryService) listCommitFilters(ctx context.Context, subjectID str
 			if err != nil {
 				return listCommitFilters{}, err
 			}
-			return listCommitFilters{prefixes: accountPrefixes, filtered: true}, nil
+			accountHint := ""
+			if len(accountPrefixes) == 1 {
+				accountHint = accountSlugForRepositoryPath(accountPrefixes[0])
+			}
+			refName, err := resolveRef(accountHint)
+			if err != nil {
+				return listCommitFilters{}, err
+			}
+			return listCommitFilters{refName: refName, prefixes: accountPrefixes, filtered: true}, nil
 		}
 		if err := s.ensureRepositoryPathRead(ctx, subjectID, p); err != nil {
 			return listCommitFilters{}, err
@@ -69,11 +114,15 @@ func (s *RepositoryService) listCommitFilters(ctx context.Context, subjectID str
 	} else {
 		prefixes = intersectPathPrefixes(p, prefixes)
 	}
-	filters := listCommitFilters{prefixes: prefixes, filtered: true}
+	refName, err := resolveRef(accountSlugForRepositoryPath(p))
+	if err != nil {
+		return listCommitFilters{}, err
+	}
+	filters := listCommitFilters{refName: refName, prefixes: prefixes, filtered: true}
 	if p == "/" || (req.FollowMoves != nil && !req.GetFollowMoves()) || len(prefixes) == 0 {
 		return filters, nil
 	}
-	refs, includePrefixes, err := s.historyEntityRefsForPathPrefixes(ctx, req.RefName, p, prefixes)
+	refs, includePrefixes, err := s.historyEntityRefsForPathPrefixes(ctx, refName, p, prefixes)
 	if err != nil {
 		return listCommitFilters{}, err
 	}

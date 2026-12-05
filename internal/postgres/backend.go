@@ -27,6 +27,7 @@ func OpenBackendWithOptions(ctx context.Context, databaseURL string, opts storag
 	db, err := OpenWithOptions(ctx, databaseURL, DBOptions{
 		ReadDatabaseURL:  opts.ReadDatabaseURL,
 		ReadMaxOpenConns: opts.ReadMaxOpenConns,
+		PerAccountRefs:   opts.PerAccountRefs,
 	})
 	if err != nil {
 		return nil, err

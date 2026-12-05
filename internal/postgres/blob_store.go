@@ -211,7 +211,7 @@ func (s *BlobStore) PathsByContentHash(ctx context.Context, contentHashes []stri
 	err := sqldb.ChunkSlice(contentHashes, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := s.db.QueryContext(ctx, `
-			select content_hash, path
+			select distinct content_hash, path
 			from path_heads
 			where content_hash in (`+inSQL+`)
 			  and content_hash is not null

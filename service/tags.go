@@ -43,7 +43,11 @@ func (s *SliceService) CreateTag(ctx context.Context, req *corev1.CreateTagReque
 	}
 	commitID := strings.TrimSpace(req.GetCommitId())
 	if commitID == "" {
-		head, err := s.Repository.GetRef(ctx, storage.DefaultTargetRef)
+		targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, "")
+		if err != nil {
+			return nil, err
+		}
+		head, err := s.Repository.GetRef(ctx, targetRef)
 		if err != nil {
 			return nil, grpcError(err)
 		}

@@ -229,7 +229,7 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 		return nil, blockSubmitTx(ctx, tx, cs.ID, storage.SubmitBlockCodeStalePathBase, storage.StaleBaseReason)
 	}
 	d := dialectForDB(s.db)
-	if err := applyPathHeadEditsTx(ctx, tx, d, cs.ID, patchset.Id, patchset.FileEdits); err != nil {
+	if err := applyPathHeadEditsTx(ctx, tx, d, cs.TargetRef, cs.ID, patchset.Id, patchset.FileEdits); err != nil {
 		return nil, err
 	}
 	pendingID, err := objectid.RandomID("pub")
