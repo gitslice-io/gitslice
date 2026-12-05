@@ -37,14 +37,17 @@ export function StartHereDoc() {
           >
             sandbox/linux
           </Link>{" "}
-          slice without cloning gigabytes, edit one file, and open a draft changeset. Any signed-in
-          user can propose draft changesets on public slices (only maintainers can submit).
+          slice without cloning gigabytes, edit one file, and open a draft changeset. Works out of
+          the box on macOS (built-in local NFSv3, no macFUSE required) and Linux with FUSE 3. Any
+          signed-in user can propose draft changesets on public slices (only maintainers can
+          submit).
         </p>
         <CommandBlock label="Linux lazy starter commands" lang="bash">
           {LINUX_STARTER_COMMANDS}
         </CommandBlock>
         <p className="text-[0.8125rem] leading-6 text-slate-500 dark:text-zinc-400">
-          On Windows or environments without FUSE, use the scoped subsystem slice{" "}
+          On Windows or Linux containers without <InlineCode>/dev/fuse</InlineCode>, use the scoped
+          subsystem slice{" "}
           <Link
             className={docTextLinkClass}
             params={{ account: "sandbox", slice: "linux-mm" }}
@@ -84,15 +87,22 @@ export function StartHereDoc() {
 
       <DocSectionCard id="good-to-know" title="Good to know up front">
         <ul className="space-y-2.5">
+          <BulletPoint label="Keep GitHub if you want:">
+            You do not have to migrate a repository off GitHub to use Gitslice. Follow an existing
+            GitHub repo with <DocLink section="mirrors">Git Mirrors</DocLink> (
+            <InlineCode>--mode follow --open-prs</InlineCode>) so teammates keep reviewing and
+            merging normal GitHub PRs.
+          </BulletPoint>
           <BulletPoint label="Private by default:">
             New slices, including your home slice, are visible only to signed-in members of your
             account. Share a slice with teammates or agents via{" "}
             <InlineCode>gs slice share</InlineCode>, or make it publicly readable with{" "}
             <InlineCode>gs slice update &lt;account&gt;/&lt;slice&gt; --visibility public</InlineCode>.
           </BulletPoint>
-          <BulletPoint label="Large slices:">
-            Use <InlineCode>gs init --lazy</InlineCode> on Linux or macOS with FUSE to mount a
-            slice in seconds and fetch file contents on demand. See{" "}
+          <BulletPoint label="Large slices & parallel workspaces:">
+            Standard <InlineCode>gs init</InlineCode> uses copy-on-write from a shared local cache,
+            and <InlineCode>gs init --lazy</InlineCode> mounts slices on demand (macOS NFSv3, Linux
+            FUSE 3) without downloading untouched files. See{" "}
             <DocLink section="lazy">Lazy Workspaces</DocLink>.
           </BulletPoint>
           <BulletPoint label="Other install paths:">
@@ -101,19 +111,24 @@ export function StartHereDoc() {
           </BulletPoint>
         </ul>
 
-        <div className="mt-6 grid gap-3 sm:grid-cols-3">
+        <div className="mt-6 grid gap-3 sm:grid-cols-2">
           <NextDocCard
             description="Learn how accounts, slices, workspaces, changesets, and roles fit together."
             section="concepts"
             title="Understand the model"
           />
           <NextDocCard
-            description="Coming from Git? Translate repos, branches, PRs, and imports."
+            description="Coming from Git? Translate repos, branches, PRs, search, and imports."
             section="git-users"
             title="Read the Git guide"
           />
           <NextDocCard
-            description="Set up coding agents with single-use invites, contributor roles, or MCP."
+            description="See where Git hurts at agent scale, measured benchmarks, and when plain Git is better."
+            section="vs-worktrees"
+            title="Compare vs. Git"
+          />
+          <NextDocCard
+            description="Connect coding agents with single-use invites, scoped leases, contributor roles, or MCP."
             section="agents"
             title="Work with agents"
           />

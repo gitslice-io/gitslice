@@ -100,7 +100,7 @@ export const docNavGroups: DocNavGroup[] = [
         groupId: "workspaces-agents",
         groupTitle: "Workspaces & agents",
         title: "Lazy Workspaces",
-        description: "Mount a slice in seconds, fetch files on read, checkpoint, rewind, and fork.",
+        description: "Compare CoW checkouts vs. on-demand --lazy mounts (macOS NFSv3, Linux FUSE 3), checkpoints, rewind, and fork.",
         toc: [
           { id: "when-to-use", title: "When to use one" },
           { id: "start", title: "Start" },
@@ -116,16 +116,16 @@ export const docNavGroups: DocNavGroup[] = [
         groupId: "workspaces-agents",
         groupTitle: "Workspaces & agents",
         title: "Agents",
-        description: "Self-signup, delegated keys, safe contributor roles, MCP, and CI daemons.",
+        description: "Agent Skill, single-use invites, capability leases, safe contributor roles, 17-tool MCP, and CI daemons.",
         toc: [
           { id: "agent-skill", title: "Install the Agent Skill & Plugin" },
-          { id: "agent-harness", title: "Ancestor guides & agent.yaml" },
           { id: "agent-invites", title: "Option 1: Single-use invite" },
           { id: "agent-signup", title: "Option 2: Self-register" },
           { id: "agent-owner-provision", title: "Option 3: Provision as owner" },
-          { id: "agent-web-login", title: "Sign in to the web UI" },
           { id: "guardrails", title: "Keep agents safe" },
           { id: "mcp", title: "MCP server" },
+          { id: "agent-harness", title: "Ancestor guides & agent.yaml" },
+          { id: "agent-web-login", title: "Sign in to the web UI" },
           { id: "ci-daemon", title: "Run an automation daemon" }
         ]
       }
@@ -198,7 +198,7 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "what-is-pushed", title: "What is pushed" },
           { id: "when-it-pushes", title: "When it pushes" },
           { id: "follower-mode", title: "Follower mode" },
-          { id: "pr-identity", title: "Per-user PR identity & local hooks" },
+          { id: "pr-identity", title: "Per-user PR identity" },
           { id: "no-force-push", title: "It never force-pushes" },
           { id: "token-rotation", title: "When the token expires" },
           { id: "security", title: "Security" },

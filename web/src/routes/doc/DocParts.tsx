@@ -365,8 +365,8 @@ export function DocTable({
                     className={
                       colIndex === 0
                         ? firstColMono
-                          ? "whitespace-nowrap px-4 py-3 align-top font-mono text-[0.8125rem] font-medium text-zinc-950 dark:text-zinc-50"
-                          : "whitespace-nowrap px-4 py-3 align-top font-medium text-zinc-950 dark:text-zinc-50"
+                          ? "min-w-[8.5rem] max-w-[18rem] px-4 py-3 align-top font-mono text-[0.8125rem] font-medium leading-6 text-zinc-950 [overflow-wrap:anywhere] dark:text-zinc-50"
+                          : "min-w-[8.5rem] max-w-[16rem] px-4 py-3 align-top font-medium leading-6 text-zinc-950 [overflow-wrap:break-word] dark:text-zinc-50"
                         : "px-4 py-3 align-top leading-6 text-slate-600 dark:text-zinc-400"
                     }
                     key={colIndex}

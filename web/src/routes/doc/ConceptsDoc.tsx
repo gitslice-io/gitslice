@@ -1,18 +1,19 @@
 import {
   BulletPoint,
   CommandBlock,
+  DocLink,
   DocSectionCard,
   DocTable,
   InlineCode,
   PageHeader
 } from "./DocParts";
-import { conceptCards, lifecycleSteps, sliceRoles } from "./conceptsData";
+import { conceptCards, lifecycleSteps, mergePolicyRows, sliceRoles } from "./conceptsData";
 
 export function ConceptsDoc() {
   return (
     <div>
       <PageHeader
-        description="Gitslice is native source storage first, Git compatibility second. These core nouns explain how paths, slices, workspaces, permissions, and landings fit together."
+        description="One unified monorepo per account, named slices for teams and agents, branchless workspaces, and server-side changesets — with full Git and GitHub compatibility."
         section="concepts"
         title="Concepts"
       />
@@ -39,6 +40,9 @@ export function ConceptsDoc() {
         <p>
           One mental model covers every command: global paths live under an account, a slice picks
           the paths a person or agent needs, and a workspace checks out or mounts only that slice.
+          Commit-exact search works across the same graph from the web UI (
+          <InlineCode>/search</InlineCode>), CLI (<InlineCode>gs search</InlineCode>), and{" "}
+          <DocLink section="agents">MCP</DocLink> without cloning everything locally.
         </p>
         <CommandBlock label="object hierarchy example" lang="text" title="Source graph hierarchy">{`Global source graph:  /acme/services/payments/...
                       /acme/libs/money/...
@@ -70,30 +74,29 @@ Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native
             non-overlapping stale changesets automatically as a new patchset (re-running checks and
             approvals).
           </BulletPoint>
-          <BulletPoint label="Merge policies & hot-file rules (.gitslice/merge.yaml):">
-            Configure per-folder and per-path merge strategies in{" "}
-            <InlineCode>.gitslice/merge.yaml</InlineCode> (nearest file wins, first matching rule
-            applies): <InlineCode>merge: ast</InlineCode> (the implicit default) runs 3-way line
-            merge with AST/structural auto-merge fallback (and optional{" "}
-            <InlineCode>recheck: [...]</InlineCode> verification),{" "}
-            <InlineCode>merge: line</InlineCode> restricts a folder or glob to strict 3-way text
-            merge (disabling AST auto-merge), and <InlineCode>merge: fail</InlineCode> never
-            auto-merges when both sides modified a file. For lockfiles and generated files,{" "}
-            <InlineCode>merge: recheck</InlineCode> requires verification checks on every merged
-            patchset, <InlineCode>merge: regenerate</InlineCode> skips text merge and runs your
-            regenerator command locally on <InlineCode>gs sync</InlineCode> (or via a CI check with
-            automatic patchset writeback on <InlineCode>merge_on_submit</InlineCode>), and{" "}
-            <InlineCode>recheck_on_base_change: true</InlineCode> forces a rebase and CI re-run
-            whenever a matching file moves on <InlineCode>main</InlineCode> without blocking
-            unrelated slices.
-          </BulletPoint>
           <BulletPoint label="Advisory path intents:">
             When multiple people or agents edit the same slice in parallel, reserve a path or glob
-            with <InlineCode>gs intent &apos;src/billing/**&apos; --for 2h -m &quot;refactor billing&quot;</InlineCode>{" "}
+            with{" "}
+            <InlineCode>
+              gs intent &apos;src/billing/**&apos; --for 2h -m &quot;refactor billing&quot;
+            </InlineCode>{" "}
             so overlapping work surfaces warnings in <InlineCode>gs status</InlineCode>,{" "}
             <InlineCode>gs sync</InlineCode>, and <InlineCode>gs create</InlineCode>.
           </BulletPoint>
         </ul>
+        <p>
+          Configure per-folder and per-path merge strategies in{" "}
+          <InlineCode>.gitslice/merge.yaml</InlineCode> (nearest file wins, first matching rule
+          applies; add <InlineCode>recheck_on_base_change: true</InlineCode> to force a rebase and
+          CI re-run whenever a matching file moves on <InlineCode>main</InlineCode>). See the full
+          schema in <DocLink section="config">Config Reference</DocLink>:
+        </p>
+        <DocTable
+          ariaLabel="Supported .gitslice/merge.yaml merge strategies"
+          firstColMono
+          head={["Strategy", "Behavior"]}
+          rows={mergePolicyRows}
+        />
       </DocSectionCard>
 
       <DocSectionCard id="stacked-changesets" title="Stacked changeset workflow">

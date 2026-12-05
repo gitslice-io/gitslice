@@ -42,9 +42,13 @@ gs submit`}</CommandBlock>
           <InlineCode>refs/global/main</InlineCode>. Need to bring an existing Git repo over first?
           Run{" "}
           <InlineCode>gs import &lt;repo-url&gt; --mount /&lt;account&gt;/&lt;project&gt;</InlineCode>{" "}
-          or <InlineCode>gs migrate github &lt;owner/repo&gt;</InlineCode>, and optionally attach a{" "}
-          <DocLink section="mirrors">Git mirror</DocLink> to keep GitHub in sync after every
-          landing.
+          or <InlineCode>gs migrate github &lt;owner/repo&gt;</InlineCode>, or attach a{" "}
+          <DocLink section="mirrors">Git mirror</DocLink> in follower mode (
+          <InlineCode>--mode follow --open-prs</InlineCode>) to keep GitHub as source of truth. For
+          commit-exact search without cloning everything locally, run{" "}
+          <InlineCode>gs search &lt;query&gt;</InlineCode> (or use <InlineCode>/search</InlineCode>{" "}
+          in the web UI). Wondering when to use Gitslice vs. plain Git? See{" "}
+          <DocLink section="vs-worktrees">vs. Git</DocLink>.
         </p>
       </DocSectionCard>
 

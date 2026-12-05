@@ -12,17 +12,19 @@ const params = vi.hoisted(() => ({ current: {} as { section?: string } }));
 vi.mock("@tanstack/react-router", () => ({
   Link: ({
     children,
+    hash,
     params: _linkParams,
     reloadDocument: _reloadDocument,
     to,
     ...rest
   }: {
     children: ReactNode;
+    hash?: string;
     params?: Record<string, string>;
     reloadDocument?: boolean;
     to?: string;
   } & Record<string, unknown>) => (
-    <a {...rest} href={to ?? "#"}>
+    <a {...rest} href={hash ? `${to ?? ""}#${hash}` : (to ?? "#")}>
       {children}
     </a>
   ),
@@ -98,7 +100,7 @@ describe("DocPage", () => {
     expect(screen.getByText(/gs intent/)).toBeInTheDocument();
   });
 
-  it("documents Agents: self-signup, delegated creation with --agent revoke, web sign-in, guardrails, and all 11 MCP tools", async () => {
+  it("documents Agents: self-signup, delegated creation with --agent revoke, web sign-in, capability leases, and all 17 MCP tools", async () => {
     params.current = { section: "agents" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Agents" })).toBeInTheDocument();
@@ -107,9 +109,9 @@ describe("DocPage", () => {
     expect(screen.getByText(/gs auth keys revoke <key-id> --agent triage-bot/)).toBeInTheDocument();
     expect(screen.getByText(/gs auth web-login --expires 2h --slice acme\/payments --role reader --open/)).toBeInTheDocument();
     expect(screen.getByText(/gs mcp --slice acme\/payments/)).toBeInTheDocument();
-    expect(screen.getByText("get_stack")).toBeInTheDocument();
-    expect(screen.getByText("restack")).toBeInTheDocument();
-    expect(screen.getByText("submit_stack")).toBeInTheDocument();
+    expect(screen.getByText(/17 commit-exact tools/)).toBeInTheDocument();
+    expect(screen.getByText(/find_references/)).toBeInTheDocument();
+    expect(screen.getByText(/get_stack, restack, and submit_stack/)).toBeInTheDocument();
     expect(screen.getByText(/gs check allow <changeset>/)).toBeInTheDocument();
   });
 
@@ -290,5 +292,41 @@ describe("DocPage", () => {
       el.textContent?.includes("--mode follow --open-prs")
     );
     expect(tryCode).toBeDefined();
+  });
+
+  it("documents CoW vs. lazy modes, --lazy-tree, and macOS kext-less NFSv3 default", async () => {
+    params.current = { section: "lazy" };
+    render(<DocPage />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Lazy Workspaces" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "gs init (CoW checkout)" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "gs init --lazy --lazy-tree" })).toBeInTheDocument();
+    expect(screen.getAllByText(/kext-less local NFSv3 loopback/).length).toBeGreaterThan(0);
+  });
+
+  it("documents all 7 merge.yaml strategies in Concepts", async () => {
+    params.current = { section: "concepts" };
+    render(<DocPage />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Concepts" })).toBeInTheDocument();
+    for (const strategy of ["ast (default)", "line", "union", "newest", "recheck", "regenerate", "fail"]) {
+      expect(screen.getByRole("cell", { name: strategy })).toBeInTheDocument();
+    }
+  });
+
+  it("filters docs pages, CLI commands, and config keys from the sidebar search box", async () => {
+    params.current = {};
+    render(<DocPage />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Start Here" })).toBeInTheDocument();
+
+    const searchInput = screen.getByLabelText("Filter documentation");
+    fireEvent.focus(searchInput);
+    fireEvent.change(searchInput, { target: { value: "gs search" } });
+
+    await waitFor(() => {
+      const cliLink = screen.getByRole("link", { name: /gs search <query>/ });
+      expect(cliLink).toHaveAttribute("href", "/doc/cli#history");
+    });
+
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput).toHaveValue("");
   });
 });

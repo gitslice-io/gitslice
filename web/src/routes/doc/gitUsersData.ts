@@ -1,6 +1,6 @@
 export const gitTranslations: Array<[string, string]> = [
   ["Git repository", "Slice (a named projection over one or more folders)"],
-  ["git clone <url>", "gs init <account>/<slice> [dir] (or gs init --lazy for on-demand FUSE mounts)"],
+  ["git clone <url>", "gs init <account>/<slice> [dir] (CoW shared cache; add --lazy for on-demand mounts)"],
   ["Working tree", "Workspace (bound to one slice, with account-rooted paths)"],
   ["Pull request", "Changeset (the review and submit unit for one slice)"],
   ["Local commit / push to PR branch", "Patchset created by gs create or updated with gs modify"],
@@ -14,6 +14,7 @@ export const gitTranslations: Array<[string, string]> = [
   ["git stash / git reset", "gs checkpoint, gs rewind, and gs restore (in lazy workspaces)"],
   ["git tag", "gs tag create <name> / gs tag list"],
   ["git log / git blame", "gs log / gs blame <path>"],
+  ["git grep / GitHub code search", "gs search <query> (plus web UI /search and MCP search_code / find_symbols / find_references)"],
   ["GitHub Actions / CI config", ".gitslice/checks.yaml and .gitslice/automations.yaml"],
   ["Git hooks (.git/hooks, pre-commit, husky)", ".gitslice/hooks.yaml + gs hooks trust (bypass with --no-verify on gs create/modify)"],
   ["Git LFS (large binaries)", "Commit binaries directly — Gitslice hydrates blobs on demand (up to 256 MiB per file)"],
@@ -30,7 +31,7 @@ export const gitQuestions = [
   {
     question: "How do I import an existing Git repository?",
     answer:
-      "Run gs import <git-url-or-local-path> --mount /<account>/<project>. By default it imports the latest snapshot (--mode shallow); pass --deep (and optionally --max-commits) to preserve commit history with automatic resume if the connection drops."
+      "You do not have to migrate off GitHub to start: attach a follower mirror (--mode follow --open-prs) to keep GitHub as source of truth while landing through normal PRs. When you want to import a repo into Gitslice, run gs migrate github <owner/repo> or gs import <git-url-or-local-path> --mount /<account>/<project> (shallow by default; pass --deep and optionally --max-commits to preserve commit history with automatic resume)."
   },
   {
     question: "What happens if main moves while I'm working?",

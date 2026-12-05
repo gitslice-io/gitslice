@@ -10,6 +10,7 @@ import {
   normalizeSection
 } from "./doc/docData";
 import { DocPager, MobileSectionPill, SidebarSectionLink } from "./doc/DocParts";
+import { DocSearch } from "./doc/DocSearch";
 import { DocToc, MobileDocToc } from "./doc/DocToc";
 
 const lazyDocSections: Record<DocSection, ComponentType> = {
@@ -57,6 +58,7 @@ export function DocPage() {
   return (
     <section className="mx-auto grid w-full max-w-[92rem] grid-cols-1 gap-8 lg:grid-cols-[14.5rem_minmax(0,1fr)] xl:grid-cols-[14.5rem_minmax(0,1fr)_13.5rem] xl:gap-10">
       <aside className="min-w-0 lg:sticky lg:top-6 lg:self-start lg:max-h-[calc(100dvh-3rem)] lg:overflow-y-auto lg:pr-2">
+        <DocSearch />
         <nav
           aria-label="Documentation sections"
           className="-mx-2 flex flex-nowrap gap-2 overflow-x-auto px-2 pb-1 lg:hidden"

@@ -89,8 +89,7 @@ gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Sync now</span> in
           follower mode) or{" "}
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Stop mirroring</span>.
-          The first sync starts immediately on save. CLI mirror commands require{" "}
-          <InlineCode>gs</InlineCode> v0.4.25 or newer (<InlineCode>gs upgrade</InlineCode>).
+          The first sync starts immediately on save.
         </p>
         <ul className="space-y-2.5">
           <BulletPoint label="Branch:">
@@ -259,7 +258,7 @@ gs slice mirror sync acme/app     # pull immediately`}</CommandBlock>
         </ul>
       </DocSectionCard>
 
-      <DocSectionCard id="pr-identity" title="Per-user GitHub PR identity & local hooks">
+      <DocSectionCard id="pr-identity" title="Per-user GitHub PR identity">
         <p>
           When <InlineCode>--open-prs</InlineCode> is enabled, developers can link their own
           encrypted, host-bound GitHub token so PRs open under their personal GitHub account instead
@@ -291,16 +290,13 @@ gs slice mirror set acme/app --mode follow \\
             Refuses silent fallback to the shared mirror token when a human author has not linked a
             GitHub identity for the mirror&apos;s host.
           </BulletPoint>
-          <BulletPoint label="Local hooks (.gitslice/hooks.yaml):">
-            Workspaces can define local <InlineCode>pre-create</InlineCode>,{" "}
-            <InlineCode>pre-modify</InlineCode>, and <InlineCode>commit-msg</InlineCode> hooks (with
-            optional <InlineCode>autofix: true</InlineCode>) in{" "}
-            <InlineCode>.gitslice/hooks.yaml</InlineCode>. Hooks are always loaded from the landed
-            base snapshot and require explicit opt-in via <InlineCode>gs hooks trust</InlineCode>{" "}
-            (pass <InlineCode>--no-verify</InlineCode> on <InlineCode>gs create</InlineCode> or{" "}
-            <InlineCode>gs modify</InlineCode> to bypass).
-          </BulletPoint>
         </ul>
+        <p>
+          Need local pre-create or commit-message hooks without <InlineCode>.git/hooks</InlineCode>?
+          Configure <InlineCode>.gitslice/hooks.yaml</InlineCode> — see{" "}
+          <DocLink section="git-users">For Git Users</DocLink> or the{" "}
+          <DocLink section="config">Config Reference</DocLink>.
+        </p>
       </DocSectionCard>
 
       <DocSectionCard id="no-force-push" title="It never force-pushes">

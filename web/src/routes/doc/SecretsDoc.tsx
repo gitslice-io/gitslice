@@ -63,6 +63,12 @@ export function SecretsDoc() {
             <InlineCode>***</InlineCode> in check and automation logs (multi-line values are masked
             line by line; values shorter than 4 characters are not masked).
           </BulletPoint>
+          <BulletPoint label="Sealed by default in Automations:">
+            In <DocLink section="automations">worker and HTTP-Gate bash automations</DocLink>,
+            secrets stay sealed as opaque placeholders that Cloudflare Gate swaps only on allowlisted
+            HTTPS hosts — raw values never enter script or container RAM unless explicitly listed in{" "}
+            <InlineCode>reveal</InlineCode>.
+          </BulletPoint>
         </ul>
       </DocSectionCard>
 

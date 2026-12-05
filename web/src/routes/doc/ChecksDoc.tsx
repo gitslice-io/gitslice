@@ -196,8 +196,11 @@ checks:
         <CommandBlock label="check inspection and rerun commands" lang="bash">{`gs ci                                 # run applicable checks locally against pending edits
 gs check list [changeset]             # latest run of each check on the current patchset
 gs check logs <check> --follow        # stream live logs until the check finishes
-gs check rerun <check>                # rerun a check on the current patchset
-gs check allow [changeset]            # allow a contributor patchset to run with secrets`}</CommandBlock>
+gs check logs <check> --tail 80 --grep FAIL --context 5
+gs check rerun <check>                # rerun one check on the current patchset
+gs check rerun --failed               # rerun every failed check on the active changeset
+gs check allow [changeset]            # allow a contributor patchset to run with secrets
+gs submit --wait-all                  # wait for all checks (not just required gates) before landing`}</CommandBlock>
       </DocSectionCard>
 
       <DocSectionCard id="build-image" title="Build the check image from your tree">

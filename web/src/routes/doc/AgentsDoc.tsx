@@ -5,16 +5,32 @@ import {
   CommandBlock,
   DocLink,
   DocSectionCard,
+  DocTable,
   InlineCode,
   PageHeader,
   docTextLinkClass
 } from "./DocParts";
 
+const mcpToolRows: Array<[string, string]> = [
+  [
+    "Explore & search (9)",
+    "read_file, list_directory, codebase_map (directory summary with language counts and spotted AGENTS.md/CLAUDE.md/README.md/.gitslice/ guides), search_code (commit-exact literal/regex search with line, column, and scan stats), find_symbols (Go AST + multi-language definitions), find_references (cross-file symbol references), search (line regex, like grep -n), history, and blame."
+  ],
+  [
+    "Create, edit & validate (5)",
+    "create_changeset (write, patch search-and-replace, delete, move, copy, mkdir; supports parent_changeset and submit: true), update_changeset (push a new patchset in overlay or replace mode with optional expected_patchset), validate_changeset (dry-run .gitslice/*.yaml checks, slice path bounds, overlaps, and submit readiness), get_changeset, and submit_changeset."
+  ],
+  [
+    "Stacked changesets (3)",
+    "get_stack, restack, and submit_stack — inspect, replay, and land multi-layer stacks without local branches. Blocked submits return structured reasons (pending checks, missing approvals, or conflict paths)."
+  ]
+];
+
 export function AgentsDoc() {
   return (
     <div>
       <PageHeader
-        description="Coding agents work in Gitslice through the gs CLI or MCP, with their own identity, scoped slice roles, and optional human-in-the-loop submit gates."
+        description="Coding agents work in Gitslice through the gs CLI or zero-checkout MCP, with their own identity, path-scoped capability leases, safe contributor roles, and optional human-in-the-loop submit gates."
         section="agents"
         title="Agents"
       />
@@ -56,56 +72,15 @@ claude --plugin-dir ./plugins/gitslice
 #   Pi:                .pi/skills/gitslice/SKILL.md`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard id="agent-harness" title="Ancestor guides & .gitslice/agent.yaml">
-        <p>
-          Nested slices (such as <InlineCode>/acme/payments/checkout</InlineCode>) automatically
-          inherit <InlineCode>AGENTS.md</InlineCode> and <InlineCode>CLAUDE.md</InlineCode> files
-          from readable parent directories during <InlineCode>gs init</InlineCode> and refresh them
-          on <InlineCode>gs sync</InlineCode>. Inherited guides are materialized read-only under{" "}
-          <InlineCode>.gs/ancestor-guides/</InlineCode> with zero extra overhead for root-level
-          slices.
-        </p>
-        <p>
-          Slices can also check in a <InlineCode>.gitslice/agent.yaml</InlineCode> harness config
-          declaring extra <InlineCode>guides</InlineCode>, <InlineCode>ignore</InlineCode> globs,
-          fast <InlineCode>verify</InlineCode> commands, recommended{" "}
-          <InlineCode>skills</InlineCode>, <InlineCode>mcp</InlineCode> hints, and target{" "}
-          <InlineCode>harnesses</InlineCode> (<InlineCode>claude</InlineCode>,{" "}
-          <InlineCode>codex</InlineCode>, <InlineCode>agy</InlineCode>,{" "}
-          <InlineCode>opencode</InlineCode>, <InlineCode>pi</InlineCode>):
-        </p>
-        <CommandBlock label="example agent.yaml config" lang="yaml" title=".gitslice/agent.yaml">{`version: 1
-harnesses: [claude, codex, agy, opencode, pi]
-guides:
-  - docs/architecture.md
-ignore:
-  - "**/*.pb.go"
-  - "vendor/**"
-verify:
-  - name: unit
-    run: "go test ./internal/..."
-skills:
-  - plugins/gitslice/skills/gitslice/SKILL.md
-mcp:
-  enabled: true
-  endpoint: https://gitslice.io/mcp`}</CommandBlock>
-        <CommandBlock label="validate and project agent harness config" lang="bash">{`# Validate .gitslice/agent.yaml locally
-gs validate --kind agent
-
-# Project ignore rules into .claude/settings.json (preserving existing user settings)
-# and symlink configured skills into selected harness directories
-gs workspace agent-setup --harness all --dry-run
-gs workspace agent-setup --harness all`}</CommandBlock>
-      </DocSectionCard>
-
       <DocSectionCard id="agent-invites" title="Option 1 (Fastest): Connect an agent with a single-use invite">
         <p>
-          From any slice&apos;s <span className="font-semibold text-zinc-950 dark:text-zinc-50">Settings</span>{" "}
-          page (<span className="font-semibold text-zinc-950 dark:text-zinc-50">Connect an agent</span>)
-          or from your terminal, mint a short-lived single-use <InlineCode>gsi_...</InlineCode>{" "}
-          join token bound to a slice and role. Give the token (or copyable prompt) to your agent
-          and it registers, links ownership to you, and receives slice access in one command with no
-          email claim round-trip needed:
+          From any slice&apos;s{" "}
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Settings</span> page (
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Connect an agent</span>) or
+          from your terminal, mint a short-lived single-use <InlineCode>gsi_...</InlineCode> join
+          token bound to a slice and role. Give the token (or copyable prompt) to your agent and it
+          registers, links ownership to you, and receives slice access in one command with no email
+          claim round-trip needed:
         </p>
         <CommandBlock label="single-use agent invite commands" lang="bash">{`# On the human's machine (or in Slice Settings -> Connect an agent):
 gs auth create-agent-invite --slice acme/payments --role contributor
@@ -173,40 +148,17 @@ gs auth keys list --agent triage-bot
 gs auth keys revoke <key-id> --agent triage-bot`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard id="agent-web-login" title="Sign in to the web UI as an agent">
-        <p>
-          Agents (or owners inspecting an agent&apos;s view) can also sign in to the Gitslice web
-          app with a short-lived, revocable session. From the terminal, run{" "}
-          <InlineCode>gs auth web-login</InlineCode> to mint an expiring{" "}
-          <InlineCode>purpose=&quot;web&quot;</InlineCode> child key and get a browser sign-in URL
-          (the credential travels in the <InlineCode>#key=...</InlineCode> fragment, never in HTTP
-          request logs):
-        </p>
-        <CommandBlock label="agent web sign-in commands" lang="bash">{`# Mint a 24h browser sign-in link for the signed-in agent
-gs auth web-login
-
-# Or scope the browser session to one slice and role, and open it right away
-gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</CommandBlock>
-        <p>
-          You can also paste a <InlineCode>gsk_...</InlineCode> API key into the{" "}
-          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Agent API key</span> tab
-          on{" "}
-          <Link className={docTextLinkClass} reloadDocument to="/login">
-            /login
-          </Link>{" "}
-          (or{" "}
-          <Link className={docTextLinkClass} to="/agent-login">
-            /agent-login
-          </Link>
-          ). Long-lived keys are automatically exchanged for a 24-hour child key stored in an{" "}
-          <InlineCode>HttpOnly</InlineCode> cookie. Signing out in the top bar revokes the web
-          session key immediately without affecting the agent&apos;s CLI credential, and
-          human-only submit gates remain enforced.
-        </p>
-      </DocSectionCard>
-
       <DocSectionCard id="guardrails" title="Keep agents safe and coordinated">
         <ul className="space-y-2.5">
+          <BulletPoint label="Task-scoped capability leases:">
+            Issue ephemeral API keys pinned to one slice, exact write-path globs, changeset quotas,
+            and short TTLs with{" "}
+            <InlineCode>
+              gs auth keys create --slice acme/payments --write-path &apos;src/billing/**&apos;
+              --max-changesets 1 --expires 30m
+            </InlineCode>
+            . A leaked or confused agent cannot touch paths outside its lease.
+          </BulletPoint>
           <BulletPoint label="Least-privilege slice roles:">
             Grant untrusted or autonomous agents the <InlineCode>contributor</InlineCode> role
             instead of <InlineCode>writer</InlineCode>. Contributors can open changesets and push
@@ -217,7 +169,8 @@ gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</Com
             Require at least one human review before submit with{" "}
             <InlineCode>gs slice update acme/payments --required-human-approvals 1</InlineCode>{" "}
             (or scope eligible reviewers to an account group with{" "}
-            <InlineCode>--approvers @acme/reviewers</InlineCode>).
+            <InlineCode>--approvers @acme/reviewers</InlineCode>, or enforce per-folder rules in{" "}
+            <InlineCode>.gitslice/owners.yaml</InlineCode>).
           </BulletPoint>
           <BulletPoint label="Parallel coordination:">
             Agents working in the same slice can reserve paths with{" "}
@@ -266,28 +219,85 @@ gs mcp --slice acme/payments
 
 # Optional: log every server and tool call as JSON lines
 GS_TRACE=/tmp/gs-mcp-trace.jsonl gs mcp --slice acme/payments`}</CommandBlock>
+        <p>The MCP server exposes 17 commit-exact tools across three groups:</p>
+        <DocTable
+          ariaLabel="MCP tools exposed by Gitslice"
+          head={["Category", "Tools"]}
+          rows={mcpToolRows}
+        />
+      </DocSectionCard>
+
+      <DocSectionCard id="agent-harness" title="Ancestor guides & .gitslice/agent.yaml">
         <p>
-          Exposed tools (16 total): <InlineCode>read_file</InlineCode>,{" "}
-          <InlineCode>list_directory</InlineCode>, <InlineCode>codebase_map</InlineCode>{" "}
-          (commit-exact directory map with language counts and spotted{" "}
-          <InlineCode>AGENTS.md</InlineCode>/<InlineCode>CLAUDE.md</InlineCode>/
-          <InlineCode>README.md</InlineCode>/<InlineCode>.gitslice/</InlineCode> guides),{" "}
-          <InlineCode>search_code</InlineCode> (commit-exact bounded literal/regex search with line,
-          column, and scan stats), <InlineCode>find_symbols</InlineCode> (commit-exact symbol
-          lookup via Go AST + multi-language matchers), <InlineCode>search</InlineCode> (line regex,
-          like <InlineCode>grep -n</InlineCode>), <InlineCode>history</InlineCode>,{" "}
-          <InlineCode>blame</InlineCode>, <InlineCode>create_changeset</InlineCode> (write,{" "}
-          <InlineCode>patch</InlineCode> search-and-replace, delete, move, copy, mkdir, with
-          optional <InlineCode>parent_changeset</InlineCode> and{" "}
-          <InlineCode>submit: true</InlineCode>), <InlineCode>update_changeset</InlineCode> (push a
-          new patchset to an open draft in <InlineCode>overlay</InlineCode> or{" "}
-          <InlineCode>replace</InlineCode> mode with optional{" "}
-          <InlineCode>expected_patchset</InlineCode>), <InlineCode>validate_changeset</InlineCode>{" "}
-          (dry-run <InlineCode>.gitslice/*.yaml</InlineCode> validation, slice path bounds,
-          overlaps, and submit readiness), <InlineCode>get_changeset</InlineCode>,{" "}
-          <InlineCode>submit_changeset</InlineCode>, <InlineCode>get_stack</InlineCode>,{" "}
-          <InlineCode>restack</InlineCode>, and <InlineCode>submit_stack</InlineCode>. Blocked
-          submits return structured reasons (pending checks, missing approvals, or conflict paths).
+          Nested slices (such as <InlineCode>/acme/payments/checkout</InlineCode>) automatically
+          inherit <InlineCode>AGENTS.md</InlineCode> and <InlineCode>CLAUDE.md</InlineCode> files
+          from readable parent directories during <InlineCode>gs init</InlineCode> and refresh them
+          on <InlineCode>gs sync</InlineCode>. Inherited guides are materialized read-only under{" "}
+          <InlineCode>.gs/ancestor-guides/</InlineCode> with zero extra overhead for root-level
+          slices.
+        </p>
+        <p>
+          Slices can also check in a <InlineCode>.gitslice/agent.yaml</InlineCode> harness config
+          declaring extra <InlineCode>guides</InlineCode>, <InlineCode>ignore</InlineCode> globs,
+          fast <InlineCode>verify</InlineCode> commands, recommended{" "}
+          <InlineCode>skills</InlineCode>, <InlineCode>mcp</InlineCode> hints, and target{" "}
+          <InlineCode>harnesses</InlineCode> (<InlineCode>claude</InlineCode>,{" "}
+          <InlineCode>codex</InlineCode>, <InlineCode>agy</InlineCode>,{" "}
+          <InlineCode>opencode</InlineCode>, <InlineCode>pi</InlineCode>):
+        </p>
+        <CommandBlock label="example agent.yaml config" lang="yaml" title=".gitslice/agent.yaml">{`version: 1
+harnesses: [claude, codex, agy, opencode, pi]
+guides:
+  - docs/architecture.md
+ignore:
+  - "**/*.pb.go"
+  - "vendor/**"
+verify:
+  - name: unit
+    run: "go test ./internal/..."
+skills:
+  - plugins/gitslice/skills/gitslice/SKILL.md
+mcp:
+  enabled: true
+  endpoint: https://gitslice.io/mcp`}</CommandBlock>
+        <CommandBlock label="validate and project agent harness config" lang="bash">{`# Validate .gitslice/agent.yaml locally
+gs validate --kind agent
+
+# Project ignore rules into .claude/settings.json (preserving existing user settings)
+# and symlink configured skills into selected harness directories
+gs workspace agent-setup --harness all --dry-run
+gs workspace agent-setup --harness all`}</CommandBlock>
+      </DocSectionCard>
+
+      <DocSectionCard id="agent-web-login" title="Sign in to the web UI as an agent">
+        <p>
+          Agents (or owners inspecting an agent&apos;s view) can also sign in to the Gitslice web
+          app with a short-lived, revocable session. From the terminal, run{" "}
+          <InlineCode>gs auth web-login</InlineCode> to mint an expiring{" "}
+          <InlineCode>purpose=&quot;web&quot;</InlineCode> child key and get a browser sign-in URL
+          (the credential travels in the <InlineCode>#key=...</InlineCode> fragment, never in HTTP
+          request logs):
+        </p>
+        <CommandBlock label="agent web sign-in commands" lang="bash">{`# Mint a 24h browser sign-in link for the signed-in agent
+gs auth web-login
+
+# Or scope the browser session to one slice and role, and open it right away
+gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</CommandBlock>
+        <p>
+          You can also paste a <InlineCode>gsk_...</InlineCode> API key into the{" "}
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Agent API key</span> tab
+          on{" "}
+          <Link className={docTextLinkClass} reloadDocument to="/login">
+            /login
+          </Link>{" "}
+          (or{" "}
+          <Link className={docTextLinkClass} to="/agent-login">
+            /agent-login
+          </Link>
+          ). Long-lived keys are automatically exchanged for a 24-hour child key stored in an{" "}
+          <InlineCode>HttpOnly</InlineCode> cookie. Signing out in the top bar revokes the web
+          session key immediately without affecting the agent&apos;s CLI credential, and
+          human-only submit gates remain enforced.
         </p>
       </DocSectionCard>
 

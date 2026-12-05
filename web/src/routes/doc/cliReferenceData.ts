@@ -122,16 +122,16 @@ export const commandGroups: CommandGroup[] = [
     commands: [
       [
         "gs init <account>/<slice> [dir]",
-        "Create a full workspace checkout in dir (created if missing) or the current empty directory."
+        "Create a workspace checkout in dir (created if missing) or the current empty directory, using copy-on-write cloning from the shared local cache when supported."
       ],
       [
         "gs init [account/slice] [dir] --changeset <id-or-handle>",
-        "Materialize an open changeset (and its stack base/ancestors) directly into a fresh workspace, setting ActiveStackID and CurrentChangesetID (infers the slice when omitted; also works with --lazy)."
+        "Materialize an open changeset (and its stack base/ancestors) directly into a fresh workspace and activate it (infers the slice when omitted; also works with --lazy)."
       ],
       ["gs -C <dir> <command>", "Run any gs command as if it started in dir, like git -C."],
       [
         "gs init --lazy <account>/<slice> [dir]",
-        "Mount a slice on demand with FUSE (Linux and macOS). Fetches the listing up front and file contents on first read; supports --prefetch <glob>, --read-only, and --changeset <id-or-handle>."
+        "Mount a slice on demand (kext-less local NFSv3 on macOS, FUSE 3 on Linux). Fetches file contents on first read; supports --lazy-tree, --backend auto|nfs|fuse, --prefetch <glob>, --read-only, and --changeset <id-or-handle>."
       ],
       ["gs sync", "Sync the workspace to the latest remote base commit and advance open stack entries (--merge line|manual|ours|theirs, --no-regenerate)."],
       ["gs status", "Show pending local workspace edits against the base snapshot."],
@@ -152,7 +152,7 @@ export const commandGroups: CommandGroup[] = [
       ["gs unmount <dir>", "Unmount a lazy workspace while keeping its edits."],
       [
         "gs mount list",
-        "List all lazy workspaces on this machine (gs mount status inspects fetches/errors; gs mount discard <dir> --yes removes an unmounted one)."
+        "List all lazy workspaces on this machine (gs mount status inspects backend/fetches/errors; gs mount discard <dir> --yes removes an unmounted one)."
       ],
       ["gs fetch [path...]", "Download a lazy workspace's files in parallel batches for full builds or offline work."],
       ["gs restore <path>... | --all", "Drop local edits in a lazy workspace so base content shows again."],
@@ -175,10 +175,10 @@ export const commandGroups: CommandGroup[] = [
     id: "changesets",
     title: "Changesets & stacks",
     commands: [
-      ["gs create -m <title> [--base <cs>] [--no-verify]", "Create a changeset from pending edits (stacking on the active changeset unless --root, --sibling, or --base <id-or-handle> is set; --base attaches across workspaces and adopts standalone drafts) and print its link; pass --no-verify to skip local .gitslice/hooks.yaml hooks."],
+      ["gs create -m <title> [-d <text>] [--base <cs>] [--no-verify]", "Create a changeset from pending edits (-d sets --description; stacks on the active changeset unless --root, --sibling, or --base <id-or-handle> is set) and print its link and triggered automations; pass --no-verify to skip local hooks."],
       [
         "gs create --all --message <title> --submit",
-        "Create and land in one step (-m shorthand supported): streams live check progress, fails fast on required check errors, and submits."
+        "Create and land in one step (-m and -d shorthands supported): streams live check progress, fails fast on required check errors, and submits."
       ],
       [
         "gs create -m <title> --description-file <file>",
@@ -191,7 +191,7 @@ export const commandGroups: CommandGroup[] = [
       ],
       [
         "gs submit",
-        "Validate and publish the active changeset and any unsubmitted base changesets along its path to refs/global/main, reusing passing checks on tree-identical restacks."
+        "Validate and publish the active changeset and any unsubmitted base changesets along its path to refs/global/main, reusing passing checks on tree-identical restacks (--wait-all waits for non-required checks too; --watch-timeout sets the wait budget)."
       ],
       ["gs cs list | show | status | link", "List slice changesets, inspect details, or print a verified web link."],
       ["gs cs approve | abandon | handoff", "Approve a patchset, abandon a draft, or hand off authorship."],

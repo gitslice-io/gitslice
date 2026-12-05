@@ -388,34 +388,39 @@ repository root. Pushes are fast-forward only: if someone commits on the
 remote, the mirror stops and shows the error until the remote is reset.
 More: https://gitslice.io/doc/mirrors
 
-## Large slices: lazy workspaces
+## Large slices: CoW and lazy workspaces
 
-`gs init` downloads every file of the slice. For a big slice, on Linux or macOS
-with FUSE, mount it instead:
+`gs init` clones from a shared local object cache using OS copy-on-write
+(APFS clonefile / Linux XFS & Btrfs FICLONE) with zero FUSE. For a very large
+slice where you only touch a subset of files, mount it on demand instead —
+works out of the box on macOS (kext-less local NFSv3 loopback, no macFUSE
+required) and on Linux with FUSE 3:
 
     gs init --lazy <account>/<slice> ~/work/<slice>
     cd ~/work/<slice>/<account>/<slice>        # files sit at their full path
 
-It takes seconds (2.6 s for a 4,500-file slice, cold), because only the listing
-is fetched. A file is fetched the first time something reads it (with small
-files beside it; each first read is a round trip to the server). A walk of the
-whole tree (rg, grep -r, a build) is read ahead of; for work that reads
-everything, `gs fetch` first is still fastest. Your edits stay on this machine
-until `gs create`. Everything else works as in a checkout: `gs status`, `gs diff`,
-`gs create`, `gs submit`, `gs sync`, `gs switch`. `gs restore <path>` drops an
-edit. `gs checkpoint` saves the edits on this machine (gs also does before
-sync, switch, restore and rewind), `gs rewind` goes back to one (and can be
-undone the same way), and `gs fork <n> <dir>` opens a checkpoint as a second
-workspace. `gs fetch` fetches ahead of time for offline work, and
-`gs init --lazy ... --prefetch '<glob>'` fetches matching files in the
-background. One background process serves all your lazy workspaces and exits
-when the last is unmounted. `gs unmount <dir>` unmounts one, keeping its edits,
-and `gs mount <dir>` brings it back (after a reboot too); `gs mount list` shows
-them all. When you are done with a workspace, lazy or not,
-`gs workspace delete <dir>` removes it from this machine (unmounting a lazy one);
-it refuses while there are edits no changeset holds, so `gs create` first or
-pass `--force` to discard them. The directory must be empty and not inside
-another workspace. Without FUSE, use plain `gs init`.
+Pass `--lazy-tree` to also fetch subdirectories on demand via `ListDirectory`,
+or `--backend fuse` to force macFUSE on macOS. A file is fetched the first time
+something reads it (with small files beside it; each first read is a round trip
+to the server). Sequential walks (`rg`, `grep -r`, a build) trigger readahead;
+for instant commit-exact search without reading files locally, use `gs search <query>`.
+For work that reads everything, `gs fetch` first is fastest. Your edits stay on
+this machine until `gs create`. Everything else works as in a checkout:
+`gs status`, `gs diff`, `gs create`, `gs submit`, `gs sync`, `gs switch`.
+`gs restore <path>` drops an edit. `gs checkpoint` saves the edits on this
+machine (`gs` also does before sync, switch, restore, and rewind), `gs rewind`
+goes back to one (and can be undone the same way), and `gs fork <n> <dir>`
+opens a checkpoint as a second workspace. `gs fetch` fetches ahead of time for
+offline work, and `gs init --lazy ... --prefetch '<glob>'` fetches matching
+files in the background. One background process serves all your lazy workspaces
+and exits when the last is unmounted. `gs unmount <dir>` unmounts one, keeping
+its edits, and `gs mount <dir>` brings it back (after a reboot too);
+`gs mount list` shows them all. When you are done with a workspace, lazy or not,
+`gs workspace delete <dir>` removes it from this machine (unmounting a lazy
+one); it refuses while there are edits no changeset holds, so `gs create` first
+or pass `--force` to discard them. The directory must be empty and not inside
+another workspace. On Windows or Linux containers without `/dev/fuse`, use
+plain `gs init`.
 
 ## Go modules
 

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
-import { apiRows, bashRuntimeRows, fieldRows } from "./AutomationsDocData";
+import { actionTypeRows, apiRows, bashRuntimeRows, fieldRows } from "./AutomationsDocData";
 import {
   BulletPoint,
   CommandBlock,
@@ -31,17 +31,6 @@ export function AutomationsDoc() {
             <span className="font-semibold text-zinc-950 dark:text-zinc-50">Policy</span> drawer in
             the web UI.
           </BulletPoint>
-          <BulletPoint label="Six action types:">
-            <InlineCode>http</InlineCode> sends a signed JSON webhook (with optional{" "}
-            <InlineCode>wait_for_callback: true</InlineCode>); <InlineCode>worker</InlineCode> runs
-            a JavaScript ES module from <InlineCode>.gitslice/</InlineCode> in an isolated
-            Cloudflare Dynamic Worker; <InlineCode>bash</InlineCode> executes shell commands or
-            scripts inside a single-run Cloudflare Container (or a self-hosted runner via{" "}
-            <InlineCode>runs_on</InlineCode>); <InlineCode>check</InlineCode> dispatches checks from{" "}
-            <InlineCode>.gitslice/checks.yaml</InlineCode> on the account CI runner pool;{" "}
-            <InlineCode>uses</InlineCode> invokes a reusable template YAML file; and{" "}
-            <InlineCode>steps</InlineCode> chains up to 20 actions into a sequential pipeline.
-          </BulletPoint>
           <BulletPoint label="Secure manual runbooks:">
             Add <InlineCode>manual</InlineCode> to <InlineCode>on</InlineCode> with typed{" "}
             <InlineCode>inputs</InlineCode> and optional <InlineCode>manual.roles</InlineCode>,{" "}
@@ -57,6 +46,13 @@ export function AutomationsDoc() {
             requires approval from an account owner or admin.
           </BulletPoint>
         </ul>
+        <p>Choose from six action types depending on where and how the workflow should run:</p>
+        <DocTable
+          ariaLabel="Automation action types"
+          firstColMono
+          head={["Action", "Runs on", "Best for"]}
+          rows={actionTypeRows}
+        />
       </DocSectionCard>
 
       <DocSectionCard id="automations-yaml" title="Write an automations.yaml">
@@ -493,9 +489,10 @@ automations:
         <CommandBlock label="automation CLI commands" lang="bash">{`gs auto ls [folder]                                      # automations applying at a folder
 gs auto validate [file|dir]                              # validate automations.yaml before uploading
 gs auto inspect /acme/platform/templates/deploy-cloudrun # inspect a reusable template & tags
-gs auto runs --changeset <id>                            # runs for a changeset (or --automation, --account)
+gs auto runs --changeset <id> [--event push]             # runs for a changeset (or --automation, --account)
 gs auto show <run-id>                                    # run status, template, outputs, and pipeline steps
-gs auto logs <run-id> --follow                           # stream live stdout/stderr (including pipeline steps)
+gs auto logs --changeset <id> [automation] --follow      # stream logs by changeset (follows collapsed runs)
+gs auto logs <run-id> --follow                           # or stream by explicit run ID (including pipeline steps)
 gs auto run <id> -i version=v1.4.2 --yes --follow        # invoke a manual automation and follow logs
 gs auto rerun <run-id>                                   # rerun a finished automation
 gs auto cancel <run-id>                                  # stop a queued, running, or waiting run`}</CommandBlock>

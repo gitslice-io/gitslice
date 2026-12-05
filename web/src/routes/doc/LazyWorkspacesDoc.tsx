@@ -3,44 +3,71 @@ import { Link } from "@tanstack/react-router";
 import {
   BulletPoint,
   CommandBlock,
+  DocLink,
   DocSectionCard,
+  DocTable,
   InlineCode,
   PageHeader,
   docTextLinkClass
 } from "./DocParts";
 
+const workspaceModeRows: Array<[string, string, string]> = [
+  [
+    "gs init (CoW checkout)",
+    "Full local files cloned via copy-on-write from one shared cache (APFS clonefile / Linux XFS & Btrfs FICLONE); no mount daemon needed.",
+    "Full builds, reading most of the slice, Windows, or containers without mount support."
+  ],
+  [
+    "gs init --lazy",
+    "Mounts the slice immediately; fetches the directory listing up front and file contents on first read (kext-less local NFSv3 on macOS, FUSE 3 on Linux).",
+    "Touching a small part of a large repo, parallel coding agents, code review, or quick edits."
+  ],
+  [
+    "gs init --lazy --lazy-tree",
+    "Same as --lazy, plus loads subdirectories on demand via ListDirectory instead of downloading the full tree listing up front.",
+    "Very large monorepos (100k+ files) or ephemeral sandboxes where startup latency matters most."
+  ],
+  [
+    "Zero checkout (CLI / MCP)",
+    "No local workspace at all — query with gs search / gs fs or edit through the hosted/stdio MCP server.",
+    "Symbol lookups, config tweaks, and surgical patches that do not require a local build."
+  ]
+];
+
 export function LazyWorkspacesDoc() {
   return (
     <div>
       <PageHeader
-        description="Mount a slice instead of checking every file out up front. Only the directory listing is downloaded at mount time; file contents arrive on first read, and local edits stay on your machine until you create a changeset."
+        description="Choose between copy-on-write checkouts and on-demand lazy mounts. With --lazy, file contents arrive on first read, local edits stay on your machine until you create a changeset, and checkpoints let you rewind or fork approaches cheaply."
         section="lazy"
         title="Lazy Workspaces"
       />
 
       <DocSectionCard id="when-to-use" title="When to use one">
-        <ul className="space-y-2.5">
-          <BulletPoint label="Mount (gs init --lazy):">
-            Best when a task touches a small part of a large slice, such as an agent fixing one
-            service, a code review, or a quick edit. The workspace is ready in seconds, and
-            bandwidth scales with the files you actually read rather than the size of the slice.
-          </BulletPoint>
-          <BulletPoint label="Full checkout (gs init):">
-            Best when you will read and compile nearly everything, need a workspace without FUSE
-            (Windows or a container without <InlineCode>/dev/fuse</InlineCode>), or want raw local
-            disk speed on every read.
-          </BulletPoint>
-        </ul>
         <p>
-          On a 4,508-file, 58.6 MB repository (Ryujinx_Neo), a cold lazy mount was ready in 2.6 s
-          where a full checkout took 8 s; mount time scales with file count rather than file size.
-          For deeper benchmarks and the design behind lazy workspaces, read{" "}
+          Standard <InlineCode>gs init</InlineCode> already shares one local object cache across
+          workspaces using filesystem copy-on-write (cutting disk usage by ~98% with zero FUSE). Use{" "}
+          <InlineCode>gs init --lazy</InlineCode> when you do not even want to materialize untouched
+          files up front:
+        </p>
+        <DocTable
+          ariaLabel="Workspace modes comparison"
+          firstColMono
+          head={["Mode", "How it works", "Best for"]}
+          rows={workspaceModeRows}
+        />
+        <p>
+          On the 97,390-file Linux kernel tree (<InlineCode>sandbox/linux</InlineCode>), 100
+          workspaces take 5.68 GiB with CoW or 6.84 GiB with <InlineCode>--lazy</InlineCode> (versus
+          238.93 GiB with <InlineCode>git worktree</InlineCode>), and cold{" "}
+          <InlineCode>--lazy</InlineCode> mounts on a 100 GiB tree open in ~203 ms. For deeper
+          methodology, read{" "}
           <Link
             className={docTextLinkClass}
-            params={{ slug: "benchmarking-gitslice-against-git" }}
+            params={{ slug: "cow-shared-storage-workspaces" }}
             to="/blogs/$slug"
           >
-            Benchmarking Gitslice Against Git
+            Copy-on-Write Shared-Storage Workspaces
           </Link>{" "}
           and{" "}
           <Link
@@ -68,10 +95,12 @@ export function LazyWorkspacesDoc() {
           a draft changeset immediately.
         </p>
         <p>
-          Requires Linux or macOS with FUSE (see Requirements below). Inside the mount, files sit at
-          their full account-rooted path (for example, <InlineCode>acme/payments/charge.go</InlineCode>
-          ). Pass <InlineCode>--read-only</InlineCode> for inspection or review mounts where writes
-          should be refused.
+          Works out of the box on macOS (kext-less local NFSv3 loopback — no macFUSE install or
+          reboot required) and on Linux with FUSE 3 (see Requirements below). Inside the mount,
+          files sit at their full account-rooted path (for example,{" "}
+          <InlineCode>acme/payments/charge.go</InlineCode>). Pass{" "}
+          <InlineCode>--read-only</InlineCode> for inspection or review mounts, or{" "}
+          <InlineCode>--lazy-tree</InlineCode> to load subdirectories on demand too.
         </p>
         <CommandBlock label="lazy workspace quickstart commands" lang="bash">{`gs init --lazy acme/payments ~/work/payments   # mounts; fetches the listing only
 cd ~/work/payments
@@ -94,8 +123,10 @@ gs create --all --message "payments: retry declined charges" --submit`}</Command
       <DocSectionCard id="fetching" title="How files are fetched">
         <ul className="space-y-2.5">
           <BulletPoint label="Listing and metadata:">
-            <InlineCode>ls</InlineCode>, <InlineCode>stat</InlineCode>, and directory walks are
-            answered from the cached listing with no network round trip.
+            By default, <InlineCode>ls</InlineCode>, <InlineCode>stat</InlineCode>, and directory
+            walks are answered from the cached listing with no network round trip. Pass{" "}
+            <InlineCode>--lazy-tree</InlineCode> on very large slices to fetch subdirectory listings
+            on demand instead of up front.
           </BulletPoint>
           <BulletPoint label="First read and sibling batching:">
             Opening an uncached file fetches it from the server together with small sibling files in
@@ -107,7 +138,9 @@ gs create --all --message "payments: retry declined charges" --submit`}</Command
             <InlineCode>rg</InlineCode>, a compiler, or an indexer do (in either direction), the
             mount fetches upcoming files ahead of the reader. A cold <InlineCode>rg</InlineCode>{" "}
             over Ryujinx_Neo dropped from 175 s to 14 s with readahead enabled; scattered reads
-            fetch nothing extra. Set <InlineCode>GS_READAHEAD=off</InlineCode> to disable it.
+            fetch nothing extra. Set <InlineCode>GS_READAHEAD=off</InlineCode> to disable it. For
+            instant searches without reading files locally at all, use server-side{" "}
+            <InlineCode>gs search</InlineCode>.
           </BulletPoint>
           <BulletPoint label="Bulk prefetch for full builds or offline work:">
             <InlineCode>gs fetch</InlineCode> (or{" "}
@@ -123,15 +156,13 @@ gs create --all --message "payments: retry declined charges" --submit`}</Command
           <BulletPoint label="Shared machine cache:">
             Fetched blobs live in your OS cache directory (<InlineCode>~/.cache/gitslice</InlineCode>{" "}
             on Linux, <InlineCode>~/Library/Caches/gitslice</InlineCode> on macOS, or{" "}
-            <InlineCode>GS_CLIENT_CACHE_DIR</InlineCode>) and are shared across every workspace on
-            the machine, so a second mount of the same slice reads what the first already fetched.
-            Listings are cached too, so newer checkouts, mounts, and{" "}
-            <InlineCode>gs sync</InlineCode> download only what changed. Once the cache exceeds{" "}
-            <InlineCode>GS_CACHE_MAX</InlineCode> (default <InlineCode>10G</InlineCode>;{" "}
-            <InlineCode>off</InlineCode> disables pruning), least-recently-used blobs are evicted
-            while preserving checkpoints, sync conflicts, and anything used in the last six hours.
-            Inspect with <InlineCode>gs cache status</InlineCode> or prune immediately with{" "}
-            <InlineCode>gs cache prune</InlineCode>.
+            <InlineCode>GS_CLIENT_CACHE_DIR</InlineCode>) and are shared across every workspace
+            (both CoW and lazy) on the machine, so a second workspace reads what the first already
+            fetched. Once the cache exceeds <InlineCode>GS_CACHE_MAX</InlineCode> (default{" "}
+            <InlineCode>10G</InlineCode>; <InlineCode>off</InlineCode> disables pruning),
+            least-recently-used blobs are evicted while preserving checkpoints, sync conflicts, and
+            anything used in the last six hours. Inspect with <InlineCode>gs cache status</InlineCode>{" "}
+            or prune immediately with <InlineCode>gs cache prune</InlineCode>.
           </BulletPoint>
         </ul>
       </DocSectionCard>
@@ -194,11 +225,10 @@ gs fork 3 ~/work/payments-b  # mount checkpoint 3 as a second workspace`}</Comma
 
       <DocSectionCard id="requirements" title="Requirements">
         <ul className="space-y-2.5">
-          <BulletPoint label="Linux:">
-            FUSE 3 (<InlineCode>/dev/fuse</InlineCode> and <InlineCode>fusermount3</InlineCode>,
-            typically from the <InlineCode>fuse3</InlineCode> package). No root privileges required.
-          </BulletPoint>
           <BulletPoint label="macOS:">
+            Works out of the box using macOS&apos;s built-in kext-less local NFSv3 loopback (no{" "}
+            <InlineCode>macFUSE</InlineCode> install, System Settings approval, or reboot required).
+            If you explicitly want FUSE instead, install{" "}
             <a
               className={docTextLinkClass}
               href="https://macfuse.github.io"
@@ -206,12 +236,17 @@ gs fork 3 ~/work/payments-b  # mount checkpoint 3 as a second workspace`}</Comma
               target="_blank"
             >
               macFUSE
-            </a>
-            . After installing, allow its system extension in System Settings → Privacy &amp;
-            Security and restart; until approved, mounting waits and exits with a setup hint.
+            </a>{" "}
+            and pass <InlineCode>--backend fuse</InlineCode> (or set{" "}
+            <InlineCode>GS_MOUNT_BACKEND=fuse</InlineCode>).
+          </BulletPoint>
+          <BulletPoint label="Linux:">
+            FUSE 3 (<InlineCode>/dev/fuse</InlineCode> and <InlineCode>fusermount3</InlineCode>,
+            typically from the <InlineCode>fuse3</InlineCode> package). No root privileges required.
           </BulletPoint>
           <BulletPoint label="Windows:">
-            Not supported yet; use a standard checkout with <InlineCode>gs init</InlineCode>.
+            Lazy mounts are not supported yet; use a standard checkout with{" "}
+            <InlineCode>gs init</InlineCode>.
           </BulletPoint>
         </ul>
       </DocSectionCard>
@@ -219,13 +254,14 @@ gs fork 3 ~/work/payments-b  # mount checkpoint 3 as a second workspace`}</Comma
       <DocSectionCard id="troubleshooting" title="Troubleshooting">
         <ul className="space-y-2.5">
           <BulletPoint label="gs doctor:">
-            Checks CLI version, authentication, server reachability, and on macOS probes whether a
-            test macFUSE mount succeeds. On Linux, <InlineCode>gs mount</InlineCode> reports missing
-            FUSE prerequisites directly.
+            Checks CLI version, authentication, server reachability, and mount prerequisites. On
+            Linux, <InlineCode>gs mount</InlineCode> also reports missing FUSE 3 prerequisites
+            directly.
           </BulletPoint>
           <BulletPoint label="gs mount status [dir]:">
-            Shows the workspace&apos;s base commit, how much content has been fetched, and recent
-            errors with paths and reasons.
+            Shows the workspace&apos;s active mount backend (<InlineCode>nfs</InlineCode> or{" "}
+            <InlineCode>fuse</InlineCode>), base commit, how much content has been fetched, and
+            recent errors with paths and reasons.
           </BulletPoint>
           <BulletPoint label="Working offline:">
             Cached reads and all local edits keep working without a network connection. Uncached
@@ -240,6 +276,9 @@ gs fork 3 ~/work/payments-b  # mount checkpoint 3 as a second workspace`}</Comma
             edits intact.
           </BulletPoint>
         </ul>
+        <p>
+          Compare CoW and lazy workspaces against Git in <DocLink section="vs-worktrees">vs. Git</DocLink>.
+        </p>
       </DocSectionCard>
     </div>
   );

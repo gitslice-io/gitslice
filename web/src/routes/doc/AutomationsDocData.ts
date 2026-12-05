@@ -1,3 +1,36 @@
+export const actionTypeRows: Array<[string, string, string]> = [
+  [
+    "check",
+    "Account CI runner pool",
+    "Dispatch checks defined in .gitslice/checks.yaml on custom triggers or schedules."
+  ],
+  [
+    "bash",
+    "Cloudflare Container (or self-hosted runs_on)",
+    "Shell scripts, builds, deploys, and ops runbooks with sealed HTTP-Gate or direct egress."
+  ],
+  [
+    "worker",
+    "Cloudflare Dynamic Worker (JS ES module)",
+    "Fast event glue, custom check annotations, and async callbacks without containers."
+  ],
+  [
+    "http",
+    "Signed outbound webhook",
+    "Trigger external services (with optional wait_for_callback: true to track completion)."
+  ],
+  [
+    "uses",
+    "Standalone reusable template",
+    "Call a versioned YAML template (such as gitslice/automations/*) with typed inputs."
+  ],
+  [
+    "steps",
+    "Sequential pipeline (up to 20 steps)",
+    "Chain build, deploy, and notify actions passing outputs via ${{ steps.<id>.outputs.<key> }}."
+  ]
+];
+
 export const fieldRows: Array<[string, string]> = [
   [
     "description",
