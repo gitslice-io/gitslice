@@ -349,7 +349,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	if !cfg.Workers.DisableIndexWorker {
 		iw := indexworker.New(db.Changesets(), cfg.Workers.IndexBatchSize, cfg.Workers.IndexInterval, cfg.Workers.IndexBackoffMax)
 		iw.SetGate(app.gate)
-		iw.SetDerivedManager(derivedMgr, derived.FsnodesName, derived.SkeletonManifestsName, derived.SymbolsName)
+		iw.SetDerivedManager(derivedMgr, derived.FsnodesName, derived.SkeletonManifestsName)
 		if searchSvc != nil {
 			iw.SetSearchIndexer(searchIndexerAdapter{svc: searchSvc})
 		}

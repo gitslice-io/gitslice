@@ -95,8 +95,11 @@ type Stats struct {
 	SkeletonNodeObjectHits int64
 }
 
-// DefaultDeriverNames returns the names of the built-in production derivers
-// registered by NewDefaultManager.
+// DefaultDeriverNames returns the names of the lightweight tree-metadata
+// production derivers run eagerly by indexworker on landed commits.
+// SymbolsName remains registered in NewDefaultManager for lazy slice-subtree
+// queries rather than eager global-root AST derivation (stateless searchshard
+// handles global code/symbol/reference indexing).
 func DefaultDeriverNames() []string {
-	return []string{FsnodesName, SkeletonManifestsName, SymbolsName}
+	return []string{FsnodesName, SkeletonManifestsName}
 }
