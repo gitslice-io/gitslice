@@ -11048,3 +11048,28 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/gs
 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/gs
 /home/antigravity/.local/bin/gs validate --local
 ```
+
+## 2026-12-05 — Rust, Java, C#, and C/C++ Structural Auto-Merge
+
+Goal: Extend `internal/merge.TryAutoMerge` with 100% pure-Go, zero-dependency, fail-safe structural auto-mergers for Rust (`.rs`), Java (`.java`), C# (`.cs`), and C/C++ (`.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.hxx`).
+
+Decisions:
+
+- **Shared ordered 3-way structural item merger (`internal/merge/ast_rust.go`)**: Added `mergeSystemsDecls` mirroring `mergeGoDecls`'s slot-based ordering, duplicate-key/symbol checks, reordering fail-safe, delete-vs-modify detection, and identical-addition deduplication, plus an optional `mergeSameKey` callback for recursive container member merging.
+- **Rust (`internal/merge/ast_rust.go`, `ast_rust_test.go`)**: Built a pure-Go Rust lexer (nested `/* /* */ */` block comments, normal/byte/c/raw strings, char literals vs lifetimes, raw identifiers, inner/outer docs & attributes, balanced delimiters), Stage 1 `use`-tree merger (grouping/deduplicating `use path::{a, b};`, failing safe on `as`/local-name collisions, `*` glob conflicts, and `#[cfg(...)]`-attributed `use` overlaps), and Stage 2 top-level item merger (`fn`/`async`/`const`/`unsafe`/`extern`, `struct`, `enum`, `union`, `trait`, `type`, `const`, `static`, `mod`, canonical `impl [Trait for] Type`, `macro_rules!`, and fail-safe macro invocation conflict detection).
+- **Java & C# (`internal/merge/ast_jvm_clr.go`, `ast_jvm_clr_test.go`)**: Built a pure-Go lexer handling Java text blocks `"""`, C# verbatim `@"..."`, interpolated `$"..."`/`$@"..."`, raw `"""..."""` strings, annotations/attributes, and C# preprocessor directives. Supports contiguous `import`/`import static` (Java) and `using`/`global using`/`using static` (C#) merging, file- and block-scoped C# namespaces, and recursive member-level merging inside matching classes/structs/records/interfaces/enums (keyed by JVM-erased `name(paramTypes)` in Java and CLR `name(paramTypes)` with normalized `ref`/`out`/`in` in C#). Strictly fails safe on `#if`/`#region` preprocessor directives inside modified blocks, ambiguous static initializers, same-member edits, or invalid syntax.
+- **C / C++ (`internal/merge/ast_cpp.go`, `ast_cpp_test.go`)**: Built a pure-Go C/C++ lexer (including `R"delim(...)delim"` raw strings, C++14 digit separators, and `\` line continuations), single outer header guard unwrapping (`#ifndef`/`#define`...`#endif`, `#if !defined(...)`) and `#pragma once` preservation, Stage 1 `#include` merging (strictly failing safe when `#if`/`#ifdef`/`#ifndef`/`#else`/`#elif`/`#endif`/`#define`/`#undef`/`#pragma` appears inside the changed include block), and Stage 2 top-level + recursive `namespace`/`extern "C"` declaration merging (signature-keyed functions/prototypes, `struct`, `class`, `union`, `enum`, `using`, `typedef`).
+- **Wiring & docs (`internal/merge/merge.go`, `docs/design/07_conflict_resolution.md`)**: Wired all four language families into `TryAutoMerge` with zero changes to `go.mod`/`go.sum`, preserving `CGO_ENABLED=0` cross-compilation for `darwin/arm64` and `windows/arm64`.
+
+Verification:
+
+```bash
+gofmt -l internal/merge
+go vet ./internal/merge ./service ./internal/cli
+go test -count=1 ./internal/merge/...
+go test -count=1 ./internal/merge/... ./service ./internal/cli -run "TestWorkspaceSync|TestApplyWorkspaceSync|TestCmdGSBinaryDoesNotLinkServerStorageStack|TestExtractedCLILibrariesHaveNoCLIDependencies"
+go build ./cmd/...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/gs
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/gs
+gs validate --local
+```

@@ -260,11 +260,13 @@ R: the latest remote slice projection
 
 The merge result is written back to the workspace. Non-conflicting remote
 updates are applied, non-conflicting local edits are preserved, and conflicting
-paths are materialized as explicit local conflicts. When a line-level merge conflicts on a supported format (Go `.go`,
-JSON `.json`, JSONC `.jsonc`/`tsconfig*.json`/`jsconfig.json`/`.vscode/*.json`,
-YAML `.yaml`/`.yml`, TOML `.toml`, Protobuf `.proto`, `go.mod`, or
-HCL/Terraform `.tf`/`.hcl`/`.tfvars`) and no explicit `.gitslice/merge.yaml`
-conflict rule overrides it (`regenerate` still never trusts auto-merge;
+paths are materialized as explicit local conflicts. When a line-level merge
+conflicts on a supported format (Go `.go`, Rust `.rs`, Java `.java`, C# `.cs`,
+C/C++ `.c`/`.h`/`.cc`/`.cpp`/`.cxx`/`.hpp`/`.hh`/`.hxx`, JSON `.json`, JSONC
+`.jsonc`/`tsconfig*.json`/`jsconfig.json`/`.vscode/*.json`, YAML `.yaml`/`.yml`,
+TOML `.toml`, Protobuf `.proto`, `go.mod`, or HCL/Terraform
+`.tf`/`.hcl`/`.tfvars`) and no explicit `.gitslice/merge.yaml` conflict rule
+overrides it (`regenerate` still never trusts auto-merge;
 `union`/`newest`/`ours` take precedence), `gs sync` attempts the same
 deterministic structured auto-merge fallback (`internal/merge`) used on the
 server before declaring a conflict. Remaining conflicts record structured
@@ -319,6 +321,37 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        re-parsing the formatted output to guarantee validity and failing safe
        whenever both sides modify the same declaration body, use conflicting
        aliases/cgo, or fail to parse cleanly.
+     - **Rust (`.rs`)**: pure-Go lexer/parser (supporting nested `/* */`
+       comments, raw/byte strings, char literals vs lifetimes, and attributes)
+       merges concurrent top-level `use` trees (including grouped `use
+       path::{a, b};`) and distinct top-level items (`fn`, `async`/`const`/
+       `unsafe`/`extern` `fn`, `struct`, `enum`, `trait`, `type`, `const`,
+       `static`, `mod`, `impl` keyed by canonical `impl [Trait for] Type`
+       header, with attached `///` docs and `#[...]` attributes), failing safe
+       on `as`/local-name collisions, `*` glob conflicts, `#[cfg(...)]` `use`
+       overlaps, same-item edits, duplicate names, concurrent macro invocation
+       edits, floating inter-item comments, or syntax errors.
+     - **Java (`.java`) & C# (`.cs`)**: pure-Go lexer/parser (handling Java
+       text blocks `"""`, C# verbatim `@"..."`/interpolated/raw strings,
+       annotations/attributes, and C# preprocessor directives) merges
+       contiguous `import`/`import static` (Java) and `using`/`global using`/
+       `using static` (C#) blocks, distinct top-level and namespace types, and
+       distinct members (fields, properties, constructors, methods keyed by
+       erased/CLR `name(paramTypes)`, nested types) inside a matching type,
+       failing safe on same-member edits, JVM erasure or C# `ref`/`out`/`in`
+       overload collisions, ambiguous static initializers, `#if`/`#region`
+       preprocessor directives inside modified blocks, or invalid syntax.
+     - **C / C++ (`.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.hxx`)**:
+       pure-Go lexer/parser (handling `R"delim(...)delim"` raw strings, C++14
+       digit separators, and `\` preprocessor continuations) unwraps single
+       outer header include guards (`#ifndef`/`#define`...`#endif`,
+       `#if !defined(...)`) and `#pragma once`, merges contiguous `#include`
+       blocks only when free of `#if`/`#ifdef`/`#ifndef`/`#else`/`#elif`/
+       `#endif`/`#define`/`#undef`/`#pragma` directives inside the changed
+       region, and merges distinct top-level and namespace definitions
+       (functions keyed by `name(paramTypes)` + cv/ref qualifiers, `struct`,
+       `class`, `enum`, `namespace`, `using`, `typedef`), strictly failing safe
+       on preprocessor hazards, same-signature conflicts, or unbalanced syntax.
      - **JSON / YAML (`.json`, `.yaml`, `.yml`)**: key-level 3-way merge on
        JSON objects and YAML mappings for independent sibling key
        additions/modifications/deletions, failing safe on same-key value
