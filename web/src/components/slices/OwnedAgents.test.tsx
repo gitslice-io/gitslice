@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -133,20 +133,21 @@ describe("SlicesList on Home", () => {
     const listOwnedAgents = vi.fn().mockResolvedValue({ agents: [heibot] });
     apiMock.current = { listOwnedAgents, listSlices };
     renderWithQuery(<SlicesList />);
-    expect(await screen.findByText(/Slices in your account\. Switch to an agent/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Slices" })).toBeInTheDocument();
     await waitFor(() => expect(listSlices).toHaveBeenCalledTimes(1));
     expect(listSlices).toHaveBeenCalledWith(expect.objectContaining({ account: "nic" }));
     expect(listOwnedAgents).not.toHaveBeenCalled();
     expect(screen.queryByText("agent")).not.toBeInTheDocument();
 
-    // The home slice is featured in the Monorepo card above Slices (Views),
+    // The home slice is featured in the Monorepo card above Slices,
     // matching AccountPage, and stacks vertically on mobile viewports.
     const monorepo = screen.getByRole("region", { name: "Monorepo" });
     expect(monorepo).toBeInTheDocument();
     expect(monorepo.firstElementChild).toHaveClass("flex-col", "lg:flex-row");
+    expect(within(monorepo).getByRole("button", { name: "About Monorepo" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Browse /nic" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Changesets" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Folder policy" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Slices (Views)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "About Slices" })).toBeInTheDocument();
   });
 });

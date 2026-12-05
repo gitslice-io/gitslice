@@ -238,15 +238,9 @@ export function SliceDefinitionForm({
   return (
     <>
       <SlicePanel className="space-y-4">
-        <div>
-          <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">
-            Visibility
-          </h2>
-          <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-            Choose one of the visibility values supported by the slice
-            definition.
-          </p>
-        </div>
+        <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">
+          Visibility
+        </h2>
         <div className="grid gap-3 sm:grid-cols-2">
           {VISIBILITY_OPTIONS.map((option) => (
             <label
@@ -275,10 +269,10 @@ export function SliceDefinitionForm({
           </h2>
           <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
             {includedPathsLocked
-              ? "The home slice's included paths are managed automatically and can't be changed."
+              ? "Home slice paths are managed automatically."
               : allowNewDirs
-                ? "Paths should be account-rooted, for example /acme/payment. Missing paths are marked as New dir and created automatically with the slice."
-                : "Paths should be account-rooted, for example /acme/payment. The server performs final validation."}
+                ? "Account-rooted paths (e.g. /acme/payment). Missing paths are created with the slice."
+                : "Account-rooted paths (e.g. /acme/payment)."}
           </p>
         </div>
 

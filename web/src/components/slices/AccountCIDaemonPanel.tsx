@@ -6,6 +6,7 @@ import { useApi } from "../../api/useApi";
 import { daemonName } from "../../lib/daemons";
 import { accountCIDaemonsKey, accountCIDaemonsQuery } from "../../queries/accounts";
 import { agentDaemonsKey, agentDaemonsQuery } from "../../queries/agents";
+import { InfoPopover } from "../ui/InfoPopover";
 import { SlicePanel, getErrorMessage } from "./SlicePageParts";
 
 type AccountCIDaemonChange = { daemonId: string; add?: boolean; remove?: boolean };
@@ -83,14 +84,16 @@ export function AccountCIDaemonPanel({
       <SlicePanel>
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,24rem)] lg:items-start">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
-              Default CI runner pool
-            </h2>
-            <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-              Default runner pool for <span className="font-mono">/{account}</span>. Folder automations
-              and <span className="font-mono">.gitslice/checks.yaml</span> across every slice run on
-              the first online runner here unless a slice sets its own override.
-            </p>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+                Default CI runner pool
+              </h2>
+              <InfoPopover docSection="checks" label="About default CI runner pool">
+                Folder automations and <span className="font-mono">.gitslice/checks.yaml</span> under{" "}
+                <span className="font-mono">/{account}</span> run on the first online runner here
+                unless a slice sets its own override.
+              </InfoPopover>
+            </div>
             <p className="mt-3 text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
               {pool.length > 1 ? "Pool" : "Current"}
             </p>

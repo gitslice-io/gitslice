@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Slice } from "../../api/types";
 import { useApi } from "../../api/useApi";
 import { sliceRefKey } from "../../queries/slices";
+import { InfoPopover } from "../ui/InfoPopover";
 import { SliceNotice, SlicePanel, getErrorMessage } from "./SlicePageParts";
 
 /**
@@ -34,12 +35,16 @@ export function SliceMergeOnSubmitPanel({ slice }: { slice: Slice }) {
     <SlicePanel>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 max-w-2xl">
-          <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Merge on submit</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Merge on submit</h2>
+            <InfoPopover docSection="concepts" label="About merge on submit">
+              Creates a new patchset merged onto the latest base instead of refusing a stale submit.
+              Required checks and approvals run again; overlapping edits are still refused with the
+              conflicting files named.
+            </InfoPopover>
+          </div>
           <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-            When a changeset is submitted after its base moved on, merge it onto the latest base
-            instead of refusing it. The merge is a new patchset, so required checks run again and
-            required approvals are needed again. Changes that overlap are still refused, with the
-            files named, for the author to sync and resolve.
+            Auto-merge stale changesets onto the latest base on submit (re-runs required checks and approvals).
           </p>
         </div>
         <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-sm font-medium text-zinc-800 dark:text-zinc-200">

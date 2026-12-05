@@ -108,14 +108,8 @@ export function SliceSettingsPage() {
           </h1>
         }
       />
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        {canManageAccountSettings
-          ? `A slice is a named view over folders in /${routeAccount}. Configure included paths, visibility, access, merge behavior, and Git mirrors here.`
-          : "Manage access and inspect configuration for this slice view."}
-      </p>
-
       {canManageAccountSettings ? (
-        <div className="mt-8">
+        <div className="mt-6">
           <SliceDescriptionPanel slice={slice} />
         </div>
       ) : null}
@@ -165,10 +159,8 @@ export function SliceSettingsPage() {
                   Folder policy & secrets
                 </h2>
                 <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-                  Secrets, triggers, checks, and path owners belong to folders in{" "}
+                  Secrets, checks, automations, and owners live on folders in{" "}
                   <span className="font-mono">/{routeAccount}</span> rather than individual slices.
-                  Open <span className="font-medium text-zinc-900 dark:text-zinc-100">Policy</span> on any
-                  folder while browsing to inspect or add folder secrets, or manage all secrets at the account level.
                 </p>
               </div>
               <Link

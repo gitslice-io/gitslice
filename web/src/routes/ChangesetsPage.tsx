@@ -90,9 +90,6 @@ export function ChangesetsPage() {
   }
   breadcrumbItems.push({ label: "Changesets" });
   const pageTitle = sliceRef ? `${account}:${slice} · Changesets` : "Changesets";
-  const description = sliceRef
-    ? "Review and merge changesets authored against this slice."
-    : "Open a slice and use its Changesets tab to see the slice-scoped review queue.";
 
   return (
     <section className="mx-auto w-full max-w-[100rem]">
@@ -104,7 +101,11 @@ export function ChangesetsPage() {
           </h1>
         }
       />
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-zinc-400">{description}</p>
+      {!sliceRef ? (
+        <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-zinc-400">
+          Open a slice and use its Changesets tab to see the slice-scoped review queue.
+        </p>
+      ) : null}
       <div className="mt-0">
         {!sliceRef ? (
           <MissingSliceState

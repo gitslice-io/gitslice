@@ -139,22 +139,11 @@ export function SliceCreatePage() {
           </h1>
         }
       />
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        Create a slice in your account or in an organization you administer, with
-        a visibility value and included source paths.
-      </p>
-
-      <form className="mt-8 space-y-6" onSubmit={createSlice}>
+      <form className="mt-6 space-y-6" onSubmit={createSlice}>
         <SlicePanel className="space-y-4">
-          <div>
-            <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">
-              Slice identity
-            </h2>
-            <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-              The slice belongs to the account you choose; you need to be its
-              owner or admin.
-            </p>
-          </div>
+          <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50">
+            Slice identity
+          </h2>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="grid gap-2 text-sm font-medium text-zinc-950 dark:text-zinc-50">

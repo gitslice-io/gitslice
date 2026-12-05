@@ -9,6 +9,7 @@ import { AccountAvatar, AccountLink } from "../AccountAvatar";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Button } from "../ui/Button";
 import { CopyButton } from "../ui/CopyButton";
+import { InfoPopover } from "../ui/InfoPopover";
 import { Input } from "../ui/Input";
 import { SliceLoadingBlock, SliceNotice, getErrorMessage } from "./SlicePageParts";
 
@@ -258,21 +259,15 @@ export function AccountGroups({
 
   return (
     <section aria-label="Groups" className={className || undefined}>
-      <h2 className="mb-2 text-sm font-semibold text-zinc-950 dark:text-zinc-50">Groups</h2>
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        {manage ? (
-          <>
-            Reusable <span className="font-mono">@{account}/&lt;name&gt;</span> groups of users and
-            agents for slice sharing, <span className="font-mono">owners.yaml</span> approvals, and{" "}
-            <span className="font-mono">runs_on</span> automation runners.
-          </>
-        ) : (
-          <>
-            Named <span className="font-mono">@{account}/&lt;name&gt;</span> groups for slice
-            sharing, approvals, and automation runners. Owners and admins manage groups.
-          </>
-        )}
-      </p>
+      <div className="mb-3 flex items-center gap-1.5">
+        <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Groups</h2>
+        <InfoPopover docSection="concepts" label="About Groups">
+          Reusable <span className="font-mono">@{account}/&lt;name&gt;</span> groups of users and
+          agents for slice sharing, <span className="font-mono">owners.yaml</span> approvals, and{" "}
+          <span className="font-mono">runs_on</span> automation runners.
+          {manage ? null : " Owners and admins manage groups."}
+        </InfoPopover>
+      </div>
 
       {error ? (
         <div className="mb-4">

@@ -12,6 +12,7 @@ import {
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Timestamp } from "../Timestamp";
 import { Button } from "../ui/Button";
+import { InfoPopover } from "../ui/InfoPopover";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { SliceLoadingBlock, SliceNotice, SlicePanel, getErrorMessage } from "./SlicePageParts";
@@ -177,12 +178,16 @@ export function SliceGitMirrorPanel({ slice }: { slice: SliceRef }) {
 
   return (
     <SlicePanel>
-      <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Git mirror &amp; follower sync</h2>
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Git mirror &amp; follower sync</h2>
+        <InfoPopover docSection="mirrors" label="About Git mirrors">
+          In push mode, Gitslice is the source of truth. In follow mode, GitHub stays the source of
+          truth, direct submits to <code className="font-mono text-[11px]">main</code> are disabled,
+          and changesets can open draft GitHub PRs.
+        </InfoPopover>
+      </div>
       <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        Either push every landing from this slice to GitHub (Gitslice as source of truth) or follow
-        a GitHub branch continuously (GitHub stays source of truth, direct submits to{" "}
-        <code className="font-mono text-xs">main</code> are disabled, and agents can read via lazy
-        workspaces and optionally push draft PR branches).
+        Push landings from this slice to GitHub, or follow a GitHub branch continuously.
       </p>
 
       {mirrorQuery.isLoading ? (

@@ -23,6 +23,7 @@ import {
 } from "../components/slices/SlicePageParts";
 import { Timestamp } from "../components/Timestamp";
 import { Button } from "../components/ui/Button";
+import { InfoPopover } from "../components/ui/InfoPopover";
 import { canAdmin, membershipFor } from "../lib/accounts";
 import { isHomeSlice, isSliceSort, loadSliceSort, saveSliceSort, sliceSorts, sortSlices, type SliceSort } from "../lib/sliceOrder";
 import { toSliceRouteParams } from "../lib/sliceRoutes";
@@ -164,10 +165,21 @@ export function AccountPage() {
         <MonorepoCard account={account} className={hasTabs ? "" : "mt-8"} homeSlice={homeSlice} />
       ) : null}
 
-      <div className={`mb-2 ${homeSlice || !hasTabs ? "mt-8" : ""} flex items-center justify-between gap-3`}>
-        <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
-          {homeSlice ? "Slices (Views)" : "Slices"}
-        </h2>
+      <div className={`mb-3 ${homeSlice || !hasTabs ? "mt-8" : ""} flex items-center justify-between gap-3`}>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Slices</h2>
+          <InfoPopover docSection="concepts" label="About Slices">
+            {membership ? (
+              <>
+                Focused views, access boundaries, and Git mirrors over{" "}
+                <span className="whitespace-nowrap font-mono">/{account}</span>. Others see only
+                public slices.
+              </>
+            ) : (
+              <>Public slice views owned by {account}.</>
+            )}
+          </InfoPopover>
+        </div>
         <label className="flex shrink-0 items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400">
           Sort
           <select
@@ -188,21 +200,6 @@ export function AccountPage() {
           </select>
         </label>
       </div>
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        {membership?.kind === "personal" ? (
-          <>
-            Focused views, checkouts, access boundaries, and Git mirrors over{" "}
-            <span className="whitespace-nowrap font-mono">/{account}</span>. Others see only the public ones.
-          </>
-        ) : membership ? (
-          <>
-            Slices of {account}, which you belong to — focused views, access boundaries, and Git mirrors over{" "}
-            <span className="whitespace-nowrap font-mono">/{account}</span>. Others see only the public ones.
-          </>
-        ) : (
-          `Public slices owned by ${account}.`
-        )}
-      </p>
       {slicesQuery.isPending ? (
         <SliceLoadingBlock />
       ) : slicesQuery.isError ? (

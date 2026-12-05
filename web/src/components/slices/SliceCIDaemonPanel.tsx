@@ -114,7 +114,7 @@ export function SliceCIDaemonPanel({
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">CI daemon</h2>
           <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-            By default this slice inherits{" "}
+            Inherits{" "}
             <Link
               className="font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
               params={{ account: routeAccount }}
@@ -122,7 +122,7 @@ export function SliceCIDaemonPanel({
             >
               @{routeAccount}
             </Link>
-            &apos;s account CI runners. Set a daemon here only to override the account pool for this slice.
+            &apos;s default CI runners unless overridden here.
           </p>
           <p className="mt-3 text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
             {pool.length > 1 ? "Pool" : "Current"}

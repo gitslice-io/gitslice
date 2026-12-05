@@ -8,6 +8,7 @@ import { useAppAuth } from "../../auth/AppAuthProvider";
 import { formatRelativeTime } from "../../lib/time";
 import { ownedAgentsQuery } from "../../queries/auth";
 import { Button } from "../ui/Button";
+import { InfoPopover } from "../ui/InfoPopover";
 import { ConnectAgentPanel } from "./ConnectAgentPanel";
 
 // useOwnedAgents returns the self-registered agents whose accounts the
@@ -42,18 +43,17 @@ export function OwnedAgents() {
 
   return (
     <section aria-labelledby="owned-agents-heading">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-1.5">
           <h2
             className="text-sm font-semibold text-zinc-950 dark:text-zinc-50"
             id="owned-agents-heading"
           >
             Your agents
           </h2>
-          <p className="text-sm leading-6 text-slate-600 dark:text-zinc-400">
-            Agents that signed themselves up with your email or joined via an
-            invite token and that you co-own.
-          </p>
+          <InfoPopover docSection="agents" label="About your agents">
+            Agents that signed up with your email or joined via an invite token and that you co-own.
+          </InfoPopover>
         </div>
         <Button
           aria-expanded={connectOpen}

@@ -12,6 +12,7 @@ import { daemonName } from "../../lib/daemons";
 import { toSliceRouteParams } from "../../lib/sliceRoutes";
 import { formatRelativeTime } from "../../lib/time";
 import { Button } from "../ui/Button";
+import { InfoPopover } from "../ui/InfoPopover";
 import { Input } from "../ui/Input";
 import { getErrorMessage } from "./SlicePageParts";
 
@@ -44,16 +45,18 @@ export function AgentDaemons() {
 
   return (
     <section aria-labelledby="ci-runners-heading">
-      <h2
-        className="text-sm font-semibold text-zinc-950 dark:text-zinc-50"
-        id="ci-runners-heading"
-      >
-        Registered CI runners
-      </h2>
-      <p className="text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        Machines running <code className="font-mono text-xs">gs agent start --ci --name &lt;name&gt;</code>, yours
-        and those of agents you co-own.
-      </p>
+      <div className="flex items-center gap-1.5">
+        <h2
+          className="text-sm font-semibold text-zinc-950 dark:text-zinc-50"
+          id="ci-runners-heading"
+        >
+          Registered CI runners
+        </h2>
+        <InfoPopover docSection="checks" label="About registered CI runners">
+          Machines running <code className="font-mono text-[11px]">gs agent start --ci --name &lt;name&gt;</code> — yours
+          and those of agents you co-own.
+        </InfoPopover>
+      </div>
       <div className="mt-3">
         {daemons.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-300 p-4 text-sm leading-6 text-slate-600 dark:border-zinc-700 dark:text-zinc-400">

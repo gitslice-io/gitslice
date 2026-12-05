@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { useApi } from "../../api/useApi";
 import { SliceNotice, SlicePanel, getErrorMessage } from "../../components/slices/SlicePageParts";
 import { Button } from "../../components/ui/Button";
+import { InfoPopover } from "../../components/ui/InfoPopover";
 import { Input } from "../../components/ui/Input";
 
 const labelClass = "grid gap-1 text-xs font-medium text-slate-600 dark:text-zinc-400";
@@ -70,12 +71,17 @@ export function GitHubIdentityPanel() {
   return (
     <div className="mt-8">
       <SlicePanel>
-        <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">GitHub PR identity</h2>
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">GitHub PR identity</h2>
+          <InfoPopover docSection="mirrors" label="About GitHub PR identity">
+            Stores a personal fine-grained GitHub token (encrypted at rest) so mirrored slices with{" "}
+            <code className="font-mono text-[11px]">--open-prs</code> push draft branches and open PRs
+            under your handle.
+          </InfoPopover>
+        </div>
         <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600 dark:text-zinc-400">
-          Link a personal GitHub fine-grained token (encrypted at rest) so mirrored slices with{" "}
-          <code className="font-mono text-xs">--open-prs</code> push draft branches and open pull
-          requests under your own GitHub handle. Or link from the CLI with{" "}
-          <code className="font-mono text-xs">gs auth github --from-gh</code>.
+          Open draft PRs on mirrored slices under your GitHub handle (or run{" "}
+          <code className="font-mono text-xs">gs auth github --from-gh</code>).
         </p>
 
         {identity?.connected ? (

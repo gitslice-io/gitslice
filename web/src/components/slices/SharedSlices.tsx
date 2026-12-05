@@ -18,10 +18,7 @@ export function SharedSlices() {
   return (
     <section>
       <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Shared with you</h2>
-      <p className="text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        Slices in other accounts that their owners shared with you.
-      </p>
-      <ul className="mt-4 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm shadow-slate-200/50 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50">
+      <ul className="mt-3 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm shadow-slate-200/50 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50">
         {shared.map(({ slice, role }) => {
           const ref = slice!.ref!;
           const params = toSliceRouteParams(ref);

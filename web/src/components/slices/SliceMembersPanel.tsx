@@ -75,8 +75,7 @@ export function SliceMembersPanel({ slice }: { slice: SliceRef }) {
       <div className="px-4 py-4 sm:px-5">
         <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">People</h2>
         <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-          Share this slice with a person, agent, or <code>@account/group</code> outside {slice.account}. They get the
-          role on this slice only; the members of {slice.account} keep their access.
+          Grant slice-only access to a user, agent, or <code className="font-mono text-xs">@account/group</code> outside {slice.account}.
         </p>
         <form className="mt-4 flex flex-wrap items-center gap-2" onSubmit={submit}>
           <Input

@@ -14,6 +14,7 @@ import { ConfirmDialog } from "../ConfirmDialog";
 import { Timestamp } from "../Timestamp";
 import { SliceLoadingBlock, SliceNotice, SlicePanel, getErrorMessage } from "../slices/SlicePageParts";
 import { Button } from "../ui/Button";
+import { InfoPopover } from "../ui/InfoPopover";
 import { Input } from "../ui/Input";
 import { useCrudPanelState } from "../ui/useCrudPanelState";
 import {
@@ -86,10 +87,15 @@ export function AccountSecretsPanel({ account }: { account: string }) {
     <SlicePanel>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 max-w-2xl">
-          <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Secrets</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Secrets</h2>
+            <InfoPopover docSection="secrets" label="About folder secrets">
+              Encrypted environment variables scoped to folders and their subfolders for CI checks,
+              automations, and Git mirrors.
+            </InfoPopover>
+          </div>
           <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-            Secrets are passed as environment variables to the CI checks defined in the folders each one applies to,
-            and below them. Anyone who can add a check in a folder can read its secrets from that check.
+            Injected into CI checks on matching folders and subfolders; anyone who can add a check there can read them.
           </p>
         </div>
         {crud.editing !== "new" ? (

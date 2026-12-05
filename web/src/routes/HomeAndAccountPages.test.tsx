@@ -320,7 +320,8 @@ describe("home, account, and organization route pages", () => {
     expect(await screen.findByText("docs")).toBeInTheDocument();
     expect(api.listSlices).toHaveBeenCalledWith(expect.objectContaining({ account: "gitslice" }));
     expect(screen.getByRole("heading", { name: "gitslice" })).toBeInTheDocument();
-    expect(screen.getByText("Public slices owned by gitslice.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "About Slices" })).toBeInTheDocument();
+    expect(screen.getByText("Public slice views owned by gitslice.")).toBeInTheDocument();
     expectHealthy(consoleError);
   });
 
@@ -348,7 +349,9 @@ describe("home, account, and organization route pages", () => {
     const monorepo = screen.getByRole("region", { name: "Monorepo" });
     expect(within(monorepo).getByRole("link", { name: "Browse /sunny" })).toBeInTheDocument();
     expect(within(monorepo).getByRole("link", { name: "Folder policy" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Slices (Views)" })).toBeInTheDocument();
+    expect(within(monorepo).getByRole("button", { name: "About Monorepo" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Slices" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "About Slices" })).toBeInTheDocument();
 
     const names = () =>
       screen
@@ -462,7 +465,7 @@ describe("home, account, and organization route pages", () => {
     apiMock.current = api;
     renderSliceRoute(<AccountPage />);
 
-    expect(await screen.findByText(/Slices of acme, which you belong to/)).toBeInTheDocument();
+    expect(await screen.findByText(/Others see only public slices\./)).toBeInTheDocument();
   });
 
   it("lets an organization owner manage its people", async () => {

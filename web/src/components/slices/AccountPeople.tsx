@@ -108,12 +108,7 @@ export function AccountPeople({
 
   return (
     <section aria-label="People" className={className || undefined}>
-      <h2 className="mb-2 text-sm font-semibold text-zinc-950 dark:text-zinc-50">People</h2>
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-        {manage
-          ? "Members of this organization and their roles. Invite people by username; they join when they accept."
-          : "Members of this organization and their roles."}
-      </p>
+      <h2 className="mb-3 text-sm font-semibold text-zinc-950 dark:text-zinc-50">People</h2>
       {error ? (
         <div className="mb-4">
           <SliceNotice title="Could not update people" tone="error">

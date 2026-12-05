@@ -4,6 +4,7 @@ import type { Slice } from "../../api/types";
 import { cn } from "../../lib/cn";
 import { toSliceRouteParams } from "../../lib/sliceRoutes";
 import { buttonClassName } from "../ui/Button";
+import { InfoPopover } from "../ui/InfoPopover";
 import { VisibilityBadge } from "./SlicePageParts";
 
 interface MonorepoCardProps {
@@ -26,7 +27,7 @@ export function MonorepoCard({ account, homeSlice, className }: MonorepoCardProp
         className
       )}
     >
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Monorepo</h2>
@@ -34,11 +35,12 @@ export function MonorepoCard({ account, homeSlice, className }: MonorepoCardProp
               /{account}
             </span>
             <VisibilityBadge visibility={homeSlice.definition?.visibility} />
+            <InfoPopover docSection="concepts" label="About Monorepo">
+              One unified source tree for everything in{" "}
+              <span className="whitespace-nowrap font-mono">/{account}</span>. Checks, automations,
+              path owners, and secrets live on folders inside it.
+            </InfoPopover>
           </div>
-          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-slate-600 dark:text-zinc-400">
-            One unified source tree for everything in <span className="whitespace-nowrap font-mono">/{account}</span>. Checks, automations,
-            path owners, and secrets live on folders inside it.
-          </p>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center lg:shrink-0">
           <Link

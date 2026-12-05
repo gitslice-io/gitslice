@@ -5,9 +5,10 @@ import type { Slice } from "../../api/types";
 import { useApi } from "../../api/useApi";
 import { isHomeSlice } from "../../lib/sliceOrder";
 import { toSliceRouteParams } from "../../lib/sliceRoutes";
-import { canAdmin, kindLabel, membershipFor } from "../../lib/accounts";
+import { canAdmin, membershipFor } from "../../lib/accounts";
 import { slicesListKey } from "../../queries/slices";
 import { useSelection } from "../../state/selection";
+import { InfoPopover } from "../ui/InfoPopover";
 import { MonorepoCard } from "./MonorepoCard";
 import {
   SliceLoadingBlock,
@@ -69,20 +70,17 @@ export function SlicesList() {
       ) : null}
 
       <section>
-        <div className="flex items-end justify-between gap-3">
-          <div className="min-w-0">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-1.5">
             <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
-              {isPersonalContext
-                ? homeSlice
-                  ? "Slices (Views)"
-                  : "Slices"
-                : `Slices in ${effectiveAccount}`}
+              {isPersonalContext ? "Slices" : `Slices in ${effectiveAccount}`}
             </h2>
-            <p className="text-sm leading-6 text-slate-600 dark:text-zinc-400">
-              {isPersonalContext
-                ? "Slices in your account. Switch to an agent or organization from the top bar to see its slices."
-                : `Slices of the ${kindLabel(activeMembership?.kind ?? "").toLowerCase()} ${effectiveAccount}. Switch accounts from the top bar.`}
-            </p>
+            {effectiveAccount ? (
+              <InfoPopover docSection="concepts" label="About Slices">
+                Named views, checkouts, access boundaries, and Git mirrors over{" "}
+                <span className="whitespace-nowrap font-mono">/{effectiveAccount}</span>.
+              </InfoPopover>
+            ) : null}
           </div>
           {canAdmin(activeMembership) ? (
             <Link
