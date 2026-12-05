@@ -171,6 +171,127 @@ checks:
 	}
 }
 
+func TestMergeOnSubmitAutoMergesTypeScriptAndPython(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "smart-merge-tspy"}
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/app"}, "private", 0)
+	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
+		t.Fatal(err)
+	}
+
+	baseTS := `import { base } from './base';
+
+export function greet(name: string): string {
+  return base(name);
+}
+`
+	basePy := `import os
+
+
+def base_fn() -> str:
+    return os.name
+`
+
+	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/app/service.ts": baseTS,
+		"/acme/app/worker.py":  basePy,
+	}, "seed TS and Python files")
+
+	oursTS := `import { base, format } from './base';
+
+export function greet(name: string): string {
+  return base(name);
+}
+
+export function oursTS(x: string): string {
+  return format(x);
+}
+`
+	oursPy := `from __future__ import annotations
+
+import json
+import os
+
+
+def base_fn() -> str:
+    return os.name
+
+
+def ours_py(v: dict[str, str]) -> str:
+    return json.dumps(v)
+`
+	cs, ps1 := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
+		"/acme/app/service.ts": oursTS,
+		"/acme/app/worker.py":  oursPy,
+	}, "ours TS and Python additions")
+
+	theirsTS := `import { base, validate } from './base';
+
+export function greet(name: string): string {
+  return base(name);
+}
+
+export function theirsTS(x: string): boolean {
+  return validate(x);
+}
+`
+	theirsPy := `import os
+import re
+
+
+def base_fn() -> str:
+    return os.name
+
+
+def theirs_py(text: str) -> list[str]:
+    return re.findall(r"\w+", text)
+`
+	landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/app/service.ts": theirsTS,
+		"/acme/app/worker.py":  theirsPy,
+	}, "theirs TS and Python additions")
+
+	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               cs.Id,
+		ExpectedCurrentPatchsetId: ps1.Id,
+	}); err != nil {
+		t.Fatalf("SubmitChangeset expected clean TS/Python auto-merge, got err: %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 10); err != nil {
+		t.Fatalf("PublishPending: %v", err)
+	}
+	head, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+
+	gotTS, err := handlers.Repository.ReadFile(ctx, &corev1.ReadFileRequest{CommitId: head.CommitId, Path: "/acme/app/service.ts"})
+	if err != nil {
+		t.Fatalf("ReadFile service.ts: %v", err)
+	}
+	for _, want := range []string{"import { base, format, validate } from './base';", "export function oursTS(", "export function theirsTS("} {
+		if !strings.Contains(string(gotTS.Data), want) {
+			t.Fatalf("merged service.ts missing %q:\n%s", want, string(gotTS.Data))
+		}
+	}
+
+	gotPy, err := handlers.Repository.ReadFile(ctx, &corev1.ReadFileRequest{CommitId: head.CommitId, Path: "/acme/app/worker.py"})
+	if err != nil {
+		t.Fatalf("ReadFile worker.py: %v", err)
+	}
+	pyOut := string(gotPy.Data)
+	for _, want := range []string{"from __future__ import annotations", "import json", "import os", "import re", "def ours_py(", "def theirs_py("} {
+		if !strings.Contains(pyOut, want) {
+			t.Fatalf("merged worker.py missing %q:\n%s", want, pyOut)
+		}
+	}
+	if strings.Index(pyOut, "from __future__ import annotations") > strings.Index(pyOut, "import os") {
+		t.Fatalf("from __future__ must remain first in merged worker.py:\n%s", pyOut)
+	}
+}
+
 func TestMergeOnSubmitRegenerateNeverTrustsStructuredAutoMerge(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")

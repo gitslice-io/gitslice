@@ -261,7 +261,9 @@ R: the latest remote slice projection
 The merge result is written back to the workspace. Non-conflicting remote
 updates are applied, non-conflicting local edits are preserved, and conflicting
 paths are materialized as explicit local conflicts. When a line-level merge
-conflicts on a supported format (Go `.go`, Rust `.rs`, Java `.java`, C# `.cs`,
+conflicts on a supported format (Go `.go`, TypeScript/JavaScript/TSX/JSX
+`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs`, Python `.py`/`.pyi`,
+Rust `.rs`, Java `.java`, C# `.cs`,
 C/C++ `.c`/`.h`/`.cc`/`.cpp`/`.cxx`/`.hpp`/`.hh`/`.hxx`, JSON `.json`, JSONC
 `.jsonc`/`tsconfig*.json`/`jsconfig.json`/`.vscode/*.json`, YAML `.yaml`/`.yml`,
 TOML `.toml`, Protobuf `.proto`, `go.mod`, or HCL/Terraform
@@ -321,6 +323,31 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        re-parsing the formatted output to guarantee validity and failing safe
        whenever both sides modify the same declaration body, use conflicting
        aliases/cgo, or fail to parse cleanly.
+     - **TypeScript / JavaScript / TSX / JSX (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`)**:
+       pure-Go lexer and structural top-level parser (handling single/double/backtick
+       template strings with nested `${...}`, comments, regex vs division, and
+       JSX/TSX tags) merges concurrent `import` / `import type` / side-effect
+       import blocks (deduplicating identical imports, merging distinct named
+       specifiers from the same module, preserving side-effect order) and
+       concurrent additions/removals/edits of distinct top-level declarations
+       and barrel `export { ... } from '...'` statements (preserving attached
+       JSDoc/leading comments), re-parsing the merged output and failing safe on
+       same-declaration body edits, conflicting default/namespace/alias imports,
+       inner specifier comments, unbalanced delimiters/tags, or ambiguous
+       inter-declaration statements/comments.
+     - **Python (`.py`, `.pyi`)**: pure-Go indentation- and token-aware logical
+       line parser (handling single/double/triple-quoted/raw/f-strings, `#`
+       comments, explicit `\` continuations, and parenthesized multiline
+       imports/expressions) merges concurrent `import` / `from X import ...`
+       blocks (including parenthesized multiline imports, deduplicating and
+       merging distinct names from the same module, always keeping
+       `from __future__` first after any module docstring) and concurrent
+       additions/removals/edits of distinct top-level `def`, `async def`,
+       `class` (with attached `@decorator` stacks and leading comments), and
+       simple top-level assignments, re-parsing the merged output and failing
+       safe on alias conflicts, `*` imports, interleaved executable statements,
+       same-symbol edits, mixed tabs/spaces indentation, or concurrent edits to
+       module-level control flow (`if`/`for`/`try`/`with`).
      - **Rust (`.rs`)**: pure-Go lexer/parser (supporting nested `/* */`
        comments, raw/byte strings, char literals vs lifetimes, and attributes)
        merges concurrent top-level `use` trees (including grouped `use

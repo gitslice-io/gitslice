@@ -1,7 +1,8 @@
 // Package merge provides deterministic, fail-safe language- and format-aware
-// three-way auto-merge fallbacks (Go AST, Rust, Java, C#, C/C++, JSON, JSONC,
-// YAML, TOML, Protobuf, go.mod, HCL/Terraform) and structured conflict hunk
-// enrichment with enclosing symbol lookup.
+// three-way auto-merge fallbacks (Go AST, TypeScript/JavaScript/TSX/JSX,
+// Python, Rust, Java, C#, C/C++, JSON, JSONC, YAML, TOML, Protobuf, go.mod,
+// HCL/Terraform) and structured conflict hunk enrichment with enclosing symbol
+// lookup.
 package merge
 
 import (
@@ -25,6 +26,10 @@ func TryAutoMerge(filePath string, base, ours, theirs []byte) ([]byte, bool) {
 	switch strings.ToLower(path.Ext(baseName)) {
 	case ".go":
 		return mergeGoAST(filePath, base, ours, theirs)
+	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
+		return mergeTSJS(filePath, base, ours, theirs)
+	case ".py", ".pyi":
+		return mergePython(filePath, base, ours, theirs)
 	case ".rs":
 		return mergeRustAST(base, ours, theirs)
 	case ".java":

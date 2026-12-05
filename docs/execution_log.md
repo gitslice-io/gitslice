@@ -11073,3 +11073,34 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/gs
 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/gs
 gs validate --local
 ```
+
+## 2026-12-05 — TypeScript/JavaScript/TSX/JSX and Python Structural Auto-Merge
+
+Goal: Extend `internal/merge.TryAutoMerge` with 100% pure-Go, zero-dependency, fail-safe structural auto-merge for TypeScript/JavaScript/TSX/JSX (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) and Python (`.py`, `.pyi`).
+
+Decisions:
+
+- **TypeScript / JavaScript / TSX / JSX (`internal/merge/ast_tsjs.go`, named `ast_tsjs.go` rather than `ast_ts_js.go` because Go treats `*_js.go` as a `GOOS=js` filename build constraint)**:
+  - Pure-Go lexer and structural top-level block parser handling single/double/backtick template strings with nested `${...}` interpolation, `//` and `/* */` comments, regex literals vs division, balanced `{}`/`()`/`[]`, JSX/TSX opening/closing tags and JSX text (preserving apostrophes/slashes inside JSX text and distinguishing TS generic arrow functions like `<T,>` / `<T extends X>`), TS object return types & generic brace constraints, and leading directives (`"use client"`, `'use strict'`).
+  - Stage 1 merges concurrent `import` / `import type` / side-effect import blocks (deduplicating identical imports, merging distinct named specifiers `{ a, b }` from the same module, preserving side-effect order) and combines with line-merged body when clean.
+  - Stage 2 merges concurrent additions/removals/edits of distinct top-level declarations (`export`, `export default`, `function`, `async function`, `class` with decorators, `interface`, `type`, `enum`/`const enum`, `const`/`let`/`var`) and barrel exports (`export { ... } from '...'`, `export * from '...'`), preserving attached JSDoc/leading comments and re-parsing the merged output.
+  - Fails safe (`(nil, false)`) on same-declaration body edits, conflicting default/namespace/alias imports, comments inside edited import specifiers, unbalanced delimiters/JSX tags, interleaved imports, same-line multi-declarations, duplicate symbols, or floating inter-declaration comments/statements.
+- **Python (`internal/merge/ast_python.go`)**:
+  - Pure-Go indentation- and token-aware logical line parser handling single/double/triple-quoted/raw/f-strings (including PEP 701 nested quotes), `#` comments, explicit `\` continuations, parenthesized multiline imports/expressions, and module docstrings.
+  - Stage 1 merges concurrent `import` / `from X import ...` blocks (including parenthesized multiline `from X import (...)`, relative imports, and dotted plain imports), always keeping `from __future__` first after any module docstring.
+  - Stage 2 merges concurrent additions/removals/edits of distinct top-level `def`, `async def`, `class` (with attached `@decorator` stacks and leading comments), simple top-level assignments (`NAME = ...`, `NAME: T = ...`), and untouched `if __name__ == "__main__":` guards, re-parsing the merged output.
+  - Fails safe on alias conflicts, `*` imports, interleaved executable statements, comments inside edited parenthesized imports, mixed tabs/spaces indentation, same-symbol edits, or concurrent edits to module-level control flow (`if`/`for`/`try`/`with`).
+- **Wiring, Conflict Hunks, & Tests**: Wired both mergers in `internal/merge/merge.go` (alongside Tracks #1 and #2), added unit + real-repo smoke tests (`internal/merge/ast_tsjs_test.go`, `internal/merge/ast_python_test.go`), added Python enclosing-symbol hunk coverage in `internal/merge/hunks_test.go`, added end-to-end `merge_on_submit` integration coverage in `service/restack_merge_test.go`, and updated `docs/design/07_conflict_resolution.md`.
+
+Verification:
+
+```bash
+gofmt -l internal/merge service
+go vet ./internal/merge ./service ./internal/cli
+go test -count=1 ./internal/merge/...
+go test -count=1 ./service -run "TestMergeOnSubmit|TestRestackPopulatesStructuredConflictHunksWithSymbol"
+go build ./cmd/...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/gs
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/gs
+gs validate --local
+```

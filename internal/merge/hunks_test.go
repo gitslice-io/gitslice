@@ -110,6 +110,47 @@ func TestBuildEnrichedConflictHunksTypeScriptSymbol(t *testing.T) {
 	}
 }
 
+func TestBuildEnrichedConflictHunksPythonSymbol(t *testing.T) {
+	base := `class BillingClient:
+    def charge(self, amount: int) -> int:
+        return amount * 100
+
+
+def format_currency(cents: int) -> str:
+    return f"${cents}"
+`
+	ours := `class BillingClient:
+    def charge(self, amount: int) -> int:
+        return amount * 100 + 5
+
+
+def format_currency(cents: int) -> str:
+    return f"USD {cents}"
+`
+	theirs := `class BillingClient:
+    def charge(self, amount: int) -> int:
+        return amount * 100 + 10
+
+
+def format_currency(cents: int) -> str:
+    return f"EUR {cents}"
+`
+	_, rawHunks := diffutil.Merge3WithHunks([]byte(base), []byte(ours), []byte(theirs), "changeset", "upstream")
+	if len(rawHunks) != 2 {
+		t.Fatalf("expected 2 hunks, got %d", len(rawHunks))
+	}
+	wsHunks := BuildWorkspaceConflictHunks("/acme/py/billing.py", []byte(base), []byte(ours), []byte(theirs), rawHunks)
+	if len(wsHunks) != 2 {
+		t.Fatalf("expected 2 workspace hunks, got %d", len(wsHunks))
+	}
+	if wsHunks[0].Symbol != "BillingClient.charge" {
+		t.Fatalf("hunk[0].Symbol = %q, want BillingClient.charge", wsHunks[0].Symbol)
+	}
+	if wsHunks[1].Symbol != "format_currency" {
+		t.Fatalf("hunk[1].Symbol = %q, want format_currency", wsHunks[1].Symbol)
+	}
+}
+
 func TestBuildEnrichedConflictHunksCapsCountAndBytesSafely(t *testing.T) {
 	// Generate 50 disjoint conflicts with large multi-byte UTF-8 payloads.
 	var baseLines, oursLines, theirsLines []string
