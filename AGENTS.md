@@ -20,8 +20,9 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart | [deploy/AGENTS.md](deploy/AGENTS.md) |
 | `tests/cli`, `tests/rpc`, `tests/selfhost`, `tests/load`, `tests/bench` | Real-Postgres CLI/RPC e2e, self-hosted e2e, opt-in `-tags load` tests, and benchmarks | `.agents/skills/selfhost-e2e/SKILL.md` |
 | `ops/`, `automations/`, `workers/` | Internal CI/VM/Cloud Build/mirror ops, public automation templates, Cloudflare Workers (`agents`, `automation-dispatch`, `doorbell`, `edge-cache`) | — |
+| `docs/design/` | Holistic living technical design specs (one owning doc per major subsystem; never append-only) | [docs/design/AGENTS.md](docs/design/AGENTS.md) |
 
-Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` (`00_product.md`, `01_gitslice_architecture_design.md`, `02_storage.md`, `03_core_api.md`, `04_cli_design.md`, `05_git_compatibility.md`, `07_conflict_resolution.md`, `11_web_interface_design.md`, `12_account_auth.md`, `16_bring_your_own_agent.md`, `17_continuous_integration.md`, `21_self_hosting.md`, `30_lazy_workspaces.md`, `33_secrets.md`, `34_automations.md`, `36_multi_agent_collaboration.md`).
+Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` — follow [docs/design/AGENTS.md](docs/design/AGENTS.md) when updating or consolidating design specs (rewrite existing sections in place rather than appending dated phases or creating one-off numbered proposals).
 
 ### On-Demand Procedural Skills
 
@@ -62,7 +63,7 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 
 ## Execution Rules
 
-- Read the relevant `design/*.md`, nearby code, and subdirectory `AGENTS.md` before changing behavior.
+- Read the relevant `docs/design/*.md`, nearby code, and subdirectory `AGENTS.md` before changing behavior.
 - Keep changes scoped to the requested behavior. Never revert unrelated user changes or touch untracked files (including `.antigravitycli/`).
 - Run `gofmt` on edited Go files. Always use `pnpm` (never `npm`) inside `web/`.
 - Do not hand-edit or grep generated/vendored files (`proto/**/*.pb.go`, `web/src/gen/**`, `web/public/vendor/**`, `web/.output/**`); read `proto/**/*.proto` instead.
@@ -73,9 +74,9 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 
 Update every affected surface in the same changeset (see `.agents/skills/doc-and-skill-sync/SKILL.md` for full checklists):
 
-- **CLI command or flag (`internal/cli/`):** update `web/src/routes/doc/cliReferenceData.ts`, relevant `web/src/routes/doc/` + `docData.ts`, `design/04_cli_design.md`, and `web/public/SKILL.md`.
-- **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `internal/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md`, and matching `design/*.md`.
-- **Protobuf RPC or message (`proto/**/*.proto`):** follow `.agents/skills/proto-change/SKILL.md` (`make proto`, `go generate ./server`, `web/src/api/types.ts`, `design/*.md`).
+- **CLI command or flag (`internal/cli/`):** update `web/src/routes/doc/cliReferenceData.ts`, relevant `web/src/routes/doc/` + `docData.ts`, `docs/design/04_cli_design.md`, and `web/public/SKILL.md`.
+- **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `internal/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md`, and matching `docs/design/*.md`.
+- **Protobuf RPC or message (`proto/**/*.proto`):** follow `.agents/skills/proto-change/SKILL.md` (`make proto`, `go generate ./server`, `web/src/api/types.ts`, `docs/design/*.md`).
 - **SQL schema migration:** follow `.agents/skills/sql-migration/SKILL.md` (matching `0080+` files in both `migrations/` and `migrations_mysql/`).
 - **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts` and `.gitslice/hooks.yaml`).
 
