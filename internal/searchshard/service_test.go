@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -498,5 +499,128 @@ func TestServiceUnifiedGlobalPackingAcrossManyTopLevelFolders(t *testing.T) {
 	})
 	if err != nil || !used || len(acct87AtC2.Matches) != 1 || acct87AtC2.Stats.DeltaFilesScanned != 0 {
 		t.Fatalf("expected zero delta when unrelated tenant commits on global manifest: used=%v err=%v stats=%+v", used, err, acct87AtC2.Stats)
+	}
+}
+
+type countingWrapStore struct {
+	objectstore.Store
+	mu        sync.Mutex
+	fullReads int
+	blobReads int
+}
+
+func (c *countingWrapStore) Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if offset == 0 && length == 0 {
+		c.mu.Lock()
+		c.fullReads++
+		if strings.HasPrefix(key, "blobs/") {
+			c.blobReads++
+		}
+		c.mu.Unlock()
+	}
+	return c.Store.Get(ctx, key, offset, length)
+}
+
+func (c *countingWrapStore) reset() {
+	c.mu.Lock()
+	c.fullReads = 0
+	c.blobReads = 0
+	c.mu.Unlock()
+}
+
+func (c *countingWrapStore) fullReadCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fullReads
+}
+
+func (c *countingWrapStore) blobReadCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.blobReads
+}
+
+func TestServiceBoundedTreeWalkEarlyAbortAndUncachedBulkBuilds(t *testing.T) {
+	ctx := context.Background()
+	backing := newCountingStore()
+	hotReads := &countingWrapStore{Store: backing}
+	bulkRaw := &countingWrapStore{Store: backing}
+	trees := treestore.New(backing)
+	repo := newTestCommitRepo()
+
+	// Create 60 directories with 2 files each (120 files total).
+	files := make(map[string]string, 120)
+	for i := 0; i < 60; i++ {
+		files[fmt.Sprintf("/tenant%03d/pkg/a.go", i)] = fmt.Sprintf("package pkg\nfunc Alpha%03d() {}\n", i)
+		files[fmt.Sprintf("/tenant%03d/pkg/b.go", i)] = fmt.Sprintf("package pkg\nfunc Beta%03d() {}\n", i)
+	}
+	c1 := commitTreeEdits(t, ctx, backing, trees, repo, "", files, nil)
+
+	// 1. Bounded tree walk must abort early with ErrAutoIndexLimitExceeded without
+	//    walking the entire tree or touching hotReads.
+	cappedSvc, err := NewService(ServiceConfig{
+		Objects:           hotReads,
+		PointerObjects:    bulkRaw,
+		BulkObjects:       bulkRaw,
+		Commits:           repo,
+		MaxAutoIndexFiles: 10,
+	})
+	if err != nil {
+		t.Fatalf("NewService(capped): %v", err)
+	}
+	defer cappedSvc.Close()
+
+	hotReads.reset()
+	bulkRaw.reset()
+	if _, err := cappedSvc.IndexCommit(ctx, c1.Id); !errors.Is(err, ErrAutoIndexLimitExceeded) {
+		t.Fatalf("expected ErrAutoIndexLimitExceeded, got %v", err)
+	}
+	// Total tree has 1 root + 60 tenant dirs + 60 pkg dirs = 121 directory nodes.
+	// LIFO DFS early abort at 10 files must read far fewer nodes than the full tree.
+	if got := bulkRaw.fullReadCount(); got >= 80 {
+		t.Fatalf("expected listFilesBounded to abort early, got %d bulk full reads", got)
+	}
+
+	// 2. Full streaming build on a single scope must read blobs and write shards
+	//    through BulkObjects (bulkRaw), never polluting the hot Objects cache
+	//    with cold bulk blobs.
+	hotReads.reset()
+	bulkRaw.reset()
+	ptr, err := cappedSvc.IndexScopeCommit(ctx, "tenant001", c1.Id)
+	if err != nil {
+		t.Fatalf("IndexScopeCommit(tenant001): %v", err)
+	}
+	if bulkRaw.blobReadCount() != 2 {
+		t.Fatalf("expected bulk build to read 2 blobs via BulkObjects, got %d", bulkRaw.blobReadCount())
+	}
+	if got := hotReads.blobReadCount(); got != 0 {
+		t.Fatalf("expected 0 cold blobs read through hot Objects cache, got %d", got)
+	}
+
+	// 3. buildShard(..., releaseInput=true) must produce a byte-identical ShardID
+	//    to BuildShard(..., releaseInput=false) while clearing input blob slices.
+	sample := []InputFile{
+		{Path: "tenant001/pkg/a.go", Content: []byte("package pkg\nfunc Alpha001() {}\n")},
+		{Path: "tenant001/pkg/b.go", Content: []byte("package pkg\nfunc Beta001() {}\n")},
+	}
+	copySample := append([]InputFile(nil), sample...)
+	metaKeep, err := BuildShard(ctx, backing, sample, BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildShard(keep): %v", err)
+	}
+	metaRelease, err := buildShard(ctx, backing, copySample, BuildOptions{}, true)
+	if err != nil {
+		t.Fatalf("buildShard(release): %v", err)
+	}
+	if metaKeep.ShardID != metaRelease.ShardID {
+		t.Fatalf("ShardID mismatch between keep (%s) and release (%s)", metaKeep.ShardID, metaRelease.ShardID)
+	}
+	for i, f := range copySample {
+		if f.Content != nil {
+			t.Fatalf("expected copySample[%d].Content to be released, still len=%d", i, len(f.Content))
+		}
+	}
+	if ptr.Scope != "tenant001" {
+		t.Fatalf("unexpected ptr scope: %q", ptr.Scope)
 	}
 }

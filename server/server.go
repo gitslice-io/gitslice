@@ -329,9 +329,11 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		searchSvc, err = searchshard.NewService(searchshard.ServiceConfig{
 			Objects:        objectStore,
 			PointerObjects: inf.rawObjectStore,
+			BulkObjects:    inf.rawObjectStore,
 			Commits:        commitRepo,
 			BuildOptions: searchshard.BuildOptions{
 				TargetShardBytes: cfg.Workers.SearchShardTargetBytes,
+				MaxFilesPerShard: 8192,
 			},
 			ReaderOptions: searchshard.ReaderOptions{
 				TOCCacheSize: cfg.Workers.SearchShardTOCCacheSize,
@@ -769,10 +771,15 @@ func (a searchIndexerAdapter) IndexCommit(ctx context.Context, commitID string) 
 		return nil
 	}
 	if _, err := a.svc.IndexCommit(ctx, commitID); err != nil {
-		if errors.Is(err, searchshard.ErrAutoIndexLimitExceeded) {
-			return a.svc.IndexChangedScopes(ctx, commitID)
+		if ctx.Err() != nil {
+			return err
 		}
-		return err
+		if errors.Is(err, searchshard.ErrAutoIndexLimitExceeded) {
+			slog.Info("searchshard global auto-index exceeded limit, indexing changed account scopes", "commit_id", commitID, "error", err)
+		} else {
+			slog.Warn("searchshard global indexing failed, falling back to changed account scopes", "commit_id", commitID, "error", err)
+		}
+		return a.svc.IndexChangedScopes(ctx, commitID)
 	}
 	return nil
 }

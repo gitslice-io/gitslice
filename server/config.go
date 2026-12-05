@@ -169,9 +169,9 @@ type WorkersConfig struct {
 	// tuned to fit safely alongside ObjectCacheBytes on 1 GiB Cloud Run).
 	SearchShardTOCCacheSize int
 	// SearchShardTargetBytes sets the target raw source bytes per shard for
-	// streaming in-process builds (default 32 MiB).
+	// streaming in-process builds (default 16 MiB).
 	SearchShardTargetBytes int64
-	// SearchShardMaxAutoFiles bounds in-process cold full builds (default 100000).
+	// SearchShardMaxAutoFiles bounds in-process cold full builds (default 50000).
 	SearchShardMaxAutoFiles int
 	// GitBlobBackfill turns on the background job that computes Git blob ids
 	// for files uploaded before ids were recorded. It reads every such file
@@ -280,8 +280,8 @@ func ConfigFromEnv() Config {
 			DisableBlameWarmer:      os.Getenv("GITSLICE_DISABLE_BLAME_WARMER") == "1",
 			DisableSearchShard:      os.Getenv("GITSLICE_DISABLE_SEARCHSHARD") == "1",
 			SearchShardTOCCacheSize: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TOC_CACHE_SIZE"), 128),
-			SearchShardTargetBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TARGET_BYTES"), 32<<20),
-			SearchShardMaxAutoFiles: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_MAX_AUTO_FILES"), 100000),
+			SearchShardTargetBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TARGET_BYTES"), 16<<20),
+			SearchShardMaxAutoFiles: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_MAX_AUTO_FILES"), 50000),
 			GitBlobBackfill:         os.Getenv("GITSLICE_GIT_BLOB_BACKFILL") == "1",
 		},
 		RateLimit: RateLimitConfig{

@@ -56,11 +56,15 @@ type ServiceConfig struct {
 	// mutable latest.json pointers so multi-replica servers never read a stale
 	// pointer from an immutable object cache. Defaults to Objects.
 	PointerObjects objectstore.Store
-	Commits        CommitStore
-	Trees          *treestore.Store
-	BuildOptions   BuildOptions
-	ReaderOptions  ReaderOptions
-	MaxDeltaFiles  int
+	// BulkObjects is an optional uncached ObjectStore used for cold bulk tree
+	// walks, blob reads, and shard/manifest writes so background indexing never
+	// evicts or pins memory in the hot Objects cache. Defaults to Objects.
+	BulkObjects   objectstore.Store
+	Commits       CommitStore
+	Trees         *treestore.Store
+	BuildOptions  BuildOptions
+	ReaderOptions ReaderOptions
+	MaxDeltaFiles int
 	// MaxAutoIndexFiles optionally bounds in-process cold full builds per
 	// account scope so a huge initial import does not monopolize a live API
 	// server (0 = unlimited).
@@ -172,8 +176,10 @@ type cachedLatest struct {
 type Service struct {
 	objects           objectstore.Store
 	pointerObjects    objectstore.Store
+	bulkObj           objectstore.Store
 	commits           CommitStore
 	trees             *treestore.Store
+	bulkTrees         *treestore.Store
 	reader            *Reader
 	buildOpts         BuildOptions
 	maxDeltaFiles     int
@@ -208,9 +214,17 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if ptrObjects == nil {
 		ptrObjects = cfg.Objects
 	}
+	bulkObj := cfg.BulkObjects
+	if bulkObj == nil {
+		bulkObj = cfg.Objects
+	}
 	trees := cfg.Trees
 	if trees == nil {
 		trees = treestore.New(cfg.Objects)
+	}
+	bulkTrees := cfg.Trees
+	if bulkTrees == nil {
+		bulkTrees = treestore.NewUncached(bulkObj)
 	}
 	maxDelta := cfg.MaxDeltaFiles
 	if maxDelta <= 0 {
@@ -220,8 +234,10 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	return &Service{
 		objects:           cfg.Objects,
 		pointerObjects:    ptrObjects,
+		bulkObj:           bulkObj,
 		commits:           cfg.Commits,
 		trees:             trees,
+		bulkTrees:         bulkTrees,
 		reader:            NewReader(cfg.Objects, cfg.ReaderOptions),
 		buildOpts:         cfg.BuildOptions.normalized(),
 		maxDeltaFiles:     maxDelta,
@@ -234,6 +250,13 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		warmupSem:         make(chan struct{}, maxConcurrentWarmups),
 		warmupActive:      make(map[string]struct{}),
 	}, nil
+}
+
+func (s *Service) bulkObjects() objectstore.Store {
+	if s.bulkObj != nil {
+		return s.bulkObj
+	}
+	return s.objects
 }
 
 // Close cancels any in-flight on-demand warm-up builds and waits for them to exit.
@@ -372,6 +395,7 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 		return nil, err
 	}
 
+	started := time.Now()
 	if basePtr != nil && baseManifest != nil {
 		baseScopeTree := basePtr.ScopeTreeID
 		if baseScopeTree == "" {
@@ -413,12 +437,21 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 					return nil, err
 				}
 				recordIndexMetrics("incremental", rebuilt, reused)
+				slog.Info("searchshard indexed commit",
+					"mode", "incremental",
+					"scope", scope,
+					"commit_id", commitID,
+					"files", newManifest.TotalFiles,
+					"rebuilt_shards", rebuilt,
+					"reused_shards", reused,
+					"duration_ms", time.Since(started).Milliseconds(),
+				)
 				return ptr, nil
 			}
 		}
 	}
 
-	// Cold full build: stream shard-by-shard from treestore under /<scope>.
+	// Cold full build: stream one shard at a time from treestore under /<scope>.
 	manifest, manifestID, err := s.buildFullStreaming(ctx, scope, commitID, rootTreeID)
 	if err != nil {
 		return nil, err
@@ -436,6 +469,15 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 		return nil, err
 	}
 	recordIndexMetrics("full", len(manifest.Shards), 0)
+	slog.Info("searchshard indexed commit",
+		"mode", "full",
+		"scope", scope,
+		"commit_id", commitID,
+		"files", manifest.TotalFiles,
+		"rebuilt_shards", len(manifest.Shards),
+		"reused_shards", 0,
+		"duration_ms", time.Since(started).Milliseconds(),
+	)
 	return ptr, nil
 }
 
@@ -801,12 +843,14 @@ func (s *Service) compactIncremental(
 
 		// Partition metadata FIRST so we only hold one shard's blob contents in RAM at a time.
 		parts := partitionFileMetas(metas, s.buildOpts)
+		bulkStore := s.bulkObjects()
 		for _, partMetas := range parts {
-			inputFiles, err := s.fetchFileMetas(ctx, partMetas)
+			inputFiles, err := s.fetchFileMetasFrom(ctx, bulkStore, partMetas)
 			if err != nil {
 				return nil, "", 0, 0, false, err
 			}
-			meta, err := BuildShard(ctx, s.objects, inputFiles, s.buildOpts)
+			meta, err := buildShard(ctx, bulkStore, inputFiles, s.buildOpts, true)
+			inputFiles = nil
 			if err != nil {
 				return nil, "", 0, 0, false, err
 			}
@@ -901,60 +945,169 @@ func (s *Service) readAllShardFileMetas(ctx context.Context, shardID string) ([]
 	return out, nil
 }
 
-// buildFullStreaming lists file metadata under /<scope>, partitions into shard
-// buckets before reading any blob content, and builds shards with bounded
-// in-flight shard concurrency (<= 2) so peak heap stays O(TargetShardBytes).
-func (s *Service) buildFullStreaming(ctx context.Context, scope, commitID, rootTreeID string) (*Manifest, string, error) {
-	entries, err := s.trees.ListFiles(ctx, rootTreeID, scopeTreePrefix(scope))
+// listFilesBounded walks directories under /<scope> via an uncached treestore
+// using a bounded-concurrency LIFO depth-first stack, aborting immediately with
+// ErrAutoIndexLimitExceeded as soon as more than limit files are discovered.
+// Depth-first traversal dives straight into leaf directories so wide multi-tenant
+// roots (e.g. 100K+ top-level folders) abort early without reading every
+// top-level directory first.
+func (s *Service) listFilesBounded(ctx context.Context, rootTreeID, scope string, limit int) ([]FileMeta, error) {
+	scopeTreeID, exists, err := s.resolveScopeTreeID(ctx, rootTreeID, scope)
 	if err != nil {
-		return nil, "", fmt.Errorf("searchshard: list tree files: %w", err)
+		return nil, fmt.Errorf("searchshard: resolve scope tree: %w", err)
 	}
-	if s.maxAutoIndexFiles > 0 && len(entries) > s.maxAutoIndexFiles {
-		return nil, "", fmt.Errorf("%w (%d files > limit %d)", ErrAutoIndexLimitExceeded, len(entries), s.maxAutoIndexFiles)
+	if !exists {
+		return nil, nil
 	}
 
-	metas := make([]FileMeta, 0, len(entries))
-	for _, e := range entries {
-		np := NormalizePath(e.Path)
-		if np == "" {
-			continue
+	type dirItem struct {
+		treeID string
+		path   string
+	}
+	basePath := ""
+	if scope != "" {
+		basePath = "/" + scope
+	}
+
+	walkCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		cond     = sync.NewCond(&mu)
+		stack    = []dirItem{{treeID: scopeTreeID, path: basePath}}
+		inFlight = 0
+		metas    []FileMeta
+		firstErr error
+	)
+	stopWake := context.AfterFunc(walkCtx, func() {
+		mu.Lock()
+		cond.Broadcast()
+		mu.Unlock()
+	})
+	defer stopWake()
+
+	const walkWorkers = 8
+	var wg sync.WaitGroup
+	wg.Add(walkWorkers)
+	for i := 0; i < walkWorkers; i++ {
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				for len(stack) == 0 && inFlight > 0 && firstErr == nil && walkCtx.Err() == nil {
+					cond.Wait()
+				}
+				if firstErr != nil || walkCtx.Err() != nil || (len(stack) == 0 && inFlight == 0) {
+					mu.Unlock()
+					return
+				}
+				// Pop from end (LIFO -> depth-first).
+				d := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				inFlight++
+				mu.Unlock()
+
+				entries, err := s.bulkTrees.ListDirectory(walkCtx, d.treeID, "/")
+
+				mu.Lock()
+				inFlight--
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					cond.Broadcast()
+					mu.Unlock()
+					return
+				}
+				var localDirs []dirItem
+				for _, e := range entries {
+					childPath := d.path + "/" + e.Name
+					switch e.Kind {
+					case "directory":
+						if e.TreeID != "" {
+							localDirs = append(localDirs, dirItem{treeID: e.TreeID, path: childPath})
+						}
+					case "file":
+						np := NormalizePath(childPath)
+						if np == "" {
+							continue
+						}
+						metas = append(metas, FileMeta{
+							Path:        np,
+							ContentHash: e.ContentHash,
+							Language:    inferLanguage(np),
+							RawSize:     uint64(max(e.Size, 0)),
+						})
+					}
+				}
+				if limit > 0 && len(metas) > limit {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("%w (>%d files)", ErrAutoIndexLimitExceeded, limit)
+						cancel()
+					}
+					cond.Broadcast()
+					mu.Unlock()
+					return
+				}
+				// Push child dirs in reverse order so lexicographically first child is popped next.
+				for j := len(localDirs) - 1; j >= 0; j-- {
+					stack = append(stack, localDirs[j])
+				}
+				cond.Broadcast()
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		if errors.Is(firstErr, ErrAutoIndexLimitExceeded) {
+			return nil, firstErr
 		}
-		metas = append(metas, FileMeta{
-			Path:        np,
-			ContentHash: e.ContentHash,
-			Language:    inferLanguage(np),
-			RawSize:     uint64(max(e.Size, 0)),
-		})
+		return nil, fmt.Errorf("searchshard: list tree files: %w", firstErr)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	sort.Slice(metas, func(i, j int) bool { return metas[i].Path < metas[j].Path })
+	return metas, nil
+}
 
-	partitions := partitionFileMetas(metas, s.buildOpts)
-	shardMetas := make([]ShardMeta, len(partitions))
-
-	shardWorkers := min(s.buildOpts.Concurrency, 2)
-	if shardWorkers < 1 {
-		shardWorkers = 1
-	}
-	g, gCtx := errgroup.WithContext(ctx)
-	g.SetLimit(shardWorkers)
-	for idx, part := range partitions {
-		idx, part := idx, part
-		g.Go(func() error {
-			inputFiles, err := s.fetchFileMetas(gCtx, part)
-			if err != nil {
-				return err
-			}
-			meta, err := BuildShard(gCtx, s.objects, inputFiles, s.buildOpts)
-			if err != nil {
-				return err
-			}
-			shardMetas[idx] = meta
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
+// buildFullStreaming lists file metadata under /<scope> with early-abort
+// bounds, partitions into shard buckets before reading any blob content, and
+// builds one shard at a time via uncached bulk I/O so peak heap stays strictly
+// O(1 shard) even inside a 2 GiB single-VM container.
+func (s *Service) buildFullStreaming(ctx context.Context, scope, commitID, rootTreeID string) (*Manifest, string, error) {
+	metas, err := s.listFilesBounded(ctx, rootTreeID, scope, s.maxAutoIndexFiles)
+	if err != nil {
 		return nil, "", err
 	}
+
+	totalFiles := len(metas)
+	partitions := partitionFileMetas(metas, s.buildOpts)
+	shardMetas := make([]ShardMeta, len(partitions))
+	bulkStore := s.bulkObjects()
+
+	for idx, part := range partitions {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		inputFiles, err := s.fetchFileMetasFrom(ctx, bulkStore, part)
+		if err != nil {
+			return nil, "", err
+		}
+		meta, err := buildShard(ctx, bulkStore, inputFiles, s.buildOpts, true)
+		inputFiles = nil
+		partitions[idx] = nil
+		if err != nil {
+			return nil, "", err
+		}
+		shardMetas[idx] = meta
+	}
+	metas = nil
 
 	var totalRaw int64
 	for _, m := range shardMetas {
@@ -965,7 +1118,7 @@ func (s *Service) buildFullStreaming(ctx context.Context, scope, commitID, rootT
 		FormatVersion: FormatVersion,
 		CommitHash:    commitID,
 		CreatedAt:     time.Now().UTC(),
-		TotalFiles:    len(metas),
+		TotalFiles:    totalFiles,
 		TotalRawBytes: totalRaw,
 		Shards:        shardMetas,
 	}
@@ -975,7 +1128,7 @@ func (s *Service) buildFullStreaming(ctx context.Context, scope, commitID, rootT
 	}
 	sum := sha256.Sum256(raw)
 	manifestID := "sha256:" + hex.EncodeToString(sum[:])
-	if err := s.objects.Put(ctx, ManifestKey(manifestID), bytes.NewReader(raw)); err != nil {
+	if err := bulkStore.Put(ctx, ManifestKey(manifestID), bytes.NewReader(raw)); err != nil {
 		return nil, "", fmt.Errorf("searchshard: put manifest %s: %w", manifestID, err)
 	}
 	return manifest, manifestID, nil
@@ -998,10 +1151,10 @@ func (s *Service) fetchTreeEntries(ctx context.Context, entries []treestore.Tree
 			RawSize:     uint64(max(e.Size, 0)),
 		})
 	}
-	return s.fetchFileMetas(ctx, metas)
+	return s.fetchFileMetasFrom(ctx, s.objects, metas)
 }
 
-func (s *Service) fetchFileMetas(ctx context.Context, metas []FileMeta) ([]InputFile, error) {
+func (s *Service) fetchFileMetasFrom(ctx context.Context, store objectstore.Store, metas []FileMeta) ([]InputFile, error) {
 	if len(metas) == 0 {
 		return nil, nil
 	}
@@ -1013,7 +1166,7 @@ func (s *Service) fetchFileMetas(ctx context.Context, metas []FileMeta) ([]Input
 		g.Go(func() error {
 			var content []byte
 			if fm.ContentHash != "" && fm.RawSize <= uint64(s.buildOpts.MaxIndexableFileBytes) && !codesearch.IsLikelyBinaryPath(fm.Path) {
-				rc, err := s.objects.Get(gCtx, objectstore.BlobKey(fm.ContentHash), 0, 0)
+				rc, err := store.Get(gCtx, objectstore.BlobKey(fm.ContentHash), 0, 0)
 				if err != nil {
 					return fmt.Errorf("searchshard: read blob %s (%s): %w", fm.Path, fm.ContentHash, err)
 				}

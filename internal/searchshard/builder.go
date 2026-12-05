@@ -67,6 +67,10 @@ func (o BuildOptions) normalized() BuildOptions {
 // BuildShard constructs one immutable (.gidx + .toc) shard from files and
 // writes both objects into objects.
 func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFile, opts BuildOptions) (ShardMeta, error) {
+	return buildShard(ctx, objects, files, opts, false)
+}
+
+func buildShard(ctx context.Context, objects objectstore.Store, files []InputFile, opts BuildOptions, releaseInput bool) (ShardMeta, error) {
 	if objects == nil {
 		return ShardMeta{}, errors.New("searchshard: nil object store")
 	}
@@ -75,8 +79,17 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 	}
 	opts = opts.normalized()
 
-	sorted := make([]InputFile, 0, len(files))
-	for _, f := range files {
+	var sorted []InputFile
+	if releaseInput {
+		sorted = files[:0]
+	} else {
+		sorted = make([]InputFile, 0, len(files))
+	}
+	for i := range files {
+		f := files[i]
+		if releaseInput {
+			files[i] = InputFile{}
+		}
 		np := NormalizePath(f.Path)
 		if np == "" {
 			continue
@@ -97,6 +110,9 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 	sort.Slice(sorted, func(i, j int) bool {
 		return sorted[i].Path < sorted[j].Path
 	})
+	docCount := len(sorted)
+	minPath := sorted[0].Path
+	maxPath := sorted[docCount-1].Path
 
 	var gidx bytes.Buffer
 	// Write fixed .gidx header.
@@ -217,7 +233,12 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 				}
 			}
 		}
+		if releaseInput {
+			sorted[docIdx] = InputFile{}
+		}
 	}
+	sorted = nil
+	storedBlobs = nil
 
 	// Section 2: Sorted trigram postings.
 	triKeys := make([]uint32, 0, len(triPostings))
@@ -239,6 +260,8 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 			DF:     uint32(len(docs)),
 		})
 	}
+	triPostings = nil
+	triKeys = nil
 
 	// Section 3: Sorted symbol declaration postings.
 	symHashes := make([]uint64, 0, len(symPostings))
@@ -268,6 +291,8 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 			Length: uint32(len(encoded)),
 		})
 	}
+	symPostings = nil
+	symHashes = nil
 
 	// Section 4: Sorted identifier reference postings.
 	refHashes := make([]uint64, 0, len(refPostings))
@@ -297,6 +322,8 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 			Length: uint32(len(encoded)),
 		})
 	}
+	refPostings = nil
+	refHashes = nil
 
 	gidxBytes := gidx.Bytes()
 	gidxSum := sha256.Sum256(gidxBytes)
@@ -304,10 +331,10 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 
 	toc := &ShardTOC{
 		Version:       FormatVersion,
-		DocCount:      uint32(len(sorted)),
+		DocCount:      uint32(docCount),
 		FileBlockSize: uint32(blockSize),
-		MinPath:       sorted[0].Path,
-		MaxPath:       sorted[len(sorted)-1].Path,
+		MinPath:       minPath,
+		MaxPath:       maxPath,
 		FileBlocks:    fileBlocks,
 		Trigrams:      triEntries,
 		Symbols:       symEntries,
@@ -317,6 +344,11 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 	if err != nil {
 		return ShardMeta{}, err
 	}
+	toc = nil
+	fileBlocks = nil
+	triEntries = nil
+	symEntries = nil
+	refEntries = nil
 
 	// Persist .gidx before .toc so a published .toc always has a backing payload.
 	if err := objects.Put(ctx, ShardDataKey(shardID), bytes.NewReader(gidxBytes)); err != nil {
@@ -328,9 +360,9 @@ func BuildShard(ctx context.Context, objects objectstore.Store, files []InputFil
 
 	return ShardMeta{
 		ShardID:   shardID,
-		MinPath:   toc.MinPath,
-		MaxPath:   toc.MaxPath,
-		DocCount:  len(sorted),
+		MinPath:   minPath,
+		MaxPath:   maxPath,
+		DocCount:  docCount,
 		RawBytes:  totalRawBytes,
 		TOCBytes:  int64(len(tocBytes)),
 		DataBytes: int64(len(gidxBytes)),
