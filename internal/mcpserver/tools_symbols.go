@@ -60,6 +60,7 @@ type SymbolIndexRefOptions struct {
 // SymbolIndexRefResult carries commit-exact symbol references and index stats.
 type SymbolIndexRefResult struct {
 	CommitID          string
+	IndexSource       string
 	References        []codesearch.Reference
 	Truncated         bool
 	TreesVisited      int
@@ -409,6 +410,10 @@ func (b *Backend) findReferences(ctx context.Context, raw json.RawMessage) (any,
 			return nil, err
 		}
 		refsOut := formatReferencesOutput(rRes.References, commit)
+		indexSource := rRes.IndexSource
+		if indexSource == "" {
+			indexSource = "derived"
+		}
 		out := map[string]any{
 			"commit_id":      commit,
 			"symbol":         symbol,
@@ -416,7 +421,7 @@ func (b *Backend) findReferences(ctx context.Context, raw json.RawMessage) (any,
 			"references":     refsOut,
 			"truncated":      rRes.Truncated,
 			"stats": map[string]any{
-				"index_source":        "derived",
+				"index_source":        indexSource,
 				"files_scanned":       rRes.FilesScanned,
 				"files_skipped_large": rRes.FilesSkippedLarge,
 				"references_returned": len(refsOut),

@@ -323,6 +323,7 @@ func (a derivedSymbolIndexAdapter) FindReferences(ctx context.Context, opts mcps
 			sortSearchReferences(refs)
 			return &mcpserver.SymbolIndexRefResult{
 				CommitID:     opts.CommitID,
+				IndexSource:  "searchshard",
 				References:   refs,
 				Truncated:    res.Truncated,
 				FilesScanned: int(res.Stats.CandidatesChecked),

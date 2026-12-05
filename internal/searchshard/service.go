@@ -582,27 +582,31 @@ func (s *Service) resolveManifestAndDelta(
 		return nil, nil, false, nil
 	}
 
+	// Prefer the unified global path-sorted manifest first: it packs 100K+
+	// top-level folders into O(total bytes) shards so single-account,
+	// multi-account, and global cross-tenant queries all share 1 manifest.
 	reqScope := ScopeForPrefixes(rawPrefixes)
-	activeScope := reqScope
-	basePtr, baseManifest, err := s.findBaseManifest(ctx, reqScope, commit)
+	activeScope := ""
+	basePtr, baseManifest, err := s.findBaseManifest(ctx, "", commit)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	// Fallback to global manifest when querying a prefix on a single-tenant
-	// store that was indexed with unscoped IndexCommit.
+	// Fast-start fallback: when no global manifest exists yet, serve from the
+	// per-account scoped manifest if warm.
 	if (basePtr == nil || baseManifest == nil) && reqScope != "" {
-		gPtr, gManifest, gErr := s.findBaseManifest(ctx, "", commit)
-		if gErr == nil && gPtr != nil && gManifest != nil {
-			basePtr, baseManifest = gPtr, gManifest
-			activeScope = ""
+		sPtr, sManifest, sErr := s.findBaseManifest(ctx, reqScope, commit)
+		if sErr == nil && sPtr != nil && sManifest != nil {
+			basePtr, baseManifest = sPtr, sManifest
+			activeScope = reqScope
 		}
 	}
 	if basePtr == nil || baseManifest == nil {
-		// Trigger non-blocking background warm-up for this account scope so
-		// subsequent queries hit searchshard immediately.
+		// Trigger non-blocking background warm-up: unified global manifest (for
+		// cross-tenant & 100K-folder packing) plus fast per-account warmup.
 		if reqScope != "" {
 			s.triggerWarmup(reqScope, commitID)
 		}
+		s.triggerWarmup("", commitID)
 		return nil, nil, false, nil
 	}
 
@@ -622,9 +626,30 @@ func (s *Service) resolveManifestAndDelta(
 		return baseManifest, nil, true, nil
 	}
 
-	changed, removed, ok, err := s.trees.DiffTree(ctx, basePtr.RootTreeID, targetTreeID, scopeTreePrefix(activeScope))
+	// Even when using the unified global manifest, if the query is constrained
+	// to a single top-level account (reqScope != ""), check its subtree first
+	// so commits in unrelated accounts incur zero diff and zero delta work.
+	diffPrefix := scopeTreePrefix(activeScope)
+	if activeScope == "" && reqScope != "" {
+		baseReqTree, baseHasReq, _ := s.resolveScopeTreeID(ctx, basePtr.RootTreeID, reqScope)
+		targetReqTree, targetHasReq, _ := s.resolveScopeTreeID(ctx, targetTreeID, reqScope)
+		if baseHasReq && targetHasReq {
+			if baseReqTree == targetReqTree {
+				return baseManifest, nil, true, nil
+			}
+			diffPrefix = scopeTreePrefix(reqScope)
+		}
+	}
+
+	changed, removed, ok, err := s.trees.DiffTree(ctx, basePtr.RootTreeID, targetTreeID, diffPrefix)
 	if err != nil {
 		return nil, nil, false, err
+	}
+	if !ok && diffPrefix != "" {
+		changed, removed, ok, err = s.trees.DiffTree(ctx, basePtr.RootTreeID, targetTreeID, "")
+		if err != nil {
+			return nil, nil, false, err
+		}
 	}
 	if !ok {
 		return nil, nil, false, nil

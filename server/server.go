@@ -768,5 +768,11 @@ func (a searchIndexerAdapter) IndexCommit(ctx context.Context, commitID string) 
 	if a.svc == nil {
 		return nil
 	}
-	return a.svc.IndexChangedScopes(ctx, commitID)
+	if _, err := a.svc.IndexCommit(ctx, commitID); err != nil {
+		if errors.Is(err, searchshard.ErrAutoIndexLimitExceeded) {
+			return a.svc.IndexChangedScopes(ctx, commitID)
+		}
+		return err
+	}
+	return nil
 }

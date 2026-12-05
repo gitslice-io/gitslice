@@ -415,3 +415,88 @@ func TestServiceMultiTenantScopeIsolationAndColdStartWarmup(t *testing.T) {
 		t.Fatalf("IndexChangedScopes(c2) should skip oversized tenant cleanly, got %v", err)
 	}
 }
+
+func TestServiceUnifiedGlobalPackingAcrossManyTopLevelFolders(t *testing.T) {
+	ctx := context.Background()
+	objStore := newCountingStore()
+	ptrStore := newCountingStore()
+	trees := treestore.New(objStore)
+	repo := newTestCommitRepo()
+
+	// 120 top-level account folders × 2 files = 240 files total.
+	// With MaxFilesPerShard=64, all 120 top-level folders must pack cleanly
+	// into 4 unified shards (NOT 120 shards!).
+	files := make(map[string]string, 240)
+	for acct := 0; acct < 120; acct++ {
+		dir := fmt.Sprintf("/acct_%03d/app", acct)
+		extra := "normal_tenant_code"
+		if acct == 12 || acct == 87 {
+			extra = "cross_tenant_global_token"
+		}
+		files[dir+"/main.go"] = fmt.Sprintf("package app\n\nfunc Run_%03d() string { return %q }\n", acct, extra)
+		files[dir+"/util.go"] = fmt.Sprintf("package app\n\nfunc Helper_%03d() int { return %d }\n", acct, acct)
+	}
+	c1 := commitTreeEdits(t, ctx, objStore, trees, repo, "", files, nil)
+
+	svc, err := NewService(ServiceConfig{
+		Objects:        objStore,
+		PointerObjects: ptrStore,
+		Commits:        repo,
+		Trees:          trees,
+		BuildOptions: BuildOptions{
+			TargetShardBytes: 1 << 20,
+			MaxFilesPerShard: 64,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// 1. Cold global cross-tenant query triggers background global warmup.
+	_, used, err := svc.SearchCodeAtCommit(ctx, c1.Id, SearchCodeRequest{
+		Pattern: "cross_tenant_global_token",
+	})
+	if err != nil || used {
+		t.Fatalf("expected cold global query used=false err=nil, got used=%v err=%v", used, err)
+	}
+	svc.WaitWarmups()
+
+	// 2. Global cross-tenant query hits unified manifest (4 packed shards covering all 120 folders!).
+	globalRes, used, err := svc.SearchCodeAtCommit(ctx, c1.Id, SearchCodeRequest{
+		Pattern: "cross_tenant_global_token",
+	})
+	if err != nil || !used {
+		t.Fatalf("expected warm global query used=true err=nil, got used=%v err=%v", used, err)
+	}
+	if globalRes.Stats.ShardsTotal != 4 {
+		t.Fatalf("expected 120 folders to pack into 4 unified shards, got %d", globalRes.Stats.ShardsTotal)
+	}
+	if len(globalRes.Matches) != 2 {
+		t.Fatalf("expected 2 cross-tenant global matches (acct_012 + acct_087), got %+v", globalRes.Matches)
+	}
+
+	// 3. Single-account query against the same unified global manifest routes to ONLY 1/4 shards!
+	singleRes, used, err := svc.SearchCodeAtCommit(ctx, c1.Id, SearchCodeRequest{
+		Pattern:      "cross_tenant_global_token",
+		PathPrefixes: []string{"/acct_087"},
+	})
+	if err != nil || !used {
+		t.Fatalf("single-account query failed: used=%v err=%v", used, err)
+	}
+	if singleRes.Stats.ShardsRouted != 1 || len(singleRes.Matches) != 1 || singleRes.Matches[0].Path != "acct_087/app/main.go" {
+		t.Fatalf("expected 1 routed shard and 1 match in acct_087, got routed=%d matches=%+v", singleRes.Stats.ShardsRouted, singleRes.Matches)
+	}
+
+	// 4. Unrelated tenant commit (acct_001) incurs ZERO delta files when querying acct_087 on global manifest!
+	c2 := commitTreeEdits(t, ctx, objStore, trees, repo, c1.Id, map[string]string{
+		"/acct_001/app/main.go": "package app\n\nfunc Run_001() string { return \"edited\" }\n",
+	}, nil)
+	acct87AtC2, used, err := svc.SearchCodeAtCommit(ctx, c2.Id, SearchCodeRequest{
+		Pattern:      "cross_tenant_global_token",
+		PathPrefixes: []string{"/acct_087"},
+	})
+	if err != nil || !used || len(acct87AtC2.Matches) != 1 || acct87AtC2.Stats.DeltaFilesScanned != 0 {
+		t.Fatalf("expected zero delta when unrelated tenant commits on global manifest: used=%v err=%v stats=%+v", used, err, acct87AtC2.Stats)
+	}
+}
