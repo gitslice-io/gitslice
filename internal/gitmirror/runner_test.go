@@ -501,6 +501,20 @@ func TestRunnerChangesetMirrorGracefulCancelReleasesLease(t *testing.T) {
 	}
 }
 
+type renewTrackingMirrorStore struct {
+	storage.GitMirrorStore
+	renewed chan struct{}
+}
+
+func (s *renewTrackingMirrorStore) RenewChangesetMirrorLease(ctx context.Context, sliceID, changesetID string, lease time.Duration) error {
+	err := s.GitMirrorStore.RenewChangesetMirrorLease(ctx, sliceID, changesetID, lease)
+	select {
+	case s.renewed <- struct{}{}:
+	default:
+	}
+	return err
+}
+
 func TestRunnerChangesetMirrorLeaseRenewal(t *testing.T) {
 	ctx := context.Background()
 	mem := memory.New()
@@ -538,19 +552,40 @@ func TestRunnerChangesetMirrorLeaseRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	trackedMirrors := &renewTrackingMirrorStore{
+		GitMirrorStore: mem.GitMirrors,
+		renewed:        make(chan struct{}, 16),
+	}
 	r := &Runner{
-		Mirrors:             mem.GitMirrors,
+		Mirrors:             trackedMirrors,
 		Slices:              mem.Slices,
 		Changesets:          mem.Changesets,
 		AllowPrivateTargets: true,
-		changesetLease:      80 * time.Millisecond,
+		changesetLease:      500 * time.Millisecond,
 		changesetLeaseRenew: 20 * time.Millisecond,
 	}
 	var claimedMidPush int
+	var initialLease, renewedLease time.Time
 	r.SetChangesetPusher(ChangesetPusherFuncs{
 		Push: func(_ context.Context, _, _ string, _ Target, spec ChangesetSpec) (*ChangesetPushResult, error) {
-			// Sleep past the initial 80ms lease; the renewer must keep it leased.
-			time.Sleep(150 * time.Millisecond)
+			before, err := mem.GitMirrors.GetChangesetMirrorByChangeset(ctx, cs.Id)
+			if err != nil {
+				return nil, err
+			}
+			initialLease = before.LeaseUntil
+			// Wait deterministically for at least 2 renewals instead of a brittle wall-clock race.
+			for range 2 {
+				select {
+				case <-trackedMirrors.renewed:
+				case <-time.After(2 * time.Second):
+					return nil, errors.New("timed out waiting for lease renewal")
+				}
+			}
+			after, err := mem.GitMirrors.GetChangesetMirrorByChangeset(ctx, cs.Id)
+			if err != nil {
+				return nil, err
+			}
+			renewedLease = after.LeaseUntil
 			due, err := mem.GitMirrors.ClaimDueChangesetMirrors(ctx, 10, time.Minute)
 			if err != nil {
 				return nil, err
@@ -561,11 +596,13 @@ func TestRunnerChangesetMirrorLeaseRenewal(t *testing.T) {
 	})
 
 	r.DrainChangesets(ctx)
+	if !renewedLease.After(initialLease) {
+		t.Fatalf("lease was not extended: initial=%v renewed=%v", initialLease, renewedLease)
+	}
 	if claimedMidPush != 0 {
 		t.Fatalf("task was double-claimed mid-push (%d); lease renewal did not extend lease", claimedMidPush)
 	}
 	// After DrainChangesets finishes, renewer must be stopped and lease cleared.
-	time.Sleep(40 * time.Millisecond)
 	got, err := mem.GitMirrors.GetChangesetMirrorByChangeset(ctx, cs.Id)
 	if err != nil || got.Pending() || !got.LeaseUntil.IsZero() {
 		t.Fatalf("after push completion: got=%+v, err=%v", got, err)

@@ -135,9 +135,12 @@ func TestCloneCacheReusesAndFetches(t *testing.T) {
 func TestCloneCacheCloneOutlivesItsCaller(t *testing.T) {
 	source, _ := testGitSource(t)
 	c := newCountingCache(t)
+	started := make(chan struct{})
 	gate := make(chan struct{})
+	var startOnce sync.Once
 	run := c.run
 	c.run = func(ctx context.Context, dir, allow string, args ...string) error {
+		startOnce.Do(func() { close(started) })
 		<-gate
 		return run(ctx, dir, allow, args...)
 	}
@@ -147,7 +150,13 @@ func TestCloneCacheCloneOutlivesItsCaller(t *testing.T) {
 		_, _, err := c.Acquire(ctx, source, true)
 		errCh <- err
 	}()
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(gate)
+		cancel()
+		t.Fatal("clone never started")
+	}
 	cancel()
 	if err := <-errCh; !errors.Is(err, context.Canceled) {
 		t.Fatalf("acquire error = %v, want canceled", err)

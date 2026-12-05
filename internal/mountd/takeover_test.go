@@ -60,12 +60,42 @@ func waitForFDCount(t *testing.T, want int) {
 	}
 }
 
-func assertFDClosed(t *testing.T, fd int) {
-	t.Helper()
-	_, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
-	if !errors.Is(err, syscall.EBADF) {
-		t.Fatalf("expected fd %d to be closed (EBADF), got err=%v", fd, err)
+type exportedFD struct {
+	fd    int
+	dev   uint64
+	ino   uint64
+	valid bool
+}
+
+func snapshotFD(fd int) exportedFD {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return exportedFD{fd: fd}
 	}
+	return exportedFD{fd: fd, dev: uint64(st.Dev), ino: uint64(st.Ino), valid: true}
+}
+
+func assertExportedFDClosed(t *testing.T, orig exportedFD) {
+	t.Helper()
+	_, err := unix.FcntlInt(uintptr(orig.fd), unix.F_GETFD, 0)
+	if errors.Is(err, syscall.EBADF) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("F_GETFD(%d): unexpected err=%v", orig.fd, err)
+	}
+	// In single-process tests, the kernel may immediately reuse a closed FD
+	// number for another goroutine's socket/file. Compare (dev, ino) to verify
+	// the original exported FD is not still open.
+	if orig.valid {
+		var st unix.Stat_t
+		if statErr := unix.Fstat(orig.fd, &st); errors.Is(statErr, syscall.EBADF) {
+			return
+		} else if statErr == nil && (uint64(st.Dev) != orig.dev || uint64(st.Ino) != orig.ino) {
+			return
+		}
+	}
+	t.Fatalf("expected exported fd %d to be closed (EBADF), got still open on same file", orig.fd)
 }
 
 func assertFDCloseOnExec(t *testing.T, fd int) {
@@ -164,7 +194,7 @@ type mockTakeoverProvider struct {
 	onExport        func(id string)
 	onRollback      func(id string)
 	onRelease       func(id string)
-	exportedFDs     []int
+	exportedFDs     []exportedFD
 	releasedCount   atomic.Int32
 	rollbackCount   atomic.Int32
 	unmountedCount  atomic.Int32
@@ -240,7 +270,7 @@ func (p *mockTakeoverProvider) Export(w *AttachedWorkspace) (TakeoverExport, err
 		return TakeoverExport{FD: -1}, err
 	}
 	p.mu.Lock()
-	p.exportedFDs = append(p.exportedFDs, dupFD)
+	p.exportedFDs = append(p.exportedFDs, snapshotFD(dupFD))
 	p.mu.Unlock()
 	return TakeoverExport{
 		FD:      dupFD,
@@ -543,7 +573,7 @@ func TestSupervisorTakeoverHappyPathMultiWorkspace(t *testing.T) {
 		t.Fatalf("old supervisor released %d workspaces, want 3", got)
 	}
 	for _, fd := range oldProv.exportedFDs {
-		assertFDClosed(t, fd)
+		assertExportedFDClosed(t, fd)
 	}
 
 	// New supervisor serves all 3 workspaces on the same supervisor & control sockets.
@@ -833,7 +863,7 @@ func TestSupervisorTakeoverRollbackWhenExportFails(t *testing.T) {
 		t.Fatalf("unmounted count = %d, want 0", oldProv.unmountedCount.Load())
 	}
 	for _, fd := range oldProv.exportedFDs {
-		assertFDClosed(t, fd)
+		assertExportedFDClosed(t, fd)
 	}
 	waitForFDCount(t, baselineFDs)
 
@@ -1235,6 +1265,7 @@ func TestSupervisorTakeoverRejectsConcurrentAttachAndDrainsInflight(t *testing.T
 
 	ctxOld, cancelOld := context.WithCancel(context.Background())
 	defer cancelOld()
+	oldReady := make(chan *Supervisor, 1)
 	oldErrCh := make(chan error, 1)
 	go func() {
 		oldErrCh <- env.RunSupervisorWithOptions(ctxOld, SupervisorOptions{
@@ -1251,10 +1282,12 @@ func TestSupervisorTakeoverRejectsConcurrentAttachAndDrainsInflight(t *testing.T
 					onWait:    func() {},
 				}, nil
 			},
-			LogOut: io.Discard,
+			LogOut:  io.Discard,
+			OnReady: func(s *Supervisor) { oldReady <- s },
 		})
 	}()
 	waitForSupervisorReady(t, socket)
+	oldSup := <-oldReady
 	if _, err := CallSupervisor(socket, SupervisorRequest{Op: "attach", ID: idLive}); err != nil {
 		t.Fatal(err)
 	}
@@ -1281,8 +1314,20 @@ func TestSupervisorTakeoverRejectsConcurrentAttachAndDrainsInflight(t *testing.T
 		})
 	}()
 
-	// Give takeover a moment to set takingOver=true and wait on attachingWG.
-	time.Sleep(40 * time.Millisecond)
+	// Wait deterministically until oldSup has entered takeover and is waiting on attachingWG.
+	takeoverDeadline := time.Now().Add(2 * time.Second)
+	for {
+		oldSup.mu.Lock()
+		taking := oldSup.takingOver
+		oldSup.mu.Unlock()
+		if taking {
+			break
+		}
+		if time.Now().After(takeoverDeadline) {
+			t.Fatal("timed out waiting for old supervisor to enter takeover")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	// Export must NOT start while inflight attach is still blocked.
 	select {
@@ -1443,47 +1488,51 @@ func TestSupervisorTakeoverConcurrentRestartsSerialized(t *testing.T) {
 	}()
 
 	// Both replacements must complete takeover in serial order without error.
-	var order []string
-	var sup2Exited, sup3Exited bool
-	for len(order) < 2 {
+	// Determine the survivor by which replacement exits cleanly after being
+	// taken over by the other, rather than OnReady arrival order (OnReady runs
+	// after releasing the takeover lock, so goroutines can send in either order).
+	readyCount := 0
+	var exited string
+	for readyCount < 2 || exited == "" {
 		select {
-		case who := <-ready:
-			order = append(order, who)
+		case <-ready:
+			readyCount++
 		case e := <-err2:
-			sup2Exited = true
 			if e != nil {
 				t.Fatalf("sup2 failed: %v", e)
 			}
+			if exited != "" {
+				t.Fatalf("both replacements exited (first=%s, second=sup2)", exited)
+			}
+			exited = "sup2"
 		case e := <-err3:
-			sup3Exited = true
 			if e != nil {
 				t.Fatalf("sup3 failed: %v", e)
 			}
+			if exited != "" {
+				t.Fatalf("both replacements exited (first=%s, second=sup3)", exited)
+			}
+			exited = "sup3"
 		case <-time.After(5 * time.Second):
-			t.Fatalf("timed out waiting for concurrent takeovers (got ready=%v)", order)
+			t.Fatalf("timed out waiting for concurrent takeovers (ready=%d exited=%q)", readyCount, exited)
 		}
 	}
 
-	// Original supervisor and the first replacement must both exit cleanly with zero unmounts.
-	if e := <-err1; e != nil {
-		t.Fatalf("sup1 exit error: %v", e)
+	// Original supervisor must also exit cleanly with zero unmounts.
+	select {
+	case e := <-err1:
+		if e != nil {
+			t.Fatalf("sup1 exit error: %v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for sup1 to exit")
 	}
 	var survivorCancel context.CancelFunc
 	var survivorErr chan error
 	var survivorProv *mockTakeoverProvider
-	if order[0] == "sup2" {
-		if !sup2Exited {
-			if e := <-err2; e != nil {
-				t.Fatalf("sup2 exit error after sup3 took over: %v", e)
-			}
-		}
+	if exited == "sup2" {
 		survivorCancel, survivorErr, survivorProv = cancel3, err3, p3
 	} else {
-		if !sup3Exited {
-			if e := <-err3; e != nil {
-				t.Fatalf("sup3 exit error after sup2 took over: %v", e)
-			}
-		}
 		survivorCancel, survivorErr, survivorProv = cancel2, err2, p2
 	}
 

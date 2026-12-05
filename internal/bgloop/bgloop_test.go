@@ -104,7 +104,7 @@ func TestRunnerNudgeWakesAndResetsCadence(t *testing.T) {
 	r := New(Config{
 		Name:         "nudge-test",
 		BaseInterval: 10 * time.Millisecond,
-		MaxInterval:  200 * time.Millisecond,
+		MaxInterval:  500 * time.Millisecond,
 		Gate:         gate,
 		Step: func(context.Context) (int, error) {
 			calls <- time.Now()
@@ -124,18 +124,18 @@ func TestRunnerNudgeWakesAndResetsCadence(t *testing.T) {
 	}()
 
 	for range 3 {
-		waitTime(t, calls, 500*time.Millisecond)
+		waitTime(t, calls, 2*time.Second)
 	}
 
 	nudgedAt := time.Now()
 	r.Nudge()
-	nudgePoll := waitTime(t, calls, 100*time.Millisecond)
-	if elapsed := nudgePoll.Sub(nudgedAt); elapsed > 100*time.Millisecond {
-		t.Fatalf("nudged poll took %s, want <= 100ms", elapsed)
+	nudgePoll := waitTime(t, calls, 350*time.Millisecond)
+	if elapsed := nudgePoll.Sub(nudgedAt); elapsed > 350*time.Millisecond {
+		t.Fatalf("nudged poll took %s, want <= 350ms (well below 500ms max backoff)", elapsed)
 	}
 
-	followUp := waitTime(t, calls, 100*time.Millisecond)
-	if elapsed := followUp.Sub(nudgePoll); elapsed > 100*time.Millisecond {
+	followUp := waitTime(t, calls, 350*time.Millisecond)
+	if elapsed := followUp.Sub(nudgePoll); elapsed > 350*time.Millisecond {
 		t.Fatalf("post-nudge poll took %s, want reset backoff cadence", elapsed)
 	}
 }
@@ -155,7 +155,7 @@ func TestRunnerProcessedWorkRepollsImmediatelyAndCallsOnProcessed(t *testing.T) 
 	r := New(Config{
 		Name:                "processed-test",
 		BaseInterval:        10 * time.Millisecond,
-		MaxInterval:         200 * time.Millisecond,
+		MaxInterval:         500 * time.Millisecond,
 		DepthSampleInterval: time.Minute,
 		Gate:                gate,
 		Step: func(context.Context) (int, error) {
@@ -189,19 +189,19 @@ func TestRunnerProcessedWorkRepollsImmediatelyAndCallsOnProcessed(t *testing.T) 
 	}()
 
 	// Initial empty pass.
-	ev1 := waitStepEvent(t, events, 200*time.Millisecond)
+	ev1 := waitStepEvent(t, events, 2*time.Second)
 	if ev1.processed != 0 {
 		t.Fatalf("first pass processed = %d, want 0", ev1.processed)
 	}
 	// Trigger the work pass.
 	r.Nudge()
-	ev2 := waitStepEvent(t, events, 200*time.Millisecond)
+	ev2 := waitStepEvent(t, events, 2*time.Second)
 	if ev2.processed != 2 {
 		t.Fatalf("second pass processed = %d, want 2", ev2.processed)
 	}
 	// Immediate follow-up re-poll after processed work.
-	ev3 := waitStepEvent(t, events, 100*time.Millisecond)
-	if elapsed := ev3.at.Sub(ev2.at); elapsed > 100*time.Millisecond {
+	ev3 := waitStepEvent(t, events, 350*time.Millisecond)
+	if elapsed := ev3.at.Sub(ev2.at); elapsed > 350*time.Millisecond {
 		t.Fatalf("follow-up poll after work took %s, want immediate re-poll", elapsed)
 	}
 

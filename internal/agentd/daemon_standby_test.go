@@ -343,11 +343,22 @@ func TestStandbyWaitsForInitialDoorbellReadyBeforeChoosingPollInterval(t *testin
 		errCh <- d.Standby(ctx)
 	}()
 
-	time.Sleep(250 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for polls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := polls.Load(); got < 2 {
+		cancel()
+		<-errCh
+		t.Fatalf("standby polled %d times within 2s, want 2 (initial + DoorbellOpen=true confirmation)", got)
+	}
+	// After the 2nd poll confirms DoorbellOpen=true, standby must sleep for
+	// SafetyPollAfterMs (1h) rather than PollAfterMs (80ms).
+	time.Sleep(200 * time.Millisecond)
 	if got := polls.Load(); got != 2 {
 		cancel()
 		<-errCh
-		t.Fatalf("standby polled %d times within 250ms, want 2 (initial + DoorbellOpen=true confirmation, then safety-poll sleep)", got)
+		t.Fatalf("standby polled %d times after doorbell confirmation, want 2 (safety-poll sleep)", got)
 	}
 	if openOnPoll[0].Load() || !openOnPoll[1].Load() {
 		cancel()

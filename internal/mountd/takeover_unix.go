@@ -546,6 +546,8 @@ func (s *Supervisor) serveTakeover(conn net.Conn) {
 	var exported []exportedWS
 
 	rollback := func() {
+		closeFDs(ownedFDs)
+		ownedFDs = nil
 		for i := len(exported) - 1; i >= 0; i-- {
 			if err := provider.RollbackExport(exported[i].w); err != nil {
 				s.logger.Printf("takeover rollback failed for %s: %v", exported[i].id, err)

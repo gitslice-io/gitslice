@@ -176,18 +176,27 @@ func TestImportProgressIgnoresAClientThatLeft(t *testing.T) {
 func TestImportHeartbeatRepeatsTheLastPosition(t *testing.T) {
 	var mu sync.Mutex
 	var beats []*corev1.ImportGitRepositoryProgress
+	twoBeats := make(chan struct{})
 	p := gitimport.NewProgress(func(e *corev1.ImportGitRepositoryProgress) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if e.Phase == "working" {
 			beats = append(beats, e)
+			if len(beats) == 2 {
+				close(twoBeats)
+			}
 		}
 		return nil
 	})
 	p.HeartbeatEvery = 20 * time.Millisecond
-	stop := p.Heartbeat()
 	_ = p.Emit(&corev1.ImportGitRepositoryProgress{Phase: "uploading_blobs", Message: "move", Current: 2731, Total: 4018})
-	time.Sleep(120 * time.Millisecond)
+	stop := p.Heartbeat()
+	defer stop()
+	select {
+	case <-twoBeats:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for 2 heartbeats")
+	}
 	stop()
 	mu.Lock()
 	defer mu.Unlock()

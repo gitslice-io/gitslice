@@ -235,10 +235,12 @@ func TestPublisherRetriesAndReportsFailure(t *testing.T) {
 
 	// A newer snapshot replaces a failing one rather than retrying it.
 	var seen []int
+	firstStarted := make(chan struct{})
 	release := make(chan struct{})
 	latest := newPublisher("test publish", func(_ context.Context, _ string, n int) error {
 		seen = append(seen, n)
 		if n == 1 {
+			close(firstStarted)
 			<-release
 			return io.ErrUnexpectedEOF
 		}
@@ -246,7 +248,12 @@ func TestPublisherRetriesAndReportsFailure(t *testing.T) {
 	})
 	latest.interval = time.Millisecond
 	latest.submit("a/b", 1)
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("snapshot 1 never started")
+	}
 	latest.submit("a/b", 2)
 	close(release)
 	if err := latest.wait(context.Background(), "a/b", 5*time.Second); err != nil {

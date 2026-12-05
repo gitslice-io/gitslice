@@ -120,6 +120,8 @@ type FS struct {
 	hook func(point string) error
 	// compactHook lets tests pause/observe unlocked snapshot compaction.
 	compactHook func(point string)
+	// subtreeWalkVisits counts nodes visited by localEntriesUnderLocked (tests).
+	subtreeWalkVisits int64
 }
 
 type hashMemo struct {

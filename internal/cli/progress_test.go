@@ -5,11 +5,54 @@ import (
 	"context"
 	"gitslice.io/gitslice/internal/cli/clibase"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 )
+
+type waitBuffer struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	written chan struct{}
+}
+
+func newWaitBuffer() *waitBuffer {
+	return &waitBuffer{written: make(chan struct{}, 1)}
+}
+
+func (w *waitBuffer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n, err := w.buf.Write(p)
+	w.mu.Unlock()
+	select {
+	case w.written <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func (w *waitBuffer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func (w *waitBuffer) waitForContains(t *testing.T, substr string) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		if strings.Contains(w.String(), substr) {
+			return
+		}
+		select {
+		case <-w.written:
+		case <-deadline:
+			t.Fatalf("timed out waiting for %q in progress output:\n%q", substr, w.String())
+		}
+	}
+}
 
 func TestProgressReportsLongRunsOnly(t *testing.T) {
 	// A run that ends before the first report prints nothing.
@@ -22,36 +65,38 @@ func TestProgressReportsLongRunsOnly(t *testing.T) {
 	}
 
 	// A longer one prints a line per interval and a final count.
-	var slow bytes.Buffer
-	p = clibase.StartProgressEvery(clibase.ProgressSink{W: &slow}, "uploading", "files", 1742, time.Millisecond, 5*time.Millisecond)
+	slow := newWaitBuffer()
+	p = clibase.StartProgressEvery(clibase.ProgressSink{W: slow}, "uploading", "files", 1742, time.Millisecond, 5*time.Millisecond)
 	p.Add(500)
-	time.Sleep(30 * time.Millisecond)
+	slow.waitForContains(t, "uploading 500/1742 files (28%)")
 	p.Add(1242)
 	p.Finish()
 	p.Finish()
-	lines := strings.Split(strings.TrimSpace(slow.String()), "\n")
+	slowOut := slow.String()
+	lines := strings.Split(strings.TrimSpace(slowOut), "\n")
 	if len(lines) < 2 {
-		t.Fatalf("want progress lines and a final line, got %q", slow.String())
+		t.Fatalf("want progress lines and a final line, got %q", slowOut)
 	}
-	if !strings.Contains(slow.String(), "uploading 500/1742 files (28%)") {
-		t.Fatalf("missing an intermediate count:\n%s", slow.String())
+	if !strings.Contains(slowOut, "uploading 500/1742 files (28%)") {
+		t.Fatalf("missing an intermediate count:\n%s", slowOut)
 	}
 	last := lines[len(lines)-1]
 	if !strings.HasPrefix(last, "uploading 1742/1742 files (100%), done in ") {
 		t.Fatalf("last line = %q", last)
 	}
-	if strings.Contains(slow.String(), "\r") {
-		t.Fatalf("a non-terminal should get plain lines:\n%q", slow.String())
+	if strings.Contains(slowOut, "\r") {
+		t.Fatalf("a non-terminal should get plain lines:\n%q", slowOut)
 	}
 
 	// On a terminal the line rewrites itself; an unknown total is a count.
-	var tty bytes.Buffer
-	p = clibase.StartProgressEvery(clibase.ProgressSink{W: &tty, TTY: true}, "hydrating", "files", 0, time.Millisecond, time.Millisecond)
+	tty := newWaitBuffer()
+	p = clibase.StartProgressEvery(clibase.ProgressSink{W: tty, TTY: true}, "hydrating", "files", 0, time.Millisecond, time.Millisecond)
 	p.Add(7)
-	time.Sleep(20 * time.Millisecond)
+	tty.waitForContains(t, "\r\x1b[Khydrating 7 files")
 	p.Finish()
-	if !strings.Contains(tty.String(), "\r\x1b[Khydrating 7 files") || !strings.HasSuffix(tty.String(), "\n") {
-		t.Fatalf("tty output = %q", tty.String())
+	ttyOut := tty.String()
+	if !strings.Contains(ttyOut, "\r\x1b[Khydrating 7 files") || !strings.HasSuffix(ttyOut, "\n") {
+		t.Fatalf("tty output = %q", ttyOut)
 	}
 }
 

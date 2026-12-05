@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,18 @@ func (f *fakeCheckLogStream) Send(log *corev1.CheckRunLog) error {
 	return nil
 }
 
+type notifyingBus struct {
+	clusterbus.Bus
+	subscribed chan struct{}
+	once       sync.Once
+}
+
+func (b *notifyingBus) Subscribe(fn func(clusterbus.Signal)) func() {
+	unsub := b.Bus.Subscribe(fn)
+	b.once.Do(func() { close(b.subscribed) })
+	return unsub
+}
+
 func newTwoReplicaCluster(t *testing.T) (*memory.Stores, *clusterbus.MemoryNetwork, *Handlers, *Handlers, func()) {
 	t.Helper()
 	mem := memory.New()
@@ -37,15 +50,36 @@ func newTwoReplicaCluster(t *testing.T) (*memory.Stores, *clusterbus.MemoryNetwo
 		Checks:     mem.Checks,
 	}
 	net := clusterbus.NewMemoryNetwork()
-	podA := New(stores, mem.Objects, nil, Options{ClusterBus: net.Node("pod-a")})
-	podB := New(stores, mem.Objects, nil, Options{ClusterBus: net.Node("pod-b")})
+	busA := &notifyingBus{Bus: net.Node("pod-a"), subscribed: make(chan struct{})}
+	busB := &notifyingBus{Bus: net.Node("pod-b"), subscribed: make(chan struct{})}
+	podA := New(stores, mem.Objects, nil, Options{ClusterBus: busA})
+	podB := New(stores, mem.Objects, nil, Options{ClusterBus: busB})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go podA.Agent.runClusterBus(ctx)
-	go podB.Agent.runClusterBus(ctx)
-	// Give the two goroutines a moment to register their bus subscriptions.
-	time.Sleep(15 * time.Millisecond)
-	return mem, net, podA, podB, cancel
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		podA.Agent.runClusterBus(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		podB.Agent.runClusterBus(ctx)
+	}()
+	for name, ch := range map[string]chan struct{}{"pod-a": busA.subscribed, "pod-b": busB.subscribed} {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			cancel()
+			wg.Wait()
+			t.Fatalf("timed out waiting for %s cluster bus subscription", name)
+		}
+	}
+	stop := func() {
+		cancel()
+		wg.Wait()
+	}
+	return mem, net, podA, podB, stop
 }
 
 func TestClusterBusCrossReplicaCheckDispatchCancelAndLogs(t *testing.T) {

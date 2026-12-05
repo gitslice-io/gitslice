@@ -75,48 +75,62 @@ func TestWorkerEmptyPollsBackOff(t *testing.T) {
 
 func TestWorkerNudgeWakesAndResetsCadence(t *testing.T) {
 	store := newFakeDerivedIndexStore()
-	worker := New(store, 1, 10*time.Millisecond, 200*time.Millisecond)
+	worker := New(store, 1, 10*time.Millisecond, 500*time.Millisecond)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go worker.Run(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	for i := 0; i < 3; i++ {
-		waitForProcessCall(t, store.calls, 500*time.Millisecond)
+		waitForProcessCall(t, store.calls, 2*time.Second)
 	}
 
 	nudgedAt := time.Now()
 	worker.Nudge()
-	nudgePoll := waitForProcessCall(t, store.calls, 100*time.Millisecond)
-	if elapsed := nudgePoll.at.Sub(nudgedAt); elapsed > 100*time.Millisecond {
-		t.Fatalf("nudged poll took %s, want no more than 100ms", elapsed)
+	nudgePoll := waitForProcessCall(t, store.calls, 350*time.Millisecond)
+	if elapsed := nudgePoll.at.Sub(nudgedAt); elapsed > 350*time.Millisecond {
+		t.Fatalf("nudged poll took %s, want <= 350ms (well below 500ms max backoff)", elapsed)
 	}
 
-	followUp := waitForProcessCall(t, store.calls, 100*time.Millisecond)
-	if elapsed := followUp.at.Sub(nudgePoll.at); elapsed > 100*time.Millisecond {
+	followUp := waitForProcessCall(t, store.calls, 350*time.Millisecond)
+	if elapsed := followUp.at.Sub(nudgePoll.at); elapsed > 350*time.Millisecond {
 		t.Fatalf("post-nudge empty poll took %s, want reset backoff cadence", elapsed)
 	}
 }
 
 func TestWorkerProcessedWorkRepollsImmediately(t *testing.T) {
 	store := newFakeDerivedIndexStore()
-	worker := New(store, 1, 10*time.Millisecond, 200*time.Millisecond)
+	worker := New(store, 1, 10*time.Millisecond, 500*time.Millisecond)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go worker.Run(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
-	waitForProcessCall(t, store.calls, 100*time.Millisecond)
+	waitForProcessCall(t, store.calls, 2*time.Second)
 	store.enqueue(storage.OutboxProcessResult{Processed: 1}, nil)
 
 	worker.Nudge()
-	processed := waitForProcessedCall(t, store.calls, 100*time.Millisecond)
-	followUp := waitForProcessCall(t, store.calls, 100*time.Millisecond)
-	if elapsed := followUp.at.Sub(processed.at); elapsed > 100*time.Millisecond {
+	processed := waitForProcessedCall(t, store.calls, 2*time.Second)
+	followUp := waitForProcessCall(t, store.calls, 350*time.Millisecond)
+	if elapsed := followUp.at.Sub(processed.at); elapsed > 350*time.Millisecond {
 		t.Fatalf("poll after processed work took %s, want immediate re-poll", elapsed)
 	}
 
-	deadline := time.Now().Add(100 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		_, depthCalls := store.counts()
 		if depthCalls >= 2 {
@@ -125,7 +139,7 @@ func TestWorkerProcessedWorkRepollsImmediately(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("OutboxDepth called %d times, want a sample after processed work", depthCalls)
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

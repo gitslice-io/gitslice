@@ -33,6 +33,9 @@ func TestRemoveScalesWithTheSubtree(t *testing.T) {
 			}
 		}
 	}
+	f.mu.Lock()
+	f.subtreeWalkVisits = 0
+	f.mu.Unlock()
 	start := time.Now()
 	for d := 0; d < dirs; d++ {
 		dir := fmt.Sprintf("/acme/app/node_modules/p%d", d)
@@ -46,8 +49,14 @@ func TestRemoveScalesWithTheSubtree(t *testing.T) {
 		}
 	}
 	elapsed := time.Since(start)
-	t.Logf("%d removals in %s (%s each)", dirs*files+dirs, elapsed, elapsed/time.Duration(dirs*files+dirs))
-	if per := elapsed / time.Duration(dirs*files); per > 200*time.Microsecond {
-		t.Fatalf("a removal takes %s; it should not grow with the layer", per)
+	f.mu.RLock()
+	visits := f.subtreeWalkVisits
+	f.mu.RUnlock()
+	t.Logf("%d removals in %s (%s each, %d subtree walk visits)", dirs*files+dirs, elapsed, elapsed/time.Duration(dirs*files+dirs), visits)
+	// Removing leaf files and then their now-empty parent dirs must visit only
+	// O(subtree) descendants (0 child visits here), never scanning the full
+	// 20,000-entry layer (which would visit ~200M entries).
+	if visits > int64(dirs*files+dirs) {
+		t.Fatalf("removals visited %d entries; removal should scale with the subtree, not the whole layer", visits)
 	}
 }

@@ -316,6 +316,7 @@ func (f *FS) localEntriesUnderLocked(p string) []string {
 	var walk func(dir string)
 	walk = func(dir string) {
 		for child := range f.localTree[dir] {
+			f.subtreeWalkVisits++
 			if _, ok := f.entries[child]; ok {
 				out = append(out, child)
 			}
