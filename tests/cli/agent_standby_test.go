@@ -54,7 +54,7 @@ func TestCIDaemonDetachesWhenIdleAndWakesForQueuedChecks(t *testing.T) {
 	workspace := t.TempDir()
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/checks.yaml", "version: 1\nchecks:\n  unit:\n    run: \"true\"\n")
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/automations.yaml", "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        run: \"true\"\n")
 	runCLI(t, home, workspace, "create", "--message", "checks", "--all", "--submit")
 
 	daemonDir := t.TempDir()

@@ -254,31 +254,32 @@ cannot land yet answers status "blocked" with the reason (for example a
 required check without a result); call submit_changeset again later. Set
 GS_TRACE=/path/trace.jsonl to log every server and tool call as JSON lines.
 
-## Checks and CI
+## Automations and CI checks
 
-Checks live in `<folder>/.gitslice/checks.yaml`, run on each applicable
-patchset, and can be required before `gs submit` accepts a changeset. A check
-uses `image` for a container image or `build` to create that image from the
-tree; those settings are mutually exclusive. A build accepts `dockerfile`,
-`context`, `inputs`, and `timeout`. The daemon rebuilds only when the
-Dockerfile or an input changes, and retains the two newest images for each
-Dockerfile. Only the Dockerfile and listed inputs are sent to the build, so list
-dependency manifests such as `go.mod`, `go.sum`, and `package-lock.json`,
-and install dependencies in the image.
+CI checks and automations live together in `<folder>/.gitslice/automations.yaml`.
+Automations trigger on `changeset.created`, `changeset.updated`, `changeset.approved`,
+`changeset.submitted`, `changeset.mirrored`, `push`, `tag.created`, `check_run.completed`,
+or `manual`. Actions include `bash` (self-hosted daemon containers, targeted `runs_on`
+runners, or Cloudflare Containers), `worker` (Cloudflare JS module), `http` (signed
+webhook), `uses` (reusable template), and `steps` (multi-step pipeline).
 
+Set file-level `defaults:` and `services:`, add `required: true` on any changeset
+`action.bash` automation, and Gitslice automatically projects and settles a patchset
+CheckRun that gates `gs submit`. Containerized runs use `image` or `build` (mutually
+exclusive); `build` accepts `dockerfile`, `context`, `inputs`, and `timeout`, rebuilds
+only when the Dockerfile or listed inputs change, and keeps the two newest images per
+Dockerfile. Top-level `services` starts fresh sidecar containers (such as Postgres or
+Redis) on a private per-run network reachable by service name.
+
+    version: 1
     defaults:
+      required: true
+      timeout: "20m"
+      cache: ["/cache/go-build"]
       build:
         dockerfile: ci/Dockerfile
         context: "."
-        inputs: [go.mod, go.sum, web/package-lock.json]
-        timeout: "30m"
-
-Top-level `services` names fresh containers a check can run beside itself. A
-service has `image`, `env`, `ready`, `ready_timeout`, and `memory`; a check
-selects them with `services: [name]`. Services need a containerized (`image` or
-`build`) check. Each run gets a private network and reaches each service at its
-name; it is internal unless the check sets `network: true`.
-
+        inputs: [go.mod, go.sum]
     services:
       postgres:
         image: postgres:16-alpine
@@ -286,46 +287,51 @@ name; it is internal unless the check sets `network: true`.
         ready: "pg_isready -U postgres -h 127.0.0.1"
         ready_timeout: "60s"
         memory: "1g"
-    checks:
+    automations:
+      test:
+        on: [changeset.created, changeset.updated]
+        paths: ["**/*.go"]
+        action:
+          bash:
+            run: "go test ./..."
       e2e:
-        build: { dockerfile: ci/Dockerfile, inputs: [go.mod, go.sum] }
-        services: [postgres]
-        env:
-          GITSLICE_TEST_DATABASE_URL: "postgres://postgres@postgres:5432/postgres?sslmode=disable"
-        run: "go test ./tests/..."
+        on: [changeset.created, changeset.updated]
+        action:
+          bash:
+            services: [postgres]
+            env:
+              GITSLICE_TEST_DATABASE_URL: "postgres://postgres@postgres:5432/postgres?sslmode=disable"
+            run: "go test ./tests/..."
 
-Containers run as the CI daemon's user. `cache` paths are folders under that
-daemon's cache directory.
-
-Run a CI-only daemon on any machine with `gs` and, when checks use `image` or
-`build`, Docker or Podman:
+Run a unified automation daemon on any machine with `gs` (and Docker or Podman for
+containerized checks):
 
     gs auth login
-    gs agent doctor --ci
-    gs agent install --ci --name my-ci
-    gs agent expose my-ci <account>:<slice>
+    gs agent doctor --automation
+    gs agent install --automation --account <account> --name my-runner
+    gs agent expose my-runner <account>:<slice>
+    gs account set-daemon <account> <daemon-id>
 
-Then a slice owner selects it:
+One unified daemon (`gs agent start --account <account> --label linux`) handles both
+container CI checks and `runs_on` automation jobs. Local `gs ci` runs applicable
+changeset `action.bash` automations against pending workspace edits.
 
-    gs slice set-ci-daemon <account>:<slice> <daemon-id>
-
-A checks-only daemon with nothing to run detaches from the server after two
-minutes and polls every 30 seconds for queued checks, so an idle daemon costs
-the server almost nothing; a check may start up to about 30 seconds later.
-`--detach-after 0` keeps it connected.
-
-Remove its user service with `gs agent uninstall my-ci`. CI-only daemons only
-run checks. When the selected CI daemon is offline, its runs stay
-queued; the Checks panel and `gs submit` say that checks are waiting for it.
+Definitions come from the target branch head, so a changed automation takes effect
+when it lands; changes under `.gitslice/` need an account owner's or admin's approval.
+Inspect and manage runs with `gs auto ls [folder]`, `gs auto runs --changeset <id>`,
+`gs auto logs --changeset <id> <name> --follow [--tail n] [--grep pat]`,
+`gs auto rerun [cs] <run-id|automation> | --failed`, `gs auto allow [changeset]`,
+and `gs auto run <automation-id>` (for `on: [manual]`).
 
 ## Secrets
 
-A check that needs a token or key reads it from an environment variable filled
-from a secret. A secret belongs to an account and applies to folders of it
-(and everything below them); a check gets the secrets at the folder of the
-checks.yaml that defines it, and its logs show values of 4 or more characters
-as ***. Only the account's owners and admins manage secrets. Pipe values in,
-so they stay out of shell history:
+An automation that needs a token or key declares it in `secrets: [...]` and reads it
+from an environment variable filled from a folder-scoped account secret. A secret
+belongs to an account and applies to attached folders (and everything below them);
+an automation receives only the secrets it declares that apply at the folder of the
+`automations.yaml` that defines it, and logs mask values of 4 or more characters as
+***. Only the account's owners and admins manage secrets. Pipe values in so they stay
+out of shell history:
 
     printf %s "$TOKEN" | gs secret create DEPLOY_TOKEN --path /acme/api --path /acme/worker
     printf %s "$TOKEN" | gs secret create NPM_TOKEN --path /acme      # the whole account
@@ -333,61 +339,16 @@ so they stay out of shell history:
     gs secret ls
     gs slice secret ls <account>/<slice>     # names that apply in one slice
 
-A folder has one secret per name; where several apply, the closest folder
-wins. Anyone who can add a check in a secret's folders can read it from that
-check, so choose folders with care. Owners and admins can fill a local env file
-whose values are written `NAME=gitslice-secret:SECRET_NAME`, from the secrets
-at the template's folder in a workspace (or --path /account/folder):
+A folder has one secret per name; where several apply, the closest folder wins.
+Contributor patchsets run without secrets until a writer or admin runs `gs auto allow`.
+Owners and admins can fill a local env file whose values are written
+`NAME=gitslice-secret:SECRET_NAME`, from the secrets at the template's folder in a
+workspace (or `--path /account/folder`):
 
     gs secret env <account>/<folder>/env.prod.template -o .env.prod
 
-The file is mode 600; no one else can read values. If you are not an owner or
-admin, ask one, or work from an example env file without production
-credentials.
-
-## Automations & unified CI
-
-Automations live in `<folder>/.gitslice/automations.yaml` and run when files in
-that folder (or below) change, on `changeset.created`, `changeset.updated`,
-`changeset.submitted`, `slice.committed`, `tag.created`, or `manual`. Actions
-include `bash` (Cloudflare Containers or self-hosted `runs_on` runners with
-optional `image`/`build`/`services`), `worker` (Cloudflare JS module), `http`
-(signed webhook), `check` (start `.gitslice/checks.yaml` checks), `template`
-(reusable workflows), and `pipeline` (multi-stage DAGs).
-
-You can define CI checks directly inside `.gitslice/automations.yaml` without a
-separate `checks.yaml`. Set file-level `defaults:` and `services:`, add
-`required: true` on any changeset `action.bash` automation, and Gitslice
-automatically creates and settles the matching patchset CheckRun that gates
-`gs submit`:
-
-    version: 1
-    defaults:
-      required: true
-      runs_on: [linux]
-      build: { dockerfile: ci/Dockerfile, inputs: [go.mod, go.sum] }
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env: { POSTGRES_HOST_AUTH_METHOD: trust }
-        ready: "pg_isready -U postgres -h 127.0.0.1"
-    automations:
-      test:
-        on: [changeset.created, changeset.updated]
-        paths: ["**/*.go"]
-        action:
-          bash: "go test ./..."
-          services: [postgres]
-
-One unified daemon handles both `checks.yaml` jobs and `runs_on` automation
-jobs: `gs agent start --account <account> --label linux`. Local `gs ci` runs
-both `.gitslice/checks.yaml` and changeset `action.bash` automations.
-
-Definitions come from the target branch head, so a changed automation takes
-effect when it lands; changes under `.gitslice/` need an account owner's or
-admin's approval. Inspect runs with `gs auto ls [folder]`,
-`gs auto runs --changeset <id>`, `gs auto logs --changeset <id> <name> --follow`;
-run one by hand with `gs auto run <automation-id>` (it must list `manual` in `on`).
+The file is mode 600; no one else can read values. If you are not an owner or admin,
+ask one, or work from an example env file without production credentials.
 
 ## Git mirrors (backup to GitHub)
 

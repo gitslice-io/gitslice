@@ -9,8 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"gitslice.io/gitslice/internal/checks"
-	"gitslice.io/gitslice/internal/gitslicecfg"
+	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/keylock"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -746,13 +745,6 @@ func (c *FlakeRetryController) isCheckRequired(
 			return true
 		}
 	}
-	if c.Dispatcher != nil && slice != nil && patchset != nil {
-		if plan, err := c.Dispatcher.resolveCheckPlan(ctx, slice, patchset); err == nil {
-			if spec, ok := plan.Spec(checkName); ok && spec.Required {
-				return true
-			}
-		}
-	}
 	if c.Repository != nil && c.ObjectStore != nil && cs != nil && patchset != nil {
 		account := strings.TrimSpace(cs.GetAuthoringSlice().GetAccount())
 		ref := strings.TrimSpace(cs.GetTargetRef())
@@ -761,17 +753,8 @@ func (c *FlakeRetryController) isCheckRequired(
 		}
 		if head, err := c.Repository.GetRef(ctx, ref); err == nil && head.GetCommitId() != "" {
 			if rootTree, err := c.Repository.RootTreeForCommit(ctx, head.GetCommitId()); err == nil && rootTree != "" {
-				var resolver *gitslicecfg.Resolver[*checks.File]
-				if c.Dispatcher != nil {
-					resolver = c.Dispatcher.checkResolver(account)
-				} else {
-					resolver = checks.NewResolver(checkTreeReader{
-						repository: c.Repository,
-						objects:    c.ObjectStore,
-						account:    account,
-					})
-				}
-				if required, err := checks.RequiredForPaths(ctx, resolver, rootTree, logicalPathsForAccount(account, patchset.GetChangedPaths())); err == nil {
+				changes := automations.ChangesFromPatchset(patchset)
+				if required, err := automations.RequiredForChanges(ctx, TreeFiles{Repository: c.Repository, Objects: c.ObjectStore}, rootTree, account, ref, changes); err == nil {
 					for _, name := range required {
 						if name == checkName {
 							return true

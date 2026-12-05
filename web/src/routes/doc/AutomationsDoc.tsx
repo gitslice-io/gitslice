@@ -195,18 +195,15 @@ automations:
           <InlineCode>.gitslice/automations.yaml</InlineCode> using file-level{" "}
           <InlineCode>defaults:</InlineCode>, <InlineCode>services:</InlineCode>,{" "}
           <InlineCode>required: true</InlineCode>, and <InlineCode>action.bash</InlineCode> (with
-          hosted runtimes or self-hosted <InlineCode>runs_on</InlineCode>{" "}
-          <InlineCode>image</InlineCode>/<InlineCode>build</InlineCode> containers). Setting{" "}
-          <InlineCode>required: true</InlineCode> on a changeset <InlineCode>action.bash</InlineCode>{" "}
-          automation automatically projects a patchset check (<InlineCode>queued</InlineCode> →{" "}
-          <InlineCode>running</InlineCode> → <InlineCode>passed</InlineCode>/
-          <InlineCode>failed</InlineCode>), gates <InlineCode>gs submit</InlineCode>, and works
-          locally with <InlineCode>gs ci</InlineCode> — with no separate{" "}
-          <InlineCode>checks.yaml</InlineCode> needed:
+          self-hosted automation daemons, targeted <InlineCode>runs_on</InlineCode> runners, or
+          hosted containers). Setting <InlineCode>required: true</InlineCode> on a changeset{" "}
+          <InlineCode>action.bash</InlineCode> automation automatically projects a patchset check (
+          <InlineCode>queued</InlineCode> → <InlineCode>running</InlineCode> →{" "}
+          <InlineCode>passed</InlineCode>/<InlineCode>failed</InlineCode>), gates{" "}
+          <InlineCode>gs submit</InlineCode>, and runs locally with <InlineCode>gs ci</InlineCode>:
         </p>
         <CommandBlock label="unified CI automation example" lang="yaml" title=".gitslice/automations.yaml">{`version: 1
 defaults:
-  runs_on: ["@acme/ci-runners"]
   required: true
   timeout: 20m
   build:
@@ -231,27 +228,9 @@ automations:
         services: [postgres]
         run: DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test ./tests/...`}</CommandBlock>
         <p>
-          If you already maintain <InlineCode>.gitslice/checks.yaml</InlineCode>, an{" "}
-          <InlineCode>action.check</InlineCode> automation remains fully supported for orchestrating
-          those checks (set <InlineCode>started_by: automation</InlineCode> in{" "}
-          <InlineCode>checks.yaml</InlineCode> so they run only when the automation triggers them):
+          See the <DocLink section="checks">CI Checks guide</DocLink> for Dockerfile caching,
+          sidecar services, self-hosted daemons, and <InlineCode>gs auto</InlineCode> commands.
         </p>
-        <CommandBlock label="automation-started checks example" lang="yaml" title=".gitslice/checks.yaml + automations.yaml">{`# .gitslice/checks.yaml
-version: 1
-defaults:
-  started_by: automation
-checks:
-  test:
-    run: go test ./...
-    paths: ["**/*.go"]
-
-# .gitslice/automations.yaml
-version: 1
-automations:
-  ci:
-    on: [changeset.created, changeset.updated, manual]
-    action:
-      check: [test]`}</CommandBlock>
       </DocSectionCard>
 
       <DocSectionCard id="worker-scripts" title="Worker scripts">

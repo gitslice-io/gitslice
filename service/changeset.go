@@ -9,7 +9,6 @@ import (
 	"gitslice.io/gitslice/internal/analytics"
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/automations"
-	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -394,8 +393,7 @@ func (s *ChangesetService) ReportCheckResult(ctx context.Context, req *corev1.Re
 }
 
 // isRequiredCheck reports whether checkName is required by a folder
-// `.gitslice/checks.yaml` or `.gitslice/automations.yaml` (`required: true`)
-// on the target ref's landed tree (or the patchset's check plan).
+// `.gitslice/automations.yaml` (`required: true`) on the target ref's landed tree.
 func (s *ChangesetService) isRequiredCheck(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, checkName string) bool {
 	checkName = strings.TrimSpace(checkName)
 	if checkName == "" {
@@ -408,13 +406,6 @@ func (s *ChangesetService) isRequiredCheck(ctx context.Context, cs *corev1.Chang
 					if name == checkName {
 						return true
 					}
-				}
-			}
-		}
-		if s.dispatcher != nil && slice != nil {
-			if plan, err := s.dispatcher.resolveCheckPlan(ctx, slice, patchset); err == nil {
-				if spec, ok := plan.Spec(checkName); ok && spec.Required {
-					return true
 				}
 			}
 		}
@@ -445,22 +436,15 @@ func (s *ChangesetService) isRequiredCheckOwnedByCIOrAutomation(ctx context.Cont
 	if s.Checks != nil && cs != nil && patchset != nil {
 		if runs, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); err == nil {
 			for _, run := range runs {
-				if strings.TrimSpace(run.GetCheckName()) == checkName && (run.GetProvenance() == "ci" || run.GetProvenance() == "automation" || run.GetProvenance() == "trigger") {
+				if strings.TrimSpace(run.GetCheckName()) != checkName {
+					continue
+				}
+				if run.GetProvenance() == "automation" || run.GetProvenance() == "trigger" {
 					return true
 				}
-			}
-		}
-	}
-	if s.dispatcher != nil && slice != nil && patchset != nil {
-		hasDaemon := s.hasCIDaemonForSlice(ctx, slice)
-		if plan, err := s.dispatcher.resolveCheckPlan(ctx, slice, patchset); err == nil {
-			if spec, ok := plan.Spec(checkName); ok {
-				if hasDaemon || spec.OutOfSlice {
+				if run.GetProvenance() == "ci" && strings.TrimSpace(run.GetDaemonId()) != "" {
 					return true
 				}
-			}
-			if hasDaemon && checkPlanDefines(plan, checkName) {
-				return true
 			}
 		}
 	}
@@ -471,37 +455,46 @@ func (s *ChangesetService) isRequiredCheckOwnedByCIOrAutomation(ctx context.Cont
 			ref = automations.DefaultRef
 		}
 		files := TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}
-		changes := automations.ChangesFromPatchset(patchset)
-		if head, err := s.Repository.GetRef(ctx, ref); err == nil {
-			if tree, err := s.Repository.RootTreeForCommit(ctx, head.GetCommitId()); err == nil {
-				if _, declared, err := automations.CheckSkipped(ctx, files, tree, account, ref, checkName, changes); err == nil && declared {
+		ownedInTree := func(treeID string) bool {
+			if treeID == "" {
+				return false
+			}
+			folder := automations.FolderOf(account, checkName)
+			matches, _, err := automations.List(ctx, files, treeID, account, folder)
+			if err != nil {
+				return false
+			}
+			for _, m := range matches {
+				matched := m.ID == checkName
+				if !matched {
+					for _, c := range m.Automation.Checks {
+						if automations.CheckID(m.ID, c) == checkName {
+							matched = true
+							break
+						}
+					}
+				}
+				if !matched {
+					continue
+				}
+				if m.Automation.Action.Kind != automations.ActionBash || m.Automation.Action.Bash == nil {
+					return true
+				}
+				if m.Automation.Action.Bash.HasRunsOn() {
+					return true
+				}
+				if !m.Automation.Action.Bash.UsesDaemonContainer() && s.dispatcher != nil && s.dispatcher.Engine.HasCloudDispatcher() {
 					return true
 				}
 			}
+			return false
 		}
-		if patchset.GetResultTreeId() != "" {
-			if _, declared, err := automations.CheckSkipped(ctx, files, patchset.GetResultTreeId(), account, ref, checkName, changes); err == nil && declared {
+		if head, err := s.Repository.GetRef(ctx, ref); err == nil {
+			if tree, err := s.Repository.RootTreeForCommit(ctx, head.GetCommitId()); err == nil && ownedInTree(tree) {
 				return true
 			}
 		}
-	}
-	return false
-}
-
-func checkPlanDefines(plan *checks.Plan, checkName string) bool {
-	if plan == nil {
-		return false
-	}
-	if _, ok := plan.Spec(checkName); ok {
-		return true
-	}
-	for _, skipped := range plan.Skipped {
-		if skipped.Name == checkName {
-			return true
-		}
-	}
-	for _, errored := range plan.Errored {
-		if errored.Name == checkName {
+		if ownedInTree(patchset.GetResultTreeId()) {
 			return true
 		}
 	}

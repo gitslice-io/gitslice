@@ -144,11 +144,11 @@ export const docNavGroups: DocNavGroup[] = [
         toc: [
           { id: "how-it-works", title: "How it works" },
           { id: "first-check", title: "Add your first check" },
-          { id: "checks-yaml", title: "The checks.yaml format" },
+          { id: "checks-yaml", title: "Defining CI checks in automations.yaml" },
           { id: "inspect-rerun", title: "Inspect, rerun, and allow" },
           { id: "build-image", title: "Build check images" },
           { id: "services", title: "Add services" },
-          { id: "ci-daemon", title: "Run a CI daemon" },
+          { id: "ci-daemon", title: "Run an automation daemon" },
           { id: "secrets", title: "Pass secrets to checks" }
         ]
       },
@@ -171,7 +171,7 @@ export const docNavGroups: DocNavGroup[] = [
         groupId: "delivery-security",
         groupTitle: "Delivery & security",
         title: "Automations",
-        description: "Run webhooks, JS workers, Cloudflare Container bash scripts, or CI checks on events or manually.",
+        description: "Run CI checks, bash containers, JS workers, webhooks, templates, and pipelines on events or manually.",
         toc: [
           { id: "how-automations-work", title: "How automations work" },
           { id: "automations-yaml", title: "Write an automations.yaml" },
@@ -223,7 +223,6 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "validate", title: "Validate locally & in CI" },
           { id: "agent", title: ".gitslice/agent.yaml" },
           { id: "automations", title: ".gitslice/automations.yaml" },
-          { id: "checks", title: ".gitslice/checks.yaml" },
           { id: "hooks", title: ".gitslice/hooks.yaml" },
           { id: "merge", title: ".gitslice/merge.yaml" },
           { id: "owners", title: ".gitslice/owners.yaml" }

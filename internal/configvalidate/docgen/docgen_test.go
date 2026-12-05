@@ -18,7 +18,7 @@ func TestExtractConfigDocs(t *testing.T) {
 		bySlug[f.Slug] = f
 	}
 
-	for _, slug := range []string{"agent", "automations", "checks", "hooks", "merge", "owners"} {
+	for _, slug := range []string{"agent", "automations", "hooks", "merge", "owners"} {
 		if _, ok := bySlug[slug]; !ok {
 			t.Fatalf("missing generated config file for slug %q", slug)
 		}
@@ -44,14 +44,14 @@ func TestExtractConfigDocs(t *testing.T) {
 	}
 
 	actionKeys := fieldKeys(objByName["Action"].Fields)
-	for _, want := range []string{"http", "worker", "check", "bash", "uses", "with", "steps"} {
+	for _, want := range []string{"http", "worker", "bash", "uses", "with", "steps"} {
 		if !slices.Contains(actionKeys, want) {
 			t.Errorf("Action missing expected YAML key %q (got %v)", want, actionKeys)
 		}
 	}
 
 	stepKeys := fieldKeys(objByName["Step"].Fields)
-	for _, want := range []string{"id", "if", "timeout", "http", "worker", "check", "bash", "uses", "with"} {
+	for _, want := range []string{"id", "if", "timeout", "http", "worker", "bash", "uses", "with"} {
 		if !slices.Contains(stepKeys, want) {
 			t.Errorf("Step missing expected YAML key %q (got %v)", want, stepKeys)
 		}

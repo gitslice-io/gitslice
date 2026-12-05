@@ -168,7 +168,7 @@ gs submit                               # land base-to-active path, reusing tree
           <InlineCode>.agent/**</InlineCode>, <InlineCode>.gemini/**</InlineCode>,{" "}
           <InlineCode>.opencode/**</InlineCode>, <InlineCode>.pi/**</InlineCode>), and harness
           config files (<InlineCode>.gitslice/hooks.yaml</InlineCode>,{" "}
-          <InlineCode>checks.yaml</InlineCode>, <InlineCode>owners.yaml</InlineCode>,{" "}
+          <InlineCode>automations.yaml</InlineCode>, <InlineCode>owners.yaml</InlineCode>,{" "}
           <InlineCode>agent.yaml</InlineCode>).
         </p>
         <CommandBlock label="owners.yaml agent governance example" lang="yaml" title=".gitslice/owners.yaml">{`version: 1

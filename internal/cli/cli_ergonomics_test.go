@@ -67,15 +67,24 @@ func TestExtractFailureExcerpts(t *testing.T) {
 	}
 }
 
-func TestCheckStatusAndLsAliases(t *testing.T) {
-	for _, alias := range []string{"status", "ls"} {
+func TestAutoSubcommandAliases(t *testing.T) {
+	for _, tc := range []struct {
+		sub  string
+		want string
+	}{
+		{"list", "gs auto ls"},
+		{"runs", "gs auto runs"},
+		{"logs", "gs auto logs"},
+		{"rerun", "gs auto rerun"},
+		{"allow", "gs auto allow"},
+	} {
 		var stdout, stderr bytes.Buffer
 		r := Runner{Home: t.TempDir(), Dir: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
-		if err := r.Run(context.Background(), []string{"check", alias, "--help"}); err != nil {
-			t.Fatalf("gs check %s --help failed: %v\nstderr:\n%s", alias, err, stderr.String())
+		if err := r.Run(context.Background(), []string{"auto", tc.sub, "--help"}); err != nil {
+			t.Fatalf("gs auto %s --help failed: %v\nstderr:\n%s", tc.sub, err, stderr.String())
 		}
-		if !strings.Contains(stdout.String(), "gs check list") {
-			t.Fatalf("gs check %s --help output = %q, want list command help", alias, stdout.String())
+		if !strings.Contains(stdout.String(), tc.want) {
+			t.Fatalf("gs auto %s --help output = %q, want %s", tc.sub, stdout.String(), tc.want)
 		}
 	}
 }

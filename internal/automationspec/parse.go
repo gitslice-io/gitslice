@@ -67,11 +67,8 @@ func IsSerializedConcurrency(mode string) bool {
 const (
 	ActionHTTP   = "http"
 	ActionWorker = "worker"
-	// ActionCheck runs checks.yaml checks of the automation's folder on the
-	// account's CI runner pool (or a slice override).
-	ActionCheck = "check"
-	// ActionBash runs a bash command or script inside an ephemeral Cloudflare
-	// Container.
+	// ActionBash runs a bash command or script inside a hosted container or on
+	// self-hosted automation daemons.
 	ActionBash = "bash"
 	// ActionUses invokes a standalone reusable automation template YAML file.
 	ActionUses = "uses"
@@ -142,8 +139,8 @@ type Automation struct {
 	Action          Action        `json:"action"`
 }
 
-// Action is what an automation does: an HTTP call, a worker script, checks,
-// bash in a Cloudflare Container, a reusable template call (uses), or a
+// Action is what an automation does: an HTTP call, a worker script, bash in a
+// container or on self-hosted daemons, a reusable template call (uses), or a
 // multi-step pipeline (steps).
 type Action struct {
 	Kind string      `json:"kind"`
@@ -151,9 +148,7 @@ type Action struct {
 	// Worker is the script's path relative to the automation's script directory
 	// (.gitslice/ for automations.yaml entries, or the template's folder).
 	Worker string `json:"worker,omitempty"`
-	// Check names checks of the folder's checks.yaml.
-	Check []string `json:"check,omitempty"`
-	// Bash runs a bash command or script in a Cloudflare Container.
+	// Bash runs a bash command or script in a container or on self-hosted daemons.
 	Bash *BashAction `json:"bash,omitempty"`
 	// Uses calls a standalone reusable automation template.
 	Uses *UsesAction `json:"uses,omitempty"`
@@ -266,7 +261,6 @@ type rawAutomation struct {
 type rawAction struct {
 	HTTP   *rawHTTP       `yaml:"http"`
 	Worker string         `yaml:"worker"`
-	Check  []string       `yaml:"check"`
 	Bash   *rawBashAction `yaml:"bash"`
 	Uses   string         `yaml:"uses"`
 	With   map[string]any `yaml:"with"`
@@ -284,7 +278,6 @@ type rawStep struct {
 	Timeout string         `yaml:"timeout"`
 	HTTP    *rawHTTP       `yaml:"http"`
 	Worker  string         `yaml:"worker"`
-	Check   []string       `yaml:"check"`
 	Bash    *rawBashAction `yaml:"bash"`
 	Uses    string         `yaml:"uses"`
 	With    map[string]any `yaml:"with"`
@@ -588,7 +581,6 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 	for _, set := range []bool{
 		raw.Action.HTTP != nil,
 		raw.Action.Worker != "",
-		raw.Action.Check != nil,
 		raw.Action.Bash != nil,
 		strings.TrimSpace(raw.Action.Uses) != "",
 		raw.Action.Steps != nil,
@@ -602,28 +594,7 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 	}
 	switch {
 	case kinds > 1:
-		return t, fmt.Errorf("action takes one of http, worker, check, bash, uses or steps")
-	case raw.Action.Check != nil:
-		if len(raw.Action.Check) == 0 {
-			return t, fmt.Errorf("action.check names no checks")
-		}
-		for _, name := range raw.Action.Check {
-			if !localNamePattern.MatchString(name) {
-				return t, fmt.Errorf("action.check %q: names use letters, digits, _ and -", name)
-			}
-			t.Action.Check = appendUnique(t.Action.Check, name)
-			// The automation reports these checks.
-			t.Checks = appendUnique(t.Checks, name)
-		}
-		t.Action.Kind = ActionCheck
-		for _, event := range t.On {
-			if event != EventChangesetCreated && event != EventChangesetUpdated && event != EventChangesetMirrored && event != EventManual {
-				return t, fmt.Errorf("a check action runs on a patchset: use changeset.created, changeset.updated, changeset.mirrored or manual, not %s", event)
-			}
-		}
-		if len(t.Network) > 0 || len(t.Reveal) > 0 || len(t.Secrets) > 0 || t.Egress != "" || raw.Retry != nil {
-			return t, fmt.Errorf("secrets, network, reveal, egress and retry do not apply to a check action (checks get the secrets of their folder)")
-		}
+		return t, fmt.Errorf("action takes one of http, worker, bash, uses or steps")
 	case raw.Action.HTTP != nil:
 		action, err := parseHTTP(*raw.Action.HTTP, t.Secrets)
 		if err != nil {
@@ -671,7 +642,7 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		}
 		t.Action = Action{Kind: ActionSteps, Steps: steps}
 	default:
-		return t, fmt.Errorf("action needs http, worker, check, bash, uses or steps")
+		return t, fmt.Errorf("action needs http, worker, bash, uses or steps")
 	}
 	httpAllowsGroup := t.Action.Kind == ActionHTTP && t.Action.HTTP != nil && t.Action.HTTP.WaitForCallback
 	if t.ConcurrencyGroup != "" && t.Action.Kind != ActionWorker && t.Action.Kind != ActionBash && t.Action.Kind != ActionUses && t.Action.Kind != ActionSteps && !httpAllowsGroup {
@@ -680,16 +651,13 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 	required := false
 	if raw.Required != nil {
 		required = *raw.Required
-	} else if defaults != nil && defaults.Required != nil && *defaults.Required && t.Action.Kind != ActionCheck && hasAnyChangesetEvent(t.On) {
+	} else if defaults != nil && defaults.Required != nil && *defaults.Required && hasAnyChangesetEvent(t.On) {
 		// Inherit defaults.required for changeset automations that can gate submit.
 		if t.Action.Kind == ActionBash || len(t.Checks) > 0 {
 			required = true
 		}
 	}
 	if required {
-		if t.Action.Kind == ActionCheck {
-			return t, fmt.Errorf("required: true is not allowed on action.check automations; set required: true in .gitslice/checks.yaml instead")
-		}
 		if len(t.Checks) == 0 {
 			if t.Action.Kind == ActionBash && name != "" {
 				// Unified CI automation: automatically project a check named after the automation.

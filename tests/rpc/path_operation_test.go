@@ -95,21 +95,21 @@ func TestRPCPathOperationsRejectGitsliceAndCrossSliceIntoProtectedSlice(t *testi
 
 	paymentRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
 	submitRPCFileWithTitle(t, ctx, clients, "payment", "/acme/payment/outside/unreviewed.txt", "outside\n", "seed outside")
-	submitRPCFileWithTitle(t, ctx, clients, "payment", "/acme/payment/cfg/.gitslice/checks.yaml", "version: 1\nchecks: {}\n", "seed checks")
+	submitRPCFileWithTitle(t, ctx, clients, "payment", "/acme/payment/cfg/.gitslice/automations.yaml", "version: 1\nautomations: {}\n", "seed automations")
 	protectedRef := createSubmitRequirementSlice(t, ctx, clients, slices, "protectedcopy", 1, []string{"unit"})
 
 	// 1. Touching .gitslice directly or via a parent folder is always rejected with FailedPrecondition.
 	_, err := clients.changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           paymentRef,
 		SourcePath:      "/acme/payment/outside/unreviewed.txt",
-		DestinationPath: "/acme/payment/.gitslice/checks.yaml",
+		DestinationPath: "/acme/payment/.gitslice/automations.yaml",
 	})
 	assertGRPCCode(t, err, codes.FailedPrecondition)
 
 	_, err = clients.changeset.MovePath(ctx, &corev1.MovePathRequest{
 		Slice:           paymentRef,
-		SourcePath:      "/acme/payment/cfg/.gitslice/checks.yaml",
-		DestinationPath: "/acme/payment/outside/moved-checks.yaml",
+		SourcePath:      "/acme/payment/cfg/.gitslice/automations.yaml",
+		DestinationPath: "/acme/payment/outside/moved-automations.yaml",
 	})
 	assertGRPCCode(t, err, codes.FailedPrecondition)
 

@@ -306,7 +306,7 @@ func TestLoadCustomerShapeHotLockfileLandings(t *testing.T) {
 		t.Fatalf("resolve slice: %v", err)
 	}
 
-	// Seed a 100,000-file repository + realistic lockfile + .gitslice/checks.yaml + .gitslice/merge.yaml.
+	// Seed a 100,000-file repository + realistic lockfile + .gitslice/automations.yaml + .gitslice/merge.yaml.
 	totalFiles := envInt("GITSLICE_LOAD_HOT_REPO_FILES", 100_000)
 	landings := envInt("GITSLICE_LOAD_HOT_LANDINGS", 160)
 	workers := envInt("GITSLICE_LOAD_HOT_CONCURRENCY", 12)

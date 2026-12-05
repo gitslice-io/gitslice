@@ -105,10 +105,9 @@ gs import <source>     # shallow or deep Git repository import into a mounted pa
 gs tag ...             # create, list (immutable slice tags)
 gs intent ...          # declare, list (ls), clear (rm/delete) path editing intents
 gs agent ...           # start, status, expose, unexpose, stop, rename, doctor, install, uninstall
-gs check ...           # list, logs, rerun, allow (CI check runs)
-gs policy [folder]     # inspect resolved .gitslice/policy.yaml rules
+gs policy [folder]     # inspect resolved .gitslice/ rules
 gs secret ...          # ls/list, create, update, rm/delete/remove, env
-gs automation ...      # aliases: auto, automations; ls/list, runs, show, logs, run, rerun, cancel, inspect
+gs auto ...            # aliases: automation, automations; ls/list, runs, show, logs, run, rerun, allow, cancel, inspect, validate
 gs mcp                 # stdio Model Context Protocol server
 ```
 

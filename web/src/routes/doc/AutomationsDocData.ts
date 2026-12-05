@@ -1,13 +1,8 @@
 export const actionTypeRows: Array<[string, string, string]> = [
   [
-    "check",
-    "Account CI runner pool",
-    "Dispatch checks defined in .gitslice/checks.yaml on custom triggers or schedules."
-  ],
-  [
     "bash",
-    "Cloudflare Container (or self-hosted runs_on)",
-    "Shell scripts, builds, deploys, and ops runbooks with sealed HTTP-Gate or direct egress."
+    "Self-hosted daemon container, targeted runs_on runner, or Cloudflare Container",
+    "CI checks (with image/build, services, cache, required: true), deploys, and ops runbooks."
   ],
   [
     "worker",
@@ -55,7 +50,7 @@ export const fieldRows: Array<[string, string]> = [
   ],
   [
     "defaults / services",
-    "Top-level file keys sharing runs_on, image, build, setup, services, cache, env, timeout, and required across automations, plus sidecar containers (such as Postgres or Redis) for self-hosted containerized action.bash runs."
+    "Top-level file keys sharing runs_on, image, build, setup, services, cache, env, timeout, and required across automations, plus sidecar containers (such as Postgres or Redis) for containerized action.bash runs."
   ],
   [
     "inputs",
@@ -83,7 +78,7 @@ export const fieldRows: Array<[string, string]> = [
   ],
   [
     "checks",
-    "Check names the automation may report. Each becomes <folder>/<name> and can be marked required in checks.yaml or on a slice."
+    "Check names the automation may report. Each becomes <folder>/<name> and gates submit when required: true is set."
   ],
   [
     "concurrency",
@@ -95,7 +90,7 @@ export const fieldRows: Array<[string, string]> = [
   ],
   [
     "timeout",
-    "Maximum run duration. Default 5m (max 15m) for Cloudflare Container bash actions, up to 1h for self-hosted runner bash jobs (runs_on), and default 1h (max 7d) for worker, check, http, uses, and steps runs."
+    "Maximum run duration. Default 5m (max 15m) for Cloudflare Container bash actions, up to 1h for self-hosted bash jobs, and default 1h (max 7d) for worker, http, uses, and steps runs."
   ],
   [
     "retry",
@@ -103,7 +98,7 @@ export const fieldRows: Array<[string, string]> = [
   ],
   [
     "action",
-    "http (url, headers, sign, wait_for_callback), worker (.js/.mjs module under .gitslice/), bash (Cloudflare Container or self-hosted runner shell run/script), check (checks from checks.yaml), uses (call a standalone reusable template YAML file outside .gitslice/), or steps (sequential multi-step pipeline)."
+    "bash (self-hosted daemon container, targeted runs_on runner, or Cloudflare Container shell run/script), worker (.js/.mjs module under .gitslice/), http (url, headers, sign, wait_for_callback), uses (call a standalone reusable template YAML file outside .gitslice/), or steps (sequential multi-step pipeline)."
   ]
 ];
 

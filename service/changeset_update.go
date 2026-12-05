@@ -11,6 +11,7 @@ import (
 	"gitslice.io/gitslice/internal/analytics"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/authz"
+	"gitslice.io/gitslice/internal/events"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -100,7 +101,7 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 		return nil, err
 	}
 	patchset.Attribution = psAttr.ToProto()
-	storeCtx := storage.WithActorAttribution(ctx, psAttr)
+	storeCtx, flushEvents := events.WithDeferredEmit(storage.WithActorAttribution(ctx, psAttr))
 	priorPatchsetID := cs.CurrentPatchsetId
 	patchset, err = s.Changesets.AddPatchset(storeCtx, cs.Id, req.ExpectedCurrentPatchsetId, patchset)
 	if err != nil {
@@ -117,9 +118,12 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 		if s.dispatcher != nil {
 			s.dispatcher.cancelOpenCheckRunsBeforePatchset(ctx, cs.Id, patchset.Id)
 		}
-		reusedChecks := s.reuseIdenticalTreeChecks(ctx, cs, patchset, acceptedBundled)
-		s.dispatchCIChecks(ctx, cs, slice, patchset, acceptedBundled, reusedChecks)
+		_ = s.reuseIdenticalTreeChecks(ctx, cs, patchset, acceptedBundled)
+		if s.dispatcher != nil && (patchset.Kind == storage.SubmitMergeKind || patchset.Kind == storage.SubmitRegenerateKind) {
+			s.dispatcher.dispatchMergeRuleChecks(ctx, cs, slice, patchset)
+		}
 	}
+	flushEvents(ctx)
 	if patchset.Author != "" && s.Auth != nil {
 		username, err := newSubjectDirectory(s.Auth).username(ctx, patchset.Author)
 		if err != nil {

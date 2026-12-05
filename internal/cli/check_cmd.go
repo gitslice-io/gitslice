@@ -9,112 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/internal/mcpserver"
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
-
-// checkCommand builds gs check: list a changeset's check runs, print a run's
-// log, rerun one, or allow secrets on a contributor's patchset. A check is
-// named by its run id (run_...), or by its name (full, such as gitslice/e2e,
-// or the part after the last /) on the workspace's changeset or the one given
-// with --changeset.
-func (r Runner) checkCommand(opts *commandOptions) *cobra.Command {
-	checkCmd := &cobra.Command{
-		Use:   "check",
-		Short: "List a changeset's check runs, print a check's log, rerun a check, allow secrets",
-		RunE:  requireSubcommand("check"),
-	}
-	markSchemaGroup(checkCmd)
-	listChangeset := ""
-	listCmd := &cobra.Command{
-		Use:     "list [changeset]",
-		Aliases: []string{"ls", "status"},
-		Short:   "List the latest run of each check on a changeset's current patchset",
-		Args:    maxArgs(1, "gs check list [changeset]"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cs := strings.TrimSpace(listChangeset)
-			if len(args) > 0 {
-				if cs != "" {
-					return userError("invalid_args", "changeset was provided twice", "Pass either gs check list <changeset> or gs check list --changeset <changeset>.")
-				}
-				cs = args[0]
-			}
-			return r.runCheckList(cmd.Context(), *opts, cs)
-		},
-	}
-	listCmd.Flags().StringVar(&listChangeset, "changeset", "", "changeset whose checks to list (default: the workspace's)")
-	logsChangeset := ""
-	logsFollow := false
-	logsTail := 0
-	logsGrep := ""
-	logsContext := 0
-	logsCmd := &cobra.Command{
-		Use:   "logs [changeset] <check|run-id>",
-		Short: "Print a check run's log (--follow streams it until the run ends)",
-		Args:  rangeArgs(1, 2, "gs check logs [changeset] <check|run-id> [--changeset c] [--follow] [--tail n] [--grep pattern] [--context n]"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cs, target, err := resolveCheckCommandArgs(logsChangeset, args, "gs check logs [changeset] <check|run-id>")
-			if err != nil {
-				return err
-			}
-			return r.runCheckLogs(cmd.Context(), *opts, cs, target, logsFollow, logsTail, logsGrep, logsContext)
-		},
-	}
-	logsCmd.Flags().StringVar(&logsChangeset, "changeset", "", "changeset whose check to read (default: the workspace's)")
-	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "keep streaming until the run ends")
-	logsCmd.Flags().IntVar(&logsTail, "tail", 0, "print only the last n lines")
-	logsCmd.Flags().StringVar(&logsGrep, "grep", "", "print only lines matching this regular expression")
-	logsCmd.Flags().IntVar(&logsContext, "context", 0, "with --grep, include n lines of surrounding context")
-	rerunChangeset := ""
-	rerunFailed := false
-	rerunCmd := &cobra.Command{
-		Use:   "rerun [changeset] [check|run-id]",
-		Short: "Run a check (or all --failed checks) again on the changeset's current patchset",
-		Args:  rangeArgs(0, 2, "gs check rerun [changeset] <check|run-id> [--changeset c] | gs check rerun [changeset] --failed"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if rerunFailed {
-				cs := strings.TrimSpace(rerunChangeset)
-				if len(args) > 1 {
-					return userError("invalid_args", "cannot pass a specific check name together with --failed", "Usage: gs check rerun [changeset] --failed")
-				}
-				if len(args) == 1 {
-					if cs != "" {
-						return userError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs check rerun [changeset] --failed")
-					}
-					cs = strings.TrimSpace(args[0])
-				}
-				return r.runCheckRerunFailed(cmd.Context(), *opts, cs)
-			}
-			cs, target, err := resolveCheckCommandArgs(rerunChangeset, args, "gs check rerun [changeset] <check|run-id>")
-			if err != nil {
-				return err
-			}
-			return r.runCheckRerun(cmd.Context(), *opts, cs, target)
-		},
-	}
-	rerunCmd.Flags().StringVar(&rerunChangeset, "changeset", "", "changeset whose check to rerun (default: the workspace's)")
-	rerunCmd.Flags().BoolVar(&rerunFailed, "failed", false, "rerun all failed, errored, or canceled checks on the changeset's current patchset")
-	allowPatchset := ""
-	allowCmd := &cobra.Command{
-		Use:   "allow [changeset]",
-		Short: "Allow a contributor patchset's CI checks to run with secrets and rerun them",
-		Args:  maxArgs(1, "gs check allow [changeset] [--patchset id]"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			requested := ""
-			if len(args) > 0 {
-				requested = args[0]
-			}
-			return r.runCheckAllow(cmd.Context(), *opts, requested, allowPatchset)
-		},
-	}
-	allowCmd.Flags().StringVar(&allowPatchset, "patchset", "", "patchset id to allow secrets on (default: current patchset)")
-	withSchemaOutput[allowPatchsetSecretsOutput](allowCmd)
-	checkCmd.AddCommand(listCmd, logsCmd, rerunCmd, allowCmd)
-	return checkCmd
-}
 
 func resolveCheckCommandArgs(flagChangeset string, args []string, usage string) (changeset, target string, err error) {
 	flagChangeset = strings.TrimSpace(flagChangeset)
@@ -233,9 +132,9 @@ func (s *Session) resolveCheckRun(changeset, target string) (*corev1.CheckRun, e
 		for _, run := range runs {
 			names = append(names, run.GetCheckName())
 		}
-		return nil, userError("check_not_found", "no check "+target+" on the changeset's current patchset", "Checks there: "+firstNonEmpty(strings.Join(names, ", "), "none")+". gs check list shows them.")
+		return nil, userError("check_not_found", "no check "+target+" on the changeset's current patchset", "Checks there: "+firstNonEmpty(strings.Join(names, ", "), "none")+". gs auto runs shows them.")
 	default:
-		return nil, userError("ambiguous_check", "more than one check is called "+target, "Use the full name or the run id from gs check list.")
+		return nil, userError("ambiguous_check", "more than one check is called "+target, "Use the full name or the run id from gs auto runs.")
 	}
 }
 
@@ -454,7 +353,7 @@ func (r Runner) runCheckRerun(ctx context.Context, opts commandOptions, changese
 			return r.writeJSONOutput(opts, out)
 		}
 		if !opts.Quiet {
-			fmt.Fprintf(r.Stdout, "rerunning %s as %s (attempt %d); gs check logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
+			fmt.Fprintf(r.Stdout, "rerunning %s as %s (attempt %d); gs auto logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
 		}
 		return nil
 	})
@@ -522,7 +421,7 @@ func (r Runner) runCheckRerunFailed(ctx context.Context, opts commandOptions, ch
 			}
 		} else if !opts.Quiet {
 			for _, out := range rerun {
-				fmt.Fprintf(r.Stdout, "rerunning %s as %s (attempt %d); gs check logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
+				fmt.Fprintf(r.Stdout, "rerunning %s as %s (attempt %d); gs auto logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
 			}
 			for _, sk := range skipped {
 				fmt.Fprintf(r.stderr(), "could not rerun %s (%s): %s\n", sk.Name, sk.RunID, sk.Error)
@@ -621,17 +520,17 @@ func (r Runner) printCheckRunLogTail(ctx context.Context, conn *grpc.ClientConn,
 			if summary := strings.TrimSpace(run.GetSummary()); summary != "" {
 				detail = " (" + summary + ")"
 			}
-			fmt.Fprintf(r.stderr(), "failing check %s (%s)%s; inspect: gs check logs %s | rerun: gs check rerun %s\n", run.GetCheckName(), run.GetId(), detail, run.GetId(), run.GetId())
+			fmt.Fprintf(r.stderr(), "failing check %s (%s)%s; inspect: gs auto logs %s | rerun: gs auto rerun %s\n", run.GetCheckName(), run.GetId(), detail, run.GetId(), run.GetId())
 		}
 		return
 	}
 	if excerpts := extractFailureExcerpts(text, 30, 30); excerpts != "" {
-		fmt.Fprintf(r.stderr(), "--- failure excerpts from %s (%s); full log: gs check logs %s | rerun: gs check rerun %s ---\n", run.GetCheckName(), run.GetId(), run.GetId(), run.GetId())
+		fmt.Fprintf(r.stderr(), "--- failure excerpts from %s (%s); full log: gs auto logs %s | rerun: gs auto rerun %s ---\n", run.GetCheckName(), run.GetId(), run.GetId(), run.GetId())
 		fmt.Fprint(r.stderr(), excerpts)
 		fmt.Fprintf(r.stderr(), "--- last lines of %s (%s) ---\n", run.GetCheckName(), run.GetId())
 		fmt.Fprint(r.stderr(), tailLines(text, 10))
 		return
 	}
-	fmt.Fprintf(r.stderr(), "--- last lines of %s (%s); full log: gs check logs %s | rerun: gs check rerun %s ---\n", run.GetCheckName(), run.GetId(), run.GetId(), run.GetId())
+	fmt.Fprintf(r.stderr(), "--- last lines of %s (%s); full log: gs auto logs %s | rerun: gs auto rerun %s ---\n", run.GetCheckName(), run.GetId(), run.GetId(), run.GetId())
 	fmt.Fprint(r.stderr(), tailLines(text, 30))
 }

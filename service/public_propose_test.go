@@ -88,7 +88,7 @@ func TestPublicSliceProposalsAllowedWithComputeGates(t *testing.T) {
 		Checks:      events.WrapChecks(mem.Checks, dispatcher),
 		Automations: mem.Automations,
 	}
-	h := New(stores, mem.Objects, nil)
+	h := New(stores, mem.Objects, nil, Options{AutomationEngine: engine})
 
 	alice := subjectCtx("user_alice")
 	outsider := subjectCtx("user_outsider")
@@ -123,20 +123,21 @@ func TestPublicSliceProposalsAllowedWithComputeGates(t *testing.T) {
 	}
 	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: time.Now().UTC()})
 
-	// Seed README.md, worker.js, automations.yaml, and checks.yaml before clearing seed mirror pushes.
+	// Seed README.md, worker.js, and unified automations.yaml before clearing seed mirror pushes.
 	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/README.md", "hello\n")
 	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/worker.js", "export default { async onEvent() {} };\n")
-	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/automations.yaml", `version: 1
+	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/automations.yaml", `version: 1
 automations:
   draft-hook:
     on: [changeset.created, changeset.updated, changeset.abandoned]
     action:
       worker: ./worker.js
-`)
-	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/checks.yaml", `version: 1
-checks:
   docs-lint:
-    run: echo ok
+    on: [changeset.created, changeset.updated]
+    action:
+      bash:
+        image: alpine
+        run: echo ok
 `)
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce seed: %v", err)

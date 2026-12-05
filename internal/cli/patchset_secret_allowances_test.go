@@ -44,16 +44,16 @@ func TestCheckAllowCLIAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	checksYAML := []byte("version: 1\nchecks:\n  unit:\n    run: echo ok\n")
-	checksHash := objectid.RawContentHash(checksYAML)
-	mem.PutObject(objectstore.BlobKey(checksHash), checksYAML)
+	autoYAML := []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        image: alpine\n        run: echo ok\n")
+	autoHash := objectid.RawContentHash(autoYAML)
+	mem.PutObject(objectstore.BlobKey(autoHash), autoYAML)
 	mem.PutCommitWithFiles("commit_cli_allow_seed", []storage.FileEntry{{
-		Path:        "/acme/payment/.gitslice/checks.yaml",
-		BlobID:      objectid.BlobID(checksYAML),
-		ContentHash: checksHash,
+		Path:        "/acme/payment/.gitslice/automations.yaml",
+		BlobID:      objectid.BlobID(autoYAML),
+		ContentHash: autoHash,
 		Mode:        0o100644,
-		Size:        int64(len(checksYAML)),
-	}}, []string{"/acme/payment/.gitslice/checks.yaml"})
+		Size:        int64(len(autoYAML)),
+	}}, []string{"/acme/payment/.gitslice/automations.yaml"})
 
 	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
 		SubjectID: "user_alice",
@@ -144,24 +144,24 @@ func TestCheckAllowCLIAndSchema(t *testing.T) {
 	bobHome := setupHome(bobToken, "user_bob")
 	danaHome := setupHome(danaToken, "user_dana")
 
-	// Contributor cannot run gs check allow.
-	if _, _, err := runCLI(bobHome, "", "check", "allow", csA.GetId()); err == nil || !strings.Contains(strings.ToLower(err.Error()), "permission denied") {
-		t.Fatalf("contributor gs check allow err = %v, want permission denied", err)
+	// Contributor cannot run gs auto allow.
+	if _, _, err := runCLI(bobHome, "", "auto", "allow", csA.GetId()); err == nil || !strings.Contains(strings.ToLower(err.Error()), "permission denied") {
+		t.Fatalf("contributor gs auto allow err = %v, want permission denied", err)
 	}
 
-	// Writer runs gs check allow --patchset <ps1> <cs> in text mode.
-	outText, stderr, err := runCLI(danaHome, "", "check", "allow", csA.GetId(), "--patchset", ps1A.GetId())
+	// Writer runs gs auto allow --patchset <ps1> <cs> in text mode.
+	outText, stderr, err := runCLI(danaHome, "", "auto", "allow", csA.GetId(), "--patchset", ps1A.GetId())
 	if err != nil {
-		t.Fatalf("writer gs check allow text failed: %v\nstderr:\n%s", err, stderr)
+		t.Fatalf("writer gs auto allow text failed: %v\nstderr:\n%s", err, stderr)
 	}
 	if !strings.Contains(outText, "allowed secrets for "+storage.ShortChangesetID(csA.GetId())+" ("+ps1A.GetId()+")") || !strings.Contains(outText, "payment/unit") {
 		t.Fatalf("unexpected text output:\n%s", outText)
 	}
 
-	// Writer runs gs check allow <cs> --json for current patchset (ps2A).
-	outJSON, stderr, err := runCLI(danaHome, "", "check", "allow", csA.GetId(), "--json")
+	// Writer runs gs auto allow <cs> --json for current patchset (ps2A).
+	outJSON, stderr, err := runCLI(danaHome, "", "auto", "allow", csA.GetId(), "--json")
 	if err != nil {
-		t.Fatalf("writer gs check allow json failed: %v\nstderr:\n%s", err, stderr)
+		t.Fatalf("writer gs auto allow json failed: %v\nstderr:\n%s", err, stderr)
 	}
 	var got allowPatchsetSecretsOutput
 	if err := json.Unmarshal([]byte(outJSON), &got); err != nil {
@@ -171,7 +171,7 @@ func TestCheckAllowCLIAndSchema(t *testing.T) {
 		t.Fatalf("json output = %+v", got)
 	}
 
-	// Workspace-default gs check allow without positional arg resolves state.CurrentChangesetID.
+	// Workspace-default gs auto allow without positional arg resolves state.CurrentChangesetID.
 	wsDir := t.TempDir()
 	gsDir := filepath.Join(wsDir, ".gs")
 	if err := os.MkdirAll(gsDir, 0o755); err != nil {
@@ -183,9 +183,9 @@ func TestCheckAllowCLIAndSchema(t *testing.T) {
 	if err := writeJSONFile(filepath.Join(gsDir, "state.json"), WorkspaceState{CurrentChangesetID: csB.GetId(), CurrentPatchsetID: ps1B.GetId()}, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	wsOut, stderr, err := runCLI(danaHome, wsDir, "check", "allow", "--json")
+	wsOut, stderr, err := runCLI(danaHome, wsDir, "auto", "allow", "--json")
 	if err != nil {
-		t.Fatalf("workspace-default gs check allow failed: %v\nstderr:\n%s", err, stderr)
+		t.Fatalf("workspace-default gs auto allow failed: %v\nstderr:\n%s", err, stderr)
 	}
 	var wsGot allowPatchsetSecretsOutput
 	if err := json.Unmarshal([]byte(wsOut), &wsGot); err != nil {
@@ -195,7 +195,7 @@ func TestCheckAllowCLIAndSchema(t *testing.T) {
 		t.Fatalf("ws output = %+v, want cs=%s", wsGot, csB.GetId())
 	}
 
-	// Verify gs schema documents gs check allow [changeset].
+	// Verify gs schema documents gs auto allow [changeset].
 	schemaOut, stderr, err := runCLI(danaHome, "", "schema")
 	if err != nil {
 		t.Fatalf("gs schema failed: %v\nstderr:\n%s", err, stderr)
@@ -212,19 +212,19 @@ func TestCheckAllowCLIAndSchema(t *testing.T) {
 	}
 	found := false
 	for _, cmd := range doc.Commands {
-		if cmd.Use == "gs check allow [changeset]" {
+		if cmd.Use == "gs auto allow [changeset]" {
 			found = true
 			if !slices.Contains(cmd.Flags, "--patchset") {
-				t.Fatalf("gs check allow flags = %v, missing --patchset", cmd.Flags)
+				t.Fatalf("gs auto allow flags = %v, missing --patchset", cmd.Flags)
 			}
 			for _, field := range []string{"changeset", "changeset_id", "patchset_id", "allowed_by", "allowed_at", "rerun_checks"} {
 				if !slices.Contains(cmd.MachineOutput, field) {
-					t.Fatalf("gs check allow machine_output = %v, missing %s", cmd.MachineOutput, field)
+					t.Fatalf("gs auto allow machine_output = %v, missing %s", cmd.MachineOutput, field)
 				}
 			}
 		}
 	}
 	if !found {
-		t.Fatal("gs schema missing command gs check allow [changeset]")
+		t.Fatal("gs schema missing command gs auto allow [changeset]")
 	}
 }

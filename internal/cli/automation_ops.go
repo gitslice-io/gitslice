@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -395,6 +396,11 @@ func (r Runner) resolveAutomationLogRun(ctx context.Context, changeset, target, 
 		}
 		return runID, collapsedFrom, nil
 	}
+	if changeset == "" && !strings.HasPrefix(target, "arun_") && !strings.HasPrefix(target, "run_") {
+		if state, serr := r.readWorkspaceState(); serr == nil && strings.TrimSpace(state.CurrentChangesetID) != "" {
+			changeset = strings.TrimSpace(state.CurrentChangesetID)
+		}
+	}
 	if changeset == "" {
 		return target, "", nil
 	}
@@ -442,11 +448,124 @@ func (r Runner) resolveAutomationLogRun(ctx context.Context, changeset, target, 
 	}
 }
 
+// linkedCheckRunForAutomation returns the latest daemon CheckRun ID owned by
+// an automation run (if any), so `gs auto logs` streams container/daemon check
+// logs transparently when the automation executes on a CI daemon.
+func (r Runner) linkedCheckRunForAutomation(ctx context.Context, runID string) string {
+	if !strings.HasPrefix(strings.TrimSpace(runID), "arun_") {
+		return ""
+	}
+	var checkRunID string
+	_ = r.withSession(ctx, func(s *Session) error {
+		run, err := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: strings.TrimSpace(runID)})
+		if err != nil || run == nil || strings.TrimSpace(run.GetChangesetId()) == "" {
+			return nil
+		}
+		crResp, err := s.Check().ListCheckRuns(s.Ctx(), &corev1.ListCheckRunsRequest{
+			ChangesetId: run.GetChangesetId(),
+			PatchsetId:  run.GetPatchsetId(),
+		})
+		if err != nil {
+			return nil
+		}
+		var best *corev1.CheckRun
+		for _, cr := range crResp.GetRuns() {
+			if cr.GetAutomationRunId() != run.GetId() {
+				continue
+			}
+			if best == nil || cr.GetAttempt() > best.GetAttempt() ||
+				(cr.GetAttempt() == best.GetAttempt() && cr.GetCreatedAt() > best.GetCreatedAt()) {
+				best = cr
+			}
+		}
+		if best != nil {
+			checkRunID = best.GetId()
+		}
+		return nil
+	})
+	return checkRunID
+}
+
+func (r Runner) runAutomationLogsFiltered(ctx context.Context, opts commandOptions, changeset, target, eventKind string, follow bool, tail int, grepPattern string, grepContext int) error {
+	if tail < 0 {
+		return userError("invalid_args", "--tail must be non-negative", "Pass --tail <n> with n >= 0.")
+	}
+	if grepContext < 0 {
+		return userError("invalid_args", "--context must be non-negative", "Pass --context <n> with n >= 0.")
+	}
+	var re *regexp.Regexp
+	if strings.TrimSpace(grepPattern) != "" {
+		var err error
+		re, err = regexp.Compile(grepPattern)
+		if err != nil {
+			return userError("invalid_args", fmt.Sprintf("invalid --grep regular expression %q: %v", grepPattern, err), "Pass a valid Go regular expression to --grep.")
+		}
+	}
+	runID, collapsedFrom, err := r.resolveAutomationLogRun(ctx, changeset, target, eventKind, follow)
+	if err != nil {
+		if target != "" && !strings.HasPrefix(target, "arun_") {
+			return r.runCheckLogs(ctx, opts, changeset, target, follow, tail, grepPattern, grepContext)
+		}
+		return err
+	}
+	if strings.HasPrefix(runID, "run_") {
+		return r.runCheckLogs(ctx, opts, changeset, runID, follow, tail, grepPattern, grepContext)
+	}
+	if linked := r.linkedCheckRunForAutomation(ctx, runID); linked != "" {
+		return r.runCheckLogs(ctx, opts, changeset, linked, follow, tail, grepPattern, grepContext)
+	}
+	if re == nil && tail == 0 {
+		return r.streamResolvedAutomationLogs(ctx, opts, changeset, runID, collapsedFrom, follow)
+	}
+	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() {
+		fmt.Fprintf(r.stderr(), "note: run %s was collapsed into %s (showing %s)\n", collapsedFrom, runID, runID)
+	}
+	var all []*corev1.AutomationRunLog
+	if err := r.withSession(ctx, func(s *Session) error {
+		var after int64
+		for {
+			resp, err := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{RunId: strings.TrimSpace(runID), AfterSeq: after})
+			if err != nil {
+				return automationError(err)
+			}
+			if len(resp.Logs) == 0 {
+				return nil
+			}
+			all = append(all, resp.Logs...)
+			after = resp.Logs[len(resp.Logs)-1].Seq
+		}
+	}); err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, l := range all {
+		b.WriteString(l.Chunk)
+	}
+	text := b.String()
+	if re != nil {
+		text = grepLines(text, re, grepContext)
+	}
+	if tail > 0 {
+		text = tailLines(text, tail)
+	}
+	if opts.JSONOutput() {
+		return r.writeJSONOutput(opts, map[string]any{"run_id": runID, "log": text})
+	}
+	if !opts.Quiet {
+		fmt.Fprint(r.Stdout, text)
+	}
+	return nil
+}
+
 func (r Runner) runAutomationLogs(ctx context.Context, opts commandOptions, changeset, target, eventKind string, follow bool) error {
 	runID, collapsedFrom, err := r.resolveAutomationLogRun(ctx, changeset, target, eventKind, follow)
 	if err != nil {
 		return err
 	}
+	return r.streamResolvedAutomationLogs(ctx, opts, changeset, runID, collapsedFrom, follow)
+}
+
+func (r Runner) streamResolvedAutomationLogs(ctx context.Context, opts commandOptions, changeset, runID, collapsedFrom string, follow bool) error {
 	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() {
 		if changeset != "" {
 			fmt.Fprintf(r.stderr(), "note: run %s for changeset %s was collapsed into %s (showing %s)\n", collapsedFrom, changeset, runID, runID)
@@ -860,18 +979,29 @@ func (r Runner) runAutomationRerunFailed(ctx context.Context, opts commandOption
 	}); err != nil {
 		return err
 	}
+	if len(rerunRuns) == 0 {
+		// Fall back to CheckService failed-check reruns for legacy/direct check runs.
+		if err := r.runCheckRerunFailed(ctx, opts, changesetHandle); err == nil {
+			return nil
+		}
+		if opts.JSONOutput() {
+			return r.writeJSONOutput(opts, map[string]any{
+				"changeset_id": fullCSID,
+				"rerun_count":  0,
+				"runs":         rerunRuns,
+			})
+		}
+		if !opts.Quiet {
+			fmt.Fprintln(r.Stdout, "no failed automation runs on current patchset")
+		}
+		return nil
+	}
 	if opts.JSONOutput() {
 		return r.writeJSONOutput(opts, map[string]any{
 			"changeset_id": fullCSID,
 			"rerun_count":  len(rerunRuns),
 			"runs":         rerunRuns,
 		})
-	}
-	if len(rerunRuns) == 0 {
-		if !opts.Quiet {
-			fmt.Fprintln(r.Stdout, "no failed automation runs on current patchset")
-		}
-		return nil
 	}
 	for _, run := range rerunRuns {
 		if err := r.printAutomationRun(opts, "queued", run); err != nil {

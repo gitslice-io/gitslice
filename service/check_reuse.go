@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -11,8 +12,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	gspaths "gitslice.io/gitslice/core/paths"
-	"gitslice.io/gitslice/internal/checks"
-	"gitslice.io/gitslice/internal/gitslicecfg"
+	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -367,6 +367,16 @@ func (s *ChangesetService) reuseIdenticalTreeChecks(
 			seen[name] = true
 		}
 	}
+	if existingRuns, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); err == nil {
+		for _, cr := range existingRuns {
+			if name := strings.TrimSpace(cr.GetCheckName()); name != "" {
+				seen[name] = true
+				if cr.GetStatus() == "passed" {
+					reused[name] = struct{}{}
+				}
+			}
+		}
+	}
 
 	patchsets := cs.GetPatchsets()
 	for i := len(patchsets) - 1; i >= 0; i-- {
@@ -626,17 +636,10 @@ func (s *ChangesetService) EvaluatePathDisjointCarryover(
 	// 4. Verify per-check paths triggers, defining-directory scopes, include
 	// paths, and container build inputs against upstream changed paths.
 	logicalUpstream := logicalPathsForAccount(account, upstreamPaths)
-	var resolver *gitslicecfg.Resolver[*checks.File]
-	if s.ObjectStore != nil {
-		if s.dispatcher != nil {
-			resolver = s.dispatcher.checkResolver(account)
-		} else {
-			resolver = checks.NewResolver(checkTreeReader{
-				repository: s.Repository,
-				objects:    s.ObjectStore,
-				account:    account,
-			})
-		}
+	var files TreeFiles
+	hasFiles := s.Repository != nil && s.ObjectStore != nil
+	if hasFiles {
+		files = TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}
 	}
 
 	requiredSet := make(map[string]struct{}, len(requiredChecks))
@@ -658,8 +661,8 @@ func (s *ChangesetService) EvaluatePathDisjointCarryover(
 	sort.Strings(candidateNames)
 
 	for _, name := range candidateNames {
-		if resolver != nil && len(logicalUpstream) > 0 {
-			overlap, why, checkErr := checkDefinitionOverlapsUpstream(ctx, resolver, newRootTree, name, logicalUpstream, policy.StrictRootCheckScope)
+		if hasFiles && len(logicalUpstream) > 0 {
+			overlap, why, checkErr := checkDefinitionOverlapsUpstream(ctx, files, account, newRootTree, name, logicalUpstream, policy.StrictRootCheckScope)
 			if checkErr != nil {
 				// Fail closed on any config resolution error.
 				decision.DisqualifiedChecks[name] = fmt.Sprintf("failed to resolve check definition: %v", checkErr)
@@ -742,38 +745,57 @@ func (s *ChangesetService) allRequiredChecksForPatchset(
 }
 
 // checkDefinitionOverlapsUpstream checks whether any upstream changed logical
-// path overlaps a checks.yaml check's `paths:` trigger, defining directory
-// (for subfolder checks without `paths:`), `working_dir`, `include:` paths, or
-// `build:` Dockerfile/inputs.
+// path overlaps an automations.yaml check's `paths:` trigger, defining directory
+// (for subfolder automations without `paths:`), `working_dir`, `include:` paths,
+// or `build:` Dockerfile/inputs.
 func checkDefinitionOverlapsUpstream(
 	ctx context.Context,
-	resolver *gitslicecfg.Resolver[*checks.File],
+	files TreeFiles,
+	account string,
 	rootTreeID string,
 	qualifiedCheckName string,
 	logicalUpstream []string,
 	strictRootScope bool,
 ) (bool, string, error) {
 	definingDir, localName := splitQualifiedCheckID(qualifiedCheckName)
-	cfgPath := "/.gitslice/checks.yaml"
+	folder := "/" + strings.Trim(account, "/")
 	if definingDir != "" {
-		cfgPath = definingDir + "/.gitslice/checks.yaml"
+		folder += "/" + definingDir
 	}
-	file, exists, err := resolver.Resolve(ctx, rootTreeID, cfgPath)
+	cfgPath := folder + "/" + automations.FileName
+	data, err := files.ReadFile(ctx, rootTreeID, cfgPath)
+	if errors.Is(err, automations.ErrNotFound) {
+		return false, "", nil
+	}
 	if err != nil {
 		return true, fmt.Sprintf("error reading %s", cfgPath), err
 	}
-	if !exists || file == nil {
-		// Check is not defined in checks.yaml (e.g. slice-level or automation check).
-		return false, "", nil
+	file, _, err := automations.ParsePartial(data)
+	if err != nil || file == nil {
+		return true, fmt.Sprintf("error parsing %s", cfgPath), err
 	}
-	chk, ok := file.Checks[localName]
+	auto, ok := file.Automations[localName]
+	if !ok {
+		for _, candidate := range file.Automations {
+			for _, c := range candidate.Checks {
+				if c == localName {
+					auto = candidate
+					ok = true
+					break
+				}
+			}
+			if ok {
+				break
+			}
+		}
+	}
 	if !ok {
 		return false, "", nil
 	}
 
 	// 1. Explicit `paths:` trigger check.
-	if len(chk.Paths) > 0 {
-		for _, pattern := range chk.Paths {
+	if len(auto.Paths) > 0 {
+		for _, pattern := range auto.Paths {
 			if !doublestar.ValidatePattern(pattern) {
 				return true, fmt.Sprintf("invalid check paths glob %q", pattern), nil
 			}
@@ -811,44 +833,48 @@ func checkDefinitionOverlapsUpstream(
 		}
 		// If a non-root working_dir is configured, any change under working_dir
 		// invalidates carryover.
-		if wd := resolveCheckInputPath(definingDir, chk.WorkingDir); wd != "" && wd != "/" {
-			for _, u := range logicalUpstream {
-				if pathsOverlap("/"+strings.TrimPrefix(wd, "/"), "/"+strings.TrimPrefix(u, "/")) {
-					return true, fmt.Sprintf("upstream path %q overlaps check working_dir %q", u, wd), nil
+		if auto.Action.Bash != nil {
+			if wd := resolveCheckInputPath(definingDir, auto.Action.Bash.WorkingDir); wd != "" && wd != "/" {
+				for _, u := range logicalUpstream {
+					if pathsOverlap("/"+strings.TrimPrefix(wd, "/"), "/"+strings.TrimPrefix(u, "/")) {
+						return true, fmt.Sprintf("upstream path %q overlaps check working_dir %q", u, wd), nil
+					}
 				}
 			}
 		}
 	}
 
-	// 3. Extra materialized `include:` prefixes.
-	for _, inc := range chk.Include {
-		resolved := resolveCheckInputPath(definingDir, inc)
-		if resolved == "" {
-			continue
-		}
-		for _, u := range logicalUpstream {
-			if pathsOverlap("/"+strings.TrimPrefix(resolved, "/"), "/"+strings.TrimPrefix(u, "/")) {
-				return true, fmt.Sprintf("upstream path %q overlaps check include %q", u, resolved), nil
-			}
-		}
-	}
-
-	// 4. Container `build:` Dockerfile and inputs.
-	if chk.Build != nil {
-		buildCtx := resolveCheckInputPath(definingDir, chk.Build.Context)
-		inputs := make([]string, 0, 1+len(chk.Build.Inputs))
-		if strings.TrimSpace(chk.Build.Dockerfile) != "" {
-			inputs = append(inputs, chk.Build.Dockerfile)
-		}
-		inputs = append(inputs, chk.Build.Inputs...)
-		for _, rel := range inputs {
-			resolved := resolveCheckInputPath(buildCtx, rel)
+	if auto.Action.Bash != nil {
+		// 3. Extra materialized `include:` prefixes.
+		for _, inc := range auto.Action.Bash.Include {
+			resolved := resolveCheckInputPath(definingDir, inc)
 			if resolved == "" {
 				continue
 			}
 			for _, u := range logicalUpstream {
 				if pathsOverlap("/"+strings.TrimPrefix(resolved, "/"), "/"+strings.TrimPrefix(u, "/")) {
-					return true, fmt.Sprintf("upstream path %q overlaps check build input %q", u, resolved), nil
+					return true, fmt.Sprintf("upstream path %q overlaps check include %q", u, resolved), nil
+				}
+			}
+		}
+
+		// 4. Container `build:` Dockerfile and inputs.
+		if auto.Action.Bash.Build != nil {
+			buildCtx := resolveCheckInputPath(definingDir, auto.Action.Bash.Build.Context)
+			inputs := make([]string, 0, 1+len(auto.Action.Bash.Build.Inputs))
+			if strings.TrimSpace(auto.Action.Bash.Build.Dockerfile) != "" {
+				inputs = append(inputs, auto.Action.Bash.Build.Dockerfile)
+			}
+			inputs = append(inputs, auto.Action.Bash.Build.Inputs...)
+			for _, rel := range inputs {
+				resolved := resolveCheckInputPath(buildCtx, rel)
+				if resolved == "" {
+					continue
+				}
+				for _, u := range logicalUpstream {
+					if pathsOverlap("/"+strings.TrimPrefix(resolved, "/"), "/"+strings.TrimPrefix(u, "/")) {
+						return true, fmt.Sprintf("upstream path %q overlaps check build input %q", u, resolved), nil
+					}
 				}
 			}
 		}

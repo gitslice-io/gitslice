@@ -8,17 +8,17 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-func TestValidateChangeset_DryRunConfigsAndCrossFileCheckRef(t *testing.T) {
+func TestValidateChangeset_DryRunConfigsAndActionCheckRejected(t *testing.T) {
 	f := newFakeChangesetMCP()
 	f.commitFiles["commit-head"] = map[string][]byte{
-		"/acme/app/.gitslice/checks.yaml": []byte("version: 1\nchecks:\n  unit:\n    run: go test ./...\n    required: true\n"),
+		"/acme/app/.gitslice/automations.yaml": []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: go test ./...\n"),
 	}
 	b := f.backend()
 
-	// 1. Valid checks.yaml, hooks.yaml, owners.yaml, merge.yaml, agent.yaml dry-run.
+	// 1. Valid automations.yaml, hooks.yaml, owners.yaml, merge.yaml, agent.yaml dry-run.
 	validRes, err := b.validateChangeset(context.Background(), mustMarshalArgs(t, map[string]any{
 		"edits": []map[string]any{
-			{"op": "write", "path": ".gitslice/checks.yaml", "content": "version: 1\nchecks:\n  unit:\n    run: go test ./...\n    required: true\n"},
+			{"op": "write", "path": ".gitslice/automations.yaml", "content": "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: go test ./...\n"},
 			{"op": "write", "path": ".gitslice/hooks.yaml", "content": "version: 1\nhooks:\n  - name: fmt\n    events: [pre-create]\n    run: gofmt -l .\n"},
 			{"op": "write", "path": ".gitslice/owners.yaml", "content": "version: 1\nowners:\n  - paths: ['**']\n    owners: ['alice']\n"},
 			{"op": "write", "path": ".gitslice/merge.yaml", "content": "version: 1\nrules:\n  - paths: ['go.sum']\n    merge: union\n"},
@@ -41,12 +41,12 @@ func TestValidateChangeset_DryRunConfigsAndCrossFileCheckRef(t *testing.T) {
 		t.Fatalf("dry-run validate mutated state: creates=%d updates=%d blobs=%d", len(f.createCalls), len(f.updateCalls), len(f.uploadedBlobs))
 	}
 
-	// 2. Invalid checks.yaml via op: "patch" dry-run catches unknown field without mutating server state.
+	// 2. Invalid automations.yaml via op: "patch" dry-run catches unknown field without mutating server state.
 	invalidRes, err := b.validateChangeset(context.Background(), mustMarshalArgs(t, map[string]any{
 		"edits": []map[string]any{
 			{
 				"op":   "patch",
-				"path": ".gitslice/checks.yaml",
+				"path": ".gitslice/automations.yaml",
 				"replacements": []map[string]any{
 					{"old_text": "required: true", "new_text": "required: true\n    bogus_key: 123"},
 				},
@@ -58,22 +58,22 @@ func TestValidateChangeset_DryRunConfigsAndCrossFileCheckRef(t *testing.T) {
 	}
 	out = invalidRes.(map[string]any)
 	if out["valid"] != false {
-		t.Fatalf("expected valid=false for invalid checks.yaml, got %+v", out)
+		t.Fatalf("expected valid=false for invalid automations.yaml, got %+v", out)
 	}
 	cfg = out["config_validation"].(map[string]any)
 	if cfg["valid"] != false || cfg["error_count"].(int) == 0 {
 		t.Fatalf("expected config_validation errors, got %+v", cfg)
 	}
 	issues := cfg["issues"].([]map[string]any)
-	if len(issues) == 0 || issues[0]["code"] != "unknown_field" || issues[0]["kind"] != "checks" {
-		t.Fatalf("expected unknown_field issue on checks.yaml, got %+v", issues)
+	if len(issues) == 0 || issues[0]["code"] != "unknown_field" || issues[0]["kind"] != "automations" {
+		t.Fatalf("expected unknown_field issue on automations.yaml, got %+v", issues)
 	}
 	if len(f.uploadedBlobs) != 0 {
 		t.Fatalf("dry-run patch must not upload blobs")
 	}
 
-	// 3. Cross-file validation: automations.yaml referencing check missing from sibling checks.yaml.
-	crossRes, err := b.validateChangeset(context.Background(), mustMarshalArgs(t, map[string]any{
+	// 3. Removed action.check in automations.yaml is rejected as unknown_field.
+	legacyRes, err := b.validateChangeset(context.Background(), mustMarshalArgs(t, map[string]any{
 		"edits": []map[string]any{
 			{
 				"op":      "write",
@@ -83,21 +83,21 @@ func TestValidateChangeset_DryRunConfigsAndCrossFileCheckRef(t *testing.T) {
 		},
 	}))
 	if err != nil {
-		t.Fatalf("cross-file validate failed: %v", err)
+		t.Fatalf("legacy action.check validate failed: %v", err)
 	}
-	out = crossRes.(map[string]any)
+	out = legacyRes.(map[string]any)
 	if out["valid"] != false {
-		t.Fatalf("expected valid=false for missing check ref, got %+v", out)
+		t.Fatalf("expected valid=false for removed action.check, got %+v", out)
 	}
-	crossIssues := out["config_validation"].(map[string]any)["issues"].([]map[string]any)
-	foundMissingRef := false
-	for _, iss := range crossIssues {
-		if iss["code"] == "missing_check_ref" {
-			foundMissingRef = true
+	legacyIssues := out["config_validation"].(map[string]any)["issues"].([]map[string]any)
+	foundUnknown := false
+	for _, iss := range legacyIssues {
+		if iss["code"] == "unknown_field" {
+			foundUnknown = true
 		}
 	}
-	if !foundMissingRef {
-		t.Fatalf("expected missing_check_ref issue, got %+v", crossIssues)
+	if !foundUnknown {
+		t.Fatalf("expected unknown_field issue, got %+v", legacyIssues)
 	}
 }
 
@@ -185,8 +185,8 @@ func TestValidateChangeset_PathBoundsOverlapsAndEditErrors(t *testing.T) {
 func TestValidateChangeset_ExistingChangesetReadinessAndOverlayDryRun(t *testing.T) {
 	f := newFakeChangesetMCP()
 	f.treeFiles["tree-ps1"] = map[string][]byte{
-		"/acme/app/.gitslice/checks.yaml": []byte("version: 1\nchecks:\n  unit:\n    run: go test ./...\n    required: true\n"),
-		"/acme/app/main.go":               []byte("package main\n"),
+		"/acme/app/.gitslice/automations.yaml": []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: go test ./...\n"),
+		"/acme/app/main.go":                    []byte("package main\n"),
 	}
 	cs := &corev1.Changeset{
 		Id:                  "cs_existing1234",
@@ -196,7 +196,7 @@ func TestValidateChangeset_ExistingChangesetReadinessAndOverlayDryRun(t *testing
 		Status:              "draft",
 		CurrentPatchsetId:   "ps_1",
 		SubmitBlockedReason: `required check "lint" has no result`,
-		AffectedPaths:       []string{"/acme/app/.gitslice/checks.yaml", "/acme/app/main.go"},
+		AffectedPaths:       []string{"/acme/app/.gitslice/automations.yaml", "/acme/app/main.go"},
 		ApprovalStatus: &corev1.ApprovalStatus{
 			Satisfied: false,
 			Requirements: []*corev1.ApprovalRequirement{{
@@ -212,9 +212,9 @@ func TestValidateChangeset_ExistingChangesetReadinessAndOverlayDryRun(t *testing
 			Number:       1,
 			BaseCommitId: "commit-head",
 			ResultTreeId: "tree-ps1",
-			ChangedPaths: []string{"/acme/app/.gitslice/checks.yaml", "/acme/app/main.go"},
+			ChangedPaths: []string{"/acme/app/.gitslice/automations.yaml", "/acme/app/main.go"},
 			FileEdits: []*corev1.FileEdit{
-				{Op: "upsert", Path: "/acme/app/.gitslice/checks.yaml", BlobId: "b1"},
+				{Op: "upsert", Path: "/acme/app/.gitslice/automations.yaml", BlobId: "b1"},
 				{Op: "upsert", Path: "/acme/app/main.go", BlobId: "b2"},
 			},
 			SubmitRequirements: &corev1.SubmitRequirements{
@@ -299,7 +299,7 @@ func TestValidateChangeset_ExistingChangesetReadinessAndOverlayDryRun(t *testing
 		"edits": []map[string]any{
 			{
 				"op":   "patch",
-				"path": ".gitslice/checks.yaml",
+				"path": ".gitslice/automations.yaml",
 				"replacements": []map[string]any{
 					{"old_text": "required: true", "new_text": "unknown_flag: true"},
 				},

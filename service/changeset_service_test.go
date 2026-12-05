@@ -19,16 +19,16 @@ func TestBundledCheckRunNonTerminalStatusRecordsErrored(t *testing.T) {
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "bundled-invalid"}
 	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/bundled-invalid"}, "private", 0)
-	checksFile := []byte("version: 1\nchecks:\n  unit:\n    required: true\n    run: \"echo unit\"\n")
-	checksHash := objectid.RawContentHash(checksFile)
-	mem.PutObject(objectstore.BlobKey(checksHash), checksFile)
+	autoFile := []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"echo unit\"\n")
+	autoHash := objectid.RawContentHash(autoFile)
+	mem.PutObject(objectstore.BlobKey(autoHash), autoFile)
 	mem.PutCommitWithFiles("commit_bundled_invalid_checks", []storage.FileEntry{{
-		Path:        "/acme/payment/bundled-invalid/.gitslice/checks.yaml",
-		BlobID:      objectid.BlobID(checksFile),
-		ContentHash: checksHash,
+		Path:        "/acme/payment/bundled-invalid/.gitslice/automations.yaml",
+		BlobID:      objectid.BlobID(autoFile),
+		ContentHash: autoHash,
 		Mode:        0o100644,
-		Size:        int64(len(checksFile)),
-	}}, []string{"/acme/payment/bundled-invalid/.gitslice/checks.yaml"})
+		Size:        int64(len(autoFile)),
+	}}, []string{"/acme/payment/bundled-invalid/.gitslice/automations.yaml"})
 
 	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
 	if err != nil {

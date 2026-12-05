@@ -203,12 +203,16 @@ func TestClassifyCheckFailureTransientVsDeterministic(t *testing.T) {
 
 func TestFlakeAutoRetryEnqueuesBoundedRetryAndEnforcesCap(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-cap", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   unit:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go test ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./svc-a/..."
 `,
 		"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 	})
@@ -309,12 +313,16 @@ doneCheck:
 
 func TestFlakeAutoRetryDeterministicFailureFailsFastImmediately(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-det", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   unit:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go test ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./svc-a/..."
 `,
 		"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 	})
@@ -378,12 +386,16 @@ done:
 
 func TestFlakeAutoRetrySkipsOptionalChecksWhenRequiredOnly(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-opt", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   opt-lint:
+    on: [changeset.created, changeset.updated]
     required: false
     paths: ["svc-a/**"]
-    run: "echo lint"
+    action:
+      bash:
+        image: alpine
+        run: "echo lint"
 `,
 		"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 	})
@@ -438,12 +450,15 @@ drained:
 
 func TestFlakeAutoRetryExternalCIStartTimeoutWithHook(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-ext", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   gh-ci:
+    on: [changeset.created, changeset.updated]
     required: true
-    started_by: automation
-    run: "echo external"
+    checks: [gh-ci]
+    action:
+      http:
+        url: https://ci.example.com/trigger
 `,
 		"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 	})
@@ -534,12 +549,16 @@ func TestNilDispatcherCheckServicesDoNotShareFlakePolicy(t *testing.T) {
 
 func TestFlakeAutoRetryConfigurableMaxRetriesAndConcurrentRaceSafety(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-conc", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   unit:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go test ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./svc-a/..."
 `,
 		"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 	})

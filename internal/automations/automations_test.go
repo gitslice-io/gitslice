@@ -220,29 +220,14 @@ func ids(matches []Match) []string {
 	return out
 }
 
-func TestParseCheckAction(t *testing.T) {
-	file, err := Parse([]byte(`version: 1
+func TestRejectRemovedCheckAction(t *testing.T) {
+	if _, err := Parse([]byte(`version: 1
 automations:
   ci:
     on: [changeset.created, changeset.updated]
     action:
-      check: [test, vet, test]
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ci := file.Automations["ci"]
-	if ci.Action.Kind != ActionCheck || !reflect.DeepEqual(ci.Action.Check, []string{"test", "vet"}) || !reflect.DeepEqual(ci.Checks, []string{"test", "vet"}) {
-		t.Fatalf("ci = %+v", ci)
-	}
-	for name, bad := range map[string]string{
-		"on push":     "version: 1\nautomations:\n  a:\n    on: [push]\n    action: {check: [test]}",
-		"no checks":   "version: 1\nautomations:\n  a:\n    on: [changeset.updated]\n    action: {check: []}",
-		"with secret": "version: 1\nautomations:\n  a:\n    on: [changeset.updated]\n    secrets: [X]\n    action: {check: [test]}",
-		"two kinds":   "version: 1\nautomations:\n  a:\n    on: [changeset.updated]\n    action: {check: [test], worker: a.js}",
-	} {
-		if _, err := Parse([]byte(bad)); err == nil {
-			t.Fatalf("Parse(%s) = nil error", name)
-		}
+      check: [test]
+`)); err == nil {
+		t.Fatal("Parse(action.check) = nil error, want unknown field rejection")
 	}
 }

@@ -176,8 +176,6 @@ var defaultSchemaCommandOutputs = map[string][]string{
 	"gs alias delete":          {"name", "deleted"},
 	"gs rpc list":              {"methods"},
 	"gs rpc call":              {"RPC response fields"},
-	"gs check list":            {"changeset", "checks"},
-	"gs check rerun":           {"name", "status", "run_id", "attempt"},
 	"gs browse":                {"url"},
 	"gs log":                   {"scope", "commits", "next_page_token"},
 	"gs show":                  {"id", "short_id", "parent_ids", "root_tree_id", "author", "message", "created_at", "changed_paths"},

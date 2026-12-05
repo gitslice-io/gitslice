@@ -8,8 +8,10 @@ import (
 
 	"gitslice.io/gitslice/internal/activity"
 	"gitslice.io/gitslice/internal/authctx"
+	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/commitgraph"
+	"gitslice.io/gitslice/internal/events"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -42,20 +44,50 @@ func newTwoReplicaCluster(t *testing.T) (*memory.Stores, *clusterbus.MemoryNetwo
 	t.Helper()
 	mem := memory.New()
 	mem.AddAccount("user_alice", "acme")
-	stores := Stores{
-		Auth:       mem.Auth,
-		Blobs:      mem.Blobs,
-		Changesets: mem.Changesets,
-		Repository: mem.Repository,
+	engineA := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+	}, automations.Options{
+		Tree: TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+	})
+	dispatcherA := events.NewDispatcher(events.Stores{
+		Events:     mem.Events,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
+		Changesets: mem.Changesets,
 		Checks:     mem.Checks,
+		Auth:       mem.Auth,
+	}, events.Options{
+		Automations: engineA,
+	})
+	storesA := Stores{
+		Auth:        mem.Auth,
+		Blobs:       mem.Blobs,
+		Changesets:  events.WrapChangesets(mem.Changesets, dispatcherA),
+		Repository:  mem.Repository,
+		Slices:      mem.Slices,
+		Agents:      mem.Agents,
+		Checks:      events.WrapChecks(mem.Checks, dispatcherA),
+		Automations: mem.Automations,
+	}
+	storesB := Stores{
+		Auth:        mem.Auth,
+		Blobs:       mem.Blobs,
+		Changesets:  mem.Changesets,
+		Repository:  mem.Repository,
+		Slices:      mem.Slices,
+		Agents:      mem.Agents,
+		Checks:      mem.Checks,
+		Automations: mem.Automations,
 	}
 	net := clusterbus.NewMemoryNetwork()
 	busA := &notifyingBus{Bus: net.Node("pod-a"), subscribed: make(chan struct{})}
 	busB := &notifyingBus{Bus: net.Node("pod-b"), subscribed: make(chan struct{})}
-	podA := New(stores, mem.Objects, nil, Options{ClusterBus: busA})
-	podB := New(stores, mem.Objects, nil, Options{ClusterBus: busB})
+	podA := New(storesA, mem.Objects, nil, Options{ClusterBus: busA, AutomationEngine: engineA})
+	podB := New(storesB, mem.Objects, nil, Options{ClusterBus: busB})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -95,9 +127,9 @@ func TestClusterBusCrossReplicaCheckDispatchCancelAndLogs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create slice: %v", err)
 	}
-	// Seed checks.yaml in the repository so rebuildRunChecksMessage succeeds.
+	// Seed automations.yaml in the repository so rebuildRunChecksMessage succeeds.
 	baseCommit := "commit_base_ha"
-	seedPathInMemoryRepo(t, mem, baseCommit, "/acme/payment/.gitslice/checks.yaml", "version: 1\nchecks:\n  unit:\n    run: \"echo ok\"\n")
+	seedPathInMemoryRepo(t, mem, baseCommit, "/acme/payment/.gitslice/automations.yaml", "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        image: alpine\n        run: \"echo ok\"\n")
 
 	// Register daemon and connect it ONLY to podB.
 	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{

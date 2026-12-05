@@ -26,9 +26,12 @@ func TestRPCCIDaemonRunsUnbundledInSliceChecks(t *testing.T) {
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-inslice", 0, nil)
 	submitSliceChecksFile(t, ctx, clients, sliceRef, "/acme/payment/ci-inslice", `
 version: 1
-checks:
+automations:
   unit:
-    run: "echo unit"
+    on: [changeset.created, changeset.updated]
+    action:
+      bash:
+        run: "echo unit"
 `)
 
 	daemonCtx, cancelDaemon := context.WithTimeout(ctx, 30*time.Second)
@@ -126,7 +129,7 @@ func submitSliceChecksFile(t *testing.T, ctx context.Context, clients testCoreCl
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{
 			{Op: "mkdir", Path: dir + "/.gitslice"},
-			{Op: "add", Path: dir + "/.gitslice/checks.yaml", BlobId: upload.BlobId, ContentHash: upload.ContentHash, Mode: 0o100644},
+			{Op: "add", Path: dir + "/.gitslice/automations.yaml", BlobId: upload.BlobId, ContentHash: upload.ContentHash, Mode: 0o100644},
 		},
 	})
 	if err != nil {

@@ -120,7 +120,7 @@ func TestNewPatchsetCancelsOpenOlderCheckRuns(t *testing.T) {
 	for _, run := range runs.Runs {
 		byID[run.Id] = run
 	}
-	if got := byID[firstRunID]; got == nil || got.Status != "canceled" || got.Summary != "superseded by newer patchset" {
+	if got := byID[firstRunID]; got == nil || got.Status != "canceled" || !strings.Contains(got.Summary, "superseded by") {
 		t.Fatalf("first run after second patchset = %#v, want canceled superseded run", got)
 	}
 }
@@ -130,22 +130,26 @@ func TestCheckDispatchSweepRepushesOnlyStaleClaimedRuns(t *testing.T) {
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	now := time.Date(2026, 6, 29, 12, 0, 0, 0, time.UTC)
 
-	checksFile := []byte(`
+	autoFile := []byte(`
 version: 1
-checks:
+automations:
   root-required:
+    on: [changeset.created, changeset.updated]
     required: true
-    run: "echo root"
+    action:
+      bash:
+        image: alpine
+        run: "echo root"
 `)
-	checksHash := objectid.RawContentHash(checksFile)
-	mem.PutObject(objectstore.BlobKey(checksHash), checksFile)
+	autoHash := objectid.RawContentHash(autoFile)
+	mem.PutObject(objectstore.BlobKey(autoHash), autoFile)
 	mem.PutCommitWithFiles("commit_with_root_checks", []storage.FileEntry{{
-		Path:        "/acme/.gitslice/checks.yaml",
-		BlobID:      objectid.BlobID(checksFile),
-		ContentHash: checksHash,
+		Path:        "/acme/.gitslice/automations.yaml",
+		BlobID:      objectid.BlobID(autoFile),
+		ContentHash: autoHash,
 		Mode:        0o100644,
-		Size:        int64(len(checksFile)),
-	}}, []string{"/acme/.gitslice/checks.yaml"})
+		Size:        int64(len(autoFile)),
+	}}, []string{"/acme/.gitslice/automations.yaml"})
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "sweep"}
 	sweepSlice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/sweep"}, "private", 0)
@@ -423,16 +427,16 @@ func (s *checkUpdateFakeStore) ListCheckRunLogs(ctx context.Context, runID strin
 
 func putRootCheckFileForDispatchTest(t *testing.T, mem *memory.Stores, checkName, command string) {
 	t.Helper()
-	checksFile := []byte("version: 1\nchecks:\n  " + checkName + ":\n    required: true\n    run: \"" + command + "\"\n")
-	checksHash := objectid.RawContentHash(checksFile)
-	mem.PutObject(objectstore.BlobKey(checksHash), checksFile)
+	autoFile := []byte("version: 1\nautomations:\n  " + checkName + ":\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        image: alpine\n        run: \"" + command + "\"\n")
+	autoHash := objectid.RawContentHash(autoFile)
+	mem.PutObject(objectstore.BlobKey(autoHash), autoFile)
 	mem.PutCommitWithFiles("commit_with_"+strings.ReplaceAll(checkName, "-", "_")+"_checks", []storage.FileEntry{{
-		Path:        "/acme/.gitslice/checks.yaml",
-		BlobID:      objectid.BlobID(checksFile),
-		ContentHash: checksHash,
+		Path:        "/acme/.gitslice/automations.yaml",
+		BlobID:      objectid.BlobID(autoFile),
+		ContentHash: autoHash,
 		Mode:        0o100644,
-		Size:        int64(len(checksFile)),
-	}}, []string{"/acme/.gitslice/checks.yaml"})
+		Size:        int64(len(autoFile)),
+	}}, []string{"/acme/.gitslice/automations.yaml"})
 }
 
 func createDispatchTestPatchset(t *testing.T, ctx context.Context, handlers *Handlers, sliceRef *corev1.SliceRef, baseCommitID, filePath, content, title string) (*corev1.Changeset, *corev1.Patchset) {
@@ -522,23 +526,23 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 	conn := handlers.Agent.hub.RegisterDaemon("daemon-sec", "daemon-sec/1", 0)
 	defer handlers.Agent.hub.UnregisterDaemon(conn)
 
-	seedChecks := []byte("version: 1\nchecks:\n  unit:\n    required: true\n    run: echo seed\n")
-	seedHash := objectid.RawContentHash(seedChecks)
-	mem.PutObject(objectstore.BlobKey(seedHash), seedChecks)
+	seedAuto := []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo seed\n")
+	seedHash := objectid.RawContentHash(seedAuto)
+	mem.PutObject(objectstore.BlobKey(seedHash), seedAuto)
 	mem.PutCommitWithFiles("commit_seed_payment_checks", []storage.FileEntry{{
-		Path:        "/acme/payment/.gitslice/checks.yaml",
-		BlobID:      objectid.BlobID(seedChecks),
+		Path:        "/acme/payment/.gitslice/automations.yaml",
+		BlobID:      objectid.BlobID(seedAuto),
 		ContentHash: seedHash,
 		Mode:        0o100644,
-		Size:        int64(len(seedChecks)),
-	}}, []string{"/acme/payment/.gitslice/checks.yaml"})
+		Size:        int64(len(seedAuto)),
+	}}, []string{"/acme/payment/.gitslice/automations.yaml"})
 
 	ref, err := handlers.Repository.GetRef(alice, &corev1.GetRefRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	checksYAML := []byte("version: 1\nchecks:\n  unit:\n    required: true\n    run: echo unit\n")
-	upload, err := handlers.Blob.UploadBlob(bob, &corev1.UploadBlobRequest{Data: checksYAML, Slice: sliceRef})
+	autoYAML := []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo unit\n")
+	upload, err := handlers.Blob.UploadBlob(bob, &corev1.UploadBlobRequest{Data: autoYAML, Slice: sliceRef})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +550,7 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 		AuthoringSlice: sliceRef,
 		TargetRef:      storage.DefaultTargetRef,
 		BaseCommitId:   ref.CommitId,
-		Title:          "unapproved checks edit",
+		Title:          "unapproved automations edit",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -557,7 +561,7 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{{
 			Op:          "upsert",
-			Path:        "/acme/payment/.gitslice/checks.yaml",
+			Path:        "/acme/payment/.gitslice/automations.yaml",
 			BlobId:      upload.BlobId,
 			ContentHash: upload.ContentHash,
 			Mode:        0o100644,

@@ -89,9 +89,9 @@ export function AccountCIDaemonPanel({
                 Default CI runner pool
               </h2>
               <InfoPopover docSection="checks" label="About default CI runner pool">
-                Folder automations and <span className="font-mono">.gitslice/checks.yaml</span> under{" "}
-                <span className="font-mono">/{account}</span> run on the first online runner here
-                unless a slice sets its own override.
+                Containerized <span className="font-mono">.gitslice/automations.yaml</span> CI
+                checks under <span className="font-mono">/{account}</span> run on the first online
+                runner here unless a slice sets its own override.
               </InfoPopover>
             </div>
             <p className="mt-3 text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">

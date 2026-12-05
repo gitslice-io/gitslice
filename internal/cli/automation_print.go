@@ -132,8 +132,6 @@ func automationActionSummary(t automationOutput) string {
 	switch t.Action {
 	case "http":
 		return t.URL
-	case "check":
-		return strings.Join(t.Checks, ",")
 	case "uses":
 		if t.Uses != nil {
 			return t.Uses.Ref

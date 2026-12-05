@@ -25,10 +25,13 @@ func TestRPCFullTreeRunnerDispatchSatisfiesSubmitGate(t *testing.T) {
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-dispatch", 0, nil)
 	submitAcmeRootChecksFile(t, ctx, clients, `
 version: 1
-checks:
+automations:
   root-required:
+    on: [changeset.created, changeset.updated]
     required: true
-    run: "echo root"
+    action:
+      bash:
+        run: "echo root"
 `)
 
 	daemonCtx, cancelDaemon := context.WithTimeout(ctx, 20*time.Second)
@@ -100,7 +103,7 @@ checks:
 }
 
 // TestRPCSecretsReachChecksByFolder: a check gets the secrets that apply at
-// the folder of the checks.yaml that defines it (design/33_secrets.md), with
+// the folder of the automations.yaml that defines it (design/33_secrets.md), with
 // the longest path winning, and the server masks those values in what the
 // daemon sends back.
 func TestRPCSecretsReachChecksByFolder(t *testing.T) {
@@ -114,21 +117,29 @@ func TestRPCSecretsReachChecksByFolder(t *testing.T) {
 	agent := corev1.NewAgentServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-secret-dispatch", 0, nil)
-	submitDirectFile(t, ctx, clients, "/acme/payment/ci-secret-dispatch/.gitslice/checks.yaml", `
+	submitDirectFile(t, ctx, clients, "/acme/payment/ci-secret-dispatch/.gitslice/automations.yaml", `
 version: 1
-checks:
+automations:
   nested:
-    run: "echo nested"
+    on: [changeset.created, changeset.updated]
+    secrets: [CI_TOKEN, SHARED_TOKEN, ACCOUNT_TOKEN, DEPLOY_TOKEN]
+    action:
+      bash:
+        run: "echo nested"
 `, "nested checks")
 	submitAcmeRootChecksFile(t, ctx, clients, `
 version: 1
-checks:
+automations:
   secret-required:
+    on: [changeset.created, changeset.updated]
     required: true
-    run: "echo secret"
-    env:
-      CI_TOKEN: declared
-      PLAIN_ENV: plain
+    secrets: [SHARED_TOKEN, ACCOUNT_TOKEN, DEPLOY_TOKEN]
+    action:
+      bash:
+        run: "echo secret"
+        env:
+          CI_TOKEN: declared
+          PLAIN_ENV: plain
 `)
 
 	daemonCtx, cancelDaemon := context.WithTimeout(ctx, 20*time.Second)
@@ -193,10 +204,12 @@ checks:
 	}
 
 	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/ci-secret-dispatch/change.go", "package cisecretdispatch\nconst V = 1\n", "ci secret dispatch")
-	runChecks := recvRunChecks(t, stream, changesetID, patchsetID)
 	byName := map[string]*corev1.CheckRunSpec{}
-	for _, check := range runChecks.Checks {
-		byName[check.Name] = check
+	for len(byName) < 2 {
+		runChecks := recvRunChecks(t, stream, changesetID, patchsetID)
+		for _, check := range runChecks.Checks {
+			byName[check.Name] = check
+		}
 	}
 	root, nested := byName["secret-required"], byName["payment/ci-secret-dispatch/nested"]
 	if root == nil || nested == nil || len(byName) != 2 {
@@ -284,11 +297,14 @@ func TestRPCSkippedRequiredCheckDoesNotBlockSubmit(t *testing.T) {
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-skipped", 0, nil)
 	submitAcmeRootChecksFile(t, ctx, clients, `
 version: 1
-checks:
+automations:
   skip-required:
+    on: [changeset.created, changeset.updated]
     required: true
-    run: "echo docs"
     paths: ["docs/**"]
+    action:
+      bash:
+        run: "echo docs"
 `)
 
 	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/ci-skipped/change.go", "package ciskipped\nconst V = 1\n", "ci skipped")
@@ -325,7 +341,7 @@ func submitAcmeRootChecksFile(t *testing.T, ctx context.Context, clients testCor
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{
 			{Op: "mkdir", Path: "/acme/.gitslice"},
-			{Op: "add", Path: "/acme/.gitslice/checks.yaml", BlobId: upload.BlobId, ContentHash: upload.ContentHash, Mode: 0o100644},
+			{Op: "add", Path: "/acme/.gitslice/automations.yaml", BlobId: upload.BlobId, ContentHash: upload.ContentHash, Mode: 0o100644},
 		},
 	})
 	if err != nil {

@@ -66,9 +66,9 @@ func (r Runner) policyCommand(opts *commandOptions) *cobra.Command {
 		Use:   "policy [folder]",
 		Short: "Show effective owners, checks, automations, secrets, and CI runners for a folder (default: current directory)",
 		Long: "Inspect the effective policy of a canonical folder (such as /acme/services/billing) or the current\n" +
-			"directory inside a workspace: nearest .gitslice/owners.yaml rules, inherited .gitslice/checks.yaml\n" +
-			"checks (including required gates), inherited .gitslice/automations.yaml automations, effective secrets,\n" +
-			"and the account's default CI runner pool.",
+			"directory inside a workspace: nearest .gitslice/owners.yaml rules, inherited .gitslice/automations.yaml\n" +
+			"automations and projected CI checks (including required gates), effective secrets,\n" +
+			"and the account's default runner pool.",
 		Args: maxArgs(1, "gs policy [folder] [--ref <ref>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			folder := ""

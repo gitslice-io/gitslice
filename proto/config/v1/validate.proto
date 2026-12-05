@@ -4,7 +4,6 @@ package gitslice.config.v1;
 
 import "proto/config/v1/agent.proto";
 import "proto/config/v1/automations.proto";
-import "proto/config/v1/checks.proto";
 import "proto/config/v1/hooks.proto";
 import "proto/config/v1/merge.proto";
 import "proto/config/v1/owners.proto";
@@ -15,7 +14,8 @@ option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 enum ConfigKind {
   CONFIG_KIND_UNSPECIFIED = 0;
   CONFIG_KIND_AUTOMATIONS = 1;
-  CONFIG_KIND_CHECKS = 2;
+  reserved 2;
+  reserved "CONFIG_KIND_CHECKS";
   CONFIG_KIND_OWNERS = 3;
   CONFIG_KIND_MERGE = 4;
   CONFIG_KIND_HOOKS = 5;
@@ -62,9 +62,11 @@ message FileValidationResult {
   repeated string entries = 5;
   repeated ValidationIssue issues = 6;
 
+  reserved 8;
+  reserved "checks";
+
   oneof parsed {
     AutomationsFile automations = 7;
-    ChecksFile checks = 8;
     OwnersFile owners = 9;
     MergeFile merge = 10;
     HooksFile hooks = 11;

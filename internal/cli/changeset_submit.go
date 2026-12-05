@@ -352,13 +352,13 @@ func (r Runner) writeCreateAutomationsHint(ctx context.Context, conn *grpc.Clien
 			fmt.Fprintf(r.Stdout, "  %-24s %s (%s)\n", run.Automation, run.RunID, run.Status)
 		}
 		if len(runs) == 1 {
-			fmt.Fprintf(r.Stdout, "hint: Run gs auto logs --changeset %s %s --follow (or gs check list %s) to watch.\n", handle, runs[0].Automation, handle)
+			fmt.Fprintf(r.Stdout, "hint: Run gs auto logs --changeset %s %s --follow (or gs auto runs --changeset %s) to watch.\n", handle, runs[0].Automation, handle)
 			return
 		}
-		fmt.Fprintf(r.Stdout, "hint: Run gs auto logs --changeset %s <automation> --follow (or gs check list %s) to watch.\n", handle, handle)
+		fmt.Fprintf(r.Stdout, "hint: Run gs auto logs --changeset %s <automation> --follow (or gs auto runs --changeset %s) to watch.\n", handle, handle)
 		return
 	}
-	fmt.Fprintf(r.Stdout, "hint: Run gs check list %s or gs auto runs --changeset %s to watch checks and automations.\n", handle, handle)
+	fmt.Fprintf(r.Stdout, "hint: Run gs auto runs --changeset %s to watch automations and checks.\n", handle)
 }
 
 func (r Runner) runStackSubmit(ctx context.Context, opts commandOptions, requestedID string, stackFlag bool, subtree string, watch bool, watchTimeout time.Duration) error {

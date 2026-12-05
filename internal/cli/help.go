@@ -199,9 +199,8 @@ check_run.completed) or manually (on: [manual]) with typed inputs and
 folder-scoped secrets. Its action is:
   - http:   signed HTTP POST of the event payload
   - worker: JavaScript ES module under .gitslice/ on Cloudflare Dynamic Workers
-  - bash:   bash command or script in an ephemeral Cloudflare Container
-  - check:  runs checks from the folder's checks.yaml on the CI runner pool
-            (mark them started_by: automation so they wait for the automation)
+  - bash:   shell command or script in a hosted Cloudflare Container or on self-hosted
+            automation daemons (with image/build, services, cache, and required: true for CI)
   - uses:   calls a standalone reusable template (<folder>/<name>.yaml) with typed inputs & secret bindings
   - steps:  runs a sequential multi-step pipeline with step outputs & conditions
 
@@ -240,9 +239,10 @@ folder-scoped secrets. Its action is:
   gs auto inspect <uses-ref>                 # inspect a reusable automation template
   gs auto runs --changeset <id>              # runs of a changeset (or --automation, --account)
   gs auto show <run-id>                      # show a run (and child steps for pipelines)
-  gs auto logs <run-id> [--follow]
+  gs auto logs <run-id> [--follow] [--tail n] [--grep pat]
   gs auto run <id> [-i k=v]... [--yes] [-f]  # invoke a manual automation
-  gs auto rerun <run-id>
+  gs auto rerun <run-id> | --failed          # rerun one run or all failed runs on a changeset
+  gs auto allow [changeset]                  # allow folder secrets on a draft patchset
   gs auto cancel <run-id>
 
 Reusable templates & pipelines
@@ -267,16 +267,16 @@ $GITSLICE_SECRETS_DIR/<NAME> (/run/secrets). See https://gitslice.io/doc/automat
 	},
 	{
 		Name:    "secrets",
-		Summary: "Pass secret values to the CI checks of some folders",
+		Summary: "Pass secret values to automations and CI checks of some folders",
 		Body: `Secrets
 
-A secret is a value Gitslice keeps encrypted and passes to CI checks as an
+A secret is a value Gitslice keeps encrypted and passes to automations as an
 environment variable named after it. It belongs to an account and applies to
-folders of the account and everything below them. A check gets the secrets
-that apply at the folder of the checks.yaml that defines it, whichever slice's
-change runs it. The account's owners and admins manage secrets with gs secret
-or on the account's Secrets page in the web app. No page shows a value; only
-owners and admins can read one back with gs secret env (see Local env files).
+folders of the account and everything below them. An automation gets the secrets
+it declares that apply at the folder of the automations.yaml that defines it,
+whichever slice's change runs it. The account's owners and admins manage secrets
+with gs secret or on the account's Secrets page in the web app. No page shows a
+value; only owners and admins can read one back with gs secret env (see Local env files).
 
   printf %s "$TOKEN" | gs secret create DEPLOY_TOKEN --path /acme/api --path /acme/worker
   printf %s "$TOKEN" | gs secret create NPM_TOKEN --path /acme

@@ -5,13 +5,12 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/internal/automations"
-	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/gitslicecfg"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// submitExtraResult holds folder-level and trigger-level check gates computed
+// submitExtraResult holds folder-level and automation-level check gates computed
 // outside the slice's stored SubmitRequirements.
 type submitExtraResult struct {
 	CheckStatuses  map[string]string
@@ -20,20 +19,19 @@ type submitExtraResult struct {
 
 // submitExtras checks what submit needs beyond the slice's own rules, and
 // returns folder-level required checks and extra check statuses to count
-// besides the stored results (design/34_triggers.md &
+// besides the stored results (design/34_automations.md &
 // design/36_multi_agent_collaboration.md):
 //
 //   - A change under a .gitslice folder decides what code runs with which
-//     secrets (checks.yaml, automations.yaml, owners.yaml and trigger scripts), so
-//     it needs an owner or admin of the account: as the author, or as an
+//     secrets (automations.yaml, owners.yaml, hooks.yaml, merge.yaml and scripts),
+//     so it needs an owner or admin of the account: as the author, or as an
 //     approver (controller-deduped, claimed agents only).
 //   - Any path covered by .gitslice/owners.yaml on the target ref's landed tree
 //     needs its required owner (and human owner) approvals.
-//   - Any check marked `required: true` in .gitslice/checks.yaml on the target
-//     ref's landed tree whose paths match the patchset is required to pass.
-//   - A required check that checks.yaml skips, or that only a trigger
-//     reports and no trigger would report for this patchset, counts as
-//     passed.
+//   - Any automation marked `required: true` in .gitslice/automations.yaml on
+//     the target ref's landed tree whose paths match the patchset is required to pass.
+//   - A required check that no automation would report for this patchset counts
+//     as passed.
 func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changeset) (submitExtraResult, error) {
 	if cs != nil && (cs.GetStatus() == "pending_publish" || cs.GetStatus() == "submitted") {
 		return submitExtraResult{}, nil
@@ -118,10 +116,9 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 	}, nil
 }
 
-// folderRequiredChecksAtCommit evaluates `.gitslice/checks.yaml` and
-// `.gitslice/automations.yaml` files on the target ref's landed tree
-// (headCommitID) so unapproved draft edits cannot disable folder-level
-// `required: true` checks.
+// folderRequiredChecksAtCommit evaluates `.gitslice/automations.yaml` files on
+// the target ref's landed tree (headCommitID) so unapproved draft edits cannot
+// disable folder-level `required: true` checks.
 func (s *ChangesetService) folderRequiredChecksAtCommit(ctx context.Context, cs *corev1.Changeset, patchset *corev1.Patchset, headCommitID string) ([]string, error) {
 	if cs == nil || patchset == nil || strings.TrimSpace(headCommitID) == "" || s.Repository == nil || s.ObjectStore == nil {
 		return nil, nil
@@ -160,39 +157,7 @@ func (s *ChangesetService) folderRequiredChecksForChanges(ctx context.Context, a
 	if err != nil {
 		return nil, err
 	}
-	var resolver *gitslicecfg.Resolver[*checks.File]
-	if s.dispatcher != nil {
-		resolver = s.dispatcher.checkResolver(account)
-	} else {
-		resolver = checks.NewResolver(checkTreeReader{
-			repository: s.Repository,
-			objects:    s.ObjectStore,
-			account:    account,
-		})
-	}
-	checkReq, err := checks.RequiredForPaths(ctx, resolver, rootTree, logicalPathsForAccount(account, allPaths))
-	if err != nil {
-		return nil, err
-	}
-	autoReq, err := automations.RequiredForChanges(ctx, TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}, rootTree, account, ref, changes)
-	if err != nil {
-		return nil, err
-	}
-	if len(autoReq) == 0 {
-		return checkReq, nil
-	}
-	seen := make(map[string]struct{}, len(checkReq)+len(autoReq))
-	out := make([]string, 0, len(checkReq)+len(autoReq))
-	for _, list := range [][]string{checkReq, autoReq} {
-		for _, name := range list {
-			if _, ok := seen[name]; ok {
-				continue
-			}
-			seen[name] = struct{}{}
-			out = append(out, name)
-		}
-	}
-	return out, nil
+	return automations.RequiredForChanges(ctx, TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}, rootTree, account, ref, changes)
 }
 
 // touchesGitslice reports whether a path is inside a .gitslice folder.

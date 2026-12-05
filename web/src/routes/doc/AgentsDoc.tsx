@@ -163,7 +163,7 @@ gs auth keys revoke <key-id> --agent triage-bot`}</CommandBlock>
             Grant untrusted or autonomous agents the <InlineCode>contributor</InlineCode> role
             instead of <InlineCode>writer</InlineCode>. Contributors can open changesets and push
             patchsets, but their CI runs without secrets until a writer or admin reviews the
-            patchset and runs <InlineCode>gs check allow &lt;changeset&gt;</InlineCode>.
+            patchset and runs <InlineCode>gs auto allow &lt;changeset&gt;</InlineCode>.
           </BulletPoint>
           <BulletPoint label="Human approval gates:">
             Require at least one human review before submit with{" "}

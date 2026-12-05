@@ -46,7 +46,7 @@ func postConfigValidate(t *testing.T, svc *AutomationService, ctx context.Contex
 	return rec, &resp
 }
 
-func TestServeConfigValidateHTTPAllKindsAndCrossFileRef(t *testing.T) {
+func TestServeConfigValidateHTTPAllKinds(t *testing.T) {
 	svc := &AutomationService{}
 	ctx := authConfigValidateCtx()
 
@@ -58,21 +58,15 @@ func TestServeConfigValidateHTTPAllKindsAndCrossFileRef(t *testing.T) {
 automations:
   ci:
     on: [changeset.created]
+    required: true
     action:
-      check: [unit]
+      bash:
+        run: go test ./...
   notify:
     on: [push]
     action:
       http:
         url: https://hooks.example.com/events
-`),
-			},
-			{
-				Path: ".gitslice/checks.yaml",
-				Content: []byte(`version: 1
-checks:
-  unit:
-    run: go test ./...
 `),
 			},
 			{
@@ -109,8 +103,8 @@ rules:
 		t.Fatalf("expected valid response, got valid=%v err=%d warn=%d issues=%+v",
 			resp.GetValid(), resp.GetErrorCount(), resp.GetWarningCount(), resp.GetIssues())
 	}
-	if len(resp.GetFiles()) != 4 {
-		t.Fatalf("got %d file results, want 4", len(resp.GetFiles()))
+	if len(resp.GetFiles()) != 3 {
+		t.Fatalf("got %d file results, want 3", len(resp.GetFiles()))
 	}
 	for _, f := range resp.GetFiles() {
 		if f.GetParsed() != nil {
@@ -118,17 +112,9 @@ rules:
 		}
 	}
 
-	// Cross-file missing_check_ref when automations.yaml references an undefined check.
-	crossReq := &configv1.ValidateConfigRequest{
+	// Legacy action.check in automations.yaml is rejected as unknown_field.
+	legacyReq := &configv1.ValidateConfigRequest{
 		Files: []*configv1.ConfigFileInput{
-			{
-				Path: "web/.gitslice/checks.yaml",
-				Content: []byte(`version: 1
-checks:
-  build:
-    run: npm run build
-`),
-			},
 			{
 				Path: "web/.gitslice/automations.yaml",
 				Content: []byte(`version: 1
@@ -136,22 +122,22 @@ automations:
   ci:
     on: [changeset.created]
     action:
-      check: [build, nonexistent]
+      check: [build]
 `),
 			},
 		},
 	}
-	rec, resp = postConfigValidate(t, svc, ctx, crossReq)
+	rec, resp = postConfigValidate(t, svc, ctx, legacyReq)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("cross-file status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("legacy action.check status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 	if resp.GetValid() || resp.GetErrorCount() != 1 || len(resp.GetIssues()) != 1 {
-		t.Fatalf("expected 1 missing_check_ref error, got valid=%v err=%d issues=%+v",
+		t.Fatalf("expected 1 unknown_field error, got valid=%v err=%d issues=%+v",
 			resp.GetValid(), resp.GetErrorCount(), resp.GetIssues())
 	}
 	iss := resp.GetIssues()[0]
-	if iss.GetCode() != configvalidate.CodeMissingCheckRef || iss.GetEntry() != "ci" || iss.GetPath() != "web/.gitslice/automations.yaml" {
-		t.Fatalf("unexpected cross-file issue: %+v", iss)
+	if iss.GetCode() != configvalidate.CodeUnknownField || iss.GetPath() != "web/.gitslice/automations.yaml" {
+		t.Fatalf("unexpected legacy issue: %+v", iss)
 	}
 }
 
@@ -161,8 +147,8 @@ func TestServeConfigValidateHTTPSeverityAndUnknownFieldLine(t *testing.T) {
 
 	unknownFieldInput := []*configv1.ConfigFileInput{
 		{
-			Path:    ".gitslice/checks.yaml",
-			Content: []byte("version: 1\ndefaults:\n  future_opt: true\nchecks: {}\n"),
+			Path:    ".gitslice/automations.yaml",
+			Content: []byte("version: 1\ndefaults:\n  future_opt: true\nautomations: {}\n"),
 		},
 	}
 

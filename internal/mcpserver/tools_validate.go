@@ -347,36 +347,6 @@ func (b *Backend) validateTouchedConfigs(
 
 	// Include sibling checks.yaml / automations.yaml in the same .gitslice/ directory
 	// so cross-file check reference validation runs even when only one file is edited.
-	for p := range touchedConfigs {
-		kind, ok := configvalidate.KindFromPath(p)
-		if !ok {
-			continue
-		}
-		var siblingPath string
-		var siblingKind configv1.ConfigKind
-		switch kind {
-		case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
-			siblingPath = path.Join(path.Dir(p), "checks.yaml")
-			siblingKind = configv1.ConfigKind_CONFIG_KIND_CHECKS
-		case configv1.ConfigKind_CONFIG_KIND_CHECKS:
-			siblingPath = path.Join(path.Dir(p), "automations.yaml")
-			siblingKind = configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS
-		default:
-			continue
-		}
-		if seenInputs[siblingPath] || deletedPaths[siblingPath] {
-			continue
-		}
-		if data, found, err := fetchContent(siblingPath); err == nil && found {
-			seenInputs[siblingPath] = true
-			inputs = append(inputs, &configv1.ConfigFileInput{
-				Path:    siblingPath,
-				Kind:    siblingKind,
-				Content: data,
-			})
-		}
-	}
-
 	if len(inputs) == 0 {
 		return map[string]any{
 			"valid":          true,
@@ -398,9 +368,7 @@ func (b *Backend) validateTouchedConfigs(
 		touched := touchedConfigs[fr.GetPath()]
 		fileValid := true
 		for _, iss := range fr.GetIssues() {
-			// For untouched sibling files, only surface cross-file missing check reference issues
-			// caused by edits to the touched checks.yaml.
-			if !touched && iss.GetCode() != configvalidate.CodeMissingCheckRef {
+			if !touched {
 				continue
 			}
 			sev := "error"

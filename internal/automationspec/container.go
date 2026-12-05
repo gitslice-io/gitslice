@@ -152,38 +152,44 @@ func parseDefaultsSpec(raw *rawDefaults, services map[string]checks.Service) (*D
 // for execution by checkexec, agentd, or local `gs ci`.
 //
 // folder is the canonical defining folder (e.g. "/gitslice" or "/gitslice/web").
-// When workspaceIncludesAccount is true (as in local workspaces and agentd
-// materialized trees), paths are rooted under "/<account>/..."; when false
-// (as in runner archive roots extracted at account root), paths are rooted
-// relative to the account folder.
+// When workspaceIncludesAccount is true (as in local `gs ci` workspaces), paths
+// are rooted under "/<account>/..."; when false (as in agentd materialized trees
+// via CheckTreeRepoClient and runner archive roots), paths are account-relative
+// ("/" for the account root, "/web" for "/<account>/web").
 func BashToCheckSpec(account, folder, checkName, runCmd string, timeout time.Duration, bash *BashAction, extraEnv map[string]string, workspaceIncludesAccount bool) checks.CheckSpec {
 	account = strings.Trim(strings.TrimSpace(account), "/")
 	folder = path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(folder), "/"))
 	folderRel := strings.TrimPrefix(folder, "/")
 	if !workspaceIncludesAccount && account != "" {
-		folderRel = strings.TrimPrefix(strings.TrimPrefix(folder, "/"+account), "/")
-	}
-
-	workDir := folderRel
-	if bash != nil {
-		if wd := strings.TrimSpace(bash.WorkingDir); wd != "" && wd != "." {
-			if workDir != "" {
-				workDir = path.Join(workDir, path.Clean(wd))
-			} else {
-				workDir = path.Clean(wd)
-			}
+		if folder == "/"+account {
+			folderRel = ""
+		} else {
+			folderRel = strings.TrimPrefix(strings.TrimPrefix(folder, "/"+account), "/")
 		}
 	}
-	if workDir == "" {
-		workDir = "."
+	logicalFolder := "/"
+	if folderRel != "" {
+		logicalFolder = "/" + folderRel
+	}
+
+	workDir := logicalFolder
+	if bash != nil {
+		if wd := strings.TrimSpace(bash.WorkingDir); wd != "" && wd != "." {
+			if strings.HasPrefix(wd, "/") {
+				if workspaceIncludesAccount && account != "" {
+					workDir = path.Clean("/" + account + wd)
+				} else {
+					workDir = path.Clean(wd)
+				}
+			} else {
+				workDir = path.Clean(path.Join(logicalFolder, wd))
+			}
+		}
 	}
 
 	var buildSpec *checks.ImageBuild
 	if bash != nil && bash.Build != nil {
-		ctxDir := "/"
-		if folderRel != "" {
-			ctxDir = "/" + folderRel
-		}
+		ctxDir := logicalFolder
 		if bash.Build.Context != "" && bash.Build.Context != "." {
 			if strings.HasPrefix(bash.Build.Context, "/") {
 				if workspaceIncludesAccount && account != "" {
@@ -191,10 +197,8 @@ func BashToCheckSpec(account, folder, checkName, runCmd string, timeout time.Dur
 				} else {
 					ctxDir = path.Clean(bash.Build.Context)
 				}
-			} else if folderRel != "" {
-				ctxDir = "/" + path.Join(folderRel, bash.Build.Context)
 			} else {
-				ctxDir = "/" + path.Clean(bash.Build.Context)
+				ctxDir = path.Clean(path.Join(logicalFolder, bash.Build.Context))
 			}
 		}
 		buildSpec = &checks.ImageBuild{
@@ -252,7 +256,7 @@ func BashToCheckSpec(account, folder, checkName, runCmd string, timeout time.Dur
 	spec := checks.CheckSpec{
 		Name:       checkName,
 		Run:        runCmd,
-		WorkingDir: "/" + strings.TrimPrefix(workDir, "/"),
+		WorkingDir: workDir,
 		Env:        env,
 		Cache:      cachePaths,
 		Timeout:    timeout,
@@ -266,21 +270,26 @@ func BashToCheckSpec(account, folder, checkName, runCmd string, timeout time.Dur
 		spec.Network = bash.ContainerNetwork
 		spec.Memory = bash.Memory
 		spec.CPUs = bash.CPUs
-		if workspaceIncludesAccount {
-			materialize := []string{folder}
-			for _, inc := range bash.Include {
-				inc = strings.TrimSpace(inc)
-				if inc == "" {
-					continue
-				}
-				if strings.HasPrefix(inc, "/") && account != "" {
+		materialize := []string{logicalFolder}
+		if buildSpec != nil && buildSpec.ContextDir != "" {
+			materialize = appendUnique(materialize, buildSpec.ContextDir)
+		}
+		for _, inc := range bash.Include {
+			inc = strings.TrimSpace(inc)
+			if inc == "" {
+				continue
+			}
+			if strings.HasPrefix(inc, "/") {
+				if workspaceIncludesAccount && account != "" {
 					materialize = appendUnique(materialize, path.Clean("/"+account+inc))
 				} else {
-					materialize = appendUnique(materialize, path.Clean(path.Join(folder, inc)))
+					materialize = appendUnique(materialize, path.Clean(inc))
 				}
+			} else {
+				materialize = appendUnique(materialize, path.Clean(path.Join(logicalFolder, inc)))
 			}
-			spec.MaterializePaths = materialize
 		}
+		spec.MaterializePaths = materialize
 	}
 	return spec
 }

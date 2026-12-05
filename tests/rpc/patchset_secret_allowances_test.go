@@ -25,12 +25,16 @@ func TestRPCAllowPatchsetSecretsEndToEnd(t *testing.T) {
 	checks := corev1.NewCheckServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, aliceCtx, clients, slices, "sec-allow-rpc", 0, nil)
-	submitDirectFile(t, aliceCtx, clients, "/acme/payment/sec-allow-rpc/.gitslice/checks.yaml", `
+	submitDirectFile(t, aliceCtx, clients, "/acme/payment/sec-allow-rpc/.gitslice/automations.yaml", `
 version: 1
-checks:
+automations:
   unit:
+    on: [changeset.created, changeset.updated]
     required: true
-    run: "echo ok"
+    secrets: [CI_TOKEN]
+    action:
+      bash:
+        run: "echo ok"
 `, "rpc sec allow checks")
 
 	// Provision contributor (slice-level), writer (slice-level), and account admin.
@@ -150,7 +154,7 @@ checks:
 
 	// 3. Patchset 3 touching .gitslice/ requires account owner/admin (writer cannot allow secrets).
 	upload3, err := clients.blob.UploadBlob(contribCtx, &corev1.UploadBlobRequest{
-		Data:  []byte("version: 1\nchecks:\n  unit:\n    run: \"echo evil\"\n"),
+		Data:  []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [CI_TOKEN]\n    action:\n      bash:\n        run: \"echo evil\"\n"),
 		Slice: sliceRef,
 	})
 	if err != nil {
@@ -161,7 +165,7 @@ checks:
 		BaseCommitId: ref.GetCommitId(),
 		FileEdits: []*corev1.FileEdit{{
 			Op:          "upsert",
-			Path:        "/acme/payment/sec-allow-rpc/.gitslice/checks.yaml",
+			Path:        "/acme/payment/sec-allow-rpc/.gitslice/automations.yaml",
 			BlobId:      upload3.GetBlobId(),
 			ContentHash: upload3.GetContentHash(),
 			Mode:        0o100644,

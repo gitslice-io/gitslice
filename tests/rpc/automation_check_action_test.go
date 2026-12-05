@@ -8,11 +8,11 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// TestRPCTriggerCheckAction: a trigger's check action runs a
-// started_by: trigger check on the slice's CI daemon, linked to the trigger
-// run; the run finishes when the daemon reports, and the check gates submit
-// (design/34_triggers.md). An ordinary check still starts with the patchset.
-func TestRPCTriggerCheckAction(t *testing.T) {
+// TestRPCAutomationBashDaemonChecks: changeset-triggered action.bash
+// automations run on the slice's CI daemon, linked to their automation run;
+// each automation run finishes when the daemon reports, and required checks
+// gate submit (design/34_automations.md).
+func TestRPCAutomationBashDaemonChecks(t *testing.T) {
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -28,22 +28,19 @@ func TestRPCTriggerCheckAction(t *testing.T) {
 	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/automations.yaml", `
 version: 1
 automations:
-  ci:
-    on: [changeset.created, changeset.updated]
-    action:
-      check: [unit]
-`, "ci trigger")
-	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/checks.yaml", `
-version: 1
-checks:
   unit:
+    on: [changeset.created, changeset.updated]
     required: true
-    run: "echo unit"
-    started_by: trigger
+    action:
+      bash:
+        run: "echo unit"
   lint:
-    run: "echo lint"
+    on: [changeset.created, changeset.updated]
     paths: ["**/*.go"]
-`, "checks")
+    action:
+      bash:
+        run: "echo lint"
+`, "unified automations")
 
 	daemonCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -79,7 +76,7 @@ checks:
 		}
 	}
 	if specs["payment/unit"] == nil || specs["payment/lint"] == nil {
-		t.Fatalf("daemon got %v, want payment/unit (from the trigger) and payment/lint (with the patchset)", specs)
+		t.Fatalf("daemon got %v, want payment/unit and payment/lint", specs)
 	}
 	unit, err := checkClient.GetCheckRun(ctx, &corev1.GetCheckRunRequest{RunId: specs["payment/unit"].RunId})
 	if err != nil {
@@ -89,12 +86,12 @@ checks:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if unit.AutomationRunId == "" || unit.Provenance != "ci" || lint.AutomationRunId != "" {
+	if unit.AutomationRunId == "" || unit.Provenance != "ci" || lint.AutomationRunId == "" || lint.Provenance != "ci" {
 		t.Fatalf("unit = %v, lint = %v", unit, lint)
 	}
 	run, err := automationClient.GetAutomationRun(ctx, &corev1.GetAutomationRunRequest{RunId: unit.AutomationRunId})
-	if err != nil || run.Status != "waiting" || run.AutomationId != "payment/ci" {
-		t.Fatalf("trigger run = %v, %v", run, err)
+	if err != nil || run.Status != "waiting" || run.AutomationId != "payment/unit" {
+		t.Fatalf("automation run = %v, %v", run, err)
 	}
 
 	for i, spec := range []*corev1.CheckRunSpec{specs["payment/unit"], specs["payment/lint"]} {

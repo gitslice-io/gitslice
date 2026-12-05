@@ -51,13 +51,13 @@ export function PolicyAutomationsTab({
             params={{ section: "checks" } as never}
             to="/doc/$section"
           >
-            checks.yaml docs
+            CI checks docs
           </Link>
         </div>
         {checks.length === 0 ? (
           <SliceNotice title="No checks apply here.">
-            Add a <code>.gitslice/checks.yaml</code> to this folder or one above it. Mark a check{" "}
-            <code>required: true</code> to gate submissions touching its paths.
+            Add a <code>.gitslice/automations.yaml</code> to this folder or one above it. Mark a
+            changeset automation <code>required: true</code> to gate submissions touching its paths.
           </SliceNotice>
         ) : (
           <div className="grid min-w-0 gap-2">

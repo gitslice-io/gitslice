@@ -28,10 +28,9 @@ automations:
 	}
 
 	for name, body := range map[string]string{
-		"bad name":     "concurrency_group: \"has space\"\n    action:\n      worker: a.js",
-		"not serial":   "concurrency_group: g\n    concurrency: parallel\n    action:\n      worker: a.js",
-		"http action":  "concurrency_group: g\n    action:\n      http:\n        url: https://example.com/hook",
-		"check action": "concurrency_group: g\n    action:\n      check: [test]",
+		"bad name":    "concurrency_group: \"has space\"\n    action:\n      worker: a.js",
+		"not serial":  "concurrency_group: g\n    concurrency: parallel\n    action:\n      worker: a.js",
+		"http action": "concurrency_group: g\n    action:\n      http:\n        url: https://example.com/hook",
 	} {
 		_, err := Parse([]byte("version: 1\nautomations:\n  a:\n    on: [manual]\n    " + body + "\n"))
 		if err == nil || !strings.Contains(err.Error(), "concurrency_group") {

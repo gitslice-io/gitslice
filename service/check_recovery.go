@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"gitslice.io/gitslice/internal/activity"
@@ -283,21 +282,8 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 		return nil, nil
 	}
 	mergeEval, _ := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
-	plan, err := d.resolveCheckPlanWithPaths(ctx, slice, patchset, mergeEval.AllRegeneratePaths())
-	if err != nil {
-		return nil, err
-	}
 	byName := map[string]checks.CheckSpec{}
 	secretAllowByName := map[string]map[string]bool{}
-	account := strings.TrimSpace(slice.GetRef().GetAccount())
-	for _, spec := range append(append([]checks.CheckSpec(nil), plan.Runnable...), plan.Triggered...) {
-		if canonPaths := mergeEval.RegenerateByCheck[spec.Name]; len(canonPaths) > 0 {
-			logical := logicalPathsForAccount(account, canonPaths)
-			spec.CapturePaths = logical
-			spec.MaterializePaths = ensureMaterializePaths(spec.MaterializePaths, logical)
-		}
-		byName[spec.Name] = spec
-	}
 	for _, run := range runs {
 		if _, ok := byName[run.CheckName]; ok || run.GetAutomationRunId() == "" {
 			continue
@@ -305,6 +291,23 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 		if autoSpec, allowedSecrets, ok := d.resolveAutomationBashCheckSpec(ctx, slice, patchset, run.GetAutomationRunId(), run.CheckName, mergeEval); ok {
 			byName[run.CheckName] = autoSpec
 			secretAllowByName[run.CheckName] = allowedSecrets
+		}
+	}
+	needFallback := false
+	for _, run := range runs {
+		if _, ok := byName[run.CheckName]; !ok {
+			needFallback = true
+			break
+		}
+	}
+	if needFallback {
+		if specs, allowByName := d.resolvePatchsetAutomationBashSpecs(ctx, cs, slice, patchset, mergeEval); len(specs) > 0 {
+			for _, spec := range specs {
+				if _, ok := byName[spec.Name]; !ok {
+					byName[spec.Name] = spec
+					secretAllowByName[spec.Name] = allowByName[spec.Name]
+				}
+			}
 		}
 	}
 	var queued []checks.CheckSpec
@@ -337,25 +340,11 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 			}
 		}
 	}
-	skippedByName := map[string]string{}
-	for _, s := range plan.Skipped {
-		skippedByName[s.Name] = s.Reason
-	}
-	erroredByName := map[string]string{}
-	for _, e := range plan.Errored {
-		erroredByName[e.Name] = e.Reason
-	}
 	specs := make([]*corev1.CheckRunSpec, 0, len(runs))
 	for _, run := range runs {
 		spec, ok := byName[run.CheckName]
 		if !ok {
-			if reason, skipped := skippedByName[run.CheckName]; skipped {
-				_, _ = d.Checks.UpdateCheckRunStatus(ctx, run.Id, "skipped", 0, reason)
-			} else if summary, errored := erroredByName[run.CheckName]; errored {
-				_, _ = d.Checks.UpdateCheckRunStatus(ctx, run.Id, "errored", -1, summary)
-			} else {
-				_, _ = d.Checks.UpdateCheckRunStatus(ctx, run.Id, "errored", -1, fmt.Sprintf("check %q is no longer defined for this patchset", run.CheckName))
-			}
+			_, _ = d.Checks.UpdateCheckRunStatus(ctx, run.Id, "errored", -1, fmt.Sprintf("check %q is no longer defined for this patchset", run.CheckName))
 			continue
 		}
 		specs = append(specs, checkRunSpecFromPlan(run.Id, spec, secrets[spec.Name]))

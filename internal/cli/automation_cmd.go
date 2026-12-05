@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"strings"
+
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/internal/cli/clibase"
 	"google.golang.org/grpc/codes"
@@ -10,12 +12,12 @@ import (
 // automations by hand (design/34_automations.md).
 func (r Runner) automationCommand(opts *commandOptions) *cobra.Command {
 	autoCmd := &cobra.Command{
-		Use:     "automation",
-		Aliases: []string{"auto", "automations"},
-		Short:   "Show folder automations and their runs; run manual automations",
+		Use:     "auto",
+		Aliases: []string{"automation", "automations"},
+		Short:   "Show folder automations and their runs; run manual automations, inspect logs, rerun, and allow secrets",
 		Long: "An automation is defined in <folder>/.gitslice/automations.yaml and runs on folder events or manually:\n" +
-			"an HTTP call, a JS worker on Cloudflare, a bash container on Cloudflare, or folder checks. See gs help automations.",
-		RunE: requireSubcommand("automation"),
+			"CI checks in containers, self-hosted bash runners, Cloudflare Containers, JS workers, webhooks, templates, and pipelines. See gs help automations.",
+		RunE: requireSubcommand("auto"),
 	}
 	markSchemaGroup(autoCmd)
 
@@ -61,22 +63,29 @@ func (r Runner) automationCommand(opts *commandOptions) *cobra.Command {
 	}
 
 	var logsFollow bool
-	var logsChangeset, logsEvent string
+	var logsChangeset, logsEvent, logsGrep string
+	var logsTail, logsContext int
 	logsCmd := &cobra.Command{
 		Use:   "logs [changeset] <run-id|automation>",
-		Short: "Print an automation run's log (by run id, or by changeset and automation name)",
-		Args:  rangeArgs(0, 2, "gs automation logs <run-id> [--follow] | gs automation logs --changeset <id> [automation] [--event push] [--follow]"),
+		Short: "Print an automation or check run's log (by run id, or by changeset and automation name)",
+		Args:  rangeArgs(0, 2, "gs automation logs <run-id> [--follow] [--tail n] [--grep pattern] [--context n] | gs automation logs --changeset <id> [automation] [--event push] [--follow]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs, target, err := resolveAutomationLogsArgs(logsChangeset, args)
 			if err != nil {
 				return err
 			}
-			return r.runAutomationLogs(cmd.Context(), *opts, cs, target, logsEvent, logsFollow)
+			if strings.HasPrefix(target, "run_") {
+				return r.runCheckLogs(cmd.Context(), *opts, cs, target, logsFollow, logsTail, logsGrep, logsContext)
+			}
+			return r.runAutomationLogsFiltered(cmd.Context(), *opts, cs, target, logsEvent, logsFollow, logsTail, logsGrep, logsContext)
 		},
 	}
 	logsCmd.Flags().StringVar(&logsChangeset, "changeset", "", "resolve the automation run belonging to this changeset")
 	logsCmd.Flags().StringVar(&logsEvent, "event", "", "with --changeset, filter by event kind (e.g. push)")
 	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "stream logs until the run finishes")
+	logsCmd.Flags().IntVar(&logsTail, "tail", 0, "print only the last n lines")
+	logsCmd.Flags().StringVar(&logsGrep, "grep", "", "print only lines matching this regular expression")
+	logsCmd.Flags().IntVar(&logsContext, "context", 0, "with --grep, include n lines of surrounding context")
 
 	var runAccount, runRef, runChangeset string
 	var runInputs []string
@@ -131,24 +140,35 @@ Before an automation lands, try it in one of two ways:
 	var rerunFailed bool
 	var rerunChangeset string
 	rerunCmd := &cobra.Command{
-		Use:   "rerun [run-id]",
-		Short: "Run a finished automation run again, or rerun all failed runs on a changeset",
-		Args:  maxArgs(1, "gs automation rerun <run-id> | gs automation rerun --failed [--changeset <id>]"),
+		Use:   "rerun [changeset] [run-id|automation]",
+		Short: "Run a finished automation/check run again, or rerun all --failed runs on a changeset",
+		Args:  rangeArgs(0, 2, "gs automation rerun <run-id> | gs automation rerun [changeset] <automation> | gs automation rerun [changeset] --failed"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if rerunFailed {
-				if len(args) > 0 {
-					return userError("invalid_args", "cannot pass a run-id together with --failed", "Usage: gs automation rerun --failed [--changeset <id>]")
+				cs := strings.TrimSpace(rerunChangeset)
+				if len(args) > 1 {
+					return userError("invalid_args", "cannot pass a specific run-id together with --failed", "Usage: gs automation rerun [changeset] --failed")
 				}
-				return r.runAutomationRerunFailed(cmd.Context(), *opts, rerunChangeset)
+				if len(args) == 1 {
+					if cs != "" {
+						return userError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs automation rerun [changeset] --failed")
+					}
+					cs = strings.TrimSpace(args[0])
+				}
+				return r.runAutomationRerunFailed(cmd.Context(), *opts, cs)
 			}
-			if len(args) != 1 {
-				return userError("invalid_args", "run-id is required (or pass --failed)", "Usage: gs automation rerun <run-id> | gs automation rerun --failed [--changeset <id>]")
+			cs, target, err := resolveCheckCommandArgs(rerunChangeset, args, "gs auto rerun [changeset] <run-id|automation>")
+			if err != nil {
+				return err
 			}
-			return r.runAutomationRunAction(cmd.Context(), *opts, args[0], "rerun")
+			if strings.HasPrefix(target, "arun_") {
+				return r.runAutomationRunAction(cmd.Context(), *opts, target, "rerun")
+			}
+			return r.runCheckRerun(cmd.Context(), *opts, cs, target)
 		},
 	}
-	rerunCmd.Flags().BoolVar(&rerunFailed, "failed", false, "rerun all failed or errored automation runs on the changeset")
-	rerunCmd.Flags().StringVar(&rerunChangeset, "changeset", "", "changeset to rerun failed automations for (default: active workspace changeset)")
+	rerunCmd.Flags().BoolVar(&rerunFailed, "failed", false, "rerun all failed or errored automation/check runs on the changeset")
+	rerunCmd.Flags().StringVar(&rerunChangeset, "changeset", "", "changeset to rerun automations for (default: active workspace changeset)")
 
 	var allowPatchset string
 	allowCmd := &cobra.Command{
@@ -164,6 +184,7 @@ Before an automation lands, try it in one of two ways:
 		},
 	}
 	allowCmd.Flags().StringVar(&allowPatchset, "patchset", "", "specific patchset ID (default: current patchset)")
+	withSchemaOutput[allowPatchsetSecretsOutput](allowCmd)
 
 	cancelCmd := &cobra.Command{
 		Use:   "cancel <run-id>",

@@ -15,74 +15,65 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// dispatchAllowedPatchsetChecks queues CI runs with secrets for a patchset
-// after AllowPatchsetSecrets records an allowance. On first allowance it reruns
-// every prior CI check (which previously ran without secrets) and dispatches any
-// runnable checks that have not run yet; repeated idempotent calls only fill in
-// missing runnable checks without disturbing active or completed runs.
+// dispatchAllowedPatchsetChecks reruns daemon-backed automation check runs with
+// secrets for a patchset after AllowPatchsetSecrets records an allowance. On
+// first allowance it reruns every prior daemon-backed check (which previously
+// ran without secrets); repeated idempotent calls leave active/completed runs
+// untouched.
 func (d *checkDispatcher) dispatchAllowedPatchsetChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, newlyAllowed bool) ([]*corev1.CheckRun, error) {
 	if d == nil || d.Checks == nil || cs == nil || slice == nil || patchset == nil {
 		return nil, nil
 	}
-	if strings.TrimSpace(patchset.ResultTreeId) == "" {
+	if !newlyAllowed || strings.TrimSpace(patchset.ResultTreeId) == "" {
 		return nil, nil
 	}
 	daemonID, refusal := d.pickDaemon(ctx, slice)
 	if daemonID == "" || refusal != "" {
 		return nil, nil
 	}
-	plan, err := d.resolveCheckPlan(ctx, slice, patchset)
-	if err != nil {
-		slog.Warn("failed to resolve check plan for allowed patchset secrets", "changeset_id", cs.GetId(), "patchset_id", patchset.GetId(), "error", err)
-		return nil, nil
-	}
 	existing, err := d.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId())
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	existingCI := map[string]*corev1.CheckRun{}
-	existingAny := map[string]*corev1.CheckRun{}
+	mergeEval, _ := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
+	latestByName := map[string]*corev1.CheckRun{}
 	for _, run := range existing {
-		if run == nil {
+		if run == nil || run.GetAutomationRunId() == "" {
 			continue
 		}
-		existingAny[run.GetCheckName()] = run
-		if run.GetProvenance() == "ci" {
-			existingCI[run.GetCheckName()] = run
+		prev := latestByName[run.GetCheckName()]
+		if prev == nil || run.GetAttempt() > prev.GetAttempt() ||
+			(run.GetAttempt() == prev.GetAttempt() && run.GetCreatedAt() > prev.GetCreatedAt()) {
+			latestByName[run.GetCheckName()] = run
 		}
 	}
 
 	var queued []*corev1.CheckRun
-	handled := map[string]bool{}
-	if newlyAllowed {
-		for _, prior := range existing {
-			if prior == nil || prior.GetProvenance() != "ci" {
+	seen := map[string]bool{}
+	for _, prior := range latestByName {
+		spec, _, ok := d.resolveAutomationBashCheckSpec(ctx, slice, patchset, prior.GetAutomationRunId(), prior.GetCheckName(), mergeEval)
+		if !ok {
+			continue
+		}
+		seen[spec.Name] = true
+		run, err := d.enqueueCheckRun(ctx, cs, slice, patchset, spec, daemonID, prior, "superseded by secret allowance")
+		if err != nil {
+			return nil, err
+		}
+		queued = append(queued, run)
+	}
+	if specs, _ := d.resolvePatchsetAutomationBashSpecs(ctx, cs, slice, patchset, mergeEval); len(specs) > 0 {
+		for _, spec := range specs {
+			if seen[spec.Name] {
 				continue
 			}
-			spec, ok := runnableCICheck(plan, prior.GetCheckName())
-			if !ok {
-				continue
-			}
-			handled[spec.Name] = true
-			run, err := d.enqueueCheckRun(ctx, cs, slice, patchset, spec, daemonID, prior, "superseded by secret allowance")
+			seen[spec.Name] = true
+			run, err := d.enqueueCheckRun(ctx, cs, slice, patchset, spec, daemonID, latestByName[spec.Name], "superseded by secret allowance")
 			if err != nil {
 				return nil, err
 			}
 			queued = append(queued, run)
 		}
-	}
-	for _, spec := range plan.Runnable {
-		if handled[spec.Name] || existingCI[spec.Name] != nil {
-			continue
-		}
-		if !spec.OutOfSlice && !spec.Required && existingAny[spec.Name] != nil {
-			continue
-		}
-		run, err := d.enqueueCheckRun(ctx, cs, slice, patchset, spec, daemonID, nil, "")
-		if err != nil {
-			return nil, err
-		}
-		queued = append(queued, run)
 	}
 	if len(queued) > 0 {
 		d.handOut(ctx, daemonID)

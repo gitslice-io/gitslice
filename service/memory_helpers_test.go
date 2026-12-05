@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"gitslice.io/gitslice/internal/automations"
+	"gitslice.io/gitslice/internal/events"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -12,15 +14,37 @@ import (
 func newMemoryHandlers() (*memory.Stores, *Handlers) {
 	mem := memory.New()
 	mem.AddAccount("user_alice", "acme")
-	handlers := New(Stores{
-		Auth:       mem.Auth,
-		Blobs:      mem.Blobs,
-		Changesets: mem.Changesets,
-		Repository: mem.Repository,
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+	}, automations.Options{
+		Tree: TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+	})
+	dispatcher := events.NewDispatcher(events.Stores{
+		Events:     mem.Events,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
+		Changesets: mem.Changesets,
 		Checks:     mem.Checks,
-	}, mem.Objects, nil)
+		Auth:       mem.Auth,
+	}, events.Options{
+		Automations: engine,
+	})
+	handlers := New(Stores{
+		Auth:        mem.Auth,
+		Blobs:       mem.Blobs,
+		Changesets:  events.WrapChangesets(mem.Changesets, dispatcher),
+		Repository:  mem.Repository,
+		Slices:      mem.Slices,
+		Agents:      mem.Agents,
+		Checks:      events.WrapChecks(mem.Checks, dispatcher),
+		Automations: mem.Automations,
+	}, mem.Objects, nil, Options{
+		AutomationEngine: engine,
+	})
 	return mem, handlers
 }
 

@@ -9,7 +9,6 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"sync"
 
 	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authz"
@@ -17,7 +16,6 @@ import (
 	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/clusterbus"
-	"gitslice.io/gitslice/internal/gitslicecfg"
 	"gitslice.io/gitslice/internal/keylock"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -47,117 +45,14 @@ type checkDispatcher struct {
 	// (Cloudflare runners, design/32 layer 2): they count as reachable
 	// with no process running.
 	onDemand map[string]bool
-	// onCheckRerun notifies the automation engine when a check owned by a
-	// check-action automation run is rerun so the parent run reopens to waiting.
+	// onCheckRerun notifies the automation engine when a check owned by an
+	// automation run is rerun so the parent run reopens to waiting.
 	onCheckRerun func(ctx context.Context, automationRunID string)
+	// reuseChecks carries over identical-tree or path-disjoint passing checks
+	// onto a new patchset before daemon dispatch runs.
+	reuseChecks func(ctx context.Context, cs *corev1.Changeset, patchset *corev1.Patchset, alreadyRecorded []*corev1.BundledCheckRun) map[string]struct{}
 
 	claimLocks keylock.Locker
-
-	checkResolversMu sync.Mutex
-	checkResolvers   map[string]*gitslicecfg.Resolver[*checks.File]
-}
-
-// dispatchCIChecks sends a new patchset's checks to the slice's full-tree CI
-// runner. Out-of-slice checks always go there, because the authoring agent
-// cannot materialize them. In-slice checks normally arrive bundled with the
-// patchset from the authoring agent (gs cs capture). When the slice has a CI
-// daemon, it also runs the in-slice checks nobody bundled, so changesets made
-// with gs create, gs modify or git push still get results for required checks.
-func (d *checkDispatcher) dispatchCIChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, bundled, reused map[string]struct{}) {
-	if d == nil || d.Checks == nil || cs == nil || slice == nil || patchset == nil {
-		return
-	}
-	// Do not auto-enqueue CI runner execution for uninvited external proposers
-	// on public slices; maintainers can explicitly trigger/review instead.
-	if d.Auth != nil {
-		authorID := strings.TrimSpace(patchset.GetAuthor())
-		allowed, err := authz.New(d.Auth).AllowsPublicSliceAutoCompute(ctx, authorID, cs.GetAuthor(), slice)
-		if err != nil || !allowed {
-			slog.InfoContext(ctx, "skipping automatic CI dispatch for external public-slice proposer", "changeset_id", cs.GetId(), "patchset_id", patchset.GetId(), "author_id", authorID, "error", err)
-			return
-		}
-	}
-	mergeEval, mergeEvalErr := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
-	if mergeEvalErr != nil {
-		slog.Warn("failed to evaluate merge.yaml rules for check dispatch", "changeset_id", cs.GetId(), "patchset_id", patchset.GetId(), "error", mergeEvalErr)
-	}
-	plan, err := d.resolveCheckPlanWithPaths(ctx, slice, patchset, mergeEval.AllRegeneratePaths())
-	if err != nil {
-		slog.Warn("failed to resolve check plan for dispatch", "changeset_id", cs.GetId(), "patchset_id", patchset.GetId(), "error", err)
-		return
-	}
-	// A daemon runs checks when configured on the slice (exposed to the slice)
-	// or inherited from the account's CI runner pool.
-	pool, _ := d.effectiveCIDaemonPool(ctx, slice)
-	hasDaemon := len(pool) > 0
-	account := strings.TrimSpace(slice.GetRef().GetAccount())
-	captureForCheck := func(spec *checks.CheckSpec) {
-		if spec == nil {
-			return
-		}
-		canonPaths := mergeEval.RegenerateByCheck[spec.Name]
-		if len(canonPaths) == 0 {
-			return
-		}
-		logical := logicalPathsForAccount(account, canonPaths)
-		spec.CapturePaths = logical
-		spec.MaterializePaths = ensureMaterializePaths(spec.MaterializePaths, logical)
-	}
-	forced := map[string]struct{}{}
-	for _, name := range mergeEval.RecheckChecks {
-		forced[name] = struct{}{}
-	}
-	for _, name := range mergeEval.RegenerateCheckNames() {
-		forced[name] = struct{}{}
-	}
-
-	var runnable []checks.CheckSpec
-	added := map[string]struct{}{}
-	for _, spec := range plan.Runnable {
-		_, isForced := forced[spec.Name]
-		if !isForced {
-			if _, ok := reused[spec.Name]; ok {
-				continue
-			}
-		}
-		captureForCheck(&spec)
-		if spec.OutOfSlice || isForced {
-			runnable = append(runnable, spec)
-			added[spec.Name] = struct{}{}
-			continue
-		}
-		// Never let client-supplied bundled check runs suppress required CI checks
-		// on a slice configured with a CI daemon.
-		if hasDaemon && spec.Required {
-			runnable = append(runnable, spec)
-			added[spec.Name] = struct{}{}
-			continue
-		}
-		if _, ok := bundled[spec.Name]; !ok && hasDaemon {
-			runnable = append(runnable, spec)
-			added[spec.Name] = struct{}{}
-		}
-	}
-	// Dispatch any merge.yaml recheck/regenerate checks defined with
-	// started_by: trigger (present in plan.Triggered rather than plan.Runnable).
-	for name := range forced {
-		if _, ok := added[name]; ok {
-			continue
-		}
-		spec, ok := plan.Spec(name)
-		if !ok {
-			continue
-		}
-		captureForCheck(&spec)
-		runnable = append(runnable, spec)
-		added[name] = struct{}{}
-	}
-	if len(runnable) == 0 {
-		return
-	}
-	if _, err := d.sendChecks(ctx, cs, slice, patchset, runnable, ""); err != nil {
-		slog.Warn("failed to dispatch ci checks", "changeset_id", cs.GetId(), "patchset_id", patchset.GetId(), "slice_id", slice.GetId(), "error", err)
-	}
 }
 
 // sendChecks creates a run for each spec on a CI daemon of the slice's pool
@@ -362,84 +257,6 @@ func (d *checkDispatcher) sendRuns(ctx context.Context, conn *agenthub.DaemonCon
 	return true
 }
 
-// LaunchAutomationChecks runs checks.yaml checks that an automation's check action
-// names (design/34_automations.md) on the changeset's slice CI daemon, for the
-// patchset, linked to the automation run. A check whose paths do not match the
-// patchset is skipped, and one that already has a run on the patchset is
-// left alone. It returns how many runs it created.
-func (d *checkDispatcher) LaunchAutomationChecks(ctx context.Context, changesetID, patchsetID string, names []string, automationRunID string) (int, error) {
-	if d == nil || d.Checks == nil {
-		return 0, fmt.Errorf("check dispatcher is not configured")
-	}
-	cs, err := d.Changesets.Get(ctx, changesetID)
-	if err != nil {
-		return 0, err
-	}
-	patchset := patchsetByID(cs, patchsetID)
-	if patchset == nil {
-		return 0, fmt.Errorf("%w: patchset %s", storage.ErrNotFound, patchsetID)
-	}
-	slice, err := d.Slices.Resolve(ctx, cs.AuthoringSlice)
-	if err != nil {
-		return 0, err
-	}
-	plan, err := d.resolveCheckPlan(ctx, slice, patchset)
-	if err != nil {
-		return 0, err
-	}
-	existing, err := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id)
-	if err != nil {
-		return 0, err
-	}
-	ran := map[string]bool{}
-	for _, run := range existing {
-		ran[run.GetCheckName()] = true
-	}
-	var specs []checks.CheckSpec
-	var problems []string
-	for _, name := range names {
-		if ran[name] {
-			continue
-		}
-		if spec, ok := plan.Spec(name); ok {
-			specs = append(specs, spec)
-			continue
-		}
-		if reason := erroredCheckReason(plan, name); reason != "" {
-			problems = append(problems, name+": "+reason)
-			continue
-		}
-		skipped := false
-		for _, s := range plan.Skipped {
-			skipped = skipped || s.Name == name
-		}
-		if !skipped {
-			problems = append(problems, name+": not defined in a checks.yaml on the patchset's paths")
-		}
-	}
-	created, err := d.sendChecks(ctx, cs, slice, patchset, specs, automationRunID)
-	if err != nil {
-		return created, err
-	}
-	if len(problems) > 0 {
-		return created, fmt.Errorf("%s", strings.Join(problems, "; "))
-	}
-	return created, nil
-}
-
-func (s *ChangesetService) dispatchCIChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, bundled []*corev1.BundledCheckRun, reused map[string]struct{}) {
-	if s == nil || s.dispatcher == nil {
-		return
-	}
-	names := make(map[string]struct{}, len(bundled))
-	for _, run := range bundled {
-		if run != nil {
-			names[strings.TrimSpace(run.Name)] = struct{}{}
-		}
-	}
-	s.dispatcher.dispatchCIChecks(ctx, cs, slice, patchset, names, reused)
-}
-
 // ciDaemonRefusal is why a daemon may not run a slice's checks, or "" when it
 // may: its owner has exposed it to the slice. When that cannot be checked it
 // says so, and the checks do not run.
@@ -553,19 +370,19 @@ func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, 
 		return nil, status.Error(codes.FailedPrecondition, "slice CI daemon is not online")
 	}
 
-	plan, err := d.resolveCheckPlan(ctx, slice, patchset)
-	if err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "check plan could not be resolved: %v", err)
-	}
-	spec, ok := runnableCICheck(plan, checkName)
-	if !ok && prior.GetAutomationRunId() != "" {
-		// Check was projected or launched from an automation (e.g. automations.yaml
-		// action.bash or action.worker).
+	if prior.GetAutomationRunId() != "" {
+		// Check was launched or projected from an automation (e.g. automations.yaml
+		// daemon-container action.bash or action.worker).
 		mergeEval, _ := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
-		if autoSpec, _, resolved := d.resolveAutomationBashCheckSpec(ctx, slice, patchset, prior.GetAutomationRunId(), checkName, mergeEval); resolved {
-			spec = autoSpec
-			ok = true
-		} else if d.Automations != nil && d.Engine != nil {
+		if spec, _, resolved := d.resolveAutomationBashCheckSpec(ctx, slice, patchset, prior.GetAutomationRunId(), checkName, mergeEval); resolved {
+			run, err := d.enqueueCheckRun(ctx, cs, slice, patchset, spec, daemonID, prior, "superseded by rerun")
+			if err != nil {
+				return nil, err
+			}
+			d.handOut(ctx, daemonID)
+			return run, nil
+		}
+		if d.Automations != nil && d.Engine != nil {
 			if autoRun, aerr := d.Automations.GetAutomationRun(ctx, prior.GetAutomationRunId()); aerr == nil && autoRun != nil {
 				newAutoRun, rerr := d.Engine.Rerun(ctx, *autoRun)
 				if rerr != nil {
@@ -582,18 +399,21 @@ func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, 
 			}
 		}
 	}
-	if !ok {
-		if reason := erroredCheckReason(plan, checkName); reason != "" {
-			return nil, status.Errorf(codes.FailedPrecondition, "check %q has no resolvable definition in this revision: %s", checkName, reason)
+	mergeEval, _ := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
+	if specs, _ := d.resolvePatchsetAutomationBashSpecs(ctx, cs, slice, patchset, mergeEval); len(specs) > 0 {
+		for _, spec := range specs {
+			if spec.Name != checkName {
+				continue
+			}
+			run, err := d.enqueueCheckRun(ctx, cs, slice, patchset, spec, daemonID, prior, "superseded by rerun")
+			if err != nil {
+				return nil, err
+			}
+			d.handOut(ctx, daemonID)
+			return run, nil
 		}
-		return nil, status.Errorf(codes.FailedPrecondition, "check %q has no runnable CI definition in this revision", checkName)
 	}
-	run, err := d.enqueueCheckRun(ctx, cs, slice, patchset, spec, daemonID, prior, "superseded by rerun")
-	if err != nil {
-		return nil, err
-	}
-	d.handOut(ctx, daemonID)
-	return run, nil
+	return nil, status.Errorf(codes.FailedPrecondition, "check %q has no runnable automation definition in this revision", checkName)
 }
 
 // LaunchAutomationBash dispatches a containerized action.bash automation
@@ -629,6 +449,10 @@ func (d *checkDispatcher) LaunchAutomationBash(ctx context.Context, run storage.
 		checkName = automations.CheckID(run.AutomationID, spec.Automation.Checks[0])
 	}
 
+	if d.reuseChecks != nil && patchset.GetNumber() > 1 {
+		d.reuseChecks(ctx, cs, patchset, nil)
+	}
+
 	existing, err := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id)
 	if err != nil {
 		return 0, err
@@ -649,7 +473,86 @@ func (d *checkDispatcher) LaunchAutomationBash(ctx context.Context, run storage.
 	if !ok {
 		return 0, fmt.Errorf("automation %s has no runnable container bash spec", run.AutomationID)
 	}
+	if daemonID, _ := d.pickDaemon(ctx, slice); daemonID == "" && checkSpec.Image == "" && checkSpec.Build == nil && checkSpecInSlice(slice, checkSpec) {
+		return 0, nil
+	}
 	return d.sendChecks(ctx, cs, slice, patchset, []checks.CheckSpec{checkSpec}, run.ID)
+}
+
+func checkSpecInSlice(slice *corev1.Slice, spec checks.CheckSpec) bool {
+	if slice == nil || slice.GetRef() == nil {
+		return false
+	}
+	account := strings.Trim(strings.TrimSpace(slice.GetRef().GetAccount()), "/")
+	included := slice.GetDefinition().GetIncludedPaths()
+	if account == "" || len(included) == 0 {
+		return false
+	}
+	if len(spec.MaterializePaths) == 0 {
+		return false
+	}
+	for _, mp := range spec.MaterializePaths {
+		trimmed := strings.Trim(strings.TrimSpace(mp), "/")
+		canon := "/" + account
+		if trimmed != "" {
+			if trimmed == account || strings.HasPrefix(trimmed, account+"/") {
+				canon = "/" + trimmed
+			} else {
+				canon = "/" + account + "/" + trimmed
+			}
+		}
+		covered := false
+		for _, inc := range included {
+			inc = strings.TrimRight(strings.TrimSpace(inc), "/")
+			if canon == inc || strings.HasPrefix(canon, inc+"/") {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
+}
+
+// dispatchMergeRuleChecks dispatches named regenerate or recheck automations
+// required by .gitslice/merge.yaml after a submit_merge or submit_regenerate
+// patchset is created.
+func (d *checkDispatcher) dispatchMergeRuleChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset) {
+	if d == nil || d.Checks == nil || d.Repository == nil || d.ObjectStore == nil || cs == nil || slice == nil || patchset == nil {
+		return
+	}
+	mergeEval, err := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
+	if err != nil {
+		return
+	}
+	names := mergeEval.RegenerateCheckNames()
+	if len(names) == 0 {
+		names = mergeEval.RecheckChecks
+	}
+	if len(names) == 0 {
+		return
+	}
+	existing, _ := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id)
+	activeOrPassed := map[string]bool{}
+	for _, cr := range existing {
+		switch cr.GetStatus() {
+		case "passed", "queued", "running":
+			activeOrPassed[cr.GetCheckName()] = true
+		}
+	}
+	specs, _ := d.resolveNamedAutomationBashSpecs(ctx, cs, slice, patchset, names, mergeEval)
+	var toSend []checks.CheckSpec
+	for _, spec := range specs {
+		if activeOrPassed[spec.Name] {
+			continue
+		}
+		toSend = append(toSend, spec)
+	}
+	if len(toSend) > 0 {
+		_, _ = d.sendChecks(ctx, cs, slice, patchset, toSend, "")
+	}
 }
 
 func (d *checkDispatcher) resolveAutomationBashCheckSpec(ctx context.Context, slice *corev1.Slice, patchset *corev1.Patchset, automationRunID, checkName string, mergeEval mergeRuleEval) (checks.CheckSpec, map[string]bool, bool) {
@@ -661,7 +564,7 @@ func (d *checkDispatcher) resolveAutomationBashCheckSpec(ctx context.Context, sl
 		return checks.CheckSpec{}, nil, false
 	}
 	var autoSpec automations.RunSpec
-	if json.Unmarshal(autoRun.Spec, &autoSpec) != nil || !autoSpec.Automation.Action.Bash.UsesDaemonContainer() {
+	if json.Unmarshal(autoRun.Spec, &autoSpec) != nil || autoSpec.Automation.Action.Bash == nil || autoSpec.Automation.Action.Bash.HasRunsOn() {
 		return checks.CheckSpec{}, nil, false
 	}
 	spec, ok := d.buildAutomationBashCheckSpec(ctx, slice, patchset, *autoRun, autoSpec, checkName, mergeEval)
@@ -673,6 +576,163 @@ func (d *checkDispatcher) resolveAutomationBashCheckSpec(ctx context.Context, sl
 		allowed[sec] = true
 	}
 	return spec, allowed, true
+}
+
+func (d *checkDispatcher) resolveNamedAutomationBashSpecs(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, names []string, mergeEval mergeRuleEval) ([]checks.CheckSpec, map[string]map[string]bool) {
+	if d == nil || d.Repository == nil || d.ObjectStore == nil || cs == nil || slice == nil || patchset == nil || len(names) == 0 {
+		return nil, nil
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	if account == "" {
+		return nil, nil
+	}
+	treeID := ""
+	if headCommit, err := targetRefHeadCommitID(ctx, d.Repository, cs); err == nil && headCommit != "" {
+		treeID, _ = d.Repository.RootTreeForCommit(ctx, headCommit)
+	}
+	if treeID == "" {
+		treeID = patchset.GetResultTreeId()
+	}
+	if treeID == "" {
+		return nil, nil
+	}
+	treeFiles := TreeFiles{Repository: d.Repository, Objects: d.ObjectStore}
+	seen := map[string]bool{}
+	var specs []checks.CheckSpec
+	secretAllow := map[string]map[string]bool{}
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		matches, _, err := automations.Resolve(ctx, treeFiles, treeID, automations.Event{
+			Account: account,
+			Ref:     cs.GetTargetRef(),
+			Only:    name,
+		})
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			if m.Automation.Action.Kind != automations.ActionBash || m.Automation.Action.Bash == nil || m.Automation.Action.Bash.HasRunsOn() {
+				continue
+			}
+			checkName := m.ID
+			if len(m.Automation.Checks) > 0 {
+				checkName = automations.CheckID(m.ID, m.Automation.Checks[0])
+			}
+			if seen[checkName] {
+				continue
+			}
+			seen[checkName] = true
+			spec, ok := d.buildAutomationBashCheckSpec(ctx, slice, patchset, storage.AutomationRun{
+				Account:      account,
+				Folder:       m.Folder,
+				AutomationID: m.ID,
+			}, automations.RunSpec{
+				Automation:     m.Automation,
+				DefinitionTree: treeID,
+			}, checkName, mergeEval)
+			if !ok {
+				continue
+			}
+			specs = append(specs, spec)
+			allow := make(map[string]bool, len(m.Automation.Secrets))
+			for _, sec := range m.Automation.Secrets {
+				allow[sec] = true
+			}
+			secretAllow[spec.Name] = allow
+		}
+	}
+	return specs, secretAllow
+}
+
+func (d *checkDispatcher) resolvePatchsetAutomationBashSpecs(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, mergeEval mergeRuleEval) ([]checks.CheckSpec, map[string]map[string]bool) {
+	if d == nil || d.Repository == nil || d.ObjectStore == nil || cs == nil || slice == nil || patchset == nil {
+		return nil, nil
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	if account == "" {
+		return nil, nil
+	}
+	treeID := ""
+	if headCommit, err := targetRefHeadCommitID(ctx, d.Repository, cs); err == nil && headCommit != "" {
+		treeID, _ = d.Repository.RootTreeForCommit(ctx, headCommit)
+	}
+	if treeID == "" {
+		treeID = patchset.GetResultTreeId()
+	}
+	if treeID == "" {
+		return nil, nil
+	}
+	changes := make([]automations.Change, 0, len(patchset.GetChangedPaths()))
+	for _, p := range patchset.GetChangedPaths() {
+		changes = append(changes, automations.Change{Kind: "modify", Path: p})
+	}
+	treeFiles := TreeFiles{Repository: d.Repository, Objects: d.ObjectStore}
+	seen := map[string]bool{}
+	var specs []checks.CheckSpec
+	secretAllow := map[string]map[string]bool{}
+	allowHostDaemon := !d.Engine.HasCloudDispatcher()
+	for _, kind := range []string{automations.EventChangesetCreated, automations.EventChangesetUpdated} {
+		matches, _, err := automations.Resolve(ctx, treeFiles, treeID, automations.Event{
+			Kind:    kind,
+			Account: account,
+			Ref:     cs.GetTargetRef(),
+			Changes: changes,
+		})
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			if m.Automation.Action.Kind != automations.ActionBash || m.Automation.Action.Bash == nil || m.Automation.Action.Bash.HasRunsOn() {
+				continue
+			}
+			if !m.Automation.Action.Bash.UsesDaemonContainer() && !allowHostDaemon {
+				continue
+			}
+			checkName := m.ID
+			if len(m.Automation.Checks) > 0 {
+				checkName = automations.CheckID(m.ID, m.Automation.Checks[0])
+			}
+			if seen[checkName] {
+				continue
+			}
+			seen[checkName] = true
+			spec, ok := d.buildAutomationBashCheckSpec(ctx, slice, patchset, storage.AutomationRun{
+				Account:      account,
+				Folder:       m.Folder,
+				AutomationID: m.ID,
+			}, automations.RunSpec{
+				Automation:     m.Automation,
+				DefinitionTree: treeID,
+			}, checkName, mergeEval)
+			if !ok {
+				continue
+			}
+			specs = append(specs, spec)
+			allow := make(map[string]bool, len(m.Automation.Secrets))
+			for _, sec := range m.Automation.Secrets {
+				allow[sec] = true
+			}
+			secretAllow[spec.Name] = allow
+		}
+	}
+	var mergeNames []string
+	mergeNames = append(mergeNames, mergeEval.RegenerateCheckNames()...)
+	mergeNames = append(mergeNames, mergeEval.RecheckChecks...)
+	if len(mergeNames) > 0 {
+		namedSpecs, namedAllow := d.resolveNamedAutomationBashSpecs(ctx, cs, slice, patchset, mergeNames, mergeEval)
+		for _, spec := range namedSpecs {
+			if seen[spec.Name] {
+				continue
+			}
+			seen[spec.Name] = true
+			specs = append(specs, spec)
+			secretAllow[spec.Name] = namedAllow[spec.Name]
+		}
+	}
+	return specs, secretAllow
 }
 
 func (d *checkDispatcher) buildAutomationBashCheckSpec(ctx context.Context, slice *corev1.Slice, patchset *corev1.Patchset, run storage.AutomationRun, autoSpec automations.RunSpec, checkName string, mergeEval mergeRuleEval) (checks.CheckSpec, bool) {
@@ -704,7 +764,7 @@ func (d *checkDispatcher) buildAutomationBashCheckSpec(ctx context.Context, slic
 	if account == "" {
 		account = run.Account
 	}
-	spec := automationspec.BashToCheckSpec(account, run.Folder, checkName, runCmd, autoSpec.Automation.Timeout, bash, nil, true)
+	spec := automationspec.BashToCheckSpec(account, run.Folder, checkName, runCmd, autoSpec.Automation.Timeout, bash, nil, false)
 	if canonPaths := mergeEval.RegenerateByCheck[spec.Name]; len(canonPaths) > 0 {
 		logical := logicalPathsForAccount(account, canonPaths)
 		spec.CapturePaths = logical

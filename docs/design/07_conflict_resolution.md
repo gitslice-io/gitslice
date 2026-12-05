@@ -802,9 +802,9 @@ rules:
   text merge — even one without conflict markers. It starts from the new base's
   version and regenerates the matched path(s):
   - **Server (`merge_on_submit` / restack):** When `check` is set and the slice
-    has a CI daemon defining that check in `.gitslice/checks.yaml` (including
-    `started_by: trigger`), the server creates the `submit_merge` patchset and
-    dispatches the check with `capture_paths`. When the check passes, the
+    has a CI daemon defining that `action.bash` automation in
+    `.gitslice/automations.yaml`, the server creates the `submit_merge` patchset
+    and dispatches the check with `capture_paths`. When the check passes, the
     daemon returns the regenerated file contents in `CheckRunUpdate.captured_files`
     and the server — after strictly validating every path against the landed
     `merge.yaml` — writes back a mechanical `submit_regenerate` patchset, which

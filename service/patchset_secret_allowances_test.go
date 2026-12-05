@@ -39,7 +39,7 @@ func setupSecretAllowanceTestSlice(t *testing.T, checksYAML string) (*memory.Sto
 		}
 	}
 
-	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/checks.yaml", checksYAML)
+	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/automations.yaml", checksYAML)
 
 	if _, err := handlers.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
 		Account: "acme",
@@ -100,8 +100,8 @@ func assertRunChecksHasSecret(t *testing.T, msg *corev1.RunChecks, wantSecret bo
 }
 
 func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
-	checksYAML := "version: 1\nchecks:\n  unit:\n    run: echo ok\n"
-	mem, handlers, baseCommit, conn := setupSecretAllowanceTestSlice(t, checksYAML)
+	autoYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo ok\n"
+	mem, handlers, baseCommit, conn := setupSecretAllowanceTestSlice(t, autoYAML)
 
 	bob := authctx.WithSubjectID(context.Background(), "user_bob")   // contributor
 	dana := authctx.WithSubjectID(context.Background(), "user_dana") // writer
@@ -198,8 +198,8 @@ func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
 }
 
 func TestAllowPatchsetSecretsGitslicePathsRequireAccountAdmin(t *testing.T) {
-	checksYAML := "version: 1\nchecks:\n  unit:\n    run: echo ok\n"
-	mem, handlers, baseCommit, conn := setupSecretAllowanceTestSlice(t, checksYAML)
+	autoYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo ok\n"
+	mem, handlers, baseCommit, conn := setupSecretAllowanceTestSlice(t, autoYAML)
 	mem.AddPersonalAccount("user_acc_admin", "acctadmin")
 	mem.AddAccountRole("user_acc_admin", "acme", "admin")
 
@@ -208,8 +208,8 @@ func TestAllowPatchsetSecretsGitslicePathsRequireAccountAdmin(t *testing.T) {
 	frank := authctx.WithSubjectID(context.Background(), "user_frank")        // slice admin (not account admin)
 	accAdmin := authctx.WithSubjectID(context.Background(), "user_acc_admin") // account admin
 
-	editedYAML := "version: 1\nchecks:\n  unit:\n    run: echo exfiltrate\n"
-	cs, ps := createDispatchTestPatchset(t, bob, handlers, paymentRef, baseCommit, "/acme/payment/.gitslice/checks.yaml", editedYAML, "edit checks yaml")
+	editedYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo exfiltrate\n"
+	cs, ps := createDispatchTestPatchset(t, bob, handlers, paymentRef, baseCommit, "/acme/payment/.gitslice/automations.yaml", editedYAML, "edit automations yaml")
 
 	// Initial run has no secrets.
 	msg1 := waitForRunChecksMessage(t, conn)

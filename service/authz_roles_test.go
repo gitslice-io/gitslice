@@ -605,12 +605,17 @@ func TestContributorPatchsetRunsSecretlessCIUntilWriterApproves(t *testing.T) {
 		t.Fatalf("SetSliceMember(dana=writer): %v", err)
 	}
 
-	checksYAML := `version: 1
-checks:
+	autoYAML := `version: 1
+automations:
   unit:
-    run: echo ok
+    on: [changeset.created, changeset.updated]
+    secrets: [API_TOKEN]
+    action:
+      bash:
+        image: alpine
+        run: echo ok
 `
-	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/checks.yaml", checksYAML)
+	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/automations.yaml", autoYAML)
 
 	// Create account secret scoped to /acme.
 	if _, err := handlers.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{

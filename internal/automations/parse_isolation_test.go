@@ -135,7 +135,9 @@ automations:
   ci:
     on: [changeset.created, changeset.updated]
     action:
-      check: [test]
+      bash:
+        image: golang:1.25
+        run: go test ./...
   deploy-server:
     on: [push, manual]
     action:

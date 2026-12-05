@@ -42,21 +42,6 @@ automations:
 		}
 	})
 
-	t.Run("rejects required on action.check", func(t *testing.T) {
-		_, err := Parse([]byte(`
-version: 1
-automations:
-  ci:
-    on: [changeset.created]
-    required: true
-    action:
-      check: [unit]
-`))
-		if err == nil || !strings.Contains(err.Error(), "checks.yaml") {
-			t.Fatalf("Parse() error = %v, want error directing to checks.yaml", err)
-		}
-	})
-
 	t.Run("rejects required on push-only automation", func(t *testing.T) {
 		_, err := Parse([]byte(`
 version: 1

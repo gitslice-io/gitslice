@@ -134,10 +134,11 @@ func LeaseFor(spec RunSpec) time.Duration {
 	return RunLease
 }
 
-// CheckLauncher runs checks.yaml checks on a changeset's CI daemon for a
-// check action, linked to the automation run, and says how many runs it created.
+// CheckLauncher runs containerized action.bash automations on a changeset's
+// automation daemon pool, linked to the automation run, and returns how many
+// check runs it created.
 type CheckLauncher interface {
-	LaunchAutomationChecks(ctx context.Context, changesetID, patchsetID string, names []string, automationRunID string) (int, error)
+	LaunchAutomationBash(ctx context.Context, run storage.AutomationRun, spec RunSpec) (int, error)
 }
 
 // Engine turns events into automation runs and runs them (design/34_automations.md).
@@ -200,6 +201,14 @@ func (e *Engine) TemplateLookup() TemplateLookup {
 // DispatchConfigured says whether worker actions can run.
 func (e *Engine) DispatchConfigured() bool {
 	return e.opts.DispatchURL != "" && e.opts.DispatchSecret != ""
+}
+
+// HasCloudDispatcher reports whether the engine is configured with a Cloudflare
+// automation-dispatch origin. When false (self-hosted/local servers), changeset
+// action.bash automations without runs_on fall back to the slice/account daemon
+// pool rather than failing for lack of a cloud container dispatcher.
+func (e *Engine) HasCloudDispatcher() bool {
+	return e != nil && e.opts.DispatchURL != ""
 }
 
 // MayHaveAutomations says whether any triggers file exists, cached for 30 s.
@@ -590,7 +599,7 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 	switch m.Automation.Action.Kind {
 	case ActionHTTP:
 		maxAttempts = len(outbound.DefaultRetryDelays) + 1
-	case ActionCheck, ActionSteps:
+	case ActionSteps:
 		maxAttempts = 1
 	}
 	runsOn := ""

@@ -180,32 +180,17 @@ func runWorkspaceChecks(ctx context.Context, root string, includedPaths, changed
 		includedPaths = []string{"/"}
 	}
 	diskReader := workspaceDiskTreeReader{root: root, includedPaths: includedPaths}
-	plan, err := checks.ResolvePlan(ctx, diskReader, "", changedPaths, includedPaths, nil)
-	if err != nil {
-		return nil, err
-	}
-	autoSpecs, autoSkipped := resolveLocalBashAutomations(ctx, diskReader, changedPaths, plan.Runnable)
-	plan.Runnable = append(plan.Runnable, autoSpecs...)
-	plan.Skipped = append(plan.Skipped, autoSkipped...)
+	runnable, skippedList := resolveLocalBashAutomations(ctx, diskReader, changedPaths)
 
 	var results []WorkspaceCheckResult
-	for _, skipped := range plan.Skipped {
+	for _, skipped := range skippedList {
 		results = append(results, WorkspaceCheckResult{
 			Name:    skipped.Name,
 			Status:  "skipped",
 			Summary: oneLineSummary(skipped.Reason),
 		})
 	}
-	for _, errored := range plan.Errored {
-		results = append(results, WorkspaceCheckResult{
-			Name:     errored.Name,
-			Status:   "errored",
-			ExitCode: -1,
-			Summary:  oneLineSummary(errored.Reason),
-			Log:      errored.Reason,
-		})
-	}
-	for _, spec := range plan.Runnable {
+	for _, spec := range runnable {
 		if spec.OutOfSlice {
 			results = append(results, WorkspaceCheckResult{
 				Name:       spec.Name,
@@ -327,9 +312,9 @@ func (r workspaceDiskTreeReader) ReadFile(ctx context.Context, _ string, logical
 		return nil, err
 	}
 	if lastErr != nil {
-		return nil, checks.ErrNotFound
+		return nil, automationspec.ErrNotFound
 	}
-	return nil, checks.ErrNotFound
+	return nil, automationspec.ErrNotFound
 }
 
 func (r workspaceDiskTreeReader) candidateRelPaths(logicalPath string) []string {
@@ -394,26 +379,12 @@ func uniqueStrings(values []string) []string {
 	return out
 }
 
-type workspaceAutomationTreeReader struct {
-	disk workspaceDiskTreeReader
-}
-
-func (r workspaceAutomationTreeReader) ReadFile(ctx context.Context, rootTreeID, logicalPath string) ([]byte, error) {
-	data, err := r.disk.ReadFile(ctx, rootTreeID, logicalPath)
-	if errors.Is(err, checks.ErrNotFound) {
-		return nil, automationspec.ErrNotFound
-	}
-	return data, err
-}
-
 // resolveLocalBashAutomations resolves changeset-triggered action.bash
-// automations from .gitslice/automations.yaml in the local workspace so `gs ci`
-// runs unified automation-based CI checks alongside legacy checks.yaml checks.
+// automations from .gitslice/automations.yaml in the local workspace for `gs ci`.
 func resolveLocalBashAutomations(
 	ctx context.Context,
 	disk workspaceDiskTreeReader,
 	changedPaths []string,
-	existing []checks.CheckSpec,
 ) ([]checks.CheckSpec, []checks.SkippedCheck) {
 	if len(changedPaths) == 0 {
 		return nil, nil
@@ -429,12 +400,8 @@ func resolveLocalBashAutomations(
 	if account == "" {
 		return nil, nil
 	}
-	seen := make(map[string]struct{}, len(existing))
-	for _, spec := range existing {
-		seen[spec.Name] = struct{}{}
-	}
-	tree := workspaceAutomationTreeReader{disk: disk}
-	matches, err := automationspec.ResolveChangesetBash(ctx, tree, "", account, automationspec.DefaultRef, changedPaths)
+	seen := make(map[string]struct{})
+	matches, err := automationspec.ResolveChangesetBash(ctx, disk, "", account, automationspec.DefaultRef, changedPaths)
 	if err != nil {
 		return nil, nil
 	}
@@ -457,7 +424,7 @@ func resolveLocalBashAutomations(
 		bash := m.Automation.Action.Bash
 		runCmd := bash.Run
 		if bash.Script != "" {
-			rawScript, serr := tree.ReadFile(ctx, "", path.Join(m.Folder, ".gitslice", bash.Script))
+			rawScript, serr := disk.ReadFile(ctx, "", path.Join(m.Folder, ".gitslice", bash.Script))
 			if serr != nil {
 				skipped = append(skipped, checks.SkippedCheck{
 					Name:   m.ID,
@@ -468,6 +435,7 @@ func resolveLocalBashAutomations(
 			runCmd = string(rawScript)
 		}
 		spec := automationspec.BashToCheckSpec(account, m.Folder, m.ID, runCmd, m.Automation.Timeout, bash, nil, true)
+		spec.Required = m.Automation.Required
 		specs = append(specs, spec)
 		seen[m.ID] = struct{}{}
 	}

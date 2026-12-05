@@ -249,6 +249,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		leases:    opts.LeaseCoordinator,
 		nodeID:    opts.NodeID,
 	}
+	checkDispatcher.reuseChecks = changesetSvc.reuseIdenticalTreeChecks
 	if opts.AutomationEngine != nil {
 		h.setAutomationEngine(opts.AutomationEngine)
 	}

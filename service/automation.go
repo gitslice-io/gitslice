@@ -570,7 +570,6 @@ func automationDefinitionProto(m automations.Match) *corev1.AutomationDefinition
 				Condition: step.If,
 				Action:    step.Action.Kind,
 				Worker:    step.Action.Worker,
-				Checks:    step.Action.Check,
 				TimeoutMs: step.Timeout.Milliseconds(),
 			}
 			if step.Action.Uses != nil {

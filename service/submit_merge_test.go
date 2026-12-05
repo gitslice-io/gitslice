@@ -162,16 +162,24 @@ func syncChangesetOntoHead(t *testing.T, ctx context.Context, handlers *Handlers
 
 func TestOptimisticPushrebasePathDisjointCarryoverLandsImmediately(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "pushrebase-ok", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   unit-a:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go test ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./svc-a/..."
   lint-a:
+    on: [changeset.created, changeset.updated]
     required: false
     paths: ["svc-a/**"]
-    run: "go vet ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go vet ./svc-a/..."
 `,
 		"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 		"/acme/svc-b/worker.go":  "package svcb\nfunc W() int { return 1 }\n",
@@ -258,12 +266,16 @@ drained:
 
 func TestOptimisticPushrebaseCarryoverRefusedOnOverlappingPath(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "pushrebase-overlap", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   unit-a:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go test ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./svc-a/..."
 `,
 		"/acme/svc-a/shared.txt": "line1\nline2\nline3\nline4\nline5\n",
 	})
@@ -310,7 +322,7 @@ func TestOptimisticPushrebaseCarryoverRefusedOnSensitiveFiles(t *testing.T) {
 		path string
 		body string
 	}{
-		{name: "gitslice_checks", path: "/acme/.gitslice/checks.yaml", body: "version: 1\nchecks:\n  unit-a:\n    required: true\n    paths: [\"svc-a/**\"]\n    run: \"echo v2\"\n"},
+		{name: "gitslice_automations", path: "/acme/.gitslice/automations.yaml", body: "version: 1\nautomations:\n  unit-a:\n    on: [changeset.created, changeset.updated]\n    required: true\n    paths: [\"svc-a/**\"]\n    action:\n      bash:\n        image: alpine\n        run: \"echo v2\"\n"},
 		{name: "gitslice_owners", path: "/acme/.gitslice/owners.yaml", body: "version: 1\nowners: []\n"},
 		{name: "go_mod", path: "/acme/go.mod", body: "module example.com/acme\ngo 1.24\n"},
 		{name: "go_sum", path: "/acme/go.sum", body: "example.com/dep v1.0.0 h1:abc\n"},
@@ -331,12 +343,16 @@ func TestOptimisticPushrebaseCarryoverRefusedOnSensitiveFiles(t *testing.T) {
 	for _, tc := range sensitiveCases {
 		t.Run(tc.name, func(t *testing.T) {
 			mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "sens-"+tc.name, map[string]string{
-				"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+				"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   unit-a:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go test ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./svc-a/..."
 `,
 				"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 			})
@@ -389,12 +405,16 @@ checks:
 
 func TestOptimisticPushrebaseCarryoverRefusedWhenCheckPathsTriggerOverlaps(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "trigger-overlap", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   unit-a:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go test ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./svc-a/..."
 `,
 		"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 		"/acme/svc-a/helper.go":  "package svca\nfunc H() int { return 1 }\n",
@@ -434,11 +454,15 @@ checks:
 
 func TestOptimisticPushrebaseCarryoverRefusedWhenSubfolderCheckScopeOverlaps(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "subfolder-overlap", map[string]string{
-		"/acme/svc-a/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/svc-a/.gitslice/automations.yaml": `version: 1
+automations:
   unit:
+    on: [changeset.created, changeset.updated]
     required: true
-    run: "go test ./..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./..."
 `,
 		"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 		"/acme/svc-a/helper.go":  "package svca\nfunc H() int { return 1 }\n",
@@ -468,14 +492,17 @@ checks:
 
 func TestOptimisticPushrebaseCarryoverRefusedWhenUnfilteredCheckBuildInputChanges(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "build-input", map[string]string{
-		"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   root-unit:
+    on: [changeset.created, changeset.updated]
     required: true
-    build:
-      dockerfile: docker/test.df
-      inputs: ["scripts/env.sh"]
-    run: "go test ./..."
+    action:
+      bash:
+        build:
+          dockerfile: docker/test.df
+          inputs: ["scripts/env.sh"]
+        run: "go test ./..."
 `,
 		"/acme/docker/test.df":   "FROM golang:1.24\n",
 		"/acme/scripts/env.sh":   "export FOO=1\n",
@@ -521,16 +548,24 @@ func TestOptimisticPushrebaseCarryoverRefusedWhenRequiredCheckMissingOrFailed(t 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "req-"+tc.name, map[string]string{
-				"/acme/.gitslice/checks.yaml": `version: 1
-checks:
+				"/acme/.gitslice/automations.yaml": `version: 1
+automations:
   unit-a:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go test ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go test ./svc-a/..."
   lint-a:
+    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-a/**"]
-    run: "go vet ./svc-a/..."
+    action:
+      bash:
+        image: alpine
+        run: "go vet ./svc-a/..."
 `,
 				"/acme/svc-a/handler.go": "package svca\nfunc V() int { return 1 }\n",
 				"/acme/svc-b/worker.go":  "package svcb\nfunc W() int { return 1 }\n",
@@ -594,7 +629,7 @@ func TestCarryoverPolicyAllowlistAndMetadataRoundTrip(t *testing.T) {
 	if sens, _ := policy.IsSensitivePath("/acme/svc-b/worker.go", "acme"); !sens {
 		t.Fatal("expected /acme/svc-b/worker.go to be blocked outside docs/** allowlist")
 	}
-	if sens, _ := policy.IsSensitivePath("/acme/docs/.gitslice/checks.yaml", "acme"); !sens {
+	if sens, _ := policy.IsSensitivePath("/acme/docs/.gitslice/automations.yaml", "acme"); !sens {
 		t.Fatal("expected .gitslice path to ALWAYS be blocked even inside docs/** allowlist")
 	}
 

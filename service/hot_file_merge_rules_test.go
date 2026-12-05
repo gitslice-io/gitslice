@@ -101,11 +101,14 @@ func TestHotFileMergeRecheckForcesCheckOnCleanTextMerge(t *testing.T) {
 	defer handlers.Agent.hub.UnregisterDaemon(conn)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/hotapp/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/hotapp/.gitslice/automations.yaml": `version: 1
+automations:
   lockfile-check:
-    started_by: automation
-    run: "echo verify lockfile"
+    on: [manual]
+    action:
+      bash:
+        image: alpine
+        run: "echo verify lockfile"
 `,
 		"/acme/hotapp/.gitslice/merge.yaml": `version: 1
 rules:
@@ -265,14 +268,20 @@ func TestHotFileRegenerateWithCIDaemonCapturesAndWritesBack(t *testing.T) {
 	defer handlers.Agent.hub.UnregisterDaemon(conn)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/regenci/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/regenci/.gitslice/automations.yaml": `version: 1
+automations:
   regen-lockfile:
-    started_by: automation
-    run: "echo regen"
+    on: [manual]
+    action:
+      bash:
+        image: alpine
+        run: "echo regen"
   lockfile-check:
-    started_by: automation
-    run: "echo verify"
+    on: [manual]
+    action:
+      bash:
+        image: alpine
+        run: "echo verify"
 `,
 		"/acme/regenci/.gitslice/merge.yaml": `version: 1
 rules:
@@ -535,11 +544,14 @@ func TheirsFunc(n int) string {
 `
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/astapp/.gitslice/checks.yaml": `version: 1
-checks:
+		"/acme/astapp/.gitslice/automations.yaml": `version: 1
+automations:
   ast-verify:
-    started_by: automation
-    run: "go test ./..."
+    on: [manual]
+    action:
+      bash:
+        image: alpine
+        run: "go test ./..."
 `,
 		"/acme/astapp/.gitslice/merge.yaml": `version: 1
 rules:

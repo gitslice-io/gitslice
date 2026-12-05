@@ -15,7 +15,7 @@ export const gitTranslations: Array<[string, string]> = [
   ["git tag", "gs tag create <name> / gs tag list"],
   ["git log / git blame", "gs log / gs blame <path>"],
   ["git grep / GitHub code search", "gs search <query> (plus web UI /search and MCP search_code / find_symbols / find_references)"],
-  ["GitHub Actions / CI config", ".gitslice/checks.yaml and .gitslice/automations.yaml"],
+  ["GitHub Actions / CI config", ".gitslice/automations.yaml"],
   ["Git hooks (.git/hooks, pre-commit, husky)", ".gitslice/hooks.yaml + gs hooks trust (bypass with --no-verify on gs create/modify)"],
   ["Git LFS (large binaries)", "Commit binaries directly — Gitslice hydrates blobs on demand (up to 256 MiB per file)"],
   ["Git submodules", "Normal folders + slices (or automatic materialization in Git follower mode)"],

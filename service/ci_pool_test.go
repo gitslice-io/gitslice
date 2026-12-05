@@ -19,20 +19,20 @@ import (
 
 func putChecksForPoolTest(t *testing.T, mem *memory.Stores, names ...string) {
 	t.Helper()
-	content := "version: 1\nchecks:\n"
+	content := "version: 1\nautomations:\n"
 	for _, name := range names {
-		content += "  " + name + ":\n    required: true\n    run: \"echo " + name + "\"\n"
+		content += "  " + name + ":\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        image: alpine\n        run: \"echo " + name + "\"\n"
 	}
 	data := []byte(content)
 	hash := objectid.RawContentHash(data)
 	mem.PutObject(objectstore.BlobKey(hash), data)
 	mem.PutCommitWithFiles("commit_with_pool_checks", []storage.FileEntry{{
-		Path:        "/acme/.gitslice/checks.yaml",
+		Path:        "/acme/.gitslice/automations.yaml",
 		BlobID:      objectid.BlobID(data),
 		ContentHash: hash,
 		Mode:        0o100644,
 		Size:        int64(len(data)),
-	}}, []string{"/acme/.gitslice/checks.yaml"})
+	}}, []string{"/acme/.gitslice/automations.yaml"})
 }
 
 // poolSlice makes a slice whose pool is daemons, each exposed to it.

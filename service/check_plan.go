@@ -1,106 +1,13 @@
 package service
 
 import (
-	"context"
-	"errors"
-	"fmt"
 	"path"
 	"sort"
 	"strings"
 
 	"gitslice.io/gitslice/internal/checks"
-	"gitslice.io/gitslice/internal/gitslicecfg"
-	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
-
-const maxCheckTreeReadFileBytes = 64 << 20
-
-type checkTreeReader struct {
-	repository storage.RepositoryStore
-	objects    ObjectStore
-	account    string
-}
-
-func (r checkTreeReader) ReadFile(ctx context.Context, rootTreeID, logicalPath string) ([]byte, error) {
-	if r.repository == nil || r.objects == nil {
-		return nil, fmt.Errorf("check tree reader is not configured")
-	}
-	reader := newGitsliceTreeReader(r.repository, r.objects, maxCheckTreeReadFileBytes, r.account, checks.ErrNotFound)
-	data, err := reader.ReadFile(ctx, rootTreeID, logicalPath)
-	if errors.Is(err, gitslicecfg.ErrFileTooLarge) {
-		return nil, status.Errorf(codes.ResourceExhausted, "check file %s exceeds %d byte limit", logicalPath, maxCheckTreeReadFileBytes)
-	}
-	return data, err
-}
-
-func (d *checkDispatcher) checkResolver(account string) *gitslicecfg.Resolver[*checks.File] {
-	account = strings.TrimSpace(account)
-	d.checkResolversMu.Lock()
-	defer d.checkResolversMu.Unlock()
-	if d.checkResolvers == nil {
-		d.checkResolvers = make(map[string]*gitslicecfg.Resolver[*checks.File])
-	}
-	if r, ok := d.checkResolvers[account]; ok {
-		return r
-	}
-	if len(d.checkResolvers) >= 256 {
-		clear(d.checkResolvers)
-	}
-	r := checks.NewResolver(checkTreeReader{
-		repository: d.Repository,
-		objects:    d.ObjectStore,
-		account:    account,
-	})
-	d.checkResolvers[account] = r
-	return r
-}
-
-func (d *checkDispatcher) resolveCheckPlan(ctx context.Context, slice *corev1.Slice, patchset *corev1.Patchset) (*checks.Plan, error) {
-	return d.resolveCheckPlanWithPaths(ctx, slice, patchset, nil)
-}
-
-func (d *checkDispatcher) resolveCheckPlanWithPaths(ctx context.Context, slice *corev1.Slice, patchset *corev1.Patchset, extraPaths []string) (*checks.Plan, error) {
-	if d == nil {
-		return nil, fmt.Errorf("check dispatcher is not configured")
-	}
-	if slice == nil || slice.Ref == nil || slice.Definition == nil {
-		return nil, fmt.Errorf("slice definition is required")
-	}
-	if patchset == nil {
-		return nil, fmt.Errorf("patchset is required")
-	}
-	if strings.TrimSpace(patchset.ResultTreeId) == "" {
-		return nil, fmt.Errorf("patchset result tree is required")
-	}
-	changed := patchset.ChangedPaths
-	if len(extraPaths) > 0 {
-		seen := make(map[string]struct{}, len(changed)+len(extraPaths))
-		merged := make([]string, 0, len(changed)+len(extraPaths))
-		for _, p := range changed {
-			seen[p] = struct{}{}
-			merged = append(merged, p)
-		}
-		for _, p := range extraPaths {
-			if _, ok := seen[p]; ok {
-				continue
-			}
-			seen[p] = struct{}{}
-			merged = append(merged, p)
-		}
-		changed = merged
-	}
-	return checks.ResolveWithResolver(
-		ctx,
-		d.checkResolver(slice.Ref.Account),
-		patchset.ResultTreeId,
-		logicalPathsForAccount(slice.Ref.Account, changed),
-		logicalPathsForAccount(slice.Ref.Account, slice.Definition.IncludedPaths),
-		nil,
-	)
-}
 
 func checkRunSpecFromPlan(runID string, spec checks.CheckSpec, secrets map[string]string) *corev1.CheckRunSpec {
 	return &corev1.CheckRunSpec{
@@ -204,24 +111,6 @@ func patchsetByID(cs *corev1.Changeset, patchsetID string) *corev1.Patchset {
 		}
 	}
 	return nil
-}
-
-// runnableCICheck finds a runnable check, in-slice or out-of-slice, that the
-// slice's CI daemon can run for the patchset.
-func runnableCICheck(plan *checks.Plan, checkName string) (checks.CheckSpec, bool) {
-	return plan.Spec(checkName)
-}
-
-func erroredCheckReason(plan *checks.Plan, checkName string) string {
-	if plan == nil {
-		return ""
-	}
-	for _, errored := range plan.Errored {
-		if errored.Name == checkName {
-			return errored.Reason
-		}
-	}
-	return ""
 }
 
 func copyStringMap(in map[string]string) map[string]string {

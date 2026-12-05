@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/mcpserver"
 	"gitslice.io/gitslice/internal/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -188,12 +187,9 @@ func (r Runner) workspaceRequiredChecksForChangeset(ctx context.Context, cs *cor
 	if len(included) == 0 {
 		included = []string{"/"}
 	}
-	plan, err := checks.ResolvePlan(ctx, workspaceDiskTreeReader{root: root, includedPaths: included}, "", ps.GetChangedPaths(), included, nil)
-	if err != nil || plan == nil {
-		return out
-	}
+	runnable, _ := resolveLocalBashAutomations(ctx, workspaceDiskTreeReader{root: root, includedPaths: included}, ps.GetChangedPaths())
 	accountPrefix := strings.TrimSpace(ws.Account)
-	for _, spec := range plan.Runnable {
+	for _, spec := range runnable {
 		if !spec.Required {
 			continue
 		}
@@ -353,9 +349,9 @@ func (w *checkProgressWatch) observe(changesetID, pendingCheck string, required 
 		firstFailure := failed[0]
 		name := strings.TrimSpace(firstFailure.GetCheckName())
 		st := strings.ToLower(strings.TrimSpace(firstFailure.GetStatus()))
-		hint := fmt.Sprintf("Run gs check rerun %s %s to retry.", shortCS, name)
+		hint := fmt.Sprintf("Run gs auto rerun --changeset %s %s to retry.", shortCS, name)
 		if runID := strings.TrimSpace(firstFailure.GetId()); runID != "" {
-			hint = fmt.Sprintf("Run gs check logs %s to inspect, or gs check rerun %s %s to retry.", runID, shortCS, name)
+			hint = fmt.Sprintf("Run gs auto logs %s to inspect, or gs auto rerun --changeset %s %s to retry.", runID, shortCS, name)
 		}
 		msg := fmt.Sprintf("required check %q %s", name, st)
 		if summary := strings.TrimSpace(firstFailure.GetSummary()); summary != "" {
@@ -368,7 +364,7 @@ func (w *checkProgressWatch) observe(changesetID, pendingCheck string, required 
 		names = append(names, strings.TrimSpace(run.GetCheckName()))
 	}
 	msg := fmt.Sprintf("%d required checks failed: %s", len(failed), strings.Join(names, ", "))
-	hint := fmt.Sprintf("Run gs check rerun %s --failed to retry all failed checks, or gs check list %s to inspect.", shortCS, shortCS)
+	hint := fmt.Sprintf("Run gs auto rerun --changeset %s --failed to retry all failed checks, or gs auto runs --changeset %s to inspect.", shortCS, shortCS)
 	return userError("required_check_failed", msg, hint)
 }
 

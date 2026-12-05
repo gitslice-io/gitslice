@@ -155,19 +155,19 @@ func TestFolderRequiredChecksGateSubmitAndResistSpoofing(t *testing.T) {
 	alice, bob := subjectCtx("user_alice"), subjectCtx("user_bob")
 
 	// Slice acme/payment has NO slice-level required_checks.
-	// Configure a folder-level required check in /acme/payment/.gitslice/checks.yaml.
+	// Configure a folder-level required check in /acme/payment/.gitslice/automations.yaml.
 	ref, err := h.Repository.GetRef(alice, &corev1.GetRefRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfgCS, _ := createStandaloneChangesetWithPatchset(t, alice, h, ref.CommitId, "add folder required check",
-		"/acme/payment/.gitslice/checks.yaml",
-		"version: 1\nchecks:\n  unit:\n    run: go test ./...\n    required: true\n    paths: [\"src/**\"]\n")
+		"/acme/payment/.gitslice/automations.yaml",
+		"version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    paths: [\"src/**\"]\n    action:\n      bash:\n        run: go test ./...\n")
 	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: cfgCS.Id}); err != nil {
-		t.Fatalf("land checks.yaml: %v", err)
+		t.Fatalf("land automations.yaml: %v", err)
 	}
 	if _, err := mem.Changesets.PublishPending(context.Background(), 16); err != nil {
-		t.Fatalf("publish checks.yaml: %v", err)
+		t.Fatalf("publish automations.yaml: %v", err)
 	}
 
 	// 1. Change outside paths: ["src/**"] is NOT blocked by payment/unit.
@@ -189,7 +189,7 @@ func TestFolderRequiredChecksGateSubmitAndResistSpoofing(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// 3. Anti-spoofing: a draft that edits checks.yaml to remove required:true STILL cannot bypass the landed gate.
+	// 3. Anti-spoofing: a draft that edits automations.yaml to remove required:true STILL cannot bypass the landed gate.
 	upCode, err := h.Blob.UploadBlob(alice, &corev1.UploadBlobRequest{
 		Data:  []byte("package pay // v2\n"),
 		Slice: &corev1.SliceRef{Account: "acme", Slice: "payment"},
@@ -198,7 +198,7 @@ func TestFolderRequiredChecksGateSubmitAndResistSpoofing(t *testing.T) {
 		t.Fatal(err)
 	}
 	upCfg, err := h.Blob.UploadBlob(alice, &corev1.UploadBlobRequest{
-		Data:  []byte("version: 1\nchecks:\n  unit:\n    run: go test ./...\n    required: false\n    paths: [\"src/**\"]\n"),
+		Data:  []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: false\n    paths: [\"src/**\"]\n    action:\n      bash:\n        run: go test ./...\n"),
 		Slice: &corev1.SliceRef{Account: "acme", Slice: "payment"},
 	})
 	if err != nil {
@@ -217,7 +217,7 @@ func TestFolderRequiredChecksGateSubmitAndResistSpoofing(t *testing.T) {
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{
 			{Op: "upsert", Path: "/acme/payment/src/pay.go", BlobId: upCode.BlobId, ContentHash: upCode.ContentHash, Mode: 0o100644},
-			{Op: "upsert", Path: "/acme/payment/.gitslice/checks.yaml", BlobId: upCfg.BlobId, ContentHash: upCfg.ContentHash, Mode: 0o100644},
+			{Op: "upsert", Path: "/acme/payment/.gitslice/automations.yaml", BlobId: upCfg.BlobId, ContentHash: upCfg.ContentHash, Mode: 0o100644},
 		},
 	})
 	if err != nil {

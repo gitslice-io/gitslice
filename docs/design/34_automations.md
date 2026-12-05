@@ -1,27 +1,31 @@
-# 34. Automations
+# 34. Automations & Continuous Integration
 
-> Consolidates `34_triggers.md`, `37_automations_and_containers.md`,
-> `38_reusable_automations_and_pipelines.md`, and the surviving event/outbound
-> primitives from `24_webhooks.md` (all archived in `design/archive/`) into one
-> authoritative specification.
+> Consolidates `17_continuous_integration.md`, `31_ci_daemon.md`,
+> `32_ci_dispatch_on_cloudflare.md`, `34_triggers.md`,
+> `37_automations_and_containers.md`, `38_reusable_automations_and_pipelines.md`,
+> and the surviving event/outbound primitives from `24_webhooks.md` (all
+> archived in `design/archive/`) into one authoritative specification.
 
 ## Goal
 
-One folder-scoped system for event-driven workflows, manual operational
-runbooks, reusable templates, and multi-step pipelines:
+One folder-scoped system for CI checks, event-driven workflows, manual
+operational runbooks, reusable templates, and multi-step pipelines:
 
 - Any folder can declare `<dir>/.gitslice/automations.yaml`. Changes anywhere
   under that folder cascade up to the account root, just like
-  `.gitslice/checks.yaml` ([17_continuous_integration.md](17_continuous_integration.md))
-  and folder-scoped secrets ([33_secrets.md](33_secrets.md)).
-- Six action types share one engine, run log, and security model: `http`,
-  `worker` (Cloudflare Dynamic Workers), `bash` (Cloudflare Containers),
-  `check` (slice/account CI daemons), `uses` (standalone reusable template
-  files outside `.gitslice/`), and `steps` (multi-step pipelines).
-- Standalone slice webhooks (`24_webhooks.md`) were removed in migration `0061`
-  and replaced by `action.http`, while the shared event bus (`internal/events`)
-  and outbound SSRF/HMAC layer (`internal/outbound`) live on underneath
-  automations and Git mirrors.
+  `.gitslice/owners.yaml` and folder-scoped secrets ([33_secrets.md](33_secrets.md)).
+- Five action types share one engine, run log, and security model: `http`,
+  `worker` (Cloudflare Dynamic Workers), `bash` (Cloudflare Containers,
+  slice/account CI daemon pools, or `runs_on` automation agents), `uses`
+  (standalone reusable template files outside `.gitslice/`), and `steps`
+  (multi-step pipelines).
+- Patchset **Checks** (`CheckRun`) are the pass/fail verdict and submit gate
+  interface produced by changeset-triggered `action.bash` automations (with
+  `required: true` or explicit `checks:`), `worker` calls to
+  `gs.checks.create`/`.update`, or local `gs cs capture` / `gs cs check`.
+- Standalone slice webhooks (`24_webhooks.md`) were replaced by `action.http`,
+  while the shared event bus (`internal/events`) and outbound SSRF/HMAC layer
+  (`internal/outbound`) live on underneath automations and Git mirrors.
 
 ## Configuration (`.gitslice/automations.yaml`)
 
@@ -29,7 +33,27 @@ runbooks, reusable templates, and multi-step pipelines:
 # services/billing/.gitslice/automations.yaml
 version: 1
 
+defaults:
+  image: golang:1.25
+  cache: [/go/pkg/mod]
+  timeout: 15m
+
+services:
+  postgres:
+    image: postgres:16
+    env: { POSTGRES_PASSWORD: test }
+    ready: pg_isready -U postgres
+
 automations:
+  unit-test:                          # id: services/billing/unit-test
+    on: [changeset.created, changeset.updated]
+    required: true
+    paths: ["**/*.go", "go.mod", "go.sum"]
+    action:
+      bash:
+        services: [postgres]
+        run: go test ./...
+
   notify-deploy:                      # id: services/billing/notify-deploy
     description: Notify deployment webhook on Go changes
     on: [push]
@@ -70,9 +94,12 @@ automations:
 | Field | Req | Meaning |
 | --- | --- | --- |
 | `version` | yes | Format version (`1`). Unknown majors are refused. |
-| `automations` | yes | Map of local name (`[a-zA-Z0-9_-]+`) to spec. Qualified ID is `<dir>/<name>` (or `<name>` at account root). May not collide with a check ID in the same folder. |
+| `defaults` | no | File-level defaults inherited by `action.bash` automations (`runs_on`, `checkout`, `image`, `build`, `setup`, `services`, `cache`, `env`, `memory`, `cpus`, `network`, `timeout`, `required`). |
+| `services` | no | Named sidecar container specs (`image`, `env`, `ports`, `command`, `ready`) referenced by `action.bash.services`. |
+| `automations` | yes | Map of local name (`[a-zA-Z0-9_-]+`) to spec. Qualified ID is `<dir>/<name>` (or `<name>` at account root). |
 | `description` | no | Human description shown in CLI and folder Policy drawer. |
 | `on` | yes | Events (`push`, `tag.created`, `changeset.*`, `check_run.completed`), `manual`, `call` (reusable template), or `schedule`. |
+| `required` | no | Marks a changeset-triggered automation as a required submit gate; defaults `checks: [<name>]` and `checkout: folder` on `action.bash`. |
 | `paths` | no | Globs relative to the defining folder or `/`-absolute, with `!` exclusions. Empty ⇒ any change under the folder. |
 | `changes` | no | File change kinds (`added`, `modified`, `deleted`, `moved`). Default: all. |
 | `refs` | no | Target refs (`main` ⇒ `refs/global/main`). Default: slice default target. |
@@ -80,14 +107,14 @@ automations:
 | `manual` | no | Access policy for `manual` runs: `roles` (`[admin]` or `[admin, writer]`), `require_human: true`, `confirm: "..."`. |
 | `secrets` | no | List of secret names at the defining folder (`[FOO]`), or mapping `{ TEMPLATE_SLOT: CALLER_SECRET }` for `action.uses`. |
 | `reveal` | no | Explicit opt-in list of secrets exposed as plaintext (for local signing or `egress: direct`); always masked in logs. |
-| `network` | no | Outbound HTTPS host allowlist (exact hostname or `*.example.com`). Default: none. |
-| `egress` | no | `bash` only: `offline` (default when `network:` omitted), `http-gate` (default when `network:` set), or `direct` (explicit raw TCP/UDP/TLS opt-in). |
+| `network` | no | Outbound HTTPS host allowlist (exact hostname or `*.example.com`) for cloud sandboxes, or `true` for daemon container network access. Default: none/offline. |
+| `egress` | no | Cloud `bash` only: `offline` (default when `network:` omitted), `http-gate` (default when `network:` set), or `direct` (explicit raw TCP/UDP/TLS opt-in). |
 | `checks` | no | Local check names (`<dir>/<name>`) the automation may create/update on a changeset. |
 | `concurrency` | no | `cancel-superseded` (default for changeset events), `serial`, `collapse-queued` (latest-only: never cancels running/waiting runs, cancels older queued runs), or `parallel`. |
 | `concurrency_group` | no | Account-wide named lock shared across automations (e.g. `prod-server` for deploy + rollback). Runs one at a time; defaults to `serial` (oldest first), or accepts `collapse-queued` (`trigger_runs.concurrency_group`). |
-| `timeout` | no | Run deadline. Worker callback wait: default `1h`, max `7d`. Bash: default `5m`, max `15m`. |
+| `timeout` | no | Run deadline. Worker callback wait: default `1h`, max `7d`. Cloud bash: default `5m`, max `15m`. Daemon container bash: default `15m`, max `60m`. |
 | `retry` | no | `worker` only: retry interrupted runs up to `N` times (max 5; default 0 = at-most-once). |
-| `action` | yes | Exactly one of `http`, `worker`, `check`, `bash`, `uses`, or `steps`. |
+| `action` | yes | Exactly one of `http`, `worker`, `bash`, `uses`, or `steps`. |
 
 ### Security Boundaries on Definitions
 
@@ -185,14 +212,7 @@ Executed directly by the Go server (`internal/automations/engine.go` +
   `action.steps` pipeline. This eliminates boilerplate JS callback workers for
   standard webhook handoffs.
 
-### 2. `check`
-Queues named checks from the folder's `.gitslice/checks.yaml` (typically marked
-`started_by: automation`) onto the slice's or account's CI daemon pool via
-`checkDispatcher.sendChecks`. Each check run carries `automation_run_id` and
-provenance `ci`. The automation run waits until its checks complete
-(`Engine.FinishIfDone` on `check_run.completed`).
-
-### 3. `worker` (Cloudflare Dynamic Workers — `workers/automation-dispatch/`)
+### 2. `worker` (Cloudflare Dynamic Workers — `workers/automation-dispatch/`)
 
 ```
 Go server (gitslice-server)                   Cloudflare (triggers.gitslice.io)
@@ -242,11 +262,25 @@ Go server (gitslice-server)                   Cloudflare (triggers.gitslice.io)
     expand inside the path, query, headers (rejecting CR/LF), or textual body
     of an already-allowlisted `https://` origin.
 
-### 4. `bash` (Cloudflare Containers — `BashRunner` DO + `cmd/gs-exec`)
+### 3. `bash` (Cloudflare Containers, CI Daemons, or `runs_on` Agents)
 
-`action: { bash: ... }` runs inline `run:` commands or `.gitslice/` scripts
-inside single-run Cloudflare Containers (`scheduling_policy: "durable_object"`)
-managed by the `BashRunner` Durable Object in `workers/automation-dispatch/src/bash_runner.ts`.
+`action: { bash: ... }` executes inline `run:` commands or `.gitslice/` scripts
+on one of three targets determined by its fields:
+
+- **`runs_on:` set** → self-hosted automation runner (`gs agent runner` /
+  `gs agent start --automation`) polling `POST /automation-runner/claim`, with
+  optional Docker/Podman `image:`, `build:`, `setup:`, and `services:` execution
+  via `internal/checkexec`.
+- **`image:` or `build:` set (without `runs_on:`)** → slice or account CI daemon
+  pool (`agentd` / `RunChecks`) via `internal/checkexec`, projecting directly
+  onto patchset `CheckRun` rows and logs.
+- **Neither set** → single-run Cloudflare Containers
+  (`scheduling_policy: "durable_object"`) managed by the `BashRunner` Durable
+  Object in `workers/automation-dispatch/src/bash_runner.ts` (falling back to
+  slice/account CI daemons on self-hosted servers without a Cloudflare dispatcher
+  configured for changeset-scoped runs).
+
+#### Cloudflare Containers (`BashRunner` DO + `cmd/gs-exec`)
 
 - **Curated container runtimes (`workers/automation-dispatch/containers/`):** Five
   digest-pinned images declared in `wrangler.jsonc`, each bundling `gs-exec`
@@ -289,7 +323,7 @@ managed by the `BashRunner` Durable Object in `workers/automation-dispatch/src/b
   (`internal/secretmask`). `BashRunner` calls `ctx.container.destroy()`
   immediately on `/finish`, `/cancel`, or its watchdog alarm (`timeout + 15s`).
 
-### 5. Run Artifacts, Build Caches & Automation Agents (`runs_on`)
+### 4. Run Artifacts, Build Caches & Automation Agents (`runs_on`)
 
 To support end-to-end build-and-deploy pipelines (such as building a Go server
 in a Cloudflare container and deploying it onto a self-hosted VM) without
@@ -496,7 +530,7 @@ action:
 ```
 
 - Up to **`MaxSteps = 20`** sequential steps (`id`, `name`, `if: success |
-  failure | always`, `timeout`, and one of `uses`/`bash`/`worker`/`http`/`check`).
+  failure | always`, `timeout`, and one of `uses`/`bash`/`worker`/`http`).
 - **Parent/child runs (`trigger_runs`):**
   Stores `template_id`, `template_commit_id`, `parent_run_id`, `step_index`,
   `step_id`, and `outputs` (`jsonb`) plus `trigger_runs_parent_idx` on
@@ -514,39 +548,160 @@ action:
   `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`; max 50 outputs/run, max 16 KiB/value;
   masked for all folder secrets in both `GsBridge` and the server.
 
-## Unified CI Checks & Automations
+## CI Checks, Daemon Pools & Doorbell
 
 Automations are the single execution model for both CI checks and event/manual
 workflows, while **Checks** (`CheckRun`) remain the pass/fail verdict and submit
-gate interface on a patchset:
+gate interface on a patchset.
 
-- **File-level `defaults:` and `services:` in `.gitslice/automations.yaml`:**
-  Share `runs_on`, `checkout`, `image`, `build`, `setup`, `services`, `cache`,
-  `env`, `memory`, `cpus`, `network`, `timeout`, and `required` across every
-  automation in the file, and declare sidecar containers (`postgres`, `mysql`,
-  etc.) once under top-level `services:`.
-- **Self-hosted container/build/service execution on `action.bash`:**
-  When `action.bash.runs_on` is set, runners execute `image:`, cached
-  Dockerfile `build:`, `setup:`, and `services:` sidecars via `internal/checkexec`
-  (Docker/Podman), reusing the exact same isolation and image caching as
-  `.gitslice/checks.yaml`.
-- **Automatic CheckRun projection (`required: true` on `action.bash`):**
+### Patchset Checks & Automatic CheckRun Projection
+
+- **Required gates (`required: true` & `slice.required_checks`):**
   Setting `required: true` on a changeset-triggered `action.bash` automation
-  automatically defaults `checks: [<automation-name>]` (and `checkout: folder`)
-  and projects the run's lifecycle onto a patchset `CheckRun`
-  (`queued` -> `running` -> `passed` / `failed` / `errored` / `canceled`)
-  without requiring manual `gs-auto check` calls or a separate `checks.yaml`
-  wrapper. Scripts that explicitly call `gs-auto check update` keep full control
-  of their custom check verdict and annotations.
-- **Unified self-hosted runner & local `gs ci`:**
-  `gs agent start --account <account> [--label <label>]` runs both the
-  `agentd` stream (for legacy `checks.yaml`) and the `action.bash` `runs_on`
-  claim loop in one process. Locally, `gs ci` executes both `.gitslice/checks.yaml`
-  checks and matching changeset `action.bash` automations against uncommitted
-  workspace edits.
-- **Backward compatibility:**
-  Existing `.gitslice/checks.yaml` files and `action.check` automations remain
-  fully supported.
+  defaults `checks: [<automation-name>]` and `checkout: folder`, and projects
+  the run's lifecycle onto a patchset `CheckRun` (`queued` → `running` →
+  `passed` / `failed` / `errored` / `canceled`). Scripts that explicitly call
+  `gs-auto check update` retain full control over check status, summary, and
+  annotations. Changesets outside a required automation's `paths:` scope treat
+  that gate as `skipped` (satisfied); missing or unparseable definitions emit a
+  synthetic `errored` check so submit fails loudly.
+- **Local checks & `gs ci`:** `gs ci` runs matching changeset `action.bash`
+  automations locally against uncommitted workspace edits. For in-slice plain
+  bash checks without a CI daemon, `gs cs capture` (bundled check runs) and
+  `gs cs check` can record local check results; server-owned automations
+  (`worker`, `http`, `runs_on`, cloud containers, or any check with an assigned
+  CI daemon) cannot be spoofed by client uploads.
+- **Merge-rule rechecks (`.gitslice/merge.yaml`):** When an auto-merge or
+  regenerate patchset (`submit_merge` / `submit_regenerate`) lands a hot file
+  covered by `recheck:` or `regenerate:`, `dispatchMergeRuleChecks` dispatches
+  the named `action.bash` automations on the daemon pool.
+
+### Folder Secret Injection & Untrusted-Author Gating
+
+Daemon-backed `action.bash` checks receive folder-scoped secrets listed in
+`secrets:` at their defining folder (`SecretValuesAt`, see
+[33_secrets.md](33_secrets.md)). Both the daemon (`CheckRunSpec.secret_env`)
+and the server (`runSecretMasker` in `service/check_secrets.go`) mask secret
+values with `***` in logs and summaries (`internal/secretmask`).
+
+Because draft patchsets can run untrusted code or modify `.gitslice/`:
+
+- **Patchsets touching `.gitslice/`:** Secrets are withheld unless the patchset
+  author is an account admin, an account admin approved that specific patchset,
+  or an account admin explicitly allowed secrets for that patchset.
+- **All other patchsets:** Secrets are injected when the patchset author has
+  `ActionUseSecrets` on the slice (writer+), or a member with `ActionUseSecrets`
+  has approved or explicitly allowed secrets for that patchset. Outside
+  contributors therefore run secretless CI until allowed.
+- **Allowing secrets:** `CheckService.AllowPatchsetSecrets` (CLI:
+  `gs auto allow [changeset] [--patchset <id>]`) records an allowance row in
+  `patchset_secret_allowances` and immediately reruns secret-bearing CI checks
+  on that patchset with secrets enabled (`dispatchAllowedPatchsetChecks`).
+
+### Daemon Pools, Claims, Leases & Check Reuse
+
+| Table | Purpose |
+| --- | --- |
+| `check_runs` | Execution record per attempt (`attempt`, `superseded_by_run_id`, `provenance`, `status`, `exit_code`, `summary`, `claimed_by`, `lease_expires_at`, `automation_run_id`, `details_url`, `annotations`). |
+| `check_run_logs` | Append-only stdout/stderr chunks keyed by `(run_id, seq)`, replayable via `after_seq`. |
+| `slice_ci_daemons` | Ordered per-slice CI daemon pool `(slice_id, daemon_id, position)`. `slices.ci_daemon_id` mirrors the first member for compatibility. |
+| `account_ci_daemons` | Account-level CI daemon pool `(account_id, daemon_id, position)` used by any slice in the account without its own `slice_ci_daemons` override. |
+| `patchset_secret_allowances` | Explicit per-patchset approval to inject folder secrets into CI checks. |
+
+- **Daemon selection (`pickDaemon`):** Picks the first daemon in the effective
+  pool (slice pool if configured, otherwise account pool) that is exposed to the
+  slice and currently online (connected locally, online via `StandbyPoll` /
+  doorbell `standby_until`, or configured as an on-demand runner in
+  `GITSLICE_CI_RUNNER_DAEMONS`), falling back to the first exposed member.
+- **Multi-process claims:** Each daemon process sends a random
+  `RegisterDaemon.instance_id` and `check_concurrency`
+  (`GITSLICE_CHECK_CONCURRENCY`). `dispatchQueued` claims queued runs up to each
+  process's free slots using `FOR UPDATE SKIP LOCKED`, writing
+  `check_runs.claimed_by` and a 90 s `lease_expires_at`. Leases renew on every
+  15 s heartbeat and every `CheckRunUpdate`.
+- **Recovery & failover (`service/check_recovery.go`):**
+  - On process disconnect, queued claims are released immediately; running
+    claims stay until their 90 s lease lapses.
+  - The recovery sweep (every 30 s while active, gated on `internal/activity`)
+    reclaims lapsed leases: queued runs are handed out again; running runs are
+    canceled and superseded by a new attempt on the pool (up to 3 attempts, then
+    `errored`).
+  - Unclaimed queued runs pinned to a stale daemon (`> DaemonStaleAfter` and
+    older than 2 minutes) are reassigned to the next reachable pool member
+    (`ListStrandedCheckRuns` / `ReassignCheckRun`).
+  - Newer patchsets cancel in-flight runs on older patchsets via
+    `CancelCheckRun` (releasing any active daemon claims), and abandoning a
+    changeset cancels all open queued/running runs across its patchsets.
+- **Tree-identical check reuse (`service/check_reuse.go`):** When a new
+  conflict-free patchset produces the exact same cryptographic repository
+  `result_tree_id` as an earlier conflict-free patchset of the **same
+  changeset** (for example, during a pure restack onto a newly landed stack
+  parent), `"passed"` check runs and `check_results` from the latest matching
+  patchset are carried forward automatically before `changeset.updated` is
+  flushed (`events.WithDeferredEmit`) and skipped during dispatch. Failed,
+  errored, or canceled runs are never reused.
+
+### Execution Engine (`internal/checkexec/`) & Daemon (`internal/agentd/`)
+
+- **Tree materialization (`workspace_stage.go`, `internal/agentd/checks_materialize.go`):**
+  Incremental, content-addressed sparse checkout of `materialize_paths` from
+  `result_tree_id`, shared across checks with the same `(result_tree_id,
+  materialize_paths)`.
+- **Image builds (`build.go`, `image_build.go`):** Hashes the Dockerfile and
+  all declared `inputs` from the materialized tree into
+  `gitslice-ci/build-<family>:<key>` (single-flight per daemon). Cache hits skip
+  `docker build` completely; after a build, all but the 2 newest images in the
+  family are pruned.
+- **Services (`services.go`):** Starts declared `services:` sidecar containers
+  on a private run network (`--internal` unless `network: true`), polls each
+  `ready` command until healthy, runs the check on the same network, and tears
+  down services and network on exit.
+- **User mapping & caches (`runtime.go`, `isolation.go`):** Detects rootful
+  Docker (`--user uid:gid`), rootless Docker, or rootless Podman
+  (`--userns=keep-id`) via `docker info`/`podman info`. `cache` paths bind-mount
+  `$XDG_CACHE_HOME/gitslice/check-cache/<hash(slice, path)>` so checks in the
+  same slice share build caches safely.
+- **Host-network mode (`hostnet.go`):** When `GITSLICE_CHECK_HOST_NETWORK=1`
+  (used in Cloudflare DinD containers without iptables), builds, networked
+  checks, and services run on the host network with `--add-host <svc>:127.0.0.1`,
+  while non-networked checks keep `--network=none`.
+- **Unified daemon CLI (`internal/agentd/`):**
+  - `gs agent start --automation --account <account> [--label <label>]` runs
+    both the `agentd` `RunChecks` stream (for daemon-container `action.bash`)
+    and the `runs_on` claim loop in one process (`--ci` remains a compatible
+    alias).
+  - `gs agent doctor` checks auth status, container runtime reachability,
+    rootful/rootless mode, free disk, and host toolchains.
+  - `gs agent install --automation --name <name>` installs a persistent user
+    service (systemd on Linux, LaunchAgent on macOS; `gs agent uninstall <name>`
+    removes it).
+
+### Idle Cost Control: Detach-and-Poll & Cloudflare Doorbell
+
+To let scale-to-zero deployments idle without open gRPC streams:
+
+1. **Detach-and-Poll (`internal/agentd/daemon_standby.go`):** A daemon with no
+   active runs or unacked updates for `--detach-after` (default `2m`,
+   `GITSLICE_AGENT_DETACH_AFTER`, `0` disables) probes `StandbyPoll`, sends
+   `Detach`, and closes `Connect` without going offline. Without a doorbell, it
+   polls `StandbyPoll` every 30 s and reconnects when runs are queued.
+2. **Cloudflare Doorbell (`workers/doorbell/`, `internal/agentd/doorbell.go`):**
+   One `Bell` Durable Object per daemon holds hibernating WebSockets. When
+   `handOut` leaves queued runs unclaimed, the server POSTs HMAC-signed `/ring`
+   to the Worker (up to 3 retries), waking the daemon immediately.
+   `StandbyPollResponse` mints a 2-hour HMAC doorbell token
+   (`gsdb1.<daemon>.<exp>.<hmac>`) and sets `agent_daemons.standby_until`
+   (+3 min grace). If the WebSocket drops, the daemon falls back to 30 s
+   `StandbyPoll` intervals.
+3. **Cloudflare On-Demand Runners (`workers/doorbell/runner/`):** Exposes a
+   `Runner` Container class (`docker:28-dind` + `gs`, `standard-4`,
+   `MAX_RUNNERS = 4`). A `/ring` for `RUNNER_DAEMON_ID` boots an ephemeral
+   container with `GITSLICE_CHECK_HOST_NETWORK=1` and `--idle-timeout 90s` to
+   claim and run queued checks, exiting when idle.
+4. **Server Activity Gating (`internal/activity`):** Background server loops
+   (publisher, index worker, event/automation dispatcher, check recovery sweep,
+   blame warmer) pause after `activity.IdleAfter` (5 minutes) with no active
+   HTTP requests, resuming on the next request.
 
 ## Trying Automations Before Landing
 
@@ -558,15 +713,17 @@ Two workflows allow testing draft automations without landing to `main`:
   definition and scripts from the open changeset's current patchset
   (`RunSpec.definition_tree`). If the draft lists `secrets:` or `reveal:`, the
   caller must be an account admin.
-- **Local worker run (`--local`):**
-  `gs auto run <id> --local` runs a `worker` script from the local workspace
-  under Node using `internal/cli/trigger_local_harness.mjs`, enforcing Gate's
-  `network:` rules on `fetch`, with local `--secret NAME=value` and
-  `--callback <file>` inputs.
+- **Local runs:**
+  - `gs ci` runs changeset-triggered `action.bash` automations locally against
+    uncommitted edits.
+  - `gs auto run <id> --local` runs a `worker` script from the local workspace
+    under Node using `internal/cli/trigger_local_harness.mjs`, enforcing Gate's
+    `network:` rules on `fetch`, with local `--secret NAME=value` and
+    `--callback <file>` inputs.
 
 ## API, CLI & Code Layout
 
-### Proto (`proto/core/v1/automation.proto`)
+### Proto (`proto/core/v1/automation.proto`, `check.proto`, `agent.proto`, `slice.proto`)
 
 - **`AutomationService`** (user-facing): `GetFolderPolicy`, `ListAutomations`,
   `ListAutomationRuns`, `GetAutomationRun`, `ListAutomationRunLogs`,
@@ -576,24 +733,49 @@ Two workflows allow testing draft automations without landing to `main`:
   `StartCallback`, `FinishRun`, `AppendRunLog`, `GetRunState`, `SetRunState`,
   `SetRunDetailsUrl`, `SetRunOutput`, `CreateCheck`, `UpdateCheck`, `ReadFile`,
   `ListDirectory`, `GetChangeset`.
+- **`CheckService`**: `ListCheckRuns`, `GetCheckRun`, `RerunCheck`,
+  `StreamCheckRun`, `AllowPatchsetSecrets`.
+- **`AgentService`**: `Connect` (`RegisterDaemon`, `RunChecks`,
+  `CheckRunUpdate`, `CancelCheckRun`, `CheckRunAck`, `Detach`), `StandbyPoll`.
+- **`SliceService`**: `SetSliceCIDaemon`, `GetAccountCIDaemons`,
+  `SetAccountCIDaemon`.
 
-### CLI (`gs automation` / `gs auto`)
+### CLI (`gs auto`, aliases `gs automation` / `gs automations`)
 
 - `gs auto ls [folder]` — effective automations at a folder
-- `gs auto runs [--changeset | --automation | --account]`
-- `gs auto show <run>` / `gs auto logs <run>`
-- `gs auto run <id> [--input k=v] [--follow] [--from-changeset <cs> | --local]`
-- `gs auto rerun <run>` / `gs auto cancel <run>`
-- `gs auto inspect <uses-ref> [--account <account>]`
+- `gs auto runs [--changeset | --automation | --account | --event]` — list automation runs (and check status)
+- `gs auto show <run>` — inspect a run, outputs, and child steps
+- `gs auto logs [<run> | --changeset <cs> [name]] [--follow] [--tail N] [--grep <re>] [--context N]` — stream automation or linked daemon check logs
+- `gs auto run <id> [--input k=v] [--follow] [--from-changeset <cs> | --local]` — trigger a manual or draft run
+- `gs auto rerun [<run> | [changeset] <name> | --failed]` — rerun an automation or check run
+- `gs auto allow [changeset] [--patchset <id>]` — allow folder secrets for an untrusted/draft patchset and rerun checks
+- `gs auto cancel <run>` — cancel a queued, running, or waiting run
+- `gs auto inspect <uses-ref> [--account <account>]` — inspect a reusable template
+- `gs auto validate [path...]` — validate `.gitslice/automations.yaml` and standalone templates
 
 ### Code Layout
 
 | Component | Location |
 | --- | --- |
-| Parser, resolver, inputs, templates, pipeline, engine, tokens | `internal/automations/` (`parse.go`, `resolve.go`, `changes.go`, `actions.go`, `inputs.go`, `modules.go`, `templates.go`, `pipeline.go`, `engine.go`, `tokens.go`) |
-| Service handlers & submit gate | `service/automation.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_submit.go`, `automation_templates.go` |
+| Parser, resolver, inputs, templates, pipeline, engine, tokens | `internal/automations/` (`parse.go`, `resolve.go`, `changes.go`, `actions.go`, `inputs.go`, `modules.go`, `templates.go`, `pipeline.go`, `engine.go`, `tokens.go`), `internal/automationspec/` |
+| Service handlers & submit gate | `service/automation.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_submit.go`, `automation_templates.go`, `automation_runner.go` |
+| CI check dispatch, pool, secrets, logs, recovery & reuse | `service/check.go`, `check_plan.go`, `check_dispatch.go`, `check_secrets.go`, `check_log_hub.go`, `check_recovery.go`, `check_reuse.go` |
+| Container execution engine & daemon | `internal/checkexec/`, `internal/agentd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`) |
 | Event bus & outbound SSRF/HMAC | `internal/events/`, `internal/outbound/` |
-| Storage & schema | `internal/postgres/` (`trigger_runs`, `trigger_run_logs`, `events`, `automation_states` tables in `0001_baseline.sql`) |
-| Cloudflare dispatcher & containers | `workers/automation-dispatch/src/` (`index.ts`, `entry.ts`, `gate.ts`, `crypto.ts`, `mask.ts`, `api.ts`, `bash_runner.ts`, `bash_config.ts`), `workers/automation-dispatch/containers/` |
+| Storage & schema | `internal/postgres/` (`trigger_runs`, `trigger_run_logs`, `check_runs`, `check_run_logs`, `slice_ci_daemons`, `account_ci_daemons`, `patchset_secret_allowances`, `events`, `automation_states`, `automation_artifacts` in `0001_baseline.sql`) |
+| Cloudflare dispatcher, containers & doorbell | `workers/automation-dispatch/`, `workers/doorbell/` |
 | Container init & helper CLI | `cmd/gs-exec/` |
 | Local worker test harness | `internal/cli/trigger_local_harness.mjs` |
+
+## Future Work
+
+- **Container snapshots & image registries:** Restoring pre-warmed Cloudflare
+  Container snapshots (or pushing `build:` images to a shared registry) to
+  eliminate cold build-cache starts on ephemeral `Runner` containers.
+- **Queue-backed doorbell buffering / asymmetric tokens:** Adding Cloudflare
+  Queues or Ed25519 doorbell tokens if multi-tenant or burst scale requires
+  decoupling `/ring` from direct Worker calls.
+- **Container image policy:** Account-level allow-lists for `image:` / `build:`
+  base images.
+- **DAGs & matrices:** Check matrices, `needs:` ordering, and affected-only
+  selection driven by `read_set` / `write_set`.

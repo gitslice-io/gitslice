@@ -496,8 +496,6 @@ func parseValidateKind(raw string) (configv1.ConfigKind, bool, error) {
 		return configv1.ConfigKind_CONFIG_KIND_AGENT, false, nil
 	case "automations", "automation":
 		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, false, nil
-	case "checks", "check":
-		return configv1.ConfigKind_CONFIG_KIND_CHECKS, false, nil
 	case "hooks", "hook":
 		return configv1.ConfigKind_CONFIG_KIND_HOOKS, false, nil
 	case "owners", "owner":
@@ -507,7 +505,7 @@ func parseValidateKind(raw string) (configv1.ConfigKind, bool, error) {
 	case "template", "templates":
 		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true, nil
 	default:
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, userError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use agent, automations, checks, hooks, owners, merge, or template.")
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, userError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use agent, automations, hooks, owners, merge, or template.")
 	}
 }
 

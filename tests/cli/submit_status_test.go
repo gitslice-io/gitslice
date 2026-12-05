@@ -15,7 +15,7 @@ func TestSubmitStatusFollowsChecks(t *testing.T) {
 	home, workspace := t.TempDir(), t.TempDir()
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/checks.yaml", "version: 1\nchecks:\n  check:\n    required: true\n    run: \"true\"\n")
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/automations.yaml", "version: 1\nautomations:\n  check:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"true\"\n")
 	runCLI(t, home, workspace, "create", "--all", "--message", "add required check", "--submit")
 	runCLI(t, home, workspace, "sync")
 

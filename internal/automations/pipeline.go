@@ -394,11 +394,8 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 	}
 
 	maxAttempts := 1 + stepAuto.Retry
-	switch stepAuto.Action.Kind {
-	case ActionHTTP:
+	if stepAuto.Action.Kind == ActionHTTP {
 		maxAttempts = len(outbound.DefaultRetryDelays) + 1
-	case ActionCheck:
-		maxAttempts = 1
 	}
 
 	runsOn := ""
@@ -441,15 +438,12 @@ func (e *Engine) dispatchRun(ctx context.Context, run storage.AutomationRun) {
 			if run.RunsOn != "" {
 				return
 			}
-			var spec RunSpec
-			if json.Unmarshal(run.Spec, &spec) == nil && spec.Automation.Action.Bash.UsesDaemonContainer() {
+			if e.isDaemonBackedRun(run) {
 				e.launchDaemonBash(ctx, run)
 				return
 			}
 		}
 		e.post(ctx, run)
-	case ActionCheck:
-		e.launch(ctx, run)
 	case ActionSteps:
 		e.runPipeline(ctx, run)
 	}

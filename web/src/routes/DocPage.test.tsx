@@ -112,7 +112,7 @@ describe("DocPage", () => {
     expect(screen.getByText(/17 commit-exact tools/)).toBeInTheDocument();
     expect(screen.getByText(/find_references/)).toBeInTheDocument();
     expect(screen.getByText(/get_stack, restack, and submit_stack/)).toBeInTheDocument();
-    expect(screen.getByText(/gs check allow <changeset>/)).toBeInTheDocument();
+    expect(screen.getByText(/gs auto allow <changeset>/)).toBeInTheDocument();
   });
 
   it("documents Git mirrors: setup, updated Settings panel names, token, retries and recovery", async () => {
@@ -139,16 +139,16 @@ describe("DocPage", () => {
     expect(screen.getByText(/gitslice-secret:CLOUDFLARE_API_TOKEN/)).toBeInTheDocument();
   });
 
-  it("links the checks doc to the secrets doc, separates per-check vs defaults fields, and covers gs check commands", async () => {
+  it("links the checks doc to the secrets doc, separates per-automation vs defaults fields, and covers gs auto commands", async () => {
     params.current = { section: "checks" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 2, name: "Pass secrets to checks" })).toBeInTheDocument();
     expect(screen.getAllByText("Secrets").length).toBeGreaterThan(0);
-    expect(screen.getByText(/gs check allow \[changeset\]/)).toBeInTheDocument();
+    expect(screen.getByText(/gs auto allow \[changeset\]/)).toBeInTheDocument();
     expect(screen.getByText(/not valid under/i)).toBeInTheDocument();
   });
 
-  it("documents automations: all 6 action types, collapse-queued, wait_for_callback, bash containers, and signatures", async () => {
+  it("documents automations: all 5 action types, collapse-queued, wait_for_callback, bash containers, and signatures", async () => {
     params.current = { section: "automations" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Automations" })).toBeInTheDocument();
@@ -218,14 +218,13 @@ describe("DocPage", () => {
     for (const heading of [
       ".gitslice/agent.yaml",
       ".gitslice/automations.yaml",
-      ".gitslice/checks.yaml",
       ".gitslice/hooks.yaml",
       ".gitslice/merge.yaml",
       ".gitslice/owners.yaml"
     ]) {
       expect(screen.getByRole("heading", { level: 2, name: heading })).toBeInTheDocument();
     }
-    expect(screen.getByText("proto/config/v1/checks.proto")).toBeInTheDocument();
+    expect(screen.getByText("proto/config/v1/automations.proto")).toBeInTheDocument();
     expect(screen.getAllByText("AutomationDefaults").length).toBeGreaterThan(0);
     expect(screen.getByText("regenerate:<check>")).toBeInTheDocument();
     expect(screen.queryByText("timeout_ms")).not.toBeInTheDocument();

@@ -83,10 +83,10 @@ func TestAccountCIDaemonPoolDispatchesChecksAcrossSlicesAndAllowsOverride(t *tes
 		t.Fatalf("expected daemon %s to list ci_accounts=[team], got %+v", acctDaemon.Id, daemonsResp.Daemons)
 	}
 
-	// Seed a checks.yaml at /team/.gitslice/checks.yaml and create a brand-new slice
+	// Seed an automations.yaml at /team/.gitslice/automations.yaml and create a brand-new slice
 	// with NO per-slice CI daemon configured.
 	homeRef := &corev1.SliceRef{Account: "team", Slice: "home"}
-	commitSliceFile(t, alice, handlers, mem, homeRef, "/team/.gitslice/checks.yaml", "version: 1\nchecks:\n  unit:\n    run: \"echo ok\"\n")
+	commitSliceFile(t, alice, handlers, mem, homeRef, "/team/.gitslice/automations.yaml", "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        image: alpine\n        run: \"echo ok\"\n")
 	commitID := commitSliceFile(t, alice, handlers, mem, homeRef, "/team/web/README.md", "# web\n")
 
 	webRef := &corev1.SliceRef{Account: "team", Slice: "web"}

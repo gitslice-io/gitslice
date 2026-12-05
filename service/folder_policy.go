@@ -8,8 +8,6 @@ import (
 	gspaths "gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/automations"
-	"gitslice.io/gitslice/internal/checks"
-	"gitslice.io/gitslice/internal/gitslicecfg"
 	"gitslice.io/gitslice/internal/owners"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -88,47 +86,8 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 		break
 	}
 
-	// 2. Checks along ancestor chain from /<account> down to folder.
-	logicalFolder := ""
-	accountPrefix := "/" + account
-	if folder != accountPrefix {
-		logicalFolder = strings.TrimPrefix(folder, accountPrefix+"/")
-	}
-	checkResolver := checks.NewResolver(checkTreeReader{
-		repository: s.Repository,
-		objects:    s.Tree.Objects,
-		account:    account,
-	})
-	folderChecks, checkProblems, err := checks.ListForFolder(ctx, checkResolver, tree, logicalFolder)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	for _, fc := range folderChecks {
-		defFolder := gitslicecfg.AccountStoragePath(account, fc.SourceDir)
-		cfgPath := strings.TrimSuffix(defFolder, "/") + "/.gitslice/" + checks.ConfigName
-		out.Checks = append(out.Checks, &corev1.FolderCheckDefinition{
-			Id:         fc.ID,
-			Name:       fc.LocalName,
-			Folder:     defFolder,
-			ConfigPath: cfgPath,
-			Run:        fc.Check.Run,
-			Paths:      append([]string(nil), fc.Check.Paths...),
-			StartedBy:  fc.Check.StartedBy,
-			Required:   fc.Check.Required,
-		})
-	}
-	for _, p := range checkProblems {
-		defFolder := gitslicecfg.AccountStoragePath(account, p.SourceDir)
-		cfgPath := strings.TrimSuffix(defFolder, "/") + "/.gitslice/" + checks.ConfigName
-		out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{
-			Kind:    "checks",
-			Folder:  defFolder,
-			File:    cfgPath,
-			Message: p.Message,
-		})
-	}
-
-	// 3. Triggers along ancestor chain from /<account> down to folder.
+	// 2. Automations along ancestor chain from /<account> down to folder,
+	// projecting CI check automations into out.Checks for policy display.
 	matches, trigProblems, err := automations.List(ctx, s.Tree, tree, account, folder)
 	if err != nil {
 		return nil, grpcError(err)
@@ -136,6 +95,40 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 	for _, m := range matches {
 		m = s.enrichAutomationMatch(ctx, account, head.GetCommitId(), tree, m)
 		out.Automations = append(out.Automations, automationDefinitionProto(m))
+		cfgPath := strings.TrimSuffix(m.Folder, "/") + "/" + automations.FileName
+		runCmd := ""
+		if m.Automation.Action.Bash != nil {
+			runCmd = m.Automation.Action.Bash.Run
+			if runCmd == "" {
+				runCmd = m.Automation.Action.Bash.Script
+			}
+		}
+		switch {
+		case len(m.Automation.Checks) > 0:
+			for _, localCheck := range m.Automation.Checks {
+				out.Checks = append(out.Checks, &corev1.FolderCheckDefinition{
+					Id:         automations.CheckID(m.ID, localCheck),
+					Name:       localCheck,
+					Folder:     m.Folder,
+					ConfigPath: cfgPath,
+					Run:        runCmd,
+					Paths:      append([]string(nil), m.Automation.Paths...),
+					StartedBy:  "automation",
+					Required:   m.Automation.Required,
+				})
+			}
+		case m.Automation.Action.Bash != nil && m.Automation.Action.Bash.UsesDaemonContainer():
+			out.Checks = append(out.Checks, &corev1.FolderCheckDefinition{
+				Id:         m.ID,
+				Name:       m.Name,
+				Folder:     m.Folder,
+				ConfigPath: cfgPath,
+				Run:        runCmd,
+				Paths:      append([]string(nil), m.Automation.Paths...),
+				StartedBy:  "automation",
+				Required:   m.Automation.Required,
+			})
+		}
 	}
 	for _, p := range trigProblems {
 		out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{

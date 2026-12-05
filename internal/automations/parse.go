@@ -61,7 +61,6 @@ func isSerializedConcurrency(mode string) bool {
 const (
 	ActionHTTP   = automationspec.ActionHTTP
 	ActionWorker = automationspec.ActionWorker
-	ActionCheck  = automationspec.ActionCheck
 	ActionBash   = automationspec.ActionBash
 	ActionUses   = automationspec.ActionUses
 	ActionSteps  = automationspec.ActionSteps

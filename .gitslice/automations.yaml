@@ -396,7 +396,11 @@ automations:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -ldflags="-s -w" \
             -o "$STAGE/gitslice-server" ./cmd/gitslice-server
           chmod 0755 "$STAGE/gitslice-server"
-          sudo /opt/gitslice/bin/activate.sh "$GITSLICE_COMMIT" "$STAGE/gitslice-server"
+          RELEASE_SHA="${GITSLICE_COMMIT:-}"
+          if [ -z "$RELEASE_SHA" ]; then
+            RELEASE_SHA="$(sha256sum "$STAGE/gitslice-server" | awk '{print $1}')"
+          fi
+          sudo /opt/gitslice/bin/activate.sh "$RELEASE_SHA" "$STAGE/gitslice-server"
 
   rollback-server-vm:
     description: Roll back the production VM gitslice-server to the previous release or a specific commit SHA

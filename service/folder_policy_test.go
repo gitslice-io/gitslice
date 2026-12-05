@@ -27,7 +27,7 @@ func TestGetFolderPolicyAggregatesOwnersChecksTriggersSecretsAndRunners(t *testi
 
 	homeRef := &corev1.SliceRef{Account: "polorg", Slice: "home"}
 
-	// Seed nested configs first, then root checks.yaml (whose required: true
+	// Seed nested configs first, then root automations.yaml (whose required: true
 	// check would otherwise gate subsequent commits in the same account).
 	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/.gitslice/owners.yaml", `version: 1
 owners:
@@ -36,25 +36,30 @@ owners:
     require: 1
     require_human: 1
 `)
-	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/web/.gitslice/checks.yaml", `version: 1
-checks:
-  build:
-    run: npm run build
-    paths: ["src/**"]
-`)
 	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/web/.gitslice/automations.yaml", `version: 1
 automations:
+  build:
+    on: [changeset.created, changeset.updated]
+    paths: ["src/**"]
+    action:
+      bash:
+        image: node:22
+        run: npm run build
   deploy:
     on: [push, manual]
     action:
       http:
         url: https://hooks.example.com/deploy
 `)
-	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/.gitslice/checks.yaml", `version: 1
-checks:
+	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/.gitslice/automations.yaml", `version: 1
+automations:
   lint:
-    run: go vet ./...
+    on: [changeset.created, changeset.updated]
     required: true
+    action:
+      bash:
+        image: golang:1.25
+        run: go vet ./...
 `)
 
 	// Create one account-root secret and one folder-scoped override + folder-only secret.
@@ -117,8 +122,8 @@ checks:
 	if len(got.Checks) != 2 || got.Checks[0].Id != "lint" || !got.Checks[0].Required || got.Checks[1].Id != "web/build" || got.Checks[1].Required {
 		t.Fatalf("checks = %+v", got.Checks)
 	}
-	if len(got.Automations) != 1 || got.Automations[0].Id != "web/deploy" {
-		t.Fatalf("triggers = %+v", got.Automations)
+	if len(got.Automations) != 3 {
+		t.Fatalf("automations = %+v, want 3 (lint, web/build, web/deploy)", got.Automations)
 	}
 	if !got.CanManageSecrets {
 		t.Fatal("expected CanManageSecrets=true for admin")

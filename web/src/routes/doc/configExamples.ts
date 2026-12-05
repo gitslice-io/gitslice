@@ -16,12 +16,39 @@ mcp:
   endpoint: stdio`,
 
   automations: `version: 1
+defaults:
+  image: golang:1.24
+  required: true
+  timeout: "15m"
+  cache: ["/go/pkg/mod"]
+  env:
+    CGO_ENABLED: "0"
+
+services:
+  postgres:
+    image: postgres:16
+    env:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ready: "pg_isready -U postgres -h 127.0.0.1"
+    ready_timeout: "45s"
+
 automations:
-  ci:
-    description: Run folder checks on every patchset
-    on: [changeset.created, changeset.updated, manual]
+  unit:
+    description: Go unit tests
+    on: [changeset.created, changeset.updated]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum"]
     action:
-      check: [unit, lint]
+      bash:
+        run: "go test ./..."
+
+  e2e:
+    description: Postgres integration suite
+    on: [changeset.created, changeset.updated]
+    paths: ["**/*.go", "migrations/**"]
+    action:
+      bash:
+        services: [postgres]
+        run: 'DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test ./tests/...'
 
   deploy:
     description: Manual production deploy with confirmation
@@ -47,35 +74,6 @@ automations:
         size: standard-1
         checkout: folder
         run: ./scripts/deploy.sh "$INPUT_ENV"`,
-
-  checks: `version: 1
-defaults:
-  image: golang:1.24
-  required: true
-  timeout: "15m"
-  cache: ["/go/pkg/mod"]
-  env:
-    CGO_ENABLED: "0"
-
-services:
-  postgres:
-    image: postgres:16
-    env:
-      POSTGRES_HOST_AUTH_METHOD: trust
-    ready: "pg_isready -U postgres -h 127.0.0.1"
-    ready_timeout: "45s"
-
-checks:
-  unit:
-    description: Go unit tests
-    run: "go test ./..."
-    paths: ["**/*.go", "**/go.mod", "**/go.sum"]
-
-  e2e:
-    description: Postgres integration suite
-    services: [postgres]
-    run: 'DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test ./tests/...'
-    paths: ["**/*.go", "migrations/**"]`,
 
   hooks: `version: 1
 hooks:

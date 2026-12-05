@@ -273,7 +273,7 @@ func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
 		}
 
 		kinds := 0
-		for _, set := range []bool{rs.HTTP != nil, rs.Worker != "", rs.Check != nil, rs.Bash != nil, strings.TrimSpace(rs.Uses) != ""} {
+		for _, set := range []bool{rs.HTTP != nil, rs.Worker != "", rs.Bash != nil, strings.TrimSpace(rs.Uses) != ""} {
 			if set {
 				kinds++
 			}
@@ -282,7 +282,7 @@ func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
 			return nil, fmt.Errorf("step %s: with requires uses", id)
 		}
 		if kinds != 1 {
-			return nil, fmt.Errorf("step %s: must set exactly one of uses, bash, worker, http or check", id)
+			return nil, fmt.Errorf("step %s: must set exactly one of uses, bash, worker, or http", id)
 		}
 		var act Action
 		switch {
@@ -324,18 +324,6 @@ func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
 				}
 			}
 			act = Action{Kind: ActionHTTP, HTTP: httpAct}
-		case rs.Check != nil:
-			if len(rs.Check) == 0 {
-				return nil, fmt.Errorf("step %s: check names no checks", id)
-			}
-			var checks []string
-			for _, c := range rs.Check {
-				if !localNamePattern.MatchString(c) {
-					return nil, fmt.Errorf("step %s: check %q invalid", id, c)
-				}
-				checks = appendUnique(checks, c)
-			}
-			act = Action{Kind: ActionCheck, Check: checks}
 		}
 
 		var timeout time.Duration

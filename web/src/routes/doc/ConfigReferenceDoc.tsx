@@ -181,10 +181,9 @@ export function ConfigReferenceDoc() {
           </BulletPoint>
           <BulletPoint label="Landed-base trust model:">
             Server-enforced policies (<InlineCode>automations.yaml</InlineCode>,{" "}
-            <InlineCode>checks.yaml</InlineCode>, <InlineCode>merge.yaml</InlineCode>,{" "}
-            <InlineCode>owners.yaml</InlineCode>) and local <InlineCode>hooks.yaml</InlineCode>{" "}
-            are read from landed <InlineCode>main</InlineCode>, never from an unsubmitted
-            changeset.
+            <InlineCode>merge.yaml</InlineCode>, <InlineCode>owners.yaml</InlineCode>) and local{" "}
+            <InlineCode>hooks.yaml</InlineCode> are read from landed <InlineCode>main</InlineCode>,
+            never from an unsubmitted changeset.
           </BulletPoint>
           <BulletPoint label="Strict schema validation:">
             Every file requires <InlineCode>version: 1</InlineCode>, rejects unknown YAML keys, and
@@ -201,9 +200,8 @@ export function ConfigReferenceDoc() {
 
       <DocSectionCard id="validate" title="Validate locally & in CI">
         <p>
-          Validate every <InlineCode>.gitslice/*.yaml</InlineCode> file (including cross-file{" "}
-          <InlineCode>checks.yaml</InlineCode> references from{" "}
-          <InlineCode>automations.yaml</InlineCode>) before creating or submitting a changeset:
+          Validate every <InlineCode>.gitslice/*.yaml</InlineCode> file before creating or
+          submitting a changeset:
         </p>
         <CommandBlock label="validate config commands" lang="bash">{`# Validate all .gitslice/*.yaml files in the workspace (alias: gs lint)
 gs validate
@@ -212,7 +210,7 @@ gs validate
 gs validate --local
 
 # Validate a specific config file
-gs validate .gitslice/checks.yaml`}</CommandBlock>
+gs validate .gitslice/automations.yaml`}</CommandBlock>
         <p>
           When updating any schema in <InlineCode>proto/config/v1/*.proto</InlineCode>, regenerate
           Go stubs and this reference page together with <InlineCode>make proto</InlineCode> (or{" "}

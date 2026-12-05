@@ -157,7 +157,6 @@ func actionToProto(act automationspec.Action) *configv1.Action {
 	out := &configv1.Action{
 		Kind:   act.Kind,
 		Worker: act.Worker,
-		Check:  cloneStrings(act.Check),
 	}
 	if act.HTTP != nil {
 		out.Http = &configv1.HttpAction{
@@ -233,74 +232,6 @@ func stepToProto(s automationspec.StepSpec) *configv1.Step {
 		TimeoutMs:       s.Timeout.Milliseconds(),
 		TimeoutExplicit: s.TimeoutExplicit,
 		Action:          actionToProto(s.Action),
-	}
-}
-
-// ChecksToProto converts a parsed checks.File to its canonical protobuf representation.
-func ChecksToProto(f *checks.File) *configv1.ChecksFile {
-	if f == nil {
-		return nil
-	}
-	out := &configv1.ChecksFile{
-		Version:  int32(f.Version),
-		Defaults: checkDefaultsToProto(f.Defaults),
-	}
-	if len(f.Checks) > 0 {
-		out.Checks = make(map[string]*configv1.Check, len(f.Checks))
-		for name, chk := range f.Checks {
-			out.Checks[name] = checkToProto(chk)
-		}
-	}
-	if len(f.Services) > 0 {
-		out.Services = make(map[string]*configv1.ServiceSpec, len(f.Services))
-		for name, svc := range f.Services {
-			out.Services[name] = &configv1.ServiceSpec{
-				Image:          svc.Image,
-				Env:            cloneStringMap(svc.Env),
-				Ready:          svc.Ready,
-				ReadyTimeoutMs: svc.ReadyTimeout.Milliseconds(),
-				Memory:         svc.Memory,
-			}
-		}
-	}
-	return out
-}
-
-func checkDefaultsToProto(d checks.Defaults) *configv1.CheckDefaults {
-	return &configv1.CheckDefaults{
-		Image:     d.Image,
-		Build:     buildToProto(d.Build),
-		Setup:     cloneStrings(d.Setup),
-		Cache:     cloneStrings(d.Cache),
-		TimeoutMs: d.Timeout.Milliseconds(),
-		Env:       cloneStringMap(d.Env),
-		Network:   d.Network,
-		Memory:    d.Memory,
-		Cpus:      d.CPUs,
-		StartedBy: d.StartedBy,
-		Required:  d.Required,
-	}
-}
-
-func checkToProto(c checks.Check) *configv1.Check {
-	return &configv1.Check{
-		Description: c.Description,
-		Run:         c.Run,
-		Image:       c.Image,
-		Build:       buildToProto(c.Build),
-		Setup:       cloneStrings(c.Setup),
-		Services:    cloneStrings(c.Services),
-		Cache:       cloneStrings(c.Cache),
-		Paths:       cloneStrings(c.Paths),
-		Include:     cloneStrings(c.Include),
-		WorkingDir:  c.WorkingDir,
-		Env:         cloneStringMap(c.Env),
-		Network:     c.Network,
-		Memory:      c.Memory,
-		Cpus:        c.CPUs,
-		TimeoutMs:   c.Timeout.Milliseconds(),
-		StartedBy:   c.StartedBy,
-		Required:    c.Required,
 	}
 }
 

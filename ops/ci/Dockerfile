@@ -1,4 +1,4 @@
-# The image the Gitslice source's Go checks run in (.gitslice/checks.yaml):
+# The image the Gitslice source's Go checks run in (.gitslice/automations.yaml):
 # the Go toolchain with every module the build and tests need. A CI daemon
 # builds it from this file, go.mod and go.sum, and reuses it until one of them
 # changes (design/31_ci_daemon.md). The web app's checks have their own image

@@ -15,11 +15,11 @@ const accessRows: Array<[string, string]> = [
   ],
   [
     "Slice writers and slice admins",
-    "List secret names that apply in the slice (gs slice secret ls). Their changesets' checks receive secret values (except edits under .gitslice/, which require an account admin), and they can allow contributor patchsets via gs check allow, but they cannot read raw values out."
+    "List secret names that apply in the slice (gs slice secret ls). Their changesets' checks receive declared secret values (except edits under .gitslice/, which require an account admin), and they can allow contributor patchsets via gs auto allow, but they cannot read raw values out."
   ],
   [
     "Slice contributors",
-    "Cannot list secret names or values. Their changesets' checks run without secrets until a writer or admin runs gs check allow."
+    "Cannot list secret names or values. Their changesets' checks run without secrets until a writer or admin runs gs auto allow."
   ],
   ["Readers and everyone else", "No access to secret names or values."]
 ];
@@ -42,14 +42,14 @@ export function SecretsDoc() {
             <InlineCode>/acme</InlineCode> covers the entire account.
           </BulletPoint>
           <BulletPoint label="Injected into checks, automations, and mirrors:">
-            <DocLink section="checks">CI checks</DocLink> read secrets as environment variables
-            matching the secret name (such as <InlineCode>DEPLOY_TOKEN</InlineCode>), based on the
-            folder of the <InlineCode>.gitslice/checks.yaml</InlineCode> that defines the check. A
-            secret overrides a check&apos;s own <InlineCode>env</InlineCode> entry of the same name.{" "}
-            <DocLink section="automations">Automations</DocLink> and{" "}
+            <DocLink section="checks">CI checks</DocLink> and{" "}
+            <DocLink section="automations">automations</DocLink> declare needed secrets in{" "}
+            <InlineCode>secrets: [...]</InlineCode> and read them as environment variables matching
+            the secret name (such as <InlineCode>DEPLOY_TOKEN</InlineCode>), resolved from the
+            folder of the <InlineCode>.gitslice/automations.yaml</InlineCode> that defines them. A
+            secret overrides an entry&apos;s own <InlineCode>env</InlineCode> map of the same name.{" "}
             <DocLink section="mirrors">Git mirrors</DocLink> reference the same folder and slice
-            secrets by name. Checks only receive secrets when running on the account&apos;s CI
-            runner pool (or slice override).
+            secrets by name.
           </BulletPoint>
           <BulletPoint label="Closest folder wins:">
             A folder holds at most one secret per name. When multiple ancestor folders define the
@@ -132,13 +132,14 @@ gs slice secret rm acme/api CI_TOKEN             # detach the slice's folders fr
           </span>{" "}
           A check executes commands from its changeset, so any writer of a slice that includes a
           secret&apos;s folder (or a folder above or inside it) can access that secret during CI,
-          and that slice&apos;s CI daemon receives it too. Log masking (<InlineCode>***</InlineCode>
-          ) catches accidental prints, not deliberate exfiltration such as base64-encoding a value.
-          Attach secrets only to folders whose writers you trust, and assign external collaborators
-          or autonomous agents the <InlineCode>contributor</InlineCode> role so their patchsets run
-          secretless until explicitly allowed with <InlineCode>gs check allow</InlineCode>.
-          Changesets that edit <InlineCode>.gitslice/</InlineCode> files also run without secrets
-          until an account owner or admin approves them.
+          and that slice&apos;s automation daemon receives it too. Log masking (
+          <InlineCode>***</InlineCode>) catches accidental prints, not deliberate exfiltration such
+          as base64-encoding a value. Attach secrets only to folders whose writers you trust, and
+          assign external collaborators or autonomous agents the{" "}
+          <InlineCode>contributor</InlineCode> role so their patchsets run secretless until
+          explicitly allowed with <InlineCode>gs auto allow</InlineCode>. Changesets that edit{" "}
+          <InlineCode>.gitslice/</InlineCode> files also run without secrets until an account owner
+          or admin approves them.
         </p>
       </DocSectionCard>
 

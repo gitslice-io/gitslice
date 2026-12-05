@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
-	"gitslice.io/gitslice/internal/checks"
+	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/gitslicecfg"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/storage"
@@ -412,10 +413,10 @@ func shortHotCommitID(commitID string) string {
 }
 
 // canRunRegenerateCheck reports whether the slice has an available CI daemon
-// and checkName is defined in `.gitslice/checks.yaml` on newBaseTreeID (or
+// and checkName is defined in `.gitslice/automations.yaml` on newBaseTreeID (or
 // newBaseCommitID when newBaseTreeID is empty) for path p.
-func (s *ChangesetStackService) canRunRegenerateCheck(ctx context.Context, cs *corev1.Changeset, newBaseCommitID, newBaseTreeID, path, checkName string) bool {
-	if s == nil || s.dispatcher == nil || s.Slices == nil || cs == nil || strings.TrimSpace(checkName) == "" {
+func (s *ChangesetStackService) canRunRegenerateCheck(ctx context.Context, cs *corev1.Changeset, newBaseCommitID, newBaseTreeID, p, checkName string) bool {
+	if s == nil || s.dispatcher == nil || s.Slices == nil || s.Repository == nil || s.ObjectStore == nil || cs == nil || strings.TrimSpace(checkName) == "" {
 		return false
 	}
 	slice, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice())
@@ -431,7 +432,7 @@ func (s *ChangesetStackService) canRunRegenerateCheck(ctx context.Context, cs *c
 		return false
 	}
 	treeID := strings.TrimSpace(newBaseTreeID)
-	if treeID == "" && strings.TrimSpace(newBaseCommitID) != "" && s.Repository != nil {
+	if treeID == "" && strings.TrimSpace(newBaseCommitID) != "" {
 		resolved, err := s.Repository.RootTreeForCommit(ctx, newBaseCommitID)
 		if err != nil {
 			return false
@@ -441,19 +442,28 @@ func (s *ChangesetStackService) canRunRegenerateCheck(ctx context.Context, cs *c
 	if treeID == "" {
 		return false
 	}
-	plan, err := checks.ResolveWithResolver(
-		ctx,
-		s.dispatcher.checkResolver(account),
-		treeID,
-		logicalPathsForAccount(account, []string{path}),
-		logicalPathsForAccount(account, slice.GetDefinition().GetIncludedPaths()),
-		nil,
-	)
-	if err != nil || plan == nil {
+	folder := path.Dir(p)
+	if folder == "." || folder == "/" || !strings.HasPrefix(folder, "/"+account) {
+		folder = "/" + account
+	}
+	matches, _, err := automations.List(ctx, TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}, treeID, account, folder)
+	if err != nil {
 		return false
 	}
-	_, ok := plan.Spec(checkName)
-	return ok
+	for _, m := range matches {
+		if m.Automation.Action.Bash == nil {
+			continue
+		}
+		if m.ID == checkName {
+			return true
+		}
+		for _, c := range m.Automation.Checks {
+			if automations.CheckID(m.ID, c) == checkName {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mergeRuleRequiredChecks returns any extra required checks demanded by
@@ -484,7 +494,7 @@ func (s *ChangesetService) mergeRuleRequiredChecks(ctx context.Context, cs *core
 		add(name)
 	}
 	// For merge: recheck with no explicit `recheck:` check names, require any
-	// matching checks.yaml checks for those paths; if zero required checks
+	// matching required checks for those paths; if zero required checks
 	// exist anywhere on the slice/folder for this merged patchset, refuse to
 	// blindly trust a clean text merge of a merge: recheck hot file.
 	if len(eval.RecheckRequiredPaths) > 0 && len(extra) == 0 {
@@ -494,7 +504,7 @@ func (s *ChangesetService) mergeRuleRequiredChecks(ctx context.Context, cs *core
 		if !hasExisting {
 			return nil, storage.NewSubmitBlockedError(
 				storage.SubmitBlockCodeChecksMissing,
-				fmt.Sprintf("merged hot file %s uses merge: recheck, but no verification check is configured (add recheck: [...] in .gitslice/merge.yaml or a required check in .gitslice/checks.yaml)", strings.Join(eval.RecheckRequiredPaths, ", ")),
+				fmt.Sprintf("merged hot file %s uses merge: recheck, but no verification check is configured (add recheck: [...] in .gitslice/merge.yaml or a required automation in .gitslice/automations.yaml)", strings.Join(eval.RecheckRequiredPaths, ", ")),
 			)
 		}
 	}

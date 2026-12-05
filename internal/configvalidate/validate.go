@@ -12,7 +12,6 @@ import (
 
 	"gitslice.io/gitslice/internal/agentconfig"
 	"gitslice.io/gitslice/internal/automationspec"
-	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/hooks"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/owners"
@@ -28,7 +27,6 @@ const (
 	CodeUnknownField        = "unknown_field"
 	CodeSyntaxError         = "syntax_error"
 	CodeSchemaError         = "schema_error"
-	CodeMissingCheckRef     = "missing_check_ref"
 	CodeUnsupportedConfig   = "unsupported_config"
 	CodeUnwritableCachePath = "unwritable_cache_path"
 )
@@ -57,7 +55,6 @@ func SupportedConfigNames() []string {
 	return []string{
 		"agent.yaml",
 		"automations.yaml",
-		"checks.yaml",
 		"hooks.yaml",
 		"owners.yaml",
 		"merge.yaml",
@@ -78,8 +75,6 @@ func KindFromPath(p string) (configv1.ConfigKind, bool) {
 		return configv1.ConfigKind_CONFIG_KIND_AGENT, true
 	case "automations.yaml":
 		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true
-	case "checks.yaml":
-		return configv1.ConfigKind_CONFIG_KIND_CHECKS, true
 	case "hooks.yaml":
 		return configv1.ConfigKind_CONFIG_KIND_HOOKS, true
 	case "owners.yaml":
@@ -98,8 +93,6 @@ func KindName(k configv1.ConfigKind) string {
 		return "agent"
 	case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
 		return "automations"
-	case configv1.ConfigKind_CONFIG_KIND_CHECKS:
-		return "checks"
 	case configv1.ConfigKind_CONFIG_KIND_HOOKS:
 		return "hooks"
 	case configv1.ConfigKind_CONFIG_KIND_OWNERS:
@@ -114,8 +107,7 @@ func KindName(k configv1.ConfigKind) string {
 // ValidateFile validates a single configuration file. If kind is
 // CONFIG_KIND_UNSPECIFIED, the kind is auto-detected from path.
 func ValidateFile(p string, kind configv1.ConfigKind, data []byte, opts Options) *configv1.FileValidationResult {
-	res, _, _ := validateFileInternal(p, kind, data, opts)
-	return res
+	return validateFileInternal(p, kind, data, opts)
 }
 
 // ValidateRequest validates all files in a ValidateConfigRequest.
@@ -130,10 +122,8 @@ func ValidateRequest(req *configv1.ValidateConfigRequest, includeParsed bool) *c
 }
 
 // ValidateFiles validates every supplied configuration file in deterministic
-// sorted-path order and runs cross-file checks within each folder.
+// sorted-path order.
 func ValidateFiles(files []*configv1.ConfigFileInput, opts Options) *configv1.ValidateConfigResponse {
-	sev := effectiveSeverity(opts.Severity)
-
 	ordered := make([]*configv1.ConfigFileInput, 0, len(files))
 	for _, f := range files {
 		if f != nil {
@@ -144,96 +134,10 @@ func ValidateFiles(files []*configv1.ConfigFileInput, opts Options) *configv1.Va
 		return ordered[i].GetPath() < ordered[j].GetPath()
 	})
 
-	type folderBundle struct {
-		autoResult   *configv1.FileValidationResult
-		autoFile     *automationspec.File
-		checksPath   string
-		checksFile   *checks.File
-		checksParsed bool
-	}
-
 	results := make([]*configv1.FileValidationResult, 0, len(ordered))
-	folders := make(map[string]*folderBundle)
-	var folderOrder []string
-	ensureFolder := func(dir string) *folderBundle {
-		b, ok := folders[dir]
-		if !ok {
-			b = &folderBundle{}
-			folders[dir] = b
-			folderOrder = append(folderOrder, dir)
-		}
-		return b
-	}
-
 	for _, input := range ordered {
-		res, autoFile, checksFile := validateFileInternal(input.GetPath(), input.GetKind(), input.GetContent(), opts)
+		res := validateFileInternal(input.GetPath(), input.GetKind(), input.GetContent(), opts)
 		results = append(results, res)
-
-		dir := folderFromConfigPath(input.GetPath())
-		switch res.GetKind() {
-		case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
-			if autoFile != nil {
-				b := ensureFolder(dir)
-				b.autoResult = res
-				b.autoFile = autoFile
-			}
-		case configv1.ConfigKind_CONFIG_KIND_CHECKS:
-			if checksFile != nil {
-				b := ensureFolder(dir)
-				b.checksPath = input.GetPath()
-				b.checksFile = checksFile
-				b.checksParsed = true
-			}
-		}
-	}
-
-	// Cross-file validation: within each folder containing both automations.yaml
-	// and checks.yaml, ensure every action.check (and step check) reference in
-	// automations.yaml exists in that folder's checks.yaml.
-	sort.Strings(folderOrder)
-	for _, dir := range folderOrder {
-		b := folders[dir]
-		if b.autoFile == nil || !b.checksParsed || b.checksFile == nil {
-			continue
-		}
-		knownChecks := make(map[string]bool, len(b.checksFile.Checks)+len(b.checksFile.Problems))
-		for name := range b.checksFile.Checks {
-			knownChecks[name] = true
-		}
-		for _, prob := range b.checksFile.Problems {
-			if prob.Name != "" {
-				knownChecks[prob.Name] = true
-			}
-		}
-
-		autoNames := make([]string, 0, len(b.autoFile.Automations))
-		for name := range b.autoFile.Automations {
-			autoNames = append(autoNames, name)
-		}
-		sort.Strings(autoNames)
-
-		for _, autoName := range autoNames {
-			auto := b.autoFile.Automations[autoName]
-			missingRefs := collectMissingCheckRefs(auto.Action, knownChecks)
-			for _, ref := range missingRefs {
-				msg := fmt.Sprintf("automation %s references check %q, which is not defined in %s", autoName, ref.checkName, b.checksPath)
-				if ref.stepID != "" {
-					msg = fmt.Sprintf("automation %s step %s references check %q, which is not defined in %s", autoName, ref.stepID, ref.checkName, b.checksPath)
-				}
-				issue := &configv1.ValidationIssue{
-					Path:     b.autoResult.GetPath(),
-					Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
-					Entry:    autoName,
-					Code:     CodeMissingCheckRef,
-					Severity: sev,
-					Message:  msg,
-				}
-				b.autoResult.Issues = append(b.autoResult.Issues, issue)
-				if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
-					b.autoResult.Valid = false
-				}
-			}
-		}
 	}
 
 	resp := &configv1.ValidateConfigResponse{
@@ -253,32 +157,6 @@ func ValidateFiles(files []*configv1.ConfigFileInput, opts Options) *configv1.Va
 	}
 	resp.Valid = resp.ErrorCount == 0
 	return resp
-}
-
-type missingCheckRef struct {
-	checkName string
-	stepID    string
-}
-
-func collectMissingCheckRefs(act automationspec.Action, knownChecks map[string]bool) []missingCheckRef {
-	var missing []missingCheckRef
-	seen := make(map[string]bool)
-	record := func(checkName, stepID string) {
-		if knownChecks[checkName] || seen[checkName] {
-			return
-		}
-		seen[checkName] = true
-		missing = append(missing, missingCheckRef{checkName: checkName, stepID: stepID})
-	}
-	for _, name := range act.Check {
-		record(name, "")
-	}
-	for _, step := range act.Steps {
-		for _, name := range step.Action.Check {
-			record(name, step.ID)
-		}
-	}
-	return missing
 }
 
 // DetectStandaloneTemplate reports whether p and data look like a standalone
@@ -386,13 +264,13 @@ func checkBashCacheWarnings(p string, kind configv1.ConfigKind, entry string, au
 	}
 }
 
-func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts Options) (*configv1.FileValidationResult, *automationspec.File, *checks.File) {
+func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts Options) *configv1.FileValidationResult {
 	sev := effectiveSeverity(opts.Severity)
 	if kind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 		if detected, ok := KindFromPath(p); ok {
 			kind = detected
 		} else if DetectStandaloneTemplate(p, data) {
-			return ValidateTemplateFile(p, data, opts), nil, nil
+			return ValidateTemplateFile(p, data, opts)
 		}
 	}
 
@@ -423,7 +301,7 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 		parsed, problems, err := automationspec.ParsePartial(data)
 		if err != nil {
 			addIssue("", err.Error())
-			return res, nil, nil
+			return res
 		}
 		for _, prob := range problems {
 			addIssue(prob.Name, prob.Message)
@@ -445,39 +323,14 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 				}
 			}
 		}
-		return res, parsed, nil
-
-	case configv1.ConfigKind_CONFIG_KIND_CHECKS:
-		parsed, problems, err := checks.ParsePartial(data)
-		if err != nil {
-			addIssue("", err.Error())
-			return res, nil, nil
-		}
-		for _, prob := range problems {
-			addIssue(prob.Name, prob.Message)
-		}
-		if parsed != nil {
-			entries := make([]string, 0, len(parsed.Checks))
-			for name := range parsed.Checks {
-				entries = append(entries, name)
-			}
-			sort.Strings(entries)
-			res.Entries = entries
-			res.EntryCount = int32(len(entries))
-			if opts.IncludeParsed {
-				res.Parsed = &configv1.FileValidationResult_Checks{
-					Checks: ChecksToProto(parsed),
-				}
-			}
-		}
-		return res, nil, parsed
+		return res
 
 	case configv1.ConfigKind_CONFIG_KIND_OWNERS:
 		folder := folderFromConfigPath(p)
 		parsed, err := owners.Parse(folder, data)
 		if err != nil {
 			addIssue("", err.Error())
-			return res, nil, nil
+			return res
 		}
 		if parsed != nil {
 			entries := make([]string, 0, len(parsed.Rules))
@@ -492,14 +345,14 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 				}
 			}
 		}
-		return res, nil, nil
+		return res
 
 	case configv1.ConfigKind_CONFIG_KIND_MERGE:
 		folder := folderFromConfigPath(p)
 		parsed, err := mergerules.Parse(folder, data)
 		if err != nil {
 			addIssue("", err.Error())
-			return res, nil, nil
+			return res
 		}
 		if parsed != nil {
 			entries := make([]string, 0, len(parsed.Rules))
@@ -514,14 +367,14 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 				}
 			}
 		}
-		return res, nil, nil
+		return res
 
 	case configv1.ConfigKind_CONFIG_KIND_HOOKS:
 		folder := folderFromConfigPath(p)
 		parsed, err := hooks.Parse(folder, data)
 		if err != nil {
 			addIssue("", err.Error())
-			return res, nil, nil
+			return res
 		}
 		if parsed != nil {
 			entries := make([]string, 0, len(parsed.Hooks))
@@ -536,14 +389,14 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 				}
 			}
 		}
-		return res, nil, nil
+		return res
 
 	case configv1.ConfigKind_CONFIG_KIND_AGENT:
 		folder := folderFromConfigPath(p)
 		parsed, err := agentconfig.Parse(folder, data)
 		if err != nil {
 			addIssue("", err.Error())
-			return res, nil, nil
+			return res
 		}
 		if parsed != nil {
 			var entries []string
@@ -574,7 +427,7 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 				}
 			}
 		}
-		return res, nil, nil
+		return res
 
 	default:
 		issue := &configv1.ValidationIssue{
@@ -588,7 +441,7 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 		if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
 			res.Valid = false
 		}
-		return res, nil, nil
+		return res
 	}
 }
 

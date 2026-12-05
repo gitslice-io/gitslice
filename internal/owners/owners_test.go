@@ -429,7 +429,7 @@ func TestIsProtectedAgentHarness(t *testing.T) {
 		"/acme/app/.pi/skills/foo/SKILL.md",
 		"/acme/app/.gitslice/hooks.yaml",
 		"/acme/app/sub/.gitslice/hooks.yaml",
-		"/acme/app/.gitslice/checks.yaml",
+		"/acme/app/.gitslice/automations.yaml",
 		"/acme/app/.gitslice/owners.yaml",
 		"/acme/app/.gitslice/agent.yaml",
 		"/acme/app/sub/.gitslice/agent.yaml",

@@ -40,8 +40,8 @@ describe("FolderPolicyDrawer", () => {
         { paths: ["**"], owners: ["alice", "@acme/web"], require: 1, requireHuman: 1 }
       ],
       checks: [
-        { id: "lint", name: "lint", folder: "/acme", configPath: "/acme/.gitslice/checks.yaml", run: "go vet ./...", required: true },
-        { id: "web/build", name: "build", folder: "/acme/web", configPath: "/acme/web/.gitslice/checks.yaml", run: "npm run build", required: false }
+        { id: "lint", name: "lint", folder: "/acme", configPath: "/acme/.gitslice/automations.yaml", run: "go vet ./...", required: true },
+        { id: "web/build", name: "build", folder: "/acme/web", configPath: "/acme/web/.gitslice/automations.yaml", run: "npm run build", required: false }
       ],
       automations: [
         { id: "web/deploy", name: "deploy", folder: "/acme/web", on: ["push", "manual"], action: "http", httpUrl: "https://hooks.example.com/deploy" }

@@ -108,7 +108,7 @@ changes in one table (`roleAllows`) instead of in every service.
 
 Contributors' checks: a contributor's patchset runs its checks on the
 slice's CI daemon with no secrets. Checks that need secrets wait (status
-`needs_approval`) until a writer runs `gs check allow <changeset>`. That
+`needs_approval`) until a writer runs `gs auto allow <changeset>`. That
 covers the patchset, not later ones, like GitHub's approval for pull
 requests from forks. It reuses the per-patchset approval behind
 `patchsetApprovedForGitsliceSecrets`.
@@ -233,7 +233,7 @@ owners:
   multi-harness skill/config directories (`.claude/**`, `.agents/**`,
   `.codex/**`, `.agent/**`, `.gemini/**`, `.opencode/**`, `.pi/**` at root or
   nested), and harness config files (`.gitslice/hooks.yaml`,
-  `.gitslice/checks.yaml`, `.gitslice/owners.yaml`, `.gitslice/agent.yaml`).
+  `.gitslice/automations.yaml`, `.gitslice/owners.yaml`, `.gitslice/agent.yaml`).
   Paths matching an explicit rule use that rule's owners; unmatched paths and
   `.gitslice/` harness files fall back to account owners/admins.
 - **Groups** (`@account/name`, account-level lists of subjects) let several
@@ -271,7 +271,7 @@ gs slice share acme/payment web-agent --role contributor
 gs slice update acme/payment --required-human-approvals 1
 gs cs collaborators add <cs> api-agent
 gs cs handoff <cs> bob
-gs check allow <cs>                     # writer: run this contributor patchset's checks with secrets
+gs auto allow <cs>                      # writer: run this contributor patchset's checks with secrets
 gs agent create release-bot --slice acme/payment --role writer
 gs auth keys create --slice acme/payment --role contributor --expires 7d
 gs intent 'acme/payment/api/**' --for 2h -m "refactor auth"
@@ -281,7 +281,7 @@ gs intent 'acme/payment/api/**' --for 2h -m "refactor auth"
 
 - Writers approve; there is no separate maintainer role.
 - A contributor's changesets run on the slice's CI daemon immediately, without
-  folder secrets, until a writer allows secrets (`gs check allow`).
+  folder secrets, until a writer allows secrets (`gs auto allow`).
 - An unclaimed agent's approvals never count toward approval gates.
 - A human controller can act on their owned agents' changesets using the
   agent's slice role (bounded by the caller's API key grant).

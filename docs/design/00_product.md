@@ -159,7 +159,7 @@ Write authorization:
 - a caller must have `writer` (or higher) access on the authoring slice
 - every changed path must be included by the authoring slice
 - submit must pass slice submit settings, folder-level `.gitslice/owners.yaml`
-  and `.gitslice/checks.yaml` requirements, and path-head freshness checks
+  and `.gitslice/automations.yaml` requirements, and path-head freshness checks
 
 ### 4.5 Git Authentication
 
@@ -197,8 +197,8 @@ Patchset
 Submit settings & `.gitslice/` configs
 : Slice-level submit settings (`SliceDefinition` and `merge_on_submit`) combined
   with hierarchical in-tree `.gitslice/` folder configs (`owners.yaml`,
-  `checks.yaml`, `automations.yaml`, `merge.yaml`) govern approvals, CI checks,
-  auto-merge strategies, and event-driven automations.
+  `automations.yaml`, `merge.yaml`) govern approvals, CI checks, auto-merge
+  strategies, and event-driven automations.
 
 Git projection & mirrors
 : A Git-compatible repository view generated from a slice for clone, fetch, and
@@ -274,12 +274,10 @@ walks ancestor directories from each changed path up to the account root
 
 - **`.gitslice/owners.yaml`**: path-scoped code owners and approval rules for
   files under that subtree.
-- **`.gitslice/checks.yaml`**: declarative CI check definitions (commands,
-  required flags, secret bindings, triggers) dispatched to slice/account CI
-  daemon pools or Cloudflare-hosted runners.
-- **`.gitslice/automations.yaml`**: event-driven and manual automations
-  (JavaScript Dynamic Workers, bash containers, HTTP targets, and reusable
-  pipelines).
+- **`.gitslice/automations.yaml`**: declarative CI checks, event-driven
+  workflows, and manual automations (bash containers on slice/account CI daemon
+  pools, Cloudflare Containers, self-hosted `runs_on` runners, JavaScript
+  Dynamic Workers, HTTP targets, and reusable pipelines).
 - **`.gitslice/merge.yaml`**: per-path merge strategies used during server-side
   merge-on-submit and restack operations.
 
@@ -288,7 +286,7 @@ walks ancestor directories from each changed path up to the account root
 ```text
 changeset
   -> resolve changed paths & authoring slice containment
-  -> resolve slice submit settings + .gitslice/owners.yaml + .gitslice/checks.yaml
+  -> resolve slice submit settings + .gitslice/owners.yaml + .gitslice/automations.yaml
   -> verify approvals & required checks
   -> optional server-side merge_on_submit if path bases drifted
   -> durable path-head CAS + enqueue pending_publish row
@@ -354,14 +352,13 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [13_file_identity_and_move_history.md](13_file_identity_and_move_history.md): stable file/directory identity and move-following history
 - [15_stacked_changesets.md](15_stacked_changesets.md): changeset stacks, restacking, and ordered stack submission
 - [16_bring_your_own_agent.md](16_bring_your_own_agent.md): BYO agent daemons, conversations, and live streaming
-- [17_continuous_integration.md](17_continuous_integration.md): `.gitslice/checks.yaml`, CI daemon pools, `workers/doorbell/`, and container runners
 - [18_analytics.md](18_analytics.md): product analytics and telemetry
 - [21_self_hosting.md](21_self_hosting.md): operations, Single-VM production deployment, third-party self-hosting (`deploy/`), releases, and GitHub mirror
 - [27_blame.md](27_blame.md): file blame snapshots and background blame warming
 - [28_benchmarks.md](28_benchmarks.md): performance benchmark methodology and baselines
 - [30_lazy_workspaces.md](30_lazy_workspaces.md): lazy FUSE/NFS workspaces (`gs init --lazy`, `gs mountd`, `client/lazyfs`, `client/fusefs`, `client/nfsfs`)
 - [33_secrets.md](33_secrets.md): encrypted secrets, slice/path scoping, and patchset secret allowances
-- [34_automations.md](34_automations.md): `.gitslice/automations.yaml`, `workers/automation-dispatch/`, `BashRunner` containers, and pipelines
+- [34_automations.md](34_automations.md): `.gitslice/automations.yaml`, CI checks, daemon pools, `workers/doorbell/`, `workers/automation-dispatch/`, `BashRunner` containers, and pipelines
 - [35_git_mirrors.md](35_git_mirrors.md): outbound/follower Git mirrors and GitHub PR mirroring
 - [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md): collaborators, handoffs, `.gitslice/owners.yaml`, and advisory path intents
 - [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`internal/searchshard`) and commit delta overlay

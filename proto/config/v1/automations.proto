@@ -2,7 +2,6 @@ syntax = "proto3";
 
 package gitslice.config.v1;
 
-import "proto/config/v1/checks.proto";
 import "proto/config/v1/doc_options.proto";
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
@@ -193,7 +192,7 @@ message Automation {
   // Automatic retry count on transient failure (0-5).
   int32 retry = 18 [(field_doc) = {default_value: "0"}];
 
-  // Action executed when the automation runs (specify exactly one of http, worker, check, bash, uses, or steps).
+  // Action executed when the automation runs (specify exactly one of http, worker, bash, uses, or steps).
   Action action = 19 [(field_doc) = {required: true}];
 
   // When true, matching changesets must wait for this automation's checks to pass before submitting. For action.bash automations, omitting checks automatically creates and settles a check named after the automation.
@@ -264,10 +263,10 @@ message Action {
   // Relative path under .gitslice/ to a JS/ESM worker module (for example, "ops/runbook.js").
   string worker = 3;
 
-  // List of check names from the same folder's .gitslice/checks.yaml to start on the CI runner pool.
-  repeated string check = 4;
+  reserved 4;
+  reserved "check";
 
-  // Run a shell command or script in a hosted container or on targeted self-hosted automation agents.
+  // Run a shell command or script in a hosted container or on self-hosted automation daemons.
   BashAction bash = 5;
 
   // Invoke a standalone reusable template YAML file (inlined as uses and with under action).
@@ -292,7 +291,7 @@ message HttpAction {
   bool wait_for_callback = 4 [(field_doc) = {default_value: "false"}];
 }
 
-// BashAction runs a bash command or script in a hosted container or on targeted self-hosted automation agents.
+// BashAction runs a bash command or script in a hosted container or on self-hosted automation daemons.
 message BashAction {
   // Inline shell commands to execute (mutually exclusive with script; max 64 KiB).
   string run = 1;
@@ -300,7 +299,7 @@ message BashAction {
   // Relative path under .gitslice/ to a shell script to execute (mutually exclusive with run).
   string script = 2;
 
-  // Hosted container image profile (not used when runs_on targets self-hosted agents).
+  // Hosted container image profile (not used when image/build or runs_on targets self-hosted daemons).
   string runtime = 3 [(field_doc) = {
     default_value: "base"
     allowed_values: [
@@ -312,7 +311,7 @@ message BashAction {
     ]
   }];
 
-  // Hosted container compute size (not used when runs_on targets self-hosted agents).
+  // Hosted container compute size (not used when image/build or runs_on targets self-hosted daemons).
   string size = 4 [(field_doc) = {
     default_value: "lite"
     allowed_values: [
@@ -342,16 +341,16 @@ message BashAction {
   // Static environment variables merged with GITSLICE_* and INPUT_* variables.
   map<string, string> env = 8;
 
-  // Persistent build cache definitions (up to 4 entries; keys support ${{ hashFiles('glob') }}).
+  // Persistent build cache definitions (mount path strings or keyed cache objects; up to 4 keyed entries).
   repeated BashCacheSpec cache = 9;
 
   // Target self-hosted automation agents by group (@account/group), agent ID (agent_<hex>), or runner label (up to 16 targets).
   repeated string runs_on = 10 [(field_doc) = {yaml_type: "string | string[]"}];
 
-  // OCI container image executed on self-hosted runs_on runners (mutually exclusive with build and hosted runtime).
+  // OCI container image executed on self-hosted automation daemons (mutually exclusive with build and hosted runtime).
   string image = 11;
 
-  // Cached Dockerfile build specification executed on self-hosted runs_on runners (mutually exclusive with image and hosted runtime).
+  // Cached Dockerfile build specification executed on self-hosted automation daemons (mutually exclusive with image and hosted runtime).
   BuildSpec build = 12;
 
   // Preparation commands executed once inside the self-hosted container image and cached across runs.
@@ -360,10 +359,10 @@ message BashAction {
   // Names of sidecar containers declared under top-level services to start on a private per-run network.
   repeated string services = 14;
 
-  // Container memory limit on self-hosted runners (for example, "4g").
+  // Container memory limit on self-hosted daemons (for example, "4g").
   string memory = 15;
 
-  // Container CPU quota on self-hosted runners (for example, "2").
+  // Container CPU quota on self-hosted daemons (for example, "2").
   string cpus = 16;
 
   // Allow outbound internet access inside a self-hosted containerized bash run.
@@ -371,6 +370,46 @@ message BashAction {
     yaml_name: "network"
     default_value: "false"
   }];
+}
+
+// BuildSpec defines a container image built from a Dockerfile in the tree and cached until its inputs change.
+message BuildSpec {
+  // Build context directory (folder-relative or "/"-absolute).
+  string context = 1 [(field_doc) = {default_value: "."}];
+
+  // Dockerfile path relative to context.
+  string dockerfile = 2 [(field_doc) = {required: true}];
+
+  // Files and directories relative to context hashed to decide when to rebuild the cached image.
+  repeated string inputs = 3;
+
+  // Maximum time allowed for building the container image (Go duration string).
+  int64 timeout_ms = 4 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+    default_value: "30m"
+  }];
+}
+
+// ServiceSpec defines a sidecar container started alongside a containerized automation run on a private per-run network.
+message ServiceSpec {
+  // OCI container image for the sidecar service.
+  string image = 1 [(field_doc) = {required: true}];
+
+  // Environment variables passed to the service container.
+  map<string, string> env = 2;
+
+  // Command polled inside the service container until exit code 0 before starting the run.
+  string ready = 3;
+
+  // Maximum wait time for the ready probe to succeed (Go duration string).
+  int64 ready_timeout_ms = 4 [(field_doc) = {
+    yaml_name: "ready_timeout"
+    yaml_type: "duration"
+  }];
+
+  // Optional memory limit for the service container (for example, "2g").
+  string memory = 5;
 }
 
 // BashCacheSpec declares one persistent build cache entry for a bash action.
@@ -443,7 +482,7 @@ message Step {
   // Tracks whether timeout was set explicitly in YAML.
   bool timeout_explicit = 10 [(field_doc) = {internal: true}];
 
-  // Action executed by this step (inlined directly on the step object: http, worker, check, bash, or uses + with).
+  // Action executed by this step (inlined directly on the step object: http, worker, bash, or uses + with).
   Action action = 11 [(field_doc) = {
     inline_in_parent: true
     exclude_fields: ["steps"]

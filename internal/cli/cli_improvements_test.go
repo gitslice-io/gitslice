@@ -264,8 +264,8 @@ func TestCheckRerunFailedRetriesAllAndReportsSkipped(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	r := Runner{Stdout: &stdout, Stderr: &stderr, Home: home, Dir: t.TempDir(), Insecure: true}
-	if err := r.Run(context.Background(), []string{"check", "rerun", "79ad586afc", "--failed"}); err != nil {
-		t.Fatalf("gs check rerun --failed failed: %v\nstderr:\n%s", err, stderr.String())
+	if err := r.Run(context.Background(), []string{"auto", "rerun", "79ad586afc", "--failed"}); err != nil {
+		t.Fatalf("gs auto rerun --failed failed: %v\nstderr:\n%s", err, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "rerunning test as run_fail1_retry") || !strings.Contains(stdout.String(), "rerunning web/build as run_fail2_retry") {
 		t.Fatalf("unexpected rerun stdout:\n%s", stdout.String())
@@ -298,7 +298,7 @@ func TestCheckProgressWatchWaitAllMode(t *testing.T) {
 	if !isUserErrorCode(err, "required_check_failed") {
 		t.Fatalf("expected required_check_failed, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "2 required checks failed") || !strings.Contains(err.Error(), "gs check rerun abc1234567 --failed") {
+	if !strings.Contains(err.Error(), "2 required checks failed") || !strings.Contains(err.Error(), "gs auto rerun --changeset abc1234567 --failed") {
 		t.Fatalf("unexpected multi-failure error: %v", err)
 	}
 	if len(w.failedRuns) != 2 {

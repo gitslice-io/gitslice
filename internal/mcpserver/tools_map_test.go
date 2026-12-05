@@ -201,14 +201,14 @@ func TestCodebaseMap_StructuredStatsGuidesAndDepthBounds(t *testing.T) {
 				"/acme/app/main.go":   []byte("package main\n"),
 			},
 			"c2": {
-				"/acme/app/AGENTS.md":             []byte("# Agents\n"),
-				"/acme/app/CLAUDE.md":             []byte("# Claude\n"),
-				"/acme/app/.gitslice/checks.yaml": []byte("version: 1\n"),
-				"/acme/app/main.go":               []byte("package main\nfunc main() {}\n"),
-				"/acme/app/pkg/auth/auth.go":      []byte("package auth\n"),
-				"/acme/app/pkg/auth/README.md":    []byte("# Auth\n"),
-				"/acme/app/web/App.tsx":           []byte("export function App() {}\n"),
-				"/acme/app/a/b/c/d/deep.py":       []byte("def deep(): pass\n"),
+				"/acme/app/AGENTS.md":                  []byte("# Agents\n"),
+				"/acme/app/CLAUDE.md":                  []byte("# Claude\n"),
+				"/acme/app/.gitslice/automations.yaml": []byte("version: 1\n"),
+				"/acme/app/main.go":                    []byte("package main\nfunc main() {}\n"),
+				"/acme/app/pkg/auth/auth.go":           []byte("package auth\n"),
+				"/acme/app/pkg/auth/README.md":         []byte("# Auth\n"),
+				"/acme/app/web/App.tsx":                []byte("export function App() {}\n"),
+				"/acme/app/a/b/c/d/deep.py":            []byte("def deep(): pass\n"),
 			},
 		},
 	}
@@ -227,10 +227,10 @@ func TestCodebaseMap_StructuredStatsGuidesAndDepthBounds(t *testing.T) {
 	}
 	guides := out["guide_files"].([]string)
 	wantGuides := map[string]bool{
-		"/acme/app/AGENTS.md":             true,
-		"/acme/app/CLAUDE.md":             true,
-		"/acme/app/.gitslice/checks.yaml": true,
-		"/acme/app/pkg/auth/README.md":    true,
+		"/acme/app/AGENTS.md":                  true,
+		"/acme/app/CLAUDE.md":                  true,
+		"/acme/app/.gitslice/automations.yaml": true,
+		"/acme/app/pkg/auth/README.md":         true,
 	}
 	for wg := range wantGuides {
 		found := false
@@ -248,7 +248,7 @@ func TestCodebaseMap_StructuredStatsGuidesAndDepthBounds(t *testing.T) {
 	if langs["Go"] != 2 || langs["TypeScript"] != 1 {
 		t.Fatalf("languages = %+v, want Go=2 TypeScript=1", langs)
 	}
-	// Root directory summary should surface .gitslice/checks.yaml alongside AGENTS.md and CLAUDE.md.
+	// Root directory summary should surface .gitslice/automations.yaml alongside AGENTS.md and CLAUDE.md.
 	dirs := out["directories"].([]map[string]any)
 	var rootGuides []string
 	for _, d := range dirs {
@@ -257,7 +257,7 @@ func TestCodebaseMap_StructuredStatsGuidesAndDepthBounds(t *testing.T) {
 		}
 	}
 	if len(rootGuides) != 3 {
-		t.Fatalf("root guide_files = %v, want AGENTS.md, CLAUDE.md, .gitslice/checks.yaml", rootGuides)
+		t.Fatalf("root guide_files = %v, want AGENTS.md, CLAUDE.md, .gitslice/automations.yaml", rootGuides)
 	}
 
 	// Pinning an older commit returns exact c1 snapshot.

@@ -12,13 +12,13 @@ Kubernetes Helm chart).
   `gitslice/gitslice` (path `/gitslice/gitslice`).
 - **Workspace:** `gs init gitslice/gitslice` materializes the repository under
   `gitslice/`.
-- **CI checks:** Defined in `.gitslice/checks.yaml` and
-  `web/.gitslice/checks.yaml` and started by `.gitslice/automations.yaml` (`ci`
-  and `github-ci`) on the account's CI runner pool
-  ([17_continuous_integration.md](17_continuous_integration.md)). Required
-  checks gate submit (`gofmt`, `vet`, `test`, `build`, `proto`, `e2e-postgres`,
-  `e2e-cli`, `e2e-rpc`, `e2e-mysql`, `e2e-tidb`, `github-ci`, and web/worker
-  checks on touched subtrees).
+- **CI checks:** Defined directly in `.gitslice/automations.yaml` (and subtree
+  `web/.gitslice/automations.yaml`, `workers/*/.gitslice/automations.yaml`) as
+  daemon-container `action.bash` automations on the account's CI runner pool
+  ([34_automations.md](34_automations.md)). Required checks gate submit
+  (`gofmt`, `vet`, `test`, `build`, `proto`, `e2e-postgres`, `e2e-cli`,
+  `e2e-rpc`, `e2e-mysql`, `e2e-tidb`, `github-ci`, and web/worker checks on
+  touched subtrees).
 - **Public URLs:** All public names live under `gitslice.io` — web & docs
   (`https://gitslice.io`), API (`https://api.gitslice.io`), edge object cache
   (`https://objects.gitslice.io`), Go import path (`gitslice.io/gitslice`),

@@ -116,6 +116,12 @@ func TestDaemonContainerBashDispatchAndLogFallback(t *testing.T) {
 	if len(protoSpec.GetCache()) != 1 || protoSpec.GetCache()[0] != "/cache/go-build" {
 		t.Fatalf("unexpected proto caches: %+v", protoSpec.GetCache())
 	}
+	if protoSpec.GetWorkingDir() != "/payment" {
+		t.Fatalf("WorkingDir = %q, want /payment", protoSpec.GetWorkingDir())
+	}
+	if len(protoSpec.GetMaterializePaths()) != 1 || protoSpec.GetMaterializePaths()[0] != "/payment" {
+		t.Fatalf("MaterializePaths = %+v, want [/payment]", protoSpec.GetMaterializePaths())
+	}
 
 	// Check logs appended by agentd are visible via AutomationService.ListAutomationRunLogs.
 	if _, err := mem.Checks.AppendCheckRunLog(ctx, cr.GetId(), 1, "stdout", "PASS ok payment\n"); err != nil {

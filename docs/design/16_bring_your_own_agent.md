@@ -144,7 +144,7 @@ server and database can scale to zero:
 - When idle, the daemon closes `Connect` cleanly and enters `StandbyPoll`.
 - `StandbyPollResponse` returns a signed `doorbell_url` / token (3-hour token
   lifetime, HMAC-signed with a shared secret) for the Cloudflare Doorbell Worker
-  (`workers/doorbell/`, see [17_continuous_integration.md](17_continuous_integration.md)).
+  (`workers/doorbell/`, see [34_automations.md](34_automations.md)).
 - The daemon holds a lightweight WebSocket open to the Doorbell Worker
   (`internal/agentd/doorbell.go`) and only issues a safety `StandbyPoll` once
   per hour (`doorbellSafetyPoll`, with a 3-minute `doorbellStandbyGrace` window

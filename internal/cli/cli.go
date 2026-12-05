@@ -182,7 +182,6 @@ func (r Runner) rootCommand() *cobra.Command {
 	addGroup(groupChangesets, r.stackCommands(opts)...)
 	addGroup(groupChangesets,
 		r.changesetCommand(opts),
-		r.checkCommand(opts),
 		r.intentCommand(opts),
 		r.tagCommand(opts),
 	)

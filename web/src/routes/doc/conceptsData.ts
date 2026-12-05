@@ -27,7 +27,7 @@ export const conceptCards = [
   {
     title: "Folder-scoped submit gates",
     description:
-      "Before a changeset lands, the server enforces folder-level required checks (.gitslice/checks.yaml), path-owner and require_human rules (.gitslice/owners.yaml), plus any slice-level settings. Once accepted, Gitslice publishes an immutable native commit on refs/global/main."
+      "Before a changeset lands, the server enforces folder-level required checks (.gitslice/automations.yaml), path-owner and require_human rules (.gitslice/owners.yaml), plus any slice-level settings. Once accepted, Gitslice publishes an immutable native commit on refs/global/main."
   }
 ];
 

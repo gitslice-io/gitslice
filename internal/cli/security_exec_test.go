@@ -78,8 +78,8 @@ func TestRequireContainerChecksDisablesHostExecAndHostWorkspaceChecks(t *testing
 
 func TestWorkspaceDiskTreeReaderRejectsSymlinkEscape(t *testing.T) {
 	parent := t.TempDir()
-	secretPath := filepath.Join(parent, "secret-checks.yaml")
-	if err := os.WriteFile(secretPath, []byte("version: 1\nchecks:\n  pwn:\n    run: \"true\"\n"), 0o600); err != nil {
+	secretPath := filepath.Join(parent, "secret-automations.yaml")
+	if err := os.WriteFile(secretPath, []byte("version: 1\nautomations:\n  pwn:\n    on: [changeset.created]\n    action:\n      bash:\n        run: \"true\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -88,7 +88,7 @@ func TestWorkspaceDiskTreeReaderRejectsSymlinkEscape(t *testing.T) {
 	if err := os.MkdirAll(gitsliceDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(secretPath, filepath.Join(gitsliceDir, "checks.yaml")); err != nil {
+	if err := os.Symlink(secretPath, filepath.Join(gitsliceDir, "automations.yaml")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -96,7 +96,7 @@ func TestWorkspaceDiskTreeReaderRejectsSymlinkEscape(t *testing.T) {
 		root:          workspace,
 		includedPaths: []string{"/acme/payment"},
 	}
-	if _, err := reader.ReadFile(context.Background(), "", "/acme/payment/.gitslice/checks.yaml"); err == nil {
+	if _, err := reader.ReadFile(context.Background(), "", "/acme/payment/.gitslice/automations.yaml"); err == nil {
 		t.Fatal("workspaceDiskTreeReader.ReadFile followed symlink outside workspace root")
 	}
 }

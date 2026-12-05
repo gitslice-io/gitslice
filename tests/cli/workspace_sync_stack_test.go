@@ -72,7 +72,7 @@ func TestSyncRestackDispatchesChecks(t *testing.T) {
 	runCLI(t, home, workspaceA, "workspace", "init", "acme/payment")
 	runCLI(t, home, workspaceB, "workspace", "init", "acme/payment")
 
-	writeWorkspaceFile(t, workspaceB, "acme/payment/.gitslice/checks.yaml", "version: 1\nchecks:\n  unit:\n    run: \"true\"\n")
+	writeWorkspaceFile(t, workspaceB, "acme/payment/.gitslice/automations.yaml", "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        run: \"true\"\n")
 	runCLI(t, home, workspaceB, "cs", "create", "--title", "checks")
 	runCLI(t, home, workspaceB, "cs", "submit")
 	runCLI(t, home, workspaceA, "sync")

@@ -66,7 +66,7 @@ message MergeRule {
     ]
   }];
 
-  // Check names from .gitslice/checks.yaml that must re-run and pass on the post-merge tree.
+  // Check or automation names from .gitslice/automations.yaml that must re-run and pass on the post-merge tree.
   repeated string recheck = 3;
 
   // Local shell command executed by gs sync to regenerate the file (only valid with merge: regenerate).

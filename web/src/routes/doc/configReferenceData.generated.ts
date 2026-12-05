@@ -324,7 +324,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "key": "action",
             "type": "Action",
             "required": true,
-            "description": "Action executed when the automation runs (specify exactly one of http, worker, check, bash, uses, or steps).",
+            "description": "Action executed when the automation runs (specify exactly one of http, worker, bash, uses, or steps).",
             "refObjectId": "automations-action"
           },
           {
@@ -421,7 +421,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
         "id": "automations-servicespec",
         "path": "services.<name>",
         "messageName": "ServiceSpec",
-        "description": "A sidecar container started alongside a check on a private per-run network.",
+        "description": "A sidecar container started alongside a containerized automation run on a private per-run network.",
         "fields": [
           {
             "key": "image",
@@ -437,7 +437,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "ready",
             "type": "string",
-            "description": "Command polled inside the service container until exit code 0 before starting the check."
+            "description": "Command polled inside the service container until exit code 0 before starting the run."
           },
           {
             "key": "ready_timeout",
@@ -544,14 +544,9 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "description": "Relative path under .gitslice/ to a JS/ESM worker module (for example, \"ops/runbook.js\")."
           },
           {
-            "key": "check",
-            "type": "string[]",
-            "description": "List of check names from the same folder's .gitslice/checks.yaml to start on the CI runner pool."
-          },
-          {
             "key": "bash",
             "type": "BashAction",
-            "description": "Run a shell command or script in a hosted container or on targeted self-hosted automation agents.",
+            "description": "Run a shell command or script in a hosted container or on self-hosted automation daemons.",
             "refObjectId": "automations-bashaction"
           },
           {
@@ -662,7 +657,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
         "id": "automations-bashaction",
         "path": "automations.<name>.action.bash",
         "messageName": "BashAction",
-        "description": "Runs a bash command or script in a hosted container or on targeted self-hosted automation agents.",
+        "description": "Runs a bash command or script in a hosted container or on self-hosted automation daemons.",
         "fields": [
           {
             "key": "run",
@@ -685,7 +680,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
               "go",
               "cloud"
             ],
-            "description": "Hosted container image profile (not used when runs_on targets self-hosted agents)."
+            "description": "Hosted container image profile (not used when image/build or runs_on targets self-hosted daemons)."
           },
           {
             "key": "size",
@@ -697,7 +692,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
               "standard-1",
               "standard-2"
             ],
-            "description": "Hosted container compute size (not used when runs_on targets self-hosted agents)."
+            "description": "Hosted container compute size (not used when image/build or runs_on targets self-hosted daemons)."
           },
           {
             "key": "checkout",
@@ -729,7 +724,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "cache",
             "type": "BashCacheSpec[]",
-            "description": "Persistent build cache definitions (up to 4 entries; keys support ${{ hashFiles('glob') }}).",
+            "description": "Persistent build cache definitions (mount path strings or keyed cache objects; up to 4 keyed entries).",
             "refObjectId": "automations-bashcachespec"
           },
           {
@@ -740,12 +735,12 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "image",
             "type": "string",
-            "description": "OCI container image executed on self-hosted runs_on runners (mutually exclusive with build and hosted runtime)."
+            "description": "OCI container image executed on self-hosted automation daemons (mutually exclusive with build and hosted runtime)."
           },
           {
             "key": "build",
             "type": "BuildSpec",
-            "description": "Cached Dockerfile build specification executed on self-hosted runs_on runners (mutually exclusive with image and hosted runtime).",
+            "description": "Cached Dockerfile build specification executed on self-hosted automation daemons (mutually exclusive with image and hosted runtime).",
             "refObjectId": "automations-buildspec"
           },
           {
@@ -761,12 +756,12 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "memory",
             "type": "string",
-            "description": "Container memory limit on self-hosted runners (for example, \"4g\")."
+            "description": "Container memory limit on self-hosted daemons (for example, \"4g\")."
           },
           {
             "key": "cpus",
             "type": "string",
-            "description": "Container CPU quota on self-hosted runners (for example, \"2\")."
+            "description": "Container CPU quota on self-hosted daemons (for example, \"2\")."
           },
           {
             "key": "network",
@@ -846,14 +841,9 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "description": "Relative path under .gitslice/ to a JS/ESM worker module (for example, \"ops/runbook.js\")."
           },
           {
-            "key": "check",
-            "type": "string[]",
-            "description": "List of check names from the same folder's .gitslice/checks.yaml to start on the CI runner pool."
-          },
-          {
             "key": "bash",
             "type": "BashAction",
-            "description": "Run a shell command or script in a hosted container or on targeted self-hosted automation agents.",
+            "description": "Run a shell command or script in a hosted container or on self-hosted automation daemons.",
             "refObjectId": "automations-bashaction"
           },
           {
@@ -865,291 +855,6 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "key": "with",
             "type": "map<string, string>",
             "description": "Input values passed to the reusable template (values support ${{ inputs.* }} and ${{ steps.* }} expressions)."
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "filename": "checks.yaml",
-    "slug": "checks",
-    "title": ".gitslice/checks.yaml",
-    "summary": "Declares folder-scoped build, lint, and test checks that run per patchset and optionally gate submit.",
-    "resolution": "Evaluated per folder from the target ref's landed commit tree. Matching checks from ancestor folders also apply.",
-    "guideSection": "checks",
-    "guideLabel": "CI Checks guide",
-    "protoFile": "proto/config/v1/checks.proto",
-    "rootMessage": "ChecksFile",
-    "objects": [
-      {
-        "id": "checks-checksfile",
-        "path": "Top-level",
-        "messageName": "ChecksFile",
-        "description": "Declares folder-scoped build, lint, and test checks that run per patchset and optionally gate submit.",
-        "fields": [
-          {
-            "key": "version",
-            "type": "integer",
-            "required": true,
-            "allowedValues": [
-              "1"
-            ],
-            "description": "Schema version; must be 1."
-          },
-          {
-            "key": "defaults",
-            "type": "CheckDefaults",
-            "description": "Default execution settings inherited by every check in this file unless overridden.",
-            "refObjectId": "checks-checkdefaults"
-          },
-          {
-            "key": "checks",
-            "type": "map<string, Check>",
-            "required": true,
-            "description": "Map of local check name (^[a-zA-Z0-9_-]+$) to check definition.",
-            "refObjectId": "checks-check"
-          },
-          {
-            "key": "services",
-            "type": "map<string, ServiceSpec>",
-            "description": "Map of DNS-safe sidecar host name (^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$) to sidecar container spec.",
-            "refObjectId": "checks-servicespec"
-          }
-        ]
-      },
-      {
-        "id": "checks-checkdefaults",
-        "path": "defaults",
-        "messageName": "CheckDefaults",
-        "description": "Default settings inherited by checks in the file.",
-        "fields": [
-          {
-            "key": "image",
-            "type": "string",
-            "description": "Default OCI container image (mutually exclusive with build)."
-          },
-          {
-            "key": "build",
-            "type": "BuildSpec",
-            "description": "Default Dockerfile build specification (mutually exclusive with image).",
-            "refObjectId": "checks-buildspec"
-          },
-          {
-            "key": "setup",
-            "type": "string[]",
-            "description": "Preparation commands executed once inside the container before run."
-          },
-          {
-            "key": "cache",
-            "type": "string[]",
-            "description": "Absolute container paths persisted across runs (a check's own cache list replaces defaults)."
-          },
-          {
-            "key": "timeout",
-            "type": "duration",
-            "description": "Default per-check timeout as a Go duration string (for example, \"20m\")."
-          },
-          {
-            "key": "env",
-            "type": "map<string, string>",
-            "description": "Default environment variables merged beneath each check's env map."
-          },
-          {
-            "key": "network",
-            "type": "boolean",
-            "defaultValue": "false",
-            "description": "Allow outbound internet access during check execution."
-          },
-          {
-            "key": "memory",
-            "type": "string",
-            "description": "Default container memory limit (for example, \"4g\")."
-          },
-          {
-            "key": "cpus",
-            "type": "string",
-            "description": "Default container CPU quota (for example, \"2\")."
-          },
-          {
-            "key": "started_by",
-            "type": "string",
-            "defaultValue": "patchset",
-            "allowedValues": [
-              "patchset",
-              "automation"
-            ],
-            "description": "Whether checks start automatically on every patchset or only when invoked by an automation's action.check."
-          },
-          {
-            "key": "required",
-            "type": "boolean",
-            "defaultValue": "false",
-            "description": "Whether matching checks gate changeset submission by default."
-          }
-        ]
-      },
-      {
-        "id": "checks-check",
-        "path": "checks.<name>",
-        "messageName": "Check",
-        "description": "One named check definition in .gitslice/checks.yaml.",
-        "fields": [
-          {
-            "key": "description",
-            "type": "string",
-            "description": "Short human-readable summary shown in changeset check rows."
-          },
-          {
-            "key": "run",
-            "type": "string",
-            "required": true,
-            "description": "Shell command executed inside the check environment; exit code 0 passes."
-          },
-          {
-            "key": "image",
-            "type": "string",
-            "description": "OCI container image overriding defaults.image (mutually exclusive with build)."
-          },
-          {
-            "key": "build",
-            "type": "BuildSpec",
-            "description": "Dockerfile build specification overriding defaults.build (mutually exclusive with image).",
-            "refObjectId": "checks-buildspec"
-          },
-          {
-            "key": "setup",
-            "type": "string[]",
-            "description": "Container preparation commands overriding defaults.setup."
-          },
-          {
-            "key": "services",
-            "type": "string[]",
-            "description": "Names of sidecar containers declared under services to start on a private per-run network."
-          },
-          {
-            "key": "cache",
-            "type": "string[]",
-            "description": "Absolute container paths persisted across runs (replaces defaults.cache)."
-          },
-          {
-            "key": "paths",
-            "type": "string[]",
-            "description": "Relative doublestar globs; check runs only when a patchset touches a matching file (omit to run on any change in the folder)."
-          },
-          {
-            "key": "include",
-            "type": "string[]",
-            "description": "Extra repository path prefixes materialized into the check workspace alongside this folder."
-          },
-          {
-            "key": "working_dir",
-            "type": "string",
-            "defaultValue": ".",
-            "description": "Relative directory inside the folder where run executes."
-          },
-          {
-            "key": "env",
-            "type": "map<string, string>",
-            "description": "Environment variables merged over defaults.env."
-          },
-          {
-            "key": "network",
-            "type": "boolean",
-            "description": "Overrides defaults.network to allow or block outbound internet access."
-          },
-          {
-            "key": "memory",
-            "type": "string",
-            "description": "Container memory limit overriding defaults.memory (for example, \"4g\")."
-          },
-          {
-            "key": "cpus",
-            "type": "string",
-            "description": "Container CPU quota overriding defaults.cpus (for example, \"2\")."
-          },
-          {
-            "key": "timeout",
-            "type": "duration",
-            "description": "Per-check timeout as a Go duration string overriding defaults.timeout."
-          },
-          {
-            "key": "started_by",
-            "type": "string",
-            "allowedValues": [
-              "patchset",
-              "automation"
-            ],
-            "description": "Overrides defaults.started_by."
-          },
-          {
-            "key": "required",
-            "type": "boolean",
-            "description": "Overrides defaults.required to control whether this check gates submit."
-          }
-        ]
-      },
-      {
-        "id": "checks-servicespec",
-        "path": "services.<name>",
-        "messageName": "ServiceSpec",
-        "description": "A sidecar container started alongside a check on a private per-run network.",
-        "fields": [
-          {
-            "key": "image",
-            "type": "string",
-            "required": true,
-            "description": "OCI container image for the sidecar service."
-          },
-          {
-            "key": "env",
-            "type": "map<string, string>",
-            "description": "Environment variables passed to the service container."
-          },
-          {
-            "key": "ready",
-            "type": "string",
-            "description": "Command polled inside the service container until exit code 0 before starting the check."
-          },
-          {
-            "key": "ready_timeout",
-            "type": "duration",
-            "description": "Maximum wait time for the ready probe to succeed (Go duration string)."
-          },
-          {
-            "key": "memory",
-            "type": "string",
-            "description": "Optional memory limit for the service container (for example, \"2g\")."
-          }
-        ]
-      },
-      {
-        "id": "checks-buildspec",
-        "path": "defaults.build",
-        "messageName": "BuildSpec",
-        "description": "A container image built from a Dockerfile in the tree and cached until its inputs change.",
-        "fields": [
-          {
-            "key": "context",
-            "type": "string",
-            "defaultValue": ".",
-            "description": "Build context directory (folder-relative or \"/\"-absolute)."
-          },
-          {
-            "key": "dockerfile",
-            "type": "string",
-            "required": true,
-            "description": "Dockerfile path relative to context."
-          },
-          {
-            "key": "inputs",
-            "type": "string[]",
-            "description": "Files and directories relative to context hashed to decide when to rebuild the cached image."
-          },
-          {
-            "key": "timeout",
-            "type": "duration",
-            "defaultValue": "30m",
-            "description": "Maximum time allowed for building the container image (Go duration string)."
           }
         ]
       }
@@ -1311,7 +1016,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "recheck",
             "type": "string[]",
-            "description": "Check names from .gitslice/checks.yaml that must re-run and pass on the post-merge tree."
+            "description": "Check or automation names from .gitslice/automations.yaml that must re-run and pass on the post-merge tree."
           },
           {
             "key": "command",

@@ -253,20 +253,12 @@ export const commandGroups: CommandGroup[] = [
     commands: [
       [
         "gs policy [folder]",
-        "Inspect effective path owners, checks (including required gates), automations, secrets, and CI runners for a folder (default: current directory)."
+        "Inspect effective path owners, projected CI checks (including required gates), automations, secrets, and runners for a folder (default: current directory)."
       ],
-      ["gs ci", "Run applicable .gitslice/checks.yaml checks and changeset action.bash automations locally against pending workspace edits."],
+      ["gs ci", "Run applicable .gitslice/automations.yaml changeset action.bash checks locally against pending workspace edits."],
       [
-        "gs check list|status | logs [cs] <check> | rerun [cs] <check|--failed>",
-        "Inspect a changeset's check runs, stream or filter logs (--tail, --grep, --context, --follow), or rerun a check or all --failed checks."
-      ],
-      [
-        "gs check allow [changeset]",
-        "Allow a contributor patchset's checks to run with secrets and rerun them."
-      ],
-      [
-        "gs account ci-runners [account] | set-ci-daemon <account> <daemon-id>",
-        "List or configure an account's default CI runner pool (inherited by all slices; pass --add or --remove)."
+        "gs account ci-runners [account] | set-daemon <account> <daemon-id>",
+        "List or configure an account's default automation & CI daemon pool (inherited by all slices; pass --add or --remove)."
       ]
     ]
   },
@@ -289,8 +281,8 @@ export const commandGroups: CommandGroup[] = [
       ["gs slice rename <slice> <new-name>", "Rename a slice; the old name keeps resolving and remains reserved."],
       ["gs slice archive <slice> | delete <slice> --yes", "Archive a slice read-only (gs slice unarchive restores it) or permanently delete it."],
       [
-        "gs slice set-ci-daemon <slice> <daemon-id>",
-        "Designate a CI daemon for the slice (pass --add to add backup daemons to its pool)."
+        "gs slice set-daemon <slice> <daemon-id>",
+        "Designate an automation & CI daemon for the slice (pass --add to add backup daemons to its pool)."
       ],
       ["gs slice history <slice>", "Inspect slice definition version history."]
     ]
@@ -322,9 +314,11 @@ export const commandGroups: CommandGroup[] = [
       ["gs auto inspect <uses-ref>", "Inspect a reusable automation template's inputs, secret slots, network hosts, commit, and available tags."],
       ["gs auto runs --changeset <id> [--event push]", "List automation runs for a changeset (or --automation, --account, --event), newest first."],
       ["gs auto show <run-id>", "Inspect status, actor attribution, inputs, template provenance, outputs, and pipeline steps for a run."],
-      ["gs auto logs <run-id> | --changeset <id> [automation] [--follow]", "Print or stream an automation run's stdout/stderr log output (automatically following collapsed/superseded runs and pipeline child steps)."],
+      ["gs auto logs <run-id> | --changeset <id> [automation] [--follow] [--tail n] [--grep pat]", "Print, filter, or stream an automation or check run's stdout/stderr log output (automatically following collapsed/superseded runs and pipeline child steps)."],
       ["gs auto run <id> [-i k=v] [--yes] [-f]", "Invoke a manual automation with typed inputs, optional confirmation, and live log streaming."],
-      ["gs auto rerun | cancel <run-id>", "Rerun a finished automation for the same event, or cancel an active run."]
+      ["gs auto rerun [cs] <run-id|automation> | --failed", "Rerun one finished automation/check run or all --failed runs on a changeset."],
+      ["gs auto allow [changeset] [--patchset <id>]", "Authorize folder secrets for a contributor patchset's CI & automation runs and rerun them."],
+      ["gs auto cancel <run-id>", "Cancel an active automation run."]
     ]
   },
   {
@@ -352,10 +346,9 @@ export const commandGroups: CommandGroup[] = [
         "gs agent create <name> [--slice <slice> --role contributor]",
         "Create a delegated agent owned by you and print its API key once."
       ],
-      ["gs agent doctor --automation", "Verify Docker/Podman and host prerequisites for running an automation/CI daemon (legacy alias: --ci)."],
-      ["gs agent install --automation --name <name>", "Install an automation/CI daemon as a background user service (gs agent uninstall removes it)."],
-      ["gs agent start [--automation] [--account <account>] [--label <label>] [--detach-after 0]", "Run a unified automation & CI daemon interactively (handles checks.yaml checks and, with --account, action.bash runs_on jobs in one process; default detaches after 2m when idle)."],
-      ["gs agent runner --account <account>", "Poll for self-hosted action.bash runs_on jobs (host bash or Docker/Podman image/build/services containers)."],
+      ["gs agent doctor --automation", "Verify Docker/Podman and host prerequisites for running an automation daemon."],
+      ["gs agent install --automation [--account <account>] [--label <label>] --name <name>", "Install an automation daemon as a background user service (gs agent uninstall removes it)."],
+      ["gs agent start [--automation] [--account <account>] [--label <label>] [--detach-after 0]", "Run a unified automation daemon interactively (handles container CI checks and, with --account, runs_on jobs in one process; default detaches after 2m when idle)."],
       ["gs agent status", "List your daemons and owned agents' daemons, status, and assigned slices."],
       [
         "gs agent expose <daemon> <slice>",

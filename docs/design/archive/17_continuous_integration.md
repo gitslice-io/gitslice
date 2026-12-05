@@ -1,8 +1,10 @@
 # 17. Continuous Integration: Checks, Daemons & Cloudflare Dispatch
 
-> Consolidates the original agent-run checks design, `31_ci_daemon.md`, and
-> `32_ci_dispatch_on_cloudflare.md` (archived in `design/archive/`) into one
-> current specification.
+> **Archived:** `.gitslice/checks.yaml`, `action.check`, and `gs check` were
+> retired and unified into `.gitslice/automations.yaml` and `gs auto`. All
+> surviving CI check, daemon pool, `internal/checkexec`, secret-gating, and
+> Cloudflare Doorbell specifications now live in
+> [`34_automations.md`](../34_automations.md).
 
 ## Goal
 

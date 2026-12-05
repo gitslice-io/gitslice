@@ -79,10 +79,43 @@ func (s *changesetStore) Create(ctx context.Context, subjectID string, req *core
 	return cs, err
 }
 
+type deferredEmitKey struct{}
+
+type deferredEmitState struct {
+	emitter Emitter
+	events  []storage.Event
+}
+
+// WithDeferredEmit returns a child context that buffers events emitted by
+// wrapped stores until the returned flush function is called. This lets
+// UpdateChangeset record bundled/carried-over checks before automations react
+// to changeset.updated.
+func WithDeferredEmit(ctx context.Context) (context.Context, func(context.Context)) {
+	st := &deferredEmitState{}
+	return context.WithValue(ctx, deferredEmitKey{}, st), func(flushCtx context.Context) {
+		if st.emitter == nil || len(st.events) == 0 {
+			return
+		}
+		for _, ev := range st.events {
+			st.emitter.Emit(flushCtx, ev)
+		}
+		st.events = nil
+	}
+}
+
+func emitOrDefer(ctx context.Context, emitter Emitter, ev storage.Event) {
+	if st, ok := ctx.Value(deferredEmitKey{}).(*deferredEmitState); ok && st != nil {
+		st.emitter = emitter
+		st.events = append(st.events, ev)
+		return
+	}
+	emitter.Emit(ctx, ev)
+}
+
 func (s *changesetStore) AddPatchset(ctx context.Context, changesetID, expectedCurrentPatchsetID string, patchset *corev1.Patchset) (*corev1.Patchset, error) {
 	added, err := s.ChangesetStore.AddPatchset(ctx, changesetID, expectedCurrentPatchsetID, patchset)
 	if err == nil && added != nil {
-		s.emitter.Emit(ctx, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: changesetID, PatchsetID: added.Id, ActorSubjectID: actor(ctx, "")})
+		emitOrDefer(ctx, s.emitter, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: changesetID, PatchsetID: added.Id, ActorSubjectID: actor(ctx, "")})
 	}
 	return added, err
 }

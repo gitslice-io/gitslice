@@ -251,13 +251,10 @@ parsing:
 
 - **`.gitslice/owners.yaml`**: path-scoped code owners and approval requirements
   for files under that directory.
-- **`.gitslice/checks.yaml`**: declarative CI check definitions (commands,
-  `required: true`, secret bindings, triggers) resolved along the changed paths'
-  ancestor chain and dispatched to slice/account CI daemon pools or Cloudflare
-  runners.
-- **`.gitslice/automations.yaml`**: event-driven and manual automations
-  (`worker` JS scripts, `bash` containers, `http` targets, and reusable
-  pipelines) executed via `workers/automation-dispatch/` or self-hosted runners.
+- **`.gitslice/automations.yaml`**: declarative CI checks, event-driven
+  workflows, and manual automations (`bash` containers on slice/account CI
+  daemon pools, Cloudflare Containers, or self-hosted `runs_on` runners;
+  `worker` JS scripts; `http` targets; and reusable pipelines).
 - **`.gitslice/merge.yaml`**: per-path merge strategies applied during
   server-side `merge_on_submit` and stack restack operations.
 - **`.gitslice/hooks.yaml` & `.gitslice/agent.yaml`**: opt-in local workspace
@@ -318,7 +315,7 @@ When a `draft` changeset cannot submit, the server records a typed
   outside the latest slice definition.
 - `approvals_missing`: required slice or `.gitslice/owners.yaml` approvals
   (including `required_human_approvals` / `approvers` group) are not satisfied.
-- `checks_missing`: one or more required slice or `.gitslice/checks.yaml`
+- `checks_missing`: one or more required slice or `.gitslice/automations.yaml`
   checks have not passed on the current patchset.
 - `blocked_on_parent`: a stacked changeset's parent in the stack has not yet
   submitted.
@@ -336,7 +333,7 @@ admit non-conflicting changesets concurrently without holding a global commit
 lock:
 
 1. **Admission (`SubmitChangeset`)**: validates authoring slice containment,
-   slice definition + `.gitslice/owners.yaml` + `.gitslice/checks.yaml`
+   slice definition + `.gitslice/owners.yaml` + `.gitslice/automations.yaml`
    requirements, approvals, and checks. If path bases drifted and
    `merge_on_submit` is enabled, the server attempts a three-way merge (guided
    by `.gitslice/merge.yaml`) to produce a fresh patchset. Otherwise it performs

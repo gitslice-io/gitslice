@@ -161,7 +161,7 @@ type MergeRule struct {
 	Paths []string `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
 	// Merge and conflict resolution strategy: ast (3-way line merge with AST/structural auto-merge fallback; implicit default), line (strict 3-way text merge only, disables AST/structural auto-merge), fail (never auto-merge when both sides modified the path; always emit a conflict), union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
 	Merge MergeStrategy `protobuf:"varint,2,opt,name=merge,proto3,enum=gitslice.config.v1.MergeStrategy" json:"merge,omitempty"`
-	// Check names from .gitslice/checks.yaml that must re-run and pass on the post-merge tree.
+	// Check or automation names from .gitslice/automations.yaml that must re-run and pass on the post-merge tree.
 	Recheck []string `protobuf:"bytes,3,rep,name=recheck,proto3" json:"recheck,omitempty"`
 	// Local shell command executed by gs sync to regenerate the file (only valid with merge: regenerate).
 	Command string `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
