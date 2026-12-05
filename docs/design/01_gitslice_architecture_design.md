@@ -15,20 +15,24 @@ Git compatibility at the boundary.
 
 Gitslice is not implemented internally as a Git server. Git clients see ordinary
 Git repositories through a projection gateway, while the source of truth is
-PostgreSQL (Neon) for transactional metadata and derived indexes, plus
-Cloudflare R2 (`internal/objectstore/r2`) for content-addressed immutable blobs
-and tree nodes.
+PostgreSQL (with MySQL 8 / TiDB support via `internal/sqldb/` for self-hosting)
+for transactional metadata and derived indexes, plus Cloudflare R2 / S3
+(`internal/objectstore/r2`, wrapped with `core/objectstore/packed` and
+`core/objectstore/cache`) for content-addressed immutable blobs, tree nodes, and
+stateless code-search shards.
 
 Companion documents:
 
 - [00_product.md](00_product.md): product overview, workflows, and full document map
-- [02_storage.md](02_storage.md): object model, PostgreSQL schema, R2 + caches, and 3-stage publish
-- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API across all 13 services
-- [04_cli_design.md](04_cli_design.md): native `gs` CLI, workspaces, and `gs mcp`
+- [02_storage.md](02_storage.md): object model, SQL schema (PostgreSQL + MySQL/TiDB), R2 + caches, and 3-stage publish
+- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API across all 13 services plus HTTP/MCP routes
+- [04_cli_design.md](04_cli_design.md): native `gs` CLI, workspaces, onboarding, and `gs mcp`
 - [05_git_compatibility.md](05_git_compatibility.md): Git Smart HTTP gateway, projections, and push-to-changeset
 - [06_indexing.md](06_indexing.md): derived indexes, transactional outbox, and rebuilds
-- [07_conflict_resolution.md](07_conflict_resolution.md): per-path conflict detection, `merge_on_submit`, and batched submit
+- [07_conflict_resolution.md](07_conflict_resolution.md): per-path conflict detection, `merge_on_submit`, `.gitslice/merge.yaml`, and batched submit
 - [13_file_identity_and_move_history.md](13_file_identity_and_move_history.md): stable file/directory identity and move history
+- [21_self_hosting.md](21_self_hosting.md): production Single-VM deployment, `deploy/` self-hosting, and operations
+- [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards and commit delta overlay
 
 ### 1.1 System Context Diagram
 
@@ -40,17 +44,19 @@ flowchart LR
   Daemon[BYO Agent & CI Daemons] --> Server
 
   CLI --> Server[gitslice-server Go Binary]
+  CLI --> EdgeCache[workers/edge-cache objects.gitslice.io]
   Web --> Server
   Git --> Server
 
-  Server --> PG[(PostgreSQL / Neon)]
-  Server --> Cache[256 MiB Object Cache + LRU Tree Cache]
-  Cache --> R2[(Cloudflare R2)]
+  Server --> DB[(PostgreSQL 16 / MySQL / TiDB)]
+  Server --> Cache[Object Cache + Packed Store + LRU Tree Cache]
+  Cache --> R2[(Cloudflare R2 / S3)]
+  EdgeCache --> R2
 
-  Server --> Doorbell[doorbell/ CF Worker + Runner Containers]
+  Server --> Doorbell[workers/doorbell CF Worker + Runner Containers]
   Doorbell --> Daemon
-  Server --> TriggerDispatch[trigger-dispatch/ Dynamic Workers + BashRunner Containers]
-  TriggerDispatch --> Server
+  Server --> Dispatch[workers/automation-dispatch Dynamic Workers + BashRunner Containers]
+  Dispatch --> Server
 ```
 
 ---
@@ -59,15 +65,18 @@ flowchart LR
 
 Rather than splitting the backend into a dozen network-hop microservices,
 Gitslice runs a **single Go server binary** for all control-plane, data-plane,
-and Git-gateway traffic, paired with focused CLI/runner binaries and Cloudflare
-edge workers.
+and Git-gateway traffic, paired with focused CLI/runner binaries, reusable Go
+sub-modules (`core/`, `vfs/`, `client/`, `client/fusefs/`, `client/nfsfs/`),
+Cloudflare edge workers (`workers/`), and self-hosted packaging (`deploy/`).
 
 ### 2.1 Go Binaries (`cmd/`)
 
 - **`cmd/gitslice-server`** (`server/server.go`): the production server (deployed
-  on Cloud Run). Multiplexes HTTP/2 `h2c` gRPC and HTTP/1.1+HTTP/2 on a single
-  listener (with optional separate `HTTPAddr` / `GitHTTPAddr` listeners):
-  - **13 gRPC services** registered in `server/server.go` (`AuthService`,
+  on a single managed Linux VM via `ops/vm/` behind Cloudflare Tunnel, or
+  self-hosted via `deploy/` Docker Compose / Helm). Multiplexes HTTP/2 `h2c`
+  gRPC and HTTP/1.1+HTTP/2 on a single listener (with optional separate
+  `HTTPAddr` / `GitHTTPAddr` listeners):
+  - **13 gRPC services** registered in `server/grpc.go` (`AuthService`,
     `RepositoryService`, `BlobService`, `SliceService`, `WorkspaceService`,
     `ChangesetService`, `ChangesetStackService`, `AgentService`, `CheckService`,
     `SecretService`, `FeedbackService`, `AutomationService`,
@@ -76,17 +85,18 @@ edge workers.
     `server/internal/connectgen`) exposing the same 13 services to browsers,
     Cloudflare Workers, and HTTP clients without `grpc-gateway`.
   - **Git Smart HTTP** mounted at `/git/` (`server/gateway.go`,
-    `internal/gitcompat`), including signed self-requests (`GITSLICE_SELF_URL`)
-    for background Git cover compaction and outbound Git mirror pushes.
-  - **Auxiliary HTTP routes**: `/avatars/` (`server/avatar_image.go`), `/og/`
-    (`server/social_image.go`), `/automation-archive` (per-run bearer-authenticated
-    tarball checkout for bash automations), `/healthz`, `/readyz`, and `/metrics`
-    (Prometheus, protected by `GITSLICE_METRICS_TOKEN`).
+    `internal/gitcompat`), plus stateless Streamable HTTP MCP at `/mcp`
+    (`server/mcp_http.go`, `internal/mcpserver`).
+  - **Auxiliary HTTP routes**: `/v1/objects/` (immutable edge object proxy),
+    `/avatars/` (`server/avatar_image.go`), `/og/` (`server/social_image.go`),
+    `/automation-archive` (per-run bearer-authenticated tarball checkout for
+    bash automations), `/healthz`, `/readyz`, and `/metrics` (Prometheus,
+    protected by `GITSLICE_METRICS_TOKEN`).
 - **`cmd/gs`**: the native CLI, including workspace commands (`gs init`,
   `gs init --lazy`, `gs status`, `gs diff`, `gs sync`), changeset/stack commands
-  (`gs create`, `gs modify`, `gs submit`), agent/auth commands
-  (`gs auth login`, `gs auth register-agent`), the embedded MCP server
-  (`gs mcp`), the FUSE mount daemon (`gs mountd`), and BYO agent/CI daemon modes.
+  (`gs create`, `gs modify`, `gs submit`), agent onboarding (`gs onboard`,
+  `gs skill`, `gs auth join`), the embedded MCP server (`gs mcp`), the
+  FUSE/NFSv3 mount daemon (`gs mountd`), and BYO agent/CI daemon modes.
 - **`cmd/gitslice-admin`**: operator CLI for migrations, administrative
   inspection, and maintenance tasks.
 - **`cmd/gs-exec`**: minimal container PID 1 runner embedded into Cloudflare
@@ -97,41 +107,48 @@ edge workers.
 
 - **`web/`**: TanStack Start SSR web application deployed on Cloudflare Workers,
   communicating with `gitslice-server` via ConnectRPC (`@connectrpc/connect-web`)
-  and Clerk authentication (`@clerk/tanstack-react-start`).
-- **`doorbell/`**: Cloudflare Worker with Durable Objects (`Bell` for
+  and Clerk or self-hosted OIDC authentication.
+- **`workers/doorbell/`**: Cloudflare Worker with Durable Objects (`Bell` for
   hibernating WebSockets that wake detached CI daemons when checks are queued,
   and `Runner` for Cloudflare-hosted container CI runners).
-- **`trigger-dispatch/`**: Cloudflare Worker for `.gitslice/automations.yaml`
-  execution: runs JavaScript automations in isolated Dynamic Workers (`LOADER`)
-  and bash automations in single-run `BashRunner` Durable Object Containers
-  booting `gs-exec`.
-- **`agents/`**: Cloudflare Artifacts prototype exploring serverless agent
-  workflows (see [22_agents_on_artifacts.md](22_agents_on_artifacts.md)).
+- **`workers/automation-dispatch/`**: Cloudflare Worker for
+  `.gitslice/automations.yaml` execution: runs JavaScript automations in
+  isolated Dynamic Workers (`LOADER`) and bash automations in single-run
+  `BashRunner` Durable Object Containers booting `gs-exec`.
+- **`workers/edge-cache/`**: Immutable edge object cache Worker
+  (`objects.gitslice.io`) serving signed read requests for content-addressed
+  blobs and tree objects directly from R2 at the edge.
+- **`workers/agents/`**: Experimental Cloudflare Artifacts agent workflow
+  prototype (historical design archived in `docs/design/archive/22_agents_on_artifacts.md`).
 
 ### 2.3 Storage And Caching
 
-- **PostgreSQL (Neon)**: source of truth for refs, commits, slice definitions,
-  changesets, patchsets, path heads, pending publish queue, transactional
-  outbox, derived path/entity indexes, blame snapshots, checks, automations,
-  encrypted secrets, and auth/group metadata.
-- **Cloudflare R2 (`internal/objectstore/r2`)**: durable object store for
-  immutable blobs and canonical `gitslice.tree.v1` tree nodes. Production
-  enforces `GITSLICE_REQUIRE_R2=1` so the server refuses to start with the
-  local filesystem object store (`internal/objectstore/filesystem`), which is
-  reserved for local dev and tests.
+- **Relational metadata (`internal/postgres/`, `internal/sqldb/`)**: PostgreSQL
+  16 in production (and MySQL 8 / TiDB for self-hosting) is the source of truth
+  for refs, commits, slice definitions, changesets, patchsets, path heads,
+  pending publish queue, transactional outbox, derived path/entity indexes,
+  blame snapshots, checks, automations, encrypted secrets, and auth/group
+  metadata.
+- **Object storage (`internal/objectstore/r2`, `core/objectstore/packed`)**:
+  Cloudflare R2 (or S3-compatible storage in self-hosted setups) stores
+  immutable blobs, canonical `gitslice.tree.v1` tree nodes, packed object
+  bundles, and stateless code-search shards. Production enforces
+  `GITSLICE_REQUIRE_R2=1` so the server refuses to start with the local
+  filesystem object store (`core/objectstore/filesystem`), which is reserved for
+  local dev and tests.
 - **In-process caches**:
-  - **256 MiB object cache** (`internal/objectstore/cache`, default
-    `GITSLICE_OBJECT_CACHE_BYTES=256<<20`, max 4 MiB per entry) wrapping R2.
-  - **LRU decoded tree-node cache** (`internal/treestore/node_cache.go`,
-    200,000-entry budget) caching immutable decoded `treestore.Node` structs so
-    repeated path lookups and directory listings avoid JSON decoding and R2
-    round trips.
+  - **256 MiB object cache** (`core/objectstore/cache`, default
+    `GITSLICE_OBJECT_CACHE_BYTES=256<<20`, max 4 MiB per entry) wrapping the
+    packed-aware object store (while bulk indexers use an uncached packed store
+    so background scans cannot evict hot request data).
+  - **LRU decoded tree-node cache** (`core/treestore`, 200,000-entry budget)
+    caching immutable decoded tree nodes so repeated path lookups and directory
+    listings avoid JSON decoding and R2 round trips.
 
 ### 2.4 Scale-To-Zero Idle Gating (`internal/activity`)
 
-Cloud Run throttles CPU between requests but does not stop background
-goroutines, which would otherwise poll Neon continuously and prevent
-scale-to-zero. `internal/activity.Gate` (`activity.Default`, `IdleAfter = 5m`,
+To guarantee zero idle database traffic on both serverless and always-on
+deployments, `internal/activity.Gate` (`activity.Default`, `IdleAfter = 5m`,
 started idle via `ResetIdle()`) wraps all non-probe HTTP/gRPC/Git traffic:
 
 - Exempt paths (`/healthz`, `/readyz`, `/metrics`, `OPTIONS`,
@@ -141,9 +158,9 @@ started idle via `ResetIdle()`) wraps all non-probe HTTP/gRPC/Git traffic:
   worker** (`indexworker.Worker`), **event dispatcher** (`events.Dispatcher`
   for automations and Git mirrors), **blame warmer** (`RunBlameWarmer`), and
   **check dispatch sweep** (`RunCheckDispatchSweep`) — wait on `activity.Default`
-  and stop querying PostgreSQL once the server has been idle for 5 minutes.
-- Because all pending work is durable in PostgreSQL, the next user request
-  wakes the gate and resumes draining immediately.
+  and stop querying the database once the server has been idle for 5 minutes.
+- Because all pending work is durable in SQL, the next user request wakes the
+  gate and resumes draining immediately.
 
 ---
 
@@ -197,6 +214,31 @@ Multiple slices in the same account may include overlapping paths.
   entity-history indexes. Projection caches are keyed by
   `(slice_id, slice_definition_hash, global_commit_id)`.
 
+### 3.4 Slice Lifecycle: Rename, Archive, Retire
+
+Account owners and admins manage slice lifecycle via `service/slice_lifecycle.go`
+(the home slice cannot be renamed or archived):
+
+- **Rename (`SliceService.RenameSlice`, `gs slice rename`):** Keeps the slice ID,
+  definitions, members, tags, and changesets intact while updating denormalized
+  slice slugs (`changesets`, `changeset_stacks`, `git_imports`) atomically and
+  recording the old slug in `slice_aliases(account_id, slug, slice_id)`. Aliases
+  remain permanently reserved (preventing slice-ID collisions) and continue to
+  resolve CLI, web, and Git URLs transparently; `Slice.former_names` lists them.
+- **Archive (`SliceService.SetSliceArchived`, `gs slice archive` / `unarchive`):**
+  Sets `slices.archived_at`, hides the slice from default listings (unless
+  `include_archived`), and makes it read-only (`authz.Authorize` refuses all
+  non-read actions with `FailedPrecondition`; unarchiving opts in via
+  `AuthorizeAllowArchived`). The slice continues covering its paths so its
+  required checks still apply to edits from overlapping slices.
+- **Delete / Retire (`SliceService.DeleteSlice`, `gs slice delete`):** A slice
+  with no changesets is hard-deleted. A slice with historical changesets is
+  soft-retired (`slices.deleted_at`) once no open changesets remain and every
+  included path is either empty at `refs/global/main` or covered by another
+  non-archived slice. Retired slices stop resolving, listing, and covering paths,
+  while historical changesets remain readable and folder-scoped secrets remain
+  unaffected.
+
 ---
 
 ## 4. Folder-Level `.gitslice/` Configuration
@@ -215,9 +257,12 @@ parsing:
   runners.
 - **`.gitslice/automations.yaml`**: event-driven and manual automations
   (`worker` JS scripts, `bash` containers, `http` targets, and reusable
-  pipelines) executed via `trigger-dispatch/`.
+  pipelines) executed via `workers/automation-dispatch/` or self-hosted runners.
 - **`.gitslice/merge.yaml`**: per-path merge strategies applied during
   server-side `merge_on_submit` and stack restack operations.
+- **`.gitslice/hooks.yaml` & `.gitslice/agent.yaml`**: opt-in local workspace
+  hooks (`gs hooks trust`) and slice-level agent harness/skill projection
+  (`gs workspace agent-setup`).
 
 ---
 

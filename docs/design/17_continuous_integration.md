@@ -338,7 +338,7 @@ runs are queued. A daemon counts as online if heard from within
 `storage.DaemonStaleAfter` (90 s) or while its `standby_until` doorbell window
 is active.
 
-### 2. Cloudflare Doorbell (`doorbell/`, `internal/agentd/doorbell.go`)
+### 2. Cloudflare Doorbell (`workers/doorbell/`, `internal/agentd/doorbell.go`)
 
 - **Worker & `Bell` Durable Object:** Deployed at `doorbell.gitslice.io`. One
   `Bell` DO per daemon holds hibernating WebSockets (no duration charge while
@@ -355,7 +355,7 @@ is active.
 - **Fallback:** If the WebSocket drops or Cloudflare is unreachable, the daemon
   automatically falls back to 30 s `StandbyPoll` intervals so no check is lost.
 
-### 3. Cloudflare On-Demand Runners (`doorbell/runner/`)
+### 3. Cloudflare On-Demand Runners (`workers/doorbell/runner/`)
 
 The same Worker exposes a `Runner` Container class (`docker:28-dind` + `gs`,
 instance type `standard-4`, capped at `MAX_RUNNERS = 4`). A `/ring` for

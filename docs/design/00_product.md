@@ -302,23 +302,28 @@ Submit prefers explicit blocked states (`stale_path_base`,
 
 ## 7. Shipped Production Stack
 
-Gitslice runs as a production cloud-native system:
+Gitslice runs as a production cloud-native system (and can also be self-hosted via `deploy/` Docker Compose or Kubernetes Helm):
 
 - **Core server**: Single Go binary (`cmd/gitslice-server`) serving gRPC,
-  ConnectRPC HTTP, `/git/` Smart HTTP, `/avatars/`, `/og/`, and
-  `/automation-archive` on Cloud Run with scale-to-zero idle gating.
-- **Storage**: PostgreSQL (Neon) for transactional metadata and derived indexes,
-  plus Cloudflare R2 (`GITSLICE_REQUIRE_R2=1`) for immutable blobs and tree
-  nodes, backed by a 256 MiB in-process object cache and an LRU decoded
-  tree-node cache.
+  ConnectRPC HTTP, `/git/` Smart HTTP, `/mcp` Streamable HTTP, `/v1/objects/`,
+  `/avatars/`, `/og/`, and `/automation-archive` on a managed Linux VM
+  (`ops/vm/`, behind Cloudflare Tunnel) with scale-to-zero idle gating
+  (`internal/activity`) for serverless deployments.
+- **Storage**: PostgreSQL 16 (with MySQL 8 / TiDB dual-dialect support via
+  `internal/sqldb/` for self-hosting) for transactional metadata and derived
+  indexes, plus Cloudflare R2 (`GITSLICE_REQUIRE_R2=1`) and packed objects
+  (`core/objectstore/packed`) for immutable blobs, tree nodes, and stateless
+  code-search shards, backed by an in-process object cache, decoded tree-node
+  LRU cache, and Cloudflare `workers/edge-cache/` (`objects.gitslice.io`).
 - **Web app**: TanStack Start SSR application deployed on Cloudflare Workers
   (`web/`).
-- **CI & Automations**: BYO daemon pools, Cloudflare `doorbell/` Worker with
-  hibernating WebSockets and container runners, and `trigger-dispatch/`
-  Cloudflare Dynamic Workers + `BashRunner` Durable Object containers (`gs-exec`).
-- **Workspaces & Agents**: Native `gs` CLI, lazy FUSE workspaces (`gs init --lazy`
-  + `gs mountd`), `gs mcp`, BYO agent daemons, scoped secrets, and outbound Git
-  mirrors.
+- **CI & Automations**: BYO daemon pools, `workers/doorbell/` Cloudflare Worker
+  with hibernating WebSockets and container runners, and
+  `workers/automation-dispatch/` Cloudflare Dynamic Workers + `BashRunner`
+  Durable Object containers (`gs-exec`).
+- **Workspaces & Agents**: Native `gs` CLI, lazy FUSE/NFS workspaces
+  (`gs init --lazy` + `gs mountd`), local & hosted `/mcp`, BYO agent daemons,
+  scoped secrets, and outbound/follower Git mirrors.
 
 ## 8. Product Non-Goals
 
@@ -334,36 +339,34 @@ Gitslice intentionally does not:
 
 ## 9. Document Map
 
-Living design documents in `design/`:
+Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) for maintenance rules):
 
 - [00_product.md](00_product.md): product overview, users, workflows, and scope
-- [01_gitslice_architecture_design.md](01_gitslice_architecture_design.md): system architecture, binaries, edge services, and invariants
-- [02_storage.md](02_storage.md): content-addressed object model, PostgreSQL schema, R2 + caches, and 3-stage publish
-- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API specification across all 13 services
-- [04_cli_design.md](04_cli_design.md): native `gs` CLI, workspace layout, and `gs mcp`
+- [01_gitslice_architecture_design.md](01_gitslice_architecture_design.md): system architecture, binaries, Go modules, edge workers, slice lifecycle, and invariants
+- [02_storage.md](02_storage.md): content-addressed object model, PostgreSQL + MySQL/TiDB schema, R2 + packed store + edge cache, and 3-stage publish
+- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API specification across all 13 services plus HTTP/MCP routes
+- [04_cli_design.md](04_cli_design.md): native `gs` CLI, workspaces, onboarding (`gs onboard`/`gs skill`), hooks, feedback, and `gs mcp`
 - [05_git_compatibility.md](05_git_compatibility.md): Git Smart HTTP gateway, projections, and push-to-changeset
-- [06_indexing.md](06_indexing.md): derived indexes, transactional outbox, freshness, and rebuilds
-- [07_conflict_resolution.md](07_conflict_resolution.md): per-path conflict detection, `merge_on_submit`, `.gitslice/merge.yaml`, and batched submit
+- [06_indexing.md](06_indexing.md): derived indexes, transactional outbox, `internal/derived`, `internal/commitgraph`, freshness, and rebuilds
+- [07_conflict_resolution.md](07_conflict_resolution.md): per-path conflict detection, `merge_on_submit`, `.gitslice/merge.yaml`, AST/semantic merge, and batched submit
 - [11_web_interface_design.md](11_web_interface_design.md): TanStack Start web app architecture and UI workflows
-- [12_account_auth.md](12_account_auth.md): accounts, Clerk auth, CLI login, agent registration/claim, groups, and API keys
+- [12_account_auth.md](12_account_auth.md): accounts, Clerk/OIDC auth, CLI login, agent registration/claims/join invites, groups, and API keys
 - [13_file_identity_and_move_history.md](13_file_identity_and_move_history.md): stable file/directory identity and move-following history
 - [15_stacked_changesets.md](15_stacked_changesets.md): changeset stacks, restacking, and ordered stack submission
 - [16_bring_your_own_agent.md](16_bring_your_own_agent.md): BYO agent daemons, conversations, and live streaming
-- [17_continuous_integration.md](17_continuous_integration.md): `.gitslice/checks.yaml`, CI daemon pools, Cloudflare doorbell, and container runners
+- [17_continuous_integration.md](17_continuous_integration.md): `.gitslice/checks.yaml`, CI daemon pools, `workers/doorbell/`, and container runners
 - [18_analytics.md](18_analytics.md): product analytics and telemetry
-- [21_self_hosting.md](21_self_hosting.md): self-hosting, deployment topology, and configuration
-- [22_agents_on_artifacts.md](22_agents_on_artifacts.md): Cloudflare Artifacts agent prototype (`agents/`)
-- [25_feedback.md](25_feedback.md): in-product feedback collection and triage
+- [21_self_hosting.md](21_self_hosting.md): operations, Single-VM production deployment, third-party self-hosting (`deploy/`), releases, and GitHub mirror
 - [27_blame.md](27_blame.md): file blame snapshots and background blame warming
-- [28_benchmarks.md](28_benchmarks.md): performance benchmarks and latency modeling
-- [29_slice_lifecycle.md](29_slice_lifecycle.md): slice rename, aliases, archive, and retirement
-- [30_lazy_workspaces.md](30_lazy_workspaces.md): lazy FUSE workspaces (`gs init --lazy`, `gs mountd`)
+- [28_benchmarks.md](28_benchmarks.md): performance benchmark methodology and baselines
+- [30_lazy_workspaces.md](30_lazy_workspaces.md): lazy FUSE/NFS workspaces (`gs init --lazy`, `gs mountd`, `client/lazyfs`, `client/fusefs`, `client/nfsfs`)
 - [33_secrets.md](33_secrets.md): encrypted secrets, slice/path scoping, and patchset secret allowances
-- [34_automations.md](34_automations.md): `.gitslice/automations.yaml`, Dynamic Workers, `BashRunner` containers, and pipelines
-- [35_git_mirrors.md](35_git_mirrors.md): outbound Git mirror synchronization
-- [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md): collaborators, handoffs, and advisory path intents
+- [34_automations.md](34_automations.md): `.gitslice/automations.yaml`, `workers/automation-dispatch/`, `BashRunner` containers, and pipelines
+- [35_git_mirrors.md](35_git_mirrors.md): outbound/follower Git mirrors and GitHub PR mirroring
+- [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md): collaborators, handoffs, `.gitslice/owners.yaml`, and advisory path intents
+- [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`internal/searchshard`) and commit delta overlay
 
 Historical and operational references:
 
-- [`design/archive/`](archive/): superseded design drafts and historical phase plans
+- [`docs/design/archive/`](archive/): superseded design drafts, proposals, and historical phase plans
 - Commit and changeset history (`gs log`, `gs show`, `/cs/<id>`): chronological implementation, verification, and operational record

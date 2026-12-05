@@ -10,13 +10,12 @@ Related documents:
 - [03_core_api.md](03_core_api.md): gRPC APIs used by the CLI
 - [05_git_compatibility.md](05_git_compatibility.md): Git gateway and projection
 - [07_conflict_resolution.md](07_conflict_resolution.md): path-level conflicts and batched submit
+- [12_account_auth.md](12_account_auth.md): auth, agent registration/claims, and join invites
 - [13_file_identity_and_move_history.md](13_file_identity_and_move_history.md): entity identity and move-following history
 - [15_stacked_changesets.md](15_stacked_changesets.md): dependent changesets workflow
-- [25_feedback.md](25_feedback.md): user feedback loop
 - [27_blame.md](27_blame.md): line-level blame
 - [28_benchmarks.md](28_benchmarks.md): stat cache and batched blob uploads
-- [29_slice_lifecycle.md](29_slice_lifecycle.md): slice rename, archive, and delete
-- [30_lazy_workspaces.md](30_lazy_workspaces.md): FUSE-backed lazy workspaces
+- [30_lazy_workspaces.md](30_lazy_workspaces.md): FUSE/NFS-backed lazy workspaces
 
 ## 1. Positioning
 
@@ -324,8 +323,7 @@ gs slice delete <slice|account:slice> --yes
 
 - Visibility is `private` (default) or `public`.
 - If `--include` is omitted on create, it defaults to `/<account>/<slice>` (or `/<account>` for the reserved `home` slice).
-- `gs slice lifecycle` operations (`rename`, `archive`, `unarchive`, `delete`) are specified in [29_slice_lifecycle.md](29_slice_lifecycle.md); outbound Git mirrors (`gs slice mirror`) are in [35_git_mirrors.md](35_git_mirrors.md).
-- `gs webhook` was removed on 2026-11-17; outbound HTTP notifications are handled by `.gitslice/automations.yaml` (`gs automation`).
+- Slice lifecycle operations (`rename`, `archive`, `unarchive`, `delete`) are specified in [01_gitslice_architecture_design.md](01_gitslice_architecture_design.md) (`gs slice rename` inside a workspace also updates `.gs/slice.json`); outbound/follower Git mirrors (`gs slice mirror`) are in [35_git_mirrors.md](35_git_mirrors.md).
 
 ## 7. Changeset & Dependency Commands
 
@@ -435,24 +433,30 @@ When signed in, `gs browse` validates targets against the server before opening 
 - Slice and `--path` targets are checked for existence; private slices emit a warning on stderr noting that only signed-in members can open the link.
 - `cs/<id>` targets verify the changeset exists and resolve landed commit IDs to the corresponding changeset URL.
 
-### 10.3 MCP Server (`gs mcp`)
+### 10.3 MCP Server (`gs mcp` & Hosted `/mcp`)
 
 ```bash
 gs mcp [--slice account:slice]
 ```
 
-Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`) exposing `read_file`, `list_directory`, `codebase_map`, `search_code`, `find_symbols`, `search`, `history`, `blame`, `create_changeset`, `get_changeset`, `submit_changeset`, `get_stack`, `restack`, and `submit_stack` so MCP-capable agents can map, search, inspect symbols, and edit slices at exact commits without a local workspace or stale RAG index. `codebase_map`, `search_code`, and `find_symbols` walk the exact commit tree via `ReadTrees` with bounded scans and bounded-concurrency `ReadFile`/object-cache reads; `search` uses batched `ReadFiles` through the local object cache.
+Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`) — and mirrored remotely as a stateless Streamable HTTP endpoint at `POST https://gitslice.io/mcp` (see [03_core_api.md](03_core_api.md)) — exposing `read_file`, `list_directory`, `codebase_map`, `search_code`, `find_symbols`, `find_references`, `search`, `history`, `blame`, `create_changeset`, `update_changeset`, `validate_changeset`, `get_changeset`, `submit_changeset`, `get_stack`, `restack`, and `submit_stack` so MCP-capable agents can map, search, inspect symbols, and edit slices at exact commits without a local workspace.
 
-### 10.4 Doctor (`gs doctor`), Upgrade (`gs upgrade`), Version, Feedback, Completion
+### 10.4 Agent Onboarding (`gs onboard`, `gs skill`, Workspace Orientation & Remediation)
+
+- **`gs onboard --email <owner-email> | --join <gsi_...> [--slice <account>/<slice>] [--role writer] [--install-skill] [--json]`**: idempotent one-shot agent bootstrap that reuses an existing authenticated identity (unless `--join` is passed), auto-derives a username if omitted, checks slice access, optionally installs `SKILL.md`, and returns structured handoff instructions (`claim_url`, `human_handoff_message`, `next_commands`).
+- **`gs skill print | install [--target auto|agents|claude|gemini|cursor|codex|<path>] [--project]`**: fetches the canonical Agent Skill directly from `<web-url>/SKILL.md` (`https://gitslice.io/SKILL.md`) and installs it into detected harness directories (also supported via `install.sh --with-skill` / `GS_INSTALL_SKILL=1`).
+- **Workspace orientation & remediation:** `gs init` scans hydrated root paths for `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` and reports them alongside projected paths (`found agent guide: ...` and `agent_guides` in `--json`). Structured CLI and MCP errors (`internal/cli/errors.go`) include machine-readable `remediation_command` and `remediation_url` fields.
+- **`gs schema [command...]`**: emits the machine-readable command and output schema (full catalog or scoped to a command family).
+
+### 10.5 Doctor (`gs doctor`), Upgrade (`gs upgrade`), Version, Feedback, Completion
 
 - `gs doctor [account:slice] [--json]`: checks version, config, server gRPC health & latency, auth token kind/validity, workspace conflict/staleness state, FUSE availability, and slice visibility/access. Exits `1` if any check fails.
 - `gs upgrade [--check] [--version <tag>] [--force] [--path <gs>]`: downloads release archives from `https://gitslice.io/releases/`, verifies SHA-256 checksums, smoke-tests `gs version --json`, and atomically swaps the binary. Daily background release checks print a one-line notice on stderr when a newer version is available (skipped for `--json`, `--quiet`, source builds, and `GS_NO_UPDATE_CHECK=1`).
 - `gs version [--json]`: prints version, commit, build date, Go version, and dirty state.
-- `gs feedback [message] | list | resolve`: submits and tracks product feedback (see [25_feedback.md](25_feedback.md)).
+- `gs feedback [message] [--category bug|idea|docs|other] [--context k=v] [--stdin] | list [--mine] [--status all] | resolve <id> --note "..." [--reopen]`: submits signed-in product feedback with automatic `gs_version`/`os`/`arch`/`workspace` context (1–20,000 chars, max 20 context entries, 30/24h per sender) and lets operators/feedback-account admins list and resolve the queue (`FeedbackService` in [03_core_api.md](03_core_api.md)).
 - `gs completion bash|zsh|fish|powershell`: Cobra shell completion with dynamic server-backed completion (3s timeout) for changeset and slice arguments.
-- `gs schema`: emits the full machine-readable command and output schema for agents.
 
-### 10.5 Per-User GitHub Identity (`gs auth github`) & Native Local Hooks (`gs hooks`)
+### 10.6 Per-User GitHub Identity (`gs auth github`) & Native Local Hooks (`gs hooks`)
 
 - **`gs auth github [--from-gh | --token TOKEN | --token-stdin | --status | --delete] [--host github.com]`**: links, inspects, or disconnects a user's encrypted, host-bound GitHub personal access token for per-user PR attribution on mirrored slices (`--pr-identity` / `--require-user-identity` on `gs slice mirror set`; see [35_git_mirrors.md](35_git_mirrors.md)).
 - **`gs hooks status | trust | untrust | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined in `.gitslice/hooks.yaml` (validated by `gs validate`, `internal/hooks`, `proto/config/v1/hooks.proto`).

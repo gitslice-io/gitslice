@@ -1,27 +1,11 @@
 # 33. Secrets
 
-Status: built 2026-10-27 with account and slice scopes. Reworked 2026-10-29:
-a secret is scoped to **folders** (path prefixes), and slice scopes are gone.
-
 ## Goal
 
-A secret is a named value that Gitslice keeps encrypted and passes to CI
-checks as an environment variable.
-
-History:
-
-1. Each secret first belonged to one slice (`slice_secrets`, migration 0020),
-   so a token that several slices need had to be set again on every slice.
-2. On 2026-10-27 secrets moved to the account, scoped to "all slices" or to a
-   list of slices (migration 0045).
-3. That still left two ideas that look alike (account-wide and slice-scoped),
-   and neither fits code that lives in a folder rather than a slice: a check
-   is defined in `<dir>/.gitslice/checks.yaml` and runs for any slice whose
-   change touches that folder, and the planned triggers (`triggers.yaml`) work
-   the same way. So on 2026-10-29 the scope became a set of folders.
-
-Now there is one rule: **a secret applies to the folders it names and
-everything below them.**
+A secret is a named encrypted value scoped to one or more **folders** (path
+prefixes under an account) and injected into CI checks and automations as an
+environment variable. **One rule governs scope: a secret applies to the folders
+it names and everything below them.**
 
 | Before | Now |
 | --- | --- |
@@ -359,35 +343,20 @@ Both ends replace secret values with `***` in a check's log and summary
 - **Web** (`components/secrets/Secrets.test.tsx`): listing folders, creating
   with folders, the slice panel's preset folders.
 
-## Rollout
+## Security Enforcement & Future Work
 
-1. Server deploy: migration 0047, the path-based store, `RevealSecrets`, the
-   per-folder lookups in check dispatch and masking. Deploy it right after the
-   mirror export, because the web app deploys itself from `main`; the new web
-   app also reads the old scope fields, so it still lists secrets correctly
-   against the previous server for those minutes.
-2. Web: the account page and slice panel with folders (automatic).
-3. The `gs secret --path` flags and `gs secret env` by folder ship in the next
-   CLI release. Released CLIs keep working through the compatibility rules.
+- **`.gitslice/` approval & draft secret gating:** `.gitslice/` edits require
+  account-admin approval at submit (`service/automation_submit.go`), and
+  unapproved draft patchsets touching `.gitslice/` or authored by non-writers
+  withhold CI secrets until allowed via `AllowPatchsetSecrets` / `gs check allow`
+  (`service/check_secrets.go`).
+- **Automations:** Folder-scoped `.gitslice/automations.yaml` runs read secrets
+  at their defining folder ([34_automations.md](34_automations.md)).
+- **Encryption AAD:** Ciphertexts use `enc:v2:` AES-GCM with AAD binding
+  (`internal/secretbox/secretbox.go`).
 
-## Follow-ups
+### Future Work
 
-Completed:
-
-- **`.gitslice/` approval & draft secret gating** — shipped: `.gitslice/` edits
-  require account-admin approval at submit (`service/automation_submit.go`),
-  and unapproved draft patchsets touching `.gitslice/` or authored by
-  non-writers withhold CI secrets until allowed via `AllowPatchsetSecrets` /
-  `gs check allow` (`service/check_secrets.go`, migration `0055`).
-- **Automations (`automations.yaml`)** — shipped: folder-scoped automations
-  read secrets at their defining folder (`34_automations.md`).
-- **`enc:v2:` GCM AAD** — shipped (`internal/secretbox/secretbox.go`,
-  `SealWithAAD`/`OpenWithAAD`, `secretAAD`).
-
-Remaining:
-
-- Drop `secrets.all_slices` and `secret_slices` once rollback past migration
-  `0047` is no longer needed.
-- Secrets for agent runtimes (`design/16_bring_your_own_agent.md`), at the
-  slice's included paths.
-- An audit log of secret changes and key rotation.
+- Secrets for BYO agent runtimes ([16_bring_your_own_agent.md](16_bring_your_own_agent.md)),
+  scoped to the slice's included paths.
+- Audit log of secret mutations and encryption key rotation.

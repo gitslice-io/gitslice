@@ -192,12 +192,12 @@ Queues named checks from the folder's `.gitslice/checks.yaml` (typically marked
 provenance `ci`. The automation run waits until its checks complete
 (`Engine.FinishIfDone` on `check_run.completed`).
 
-### 3. `worker` (Cloudflare Dynamic Workers — `trigger-dispatch/`)
+### 3. `worker` (Cloudflare Dynamic Workers — `workers/automation-dispatch/`)
 
 ```
-Go server (Cloud Run)                         Cloudflare (triggers.gitslice.io)
+Go server (gitslice-server)                   Cloudflare (triggers.gitslice.io)
   fan-out → insert trigger_runs (queued)
-     │ POST /run {run_id, ts} (HMAC) ────────►  Worker "trigger-dispatch"
+     │ POST /run {run_id, ts} (HMAC) ────────►  Worker "automation-dispatch"
      │                                          1. AutomationRunService.StartRun(run_id)
      │                                          2. env.LOADER.get("trigger-" + code_hash)
      │                                             → Dynamic Worker + globalOutbound Gate
@@ -226,7 +226,7 @@ Go server (Cloud Run)                         Cloudflare (triggers.gitslice.io)
   - `gs.waitForCallback()`, `gs.finish()`, `gs.fail(message)` (ends run as
     `failed` without stack trace), `gs.setDetailsUrl(url)` (`https://`, ≤2048 B),
     `gs.setOutput(key, value)` (for pipelines/inspection), `gs.idempotencyKey(label)`
-- **Sealed secrets & `globalOutbound` Gate (`trigger-dispatch/src/gate.ts`, `crypto.ts`):**
+- **Sealed secrets & `globalOutbound` Gate (`workers/automation-dispatch/src/gate.ts`, `crypto.ts`):**
   - `gs.secret("NAME")` returns an AES-GCM sealed placeholder
     `gs-secret:v1:<sealed>` whose AAD binds it to `code_hash` and the run's
     deadline (`exp`). Plaintext secrets never enter the V8 isolate unless listed
@@ -246,9 +246,9 @@ Go server (Cloud Run)                         Cloudflare (triggers.gitslice.io)
 
 `action: { bash: ... }` runs inline `run:` commands or `.gitslice/` scripts
 inside single-run Cloudflare Containers (`scheduling_policy: "durable_object"`)
-managed by the `BashRunner` Durable Object in `trigger-dispatch/src/bash_runner.ts`.
+managed by the `BashRunner` Durable Object in `workers/automation-dispatch/src/bash_runner.ts`.
 
-- **Curated container runtimes (`trigger-dispatch/containers/`):** Five
+- **Curated container runtimes (`workers/automation-dispatch/containers/`):** Five
   digest-pinned images declared in `wrangler.jsonc`, each bundling `gs-exec`
   and symlinked `gs-auto`:
   - `base`, `node`, `python`, `go`, and `cloud` (`gcloud`, `aws`, `kubectl`,
@@ -285,7 +285,7 @@ managed by the `BashRunner` Durable Object in `trigger-dispatch/src/bash_runner.
 - **Limits & teardown:** Default timeout `5m`, max `15m`; up to
   `MaxActiveBashPerAccount = 4` concurrent bash runs per account (within the
   20 active automations/account cap). Double secret masking in both `GsBridge`
-  (`trigger-dispatch/src/mask.ts`) and `AutomationRunService`
+  (`workers/automation-dispatch/src/mask.ts`) and `AutomationRunService`
   (`internal/secretmask`). `BashRunner` calls `ctx.container.destroy()`
   immediately on `/finish`, `/cancel`, or its watchdog alarm (`timeout + 15s`).
 
@@ -403,7 +403,7 @@ deploy-server:
   terminal outcome** (`succeeded`, `failed`, or `errored`) as idempotent and
   returns the persisted `AutomationRun` (`200 OK`) instead of
   `FailedPrecondition`.
-- `trigger-dispatch` (`Api.call`), `cmd/gs-exec`, and `gs agent runner` retry
+- `workers/automation-dispatch` (`Api.call`), `cmd/gs-exec`, and `gs agent runner` retry
   transient network errors and HTTP `429`/`502`/`503`/`504` responses on run
   lifecycle calls (`AppendRunLog`, `SetRunOutput`, `SetRunDetailsUrl`,
   `FinishRun`) with bounded exponential backoff (~30 s window) so restarting
@@ -497,9 +497,9 @@ action:
 
 - Up to **`MaxSteps = 20`** sequential steps (`id`, `name`, `if: success |
   failure | always`, `timeout`, and one of `uses`/`bash`/`worker`/`http`/`check`).
-- **Parent/child runs (migration `0066_reusable_automations_and_pipelines.sql`):**
-  Adds `template_id`, `template_commit_id`, `parent_run_id`, `step_index`,
-  `step_id`, and `outputs` (`jsonb`) plus `trigger_runs_parent_idx` to
+- **Parent/child runs (`trigger_runs`):**
+  Stores `template_id`, `template_commit_id`, `parent_run_id`, `step_index`,
+  `step_id`, and `outputs` (`jsonb`) plus `trigger_runs_parent_idx` on
   `trigger_runs`. Top-level `ListAutomationRuns` excludes child runs; passing
   `parent_run_id` returns children ordered by `step_index ASC`.
 - **Advancement (`internal/automations/pipeline.go`):** `Engine.runPipeline`
@@ -559,7 +559,7 @@ Two workflows allow testing draft automations without landing to `main`:
 | Parser, resolver, inputs, templates, pipeline, engine, tokens | `internal/automations/` (`parse.go`, `resolve.go`, `changes.go`, `actions.go`, `inputs.go`, `modules.go`, `templates.go`, `pipeline.go`, `engine.go`, `tokens.go`) |
 | Service handlers & submit gate | `service/automation.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_submit.go`, `automation_templates.go` |
 | Event bus & outbound SSRF/HMAC | `internal/events/`, `internal/outbound/` |
-| Storage & migrations | `internal/postgres/migrations/0048_triggers.sql`, `0064_automation_run_attribution.sql`, `0066_reusable_automations_and_pipelines.sql` |
-| Cloudflare dispatcher & containers | `trigger-dispatch/src/` (`index.ts`, `entry.ts`, `gate.ts`, `crypto.ts`, `mask.ts`, `api.ts`, `bash_runner.ts`, `bash_config.ts`), `trigger-dispatch/containers/` |
+| Storage & schema | `internal/postgres/` (`trigger_runs`, `trigger_run_logs`, `events`, `automation_states` tables in `0001_baseline.sql`) |
+| Cloudflare dispatcher & containers | `workers/automation-dispatch/src/` (`index.ts`, `entry.ts`, `gate.ts`, `crypto.ts`, `mask.ts`, `api.ts`, `bash_runner.ts`, `bash_config.ts`), `workers/automation-dispatch/containers/` |
 | Container init & helper CLI | `cmd/gs-exec/` |
 | Local worker test harness | `internal/cli/trigger_local_harness.mjs` |

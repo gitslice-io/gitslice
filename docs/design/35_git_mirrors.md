@@ -1,18 +1,12 @@
 # 35. Git Mirrors
 
-Status: deployed 2026-11-14 (server gitslice-prod-00131, gs v0.4.25). `gitslice-io/gitslice` is fed by this mirror since 2026-11-14; the export workflow is off (`GITSLICE_EXPORT_ENABLED=false`) and stays as a manual fallback.
-
 ## Goal
 
-Let any slice keep a copy of itself in a Git repository elsewhere, such as
-GitHub, as a backup and for people who read code there. An owner sets it up
-once, and every landing and every tag reaches the copy within moments.
-
-Before this, the only mirror was ours: a GitHub Actions workflow in
-`gitslice-io/gitslice` ran `ops/mirror` on a 10-minute schedule
-(design/21, Phase 2). GitHub runs scheduled workflows late, often by hours, and
-nobody else could set one up without copying the exporter, the workflow and
-two tokens.
+Let any slice synchronize with an external Git repository (such as GitHub) in
+either **push** mode (Gitslice → Git, including optional draft changeset branch
+and GitHub PR mirroring) or **follow** mode (Git → Gitslice, ingesting upstream
+commits and PR merges). An owner configures the mirror once as a slice setting,
+and landings, tags, and draft updates propagate automatically.
 
 ## Decisions
 

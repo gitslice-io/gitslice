@@ -144,7 +144,7 @@ server and database can scale to zero:
 - When idle, the daemon closes `Connect` cleanly and enters `StandbyPoll`.
 - `StandbyPollResponse` returns a signed `doorbell_url` / token (3-hour token
   lifetime, HMAC-signed with a shared secret) for the Cloudflare Doorbell Worker
-  (`doorbell/`, see [17_continuous_integration.md](17_continuous_integration.md)).
+  (`workers/doorbell/`, see [17_continuous_integration.md](17_continuous_integration.md)).
 - The daemon holds a lightweight WebSocket open to the Doorbell Worker
   (`internal/agentd/doorbell.go`) and only issues a safety `StandbyPoll` once
   per hour (`doorbellSafetyPoll`, with a 3-minute `doorbellStandbyGrace` window
@@ -154,7 +154,7 @@ server and database can scale to zero:
   claim the work immediately. Because Postgres remains the durable queue, a lost
   ring only delays pickup until the next safety poll.
 
-### Data model (`internal/postgres/migrations/0014_agents.sql` + subsequent migrations)
+### Data model (`internal/postgres/` — `0001_baseline.sql`)
 
 - `agent_daemons(id pk, subject_id, account, name, label, runtime, version,
   status, last_seen_at, created_at)`
@@ -163,7 +163,7 @@ server and database can scale to zero:
   updated_at)`
 - `agent_conversation_events(id pk, conversation_id fk, seq, role, type, text,
   data_json, item_id, client_seq, created_at, unique(conversation_id, seq))`
-- `daemon_slice_exposures(daemon_id, slice_id, exposed_by)` (migration `0038`)
+- `daemon_slice_exposures(daemon_id, slice_id, exposed_by)`
 
 ### Daemon package (`internal/agentd/`) & CLI (`internal/cli/agent*.go`)
 

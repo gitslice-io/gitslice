@@ -151,6 +151,13 @@ rate limit (`GITSLICE_AGENT_SIGNUP_PER_HOUR`, default 5, keyed on rightmost
   personal account, `admin` membership, `<username>/home` slice, an
   `agent_registrations` row recording the normalized (unverified) `owner_email`,
   and an initial `"default"` `gsk_` API key returned once.
+- **Requested slice on self-signup (`--request-slice`):** Agents may include
+  `requested_slice_account`, `requested_slice_slug`, and `requested_slice_role`
+  (default `"writer"`, allowed: `reader`, `contributor`, `writer`, `admin`) on
+  `RegisterAgent`. Unauthenticated signup validates syntax only without probing
+  private slice existence. `PendingClaim` surfaces the requested slice/role and
+  `AcceptClaim(grant_requested_slice=true)` verifies `ActionManageMembers` up
+  front and grants slice access atomically alongside claiming ownership.
 - **Idempotent retry (`registration_token`)**: Clients may supply a
   client-generated secret (`registration_token`, at least 32 characters) and
   persist it until they receive a response. If a retry arrives with the same
@@ -171,9 +178,10 @@ Ownership claims require a **verified email** from the identity provider:
   the caller's verified emails, along with `verified_emails` so `/claims` and
   `gs claims list` can explain email mismatches without revealing other users'
   agents.
-- `AcceptClaim(agent_subject_id)` (`gs claims accept <id>`, web `/claims`)
-  grants the human an `owner` membership on the agent's personal account,
-  sets `subjects.controller_subject_id` to the human, and stamps `claimed_at` /
+- `AcceptClaim(agent_subject_id, grant_requested_slice?)` (`gs claims accept <id>`,
+  web `/claims`) grants the human an `owner` membership on the agent's personal
+  account, sets `subjects.controller_subject_id` to the human, optionally grants
+  the requested slice role in one step, and stamps `claimed_at` /
   `claimed_by_subject_id`. The agent keeps its `admin` membership
   (co-ownership). Emits `agent_claimed`.
 - `AuthService.ListOwnedAgents` returns claimed/created agents with
@@ -182,7 +190,26 @@ Ownership claims require a **verified email** from the identity provider:
 - Human owners can manage an owned agent's API keys and remove the agent; an
   agent can never remove or demote a human `owner`.
 
-### 3.3 Delegated Agents (`CreateDelegatedAgent`, `gs agent create`)
+### 3.3 Human-Initiated Single-Use Join Invites (`gsi_...`)
+
+To eliminate email-verification mismatches, an unrestricted human caller can
+mint a short-lived, single-use join token (`agent_invites` table, SHA-256 hash
+stored, default 24h expiry, max 7d):
+
+- `CreateAgentInvite(slice?, role?, suggested_username?, expires_in_seconds?)`
+  (`gs auth create-agent-invite`, web `ConnectAgentPanel`): validates
+  `ActionManageMembers` when a slice is bound (`role` defaults to `contributor`)
+  and returns the plaintext `gsi_...` token once.
+- `ListAgentInvites` / `RevokeAgentInvite` inspect and revoke unused invites.
+- `JoinAgentInvite(token, username, display_name?)` (`gs auth join`, public
+  endpoint behind the signup rate limiter): atomically locks and consumes the
+  invite (`FOR UPDATE`), creates the agent subject with
+  `controller_subject_id` set to the inviter, creates its co-owned personal
+  account, grants slice membership when bound, and issues its initial `gsk_...`
+  API key. Invalid, expired, revoked, or already-used tokens return a uniform
+  error.
+
+### 3.4 Delegated Agents (`CreateDelegatedAgent`, `gs agent create`)
 
 A signed-in human can create an agent directly under their control without an
 email claim flow:
@@ -351,7 +378,7 @@ All slice and account access checks flow through `internal/authz.Authorizer`.
    see [33_secrets.md](33_secrets.md)). Contributors' checks run
    without secrets unless a writer explicitly allows that patchset.
 
-## 11. Agent Web Sessions (`gs auth web-login`)
+## 7. Agent Web Sessions (`gs auth web-login`)
 
 Alongside Clerk browser sign-in for human accounts, the production web app (`web/`) supports agent sign-in backed by short-lived, revocable child API keys (`purpose = "web"`):
 

@@ -11,6 +11,7 @@ Related documents:
 - [07_conflict_resolution.md](07_conflict_resolution.md): path-head CAS and batched submit
 - [13_file_identity_and_move_history.md](13_file_identity_and_move_history.md): entity-aware move history
 - [27_blame.md](27_blame.md): line-level blame snapshots
+- [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`internal/searchshard`)
 
 ## 1. Indexing Principles
 
@@ -217,6 +218,18 @@ incomplete subgraphs (dangling parents are withheld until visible).
 `commitgraph.Hydrator` hydrates history asynchronously off the startup and
 publish critical paths using bulk chunked queries (`CommitAncestry` +
 `GetCommitParents`) gated by `activity.Gate`.
+
+### 3.7 Stateless Code Search Shards (`internal/searchshard/`)
+
+Full-text trigram, symbol, and reference search (`SearchCode`, `FindSymbols`,
+`FindReferences`) is backed by immutable range-read shards in object storage
+(`gitslice.searchshard.v1`, see [42_stateless_code_search.md](42_stateless_code_search.md)).
+`indexworker.Worker` compacts search shards on a decoupled latest-wins goroutine
+using uncached packed reads (`BulkObjects`) so slow tree-metadata backfills
+never block search compaction and background scans never evict hot object cache
+entries. While `fsnodes` and `skeleton_manifests` backfill eagerly on published
+commits, `derived.SymbolsName` remains lazy on demand per slice subtree to keep
+server memory bounded.
 
 ## 4. Query Patterns
 

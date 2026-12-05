@@ -2,7 +2,7 @@
 
 This document specifies the native `gitslice.core.v1` API surface served by
 `cmd/gitslice-server` (`server/server.go`, `server/connect.go`). The canonical
-protobuf source of truth lives in [`../proto/core/v1/`](../proto/core/v1/)
+protobuf source of truth lives in [`proto/core/v1/`](../../proto/core/v1/)
 (shared types `Empty`, `SliceRef`, `EntryKind`, `TreeEntry`, and
 `ActorAttribution` are in `common.proto`).
 
@@ -35,8 +35,15 @@ listener (with optional dedicated `HTTPAddr` and `GitHTTPAddr` listeners):
   `server/connect_adapters_gen.go`), `/git/`, `application/grpc`,
   `application/connect+`, and `text/event-stream` requests bypass unary
   read/write deadlines.
-- **Auxiliary HTTP routes** (`server/gateway.go`, `server/connect.go`):
+- **Auxiliary HTTP routes** (`server/gateway.go`, `server/connect.go`,
+  `server/mcp_http.go`):
   - `/git/` — Git Smart HTTP gateway (`internal/gitcompat`)
+  - `/mcp` — stateless Streamable HTTP MCP endpoint (`POST /mcp`, JSON-RPC 2.0,
+    protocol versions `2025-06-18` / `2025-03-26` / `2024-11-05`; inherits
+    bearer auth, scoped API key enforcement, and rate limiting; optional
+    `?slice=<account>/<slice>` or `X-Gitslice-Slice` default slice; proxied at
+    `https://gitslice.io/mcp` by `web/src/lib/mcpProxy.ts`)
+  - `/v1/objects/` — signed/authenticated immutable object read endpoint
   - `/avatars/` — public account avatar images (`server/avatar_image.go`)
   - `/og/` — anonymous social/OpenGraph preview images (`server/social_image.go`)
   - `/automation-archive` — per-run bearer-authenticated checkout archive for
@@ -189,9 +196,16 @@ Encrypted account secrets scoped to slices and path prefixes:
   `RevealSecrets`, `RevealSliceSecrets`
 
 ### 3.11 `FeedbackService` (`proto/core/v1/feedback.proto`)
-In-product feedback collection and operator triage:
+In-product feedback collection and operator triage backed by the `feedback`
+table:
 
 - `SubmitFeedback`, `ListFeedback`, `ResolveFeedback`
+- Authenticated subjects may submit feedback (`bug`, `idea`, `docs`, `other`;
+  1–20,000 chars, up to 20 context key/value pairs, rate-limited to 30 per
+  rolling 24h) and list their own (`mine = true`). Listing the team queue
+  (`mine = false`) and resolving/reopening (resolution note up to 5,000 runes)
+  are restricted to unrestricted operators (`GITSLICE_OPERATOR_SUBJECTS`) and
+  owners/admins of `GITSLICE_FEEDBACK_ACCOUNT` (default `gitslice`).
 
 ### 3.12 `AutomationService` (`proto/core/v1/automation.proto`)
 Folder policy inspection and `.gitslice/automations.yaml` run management:
@@ -201,8 +215,8 @@ Folder policy inspection and `.gitslice/automations.yaml` run management:
   `RerunAutomationRun`, `CancelAutomationRun`, `InspectAutomationTemplate`
 
 ### 3.13 `AutomationRunService` (`proto/core/v1/automation.proto`)
-Run-token-authenticated callbacks used by `trigger-dispatch/` Dynamic Workers
-and `BashRunner` containers (`gs-exec`) during an active automation run:
+Run-token-authenticated callbacks used by `workers/automation-dispatch/` Dynamic
+Workers and `BashRunner` containers (`gs-exec`) during an active automation run:
 
 - Run lifecycle & logging: `StartRun`, `StartCallback`, `FinishRun`,
   `AppendRunLog`, `GetRunState`, `SetRunState`, `SetRunDetailsUrl`,

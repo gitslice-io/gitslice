@@ -1,7 +1,5 @@
 # 42. Stateless 100 GB Code Search (Range-Read Shards + Commit Delta Overlay)
 
-Status: implemented & deployed (2026-12-05).
-
 Related docs:
 - [06. Indexing & Search Architecture](06_indexing.md)
 - [28. Benchmarks](28_benchmarks.md)
@@ -335,9 +333,9 @@ To support both **100K+ top-level account folders** and **global cross-tenant se
 
 ---
 
-## Rollout Status
+## Server Integration & Observability
 
-1. **Phase 0 (Landed):** Fixed `RefsTruncated` poisoning, eliminated internal read-only query deep-clones, added bounded parallel prefetch + per-blob memoization + leaf-only derivation semaphore + `indexworker` symbol wiring + Go benchmarks (`internal/codesearch`, `internal/derived`, `server`).
-2. **Phase 1 (Landed — `internal/searchshard`):** Implemented the stateless streaming shard builder, packed 16-byte binary `.toc`/`.gidx` codec, byte-range `Reader`, `SearchCode`/`FindSymbols`/`FindReferences` query engine with slice prefix routing and commit-exact delta overlay, plus unit tests and opt-in 1.0 GiB / 114K-file / 250-shard real-disk + 10 ms RTT stress test (`TestLargeScale250Shards1GB`: 1.8 ms local / 32.9 ms 10 ms-RTT rare literal reading 3.5 KB; 700 µs local / 21.9 ms 10 ms-RTT `FindSymbols` with 0 blob reads; 659 ms 1-file incremental compaction reusing 249/250 shards verbatim; 196.8 MiB warm TOC RAM).
-3. **Phase 2 (Landed & Deployed):** Wired `searchshard.Service` into `server`, `indexworker` (activity-gated unified global compaction with `IndexChangedScopes` fallback, keeping `derived.SymbolsName` lazy on-demand per slice subtree so `indexworker` only backfills lightweight tree metadata before searchshard compaction), hosted `/mcp` `search_code` and `find_references` (reporting `index_source: "searchshard"`), uncached `PointerObjects` / `BulkObjects`, `GITSLICE_SEARCHSHARD_*` runtime knobs, and Prometheus `gitslice_searchshard_*` metrics.
-4. **Phase 3 (Live on Production):** Deployed via `deploy-server-vm` and verified on `api.gitslice.io/mcp` across literal, regex, path-prefix+glob `search_code`, and `find_references` queries.
+- **Server & indexer wiring:** `searchshard.Service` is wired in `server/server.go` with uncached `PointerObjects` and packed-aware `BulkObjects` (`packed.New(rawObjectStore, db.PackedObjects())`). `indexworker` runs searchshard compaction on a decoupled latest-wins goroutine (activity-gated via `internal/activity`), compacting changed account scopes first while the unified global manifest is cold and keeping `derived.SymbolsName` lazy on demand per slice subtree.
+- **Query surfaces:** Served through `RepositoryService` (`SearchCode`, `FindSymbols`, `FindReferences`) and hosted `/mcp` (`search_code`, `find_references`, reporting `index_source: "searchshard"`).
+- **Configuration & metrics:** Tuned via `GITSLICE_SEARCHSHARD_*` environment variables and observed via `gitslice_searchshard_*` Prometheus metrics.
+- **Scale verification:** Validated by the opt-in `TestLargeScale250Shards1GB` stress test (1.0 GiB / 114K files / 250 shards with simulated 10 ms RTT: 32.9 ms rare literal reading 3.5 KB, 21.9 ms `FindSymbols` with 0 blob reads, 659 ms 1-file incremental compaction reusing 249/250 shards, 196.8 MiB warm TOC RAM).

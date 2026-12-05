@@ -1,27 +1,11 @@
 # 30. Lazy Workspaces: `gs init --lazy` (`gs mount`)
 
-Status: implemented (2026-10-18). Phases 1 to 3: `client/lazyfs`, the CLI's
-edit source, and writable lazy workspaces (`gs init --lazy` / `gs mount`) whose
-edits stay local until `gs create` (`client/fusefs`,
-`internal/mountd/`, `internal/cli/mount*.go`), with `gs restore` and
-`gs mount discard`. Phase 4: `gs sync`, `gs submit` and changeset switching in
-a mount (`internal/cli/mount_layers.go`), `--prefetch`, macOS through macFUSE
-(with `DefaultMountTimeout`, `fusefs.Probe`, and `getfsstat`), passthrough
-where the kernel allows it, and `gs agent start --lazy`. Measurements are at
-the end. 2026-11-18: listing deltas for sync and new workspaces ("Moving the
-base"), cache pruning ("The client cache"), and removals that cost the subtree,
-not the layer ("Ignored files and build output"). Phase 5 (2026-12-03):
-EdenFS-inspired architecture improvements — persistent monotonic 64-bit inodes
-& generations, unlocked copy-up/compaction & O(1) directory rename, in-memory
-change journal (`gs mount changes`), lazy on-demand directory loading
-(`--lazy-tree` / `GS_LAZY_TREE`), async coalescing FUSE invalidation, kernel
-caching flags (`FOPEN_CACHE_DIR`, `FUSE_CACHE_SYMLINKS`, 1h TTLs,
-`MaxBackground`/`MaxWrite`), zero-fetch `user.gitslice.hash`/`user.sha256`
-xattrs, caller PID attribution & per-PID read-ahead (`gs mount top`),
-`FORGET`-driven inode memory GC, build-output redirections (`gs mount redirect`),
-pure-Go kext-less local NFSv3 loopback backend (`client/nfsfs`,
-`--backend auto|fuse|nfs` with automatic macOS fallback), and zero-downtime
-`mountd` graceful restart / `SCM_RIGHTS` FD takeover (`gs mount restart`).
+Lazy workspaces mount a slice directly via FUSE (`client/fusefs`, Linux and
+macFUSE) or pure-Go kext-less local NFSv3 loopback (`client/nfsfs`,
+`--backend auto|fuse|nfs`), backed by the shared overlay engine
+(`client/lazyfs`) and mount supervisor (`internal/mountd`). Files fetch on
+first read, local edits stay on disk until `gs create` / `gs modify`, and
+`gs mount restart` performs zero-downtime `SCM_RIGHTS` FD handover.
 
 ## Goal
 
@@ -504,7 +488,7 @@ workspace, then deletes it, or archives it with its state (re-attach with
   `mount_layers.go` decides how sync, submit and the stack commands move a
   mount, and `internal/mountd` applies it.
 
-## Phase 5: EdenFS-inspired architecture improvements (2026-12-03)
+## Performance, Invalidation & Production Backends
 
 1. **Persistent monotonic 64-bit inodes & generations (`client/lazyfs`, `client/fusefs`)**:
    - `lazyfs.Attr` exposes persistent `Ino` (root = `1`, monotonic local inodes
@@ -616,68 +600,22 @@ Targets on the design/28 machine against gitslice.io (about 200 ms away):
 | `gs sync` with no overlapping edits | one listing |
 | `go build ./...` from cold | within 2x of `gs init` then build |
 
-## Phases
-
-1. `internal/lazyfs` and the edit-source interface, with eager workspaces moved
-   onto it. No FUSE yet; this is where the semantics get settled.
-2. Read-only `gs mount` on Linux: manifest, lazy reads, prefetch, `gs fetch`,
-   `gs mount status`, `gs mount list`, `gs mount --workspace`.
-3. Writable local layer, edits from the index, `gs create`/`modify` from it,
-   `gs restore`, `gs mount discard`, crash recovery.
-4. `gs sync` and stack switching in mounts; macOS (macFUSE); passthrough;
-   prefetch tuning; agent daemon support. Done.
-5. EdenFS-inspired architecture improvements: monotonic 64-bit inodes &
-   generations, unlocked staging/compaction & O(1) directory rename, in-memory
-   change journal (`gs mount changes`), lazy `TreeLoader` (`--lazy-tree`),
-   async reverse invalidation & FUSE kernel cache tuning, content-hash xattrs,
-   per-PID read-ahead & `gs mount top`, `FORGET`-driven inode GC, build-output
-   redirections (`gs mount redirect`), kext-less local NFSv3 loopback backend
-   (`--backend auto|fuse|nfs`), and zero-downtime `mountd` `SCM_RIGHTS`
-   takeover (`gs mount restart`). Done.
-
 ## Alternatives considered
 
-- **Keep eager checkout.** Good up to a few thousand files (2.7 s for 779); it
-  grows with the slice and always downloads everything.
-- **Sparse eager checkout** (`gs init --only <path>`). No FUSE needed, and worth
-  doing anyway, but the user has to know in advance what they will read.
-- **Read-only FUSE base layer under the kernel's overlayfs.** Native write speed
-  and no write path in our daemon, but Linux only and needs user namespaces;
-  passthrough gets most of the speed.
-- **An NFS loopback server** (what FUSE-T does). Portable without a kernel
-  module, but slower and harder to invalidate precisely; kept as the macOS
-  fallback.
-- **Pre-uploading edits in the background.** Faster `gs create` for very large
-  edits, but it would send content the user has not chosen to share, which is
-  exactly what this design rules out.
+- **Keep eager checkout.** Good up to a few thousand files; grows with the slice and always downloads everything.
+- **Sparse eager checkout** (`gs init --only <path>`). No FUSE/NFS needed, but the user has to know in advance what they will read.
+- **Read-only FUSE base layer under the kernel's overlayfs.** Native write speed and no write path in our daemon, but Linux-only and requires user namespaces; FUSE passthrough gets most of the speed.
+- **Pre-uploading edits in the background.** Faster `gs create` for very large edits, but would send content the user has not chosen to share.
 
 ## Open questions
 
-1. ~~Should a mounted agent conversation workspace still capture at the end of
-   every turn?~~ Yes; see "Agents".
-2. ~~Default prefetch?~~ Small files beside the one read, in the same request
-   (the phase 2 measurements: 28 round trips for a cold build of `gs`), plus
-   `--prefetch <glob>` for what a user knows they will read.
-3. ~~Should ignored build output stay in the local layer, or go to a scratch
-   directory outside the mount by default?~~ It stays; see "Ignored files and
-   build output".
-4. A size limit or warning for the local layer?
-5. ~~macOS: macFUSE or FUSE-T?~~ Both supported natively: macFUSE when
-   installed/approved, with automatic fallback to our pure-Go kext-less local
-   NFSv3 loopback adapter (`client/nfsfs`, `--backend auto|fuse|nfs`).
-6. Once stable, should `gs init` mount by default where FUSE or local NFSv3 is available?
-7. When to build one mount for many workspaces ("Multiple workspaces"): before
-   the agent daemon uses lazy workspaces, or only if per-conversation mounts
-   prove too heavy?
-8. ~~Lazy directories: load a directory's entries on demand?~~ Implemented as
-   opt-in `--lazy-tree` / `GS_LAZY_TREE=1` via `lazyfs.NewLazyManifest` +
-   `mountd.RPCTreeLoader` (`ListDirectory` RPC) with singleflight deduplication
-   and `EvictDir` eviction.
+1. A size limit or warning for the local layer?
+2. Once stable, should `gs init` mount by default where FUSE or local NFSv3 is available?
+3. When to build one mount for many workspaces ("Multiple workspaces"): before the agent daemon uses lazy workspaces, or only if per-conversation mounts prove too heavy?
 
-## Measurements (phase 2)
+## Baseline Measurements
 
-`gs mount gitslice/gitslice` (1,068 files) against gitslice.io from the
-design/28 machine (about 200 ms away), with an empty client cache:
+`gs mount gitslice/gitslice` (1,068 files) against `gitslice.io` (~200 ms RTT), with an empty client cache:
 
 | Step | Time |
 | --- | --- |

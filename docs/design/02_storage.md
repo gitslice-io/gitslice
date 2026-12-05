@@ -25,26 +25,36 @@ Ref -> Commit -> RootTree -> TreeEntries -> Blobs
 
 Everything except mutable `refs` (and operational/workflow rows) is immutable.
 
-- **Metadata & operational indexes**: **PostgreSQL (Neon)** via
-  `internal/postgres` (migrations `0001_init.sql` through
-  `0066_reusable_automations_and_pipelines.sql`). PostgreSQL stores `refs`,
-  `commits` (including `root_tree_id`), `blobs` metadata, slices, changesets,
-  patchsets, path heads, `pending_publish`, `outbox`, derived indexes, and all
+- **Metadata & operational indexes**: **PostgreSQL 16** (production) or
+  **MySQL 8 / TiDB** (self-hosted dual-dialect support via `internal/sqldb/`)
+  implemented in `internal/postgres/` with mirrored migrations in
+  `internal/postgres/migrations/` and `internal/postgres/migrations_mysql/`
+  (`0001_baseline.sql` plus `0080+` incremental migrations; see
+  `internal/postgres/AGENTS.md`). The database stores `refs`, `commits`
+  (including `root_tree_id`), `blobs` metadata, slices, changesets, patchsets,
+  path heads, `pending_publish`, `outbox`, derived indexes, and all
   control-plane state. It never stores a full per-commit file listing.
-- **Object storage**: **Cloudflare R2** (`internal/objectstore/r2`) stores
-  immutable blob bytes and canonical JSON tree nodes. Production enforces
+- **Object storage**: **Cloudflare R2** (`internal/objectstore/r2`, or
+  S3-compatible stores for self-hosting) stores immutable blob bytes, canonical
+  JSON tree nodes, packed object bundles (`core/objectstore/packed`), and
+  stateless code-search shards (`internal/searchshard`). Production enforces
   `GITSLICE_REQUIRE_R2=1` so `gitslice-server` refuses to start with the local
-  filesystem object store (`internal/objectstore/filesystem`), which is used
-  only in local development and tests.
-- **In-process caches**:
-  - **Object cache** (`internal/objectstore/cache`): wraps the backing
+  filesystem object store (`core/objectstore/filesystem`), which is used only
+  in local development and tests.
+- **In-process & edge caches**:
+  - **Object cache** (`core/objectstore/cache`): wraps the packed-aware
     `ObjectStore` with a 256 MiB default budget (`GITSLICE_OBJECT_CACHE_BYTES`,
-    default `256<<20`) and a 4 MiB maximum single-entry cap (`4<<20`).
-  - **Decoded tree-node cache** (`internal/treestore/node_cache.go`): an LRU
-    cache (`nodeCacheEntries = 200_000` total entries across cached nodes) of
+    default `256<<20`) and a 4 MiB maximum single-entry cap (`4<<20`). Bulk
+    background indexers use the uncached packed store (`BulkObjects`) so full
+    scans cannot evict hot request traffic.
+  - **Decoded tree-node cache** (`core/treestore`): an LRU cache
+    (`nodeCacheEntries = 200_000` total entries across cached nodes) of
     immutable decoded `treestore.Node` structs keyed by `tree_id`. Because tree
     nodes are content-addressed, cached nodes never go stale; writers copy on
     mutation.
+  - **Immutable edge object cache (`workers/edge-cache/`, `objects.gitslice.io`)**:
+    serves signed content-addressed reads directly from R2 at Cloudflare's edge
+    for fast workspace hydration and lazy mounts.
 
 ---
 
@@ -202,41 +212,43 @@ disjoint paths do not serialize on R2 tree writes:
 
 ---
 
-## 6. PostgreSQL Schema Overview
+## 6. SQL Schema Overview (PostgreSQL + MySQL/TiDB)
 
-The schema is managed by sequential SQL migrations in
-`internal/postgres/migrations/` (`0001_init.sql`–`0066_reusable_automations_and_pipelines.sql`;
-retired tables `slice_secrets`, `secret_migrations`, `webhooks`, and
-`webhook_deliveries` were dropped in migrations `0046` and `0061`).
+The schema is managed by mirrored sequential SQL migrations in
+`internal/postgres/migrations/` (PostgreSQL) and
+`internal/postgres/migrations_mysql/` (MySQL 8 / TiDB): legacy migrations
+`0001`–`0079` are squashed into `0001_baseline.sql`, and all subsequent changes
+land as paired `0080+` migration files (enforced offline by
+`TestPostgresAndMySQLMigrationsParity`; see `internal/postgres/AGENTS.md`).
 
 ### 6.1 Identity, Accounts, Groups & Auth
 - `accounts`, `subjects`, `subject_emails`, `account_memberships`,
-  `account_invitations`, `sessions`, `cli_login_sessions`
-- `agent_registrations`, `api_keys` (scoped API keys, `0056`)
-- `account_groups`, `account_group_members`, `slice_group_members` (`0058`)
+  `account_invitations`, `sessions`, `cli_login_sessions`, `user_github_identities`
+- `agent_registrations`, `agent_invites`, `api_keys` (scoped & path-restricted API keys)
+- `account_groups`, `account_group_members`, `slice_group_members`
 
 ### 6.2 Core Graph, Blobs & Derived Indexes
 - `refs`, `commits`, `blobs`, `blob_slices` (slice-scoped blob visibility),
-  `ref_materialized_heads` (`0022`)
-- `commit_changed_paths` (path-prefix history index, `0002`)
+  `packed_objects`, `ref_materialized_heads`
+- `commit_changed_paths` (path-prefix history index)
 - `fs_entities`, `current_path_entities`, `commit_entity_changes` (stable
-  entity move history, `0003`)
-- `outbox` (transactional outbox drained by `indexworker.Worker`, `0009`)
-- `blame_snapshots` (cached per-file blame snapshots, `0035`)
+  entity move history)
+- `outbox` (transactional outbox drained by `indexworker.Worker`)
+- `blame_snapshots` (cached per-file blame snapshots)
 - `git_imports`, `git_import_commits` (resumable Git repository imports)
 
 ### 6.3 Slices, Lifecycle & Git Mirrors
-- `slices`, `slice_included_paths`, `slice_definition_versions` (`0010`),
-  `slice_members` (`0034`), `slice_tags` (`0028`), `slice_aliases` (`0036`)
-- `slice_ci_daemons` (`0050`), `account_ci_daemons` (`0063`)
-- `slice_git_mirrors` (`0051`)
+- `slices`, `slice_included_paths`, `slice_definition_versions`,
+  `slice_members`, `slice_tags`, `slice_aliases`
+- `slice_ci_daemons`, `account_ci_daemons`
+- `slice_git_mirrors`, `git_mirror_changeset_refs`
 
 ### 6.4 Changesets, Stacks, Path Heads & Collaboration
-- `changesets` (including `submit_blocked_code`, `0062`), `patchsets`,
+- `changesets` (including `submit_blocked_code`), `patchsets`,
   `path_heads`, `pending_publish`
-- `approvals`, `check_results` (`0007`)
-- `changeset_stacks`, `changeset_stack_entries` (`0012`)
-- `changeset_collaborators` (`0054`), `path_intents` (`0059`)
+- `approvals`, `check_results`
+- `changeset_stacks`, `changeset_stack_entries`
+- `changeset_collaborators`, `path_intents`
 
 ### 6.5 Agents, CI Checks, Secrets, Automations & Feedback
 - `agent_daemons`, `daemon_slice_exposures`, `agent_conversations`,

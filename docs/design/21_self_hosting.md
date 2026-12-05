@@ -1,165 +1,186 @@
-# 21. Operations & Self-Hosting
+# 21. Operations, Deployment & Self-Hosting
 
 Gitslice is self-hosted in the public slice `gitslice/gitslice` (canonical path
-`/gitslice/gitslice`). Every change lands as a native changeset gated by
-required checks, deployments and releases run directly from Gitslice via
-[34_automations.md](34_automations.md), `go install` resolves through Gitslice's
-own Git endpoint, and GitHub (`gitslice-io/gitslice`) is maintained strictly as
-a read-only mirror.
+`/gitslice/gitslice`), runs production on a single managed Linux VM (`ops/vm/`)
+backed by Cloudflare R2 and Cloudflare Workers (`workers/`), and also ships
+zero-SaaS third-party self-hosting distributions (`deploy/` Docker Compose and
+Kubernetes Helm chart).
 
 ## Canonical Source & Daily Loop
 
 - **Organization & slice:** Organization `gitslice`, public slice
   `gitslice/gitslice` (path `/gitslice/gitslice`).
-- **Workspace:** `gs init gitslice/gitslice` materializes the Go module under
-  `gitslice/gitslice/`.
-- **CI checks:** Defined in `.gitslice/checks.yaml` and `web/.gitslice/checks.yaml`
-  and started by `.gitslice/automations.yaml` (`ci`) and
-  `web/.gitslice/automations.yaml` on the account's CI runner pool
-  ([17_continuous_integration.md](17_continuous_integration.md)).
-  Required checks gate submit (`gitslice/gofmt`, `gitslice/vet`,
-  `gitslice/test`, `gitslice/build`, `gitslice/e2e`, `gitslice/web/build`).
-- **Public URLs:** All public names live under `gitslice.io` — source links
-  (`https://gitslice.io/slices/gitslice/gitslice`), Go import path
-  (`gitslice.io/gitslice`), install script (`https://gitslice.io/install.sh`),
-  and release downloads (`https://gitslice.io/releases/...`).
+- **Workspace:** `gs init gitslice/gitslice` materializes the repository under
+  `gitslice/`.
+- **CI checks:** Defined in `.gitslice/checks.yaml` and
+  `web/.gitslice/checks.yaml` and started by `.gitslice/automations.yaml` (`ci`
+  and `github-ci`) on the account's CI runner pool
+  ([17_continuous_integration.md](17_continuous_integration.md)). Required
+  checks gate submit (`gofmt`, `vet`, `test`, `build`, `proto`, `e2e-postgres`,
+  `e2e-cli`, `e2e-rpc`, `e2e-mysql`, `e2e-tidb`, `github-ci`, and web/worker
+  checks on touched subtrees).
+- **Public URLs:** All public names live under `gitslice.io` — web & docs
+  (`https://gitslice.io`), API (`https://api.gitslice.io`), edge object cache
+  (`https://objects.gitslice.io`), Go import path (`gitslice.io/gitslice`),
+  install script (`https://gitslice.io/install.sh`), agent skill
+  (`https://gitslice.io/SKILL.md`), and release downloads
+  (`https://gitslice.io/releases/...`).
 
-## Direct Deploys From Gitslice
+## Production Architecture (Single-VM Backend + Cloudflare Edge)
 
-Production deployments no longer depend on GitHub or Workers Builds; they run
-directly from `gitslice/gitslice` `main` via `.gitslice/automations.yaml`.
+Production runs `cmd/gitslice-server` and PostgreSQL 16 on a single hardened
+Ubuntu 24.04 Linux VM (`ops/vm/`), while durable objects, edge caching, web SSR,
+and serverless automation/CI dispatch run on Cloudflare:
 
-### Server (`gitslice-prod` on Cloud Run)
+```text
+  gs CLI / git / Web Worker (gitslice.io) / Doorbell / Automation Dispatch
+                             │
+                             ▼ (HTTPS / HTTP/2 / gRPC)
+                  ┌──────────────────────┐
+                  │   Cloudflare Edge    │  api.gitslice.io (gRPC enabled)
+                  └──────────┬───────────┘
+                             │ outbound encrypted tunnel (no open VM ports)
+  ┌──────────────────────────┼───────────────────────────────────────────┐
+  │ Production VM (Ubuntu 24.04, ufw default-deny)                       │
+  │                          ▼                                           │
+  │   cloudflared (systemd) ─► local TLS proxy (127.0.0.1:8443, h2)      │
+  │                                  │                                   │
+  │                                  ▼ (h2c: gRPC + Connect + MCP + Git) │
+  │                         gitslice-server (127.0.0.1:8080, systemd)    │
+  │                            │           │              │              │
+  │               ┌────────────┘           │              └────────┐     │
+  │               ▼                        ▼                       ▼     │
+  │     PostgreSQL 16             /var/lib/gitslice/        Cloudflare   │
+  │    (127.0.0.1:5432)              git-cache                  R2       │
+  │               │              (persistent disk)       (blobs & trees) │
+  │               ▼                                                      │
+  │    Encrypted off-site backups ──────────────────────► Cloudflare R2  │
+  └──────────────────────────────────────────────────────────────────────┘
+```
 
-- **Automations:** `deploy-server`, `rollback-server`, and `ops-selftest` in
-  `.gitslice/automations.yaml` (sharing `concurrency_group: prod-server` so
-  deploys and rollbacks never overlap).
-- **Flow:**
-  1. A writer or admin triggers `gs auto run deploy-server --follow` (or from
-     the folder's Automation tab).
-  2. The worker `.gitslice/ops/runbook.js` posts the run and its callback URL
-     to the Cloud Build webhook trigger **`gs-ops-webhook`**
-     (`ops/automation/cloudbuild.yaml`, authenticated via the folder secret
-     `OPS_WEBHOOK_QUERY` through the `cloudbuild.googleapis.com` network gate).
-  3. `ops/automation/cloudbuild.yaml` clones `https://gitslice.io/git/gitslice/gitslice.git`
-     at `main` and submits the repository's root `cloudbuild.yaml` (gate,
-     build, migrate, deploy to `gitslice-prod` in `us-west1`), streaming
-     progress and the final outcome back to the automation run's callback URL.
-  4. `rollback-server` takes a validated Cloud Run revision name and routes
-     100% traffic back to it without rebuilding.
-- Updating `ops/automation/cloudbuild.yaml` requires regenerating and
-  re-importing `ops/automation/trigger.yaml` via `gcloud builds triggers import`.
+### Ingress, Isolation & Sizing
 
-### Web App & Cloudflare Workers (`gitslice.io`, `triggers.gitslice.io`, `doorbell.gitslice.io`)
+- **Zero public origin ports:** `cloudflared` maintains outbound-only tunnels to
+  Cloudflare Edge; a local TLS proxy on `127.0.0.1:8443` terminates HTTP/2 for
+  `http2Origin: true` gRPC traffic and forwards `CF-Connecting-IP` as
+  `X-Forwarded-For` to `gitslice-server` on `127.0.0.1:8080` (trusted loopback
+  proxy).
+- **Database isolation:** PostgreSQL 16 listens strictly on `127.0.0.1:5432`
+  (`scram-sha-256`) with a least-privilege `gitslice` role and
+  `OOMScoreAdjust=-500`.
+- **Service isolation & memory caps:** `gitslice-server` runs under an
+  unprivileged `gitslice` system user (`NoNewPrivileges=true`,
+  `ProtectSystem=strict`, `PrivateTmp=true`, `MemoryMax=2G`,
+  `GOMEMLIMIT=1536MiB`, `GITSLICE_OBJECT_CACHE_BYTES=268435456`,
+  `/etc/gitslice/server.env` mode `0640`). Persistent Git projections live under
+  `/var/lib/gitslice/git-cache` (`GITSLICE_GIT_CACHE_ROOT`).
+- **Off-site durability & DR:** Blobs, tree nodes, packed bundles, and search
+  shards live durably in Cloudflare R2 (`GITSLICE_REQUIRE_R2=1`). PostgreSQL
+  takes encrypted off-site backups to a dedicated R2 backup bucket with
+  out-of-band encryption keys and ~15-minute VM rebuild RTO.
 
-- **Automations:** `deploy-web` (`on: [push, manual]`, `paths: [web/**]`),
-  `rollback-web`, `deploy-dispatcher`, `deploy-doorbell`, and
-  `cloudflare-selftest` in `.gitslice/automations.yaml` (sharing
-  `concurrency_group: prod-workers`).
-- **Flow:**
-  1. Runs as a `bash` automation (`runtime: node`, `checkout: folder`) on
-     Gitslice's own `BashRunner` Cloudflare Container, executing
-     `.gitslice/ops/cloudflare.sh`.
-  2. `CLOUDFLARE_API_TOKEN` is injected sealed (`gs-secret:v1:`) and unwrapped
-     by `Gate` only for `api.cloudflare.com`.
-  3. Every landing touching `web/**` automatically builds and deploys the web
-     Worker (`gitslice-web-production`) via `wrangler`; `rollback-web` shifts
-     traffic to an earlier Worker version UUID.
-  4. `deploy-dispatcher` updates `triggers.gitslice.io` (reusing its curated
-     container images); `deploy-doorbell` updates `doorbell.gitslice.io`.
+### Automated Deploys From Gitslice (`.gitslice/automations.yaml`)
+
+Production deployments run directly from `gitslice/gitslice` `main` on the
+production VM runner pool (`@gitslice/prod-vm-runners`):
+
+- **Server (`deploy-server-vm`, `rollback-server-vm`, `concurrency_group: prod-vm-server`):**
+  1. Triggered automatically on landings touching Go/ops paths (`on: [push, manual]`,
+     `concurrency: collapse-queued`).
+  2. Compiles a static `linux/amd64` `gitslice-server` binary with persistent
+     local Go caches (`GOMAXPROCS=2`) and invokes `/opt/gitslice/bin/activate.sh`,
+     which stages `/opt/gitslice/releases/<sha>/gitslice-server`, runs
+     `-migrate-only` before swapping, atomically updates `/opt/gitslice/current`,
+     restarts `gitslice-server`, and checks `/readyz`.
+  3. `rollback-server-vm` re-points `/opt/gitslice/current` to a previous
+     release SHA and restarts `gitslice-server` (migrations stay forward-only
+     and expand-and-contract).
+- **Web App & Cloudflare Workers (`web/`, `workers/automation-dispatch/`, `workers/doorbell/`, `workers/edge-cache/`):**
+  - `deploy-web` (`on: [push, manual]`, `paths: [web/**]`), `rollback-web`,
+    `deploy-dispatcher`, `deploy-dispatcher-images`, `deploy-doorbell`,
+    `deploy-edge-cache`, `sync-edge-cache-secret`, and `cloudflare-selftest` run
+    `.gitslice/ops/cloudflare.sh` on `@gitslice/prod-vm-runners` with
+    `CLOUDFLARE_API_TOKEN` and per-worker concurrency groups so unrelated
+    deploys never block each other.
+
+## Third-Party Self-Hosting (`deploy/`)
+
+Gitslice can also be deployed fully self-hosted with zero external SaaS
+dependencies (see `deploy/AGENTS.md` and `deploy/README.md`):
+
+- **Docker Compose (`deploy/docker-compose/`):** Single-host stack bundling
+  PostgreSQL 16 (or MySQL 8 / TiDB), VersityGW S3-compatible object store, Dex
+  OIDC provider (`PUBLIC_AUTH_PROVIDER=oidc`), `gitslice-server`, `gitslice-web`,
+  and Caddy on `:8080` (`h1 h2 h2c`) routing server-owned paths (`/gitslice.*`,
+  `/grpc.*`, `/auth/oidc/*`, `/v1/objects/*`, `/git/*`, `/mcp*`, `/og/*`,
+  `/avatars/*`, `/healthz`, `/readyz`, `/metrics`) to `gitslice-server` before
+  falling through to `gitslice-web`.
+- **Kubernetes Helm Chart (`deploy/helm/gitslice/`):** Production HA chart with
+  pre-install/pre-upgrade `-migrate-only` Job, `GITSLICE_CLUSTER_BUS=postgres`
+  (with optional direct `GITSLICE_CLUSTER_BUS_DATABASE_URL` when behind
+  PgBouncer), `GITSLICE_RATELIMIT_BACKEND=postgres`, `GITSLICE_IDLE_SLEEP=0`,
+  and single-host or split-host Ingress parity (enforced by
+  `TestSelfHostedDeployRoutingConfigs`).
 
 ## Releases & R2 Hosting
 
 CLI releases are built directly from Gitslice tags and served from Cloudflare
-R2 — GitHub Actions (`release.yml`) and the legacy Homebrew tap are retired.
+R2:
 
 1. **Tag natively:** `gs tag create vX.Y.Z --slice gitslice/gitslice -m "..."`.
 2. **Automated build (`release` / `publish-releases`):**
-   - `tag.created` triggers the `release` automation in
-     `.gitslice/automations.yaml` (sharing `concurrency_group: releases` with
-     the manual `publish-releases` reconcile runbook).
+   - `tag.created` triggers `release` in `.gitslice/automations.yaml` (sharing
+     `concurrency_group: releases` with manual `publish-releases`).
    - `.gitslice/ops/runbook.js` invokes `gs-ops-webhook`
-     (`ops/automation/cloudbuild.yaml`), which submits
-     `ops/release/cloudbuild.yaml` (`ops/release/build.sh`) and follows the
-     build to completion.
-   - `build.sh` clones the tag from `https://gitslice.io/git/gitslice/gitslice.git`,
-     builds the six platform archives plus `checksums.txt`, verifies the
-     `linux/amd64` binary reports the tag, and uploads them to the production
-     R2 bucket under `releases/<tag>/` along with `releases/latest.json`.
-   - Cloud Scheduler job `gs-release` runs daily as a safety net for any missed
-     tag event; `ops/release/release.sh run [<tag>]` supports manual rebuilds.
+     (`ops/automation/cloudbuild.yaml`), which runs `ops/release/cloudbuild.yaml`
+     (`ops/release/build.sh`), builds cross-platform archives + `checksums.txt`,
+     verifies the `linux/amd64` binary version, and uploads to R2 under
+     `releases/<tag>/` and `releases/latest.json`.
 3. **Serving (`web/src/lib/releases.ts`):** The web Worker's `RELEASES` R2
-   binding serves `/releases/latest` (redirect to `/releases/tag/<tag>`),
-   `/releases/download/<tag>/<asset>`, and `/releases/latest/download/<asset>`.
-   `install.sh` and `gs upgrade` download directly from `gitslice.io`;
-   `install.sh` falls back to `go install gitslice.io/gitslice/cmd/gs@<version>`
-   when no prebuilt binary matches or `GS_FROM_SOURCE=1`.
+   binding serves `/releases/latest`, `/releases/download/<tag>/<asset>`, and
+   `/releases/latest/download/<asset>`. `install.sh` and `gs upgrade` download
+   directly from `gitslice.io`, with `go install` fallback.
 
 ## Go Vanity Imports
 
-The web Worker (`web/src/lib/goImport.ts`) serves `go-import` meta tags for
-both Gitslice itself and any single-path slice hosted on Gitslice.
+The web Worker (`web/src/lib/goImport.ts`) serves `go-import` meta tags for both
+Gitslice itself and any single-path slice hosted on Gitslice:
 
-### `gitslice.io/gitslice`
-
-`go install gitslice.io/gitslice/cmd/gs@latest` resolves via the fixed
-`goModules` entry:
-
-```html
-<meta name="go-import" content="gitslice.io/gitslice git https://gitslice.io/git/gitslice/gitslice.git gitslice/gitslice">
-```
-
-- The fourth field (Go 1.25+ subdirectory support) points to the slice's
-  subdirectory `gitslice/gitslice`.
-- The Git projection automatically publishes subdirectory-prefixed semver tags
-  (e.g. `gitslice/gitslice/v0.5.0`) for single-prefix slices.
-- Users on `proxy.golang.org` work on any Go version; `GOPROXY=direct` users
-  need Go 1.25+.
-
-### Any Hosted Slice
-
-For any other single-path slice `<account>/<slice>` (e.g. `acme/payment` with
-included path `/acme/payment`), `sliceGoImportResponse` resolves the slice via
-`ResolveSlice` and serves:
-
-```html
-<meta name="go-import" content="gitslice.io/acme/payment git https://gitslice.io/git/acme/payment.git acme/payment">
-```
-
-- The module's `go.mod` declares `module gitslice.io/acme/payment`; `gs tag
-  create v1.0.0` publishes `acme/payment/v1.0.0`.
-- Multi-path slices and whole-account slices return 404 with an explanation.
-- Private slices work via `~/.netrc` (Basic auth password = Gitslice API token,
-  forwarded as Bearer auth) with `GOPRIVATE=gitslice.io/<account>/*`.
-- The Git smart HTTP endpoint accepts repository paths with or without `.git`
-  so direct `gitslice.io/git/<account>/<slice>.git/<path>` imports also work.
+- **`gitslice.io/gitslice`:** Serves subdirectory-aware `go-import` pointing to
+  `https://gitslice.io/git/gitslice/gitslice.git` with subdirectory
+  `gitslice/gitslice`, paired with subdirectory-prefixed semver tags
+  (`gitslice/gitslice/vX.Y.Z`).
+- **Any hosted single-path slice:** Resolves `<account>/<slice>` via
+  `ResolveSlice` and serves `gitslice.io/<account>/<slice>`. Multi-path and
+  whole-account slices return 404. Private slices authenticate via `~/.netrc`
+  with `GOPRIVATE=gitslice.io/<account>/*`.
 
 ## GitHub Read-Only Mirror
 
 GitHub (`gitslice-io/gitslice`) is a one-way, read-only mirror of
-`gitslice/gitslice`. Do not push directly to GitHub or open PRs there.
+`gitslice/gitslice` fed by Gitslice's native outbound Git mirror
+([35_git_mirrors.md](35_git_mirrors.md)). Do not push directly to GitHub or open
+PRs there.
 
-- **Exporter (`ops/mirror/`):** Reads the projected Git history of
-  `gitslice/gitslice`, locates the sync point via the `Git-Commit` trailer,
-  replays each new commit's slice subdirectory tree onto GitHub `main` with
-  original authorship/messages, and pushes new tags. Refuses to run if `main`
-  contains non-Gitslice commits or tree drift.
-- **Workflows (`.github/workflows/mirror-export.yml`, `mirror-import.yml`):**
-  Share one concurrency group and enforce the one-writable-side invariant via
-  repository variables (`GITSLICE_EXPORT_ENABLED=true`,
-  `GITSLICE_IMPORT_ENABLED=false`) to prevent echo loops.
+- **Fallback exporter (`ops/mirror/`):** `.github/workflows/mirror-export.yml`
+  remains available as a manual fallback (`GITSLICE_EXPORT_ENABLED=false`,
+  `GITSLICE_IMPORT_ENABLED=false`) sharing one concurrency group with
+  `mirror-import.yml` to prevent echo loops.
+- **Draft CI gate:** Mirrored draft branches (`gitslice/cs-*`) run
+  `.github/workflows/ci.yml` and report back through the `github-ci` automation;
+  `.github/workflows/flaky-test-check.yml` runs daily `-race -shuffle=on` stress
+  checks across all Go modules.
 
 ## Break-Glass & Recovery
 
-The deploy path must remain operable even if Gitslice production is down:
+The deploy path remains operable even if Gitslice production is unavailable:
 
-- **Server hotfix:** `cloudbuild.yaml` can be submitted directly from a local
-  checkout (`gcloud builds submit --config cloudbuild.yaml ...`) without
-  calling Gitslice or `gs-ops-webhook`.
-- **Web / Worker hotfix:** `wrangler deploy` can be run locally from `web/`,
-  `trigger-dispatch/`, or `doorbell/` with a local `.env.prod` (generated via
-  `gs secret env gitslice/gitslice/env.prod.template -o .env.prod` when
-  Gitslice is up, or from operator credentials during an outage).
-- **Reconciliation:** After any break-glass deploy, land the same change as a
-  normal Gitslice changeset so `gitslice/gitslice` remains the source of truth
-  and the GitHub mirror stays in sync.
+- **Server hotfix:** Build `cmd/gitslice-server` from any local checkout and
+  run `/opt/gitslice/bin/activate.sh` (or `/opt/gitslice/bin/rollback.sh`) over
+  SSH on the production VM.
+- **Web / Worker hotfix:** Run `wrangler deploy` locally from `web/`,
+  `workers/automation-dispatch/`, `workers/doorbell/`, or `workers/edge-cache/`
+  with operator credentials or a local `.env.prod`.
+- **Reconciliation:** After any break-glass change, land the same change as a
+  normal Gitslice changeset so `gitslice/gitslice` stays the canonical source of
+  truth.

@@ -1,7 +1,5 @@
 # 36. Multi-Agent Collaboration on a Slice
 
-Status: implemented (2026-11-17)
-
 ## Goal
 
 Several agents, and the people they work for, should be able to work in one
@@ -80,10 +78,7 @@ Approvals:
 
 ## Design
 
-The pieces are independent and can ship in order. Phase 1 fixes problems
-1–3 with small schema changes.
-
-### 1. Roles (phase 1)
+### 1. Roles
 
 Four roles at both levels, account and slice, from least to most:
 
@@ -118,7 +113,7 @@ covers the patchset, not later ones, like GitHub's approval for pull
 requests from forks. It reuses the per-patchset approval behind
 `patchsetApprovedForGitsliceSecrets`.
 
-### 2. Changeset ownership (phase 1)
+### 2. Changeset ownership
 
 These subjects **own** a changeset, and only they may push a patchset to,
 edit, submit or abandon it, each within their role (a contributor still
@@ -137,7 +132,7 @@ Handing work over is explicit: `gs cs handoff <cs> <user>` makes another
 subject the author and keeps the original author in the history.
 `getChangesetForAction` checks all of this in one place.
 
-### 3. Controllers and approval policy (phase 1)
+### 3. Controllers and approval policy
 
 Every agent gets a **controller**: the person accountable for it.
 
@@ -161,10 +156,10 @@ Slices get two more submit requirements:
 
 - `required_human_approvals` (default 0): approvals from subjects of kind
   `user`.
-- `approvers` (optional, phase 3 with groups): a group whose approvals
+- `approvers` (optional): a group whose approvals
   count.
 
-### 4. Scoped, delegated credentials (phase 2)
+### 4. Scoped, delegated credentials
 
 A key gets an optional **grant**, and its authority is the lesser of the
 subject's role and the grant:
@@ -204,7 +199,7 @@ alter table api_keys
   sign-in.
 - A child key can't exceed its parent. Revoking a key revokes its children.
 
-### 5. Path owners inside a slice (phase 3)
+### 5. Path owners inside a slice
 
 `.gitslice/owners.yaml`, read like `merge.yaml` (design/07 §7.5): from the
 new base, the nearest file wins, and the change can't change the rules of
@@ -244,7 +239,7 @@ owners:
 - **Groups** (`@account/name`, account-level lists of subjects) let several
   agents share one area. Groups can also be slice members.
 
-### 6. Coordination: path intents (phase 3)
+### 6. Coordination: path intents
 
 Advisory, not enforced:
 
@@ -282,22 +277,11 @@ gs auth keys create --slice acme/payment --role contributor --expires 7d
 gs intent 'acme/payment/api/**' --for 2h -m "refactor auth"
 ```
 
-## Phasing
+## Key Invariants
 
-1. The contributor role, changeset ownership, controllers, and
-   controller-counted approvals with `required_human_approvals`. These are
-   mostly `internal/authz`, `getChangesetForAction`, `FilterApprovalSubjects`
-   and one migration. They close problems 1–3.
-2. Scoped keys, delegated agents, and per-run keys for daemon agents. These
-   close problem 4 and the biggest risk: a daemon's agents acting with their
-   owner's full login.
-3. `owners.yaml`, groups, and path intents (problems 5 and 6).
-4. Audit fields come with whichever phase first records each actor.
-
-## Decisions (2026-11-17)
-
-- Writers approve; there is no maintainer role.
-- A contributor's changesets run on the slice's CI daemon before anyone
-  allows them, without secrets.
-- An agent no one has claimed can't approve: its approvals never count.
-- A person can act on their agents' changesets with the agent's role.
+- Writers approve; there is no separate maintainer role.
+- A contributor's changesets run on the slice's CI daemon immediately, without
+  folder secrets, until a writer allows secrets (`gs check allow`).
+- An unclaimed agent's approvals never count toward approval gates.
+- A human controller can act on their owned agents' changesets using the
+  agent's slice role (bounded by the caller's API key grant).
