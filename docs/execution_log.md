@@ -10876,6 +10876,7 @@ gs validate --local
 ```
 
 
+
 ## 2026-12-04 — Zero-workspace MCP ergonomics (`op: "patch"`, `update_changeset`, `validate_changeset`)
 
 Goal: Eliminate full-file rewrites and local-checkout requirements for zero-workspace MCP agents iterating on draft changesets, while adding non-mutating dry-run and readiness validation.
@@ -10917,6 +10918,30 @@ go test -count=1 ./internal/codesearch ./internal/derived ./internal/mcpserver .
 go test -count=1 ./internal/cli -run "TestCmdGSBinaryDoesNotLinkServerStorageStack|TestExtractedCLILibrariesHaveNoCLIDependencies|Plugin|Skill"
 go build ./cmd/...
 gs validate --local
+```
+
+
+## 2026-12-04 — Adopt Buf CLI for Protobuf Generation, Linting, Formatting, and Breaking Checks
+
+Goal: Replace ad-hoc unpinned `protoc` commands with a deterministic, offline-capable `buf` CLI workflow covering code generation, formatting, linting, wire/JSON breaking checks, and generated-stub drift verification.
+
+Decisions:
+
+- **Buf v2 workspace & split generation templates (`buf.yaml`, `buf.gen.yaml`, `buf.gen.web.yaml`)**: Rooted `buf.yaml` at `.` with `includes: [proto]` so existing repo-root-relative imports (`proto/core/v1/common.proto`, `proto/config/v1/doc_options.proto`) and generated output paths stay untouched. Enabled `STANDARD` lint (excluding `PACKAGE_DIRECTORY_MATCH`, `RPC_REQUEST_STANDARD_NAME`, `RPC_RESPONSE_STANDARD_NAME`, and `RPC_REQUEST_RESPONSE_UNIQUE` to preserve existing public RPC shapes) and `WIRE_JSON` breaking checks. Split Go plugins (`buf.gen.yaml`) from web `protoc-gen-es` (`buf.gen.web.yaml`) so Go-only CI containers stay Node-free.
+- **Pinned, checksum-verified local toolchain (`ops/proto/versions.env`, `ops/proto/install-tools.sh`, `Makefile`, `ops/ci/Dockerfile`)**: Pinned `buf v1.76.0` (with per-OS/arch SHA-256 checksums), `protoc-gen-go v1.36.11`, `protoc-gen-go-grpc v1.3.0`, and `protoc-gen-connect-go v1.18.1` without adding Buf transitive dependencies to root `go.mod` / production `Dockerfile`. Updated `make proto` to also invoke `go generate ./server` alongside `go generate ./internal/configvalidate`, and added `make proto-tools`, `make proto-lint`, and `make proto-fmt`.
+- **CI, local hooks, and skill sync (`.gitslice/checks.yaml`, `.gitslice/hooks.yaml`, `.gitslice/automations.yaml`, `.github/workflows/ci.yml`, `ops/ci/gh-path-filter/`, `internal/automations/repo_ci_parity_test.go`, `.agents/skills/proto-change/SKILL.md`)**: Baked pinned `buf` + Go plugins into `ops/ci/Dockerfile` for offline Gitslice CI (`proto` check), added `Protobuf checks` job to GitHub Actions (including `buf breaking` against base commit and full Go + web TS drift verification), added `format-proto` (`autofix: true`) and `lint-proto` local hooks, and formatted/regenerated all `.proto` and stale `web/src/gen/proto/core/v1/*_pb.ts` stubs.
+
+Verification:
+
+```bash
+make proto
+make proto-lint
+gofmt -l ops/ci/gh-path-filter internal/automations
+go vet ./...
+go test ./...
+go build ./cmd/...
+gs validate --local
+(cd web && pnpm run build && TZ=UTC pnpm test)
 ```
 
 

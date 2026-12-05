@@ -2248,6 +2248,9 @@ export const DeletePathIntentRequestSchema: GenMessage<DeletePathIntentRequest> 
   messageDesc(file_proto_core_v1_changeset, 55);
 
 /**
+ * ChangesetService creates, updates, reviews, lists, and submits changesets
+ * and their patchsets against a slice.
+ *
  * @generated from service gitslice.core.v1.ChangesetService
  */
 export const ChangesetService: GenService<{
@@ -2408,6 +2411,8 @@ export const ChangesetService: GenService<{
   serviceDesc(file_proto_core_v1_changeset, 0);
 
 /**
+ * ChangesetStackService manages ordered stacks of dependent changesets.
+ *
  * @generated from service gitslice.core.v1.ChangesetStackService
  */
 export const ChangesetStackService: GenService<{

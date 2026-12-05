@@ -29,4 +29,12 @@ RUN go mod download \
  && (cd client/nfsfs && go mod download) \
  && chmod -R a+rX "$(go env GOMODCACHE)"
 
+# Install pinned buf CLI and Go protoc plugins into /usr/local/bin so proto
+# lint, format, and Go stub drift checks run offline inside this image.
+COPY ops/proto/versions.env ops/proto/install-tools.sh ./ops/proto/
+RUN chmod +x ./ops/proto/install-tools.sh \
+ && GOCACHE=/tmp/go-build-proto ./ops/proto/install-tools.sh /usr/local/bin \
+ && rm -rf /tmp/go-build-proto \
+ && chmod -R a+rX "$(go env GOMODCACHE)"
+
 WORKDIR /workspace

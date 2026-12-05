@@ -1638,6 +1638,8 @@ export const AccountCIDaemonsResponseSchema: GenMessage<AccountCIDaemonsResponse
   messageDesc(file_proto_core_v1_slice, 44);
 
 /**
+ * SliceService creates, resolves, updates, shares, tags, and mirrors slices.
+ *
  * @generated from service gitslice.core.v1.SliceService
  */
 export const SliceService: GenService<{

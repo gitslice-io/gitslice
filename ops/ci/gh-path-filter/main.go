@@ -33,6 +33,10 @@ var rootCheckGroups = map[string]rootCheckGroup{
 		checkNames: []string{"gofmt", "vet", "test", "build"},
 		extraGlobs: []string{"ops/ci/Dockerfile"},
 	},
+	"proto": {
+		checkNames: []string{"proto"},
+		extraGlobs: []string{"web/src/gen/**"},
+	},
 	"postgres": {
 		checkNames: []string{"e2e-postgres", "e2e-cli", "e2e-rpc"},
 	},

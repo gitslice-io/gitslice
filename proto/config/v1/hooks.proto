@@ -19,7 +19,10 @@ message HooksFile {
   };
 
   // Schema version; must be 1.
-  int32 version = 1 [(field_doc) = {required: true, allowed_values: ["1"]}];
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["1"]
+  }];
 
   // Owning folder path populated by the parser.
   string dir = 2 [(field_doc) = {internal: true}];
@@ -36,7 +39,11 @@ message HookSpec {
   // Workspace lifecycle events that trigger this hook.
   repeated string events = 2 [(field_doc) = {
     default_value: "[pre-create, pre-modify]"
-    allowed_values: ["pre-create", "pre-modify", "commit-msg"]
+    allowed_values: [
+      "pre-create",
+      "pre-modify",
+      "commit-msg"
+    ]
   }];
 
   // Relative doublestar globs limiting execution to matching changed files (omit to run on any change in the folder).
@@ -49,7 +56,11 @@ message HookSpec {
   string working_dir = 5 [(field_doc) = {default_value: "."}];
 
   // Maximum hook execution time as a Go duration string (up to 15m).
-  int64 timeout_ms = 6 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration", default_value: "60s"}];
+  int64 timeout_ms = 6 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+    default_value: "60s"
+  }];
 
   // When true, Gitslice rescans workspace edits after the hook succeeds so autofixes are included in the patchset.
   bool autofix = 7 [(field_doc) = {default_value: "false"}];

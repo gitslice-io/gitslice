@@ -1,0 +1,20 @@
+version: v2
+modules:
+  - path: .
+    includes:
+      - proto
+lint:
+  use:
+    - STANDARD
+  except:
+    # Directories are proto/{core,config}/v1 while packages are gitslice.{core,config}.v1;
+    # keep repo-root-relative imports ("proto/core/v1/common.proto") stable.
+    - PACKAGE_DIRECTORY_MATCH
+    # Existing RPCs intentionally return domain entities or gitslice.core.v1.Empty
+    # directly and share common request/response messages across related methods.
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+    - RPC_REQUEST_RESPONSE_UNIQUE
+breaking:
+  use:
+    - WIRE_JSON

@@ -378,6 +378,9 @@ export const AllowPatchsetSecretsResponseSchema: GenMessage<AllowPatchsetSecrets
   messageDesc(file_proto_core_v1_check, 9);
 
 /**
+ * CheckService queries and reports CI check runs, artifacts, and logs attached
+ * to changeset patchsets.
+ *
  * @generated from service gitslice.core.v1.CheckService
  */
 export const CheckService: GenService<{

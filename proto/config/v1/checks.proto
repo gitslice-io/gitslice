@@ -19,7 +19,10 @@ message ChecksFile {
   };
 
   // Schema version; must be 1.
-  int32 version = 1 [(field_doc) = {required: true, allowed_values: ["1"]}];
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["1"]
+  }];
 
   // Default execution settings inherited by every check in this file unless overridden.
   CheckDefaults defaults = 2;
@@ -46,7 +49,10 @@ message CheckDefaults {
   repeated string cache = 4;
 
   // Default per-check timeout as a Go duration string (for example, "20m").
-  int64 timeout_ms = 5 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration"}];
+  int64 timeout_ms = 5 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
 
   // Default environment variables merged beneath each check's env map.
   map<string, string> env = 6;
@@ -61,7 +67,13 @@ message CheckDefaults {
   string cpus = 9;
 
   // Whether checks start automatically on every patchset or only when invoked by an automation's action.check.
-  string started_by = 10 [(field_doc) = {default_value: "patchset", allowed_values: ["patchset", "automation"]}];
+  string started_by = 10 [(field_doc) = {
+    default_value: "patchset"
+    allowed_values: [
+      "patchset",
+      "automation"
+    ]
+  }];
 
   // Whether matching checks gate changeset submission by default.
   bool required = 11 [(field_doc) = {default_value: "false"}];
@@ -112,10 +124,18 @@ message Check {
   string cpus = 14;
 
   // Per-check timeout as a Go duration string overriding defaults.timeout.
-  int64 timeout_ms = 15 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration"}];
+  int64 timeout_ms = 15 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
 
   // Overrides defaults.started_by.
-  string started_by = 16 [(field_doc) = {allowed_values: ["patchset", "automation"]}];
+  string started_by = 16 [(field_doc) = {
+    allowed_values: [
+      "patchset",
+      "automation"
+    ]
+  }];
 
   // Overrides defaults.required to control whether this check gates submit.
   bool required = 17;
@@ -133,7 +153,11 @@ message BuildSpec {
   repeated string inputs = 3;
 
   // Maximum time allowed for building the container image (Go duration string).
-  int64 timeout_ms = 4 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration", default_value: "30m"}];
+  int64 timeout_ms = 4 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+    default_value: "30m"
+  }];
 }
 
 // ServiceSpec defines a sidecar container started alongside a check on a private per-run network.
@@ -148,7 +172,10 @@ message ServiceSpec {
   string ready = 3;
 
   // Maximum wait time for the ready probe to succeed (Go duration string).
-  int64 ready_timeout_ms = 4 [(field_doc) = {yaml_name: "ready_timeout", yaml_type: "duration"}];
+  int64 ready_timeout_ms = 4 [(field_doc) = {
+    yaml_name: "ready_timeout"
+    yaml_type: "duration"
+  }];
 
   // Optional memory limit for the service container (for example, "2g").
   string memory = 5;

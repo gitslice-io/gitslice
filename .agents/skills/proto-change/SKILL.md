@@ -1,50 +1,54 @@
 ---
 name: proto-change
-description: Regenerate Go gRPC/Connect stubs, server Connect adapters, and web TypeScript descriptors after editing proto/core/v1/*.proto or proto/config/v1/*.proto.
+description: Regenerate Go gRPC/Connect stubs, server Connect adapters, config reference docs, and web TypeScript descriptors with buf after editing proto/core/v1/*.proto or proto/config/v1/*.proto.
 ---
 
 # Protobuf Change Checklist
 
-Use this skill whenever editing `proto/core/v1/*.proto` or `proto/config/v1/*.proto`. Never hand-edit generated `.pb.go` or `web/src/gen/**` files.
+Use this skill whenever editing `proto/core/v1/*.proto` or `proto/config/v1/*.proto`. Never hand-edit generated `.pb.go`, `.connect.go`, `server/connect_adapters_gen.go`, `web/src/routes/doc/configReferenceData.generated.ts`, or `web/src/gen/**` files.
 
 ## 1. Edit Canonical `.proto` Sources
 
 - API RPCs & messages live in `proto/core/v1/*.proto`.
 - `.gitslice/*.yaml` config schemas live in `proto/config/v1/*.proto`.
-- Preserve wire compatibility (never reuse or renumber field tags).
+- Preserve wire and JSON compatibility (never reuse/renumber field tags or rename fields in ways that break Connect-JSON clients; enforced in CI by `buf breaking` against `WIRE_JSON`).
 
-## 2. Regenerate All Stubs & Adapters
+## 2. Format, Lint, and Regenerate All Stubs & Adapters
 
-Run from `gitslice/`:
+Run from `gitslice/` (downloads the exact pinned `buf` CLI and Go protoc plugins from `ops/proto/versions.env` into `.tmp/proto-tools` automatically):
 
 ```bash
-# Regenerates Go protobuf/gRPC/Connect stubs, proto/config/v1 Go stubs,
-# web/src/routes/doc/configReferenceData.generated.ts, and web/src/gen/ TypeScript descriptors.
-make proto
+# Format and lint .proto files (also enforced by .gitslice/hooks.yaml and CI):
+make proto-fmt
+make proto-lint
 
-# Regenerates server/connect_adapters_gen.go
-go generate ./server
+# Regenerates Go protobuf/gRPC/Connect stubs, proto/config/v1 Go stubs,
+# web/src/routes/doc/configReferenceData.generated.ts,
+# server/connect_adapters_gen.go, and web/src/gen/ TypeScript descriptors:
+make proto
 ```
 
-If invoking `protoc` directly (equivalent to `make proto`):
+If invoking `buf` directly (using pinned tools in `.tmp/proto-tools` or CI's `/usr/local/bin`):
 
 ```bash
-protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative --go-grpc_opt=require_unimplemented_servers=false proto/core/v1/*.proto
-protoc --go_out=. --go_opt=paths=source_relative proto/config/v1/*.proto
-protoc --connect-go_out=. --connect-go_opt=paths=source_relative proto/core/v1/*.proto
-mkdir -p web/src/gen
-protoc --plugin=protoc-gen-es="$PWD/web/node_modules/.bin/protoc-gen-es" --es_out=web/src/gen --es_opt=target=ts proto/core/v1/*.proto
+PATH="$PWD/.tmp/proto-tools:$PATH" buf lint
+PATH="$PWD/.tmp/proto-tools:$PATH" buf format -w
+PATH="$PWD/.tmp/proto-tools:$PATH" buf generate
+go generate ./internal/configvalidate
+go generate ./server
+PATH="$PWD/.tmp/proto-tools:$PATH" buf generate --template buf.gen.web.yaml --path proto/core/v1
 ```
 
 ## 3. Sync Downstream Surfaces
 
 - **Web types:** if new `proto/core/v1` types are used by the web UI, export aliases in `web/src/api/types.ts` / `web/src/api/types/*.ts`.
 - **Config validation:** if `proto/config/v1/*.proto` changed, update `internal/configvalidate/` (`convert.go`, `validate.go`, `validate_test.go`) and document the config in `web/src/routes/doc/` (`TestSupportedConfigsAreDocumentedInWebDocs`).
-- **Design docs:** update the corresponding `design/*.md` (e.g. `design/03_core_api.md`).
+- **Design docs:** update the corresponding `docs/design/*.md` (e.g. `docs/design/03_core_api.md`).
 
 ## 4. Verify
 
 ```bash
+make proto-lint
 go build ./cmd/...
 go test -count=1 ./server ./service ./internal/configvalidate
 (cd web && pnpm run build && TZ=UTC pnpm test)

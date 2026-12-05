@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       go: ${{ steps.filter.outputs.go }}
+      proto: ${{ steps.filter.outputs.proto }}
       web: ${{ steps.filter.outputs.web }}
       worker_agents: ${{ steps.filter.outputs.worker_agents }}
       worker_automation_dispatch: ${{ steps.filter.outputs.worker_automation_dispatch }}
@@ -191,6 +192,94 @@ jobs:
 
       - name: Build gs for macOS and Windows
         run: for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done
+
+  proto:
+    name: Protobuf checks
+    needs: changes
+    if: needs.changes.outputs.proto == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.0
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install pinned buf and Go protoc plugins
+        run: |
+          ./ops/proto/install-tools.sh "${RUNNER_TEMP}/proto-tools"
+          echo "${RUNNER_TEMP}/proto-tools" >> "$GITHUB_PATH"
+
+      - name: Install web dependencies (for protoc-gen-es)
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint protobuf schemas
+        run: buf lint
+
+      - name: Check protobuf formatting
+        run: buf format --diff --exit-code
+
+      - name: Check wire and JSON compatibility (buf breaking)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          BASE_REF=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            BASE_REF="$PR_BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "main" ]; then
+            if [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+              BASE_REF="$PUSH_BEFORE_SHA"
+            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              BASE_REF="$(git rev-parse HEAD~1)"
+            fi
+          else
+            git fetch --no-tags origin main >/dev/null 2>&1 || true
+            BASE_REF="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+          fi
+          if [ -z "$BASE_REF" ]; then
+            echo "No base commit available; skipping buf breaking."
+            exit 0
+          fi
+          buf breaking --against ".git#ref=${BASE_REF}" --against-config buf.yaml
+
+      - name: Verify generated Go, Connect, config doc, and web TypeScript files are up to date
+        run: |
+          set -euo pipefail
+          buf generate
+          go generate ./internal/configvalidate
+          go generate ./server
+          buf generate --template buf.gen.web.yaml --path proto/core/v1
+          git diff --exit-code -- proto web/src/gen web/src/routes/doc/configReferenceData.generated.ts server/connect_adapters_gen.go
+          untracked="$(git ls-files --others --exclude-standard -- proto web/src/gen)"
+          if [ -n "$untracked" ]; then
+            echo "Untracked generated protobuf files detected:"
+            echo "$untracked"
+            exit 1
+          fi
 
   web:
     name: Web build and tests

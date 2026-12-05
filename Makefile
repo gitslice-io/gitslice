@@ -4,11 +4,12 @@ ENV_FILE ?= env.local
 -include $(ENV_FILE)
 
 GO ?= go
-PROTOC ?= protoc
-PROTOC_GEN_ES ?= $(CURDIR)/web/node_modules/.bin/protoc-gen-es
 
 BIN_DIR ?= $(CURDIR)/bin
 TMP_DIR ?= $(CURDIR)/.tmp
+PROTO_TOOLS_DIR ?= $(TMP_DIR)/proto-tools
+BUF ?= $(PROTO_TOOLS_DIR)/buf
+PROTO_PATH_ENV = PATH="$(PROTO_TOOLS_DIR):$$PATH"
 DATABASE_URL ?= $(GITSLICE_DATABASE_URL)
 ifeq ($(strip $(DATABASE_URL)),)
 DATABASE_URL := postgres://localhost/gitslice_dev?sslmode=disable
@@ -29,12 +30,10 @@ LOAD_TWO_SLICE_EDITS ?= 100
 GO_MODULES := core vfs client client/fusefs client/nfsfs .
 GO_PACKAGES := ./...
 GO_FILES := $(shell find cmd core vfs client internal ops server service tests -name '*.go' -type f)
-PROTO_FILES := $(wildcard proto/core/v1/*.proto)
-CONFIG_PROTO_FILES := $(wildcard proto/config/v1/*.proto)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help deps fmt vet test workers-test build check install dev-install run-server run-web server require-test-database-url cli rpc functional load proto clean
+.PHONY: help deps fmt vet test workers-test build check install dev-install run-server run-web server require-test-database-url cli rpc functional load proto-tools proto-lint proto-fmt proto clean
 
 help: ## Show available targets.
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -110,13 +109,22 @@ load: require-test-database-url ## Run opt-in load tests against local PostgreSQ
 	GITSLICE_LOAD_TWO_SLICE_EDITS="$(LOAD_TWO_SLICE_EDITS)" \
 	$(GO) test -count=1 -tags load ./tests/load -v
 
-proto: ## Regenerate protobuf, gRPC, Connect, config doc data, and web TypeScript files.
-	$(PROTOC) --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative --go-grpc_opt=require_unimplemented_servers=false $(PROTO_FILES)
-	$(PROTOC) --go_out=. --go_opt=paths=source_relative $(CONFIG_PROTO_FILES)
+proto-tools: ## Install pinned buf CLI and Go protoc plugins into .tmp/proto-tools.
+	./ops/proto/install-tools.sh "$(PROTO_TOOLS_DIR)"
+
+proto-lint: proto-tools ## Lint and check formatting of .proto files with buf.
+	$(PROTO_PATH_ENV) $(BUF) lint
+	$(PROTO_PATH_ENV) $(BUF) format --diff --exit-code
+
+proto-fmt: proto-tools ## Format all .proto files with buf format.
+	$(PROTO_PATH_ENV) $(BUF) format -w
+
+proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, config doc data, and web TypeScript files.
+	$(PROTO_PATH_ENV) $(BUF) generate
 	$(GO) generate ./internal/configvalidate
-	$(PROTOC) --connect-go_out=. --connect-go_opt=paths=source_relative $(PROTO_FILES)
+	$(GO) generate ./server
 	mkdir -p web/src/gen
-	$(PROTOC) --plugin=protoc-gen-es=$(PROTOC_GEN_ES) --es_out=web/src/gen --es_opt=target=ts $(PROTO_FILES)
+	$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.web.yaml --path proto/core/v1
 
 clean: ## Remove local build and development scratch directories.
 	rm -rf $(BIN_DIR) $(TMP_DIR)

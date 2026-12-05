@@ -2209,6 +2209,9 @@ export const DeleteGitHubIdentityRequestSchema: GenMessage<DeleteGitHubIdentityR
   messageDesc(file_proto_core_v1_auth, 76);
 
 /**
+ * AuthService manages CLI login, API tokens, user/agent accounts,
+ * organizations, groups, and account invitations.
+ *
  * @generated from service gitslice.core.v1.AuthService
  */
 export const AuthService: GenService<{

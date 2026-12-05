@@ -325,6 +325,9 @@ export const ReadBlobChunkSchema: GenMessage<ReadBlobChunk> = /*@__PURE__*/
   messageDesc(file_proto_core_v1_blob, 11);
 
 /**
+ * BlobService manages content-addressed file blob uploads, downloads, and
+ * existence checks.
+ *
  * @generated from service gitslice.core.v1.BlobService
  */
 export const BlobService: GenService<{

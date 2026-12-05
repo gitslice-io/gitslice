@@ -9,6 +9,31 @@ hooks:
     timeout: "30s"
     autofix: true
 
+  - name: format-proto
+    events: [pre-create, pre-modify]
+    paths: ["proto/**/*.proto"]
+    run: |
+      BUF=".tmp/proto-tools/buf"
+      [ -x "$BUF" ] || BUF="$(command -v buf 2>/dev/null || true)"
+      [ -n "$BUF" ] || { echo "buf not found; run make proto-tools" >&2; exit 1; }
+      printf "%s\n" "$GS_CHANGED_FILES" | while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        p="${GS_WORKSPACE_ROOT:+$GS_WORKSPACE_ROOT/}$f"
+        if [ -f "$p" ]; then "$BUF" format -w "$p" || exit 1; fi
+      done
+    timeout: "30s"
+    autofix: true
+
+  - name: lint-proto
+    events: [pre-create, pre-modify]
+    paths: ["proto/**/*.proto", "buf.yaml"]
+    run: |
+      BUF=".tmp/proto-tools/buf"
+      [ -x "$BUF" ] || BUF="$(command -v buf 2>/dev/null || true)"
+      [ -n "$BUF" ] || { echo "buf not found; run make proto-tools" >&2; exit 1; }
+      "$BUF" lint
+    timeout: "30s"
+
   - name: sql-migration-parity
     events: [pre-create, pre-modify]
     paths:

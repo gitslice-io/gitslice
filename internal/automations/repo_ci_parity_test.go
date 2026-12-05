@@ -336,6 +336,7 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 	//    Gitslice CI or explicitly allowlisted as GitHub-only (gated by github-ci).
 	mirroredJobs := map[string]bool{
 		"go":                         true,
+		"proto":                      true,
 		"web":                        true,
 		"workers":                    true,
 		"worker-agents":              true,
@@ -496,6 +497,7 @@ func TestGitHubCIPathFilterSyncedWithGitsliceChecks(t *testing.T) {
 
 	checkGroups := map[string][]string{
 		"go":       {"gofmt", "vet", "test", "build"},
+		"proto":    {"proto"},
 		"postgres": {"e2e-postgres", "e2e-cli", "e2e-rpc"},
 		"mysql":    {"e2e-mysql"},
 		"tidb":     {"e2e-tidb"},

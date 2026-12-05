@@ -19,7 +19,10 @@ message OwnersFile {
   };
 
   // Schema version; must be 1.
-  int32 version = 1 [(field_doc) = {required: true, allowed_values: ["1"]}];
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["1"]
+  }];
 
   // Owning folder path populated by the parser.
   string dir = 2 [(field_doc) = {internal: true}];

@@ -19,7 +19,10 @@ message AutomationsFile {
   };
 
   // Schema version; must be 1.
-  int32 version = 1 [(field_doc) = {required: true, allowed_values: ["1"]}];
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["1"]
+  }];
 
   // Map of local automation ID (^[a-zA-Z0-9_-]+$) to automation definition.
   map<string, Automation> automations = 2 [(field_doc) = {required: true}];
@@ -60,7 +63,14 @@ message Automation {
   repeated string paths = 3;
 
   // File change kinds matched against paths.
-  repeated string changes = 4 [(field_doc) = {allowed_values: ["added", "modified", "deleted", "moved"]}];
+  repeated string changes = 4 [(field_doc) = {
+    allowed_values: [
+      "added",
+      "modified",
+      "deleted",
+      "moved"
+    ]
+  }];
 
   // Ref globs (for example, "refs/global/main") restricting which refs trigger this automation.
   repeated string refs = 5;
@@ -84,19 +94,37 @@ message Automation {
   repeated string network = 11;
 
   // Outbound network egress mode for bash containers.
-  string egress = 12 [(field_doc) = {default_value: "offline", allowed_values: ["offline", "http-gate", "direct"]}];
+  string egress = 12 [(field_doc) = {
+    default_value: "offline"
+    allowed_values: [
+      "offline",
+      "http-gate",
+      "direct"
+    ]
+  }];
 
   // Check names reported by this automation (gates changesets when paired with required: true or required check rules).
   repeated string checks = 13;
 
   // How overlapping runs for the same automation or concurrency_group are scheduled.
-  string concurrency = 14 [(field_doc) = {allowed_values: ["cancel-superseded", "serial", "collapse-queued", "parallel"]}];
+  string concurrency = 14 [(field_doc) = {
+    allowed_values: [
+      "cancel-superseded",
+      "serial",
+      "collapse-queued",
+      "parallel"
+    ]
+  }];
 
   // Shared lock name (^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$) serialized across automations in the same account.
   string concurrency_group = 15;
 
   // Maximum run duration as a Go duration string (for example, "10m", "1h"; up to 168h for async runs, 15m for hosted bash containers, 1h for self-hosted runners).
-  int64 timeout_ms = 16 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration", default_value: "1h"}];
+  int64 timeout_ms = 16 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+    default_value: "1h"
+  }];
 
   // Tracks whether timeout was set explicitly in YAML.
   bool timeout_explicit = 17 [(field_doc) = {internal: true}];
@@ -114,7 +142,15 @@ message Automation {
 // InputSpec describes one typed input of a manual or callable automation.
 message InputSpec {
   // Input value type.
-  string type = 1 [(field_doc) = {default_value: "string", allowed_values: ["string", "choice", "boolean", "number"]}];
+  string type = 1 [(field_doc) = {
+    default_value: "string"
+    allowed_values: [
+      "string",
+      "choice",
+      "boolean",
+      "number"
+    ]
+  }];
 
   // Help text shown in the CLI and web run modal (max 500 bytes).
   string description = 2;
@@ -123,7 +159,10 @@ message InputSpec {
   bool required = 3 [(field_doc) = {default_value: "false"}];
 
   // Default value used when the caller omits this input.
-  string default_value = 4 [(field_doc) = {yaml_name: "default", yaml_type: "string | boolean | number"}];
+  string default_value = 4 [(field_doc) = {
+    yaml_name: "default"
+    yaml_type: "string | boolean | number"
+  }];
 
   // Tracks whether default was set explicitly in YAML.
   bool has_default = 5 [(field_doc) = {internal: true}];
@@ -138,7 +177,13 @@ message InputSpec {
 // ManualPolicy governs who may invoke a manual automation and its confirmation prompt.
 message ManualPolicy {
   // Slice roles permitted to start this automation manually.
-  repeated string roles = 1 [(field_doc) = {default_value: "[admin, writer]", allowed_values: ["admin", "writer"]}];
+  repeated string roles = 1 [(field_doc) = {
+    default_value: "[admin, writer]"
+    allowed_values: [
+      "admin",
+      "writer"
+    ]
+  }];
 
   // When true, rejects agent identities attempting to invoke the automation manually.
   bool require_human = 2 [(field_doc) = {default_value: "false"}];
@@ -195,13 +240,37 @@ message BashAction {
   string script = 2;
 
   // Hosted container image profile (not used when runs_on targets self-hosted agents).
-  string runtime = 3 [(field_doc) = {default_value: "base", allowed_values: ["base", "node", "python", "go", "cloud"]}];
+  string runtime = 3 [(field_doc) = {
+    default_value: "base"
+    allowed_values: [
+      "base",
+      "node",
+      "python",
+      "go",
+      "cloud"
+    ]
+  }];
 
   // Hosted container compute size (not used when runs_on targets self-hosted agents).
-  string size = 4 [(field_doc) = {default_value: "lite", allowed_values: ["lite", "basic", "standard-1", "standard-2"]}];
+  string size = 4 [(field_doc) = {
+    default_value: "lite"
+    allowed_values: [
+      "lite",
+      "basic",
+      "standard-1",
+      "standard-2"
+    ]
+  }];
 
   // Repository scope materialized into the workspace before running.
-  string checkout = 5 [(field_doc) = {default_value: "none", allowed_values: ["none", "folder", "account"]}];
+  string checkout = 5 [(field_doc) = {
+    default_value: "none"
+    allowed_values: [
+      "none",
+      "folder",
+      "account"
+    ]
+  }];
 
   // Extra repository paths materialized alongside checkout: folder.
   repeated string include = 6;
@@ -249,7 +318,15 @@ message Step {
   string name = 2;
 
   // Condition controlling whether this step runs based on prior step outcomes.
-  string if_condition = 3 [(field_doc) = {yaml_name: "if", default_value: "success", allowed_values: ["success", "failure", "always"]}];
+  string if_condition = 3 [(field_doc) = {
+    yaml_name: "if"
+    default_value: "success"
+    allowed_values: [
+      "success",
+      "failure",
+      "always"
+    ]
+  }];
 
   // Secrets granted to this step (subset of the automation's declared secrets, or a slot map for uses).
   repeated string secrets = 4 [(field_doc) = {yaml_type: "string[] | map<string, string>"}];
@@ -264,14 +341,26 @@ message Step {
   repeated string network = 7;
 
   // Outbound network egress mode for this step.
-  string egress = 8 [(field_doc) = {allowed_values: ["offline", "http-gate", "direct"]}];
+  string egress = 8 [(field_doc) = {
+    allowed_values: [
+      "offline",
+      "http-gate",
+      "direct"
+    ]
+  }];
 
   // Per-step timeout as a Go duration string (for example, "8m").
-  int64 timeout_ms = 9 [(field_doc) = {yaml_name: "timeout", yaml_type: "duration"}];
+  int64 timeout_ms = 9 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
 
   // Tracks whether timeout was set explicitly in YAML.
   bool timeout_explicit = 10 [(field_doc) = {internal: true}];
 
   // Action executed by this step (inlined directly on the step object: http, worker, check, bash, or uses + with).
-  Action action = 11 [(field_doc) = {inline_in_parent: true, exclude_fields: ["steps"]}];
+  Action action = 11 [(field_doc) = {
+    inline_in_parent: true
+    exclude_fields: ["steps"]
+  }];
 }

@@ -354,6 +354,9 @@ export const RecordWorkspaceOperationResponseSchema: GenMessage<RecordWorkspaceO
   messageDesc(file_proto_core_v1_workspace, 10);
 
 /**
+ * WorkspaceService hydrates, syncs, and inspects single-slice workspace
+ * snapshots.
+ *
  * @generated from service gitslice.core.v1.WorkspaceService
  */
 export const WorkspaceService: GenService<{

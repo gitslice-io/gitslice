@@ -19,7 +19,10 @@ message AgentFile {
   };
 
   // Schema version; must be 1.
-  int32 version = 1 [(field_doc) = {required: true, allowed_values: ["1"]}];
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["1"]
+  }];
 
   // Owning folder path populated by the parser.
   string dir = 2 [(field_doc) = {internal: true}];
@@ -40,7 +43,16 @@ message AgentFile {
   AgentMcpConfig mcp = 7 [(field_doc) = {yaml_type: "boolean | string | AgentMcpConfig"}];
 
   // Target coding agent harnesses for skill and settings projection ("antigravity" is accepted as an alias for "agy").
-  repeated string harnesses = 8 [(field_doc) = {allowed_values: ["claude", "codex", "agy", "opencode", "pi", "all"]}];
+  repeated string harnesses = 8 [(field_doc) = {
+    allowed_values: [
+      "claude",
+      "codex",
+      "agy",
+      "opencode",
+      "pi",
+      "all"
+    ]
+  }];
 }
 
 // AgentVerifyCommand describes one scoped local verification command for agents.

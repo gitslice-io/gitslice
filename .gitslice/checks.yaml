@@ -27,6 +27,8 @@ defaults:
       - client/fusefs/go.sum
       - client/nfsfs/go.mod
       - client/nfsfs/go.sum
+      - ops/proto/versions.env
+      - ops/proto/install-tools.sh
   # Shared by every check here, so vet, test and build reuse each other's
   # compiled packages across runs.
   cache: ["/cache/go-build"]
@@ -86,6 +88,19 @@ checks:
     # arch per OS is enough, since build tags here are per OS.
     run: "go build ./cmd/... && for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done"
     paths: ["**/*.go", "**/go.mod", "**/go.sum"]
+
+  proto:
+    description: "buf lint, buf format, and Go protobuf stub freshness"
+    run: |
+      set -eu
+      buf lint
+      buf format --diff --exit-code
+      tmp="$(mktemp -d)"
+      trap 'rm -rf "$tmp"' EXIT
+      cp -R proto "$tmp/proto"
+      buf generate
+      diff -ru "$tmp/proto" proto
+    paths: ["proto/**", "buf.yaml", "buf.gen.yaml", "buf.gen.web.yaml", "ops/proto/**"]
 
   e2e-postgres:
     description: "PostgreSQL storage end-to-end tests"
