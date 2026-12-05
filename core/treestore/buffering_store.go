@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"sync"
 
@@ -65,6 +64,27 @@ func (b *bufferingObjectStore) recordTreeWrite(treeID string) {
 	b.mu.Unlock()
 }
 
+func (b *bufferingObjectStore) PrefetchLocations(ctx context.Context, keys []string) error {
+	pf, ok := b.base.(interface {
+		PrefetchLocations(context.Context, []string) error
+	})
+	if !ok || len(keys) == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	missing := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if _, staged := b.writes[k]; !staged {
+			missing = append(missing, k)
+		}
+	}
+	b.mu.Unlock()
+	if len(missing) == 0 {
+		return nil
+	}
+	return pf.PrefetchLocations(ctx, missing)
+}
+
 func (b *bufferingObjectStore) Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
 	b.mu.Lock()
 	data, ok := b.writes[key]
@@ -88,7 +108,9 @@ func (b *bufferingObjectStore) Get(ctx context.Context, key string, offset, leng
 
 // pruneToRoots discards buffered intermediate tree nodes that are no longer
 // reachable from any of roots, avoiding orphan uploads during sequential edits
-// (such as rename, copy, or multi-step chains).
+// (such as rename, copy, or multi-step chains). Both directory child TreeIDs
+// and v2 internal ChunkTreeIDs are traced so reachable chunk nodes are never
+// pruned.
 func (b *bufferingObjectStore) pruneToRoots(roots []string, staged map[string]Node) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -117,21 +139,12 @@ func (b *bufferingObjectStore) pruneToRoots(roots []string, staged map[string]No
 
 		if staged != nil {
 			if node, ok := staged[treeID]; ok {
-				for _, entry := range node.Entries {
-					if entry.Kind == "directory" {
-						walk(entry.TreeID)
-					}
-				}
+				node.walkChildTreeIDs(walk)
 				return
 			}
 		}
-		var node Node
-		if err := json.Unmarshal(data, &node); err == nil {
-			for _, entry := range node.Entries {
-				if entry.Kind == "directory" {
-					walk(entry.TreeID)
-				}
-			}
+		if node, err := decodeTreeBytes(data); err == nil {
+			node.walkChildTreeIDs(walk)
 		}
 	}
 

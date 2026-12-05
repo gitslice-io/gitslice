@@ -73,6 +73,17 @@ func (c *nodeCache) usedEntries() int {
 	return int(c.totalUsed.Load())
 }
 
+func (c *nodeCache) contains(id string) bool {
+	if c == nil {
+		return false
+	}
+	sh := &c.shards[nodeCacheShardIndex(id)]
+	sh.mu.Lock()
+	_, ok := sh.items[id]
+	sh.mu.Unlock()
+	return ok
+}
+
 func (c *nodeCache) get(id string) (Node, bool) {
 	sh := &c.shards[nodeCacheShardIndex(id)]
 	sh.mu.Lock()
@@ -86,7 +97,7 @@ func (c *nodeCache) get(id string) (Node, bool) {
 }
 
 func (c *nodeCache) add(id string, node Node) {
-	cost := len(node.Entries) + 1
+	cost := node.cacheCost()
 	if cost > c.max {
 		return
 	}

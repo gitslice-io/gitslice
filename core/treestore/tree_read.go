@@ -80,8 +80,15 @@ func (s *Store) ListDirectory(ctx context.Context, rootTreeID, p string) ([]Tree
 	if err != nil {
 		return nil, err
 	}
-	out := make([]TreeEntry, 0, len(node.Entries))
-	for _, entry := range node.Entries {
+	rawEntries := node.Entries
+	if node.isInternal() {
+		rawEntries, err = s.flattenNode(ctx, node)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]TreeEntry, 0, len(rawEntries))
+	for _, entry := range rawEntries {
 		childPath := strings.TrimRight(prefix, "/") + "/" + entry.Name
 		if prefix == "/" {
 			childPath = "/" + entry.Name
@@ -126,18 +133,33 @@ func (s *Store) ListTree(ctx context.Context, rootTreeID, p string) ([]TreeEntry
 	var mu sync.Mutex
 	var out []TreeEntry
 	for len(level) > 0 {
+		if len(level) > 1 {
+			ids := make([]string, len(level))
+			for i, d := range level {
+				ids[i] = d.treeID
+			}
+			s.prefetchTreeIDs(ctx, ids)
+		}
 		var next []dir
 		group, groupCtx := errgroup.WithContext(ctx)
 		group.SetLimit(treeListConcurrency)
 		for _, d := range level {
+			d := d
 			group.Go(func() error {
 				node, err := s.readSharedNode(groupCtx, d.treeID)
 				if err != nil {
 					return err
 				}
-				entries := make([]TreeEntry, 0, len(node.Entries))
+				rawEntries := node.Entries
+				if node.isInternal() {
+					rawEntries, err = s.flattenNode(groupCtx, node)
+					if err != nil {
+						return err
+					}
+				}
+				entries := make([]TreeEntry, 0, len(rawEntries))
 				var children []dir
-				for _, entry := range node.Entries {
+				for _, entry := range rawEntries {
 					childPath := d.path + "/" + entry.Name
 					entries = append(entries, treeEntryFromNodeEntry(childPath, entry))
 					if entry.Kind == "directory" {
@@ -183,9 +205,10 @@ func (s *Store) ListFiles(ctx context.Context, rootTreeID, prefix string) ([]Fil
 
 // WalkTree visits entries under prefix in canonical sorted path order,
 // starting strictly after afterPath when non-empty. It streams directly from
-// tree nodes while holding only O(depth) frames in memory and seeks past
-// afterPath in O(depth) using binary search on each directory's sorted entries.
-// Returning cont=false from visit stops the walk cleanly without error.
+// tree nodes (including chunked v2 Prolly-tree directories) while holding only
+// O(depth + height) frames in memory and seeks past afterPath in O(log_B N)
+// via binary search on chunk ranges and leaf entries. Returning cont=false
+// from visit stops the walk cleanly without error.
 func (s *Store) WalkTree(ctx context.Context, rootTreeID, prefix, afterPath string, visit func(TreeEntry) (bool, error)) error {
 	if visit == nil {
 		return nil
@@ -247,20 +270,15 @@ func (s *Store) walkDir(ctx context.Context, treeID, dirPath, afterPath string, 
 	if err != nil {
 		return false, err
 	}
-	entries := node.Entries
-	if len(entries) == 0 {
+	if node.entryCount() == 0 {
 		return true, nil
 	}
 
-	var pendingDirs []int
-	startIdx := 0
+	var pendingDirs []Entry
 	if relAfter != "" {
-		startIdx = sort.Search(len(entries), func(i int) bool {
-			return entries[i].Name > relAfter
-		})
-		// A directory entry e at index < startIdx (so e.Name <= relAfter) can
-		// still contain descendants > relAfter iff e.Name is a prefix of the
-		// first path segment of relAfter and the following byte is <= '/' (or
+		// A directory entry e with e.Name <= relAfter can still contain
+		// descendants > relAfter iff e.Name is a prefix of the first path
+		// segment of relAfter and the following byte is < '/' (or
 		// e.Name == relAfter). Collecting matches in increasing length order
 		// builds a LIFO stack ordered by ascending Name + "/".
 		seg := relAfter
@@ -272,32 +290,31 @@ func (s *Store) walkDir(ctx context.Context, treeID, dirPath, afterPath string, 
 				continue
 			}
 			cand := seg[:k]
-			idx := sort.Search(startIdx, func(i int) bool {
-				return entries[i].Name >= cand
-			})
-			if idx < startIdx && entries[idx].Name == cand && entries[idx].Kind == "directory" {
-				pendingDirs = append(pendingDirs, idx)
+			entry, ok, err := s.findEntryInNode(ctx, node, cand)
+			if err != nil {
+				return false, err
+			}
+			if ok && entry.Kind == "directory" {
+				pendingDirs = append(pendingDirs, entry)
 			}
 		}
 	}
 
-	descendPending := func(idx int) (bool, error) {
-		e := entries[idx]
+	descendPending := func(e Entry) (bool, error) {
 		return s.walkDir(ctx, e.TreeID, dirPrefix+e.Name, afterPath, visit)
 	}
 
-	for i := startIdx; i < len(entries); i++ {
+	cont, err := s.walkNodeEntriesAfter(ctx, node, relAfter, func(e Entry) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		e := entries[i]
 		for len(pendingDirs) > 0 {
-			topIdx := pendingDirs[len(pendingDirs)-1]
-			if !dirPrefixLess(entries[topIdx].Name, e.Name) {
+			top := pendingDirs[len(pendingDirs)-1]
+			if !dirPrefixLess(top.Name, e.Name) {
 				break
 			}
 			pendingDirs = pendingDirs[:len(pendingDirs)-1]
-			cont, err := descendPending(topIdx)
+			cont, err := descendPending(top)
 			if err != nil || !cont {
 				return cont, err
 			}
@@ -307,14 +324,18 @@ func (s *Store) walkDir(ctx context.Context, treeID, dirPath, afterPath string, 
 			return cont, err
 		}
 		if e.Kind == "directory" {
-			pendingDirs = append(pendingDirs, i)
+			pendingDirs = append(pendingDirs, e)
 		}
+		return true, nil
+	})
+	if err != nil || !cont {
+		return cont, err
 	}
 
 	for len(pendingDirs) > 0 {
-		topIdx := pendingDirs[len(pendingDirs)-1]
+		top := pendingDirs[len(pendingDirs)-1]
 		pendingDirs = pendingDirs[:len(pendingDirs)-1]
-		cont, err := descendPending(topIdx)
+		cont, err := descendPending(top)
 		if err != nil || !cont {
 			return cont, err
 		}
@@ -337,19 +358,21 @@ func dirPrefixLess(dirName, otherName string) bool {
 }
 
 func (s *Store) entryAt(ctx context.Context, treeID string, parts []string) (Entry, error) {
-	node, err := s.readSharedNode(ctx, treeID)
-	if err != nil {
-		return Entry{}, err
+	for i, part := range parts {
+		entry, ok, err := s.findEntryInTree(ctx, treeID, part)
+		if err != nil {
+			return Entry{}, err
+		}
+		if !ok {
+			return Entry{}, ErrNotFound
+		}
+		if i == len(parts)-1 {
+			return entry, nil
+		}
+		if entry.Kind != "directory" {
+			return Entry{}, ErrNotFound
+		}
+		treeID = entry.TreeID
 	}
-	entry, ok := findEntry(node.Entries, parts[0])
-	if !ok {
-		return Entry{}, ErrNotFound
-	}
-	if len(parts) == 1 {
-		return entry, nil
-	}
-	if entry.Kind != "directory" {
-		return Entry{}, ErrNotFound
-	}
-	return s.entryAt(ctx, entry.TreeID, parts[1:])
+	return Entry{}, ErrNotFound
 }

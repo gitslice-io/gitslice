@@ -74,17 +74,23 @@ domain separation (`<domain>\x00<payload>`) in `internal/objectid/objectid.go`:
   `0029_blob_git_ids.sql`) solely for Git projection speed and are never native
   ids.
 
-### 2.2 Trees (`gitslice.tree.v1`)
+### 2.2 Trees (`gitslice.tree.v1` and `gitslice.tree.v2`)
 
-Tree nodes are stored as JSON in object storage under:
+Tree nodes are stored in object storage under:
 
 ```text
 trees/sha256/{hash[0:2]}/{hash[2:4]}/{hash}.json
 ```
 
-(see `treestore.Key(treeID)` in `internal/treestore/treestore.go`).
+(see `treestore.Key(treeID)` in `core/treestore/treestore.go`). Readers
+auto-detect encoding from the first bytes of the payload:
 
-Each node has `version: "gitslice.tree.v1"` and an ordered `entries` slice
+- `'{'` → legacy **`gitslice.tree.v1`** JSON
+- `"GST2"` (4-byte magic) → binary **`gitslice.tree.v2`**
+
+#### Legacy Flat JSON (`gitslice.tree.v1`)
+
+Each v1 node has `version: "gitslice.tree.v1"` and an ordered `entries` slice
 sorted lexicographically by child `name`. `objectid.TreeID(entries)` hashes:
 
 ```text
@@ -107,10 +113,91 @@ Each `objectid.TreeEntry` / `treestore.Entry` carries:
 ```
 
 - `EmptyTreeID()` / `treestore.EmptyRootID()` is `TreeID([]TreeEntry{})`.
-- **`gitslice.tree.v1` does NOT embed `entity_id` in tree entries.** Move and
-  rename identity is tracked in PostgreSQL (`fs_entities`,
-  `current_path_entities`, `commit_entity_changes`). Embedding `entity_id` in
-  tree nodes (`gitslice.tree.v2`) is an unimplemented future option.
+
+#### Chunked Binary Prolly-Tree Nodes (`gitslice.tree.v2`)
+
+Wide directories (thousands to hundreds of thousands of entries in a single
+directory) overflow `cache.Store`'s 4 MiB per-entry cap and turn single-file
+edits into $O(N)$ multi-megabyte JSON rewrites. `gitslice.tree.v2`
+(`core/treestore/tree_v2.go`, `tree_prolly.go`) replaces monolithic wide
+directories with history-independent, balanced binary Prolly-trees while
+remaining 100% backward-compatible with existing `gitslice.tree.v1` nodes:
+
+- **Domain-separated hashing**:
+  `sha256("gitslice.tree.v2\x00" || canonical_binary_payload)` formatted as
+  `sha256:<64-lowercase-hex>`.
+- **Node kinds** (byte 4 immediately after `"GST2"`):
+  - **`nodeKindLeaf (1)`**: `uvarint(count)` followed by sorted entries. Each
+    entry encodes length-prefixed UTF-8 `name`, 1-byte `kind`, `uvarint(mode)`,
+    `varint(size)`, 1-byte `flags`, and **raw 32-byte binary SHA-256 digests**
+    for canonical `sha256:<64-hex>` IDs (falling back to length-prefixed UTF-8
+    for non-canonical test IDs). When `blob_id == content_hash`, a dedup flag
+    bit omits the second 32-byte digest. Typical 500-entry chunks serialize to
+    ~25–60 KiB before zstd compression.
+  - **`nodeKindInternal (2)`**: `uint8(height >= 1)`, `uvarint(totalEntries)`,
+    `uvarint(chunkCount)`, followed by sorted non-overlapping chunk pointers
+    `{MinName, MaxName, ChunkTreeID [32B], EntryCount}`. When a directory has
+    more than `MaxChunkEntries` leaf chunks, internal levels recursively chunk
+    with a level-domain-separated FNV-1a + SplitMix64 rolling boundary
+    predicate (`[MinChunkEntries, TargetChunkEntries, MaxChunkEntries]`,
+    default `[256, 512, 1024]`).
+- **History independence & automatic activation**:
+  - Configurable via `GITSLICE_TREE_FORMAT=auto|v1|v2` (default `auto`) and
+    `GITSLICE_TREE_MAX_FLAT_ENTRIES` (default `1024`).
+  - In `auto` mode, directories with `<= MaxFlatLeafEntries` continue writing
+    `gitslice.tree.v1` JSON (preserving existing small-node hashes and zero
+    disruption for production trees), while any directory exceeding
+    `MaxFlatLeafEntries` automatically writes chunked `gitslice.tree.v2`
+    Prolly-tree nodes. Mass deletion back to `<= MaxFlatLeafEntries` cleanly
+    collapses back to a flat node with the exact same `TreeID`.
+  - In `v2` mode, all non-empty directories write `gitslice.tree.v2` (flat leaf
+    `<= MaxFlatLeafEntries`, chunked internal `> MaxFlatLeafEntries`).
+  - Because chunk boundaries depend solely on canonical sorted entry names and
+    level-separated rolling hashes (with incremental resynchronization and
+    height normalization), inserting or deleting entries in any order produces
+    the bit-for-bit identical `TreeID`.
+- **Chunk-native operations**:
+  - `GetEntry` / `GetFile`: binary search over `[MinName, MaxName]` in $O(\log_B N)$.
+  - `ApplyEdits` / `ApplyEditChain`: mutates only affected chunks ($O(\log_B N)$
+    chunk rewrites) and traces `ChunkTreeID` references in
+    `bufferingObjectStore.pruneToRoots` so reachable chunks are never pruned.
+  - `DiffTree`: two-cursor Prolly-tree diff skips identical `ChunkTreeID`s in
+    $O(\text{changed chunks})$ with zero reads of unchanged chunks.
+  - `WalkTree`: seeks past `afterPath` directly into the matching chunk in
+    $O(\log_B N)$ with $O(\text{depth} + \text{height})$ RAM.
+  - `ReadSubtree`: streams chunks lazily and halts immediately when `MaxEntries`
+    is reached. `ReadNode` flattens chunked directories for legacy callers.
+  - `nodeCache` accounts internal nodes by `len(chunks)+1` so individual chunks
+    of massive directories remain hot in cache.
+- **Entity identity**: neither v1 nor v2 embeds `entity_id` in tree entries;
+  move and rename identity remains tracked in PostgreSQL (`fs_entities`,
+  `current_path_entities`, `commit_entity_changes`).
+
+### 2.2.1 Packed Object Store (`core/objectstore/packed`, `internal/postgres/packed_objects.go`)
+
+`packed.Store` wraps the backing R2/S3/filesystem object store to bundle small
+immutable blobs and tree nodes into zstd-compressed pack objects indexed in
+`packed_objects`:
+
+- **64-way lock-striped location cache**: `locCache` (`core/objectstore/packed/loc_cache.go`)
+  shards entries across 64 cache-line-padded LRU stripes (default
+  `524,288` entries, configurable via `GITSLICE_PACKED_LOC_CACHE_SIZE`).
+- **Singleflight cold-miss deduplication**: concurrent cold misses on the same
+  `object_key` coalesce via `singleflight.Group` (with cancel isolation via
+  `context.WithoutCancel`) so N concurrent readers issue 1 SQL lookup instead
+  of N.
+- **Batched read-replica prefetching (`BatchIndex` / `PrefetchLocations`)**:
+  `PackedObjectStore.LookupBatch` resolves up to 1,000 keys per chunk in a
+  single `WHERE object_key IN (...)` query against the read replica (`readDB`),
+  falling back to primary only for missing keys. `cache.Store`,
+  `latency.Store`, and `bufferingObjectStore` forward `PrefetchLocations` after
+  filtering keys already warm in memory, and parallel readers (`ReadFiles`,
+  `ReadSubtree`, `ListTree`, `DiffTree`) prefetch cold keys in one batch
+  before spawning concurrent `Get`s.
+- **Bounded-memory sub-pack writes**: `PutPack` splits batches exceeding
+  `DefaultMaxPackBytes` (32 MiB of raw input) into sequential `.partNNNN.pack`
+  sub-packs before compression so bulk writes never buffer unbounded packs in
+  heap memory.
 
 ### 2.3 Commits (`gitslice.commit.v1`)
 
@@ -365,6 +452,8 @@ Invariants:
   `blame_snapshots`) can be rebuilt from commits, trees, and blobs.
 
 Unimplemented future extensions:
-- **`gitslice.tree.v2`**: embedding `entity_id` directly in tree entries.
+- **Embedded `entity_id` in tree entries**: optionally embedding stable move
+  identity directly in future tree versions instead of tracking it exclusively
+  in PostgreSQL.
 - **Multi-region replication**: active-passive or active-active regional
   metadata/object replication.

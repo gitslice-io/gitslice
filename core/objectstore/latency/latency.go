@@ -87,6 +87,16 @@ func (s *Store) PutPack(ctx context.Context, packKey string, objects map[string]
 	return nil
 }
 
+// PrefetchLocations forwards batch location prefetching to base when supported.
+func (s *Store) PrefetchLocations(ctx context.Context, keys []string) error {
+	if pf, ok := s.base.(interface {
+		PrefetchLocations(context.Context, []string) error
+	}); ok {
+		return pf.PrefetchLocations(ctx, keys)
+	}
+	return nil
+}
+
 func (s *Store) wait(ctx context.Context) error {
 	if s.delay <= 0 {
 		return nil

@@ -305,3 +305,46 @@ func TestReadDatabaseConfigFromEnvAndValidate(t *testing.T) {
 		t.Fatalf("Validate() mismatched ReadDatabaseURL driver = %v, want error", err)
 	}
 }
+
+func TestTreeV2AndPackedLocCacheConfigFromEnvAndValidate(t *testing.T) {
+	t.Setenv("GITSLICE_TREE_FORMAT", "v2")
+	t.Setenv("GITSLICE_TREE_MAX_FLAT_ENTRIES", "2048")
+	t.Setenv("GITSLICE_PACKED_LOC_CACHE_SIZE", "1048576")
+
+	envCfg := ConfigFromEnv()
+	if envCfg.Storage.TreeFormat != "v2" {
+		t.Fatalf("TreeFormat = %q, want v2", envCfg.Storage.TreeFormat)
+	}
+	if envCfg.Storage.TreeMaxFlatEntries != 2048 {
+		t.Fatalf("TreeMaxFlatEntries = %d, want 2048", envCfg.Storage.TreeMaxFlatEntries)
+	}
+	if envCfg.Storage.PackedLocCacheSize != 1048576 {
+		t.Fatalf("PackedLocCacheSize = %d, want 1048576", envCfg.Storage.PackedLocCacheSize)
+	}
+
+	valid := baseValidConfig()
+	valid.Storage.TreeFormat = "auto"
+	valid.Storage.TreeMaxFlatEntries = 1024
+	valid.Storage.PackedLocCacheSize = 524288
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("Validate() valid tree v2 / packed config = %v, want nil", err)
+	}
+
+	badFmt := baseValidConfig()
+	badFmt.Storage.TreeFormat = "v3"
+	if err := badFmt.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_TREE_FORMAT") {
+		t.Fatalf("Validate() invalid TreeFormat = %v, want error", err)
+	}
+
+	negFlat := baseValidConfig()
+	negFlat.Storage.TreeMaxFlatEntries = -1
+	if err := negFlat.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_TREE_MAX_FLAT_ENTRIES") {
+		t.Fatalf("Validate() negative TreeMaxFlatEntries = %v, want error", err)
+	}
+
+	negCache := baseValidConfig()
+	negCache.Storage.PackedLocCacheSize = -1
+	if err := negCache.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_PACKED_LOC_CACHE_SIZE") {
+		t.Fatalf("Validate() negative PackedLocCacheSize = %v, want error", err)
+	}
+}

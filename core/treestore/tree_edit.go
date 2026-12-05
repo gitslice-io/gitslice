@@ -24,6 +24,7 @@ func (s *Store) applyEdits(ctx context.Context, rootTreeID string, edits []FileE
 	buf := newBufferingObjectStore(s.objects)
 	buffered := &Store{
 		objects: buf,
+		cfg:     s.config(),
 		nodes:   s.nodes,
 		staged:  map[string]Node{},
 	}
@@ -56,6 +57,7 @@ func (s *Store) ApplyEditChain(ctx context.Context, baseRootTreeID string, editS
 	buf := newBufferingObjectStore(s.objects)
 	buffered := &Store{
 		objects: buf,
+		cfg:     s.config(),
 		nodes:   s.nodes,
 		staged:  map[string]Node{},
 	}
@@ -97,11 +99,7 @@ func cacheReachableNodes(cache *nodeCache, rootID string, staged map[string]Node
 			return
 		}
 		visited[id] = struct{}{}
-		for _, entry := range node.Entries {
-			if entry.Kind == "directory" {
-				walk(entry.TreeID)
-			}
-		}
+		node.walkChildTreeIDs(walk)
 		cache.add(id, node)
 	}
 	walk(rootID)
@@ -240,14 +238,16 @@ func canApplyEditsInBatch(edits []FileEdit) bool {
 }
 
 func (s *Store) applyBatch(ctx context.Context, treeID string, edits []batchEdit) (string, bool, error) {
-	node, err := s.readNode(ctx, treeID)
+	node, err := s.readSharedNode(ctx, treeID)
 	if err != nil {
 		return "", false, err
 	}
 	childEdits := map[string][]batchEdit{}
+	muts := make([]dirEntryMutation, 0, len(edits))
 	// deleted is set when a delete removed an entry here, or emptied a
 	// directory below, which is then removed too.
 	deleted := false
+
 	for _, edit := range edits {
 		if len(edit.parts) == 0 {
 			continue
@@ -256,26 +256,41 @@ func (s *Store) applyBatch(ctx context.Context, treeID string, edits []batchEdit
 		if len(edit.parts) == 1 {
 			switch edit.op {
 			case "delete":
-				if _, exists := findEntry(node.Entries, name); exists {
-					node.Entries = removeEntry(node.Entries, name)
+				_, exists, err := s.findEntryInNode(ctx, node, name)
+				if err != nil {
+					return "", false, err
+				}
+				if exists {
+					muts = append(muts, dirEntryMutation{name: name, kind: dirMutDelete})
 					deleted = true
 				}
 			case "mkdir":
-				existing, ok := findEntry(node.Entries, name)
+				existing, ok, err := s.findEntryInNode(ctx, node, name)
+				if err != nil {
+					return "", false, err
+				}
 				if ok && existing.Kind != "directory" {
 					return "", false, fmt.Errorf("%s is not a directory", name)
 				}
 				if !ok {
-					node.Entries = upsertEntry(node.Entries, Entry{Name: name, Kind: "directory", TreeID: EmptyRootID()})
+					muts = append(muts, dirEntryMutation{
+						name:  name,
+						kind:  dirMutUpsert,
+						entry: Entry{Name: name, Kind: "directory", TreeID: EmptyRootID()},
+					})
 				}
 			default:
-				node.Entries = upsertEntry(node.Entries, Entry{
-					Name:        name,
-					Kind:        "file",
-					Mode:        edit.file.Mode,
-					BlobID:      edit.file.BlobID,
-					ContentHash: edit.file.ContentHash,
-					Size:        edit.file.Size,
+				muts = append(muts, dirEntryMutation{
+					name: name,
+					kind: dirMutUpsert,
+					entry: Entry{
+						Name:        name,
+						Kind:        "file",
+						Mode:        edit.file.Mode,
+						BlobID:      edit.file.BlobID,
+						ContentHash: edit.file.ContentHash,
+						Size:        edit.file.Size,
+					},
 				})
 			}
 			continue
@@ -286,46 +301,67 @@ func (s *Store) applyBatch(ctx context.Context, treeID string, edits []batchEdit
 			file:  edit.file,
 		})
 	}
-	for name, edits := range childEdits {
-		child, ok := findEntry(node.Entries, name)
-		childTreeID := EmptyRootID()
-		onlyDeletes := true
-		for _, edit := range edits {
-			if edit.op != "delete" {
-				onlyDeletes = false
-				break
-			}
+
+	if len(childEdits) > 0 {
+		childNames := make([]string, 0, len(childEdits))
+		for name := range childEdits {
+			childNames = append(childNames, name)
 		}
-		if ok {
-			if child.Kind != "directory" {
-				if onlyDeletes {
-					continue
+		sort.Strings(childNames)
+
+		for _, name := range childNames {
+			subEdits := childEdits[name]
+			child, ok, err := s.findEntryInNode(ctx, node, name)
+			if err != nil {
+				return "", false, err
+			}
+			childTreeID := EmptyRootID()
+			onlyDeletes := true
+			for _, edit := range subEdits {
+				if edit.op != "delete" {
+					onlyDeletes = false
+					break
 				}
-				return "", false, fmt.Errorf("%s is not a directory", name)
 			}
-			childTreeID = child.TreeID
-		} else if onlyDeletes {
-			// Nothing to delete below a directory that is not there.
-			continue
+			if ok {
+				if child.Kind != "directory" {
+					if onlyDeletes {
+						continue
+					}
+					return "", false, fmt.Errorf("%s is not a directory", name)
+				}
+				childTreeID = child.TreeID
+			} else if onlyDeletes {
+				// Nothing to delete below a directory that is not there.
+				continue
+			}
+			newChildTreeID, childEmptied, err := s.applyBatch(ctx, childTreeID, subEdits)
+			if err != nil {
+				return "", false, err
+			}
+			if childEmptied {
+				muts = append(muts, dirEntryMutation{name: name, kind: dirMutDelete})
+				deleted = true
+				continue
+			}
+			if ok && newChildTreeID == child.TreeID {
+				continue
+			}
+			muts = append(muts, dirEntryMutation{
+				name: name,
+				kind: dirMutUpsert,
+				entry: Entry{
+					Name:   name,
+					Kind:   "directory",
+					TreeID: newChildTreeID,
+				},
+			})
 		}
-		newChildTreeID, childEmptied, err := s.applyBatch(ctx, childTreeID, edits)
-		if err != nil {
-			return "", false, err
-		}
-		if childEmptied {
-			node.Entries = removeEntry(node.Entries, name)
-			deleted = true
-			continue
-		}
-		node.Entries = upsertEntry(node.Entries, Entry{
-			Name:   name,
-			Kind:   "directory",
-			TreeID: newChildTreeID,
-		})
 	}
-	newTreeID, err := s.writeNode(ctx, node)
+
+	newTreeID, newCount, err := s.applyDirMutations(ctx, treeID, node, muts)
 	if err != nil {
 		return "", false, err
 	}
-	return newTreeID, deleted && len(node.Entries) == 0, nil
+	return newTreeID, deleted && newCount == 0, nil
 }

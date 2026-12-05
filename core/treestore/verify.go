@@ -1,8 +1,8 @@
 package treestore
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -34,19 +34,81 @@ func (s *Store) verifyTree(ctx context.Context, treeID, prefix string, depth int
 		return nil
 	}
 	seen[treeID] = true
-	node, err := s.readNodeStrict(ctx, treeID)
+	node, raw, err := s.readNodeStrict(ctx, treeID)
 	if err != nil {
 		return err
 	}
-	if computed := treeIDForNode(node); computed != treeID {
-		return fmt.Errorf("tree %s content hash mismatch: computed %s", treeID, computed)
+	if err := verifyNodeHash(treeID, node, raw); err != nil {
+		return err
 	}
 	report.TreeCount++
 	if depth > report.MaxDepth {
 		report.MaxDepth = depth
 	}
+	if node.isInternal() {
+		return s.verifyInternalChunks(ctx, treeID, node, prefix, depth, seen, report)
+	}
+	return s.verifyLeafEntries(ctx, treeID, node.Entries, prefix, depth, seen, report)
+}
+
+func (s *Store) verifyInternalChunks(ctx context.Context, parentID string, node Node, prefix string, depth int, seen map[string]bool, report *VerificationReport) error {
+	for i, ch := range node.chunks {
+		if ch.ChunkTreeID == "" {
+			return fmt.Errorf("tree %s chunk %d has empty tree id", parentID, i)
+		}
+		if seen[ch.ChunkTreeID] {
+			continue
+		}
+		seen[ch.ChunkTreeID] = true
+		child, raw, err := s.readNodeStrict(ctx, ch.ChunkTreeID)
+		if err != nil {
+			return err
+		}
+		if err := verifyNodeHash(ch.ChunkTreeID, child, raw); err != nil {
+			return err
+		}
+		if child.Version != treeVersionV2 {
+			return fmt.Errorf("tree %s chunk %d (%s) has version %q, want %s", parentID, i, ch.ChunkTreeID, child.Version, treeVersionV2)
+		}
+		expectedChildHeight := node.height - 1
+		if expectedChildHeight == 0 {
+			if child.isInternal() {
+				return fmt.Errorf("tree %s chunk %d (%s) expected leaf chunk, got internal height %d", parentID, i, ch.ChunkTreeID, child.height)
+			}
+			if uint64(len(child.Entries)) != ch.EntryCount {
+				return fmt.Errorf("tree %s chunk %d (%s) entry count %d != pointer %d", parentID, i, ch.ChunkTreeID, len(child.Entries), ch.EntryCount)
+			}
+			if len(child.Entries) == 0 || child.Entries[0].Name != ch.MinName || child.Entries[len(child.Entries)-1].Name != ch.MaxName {
+				return fmt.Errorf("tree %s chunk %d (%s) name bounds mismatch", parentID, i, ch.ChunkTreeID)
+			}
+		} else {
+			if !child.isInternal() || child.height != expectedChildHeight {
+				return fmt.Errorf("tree %s chunk %d (%s) height mismatch: got internal=%v height=%d, want %d", parentID, i, ch.ChunkTreeID, child.isInternal(), child.height, expectedChildHeight)
+			}
+			if child.totalEntries != ch.EntryCount {
+				return fmt.Errorf("tree %s chunk %d (%s) total entries %d != pointer %d", parentID, i, ch.ChunkTreeID, child.totalEntries, ch.EntryCount)
+			}
+			if len(child.chunks) == 0 || child.chunks[0].MinName != ch.MinName || child.chunks[len(child.chunks)-1].MaxName != ch.MaxName {
+				return fmt.Errorf("tree %s chunk %d (%s) internal bounds mismatch", parentID, i, ch.ChunkTreeID)
+			}
+		}
+		report.TreeCount++
+		if child.isInternal() {
+			if err := s.verifyInternalChunks(ctx, ch.ChunkTreeID, child, prefix, depth, seen, report); err != nil {
+				return err
+			}
+		} else {
+			if err := s.verifyLeafEntries(ctx, ch.ChunkTreeID, child.Entries, prefix, depth, seen, report); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) verifyLeafEntries(ctx context.Context, treeID string, entries []Entry, prefix string, depth int, seen map[string]bool, report *VerificationReport) error {
 	names := map[string]bool{}
-	for _, entry := range node.Entries {
+	for _, entry := range entries {
 		if entry.Name == "" || strings.Contains(entry.Name, "/") || entry.Name == "." || entry.Name == ".." {
 			return fmt.Errorf("tree %s has invalid entry name %q", treeID, entry.Name)
 		}
@@ -78,30 +140,53 @@ func (s *Store) verifyTree(ctx context.Context, treeID, prefix string, depth int
 	return nil
 }
 
-func (s *Store) readNodeStrict(ctx context.Context, treeID string) (Node, error) {
+func verifyNodeHash(treeID string, node Node, raw []byte) error {
+	if node.Version == treeVersionV2 {
+		computed := computeTreeV2ID(raw)
+		if computed != treeID {
+			return fmt.Errorf("tree %s content hash mismatch: computed %s", treeID, computed)
+		}
+		if node.isInternal() {
+			_, canonical, _, err := encodeV2InternalNodeAndID(node.height, node.chunks)
+			if err != nil {
+				return fmt.Errorf("tree %s canonical re-encode: %w", treeID, err)
+			}
+			if !bytes.Equal(canonical, raw) {
+				return fmt.Errorf("tree %s has non-canonical v2 internal encoding", treeID)
+			}
+		} else {
+			_, canonical := encodeV2LeafNodeAndID(node.Entries)
+			if !bytes.Equal(canonical, raw) {
+				return fmt.Errorf("tree %s has non-canonical v2 leaf encoding", treeID)
+			}
+		}
+		return nil
+	}
+	if computed := treeIDForNode(node); computed != treeID {
+		return fmt.Errorf("tree %s content hash mismatch: computed %s", treeID, computed)
+	}
+	return nil
+}
+
+func (s *Store) readNodeStrict(ctx context.Context, treeID string) (Node, []byte, error) {
 	if treeID == "" {
-		return Node{}, fmt.Errorf("tree id is required")
+		return Node{}, nil, fmt.Errorf("tree id is required")
 	}
 	rc, err := s.objects.Get(ctx, Key(treeID), 0, 0)
 	if err != nil {
-		return Node{}, fmt.Errorf("read tree %s: %w", treeID, err)
+		return Node{}, nil, fmt.Errorf("read tree %s: %w", treeID, err)
 	}
 	defer rc.Close()
 	// Read to the end so the object cache keeps it (see readNode).
 	data, err := io.ReadAll(rc)
 	if err != nil {
-		return Node{}, fmt.Errorf("read tree %s: %w", treeID, err)
+		return Node{}, nil, fmt.Errorf("read tree %s: %w", treeID, err)
 	}
-	var node Node
-	if err := json.Unmarshal(data, &node); err != nil {
-		return Node{}, fmt.Errorf("decode tree %s: %w", treeID, err)
+	node, err := decodeTreeBytes(data)
+	if err != nil {
+		return Node{}, nil, fmt.Errorf("decode tree %s: %w", treeID, err)
 	}
-	if node.Version != "" && node.Version != "gitslice.tree.v1" {
-		return Node{}, fmt.Errorf("tree %s has unsupported version %q", treeID, node.Version)
-	}
-	node.Version = "gitslice.tree.v1"
-	sortEntries(node.Entries)
-	return node, nil
+	return node, data, nil
 }
 
 func treeIDForNode(node Node) string {

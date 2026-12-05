@@ -22,6 +22,7 @@ var (
 	_ storage.GitMirrorStore        = (*GitMirrorStore)(nil)
 	_ storage.FeedbackStore         = (*FeedbackStore)(nil)
 	_ packed.Index                  = (*PackedObjectStore)(nil)
+	_ packed.BatchIndex             = (*PackedObjectStore)(nil)
 	_ storage.LeaseCoordinator      = (*LeaseStore)(nil)
 	_ ratelimit.QuotaLimiter        = (*RateLimiter)(nil)
 )

@@ -45,6 +45,10 @@ type packWriter interface {
 	PutPack(ctx context.Context, packKey string, objects map[string][]byte) error
 }
 
+type locationPrefetcher interface {
+	PrefetchLocations(ctx context.Context, keys []string) error
+}
+
 type Store struct {
 	inner          ObjectStore
 	maxBytes       int64
@@ -158,6 +162,28 @@ func (s *Store) PutPack(ctx context.Context, packKey string, objects map[string]
 		}
 	}
 	return nil
+}
+
+// PrefetchLocations filters out keys already present in the byte cache and
+// forwards remaining keys to inner when it supports batch location prefetching.
+func (s *Store) PrefetchLocations(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	pf, ok := s.inner.(locationPrefetcher)
+	if !ok {
+		return nil
+	}
+	missing := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if !s.hasEntry(k) {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return pf.PrefetchLocations(ctx, missing)
 }
 
 // Copy copies srcKey to dstKey, delegating to inner.Copy when supported so

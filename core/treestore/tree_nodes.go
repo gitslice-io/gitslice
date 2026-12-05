@@ -3,7 +3,6 @@ package treestore
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -11,14 +10,46 @@ import (
 	"strings"
 )
 
-// readNode returns a node its caller may change: writers edit the entries
-// of the node they read to build its replacement.
+// ReadNode returns a decoded directory Node for treeID. For legacy callers
+// expecting a flat Entries slice, chunked v2 internal directories are
+// transparently flattened into sorted Entries. Chunk-native Store operations
+// (GetEntry, WalkTree, DiffTree, ReadSubtree, ApplyEdits) use readSharedNode
+// directly and never flatten chunked directories unnecessarily.
+func (s *Store) ReadNode(ctx context.Context, treeID string) (Node, error) {
+	node, err := s.readSharedNode(ctx, treeID)
+	if err != nil {
+		return Node{}, err
+	}
+	if !node.isInternal() {
+		return Node{
+			Version:  node.Version,
+			Entries:  append([]Entry(nil), node.Entries...),
+			nodeKind: nodeKindLeaf,
+		}, nil
+	}
+	flat, err := s.flattenNode(ctx, node)
+	if err != nil {
+		return Node{}, err
+	}
+	return Node{
+		Version:  node.Version,
+		Entries:  flat,
+		nodeKind: nodeKindLeaf,
+	}, nil
+}
+
+// readNode returns a node its caller may change: writers edit the entries or
+// chunks of the node they read to build its replacement.
 func (s *Store) readNode(ctx context.Context, treeID string) (Node, error) {
 	node, err := s.readSharedNode(ctx, treeID)
 	if err != nil || (s.nodes == nil && s.staged == nil) {
 		return node, err
 	}
-	node.Entries = append([]Entry(nil), node.Entries...)
+	if node.isInternal() {
+		node.chunks = append([]ChunkPtr(nil), node.chunks...)
+	} else {
+		node.Entries = append([]Entry(nil), node.Entries...)
+	}
 	return node, nil
 }
 
@@ -54,7 +85,7 @@ func (s *Store) readSharedNode(ctx context.Context, treeID string) (Node, error)
 
 func (s *Store) decodeNode(ctx context.Context, treeID string) (Node, error) {
 	if treeID == EmptyRootID() {
-		return Node{Version: "gitslice.tree.v1"}, nil
+		return Node{Version: treeVersionV1, nodeKind: nodeKindLeaf}, nil
 	}
 	rc, err := s.objects.Get(ctx, Key(treeID), 0, 0)
 	if err != nil {
@@ -67,29 +98,61 @@ func (s *Store) decodeNode(ctx context.Context, treeID string) (Node, error) {
 	if err != nil {
 		return Node{}, err
 	}
-	var node Node
-	if err := json.Unmarshal(data, &node); err != nil {
-		return Node{}, err
-	}
-	if node.Version == "" {
-		node.Version = "gitslice.tree.v1"
-	}
-	sortEntries(node.Entries)
-	return node, nil
+	return decodeTreeBytes(data)
 }
 
 func (s *Store) writeNode(ctx context.Context, node Node) (string, error) {
-	node.Version = "gitslice.tree.v1"
-	sortEntries(node.Entries)
-	treeID, payload := encodeTreeNodeAndID(node.Entries)
+	if node.isInternal() {
+		id, _, err := s.writeV2InternalNode(ctx, node.height, node.chunks)
+		return id, err
+	}
+	return s.writeDirectoryEntries(ctx, node.Entries)
+}
+
+func (s *Store) writeV1Node(ctx context.Context, entries []Entry) (string, error) {
+	sortEntries(entries)
+	treeID, payload := encodeTreeNodeAndID(entries)
+	cached := Node{
+		Version:  treeVersionV1,
+		Entries:  append([]Entry(nil), entries...),
+		nodeKind: nodeKindLeaf,
+	}
+	return s.persistEncodedNode(ctx, treeID, payload, cached)
+}
+
+func (s *Store) writeV2LeafNode(ctx context.Context, entries []Entry) (string, error) {
+	sortEntries(entries)
+	treeID, payload := encodeV2LeafNodeAndID(entries)
+	cached := Node{
+		Version:  treeVersionV2,
+		Entries:  append([]Entry(nil), entries...),
+		nodeKind: nodeKindLeaf,
+	}
+	return s.persistEncodedNode(ctx, treeID, payload, cached)
+}
+
+func (s *Store) writeV2InternalNode(ctx context.Context, height uint8, chunks []ChunkPtr) (string, uint64, error) {
+	treeID, payload, totalEntries, err := encodeV2InternalNodeAndID(height, chunks)
+	if err != nil {
+		return "", 0, err
+	}
+	cached := Node{
+		Version:      treeVersionV2,
+		nodeKind:     nodeKindInternal,
+		height:       height,
+		totalEntries: totalEntries,
+		chunks:       append([]ChunkPtr(nil), chunks...),
+	}
+	id, err := s.persistEncodedNode(ctx, treeID, payload, cached)
+	return id, totalEntries, err
+}
+
+func (s *Store) persistEncodedNode(ctx context.Context, treeID string, payload []byte, cached Node) (string, error) {
 	key := Key(treeID)
 	if buf, ok := s.objects.(*bufferingObjectStore); ok {
 		buf.putBytes(key, payload)
 		if s.staged != nil {
-			s.staged[treeID] = Node{
-				Version: node.Version,
-				Entries: append([]Entry(nil), node.Entries...),
-			}
+			s.staged[treeID] = cached
 			buf.recordTreeWrite(treeID)
 		}
 		return treeID, nil
@@ -98,15 +161,9 @@ func (s *Store) writeNode(ctx context.Context, node Node) (string, error) {
 		return "", err
 	}
 	if s.staged != nil {
-		s.staged[treeID] = Node{
-			Version: node.Version,
-			Entries: append([]Entry(nil), node.Entries...),
-		}
+		s.staged[treeID] = cached
 	} else if s.nodes != nil {
-		s.nodes.add(treeID, Node{
-			Version: node.Version,
-			Entries: append([]Entry(nil), node.Entries...),
-		})
+		s.nodes.add(treeID, cached)
 	}
 	return treeID, nil
 }

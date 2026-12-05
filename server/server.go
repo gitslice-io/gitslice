@@ -100,9 +100,14 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	uncachedObjectStore := packed.New(rawObjectStore, db.PackedObjects())
+	uncachedObjectStore := packed.NewWithOptions(rawObjectStore, db.PackedObjects(), packed.Options{
+		LocCacheSize: cfg.Storage.PackedLocCacheSize,
+	})
 	objectStore := cache.New(uncachedObjectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
-	treeStore := treestore.New(objectStore)
+	treeStore := treestore.NewWithOptions(objectStore, treestore.Options{
+		TreeFormat:         treestore.TreeFormat(cfg.Storage.TreeFormat),
+		MaxFlatLeafEntries: cfg.Storage.TreeMaxFlatEntries,
+	})
 	db.SetTreeStore(treeStore)
 	return &infra{
 		db:                  db,

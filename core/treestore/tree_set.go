@@ -9,22 +9,29 @@ func (s *Store) setFile(ctx context.Context, treeID string, parts []string, file
 	if len(parts) == 0 {
 		return "", fmt.Errorf("file path is required")
 	}
-	node, err := s.readNode(ctx, treeID)
+	node, err := s.readSharedNode(ctx, treeID)
 	if err != nil {
 		return "", err
 	}
 	if len(parts) == 1 {
-		node.Entries = upsertEntry(node.Entries, Entry{
-			Name:        parts[0],
-			Kind:        "file",
-			Mode:        file.Mode,
-			BlobID:      file.BlobID,
-			ContentHash: file.ContentHash,
-			Size:        file.Size,
-		})
-		return s.writeNode(ctx, node)
+		newTreeID, _, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+			name: parts[0],
+			kind: dirMutUpsert,
+			entry: Entry{
+				Name:        parts[0],
+				Kind:        "file",
+				Mode:        file.Mode,
+				BlobID:      file.BlobID,
+				ContentHash: file.ContentHash,
+				Size:        file.Size,
+			},
+		}})
+		return newTreeID, err
 	}
-	child, ok := findEntry(node.Entries, parts[0])
+	child, ok, err := s.findEntryInNode(ctx, node, parts[0])
+	if err != nil {
+		return "", err
+	}
 	if ok && child.Kind != "directory" {
 		return "", fmt.Errorf("%s is not a directory", parts[0])
 	}
@@ -36,34 +43,51 @@ func (s *Store) setFile(ctx context.Context, treeID string, parts []string, file
 	if err != nil {
 		return "", err
 	}
-	node.Entries = upsertEntry(node.Entries, Entry{
-		Name:   parts[0],
-		Kind:   "directory",
-		TreeID: newChildTreeID,
-	})
-	return s.writeNode(ctx, node)
+	if ok && newChildTreeID == child.TreeID {
+		return treeID, nil
+	}
+	newTreeID, _, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+		name: parts[0],
+		kind: dirMutUpsert,
+		entry: Entry{
+			Name:   parts[0],
+			Kind:   "directory",
+			TreeID: newChildTreeID,
+		},
+	}})
+	return newTreeID, err
 }
 
 func (s *Store) setDirectory(ctx context.Context, treeID string, parts []string) (string, error) {
 	if len(parts) == 0 {
 		return "", fmt.Errorf("directory path is required")
 	}
-	node, err := s.readNode(ctx, treeID)
+	node, err := s.readSharedNode(ctx, treeID)
 	if err != nil {
 		return "", err
 	}
 	if len(parts) == 1 {
-		existing, ok := findEntry(node.Entries, parts[0])
+		existing, ok, err := s.findEntryInNode(ctx, node, parts[0])
+		if err != nil {
+			return "", err
+		}
 		if ok {
 			if existing.Kind != "directory" {
 				return "", fmt.Errorf("%s is not a directory", parts[0])
 			}
 			return treeID, nil
 		}
-		node.Entries = upsertEntry(node.Entries, Entry{Name: parts[0], Kind: "directory", TreeID: EmptyRootID()})
-		return s.writeNode(ctx, node)
+		newTreeID, _, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+			name:  parts[0],
+			kind:  dirMutUpsert,
+			entry: Entry{Name: parts[0], Kind: "directory", TreeID: EmptyRootID()},
+		}})
+		return newTreeID, err
 	}
-	child, ok := findEntry(node.Entries, parts[0])
+	child, ok, err := s.findEntryInNode(ctx, node, parts[0])
+	if err != nil {
+		return "", err
+	}
 	if ok && child.Kind != "directory" {
 		return "", fmt.Errorf("%s is not a directory", parts[0])
 	}
@@ -75,24 +99,38 @@ func (s *Store) setDirectory(ctx context.Context, treeID string, parts []string)
 	if err != nil {
 		return "", err
 	}
-	node.Entries = upsertEntry(node.Entries, Entry{Name: parts[0], Kind: "directory", TreeID: newChildTreeID})
-	return s.writeNode(ctx, node)
+	if ok && newChildTreeID == child.TreeID {
+		return treeID, nil
+	}
+	newTreeID, _, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+		name:  parts[0],
+		kind:  dirMutUpsert,
+		entry: Entry{Name: parts[0], Kind: "directory", TreeID: newChildTreeID},
+	}})
+	return newTreeID, err
 }
 
 func (s *Store) setEntry(ctx context.Context, treeID string, parts []string, entry Entry) (string, error) {
 	if len(parts) == 0 {
 		return "", fmt.Errorf("path is required")
 	}
-	node, err := s.readNode(ctx, treeID)
+	node, err := s.readSharedNode(ctx, treeID)
 	if err != nil {
 		return "", err
 	}
 	if len(parts) == 1 {
 		entry.Name = parts[0]
-		node.Entries = upsertEntry(node.Entries, entry)
-		return s.writeNode(ctx, node)
+		newTreeID, _, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+			name:  parts[0],
+			kind:  dirMutUpsert,
+			entry: entry,
+		}})
+		return newTreeID, err
 	}
-	child, ok := findEntry(node.Entries, parts[0])
+	child, ok, err := s.findEntryInNode(ctx, node, parts[0])
+	if err != nil {
+		return "", err
+	}
 	if ok && child.Kind != "directory" {
 		return "", fmt.Errorf("%s is not a directory", parts[0])
 	}
@@ -104,8 +142,15 @@ func (s *Store) setEntry(ctx context.Context, treeID string, parts []string, ent
 	if err != nil {
 		return "", err
 	}
-	node.Entries = upsertEntry(node.Entries, Entry{Name: parts[0], Kind: "directory", TreeID: newChildTreeID})
-	return s.writeNode(ctx, node)
+	if ok && newChildTreeID == child.TreeID {
+		return treeID, nil
+	}
+	newTreeID, _, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+		name:  parts[0],
+		kind:  dirMutUpsert,
+		entry: Entry{Name: parts[0], Kind: "directory", TreeID: newChildTreeID},
+	}})
+	return newTreeID, err
 }
 
 // deletePath removes the entry at parts and reports whether that left the
@@ -117,18 +162,23 @@ func (s *Store) deletePath(ctx context.Context, treeID string, parts []string) (
 	if len(parts) == 0 {
 		return treeID, false, nil
 	}
-	node, err := s.readNode(ctx, treeID)
+	node, err := s.readSharedNode(ctx, treeID)
 	if err != nil {
 		return "", false, err
 	}
-	entry, ok := findEntry(node.Entries, parts[0])
+	entry, ok, err := s.findEntryInNode(ctx, node, parts[0])
+	if err != nil {
+		return "", false, err
+	}
 	if !ok {
 		return treeID, false, nil
 	}
 	if len(parts) == 1 {
-		node.Entries = removeEntry(node.Entries, parts[0])
-		newTreeID, err := s.writeNode(ctx, node)
-		return newTreeID, len(node.Entries) == 0, err
+		newTreeID, newCount, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+			name: parts[0],
+			kind: dirMutDelete,
+		}})
+		return newTreeID, newCount == 0, err
 	}
 	if entry.Kind != "directory" {
 		return treeID, false, nil
@@ -138,11 +188,20 @@ func (s *Store) deletePath(ctx context.Context, treeID string, parts []string) (
 		return "", false, err
 	}
 	if childEmptied {
-		node.Entries = removeEntry(node.Entries, parts[0])
-	} else {
-		entry.TreeID = newChildTreeID
-		node.Entries = upsertEntry(node.Entries, entry)
+		newTreeID, newCount, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+			name: parts[0],
+			kind: dirMutDelete,
+		}})
+		return newTreeID, newCount == 0, err
 	}
-	newTreeID, err := s.writeNode(ctx, node)
-	return newTreeID, childEmptied && len(node.Entries) == 0, err
+	if newChildTreeID == entry.TreeID {
+		return treeID, false, nil
+	}
+	entry.TreeID = newChildTreeID
+	newTreeID, _, err := s.applyDirMutations(ctx, treeID, node, []dirEntryMutation{{
+		name:  parts[0],
+		kind:  dirMutUpsert,
+		entry: entry,
+	}})
+	return newTreeID, false, err
 }

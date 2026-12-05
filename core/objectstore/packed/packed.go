@@ -4,10 +4,10 @@
 // Callers continue to address every blob and tree node by its normal content
 // key (e.g. "blobs/sha256:..." or "trees/sha256:..."). Bulk writers (such as
 // UploadBlobs and treestore.ApplyEditChain) can call PutPack to bundle many
-// immutable objects into a single zstd-compressed pack object in the backing
-// store and record their byte ranges in Index. Subsequent Get calls resolve
-// packed keys via HTTP range reads against the pack object and fall back to
-// loose objects for keys not present in the index.
+// immutable objects into zstd-compressed pack objects (bounded to MaxPackBytes
+// per sub-pack) in the backing store and record their byte ranges in Index.
+// Subsequent Get calls resolve packed keys via HTTP range reads against the
+// pack object and fall back to loose objects for keys not present in the index.
 package packed
 
 import (
@@ -20,18 +20,23 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
-	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/klauspost/compress/zstd"
 	"gitslice.io/gitslice/core/objectstore"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
 	CodecRaw  = "raw"
 	CodecZstd = "zstd"
 
-	defaultLocCacheSize = 131072
+	// DefaultMaxPackBytes bounds peak heap memory during PutPack by splitting
+	// oversized batches into sub-packs of at most 32 MiB of raw input bytes.
+	DefaultMaxPackBytes int64 = 32 << 20
+
 	minZstdCompressSize = 64
+	singleflightTimeout = 30 * time.Second
 )
 
 // ObjectStore is the minimal object storage contract wrapped by Store.
@@ -66,32 +71,68 @@ type Index interface {
 	DeleteKey(ctx context.Context, objectKey string) error
 }
 
-type cachedLoc struct {
-	packed bool
-	loc    Location
+// BatchIndex is an optional extension to Index that resolves many object keys
+// in a single batched lookup (e.g. one read-replica IN (...) query).
+type BatchIndex interface {
+	LookupBatch(ctx context.Context, keys []string) (map[string]Location, error)
+}
+
+// Options configures a packed.Store wrapper.
+type Options struct {
+	// LocCacheSize caps the 64-way lock-striped location LRU cache in entries.
+	// Zero uses DefaultLocCacheSize; negative disables the location cache.
+	LocCacheSize int
+	// MaxPackBytes caps raw bytes packed into a single sub-pack by PutPack.
+	// Zero or negative uses DefaultMaxPackBytes (32 MiB).
+	MaxPackBytes int64
+}
+
+type lookupFlightResult struct {
+	loc   Location
+	found bool
 }
 
 // Store wraps base with pack-aware PutPack and transparent Get resolution.
 type Store struct {
-	base     ObjectStore
-	index    Index
-	locCache *lru.Cache[string, cachedLoc]
+	base         ObjectStore
+	index        Index
+	locCache     *locCache
+	maxPackBytes int64
+	lookupGroup  singleflight.Group
 
 	encPool sync.Pool
 	decPool sync.Pool
 }
 
-// New wraps base with packed-object support backed by index. If index is nil,
-// base is returned directly without wrapping.
+// New wraps base with packed-object support backed by index using default
+// options. If index is nil, base is returned directly without wrapping.
 func New(base ObjectStore, index Index) ObjectStore {
+	return NewWithOptions(base, index, Options{})
+}
+
+// NewWithOptions wraps base with packed-object support backed by index using
+// the provided options. If index is nil, base is returned directly.
+func NewWithOptions(base ObjectStore, index Index, opts Options) ObjectStore {
 	if index == nil {
 		return base
 	}
-	cache, _ := lru.New[string, cachedLoc](defaultLocCacheSize)
+	cacheSize := opts.LocCacheSize
+	if cacheSize == 0 {
+		cacheSize = DefaultLocCacheSize
+	}
+	var cache *locCache
+	if cacheSize > 0 {
+		cache = newLocCache(cacheSize)
+	}
+	maxPack := opts.MaxPackBytes
+	if maxPack <= 0 {
+		maxPack = DefaultMaxPackBytes
+	}
 	return &Store{
-		base:     base,
-		index:    index,
-		locCache: cache,
+		base:         base,
+		index:        index,
+		locCache:     cache,
+		maxPackBytes: maxPack,
 	}
 }
 
@@ -131,25 +172,134 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
 		return err
 	}
 	if isPackableKey(key) && s.locCache != nil {
-		s.locCache.Add(key, cachedLoc{packed: false})
+		s.locCache.add(key, cachedLoc{packed: false})
 	}
 	return nil
 }
 
-// PutPack writes all objects into a single pack at packKey in base, then
-// records their byte ranges in index. The pack object is fully durable in base
-// before any index row becomes visible.
+// PrefetchLocations resolves any uncached packable keys via BatchIndex (when
+// supported by the backing index) in a single batched query and warms locCache
+// so subsequent concurrent Get calls avoid per-key SQL lookups.
+func (s *Store) PrefetchLocations(ctx context.Context, keys []string) error {
+	if s == nil || s.locCache == nil || len(keys) == 0 {
+		return nil
+	}
+	bi, ok := s.index.(BatchIndex)
+	if !ok {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	seen := make(map[string]struct{}, len(keys))
+	missing := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if !isPackableKey(key) {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		if s.locCache.contains(key) {
+			continue
+		}
+		missing = append(missing, key)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	found, err := bi.LookupBatch(ctx, missing)
+	if err != nil {
+		return err
+	}
+	for _, key := range missing {
+		if loc, ok := found[key]; ok {
+			s.locCache.add(key, cachedLoc{packed: true, loc: loc})
+		} else {
+			// Speculatively mark as loose so loose objects avoid redundant
+			// individual index lookups; Get falls back to index.Lookup if the
+			// loose object is missing (e.g. packed concurrently on another replica).
+			// Use addIfAbsent so a concurrent PutPack/Lookup that already populated
+			// a packed location is never overwritten.
+			s.locCache.addIfAbsent(key, cachedLoc{packed: false, speculative: true})
+		}
+	}
+	return nil
+}
+
+func subPackKey(packKey string, part int) string {
+	if strings.HasSuffix(packKey, ".pack") {
+		return fmt.Sprintf("%s.part%04d.pack", strings.TrimSuffix(packKey, ".pack"), part)
+	}
+	return fmt.Sprintf("%s.part%04d", packKey, part)
+}
+
+func (s *Store) packByteLimit() int64 {
+	if s.maxPackBytes > 0 {
+		return s.maxPackBytes
+	}
+	return DefaultMaxPackBytes
+}
+
+// PutPack writes objects into pack object(s) in base and records their byte
+// ranges in index. Oversized batches exceeding MaxPackBytes (default 32 MiB)
+// are split into bounded sub-packs so peak heap memory stays capped. Each pack
+// object is fully durable in base before its index rows become visible.
 func (s *Store) PutPack(ctx context.Context, packKey string, objects map[string][]byte) error {
 	if len(objects) == 0 {
 		return nil
 	}
 	keys := make([]string, 0, len(objects))
-	totalRaw := 0
-	for k, v := range objects {
+	for k := range objects {
 		keys = append(keys, k)
-		totalRaw += len(v)
 	}
 	sort.Strings(keys)
+
+	limit := s.packByteLimit()
+	var batches [][]string
+	var cur []string
+	var curBytes int64
+	for _, k := range keys {
+		objLen := int64(len(objects[k]))
+		if len(cur) > 0 && curBytes+objLen > limit {
+			batches = append(batches, cur)
+			cur = nil
+			curBytes = 0
+		}
+		cur = append(cur, k)
+		curBytes += objLen
+	}
+	if len(cur) > 0 {
+		batches = append(batches, cur)
+	}
+
+	if len(batches) == 1 {
+		return s.putSinglePack(ctx, packKey, batches[0], objects)
+	}
+	for part, batchKeys := range batches {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if err := s.putSinglePack(ctx, subPackKey(packKey, part), batchKeys, objects); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) putSinglePack(ctx context.Context, packKey string, keys []string, objects map[string][]byte) error {
+	totalRaw := 0
+	for _, k := range keys {
+		totalRaw += len(objects[k])
+	}
 
 	var packBuf []byte
 	entries := make([]IndexedEntry, 0, len(keys))
@@ -264,7 +414,7 @@ func (s *Store) PutPack(ctx context.Context, packKey string, objects map[string]
 	}
 	if s.locCache != nil {
 		for _, entry := range entries {
-			s.locCache.Add(entry.ObjectKey, cachedLoc{
+			s.locCache.add(entry.ObjectKey, cachedLoc{
 				packed: true,
 				loc: Location{
 					PackKey:   packKey,
@@ -279,6 +429,44 @@ func (s *Store) PutPack(ctx context.Context, packKey string, objects map[string]
 	return nil
 }
 
+func (s *Store) lookupLocation(ctx context.Context, key string) (Location, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Location{}, false, err
+	}
+
+	ch := s.lookupGroup.DoChan(key, func() (any, error) {
+		if s.locCache != nil {
+			if cached, ok := s.locCache.get(key); ok && cached.packed {
+				return lookupFlightResult{loc: cached.loc, found: true}, nil
+			}
+		}
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), singleflightTimeout)
+		defer cancel()
+		loc, found, err := s.index.Lookup(lookupCtx, key)
+		if err != nil {
+			return nil, err
+		}
+		if found && s.locCache != nil {
+			s.locCache.add(key, cachedLoc{packed: true, loc: loc})
+		}
+		return lookupFlightResult{loc: loc, found: found}, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return Location{}, false, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return Location{}, false, res.Err
+		}
+		out := res.Val.(lookupFlightResult)
+		return out.loc, out.found, nil
+	}
+}
+
 // Get retrieves key (or its [offset, offset+length) byte range), transparently
 // resolving packed objects via a range read on their pack object and falling
 // back to loose objects in base.
@@ -291,28 +479,36 @@ func (s *Store) Get(ctx context.Context, key string, offset, length int64) (io.R
 	}
 
 	if s.locCache != nil {
-		if cached, ok := s.locCache.Get(key); ok {
+		if cached, ok := s.locCache.get(key); ok {
 			if cached.packed {
 				return s.getPacked(ctx, cached.loc, offset, length)
 			}
-			return s.base.Get(ctx, key, offset, length)
+			if !cached.speculative {
+				return s.base.Get(ctx, key, offset, length)
+			}
+			rc, err := s.base.Get(ctx, key, offset, length)
+			if err == nil {
+				s.locCache.add(key, cachedLoc{packed: false})
+				return rc, nil
+			}
+			// A speculative loose entry (from PrefetchLocations) missed in base;
+			// drop it and fall through to a live index lookup in case another
+			// replica packed the object after the batch query.
+			s.locCache.remove(key)
 		}
 	}
 
-	loc, found, err := s.index.Lookup(ctx, key)
+	loc, found, err := s.lookupLocation(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 	if found {
-		if s.locCache != nil {
-			s.locCache.Add(key, cachedLoc{packed: true, loc: loc})
-		}
 		return s.getPacked(ctx, loc, offset, length)
 	}
 
 	rc, err := s.base.Get(ctx, key, offset, length)
 	if err == nil && s.locCache != nil {
-		s.locCache.Add(key, cachedLoc{packed: false})
+		s.locCache.add(key, cachedLoc{packed: false})
 	}
 	return rc, err
 }
@@ -380,7 +576,7 @@ func sliceRange(data []byte, offset, length int64) []byte {
 func (s *Store) Delete(ctx context.Context, key string) error {
 	if isPackableKey(key) {
 		if s.locCache != nil {
-			s.locCache.Remove(key)
+			s.locCache.remove(key)
 		}
 		if err := s.index.DeleteKey(ctx, key); err != nil {
 			return err
@@ -396,7 +592,7 @@ func (s *Store) Copy(ctx context.Context, dstKey, srcKey string) error {
 			return err
 		}
 		if isPackableKey(dstKey) && s.locCache != nil {
-			s.locCache.Add(dstKey, cachedLoc{packed: false})
+			s.locCache.add(dstKey, cachedLoc{packed: false})
 		}
 		return nil
 	}

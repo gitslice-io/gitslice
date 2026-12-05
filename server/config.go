@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/objectstore/packed"
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/auth/clerk"
 	"gitslice.io/gitslice/internal/auth/oidc"
 	"gitslice.io/gitslice/internal/auth/servicetoken"
@@ -130,6 +132,16 @@ type StorageConfig struct {
 	ObjectCacheBytes   int64
 	ObjectStoreLatency time.Duration
 	R2                 r2.Config
+	// TreeFormat selects the Merkle tree node format written on mutations
+	// (GITSLICE_TREE_FORMAT: "auto" (default), "v1", or "v2").
+	TreeFormat string
+	// TreeMaxFlatEntries sets the directory entry threshold above which "auto"
+	// and "v2" modes write chunked binary gitslice.tree.v2 Prolly-tree nodes
+	// (GITSLICE_TREE_MAX_FLAT_ENTRIES; default 1024).
+	TreeMaxFlatEntries int
+	// PackedLocCacheSize caps the 64-way lock-striped packed object location
+	// LRU cache in entries (GITSLICE_PACKED_LOC_CACHE_SIZE; default 524288).
+	PackedLocCacheSize int
 	GitCacheRoot       string
 	GitCacheMaxBytes   int64
 	SecretsKey         string
@@ -262,6 +274,9 @@ func ConfigFromEnv() Config {
 			ObjectCacheBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_OBJECT_CACHE_BYTES"), 256<<20),
 			ObjectStoreLatency: millisecondsDuration(os.Getenv("GITSLICE_OBJECT_STORE_LATENCY_MS")),
 			R2:                 r2.ConfigFromEnv(),
+			TreeFormat:         strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_TREE_FORMAT"))),
+			TreeMaxFlatEntries: intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_TREE_MAX_FLAT_ENTRIES")), treestore.DefaultMaxFlatLeafEntries),
+			PackedLocCacheSize: intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_PACKED_LOC_CACHE_SIZE")), packed.DefaultLocCacheSize),
 			GitCacheRoot:       os.Getenv("GITSLICE_GIT_CACHE_ROOT"),
 			GitCacheMaxBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_GIT_CACHE_MAX_BYTES"), 0),
 			SecretsKey:         os.Getenv("GITSLICE_SECRETS_KEY"),
@@ -442,6 +457,17 @@ func (c Config) Validate() error {
 	case "", "filesystem", "r2", "s3":
 	default:
 		return fmt.Errorf("OBJECT_STORE_TYPE %q must be \"s3\", \"r2\", or \"filesystem\"", c.Storage.ObjectStoreType)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Storage.TreeFormat)) {
+	case "", "auto", "v1", "v2":
+	default:
+		return fmt.Errorf("GITSLICE_TREE_FORMAT %q must be \"auto\", \"v1\", or \"v2\"", c.Storage.TreeFormat)
+	}
+	if c.Storage.TreeMaxFlatEntries < 0 {
+		return fmt.Errorf("GITSLICE_TREE_MAX_FLAT_ENTRIES must be non-negative")
+	}
+	if c.Storage.PackedLocCacheSize < 0 {
+		return fmt.Errorf("GITSLICE_PACKED_LOC_CACHE_SIZE must be non-negative")
 	}
 	// In production the object store must be durable S3/R2. GITSLICE_REQUIRE_DURABLE_STORE=1
 	// (or GITSLICE_REQUIRE_R2=1) makes a non-durable store a hard startup failure so a config

@@ -70,7 +70,8 @@ type subtreeDir struct {
 
 // ReadSubtree resolves dirPath from rootTreeID and performs a deterministic,
 // depth-bounded BFS up to opts.MaxDepth using the store's node cache and
-// concurrent per-level loads.
+// concurrent per-level loads. Chunked v2 Prolly-tree directories are streamed
+// lazily chunk-by-chunk and stop immediately once MaxEntries is reached.
 func (s *Store) ReadSubtree(ctx context.Context, rootTreeID, dirPath string, opts SubtreeOptions) (*SubtreeResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -159,9 +160,16 @@ func (s *Store) ReadSubtree(ctx context.Context, rootTreeID, dirPath string, opt
 			}
 			loaded[0] = node
 		} else {
+			ids := make([]string, len(batch))
+			for i, d := range batch {
+				ids[i] = d.treeID
+			}
+			s.prefetchTreeIDs(ctx, ids)
+
 			group, groupCtx := errgroup.WithContext(ctx)
 			group.SetLimit(treeListConcurrency)
 			for i, d := range batch {
+				i, d := i, d
 				group.Go(func() error {
 					node, err := s.readSharedNode(groupCtx, d.treeID)
 					if err != nil {
@@ -181,23 +189,32 @@ func (s *Store) ReadSubtree(ctx context.Context, rootTreeID, dirPath string, opt
 
 		for i, d := range batch {
 			node := loaded[i]
-			entries := make([]TreeEntry, 0, len(node.Entries))
+			prealloc := min(node.entryCount(), maxEntries-totalEntries)
+			if prealloc < 0 {
+				prealloc = 0
+			}
+			entries := make([]TreeEntry, 0, prealloc)
 			var visibleRaw []Entry
 			var childDirs []subtreeDir
 			filtered := false
 			nodeTruncated := false
 
-			for _, entry := range node.Entries {
+			if node.isInternal() && node.totalEntries <= uint64(maxEntries-totalEntries) {
+				// Prefetch chunk locations in 1 batch when the whole directory fits in budget.
+				s.prefetchChunkPtrs(ctx, node.chunks)
+			}
+
+			_, walkErr := s.walkNodeEntries(ctx, node, func(entry Entry) (bool, error) {
 				childPath := joinTreeChildPath(d.path, entry.Name)
 				if opts.PathFilter != nil && !opts.PathFilter(childPath) {
 					filtered = true
-					continue
+					return true, nil
 				}
 				if totalEntries >= maxEntries {
 					nodeTruncated = true
 					result.Truncated = true
 					budgetExhausted = true
-					break
+					return false, nil
 				}
 				entries = append(entries, treeEntryFromNodeEntry(childPath, entry))
 				if opts.PathFilter != nil {
@@ -214,6 +231,10 @@ func (s *Store) ReadSubtree(ctx context.Context, rootTreeID, dirPath string, opt
 						childDirs = append(childDirs, subtreeDir{path: childPath, treeID: childTreeID})
 					}
 				}
+				return true, nil
+			})
+			if walkErr != nil {
+				return nil, walkErr
 			}
 
 			nodeTreeID := d.treeID

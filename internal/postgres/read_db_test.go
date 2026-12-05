@@ -421,6 +421,56 @@ func TestReadDBRoutingAndFallback(t *testing.T) {
 			t.Fatalf("PackedObjects.Lookup fallback ops = %+v, want [replica, primary]", got)
 		}
 
+		// PackedObjectStore.LookupBatch: full hit on replica avoids primary entirely.
+		testRecordingDriver.setHandler(func(dsn, _ string, _ []driver.Value) (driver.Rows, bool) {
+			if dsn == "replica" {
+				return &cannedSQLRows{
+					cols: []string{"object_key", "pack_key", "byte_offset", "byte_length", "codec", "raw_length"},
+					rows: [][]driver.Value{
+						{"blobs/k1", "packs/p1", int64(0), int64(10), "raw", int64(10)},
+						{"blobs/k2", "packs/p1", int64(10), int64(20), "zstd", int64(80)},
+					},
+				}, true
+			}
+			return &emptyRecordingRows{}, true
+		})
+		batchHit, err := db.PackedObjects().LookupBatch(ctx, []string{"blobs/k1", "blobs/k2", "blobs/k1"})
+		if err != nil || len(batchHit) != 2 || batchHit["blobs/k1"].PackKey != "packs/p1" || batchHit["blobs/k2"].RawLength != 80 {
+			t.Fatalf("PackedObjects.LookupBatch replica hit = (%+v, %v)", batchHit, err)
+		}
+		if got := testRecordingDriver.snapshot(); len(got) != 1 || got[0].dsn != "replica" {
+			t.Fatalf("PackedObjects.LookupBatch full hit ops = %+v, want [replica]", got)
+		}
+
+		// PackedObjectStore.LookupBatch: partial hit on replica fetches ONLY missing key from primary.
+		testRecordingDriver.setHandler(func(dsn, _ string, _ []driver.Value) (driver.Rows, bool) {
+			if dsn == "replica" {
+				return &cannedSQLRows{
+					cols: []string{"object_key", "pack_key", "byte_offset", "byte_length", "codec", "raw_length"},
+					rows: [][]driver.Value{
+						{"blobs/k1", "packs/p1", int64(0), int64(10), "raw", int64(10)},
+					},
+				}, true
+			}
+			return &cannedSQLRows{
+				cols: []string{"object_key", "pack_key", "byte_offset", "byte_length", "codec", "raw_length"},
+				rows: [][]driver.Value{
+					{"blobs/k2", "packs/p2", int64(4), int64(16), "zstd", int64(64)},
+				},
+			}, true
+		})
+		batchPartial, err := db.PackedObjects().LookupBatch(ctx, []string{"blobs/k1", "blobs/k2"})
+		if err != nil || len(batchPartial) != 2 || batchPartial["blobs/k1"].PackKey != "packs/p1" || batchPartial["blobs/k2"].PackKey != "packs/p2" {
+			t.Fatalf("PackedObjects.LookupBatch partial fallback = (%+v, %v)", batchPartial, err)
+		}
+		batchOps := testRecordingDriver.snapshot()
+		if len(batchOps) != 2 || batchOps[0].dsn != "replica" || batchOps[1].dsn != "primary" {
+			t.Fatalf("PackedObjects.LookupBatch fallback ops = %+v, want [replica, primary]", batchOps)
+		}
+		if !reflect.DeepEqual(batchOps[1].args, []driver.Value{"blobs/k2"}) {
+			t.Fatalf("PackedObjects.LookupBatch primary fallback args = %+v, want only missing [blobs/k2]", batchOps[1].args)
+		}
+
 		// RepositoryStore.GetCommit: miss on replica, hit on primary.
 		testRecordingDriver.setHandler(func(dsn, _ string, _ []driver.Value) (driver.Rows, bool) {
 			if dsn == "primary" {

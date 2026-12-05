@@ -113,6 +113,18 @@ func (s *RepositoryService) ReadFiles(ctx context.Context, req *corev1.ReadFiles
 		return nil, status.Errorf(codes.ResourceExhausted, "these files total %d bytes, more than the %d a call may read; read fewer at once", total, readFilesMaxBytes)
 	}
 
+	if len(entries) > 1 {
+		if pf, ok := s.ObjectStore.(interface {
+			PrefetchLocations(context.Context, []string) error
+		}); ok {
+			keys := make([]string, len(entries))
+			for i, entry := range entries {
+				keys[i] = objectstore.BlobKey(entry.ContentHash)
+			}
+			_ = pf.PrefetchLocations(ctx, keys)
+		}
+	}
+
 	files := make([]*corev1.ReadFilesEntry, len(entries))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(readFilesObjectReads)

@@ -9,7 +9,10 @@ import (
 	"gitslice.io/gitslice/internal/sqldb"
 )
 
-const packedObjectInsertChunkSize = 1000
+const (
+	packedObjectInsertChunkSize = 1000
+	packedObjectLookupChunkSize = 1000
+)
 
 // PackedObjectStore persists the packed_objects byte-range index in Postgres.
 type PackedObjectStore struct {
@@ -43,6 +46,34 @@ func (s *PackedObjectStore) Lookup(ctx context.Context, objectKey string) (packe
 	return packed.Location{}, false, nil
 }
 
+// LookupBatch resolves many packed object locations in chunked IN (...) queries
+// against the read replica, falling back to primary only for keys missing from
+// the replica.
+func (s *PackedObjectStore) LookupBatch(ctx context.Context, keys []string) (map[string]packed.Location, error) {
+	out := make(map[string]packed.Location, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	unique := uniqueStringsPreservingOrder(keys)
+	if err := lookupPackedObjectsFrom(ctx, s.readDB(), unique, out); err != nil {
+		return nil, err
+	}
+	if s.readPool != nil && s.readPool != s.db && len(out) < len(unique) {
+		missing := make([]string, 0, len(unique)-len(out))
+		for _, k := range unique {
+			if _, ok := out[k]; !ok {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) > 0 {
+			if err := lookupPackedObjectsFrom(ctx, s.db, missing, out); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
 func lookupPackedObjectFrom(ctx context.Context, q dbtx, objectKey string) (packed.Location, bool, error) {
 	var loc packed.Location
 	err := q.QueryRowContext(ctx, `
@@ -57,6 +88,30 @@ func lookupPackedObjectFrom(ctx context.Context, q dbtx, objectKey string) (pack
 		return packed.Location{}, false, err
 	}
 	return loc, true, nil
+}
+
+func lookupPackedObjectsFrom(ctx context.Context, q dbtx, keys []string, out map[string]packed.Location) error {
+	return sqldb.ChunkSlice(keys, packedObjectLookupChunkSize, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := q.QueryContext(ctx, `
+			select object_key, pack_key, byte_offset, byte_length, codec, raw_length
+			from packed_objects
+			where object_key in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var objectKey string
+			var loc packed.Location
+			if err := rows.Scan(&objectKey, &loc.PackKey, &loc.Offset, &loc.Length, &loc.Codec, &loc.RawLength); err != nil {
+				return err
+			}
+			out[objectKey] = loc
+		}
+		return rows.Err()
+	})
 }
 
 func (s *PackedObjectStore) RecordPack(ctx context.Context, packKey string, entries []packed.IndexedEntry) error {
