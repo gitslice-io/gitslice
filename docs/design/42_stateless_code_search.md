@@ -1,6 +1,6 @@
 # 42. Stateless 100 GB Code Search (Range-Read Shards + Commit Delta Overlay)
 
-Status: proposed (2026-12-04).
+Status: implemented & deployed (2026-12-05).
 
 Related docs:
 - [06. Indexing & Search Architecture](06_indexing.md)
@@ -323,9 +323,20 @@ Assumptions: **100 GB raw source**, **2,500,000 source files** (avg 40 KB), part
 
 ---
 
-## Rollout Plan
+## Multi-Tenant Scaling: Unified Global Manifest + Scoped Fallback
 
-1. **Phase 0 (Completed):** Fix `RefsTruncated` poisoning, eliminate internal read-only query deep-clones, add bounded parallel prefetch + per-blob memoization + leaf-only derivation semaphore + `indexworker` symbol wiring + Go benchmarks (`internal/codesearch`, `internal/derived`, `server`).
-2. **Phase 1 (This Stack — `internal/searchshard`):** Implement the self-contained stateless shard builder, binary `.toc`/`.gidx` codec, byte-range `Reader`, `SearchCode`/`FindSymbols`/`FindReferences` query engine with slice prefix routing and commit delta overlay, plus unit tests and real-corpus + simulated-RTT scale benchmarks (`core/objectstore/latency`).
-3. **Phase 2 (Server & Worker Integration):** Wire `searchshard.Manifest` pointers into `indexworker` (activity-gated incremental shard compaction) and `service/search` / `internal/mcpserver` (backed by `DiffSkeleton` / `commit_changed_paths` for commit-exact delta overlay).
-4. **Phase 3 (Production Cutover & Large-Repo Validation):** Run multi-GB synthetic and real monorepo benchmarks on R2, expose Prometheus metrics (`searchshard_range_reads_total`, `searchshard_bytes_read_total`, `searchshard_toc_cache_hits_total`, `searchshard_delta_files`), and deprecate directory-walk fallback for large repositories.
+To support both **100K+ top-level account folders** and **global cross-tenant search** without manifest fan-out:
+- **Primary path (`search/latest.json`):** A single unified, path-sorted manifest packs all accounts into O(total bytes) shards (~200–400 shards at 100 GB, regardless of whether the repo has 10 or 100,000 top-level folders).
+  - Global cross-tenant queries read 1 manifest.
+  - Single-account queries still route to only the 1–2 shards whose `[MinPath, MaxPath]` overlaps `/<account>/`.
+  - **Zero-delta subtree pruning:** When serving a single-account query from the unified manifest, `resolveManifestAndDelta` checks the account subtree's Merkle `TreeID` first—unrelated tenant commits incur zero diff or delta work, and same-account deltas narrow `DiffTree` to `/<account>`.
+- **Fast-start / oversized fallback (`search/scopes/<account>/latest.json`):** When the global manifest is still cold (or exceeds `GITSLICE_SEARCHSHARD_MAX_AUTO_INDEX_FILES`), queries fall back transparently to a per-account scoped manifest while triggering bounded, singleflight non-blocking background warm-up.
+
+---
+
+## Rollout Status
+
+1. **Phase 0 (Landed):** Fixed `RefsTruncated` poisoning, eliminated internal read-only query deep-clones, added bounded parallel prefetch + per-blob memoization + leaf-only derivation semaphore + `indexworker` symbol wiring + Go benchmarks (`internal/codesearch`, `internal/derived`, `server`).
+2. **Phase 1 (Landed — `internal/searchshard`):** Implemented the stateless streaming shard builder, packed 16-byte binary `.toc`/`.gidx` codec, byte-range `Reader`, `SearchCode`/`FindSymbols`/`FindReferences` query engine with slice prefix routing and commit-exact delta overlay, plus unit tests and opt-in 1.0 GiB / 114K-file / 250-shard real-disk + 10 ms RTT stress test (`TestLargeScale250Shards1GB`: 1.8 ms local / 32.9 ms 10 ms-RTT rare literal reading 3.5 KB; 700 µs local / 21.9 ms 10 ms-RTT `FindSymbols` with 0 blob reads; 659 ms 1-file incremental compaction reusing 249/250 shards verbatim; 196.8 MiB warm TOC RAM).
+3. **Phase 2 (Landed & Deployed):** Wired `searchshard.Service` into `server`, `indexworker` (activity-gated unified global compaction with `IndexChangedScopes` fallback), hosted `/mcp` `search_code` and `find_references` (reporting `index_source: "searchshard"`), uncached pointer objects, `GITSLICE_SEARCHSHARD_*` runtime knobs, and Prometheus `gitslice_searchshard_*` metrics.
+4. **Phase 3 (Live on Production):** Deployed via `deploy-server-vm` and verified on `api.gitslice.io/mcp` across literal, regex, path-prefix+glob `search_code`, and `find_references` queries.
