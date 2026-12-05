@@ -362,8 +362,11 @@ func TestRepositoryServiceSearchCode_MultiAccountScopedFallback(t *testing.T) {
 	ctx := context.Background()
 	svc, repo, mem, commit := setupSearchCodeFixture(t, false)
 
-	// Give alice an extra empty personal account (no files in tree) in addition to acme + sharedorg/sdk.
-	mem.AddAccount("user_alice", "alicepersonal")
+	// Give alice 25 extra empty accounts (like bot/agent accounts with no files in tree)
+	// in addition to acme + sharedorg/sdk to verify empty roots are pruned before fanout caps.
+	for i := 0; i < 25; i++ {
+		mem.AddAccount("user_alice", "emptyacct"+string(rune('a'+i)))
+	}
 
 	// Build ONLY per-account scoped manifests (no unified global manifest).
 	searchSvc, err := searchshard.NewService(searchshard.ServiceConfig{

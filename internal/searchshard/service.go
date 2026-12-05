@@ -532,7 +532,7 @@ func (s *Service) SearchCodeAtCommit(ctx context.Context, commitID string, req S
 }
 
 const (
-	maxMultiScopeFanout = 16
+	maxMultiScopeFanout = 32
 	multiScopeConc      = 4
 )
 
@@ -557,12 +557,13 @@ func groupPrefixesByScope(rawPrefixes []string) map[string][]string {
 }
 
 // searchCodeMultiScope handles multi-account queries while the unified global
-// manifest is still cold by pruning empty account roots and fanning out across
-// per-account scoped manifests. Returns used=false if any non-empty account is
-// still unindexed (while triggering background warm-up for it).
+// manifest is still cold by pruning empty account roots via a single root
+// directory read and fanning out across warm per-account scoped manifests.
+// Returns used=false if any non-empty account is still unindexed (while
+// triggering background warm-up for it).
 func (s *Service) searchCodeMultiScope(ctx context.Context, commitID string, req SearchCodeRequest) (*SearchCodeResult, bool, error) {
 	groups := groupPrefixesByScope(req.PathPrefixes)
-	if len(groups) < 2 || len(groups) > maxMultiScopeFanout {
+	if len(groups) < 2 {
 		return nil, false, nil
 	}
 	commit, err := s.commits.GetCommit(ctx, strings.TrimSpace(commitID))
@@ -570,18 +571,28 @@ func (s *Service) searchCodeMultiScope(ctx context.Context, commitID string, req
 		return nil, false, nil
 	}
 
+	rootEntries, err := s.trees.ListDirectory(ctx, commit.GetRootTreeId(), "/")
+	if err != nil {
+		return nil, false, err
+	}
+	existingDirs := make(map[string]struct{}, len(rootEntries))
+	for _, entry := range rootEntries {
+		if entry.Kind == "directory" && entry.Name != "" {
+			existingDirs[entry.Name] = struct{}{}
+		}
+	}
+
 	scopes := make([]string, 0, len(groups))
 	for sc := range groups {
-		_, exists, err := s.resolveScopeTreeID(ctx, commit.GetRootTreeId(), sc)
-		if err != nil {
-			return nil, false, err
-		}
-		if exists {
+		if _, ok := existingDirs[sc]; ok {
 			scopes = append(scopes, sc)
 		}
 	}
 	if len(scopes) == 0 {
 		return &SearchCodeResult{}, true, nil
+	}
+	if len(scopes) > maxMultiScopeFanout {
+		return nil, false, nil
 	}
 	sort.Strings(scopes)
 
