@@ -624,3 +624,76 @@ func TestServiceBoundedTreeWalkEarlyAbortAndUncachedBulkBuilds(t *testing.T) {
 		t.Fatalf("unexpected ptr scope: %q", ptr.Scope)
 	}
 }
+
+func TestServiceFindBaseManifestZeroAncestorReadsWhenGlobalAbsent(t *testing.T) {
+	ctx := context.Background()
+	backing := newCountingStore()
+	hotReads := &countingWrapStore{Store: backing}
+	ptrReads := &countingWrapStore{Store: backing}
+	trees := treestore.New(backing)
+	repo := newTestCommitRepo()
+
+	// Build a 10-commit chain under /gitslice.
+	var last *corev1.Commit
+	parentID := ""
+	for i := 0; i < 10; i++ {
+		last = commitTreeEdits(t, ctx, backing, trees, repo, parentID, map[string]string{
+			"/gitslice/pkg/a.go": fmt.Sprintf("package pkg\nfunc FastLookup%d() { /* ZeroAncestor404Token */ }\n", i),
+		}, nil)
+		parentID = last.Id
+	}
+
+	svc, err := NewService(ServiceConfig{
+		Objects:        hotReads,
+		PointerObjects: ptrReads,
+		BulkObjects:    backing,
+		Commits:        repo,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// Index only the "gitslice" scope (global "" stays absent).
+	if _, err := svc.IndexScopeCommit(ctx, "gitslice", last.Id); err != nil {
+		t.Fatalf("IndexScopeCommit: %v", err)
+	}
+
+	// First query populates negative cache for global "" and TOC cache for "gitslice".
+	res1, used, err := svc.SearchCodeAtCommit(ctx, last.Id, SearchCodeRequest{
+		Pattern:      "ZeroAncestor404Token",
+		PathPrefixes: []string{"/gitslice"},
+		MaxResults:   10,
+	})
+	if err != nil || !used || len(res1.Matches) != 1 {
+		t.Fatalf("first SearchCodeAtCommit: used=%v err=%v res=%+v", used, err, res1)
+	}
+
+	// Second warm query must incur 0 pointer reads (negative-cached global +
+	// positive-cached gitslice latest.json) and 0 search/commits/* 404 lookups!
+	hotReads.reset()
+	ptrReads.reset()
+	res2, used, err := svc.SearchCodeAtCommit(ctx, last.Id, SearchCodeRequest{
+		Pattern:      "ZeroAncestor404Token",
+		PathPrefixes: []string{"/gitslice"},
+		MaxResults:   10,
+	})
+	if err != nil || !used || len(res2.Matches) != 1 {
+		t.Fatalf("second SearchCodeAtCommit: used=%v err=%v res=%+v", used, err, res2)
+	}
+	if got := ptrReads.fullReadCount(); got != 0 {
+		t.Fatalf("expected 0 latest.json pointer reads on warm repeat query, got %d", got)
+	}
+	// Only the 1 verified candidate blob read should hit hotReads (0 commit pointer reads).
+	if got := hotReads.fullReadCount() - hotReads.blobReadCount(); got != 0 {
+		t.Fatalf("expected 0 non-blob full reads (no 16-hop ancestor 404s), got %d", got)
+	}
+
+	// Publishing global manifest must immediately invalidate the negative cache.
+	if _, err := svc.IndexCommit(ctx, last.Id); err != nil {
+		t.Fatalf("IndexCommit: %v", err)
+	}
+	if !svc.HasScopeManifest(ctx, "") {
+		t.Fatalf("expected HasScopeManifest(\"\")=true immediately after IndexCommit")
+	}
+}

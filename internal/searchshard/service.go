@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -1219,12 +1220,47 @@ func (s *Service) fetchFileMetasFrom(ctx context.Context, store objectstore.Stor
 	return out, nil
 }
 
+func isObjectNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "nosuchkey")
+}
+
 func (s *Service) findBaseManifest(ctx context.Context, scope string, target *corev1.Commit) (*CommitManifestPointer, *Manifest, error) {
-	// 1. Exact commit pointer for scope.
+	// 0. Check ScopedLatestHeadKey first (5s TTL in-memory cache, including
+	//    negative caching for not-found). When a scope has never been indexed
+	//    (e.g. global "" while cold), this avoids 16+ ancestor 404 RTTs against
+	//    ObjectStore on every query. When target is already at latest HEAD, it
+	//    returns in 0 ObjectStore RTTs.
+	latestPtr, hasLatest, latestErr := s.getLatestPointer(ctx, scope)
+	if !hasLatest || latestPtr == nil {
+		if latestErr == nil || isObjectNotFound(latestErr) {
+			return nil, nil, nil
+		}
+	}
+	if hasLatest && latestPtr != nil && (latestPtr.CommitID == target.GetId() || latestPtr.RootTreeID == target.GetRootTreeId()) {
+		if m, err := s.loadManifestCached(ctx, latestPtr.ManifestID); err == nil {
+			return latestPtr, m, nil
+		}
+	}
+
+	// 1. Exact commit pointer for scope (e.g. historical commit query).
 	if ptr, ok, err := s.getCommitPointer(ctx, scope, target.GetId()); err == nil && ok {
 		m, err := s.loadManifestCached(ctx, ptr.ManifestID)
 		if err == nil {
 			return ptr, m, nil
+		}
+	}
+
+	// Fast path when latest.json is already target's immediate parent.
+	if hasLatest && latestPtr != nil && len(target.GetParentIds()) > 0 && target.GetParentIds()[0] == latestPtr.CommitID {
+		if m, err := s.loadManifestCached(ctx, latestPtr.ManifestID); err == nil {
+			return latestPtr, m, nil
 		}
 	}
 
@@ -1234,6 +1270,11 @@ func (s *Service) findBaseManifest(ctx context.Context, scope string, target *co
 		parentID := cur.GetParentIds()[0]
 		if parentID == "" {
 			break
+		}
+		if hasLatest && latestPtr != nil && parentID == latestPtr.CommitID {
+			if m, err := s.loadManifestCached(ctx, latestPtr.ManifestID); err == nil {
+				return latestPtr, m, nil
+			}
 		}
 		if ptr, ok, err := s.getCommitPointer(ctx, scope, parentID); err == nil && ok {
 			m, err := s.loadManifestCached(ctx, ptr.ManifestID)
@@ -1249,10 +1290,9 @@ func (s *Service) findBaseManifest(ctx context.Context, scope string, target *co
 	}
 
 	// 3. Fall back to ScopedLatestHeadKey pointer.
-	if ptr, ok, err := s.getLatestPointer(ctx, scope); err == nil && ok {
-		m, err := s.loadManifestCached(ctx, ptr.ManifestID)
-		if err == nil {
-			return ptr, m, nil
+	if hasLatest && latestPtr != nil {
+		if m, err := s.loadManifestCached(ctx, latestPtr.ManifestID); err == nil {
+			return latestPtr, m, nil
 		}
 	}
 	return nil, nil, nil
@@ -1287,15 +1327,23 @@ func (s *Service) getCommitPointer(ctx context.Context, scope, commitID string) 
 func (s *Service) getLatestPointer(ctx context.Context, scope string) (*CommitManifestPointer, bool, error) {
 	scope = cleanScope(scope)
 	s.latestMu.RLock()
-	if entry, ok := s.latestByScope[scope]; ok && entry.ptr != nil && time.Since(entry.fetchedAt) < latestPtrCacheTTL {
+	if entry, ok := s.latestByScope[scope]; ok && time.Since(entry.fetchedAt) < latestPtrCacheTTL {
 		p := entry.ptr
 		s.latestMu.RUnlock()
+		if p == nil {
+			return nil, false, os.ErrNotExist
+		}
 		return p, true, nil
 	}
 	s.latestMu.RUnlock()
 
 	rc, err := s.pointerObjects.Get(ctx, ScopedLatestHeadKey(scope), 0, 0)
 	if err != nil {
+		if isObjectNotFound(err) {
+			s.latestMu.Lock()
+			s.latestByScope[scope] = cachedLatest{ptr: nil, fetchedAt: time.Now()}
+			s.latestMu.Unlock()
+		}
 		return nil, false, err
 	}
 	defer rc.Close()
