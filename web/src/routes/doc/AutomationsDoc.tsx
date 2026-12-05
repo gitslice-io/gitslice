@@ -189,14 +189,52 @@ automations:
         script: scripts/migrate.sh`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard id="check-actions" title="Start CI checks from an automation">
+      <DocSectionCard id="check-actions" title="Run CI checks as automations">
         <p>
-          A <InlineCode>check</InlineCode> action runs checks from the same folder&apos;s{" "}
-          <InlineCode>.gitslice/checks.yaml</InlineCode> on the account&apos;s CI runner pool,
-          letting <InlineCode>automations.yaml</InlineCode> control <em>when</em> CI runs while{" "}
-          <InlineCode>checks.yaml</InlineCode> defines <em>how</em>. Set{" "}
-          <InlineCode>started_by: automation</InlineCode> on those checks so they no longer run
-          automatically on every patchset.
+          You can define CI checks directly inside{" "}
+          <InlineCode>.gitslice/automations.yaml</InlineCode> using file-level{" "}
+          <InlineCode>defaults:</InlineCode>, <InlineCode>services:</InlineCode>,{" "}
+          <InlineCode>required: true</InlineCode>, and <InlineCode>action.bash</InlineCode> (with
+          hosted runtimes or self-hosted <InlineCode>runs_on</InlineCode>{" "}
+          <InlineCode>image</InlineCode>/<InlineCode>build</InlineCode> containers). Setting{" "}
+          <InlineCode>required: true</InlineCode> on a changeset <InlineCode>action.bash</InlineCode>{" "}
+          automation automatically projects a patchset check (<InlineCode>queued</InlineCode> →{" "}
+          <InlineCode>running</InlineCode> → <InlineCode>passed</InlineCode>/
+          <InlineCode>failed</InlineCode>), gates <InlineCode>gs submit</InlineCode>, and works
+          locally with <InlineCode>gs ci</InlineCode> — with no separate{" "}
+          <InlineCode>checks.yaml</InlineCode> needed:
+        </p>
+        <CommandBlock label="unified CI automation example" lang="yaml" title=".gitslice/automations.yaml">{`version: 1
+defaults:
+  runs_on: ["@acme/ci-runners"]
+  required: true
+  timeout: 20m
+  build:
+    dockerfile: ci/Dockerfile
+    inputs: [go.mod, go.sum]
+services:
+  postgres:
+    image: postgres:16-alpine
+    env: { POSTGRES_HOST_AUTH_METHOD: trust }
+    ready: "pg_isready -U postgres -h 127.0.0.1"
+automations:
+  unit:
+    on: [changeset.created, changeset.updated, manual]
+    paths: ["**/*.go"]
+    action:
+      bash:
+        run: go test ./...
+  e2e:
+    on: [changeset.created, changeset.updated]
+    action:
+      bash:
+        services: [postgres]
+        run: DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test ./tests/...`}</CommandBlock>
+        <p>
+          If you already maintain <InlineCode>.gitslice/checks.yaml</InlineCode>, an{" "}
+          <InlineCode>action.check</InlineCode> automation remains fully supported for orchestrating
+          those checks (set <InlineCode>started_by: automation</InlineCode> in{" "}
+          <InlineCode>checks.yaml</InlineCode> so they run only when the automation triggers them):
         </p>
         <CommandBlock label="automation-started checks example" lang="yaml" title=".gitslice/checks.yaml + automations.yaml">{`# .gitslice/checks.yaml
 version: 1

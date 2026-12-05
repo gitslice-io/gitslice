@@ -53,15 +53,21 @@ export function ChecksDoc() {
 
       <DocSectionCard id="how-it-works" title="How it works">
         <ul className="space-y-2.5">
-          <BulletPoint label="Defined in source:">
-            Checks live in <InlineCode>.gitslice/checks.yaml</InlineCode> files committed alongside
-            your code (one per folder) so check definitions evolve with the revision they test.
+          <BulletPoint label="Unified with Automations (or shorthand checks.yaml):">
+            You can define CI checks directly inside{" "}
+            <DocLink section="automations">.gitslice/automations.yaml</DocLink> using{" "}
+            <InlineCode>required: true</InlineCode>, file-level <InlineCode>defaults:</InlineCode>/
+            <InlineCode>services:</InlineCode>, and <InlineCode>action.bash</InlineCode> (with
+            automatic check projection and local <InlineCode>gs ci</InlineCode> support), or use the
+            dedicated <InlineCode>.gitslice/checks.yaml</InlineCode> shorthand below. Both feed the
+            same patchset check rows and submit gates.
           </BulletPoint>
           <BulletPoint label="Folder-scoped and cascading:">
-            For each path a patchset modifies, every <InlineCode>checks.yaml</InlineCode> from that
-            folder up to the root applies. A check defined in <InlineCode>backend/</InlineCode> runs
-            only when files under <InlineCode>backend/</InlineCode> change, and an optional{" "}
-            <InlineCode>paths</InlineCode> filter narrows it further.
+            For each path a patchset modifies, every <InlineCode>checks.yaml</InlineCode> and
+            matching <InlineCode>automations.yaml</InlineCode> from that folder up to the root
+            applies. A check defined in <InlineCode>backend/</InlineCode> runs only when files under{" "}
+            <InlineCode>backend/</InlineCode> change, and an optional <InlineCode>paths</InlineCode>{" "}
+            filter narrows it further.
           </BulletPoint>
           <BulletPoint label="Per-patchset results & tree-identical reuse:">
             Every new patchset runs its applicable checks and records pass/fail against that exact
@@ -70,17 +76,18 @@ export function ChecksDoc() {
             passing check runs carry forward automatically without re-running CI.
           </BulletPoint>
           <BulletPoint label="Enforced submit gates & fast-fail diagnostics:">
-            Mark any check <InlineCode>required: true</InlineCode> in{" "}
-            <InlineCode>.gitslice/checks.yaml</InlineCode> (evaluated against the target ref&apos;s
-            landed tree so draft edits cannot weaken it) or list it on a slice.{" "}
-            <InlineCode>gs submit</InlineCode> streams check transitions, fails fast as soon as any
-            required check fails, and prints the failing run ID and log tail inline.
+            Mark any check or changeset automation <InlineCode>required: true</InlineCode>{" "}
+            (evaluated against the target ref&apos;s landed tree so draft edits cannot weaken it) or
+            list it on a slice. <InlineCode>gs submit</InlineCode> streams check transitions, fails
+            fast as soon as any required check fails, and prints the failing run ID and log tail
+            inline.
           </BulletPoint>
-          <BulletPoint label="Flexible execution:">
+          <BulletPoint label="One unified runner daemon:">
             Checks run inside containers when <InlineCode>image</InlineCode> or{" "}
-            <InlineCode>build</InlineCode> is set, or directly on the host otherwise. Checks that
-            need secrets or files outside the slice run on the account&apos;s default CI runner pool
-            (or a slice&apos;s optional override).
+            <InlineCode>build</InlineCode> is set, or directly on the host otherwise. A single{" "}
+            <InlineCode>gs agent start --account &lt;account&gt;</InlineCode> daemon can execute
+            both <InlineCode>checks.yaml</InlineCode> checks and <InlineCode>runs_on</InlineCode>{" "}
+            <InlineCode>action.bash</InlineCode> automations.
           </BulletPoint>
         </ul>
       </DocSectionCard>

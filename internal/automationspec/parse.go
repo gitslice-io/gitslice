@@ -17,6 +17,8 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
+
+	"gitslice.io/gitslice/internal/checks"
 )
 
 // Events a trigger can listen for: the recorded events (internal/events) and
@@ -108,6 +110,8 @@ const LegacyFileName = ".gitslice/triggers.yaml"
 // File is one parsed automations.yaml.
 type File struct {
 	Version     int
+	Defaults    *Defaults
+	Services    map[string]checks.Service
 	Automations map[string]Automation // keyed by local name
 }
 
@@ -204,8 +208,10 @@ type AutomationProblem struct {
 }
 
 type rawFile struct {
-	Version     *int                 `yaml:"version"`
-	Automations map[string]yaml.Node `yaml:"automations"`
+	Version     *int                  `yaml:"version"`
+	Defaults    *rawDefaults          `yaml:"defaults"`
+	Services    map[string]rawService `yaml:"services"`
+	Automations map[string]yaml.Node  `yaml:"automations"`
 }
 
 type rawSecrets struct {
@@ -247,7 +253,7 @@ type rawAutomation struct {
 	Network     []string                `yaml:"network"`
 	Egress      string                  `yaml:"egress"`
 	Checks      []string                `yaml:"checks"`
-	Required    bool                    `yaml:"required"`
+	Required    *bool                   `yaml:"required"`
 	Concurrency string                  `yaml:"concurrency"`
 	// ConcurrencyGroup names a lock shared with the account's other
 	// automations in the same group.
@@ -393,7 +399,20 @@ func ParsePartial(data []byte) (*File, []AutomationProblem, error) {
 	if raw.Automations == nil {
 		return nil, nil, &ParseError{Message: "automations is required"}
 	}
-	out := &File{Version: 1, Automations: make(map[string]Automation, len(raw.Automations))}
+	services, err := parseServicesMap(raw.Services)
+	if err != nil {
+		return nil, nil, &ParseError{Message: err.Error()}
+	}
+	defaults, err := parseDefaultsSpec(raw.Defaults, services)
+	if err != nil {
+		return nil, nil, &ParseError{Message: err.Error()}
+	}
+	out := &File{
+		Version:     1,
+		Defaults:    defaults,
+		Services:    services,
+		Automations: make(map[string]Automation, len(raw.Automations)),
+	}
 	names := make([]string, 0, len(raw.Automations))
 	for name := range raw.Automations {
 		names = append(names, name)
@@ -417,7 +436,7 @@ func ParsePartial(data []byte) (*File, []AutomationProblem, error) {
 			})
 			continue
 		}
-		trigger, err := parseAutomation(rawAuto)
+		trigger, err := parseAutomation(name, rawAuto, defaults, services)
 		if err != nil {
 			problems = append(problems, AutomationProblem{
 				Name:    name,
@@ -443,7 +462,17 @@ func Parse(data []byte) (*File, error) {
 	return out, nil
 }
 
-func parseAutomation(raw rawAutomation) (Automation, error) {
+func hasAnyChangesetEvent(events []string) bool {
+	for _, ev := range events {
+		switch ev {
+		case EventChangesetCreated, EventChangesetUpdated, EventChangesetApproved, EventChangesetMirrored, EventCheckRunCompleted:
+			return true
+		}
+	}
+	return false
+}
+
+func parseAutomation(name string, raw rawAutomation, defaults *Defaults, services map[string]checks.Service) (Automation, error) {
 	var t Automation
 	t.Description = strings.TrimSpace(raw.Description)
 	if len(t.Description) > MaxDescriptionLen {
@@ -614,7 +643,13 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 		}
 		t.Action = Action{Kind: ActionWorker, Worker: script}
 	case raw.Action.Bash != nil:
-		bash, egress, err := parseBashAction(*raw.Action.Bash, t)
+		// Pre-populate t.Required so parseBashActionWithDefaults knows whether to default checkout to folder.
+		if raw.Required != nil {
+			t.Required = *raw.Required
+		} else if defaults != nil && defaults.Required != nil && *defaults.Required && hasAnyChangesetEvent(t.On) {
+			t.Required = true
+		}
+		bash, egress, err := parseBashActionWithDefaults(*raw.Action.Bash, t, defaults, services)
 		if err != nil {
 			return t, err
 		}
@@ -642,24 +677,33 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 	if t.ConcurrencyGroup != "" && t.Action.Kind != ActionWorker && t.Action.Kind != ActionBash && t.Action.Kind != ActionUses && t.Action.Kind != ActionSteps && !httpAllowsGroup {
 		return t, fmt.Errorf("concurrency_group applies to worker, bash, uses, steps, and wait_for_callback http actions")
 	}
-	if raw.Required {
+	required := false
+	if raw.Required != nil {
+		required = *raw.Required
+	} else if defaults != nil && defaults.Required != nil && *defaults.Required && t.Action.Kind != ActionCheck && hasAnyChangesetEvent(t.On) {
+		// Inherit defaults.required for changeset automations that can gate submit.
+		if t.Action.Kind == ActionBash || len(t.Checks) > 0 {
+			required = true
+		}
+	}
+	if required {
 		if t.Action.Kind == ActionCheck {
 			return t, fmt.Errorf("required: true is not allowed on action.check automations; set required: true in .gitslice/checks.yaml instead")
 		}
 		if len(t.Checks) == 0 {
-			return t, fmt.Errorf("required: true requires checks to list at least one check name")
-		}
-		hasChangesetEvent := false
-		for _, ev := range t.On {
-			switch ev {
-			case EventChangesetCreated, EventChangesetUpdated, EventChangesetApproved, EventChangesetMirrored, EventCheckRunCompleted:
-				hasChangesetEvent = true
+			if t.Action.Kind == ActionBash && name != "" {
+				// Unified CI automation: automatically project a check named after the automation.
+				t.Checks = []string{name}
+			} else {
+				return t, fmt.Errorf("required: true requires checks to list at least one check name")
 			}
 		}
-		if !hasChangesetEvent {
+		if !hasAnyChangesetEvent(t.On) {
 			return t, fmt.Errorf("required: true requires a changeset event in on")
 		}
 		t.Required = true
+	} else {
+		t.Required = false
 	}
 	if t.Action.Kind == ActionBash {
 		t.Timeout = DefaultBashTimeout
@@ -677,6 +721,12 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 			}
 			t.Timeout = timeout
 			t.TimeoutExplicit = true
+		} else if defaults != nil && defaults.Timeout > 0 {
+			if defaults.Timeout > maxTimeout {
+				return t, fmt.Errorf("defaults.timeout (%s) exceeds bash max timeout (%s)", defaults.Timeout, maxTimeout)
+			}
+			t.Timeout = defaults.Timeout
+			t.TimeoutExplicit = true
 		}
 	} else {
 		t.Timeout = DefaultTimeout
@@ -689,6 +739,9 @@ func parseAutomation(raw rawAutomation) (Automation, error) {
 				return t, fmt.Errorf("timeout must be between 1s and 7d")
 			}
 			t.Timeout = timeout
+			t.TimeoutExplicit = true
+		} else if defaults != nil && defaults.Timeout > 0 {
+			t.Timeout = defaults.Timeout
 			t.TimeoutExplicit = true
 		}
 	}

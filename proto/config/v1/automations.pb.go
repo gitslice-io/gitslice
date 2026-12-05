@@ -22,13 +22,17 @@ const (
 )
 
 // AutomationsFile is the canonical schema for .gitslice/automations.yaml.
-// Declares event-driven and manual automations (HTTP webhooks, JS workers, CI checks, bash containers/runners, reusable templates, and multi-step pipelines).
+// Declares event-driven CI checks, manual operational runbooks, webhooks, JS workers, bash containers/runners, reusable templates, and multi-step pipelines.
 type AutomationsFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Schema version; must be 1.
 	Version int32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
 	// Map of local automation ID (^[a-zA-Z0-9_-]+$) to automation definition.
-	Automations   map[string]*Automation `protobuf:"bytes,2,rep,name=automations,proto3" json:"automations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Automations map[string]*Automation `protobuf:"bytes,2,rep,name=automations,proto3" json:"automations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Optional default settings inherited by automations in this file unless overridden.
+	Defaults *AutomationDefaults `protobuf:"bytes,3,opt,name=defaults,proto3" json:"defaults,omitempty"`
+	// Map of DNS-safe sidecar host name (^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$) to sidecar container spec for containerized action.bash runs.
+	Services      map[string]*ServiceSpec `protobuf:"bytes,4,rep,name=services,proto3" json:"services,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -77,6 +81,174 @@ func (x *AutomationsFile) GetAutomations() map[string]*Automation {
 	return nil
 }
 
+func (x *AutomationsFile) GetDefaults() *AutomationDefaults {
+	if x != nil {
+		return x.Defaults
+	}
+	return nil
+}
+
+func (x *AutomationsFile) GetServices() map[string]*ServiceSpec {
+	if x != nil {
+		return x.Services
+	}
+	return nil
+}
+
+// AutomationDefaults defines file-level defaults inherited by automations in .gitslice/automations.yaml.
+type AutomationDefaults struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Default self-hosted runner targets for action.bash automations (string or string[]).
+	RunsOn []string `protobuf:"bytes,1,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
+	// Default repository scope materialized into action.bash workspaces.
+	Checkout string `protobuf:"bytes,2,opt,name=checkout,proto3" json:"checkout,omitempty"`
+	// Default OCI container image for self-hosted action.bash runs (mutually exclusive with build).
+	Image string `protobuf:"bytes,3,opt,name=image,proto3" json:"image,omitempty"`
+	// Default cached Dockerfile build spec for self-hosted action.bash runs (mutually exclusive with image).
+	Build *BuildSpec `protobuf:"bytes,4,opt,name=build,proto3" json:"build,omitempty"`
+	// Default container preparation commands executed once and cached on self-hosted runners.
+	Setup []string `protobuf:"bytes,5,rep,name=setup,proto3" json:"setup,omitempty"`
+	// Default sidecar service names from top-level services.
+	Services []string `protobuf:"bytes,6,rep,name=services,proto3" json:"services,omitempty"`
+	// Default persistent build caches inherited by action.bash runs when cache is omitted.
+	Cache []*BashCacheSpec `protobuf:"bytes,7,rep,name=cache,proto3" json:"cache,omitempty"`
+	// Default static environment variables merged beneath each action.bash env map.
+	Env map[string]string `protobuf:"bytes,8,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Default container memory limit for self-hosted containerized action.bash runs (for example, "4g").
+	Memory string `protobuf:"bytes,9,opt,name=memory,proto3" json:"memory,omitempty"`
+	// Default container CPU quota for self-hosted containerized action.bash runs (for example, "2").
+	Cpus string `protobuf:"bytes,10,opt,name=cpus,proto3" json:"cpus,omitempty"`
+	// Allow outbound internet access inside self-hosted containerized action.bash runs.
+	ContainerNetwork bool `protobuf:"varint,11,opt,name=container_network,json=containerNetwork,proto3" json:"container_network,omitempty"`
+	// Default per-run timeout as a Go duration string (for example, "20m").
+	TimeoutMs int64 `protobuf:"varint,12,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	// When true, matching changeset automations in this file gate submit by default.
+	Required      bool `protobuf:"varint,13,opt,name=required,proto3" json:"required,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AutomationDefaults) Reset() {
+	*x = AutomationDefaults{}
+	mi := &file_proto_config_v1_automations_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AutomationDefaults) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AutomationDefaults) ProtoMessage() {}
+
+func (x *AutomationDefaults) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_config_v1_automations_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AutomationDefaults.ProtoReflect.Descriptor instead.
+func (*AutomationDefaults) Descriptor() ([]byte, []int) {
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *AutomationDefaults) GetRunsOn() []string {
+	if x != nil {
+		return x.RunsOn
+	}
+	return nil
+}
+
+func (x *AutomationDefaults) GetCheckout() string {
+	if x != nil {
+		return x.Checkout
+	}
+	return ""
+}
+
+func (x *AutomationDefaults) GetImage() string {
+	if x != nil {
+		return x.Image
+	}
+	return ""
+}
+
+func (x *AutomationDefaults) GetBuild() *BuildSpec {
+	if x != nil {
+		return x.Build
+	}
+	return nil
+}
+
+func (x *AutomationDefaults) GetSetup() []string {
+	if x != nil {
+		return x.Setup
+	}
+	return nil
+}
+
+func (x *AutomationDefaults) GetServices() []string {
+	if x != nil {
+		return x.Services
+	}
+	return nil
+}
+
+func (x *AutomationDefaults) GetCache() []*BashCacheSpec {
+	if x != nil {
+		return x.Cache
+	}
+	return nil
+}
+
+func (x *AutomationDefaults) GetEnv() map[string]string {
+	if x != nil {
+		return x.Env
+	}
+	return nil
+}
+
+func (x *AutomationDefaults) GetMemory() string {
+	if x != nil {
+		return x.Memory
+	}
+	return ""
+}
+
+func (x *AutomationDefaults) GetCpus() string {
+	if x != nil {
+		return x.Cpus
+	}
+	return ""
+}
+
+func (x *AutomationDefaults) GetContainerNetwork() bool {
+	if x != nil {
+		return x.ContainerNetwork
+	}
+	return false
+}
+
+func (x *AutomationDefaults) GetTimeoutMs() int64 {
+	if x != nil {
+		return x.TimeoutMs
+	}
+	return 0
+}
+
+func (x *AutomationDefaults) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
 // SecretBinding maps a template secret slot name to a caller secret name.
 type SecretBinding struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -90,7 +262,7 @@ type SecretBinding struct {
 
 func (x *SecretBinding) Reset() {
 	*x = SecretBinding{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[1]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -102,7 +274,7 @@ func (x *SecretBinding) String() string {
 func (*SecretBinding) ProtoMessage() {}
 
 func (x *SecretBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[1]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -115,7 +287,7 @@ func (x *SecretBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretBinding.ProtoReflect.Descriptor instead.
 func (*SecretBinding) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{1}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *SecretBinding) GetSlot() string {
@@ -173,7 +345,7 @@ type Automation struct {
 	Retry int32 `protobuf:"varint,18,opt,name=retry,proto3" json:"retry,omitempty"`
 	// Action executed when the automation runs (specify exactly one of http, worker, check, bash, uses, or steps).
 	Action *Action `protobuf:"bytes,19,opt,name=action,proto3" json:"action,omitempty"`
-	// When true, matching changesets must wait for this automation's reported checks to pass before submitting.
+	// When true, matching changesets must wait for this automation's checks to pass before submitting. For action.bash automations, omitting checks automatically creates and settles a check named after the automation.
 	Required      bool `protobuf:"varint,20,opt,name=required,proto3" json:"required,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -181,7 +353,7 @@ type Automation struct {
 
 func (x *Automation) Reset() {
 	*x = Automation{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[2]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -193,7 +365,7 @@ func (x *Automation) String() string {
 func (*Automation) ProtoMessage() {}
 
 func (x *Automation) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[2]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -206,7 +378,7 @@ func (x *Automation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Automation.ProtoReflect.Descriptor instead.
 func (*Automation) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{2}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Automation) GetDescription() string {
@@ -372,7 +544,7 @@ type InputSpec struct {
 
 func (x *InputSpec) Reset() {
 	*x = InputSpec{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[3]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -384,7 +556,7 @@ func (x *InputSpec) String() string {
 func (*InputSpec) ProtoMessage() {}
 
 func (x *InputSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[3]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -397,7 +569,7 @@ func (x *InputSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InputSpec.ProtoReflect.Descriptor instead.
 func (*InputSpec) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{3}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *InputSpec) GetType() string {
@@ -464,7 +636,7 @@ type ManualPolicy struct {
 
 func (x *ManualPolicy) Reset() {
 	*x = ManualPolicy{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[4]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -476,7 +648,7 @@ func (x *ManualPolicy) String() string {
 func (*ManualPolicy) ProtoMessage() {}
 
 func (x *ManualPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[4]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -489,7 +661,7 @@ func (x *ManualPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManualPolicy.ProtoReflect.Descriptor instead.
 func (*ManualPolicy) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{4}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ManualPolicy) GetRoles() []string {
@@ -536,7 +708,7 @@ type Action struct {
 
 func (x *Action) Reset() {
 	*x = Action{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[5]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -548,7 +720,7 @@ func (x *Action) String() string {
 func (*Action) ProtoMessage() {}
 
 func (x *Action) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[5]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -561,7 +733,7 @@ func (x *Action) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Action.ProtoReflect.Descriptor instead.
 func (*Action) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{5}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Action) GetKind() string {
@@ -630,7 +802,7 @@ type HttpAction struct {
 
 func (x *HttpAction) Reset() {
 	*x = HttpAction{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[6]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -642,7 +814,7 @@ func (x *HttpAction) String() string {
 func (*HttpAction) ProtoMessage() {}
 
 func (x *HttpAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[6]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -655,7 +827,7 @@ func (x *HttpAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpAction.ProtoReflect.Descriptor instead.
 func (*HttpAction) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{6}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *HttpAction) GetUrl() string {
@@ -708,14 +880,28 @@ type BashAction struct {
 	// Persistent build cache definitions (up to 4 entries; keys support ${{ hashFiles('glob') }}).
 	Cache []*BashCacheSpec `protobuf:"bytes,9,rep,name=cache,proto3" json:"cache,omitempty"`
 	// Target self-hosted automation agents by group (@account/group), agent ID (agent_<hex>), or runner label (up to 16 targets).
-	RunsOn        []string `protobuf:"bytes,10,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RunsOn []string `protobuf:"bytes,10,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
+	// OCI container image executed on self-hosted runs_on runners (mutually exclusive with build and hosted runtime).
+	Image string `protobuf:"bytes,11,opt,name=image,proto3" json:"image,omitempty"`
+	// Cached Dockerfile build specification executed on self-hosted runs_on runners (mutually exclusive with image and hosted runtime).
+	Build *BuildSpec `protobuf:"bytes,12,opt,name=build,proto3" json:"build,omitempty"`
+	// Preparation commands executed once inside the self-hosted container image and cached across runs.
+	Setup []string `protobuf:"bytes,13,rep,name=setup,proto3" json:"setup,omitempty"`
+	// Names of sidecar containers declared under top-level services to start on a private per-run network.
+	Services []string `protobuf:"bytes,14,rep,name=services,proto3" json:"services,omitempty"`
+	// Container memory limit on self-hosted runners (for example, "4g").
+	Memory string `protobuf:"bytes,15,opt,name=memory,proto3" json:"memory,omitempty"`
+	// Container CPU quota on self-hosted runners (for example, "2").
+	Cpus string `protobuf:"bytes,16,opt,name=cpus,proto3" json:"cpus,omitempty"`
+	// Allow outbound internet access inside a self-hosted containerized bash run.
+	ContainerNetwork bool `protobuf:"varint,17,opt,name=container_network,json=containerNetwork,proto3" json:"container_network,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *BashAction) Reset() {
 	*x = BashAction{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[7]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -727,7 +913,7 @@ func (x *BashAction) String() string {
 func (*BashAction) ProtoMessage() {}
 
 func (x *BashAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[7]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -740,7 +926,7 @@ func (x *BashAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BashAction.ProtoReflect.Descriptor instead.
 func (*BashAction) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{7}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *BashAction) GetRun() string {
@@ -813,6 +999,55 @@ func (x *BashAction) GetRunsOn() []string {
 	return nil
 }
 
+func (x *BashAction) GetImage() string {
+	if x != nil {
+		return x.Image
+	}
+	return ""
+}
+
+func (x *BashAction) GetBuild() *BuildSpec {
+	if x != nil {
+		return x.Build
+	}
+	return nil
+}
+
+func (x *BashAction) GetSetup() []string {
+	if x != nil {
+		return x.Setup
+	}
+	return nil
+}
+
+func (x *BashAction) GetServices() []string {
+	if x != nil {
+		return x.Services
+	}
+	return nil
+}
+
+func (x *BashAction) GetMemory() string {
+	if x != nil {
+		return x.Memory
+	}
+	return ""
+}
+
+func (x *BashAction) GetCpus() string {
+	if x != nil {
+		return x.Cpus
+	}
+	return ""
+}
+
+func (x *BashAction) GetContainerNetwork() bool {
+	if x != nil {
+		return x.ContainerNetwork
+	}
+	return false
+}
+
 // BashCacheSpec declares one persistent build cache entry for a bash action.
 type BashCacheSpec struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -828,7 +1063,7 @@ type BashCacheSpec struct {
 
 func (x *BashCacheSpec) Reset() {
 	*x = BashCacheSpec{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[8]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -840,7 +1075,7 @@ func (x *BashCacheSpec) String() string {
 func (*BashCacheSpec) ProtoMessage() {}
 
 func (x *BashCacheSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[8]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -853,7 +1088,7 @@ func (x *BashCacheSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BashCacheSpec.ProtoReflect.Descriptor instead.
 func (*BashCacheSpec) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{8}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *BashCacheSpec) GetKey() string {
@@ -890,7 +1125,7 @@ type UsesAction struct {
 
 func (x *UsesAction) Reset() {
 	*x = UsesAction{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[9]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -902,7 +1137,7 @@ func (x *UsesAction) String() string {
 func (*UsesAction) ProtoMessage() {}
 
 func (x *UsesAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[9]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -915,7 +1150,7 @@ func (x *UsesAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsesAction.ProtoReflect.Descriptor instead.
 func (*UsesAction) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{9}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UsesAction) GetRef() string {
@@ -963,7 +1198,7 @@ type Step struct {
 
 func (x *Step) Reset() {
 	*x = Step{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[10]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -975,7 +1210,7 @@ func (x *Step) String() string {
 func (*Step) ProtoMessage() {}
 
 func (x *Step) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[10]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -988,7 +1223,7 @@ func (x *Step) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Step.ProtoReflect.Descriptor instead.
 func (*Step) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{10}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Step) GetId() string {
@@ -1072,14 +1307,40 @@ var File_proto_config_v1_automations_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\n" +
-	"!proto/config/v1/automations.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xc7\x03\n" +
+	"!proto/config/v1/automations.proto\x12\x12gitslice.config.v1\x1a\x1cproto/config/v1/checks.proto\x1a!proto/config/v1/doc_options.proto\"\xb8\x05\n" +
 	"\x0fAutomationsFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12^\n" +
-	"\vautomations\x18\x02 \x03(\v24.gitslice.config.v1.AutomationsFile.AutomationsEntryB\x06\xca\xf3\x18\x02\x18\x01R\vautomations\x1a^\n" +
+	"\vautomations\x18\x02 \x03(\v24.gitslice.config.v1.AutomationsFile.AutomationsEntryB\x06\xca\xf3\x18\x02\x18\x01R\vautomations\x12B\n" +
+	"\bdefaults\x18\x03 \x01(\v2&.gitslice.config.v1.AutomationDefaultsR\bdefaults\x12M\n" +
+	"\bservices\x18\x04 \x03(\v21.gitslice.config.v1.AutomationsFile.ServicesEntryR\bservices\x1a^\n" +
 	"\x10AutomationsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +
-	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01:\xce\x01\xca\xf3\x18\xc9\x01\n" +
-	"\x10automations.yaml\x12\vautomations\x1a\x1a.gitslice/automations.yaml\"\vautomations*\x11Automations guide2lAlways loaded from landed main (never an unsubmitted changeset). Edits to .gitslice/ require admin approval.\";\n" +
+	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01\x1a\\\n" +
+	"\rServicesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01:\xce\x01\xca\xf3\x18\xc9\x01\n" +
+	"\x10automations.yaml\x12\vautomations\x1a\x1a.gitslice/automations.yaml\"\vautomations*\x11Automations guide2lAlways loaded from landed main (never an unsubmitted changeset). Edits to .gitslice/ require admin approval.\"\x80\x05\n" +
+	"\x12AutomationDefaults\x120\n" +
+	"\aruns_on\x18\x01 \x03(\tB\x17\xca\xf3\x18\x13\x12\x11string | string[]R\x06runsOn\x127\n" +
+	"\bcheckout\x18\x02 \x01(\tB\x1b\xca\xf3\x18\x17*\x04none*\x06folder*\aaccountR\bcheckout\x12\x14\n" +
+	"\x05image\x18\x03 \x01(\tR\x05image\x123\n" +
+	"\x05build\x18\x04 \x01(\v2\x1d.gitslice.config.v1.BuildSpecR\x05build\x12\x14\n" +
+	"\x05setup\x18\x05 \x03(\tR\x05setup\x12\x1a\n" +
+	"\bservices\x18\x06 \x03(\tR\bservices\x127\n" +
+	"\x05cache\x18\a \x03(\v2!.gitslice.config.v1.BashCacheSpecR\x05cache\x12A\n" +
+	"\x03env\x18\b \x03(\v2/.gitslice.config.v1.AutomationDefaults.EnvEntryR\x03env\x12\x16\n" +
+	"\x06memory\x18\t \x01(\tR\x06memory\x12\x12\n" +
+	"\x04cpus\x18\n" +
+	" \x01(\tR\x04cpus\x12A\n" +
+	"\x11container_network\x18\v \x01(\bB\x14\xca\xf3\x18\x10\n" +
+	"\anetwork\"\x05falseR\x10containerNetwork\x126\n" +
+	"\n" +
+	"timeout_ms\x18\f \x01(\x03B\x17\xca\xf3\x18\x13\n" +
+	"\atimeout\x12\bdurationR\ttimeoutMs\x12'\n" +
+	"\brequired\x18\r \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x1a6\n" +
+	"\bEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\";\n" +
 	"\rSecretBinding\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\tR\x04slot\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\tR\x06secret\"\xd3\t\n" +
@@ -1141,7 +1402,7 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\x11wait_for_callback\x18\x04 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x0fwaitForCallback\x1a:\n" +
 	"\fHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa1\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x8d\x06\n" +
 	"\n" +
 	"BashAction\x12\x10\n" +
 	"\x03run\x18\x01 \x01(\tR\x03run\x12\x16\n" +
@@ -1157,7 +1418,15 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\x03env\x18\b \x03(\v2'.gitslice.config.v1.BashAction.EnvEntryR\x03env\x127\n" +
 	"\x05cache\x18\t \x03(\v2!.gitslice.config.v1.BashCacheSpecR\x05cache\x120\n" +
 	"\aruns_on\x18\n" +
-	" \x03(\tB\x17\xca\xf3\x18\x13\x12\x11string | string[]R\x06runsOn\x1a6\n" +
+	" \x03(\tB\x17\xca\xf3\x18\x13\x12\x11string | string[]R\x06runsOn\x12\x14\n" +
+	"\x05image\x18\v \x01(\tR\x05image\x123\n" +
+	"\x05build\x18\f \x01(\v2\x1d.gitslice.config.v1.BuildSpecR\x05build\x12\x14\n" +
+	"\x05setup\x18\r \x03(\tR\x05setup\x12\x1a\n" +
+	"\bservices\x18\x0e \x03(\tR\bservices\x12\x16\n" +
+	"\x06memory\x18\x0f \x01(\tR\x06memory\x12\x12\n" +
+	"\x04cpus\x18\x10 \x01(\tR\x04cpus\x12A\n" +
+	"\x11container_network\x18\x11 \x01(\bB\x14\xca\xf3\x18\x10\n" +
+	"\anetwork\"\x05falseR\x10containerNetwork\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"j\n" +
@@ -1203,48 +1472,60 @@ func file_proto_config_v1_automations_proto_rawDescGZIP() []byte {
 	return file_proto_config_v1_automations_proto_rawDescData
 }
 
-var file_proto_config_v1_automations_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_proto_config_v1_automations_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_proto_config_v1_automations_proto_goTypes = []any{
-	(*AutomationsFile)(nil), // 0: gitslice.config.v1.AutomationsFile
-	(*SecretBinding)(nil),   // 1: gitslice.config.v1.SecretBinding
-	(*Automation)(nil),      // 2: gitslice.config.v1.Automation
-	(*InputSpec)(nil),       // 3: gitslice.config.v1.InputSpec
-	(*ManualPolicy)(nil),    // 4: gitslice.config.v1.ManualPolicy
-	(*Action)(nil),          // 5: gitslice.config.v1.Action
-	(*HttpAction)(nil),      // 6: gitslice.config.v1.HttpAction
-	(*BashAction)(nil),      // 7: gitslice.config.v1.BashAction
-	(*BashCacheSpec)(nil),   // 8: gitslice.config.v1.BashCacheSpec
-	(*UsesAction)(nil),      // 9: gitslice.config.v1.UsesAction
-	(*Step)(nil),            // 10: gitslice.config.v1.Step
-	nil,                     // 11: gitslice.config.v1.AutomationsFile.AutomationsEntry
-	nil,                     // 12: gitslice.config.v1.Automation.InputsEntry
-	nil,                     // 13: gitslice.config.v1.HttpAction.HeadersEntry
-	nil,                     // 14: gitslice.config.v1.BashAction.EnvEntry
-	nil,                     // 15: gitslice.config.v1.UsesAction.WithEntry
+	(*AutomationsFile)(nil),    // 0: gitslice.config.v1.AutomationsFile
+	(*AutomationDefaults)(nil), // 1: gitslice.config.v1.AutomationDefaults
+	(*SecretBinding)(nil),      // 2: gitslice.config.v1.SecretBinding
+	(*Automation)(nil),         // 3: gitslice.config.v1.Automation
+	(*InputSpec)(nil),          // 4: gitslice.config.v1.InputSpec
+	(*ManualPolicy)(nil),       // 5: gitslice.config.v1.ManualPolicy
+	(*Action)(nil),             // 6: gitslice.config.v1.Action
+	(*HttpAction)(nil),         // 7: gitslice.config.v1.HttpAction
+	(*BashAction)(nil),         // 8: gitslice.config.v1.BashAction
+	(*BashCacheSpec)(nil),      // 9: gitslice.config.v1.BashCacheSpec
+	(*UsesAction)(nil),         // 10: gitslice.config.v1.UsesAction
+	(*Step)(nil),               // 11: gitslice.config.v1.Step
+	nil,                        // 12: gitslice.config.v1.AutomationsFile.AutomationsEntry
+	nil,                        // 13: gitslice.config.v1.AutomationsFile.ServicesEntry
+	nil,                        // 14: gitslice.config.v1.AutomationDefaults.EnvEntry
+	nil,                        // 15: gitslice.config.v1.Automation.InputsEntry
+	nil,                        // 16: gitslice.config.v1.HttpAction.HeadersEntry
+	nil,                        // 17: gitslice.config.v1.BashAction.EnvEntry
+	nil,                        // 18: gitslice.config.v1.UsesAction.WithEntry
+	(*BuildSpec)(nil),          // 19: gitslice.config.v1.BuildSpec
+	(*ServiceSpec)(nil),        // 20: gitslice.config.v1.ServiceSpec
 }
 var file_proto_config_v1_automations_proto_depIdxs = []int32{
-	11, // 0: gitslice.config.v1.AutomationsFile.automations:type_name -> gitslice.config.v1.AutomationsFile.AutomationsEntry
-	12, // 1: gitslice.config.v1.Automation.inputs:type_name -> gitslice.config.v1.Automation.InputsEntry
-	4,  // 2: gitslice.config.v1.Automation.manual:type_name -> gitslice.config.v1.ManualPolicy
-	1,  // 3: gitslice.config.v1.Automation.secret_bindings:type_name -> gitslice.config.v1.SecretBinding
-	5,  // 4: gitslice.config.v1.Automation.action:type_name -> gitslice.config.v1.Action
-	6,  // 5: gitslice.config.v1.Action.http:type_name -> gitslice.config.v1.HttpAction
-	7,  // 6: gitslice.config.v1.Action.bash:type_name -> gitslice.config.v1.BashAction
-	9,  // 7: gitslice.config.v1.Action.uses:type_name -> gitslice.config.v1.UsesAction
-	10, // 8: gitslice.config.v1.Action.steps:type_name -> gitslice.config.v1.Step
-	13, // 9: gitslice.config.v1.HttpAction.headers:type_name -> gitslice.config.v1.HttpAction.HeadersEntry
-	14, // 10: gitslice.config.v1.BashAction.env:type_name -> gitslice.config.v1.BashAction.EnvEntry
-	8,  // 11: gitslice.config.v1.BashAction.cache:type_name -> gitslice.config.v1.BashCacheSpec
-	15, // 12: gitslice.config.v1.UsesAction.with:type_name -> gitslice.config.v1.UsesAction.WithEntry
-	1,  // 13: gitslice.config.v1.Step.secret_bindings:type_name -> gitslice.config.v1.SecretBinding
-	5,  // 14: gitslice.config.v1.Step.action:type_name -> gitslice.config.v1.Action
-	2,  // 15: gitslice.config.v1.AutomationsFile.AutomationsEntry.value:type_name -> gitslice.config.v1.Automation
-	3,  // 16: gitslice.config.v1.Automation.InputsEntry.value:type_name -> gitslice.config.v1.InputSpec
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	12, // 0: gitslice.config.v1.AutomationsFile.automations:type_name -> gitslice.config.v1.AutomationsFile.AutomationsEntry
+	1,  // 1: gitslice.config.v1.AutomationsFile.defaults:type_name -> gitslice.config.v1.AutomationDefaults
+	13, // 2: gitslice.config.v1.AutomationsFile.services:type_name -> gitslice.config.v1.AutomationsFile.ServicesEntry
+	19, // 3: gitslice.config.v1.AutomationDefaults.build:type_name -> gitslice.config.v1.BuildSpec
+	9,  // 4: gitslice.config.v1.AutomationDefaults.cache:type_name -> gitslice.config.v1.BashCacheSpec
+	14, // 5: gitslice.config.v1.AutomationDefaults.env:type_name -> gitslice.config.v1.AutomationDefaults.EnvEntry
+	15, // 6: gitslice.config.v1.Automation.inputs:type_name -> gitslice.config.v1.Automation.InputsEntry
+	5,  // 7: gitslice.config.v1.Automation.manual:type_name -> gitslice.config.v1.ManualPolicy
+	2,  // 8: gitslice.config.v1.Automation.secret_bindings:type_name -> gitslice.config.v1.SecretBinding
+	6,  // 9: gitslice.config.v1.Automation.action:type_name -> gitslice.config.v1.Action
+	7,  // 10: gitslice.config.v1.Action.http:type_name -> gitslice.config.v1.HttpAction
+	8,  // 11: gitslice.config.v1.Action.bash:type_name -> gitslice.config.v1.BashAction
+	10, // 12: gitslice.config.v1.Action.uses:type_name -> gitslice.config.v1.UsesAction
+	11, // 13: gitslice.config.v1.Action.steps:type_name -> gitslice.config.v1.Step
+	16, // 14: gitslice.config.v1.HttpAction.headers:type_name -> gitslice.config.v1.HttpAction.HeadersEntry
+	17, // 15: gitslice.config.v1.BashAction.env:type_name -> gitslice.config.v1.BashAction.EnvEntry
+	9,  // 16: gitslice.config.v1.BashAction.cache:type_name -> gitslice.config.v1.BashCacheSpec
+	19, // 17: gitslice.config.v1.BashAction.build:type_name -> gitslice.config.v1.BuildSpec
+	18, // 18: gitslice.config.v1.UsesAction.with:type_name -> gitslice.config.v1.UsesAction.WithEntry
+	2,  // 19: gitslice.config.v1.Step.secret_bindings:type_name -> gitslice.config.v1.SecretBinding
+	6,  // 20: gitslice.config.v1.Step.action:type_name -> gitslice.config.v1.Action
+	3,  // 21: gitslice.config.v1.AutomationsFile.AutomationsEntry.value:type_name -> gitslice.config.v1.Automation
+	20, // 22: gitslice.config.v1.AutomationsFile.ServicesEntry.value:type_name -> gitslice.config.v1.ServiceSpec
+	4,  // 23: gitslice.config.v1.Automation.InputsEntry.value:type_name -> gitslice.config.v1.InputSpec
+	24, // [24:24] is the sub-list for method output_type
+	24, // [24:24] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_proto_config_v1_automations_proto_init() }
@@ -1252,6 +1533,7 @@ func file_proto_config_v1_automations_proto_init() {
 	if File_proto_config_v1_automations_proto != nil {
 		return
 	}
+	file_proto_config_v1_checks_proto_init()
 	file_proto_config_v1_doc_options_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1259,7 +1541,7 @@ func file_proto_config_v1_automations_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_config_v1_automations_proto_rawDesc), len(file_proto_config_v1_automations_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

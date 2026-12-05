@@ -39,17 +39,115 @@ func (e *Engine) OpenChecks(ctx context.Context, run storage.AutomationRun) []*c
 // CloseChecks gives a run's open checks a final status. The run is the
 // writer, so the events this causes never set its own trigger off again.
 func (e *Engine) CloseChecks(ctx context.Context, run storage.AutomationRun, status, summary string) {
+	exitCode := int32(-1)
+	if status == "passed" {
+		exitCode = 0
+	} else if status == "failed" {
+		exitCode = 1
+	}
 	ctx = authctx.WithSubjectID(ctx, ActorPrefix+run.ID)
 	type checkCanceler interface {
 		CancelCheckRun(*corev1.CheckRun)
 	}
 	canceler, _ := e.launcher.(checkCanceler)
 	for _, check := range e.OpenChecks(ctx, run) {
-		if _, err := e.stores.Checks.UpdateCheckRunStatus(ctx, check.GetId(), status, -1, summary); err != nil && !errors.Is(err, storage.ErrConflict) {
+		if _, err := e.stores.Checks.UpdateCheckRunStatus(ctx, check.GetId(), status, exitCode, summary); err != nil && !errors.Is(err, storage.ErrConflict) {
 			slog.WarnContext(ctx, "close trigger check", "run", run.ID, "check", check.GetId(), "error", err)
 		} else if err == nil && canceler != nil && check.GetDaemonId() != "" {
 			canceler.CancelCheckRun(check)
 		}
+	}
+}
+
+// EnsureProjectedChecks creates queued CheckRun rows for a changeset-scoped
+// action.bash automation that declares (or implicitly projects via required: true)
+// check names, so `gs check list`, the web UI, and `gs submit` immediately see
+// the automation as an active check without requiring manual gs-auto check calls.
+func (e *Engine) EnsureProjectedChecks(ctx context.Context, run storage.AutomationRun) {
+	if e == nil || e.stores.Checks == nil || run.Action != ActionBash || run.ChangesetID == "" || run.PatchsetID == "" {
+		return
+	}
+	if run.Status != storage.AutomationRunQueued && run.Status != storage.AutomationRunRunning {
+		return
+	}
+	var spec RunSpec
+	if json.Unmarshal(run.Spec, &spec) != nil || len(spec.Automation.Checks) == 0 {
+		return
+	}
+	existing := map[string]bool{}
+	if runs, err := e.stores.Checks.ListCheckRuns(ctx, run.ChangesetID, run.PatchsetID); err == nil {
+		for _, cr := range runs {
+			if cr.GetAutomationRunId() == run.ID {
+				existing[cr.GetCheckName()] = true
+			}
+		}
+	}
+	actorCtx := authctx.WithSubjectID(ctx, ActorPrefix+run.ID)
+	for _, localName := range spec.Automation.Checks {
+		qualified := CheckID(run.AutomationID, localName)
+		if existing[qualified] {
+			continue
+		}
+		_, err := e.stores.Checks.CreateCheckRun(actorCtx, storage.CheckRunInput{
+			ChangesetID:     run.ChangesetID,
+			PatchsetID:      run.PatchsetID,
+			CheckName:       qualified,
+			Status:          "queued",
+			Provenance:      "automation",
+			AutomationRunID: run.ID,
+		})
+		if err != nil {
+			slog.WarnContext(ctx, "create projected automation check", "run", run.ID, "check", qualified, "error", err)
+		}
+	}
+}
+
+// MarkProjectedChecksRunning transitions any queued projected CheckRuns owned
+// by run to running once a dispatcher or self-hosted runner claims the run.
+func (e *Engine) MarkProjectedChecksRunning(ctx context.Context, run storage.AutomationRun) {
+	if e == nil || e.stores.Checks == nil || run.Action != ActionBash || run.ChangesetID == "" || run.PatchsetID == "" {
+		return
+	}
+	actorCtx := authctx.WithSubjectID(ctx, ActorPrefix+run.ID)
+	for _, check := range e.OpenChecks(ctx, run) {
+		if check.GetStatus() != "queued" {
+			continue
+		}
+		if _, err := e.stores.Checks.UpdateCheckRunStatus(actorCtx, check.GetId(), "running", -1, "running via automation "+run.AutomationID); err != nil && !errors.Is(err, storage.ErrConflict) {
+			slog.WarnContext(ctx, "mark projected automation check running", "run", run.ID, "check", check.GetId(), "error", err)
+		}
+	}
+}
+
+// SettleBashChecks closes any still-open projected CheckRuns owned by a
+// finished action.bash automation run using the run's terminal outcome. Checks
+// that the script already settled explicitly via gs-auto check update are left
+// untouched.
+func (e *Engine) SettleBashChecks(ctx context.Context, run storage.AutomationRun) {
+	if e == nil || e.stores.Checks == nil || run.Action != ActionBash || run.ChangesetID == "" || run.PatchsetID == "" {
+		return
+	}
+	switch run.Status {
+	case storage.AutomationRunSucceeded:
+		e.CloseChecks(ctx, run, "passed", "passed via automation "+run.AutomationID)
+	case storage.AutomationRunFailed:
+		summary := strings.TrimSpace(run.Error)
+		if summary == "" {
+			summary = "failed in automation " + run.AutomationID
+		}
+		e.CloseChecks(ctx, run, "failed", summary)
+	case storage.AutomationRunCanceled:
+		summary := strings.TrimSpace(run.Error)
+		if summary == "" {
+			summary = "canceled in automation " + run.AutomationID
+		}
+		e.CloseChecks(ctx, run, "canceled", summary)
+	default:
+		summary := strings.TrimSpace(run.Error)
+		if summary == "" {
+			summary = "automation " + run.AutomationID + " " + run.Status
+		}
+		e.CloseChecks(ctx, run, "errored", summary)
 	}
 }
 
@@ -610,6 +708,7 @@ func (e *Engine) NewManualRun(ctx context.Context, account, triggerID, ref, chan
 	if len(created) == 0 {
 		return nil, storage.ErrConflict
 	}
+	e.EnsureProjectedChecks(ctx, created[0])
 	if match.Automation.Concurrency == ConcurrencyCollapseQueued {
 		e.collapseQueued(ctx, account, match.ID, match.Automation.ConcurrencyGroup, created[0].ID)
 	}
@@ -650,5 +749,6 @@ func (e *Engine) Rerun(ctx context.Context, run storage.AutomationRun) (*storage
 	if len(created) == 0 {
 		return nil, storage.ErrConflict
 	}
+	e.EnsureProjectedChecks(ctx, created[0])
 	return &created[0], nil
 }

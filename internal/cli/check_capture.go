@@ -11,6 +11,7 @@ import (
 	"time"
 
 	gspaths "gitslice.io/gitslice/core/paths"
+	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checkexec"
 	"gitslice.io/gitslice/internal/checks"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -178,10 +179,14 @@ func runWorkspaceChecks(ctx context.Context, root string, includedPaths, changed
 	if len(includedPaths) == 0 {
 		includedPaths = []string{"/"}
 	}
-	plan, err := checks.ResolvePlan(ctx, workspaceDiskTreeReader{root: root, includedPaths: includedPaths}, "", changedPaths, includedPaths, nil)
+	diskReader := workspaceDiskTreeReader{root: root, includedPaths: includedPaths}
+	plan, err := checks.ResolvePlan(ctx, diskReader, "", changedPaths, includedPaths, nil)
 	if err != nil {
 		return nil, err
 	}
+	autoSpecs, autoSkipped := resolveLocalBashAutomations(ctx, diskReader, changedPaths, plan.Runnable)
+	plan.Runnable = append(plan.Runnable, autoSpecs...)
+	plan.Skipped = append(plan.Skipped, autoSkipped...)
 
 	var results []WorkspaceCheckResult
 	for _, skipped := range plan.Skipped {
@@ -387,4 +392,139 @@ func uniqueStrings(values []string) []string {
 		out = append(out, value)
 	}
 	return out
+}
+
+type workspaceAutomationTreeReader struct {
+	disk workspaceDiskTreeReader
+}
+
+func (r workspaceAutomationTreeReader) ReadFile(ctx context.Context, rootTreeID, logicalPath string) ([]byte, error) {
+	data, err := r.disk.ReadFile(ctx, rootTreeID, logicalPath)
+	if errors.Is(err, checks.ErrNotFound) {
+		return nil, automationspec.ErrNotFound
+	}
+	return data, err
+}
+
+// resolveLocalBashAutomations resolves changeset-triggered action.bash
+// automations from .gitslice/automations.yaml in the local workspace so `gs ci`
+// runs unified automation-based CI checks alongside legacy checks.yaml checks.
+func resolveLocalBashAutomations(
+	ctx context.Context,
+	disk workspaceDiskTreeReader,
+	changedPaths []string,
+	existing []checks.CheckSpec,
+) ([]checks.CheckSpec, []checks.SkippedCheck) {
+	if len(changedPaths) == 0 {
+		return nil, nil
+	}
+	account := ""
+	for _, p := range changedPaths {
+		cleaned := cleanDiskLogicalPath(p)
+		if seg := strings.Split(strings.TrimPrefix(cleaned, "/"), "/"); len(seg) > 0 && seg[0] != "" {
+			account = seg[0]
+			break
+		}
+	}
+	if account == "" {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(existing))
+	for _, spec := range existing {
+		seen[spec.Name] = struct{}{}
+	}
+	tree := workspaceAutomationTreeReader{disk: disk}
+	matches, err := automationspec.ResolveChangesetBash(ctx, tree, "", account, automationspec.DefaultRef, changedPaths)
+	if err != nil {
+		return nil, nil
+	}
+	var specs []checks.CheckSpec
+	var skipped []checks.SkippedCheck
+	for _, m := range matches {
+		if m.Automation.Action.Kind != automationspec.ActionBash || m.Automation.Action.Bash == nil {
+			continue
+		}
+		if _, exists := seen[m.ID]; exists {
+			continue
+		}
+		if len(m.Automation.Secrets) > 0 {
+			skipped = append(skipped, checks.SkippedCheck{
+				Name:   m.ID,
+				Reason: "requires folder secrets; runs on remote CI runner",
+			})
+			continue
+		}
+		bash := m.Automation.Action.Bash
+		runCmd := bash.Run
+		if bash.Script != "" {
+			rawScript, serr := tree.ReadFile(ctx, "", path.Join(m.Folder, ".gitslice", bash.Script))
+			if serr != nil {
+				skipped = append(skipped, checks.SkippedCheck{
+					Name:   m.ID,
+					Reason: "unable to read script " + bash.Script,
+				})
+				continue
+			}
+			runCmd = string(rawScript)
+		}
+		folderRel := strings.TrimPrefix(m.Folder, "/")
+		workDir := folderRel
+		if wd := strings.TrimSpace(bash.WorkingDir); wd != "" && wd != "." {
+			if workDir != "" {
+				workDir = path.Join(workDir, wd)
+			} else {
+				workDir = wd
+			}
+		}
+		if workDir == "" {
+			workDir = "."
+		}
+		var buildSpec *checks.ImageBuild
+		if bash.Build != nil {
+			ctxDir := "/" + folderRel
+			if bash.Build.Context != "" && bash.Build.Context != "." {
+				if strings.HasPrefix(bash.Build.Context, "/") {
+					ctxDir = "/" + path.Join(account, strings.TrimPrefix(bash.Build.Context, "/"))
+				} else {
+					ctxDir = "/" + path.Join(folderRel, bash.Build.Context)
+				}
+			}
+			buildSpec = &checks.ImageBuild{
+				ContextDir: path.Clean(ctxDir),
+				Dockerfile: bash.Build.Dockerfile,
+				Inputs:     append([]string(nil), bash.Build.Inputs...),
+				Timeout:    bash.Build.Timeout,
+			}
+		}
+		var serviceSpecs []checks.ServiceSpec
+		if len(bash.ServiceSpecs) > 0 {
+			for svcName, svc := range bash.ServiceSpecs {
+				serviceSpecs = append(serviceSpecs, checks.ServiceSpec{
+					Name:         svcName,
+					Image:        svc.Image,
+					Env:          svc.Env,
+					Ready:        svc.Ready,
+					ReadyTimeout: svc.ReadyTimeout,
+					Memory:       svc.Memory,
+				})
+			}
+		}
+		specs = append(specs, checks.CheckSpec{
+			Name:       m.ID,
+			Run:        runCmd,
+			Image:      bash.Image,
+			Build:      buildSpec,
+			Setup:      append([]string(nil), bash.Setup...),
+			Services:   serviceSpecs,
+			WorkingDir: "/" + strings.TrimPrefix(workDir, "/"),
+			Env:        bash.Env,
+			Network:    bash.ContainerNetwork,
+			Memory:     bash.Memory,
+			CPUs:       bash.CPUs,
+			Timeout:    m.Automation.Timeout,
+			Scope:      account,
+		})
+		seen[m.ID] = struct{}{}
+	}
+	return specs, skipped
 }

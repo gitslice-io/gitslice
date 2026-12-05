@@ -176,7 +176,7 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "how-automations-work", title: "How automations work" },
           { id: "automations-yaml", title: "Write an automations.yaml" },
           { id: "bash-containers", title: "Bash containers" },
-          { id: "check-actions", title: "Start CI checks" },
+          { id: "check-actions", title: "CI checks as automations" },
           { id: "worker-scripts", title: "Worker scripts" },
           { id: "reusable-templates", title: "Reusable templates" },
           { id: "official-templates", title: "Official catalog" },

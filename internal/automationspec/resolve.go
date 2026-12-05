@@ -1,0 +1,191 @@
+package automationspec
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
+
+	gspaths "gitslice.io/gitslice/core/paths"
+)
+
+// DefaultRef is the default target ref when evaluating automations locally.
+const DefaultRef = "refs/global/main"
+
+// ErrNotFound is returned by TreeReader when a path does not exist in the tree.
+var ErrNotFound = errors.New("not found")
+
+// TreeReader reads a file at a canonical path (/account/dir/file).
+type TreeReader interface {
+	ReadFile(ctx context.Context, rootTreeID, logicalPath string) ([]byte, error)
+}
+
+// LocalMatch is an automation matched against a local workspace's changed paths.
+type LocalMatch struct {
+	ID         string
+	Name       string
+	Folder     string
+	Automation Automation
+}
+
+// ResolveChangesetBash reads .gitslice/automations.yaml along the folder spines
+// of changedPaths and returns matching changeset-triggered action.bash
+// automations, sorted by ID.
+func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, account, ref string, changedPaths []string) ([]LocalMatch, error) {
+	if len(changedPaths) == 0 {
+		return nil, nil
+	}
+	root := "/" + strings.Trim(account, "/")
+	if root == "/" {
+		return nil, nil
+	}
+	var folders []string
+	seenFolder := map[string]bool{}
+	cleanedPaths := make([]string, 0, len(changedPaths))
+	for _, p := range changedPaths {
+		cp := path.Clean("/" + strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/"))
+		cleanedPaths = append(cleanedPaths, cp)
+		for _, folder := range folderSpine(root, cp) {
+			if !seenFolder[folder] {
+				seenFolder[folder] = true
+				folders = append(folders, folder)
+			}
+		}
+	}
+	sort.Strings(folders)
+
+	var matches []LocalMatch
+	for _, folder := range folders {
+		file := folder + "/" + FileName
+		data, err := tree.ReadFile(ctx, rootTreeID, file)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", file, err)
+		}
+		parsed, _, err := ParsePartial(data)
+		if err != nil {
+			continue
+		}
+		names := make([]string, 0, len(parsed.Automations))
+		for name := range parsed.Automations {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			a := parsed.Automations[name]
+			if a.Action.Kind != ActionBash || a.Action.Bash == nil {
+				continue
+			}
+			if !hasChangesetTrigger(a.On) {
+				continue
+			}
+			if len(a.Refs) > 0 && !refMatches(a.Refs, ref) {
+				continue
+			}
+			matched := false
+			for _, cp := range cleanedPaths {
+				if !gspaths.Contains(folder, cp) {
+					continue
+				}
+				ok, gerr := globsMatch(root, folder, a.Paths, cp)
+				if gerr == nil && ok {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			matches = append(matches, LocalMatch{
+				ID:         automationID(root, folder, name),
+				Name:       name,
+				Folder:     folder,
+				Automation: a,
+			})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool { return matches[i].ID < matches[j].ID })
+	return matches, nil
+}
+
+func hasChangesetTrigger(on []string) bool {
+	for _, ev := range on {
+		if ev == EventChangesetCreated || ev == EventChangesetUpdated {
+			return true
+		}
+	}
+	return false
+}
+
+func refMatches(refs []string, ref string) bool {
+	for _, r := range refs {
+		if r == ref || "refs/global/"+r == ref || "refs/heads/"+r == ref {
+			return true
+		}
+	}
+	return false
+}
+
+func folderSpine(root, p string) []string {
+	p = path.Clean("/" + strings.TrimSpace(p))
+	if !gspaths.Contains(root, p) {
+		return nil
+	}
+	out := []string{root}
+	rel := strings.TrimPrefix(strings.TrimPrefix(path.Dir(p), root), "/")
+	if rel == "" || path.Dir(p) == root {
+		return out
+	}
+	current := root
+	for _, segment := range strings.Split(rel, "/") {
+		current += "/" + segment
+		out = append(out, current)
+	}
+	return out
+}
+
+func automationID(root, folder, name string) string {
+	dir := strings.TrimPrefix(strings.TrimPrefix(folder, root), "/")
+	if dir == "" {
+		return name
+	}
+	return dir + "/" + name
+}
+
+func globsMatch(root, folder string, patterns []string, p string) (bool, error) {
+	included := true
+	for _, pattern := range patterns {
+		if !strings.HasPrefix(pattern, "!") {
+			included = false
+			break
+		}
+	}
+	for _, pattern := range patterns {
+		negate := strings.HasPrefix(pattern, "!")
+		glob := strings.TrimPrefix(pattern, "!")
+		var target string
+		if strings.HasPrefix(glob, "/") {
+			glob = strings.TrimPrefix(glob, "/")
+			target = strings.TrimPrefix(strings.TrimPrefix(p, root), "/")
+		} else {
+			target = strings.TrimPrefix(strings.TrimPrefix(p, folder), "/")
+		}
+		ok, err := doublestar.Match(glob, target)
+		if err != nil {
+			return false, fmt.Errorf("paths glob %q: %w", pattern, err)
+		}
+		if ok && negate {
+			return false, nil
+		}
+		if ok {
+			included = true
+		}
+	}
+	return included, nil
+}

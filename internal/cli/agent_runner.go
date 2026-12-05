@@ -23,27 +23,40 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"gitslice.io/gitslice/internal/checkexec"
+	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/secretmask"
 )
 
 type runnerClaimJob struct {
-	RunID              string            `json:"run_id"`
-	RunToken           string            `json:"run_token"`
-	Account            string            `json:"account"`
-	AutomationID       string            `json:"automation_id"`
-	Folder             string            `json:"folder"`
-	EventKind          string            `json:"event_kind"`
-	CommitID           string            `json:"commit_id"`
-	DefinitionCommitID string            `json:"definition_commit_id"`
-	TargetRef          string            `json:"target_ref"`
-	EventJSON          string            `json:"event_json"`
-	Script             string            `json:"script"`
-	Checkout           string            `json:"checkout"`
-	WorkingDir         string            `json:"working_dir"`
-	Env                map[string]string `json:"env"`
-	Secrets            map[string]string `json:"secrets"`
-	Inputs             map[string]string `json:"inputs"`
-	TimeoutMs          int64             `json:"timeout_ms"`
+	RunID              string                    `json:"run_id"`
+	RunToken           string                    `json:"run_token"`
+	Account            string                    `json:"account"`
+	AutomationID       string                    `json:"automation_id"`
+	Folder             string                    `json:"folder"`
+	EventKind          string                    `json:"event_kind"`
+	CommitID           string                    `json:"commit_id"`
+	DefinitionCommitID string                    `json:"definition_commit_id"`
+	TargetRef          string                    `json:"target_ref"`
+	EventJSON          string                    `json:"event_json"`
+	Script             string                    `json:"script"`
+	Checkout           string                    `json:"checkout"`
+	WorkingDir         string                    `json:"working_dir"`
+	Env                map[string]string         `json:"env"`
+	Secrets            map[string]string         `json:"secrets"`
+	Inputs             map[string]string         `json:"inputs"`
+	TimeoutMs          int64                     `json:"timeout_ms"`
+	Image              string                    `json:"image,omitempty"`
+	Build              *checks.Build             `json:"build,omitempty"`
+	Setup              []string                  `json:"setup,omitempty"`
+	Services           map[string]checks.Service `json:"services,omitempty"`
+	Memory             string                    `json:"memory,omitempty"`
+	CPUs               string                    `json:"cpus,omitempty"`
+	AllowNetwork       bool                      `json:"allow_network,omitempty"`
+}
+
+func (j *runnerClaimJob) hasContainer() bool {
+	return j != nil && (strings.TrimSpace(j.Image) != "" || j.Build != nil || len(j.Setup) > 0 || len(j.Services) > 0)
 }
 
 func (r Runner) agentRunnerCommand(opts *commandOptions) *cobra.Command {
@@ -82,9 +95,6 @@ func (r Runner) runAgentRunner(ctx context.Context, opts commandOptions, account
 	if account == "" {
 		return userError("invalid_args", "--account is required", "Usage: gs agent runner --account <account> [--daemon-id <id>] [--label <label>]")
 	}
-	if pollInterval < 250*time.Millisecond {
-		pollInterval = 250 * time.Millisecond
-	}
 	cfg, err := r.readUserConfig()
 	if err != nil {
 		return err
@@ -92,13 +102,19 @@ func (r Runner) runAgentRunner(ctx context.Context, opts commandOptions, account
 	if strings.TrimSpace(cfg.Token) == "" {
 		return userError("not_logged_in", "no saved auth token", "Sign in with gs auth login or gs auth use-key first.")
 	}
+	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return r.runAgentRunnerLoop(runCtx, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL)
+}
+
+func (r Runner) runAgentRunnerLoop(runCtx context.Context, opts commandOptions, cfg UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string) error {
+	if pollInterval < 250*time.Millisecond {
+		pollInterval = 250 * time.Millisecond
+	}
 	baseURL := strings.TrimRight(strings.TrimSpace(serverURL), "/")
 	if baseURL == "" {
 		baseURL = serverHTTPBaseURL(cfg.ServerAddr, opts.Insecure || r.Insecure)
 	}
-
-	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	client := &http.Client{Timeout: 60 * time.Second}
 	if !opts.Quiet {
@@ -267,6 +283,10 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	if job.hasContainer() {
+		return executeContainerRunnerJob(runCtx, client, baseURL, workRoot, folderRel, job, timeout, masker)
+	}
+
 	cmd := exec.CommandContext(runCtx, "bash", "-euo", "pipefail", scriptPath)
 	cmd.Dir = workDir
 	env := os.Environ()
@@ -307,26 +327,7 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 	cmd.Stderr = &outBuf
 	runErr := cmd.Run()
 
-	// Stream masked output lines back to Gitslice with retry so brief server
-	// restarts during self-deploys do not lose logs.
-	if outBuf.Len() > 0 {
-		var lines []map[string]string
-		scanner := bufio.NewScanner(&outBuf)
-		for scanner.Scan() {
-			lines = append(lines, map[string]string{"stream": "stdout", "text": masker.Mask(scanner.Text())})
-			if len(lines) >= 100 {
-				_ = callRunnerRPC(context.Background(), client, baseURL, "AppendRunLog", map[string]any{
-					"runToken": job.RunToken, "lines": lines,
-				})
-				lines = nil
-			}
-		}
-		if len(lines) > 0 {
-			_ = callRunnerRPC(context.Background(), client, baseURL, "AppendRunLog", map[string]any{
-				"runToken": job.RunToken, "lines": lines,
-			})
-		}
-	}
+	streamRunnerLogs(client, baseURL, job.RunToken, outBuf.String(), masker)
 
 	outcome := "succeeded"
 	errText := ""
@@ -337,6 +338,142 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 		} else {
 			errText = masker.Mask(runErr.Error())
 		}
+	}
+	return callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
+		"runToken": job.RunToken,
+		"outcome":  outcome,
+		"error":    errText,
+		"finish":   true,
+	})
+}
+
+func streamRunnerLogs(client *http.Client, baseURL, runToken, text string, masker *secretmask.Masker) {
+	if text == "" {
+		return
+	}
+	var lines []map[string]string
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		lines = append(lines, map[string]string{"stream": "stdout", "text": masker.Mask(scanner.Text())})
+		if len(lines) >= 100 {
+			_ = callRunnerRPC(context.Background(), client, baseURL, "AppendRunLog", map[string]any{
+				"runToken": runToken, "lines": lines,
+			})
+			lines = nil
+		}
+	}
+	if len(lines) > 0 {
+		_ = callRunnerRPC(context.Background(), client, baseURL, "AppendRunLog", map[string]any{
+			"runToken": runToken, "lines": lines,
+		})
+	}
+}
+
+func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL, workRoot, folderRel string, job *runnerClaimJob, timeout time.Duration, masker *secretmask.Masker) error {
+	relWorkDir := folderRel
+	if wd := strings.TrimSpace(job.WorkingDir); wd != "" && wd != "." {
+		if relWorkDir != "" {
+			relWorkDir = path.Join(relWorkDir, path.Clean(wd))
+		} else {
+			relWorkDir = path.Clean(wd)
+		}
+	}
+	if relWorkDir == "" {
+		relWorkDir = "."
+	}
+	env := make(map[string]string, len(job.Env)+len(job.Inputs)+len(job.Secrets)+6)
+	for k, v := range job.Env {
+		env[k] = v
+	}
+	for k, v := range job.Inputs {
+		env["INPUT_"+strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))] = v
+	}
+	for k, v := range job.Secrets {
+		env[k] = v
+	}
+	env["GITSLICE_RUN_ID"] = job.RunID
+	env["GITSLICE_ACCOUNT"] = job.Account
+	env["GITSLICE_AUTOMATION_ID"] = job.AutomationID
+	env["GITSLICE_FOLDER"] = job.Folder
+	env["GITSLICE_EVENT"] = job.EventKind
+	if commitID := firstNonEmpty(job.CommitID, job.DefinitionCommitID); commitID != "" {
+		env["GITSLICE_COMMIT"] = commitID
+	}
+	if job.TargetRef != "" {
+		env["GITSLICE_REF"] = job.TargetRef
+	}
+
+	var buildSpec *checks.ImageBuild
+	if job.Build != nil {
+		ctxDir := "/"
+		if job.Build.Context == "" || job.Build.Context == "." {
+			if folderRel != "" {
+				ctxDir = "/" + folderRel
+			}
+		} else if strings.HasPrefix(job.Build.Context, "/") {
+			ctxDir = path.Clean(job.Build.Context)
+		} else if folderRel != "" {
+			ctxDir = "/" + path.Join(folderRel, job.Build.Context)
+		} else {
+			ctxDir = "/" + path.Clean(job.Build.Context)
+		}
+		buildSpec = &checks.ImageBuild{
+			ContextDir: ctxDir,
+			Dockerfile: job.Build.Dockerfile,
+			Inputs:     append([]string(nil), job.Build.Inputs...),
+			Timeout:    job.Build.Timeout,
+		}
+	}
+
+	var serviceSpecs []checks.ServiceSpec
+	if len(job.Services) > 0 {
+		for svcName, svc := range job.Services {
+			serviceSpecs = append(serviceSpecs, checks.ServiceSpec{
+				Name:         svcName,
+				Image:        svc.Image,
+				Env:          svc.Env,
+				Ready:        svc.Ready,
+				ReadyTimeout: svc.ReadyTimeout,
+				Memory:       svc.Memory,
+			})
+		}
+	}
+
+	spec := checks.CheckSpec{
+		Name:       job.AutomationID,
+		Run:        job.Script,
+		Image:      job.Image,
+		Build:      buildSpec,
+		Setup:      append([]string(nil), job.Setup...),
+		Services:   serviceSpecs,
+		WorkingDir: "/" + strings.TrimPrefix(relWorkDir, "/"),
+		Env:        env,
+		Network:    job.AllowNetwork,
+		Memory:     job.Memory,
+		CPUs:       job.CPUs,
+		Timeout:    timeout,
+		Scope:      job.Account,
+	}
+
+	result, err := checkexec.Run(ctx, workRoot, spec)
+	if result.Log != "" {
+		streamRunnerLogs(client, baseURL, job.RunToken, result.Log, masker)
+	}
+	outcome := "succeeded"
+	errText := ""
+	switch {
+	case err != nil:
+		outcome = "errored"
+		errText = masker.Mask(err.Error())
+	case result.Status == "passed":
+		outcome = "succeeded"
+	case result.Status == "failed":
+		outcome = "failed"
+		errText = masker.Mask(firstNonEmpty(result.Summary, fmt.Sprintf("exit %d", result.ExitCode)))
+	default:
+		outcome = "errored"
+		errText = masker.Mask(firstNonEmpty(result.Summary, "container run errored"))
 	}
 	return callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
 		"runToken": job.RunToken,

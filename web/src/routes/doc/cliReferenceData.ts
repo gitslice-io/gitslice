@@ -255,7 +255,7 @@ export const commandGroups: CommandGroup[] = [
         "gs policy [folder]",
         "Inspect effective path owners, checks (including required gates), automations, secrets, and CI runners for a folder (default: current directory)."
       ],
-      ["gs ci", "Run applicable .gitslice/checks.yaml checks locally against pending workspace edits."],
+      ["gs ci", "Run applicable .gitslice/checks.yaml checks and changeset action.bash automations locally against pending workspace edits."],
       [
         "gs check list|status | logs [cs] <check> | rerun [cs] <check|--failed>",
         "Inspect a changeset's check runs, stream or filter logs (--tail, --grep, --context, --follow), or rerun a check or all --failed checks."
@@ -354,8 +354,8 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs agent doctor --automation", "Verify Docker/Podman and host prerequisites for running an automation/CI daemon (legacy alias: --ci)."],
       ["gs agent install --automation --name <name>", "Install an automation/CI daemon as a background user service (gs agent uninstall removes it)."],
-      ["gs agent start [--automation] [--detach-after 0]", "Run an automation/CI daemon interactively (default detaches after 2m when idle)."],
-      ["gs agent runner --account <account>", "Poll for self-hosted bash automation jobs targeting runs_on."],
+      ["gs agent start [--automation] [--account <account>] [--label <label>] [--detach-after 0]", "Run a unified automation & CI daemon interactively (handles checks.yaml checks and, with --account, action.bash runs_on jobs in one process; default detaches after 2m when idle)."],
+      ["gs agent runner --account <account>", "Poll for self-hosted action.bash runs_on jobs (host bash or Docker/Podman image/build/services containers)."],
       ["gs agent status", "List your daemons and owned agents' daemons, status, and assigned slices."],
       [
         "gs agent expose <daemon> <slice>",

@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/model"
 )
 
@@ -132,11 +133,25 @@ type BashAction struct {
 	// RunsOn targets automation agents by agent/daemon ID (agent_<hex>),
 	// account agent group (@account/group), or agent username / runner label.
 	RunsOn []string `json:"runs_on,omitempty"`
+	// Self-hosted container execution fields (require RunsOn).
+	Image            string                    `json:"image,omitempty"`
+	Build            *checks.Build             `json:"build,omitempty"`
+	Setup            []string                  `json:"setup,omitempty"`
+	Services         []string                  `json:"services,omitempty"`
+	ServiceSpecs     map[string]checks.Service `json:"service_specs,omitempty"`
+	Memory           string                    `json:"memory,omitempty"`
+	CPUs             string                    `json:"cpus,omitempty"`
+	ContainerNetwork bool                      `json:"container_network,omitempty"`
 }
 
 // HasRunsOn reports whether this bash action targets self-hosted automation agents.
 func (b *BashAction) HasRunsOn() bool {
 	return b != nil && len(b.RunsOn) > 0
+}
+
+// HasContainer reports whether this self-hosted bash action runs inside a container.
+func (b *BashAction) HasContainer() bool {
+	return b != nil && (b.Image != "" || b.Build != nil || len(b.Setup) > 0 || len(b.Services) > 0)
 }
 
 // RunsOnKey returns a canonical non-empty storage representation of RunsOn
@@ -247,6 +262,13 @@ type rawBashAction struct {
 	Env        map[string]string  `yaml:"env"`
 	Cache      []rawBashCacheSpec `yaml:"cache"`
 	RunsOn     rawRunsOn          `yaml:"runs_on"`
+	Image      string             `yaml:"image"`
+	Build      *rawBuild          `yaml:"build"`
+	Setup      []string           `yaml:"setup"`
+	Services   []string           `yaml:"services"`
+	Memory     string             `yaml:"memory"`
+	CPUs       string             `yaml:"cpus"`
+	Network    *bool              `yaml:"network"`
 }
 
 func parseInputs(raw map[string]rawInputSpec) (map[string]InputSpec, error) {
@@ -487,6 +509,10 @@ func validateInputValue(name string, spec InputSpec, value string) (string, erro
 }
 
 func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, error) {
+	return parseBashActionWithDefaults(raw, t, nil, nil)
+}
+
+func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defaults, services map[string]checks.Service) (*BashAction, string, error) {
 	run := raw.Run
 	script := strings.TrimSpace(raw.Script)
 	if strings.TrimSpace(run) == "" && script == "" {
@@ -517,15 +543,99 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 		}
 		runsOn = appendUnique(runsOn, canonical)
 	}
+	// Inherit defaults.runs_on only when the automation did not request a hosted runtime/size/network/egress.
+	if len(runsOn) == 0 && defaults != nil && len(defaults.RunsOn) > 0 &&
+		strings.TrimSpace(raw.Runtime) == "" && strings.TrimSpace(raw.Size) == "" &&
+		strings.TrimSpace(t.Egress) == "" && len(t.Network) == 0 {
+		runsOn = append([]string(nil), defaults.RunsOn...)
+	}
 
 	runtime := strings.ToLower(strings.TrimSpace(raw.Runtime))
 	size := strings.ToLower(strings.TrimSpace(raw.Size))
+
+	// Parse self-hosted container fields (inheriting from defaults when runs_on is active).
+	image := strings.TrimSpace(raw.Image)
+	if image != "" && raw.Build != nil {
+		return nil, "", fmt.Errorf("action.bash: image and build are mutually exclusive")
+	}
+	if image != "" {
+		if err := checks.ValidateImageRef(image); err != nil {
+			return nil, "", fmt.Errorf("action.bash.image: %w", err)
+		}
+	}
+	var buildSpec *checks.Build
+	if raw.Build != nil {
+		b, err := parseBuildSpec("action.bash", raw.Build)
+		if err != nil {
+			return nil, "", err
+		}
+		buildSpec = b
+	}
+	var setup []string
+	if len(raw.Setup) > 0 {
+		if err := checks.ValidateSetupCommands(raw.Setup); err != nil {
+			return nil, "", fmt.Errorf("action.bash.setup: %w", err)
+		}
+		setup = append([]string(nil), raw.Setup...)
+	}
+	var svcNames []string
+	for _, s := range raw.Services {
+		s = strings.TrimSpace(s)
+		if _, ok := services[s]; !ok {
+			return nil, "", fmt.Errorf("action.bash.services: unknown service %q (declare it under top-level services)", s)
+		}
+		svcNames = appendUnique(svcNames, s)
+	}
+	mem := strings.TrimSpace(raw.Memory)
+	if mem != "" {
+		if _, err := checks.ParseMemoryBytes(mem); err != nil {
+			return nil, "", fmt.Errorf("action.bash.memory: %w", err)
+		}
+	}
+	cpus := strings.TrimSpace(raw.CPUs)
+	if cpus != "" {
+		if _, err := checks.ParseCPUs(cpus); err != nil {
+			return nil, "", fmt.Errorf("action.bash.cpus: %w", err)
+		}
+	}
+	containerNetwork := false
+	if raw.Network != nil {
+		containerNetwork = *raw.Network
+	}
+
+	if len(runsOn) > 0 && defaults != nil {
+		if image == "" && buildSpec == nil {
+			image = defaults.Image
+			if defaults.Build != nil {
+				b := *defaults.Build
+				b.Inputs = append([]string(nil), defaults.Build.Inputs...)
+				buildSpec = &b
+			}
+		}
+		if len(setup) == 0 && len(defaults.Setup) > 0 {
+			setup = append([]string(nil), defaults.Setup...)
+		}
+		if len(svcNames) == 0 && len(defaults.Services) > 0 {
+			svcNames = append([]string(nil), defaults.Services...)
+		}
+		if mem == "" {
+			mem = defaults.Memory
+		}
+		if cpus == "" {
+			cpus = defaults.CPUs
+		}
+		if raw.Network == nil && defaults.ContainerNetwork != nil {
+			containerNetwork = *defaults.ContainerNetwork
+		}
+	}
+
+	hasContainerField := image != "" || buildSpec != nil || len(setup) > 0 || len(svcNames) > 0 || mem != "" || cpus != "" || containerNetwork
 	if len(runsOn) > 0 {
 		if runtime != "" {
-			return nil, "", fmt.Errorf("action.bash.runtime cannot be combined with runs_on (automation agents execute on the host)")
+			return nil, "", fmt.Errorf("action.bash.runtime cannot be combined with runs_on (use image or build for containerized self-hosted runs)")
 		}
 		if size != "" {
-			return nil, "", fmt.Errorf("action.bash.size cannot be combined with runs_on (automation agents execute on the host)")
+			return nil, "", fmt.Errorf("action.bash.size cannot be combined with runs_on (use memory and cpus for containerized self-hosted runs)")
 		}
 		if strings.TrimSpace(t.Egress) != "" {
 			return nil, "", fmt.Errorf("egress cannot be combined with action.bash.runs_on")
@@ -533,7 +643,13 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 		if len(t.Network) > 0 {
 			return nil, "", fmt.Errorf("network allowlist cannot be combined with action.bash.runs_on")
 		}
+		if len(svcNames) > 0 && image == "" && buildSpec == nil && len(setup) == 0 {
+			return nil, "", fmt.Errorf("action.bash.services requires action.bash.image or action.bash.build")
+		}
 	} else {
+		if hasContainerField {
+			return nil, "", fmt.Errorf("action.bash image, build, setup, services, memory, cpus, and container network require runs_on (hosted containers use runtime and size)")
+		}
 		if runtime == "" {
 			runtime = BashRuntimeBase
 		}
@@ -554,8 +670,13 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 	}
 
 	checkout := strings.ToLower(strings.TrimSpace(raw.Checkout))
+	if checkout == "" && defaults != nil {
+		checkout = defaults.Checkout
+	}
 	if checkout == "" {
-		if onlyChangesetEvents(t.On) {
+		if hasContainerField || t.Required {
+			checkout = BashCheckoutFolder
+		} else if onlyChangesetEvents(t.On) {
 			checkout = BashCheckoutNone
 		} else {
 			checkout = BashCheckoutFolder
@@ -597,8 +718,15 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 	}
 
 	var env map[string]string
-	if len(raw.Env) > 0 {
-		env = make(map[string]string, len(raw.Env))
+	if (defaults != nil && len(defaults.Env) > 0) || len(raw.Env) > 0 {
+		env = make(map[string]string)
+		if defaults != nil {
+			for k, v := range defaults.Env {
+				if !contains(t.Secrets, k) {
+					env[k] = v
+				}
+			}
+		}
 		for k, v := range raw.Env {
 			if !envNamePattern.MatchString(k) {
 				return nil, "", fmt.Errorf("action.bash.env key %q is not a valid environment variable name", k)
@@ -619,6 +747,32 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 	caches, err := parseBashCaches(raw.Cache)
 	if err != nil {
 		return nil, "", err
+	}
+	if len(caches) == 0 && defaults != nil && len(defaults.Cache) > 0 {
+		caches = make([]BashCacheSpec, len(defaults.Cache))
+		for i, c := range defaults.Cache {
+			caches[i] = BashCacheSpec{
+				Key:         c.Key,
+				RestoreKeys: append([]string(nil), c.RestoreKeys...),
+				Paths:       append([]string(nil), c.Paths...),
+			}
+		}
+	}
+
+	var resolvedServices map[string]checks.Service
+	if len(svcNames) > 0 {
+		resolvedServices = make(map[string]checks.Service, len(svcNames))
+		for _, s := range svcNames {
+			svc := services[s]
+			if len(svc.Env) > 0 {
+				envCopy := make(map[string]string, len(svc.Env))
+				for k, v := range svc.Env {
+					envCopy[k] = v
+				}
+				svc.Env = envCopy
+			}
+			resolvedServices[s] = svc
+		}
 	}
 
 	egress := ""
@@ -654,16 +808,24 @@ func parseBashAction(raw rawBashAction, t Automation) (*BashAction, string, erro
 	}
 
 	return &BashAction{
-		Run:        run,
-		Script:     script,
-		Runtime:    runtime,
-		Size:       size,
-		Checkout:   checkout,
-		Include:    include,
-		WorkingDir: workingDir,
-		Env:        env,
-		Cache:      caches,
-		RunsOn:     runsOn,
+		Run:              run,
+		Script:           script,
+		Runtime:          runtime,
+		Size:             size,
+		Checkout:         checkout,
+		Include:          include,
+		WorkingDir:       workingDir,
+		Env:              env,
+		Cache:            caches,
+		RunsOn:           runsOn,
+		Image:            image,
+		Build:            buildSpec,
+		Setup:            setup,
+		Services:         svcNames,
+		ServiceSpecs:     resolvedServices,
+		Memory:           mem,
+		CPUs:             cpus,
+		ContainerNetwork: containerNetwork,
 	}, egress, nil
 }
 

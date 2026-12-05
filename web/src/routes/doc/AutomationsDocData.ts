@@ -51,7 +51,11 @@ export const fieldRows: Array<[string, string]> = [
   ["refs", "Target refs such as main. Default: any."],
   [
     "required",
-    "Set required: true to gate gs submit directly from automations.yaml until this automation succeeds for matching changesets."
+    "Set required: true to gate gs submit directly from automations.yaml. For action.bash automations, omitting checks automatically projects a check named after the automation (queued -> running -> passed/failed)."
+  ],
+  [
+    "defaults / services",
+    "Top-level file keys sharing runs_on, image, build, setup, services, cache, env, timeout, and required across automations, plus sidecar containers (such as Postgres or Redis) for self-hosted containerized action.bash runs."
   ],
   [
     "inputs",

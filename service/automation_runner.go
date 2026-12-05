@@ -9,6 +9,7 @@ import (
 
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/automations"
+	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/storage"
 )
 
@@ -22,24 +23,31 @@ type runnerClaimRequest struct {
 // RunnerJob is the payload returned to an automation agent when it claims a
 // queued runs_on automation run via POST /automation-runner/claim.
 type RunnerJob struct {
-	RunID              string              `json:"run_id"`
-	RunToken           string              `json:"run_token"`
-	Account            string              `json:"account"`
-	AutomationID       string              `json:"automation_id"`
-	Folder             string              `json:"folder"`
-	EventKind          string              `json:"event_kind"`
-	CommitID           string              `json:"commit_id,omitempty"`
-	DefinitionCommitID string              `json:"definition_commit_id,omitempty"`
-	TargetRef          string              `json:"target_ref,omitempty"`
-	EventJSON          string              `json:"event_json"`
-	Script             string              `json:"script"`
-	Checkout           string              `json:"checkout"`
-	WorkingDir         string              `json:"working_dir"`
-	Env                map[string]string   `json:"env,omitempty"`
-	Secrets            map[string]string   `json:"secrets,omitempty"`
-	Inputs             map[string]string   `json:"inputs,omitempty"`
-	TimeoutMs          int64               `json:"timeout_ms"`
-	Caches             []ResolvedBashCache `json:"caches,omitempty"`
+	RunID              string                    `json:"run_id"`
+	RunToken           string                    `json:"run_token"`
+	Account            string                    `json:"account"`
+	AutomationID       string                    `json:"automation_id"`
+	Folder             string                    `json:"folder"`
+	EventKind          string                    `json:"event_kind"`
+	CommitID           string                    `json:"commit_id,omitempty"`
+	DefinitionCommitID string                    `json:"definition_commit_id,omitempty"`
+	TargetRef          string                    `json:"target_ref,omitempty"`
+	EventJSON          string                    `json:"event_json"`
+	Script             string                    `json:"script"`
+	Checkout           string                    `json:"checkout"`
+	WorkingDir         string                    `json:"working_dir"`
+	Env                map[string]string         `json:"env,omitempty"`
+	Secrets            map[string]string         `json:"secrets,omitempty"`
+	Inputs             map[string]string         `json:"inputs,omitempty"`
+	TimeoutMs          int64                     `json:"timeout_ms"`
+	Caches             []ResolvedBashCache       `json:"caches,omitempty"`
+	Image              string                    `json:"image,omitempty"`
+	Build              *checks.Build             `json:"build,omitempty"`
+	Setup              []string                  `json:"setup,omitempty"`
+	Services           map[string]checks.Service `json:"services,omitempty"`
+	Memory             string                    `json:"memory,omitempty"`
+	CPUs               string                    `json:"cpus,omitempty"`
+	AllowNetwork       bool                      `json:"allow_network,omitempty"`
 }
 
 type runnerCallerIdentity struct {
@@ -252,6 +260,8 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 			writeArchiveError(w, err)
 			return
 		}
+		s.Engine.MarkProjectedChecksRunning(r.Context(), *claimed)
+		bashSpec := spec.Automation.Action.Bash
 		job := RunnerJob{
 			RunID:              claimed.ID,
 			RunToken:           resp.GetRunToken(),
@@ -271,6 +281,15 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 			Inputs:             resp.GetInputs(),
 			TimeoutMs:          resp.GetTimeoutMs(),
 			Caches:             caches,
+		}
+		if bashSpec != nil {
+			job.Image = bashSpec.Image
+			job.Build = bashSpec.Build
+			job.Setup = bashSpec.Setup
+			job.Services = bashSpec.ServiceSpecs
+			job.Memory = bashSpec.Memory
+			job.CPUs = bashSpec.CPUs
+			job.AllowNetwork = bashSpec.ContainerNetwork
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(job)

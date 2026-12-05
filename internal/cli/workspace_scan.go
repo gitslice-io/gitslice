@@ -84,18 +84,21 @@ func (r Runner) scanWorkspaceFilesWithStats(ctx context.Context, ws WorkspaceCon
 		return nil, stats, fmt.Errorf("workspace has no included paths")
 	}
 	var trackedSnapshots []map[string]BaseSnapshotFile
+	// statCacheBase is only set when we read .gs/base_snapshot.bin directly.
+	// Caller-supplied tracked snapshots may describe a stacked parent changeset
+	// rather than the workspace's on-disk base snapshot, so passing them into
+	// ReadStatCacheWithBase / WriteStatCacheWithBase would resolve or encode
+	// scFlagHashInBase entries against the wrong base.
+	var statCacheBase map[string]BaseSnapshotFile
 	if len(tracked) == 0 {
 		base, err := r.readBaseSnapshot()
 		if err != nil {
 			return nil, stats, err
 		}
 		trackedSnapshots = []map[string]BaseSnapshotFile{base.Files}
+		statCacheBase = base.Files
 	} else {
 		trackedSnapshots = tracked
-	}
-	var baseFiles map[string]BaseSnapshotFile
-	if len(trackedSnapshots) > 0 {
-		baseFiles = trackedSnapshots[0]
 	}
 	ignore := workspace.NewIgnore(root, ws, trackedSnapshots...)
 	walkStarted := time.Now()
@@ -104,7 +107,7 @@ func (r Runner) scanWorkspaceFilesWithStats(ctx context.Context, ws WorkspaceCon
 	statCacheWG.Add(1)
 	go func() {
 		defer statCacheWG.Done()
-		known = workspace.ReadStatCacheWithBase(root, baseFiles)
+		known = workspace.ReadStatCacheWithBase(root, statCacheBase)
 	}()
 	candidates, nested, byteCount, err := walkWorkspaceParallel(ctx, root, ws, ignore, concurrency)
 	statCacheWG.Wait()
@@ -158,7 +161,7 @@ func (r Runner) scanWorkspaceFilesWithStats(ctx context.Context, ws WorkspaceCon
 	for j, i := range toHash {
 		objects[i] = hashed[j]
 	}
-	recordStatCache(root, known, baseFiles, candidates, objects, walkStarted)
+	recordStatCache(root, known, statCacheBase, candidates, objects, walkStarted)
 
 	files := make(map[string]workingFile, len(candidates))
 	for i, candidate := range candidates {

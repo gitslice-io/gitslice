@@ -115,6 +115,27 @@ func Extract(protoDir string) ([]ConfigFileDocData, error) {
 		if err := verifyProtoInSync(r.fileDesc, comments); err != nil {
 			return nil, fmt.Errorf("%s out of sync with compiled .pb.go (run `make proto`): %w", r.fileDesc.Path(), err)
 		}
+		imports := r.fileDesc.Imports()
+		for i := 0; i < imports.Len(); i++ {
+			impPath := filepath.Join(protoDir, filepath.Base(imports.Get(i).Path()))
+			if impPath == protoPath {
+				continue
+			}
+			impComments, impErr := parseProtoComments(impPath)
+			if impErr != nil {
+				continue
+			}
+			for msgName, msgComment := range impComments.messages {
+				if _, exists := comments.messages[msgName]; !exists {
+					comments.messages[msgName] = msgComment
+				}
+			}
+			for msgName, fieldMap := range impComments.fields {
+				if _, exists := comments.fields[msgName]; !exists {
+					comments.fields[msgName] = fieldMap
+				}
+			}
+		}
 		docData, err := buildConfigFileDoc(r.fileDesc, r.msgDesc, r.fileDoc, comments)
 		if err != nil {
 			return nil, fmt.Errorf("build docs for %s: %w", r.fileDoc.GetFilename(), err)

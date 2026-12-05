@@ -19,12 +19,60 @@ func AutomationsToProto(f *automationspec.File) *configv1.AutomationsFile {
 		return nil
 	}
 	out := &configv1.AutomationsFile{
-		Version: int32(f.Version),
+		Version:  int32(f.Version),
+		Defaults: automationDefaultsToProto(f.Defaults),
 	}
 	if len(f.Automations) > 0 {
 		out.Automations = make(map[string]*configv1.Automation, len(f.Automations))
 		for name, auto := range f.Automations {
 			out.Automations[name] = automationToProto(auto)
+		}
+	}
+	if len(f.Services) > 0 {
+		out.Services = make(map[string]*configv1.ServiceSpec, len(f.Services))
+		for name, svc := range f.Services {
+			out.Services[name] = &configv1.ServiceSpec{
+				Image:          svc.Image,
+				Env:            cloneStringMap(svc.Env),
+				Ready:          svc.Ready,
+				ReadyTimeoutMs: svc.ReadyTimeout.Milliseconds(),
+				Memory:         svc.Memory,
+			}
+		}
+	}
+	return out
+}
+
+func automationDefaultsToProto(d *automationspec.Defaults) *configv1.AutomationDefaults {
+	if d == nil {
+		return nil
+	}
+	out := &configv1.AutomationDefaults{
+		RunsOn:    cloneStrings(d.RunsOn),
+		Checkout:  d.Checkout,
+		Image:     d.Image,
+		Build:     buildToProto(d.Build),
+		Setup:     cloneStrings(d.Setup),
+		Services:  cloneStrings(d.Services),
+		Env:       cloneStringMap(d.Env),
+		Memory:    d.Memory,
+		Cpus:      d.CPUs,
+		TimeoutMs: d.Timeout.Milliseconds(),
+	}
+	if d.ContainerNetwork != nil {
+		out.ContainerNetwork = *d.ContainerNetwork
+	}
+	if d.Required != nil {
+		out.Required = *d.Required
+	}
+	if len(d.Cache) > 0 {
+		out.Cache = make([]*configv1.BashCacheSpec, 0, len(d.Cache))
+		for _, c := range d.Cache {
+			out.Cache = append(out.Cache, &configv1.BashCacheSpec{
+				Key:         c.Key,
+				RestoreKeys: cloneStrings(c.RestoreKeys),
+				Paths:       cloneStrings(c.Paths),
+			})
 		}
 	}
 	return out
@@ -142,15 +190,22 @@ func bashActionToProto(b *automationspec.BashAction) *configv1.BashAction {
 		return nil
 	}
 	out := &configv1.BashAction{
-		Run:        b.Run,
-		Script:     b.Script,
-		Runtime:    b.Runtime,
-		Size:       b.Size,
-		Checkout:   b.Checkout,
-		Include:    cloneStrings(b.Include),
-		WorkingDir: b.WorkingDir,
-		Env:        cloneStringMap(b.Env),
-		RunsOn:     cloneStrings(b.RunsOn),
+		Run:              b.Run,
+		Script:           b.Script,
+		Runtime:          b.Runtime,
+		Size:             b.Size,
+		Checkout:         b.Checkout,
+		Include:          cloneStrings(b.Include),
+		WorkingDir:       b.WorkingDir,
+		Env:              cloneStringMap(b.Env),
+		RunsOn:           cloneStrings(b.RunsOn),
+		Image:            b.Image,
+		Build:            buildToProto(b.Build),
+		Setup:            cloneStrings(b.Setup),
+		Services:         cloneStrings(b.Services),
+		Memory:           b.Memory,
+		Cpus:             b.CPUs,
+		ContainerNetwork: b.ContainerNetwork,
 	}
 	if len(b.Cache) > 0 {
 		out.Cache = make([]*configv1.BashCacheSpec, 0, len(b.Cache))

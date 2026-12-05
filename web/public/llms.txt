@@ -345,30 +345,49 @@ The file is mode 600; no one else can read values. If you are not an owner or
 admin, ask one, or work from an example env file without production
 credentials.
 
-## Triggers
+## Automations & unified CI
 
-A trigger runs when files in a folder change. Put `.gitslice/triggers.yaml`
-in any folder; changes there or below fire its triggers (and those of the
-folders above). An http action posts the event as JSON; a worker action runs
-a JavaScript module from the same `.gitslice` folder on Cloudflare, which can
-call an outside CI system and report checks that gate submit:
+Automations live in `<folder>/.gitslice/automations.yaml` and run when files in
+that folder (or below) change, on `changeset.created`, `changeset.updated`,
+`changeset.submitted`, `slice.committed`, `tag.created`, or `manual`. Actions
+include `bash` (Cloudflare Containers or self-hosted `runs_on` runners with
+optional `image`/`build`/`services`), `worker` (Cloudflare JS module), `http`
+(signed webhook), `check` (start `.gitslice/checks.yaml` checks), `template`
+(reusable workflows), and `pipeline` (multi-stage DAGs).
+
+You can define CI checks directly inside `.gitslice/automations.yaml` without a
+separate `checks.yaml`. Set file-level `defaults:` and `services:`, add
+`required: true` on any changeset `action.bash` automation, and Gitslice
+automatically creates and settles the matching patchset CheckRun that gates
+`gs submit`:
 
     version: 1
-    triggers:
-      ci:
+    defaults:
+      required: true
+      runs_on: [linux]
+      build: { dockerfile: ci/Dockerfile, inputs: [go.mod, go.sum] }
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_HOST_AUTH_METHOD: trust }
+        ready: "pg_isready -U postgres -h 127.0.0.1"
+    automations:
+      test:
         on: [changeset.created, changeset.updated]
         paths: ["**/*.go"]
-        checks: [ci]                 # reported as <folder>/ci
-        secrets: [GH_TOKEN]
-        network: [api.github.com]    # the only hosts the script may reach
         action:
-          worker: triggers/ci.js     # exports onEvent(event, gs), onCallback(request, gs)
+          bash: "go test ./..."
+          services: [postgres]
 
-Definitions come from the target branch head, so a changed trigger takes
+One unified daemon handles both `checks.yaml` jobs and `runs_on` automation
+jobs: `gs agent start --account <account> --label linux`. Local `gs ci` runs
+both `.gitslice/checks.yaml` and changeset `action.bash` automations.
+
+Definitions come from the target branch head, so a changed automation takes
 effect when it lands; changes under `.gitslice/` need an account owner's or
-admin's approval. Inspect runs with `gs trigger ls [folder]`,
-`gs trigger runs --changeset <id>`, `gs trigger logs <run-id>`; run one by
-hand with `gs trigger run <trigger-id>` (it must list `manual` in `on`).
+admin's approval. Inspect runs with `gs auto ls [folder]`,
+`gs auto runs --changeset <id>`, `gs auto logs --changeset <id> <name> --follow`;
+run one by hand with `gs auto run <automation-id>` (it must list `manual` in `on`).
 
 ## Git mirrors (backup to GitHub)
 

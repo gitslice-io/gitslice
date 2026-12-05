@@ -2,12 +2,13 @@ syntax = "proto3";
 
 package gitslice.config.v1;
 
+import "proto/config/v1/checks.proto";
 import "proto/config/v1/doc_options.proto";
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
 // AutomationsFile is the canonical schema for .gitslice/automations.yaml.
-// Declares event-driven and manual automations (HTTP webhooks, JS workers, CI checks, bash containers/runners, reusable templates, and multi-step pipelines).
+// Declares event-driven CI checks, manual operational runbooks, webhooks, JS workers, bash containers/runners, reusable templates, and multi-step pipelines.
 message AutomationsFile {
   option (file_doc) = {
     filename: "automations.yaml"
@@ -26,6 +27,66 @@ message AutomationsFile {
 
   // Map of local automation ID (^[a-zA-Z0-9_-]+$) to automation definition.
   map<string, Automation> automations = 2 [(field_doc) = {required: true}];
+
+  // Optional default settings inherited by automations in this file unless overridden.
+  AutomationDefaults defaults = 3;
+
+  // Map of DNS-safe sidecar host name (^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$) to sidecar container spec for containerized action.bash runs.
+  map<string, ServiceSpec> services = 4;
+}
+
+// AutomationDefaults defines file-level defaults inherited by automations in .gitslice/automations.yaml.
+message AutomationDefaults {
+  // Default self-hosted runner targets for action.bash automations (string or string[]).
+  repeated string runs_on = 1 [(field_doc) = {yaml_type: "string | string[]"}];
+
+  // Default repository scope materialized into action.bash workspaces.
+  string checkout = 2 [(field_doc) = {
+    allowed_values: [
+      "none",
+      "folder",
+      "account"
+    ]
+  }];
+
+  // Default OCI container image for self-hosted action.bash runs (mutually exclusive with build).
+  string image = 3;
+
+  // Default cached Dockerfile build spec for self-hosted action.bash runs (mutually exclusive with image).
+  BuildSpec build = 4;
+
+  // Default container preparation commands executed once and cached on self-hosted runners.
+  repeated string setup = 5;
+
+  // Default sidecar service names from top-level services.
+  repeated string services = 6;
+
+  // Default persistent build caches inherited by action.bash runs when cache is omitted.
+  repeated BashCacheSpec cache = 7;
+
+  // Default static environment variables merged beneath each action.bash env map.
+  map<string, string> env = 8;
+
+  // Default container memory limit for self-hosted containerized action.bash runs (for example, "4g").
+  string memory = 9;
+
+  // Default container CPU quota for self-hosted containerized action.bash runs (for example, "2").
+  string cpus = 10;
+
+  // Allow outbound internet access inside self-hosted containerized action.bash runs.
+  bool container_network = 11 [(field_doc) = {
+    yaml_name: "network"
+    default_value: "false"
+  }];
+
+  // Default per-run timeout as a Go duration string (for example, "20m").
+  int64 timeout_ms = 12 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
+
+  // When true, matching changeset automations in this file gate submit by default.
+  bool required = 13 [(field_doc) = {default_value: "false"}];
 }
 
 // SecretBinding maps a template secret slot name to a caller secret name.
@@ -135,7 +196,7 @@ message Automation {
   // Action executed when the automation runs (specify exactly one of http, worker, check, bash, uses, or steps).
   Action action = 19 [(field_doc) = {required: true}];
 
-  // When true, matching changesets must wait for this automation's reported checks to pass before submitting.
+  // When true, matching changesets must wait for this automation's checks to pass before submitting. For action.bash automations, omitting checks automatically creates and settles a check named after the automation.
   bool required = 20 [(field_doc) = {default_value: "false"}];
 }
 
@@ -286,6 +347,30 @@ message BashAction {
 
   // Target self-hosted automation agents by group (@account/group), agent ID (agent_<hex>), or runner label (up to 16 targets).
   repeated string runs_on = 10 [(field_doc) = {yaml_type: "string | string[]"}];
+
+  // OCI container image executed on self-hosted runs_on runners (mutually exclusive with build and hosted runtime).
+  string image = 11;
+
+  // Cached Dockerfile build specification executed on self-hosted runs_on runners (mutually exclusive with image and hosted runtime).
+  BuildSpec build = 12;
+
+  // Preparation commands executed once inside the self-hosted container image and cached across runs.
+  repeated string setup = 13;
+
+  // Names of sidecar containers declared under top-level services to start on a private per-run network.
+  repeated string services = 14;
+
+  // Container memory limit on self-hosted runners (for example, "4g").
+  string memory = 15;
+
+  // Container CPU quota on self-hosted runners (for example, "2").
+  string cpus = 16;
+
+  // Allow outbound internet access inside a self-hosted containerized bash run.
+  bool container_network = 17 [(field_doc) = {
+    yaml_name: "network"
+    default_value: "false"
+  }];
 }
 
 // BashCacheSpec declares one persistent build cache entry for a bash action.

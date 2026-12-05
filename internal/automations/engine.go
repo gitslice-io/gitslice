@@ -479,6 +479,9 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 		if err != nil {
 			return err
 		}
+		for _, cr := range created {
+			e.EnsureProjectedChecks(ctx, cr)
+		}
 		if len(collapseIdx) > 0 && len(created) > 0 {
 			collapseByKey := make(map[string]struct{}, len(collapseIdx))
 			for _, idx := range collapseIdx {

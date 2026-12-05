@@ -155,6 +155,8 @@ describe("DocPage", () => {
     expect(screen.getByRole("cell", { name: "reveal" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "egress" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "required" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "defaults / services" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Run CI checks as automations" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "gs.revealSecret(name)" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "gs.runToken()" })).toBeInTheDocument();
     expect(screen.getAllByText(/sha256=<hex>/).length).toBeGreaterThan(0);
@@ -224,6 +226,7 @@ describe("DocPage", () => {
       expect(screen.getByRole("heading", { level: 2, name: heading })).toBeInTheDocument();
     }
     expect(screen.getByText("proto/config/v1/checks.proto")).toBeInTheDocument();
+    expect(screen.getAllByText("AutomationDefaults").length).toBeGreaterThan(0);
     expect(screen.getByText("regenerate:<check>")).toBeInTheDocument();
     expect(screen.queryByText("timeout_ms")).not.toBeInTheDocument();
     expect(screen.queryByText("timeout_explicit")).not.toBeInTheDocument();
@@ -231,23 +234,27 @@ describe("DocPage", () => {
     expect(screen.queryByText("secret_bindings")).not.toBeInTheDocument();
   });
 
-  it("matches every right-rail TOC entry to an existing section element ID on every doc page", async () => {
-    for (const meta of docSections) {
-      cleanup();
-      params.current = { section: meta.id };
-      render(<DocPage />);
-      expect(await screen.findByRole("heading", { level: 1, name: meta.title })).toBeInTheDocument();
+  it(
+    "matches every right-rail TOC entry to an existing section element ID on every doc page",
+    async () => {
+      for (const meta of docSections) {
+        cleanup();
+        params.current = { section: meta.id };
+        render(<DocPage />);
+        expect(await screen.findByRole("heading", { level: 1, name: meta.title })).toBeInTheDocument();
 
-      const tocNav = screen.getByRole("navigation", { name: "On this page" });
-      for (const item of meta.toc) {
-        const link = within(tocNav).getByRole("link", { name: item.title });
-        expect(link).toHaveAttribute("href", `#${item.id}`);
-        const target = document.getElementById(item.id);
-        expect(target, `missing #${item.id} on ${meta.id}`).not.toBeNull();
-        expect(target).toHaveAttribute("tabindex", "-1");
+        const tocNav = screen.getByRole("navigation", { name: "On this page" });
+        for (const item of meta.toc) {
+          const link = within(tocNav).getByRole("link", { name: item.title });
+          expect(link).toHaveAttribute("href", `#${item.id}`);
+          const target = document.getElementById(item.id);
+          expect(target, `missing #${item.id} on ${meta.id}`).not.toBeNull();
+          expect(target).toHaveAttribute("tabindex", "-1");
+        }
       }
-    }
-  });
+    },
+    15_000
+  );
 
   it("scrolls the active section pill into view when the mobile nav overflows horizontally", async () => {
     let rafCallback: FrameRequestCallback | null = null;

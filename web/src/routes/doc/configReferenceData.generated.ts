@@ -156,7 +156,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
     "filename": "automations.yaml",
     "slug": "automations",
     "title": ".gitslice/automations.yaml",
-    "summary": "Declares event-driven and manual automations (HTTP webhooks, JS workers, CI checks, bash containers/runners, reusable templates, and multi-step pipelines).",
+    "summary": "Declares event-driven CI checks, manual operational runbooks, webhooks, JS workers, bash containers/runners, reusable templates, and multi-step pipelines.",
     "resolution": "Always loaded from landed main (never an unsubmitted changeset). Edits to .gitslice/ require admin approval.",
     "guideSection": "automations",
     "guideLabel": "Automations guide",
@@ -167,7 +167,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
         "id": "automations-automationsfile",
         "path": "Top-level",
         "messageName": "AutomationsFile",
-        "description": "Declares event-driven and manual automations (HTTP webhooks, JS workers, CI checks, bash containers/runners, reusable templates, and multi-step pipelines).",
+        "description": "Declares event-driven CI checks, manual operational runbooks, webhooks, JS workers, bash containers/runners, reusable templates, and multi-step pipelines.",
         "fields": [
           {
             "key": "version",
@@ -184,6 +184,18 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "required": true,
             "description": "Map of local automation ID (^[a-zA-Z0-9_-]+$) to automation definition.",
             "refObjectId": "automations-automation"
+          },
+          {
+            "key": "defaults",
+            "type": "AutomationDefaults",
+            "description": "Optional default settings inherited by automations in this file unless overridden.",
+            "refObjectId": "automations-automationdefaults"
+          },
+          {
+            "key": "services",
+            "type": "map<string, ServiceSpec>",
+            "description": "Map of DNS-safe sidecar host name (^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$) to sidecar container spec for containerized action.bash runs.",
+            "refObjectId": "automations-servicespec"
           }
         ]
       },
@@ -319,7 +331,123 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "key": "required",
             "type": "boolean",
             "defaultValue": "false",
-            "description": "When true, matching changesets must wait for this automation's reported checks to pass before submitting."
+            "description": "When true, matching changesets must wait for this automation's checks to pass before submitting. For action.bash automations, omitting checks automatically creates and settles a check named after the automation."
+          }
+        ]
+      },
+      {
+        "id": "automations-automationdefaults",
+        "path": "defaults",
+        "messageName": "AutomationDefaults",
+        "description": "File-level defaults inherited by automations in .gitslice/automations.yaml.",
+        "fields": [
+          {
+            "key": "runs_on",
+            "type": "string | string[]",
+            "description": "Default self-hosted runner targets for action.bash automations (string or string[])."
+          },
+          {
+            "key": "checkout",
+            "type": "string",
+            "allowedValues": [
+              "none",
+              "folder",
+              "account"
+            ],
+            "description": "Default repository scope materialized into action.bash workspaces."
+          },
+          {
+            "key": "image",
+            "type": "string",
+            "description": "Default OCI container image for self-hosted action.bash runs (mutually exclusive with build)."
+          },
+          {
+            "key": "build",
+            "type": "BuildSpec",
+            "description": "Default cached Dockerfile build spec for self-hosted action.bash runs (mutually exclusive with image).",
+            "refObjectId": "automations-buildspec"
+          },
+          {
+            "key": "setup",
+            "type": "string[]",
+            "description": "Default container preparation commands executed once and cached on self-hosted runners."
+          },
+          {
+            "key": "services",
+            "type": "string[]",
+            "description": "Default sidecar service names from top-level services."
+          },
+          {
+            "key": "cache",
+            "type": "BashCacheSpec[]",
+            "description": "Default persistent build caches inherited by action.bash runs when cache is omitted.",
+            "refObjectId": "automations-bashcachespec"
+          },
+          {
+            "key": "env",
+            "type": "map<string, string>",
+            "description": "Default static environment variables merged beneath each action.bash env map."
+          },
+          {
+            "key": "memory",
+            "type": "string",
+            "description": "Default container memory limit for self-hosted containerized action.bash runs (for example, \"4g\")."
+          },
+          {
+            "key": "cpus",
+            "type": "string",
+            "description": "Default container CPU quota for self-hosted containerized action.bash runs (for example, \"2\")."
+          },
+          {
+            "key": "network",
+            "type": "boolean",
+            "defaultValue": "false",
+            "description": "Allow outbound internet access inside self-hosted containerized action.bash runs."
+          },
+          {
+            "key": "timeout",
+            "type": "duration",
+            "description": "Default per-run timeout as a Go duration string (for example, \"20m\")."
+          },
+          {
+            "key": "required",
+            "type": "boolean",
+            "defaultValue": "false",
+            "description": "When true, matching changeset automations in this file gate submit by default."
+          }
+        ]
+      },
+      {
+        "id": "automations-servicespec",
+        "path": "services.<name>",
+        "messageName": "ServiceSpec",
+        "description": "A sidecar container started alongside a check on a private per-run network.",
+        "fields": [
+          {
+            "key": "image",
+            "type": "string",
+            "required": true,
+            "description": "OCI container image for the sidecar service."
+          },
+          {
+            "key": "env",
+            "type": "map<string, string>",
+            "description": "Environment variables passed to the service container."
+          },
+          {
+            "key": "ready",
+            "type": "string",
+            "description": "Command polled inside the service container until exit code 0 before starting the check."
+          },
+          {
+            "key": "ready_timeout",
+            "type": "duration",
+            "description": "Maximum wait time for the ready probe to succeed (Go duration string)."
+          },
+          {
+            "key": "memory",
+            "type": "string",
+            "description": "Optional memory limit for the service container (for example, \"2g\")."
           }
         ]
       },
@@ -445,6 +573,62 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
         ]
       },
       {
+        "id": "automations-buildspec",
+        "path": "defaults.build",
+        "messageName": "BuildSpec",
+        "description": "A container image built from a Dockerfile in the tree and cached until its inputs change.",
+        "fields": [
+          {
+            "key": "context",
+            "type": "string",
+            "defaultValue": ".",
+            "description": "Build context directory (folder-relative or \"/\"-absolute)."
+          },
+          {
+            "key": "dockerfile",
+            "type": "string",
+            "required": true,
+            "description": "Dockerfile path relative to context."
+          },
+          {
+            "key": "inputs",
+            "type": "string[]",
+            "description": "Files and directories relative to context hashed to decide when to rebuild the cached image."
+          },
+          {
+            "key": "timeout",
+            "type": "duration",
+            "defaultValue": "30m",
+            "description": "Maximum time allowed for building the container image (Go duration string)."
+          }
+        ]
+      },
+      {
+        "id": "automations-bashcachespec",
+        "path": "defaults.cache[]",
+        "messageName": "BashCacheSpec",
+        "description": "One persistent build cache entry for a bash action.",
+        "fields": [
+          {
+            "key": "key",
+            "type": "string",
+            "required": true,
+            "description": "Primary cache key (max 128 chars; supports ${{ hashFiles('go.sum') }})."
+          },
+          {
+            "key": "restore_keys",
+            "type": "string[]",
+            "description": "Ordered fallback key prefixes checked when key misses (up to 8)."
+          },
+          {
+            "key": "paths",
+            "type": "string[]",
+            "required": true,
+            "description": "Absolute or workspace-relative paths saved and restored with this cache entry (up to 8)."
+          }
+        ]
+      },
+      {
         "id": "automations-httpaction",
         "path": "automations.<name>.action.http",
         "messageName": "HttpAction",
@@ -552,6 +736,43 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "key": "runs_on",
             "type": "string | string[]",
             "description": "Target self-hosted automation agents by group (@account/group), agent ID (agent_<hex>), or runner label (up to 16 targets)."
+          },
+          {
+            "key": "image",
+            "type": "string",
+            "description": "OCI container image executed on self-hosted runs_on runners (mutually exclusive with build and hosted runtime)."
+          },
+          {
+            "key": "build",
+            "type": "BuildSpec",
+            "description": "Cached Dockerfile build specification executed on self-hosted runs_on runners (mutually exclusive with image and hosted runtime).",
+            "refObjectId": "automations-buildspec"
+          },
+          {
+            "key": "setup",
+            "type": "string[]",
+            "description": "Preparation commands executed once inside the self-hosted container image and cached across runs."
+          },
+          {
+            "key": "services",
+            "type": "string[]",
+            "description": "Names of sidecar containers declared under top-level services to start on a private per-run network."
+          },
+          {
+            "key": "memory",
+            "type": "string",
+            "description": "Container memory limit on self-hosted runners (for example, \"4g\")."
+          },
+          {
+            "key": "cpus",
+            "type": "string",
+            "description": "Container CPU quota on self-hosted runners (for example, \"2\")."
+          },
+          {
+            "key": "network",
+            "type": "boolean",
+            "defaultValue": "false",
+            "description": "Allow outbound internet access inside a self-hosted containerized bash run."
           }
         ]
       },
@@ -644,31 +865,6 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "key": "with",
             "type": "map<string, string>",
             "description": "Input values passed to the reusable template (values support ${{ inputs.* }} and ${{ steps.* }} expressions)."
-          }
-        ]
-      },
-      {
-        "id": "automations-bashcachespec",
-        "path": "automations.<name>.action.bash.cache[]",
-        "messageName": "BashCacheSpec",
-        "description": "One persistent build cache entry for a bash action.",
-        "fields": [
-          {
-            "key": "key",
-            "type": "string",
-            "required": true,
-            "description": "Primary cache key (max 128 chars; supports ${{ hashFiles('go.sum') }})."
-          },
-          {
-            "key": "restore_keys",
-            "type": "string[]",
-            "description": "Ordered fallback key prefixes checked when key misses (up to 8)."
-          },
-          {
-            "key": "paths",
-            "type": "string[]",
-            "required": true,
-            "description": "Absolute or workspace-relative paths saved and restored with this cache entry (up to 8)."
           }
         ]
       }

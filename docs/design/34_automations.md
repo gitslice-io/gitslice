@@ -514,6 +514,40 @@ action:
   `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`; max 50 outputs/run, max 16 KiB/value;
   masked for all folder secrets in both `GsBridge` and the server.
 
+## Unified CI Checks & Automations
+
+Automations are the single execution model for both CI checks and event/manual
+workflows, while **Checks** (`CheckRun`) remain the pass/fail verdict and submit
+gate interface on a patchset:
+
+- **File-level `defaults:` and `services:` in `.gitslice/automations.yaml`:**
+  Share `runs_on`, `checkout`, `image`, `build`, `setup`, `services`, `cache`,
+  `env`, `memory`, `cpus`, `network`, `timeout`, and `required` across every
+  automation in the file, and declare sidecar containers (`postgres`, `mysql`,
+  etc.) once under top-level `services:`.
+- **Self-hosted container/build/service execution on `action.bash`:**
+  When `action.bash.runs_on` is set, runners execute `image:`, cached
+  Dockerfile `build:`, `setup:`, and `services:` sidecars via `internal/checkexec`
+  (Docker/Podman), reusing the exact same isolation and image caching as
+  `.gitslice/checks.yaml`.
+- **Automatic CheckRun projection (`required: true` on `action.bash`):**
+  Setting `required: true` on a changeset-triggered `action.bash` automation
+  automatically defaults `checks: [<automation-name>]` (and `checkout: folder`)
+  and projects the run's lifecycle onto a patchset `CheckRun`
+  (`queued` -> `running` -> `passed` / `failed` / `errored` / `canceled`)
+  without requiring manual `gs-auto check` calls or a separate `checks.yaml`
+  wrapper. Scripts that explicitly call `gs-auto check update` keep full control
+  of their custom check verdict and annotations.
+- **Unified self-hosted runner & local `gs ci`:**
+  `gs agent start --account <account> [--label <label>]` runs both the
+  `agentd` stream (for legacy `checks.yaml`) and the `action.bash` `runs_on`
+  claim loop in one process. Locally, `gs ci` executes both `.gitslice/checks.yaml`
+  checks and matching changeset `action.bash` automations against uncommitted
+  workspace edits.
+- **Backward compatibility:**
+  Existing `.gitslice/checks.yaml` files and `action.check` automations remain
+  fully supported.
+
 ## Trying Automations Before Landing
 
 Two workflows allow testing draft automations without landing to `main`:

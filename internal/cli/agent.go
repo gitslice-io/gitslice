@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,12 +17,15 @@ import (
 )
 
 type agentStartOptions struct {
-	Name        string
-	Automation  bool
-	CI          bool
-	IdleTimeout time.Duration
-	DetachAfter time.Duration
-	DetachSet   bool
+	Name         string
+	Automation   bool
+	CI           bool
+	Account      string
+	Labels       []string
+	PollInterval time.Duration
+	IdleTimeout  time.Duration
+	DetachAfter  time.Duration
+	DetachSet    bool
 }
 
 type agentDaemonOutput struct {
@@ -75,14 +79,17 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	markSchemaGroup(agentCmd)
 	startCmd := &cobra.Command{
 		Use:   "start",
-		Short: "Start a local automation/CI agent daemon",
-		Args:  noArgs("gs agent start [--name NAME] [--automation] [--detach-after DURATION]"),
+		Short: "Start a unified local automation & CI agent daemon",
+		Args:  noArgs("gs agent start [--name NAME] [--account ACCOUNT] [--label LABEL]... [--automation] [--detach-after DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			return r.runAgentStart(cmd.Context(), *opts, start)
 		},
 	}
 	startCmd.Flags().StringVar(&start.Name, "name", start.Name, "name the daemon registers with; starting again with the same name finds the same daemon, with the slices that use it and the name gs agent rename gave it")
+	startCmd.Flags().StringVar(&start.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same daemon process (env GITSLICE_RUNNER_ACCOUNT)")
+	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
+	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for action.bash runs_on jobs when --account is set")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
 	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
 	startCmd.Flags().BoolVar(&start.Automation, "automation", false, "run as an automation agent (checks and automation jobs; default)")
@@ -205,7 +212,40 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	signalCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	daemon := agentd.NewDaemon(signalCtx, r.agentHost(cfg, opts))
+	runnerAccount := strings.TrimSpace(in.Account)
+	if runnerAccount == "" {
+		runnerAccount = strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_ACCOUNT"))
+	}
+	runnerLabels := append([]string(nil), in.Labels...)
+	if len(runnerLabels) == 0 {
+		if raw := strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_LABELS")); raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					runnerLabels = append(runnerLabels, trimmed)
+				}
+			}
+		}
+	}
+
+	host := r.agentHost(cfg, opts)
+	var runnerStarted bool
+	if runnerAccount != "" {
+		origReportOnline := host.ReportOnline
+		host.ReportOnline = func(daemonID string) error {
+			if !runnerStarted {
+				runnerStarted = true
+				go func() {
+					_ = r.runAgentRunnerLoop(signalCtx, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "")
+				}()
+			}
+			if origReportOnline != nil {
+				return origReportOnline(daemonID)
+			}
+			return nil
+		}
+	}
+
+	daemon := agentd.NewDaemon(signalCtx, host)
 	daemon.WorkingDir = root
 	daemon.Name = in.Name
 	daemon.DetachAfter = detachAfter

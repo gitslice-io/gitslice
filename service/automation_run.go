@@ -122,6 +122,7 @@ func (s *AutomationRunService) StartRun(ctx context.Context, req *corev1.StartAu
 		}
 		return nil, err
 	}
+	s.Engine.MarkProjectedChecksRunning(ctx, *run)
 	return resp, nil
 }
 
@@ -327,7 +328,7 @@ func (s *AutomationRunService) FinishRun(ctx context.Context, req *corev1.Finish
 		}
 		update.Status, update.Error = outcome, truncate(message, 2000)
 	case "", "succeeded":
-		open := len(s.Engine.OpenChecks(ctx, *run)) > 0
+		open := call.spec.Automation.Action.Kind != automations.ActionBash && len(s.Engine.OpenChecks(ctx, *run)) > 0
 		switch {
 		case req.GetFinish():
 			update.Status = s.checksOutcome(ctx, *run)
@@ -352,11 +353,15 @@ func (s *AutomationRunService) FinishRun(ctx context.Context, req *corev1.Finish
 		return nil, grpcError(err)
 	}
 	if storage.AutomationRunFinal(updated.Status) {
-		reason := "the trigger run ended without a result"
-		if updated.Status != storage.AutomationRunSucceeded {
-			reason = "the trigger run " + updated.Status + ": " + updated.Error
+		if call.spec.Automation.Action.Kind == automations.ActionBash {
+			s.Engine.SettleBashChecks(call.ctx, *updated)
+		} else {
+			reason := "the trigger run ended without a result"
+			if updated.Status != storage.AutomationRunSucceeded {
+				reason = "the trigger run " + updated.Status + ": " + updated.Error
+			}
+			s.Engine.CloseChecks(call.ctx, *updated, "errored", truncate(reason, 500))
 		}
-		s.Engine.CloseChecks(call.ctx, *updated, "errored", truncate(reason, 500))
 		s.Engine.OnRunFinished(ctx, *updated)
 	}
 	return automationRunProto(*updated), nil
