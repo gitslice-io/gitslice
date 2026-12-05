@@ -2,6 +2,7 @@ package gitcompat
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -123,15 +124,19 @@ func (p *publisher[T]) loop(key string, job *publishJob[T]) {
 		err := p.run(ctx, key, *snapshot)
 		cancel()
 		if err != nil {
-			slog.Warn(p.label+" failed", "repo", key+".git", "error", err)
-			recordGitMirror("publish", "error")
+			if errors.Is(err, errMirrorLeaseBusy) {
+				slog.Debug(p.label+" deferred; lease held by another replica", "repo", key+".git")
+			} else {
+				slog.Warn(p.label+" failed", "repo", key+".git", "error", err)
+				recordGitMirror("publish", "error")
+			}
 		} else {
 			failures = 0
 			slog.Info(p.label, "repo", key+".git", "total_ms", time.Since(started).Milliseconds())
 			recordGitMirror("publish", "ok")
 		}
 		p.mu.Lock()
-		retry := err != nil && job.pending == nil && failures < p.retries
+		retry := err != nil && !errors.Is(err, errMirrorLeaseBusy) && job.pending == nil && failures < p.retries
 		if retry {
 			failures++
 			job.pending = snapshot
@@ -144,7 +149,7 @@ func (p *publisher[T]) loop(key string, job *publishJob[T]) {
 		}
 		more := job.pending != nil
 		p.mu.Unlock()
-		if more {
+		if more && !errors.Is(err, errMirrorLeaseBusy) {
 			// Debounces a burst of landings; after a failure it is also the backoff.
 			time.Sleep(p.interval * time.Duration(1<<failures))
 		}

@@ -74,9 +74,16 @@ func (s *AgentService) runClusterBus(ctx context.Context) {
 					RunId: sig.Ref,
 				}}})
 			}
+		case clusterbus.KindCommitPublished:
+			if s.onCommitPublished != nil {
+				s.onCommitPublished(sig.Target)
+			}
 		case clusterbus.KindBusReconnected:
 			if s.checkLogs != nil {
 				s.checkLogs.PublishAll(nil)
+			}
+			if s.onCommitPublished != nil {
+				s.onCommitPublished("")
 			}
 			if s.hub != nil && s.dispatcher != nil {
 				for _, daemonID := range s.hub.OnlineDaemonIDs() {

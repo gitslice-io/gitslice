@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -13,6 +14,11 @@ import (
 	"gitslice.io/gitslice/internal/sqldb"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+)
+
+const (
+	ensureDirsLeaseTTL  = 15 * time.Second
+	ensureDirsLeaseWait = 2 * time.Second
 )
 
 // EnsureDirectories creates any missing directories along dirPaths in a single
@@ -30,6 +36,70 @@ func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID strin
 	message = strings.TrimSpace(message)
 	if message == "" {
 		message = "Create directories"
+	}
+
+	// Fast unlocked check: if every requested directory already exists (or a
+	// requested path conflicts with a non-directory file), return immediately
+	// without contending on the publisher lease.
+	if s.leases != nil {
+		var initialRootTreeID string
+		err := s.db.QueryRowContext(ctx, `
+			select c.root_tree_id
+			from refs r
+			join commits c on c.id = r.commit_id
+			where r.name = $1
+		`, DefaultTargetRef).Scan(&initialRootTreeID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		hasMissing := false
+		for _, p := range candidates {
+			entry, getErr := s.trees.GetEntry(ctx, initialRootTreeID, p)
+			if errors.Is(getErr, treestore.ErrNotFound) {
+				hasMissing = true
+				continue
+			}
+			if getErr != nil {
+				return nil, getErr
+			}
+			if entry.Kind != "directory" {
+				return nil, fmt.Errorf("%w: %s is not a directory", ErrInvalid, p)
+			}
+		}
+		if !hasMissing {
+			return nil, nil
+		}
+
+		leaseName := storage.PublisherLeaseName(DefaultTargetRef)
+		leaseOwner, randErr := objectid.RandomID("dir")
+		if randErr != nil || leaseOwner == "" {
+			leaseOwner = "ensure_dirs"
+		} else {
+			leaseOwner = storage.FormatLeaseOwner("ensure_dirs", leaseOwner)
+		}
+		releaseLease, acquired, leaseErr := storage.AcquireLeaseWithRetry(
+			ctx,
+			s.leases,
+			leaseName,
+			leaseOwner,
+			ensureDirsLeaseTTL,
+			ensureDirsLeaseWait,
+		)
+		if leaseErr != nil {
+			if ctx.Err() != nil {
+				return nil, leaseErr
+			}
+			slog.Debug("ensure directories publisher lease acquire failed; falling back to ref CAS", "ref", DefaultTargetRef, "error", leaseErr)
+		} else if acquired && releaseLease != nil {
+			stopRenew := storage.KeepLeaseAlive(ctx, s.leases, leaseName, leaseOwner, ensureDirsLeaseTTL)
+			defer func() {
+				stopRenew()
+				releaseLease()
+			}()
+		}
 	}
 
 	const maxEnsureDirsCASAttempts = 5

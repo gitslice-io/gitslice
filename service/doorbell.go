@@ -6,7 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/doorbell"
+	"gitslice.io/gitslice/internal/storage"
 )
 
 const (
@@ -40,7 +42,9 @@ func (s *AgentService) ringDaemon(ctx context.Context, daemonID string, queued i
 			var listening int
 			if listening, err = s.doorbell.Ring(ringCtx, daemonID, queued); err == nil {
 				if listening == 0 && len(s.hub.Conns(daemonID)) == 0 && !s.dispatcher.onDemand[daemonID] {
-					_ = s.Agents.SetDaemonStandby(ringCtx, daemonID, time.Time{})
+					if !s.daemonConnectedElsewhere(ringCtx, daemonID) {
+						_ = s.Agents.SetDaemonStandby(ringCtx, daemonID, time.Time{})
+					}
 				}
 				return
 			}
@@ -48,6 +52,56 @@ func (s *AgentService) ringDaemon(ctx context.Context, daemonID string, queued i
 		}
 		slog.Warn("could not ring the doorbell; the daemon finds its runs at its next poll", "daemon_id", daemonID, "error", err)
 	}()
+}
+
+// daemonConnectedElsewhere reports whether daemonID appears to be actively
+// connected to another server replica (via recently claimed runs, a fresh
+// online last_seen_at heartbeat in storage, or an active daemon_conn lease
+// when an idle peer stream hasn't written last_seen_at recently) so a peer
+// replica receiving listening==0 from the doorbell does not clear its
+// standby_until horizon. Read-only checks run first to avoid unnecessary
+// worker_leases writes.
+func (s *AgentService) daemonConnectedElsewhere(ctx context.Context, daemonID string) bool {
+	if s == nil {
+		return false
+	}
+	if s.Checks != nil {
+		if unclaimed, err := s.Checks.CountUnclaimedCheckRuns(ctx, daemonID); err == nil && unclaimed == 0 {
+			// Another replica already claimed the queued runs for this daemon.
+			return true
+		}
+	}
+	if s.Agents != nil {
+		d, err := s.Agents.GetDaemon(ctx, daemonID)
+		if err != nil {
+			return true
+		}
+		if d.GetStatus() == "online" {
+			if lastSeen, parseErr := time.Parse(time.RFC3339Nano, d.GetLastSeenAt()); parseErr == nil && time.Since(lastSeen) <= storage.DaemonStaleAfter {
+				return true
+			}
+		}
+	}
+	if s.leases != nil {
+		leaseName := storage.DaemonConnLeaseName(daemonID)
+		token, randErr := objectid.RandomID("prb")
+		if randErr != nil || token == "" {
+			token = "probe"
+		}
+		probeOwner := storage.FormatLeaseOwner("doorbell_probe", token)
+		acquired, err := s.leases.TryAcquireLease(ctx, leaseName, probeOwner, 5*time.Second)
+		if err != nil {
+			// Fail safe on transient coordinator errors rather than clobbering standby.
+			return true
+		}
+		if !acquired {
+			return true
+		}
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		_ = s.leases.ReleaseLease(relCtx, leaseName, probeOwner)
+		cancel()
+	}
+	return false
 }
 
 // setCIRunners names the daemons whose processes the doorbell starts on

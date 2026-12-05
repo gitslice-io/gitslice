@@ -26,6 +26,7 @@ type Stores struct {
 	Feedback    *FeedbackStore
 	Blames      *BlameStore
 	GitMirrors  *GitMirrorStore
+	Coordinator *LeaseStore
 
 	backend *backend
 }
@@ -121,6 +122,7 @@ type backend struct {
 	checkRunSupersededBy    map[string]string
 	checkRunLogs            map[string][]*corev1.CheckRunLog
 	patchsetSecretAllowance map[string]storage.PatchsetSecretAllowance
+	workerLeases            map[string]workerLeaseRecord
 }
 
 type cliLoginSession struct {
@@ -234,6 +236,7 @@ func New() *Stores {
 		checkRunSupersededBy:    map[string]string{},
 		checkRunLogs:            map[string][]*corev1.CheckRunLog{},
 		patchsetSecretAllowance: map[string]storage.PatchsetSecretAllowance{},
+		workerLeases:            map[string]workerLeaseRecord{},
 	}
 	root := &corev1.Commit{
 		Id:         "mem_root",
@@ -259,6 +262,7 @@ func New() *Stores {
 		Feedback:    &FeedbackStore{b: b},
 		Blames:      &BlameStore{b: b},
 		GitMirrors:  &GitMirrorStore{b: b},
+		Coordinator: &LeaseStore{b: b},
 		backend:     b,
 	}
 }

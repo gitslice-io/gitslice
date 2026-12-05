@@ -43,3 +43,31 @@ func TestHubDaemonLifecycleAndEventFanout(t *testing.T) {
 		t.Fatalf("OnlineDaemonIDs = %v, want empty", h.OnlineDaemonIDs())
 	}
 }
+
+func TestDaemonConnTrySendIsStrictlyNonBlocking(t *testing.T) {
+	h := New()
+	conn := h.RegisterDaemon("d_slow", "d_slow/inst-1", 1)
+	defer h.UnregisterDaemon(conn)
+
+	bufCap := cap(conn.Send)
+	for i := 0; i < bufCap; i++ {
+		if !conn.TrySend(&corev1.ServerMessage{}) {
+			t.Fatalf("TrySend #%d returned false before buffer reached capacity %d", i, bufCap)
+		}
+	}
+
+	// Buffer is full: TrySend must return false immediately without blocking.
+	done := make(chan bool, 1)
+	go func() {
+		done <- conn.TrySend(&corev1.ServerMessage{})
+	}()
+	if sent := <-done; sent {
+		t.Fatal("TrySend on full Send channel returned true, want false")
+	}
+
+	// Draining one message allows another send immediately.
+	<-conn.Send
+	if !conn.TrySend(&corev1.ServerMessage{}) {
+		t.Fatal("TrySend returned false after draining one slot")
+	}
+}

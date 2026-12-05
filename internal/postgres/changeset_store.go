@@ -21,8 +21,15 @@ type ChangesetStore struct {
 	trees            *treestore.Store
 	repository       *RepositoryStore
 	slices           *SliceStore
+	leases           storage.LeaseCoordinator
 	onPendingPublish func()
 	numberAlloc      sliceNumberAllocator
+}
+
+// SetLeaseCoordinator overrides the LeaseCoordinator used by direct ref
+// publishers such as PublishGitImportBatch.
+func (s *ChangesetStore) SetLeaseCoordinator(coord storage.LeaseCoordinator) {
+	s.leases = coord
 }
 
 func (s *ChangesetStore) pubDB() *sql.DB {

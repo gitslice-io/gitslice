@@ -618,3 +618,91 @@ func TestCarryoverPolicyAllowlistAndMetadataRoundTrip(t *testing.T) {
 		t.Fatal("expected plain summary not to parse as carryover metadata")
 	}
 }
+
+func TestLockMergeTargetDistributedSerializationAcrossReplicas(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
+	mem.PutSlice(sliceRef, []string{"/acme/payment"}, "private")
+
+	stores := Stores{
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: mem.Changesets,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Agents:     mem.Agents,
+		Checks:     mem.Checks,
+	}
+	podA := New(stores, mem.Objects, nil, Options{
+		LeaseCoordinator: mem.Coordinator,
+		NodeID:           "pod-a",
+	})
+	podB := New(stores, mem.Objects, nil, Options{
+		LeaseCoordinator: mem.Coordinator,
+		NodeID:           "pod-b",
+	})
+
+	cs := &corev1.Changeset{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+	}
+
+	unlockA, err := podA.Changeset.lockMergeTarget(ctx, cs)
+	if err != nil {
+		t.Fatalf("podA lockMergeTarget: %v", err)
+	}
+
+	// While podA holds the distributed lease, a short-deadline podB acquisition must cancel cleanly
+	// and release its local keylock.
+	shortCtx, cancelShort := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer cancelShort()
+	if _, err := podB.Changeset.lockMergeTarget(shortCtx, cs); !errors.Is(err, context.DeadlineExceeded) {
+		unlockA()
+		t.Fatalf("podB lockMergeTarget while podA held lease = %v, want DeadlineExceeded", err)
+	}
+	if got := podB.Changeset.changesetCore.mergeLocks.Len(); got != 0 {
+		unlockA()
+		t.Fatalf("podB local mergeLocks.Len() after failed acquire = %d, want 0", got)
+	}
+
+	// Concurrent podB waiter must block until podA unlocks, then acquire immediately.
+	acquiredB := make(chan func(), 1)
+	errB := make(chan error, 1)
+	go func() {
+		u, lockErr := podB.Changeset.lockMergeTarget(ctx, cs)
+		if lockErr != nil {
+			errB <- lockErr
+			return
+		}
+		acquiredB <- u
+	}()
+
+	select {
+	case <-acquiredB:
+		unlockA()
+		t.Fatal("podB acquired merge target lock while podA still held distributed lease")
+	case err := <-errB:
+		unlockA()
+		t.Fatalf("podB lockMergeTarget error: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	unlockA()
+	select {
+	case unlockB := <-acquiredB:
+		unlockB()
+	case err := <-errB:
+		t.Fatalf("podB lockMergeTarget error after podA unlock: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("podB did not acquire merge target lock after podA unlocked")
+	}
+
+	if got := podA.Changeset.changesetCore.mergeLocks.Len(); got != 0 {
+		t.Fatalf("podA mergeLocks.Len() = %d, want 0", got)
+	}
+	if got := podB.Changeset.changesetCore.mergeLocks.Len(); got != 0 {
+		t.Fatalf("podB mergeLocks.Len() = %d, want 0", got)
+	}
+}

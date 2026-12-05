@@ -14,10 +14,19 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/storage"
+)
+
+var errMirrorLeaseBusy = errors.New("gitcompat: gitcover lease held by another replica")
+
+const (
+	packMirrorLeaseTTL  = time.Minute
+	packMirrorLeaseWait = 2 * time.Second
 )
 
 // A PackMirror keeps a slice's Git history in the object store as the pack
@@ -105,20 +114,39 @@ func (o packObject) partSize() int64 {
 type PackMirror struct {
 	store ObjectStore
 	pub   *publisher[packSnapshot]
+
+	leaseMu    sync.Mutex
+	leases     storage.LeaseCoordinator
+	leaseOwner string
 }
 
 type packSnapshot struct {
-	account, slice, repoPath string
-	nativeHead, gitHead      string
-	packs                    []string
-	state                    []byte // the projection state, gzipped JSON
+	account, slice, sliceID, repoPath string
+	nativeHead, gitHead               string
+	packs                             []string
+	state                             []byte // the projection state, gzipped JSON
 }
 
 // NewPackMirror mirrors every slice's projection into store.
 func NewPackMirror(store ObjectStore) *PackMirror {
 	m := &PackMirror{store: store}
-	m.pub = newPublisher("git projection packs mirrored", func(ctx context.Context, _ string, s packSnapshot) error { return m.push(ctx, &s) })
+	m.pub = newPublisher("git projection packs mirrored", func(ctx context.Context, _ string, s packSnapshot) error { return m.push(ctx, &s, false) })
 	return m
+}
+
+// SetLeaseCoordinator configures an optional distributed LeaseCoordinator used
+// to serialize manifest.json updates across replicas.
+func (m *PackMirror) SetLeaseCoordinator(coord storage.LeaseCoordinator, owner string) {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+	m.leases = coord
+	m.leaseOwner = strings.TrimSpace(owner)
+}
+
+func (m *PackMirror) leaseConfig() (storage.LeaseCoordinator, string) {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+	return m.leases, m.leaseOwner
 }
 
 func mirrorPrefix(account, slice string) string {
@@ -135,10 +163,55 @@ func (m *PackMirror) Publish(_ context.Context, account, slice, repoPath string,
 		return
 	}
 	m.pub.submit(account+"/"+slice, packSnapshot{
-		account: account, slice: slice, repoPath: repoPath,
+		account: account, slice: slice, sliceID: state.SliceID, repoPath: repoPath,
 		nativeHead: state.NativeHeadID, gitHead: state.GitHead,
 		packs: append([]string(nil), state.HistoryPacks...), state: raw,
 	})
+}
+
+// PushSync uploads the mirrored packs and manifest synchronously inside the
+// caller's context, retrying transient failures before returning. Compact uses
+// PushSync with leaseHeld=true while it holds the gitcover lease so no
+// detached background push can ever run after the lease is released.
+func (m *PackMirror) PushSync(ctx context.Context, account, slice, repoPath string, state *projectionState, leaseHeld bool) error {
+	if state == nil || state.GitHead == "" {
+		return nil
+	}
+	raw, err := encodeState(state)
+	if err != nil {
+		return fmt.Errorf("encode state: %w", err)
+	}
+	snap := packSnapshot{
+		account: account, slice: slice, sliceID: state.SliceID, repoPath: repoPath,
+		nativeHead: state.NativeHeadID, gitHead: state.GitHead,
+		packs: append([]string(nil), state.HistoryPacks...), state: raw,
+	}
+	started := time.Now()
+	var lastErr error
+	for attempt := 0; attempt <= mirrorPushRetries; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(time.Second * time.Duration(1<<(attempt-1)))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		lastErr = m.push(ctx, &snap, leaseHeld)
+		if lastErr == nil {
+			slog.Info("git projection packs mirrored", "repo", account+"/"+slice+".git", "total_ms", time.Since(started).Milliseconds())
+			recordGitMirror("publish", "ok")
+			return nil
+		}
+		if ctx.Err() != nil || errors.Is(lastErr, errMirrorLeaseBusy) {
+			break
+		}
+	}
+	if !errors.Is(lastErr, errMirrorLeaseBusy) {
+		recordGitMirror("publish", "error")
+	}
+	return lastErr
 }
 
 // Settle waits for the publish that Publish started; see Mirror.
@@ -174,7 +247,33 @@ func decodeState(r io.Reader) (*projectionState, error) {
 	return &state, nil
 }
 
-func (m *PackMirror) push(ctx context.Context, s *packSnapshot) error {
+func (m *PackMirror) push(ctx context.Context, s *packSnapshot, leaseHeld bool) error {
+	if !leaseHeld {
+		if leases, baseOwner := m.leaseConfig(); leases != nil {
+			sliceKey := strings.TrimSpace(s.sliceID)
+			if sliceKey == "" {
+				sliceKey = s.account + "/" + s.slice
+			}
+			leaseName := storage.GitCoverLeaseName(sliceKey)
+			token, randErr := objectid.RandomID("mir")
+			if randErr != nil || token == "" {
+				token = "mirror"
+			}
+			owner := storage.FormatLeaseOwner(baseOwner, token)
+			release, acquired, err := storage.AcquireLeaseWithRetry(ctx, leases, leaseName, owner, packMirrorLeaseTTL, packMirrorLeaseWait)
+			if err != nil {
+				return fmt.Errorf("acquire mirror lease: %w", err)
+			}
+			if !acquired {
+				return errMirrorLeaseBusy
+			}
+			stopRenew := storage.KeepLeaseAlive(ctx, leases, leaseName, owner, packMirrorLeaseTTL)
+			defer func() {
+				stopRenew()
+				release()
+			}()
+		}
+	}
 	prefix := mirrorPrefix(s.account, s.slice)
 	// Read, not remembered: another instance may have published since, and
 	// what it uploaded is reusable.

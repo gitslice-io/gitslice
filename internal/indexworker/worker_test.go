@@ -233,3 +233,113 @@ func waitForProcessedCall(t *testing.T, calls <-chan processCall, timeout time.D
 		}
 	}
 }
+
+type testOutboxLeaseCoordinator struct {
+	mu           sync.Mutex
+	owner        string
+	until        time.Time
+	acquireCalls int
+}
+
+func (c *testOutboxLeaseCoordinator) TryAcquireLease(_ context.Context, _, owner string, ttl time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.acquireCalls++
+	now := time.Now()
+	if c.owner != "" && c.owner != owner && !c.until.Before(now) {
+		return false, nil
+	}
+	c.owner = owner
+	c.until = now.Add(ttl)
+	return true, nil
+}
+
+func (c *testOutboxLeaseCoordinator) ReleaseLease(_ context.Context, _, owner string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.owner == owner {
+		c.owner = ""
+		c.until = time.Time{}
+	}
+	return nil
+}
+
+func (c *testOutboxLeaseCoordinator) currentOwner() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.owner
+}
+
+func (c *testOutboxLeaseCoordinator) acquires() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.acquireCalls
+}
+
+func TestWorkerLeasedOutboxSkipsStandbyReleasesOnEmptyAndHonorsIdleGate(t *testing.T) {
+	leases := &testOutboxLeaseCoordinator{}
+
+	// 1. Idle gate: zero lease calls and zero ProcessOutbox calls.
+	idleStore := newFakeDerivedIndexStore()
+	idleWorker := New(idleStore, 4, 5*time.Millisecond, 20*time.Millisecond)
+	idleWorker.SetGate(activity.NewIdle(time.Minute))
+	idleWorker.SetLeaseCoordinator(leases, "pod-idle")
+	idleCtx, cancelIdle := context.WithCancel(context.Background())
+	idleDone := make(chan struct{})
+	go func() {
+		defer close(idleDone)
+		idleWorker.Run(idleCtx)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancelIdle()
+	<-idleDone
+	if got := leases.acquires(); got != 0 {
+		t.Fatalf("TryAcquireLease called %d times while idle, want 0", got)
+	}
+	if calls, depth := idleStore.counts(); calls != 0 || depth != 0 {
+		t.Fatalf("idle leased worker called process=%d depth=%d, want 0, 0", calls, depth)
+	}
+
+	// 2. While pod-a holds outbox:global, standby pod-b skips cleanly (0 DB queries).
+	ok, err := leases.TryAcquireLease(context.Background(), storage.OutboxLeaseName(""), "pod-a", 15*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("TryAcquireLease(pod-a) = (%v, %v)", ok, err)
+	}
+	standbyStore := newFakeDerivedIndexStore()
+	standbyWorker := New(standbyStore, 4, 5*time.Millisecond, 20*time.Millisecond)
+	standbyWorker.SetGate(activity.NewAlwaysAwake())
+	standbyWorker.SetLeaseCoordinator(leases, "pod-b")
+	standbyCtx, cancelStandby := context.WithCancel(context.Background())
+	standbyDone := make(chan struct{})
+	go func() {
+		defer close(standbyDone)
+		standbyWorker.Run(standbyCtx)
+	}()
+	time.Sleep(40 * time.Millisecond)
+	if calls, depth := standbyStore.counts(); calls != 0 || depth != 0 {
+		cancelStandby()
+		<-standbyDone
+		t.Fatalf("standby outbox worker ran process=%d depth=%d while pod-a held lease, want 0, 0", calls, depth)
+	}
+
+	// 3. Releasing pod-a allows pod-b to process work and release immediately when empty.
+	standbyStore.enqueue(storage.OutboxProcessResult{Processed: 2}, nil)
+	_ = leases.ReleaseLease(context.Background(), storage.OutboxLeaseName(""), "pod-a")
+	standbyWorker.Nudge()
+
+	waitForProcessedCall(t, standbyStore.calls, 2*time.Second)
+	// Follow-up empty pass must release the outbox lease immediately.
+	waitForProcessCall(t, standbyStore.calls, 2*time.Second)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for leases.currentOwner() != "" {
+		if time.Now().After(deadline) {
+			cancelStandby()
+			<-standbyDone
+			t.Fatalf("outbox lease still held by %q after empty drain", leases.currentOwner())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancelStandby()
+	<-standbyDone
+}

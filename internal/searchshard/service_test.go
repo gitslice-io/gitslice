@@ -14,6 +14,8 @@ import (
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/internal/storage"
+	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -696,4 +698,81 @@ func TestServiceFindBaseManifestZeroAncestorReadsWhenGlobalAbsent(t *testing.T) 
 	if !svc.HasScopeManifest(ctx, "") {
 		t.Fatalf("expected HasScopeManifest(\"\")=true immediately after IndexCommit")
 	}
+}
+
+func TestIndexScopeCommitDistributedLeaseCoordination(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	obj := newCountingStore()
+	trees := treestore.New(obj)
+	repo := newTestCommitRepo()
+
+	c1 := commitTreeEdits(t, ctx, obj, trees, repo, "", map[string]string{
+		"/acme/a.go": "package acme\nfunc One() string { return \"TokenOne\" }\n",
+	}, nil)
+	c2 := commitTreeEdits(t, ctx, obj, trees, repo, c1.Id, map[string]string{
+		"/acme/a.go": "package acme\nfunc One() string { return \"TokenOne\" }\n",
+		"/acme/b.go": "package acme\nfunc Two() string { return \"TokenTwo\" }\n",
+	}, nil)
+
+	svcA, err := NewService(ServiceConfig{
+		Objects: obj,
+		Commits: repo,
+		Leases:  mem.Coordinator,
+		NodeID:  "pod-a",
+	})
+	if err != nil {
+		t.Fatalf("NewService(pod-a): %v", err)
+	}
+	defer svcA.Close()
+
+	svcB, err := NewService(ServiceConfig{
+		Objects: obj,
+		Commits: repo,
+		Leases:  mem.Coordinator,
+		NodeID:  "pod-b",
+	})
+	if err != nil {
+		t.Fatalf("NewService(pod-b): %v", err)
+	}
+	defer svcB.Close()
+
+	// Seed c1 on pod-a and populate pod-b's latestByScope cache.
+	if _, err := svcA.IndexScopeCommit(ctx, "acme", c1.Id); err != nil {
+		t.Fatalf("pod-a IndexScopeCommit(c1): %v", err)
+	}
+	if !svcB.HasScopeManifest(ctx, "acme") {
+		t.Fatal("expected pod-b to observe c1 manifest")
+	}
+
+	// While another replica holds "searchshard:acme", IndexScopeCommit must not clobber latest.json.
+	leaseName := storage.SearchShardLeaseName("acme")
+	ok, err := mem.Coordinator.TryAcquireLease(ctx, leaseName, "pod-holder", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("TryAcquireLease(pod-holder) = (%v, %v)", ok, err)
+	}
+	shortCtx, cancel := context.WithTimeout(ctx, 120*time.Millisecond)
+	defer cancel()
+	if _, err := svcB.IndexScopeCommit(shortCtx, "acme", c2.Id); err == nil {
+		t.Fatal("expected pod-b IndexScopeCommit to fail while pod-holder holds scope lease")
+	}
+	// Release asynchronously while pod-b is waiting -> pod-b acquires, refreshes latest.json, and indexes c2.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = mem.Coordinator.ReleaseLease(context.Background(), leaseName, "pod-holder")
+	}()
+	ptr2, err := svcB.IndexScopeCommit(ctx, "acme", c2.Id)
+	if err != nil {
+		t.Fatalf("pod-b IndexScopeCommit(c2) after lease release: %v", err)
+	}
+	if ptr2.CommitID != c2.Id {
+		t.Fatalf("ptr2.CommitID = %q, want %q", ptr2.CommitID, c2.Id)
+	}
+
+	// Verify lease was released cleanly after indexing completed.
+	ok, err = mem.Coordinator.TryAcquireLease(ctx, leaseName, "pod-verify", time.Second)
+	if err != nil || !ok {
+		t.Fatalf("expected searchshard:acme lease to be released after IndexScopeCommit, got (%v, %v)", ok, err)
+	}
+	_ = mem.Coordinator.ReleaseLease(ctx, leaseName, "pod-verify")
 }

@@ -48,6 +48,7 @@ func TestMemoryStorageConformance(t *testing.T) {
 			Slices:      stores.Slices,
 			Checks:      stores.Checks,
 			Objects:     stores.Objects,
+			Coordinator: stores.Coordinator,
 			AccountSlug: "acme",
 			AuthorID:    alice,
 			ReviewerID:  bob,

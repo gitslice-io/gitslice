@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitslice.io/gitslice/internal/activity"
@@ -18,6 +19,7 @@ const (
 	defaultMaxInterval  = bgloop.DefaultMaxInterval
 	errorRetryInterval  = bgloop.DefaultErrorRetryInterval
 	depthSampleInterval = bgloop.DefaultDepthSampleInterval
+	defaultOutboxTTL    = 15 * time.Second
 	derivedQueueCap     = 1024
 )
 
@@ -31,6 +33,9 @@ type Worker struct {
 	store     storage.DerivedIndexStore
 	batchSize int
 	loop      *bgloop.Runner
+	gatePtr   atomic.Pointer[activity.Gate]
+	drain     *storage.DrainLease
+	wantDepth atomic.Bool
 
 	derivedMu    sync.RWMutex
 	derivedMgr   *derived.Manager
@@ -50,6 +55,7 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 	w := &Worker{
 		store:        store,
 		batchSize:    batchSize,
+		drain:        &storage.DrainLease{},
 		derivedCh:    make(chan string, derivedQueueCap),
 		searchNotify: make(chan struct{}, 1),
 	}
@@ -61,6 +67,9 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 		DepthSampleInterval: depthSampleInterval,
 		SampleDepth:         w.sampleDepth,
 		Step:                w.step,
+		OnStop: func() {
+			w.drain.Release(context.Background())
+		},
 	})
 	return w
 }
@@ -68,7 +77,28 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 // SetGate injects the activity gate used to pause background polling when the
 // server is idle. Passing nil reverts to activity.Default.
 func (w *Worker) SetGate(gate *activity.Gate) {
+	w.gatePtr.Store(gate)
 	w.loop.SetGate(gate)
+}
+
+func (w *Worker) gateAwake() bool {
+	if g := w.gatePtr.Load(); g != nil {
+		return g.Awake()
+	}
+	return activity.Default.Awake()
+}
+
+// SetLeaseCoordinator configures leader leasing ("outbox:global") so standby
+// replicas skip outbox draining cleanly instead of contending on
+// __tx_lock:outbox_processor.
+func (w *Worker) SetLeaseCoordinator(coord storage.LeaseCoordinator, owner string) {
+	w.SetLeaseCoordinatorForRef(coord, owner, "")
+}
+
+// SetLeaseCoordinatorForRef configures per-ref leader leasing ("outbox:<ref>",
+// or "outbox:global" when targetRef is empty).
+func (w *Worker) SetLeaseCoordinatorForRef(coord storage.LeaseCoordinator, owner, targetRef string) {
+	w.drain.Configure(coord, storage.OutboxLeaseName(targetRef), owner, defaultOutboxTTL, w.gateAwake)
 }
 
 // SetDerivedManager optionally attaches a derived.Manager so newly published
@@ -220,6 +250,14 @@ func (w *Worker) deriveBatch(ctx context.Context, commitIDs []string) {
 }
 
 func (w *Worker) sampleDepth(ctx context.Context) {
+	if w.drain.Enabled() {
+		w.wantDepth.Store(true)
+		return
+	}
+	w.sampleDepthNow(ctx)
+}
+
+func (w *Worker) sampleDepthNow(ctx context.Context) {
 	depth, depthErr := w.store.OutboxDepth(ctx)
 	if depthErr == nil {
 		storage.SetOutboxQueueDepth(depth)
@@ -229,15 +267,21 @@ func (w *Worker) sampleDepth(ctx context.Context) {
 }
 
 func (w *Worker) step(ctx context.Context) (int, error) {
-	result, err := w.store.ProcessOutbox(ctx, w.batchSize)
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("outbox batch failed", "error", err)
-	}
-	if err == nil {
-		storage.RecordOutboxProcessResult(result)
-		if len(result.CommitIDs) > 0 {
-			w.EnqueueDerivedCommits(result.CommitIDs...)
+	return w.drain.RunStep(ctx, func(stepCtx context.Context) {
+		if w.wantDepth.Swap(false) {
+			w.sampleDepthNow(stepCtx)
 		}
-	}
-	return result.Processed, err
+	}, func(stepCtx context.Context) (int, error) {
+		result, err := w.store.ProcessOutbox(stepCtx, w.batchSize)
+		if err != nil && stepCtx.Err() == nil {
+			slog.Warn("outbox batch failed", "error", err)
+		}
+		if err == nil {
+			storage.RecordOutboxProcessResult(result)
+			if len(result.CommitIDs) > 0 {
+				w.EnqueueDerivedCommits(result.CommitIDs...)
+			}
+		}
+		return result.Processed, err
+	})
 }

@@ -18,7 +18,11 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-const gitImportPathHeadChunkSize = 2000
+const (
+	gitImportPathHeadChunkSize = 2000
+	gitImportPublishLeaseTTL   = 30 * time.Second
+	gitImportPublishLeaseWait  = 2 * time.Second
+)
 
 // PublishGitImportBatch publishes a contiguous batch of imported Git commits
 // onto TargetRef in one ApplyEditChain flush and one Postgres transaction,
@@ -70,6 +74,36 @@ func (s *ChangesetStore) PublishGitImportBatch(ctx context.Context, in storage.G
 			treeEdits = append(treeEdits, te)
 		}
 		editSets[i] = treeEdits
+	}
+
+	if s.leases != nil {
+		leaseName := storage.PublisherLeaseName(targetRef)
+		leaseOwner, randErr := objectid.RandomID("imp")
+		if randErr != nil || leaseOwner == "" {
+			leaseOwner = "git_import"
+		} else {
+			leaseOwner = storage.FormatLeaseOwner("git_import", leaseOwner)
+		}
+		releaseLease, acquired, leaseErr := storage.AcquireLeaseWithRetry(
+			ctx,
+			s.leases,
+			leaseName,
+			leaseOwner,
+			gitImportPublishLeaseTTL,
+			gitImportPublishLeaseWait,
+		)
+		if leaseErr != nil {
+			if ctx.Err() != nil {
+				return nil, leaseErr
+			}
+			slog.Debug("git import publisher lease acquire failed; falling back to ref CAS", "ref", targetRef, "error", leaseErr)
+		} else if acquired && releaseLease != nil {
+			stopRenew := storage.KeepLeaseAlive(ctx, s.leases, leaseName, leaseOwner, gitImportPublishLeaseTTL)
+			defer func() {
+				stopRenew()
+				releaseLease()
+			}()
+		}
 	}
 
 	var published []storage.GitImportPublishedCommit

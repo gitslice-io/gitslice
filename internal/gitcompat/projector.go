@@ -46,6 +46,8 @@ type Projector struct {
 	serveLocks       map[string]*refRWMutex
 	coverAsked       map[string]time.Time
 	fullFetches      map[string]bool
+	leases           storage.LeaseCoordinator
+	leaseOwner       string
 
 	// Bounded disk cache eviction (cache_evict.go).
 	maxCacheBytes int64
@@ -112,6 +114,25 @@ func NewProjector(stores ProjectorStores, objectStore ObjectStore, cacheRoot str
 		mirror:      NewPackMirror(objectStore),
 		published:   map[string]string{},
 	}, nil
+}
+
+// SetLeaseCoordinator configures an optional distributed LeaseCoordinator used
+// to serialize cover builds and pack-mirror manifest publishes across replicas.
+// When nil, coordination remains strictly in-process.
+func (p *Projector) SetLeaseCoordinator(coord storage.LeaseCoordinator, owner string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.leases = coord
+	p.leaseOwner = strings.TrimSpace(owner)
+	if p.mirror != nil {
+		p.mirror.SetLeaseCoordinator(coord, p.leaseOwner)
+	}
+}
+
+func (p *Projector) leaseConfig() (storage.LeaseCoordinator, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.leases, p.leaseOwner
 }
 
 func (p *Projector) CacheRoot() string {
@@ -199,7 +220,9 @@ func (p *Projector) EnsureProjectedRepo(ctx context.Context, subjectID, account,
 }
 
 // ensureProjected brings a slice's projection up to date for the server's own
-// use (Compact), without a subject to authorize.
+// use (Compact), without a subject to authorize. Mirror publication is skipped
+// here because Compact synchronously mirrors the repacked cover while holding
+// its gitcover lease.
 func (p *Projector) ensureProjected(ctx context.Context, account, sliceSlug string) (string, error) {
 	if !validGitSlug(account) || !validGitSlug(sliceSlug) {
 		return "", storage.ErrNotFound
@@ -208,11 +231,15 @@ func (p *Projector) ensureProjected(ctx context.Context, account, sliceSlug stri
 	if err != nil {
 		return "", err
 	}
-	repoPath, _, err := p.ensureResolved(ctx, account, sliceSlug, slice)
+	repoPath, _, err := p.ensureResolvedWithOptions(ctx, account, sliceSlug, slice, true)
 	return repoPath, err
 }
 
 func (p *Projector) ensureResolved(ctx context.Context, account, sliceSlug string, slice *corev1.Slice) (string, *Projection, error) {
+	return p.ensureResolvedWithOptions(ctx, account, sliceSlug, slice, false)
+}
+
+func (p *Projector) ensureResolvedWithOptions(ctx context.Context, account, sliceSlug string, slice *corev1.Slice, skipMirror bool) (string, *Projection, error) {
 	repoPath, err := p.projectedRepoPath(account, sliceSlug)
 	if err != nil {
 		return "", nil, err
@@ -265,7 +292,7 @@ func (p *Projector) ensureResolved(ctx context.Context, account, sliceSlug strin
 	if err != nil {
 		return "", nil, err
 	}
-	if state.GitHead != "" && p.publishedHead(repoPath) != state.NativeHeadID {
+	if !skipMirror && state.GitHead != "" && p.publishedHead(repoPath) != state.NativeHeadID {
 		p.setPublished(repoPath, state.NativeHeadID)
 		p.mirror.Publish(ctx, account, sliceSlug, repoPath, state)
 		settle = true

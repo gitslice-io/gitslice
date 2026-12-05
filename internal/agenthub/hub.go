@@ -72,6 +72,8 @@ func (c *DaemonConn) TrySend(msg *corev1.ServerMessage) bool {
 		return false
 	case c.Send <- msg:
 		return true
+	default:
+		return false
 	}
 }
 

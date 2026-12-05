@@ -33,11 +33,12 @@ type AgentService struct {
 	changesets *ChangesetService
 	serverAddr string
 	// doorbell wakes daemons waiting on standby (design/32 layer 1).
-	doorbell *doorbell.Client
-	gate     *activity.Gate
-	bus      clusterbus.Bus
-	leases   storage.LeaseCoordinator
-	nodeID   string
+	doorbell          *doorbell.Client
+	gate              *activity.Gate
+	bus               clusterbus.Bus
+	leases            storage.LeaseCoordinator
+	nodeID            string
+	onCommitPublished func(targetRef string)
 }
 
 func (s *AgentService) activityGate() *activity.Gate {

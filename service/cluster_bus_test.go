@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/internal/activity"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/clusterbus"
+	"gitslice.io/gitslice/internal/commitgraph"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -189,5 +191,103 @@ func TestClusterBusCrossReplicaCheckDispatchCancelAndLogs(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("StreamCheckRun on podA did not terminate after podB completed run %s (cs %s, ps %s)", runID, cs.Id, ps.Id)
+	}
+}
+
+func TestClusterBusCommitPublishedNudgesPeerCommitHydrator(t *testing.T) {
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private")
+
+	net := clusterbus.NewMemoryNetwork()
+	busA := net.Node("pod-a")
+	busB := &notifyingBus{Bus: net.Node("pod-b"), subscribed: make(chan struct{})}
+
+	dagB := commitgraph.New()
+	commitRepoB := commitgraph.WrapRepository(mem.Repository, dagB)
+	gateB := activity.NewAlwaysAwake()
+	hydratorB := commitgraph.NewHydrator(commitRepoB, storage.DefaultTargetRef, gateB)
+
+	storesA := Stores{
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: mem.Changesets,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Agents:     mem.Agents,
+		Checks:     mem.Checks,
+	}
+	storesB := storesA
+	storesB.Repository = commitRepoB
+
+	podA := New(storesA, mem.Objects, nil, Options{ClusterBus: busA, NodeID: "pod-a"})
+	podB := New(storesB, mem.Objects, nil, Options{
+		ClusterBus: busB,
+		NodeID:     "pod-b",
+		OnCommitPublished: func(string) {
+			hydratorB.Nudge()
+		},
+	})
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		podB.Agent.runClusterBus(runCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		hydratorB.Run(runCtx)
+	}()
+	defer func() {
+		cancelRun()
+		wg.Wait()
+	}()
+
+	select {
+	case <-busB.subscribed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for podB cluster bus subscription")
+	}
+
+	// Land a new commit on podA via mem.Changesets and broadcast KindCommitPublished on podA's bus.
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	refBefore, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ps := createStandaloneChangesetWithPatchset(t, ctx, podA, refBefore.CommitId, "cluster dag sync", "/acme/payment/dag.go", "package payment\n")
+	if _, err := podA.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               cs.Id,
+		ExpectedCurrentPatchsetId: ps.Id,
+	}); err != nil {
+		t.Fatalf("SubmitChangeset: %v", err)
+	}
+	if n, err := mem.Changesets.PublishPending(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("PublishPending = (%d, %v), want (1, nil)", n, err)
+	}
+	refAfter, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dagB.HasCommit(refAfter.CommitId) {
+		t.Fatalf("expected podB IdDag to not yet have %s before KindCommitPublished", refAfter.CommitId)
+	}
+
+	if err := busA.Publish(ctx, clusterbus.Signal{
+		Kind:   clusterbus.KindCommitPublished,
+		Target: storage.DefaultTargetRef,
+	}); err != nil {
+		t.Fatalf("busA.Publish(KindCommitPublished): %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !dagB.HasCommit(refAfter.CommitId) {
+		if time.Now().After(deadline) {
+			t.Fatalf("podB IdDag did not hydrate commit %s after KindCommitPublished signal", refAfter.CommitId)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

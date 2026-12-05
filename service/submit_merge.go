@@ -6,12 +6,19 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync"
 	"time"
 
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+)
+
+const (
+	mergeTargetLeaseTTL     = 30 * time.Second
+	mergeTargetLeaseTimeout = 15 * time.Second
 )
 
 // Merge on submit & optimistic pushrebase (design/07 section 7.4). A submit is
@@ -118,12 +125,15 @@ const mergeOnSubmitAttempts = 8
 // and the caller keeps the refusal. The error is a gRPC status error; a submit
 // that ends on a pending check says it merged first.
 func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Changeset, expectedPatchsetID string) (*corev1.SubmitChangesetResponse, error, bool) {
-	// Merges onto one target are taken one at a time on this server, so
-	// agents landing together queue instead of each making the others' merge
-	// stale; the loop below is for what still races (another instance, or a
-	// submit that did not merge).
+	// Merges onto one target are serialized locally and (when Leases is wired)
+	// across replicas, so agents landing together queue instead of each making
+	// the others' merge stale; the loop below handles remaining races (such as
+	// a submit that did not merge).
 	unlock, err := s.lockMergeTarget(ctx, cs)
 	if err != nil {
+		if _, ok := status.FromError(err); ok {
+			return nil, err, false
+		}
 		return nil, status.FromContextError(err).Err(), false
 	}
 	defer unlock()
@@ -247,6 +257,56 @@ func (s *ChangesetService) lockMergeTarget(ctx context.Context, cs *corev1.Chang
 	if s == nil || s.changesetCore == nil {
 		return func() {}, nil
 	}
-	key := cs.GetAuthoringSlice().GetAccount() + "/" + cs.GetAuthoringSlice().GetSlice() + "@" + cs.GetTargetRef()
-	return s.changesetCore.mergeLocks.LockContext(ctx, key)
+	targetRef := strings.TrimSpace(cs.GetTargetRef())
+	if targetRef == "" {
+		targetRef = storage.DefaultTargetRef
+	}
+	sliceID := cs.GetAuthoringSlice().GetAccount() + "/" + cs.GetAuthoringSlice().GetSlice()
+	if s.Slices != nil && cs.GetAuthoringSlice() != nil {
+		if slice, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice()); err == nil && slice != nil && strings.TrimSpace(slice.GetId()) != "" {
+			sliceID = slice.GetId()
+		}
+	}
+	localKey := sliceID + "@" + targetRef
+	localUnlock, err := s.changesetCore.mergeLocks.LockContext(ctx, localKey)
+	if err != nil {
+		return nil, err
+	}
+	if s.changesetCore.Leases == nil {
+		return localUnlock, nil
+	}
+	leaseName := storage.MergeTargetLeaseName(sliceID, targetRef)
+	token, randErr := objectid.RandomID("mrg")
+	if randErr != nil || token == "" {
+		token = "merge"
+	}
+	owner := storage.FormatLeaseOwner(s.changesetCore.NodeID, token)
+	releaseLease, acquired, leaseErr := storage.AcquireLeaseWithRetry(
+		ctx,
+		s.changesetCore.Leases,
+		leaseName,
+		owner,
+		mergeTargetLeaseTTL,
+		mergeTargetLeaseTimeout,
+	)
+	if leaseErr != nil {
+		localUnlock()
+		if errors.Is(leaseErr, context.Canceled) || errors.Is(leaseErr, context.DeadlineExceeded) {
+			return nil, leaseErr
+		}
+		return nil, grpcError(leaseErr)
+	}
+	if !acquired {
+		localUnlock()
+		return nil, status.Error(codes.Aborted, "merge target is busy on another replica; submit again")
+	}
+	stopRenew := storage.KeepLeaseAlive(ctx, s.changesetCore.Leases, leaseName, owner, mergeTargetLeaseTTL)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			stopRenew()
+			releaseLease()
+			localUnlock()
+		})
+	}, nil
 }

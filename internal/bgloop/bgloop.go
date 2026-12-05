@@ -60,6 +60,9 @@ type Config struct {
 	SampleDepth func(ctx context.Context)
 	// OnProcessed is optionally invoked after Step returns processed > 0.
 	OnProcessed func()
+	// OnStop is optionally invoked when Run exits (for example to release a
+	// held leader lease on graceful shutdown).
+	OnStop func()
 }
 
 // Runner drives a nudged exponential-backoff polling loop.
@@ -73,6 +76,7 @@ type Runner struct {
 	step                func(ctx context.Context) (int, error)
 	sampleDepth         func(ctx context.Context)
 	onProcessed         func()
+	onStop              func()
 
 	gatePtr atomic.Pointer[activity.Gate]
 	nudges  chan struct{}
@@ -112,6 +116,7 @@ func New(cfg Config) *Runner {
 		step:                cfg.Step,
 		sampleDepth:         cfg.SampleDepth,
 		onProcessed:         cfg.OnProcessed,
+		onStop:              cfg.OnStop,
 		nudges:              make(chan struct{}, 1),
 		delay:               base,
 	}
@@ -144,6 +149,9 @@ func (r *Runner) Nudge() {
 
 // Run polls until ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) {
+	if r.onStop != nil {
+		defer r.onStop()
+	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {

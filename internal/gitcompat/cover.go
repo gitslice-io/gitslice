@@ -10,6 +10,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/internal/storage"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 // Covers keep the expensive part of serving a clone (design/23_large_git_projection.md, "Covers"):
@@ -243,15 +247,73 @@ func (p *Projector) MaybeRequestCover(account, slice string) {
 // it reads private slices without a subject.
 func (p *Projector) Compact(ctx context.Context, account, slice string) error {
 	started := time.Now()
+	if !validGitSlug(account) || !validGitSlug(slice) {
+		return storage.ErrNotFound
+	}
+	leases, leaseOwner := p.leaseConfig()
+	leaseHeld := false
+	if leases != nil {
+		sliceKey := account + "/" + slice
+		if p.slices != nil {
+			resolved, err := p.slices.Resolve(ctx, &corev1.SliceRef{Account: account, Slice: slice})
+			if err != nil {
+				return err
+			}
+			if resolved != nil && strings.TrimSpace(resolved.GetId()) != "" {
+				sliceKey = resolved.GetId()
+			}
+		}
+		release, acquired, err := p.acquireCoverLease(ctx, leases, leaseOwner, sliceKey)
+		if err != nil {
+			return err
+		}
+		if !acquired {
+			slog.Info("git cover already in progress on another replica; skipping", "repo", account+"/"+slice+".git")
+			return nil
+		}
+		defer release()
+		leaseHeld = true
+	}
 	repoPath, err := p.ensureProjected(ctx, account, slice)
 	if err != nil {
 		return err
 	}
-	return p.compactRepo(ctx, account, slice, repoPath, started)
+	return p.compactRepoWithLease(ctx, account, slice, repoPath, started, leaseHeld)
+}
+
+const gitCoverLeaseTTL = 2 * time.Minute
+
+func (p *Projector) acquireCoverLease(ctx context.Context, leases storage.LeaseCoordinator, baseOwner, sliceKey string) (func(), bool, error) {
+	leaseName := storage.GitCoverLeaseName(sliceKey)
+	token, randErr := objectid.RandomID("cov")
+	if randErr != nil || token == "" {
+		token = "cover"
+	}
+	owner := storage.FormatLeaseOwner(baseOwner, token)
+	acquired, err := leases.TryAcquireLease(ctx, leaseName, owner, gitCoverLeaseTTL)
+	if err != nil {
+		return nil, false, err
+	}
+	if !acquired {
+		return nil, false, nil
+	}
+	stopRenew := storage.KeepLeaseAlive(ctx, leases, leaseName, owner, gitCoverLeaseTTL)
+	return func() {
+		stopRenew()
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if relErr := leases.ReleaseLease(relCtx, leaseName, owner); relErr != nil {
+			slog.Warn("git cover lease release failed", "lease", leaseName, "owner", owner, "error", relErr)
+		}
+	}, true, nil
 }
 
 // compactRepo is Compact on a projection that is up to date.
 func (p *Projector) compactRepo(ctx context.Context, account, slice, repoPath string, started time.Time) error {
+	return p.compactRepoWithLease(ctx, account, slice, repoPath, started, false)
+}
+
+func (p *Projector) compactRepoWithLease(ctx context.Context, account, slice, repoPath string, started time.Time, leaseHeld bool) error {
 	// Fetches do not hydrate while this does; they keep being served from
 	// what is there until the packs are replaced.
 	unlockHydrate := p.lockHydrate(repoPath)
@@ -259,6 +321,24 @@ func (p *Projector) compactRepo(ctx context.Context, account, slice, repoPath st
 	state := p.lockedState(repoPath)
 	if state == nil || state.GitHead == "" {
 		return fmt.Errorf("%s/%s has no projected history", account, slice)
+	}
+	if !leaseHeld {
+		if leases, leaseOwner := p.leaseConfig(); leases != nil {
+			sliceKey := strings.TrimSpace(state.SliceID)
+			if sliceKey == "" {
+				sliceKey = account + "/" + slice
+			}
+			release, acquired, err := p.acquireCoverLease(ctx, leases, leaseOwner, sliceKey)
+			if err != nil {
+				return err
+			}
+			if !acquired {
+				slog.Info("git cover already in progress on another replica; skipping", "repo", account+"/"+slice+".git")
+				return nil
+			}
+			defer release()
+			leaseHeld = true
+		}
 	}
 	head := state.GitHead
 	if state.CoverHead == head {
@@ -317,16 +397,11 @@ func (p *Projector) compactRepo(ctx context.Context, account, slice, repoPath st
 	}
 	p.setComplete(repoPath, head)
 	p.setPublished(repoPath, state.NativeHeadID)
-	p.mirror.Publish(ctx, account, slice, repoPath, state)
 	repoUnlocked = true
 	unlockRepo()
-	// This request holds the CPU until the cover is in the object store.
-	for range 30 {
-		if err = p.mirror.Settle(ctx, account, slice); err == nil || ctx.Err() != nil {
-			break
-		}
-	}
-	if err != nil {
+	// Upload the cover synchronously while holding the gitcover lease so no
+	// detached background push can outlive lease release and clobber manifest.json.
+	if err := p.mirror.PushSync(ctx, account, slice, repoPath, state, leaseHeld); err != nil {
 		p.setPublished(repoPath, "")
 		return fmt.Errorf("mirror the cover: %w", err)
 	}

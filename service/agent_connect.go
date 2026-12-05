@@ -29,7 +29,15 @@ const agentDaemonPingInterval = 20 * time.Second
 // due (standby_until), so the database can scale to zero in between instead
 // of taking a write every heartbeat. Cloud Run ends a stream within an hour,
 // and the reconnect registers the daemon again anyway.
-const idleDaemonStatusEvery = time.Hour
+const (
+	idleDaemonStatusEvery    = time.Hour
+	daemonConnLeaseTTL       = idleDaemonStatusEvery + storage.DaemonStaleAfter
+	daemonConnBusyRenewEvery = 15 * time.Minute
+)
+
+func (s *AgentService) daemonConnLeaseOwner() string {
+	return storage.FormatLeaseOwner(s.nodeID, "conn")
+}
 
 // Connect is the daemon's long-lived bidirectional channel. The first message
 // must be RegisterDaemon; the server replies DaemonRegistered and dispatches
@@ -68,6 +76,11 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 	}
 
 	conn := s.hub.RegisterDaemon(daemon.Id, storage.InstanceKey(daemon.Id, reg.GetInstanceId()), int(max(reg.GetCheckConcurrency(), 0)))
+	var lastConnLeaseAt time.Time
+	if s.leases != nil {
+		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(daemon.Id), s.daemonConnLeaseOwner(), daemonConnLeaseTTL)
+		lastConnLeaseAt = time.Now()
+	}
 	// A daemon that detaches on purpose stays online (it polls with
 	// StandbyPoll); any other end of the stream marks it offline, unless
 	// another of its processes is still connected (here or on another replica).
@@ -81,6 +94,11 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 		// their claim until it lapses, so a reconnect carries on with them.
 		if s.Checks != nil {
 			_ = s.Checks.ReleaseCheckRunClaims(background, conn.Instance)
+		}
+		if len(s.hub.Conns(daemon.Id)) == 0 && s.leases != nil {
+			relCtx, cancel := context.WithTimeout(background, 3*time.Second)
+			_ = s.leases.ReleaseLease(relCtx, storage.DaemonConnLeaseName(daemon.Id), s.daemonConnLeaseOwner())
+			cancel()
 		}
 		if !detached && len(s.hub.Conns(daemon.Id)) == 0 {
 			shouldMarkOffline := true
@@ -150,7 +168,16 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 		}
 		switch p := msg.Payload.(type) {
 		case *corev1.DaemonMessage_Heartbeat:
-			nextIdleAt := s.daemonHeartbeat(ctx, daemon.Id, conn, idleStatusAt, time.Now())
+			now := time.Now()
+			nextIdleAt := s.daemonHeartbeat(ctx, daemon.Id, conn, idleStatusAt, now)
+			if nextIdleAt.IsZero() {
+				if s.leases != nil && (lastConnLeaseAt.IsZero() || now.Sub(lastConnLeaseAt) >= daemonConnBusyRenewEvery) {
+					_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(daemon.Id), s.daemonConnLeaseOwner(), daemonConnLeaseTTL)
+					lastConnLeaseAt = now
+				}
+			} else if !nextIdleAt.Equal(idleStatusAt) {
+				lastConnLeaseAt = now
+			}
 			if nextIdleAt.IsZero() || !nextIdleAt.Equal(idleStatusAt) {
 				if latest, err := s.Agents.GetDaemon(ctx, daemon.Id); err == nil && latest.GetLastSeenAt() != "" {
 					lastSeenByThisConn = latest.GetLastSeenAt()
@@ -199,6 +226,9 @@ func (s *AgentService) daemonHeartbeat(ctx context.Context, daemonID string, con
 	}
 	if err := s.Agents.SetDaemonStandby(ctx, daemonID, now.Add(idleDaemonStatusEvery+storage.DaemonStaleAfter)); err != nil {
 		return idleStatusAt
+	}
+	if s.leases != nil {
+		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(daemonID), s.daemonConnLeaseOwner(), daemonConnLeaseTTL)
 	}
 	return now
 }

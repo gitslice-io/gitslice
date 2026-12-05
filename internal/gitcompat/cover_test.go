@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gitslice.io/gitslice/internal/storage"
 )
 
 // failingReads is an object store whose reads fail: a repository restored
@@ -112,4 +114,84 @@ func TestNoCoverForAProjectionTooBigForTheDisk(t *testing.T) {
 	if f.p.needsCover(f.repo) {
 		t.Fatal("a projection larger than coverMaxBytes should not be covered")
 	}
+}
+
+func TestCompactAndPackMirrorRespectDistributedGitCoverLease(t *testing.T) {
+	f := newLazyFixture(t)
+	ctx := context.Background()
+	f.p.locks = map[string]*refMutex{}
+	f.p.published = map[string]string{}
+	f.p.mirror = NewPackMirror(f.store)
+	f.p.SetLeaseCoordinator(f.mem.Coordinator, "pod-b")
+
+	state := loadProjectionState(f.repo)
+	if state == nil {
+		t.Fatal("expected projection state")
+	}
+	sliceKey := state.SliceID
+	if sliceKey == "" {
+		sliceKey = "acme/p"
+	}
+	leaseName := storage.GitCoverLeaseName(sliceKey)
+
+	// Hold the gitcover lease from another replica ("pod-a").
+	ok, err := f.mem.Coordinator.TryAcquireLease(ctx, leaseName, "pod-a", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("TryAcquireLease(pod-a) = (%v, %v)", ok, err)
+	}
+
+	// compactRepo must skip cleanly without repacking or writing a manifest.
+	if err := f.p.compactRepo(ctx, "acme", "p", f.repo, time.Now()); err != nil {
+		t.Fatalf("compactRepo while held by pod-a returned error: %v", err)
+	}
+	afterSkip := loadProjectionState(f.repo)
+	if afterSkip.CoverHead != "" {
+		t.Fatalf("CoverHead = %q after lease-skipped compactRepo, want empty", afterSkip.CoverHead)
+	}
+	if manifest, err := f.p.mirror.readManifest(ctx, "acme", "p"); err != nil || manifest != nil {
+		t.Fatalf("manifest = (%+v, %v) while pod-a held lease, want (nil, nil)", manifest, err)
+	}
+
+	// Direct PackMirror.push must also defer with errMirrorLeaseBusy rather than clobbering manifest.json.
+	rawState, err := encodeState(state)
+	if err != nil {
+		t.Fatalf("encodeState: %v", err)
+	}
+	pushCtx, cancelPush := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancelPush()
+	pushErr := f.p.mirror.push(pushCtx, &packSnapshot{
+		account:    "acme",
+		slice:      "p",
+		sliceID:    state.SliceID,
+		repoPath:   f.repo,
+		nativeHead: state.NativeHeadID,
+		gitHead:    state.GitHead,
+		packs:      append([]string(nil), state.HistoryPacks...),
+		state:      rawState,
+	}, false)
+	if !errors.Is(pushErr, errMirrorLeaseBusy) && !errors.Is(pushErr, context.DeadlineExceeded) {
+		t.Fatalf("PackMirror.push while leased = %v, want errMirrorLeaseBusy or DeadlineExceeded", pushErr)
+	}
+
+	// Release pod-a's lease: pod-b now compacts, mirrors the cover, and releases the lease.
+	if err := f.mem.Coordinator.ReleaseLease(ctx, leaseName, "pod-a"); err != nil {
+		t.Fatalf("ReleaseLease(pod-a): %v", err)
+	}
+	if err := f.p.compactRepo(ctx, "acme", "p", f.repo, time.Now()); err != nil {
+		t.Fatalf("compactRepo after release: %v", err)
+	}
+	covered := loadProjectionState(f.repo)
+	if covered.CoverHead != f.head {
+		t.Fatalf("CoverHead = %q, want %q", covered.CoverHead, f.head)
+	}
+	manifest, err := f.p.mirror.readManifest(ctx, "acme", "p")
+	if err != nil || manifest == nil || len(manifest.Packs) != 1 || manifest.Packs[0].Bitmap == nil {
+		t.Fatalf("manifest after leased compact = (%+v, %v), want 1 cover pack with bitmap", manifest, err)
+	}
+	// Lease must have been released after Compact completed.
+	ok, err = f.mem.Coordinator.TryAcquireLease(ctx, leaseName, "pod-c", time.Second)
+	if err != nil || !ok {
+		t.Fatalf("expected gitcover lease to be released after Compact, got (%v, %v)", ok, err)
+	}
+	_ = f.mem.Coordinator.ReleaseLease(ctx, leaseName, "pod-c")
 }

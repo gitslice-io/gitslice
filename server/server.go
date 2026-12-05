@@ -156,11 +156,13 @@ type App struct {
 	readyMu       sync.Mutex
 	lastReadyOKAt time.Time
 
-	dispatcher  *events.Dispatcher
-	indexWorker *indexworker.Worker
-	pubRunner   *bgloop.Runner
-	busCloser   io.Closer
-	handlers    *service.Handlers
+	dispatcher        *events.Dispatcher
+	indexWorker       *indexworker.Worker
+	pubRunner         *bgloop.Runner
+	bus               clusterbus.Bus
+	busCloser         io.Closer
+	commitPublishedCh chan struct{}
+	handlers          *service.Handlers
 
 	grpcServer     *grpc.Server
 	healthServer   *health.Server
@@ -351,6 +353,8 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 				TOCCacheSize: cfg.Workers.SearchShardTOCCacheSize,
 			},
 			MaxAutoIndexFiles: cfg.Workers.SearchShardMaxAutoFiles,
+			Leases:            db.Coordinator(),
+			NodeID:            nodeID,
 		})
 		if err != nil {
 			return nil, err
@@ -358,43 +362,6 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		app.searchSvc = searchSvc
 	}
 
-	if !cfg.Workers.DisableIndexWorker {
-		iw := indexworker.New(db.Changesets(), cfg.Workers.IndexBatchSize, cfg.Workers.IndexInterval, cfg.Workers.IndexBackoffMax)
-		iw.SetGate(app.gate)
-		iw.SetDerivedManager(derivedMgr, derived.FsnodesName, derived.SkeletonManifestsName)
-		if searchSvc != nil {
-			iw.SetSearchIndexer(searchIndexerAdapter{svc: searchSvc})
-		}
-		app.indexWorker = iw
-	}
-	if !cfg.Workers.DisableAsyncPublisher {
-		// A landed commit records changeset.submitted in its transaction.
-		nudge := func() {
-			if app.indexWorker != nil {
-				app.indexWorker.Nudge()
-			}
-			dispatcher.Nudge()
-			app.commitHydrator.Nudge()
-		}
-		app.pubRunner = newPublisherRunner(
-			db.Changesets(),
-			cfg.Workers.PublishBatchSize,
-			cfg.Workers.PublishInterval,
-			cfg.Workers.PublishBackoffMax,
-			nudge,
-			app.gate,
-		)
-		db.Changesets().SetPendingPublishListener(app.pubRunner.Nudge)
-	}
-
-	dbell, err := doorbell.New(cfg.Integrations.DoorbellURL, cfg.Integrations.DoorbellSecret)
-	if err != nil {
-		return nil, err
-	}
-	var clerkUsers service.ClerkUserDirectory
-	if users := clerk.NewUserClient(cfg.Auth.Clerk.SecretKey); users != nil {
-		clerkUsers = users
-	}
 	var bus clusterbus.Bus
 	if cfg.clusterBusEnabled() {
 		if cfg.usesRedisClusterBus() {
@@ -419,6 +386,58 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 			slog.Info("database driver does not provide a native cluster bus; continuing with storage polling", "driver", db.Driver())
 		}
 	}
+	app.bus = bus
+	if bus != nil {
+		app.commitPublishedCh = make(chan struct{}, 1)
+	}
+
+	if !cfg.Workers.DisableIndexWorker {
+		iw := indexworker.New(db.Changesets(), cfg.Workers.IndexBatchSize, cfg.Workers.IndexInterval, cfg.Workers.IndexBackoffMax)
+		iw.SetGate(app.gate)
+		iw.SetLeaseCoordinator(db.Coordinator(), nodeID)
+		iw.SetDerivedManager(derivedMgr, derived.FsnodesName, derived.SkeletonManifestsName)
+		if searchSvc != nil {
+			iw.SetSearchIndexer(searchIndexerAdapter{svc: searchSvc})
+		}
+		app.indexWorker = iw
+	}
+	if !cfg.Workers.DisableAsyncPublisher {
+		// A landed commit records changeset.submitted in its transaction.
+		nudge := func() {
+			if app.indexWorker != nil {
+				app.indexWorker.Nudge()
+			}
+			dispatcher.Nudge()
+			app.commitHydrator.Nudge()
+			if app.commitPublishedCh != nil {
+				select {
+				case app.commitPublishedCh <- struct{}{}:
+				default:
+				}
+			}
+		}
+		app.pubRunner = newLeasedPublisherRunner(
+			db.Changesets(),
+			cfg.Workers.PublishBatchSize,
+			cfg.Workers.PublishInterval,
+			cfg.Workers.PublishBackoffMax,
+			nudge,
+			app.gate,
+			db.Coordinator(),
+			nodeID,
+			storage.DefaultTargetRef,
+		)
+		db.Changesets().SetPendingPublishListener(app.pubRunner.Nudge)
+	}
+
+	dbell, err := doorbell.New(cfg.Integrations.DoorbellURL, cfg.Integrations.DoorbellSecret)
+	if err != nil {
+		return nil, err
+	}
+	var clerkUsers service.ClerkUserDirectory
+	if users := clerk.NewUserClient(cfg.Auth.Clerk.SecretKey); users != nil {
+		clerkUsers = users
+	}
 	handlers := service.New(stores, objectStore, tracker, service.Options{
 		AutomationEngine:   automationEngine,
 		Doorbell:           dbell,
@@ -432,8 +451,11 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		ClusterBus:         bus,
 		LeaseCoordinator:   db.Coordinator(),
 		NodeID:             nodeID,
-		Derived:            derivedMgr,
-		SearchIndex:        searchSvc,
+		OnCommitPublished: func(string) {
+			app.commitHydrator.Nudge()
+		},
+		Derived:     derivedMgr,
+		SearchIndex: searchSvc,
 	})
 	app.handlers = handlers
 
@@ -446,6 +468,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	projector.SetLeaseCoordinator(db.Coordinator(), nodeID)
 	if cfg.Storage.GitCacheMaxBytes > 0 {
 		projector.SetMaxCacheBytes(cfg.Storage.GitCacheMaxBytes)
 	}
@@ -577,6 +600,9 @@ func (a *App) StartWorkers(ctx context.Context) {
 	if a.commitHydrator != nil {
 		a.workers.Go(func() { a.commitHydrator.Run(ctx) })
 	}
+	if a.bus != nil && a.commitPublishedCh != nil {
+		a.workers.Go(func() { a.runCommitPublishedBroadcaster(ctx) })
+	}
 	if a.handlers != nil {
 		for _, worker := range a.handlers.Workers(service.WorkerOptions{
 			DisableBlameWarmer: a.cfg.Workers.DisableBlameWarmer,
@@ -585,6 +611,25 @@ func (a *App) StartWorkers(ctx context.Context) {
 		}) {
 			worker := worker
 			a.workers.Go(func() { worker(ctx) })
+		}
+	}
+}
+
+func (a *App) runCommitPublishedBroadcaster(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.commitPublishedCh:
+			pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := a.bus.Publish(pubCtx, clusterbus.Signal{
+				Kind:   clusterbus.KindCommitPublished,
+				Target: storage.DefaultTargetRef,
+			})
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("cluster bus commit published broadcast failed", "error", err)
+			}
 		}
 	}
 }

@@ -21,6 +21,10 @@ const (
 	KindDaemonCheckCancel = "daemon.check_cancel"
 	// KindCheckLog wakes live StreamCheckRun subscribers for Target (run ID).
 	KindCheckLog = "check.log"
+	// KindCommitPublished notifies peer replicas that commits landed on Target
+	// (target ref, e.g. refs/global/main) so their commit-graph IdDag hydrators
+	// can sync incrementally without polling.
+	KindCommitPublished = "commit.published"
 	// KindBusReconnected is emitted locally after a remote bus listener
 	// reconnects so subscribers can catch up from durable storage.
 	KindBusReconnected = "bus.reconnected"

@@ -39,6 +39,7 @@ type Options struct {
 	ClusterBus         clusterbus.Bus
 	LeaseCoordinator   storage.LeaseCoordinator
 	NodeID             string
+	OnCommitPublished  func(targetRef string)
 	Derived            *derived.Manager
 	SearchIndex        *searchshard.Service
 	LandQueue          LandQueueConfig
@@ -145,6 +146,8 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		dispatcher:      checkDispatcher,
 		blobService:     blobService,
 		gitMirrorRunner: opts.GitMirrors,
+		Leases:          opts.LeaseCoordinator,
+		NodeID:          opts.NodeID,
 	}
 	changesetSvc := &ChangesetService{changesetCore: csCore}
 	checkSvc := &CheckService{
@@ -205,21 +208,22 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Changeset: changesetSvc,
 		Stack:     &ChangesetStackService{changesetCore: csCore},
 		Agent: &AgentService{
-			Auth:        stores.Auth,
-			Slices:      stores.Slices,
-			Agents:      stores.Agents,
-			Changesets:  stores.Changesets,
-			Repository:  stores.Repository,
-			Checks:      stores.Checks,
-			ObjectStore: objectStore,
-			hub:         hub,
-			checkLogs:   checkLogs,
-			dispatcher:  checkDispatcher,
-			changesets:  changesetSvc,
-			gate:        opts.ActivityGate,
-			bus:         opts.ClusterBus,
-			leases:      opts.LeaseCoordinator,
-			nodeID:      opts.NodeID,
+			Auth:              stores.Auth,
+			Slices:            stores.Slices,
+			Agents:            stores.Agents,
+			Changesets:        stores.Changesets,
+			Repository:        stores.Repository,
+			Checks:            stores.Checks,
+			ObjectStore:       objectStore,
+			hub:               hub,
+			checkLogs:         checkLogs,
+			dispatcher:        checkDispatcher,
+			changesets:        changesetSvc,
+			gate:              opts.ActivityGate,
+			bus:               opts.ClusterBus,
+			leases:            opts.LeaseCoordinator,
+			nodeID:            opts.NodeID,
+			onCommitPublished: opts.OnCommitPublished,
 		},
 		Check:  checkSvc,
 		Secret: &SecretService{Auth: stores.Auth, Slices: stores.Slices},

@@ -321,15 +321,17 @@ func (d *DB) Coordinator() *LeaseStore {
 }
 
 func (d *DB) initStores() {
+	d.leases = &LeaseStore{db: d.db}
 	d.auth = &AuthStore{db: d.db, readPool: d.readPool}
 	d.blobs = &BlobStore{db: d.db, readPool: d.readPool}
-	d.repository = &RepositoryStore{db: d.db, readPool: d.readPool}
+	d.repository = &RepositoryStore{db: d.db, readPool: d.readPool, leases: d.leases}
 	d.slices = &SliceStore{db: d.db, readPool: d.readPool}
 	d.changesets = &ChangesetStore{
 		db:         d.db,
 		publishDB:  d.publishDB,
 		repository: d.repository,
 		slices:     d.slices,
+		leases:     d.leases,
 	}
 	d.agents = &AgentStore{db: d.db}
 	d.checks = &CheckStore{db: d.db}
@@ -339,5 +341,4 @@ func (d *DB) initStores() {
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}
-	d.leases = &LeaseStore{db: d.db}
 }

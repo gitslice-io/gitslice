@@ -17,6 +17,13 @@ type RepositoryStore struct {
 	db       *sql.DB
 	readPool *sql.DB
 	trees    *treestore.Store
+	leases   storage.LeaseCoordinator
+}
+
+// SetLeaseCoordinator overrides the LeaseCoordinator used by direct ref writers
+// such as EnsureDirectories.
+func (s *RepositoryStore) SetLeaseCoordinator(coord storage.LeaseCoordinator) {
+	s.leases = coord
 }
 
 func (s *RepositoryStore) readDB() *sql.DB {

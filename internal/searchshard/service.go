@@ -17,10 +17,12 @@ import (
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/codesearch"
 	"gitslice.io/gitslice/internal/lru"
+	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 )
@@ -39,11 +41,17 @@ const (
 	latestPtrCacheTTL        = 5 * time.Second
 	maxConcurrentWarmups     = 2
 	warmupTimeout            = 2 * time.Minute
+	searchShardLeaseTTL      = 2 * time.Minute
+	searchShardLeaseWait     = 5 * time.Second
 )
 
 // ErrAutoIndexLimitExceeded is returned by IndexCommit / IndexScopeCommit when
 // a tree scope exceeds MaxAutoIndexFiles and should be seeded offline.
 var ErrAutoIndexLimitExceeded = errors.New("searchshard: tree exceeds MaxAutoIndexFiles limit for in-process indexing")
+
+// ErrIndexLeaseHeld is returned by IndexCommit / IndexScopeCommit when another
+// replica holds the distributed scope lease beyond the acquire wait window.
+var ErrIndexLeaseHeld = errors.New("searchshard: scope index lease held by another replica")
 
 // CommitStore resolves commit metadata (RootTreeId, ParentIds).
 type CommitStore interface {
@@ -70,6 +78,12 @@ type ServiceConfig struct {
 	// account scope so a huge initial import does not monopolize a live API
 	// server (0 = unlimited).
 	MaxAutoIndexFiles int
+	// Leases optionally coordinates per-scope compaction and latest.json
+	// pointer updates across multiple replicas via "searchshard:<scope>"
+	// leases. When nil, coordination remains strictly in-process.
+	Leases storage.LeaseCoordinator
+	// NodeID identifies this replica when acquiring distributed searchshard leases.
+	NodeID string
 }
 
 // CommitManifestPointer maps a (scope, commit) pair to an immutable sharded
@@ -185,6 +199,8 @@ type Service struct {
 	buildOpts         BuildOptions
 	maxDeltaFiles     int
 	maxAutoIndexFiles int
+	leases            storage.LeaseCoordinator
+	nodeID            string
 
 	manifestCache *lru.Cache[string, *Manifest]
 	commitCache   *lru.Cache[scopedCommitKey, *CommitManifestPointer]
@@ -245,6 +261,8 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		buildOpts:         cfg.BuildOptions.normalized(),
 		maxDeltaFiles:     maxDelta,
 		maxAutoIndexFiles: cfg.MaxAutoIndexFiles,
+		leases:            cfg.Leases,
+		nodeID:            strings.TrimSpace(cfg.NodeID),
 		manifestCache:     lru.New[string, *Manifest](defaultManifestCacheSize),
 		commitCache:       lru.New[scopedCommitKey, *CommitManifestPointer](defaultCommitPtrCache),
 		latestByScope:     make(map[string]cachedLatest),
@@ -351,6 +369,10 @@ func (s *Service) IndexChangedScopes(ctx context.Context, commitID string) error
 				slog.Info("searchshard auto-index skipped oversized account scope", "scope", scope, "commit_id", commitID, "error", err)
 				continue
 			}
+			if errors.Is(err, ErrIndexLeaseHeld) {
+				slog.Debug("searchshard indexing skipped; scope lease held by another replica", "scope", scope, "commit_id", commitID)
+				continue
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -380,10 +402,53 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
 
-	// Re-check under lock.
+	// Re-check under local lock.
 	if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
 		recordIndexMetrics("reused", 0, 0)
 		return existing, nil
+	}
+
+	// Coordinate compaction and mutable latest.json publication across replicas.
+	if s.leases != nil {
+		leaseName := storage.SearchShardLeaseName(scope)
+		token, randErr := objectid.RandomID("shd")
+		if randErr != nil || token == "" {
+			token = "search"
+		}
+		owner := storage.FormatLeaseOwner(s.nodeID, token)
+		releaseLease, acquired, leaseErr := storage.AcquireLeaseWithRetry(
+			ctx,
+			s.leases,
+			leaseName,
+			owner,
+			searchShardLeaseTTL,
+			searchShardLeaseWait,
+		)
+		if leaseErr != nil {
+			return nil, fmt.Errorf("searchshard: acquire scope lease %s: %w", leaseName, leaseErr)
+		}
+		if !acquired {
+			if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
+				recordIndexMetrics("reused", 0, 0)
+				return existing, nil
+			}
+			return nil, ErrIndexLeaseHeld
+		}
+		stopRenew := storage.KeepLeaseAlive(ctx, s.leases, leaseName, owner, searchShardLeaseTTL)
+		defer func() {
+			stopRenew()
+			releaseLease()
+		}()
+
+		// Re-check commit pointer and drop our local latest.json cache entry
+		// so we read the freshest pointer published by any preceding replica.
+		s.latestMu.Lock()
+		delete(s.latestByScope, scope)
+		s.latestMu.Unlock()
+		if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
+			recordIndexMetrics("reused", 0, 0)
+			return existing, nil
+		}
 	}
 
 	commit, err := s.commits.GetCommit(ctx, commitID)
@@ -743,7 +808,7 @@ func (s *Service) triggerWarmup(scope, commitID string) {
 		}()
 		ctx, cancel := context.WithTimeout(s.warmupCtx, warmupTimeout)
 		defer cancel()
-		if _, err := s.IndexScopeCommit(ctx, scope, commitID); err != nil && ctx.Err() == nil {
+		if _, err := s.IndexScopeCommit(ctx, scope, commitID); err != nil && ctx.Err() == nil && !errors.Is(err, ErrIndexLeaseHeld) {
 			slog.Warn("on-demand searchshard warmup failed", "scope", scope, "commit_id", commitID, "error", err)
 		}
 	}()

@@ -34,6 +34,8 @@ type changesetCore struct {
 	blobService     *BlobService
 	gitMirrorRunner *gitmirror.Runner
 	mergeLocks      keylock.Locker
+	Leases          storage.LeaseCoordinator
+	NodeID          string
 }
 
 // requireNotFollowerProtected blocks direct submission onto the default target
