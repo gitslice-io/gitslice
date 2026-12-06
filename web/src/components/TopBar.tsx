@@ -10,8 +10,7 @@ import { useHomeTarget } from "../state/homeTarget";
 import { useSelection } from "../state/selection";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { AgentAccountMenu } from "./AgentAccountMenu";
-import { ClaimsNotice } from "./ClaimsNotice";
-import { InvitationsNotice } from "./InvitationsNotice";
+import { NotificationCenter } from "./NotificationCenter";
 import { OidcAccountMenu } from "./OidcAccountMenu";
 import { BrandMark } from "./BrandMark";
 import { ThemeToggle } from "./ThemeToggle";
@@ -135,8 +134,7 @@ export function TopBar() {
               </Link>
             ))}
           </nav>
-          <InvitationsNotice />
-          <ClaimsNotice />
+          <NotificationCenter />
           <ThemeToggle />
           {account ? <AccountSwitcher /> : null}
           {!isLoaded || needsClerkUi ? (

@@ -8,6 +8,7 @@ import { useSelection } from "../../state/selection";
 import { getErrorMessage } from "./SlicePageParts";
 import { accountInvitationsKey, accountMembersKey } from "../../queries/accounts";
 import { authStatusKey, myInvitationsKey } from "../../queries/auth";
+import { notificationsKeyPrefix } from "../../queries/notifications";
 
 export { myInvitationsKey as MY_INVITATIONS_KEY };
 
@@ -48,6 +49,7 @@ export function PendingInvitations({ showEmpty = false }: { showEmpty?: boolean 
     onSuccess: async (_result, input) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: myInvitationsKey }),
+        queryClient.invalidateQueries({ queryKey: notificationsKeyPrefix }),
         queryClient.invalidateQueries({ queryKey: authStatusKey }),
         queryClient.invalidateQueries({ queryKey: accountMembersKey(input.account) }),
         queryClient.invalidateQueries({ queryKey: accountInvitationsKey(input.account) })

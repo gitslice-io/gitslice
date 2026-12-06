@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { RpcError, isDefiniteClientError, isUnauthenticatedError } from "../../api/rpcError";
-import type { CheckRun, AutomationRun } from "../../api/types";
+import type { CheckRun, AutomationRun, PatchsetCIApprovalStatus } from "../../api/types";
 import { useApi } from "../../api/useApi";
 import { cn } from "../../lib/cn";
 import { checkRunsQuery, automationRunsQuery } from "../../queries/checks";
@@ -95,14 +95,18 @@ export function summarizeChecksAndAutomations(
 
 export function ReadinessStrip({
   approvalSummary,
+  canApproveCI = false,
   changesetId,
+  ciApprovalStatus,
   patchsetId,
   pathPrefix,
   signedOut = false,
   terminal = false
 }: {
   approvalSummary: ApprovalSummary;
+  canApproveCI?: boolean;
   changesetId: string;
+  ciApprovalStatus?: PatchsetCIApprovalStatus;
   patchsetId: string;
   pathPrefix?: string;
   signedOut?: boolean;
@@ -146,20 +150,32 @@ export function ReadinessStrip({
     [automationRuns, checkRuns, patchsetId]
   );
 
+  const ciApprovalApplies = Boolean(
+    ciApprovalStatus?.required &&
+      (!ciApprovalStatus.patchsetId || ciApprovalStatus.patchsetId === patchsetId)
+  );
+  const ciApprovalPending = Boolean(!terminal && ciApprovalApplies && !ciApprovalStatus?.approved);
+
   const checksSignedOut =
     signedOut || (checksQuery.isError && isUnauthenticatedError(checksQuery.error));
-  const checksSummary = summarizeChecksAndAutomations(
+  const rawChecksSummary = summarizeChecksAndAutomations(
     checkRuns,
     grouped.primaryAutomations,
     checksSignedOut
   );
+  const checksSummary: ChecksSummary | null =
+    rawChecksSummary ??
+    (ciApprovalPending
+      ? { label: "CI awaiting approval", tone: "running", live: false }
+      : null);
 
   const showApprovals =
     !terminal &&
     (approvalSummary.hasRequirements || approvalSummary.currentApprovals.length > 0);
   const showChecks =
     Boolean(changesetId && patchsetId) &&
-    (checksSignedOut ||
+    (ciApprovalApplies ||
+      checksSignedOut ||
       checksQuery.isError ||
       checkRuns.length > 0 ||
       grouped.primaryAutomations.length > 0 ||
@@ -170,7 +186,10 @@ export function ReadinessStrip({
   }
 
   return (
-    <details className="readiness-details border-t border-slate-100 dark:border-zinc-800">
+    <details
+      className="readiness-details border-t border-slate-100 dark:border-zinc-800"
+      open={ciApprovalPending || undefined}
+    >
       <summary className="flex cursor-pointer select-none items-center justify-between gap-2 px-3 py-2 text-xs transition hover:bg-slate-50/80 dark:hover:bg-zinc-800/40 md:px-5">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
           <svg
@@ -248,10 +267,13 @@ export function ReadinessStrip({
         {showChecks ? (
           <div className={cn(showApprovals && "border-t border-slate-100 dark:border-zinc-800")}>
             <AutomationsChecksPanel
+              canApproveCI={canApproveCI}
               changesetId={changesetId}
+              ciApprovalStatus={ciApprovalStatus}
               embedded
               patchsetId={patchsetId}
               signedOut={signedOut}
+              terminal={terminal}
             />
           </div>
         ) : null}

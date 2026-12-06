@@ -421,7 +421,9 @@ export function ChangesetDetailPage() {
           readiness={
             <ReadinessStrip
               approvalSummary={approvalSummary}
+              canApproveCI={changesetPermissions.canReview && !terminal}
               changesetId={canonicalChangesetId}
+              ciApprovalStatus={changeset.ciApprovalStatus}
               patchsetId={selectedToPatchset}
               pathPrefix={pathPrefix}
               signedOut={viewerSignedOut}

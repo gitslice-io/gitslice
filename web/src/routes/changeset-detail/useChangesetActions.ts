@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Changeset } from "../../api/types";
 import type { ApiClient } from "../../api/useApi";
 import { changesetKey, stackKey } from "../../queries/changesets";
+import { notificationsKeyPrefix } from "../../queries/notifications";
 import { errorMessage, mergeErrorMessage } from "./status";
 
 export function useChangesetActions({
@@ -29,9 +30,14 @@ export function useChangesetActions({
   }, [changesetId]);
 
   const invalidateChangeset = async (targetChangesetId: string) => {
-    await queryClient.invalidateQueries({
-      queryKey: changesetKey(targetChangesetId)
-    });
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: changesetKey(targetChangesetId)
+      }),
+      queryClient.invalidateQueries({
+        queryKey: notificationsKeyPrefix
+      })
+    ]);
   };
 
   const mergeMutation = useMutation({

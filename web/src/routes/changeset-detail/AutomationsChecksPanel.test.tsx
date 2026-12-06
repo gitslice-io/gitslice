@@ -183,4 +183,71 @@ describe("AutomationsChecksPanel", () => {
     renderWithQuery(<AutomationsChecksPanel changesetId="cs_1" patchsetId="ps_1" />);
     expect(await screen.findByText("unit")).toBeInTheDocument();
   });
+
+  it("shows the Approve & run CI banner for external patchsets with zero runs and invokes approvePatchsetCI", async () => {
+    const approvePatchsetCI = vi.fn().mockResolvedValue({ created: true });
+    apiMock.current = {
+      approvePatchsetCI,
+      listAutomationRuns: vi.fn().mockResolvedValue({ runs: [] }),
+      listCheckRuns: vi.fn().mockResolvedValue({ runs: [] })
+    };
+
+    renderWithQuery(
+      <AutomationsChecksPanel
+        canApproveCI
+        changesetId="cs_ext"
+        ciApprovalStatus={{
+          required: true,
+          approved: false,
+          patchsetId: "ps_ext",
+          touchesSensitiveConfig: true,
+          sensitivePath: "/gitslice/gitslice/.gitslice/automations.yaml"
+        }}
+        embedded
+        patchsetId="ps_ext"
+      />
+    );
+
+    expect(await screen.findByTestId("ci-approval-banner")).toBeInTheDocument();
+    expect(
+      screen.getByText(/External contribution — CI checks are paused/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("/gitslice/gitslice/.gitslice/automations.yaml")
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve & run CI" }));
+    await waitFor(() =>
+      expect(approvePatchsetCI).toHaveBeenCalledWith({
+        changesetId: "cs_ext",
+        patchsetId: "ps_ext"
+      })
+    );
+  });
+
+  it("shows the approved CI status note once CI has been approved for the patchset", async () => {
+    apiMock.current = {
+      listAutomationRuns: vi.fn().mockResolvedValue({ runs: [] }),
+      listCheckRuns: vi.fn().mockResolvedValue({ runs: [] })
+    };
+
+    renderWithQuery(
+      <AutomationsChecksPanel
+        changesetId="cs_ext"
+        ciApprovalStatus={{
+          required: true,
+          approved: true,
+          patchsetId: "ps_ext",
+          approvedBy: "alice"
+        }}
+        embedded
+        patchsetId="ps_ext"
+      />
+    );
+
+    expect(await screen.findByTestId("ci-approval-approved-note")).toHaveTextContent(
+      "Secretless CI approved for this patchset by alice."
+    );
+    expect(screen.queryByRole("button", { name: "Approve & run CI" })).not.toBeInTheDocument();
+  });
 });

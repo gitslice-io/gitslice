@@ -4,6 +4,7 @@ import type * as BlobProto from "../gen/proto/core/v1/blob_pb";
 import type * as ChangesetProto from "../gen/proto/core/v1/changeset_pb";
 import type * as CheckProto from "../gen/proto/core/v1/check_pb";
 import type * as CommonProto from "../gen/proto/core/v1/common_pb";
+import type * as NotificationProto from "../gen/proto/core/v1/notification_pb";
 import type * as RepositoryProto from "../gen/proto/core/v1/repository_pb";
 import type * as SecretProto from "../gen/proto/core/v1/secret_pb";
 import type * as SliceProto from "../gen/proto/core/v1/slice_pb";
@@ -116,6 +117,7 @@ export type Patchset = NormalizedMessage<ChangesetProto.Patchset>;
 export type ChangesetApproval = NormalizedMessage<ChangesetProto.ChangesetApproval>;
 export type ApprovalRequirement = NormalizedMessage<ChangesetProto.ApprovalRequirement>;
 export type ApprovalStatus = NormalizedMessage<ChangesetProto.ApprovalStatus>;
+export type PatchsetCIApprovalStatus = NormalizedMessage<ChangesetProto.PatchsetCIApprovalStatus>;
 export type Changeset = NormalizedMessage<ChangesetProto.Changeset>;
 export type ChangesetStack = NormalizedMessage<ChangesetProto.ChangesetStack>;
 export type ChangesetStackEntry = NormalizedMessage<ChangesetProto.ChangesetStackEntry>;
@@ -147,6 +149,15 @@ export type CheckRunLog = NormalizedMessage<CheckProto.CheckRunLog>;
 export type ListCheckRunsRequest = NormalizedRequest<CheckProto.ListCheckRunsRequest>;
 export type ListCheckRunsResponse = NormalizedMessage<CheckProto.ListCheckRunsResponse>;
 export type StreamCheckRunRequest = NormalizedRequest<CheckProto.StreamCheckRunRequest>;
+export type ApprovePatchsetCIRequest = NormalizedRequest<CheckProto.ApprovePatchsetCIRequest>;
+export type ApprovePatchsetCIResponse = NormalizedMessage<CheckProto.ApprovePatchsetCIResponse>;
+
+// Notifications
+export type Notification = NormalizedMessage<NotificationProto.Notification>;
+export type ListNotificationsRequest = NormalizedRequest<NotificationProto.ListNotificationsRequest>;
+export type ListNotificationsResponse = NormalizedMessage<NotificationProto.ListNotificationsResponse>;
+export type MarkNotificationReadRequest = NormalizedRequest<NotificationProto.MarkNotificationReadRequest>;
+export type MarkAllNotificationsReadResponse = NormalizedMessage<NotificationProto.MarkAllNotificationsReadResponse>;
 
 // Agents
 export type AgentDaemon = NormalizedMessage<AgentProto.AgentDaemon>;

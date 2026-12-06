@@ -160,4 +160,36 @@ describe("summarizeChecksAndAutomations & ReadinessStrip", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
     expect(screen.queryByText("Waiting for approvals")).not.toBeInTheDocument();
   });
+
+  it("shows CI awaiting approval and opens the readiness disclosure when an external patchset needs CI approval", async () => {
+    apiMock.current = {
+      listCheckRuns: vi.fn().mockResolvedValue({ runs: [] }),
+      listAutomationRuns: vi.fn().mockResolvedValue({ runs: [] })
+    };
+
+    const approvalSummary = summarizeApprovals({
+      id: "cs_ext",
+      author: "stranger",
+      currentPatchsetId: "ps_ext",
+      status: "draft"
+    });
+
+    const { container } = renderWithQuery(
+      <ReadinessStrip
+        approvalSummary={approvalSummary}
+        canApproveCI
+        changesetId="cs_ext"
+        ciApprovalStatus={{
+          required: true,
+          approved: false,
+          patchsetId: "ps_ext"
+        }}
+        patchsetId="ps_ext"
+      />
+    );
+
+    expect(await screen.findByText("CI awaiting approval")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve & run CI" })).toBeInTheDocument();
+    expect(container.querySelector("details")).toHaveAttribute("open");
+  });
 });

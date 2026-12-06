@@ -13,6 +13,7 @@ import {
   pendingClaimsQuery
 } from "../../queries/auth";
 import { accountSlicesKeyPrefix } from "../../queries/accounts";
+import { notificationsKeyPrefix } from "../../queries/notifications";
 import { slicesKeyPrefix } from "../../queries/slices";
 import { Button } from "../ui/Button";
 import { getErrorMessage } from "./SlicePageParts";
@@ -47,6 +48,7 @@ export function PendingClaims({ showEmpty = false }: { showEmpty?: boolean }) {
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: pendingClaimsKey }),
+        queryClient.invalidateQueries({ queryKey: notificationsKeyPrefix }),
         queryClient.invalidateQueries({ queryKey: authStatusKey }),
         queryClient.invalidateQueries({ queryKey: ownedAgentsKey }),
         queryClient.invalidateQueries({ queryKey: slicesKeyPrefix }),

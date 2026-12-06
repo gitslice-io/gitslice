@@ -26,10 +26,9 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("../state/selection", () => ({ useSelection: () => ({ account: "" }) }));
 
-// The theme toggle and claims notice are not under test here.
+// The theme toggle and notification center are not under test here.
 vi.mock("./ThemeToggle", () => ({ ThemeToggle: () => null }));
-vi.mock("./ClaimsNotice", () => ({ ClaimsNotice: () => null }));
-vi.mock("./InvitationsNotice", () => ({ InvitationsNotice: () => null }));
+vi.mock("./NotificationCenter", () => ({ NotificationCenter: () => null }));
 
 import { TopBar } from "./TopBar";
 

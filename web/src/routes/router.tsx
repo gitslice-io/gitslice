@@ -62,6 +62,7 @@ const lazyPages = {
   InvitationsPage: lazyRouteComponent(() => import("./InvitationsPage"), "InvitationsPage"),
   LoginPage: lazyRouteComponent(() => import("./LoginPage"), "LoginPage"),
   NewOrganizationPage: lazyRouteComponent(() => import("./NewOrganizationPage"), "NewOrganizationPage"),
+  NotificationsPage: lazyRouteComponent(() => import("./NotificationsPage"), "NotificationsPage"),
   PricingPage: lazyRouteComponent(() => import("./PricingPage"), "PricingPage"),
   PrivacyPage: lazyRouteComponent(() => import("./PrivacyPage"), "PrivacyPage"),
   ReaderPage: lazyRouteComponent(() => import("./ReaderPage"), "ReaderPage"),
@@ -125,6 +126,7 @@ const indexRoute = createRoute({
 
 const claimsRoute = createRoute({ getParentRoute: () => appRoute, path: "claims", component: lazyPages.ClaimsPage });
 const invitationsRoute = createRoute({ getParentRoute: () => appRoute, path: "invitations", component: lazyPages.InvitationsPage });
+const notificationsRoute = createRoute({ getParentRoute: () => appRoute, path: "notifications", component: lazyPages.NotificationsPage });
 
 const docRoute = createRoute({
   getParentRoute: () => publicAppRoute,
@@ -309,7 +311,7 @@ const searchRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   indexRoute, loginRoute, loginFlowRoute, agentLoginRoute, signupRoute, signupFlowRoute, cliLoginRoute,
   readSliceRoute, readSlicePathRoute,
-  appRoute.addChildren([claimsRoute, invitationsRoute, slicesRoute, sliceCreateRoute, organizationCreateRoute, sliceSettingsRoute, accountSecretsRoute]),
+  appRoute.addChildren([claimsRoute, invitationsRoute, notificationsRoute, slicesRoute, sliceCreateRoute, organizationCreateRoute, sliceSettingsRoute, accountSecretsRoute]),
   publicAppRoute.addChildren([
     docRoute, docSectionRoute, blogsRoute, blogPostRoute,
     securityRoute, pricingRoute, changelogRoute, statusRoute, aboutRoute, privacyRoute, termsRoute,

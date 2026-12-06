@@ -12,6 +12,7 @@ export interface DependentChangeset {
   title: string;
 }
 
+export const changesetKeyPrefix = ["changeset"] as const;
 export const changesetKey = (changesetId: string) => ["changeset", changesetId] as const;
 export const stackKey = (stackId: string) => ["stack", stackId] as const;
 export const changesetFileDiffKey = (

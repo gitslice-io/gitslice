@@ -12,6 +12,7 @@ import type { BlobService } from "../gen/proto/core/v1/blob_pb";
 import type { ChangesetService, ChangesetStackService } from "../gen/proto/core/v1/changeset_pb";
 import type { CheckService } from "../gen/proto/core/v1/check_pb";
 import type { FeedbackService } from "../gen/proto/core/v1/feedback_pb";
+import type { NotificationService } from "../gen/proto/core/v1/notification_pb";
 import type { RepositoryService } from "../gen/proto/core/v1/repository_pb";
 import type { SecretService } from "../gen/proto/core/v1/secret_pb";
 import type { SliceService } from "../gen/proto/core/v1/slice_pb";
@@ -108,6 +109,7 @@ export type GeneratedApi = ServiceApi<typeof AuthService> &
   ServiceApi<typeof ChangesetService> &
   ServiceApi<typeof ChangesetStackService> &
   ServiceApi<typeof FeedbackService> &
+  ServiceApi<typeof NotificationService> &
   ServiceApi<typeof RepositoryService> &
   ServiceApi<typeof SecretService> &
   ServiceApi<typeof SliceService> &

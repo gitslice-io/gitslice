@@ -2,14 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { RpcError, isDefiniteClientError, isUnauthenticatedError } from "../../api/rpcError";
+import type { PatchsetCIApprovalStatus } from "../../api/types";
 import { useApi } from "../../api/useApi";
 import { cn } from "../../lib/cn";
+import { changesetKey, changesetKeyPrefix } from "../../queries/changesets";
 import {
   automationRunsKey,
   automationRunsQuery,
   checkRunsKeyPrefix,
   checkRunsQuery
 } from "../../queries/checks";
+import { notificationsKeyPrefix } from "../../queries/notifications";
+import { Button } from "../../components/ui/Button";
 import { groupAutomationsAndChecks } from "./automationGrouping";
 import { CheckRunItem } from "./CheckRunItem";
 import { isTerminalCheckStatus } from "../../lib/checkStatus";
@@ -20,10 +24,13 @@ import { AutomationGroupRow } from "./AutomationGroupRow";
 const POLL_MS = 3500;
 
 interface AutomationsChecksPanelProps {
+  canApproveCI?: boolean;
   changesetId: string;
+  ciApprovalStatus?: PatchsetCIApprovalStatus;
   embedded?: boolean;
   patchsetId: string;
   signedOut?: boolean;
+  terminal?: boolean;
 }
 
 function SignInNotice({ embedded = false }: { embedded?: boolean }) {
@@ -48,10 +55,13 @@ function SignInNotice({ embedded = false }: { embedded?: boolean }) {
 }
 
 export function AutomationsChecksPanel({
+  canApproveCI = false,
   changesetId,
+  ciApprovalStatus,
   embedded = false,
   patchsetId,
-  signedOut = false
+  signedOut = false,
+  terminal = false
 }: AutomationsChecksPanelProps) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -92,6 +102,22 @@ export function AutomationsChecksPanel({
       queryClient.invalidateQueries({ queryKey: automationsKey })
     ]);
 
+  const approveCIMutation = useMutation({
+    mutationFn: () =>
+      api.approvePatchsetCI({
+        changesetId,
+        patchsetId
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        refreshAll(),
+        queryClient.invalidateQueries({ queryKey: changesetKey(changesetId) }),
+        queryClient.invalidateQueries({ queryKey: changesetKeyPrefix }),
+        queryClient.invalidateQueries({ queryKey: notificationsKeyPrefix })
+      ]);
+    }
+  });
+
   const rerunCheckMutation = useMutation({
     mutationFn: (runId: string) => {
       const run = (checksQuery.data ?? []).find((r) => r.id === runId);
@@ -120,6 +146,7 @@ export function AutomationsChecksPanel({
     [automationRuns, checkRuns, patchsetId]
   );
 
+  const { reset: resetApproveCI } = approveCIMutation;
   const { reset: resetRerunCheck } = rerunCheckMutation;
   const { reset: resetRerunAutomation } = rerunAutomationMutation;
   const { reset: resetCancelAutomation } = cancelAutomationMutation;
@@ -128,10 +155,11 @@ export function AutomationsChecksPanel({
     setOpenCheckId("");
     setOpenAutomationLogId("");
     setShowSkipped(false);
+    resetApproveCI();
     resetRerunCheck();
     resetRerunAutomation();
     resetCancelAutomation();
-  }, [changesetId, patchsetId, resetRerunCheck, resetRerunAutomation, resetCancelAutomation]);
+  }, [changesetId, patchsetId, resetApproveCI, resetRerunCheck, resetRerunAutomation, resetCancelAutomation]);
 
   useEffect(() => {
     if (openCheckId && !checkRuns.some((run) => run.id === openCheckId)) {
@@ -154,7 +182,15 @@ export function AutomationsChecksPanel({
   const totalAutomations = grouped.primaryAutomations.length + grouped.skippedAutomations.length;
   const totalChecks = checkRuns.length;
 
+  const ciApprovalApplies = Boolean(
+    ciApprovalStatus?.required &&
+      (!ciApprovalStatus.patchsetId || ciApprovalStatus.patchsetId === patchsetId)
+  );
+  const ciApprovalPending = Boolean(!terminal && ciApprovalApplies && !ciApprovalStatus?.approved);
+  const ciApprovalGranted = Boolean(ciApprovalApplies && ciApprovalStatus?.approved);
+
   if (
+    !ciApprovalApplies &&
     checksQuery.isPending &&
     (automationsQuery.isPending || automationsQuery.isError) &&
     totalAutomations === 0 &&
@@ -163,7 +199,7 @@ export function AutomationsChecksPanel({
     return null;
   }
 
-  if (checksQuery.isError && totalAutomations === 0) {
+  if (checksQuery.isError && totalAutomations === 0 && !ciApprovalApplies) {
     if (embedded) {
       return (
         <div className="bg-rose-50/70 dark:bg-rose-950/25 px-3 py-2.5 text-xs text-rose-900 dark:text-rose-200 md:px-5">
@@ -179,7 +215,7 @@ export function AutomationsChecksPanel({
     );
   }
 
-  if (totalAutomations === 0 && totalChecks === 0) {
+  if (totalAutomations === 0 && totalChecks === 0 && !ciApprovalApplies) {
     if (embedded) {
       return null;
     }
@@ -200,7 +236,10 @@ export function AutomationsChecksPanel({
     grouped.primaryAutomations.some(({ automation }) => !isFinalAutomationStatus(automation.status));
 
   const actionError =
-    rerunCheckMutation.error ?? rerunAutomationMutation.error ?? cancelAutomationMutation.error;
+    approveCIMutation.error ??
+    rerunCheckMutation.error ??
+    rerunAutomationMutation.error ??
+    cancelAutomationMutation.error;
   const hasAutomations = totalAutomations > 0;
   const heading = hasAutomations ? "Automations" : "Checks";
 
@@ -218,6 +257,59 @@ export function AutomationsChecksPanel({
     setOpenCheckId((current) => (current === runId ? "" : runId));
   const toggleAutomationLog = (runId: string) =>
     setOpenAutomationLogId((current) => (current === runId ? "" : runId));
+
+  const ciApprovalBanner = ciApprovalPending ? (
+    <div
+      className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-200/80 bg-amber-50/80 px-3 py-3 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100 md:px-5"
+      data-testid="ci-approval-banner"
+    >
+      <div className="min-w-0 space-y-1">
+        <p className="font-semibold">
+          External contribution — CI checks are paused until a maintainer approves this patchset.
+        </p>
+        <p className="text-amber-900/85 dark:text-amber-200/85">
+          Approving runs automations, checks, and draft Git mirroring without repository secrets
+          for this patchset only.
+        </p>
+        {ciApprovalStatus?.touchesSensitiveConfig ? (
+          <p className="font-medium text-rose-800 dark:text-rose-200">
+            Sensitive CI/build configuration changed
+            {ciApprovalStatus.sensitivePath ? (
+              <>
+                {" "}
+                (<code className="font-mono text-[11px]">{ciApprovalStatus.sensitivePath}</code>)
+              </>
+            ) : null}{" "}
+            — requires an account admin to approve CI.
+          </p>
+        ) : null}
+      </div>
+      {canApproveCI ? (
+        <Button
+          className="shrink-0"
+          disabled={approveCIMutation.isPending}
+          onClick={() => approveCIMutation.mutate()}
+          variant="primary"
+        >
+          {approveCIMutation.isPending ? "Approving CI..." : "Approve & run CI"}
+        </Button>
+      ) : null}
+    </div>
+  ) : ciApprovalGranted ? (
+    <div
+      className="border-b border-slate-100 bg-emerald-50/50 px-3 py-2 text-xs text-emerald-900 dark:border-zinc-800 dark:bg-emerald-950/20 dark:text-emerald-200 md:px-5"
+      data-testid="ci-approval-approved-note"
+    >
+      Secretless CI approved for this patchset
+      {ciApprovalStatus?.approvedBy ? (
+        <>
+          {" "}
+          by <span className="font-medium">{ciApprovalStatus.approvedBy}</span>
+        </>
+      ) : null}
+      .
+    </div>
+  ) : null;
 
   const panelBody = (
     <>
@@ -246,6 +338,8 @@ export function AutomationsChecksPanel({
           </div>
         </div>
       ) : null}
+
+      {ciApprovalBanner}
 
       {actionError ? (
         <p
