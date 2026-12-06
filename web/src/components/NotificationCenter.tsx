@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { AccountInvitation, Notification, PendingClaim } from "../api/types";
 import { useApi } from "../api/useApi";
@@ -63,6 +64,33 @@ function safeInternalHref(href?: string): string {
   return "/notifications";
 }
 
+const PANEL_WIDTH = 384;
+const PANEL_MARGIN = 8;
+
+export interface NotificationPanelPlace {
+  left: number;
+  maxHeight: number;
+  top: number;
+  width: number;
+}
+
+// Clamps the popover inside the viewport: right-aligned to the bell button on
+// desktop, and inset cleanly within 8px gutters on narrow mobile screens so it
+// never overflows off the left edge.
+export function notificationPanelPlace(
+  button: { bottom: number; right: number },
+  viewportWidth: number,
+  viewportHeight: number
+): NotificationPanelPlace {
+  const availableWidth = Math.max(0, viewportWidth - 2 * PANEL_MARGIN);
+  const width = Math.min(PANEL_WIDTH, availableWidth);
+  const maxLeft = Math.max(PANEL_MARGIN, viewportWidth - width - PANEL_MARGIN);
+  const left = Math.min(Math.max(PANEL_MARGIN, button.right - width), maxLeft);
+  const top = Math.round(button.bottom + 8);
+  const maxHeight = Math.max(200, Math.min(512, viewportHeight - top - PANEL_MARGIN));
+  return { left: Math.round(left), maxHeight: Math.round(maxHeight), top, width: Math.round(width) };
+}
+
 /**
  * Unified top-bar notification center. Combines persisted notifications
  * (approvals, CI approvals, submissions, external CI review requests) with
@@ -75,7 +103,10 @@ export function NotificationCenter() {
   const { isLoaded, isSignedIn } = useAppAuth();
   const { memberships, setActiveAccount } = useSelection();
   const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<NotificationPanelPlace | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   const enabled = Boolean(isLoaded && isSignedIn);
   const inboxQuery = useQuery({
@@ -83,10 +114,36 @@ export function NotificationCenter() {
     enabled
   });
 
+  // Render in a body portal with viewport-clamped coordinates so the TopBar's
+  // backdrop-blur stacking context cannot trap it and narrow mobile screens
+  // never clip the left side of the popover.
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current) {
+      setPlace(null);
+      return;
+    }
+    const measure = () => {
+      if (!triggerRef.current) return;
+      setPlace(
+        notificationPanelPlace(
+          triggerRef.current.getBoundingClientRect(),
+          window.innerWidth,
+          window.innerHeight
+        )
+      );
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
+    const isInside = (target: EventTarget | null) =>
+      target instanceof Node &&
+      Boolean(containerRef.current?.contains(target) || panelRef.current?.contains(target));
     const onPointerDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      if (!isInside(event.target)) {
         setOpen(false);
       }
     };
@@ -95,11 +152,18 @@ export function NotificationCenter() {
         setOpen(false);
       }
     };
+    const onScroll = (event: Event) => {
+      if (!isInside(event.target)) {
+        setOpen(false);
+      }
+    };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open]);
 
@@ -199,6 +263,7 @@ export function NotificationCenter() {
           open && "bg-slate-100 text-zinc-950 dark:bg-zinc-800 dark:text-zinc-50"
         )}
         onClick={() => setOpen((prev) => !prev)}
+        ref={triggerRef}
         title={triggerLabel}
         type="button"
       >
@@ -225,127 +290,137 @@ export function NotificationCenter() {
         ) : null}
       </button>
 
-      {open ? (
-        <div
-          aria-label="Notification center"
-          className="absolute right-0 z-50 mt-2 w-[min(24rem,calc(100vw-1rem))] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg shadow-slate-900/10 dark:border-zinc-800 dark:bg-zinc-950 dark:shadow-black/50"
-          role="dialog"
-        >
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-zinc-800">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
-                Notifications
-              </h2>
-              {actionableCount > 0 ? (
-                <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-zinc-800 dark:text-zinc-300">
-                  {actionableCount}
-                </span>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-2.5 text-xs">
-              {unreadCount > 0 ? (
-                <button
-                  className="font-medium text-slate-600 transition hover:text-zinc-950 disabled:opacity-50 dark:text-zinc-400 dark:hover:text-zinc-100"
-                  disabled={markAllReadMutation.isPending}
-                  onClick={() => markAllReadMutation.mutate()}
-                  type="button"
-                >
-                  Mark all read
-                </button>
-              ) : null}
-              <Link
-                className="font-medium text-sky-700 transition hover:underline dark:text-sky-400"
-                onClick={() => setOpen(false)}
-                to={"/notifications" as never}
-              >
-                View all
-              </Link>
-            </div>
-          </div>
-
-          {actionError ? (
-            <p
-              className="border-b border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"
-              role="alert"
+      {open && place && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              aria-label="Notification center"
+              className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg shadow-slate-900/10 dark:border-zinc-800 dark:bg-zinc-950 dark:shadow-black/50"
+              ref={panelRef}
+              role="dialog"
+              style={{
+                left: place.left,
+                maxHeight: place.maxHeight,
+                top: place.top,
+                width: place.width
+              }}
             >
-              {getErrorMessage(actionError)}
-            </p>
-          ) : null}
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-zinc-800">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+                    Notifications
+                  </h2>
+                  {actionableCount > 0 ? (
+                    <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-zinc-800 dark:text-zinc-300">
+                      {actionableCount}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-2.5 text-xs">
+                  {unreadCount > 0 ? (
+                    <button
+                      className="font-medium text-slate-600 transition hover:text-zinc-950 disabled:opacity-50 dark:text-zinc-400 dark:hover:text-zinc-100"
+                      disabled={markAllReadMutation.isPending}
+                      onClick={() => markAllReadMutation.mutate()}
+                      type="button"
+                    >
+                      Mark all read
+                    </button>
+                  ) : null}
+                  <Link
+                    className="font-medium text-sky-700 transition hover:underline dark:text-sky-400"
+                    onClick={() => setOpen(false)}
+                    to={"/notifications" as never}
+                  >
+                    View all
+                  </Link>
+                </div>
+              </div>
 
-          <div className="max-h-[28rem] overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
-            {hasActionItems ? (
-              <div className="bg-slate-50/70 px-3.5 py-2.5 dark:bg-zinc-900/60">
-                <p className="text-[11px] font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
-                  Action needed
+              {actionError ? (
+                <p
+                  className="shrink-0 border-b border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"
+                  role="alert"
+                >
+                  {getErrorMessage(actionError)}
                 </p>
-                <ul className="mt-2 space-y-2">
-                  {pendingClaims.map((claim) => (
-                    <ClaimActionRow
-                      claim={claim}
-                      isPending={
-                        acceptClaimMutation.isPending &&
-                        acceptClaimMutation.variables?.agentSubjectId === claim.agentSubjectId
-                      }
-                      key={`claim:${claim.agentSubjectId ?? claim.account}`}
-                      onAccept={() => acceptClaimMutation.mutate(claim)}
-                      onClose={() => setOpen(false)}
-                    />
-                  ))}
-                  {pendingInvitations.map((invitation) => {
-                    const account = invitation.account ?? "";
-                    const invitee = invitation.username ?? "";
-                    const forAgent = Boolean(
-                      invitee && personalAccount && invitee !== personalAccount
-                    );
-                    const isPending =
-                      respondInvitationMutation.isPending &&
-                      respondInvitationMutation.variables?.account === account &&
-                      (respondInvitationMutation.variables?.username ?? "") ===
-                        (forAgent ? invitee : "");
-                    return (
-                      <InvitationActionRow
-                        forAgent={forAgent}
-                        invitation={invitation}
-                        isPending={isPending}
-                        key={`invite:${account}:${invitee}`}
-                        onClose={() => setOpen(false)}
-                        onRespond={(accept) =>
-                          respondInvitationMutation.mutate(
-                            forAgent
-                              ? { account, accept, username: invitee, forAgent: true }
-                              : { account, accept }
-                          )
-                        }
-                      />
-                    );
-                  })}
-                </ul>
-              </div>
-            ) : null}
+              ) : null}
 
-            {notifications.length > 0 ? (
-              <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
-                {notifications.map((item) => (
-                  <NotificationItemRow
-                    item={item}
-                    key={item.id}
-                    onSelect={() => {
-                      if (!item.read && item.id) {
-                        markReadMutation.mutate(item.id);
-                      }
-                      setOpen(false);
-                    }}
-                  />
-                ))}
-              </ul>
-            ) : !hasAnyItems ? (
-              <div className="px-4 py-8 text-center text-sm text-slate-500 dark:text-zinc-400">
-                {inboxQuery.isPending ? "Loading notifications..." : "You're all caught up."}
+              <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
+                {hasActionItems ? (
+                  <div className="bg-slate-50/70 px-3.5 py-2.5 dark:bg-zinc-900/60">
+                    <p className="text-[11px] font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
+                      Action needed
+                    </p>
+                    <ul className="mt-2 space-y-2">
+                      {pendingClaims.map((claim) => (
+                        <ClaimActionRow
+                          claim={claim}
+                          isPending={
+                            acceptClaimMutation.isPending &&
+                            acceptClaimMutation.variables?.agentSubjectId === claim.agentSubjectId
+                          }
+                          key={`claim:${claim.agentSubjectId ?? claim.account}`}
+                          onAccept={() => acceptClaimMutation.mutate(claim)}
+                          onClose={() => setOpen(false)}
+                        />
+                      ))}
+                      {pendingInvitations.map((invitation) => {
+                        const account = invitation.account ?? "";
+                        const invitee = invitation.username ?? "";
+                        const forAgent = Boolean(
+                          invitee && personalAccount && invitee !== personalAccount
+                        );
+                        const isPending =
+                          respondInvitationMutation.isPending &&
+                          respondInvitationMutation.variables?.account === account &&
+                          (respondInvitationMutation.variables?.username ?? "") ===
+                            (forAgent ? invitee : "");
+                        return (
+                          <InvitationActionRow
+                            forAgent={forAgent}
+                            invitation={invitation}
+                            isPending={isPending}
+                            key={`invite:${account}:${invitee}`}
+                            onClose={() => setOpen(false)}
+                            onRespond={(accept) =>
+                              respondInvitationMutation.mutate(
+                                forAgent
+                                  ? { account, accept, username: invitee, forAgent: true }
+                                  : { account, accept }
+                              )
+                            }
+                          />
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {notifications.length > 0 ? (
+                  <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
+                    {notifications.map((item) => (
+                      <NotificationItemRow
+                        item={item}
+                        key={item.id}
+                        onSelect={() => {
+                          if (!item.read && item.id) {
+                            markReadMutation.mutate(item.id);
+                          }
+                          setOpen(false);
+                        }}
+                      />
+                    ))}
+                  </ul>
+                ) : !hasAnyItems ? (
+                  <div className="px-4 py-8 text-center text-sm text-slate-500 dark:text-zinc-400">
+                    {inboxQuery.isPending ? "Loading notifications..." : "You're all caught up."}
+                  </div>
+                ) : null}
               </div>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

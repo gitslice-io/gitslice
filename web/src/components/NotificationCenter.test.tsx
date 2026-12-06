@@ -49,7 +49,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("../api/useApi", () => ({ useApi: () => api }));
 
-import { NotificationCenter } from "./NotificationCenter";
+import { NotificationCenter, notificationPanelPlace } from "./NotificationCenter";
 
 function renderCenter() {
   const client = new QueryClient({
@@ -188,5 +188,22 @@ describe("NotificationCenter", () => {
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "Notification center" })).not.toBeInTheDocument();
+  });
+
+  it("clamps the popover inside narrow mobile viewports and right-aligns on desktop", () => {
+    // Mobile phone (375x812) with the bell button mid-bar (right=235):
+    // must clamp left to the 8px gutter instead of overflowing off the left edge.
+    const mobile = notificationPanelPlace({ bottom: 52, right: 235 }, 375, 812);
+    expect(mobile.left).toBe(8);
+    expect(mobile.width).toBe(359);
+    expect(mobile.left + mobile.width).toBeLessThanOrEqual(375 - 8);
+    expect(mobile.top).toBe(60);
+
+    // Desktop (1280x800) with the bell button near the right edge (right=1120):
+    // right-aligns to the button at the full 384px width.
+    const desktop = notificationPanelPlace({ bottom: 56, right: 1120 }, 1280, 800);
+    expect(desktop.width).toBe(384);
+    expect(desktop.left).toBe(1120 - 384);
+    expect(desktop.top).toBe(64);
   });
 });
