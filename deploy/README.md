@@ -1,6 +1,9 @@
-# Self-Hosting Gitslice
+# Self-Hosting Gitslice (`gitslice:deploy`)
 
 Gitslice can be self-hosted inside a private VPC or air-gapped network with **zero external SaaS dependencies** (no Clerk, no Cloudflare Workers, no Cloudflare R2, no outbound telemetry).
+
+- **Public slice:** [`gitslice:deploy`](https://gitslice.io/slices/gitslice/deploy) (`/gitslice/src/deploy`) — check out with `gs init gitslice:deploy ./gitslice-deploy`
+- **Sibling web slice:** [`gitslice:web`](https://gitslice.io/slices/gitslice/web) (`/gitslice/web`) — override `GITSLICE_WEB_CONTEXT` when running Docker Compose outside a full `/gitslice` checkout.
 
 ## Architecture
 
