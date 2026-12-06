@@ -7,7 +7,7 @@ export const conceptCards = [
   {
     title: "Slices (Views)",
     description:
-      "A slice is a named view over one or more folders in an account's monorepo. It defines included paths, visibility (private or public), member roles, merge behavior, and optional Git mirrors. CLI commands accept account/slice and account:slice interchangeably."
+      "A slice is a named view over one or more subdirectories under /<account>/<dir> (the account root /<account> and /<account>/.gitslice/** are reserved for <account>:home). Declarative settings (description, included paths, Git mirror) live in /<account>/.gitslice/slices/<slice>.yaml, while visibility and member roles stay in Slice Settings. CLI commands accept account/slice and account:slice interchangeably."
   },
   {
     title: "Workspaces",

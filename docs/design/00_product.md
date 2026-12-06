@@ -195,10 +195,13 @@ Patchset
   `<changeset-handle>.<patchset-number>`, for example `acme/payment@42.2`.
 
 Submit settings & `.gitslice/` configs
-: Slice-level submit settings (`SliceDefinition` and `merge_on_submit`) combined
-  with hierarchical in-tree `.gitslice/` folder configs (`owners.yaml`,
-  `automations.yaml`, `merge.yaml`) govern approvals, CI checks, auto-merge
-  strategies, and event-driven automations.
+: Account-root slice manifests (`/<account>/.gitslice/slices/<slice>.yaml` for
+  `description`, `paths`, and `mirror`; see `design/43_file_backed_slice_config.md`)
+  combined with hierarchical in-tree `.gitslice/` folder configs (`owners.yaml`,
+  `automations.yaml`, `merge.yaml` including `merge_on_submit`, `hooks.yaml`,
+  `agent.yaml`) govern slice definitions, approvals, CI checks, auto-merge
+  strategies, and event-driven automations. Visibility, RBAC, secrets, runners,
+  and lifecycle stay in the server database.
 
 Git projection & mirrors
 : A Git-compatible repository view generated from a slice for clone, fetch, and

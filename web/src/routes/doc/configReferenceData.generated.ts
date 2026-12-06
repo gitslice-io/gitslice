@@ -1134,7 +1134,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
     "slug": "slice",
     "title": ".gitslice/slices/<slice>.yaml",
     "summary": "SliceManifestFile is the canonical schema for /<account>/.gitslice/slices/<slice>.yaml. Declares a slice's description, included folder paths, and optional Git mirror configuration. Visibility, members/RBAC, secret values, and runtime mirror state stay in the server database.",
-    "resolution": "Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets).",
+    "resolution": "Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; custom slices cannot include /<account> or /<account>/.gitslice/**. Edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets).",
     "guideSection": "concepts",
     "guideLabel": "Concepts guide",
     "protoFile": "proto/config/v1/slice.proto",
@@ -1164,7 +1164,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "key": "paths",
             "type": "string[]",
             "required": true,
-            "description": "Canonical folder paths included in this slice (all under /<account>; non-overlapping). The home slice is locked to [\"/<account>\"]."
+            "description": "Canonical subdirectory paths included in this slice (all under /<account>/<dir>, non-overlapping). Custom slices cannot include the account root /<account> or /<account>/.gitslice/**; the home slice is locked to [\"/<account>\"]."
           },
           {
             "key": "mirror",

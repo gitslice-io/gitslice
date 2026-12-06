@@ -16,7 +16,7 @@ message SliceManifestFile {
     title: ".gitslice/slices/<slice>.yaml"
     guide_section: "concepts"
     guide_label: "Concepts guide"
-    resolution: "Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets)."
+    resolution: "Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; custom slices cannot include /<account> or /<account>/.gitslice/**. Edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets)."
   };
 
   // Schema version; must be 1.
@@ -34,7 +34,7 @@ message SliceManifestFile {
   // Short note shown on the slice's page (max 500 characters).
   string description = 4;
 
-  // Canonical folder paths included in this slice (all under /<account>; non-overlapping). The home slice is locked to ["/<account>"].
+  // Canonical subdirectory paths included in this slice (all under /<account>/<dir>, non-overlapping). Custom slices cannot include the account root /<account> or /<account>/.gitslice/**; the home slice is locked to ["/<account>"].
   repeated string paths = 5 [(field_doc) = {required: true}];
 
   // Optional Git mirror configuration synchronizing this slice with an external Git repository.

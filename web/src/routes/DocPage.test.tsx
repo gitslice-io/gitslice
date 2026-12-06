@@ -95,6 +95,7 @@ describe("DocPage", () => {
     params.current = { section: "concepts" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Concepts" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "File-backed slice configuration" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Slice roles and approver groups" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "contributor" })).toBeInTheDocument();
     expect(screen.getByText(/gs intent/)).toBeInTheDocument();
@@ -120,8 +121,8 @@ describe("DocPage", () => {
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Git Mirrors" })).toBeInTheDocument();
     expect(screen.getByText(/gs slice mirror set acme\/app --url https:\/\/github.com\/acme\/app.git/)).toBeInTheDocument();
-    expect(screen.getByText("Git mirror & follower sync")).toBeInTheDocument();
-    expect(screen.getByText("Folder policy & secrets")).toBeInTheDocument();
+    expect(screen.getAllByText("/<account>/.gitslice/slices/<slice>.yaml").length).toBeGreaterThan(0);
+    expect(screen.getByText("Configuration")).toBeInTheDocument();
     expect(
       screen.getByText("https://gitslice.io/git/webhooks/github/<account>/<slice>")
     ).toHaveClass("[overflow-wrap:anywhere]");
@@ -231,7 +232,8 @@ describe("DocPage", () => {
       ".gitslice/automations.yaml",
       ".gitslice/hooks.yaml",
       ".gitslice/merge.yaml",
-      ".gitslice/owners.yaml"
+      ".gitslice/owners.yaml",
+      ".gitslice/slices/<slice>.yaml"
     ]) {
       expect(screen.getByRole("heading", { level: 2, name: heading })).toBeInTheDocument();
     }

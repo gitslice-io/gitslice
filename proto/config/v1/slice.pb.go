@@ -34,7 +34,7 @@ type SliceManifestFile struct {
 	Slice string `protobuf:"bytes,3,opt,name=slice,proto3" json:"slice,omitempty"`
 	// Short note shown on the slice's page (max 500 characters).
 	Description string `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
-	// Canonical folder paths included in this slice (all under /<account>; non-overlapping). The home slice is locked to ["/<account>"].
+	// Canonical subdirectory paths included in this slice (all under /<account>/<dir>, non-overlapping). Custom slices cannot include the account root /<account> or /<account>/.gitslice/**; the home slice is locked to ["/<account>"].
 	Paths []string `protobuf:"bytes,5,rep,name=paths,proto3" json:"paths,omitempty"`
 	// Optional Git mirror configuration synchronizing this slice with an external Git repository.
 	Mirror        *SliceMirrorConfig `protobuf:"bytes,6,opt,name=mirror,proto3" json:"mirror,omitempty"`
@@ -263,15 +263,15 @@ var File_proto_config_v1_slice_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_slice_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/slice.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xd7\x04\n" +
+	"\x1bproto/config/v1/slice.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\x9b\x05\n" +
 	"\x11SliceManifestFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12 \n" +
 	"\aaccount\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\aaccount\x12\x1c\n" +
 	"\x05slice\x18\x03 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x05slice\x12 \n" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12\x1c\n" +
 	"\x05paths\x18\x05 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12=\n" +
-	"\x06mirror\x18\x06 \x01(\v2%.gitslice.config.v1.SliceMirrorConfigR\x06mirror:\xdd\x02\xca\xf3\x18\xd8\x02\n" +
-	"\x13slices/<slice>.yaml\x12\x05slice\x1a\x1d.gitslice/slices/<slice>.yaml\"\bconcepts*\x0eConcepts guide2\x80\x02Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets).\"\xcc\x04\n" +
+	"\x06mirror\x18\x06 \x01(\v2%.gitslice.config.v1.SliceMirrorConfigR\x06mirror:\xa1\x03\xca\xf3\x18\x9c\x03\n" +
+	"\x13slices/<slice>.yaml\x12\x05slice\x1a\x1d.gitslice/slices/<slice>.yaml\"\bconcepts*\x0eConcepts guide2\xc4\x02Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; custom slices cannot include /<account> or /<account>/.gitslice/**. Edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets).\"\xcc\x04\n" +
 	"\x11SliceMirrorConfig\x12,\n" +
 	"\x04mode\x18\x01 \x01(\tB\x18\xca\xf3\x18\x14\"\x04push*\x04push*\x06followR\x04mode\x12\x18\n" +
 	"\x03url\x18\x02 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x03url\x12\"\n" +

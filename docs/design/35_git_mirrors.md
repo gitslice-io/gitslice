@@ -10,11 +10,17 @@ and landings, tags, and draft updates propagate automatically.
 
 ## Decisions
 
-1. **A slice setting, not a trigger.** A slice is what `git clone` gives you:
-   one repository with one main branch (the slice's default target) and its
-   tags. A mirror maps one slice to one repository. The remote and its token
-   are configuration, like the CI daemon or `merge_on_submit`, so they live
-   outside the tree: a changeset cannot point the backup somewhere else.
+1. **Account-root slice manifest, not an in-slice trigger.** A slice is what
+   `git clone` gives you: one repository with one main branch (the slice's
+   default target) and its tags. A mirror maps one slice to one repository. Its
+   declarative config (URL, mode, branch, secret *names*) lives in the
+   account-root manifest `/<account>/.gitslice/slices/<slice>.yaml` (outside
+   every custom slice's folders, managed through `<account>:home`; see
+   `design/43_file_backed_slice_config.md`), and any changeset adding or
+   modifying `mirror.url`, `mirror.mode`, `mirror.token_secret`, or
+   `mirror.webhook_secret` requires human account owner/admin approval so a
+   contributor or agent cannot redirect mirrors. Runtime sync cursors and error
+   state stay in Postgres (`slice_git_mirrors`).
 2. **The server pushes.** It already keeps a Git projection of every slice for
    `git clone` (design/23), and its image has `git`. A Cloudflare Worker has
    neither `git` nor the CPU time to build packs.
@@ -52,10 +58,9 @@ gs slice mirror rm acme/app
 - **The user name** sent with the token defaults to `x-access-token`
   (GitHub). GitLab and others take `--username`.
 - **The branch** defaults to `main`.
-- **The web app** has the same in slice settings ("Mirror to Git", under the
-  Secrets panel where the token is added): the URL, the token secret (chosen
-  from the slice's secrets), the branch, the user name, the status, "Push
-  now" and "Stop mirroring".
+- **The web app** links directly to `/<account>/.gitslice/slices/<slice>.yaml`
+  from Slice Settings ("Configuration") and shows read-only mirror sync status
+  plus "Push now" / "Sync now" triggers.
 - Owners and admins of the slice's account may see and change it, as for
   other slice settings.
 

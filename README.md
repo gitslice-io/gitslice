@@ -11,9 +11,9 @@
 <p align="center">
   <a href="https://github.com/gitslice-io/gitslice/actions/workflows/ci.yml"><img src="https://github.com/gitslice-io/gitslice/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="https://gitslice.io/releases"><img src="https://img.shields.io/github/v/tag/gitslice-io/gitslice?label=release&color=0369a1" alt="Latest Release" /></a>
-  <a href="https://gitslice.io/slices/gitslice/gitslice?path=/gitslice/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/gitslice-io/gitslice?color=00add8" alt="Go Version" /></a>
+  <a href="https://gitslice.io/slices/gitslice/gitslice?path=/gitslice/src/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/gitslice-io/gitslice?color=00add8" alt="Go Version" /></a>
   <a href="https://pkg.go.dev/gitslice.io/gitslice"><img src="https://pkg.go.dev/badge/gitslice.io/gitslice.svg" alt="Go Reference" /></a>
-  <a href="https://gitslice.io/slices/gitslice/gitslice?path=/gitslice/LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-047857.svg" alt="Apache-2.0 License" /></a>
+  <a href="https://gitslice.io/slices/gitslice/gitslice?path=/gitslice/src/LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-047857.svg" alt="Apache-2.0 License" /></a>
   <a href="https://github.com/gitslice-io/gitslice/stargazers"><img src="https://img.shields.io/github/stars/gitslice-io/gitslice?style=flat&color=18181b" alt="GitHub Stars" /></a>
   <a href="https://gitslice.io"><img src="https://img.shields.io/badge/gitslice.io-live-0369a1" alt="gitslice.io" /></a>
 </p>
