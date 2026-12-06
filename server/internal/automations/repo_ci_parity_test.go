@@ -264,14 +264,23 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 		}
 	}
 
-	// 4. Folder-scoped JS/TS CI parity (web, workers/edge-cache, and every worker job in ci.yml).
-	folderSuites := []string{"web", filepath.Join("workers", "edge-cache")}
-	if workersJob, ok := wf.Jobs["workers"]; ok {
+	// 4. Folder-scoped JS/TS CI parity (only for non-manual jobs still in ci.yml).
+	var folderSuites []string
+	if job, ok := wf.Jobs["web"]; ok && !strings.Contains(job.If, "workflow_dispatch") {
+		folderSuites = append(folderSuites, "web")
+	}
+	if job, ok := wf.Jobs["edge-cache"]; ok && !strings.Contains(job.If, "workflow_dispatch") {
+		folderSuites = append(folderSuites, filepath.Join("workers", "edge-cache"))
+	}
+	if workersJob, ok := wf.Jobs["workers"]; ok && !strings.Contains(workersJob.If, "workflow_dispatch") {
 		for _, w := range workersJob.Strategy.Matrix["worker"] {
 			folderSuites = append(folderSuites, filepath.Join("workers", w))
 		}
 	}
-	for jobID := range wf.Jobs {
+	for jobID, job := range wf.Jobs {
+		if strings.Contains(job.If, "workflow_dispatch") {
+			continue
+		}
 		if workerName, ok := strings.CutPrefix(jobID, "worker-"); ok && workerName != "" {
 			folderSuites = append(folderSuites, filepath.Join("workers", workerName))
 		}

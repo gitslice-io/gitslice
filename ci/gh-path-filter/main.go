@@ -38,7 +38,6 @@ var rootCheckGroups = map[string]rootCheckGroup{
 	},
 	"proto": {
 		checkNames: []string{"proto"},
-		extraGlobs: []string{"web/src/gen/**"},
 	},
 	"postgres": {
 		checkNames: []string{"e2e-postgres", "e2e-cli", "e2e-rpc"},
@@ -51,13 +50,7 @@ var rootCheckGroups = map[string]rootCheckGroup{
 	},
 }
 
-var folderCheckJobs = map[string]string{
-	"web":                        "web",
-	"worker_agents":              "workers/agents",
-	"worker_automation_dispatch": "workers/automation-dispatch",
-	"worker_doorbell":            "workers/doorbell",
-	"edge_cache":                 "workers/edge-cache",
-}
+var folderCheckJobs = map[string]string{}
 
 var selfhostE2EExtraGlobs = []string{
 	"deploy/**",

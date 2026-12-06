@@ -37,11 +37,6 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 		want     []string
 	}{
 		{
-			name:  "web only",
-			files: []string{"web/src/routes/DocPage.tsx"},
-			want:  []string{"selfhost_e2e", "web"},
-		},
-		{
 			name:  "docs only",
 			files: []string{"docs/design/00_product.md"},
 			want:  nil,
@@ -57,16 +52,6 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 			want:  []string{"go", "mysql", "postgres", "selfhost_e2e", "tidb"},
 		},
 		{
-			name:  "single worker only",
-			files: []string{"workers/agents/src/index.ts"},
-			want:  []string{"worker_agents"},
-		},
-		{
-			name:  "edge cache only",
-			files: []string{"workers/edge-cache/src/index.js"},
-			want:  []string{"edge_cache"},
-		},
-		{
 			name:  "proto change triggers proto job",
 			files: []string{"proto/core/v1/slice.proto"},
 			want:  []string{"proto"},
@@ -80,51 +65,36 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 			name:  "ci workflow triggers all jobs",
 			files: []string{".github/workflows/ci.yml"},
 			want: []string{
-				"edge_cache",
 				"go",
 				"mysql",
 				"postgres",
 				"proto",
 				"selfhost_e2e",
 				"tidb",
-				"web",
-				"worker_agents",
-				"worker_automation_dispatch",
-				"worker_doorbell",
 			},
 		},
 		{
 			name:  "filter tool itself triggers all jobs",
 			files: []string{"ci/gh-path-filter/main.go"},
 			want: []string{
-				"edge_cache",
 				"go",
 				"mysql",
 				"postgres",
 				"proto",
 				"selfhost_e2e",
 				"tidb",
-				"web",
-				"worker_agents",
-				"worker_automation_dispatch",
-				"worker_doorbell",
 			},
 		},
 		{
 			name:     "workflow_dispatch forceAll triggers all jobs",
 			forceAll: true,
 			want: []string{
-				"edge_cache",
 				"go",
 				"mysql",
 				"postgres",
 				"proto",
 				"selfhost_e2e",
 				"tidb",
-				"web",
-				"worker_agents",
-				"worker_automation_dispatch",
-				"worker_doorbell",
 			},
 		},
 	}

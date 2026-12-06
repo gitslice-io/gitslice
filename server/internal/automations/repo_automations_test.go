@@ -15,11 +15,6 @@ func TestRepositoryAutomationsFilesParse(t *testing.T) {
 	}
 	for _, p := range []string{
 		"../../../.gitslice/automations.yaml",
-		"../../../web/.gitslice/automations.yaml",
-		"../../../workers/agents/.gitslice/automations.yaml",
-		"../../../workers/automation-dispatch/.gitslice/automations.yaml",
-		"../../../workers/doorbell/.gitslice/automations.yaml",
-		"../../../workers/edge-cache/.gitslice/automations.yaml",
 	} {
 		data, err := os.ReadFile(p)
 		if err != nil {
