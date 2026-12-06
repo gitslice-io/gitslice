@@ -8,12 +8,17 @@ import { useAppAuth } from "../../auth/AppAuthProvider";
 import { agentDaemonsKey, agentDaemonsQuery } from "../../queries/agents";
 import { checkRunsAllKeyPrefix } from "../../queries/checks";
 import { sliceRefKeyPrefix } from "../../queries/slices";
-import { daemonName, formatByteSize, formatRunnerSpec, runnerLabels } from "../../lib/daemons";
+import {
+  daemonName,
+  formatByteSize,
+  sortDaemonsOnlineFirst
+} from "../../lib/daemons";
 import { toSliceRouteParams } from "../../lib/sliceRoutes";
 import { formatRelativeTime } from "../../lib/time";
 import { Button } from "../ui/Button";
 import { InfoPopover } from "../ui/InfoPopover";
 import { Input } from "../ui/Input";
+import { RunnerIdChip, RunnerSpecBadges, RunnerStatusPill } from "./RunnerUI";
 import { getErrorMessage } from "./SlicePageParts";
 
 const MAX_NAME_LENGTH = 64;
@@ -24,11 +29,10 @@ function parseSliceInput(input: string): SliceRef | null {
   return match ? { account: match[1], slice: match[2] } : null;
 }
 
-// AgentDaemons lists the registered CI runners you started with
-// `gs agent start --ci --name <name>` (and those of agents you co-own), with
-// status, assignments, and an on-demand Manage panel for renaming and sharing
-// a runner with specific slices. Errors resolve to no section rather than a
-// misleading empty one.
+// AgentDaemons lists the registered runners you started with
+// `gs agent start --automation --name <name>` (and those of agents/accounts
+// you administer), sorted online-first with offline/historical runners tucked
+// in a native <details> disclosure to keep the active fleet scannable.
 export function AgentDaemons() {
   const api = useApi();
   const { isLoaded, isSignedIn } = useAppAuth();
@@ -41,34 +45,79 @@ export function AgentDaemons() {
   if (!enabled || query.isPending || query.isError) {
     return null;
   }
-  const daemons = query.data ?? [];
+  const sorted = sortDaemonsOnlineFirst(query.data ?? []);
+  const onlineDaemons = sorted.filter((d) => d.status === "online");
+  const offlineDaemons = sorted.filter((d) => d.status !== "online");
 
   return (
     <section aria-labelledby="runners-heading">
-      <div className="flex items-center gap-1.5">
-        <h2
-          className="text-sm font-semibold text-zinc-950 dark:text-zinc-50"
-          id="runners-heading"
-        >
-          Registered runners
-        </h2>
-        <InfoPopover docSection="automations" label="About registered runners">
-          Machines running <code className="font-mono text-[11px]">gs agent start --automation --name &lt;name&gt;</code> — yours
-          and those of agents you co-own.
-        </InfoPopover>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <h2
+            className="text-sm font-semibold text-zinc-950 dark:text-zinc-50"
+            id="runners-heading"
+          >
+            Registered runners
+          </h2>
+          <InfoPopover docSection="automations" label="About registered runners">
+            Machines running{" "}
+            <code className="font-mono text-[11px]">
+              gs agent start --automation --name &lt;name&gt;
+            </code>{" "}
+            or <code className="font-mono text-[11px]">gs agent runner</code> — yours and those of
+            agents and accounts you administer.
+          </InfoPopover>
+        </div>
+        {sorted.length > 0 ? (
+          <span className="text-xs text-slate-500 dark:text-zinc-400">
+            {onlineDaemons.length} online
+            {offlineDaemons.length > 0 ? ` · ${offlineDaemons.length} offline` : ""}
+          </span>
+        ) : null}
       </div>
-      <div className="mt-3">
-        {daemons.length === 0 ? (
+
+      <div className="mt-3 grid gap-3">
+        {sorted.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-300 p-4 text-sm leading-6 text-slate-600 dark:border-zinc-700 dark:text-zinc-400">
-            No runners registered yet. On a machine that should run checks and folder automations, run{" "}
-            <code className="font-mono text-xs">gs agent start --automation --name &lt;name&gt;</code> and it appears here.
+            No runners registered yet. On a machine that should run checks and folder automations,
+            run{" "}
+            <code className="font-mono text-xs">
+              gs agent start --automation --name &lt;name&gt;
+            </code>{" "}
+            and it appears here.
           </div>
         ) : (
-          <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm shadow-slate-200/50 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50">
-            {daemons.map((daemon) => (
-              <RunnerRow daemon={daemon} key={daemon.id ?? daemon.name} />
-            ))}
-          </ul>
+          <>
+            {onlineDaemons.length > 0 ? (
+              <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm shadow-slate-200/50 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50">
+                {onlineDaemons.map((daemon) => (
+                  <RunnerRow daemon={daemon} key={daemon.id ?? daemon.name} />
+                ))}
+              </ul>
+            ) : null}
+
+            {offlineDaemons.length > 0 ? (
+              <details
+                className="group overflow-hidden rounded-lg border border-slate-200 bg-white/70 dark:border-zinc-800 dark:bg-zinc-900/60"
+                open={onlineDaemons.length === 0}
+              >
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 dark:text-zinc-400 dark:hover:bg-zinc-800/50 [&::-webkit-details-marker]:hidden">
+                  <span>Offline runners ({offlineDaemons.length})</span>
+                  <span
+                    aria-hidden="true"
+                    className="text-[11px] text-slate-400 transition group-open:rotate-180 dark:text-zinc-500"
+                  >
+                    ▾
+                  </span>
+                </summary>
+                <ul className="divide-y divide-slate-200 border-t border-slate-200 dark:divide-zinc-800 dark:border-zinc-800">
+                  {offlineDaemons.map((daemon) => (
+                    <RunnerRow daemon={daemon} key={daemon.id ?? daemon.name} />
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </>
         )}
       </div>
     </section>
@@ -87,6 +136,7 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
   const ciAccounts = daemon.ciAccounts ?? [];
   const exposedTo = daemon.exposedTo ?? [];
   const manageable = daemon.manageable !== false;
+  const isStandaloneRunner = daemon.runtime?.toLowerCase() === "runner";
   const [exposeInput, setExposeInput] = useState("");
   const exposeRef = parseSliceInput(exposeInput);
 
@@ -140,9 +190,6 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
   }
 
   const metaParts: string[] = [];
-  if (daemon.version) {
-    metaParts.push(`v${daemon.version.replace(/^v/, "")}`);
-  }
   if (daemon.account) {
     metaParts.push(`@${daemon.account}`);
   }
@@ -159,30 +206,15 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
   if (daemon.mine === false) {
     metaParts.push("co-owned");
   }
-  const specLine = formatRunnerSpec(daemon.metadata);
-  const labels = runnerLabels(daemon);
-  const isStandaloneRunner = daemon.runtime?.toLowerCase() === "runner";
 
   return (
-    <li className="px-4 py-3">
+    <li className="px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className="truncate text-sm font-medium text-zinc-950 dark:text-zinc-50" title={shown}>
             {shown}
           </p>
-          <span
-            className={
-              online
-                ? "inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
-                : "inline-flex shrink-0 items-center gap-1.5 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-zinc-800 dark:text-zinc-400"
-            }
-          >
-            <span
-              aria-hidden="true"
-              className={online ? "h-1.5 w-1.5 rounded-full bg-emerald-500" : "h-1.5 w-1.5 rounded-full bg-slate-400"}
-            />
-            {online ? "online" : "offline"}
-          </span>
+          <RunnerStatusPill online={online} />
           {isStandaloneRunner ? (
             <span className="inline-flex shrink-0 items-center rounded-full bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-800 dark:bg-sky-950/40 dark:text-sky-300">
               runs_on
@@ -200,39 +232,14 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
         </Button>
       </div>
 
-      <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-        {metaParts.join(" · ")}
-        {daemon.id ? (
-          <>
-            {" · "}
-            <code className="font-mono text-[11px] text-slate-400 dark:text-zinc-500">{daemon.id}</code>
-          </>
-        ) : null}
-      </p>
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-zinc-400">
+        <span>{metaParts.join(" · ")}</span>
+        {daemon.id ? <RunnerIdChip id={daemon.id} /> : null}
+      </div>
 
-      {specLine ? (
-        <p
-          className="mt-1 text-xs text-slate-600 dark:text-zinc-300"
-          title={daemon.metadata?.cpuModel || undefined}
-        >
-          {specLine}
-        </p>
-      ) : null}
+      <RunnerSpecBadges daemon={daemon} />
 
-      {labels.length > 0 ? (
-        <div className="mt-1.5 flex flex-wrap gap-1.5">
-          {labels.map((label) => (
-            <span
-              className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700 dark:bg-zinc-800 dark:text-zinc-300"
-              key={label}
-            >
-              {label}
-            </span>
-          ))}
-        </div>
-      ) : null}
-
-      <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+      <p className="mt-1.5 text-xs text-slate-500 dark:text-zinc-400">
         {ciAccounts.length === 0 && ciSlices.length === 0 ? (
           isStandaloneRunner
             ? "Claims runs_on automation jobs"
@@ -298,7 +305,10 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
               {daemon.metadata.hostname ? (
                 <div>
                   <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Host</dt>
-                  <dd className="truncate font-mono text-zinc-900 dark:text-zinc-100" title={daemon.metadata.hostname}>
+                  <dd
+                    className="truncate font-mono text-zinc-900 dark:text-zinc-100"
+                    title={daemon.metadata.hostname}
+                  >
                     {daemon.metadata.hostname}
                   </dd>
                 </div>
@@ -306,7 +316,10 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
               {daemon.metadata.cpuModel ? (
                 <div className="col-span-2">
                   <dt className="text-[11px] text-slate-500 dark:text-zinc-400">CPU</dt>
-                  <dd className="truncate text-zinc-900 dark:text-zinc-100" title={daemon.metadata.cpuModel}>
+                  <dd
+                    className="truncate text-zinc-900 dark:text-zinc-100"
+                    title={daemon.metadata.cpuModel}
+                  >
                     {daemon.metadata.cpuModel}
                   </dd>
                 </div>
@@ -370,7 +383,7 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
               <p className="font-medium text-zinc-800 dark:text-zinc-200">Share with slices</p>
               <p>
                 {exposedTo.length === 0
-                  ? "Not shared with any slice yet. Share it so a slice owner can choose it as a runner."
+                  ? "Not shared with any slice yet."
                   : "Shared with (their owners can choose this runner):"}
               </p>
               {exposedTo.length > 0 ? (
@@ -379,13 +392,13 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
                     const label = `${ref.account}/${ref.slice}`;
                     return (
                       <li
-                        className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                         key={label}
                       >
-                        {label}
+                        <span>{label}</span>
                         <button
                           aria-label={`Stop sharing ${shown} with ${label}`}
-                          className="text-slate-500 hover:text-zinc-950 disabled:opacity-60 dark:text-zinc-400 dark:hover:text-zinc-50"
+                          className="ml-0.5 text-slate-500 hover:text-rose-700 dark:text-zinc-400 dark:hover:text-rose-300"
                           disabled={unexpose.isPending}
                           onClick={() => unexpose.mutate(ref)}
                           type="button"
@@ -398,7 +411,7 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
                 </ul>
               ) : null}
               <form
-                className="flex items-center gap-1.5"
+                className="flex items-center gap-2"
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (exposeRef) {
@@ -408,22 +421,22 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
               >
                 <Input
                   aria-label={`Share ${shown} with a slice`}
-                  className="flex-1"
+                  className="h-8 px-2 text-xs"
                   onChange={(event) => setExposeInput(event.target.value)}
                   placeholder="account/slice"
-                  size="sm"
                   value={exposeInput}
                 />
                 <Button
-                  disabled={!exposeRef || expose.isPending}
+                  disabled={expose.isPending || !exposeRef}
                   size="xs"
                   type="submit"
+                  variant="secondary"
                 >
-                  Share
+                  {expose.isPending ? "Sharing…" : "Share"}
                 </Button>
               </form>
               {expose.error || unexpose.error ? (
-                <p className="text-rose-700 dark:text-rose-300" role="alert">
+                <p className="text-xs text-rose-700 dark:text-rose-300" role="alert">
                   {getErrorMessage(expose.error ?? unexpose.error)}
                 </p>
               ) : null}

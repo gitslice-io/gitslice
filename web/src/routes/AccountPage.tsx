@@ -372,7 +372,9 @@ export function AccountPage() {
                       canEdit={canAdmin(membership)}
                       className=""
                     />
-                    {membership.kind === "personal" ? <AgentDaemons /> : null}
+                    {membership.kind === "personal" || canAdmin(membership) ? (
+                      <AgentDaemons />
+                    ) : null}
                   </div>
                 ) : null}
                 {resolvedTab === "groups" && membership ? (

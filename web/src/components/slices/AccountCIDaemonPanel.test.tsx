@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("AccountCIDaemonPanel", () => {
-  it("lists and updates the account CI runner pool for admins", async () => {
+  it("adds an available online runner to the account pool in one click", async () => {
     const setAccountCIDaemon = vi.fn().mockResolvedValue({
       account: "acme",
       daemonIds: ["daemon_1"],
@@ -42,8 +42,8 @@ describe("AccountCIDaemonPanel", () => {
       }),
       listDaemons: vi.fn().mockResolvedValue({
         daemons: [
-          { id: "daemon_1", name: "main-runner", status: "online", runtime: "ci", manageable: true },
-          { id: "daemon_2", name: "backup-runner", status: "online", runtime: "ci", manageable: true }
+          { id: "daemon_1", name: "main-runner", status: "online", runtime: "automation", manageable: true },
+          { id: "daemon_2", name: "backup-runner", status: "online", runtime: "automation", manageable: true }
         ]
       }),
       setAccountCIDaemon
@@ -51,22 +51,30 @@ describe("AccountCIDaemonPanel", () => {
 
     renderWithQuery(<AccountCIDaemonPanel account="acme" canEdit />);
 
-    expect(await screen.findByText("No account runners configured")).toBeInTheDocument();
-    const select = await screen.findByLabelText("Account runner");
-    fireEvent.change(select, { target: { value: "daemon_1" } });
+    expect(await screen.findByText(/No default runners configured for @acme/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Add to pool: main-runner" }));
 
     await waitFor(() =>
-      expect(setAccountCIDaemon).toHaveBeenCalledWith({ account: "acme", daemonId: "daemon_1" })
+      expect(setAccountCIDaemon).toHaveBeenCalledWith({
+        account: "acme",
+        add: true,
+        daemonId: "daemon_1"
+      })
     );
     expect(await screen.findByText("Runner pool updated.")).toBeInTheDocument();
   });
 
-  it("shows runner status, compact spec, and labels for pool members and excludes standalone runs_on pollers from check pool options", async () => {
+  it("shows structured specs, labels, Make primary, and excludes standalone runs_on pollers from pool candidates", async () => {
+    const setAccountCIDaemon = vi.fn().mockResolvedValue({
+      account: "acme",
+      daemonIds: ["daemon_2", "daemon_1"],
+      daemonNames: ["devbox", "mac-ci"]
+    });
     apiMock.current = {
       getAccountCIDaemons: vi.fn().mockResolvedValue({
         account: "acme",
-        daemonIds: ["daemon_1"],
-        daemonNames: ["mac-ci"]
+        daemonIds: ["daemon_1", "daemon_2"],
+        daemonNames: ["mac-ci", "devbox"]
       }),
       listDaemons: vi.fn().mockResolvedValue({
         daemons: [
@@ -75,7 +83,7 @@ describe("AccountCIDaemonPanel", () => {
             name: "mac-ci",
             status: "online",
             runtime: "automation",
-            version: "0.2.0",
+            version: "dev",
             manageable: true,
             metadata: {
               os: "darwin",
@@ -88,6 +96,14 @@ describe("AccountCIDaemonPanel", () => {
             }
           },
           {
+            id: "daemon_2",
+            name: "devbox",
+            status: "online",
+            runtime: "automation",
+            version: "0.4.38",
+            manageable: true
+          },
+          {
             id: "daemon_vm",
             name: "vm-deployer",
             status: "online",
@@ -97,14 +113,33 @@ describe("AccountCIDaemonPanel", () => {
           }
         ]
       }),
-      setAccountCIDaemon: vi.fn()
+      setAccountCIDaemon
     };
 
     renderWithQuery(<AccountCIDaemonPanel account="acme" canEdit />);
 
-    expect(await screen.findByText("macOS 15.3 · arm64 · 14c / 64 GiB · docker · v0.2.0")).toBeInTheDocument();
+    expect(await screen.findByText("Primary")).toBeInTheDocument();
+    expect(screen.getByText("Fallback #2")).toBeInTheDocument();
+    expect(screen.getByText("macOS 15.3 · arm64")).toBeInTheDocument();
+    expect(screen.getByText("14 CPU · 64 GiB")).toBeInTheDocument();
+    expect(screen.getByText("Docker")).toBeInTheDocument();
+    expect(screen.getByText("dev")).toBeInTheDocument();
     expect(screen.getByText("macos-builder")).toBeInTheDocument();
-    const select = screen.getByLabelText("Account runner");
-    expect(select).not.toHaveTextContent("vm-deployer");
+    // Standalone runs_on poller is not offered as a check pool candidate.
+    expect(screen.queryByRole("button", { name: "Add to pool: vm-deployer" })).not.toBeInTheDocument();
+
+    // Promoting a fallback preserves the remaining pool members.
+    fireEvent.click(screen.getByRole("button", { name: "Make primary (devbox)" }));
+    await waitFor(() => {
+      expect(setAccountCIDaemon).toHaveBeenNthCalledWith(1, {
+        account: "acme",
+        daemonId: "daemon_2"
+      });
+      expect(setAccountCIDaemon).toHaveBeenNthCalledWith(2, {
+        account: "acme",
+        add: true,
+        daemonId: "daemon_1"
+      });
+    });
   });
 });

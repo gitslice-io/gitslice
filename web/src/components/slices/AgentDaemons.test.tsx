@@ -189,9 +189,11 @@ describe("AgentDaemons", () => {
 
     expect(await screen.findByText("gitslice-prod-vm-deployer")).toBeInTheDocument();
     expect(screen.getByText("runs_on")).toBeInTheDocument();
-    expect(
-      screen.getByText("Ubuntu 24.04.2 LTS · amd64 · 4 CPU · 16 GiB RAM · 42 GiB free · docker · concurrency 2")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Ubuntu 24.04.2 LTS · amd64")).toBeInTheDocument();
+    expect(screen.getByText("4 CPU · 16 GiB")).toBeInTheDocument();
+    expect(screen.getByText("42 GiB free")).toBeInTheDocument();
+    expect(screen.getByText("Docker")).toBeInTheDocument();
+    expect(screen.getByText("2 parallel")).toBeInTheDocument();
     expect(screen.getByText("prod-vm")).toBeInTheDocument();
     expect(screen.getByText("linux")).toBeInTheDocument();
     expect(screen.getByText("amd64")).toBeInTheDocument();
@@ -201,6 +203,15 @@ describe("AgentDaemons", () => {
     expect(screen.getByText("gitslice-prod-vm")).toBeInTheDocument();
     expect(screen.getByText("Intel Xeon E2")).toBeInTheDocument();
     expect(screen.getByText("Container + host")).toBeInTheDocument();
+  });
+
+  it("tucks offline runners inside a collapsible disclosure when online runners exist", async () => {
+    apiMock.current = { listDaemons: vi.fn().mockResolvedValue({ daemons: [botCi, ownCi] }) };
+    renderDaemons();
+
+    expect(await screen.findByText("laptop-ci")).toBeInTheDocument();
+    expect(screen.getByText("1 online · 1 offline")).toBeInTheDocument();
+    expect(screen.getByText("Offline runners (1)")).toBeInTheDocument();
   });
 
   it("renders nothing when the runners cannot be listed", async () => {

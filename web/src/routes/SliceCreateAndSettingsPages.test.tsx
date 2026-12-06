@@ -134,12 +134,11 @@ describe("slice creation and settings route pages", () => {
     renderSliceRoute(<SliceSettingsPage />);
 
     expect(await screen.findByText("daemon_1")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Slice runner"), {
-      target: { value: "daemon_2" }
-    });
+    fireEvent.click(await screen.findByRole("button", { name: "Add to pool: runner-two" }));
 
     await waitFor(() =>
       expect(api.setSliceCIDaemon).toHaveBeenCalledWith({
+        add: true,
         daemonId: "daemon_2",
         slice: { account: "nic", slice: "home" }
       })
@@ -171,12 +170,12 @@ describe("slice creation and settings route pages", () => {
 
     renderSliceRoute(<SliceSettingsPage />);
 
-    expect(await screen.findByText("Pool")).toBeInTheDocument();
-    expect(screen.getByText("2. offline-runner")).toBeInTheDocument();
-    const backup = await screen.findByLabelText("Add backup runner");
-    // Only online daemons not in the pool can be added.
-    expect(within(backup).queryByText(/runner-one/)).not.toBeInTheDocument();
-    fireEvent.change(backup, { target: { value: "daemon_2" } });
+    expect(await screen.findByText("Primary")).toBeInTheDocument();
+    expect(screen.getByText("Fallback #2")).toBeInTheDocument();
+    expect(screen.getByText("offline-runner")).toBeInTheDocument();
+    // Only online daemons not in the pool are offered to add.
+    expect(screen.queryByRole("button", { name: "Add to pool: runner-one" })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Add to pool: runner-two" }));
     await waitFor(() =>
       expect(api.setSliceCIDaemon).toHaveBeenCalledWith({
         add: true,
@@ -184,7 +183,7 @@ describe("slice creation and settings route pages", () => {
         slice: { account: "nic", slice: "home" }
       })
     );
-    fireEvent.click(screen.getAllByRole("button", { name: "Remove" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove offline-runner" }));
     await waitFor(() =>
       expect(api.setSliceCIDaemon).toHaveBeenLastCalledWith({
         daemonId: "daemon_3",

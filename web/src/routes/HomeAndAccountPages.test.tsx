@@ -289,7 +289,8 @@ describe("home, account, and organization route pages", () => {
       to: "/accounts/$account"
     });
     expect(await screen.findByRole("region", { name: "Default runner pool" })).toBeInTheDocument();
-    expect(await screen.findByText("mac-ci")).toBeInTheDocument();
+    const registered = await screen.findByRole("region", { name: "Registered runners" });
+    expect(within(registered).getByText("mac-ci")).toBeInTheDocument();
   });
 
   it("does not offer to edit someone else's profile", async () => {
