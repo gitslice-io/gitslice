@@ -104,6 +104,9 @@ type InstallOptions struct {
 	PollInterval     time.Duration
 	Concurrency      int
 	ContainerRuntime string
+	EventsOnly       bool
+	DetachAfter      time.Duration
+	DetachSet        bool
 	NoAutoUpgrade    bool
 	Print            bool
 }
@@ -166,7 +169,13 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 			return err
 		}
 	}
+	if strings.ContainsAny(workingDir, "\r\n") {
+		return NewError("invalid_args", "working directory must not contain newline characters", "")
+	}
 	var extraArgs []string
+	if in.EventsOnly {
+		extraArgs = append(extraArgs, "--events-only")
+	}
 	if acct := strings.TrimSpace(in.Account); acct != "" {
 		extraArgs = append(extraArgs, "--account", acct)
 	}
@@ -181,6 +190,9 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	if in.Concurrency > 0 {
 		extraArgs = append(extraArgs, "--concurrency", strconv.Itoa(in.Concurrency))
 	}
+	if in.DetachSet && !in.EventsOnly {
+		extraArgs = append(extraArgs, "--detach-after", in.DetachAfter.String())
+	}
 	if in.NoAutoUpgrade {
 		extraArgs = append(extraArgs, "--no-auto-upgrade")
 	}
@@ -190,15 +202,15 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	if p.OSName == "darwin" {
-		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 			return err
 		}
 	}
-	if err := os.WriteFile(path, []byte(definition), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(definition), 0o600); err != nil {
 		return err
 	}
 
@@ -494,7 +506,12 @@ func servicePathWithStandardDirs(home, rawPath string, isDir func(string) bool) 
 
 func ServiceSecretEnv(name string) bool {
 	name = strings.ToUpper(name)
-	return strings.Contains(name, "TOKEN") || strings.Contains(name, "SECRET") || strings.Contains(name, "PASSWORD") || strings.Contains(name, "KEY")
+	for _, marker := range []string{"TOKEN", "SECRET", "PASSWORD", "KEY", "AUTH", "BEARER", "COOKIE", "CREDENTIAL", "DSN"} {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func serviceDefinition(osName, home, name, gs, workingDir string, extraArgs []string, env map[string]string) (definition, path, logPath string) {

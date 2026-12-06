@@ -150,12 +150,14 @@ describe("DocPage", () => {
     expect(screen.getByText(/not valid under/i)).toBeInTheDocument();
   });
 
-  it("documents Runners: gs runner install, pools, labels, runs_on targeting, and doorbell standby", async () => {
+  it("documents Runners: runner daemon modes, gs runner install, pools, labels, runs_on targeting, and doorbell standby", async () => {
     params.current = { section: "runners" };
     render(<DocPage />);
     expect(await screen.findByRole("heading", { level: 1, name: "Runners" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "The runner daemon: how it works" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Install and start a runner" })).toBeInTheDocument();
-    expect(screen.getByText(/gs runner install --account <account> --name my-runner/)).toBeInTheDocument();
+    expect(screen.getAllByText(/gs runner start --events-only/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/gs runner install --account <account> --name my-runner/).length).toBeGreaterThan(0);
     expect(screen.getByText(/gs runner label <runner-id> ci linux prod-vm/)).toBeInTheDocument();
     expect(screen.getByText(/GITSLICE_RUNNER_DETACH_AFTER=0/)).toBeInTheDocument();
   });

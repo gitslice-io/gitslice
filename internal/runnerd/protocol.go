@@ -34,7 +34,7 @@ const (
 	StandbyCallTimeout     = 20 * time.Second
 )
 
-var ErrAgentDetached = errors.New("agent daemon detached")
+var ErrAgentDetached = errors.New("runner detached")
 
 type SendQueue struct {
 	Ch      chan *corev1.DaemonMessage
@@ -58,6 +58,10 @@ type DaemonConnectStream interface {
 }
 
 func NewSendQueue(ctx context.Context, stream DaemonMessageSender, buffer int) *SendQueue {
+	return NewSendQueueWithCancel(ctx, nil, stream, buffer)
+}
+
+func NewSendQueueWithCancel(ctx context.Context, onError func(), stream DaemonMessageSender, buffer int) *SendQueue {
 	q := &SendQueue{
 		Ch:   make(chan *corev1.DaemonMessage, buffer),
 		Done: make(chan struct{}),
@@ -76,6 +80,9 @@ func NewSendQueue(ctx context.Context, stream DaemonMessageSender, buffer int) *
 				}
 				if err := stream.Send(msg); err != nil {
 					q.setErr(err)
+					if onError != nil {
+						onError()
+					}
 					return
 				}
 			}

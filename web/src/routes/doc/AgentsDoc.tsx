@@ -148,6 +148,34 @@ gs auth keys list --agent triage-bot
 gs auth keys revoke <key-id> --agent triage-bot`}</CommandBlock>
       </DocSectionCard>
 
+      <DocSectionCard id="agent-runner-daemon" title="Default: run a local runner daemon for instant events">
+        <p>
+          To avoid polling loops and speed up <InlineCode>gs submit</InlineCode> and{" "}
+          <InlineCode>gs auto watch</InlineCode>, agents should run a lightweight local runner
+          daemon in <InlineCode>--events-only</InlineCode> mode by default. It holds one persistent
+          outbound connection and multiplexes server push notifications (CI check transitions,
+          post-merge deploys, and approval inbox events) over a private local socket (
+          <InlineCode>~/.gitslice/runner-events.sock</InlineCode>) with no Docker or Podman
+          required:
+        </p>
+        <CommandBlock label="agent runner daemon setup" lang="bash">{`# Default for agents: listen for push events only (never executes CI checks)
+gs runner start --events-only
+# Or install as a background user service on Linux/macOS:
+gs runner install --events-only --name agent-events
+
+# Watch checks, post-merge deploys, or human approvals with zero polling:
+gs auto watch --changeset <id> --fail-fast
+gs auto watch --changeset <id> --event push
+gs auto watch --inbox --once --json
+
+# Optional: if the agent's host has Docker/Podman and should also provide CI compute:
+gs runner install --account <account> --name agent-ci`}</CommandBlock>
+        <p>
+          See the <DocLink section="runners">Runners documentation</DocLink> for runner daemon
+          architecture, security isolation, and optional CI pool registration.
+        </p>
+      </DocSectionCard>
+
       <DocSectionCard id="guardrails" title="Keep agents safe and coordinated">
         <ul className="space-y-2.5">
           <BulletPoint label="Task-scoped capability leases:">

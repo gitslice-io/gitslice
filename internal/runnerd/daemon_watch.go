@@ -28,7 +28,14 @@ func (d *Daemon) endWork() {
 	d.idleMu.Unlock()
 }
 
+func (d *Daemon) BeginWork() { d.beginWork() }
+
+func (d *Daemon) EndWork() { d.endWork() }
+
 func (d *Daemon) isIdle(now time.Time, timeout time.Duration) bool {
+	if d.HasEventSubscribers() {
+		return false
+	}
 	d.idleMu.Lock()
 	defer d.idleMu.Unlock()
 	return timeout > 0 && d.activeWork == 0 && !d.lastActivity.IsZero() && now.Sub(d.lastActivity) > timeout

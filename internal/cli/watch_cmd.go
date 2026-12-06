@@ -64,7 +64,7 @@ func isNonRetryableWatchCode(code codes.Code) bool {
 
 // openPushEventStream opens a resilient push event stream for req. Unless
 // direct is true, it first tries multiplexing through a local running runner's
-// Unix domain socket (reusing its AgentService.Connect stream) and falls back
+// Unix domain socket (reusing its RunnerService.Connect stream) and falls back
 // transparently to NotificationService.WatchEvents with automatic reconnects.
 func (r Runner) openPushEventStream(
 	ctx context.Context,
@@ -82,12 +82,13 @@ func (r Runner) openPushEventStream(
 
 		// 1. Try local runner socket reuse when permitted.
 		if !direct {
-			sockPath := runnerd.ResolveEventsSocketPath("", r.Home, os.Getenv)
+			sockPath := runnerd.ResolveEventsSocketPath("", r.homeDir(), os.Getenv)
 			if sockPath != "" && strings.TrimSpace(cfg.Token) != "" {
 				localCh, closeLocal, derr := runnerd.DialEventsSocket(ctx, sockPath, cfg.ServerAddr, cfg.Token, runnerd.LocalEventSubscribeRequest{
 					ChangesetIDs:     append([]string(nil), req.GetChangesetIds()...),
 					AutomationRunIDs: append([]string(nil), req.GetAutomationRunIds()...),
 					IncludeInbox:     req.GetIncludeInbox(),
+					IncludeSnapshot:  req.GetIncludeSnapshot(),
 				})
 				if derr == nil {
 					for ev := range localCh {
@@ -256,18 +257,29 @@ type watchNotificationOutput struct {
 }
 
 func (r Runner) watchInbox(ctx context.Context, s *Session, opts commandOptions, in automationWatchOptions) error {
-	events, errCh := r.openPushEventStream(ctx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	events, errCh := r.openPushEventStream(streamCtx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
 		IncludeInbox:    true,
 		IncludeSnapshot: false,
 	})
 	for {
 		select {
 		case err, ok := <-errCh:
-			if ok && err != nil {
+			if !ok {
+				errCh = nil
+				continue
+			}
+			if err != nil {
 				return err
 			}
 		case ev, ok := <-events:
 			if !ok {
+				if errCh != nil {
+					if err := <-errCh; err != nil {
+						return err
+					}
+				}
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 					return userError("watch_timeout", fmt.Sprintf("timed out after %s waiting for inbox notification", in.Timeout), "Increase --timeout or run without --timeout.")
 				}
@@ -320,7 +332,9 @@ func (r Runner) watchSingleRun(ctx context.Context, s *Session, opts commandOpti
 		if err != nil {
 			return err
 		}
-		events, errCh := r.openPushEventStream(ctx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
+		streamCtx, cancelStream := context.WithCancel(ctx)
+		defer cancelStream()
+		events, errCh := r.openPushEventStream(streamCtx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
 			ChangesetIds:    []string{cr.GetChangesetId()},
 			IncludeSnapshot: true,
 		})
@@ -328,11 +342,20 @@ func (r Runner) watchSingleRun(ctx context.Context, s *Session, opts commandOpti
 		for {
 			select {
 			case err, ok := <-errCh:
-				if ok && err != nil {
+				if !ok {
+					errCh = nil
+					continue
+				}
+				if err != nil {
 					return err
 				}
 			case ev, ok := <-events:
 				if !ok {
+					if errCh != nil {
+						if err := <-errCh; err != nil {
+							return err
+						}
+					}
 					if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 						return userError("watch_timeout", fmt.Sprintf("timed out after %s waiting for check run %s", in.Timeout, runID), "")
 					}
@@ -390,7 +413,9 @@ func (r Runner) watchSingleRun(ctx context.Context, s *Session, opts commandOpti
 	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() {
 		fmt.Fprintf(r.stderr(), "note: run %s was collapsed into %s (watching %s)\n", collapsedFrom, runID, runID)
 	}
-	events, errCh := r.openPushEventStream(ctx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	events, errCh := r.openPushEventStream(streamCtx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
 		AutomationRunIds: []string{runID},
 		IncludeSnapshot:  true,
 	})
@@ -398,11 +423,20 @@ func (r Runner) watchSingleRun(ctx context.Context, s *Session, opts commandOpti
 	for {
 		select {
 		case err, ok := <-errCh:
-			if ok && err != nil {
+			if !ok {
+				errCh = nil
+				continue
+			}
+			if err != nil {
 				return err
 			}
 		case ev, ok := <-events:
 			if !ok {
+				if errCh != nil {
+					if err := <-errCh; err != nil {
+						return err
+					}
+				}
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 					return userError("watch_timeout", fmt.Sprintf("timed out after %s waiting for automation run %s", in.Timeout, runID), "")
 				}
@@ -461,7 +495,9 @@ func (r Runner) watchChangeset(ctx context.Context, s *Session, opts commandOpti
 	shortID := firstNonEmpty(displayChangesetID(cs), fullID)
 	eventFilter := strings.ToLower(strings.TrimSpace(in.EventKind))
 
-	events, errCh := r.openPushEventStream(ctx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	events, errCh := r.openPushEventStream(streamCtx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
 		ChangesetIds:    []string{fullID},
 		IncludeSnapshot: true,
 	})
@@ -587,7 +623,11 @@ func (r Runner) watchChangeset(ctx context.Context, s *Session, opts commandOpti
 	for {
 		select {
 		case err, ok := <-errCh:
-			if ok && err != nil {
+			if !ok {
+				errCh = nil
+				continue
+			}
+			if err != nil {
 				return err
 			}
 		case <-graceC:
@@ -604,6 +644,11 @@ func (r Runner) watchChangeset(ctx context.Context, s *Session, opts commandOpti
 			return nil
 		case ev, ok := <-events:
 			if !ok {
+				if errCh != nil {
+					if err := <-errCh; err != nil {
+						return err
+					}
+				}
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 					return userError("watch_timeout", fmt.Sprintf("timed out after %s watching %s", in.Timeout, shortID), "")
 				}

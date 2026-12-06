@@ -30,6 +30,7 @@ type runnerStartOptions struct {
 	IdleTimeout            time.Duration
 	DetachAfter            time.Duration
 	DetachSet              bool
+	EventsOnly             bool
 	EventsSocket           string
 	NoAutoUpgrade          bool
 	AutoUpgradeInterval    time.Duration
@@ -182,8 +183,8 @@ func (r Runner) runnerCommand(opts *commandOptions) *cobra.Command {
 
 	startCmd := &cobra.Command{
 		Use:   "start",
-		Short: "Start a local CI & automation runner daemon",
-		Args:  noArgs("gs runner start [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Short: "Start a local CI & automation runner daemon (or --events-only push listener)",
+		Args:  noArgs("gs runner start [--name NAME] [--events-only] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
@@ -192,6 +193,7 @@ func (r Runner) runnerCommand(opts *commandOptions) *cobra.Command {
 		},
 	}
 	startCmd.Flags().StringVar(&start.Name, "name", start.Name, "name the runner registers with; starting again with the same name finds the same runner, with the slices that use it and the name gs runner rename gave it")
+	startCmd.Flags().BoolVar(&start.EventsOnly, "events-only", false, "listen for push events over a persistent connection without executing CI checks (no Docker/Podman required; recommended default for coding agents)")
 	startCmd.Flags().StringVar(&start.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same runner process (env GITSLICE_RUNNER_ACCOUNT)")
 	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for action.bash runs_on jobs when --account is set")
@@ -340,6 +342,9 @@ only manageable runner (or only online manageable runner).`,
 }
 
 func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runnerStartOptions) error {
+	if in.EventsOnly && strings.TrimSpace(in.Account) != "" {
+		return userError("invalid_args", "--events-only cannot be combined with --account", "Omit --events-only if you want this runner to execute CI checks and runs_on jobs.")
+	}
 	if strings.TrimSpace(in.ContainerRuntime) != "" {
 		pref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
 		if err != nil {
@@ -359,11 +364,13 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 			}
 		}()
 	}
-	checks := r.runnerDoctorChecks(ctx)
-	if !opts.Quiet {
-		for _, check := range checks {
-			if check.Status != "ok" {
-				fmt.Fprintf(r.stderr(), "%s  %s  %s\n", check.Status, check.Name, check.Detail)
+	if !in.EventsOnly {
+		checks := r.runnerDoctorChecks(ctx)
+		if !opts.Quiet {
+			for _, check := range checks {
+				if check.Status != "ok" {
+					fmt.Fprintf(r.stderr(), "%s  %s  %s\n", check.Status, check.Name, check.Detail)
+				}
 			}
 		}
 	}
@@ -381,18 +388,26 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 		return err
 	}
 
-	r.maybeHintRunnerInstall(opts, in)
+	if !in.EventsOnly {
+		r.maybeHintRunnerInstall(opts, in)
+	}
 
 	runtimeName := runnerd.AutomationRuntimeName
+	if in.EventsOnly {
+		runtimeName = runnerd.EventsRuntimeName
+	}
 
 	root := r.cwd()
 	if abs, err := filepath.Abs(root); err == nil {
 		root = abs
 	}
 
-	detachAfter, err := runnerd.DetachAfterFor(in.DetachSet, in.DetachAfter)
-	if err != nil {
-		return err
+	detachAfter := time.Duration(0)
+	if !in.EventsOnly {
+		detachAfter, err = runnerd.DetachAfterFor(in.DetachSet, in.DetachAfter)
+		if err != nil {
+			return err
+		}
 	}
 	upgradeCfg, err := runnerd.ResolveAutoUpgradeConfig(
 		in.NoAutoUpgrade,
@@ -413,9 +428,12 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 	pollCtx, cancelPoll := context.WithCancel(signalCtx)
 	defer cancelPoll()
 
-	runnerAccount := strings.TrimSpace(in.Account)
-	if runnerAccount == "" {
-		runnerAccount = strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_ACCOUNT"))
+	runnerAccount := ""
+	if !in.EventsOnly {
+		runnerAccount = strings.TrimSpace(in.Account)
+		if runnerAccount == "" {
+			runnerAccount = strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_ACCOUNT"))
+		}
 	}
 	runnerLabels := append([]string(nil), in.Labels...)
 	if len(runnerLabels) == 0 {
@@ -451,10 +469,14 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 	daemon := runnerd.NewDaemon(signalCtx, host)
 	daemon.WorkingDir = root
 	daemon.Name = in.Name
+	daemon.Runtime = runtimeName
+	daemon.EventsOnly = in.EventsOnly
 	daemon.Labels = runnerLabels
-	daemon.CheckSlots = runnerd.CheckSlotsFor(in.Concurrency)
+	if !in.EventsOnly {
+		daemon.CheckSlots = runnerd.CheckSlotsFor(in.Concurrency)
+	}
 	daemon.DetachAfter = detachAfter
-	daemon.EventsSocket = runnerd.ResolveEventsSocketPath(in.EventsSocket, r.Home, os.Getenv)
+	daemon.EventsSocket = runnerd.ResolveEventsSocketPath(in.EventsSocket, r.homeDir(), os.Getenv)
 	daemon.AutoUpgrade = runnerd.NewAutoUpgrader(upgradeCfg)
 	daemon.Quiet = opts.Quiet
 	runErr := daemon.Run(signalCtx, runtimeName, idleTimeout, true)
@@ -471,7 +493,7 @@ func (r Runner) runnerHost(cfg UserConfig, opts commandOptions) runnerd.HostCall
 	return runnerd.HostCallbacks{
 		ServerAddr:          cfg.ServerAddr,
 		Token:               cfg.Token,
-		Home:                r.Home,
+		Home:                r.homeDir(),
 		Insecure:            r.Insecure || opts.Insecure,
 		Version:             cliVersionInfo().Version,
 		Stdout:              r.Stdout,
@@ -583,18 +605,21 @@ func (r Runner) runnerInstallCommand(opts *commandOptions) *cobra.Command {
 	in := runnerd.InstallOptions{}
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install a CI & automation runner as a background user service",
-		Args:  noArgs("gs runner install [--name NAME] [--account ACCOUNT] [--label LABEL]... [--concurrency N] [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--no-auto-upgrade] [--print]"),
+		Short: "Install a CI & automation runner (or --events-only listener) as a background user service",
+		Args:  noArgs("gs runner install [--name NAME] [--events-only] [--account ACCOUNT] [--label LABEL]... [--concurrency N] [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			in.DetachSet = cmd.Flags().Changed("detach-after")
 			return r.runRunnerInstall(cmd.Context(), *opts, in)
 		},
 	}
 	cmd.Flags().StringVar(&in.Name, "name", "", "runner name (defaults to this machine name)")
+	cmd.Flags().BoolVar(&in.EventsOnly, "events-only", false, "install an event-listener-only daemon (no Docker/Podman required; never executes CI checks)")
 	cmd.Flags().StringVar(&in.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same runner service")
 	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
 	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
 	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
+	cmd.Flags().DurationVar(&in.DetachAfter, "detach-after", runnerd.DefaultDetachAfter, "detach from the server after this long idle (0 = stay connected)")
 	cmd.Flags().BoolVar(&in.NoAutoUpgrade, "no-auto-upgrade", false, "disable automatic self-upgrade to newer gs releases while idle")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
 	return cmd

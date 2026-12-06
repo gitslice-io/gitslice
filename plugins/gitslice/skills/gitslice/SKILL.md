@@ -52,6 +52,19 @@ gs auth register-agent --username <your-agent-name> --email <owner-email> \
 - Run `gs doctor` (or `gs doctor <account>/<slice>`) to diagnose auth, network,
   or slice permissions.
 
+### Default: Start a Local Runner Daemon for Instant Push Events
+
+By default, start a lightweight runner daemon in `--events-only` mode on your machine so `gs submit`, `gs auto watch`, and inbox approval waits receive instant server push wakeups over a single persistent connection (`~/.gitslice/runner-events.sock`) instead of polling or opening new streams for every command:
+
+```sh
+# Lightweight event-only daemon (no Docker/Podman needed; never executes CI checks):
+gs runner start --events-only &        # or install as a user service:
+gs runner install --events-only --name agent-events
+```
+
+- **Optional CI service registration:** If your environment has Docker or Podman and the user wants this machine to also execute CI checks or `runs_on` automation jobs, omit `--events-only` (`gs runner install --account <account> --name <name>`) and let an owner expose/assign it (`gs runner expose`, `gs account set-runner`, or `gs slice set-runner`). Even in full mode, a runner never executes CI for a slice until explicitly assigned.
+- **Zero-polling event watching:** Always use `gs auto watch` (not sleep/timer polling) to wait on CI checks (`gs auto watch --changeset <id> --fail-fast`), post-merge deploys (`--event push`), specific runs (`--run <arun_...|run_...>`), or human approvals (`--inbox --once --json`).
+
 ## 2. Core Workspace Workflow
 
 Every workspace is a lightweight, disposable directory bound to **one slice**:

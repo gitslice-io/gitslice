@@ -15,7 +15,7 @@ type Hub struct {
 	daemons map[string][]*DaemonConn
 }
 
-// New constructs an empty agent Hub.
+// New constructs an empty runner Hub.
 func New() *Hub {
 	return &Hub{
 		daemons: map[string][]*DaemonConn{},
@@ -107,22 +107,31 @@ func (h *Hub) RegisterDaemon(daemonID, instance string, capacity int) *DaemonCon
 	return conn
 }
 
-func (h *Hub) UnregisterDaemon(conn *DaemonConn) {
+// UnregisterDaemon removes conn from h and returns true if conn was still
+// registered (false if it had already been superseded by a reconnect of the
+// same instance).
+func (h *Hub) UnregisterDaemon(conn *DaemonConn) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	conns := h.daemons[conn.DaemonID]
+	removed := false
 	for i, c := range conns {
 		if c == conn {
 			close(conn.Done)
 			conns = append(conns[:i:i], conns[i+1:]...)
+			removed = true
 			break
 		}
+	}
+	if !removed {
+		return false
 	}
 	if len(conns) == 0 {
 		delete(h.daemons, conn.DaemonID)
 	} else {
 		h.daemons[conn.DaemonID] = conns
 	}
+	return true
 }
 
 // Daemon returns the daemon's newest connection.

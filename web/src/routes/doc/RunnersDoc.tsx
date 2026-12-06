@@ -12,12 +12,57 @@ export function RunnersDoc() {
   return (
     <div>
       <PageHeader
-        description="Run containerized CI checks and targeted runs_on automation jobs on your own Linux or macOS hardware with gs runner — zero per-minute CI markups, outbound-only connections, and idle standby."
+        description="Run the Gitslice runner daemon on Linux or macOS for instant local push events (--events-only) and optional self-hosted containerized CI checks and runs_on automation jobs."
         section="runners"
         title="Runners"
       />
 
-      <DocSectionCard id="how-runners-work" title="How runners work">
+      <DocSectionCard id="runner-daemon" title="The runner daemon: how it works">
+        <p>
+          The <InlineCode>gs runner</InlineCode> daemon is a lightweight background process on a
+          developer workstation, agent sandbox, or CI machine that maintains a single outbound-only
+          bidirectional connection (<InlineCode>RunnerService.Connect</InlineCode>) to Gitslice. It
+          serves two complementary roles:
+        </p>
+        <ul className="space-y-2.5">
+          <BulletPoint label="1. Event-listener mode (--events-only — recommended default for agents):">
+            Runs with zero Docker/Podman requirement and{" "}
+            <span className="font-semibold text-zinc-950 dark:text-zinc-50">
+              never executes CI checks or accesses slice secrets
+            </span>
+            . It holds one keepalive-protected connection and exposes a user-private Unix socket (
+            <InlineCode>~/.gitslice/runner-events.sock</InlineCode>, mode{" "}
+            <InlineCode>0600</InlineCode>). Local <InlineCode>gs auto watch</InlineCode> and{" "}
+            <InlineCode>gs submit</InlineCode> commands automatically multiplex onto that socket for
+            sub-second check, deploy, and inbox approval push wakeups — eliminating polling loops
+            and redundant edge connections.
+          </BulletPoint>
+          <BulletPoint label="2. Full CI & automation runner mode (opt-in):">
+            Omit <InlineCode>--events-only</InlineCode> on a machine with Docker or Podman to
+            optionally register the machine as a self-hosted CI executor alongside local event
+            multiplexing. Even in full mode, a runner never executes code for any slice until an
+            owner explicitly exposes or assigns it (<InlineCode>gs runner expose</InlineCode>,{" "}
+            <InlineCode>gs account set-runner</InlineCode>, or{" "}
+            <InlineCode>gs slice set-runner</InlineCode>).
+          </BulletPoint>
+          <BulletPoint label="Strict authorization separation:">
+            Event subscriptions are always authorized strictly against the connecting principal&apos;s
+            own read permissions — exposing a shared runner for CI execution never grants it
+            visibility into private slice events. Local socket clients must also match the runner&apos;s
+            server address and token fingerprint; otherwise the CLI transparently falls back to a
+            direct authenticated <InlineCode>WatchEvents</InlineCode> stream.
+          </BulletPoint>
+        </ul>
+        <CommandBlock label="Runner daemon modes" lang="bash">{`# Default for coding agents & workstations: event push listener only (no Docker needed)
+gs runner start --events-only
+# Or install it as a persistent user service (systemd / launchd):
+gs runner install --events-only --name my-events
+
+# Optional: register as a full CI & automation runner (handles checks + runs_on jobs + events)
+gs runner install --account <account> --name my-runner --concurrency 4`}</CommandBlock>
+      </DocSectionCard>
+
+      <DocSectionCard id="how-runners-work" title="How CI & automation execution works">
         <ul className="space-y-2.5">
           <BulletPoint label="One unified process:">
             A single <InlineCode>gs runner start --account &lt;account&gt;</InlineCode> process
@@ -55,12 +100,17 @@ gs auth login
 gs runner doctor
 
 # 3. Install as a background user service (auto-restarts on reboot)
+#    Event-listener only (no Docker required, recommended default for coding agents):
+gs runner install --events-only --name my-events
+
+#    Or full CI + automation runner (executes containerized checks and runs_on jobs):
 gs runner install --account <account> --name my-runner --concurrency 4
 
-# Optional: pin Docker or Podman explicitly, or preview the unit file first
-gs runner install --name my-runner --container-runtime podman --print
+# Optional: pin Docker or Podman explicitly, keep persistent connection, or preview the unit file first
+gs runner install --name my-runner --container-runtime podman --detach-after 0 --print
 
 # Or test interactively in the foreground
+gs runner start --events-only
 gs runner start --account <account> --name my-runner
 
 # Inspect connected runners, throughput/latency stats, and remove a service when no longer needed
@@ -143,25 +193,30 @@ automations:
 
       <DocSectionCard id="standby-doorbell" title="Idle standby & wake signals">
         <p>
-          An idle runner detaches its stream after two minutes and sleeps on a lightweight server
-          wake signal (doorbell) that wakes it immediately when work is queued, polling once an hour
-          as a safety net (or every 30 seconds on deployments without wake signals). That lets
-          scale-to-zero servers sleep with zero idle connections while keeping the runner{" "}
-          <InlineCode>online</InlineCode>.
+          In full CI mode, an idle runner detaches its stream after two minutes (when no checks or
+          local event watchers are active) and sleeps on a lightweight server wake signal (doorbell)
+          that wakes it immediately when a check is queued — or when a local{" "}
+          <InlineCode>gs auto watch</InlineCode> / <InlineCode>gs submit</InlineCode> connects to{" "}
+          <InlineCode>~/.gitslice/runner-events.sock</InlineCode> — polling once an hour as a safety
+          net (or every 30 seconds on deployments without wake signals). In{" "}
+          <InlineCode>--events-only</InlineCode> mode, the daemon defaults to{" "}
+          <InlineCode>--detach-after 0</InlineCode> so local push wakeups have zero reconnect
+          latency.
         </p>
         <p>
-          When running interactively with <InlineCode>gs runner start</InlineCode>, pass{" "}
-          <InlineCode>--detach-after 0</InlineCode> (or set{" "}
-          <InlineCode>GITSLICE_RUNNER_DETACH_AFTER=0</InlineCode>) to hold a persistent connection.
-          Release builds automatically check for newer <InlineCode>gs</InlineCode> versions every
-          hour while idle, verify checksums/signatures, atomically replace the binary, and restart
-          cleanly (via <InlineCode>launchd</InlineCode>/<InlineCode>systemd</InlineCode> or
-          in-place <InlineCode>exec</InlineCode>). Pass{" "}
-          <InlineCode>--no-auto-upgrade</InlineCode> or set{" "}
+          Pass <InlineCode>--detach-after 0</InlineCode> (or set{" "}
+          <InlineCode>GITSLICE_RUNNER_DETACH_AFTER=0</InlineCode>) on a CI runner to keep a
+          persistent connection, or <InlineCode>--events-socket none</InlineCode> (
+          <InlineCode>GITSLICE_RUNNER_EVENTS_SOCK=none</InlineCode>) to disable local socket
+          multiplexing. Release builds automatically check for newer{" "}
+          <InlineCode>gs</InlineCode> versions every hour while idle, verify checksums/signatures,
+          atomically replace the binary, and restart cleanly (via{" "}
+          <InlineCode>launchd</InlineCode>/<InlineCode>systemd</InlineCode> or in-place{" "}
+          <InlineCode>exec</InlineCode>). Pass <InlineCode>--no-auto-upgrade</InlineCode> or set{" "}
           <InlineCode>GS_RUNNER_AUTO_UPGRADE=0</InlineCode> (or{" "}
           <InlineCode>GS_DISABLE_SELF_UPDATE=1</InlineCode>) to disable; local{" "}
-          <InlineCode>dev</InlineCode> builds skip auto-upgrade by default. Stop a foreground
-          runner with <InlineCode>Ctrl-C</InlineCode>, or remove a background service with{" "}
+          <InlineCode>dev</InlineCode> builds skip auto-upgrade by default. Stop a foreground runner
+          with <InlineCode>Ctrl-C</InlineCode>, or remove a background service with{" "}
           <InlineCode>gs runner uninstall &lt;name&gt;</InlineCode> (
           <InlineCode>gs runner stop</InlineCode> prints a reminder).
         </p>

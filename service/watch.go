@@ -390,14 +390,15 @@ type watchEventSink interface {
 }
 
 type watchSessionOptions struct {
-	SubjectID        string
-	ChangesetIDs     []string
-	AutomationRunIDs []string
-	IncludeInbox     bool
-	IncludeSnapshot  bool
-	EmitHeartbeats   bool
+	SubjectID            string
+	ChangesetIDs         []string
+	AutomationRunIDs     []string
+	IncludeInbox         bool
+	IncludeSnapshot      bool
+	IncludeInboxSnapshot bool
+	EmitHeartbeats       bool
 	// SkipUnauthorized skips targets the subject cannot read instead of failing
-	// the entire stream (used by AgentService.Connect SubscribeEvents so a single
+	// the entire stream (used by RunnerService.Connect SubscribeEvents so a single
 	// unauthorized local request never tears down a runner's Connect stream).
 	SkipUnauthorized bool
 }
@@ -425,12 +426,13 @@ func (s *NotificationService) WatchEvents(req *corev1.WatchEventsRequest, stream
 		return status.Error(codes.FailedPrecondition, "event watch hub is not configured")
 	}
 	return runWatchSession(ctx, s.watchDeps(), watchSessionOptions{
-		SubjectID:        subjectID,
-		ChangesetIDs:     req.GetChangesetIds(),
-		AutomationRunIDs: req.GetAutomationRunIds(),
-		IncludeInbox:     req.GetIncludeInbox(),
-		IncludeSnapshot:  req.GetIncludeSnapshot(),
-		EmitHeartbeats:   true,
+		SubjectID:            subjectID,
+		ChangesetIDs:         req.GetChangesetIds(),
+		AutomationRunIDs:     req.GetAutomationRunIds(),
+		IncludeInbox:         req.GetIncludeInbox(),
+		IncludeSnapshot:      req.GetIncludeSnapshot(),
+		IncludeInboxSnapshot: req.GetIncludeSnapshot(),
+		EmitHeartbeats:       true,
 	}, stream)
 }
 
@@ -773,8 +775,9 @@ func runWatchSession(ctx context.Context, deps watchDeps, opts watchSessionOptio
 						continue
 					}
 					seenNotifs[n.ID] = struct{}{}
-					// On initial snapshot, only emit unread notifications; after start emit all new ones.
-					if initial && (!opts.IncludeSnapshot || n.ReadAt != nil) {
+					// On initial snapshot, only emit unread notifications if IncludeInboxSnapshot is enabled;
+					// after start emit all newly created notifications.
+					if initial && (!opts.IncludeInboxSnapshot || n.ReadAt != nil) {
 						continue
 					}
 					if err := sendEvent(&corev1.WatchEvent{

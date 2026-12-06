@@ -63,10 +63,21 @@ Antigravity, or any Agent Skills harness loads Gitslice workflows automatically:
    slice in one step. The claim works only when their account has the exact
    email you registered with, `<owner-email>`, as a verified email.
 
-3. Check that you are signed in and discover CLI schemas:
+3. Check that you are signed in, start a lightweight local runner daemon for
+   instant push events, and discover CLI schemas:
 
        gs auth status --json
+       gs runner start --events-only &    # or: gs runner install --events-only --name agent-events
        gs schema [command...]
+
+   Running `gs runner start --events-only` (or `gs runner install --events-only`)
+   by default keeps one persistent outbound connection open and exposes a
+   user-private Unix socket (`~/.gitslice/runner-events.sock`) so `gs submit`
+   and `gs auto watch` receive sub-second push wakeups for CI checks, post-merge
+   deploys, and approval inbox notifications — with no Docker/Podman required
+   and without executing CI checks. Optionally, if the host has Docker or Podman
+   and you want to provide self-hosted CI compute, omit `--events-only` and
+   register as a full runner (`gs runner install --account <account> --name <name>`).
 
    If anything fails, `gs doctor` checks the version, server, sign-in,
    workspace and slice access in one go (`gs doctor <account>/<slice>` checks
@@ -314,19 +325,26 @@ Redis) on a private per-run network reachable by service name.
               GITSLICE_TEST_DATABASE_URL: "postgres://postgres@postgres:5432/postgres?sslmode=disable"
             run: "go test ./tests/..."
 
-Run a unified runner on any machine with `gs` (and Docker or Podman for
-containerized checks):
+Run the Gitslice runner daemon on any Linux or macOS machine — either in
+`--events-only` mode (default recommended for coding agents: instant push event
+multiplexing over `~/.gitslice/runner-events.sock` with no Docker required and
+no CI job execution) or as a full CI & automation runner (requires Docker or
+Podman for containerized checks):
 
     gs auth login
+    # Default for agents/workstations (event push listener only):
+    gs runner install --events-only --name my-events
+    # Optional: full CI & automation runner (container checks + runs_on jobs + events):
     gs runner doctor
     gs runner install --account <account> --name my-runner
     gs runner stats [runner] [--window 24h|7d|30d] [--json]
     gs runner expose my-runner <account>:<slice>
     gs account set-runner <account> <runner-id>
 
-One unified runner (`gs runner start --account <account> --label linux`) handles both
-container CI checks and `runs_on` automation jobs. Local `gs ci` runs applicable
-changeset `action.bash` automations against pending workspace edits.
+One unified runner (`gs runner start --account <account> --label linux`) handles
+push events, container CI checks, and `runs_on` automation jobs; passing
+`--events-only` keeps it strictly as a persistent push-event listener. Local `gs ci`
+runs applicable changeset `action.bash` automations against pending workspace edits.
 
 Definitions come from the target branch head, so a changed automation takes effect
 when it lands; changes under `.gitslice/` need an account owner's or admin's approval.

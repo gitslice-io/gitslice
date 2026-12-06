@@ -2,6 +2,7 @@ package runnerd
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -117,5 +118,70 @@ func TestEventsSocketFanOutAndIdentityIsolation(t *testing.T) {
 	}
 	if d.HasEventSubscribers() {
 		t.Fatal("expected HasEventSubscribers=false after client disconnect")
+	}
+}
+
+func TestStreamEndedCleanlyReconnectsOnUnsolicitedEOF(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if streamEndedCleanly(ctx, context.Canceled) {
+		t.Fatal("expected streamEndedCleanly=false while ctx is active")
+	}
+	if streamEndedCleanly(ctx, io.EOF) {
+		t.Fatal("expected unsolicited io.EOF to trigger reconnect, not clean exit")
+	}
+	cancel()
+	if !streamEndedCleanly(ctx, io.EOF) {
+		t.Fatal("expected canceled ctx + io.EOF to end cleanly")
+	}
+}
+
+func TestEventsSocketDisconnectsLocalSubscribersOnUpstreamDrop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket fan-out is disabled on windows")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sockDir, err := os.MkdirTemp("/tmp", "gs-ev-drop-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "ev.sock")
+
+	d := NewDaemon(ctx, HostCallbacks{
+		ServerAddr: "api.gitslice.io:443",
+		Token:      "tok_drop_test",
+	})
+	d.EventsSocket = sockPath
+	d.SetDaemonID("daemon_drop")
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 8)}
+	d.SendQueue = NewSendQueue(ctx, sender, 8)
+	defer func() {
+		cancel()
+		_ = d.SendQueue.Wait()
+	}()
+	stop := d.startEventsSocketServer(ctx)
+	defer stop()
+
+	events, closeSub, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_drop_test", LocalEventSubscribeRequest{
+		ChangesetIDs:    []string{"cs_drop"},
+		IncludeSnapshot: true,
+	})
+	if err != nil {
+		t.Fatalf("DialEventsSocket: %v", err)
+	}
+	defer closeSub()
+	<-sender.sent // consume initial SubscribeEvents
+
+	// Simulate upstream RunnerService.Connect drop -> local channel must close immediately.
+	d.eventRelay.disconnectAll()
+	select {
+	case _, ok := <-events:
+		if ok {
+			t.Fatal("expected closed events channel on upstream drop")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("local subscriber hung after upstream Connect drop")
 	}
 }

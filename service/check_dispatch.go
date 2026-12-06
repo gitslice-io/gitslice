@@ -315,17 +315,22 @@ func (d *checkDispatcher) pickDaemonForLoadAndTargets(ctx context.Context, slice
 	}
 	var daemonsByID map[string]*corev1.AgentDaemon
 	var subjectsByID map[string]string
-	if len(targets) > 0 && d.Agents != nil {
+	if d.Agents != nil {
 		daemonsByID, _ = d.Agents.GetDaemonsByIDs(ctx, pool)
-		subjectsByID, _ = d.Agents.DaemonSubjects(ctx, pool)
+		if len(targets) > 0 {
+			subjectsByID, _ = d.Agents.DaemonSubjects(ctx, pool)
+		}
 	}
 	account := strings.TrimSpace(slice.GetRef().GetAccount())
 	firstRefusal, fallback := "", ""
 	var best daemonCandidate
 	haveBest := false
 	for idx, daemonID := range pool {
+		daemon := daemonsByID[daemonID]
+		if daemon != nil && isEventsOnlyDaemonRuntime(daemon.GetRuntime()) {
+			continue
+		}
 		if len(targets) > 0 {
-			daemon := daemonsByID[daemonID]
 			if daemon == nil || !d.daemonMatchesRunsOn(ctx, account, daemon, subjectsByID[daemonID], targets) {
 				continue
 			}
@@ -380,8 +385,19 @@ func (d *checkDispatcher) daemonMatchesRunsOn(ctx context.Context, account strin
 		addLabel(l)
 	}
 	if meta := daemon.GetMetadata(); meta != nil {
-		for _, l := range meta.GetLabels() {
-			addLabel(l)
+		// Only trust client-reported --label metadata for account admins (matching
+		// service/automation_runner.go); non-admin runners rely on server-managed
+		// daemon.Labels set via SetRunnerLabels.
+		trustSelfLabels := false
+		if subjectID != "" && account != "" && d.Auth != nil {
+			if ok, err := canAuthorizeAccount(ctx, d.Auth, subjectID, account, authz.ActionAdmin); err == nil && ok {
+				trustSelfLabels = true
+			}
+		}
+		if trustSelfLabels {
+			for _, l := range meta.GetLabels() {
+				addLabel(l)
+			}
 		}
 		addLabel(meta.GetOs())
 		addLabel(meta.GetArch())
@@ -500,6 +516,9 @@ func (d *checkDispatcher) sendRuns(ctx context.Context, conn *runnerhub.DaemonCo
 			continue
 		}
 		if !conn.TrySend(msg) {
+			if d.Checks != nil && !conn.HasRuns() {
+				_ = d.Checks.ReleaseCheckRunClaims(context.WithoutCancel(ctx), conn.Instance)
+			}
 			return false
 		}
 		for _, spec := range msg.GetRunChecks().GetChecks() {
@@ -828,7 +847,7 @@ func (d *checkDispatcher) resolveAutomationBashCheckSpec(ctx context.Context, sl
 		return checks.CheckSpec{}, nil, false
 	}
 	var autoSpec automations.RunSpec
-	if json.Unmarshal(autoRun.Spec, &autoSpec) != nil || autoSpec.Automation.Action.Bash == nil || autoSpec.Automation.Action.Bash.HasRunsOn() {
+	if json.Unmarshal(autoRun.Spec, &autoSpec) != nil || autoSpec.Automation.Action.Bash == nil {
 		return checks.CheckSpec{}, nil, false
 	}
 	spec, ok := d.buildAutomationBashCheckSpec(ctx, slice, patchset, *autoRun, autoSpec, checkName, mergeEval)

@@ -125,6 +125,8 @@ type Daemon struct {
 	WorkingDir string
 	SendQueue  *SendQueue
 	Name       string   // registered daemon name, as given
+	Runtime    string   // registered runtime ("automation" or "events")
+	EventsOnly bool     // listen for push events only; never execute CI checks
 	Labels     []string // optional runner labels (--label / GITSLICE_RUNNER_LABELS)
 	DaemonID   string   // registered daemon id from server ack; guarded by mu
 	// InstanceID names this process to the server, which sends each check
@@ -154,9 +156,12 @@ type Daemon struct {
 
 	// EventsSocket, when non-empty on Unix, exposes a local user-private Unix
 	// domain socket so local CLI watchers can reuse this daemon's live
-	// AgentService.Connect stream for push notifications (design/44).
+	// RunnerService.Connect stream for push notifications (design/44).
 	EventsSocket string
 	eventRelay   *eventRelayHub
+	subSyncMu    sync.Mutex
+	wakeStandby  chan struct{}
+	connectedCh  chan struct{} // closed whenever SendQueue becomes non-nil; recreated under mu
 
 	// AutoUpgrade, when configured and enabled, checks for newer gs releases
 	// while the runner is idle, installs atomically, and returns
@@ -183,6 +188,8 @@ func NewDaemon(baseCtx context.Context, host HostCallbacks) *Daemon {
 		CheckSlots:      CheckSlotsFromEnv(),
 		InstanceID:      NewInstanceID(),
 		eventRelay:      newEventRelayHub(),
+		wakeStandby:     make(chan struct{}, 1),
+		connectedCh:     make(chan struct{}),
 	}
 }
 
@@ -191,6 +198,16 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 	agentCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.BaseCtx = agentCtx
+	if runtimeName != "" {
+		d.Runtime = runtimeName
+	} else if d.EventsOnly {
+		d.Runtime = EventsRuntimeName
+	} else if d.Runtime == "" {
+		d.Runtime = AutomationRuntimeName
+	}
+	if d.EventsOnly {
+		d.DetachAfter = 0
+	}
 	defer d.ClosePollConnection()
 	stopEventsSocket := d.startEventsSocketServer(agentCtx)
 	defer stopEventsSocket()
@@ -201,13 +218,15 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 	}
 	// Best-effort cleanup of any leaked gitslice containers and gitslice-net-*
 	// networks left behind by a previously crashed daemon process.
-	go func() {
-		cleanCtx, cleanCancel := context.WithTimeout(agentCtx, 15*time.Second)
-		defer cleanCancel()
-		if removed := checkexec.CleanupOrphanedResources(cleanCtx); removed > 0 && !d.Quiet {
-			fmt.Fprintf(d.Host.stderr(), "cleaned up %d orphaned gitslice container resource(s)\n", removed)
-		}
-	}()
+	if !d.EventsOnly {
+		go func() {
+			cleanCtx, cleanCancel := context.WithTimeout(agentCtx, 15*time.Second)
+			defer cleanCancel()
+			if removed := checkexec.CleanupOrphanedResources(cleanCtx); removed > 0 && !d.Quiet {
+				fmt.Fprintf(d.Host.stderr(), "cleaned up %d orphaned gitslice container resource(s)\n", removed)
+			}
+		}()
+	}
 	defer func() {
 		d.CancelAll()
 		cancel()
@@ -322,9 +341,13 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 		return NewError("runner_protocol_error", "server did not acknowledge runner registration", "Try restarting the runner.")
 	}
 
-	sendQueue := NewSendQueue(connCtx, stream, SendBuffer)
+	sendQueue := NewSendQueueWithCancel(connCtx, cancel, stream, SendBuffer)
 	d.mu.Lock()
 	d.SendQueue = sendQueue
+	if d.connectedCh != nil {
+		close(d.connectedCh)
+		d.connectedCh = nil
+	}
 	d.mu.Unlock()
 	defer func() {
 		cancel()
@@ -332,8 +355,14 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 		d.mu.Lock()
 		if d.SendQueue == sendQueue {
 			d.SendQueue = nil
+			if d.connectedCh == nil {
+				d.connectedCh = make(chan struct{})
+			}
 		}
 		d.mu.Unlock()
+		if d.eventRelay != nil {
+			d.eventRelay.disconnectAll()
+		}
 	}()
 
 	d.SetDaemonID(ack.GetDaemonId())
@@ -453,9 +482,6 @@ func (d *Daemon) runAutoUpgradeWatch(ctx context.Context, cancelConn context.Can
 	}
 }
 
-func streamEndedCleanly(ctx context.Context, err error) bool {
-	if errors.Is(err, io.EOF) {
-		return true
-	}
+func streamEndedCleanly(ctx context.Context, _ error) bool {
 	return ctx.Err() != nil
 }

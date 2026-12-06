@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,11 +25,14 @@ import (
 
 const (
 	// EventsSocketEnv overrides the local Unix domain socket path where a
-	// running runner daemon multiplexes push events over its AgentService.Connect
+	// running runner daemon multiplexes push events over its RunnerService.Connect
 	// stream. Set to "none" or "off" to disable.
 	EventsSocketEnv = "GITSLICE_RUNNER_EVENTS_SOCK"
 
-	eventsSocketDialTimeout = 250 * time.Millisecond
+	eventsSocketDialTimeout    = 250 * time.Millisecond
+	eventsSocketWakeWait       = 2 * time.Second
+	eventsSocketMaxHandshake   = 64 << 10
+	eventsSocketMaxClientReads = 64 << 10
 )
 
 // DefaultEventsSocketPath returns the default per-user Unix socket path for
@@ -85,6 +90,7 @@ type LocalEventSubscribeRequest struct {
 	ChangesetIDs     []string `json:"changeset_ids,omitempty"`
 	AutomationRunIDs []string `json:"automation_run_ids,omitempty"`
 	IncludeInbox     bool     `json:"include_inbox,omitempty"`
+	IncludeSnapshot  bool     `json:"include_snapshot,omitempty"`
 }
 
 // LocalEventHandshakeResponse is the single-line JSON response returned by the
@@ -100,16 +106,29 @@ type localEventSubscriber struct {
 	changesetIDs     map[string]struct{}
 	automationRunIDs map[string]struct{}
 	includeInbox     bool
+	includeSnapshot  bool
+	snapshotSent     bool
 	events           chan []byte
 	done             chan struct{}
+	closeOnce        sync.Once
 }
 
-func (s *localEventSubscriber) matches(ev *corev1.WatchEvent) bool {
+func (s *localEventSubscriber) closeDone() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+	})
+}
+
+func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
 	if ev == nil {
 		return false
 	}
 	switch ev.GetKind() {
 	case "snapshot":
+		if !s.includeSnapshot || s.snapshotSent {
+			return false
+		}
+		s.snapshotSent = true
 		return true
 	case "notification.created":
 		return s.includeInbox
@@ -169,6 +188,7 @@ func (h *eventRelayHub) add(req LocalEventSubscribeRequest) *localEventSubscribe
 		changesetIDs:     csSet,
 		automationRunIDs: runSet,
 		includeInbox:     req.IncludeInbox,
+		includeSnapshot:  req.IncludeSnapshot,
 		events:           make(chan []byte, 64),
 		done:             make(chan struct{}),
 	}
@@ -183,7 +203,26 @@ func (h *eventRelayHub) remove(id int64) {
 	delete(h.subs, id)
 	h.mu.Unlock()
 	if sub != nil {
-		close(sub.done)
+		sub.closeDone()
+	}
+}
+
+// disconnectAll closes every active local subscriber when the upstream
+// RunnerService.Connect stream drops, so local CLI watchers immediately fall
+// back to direct NotificationService.WatchEvents instead of hanging.
+func (h *eventRelayHub) disconnectAll() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	subs := make([]*localEventSubscriber, 0, len(h.subs))
+	for id, sub := range h.subs {
+		subs = append(subs, sub)
+		delete(h.subs, id)
+	}
+	h.mu.Unlock()
+	for _, sub := range subs {
+		sub.closeDone()
 	}
 }
 
@@ -242,7 +281,7 @@ func (h *eventRelayHub) fanOut(ev *corev1.WatchEvent) {
 	h.mu.Lock()
 	subs := make([]*localEventSubscriber, 0, len(h.subs))
 	for _, sub := range h.subs {
-		if sub.matches(ev) {
+		if sub.matchesLocked(ev) {
 			subs = append(subs, sub)
 		}
 	}
@@ -262,7 +301,7 @@ func (d *Daemon) HasEventSubscribers() bool {
 	return d != nil && d.eventRelay != nil && d.eventRelay.count() > 0
 }
 
-// HandleEventNotice forwards a WatchEvent pushed over AgentService.Connect to
+// HandleEventNotice forwards a WatchEvent pushed over RunnerService.Connect to
 // any matching local Unix socket subscribers.
 func (d *Daemon) HandleEventNotice(ev *corev1.WatchEvent) {
 	if d == nil || d.eventRelay == nil {
@@ -275,6 +314,8 @@ func (d *Daemon) syncEventSubscriptions(ctx context.Context) {
 	if d == nil || d.eventRelay == nil {
 		return
 	}
+	d.subSyncMu.Lock()
+	defer d.subSyncMu.Unlock()
 	sub := d.eventRelay.aggregate()
 	if ctx == nil {
 		ctx = context.Background()
@@ -289,8 +330,13 @@ func (d *Daemon) startEventsSocketServer(ctx context.Context) func() {
 	if sockPath == "" || runtime.GOOS == "windows" {
 		return func() {}
 	}
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
+	dir := filepath.Dir(sockPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return func() {}
+	}
+	// Tighten existing ~/.gitslice directory permissions when it is our private dir.
+	if filepath.Base(dir) == ".gitslice" {
+		_ = os.Chmod(dir, 0o700)
 	}
 	// Only remove an existing socket file if no live process is listening on it.
 	if info, err := os.Lstat(sockPath); err == nil {
@@ -307,7 +353,12 @@ func (d *Daemon) startEventsSocketServer(ctx context.Context) func() {
 	if err != nil {
 		return func() {}
 	}
-	_ = os.Chmod(sockPath, 0o600)
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		_ = lis.Close()
+		_ = os.Remove(sockPath)
+		return func() {}
+	}
+	sockInfo, _ := os.Lstat(sockPath)
 
 	go func() {
 		<-ctx.Done()
@@ -324,15 +375,31 @@ func (d *Daemon) startEventsSocketServer(ctx context.Context) func() {
 	}()
 	return func() {
 		_ = lis.Close()
+		if sockInfo != nil {
+			if cur, err := os.Lstat(sockPath); err == nil && os.SameFile(sockInfo, cur) {
+				_ = os.Remove(sockPath)
+			}
+			return
+		}
 		_ = os.Remove(sockPath)
 	}
+}
+
+func (d *Daemon) tryAttachSubscriber(req LocalEventSubscribeRequest) (*localEventSubscriber, string, <-chan struct{}, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.SendQueue == nil || d.Detaching.Load() {
+		return nil, "", d.connectedCh, false
+	}
+	sub := d.eventRelay.add(req)
+	return sub, d.DaemonID, nil, true
 }
 
 func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	reader := bufio.NewReader(conn)
-	line, err := reader.ReadBytes('\n')
+	limited := bufio.NewReader(io.LimitReader(conn, eventsSocketMaxHandshake))
+	line, err := limited.ReadBytes('\n')
 	if err != nil {
 		return
 	}
@@ -344,21 +411,13 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	d.mu.Lock()
-	connected := d.SendQueue != nil && !d.Detaching.Load()
-	daemonID := d.DaemonID
-	d.mu.Unlock()
-
-	if !connected {
-		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "runner_not_connected"})
-		return
-	}
 	if normalizeEventServerAddr(req.ServerAddr) != normalizeEventServerAddr(d.Host.ServerAddr) {
 		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "server_mismatch"})
 		return
 	}
 	expectedHash := TokenFingerprint(d.Host.Token)
-	if expectedHash == "" || strings.TrimSpace(req.TokenHash) != expectedHash {
+	gotHash := strings.TrimSpace(req.TokenHash)
+	if expectedHash == "" || len(gotHash) != len(expectedHash) || subtle.ConstantTimeCompare([]byte(gotHash), []byte(expectedHash)) != 1 {
 		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "identity_mismatch"})
 		return
 	}
@@ -367,7 +426,27 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	sub := d.eventRelay.add(req)
+	sub, daemonID, waitCh, ok := d.tryAttachSubscriber(req)
+	if !ok {
+		// If the runner is detached in Standby, wake it and wait briefly for it to reconnect.
+		d.WakeStandby()
+		if waitCh != nil {
+			timer := time.NewTimer(eventsSocketWakeWait)
+			select {
+			case <-waitCh:
+				timer.Stop()
+				sub, daemonID, _, ok = d.tryAttachSubscriber(req)
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			}
+		}
+	}
+	if !ok {
+		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "runner_not_connected"})
+		return
+	}
 	defer func() {
 		d.eventRelay.remove(sub.id)
 		d.syncEventSubscriptions(ctx)
@@ -383,12 +462,14 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 	go func() {
 		defer close(clientClosed)
 		var buf [1]byte
-		_, _ = reader.Read(buf[:])
+		_, _ = conn.Read(buf[:])
 	}()
 
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-sub.done:
 			return
 		case <-clientClosed:
 			return
@@ -413,7 +494,7 @@ func writeLocalHandshake(conn net.Conn, resp LocalEventHandshakeResponse) bool {
 }
 
 // DialEventsSocket connects to a local running runner's event socket and
-// subscribes through its live AgentService.Connect stream. Returns an error
+// subscribes through its live RunnerService.Connect stream. Returns an error
 // when no matching live runner is available so callers fall back seamlessly to
 // direct NotificationService.WatchEvents.
 func DialEventsSocket(ctx context.Context, socketPath, serverAddr, token string, req LocalEventSubscribeRequest) (<-chan *corev1.WatchEvent, func(), error) {
@@ -442,9 +523,9 @@ func DialEventsSocket(ctx context.Context, socketPath, serverAddr, token string,
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(eventsSocketWakeWait + time.Second))
 	reader := bufio.NewReader(conn)
-	respLine, err := reader.ReadBytes('\n')
+	respLine, err := bufio.NewReader(io.LimitReader(reader, eventsSocketMaxClientReads)).ReadBytes('\n')
 	if err != nil {
 		_ = conn.Close()
 		return nil, nil, err
@@ -463,15 +544,16 @@ func DialEventsSocket(ctx context.Context, socketPath, serverAddr, token string,
 
 	events := make(chan *corev1.WatchEvent, 32)
 	var closeOnce sync.Once
+	var stopCancel func() bool
 	closeFn := func() {
 		closeOnce.Do(func() {
+			if stopCancel != nil {
+				stopCancel()
+			}
 			_ = conn.Close()
 		})
 	}
-	go func() {
-		<-ctx.Done()
-		closeFn()
-	}()
+	stopCancel = context.AfterFunc(ctx, closeFn)
 	go func() {
 		defer close(events)
 		defer closeFn()

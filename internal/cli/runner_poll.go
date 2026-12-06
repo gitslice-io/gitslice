@@ -311,7 +311,10 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 		workDir = filepath.Join(workDir, filepath.FromSlash(folderRel))
 	}
 	if wd := strings.TrimSpace(job.WorkingDir); wd != "" && wd != "." {
-		workDir = filepath.Join(workDir, filepath.FromSlash(path.Clean(wd)))
+		workDir = filepath.Join(workDir, filepath.FromSlash(path.Clean("/"+wd)))
+	}
+	if rel, rerr := filepath.Rel(workRoot, workDir); rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return fmt.Errorf("working_dir %q escapes workspace root", job.WorkingDir)
 	}
 	_ = os.MkdirAll(workDir, 0o755)
 
@@ -328,7 +331,7 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 
 	cmd := exec.CommandContext(runCtx, "bash", "-euo", "pipefail", scriptPath)
 	cmd.Dir = workDir
-	env := os.Environ()
+	env := runnerd.SanitizedRuntimeEnv(os.Environ())
 	env = append(env,
 		"GITSLICE_BRIDGE_URL="+bridgeURL,
 		"GITSLICE_EVENT_FILE="+eventPath,
@@ -507,7 +510,7 @@ func startRunnerBridge(client *http.Client, baseURL, runToken string, masker *se
 			return
 		}
 		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&payload); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
@@ -520,12 +523,16 @@ func startRunnerBridge(client *http.Client, baseURL, runToken string, masker *se
 			}
 		}
 		payload["runToken"] = runToken
-		if err := callRunnerRPC(r.Context(), client, baseURL, rpcMethod, payload); err != nil {
+		respBytes, err := callRunnerRPCWithResponse(r.Context(), client, baseURL, rpcMethod, payload)
+		if err != nil {
 			http.Error(w, masker.Mask(err.Error()), http.StatusBadGateway)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		if len(bytes.TrimSpace(respBytes)) == 0 {
+			respBytes = []byte(`{"ok":true}`)
+		}
+		_, _ = w.Write(respBytes)
 	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
@@ -540,9 +547,10 @@ func querySuffix(r *http.Request) string {
 }
 
 func proxyRunnerBridge(w http.ResponseWriter, r *http.Request, client *http.Client, targetURL, runToken string) {
-	bodyBytes, err := io.ReadAll(r.Body)
+	const maxBridgeBodyBytes = 128 << 20
+	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBridgeBodyBytes))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 		return
 	}
 	var resp *http.Response
@@ -585,40 +593,48 @@ func proxyRunnerBridge(w http.ResponseWriter, r *http.Request, client *http.Clie
 	_, _ = io.Copy(w, resp.Body)
 }
 
-func callRunnerRPC(ctx context.Context, client *http.Client, baseURL, method string, body map[string]any) error {
-	raw, _ := json.Marshal(body)
+func callRunnerRPC(ctx context.Context, client *http.Client, baseURL, method string, payload map[string]any) error {
+	_, err := callRunnerRPCWithResponse(ctx, client, baseURL, method, payload)
+	return err
+}
+
+func callRunnerRPCWithResponse(ctx context.Context, client *http.Client, baseURL, method string, payload map[string]any) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
 	backoffs := []time.Duration{500 * time.Millisecond, 1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 	var lastErr error
 	for attempt := 0; attempt <= len(backoffs); attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/gitslice.core.v1.AutomationRunService/"+method, bytes.NewReader(raw))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
 		if err == nil {
-			respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
 			if resp.StatusCode/100 == 2 {
-				return nil
+				return respBody, nil
 			}
 			lastErr = fmt.Errorf("%s HTTP %d: %s", method, resp.StatusCode, strings.TrimSpace(string(respBody)))
 			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusBadGateway && resp.StatusCode != http.StatusServiceUnavailable && resp.StatusCode != http.StatusGatewayTimeout {
-				return lastErr
+				return nil, lastErr
 			}
 		} else {
 			lastErr = err
 		}
 		if attempt == len(backoffs) {
-			return lastErr
+			return nil, lastErr
 		}
 		select {
 		case <-ctx.Done():
-			return lastErr
+			return nil, lastErr
 		case <-time.After(backoffs[attempt]):
 		}
 	}
-	return lastErr
+	return nil, lastErr
 }
 
 func fetchAndExtractRunnerArchive(ctx context.Context, client *http.Client, baseURL, runToken, workRoot string) error {
@@ -641,6 +657,16 @@ func fetchAndExtractRunnerArchive(ctx context.Context, client *http.Client, base
 		return err
 	}
 	defer gz.Close()
+	const (
+		maxArchiveFileBytes  int64 = 256 << 20
+		maxArchiveTotalBytes int64 = 2 << 30
+	)
+	rootFS, err := os.OpenRoot(workRoot)
+	if err != nil {
+		return err
+	}
+	defer rootFS.Close()
+	var totalExtracted int64
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
@@ -657,25 +683,30 @@ func fetchAndExtractRunnerArchive(ctx context.Context, client *http.Client, base
 		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 			continue
 		}
-		dst := filepath.Join(workRoot, filepath.FromSlash(clean))
-		rel, err := filepath.Rel(workRoot, dst)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
+		relOS := filepath.FromSlash(clean)
+		if parent := filepath.Dir(relOS); parent != "." && parent != "" {
+			if err := rootMkdirAll(rootFS, parent, 0o755); err != nil {
+				return err
+			}
 		}
 		if hdr.Typeflag == tar.TypeSymlink {
 			target := strings.TrimSpace(hdr.Linkname)
 			if target == "" || strings.HasPrefix(target, "/") {
 				continue
 			}
-			resolved := filepath.Clean(filepath.Join(filepath.Dir(dst), filepath.FromSlash(target)))
-			relTarget, rerr := filepath.Rel(workRoot, resolved)
-			if rerr != nil || strings.HasPrefix(relTarget, "..") {
+			resolved := path.Clean(path.Join(path.Dir(clean), target))
+			if resolved == ".." || strings.HasPrefix(resolved, "../") {
 				continue
 			}
-			_ = os.Remove(dst)
+			_ = rootFS.Remove(relOS)
+			dst := filepath.Join(workRoot, relOS)
+			if parentReal, perr := filepath.EvalSymlinks(filepath.Dir(dst)); perr != nil {
+				continue
+			} else if realWorkRoot, rerr := filepath.EvalSymlinks(workRoot); rerr != nil {
+				continue
+			} else if relParent, relErr := filepath.Rel(realWorkRoot, parentReal); relErr != nil || relParent == ".." || strings.HasPrefix(relParent, ".."+string(os.PathSeparator)) {
+				continue
+			}
 			if err := os.Symlink(target, dst); err != nil {
 				return err
 			}
@@ -685,11 +716,12 @@ func fetchAndExtractRunnerArchive(ctx context.Context, client *http.Client, base
 		if mode == 0 {
 			mode = 0o644
 		}
-		f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		_ = rootFS.Remove(relOS)
+		f, err := rootFS.OpenFile(relOS, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(f, tr)
+		written, copyErr := io.Copy(f, io.LimitReader(tr, maxArchiveFileBytes+1))
 		closeErr := f.Close()
 		if copyErr != nil {
 			return copyErr
@@ -697,5 +729,33 @@ func fetchAndExtractRunnerArchive(ctx context.Context, client *http.Client, base
 		if closeErr != nil {
 			return closeErr
 		}
+		if written > maxArchiveFileBytes {
+			return fmt.Errorf("archive entry %q exceeds %d MiB limit", clean, maxArchiveFileBytes>>20)
+		}
+		totalExtracted += written
+		if totalExtracted > maxArchiveTotalBytes {
+			return fmt.Errorf("extracted archive exceeds %d MiB limit", maxArchiveTotalBytes>>20)
+		}
 	}
+}
+
+func rootMkdirAll(root *os.Root, relDir string, perm os.FileMode) error {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(relDir)), "/")
+	cur := ""
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		if err := root.Mkdir(cur, perm); err != nil && !errors.Is(err, os.ErrExist) {
+			if info, serr := root.Stat(cur); serr != nil || !info.IsDir() {
+				return err
+			}
+		}
+	}
+	return nil
 }

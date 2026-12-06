@@ -45,7 +45,7 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 	}
 	specs := req.GetChecks()
 	workers := len(specs)
-	if d.CheckSlots != nil && cap(d.CheckSlots) < workers {
+	if d.CheckSlots != nil && cap(d.CheckSlots) > 0 && cap(d.CheckSlots) < workers {
 		workers = cap(d.CheckSlots)
 	}
 	next := make(chan *corev1.CheckRunSpec)
@@ -182,6 +182,12 @@ func captureCheckOutputs(workspaceRoot string, capturePaths []string) ([]*corev1
 	if err != nil {
 		return nil, err
 	}
+	rootFS, err := os.OpenRoot(realRoot)
+	if err != nil {
+		return nil, fmt.Errorf("open workspace root: %w", err)
+	}
+	defer rootFS.Close()
+
 	var out []*corev1.CapturedCheckFile
 	var total int64
 	seen := map[string]struct{}{}
@@ -195,13 +201,8 @@ func captureCheckOutputs(workspaceRoot string, capturePaths []string) ([]*corev1
 		}
 		seen[logical] = struct{}{}
 
-		candidate := filepath.Join(realRoot, filepath.FromSlash(logical))
-		rel, err := filepath.Rel(realRoot, candidate)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return nil, fmt.Errorf("capture path %q escapes workspace", raw)
-		}
-
-		info, err := os.Lstat(candidate)
+		relOS := filepath.FromSlash(logical)
+		info, err := rootFS.Lstat(relOS)
 		if errors.Is(err, os.ErrNotExist) {
 			out = append(out, &corev1.CapturedCheckFile{
 				Path:    logical,
@@ -218,19 +219,10 @@ func captureCheckOutputs(workspaceRoot string, capturePaths []string) ([]*corev1
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("captured path %q is not a regular file", logical)
 		}
-		// Ensure no parent directory component is a symlink escaping realRoot.
-		parentReal, err := filepath.EvalSymlinks(filepath.Dir(candidate))
-		if err != nil {
-			return nil, fmt.Errorf("resolve parent of %q: %w", logical, err)
-		}
-		parentRel, err := filepath.Rel(realRoot, parentReal)
-		if err != nil || parentRel == ".." || strings.HasPrefix(parentRel, ".."+string(os.PathSeparator)) {
-			return nil, fmt.Errorf("captured path %q parent escapes workspace", logical)
-		}
 		if info.Size() > maxCapturedCheckFileBytes {
 			return nil, fmt.Errorf("captured file %q exceeds %d MiB limit", logical, maxCapturedCheckFileBytes>>20)
 		}
-		f, err := os.Open(candidate)
+		f, err := rootFS.Open(relOS)
 		if err != nil {
 			return nil, fmt.Errorf("open captured path %q: %w", logical, err)
 		}
@@ -275,7 +267,8 @@ func (d *Daemon) emitSetupFailureForRunChecks(req *corev1.RunChecks, err error) 
 		if !d.startCheckRun(spec.GetRunId(), func() {}) {
 			continue
 		}
-		d.emitCheckRunError(spec.GetRunId(), 0, err)
+		masked := CheckSecretMasker(spec).Mask(err.Error())
+		d.emitCheckRunError(spec.GetRunId(), 0, errors.New(masked))
 		d.clearCheckRun(spec.GetRunId(), nil)
 	}
 }

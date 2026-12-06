@@ -68,26 +68,45 @@ func (d *Daemon) TryDetach(ctx context.Context) DetachResult {
 	switch {
 	case IsStandbyUnsupported(err):
 		d.StandbyUnsupported.Store(true)
-		d.say("the server does not take detached checks daemons; staying connected")
+		d.say("the server does not take detached runners; staying connected")
 		return DetachUnsupported
 	case err != nil:
 		return DetachLater
 	case resp.GetPending():
 		return DetachLater
 	}
-	if !d.ChecksIdle() {
+	d.mu.Lock()
+	if !d.ChecksIdleLocked() {
+		d.mu.Unlock()
 		return DetachLater
 	}
 	d.Detaching.Store(true)
-	if !d.ChecksIdle() {
-		d.Detaching.Store(false)
-		return DetachLater
-	}
+	d.mu.Unlock()
 	if err := d.sendDaemonMessage(ctx, DetachDaemonMessage()); err != nil {
 		d.Detaching.Store(false)
 		return DetachLater
 	}
 	return DetachDone
+}
+
+// ChecksIdleLocked must be called with d.mu held.
+func (d *Daemon) ChecksIdleLocked() bool {
+	if d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() {
+		return false
+	}
+	return len(d.checkRuns) == 0 && len(d.checkRunOutboxes) == 0
+}
+
+// WakeStandby nudges a detached runner out of Standby immediately (for example
+// when a local CLI watcher attaches to the runner events socket).
+func (d *Daemon) WakeStandby() {
+	if d == nil || d.wakeStandby == nil {
+		return
+	}
+	select {
+	case d.wakeStandby <- struct{}{}:
+	default:
+	}
 }
 
 func (d *Daemon) Standby(ctx context.Context) error {
@@ -106,7 +125,7 @@ func (d *Daemon) Standby(ctx context.Context) error {
 		switch {
 		case IsStandbyUnsupported(err):
 			d.StandbyUnsupported.Store(true)
-			d.say("the server does not take detached checks daemons: connecting")
+			d.say("the server does not take detached runners: connecting")
 			return nil
 		case err != nil:
 			failures++
@@ -159,6 +178,9 @@ func (d *Daemon) Standby(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-d.wakeStandby:
+			d.say("local event watcher attached: connecting")
+			return nil
 		case <-time.After(wait):
 		case <-bell.Woken():
 			d.say("the doorbell rang: polling")
@@ -183,9 +205,13 @@ func (d *Daemon) standbyPollRPC(ctx context.Context) (*corev1.StandbyPollRespons
 	}
 	runtimes := DetectContainerRuntimes()
 	allowHostExec := !checkexec.RequireContainerChecks()
+	runtimeName := strings.TrimSpace(d.Runtime)
+	if runtimeName == "" {
+		runtimeName = AutomationRuntimeName
+	}
 	req := &corev1.StandbyPollRequest{
 		Name:              ResolvedRunnerName(d.Name),
-		Runtime:           CIRuntimeName,
+		Runtime:           runtimeName,
 		Version:           version,
 		ContainerRuntimes: runtimes,
 		AllowHostExec:     allowHostExec,

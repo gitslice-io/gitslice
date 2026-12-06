@@ -52,7 +52,7 @@ func (s *RunnerService) ListRunners(ctx context.Context, req *corev1.ListDaemons
 	for _, d := range shared {
 		if !seen[d.Id] {
 			seen[d.Id] = true
-			d.Manageable = true
+			d.Manageable = manageable
 			daemons = append(daemons, d)
 		}
 	}
@@ -368,7 +368,7 @@ func manageableDaemon(ctx context.Context, auth storage.AuthStore, agents storag
 	if owner == subjectID && !hasRestrictedKey(ctx, subjectID) {
 		return daemon, true, nil
 	}
-	if daemon.Account != "" {
+	if daemon.Account != "" && !hasRestrictedKey(ctx, subjectID) {
 		ok, err := canAuthorizeAccount(ctx, auth, subjectID, daemon.Account, authz.ActionAdmin)
 		if err != nil {
 			return nil, false, err

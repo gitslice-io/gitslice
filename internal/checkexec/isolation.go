@@ -61,6 +61,30 @@ func containerClientEnv() []string {
 	return out
 }
 
+func isSensitiveHostCredentialKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "GS_TOKEN" {
+		allow := strings.TrimSpace(os.Getenv("GS_AGENT_ALLOW_GS_TOKEN"))
+		return !strings.EqualFold(allow, "1") && !strings.EqualFold(allow, "true")
+	}
+	switch upper {
+	case "GS_SERVICE_PRIVATE_KEY",
+		"GS_SERVICE_PRIVATE_KEY_FILE",
+		"GITSLICE_TOKEN",
+		"GITSLICE_API_TOKEN",
+		"GITSLICE_RUNNER_TOKEN",
+		"GITSLICE_SECRETS_KEY",
+		"GITSLICE_DOORBELL_SECRET",
+		"GITSLICE_TRIGGER_SECRET",
+		"GITSLICE_WEBHOOK_SECRET",
+		"GITSLICE_INTERNAL_TOKEN",
+		"CLERK_SECRET_KEY",
+		"DATABASE_URL":
+		return true
+	}
+	return false
+}
+
 func hostEnv(overrides map[string]string) ([]string, error) {
 	if err := checks.ValidateEnvMap(overrides); err != nil {
 		return nil, err
@@ -70,17 +94,17 @@ func hostEnv(overrides map[string]string) ([]string, error) {
 			return nil, fmt.Errorf("env variable %q is not permitted in check environment", key)
 		}
 	}
-	base := containerClientEnv()
-	if len(overrides) > 0 {
-		filtered := make([]string, 0, len(base))
-		for _, entry := range base {
-			key, _, _ := strings.Cut(entry, "=")
-			if _, overridden := overrides[key]; overridden {
-				continue
-			}
-			filtered = append(filtered, entry)
+	rawBase := containerClientEnv()
+	base := make([]string, 0, len(rawBase))
+	for _, entry := range rawBase {
+		key, _, _ := strings.Cut(entry, "=")
+		if isSensitiveHostCredentialKey(key) {
+			continue
 		}
-		base = filtered
+		if _, overridden := overrides[key]; overridden {
+			continue
+		}
+		base = append(base, entry)
 	}
 	return append(base, envPairs(overrides)...), nil
 }

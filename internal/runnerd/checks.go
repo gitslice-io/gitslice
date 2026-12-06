@@ -144,10 +144,11 @@ func CheckSecretMasker(spec *corev1.CheckRunSpec) *secretmask.Masker {
 
 func OneLineSummary(value string) string {
 	value = strings.TrimSpace(strings.ReplaceAll(value, "\n", " "))
-	if len(value) <= 200 {
+	runes := []rune(value)
+	if len(runes) <= 200 {
 		return value
 	}
-	return value[:197] + "..."
+	return string(runes[:197]) + "..."
 }
 
 func RunCheckIDs(req *corev1.RunChecks) []string {

@@ -52,11 +52,13 @@ Previously, agents had to poll unary RPCs or schedule external timers to detect 
   - `DaemonMessage.subscribe_events` (`SubscribeEvents`): Replaces the daemon connection's active event watch filters (`changeset_ids`, `automation_run_ids`, `include_inbox`). An empty message unsubscribes.
   - `ServerMessage.event_notice` (`WatchEvent`): Pushes authorized `WatchEvent` messages over the existing `RunnerService.Connect` stream, reusing the runner's already-open connection and 20-second `Ping`/`Heartbeat` keepalive.
   - **Security invariant:** In `service/runner_connect.go`, `SubscribeEvents` authorizes every target exclusively with `subjectID` (the authenticated identity of the `Connect` stream), never via `daemon.ExposedTo`. Unauthorized targets are silently excluded or rejected without leaking existence.
+- **Event-listener-only mode (`--events-only`, runtime `"events"`):**
+  - Coding agents and developer workstations can run `gs runner start --events-only` (or `gs runner install --events-only`) without Docker/Podman.
+  - Registers with `runtime = "events"` and `DetachAfter = 0`, is excluded from the server's CI dispatch hub (`runnerhub`) and `pickDaemonForTargets`, and defensively refuses `RunChecks` on the client — providing a lightweight, persistent local push event multiplexer while keeping CI execution strictly opt-in.
 - **Local Unix Socket Fan-Out (`internal/runnerd/events_socket.go`):**
-  - When `gs runner start` runs on Unix, it optionally binds a user-private Unix domain socket (`~/.gitslice/runner-events.sock` by default, mode `0600`, configurable via `--events-socket` / `GITSLICE_RUNNER_EVENTS_SOCK`, or `none` to disable).
-  - Local CLI watchers (`gs auto watch`, `gs submit`) connect to the socket when it matches the active server address. The runner computes the union of all local subscribers' filters, sends a single `SubscribeEvents` update over `RunnerService.Connect`, and fans received `ServerMessage.event_notice` frames back out to matching local clients.
-  - While local event subscribers are attached, `Daemon.ChecksIdle()` returns `false` so `DetachAfter` does not detach the connection mid-watch.
-  - If no local runner is running, the runner is detached on standby, or it targets a different server, the CLI falls back transparently to `NotificationService.WatchEvents`.
+  - When `gs runner start` runs on Unix, it binds a user-private Unix domain socket (`~/.gitslice/runner-events.sock` by default, mode `0600`, inside a `0700` directory, configurable via `--events-socket` / `GITSLICE_RUNNER_EVENTS_SOCK`, or `none` to disable).
+  - Local CLI watchers (`gs auto watch`, `gs submit`) connect to the socket when it matches the active server address and token fingerprint (compared in constant time). If a CI runner is detached in standby, dialing the socket wakes it automatically (`WakeStandby`). The runner computes the serialized union of all local subscribers' filters, sends a single `SubscribeEvents` update over `RunnerService.Connect`, and fans received `ServerMessage.event_notice` frames back out to matching local clients (delivering per-subscriber snapshots without bleeding inbox history).
+  - While local event subscribers are attached, `Daemon.ChecksIdle()` returns `false` so `DetachAfter` does not detach the connection mid-watch; if the upstream `Connect` stream drops, active local socket connections are closed immediately so the CLI falls back transparently to direct `NotificationService.WatchEvents`.
 
 ### Layer 4: CLI Experience
 

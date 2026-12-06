@@ -9,14 +9,22 @@ import (
 
 const (
 	AutomationRuntimeName = "automation"
+	// EventsRuntimeName is an event-listener-only runner daemon (--events-only)
+	// that multiplexes push events without executing CI checks.
+	EventsRuntimeName = "events"
 	// CIRuntimeName is the legacy alias for AutomationRuntimeName.
 	CIRuntimeName = "ci"
 )
 
-// IsAutomationRuntime reports whether runtime is an automation agent daemon
+// IsAutomationRuntime reports whether runtime is an automation runner daemon
 // (canonical "automation" or legacy "ci").
 func IsAutomationRuntime(runtime string) bool {
 	return runtime == AutomationRuntimeName || runtime == CIRuntimeName
+}
+
+// IsEventsRuntime reports whether runtime is an events-only runner daemon.
+func IsEventsRuntime(runtime string) bool {
+	return runtime == EventsRuntimeName
 }
 
 // SanitizedRuntimeEnv strips sensitive Gitslice/host credentials from environ.

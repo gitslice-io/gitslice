@@ -52,16 +52,23 @@ func (s *RunnerService) activityGate() *activity.Gate {
 	return activity.Default
 }
 
-// automationDaemonRuntime is the canonical runtime for a runner daemon
-// (gs runner start). ciDaemonRuntime ("ci") is accepted as a wire alias from
-// older daemons.
+// automationDaemonRuntime is the canonical runtime for a CI & automation runner
+// daemon (gs runner start). ciDaemonRuntime ("ci") is accepted as a wire alias
+// from older daemons. eventsDaemonRuntime ("events") is an event-listener-only
+// daemon (gs runner start --events-only) that multiplexes push events without
+// executing CI checks.
 const (
 	automationDaemonRuntime = "automation"
 	ciDaemonRuntime         = "ci"
+	eventsDaemonRuntime     = "events"
 )
 
 func isAutomationDaemonRuntime(runtime string) bool {
 	return runtime == automationDaemonRuntime || runtime == ciDaemonRuntime
+}
+
+func isEventsOnlyDaemonRuntime(runtime string) bool {
+	return runtime == eventsDaemonRuntime
 }
 
 // daemonAccountForSubject attributes a connecting daemon to the caller's

@@ -15,6 +15,10 @@ func (d *Daemon) HandleServerMessage(ctx context.Context, cancel context.CancelF
 			cancel()
 		}
 	case *corev1.ServerMessage_RunChecks:
+		if d.EventsOnly {
+			d.emitSetupFailureForRunChecks(payload.RunChecks, fmt.Errorf("runner is running in --events-only mode and does not execute CI checks"))
+			return
+		}
 		fmt.Fprintf(d.Host.stderr(), "runner received RunChecks: checks=%d run_ids=%v\n", len(payload.RunChecks.GetChecks()), RunCheckIDs(payload.RunChecks))
 		d.beginWork()
 		go func() {

@@ -86,9 +86,23 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 		return grpcError(err)
 	}
 
-	conn := s.hub.RegisterDaemon(daemon.Id, storage.InstanceKey(daemon.Id, reg.GetInstanceId()), int(max(reg.GetCheckConcurrency(), 0)))
+	eventsOnly := isEventsOnlyDaemonRuntime(reg.Runtime)
+	capacity := int(max(reg.GetCheckConcurrency(), 0))
+	var conn *runnerhub.DaemonConn
+	if eventsOnly {
+		// Events-only daemons are not registered in the CI dispatch hub so they
+		// never receive RunChecks; they hold a private send channel for push events.
+		conn = &runnerhub.DaemonConn{
+			DaemonID: daemon.Id,
+			Instance: storage.InstanceKey(daemon.Id, reg.GetInstanceId()),
+			Send:     make(chan *corev1.ServerMessage, 64),
+			Done:     make(chan struct{}),
+		}
+	} else {
+		conn = s.hub.RegisterDaemon(daemon.Id, storage.InstanceKey(daemon.Id, reg.GetInstanceId()), capacity)
+	}
 	var lastConnLeaseAt time.Time
-	if s.leases != nil {
+	if s.leases != nil && !eventsOnly {
 		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(daemon.Id), s.daemonConnLeaseOwner(), daemonConnLeaseTTL)
 		lastConnLeaseAt = time.Now()
 	}
@@ -98,20 +112,26 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 	detached := false
 	lastSeenByThisConn := daemon.GetLastSeenAt()
 	defer func() {
-		s.hub.UnregisterDaemon(conn)
+		unregistered := true
+		if eventsOnly {
+			close(conn.Done)
+		} else {
+			unregistered = s.hub.UnregisterDaemon(conn)
+		}
 		background := context.WithoutCancel(ctx)
 		// Queued runs this process was sent but never started go back to
-		// the daemon's other processes (design/32 layer 3). Running ones keep
-		// their claim until it lapses, so a reconnect carries on with them.
-		if s.Checks != nil {
+		// the daemon's other processes (design/32 layer 3). Only release claims
+		// if this connection was not already superseded by a reconnect of the
+		// same instance, so we never wipe out the live replacement's claims.
+		if !eventsOnly && unregistered && s.Checks != nil {
 			_ = s.Checks.ReleaseCheckRunClaims(background, conn.Instance)
 		}
-		if len(s.hub.Conns(daemon.Id)) == 0 && s.leases != nil {
+		if !eventsOnly && len(s.hub.Conns(daemon.Id)) == 0 && s.leases != nil {
 			relCtx, cancel := context.WithTimeout(background, 3*time.Second)
 			_ = s.leases.ReleaseLease(relCtx, storage.DaemonConnLeaseName(daemon.Id), s.daemonConnLeaseOwner())
 			cancel()
 		}
-		if !detached && len(s.hub.Conns(daemon.Id)) == 0 {
+		if !detached && (eventsOnly || len(s.hub.Conns(daemon.Id)) == 0) {
 			shouldMarkOffline := true
 			if current, err := s.Agents.GetDaemon(background, daemon.Id); err == nil && daemonSeenAfter(current.GetLastSeenAt(), lastSeenByThisConn) {
 				// Another server replica or a newer StandbyPoll/RegisterDaemon
@@ -122,7 +142,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				_ = s.Agents.SetDaemonStatus(background, daemon.Id, "offline")
 			}
 		}
-		if s.dispatcher != nil {
+		if !eventsOnly && unregistered && s.dispatcher != nil {
 			s.dispatcher.dispatchQueued(background, daemon.Id)
 		}
 	}()
@@ -159,15 +179,22 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			}
 		}
 	}()
-	go func() {
-		s.replayDaemonCheckRuns(ctx, daemon.Id, conn)
-	}()
+	if !eventsOnly {
+		go func() {
+			s.replayDaemonCheckRuns(ctx, daemon.Id, conn)
+		}()
+	}
 
 	var eventSubCancel context.CancelFunc
+	var eventSubDone chan struct{}
 	stopEventSub := func() {
 		if eventSubCancel != nil {
 			eventSubCancel()
 			eventSubCancel = nil
+		}
+		if eventSubDone != nil {
+			<-eventSubDone
+			eventSubDone = nil
 		}
 	}
 	defer stopEventSub()
@@ -222,7 +249,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				continue
 			}
 			subCtx, cancelSub := context.WithCancel(ctx)
+			done := make(chan struct{})
 			eventSubCancel = cancelSub
+			eventSubDone = done
 			deps := watchDeps{
 				Auth:          s.Auth,
 				Changesets:    s.Changesets,
@@ -234,15 +263,17 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				Watch:         s.watch,
 			}
 			opts := watchSessionOptions{
-				SubjectID:        subjectID,
-				ChangesetIDs:     append([]string(nil), sub.GetChangesetIds()...),
-				AutomationRunIDs: append([]string(nil), sub.GetAutomationRunIds()...),
-				IncludeInbox:     sub.GetIncludeInbox(),
-				IncludeSnapshot:  true,
-				EmitHeartbeats:   false,
-				SkipUnauthorized: true,
+				SubjectID:            subjectID,
+				ChangesetIDs:         append([]string(nil), sub.GetChangesetIds()...),
+				AutomationRunIDs:     append([]string(nil), sub.GetAutomationRunIds()...),
+				IncludeInbox:         sub.GetIncludeInbox(),
+				IncludeSnapshot:      true,
+				IncludeInboxSnapshot: false,
+				EmitHeartbeats:       false,
+				SkipUnauthorized:     true,
 			}
 			go func() {
+				defer close(done)
 				_ = runWatchSession(subCtx, deps, opts, daemonEventSink{conn: conn})
 			}()
 		}
