@@ -684,8 +684,17 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
   same slice share build caches safely.
 - **Host-network mode (`hostnet.go`):** When `GITSLICE_CHECK_HOST_NETWORK=1`
   (used in Cloudflare DinD containers without iptables), builds, networked
-  checks, and services run on the host network with `--add-host <svc>:127.0.0.1`,
-  while non-networked checks keep `--network=none`.
+  checks, and services run on the host network with `--add-host <svc>:127.0.0.1`.
+  Non-networked checks run there too: `--network=none` needs a fresh network
+  namespace, and on the runners this flag is for, the engine cannot create
+  one at all (the OCI runtime cannot bring up loopback without
+  `CAP_NET_ADMIN`), so `--network=none` fails at container creation. That
+  trades away a no-network check's isolation on every host-network runner,
+  including ones where `--network=none` would have worked; only set the flag
+  where that is acceptable. Image builds also trust the host's CA bundle:
+  when `SSL_CERT_FILE` names an existing file, it is mounted read-only into
+  the build (Podman only) so dependency fetches verify TLS through a MITM
+  egress proxy.
 - **Unified daemon CLI (`internal/agentd/`):**
   - `gs agent start --automation --account <account> [--label <label>]` runs
     both the `agentd` `RunChecks` stream (for daemon-container `action.bash`)

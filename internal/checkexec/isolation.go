@@ -199,6 +199,28 @@ func containerBuildNetworkArgs() []string {
 	return nil
 }
 
+// containerBuildTLSArgs lets image-build RUN steps verify TLS through the
+// host's MITM egress proxy. When the daemon's environment names a CA bundle
+// file (SSL_CERT_FILE, the variable Go honors on Linux), mount it read-only
+// at the same path and point the build at it, so steps like go mod download
+// trust the proxy's certificate. Without it the build fails at the first
+// HTTPS fetch with an x509 unknown-authority error: the build container's
+// system roots do not include the proxy CA. Podman-only: docker build has
+// no --volume flag. No-op when the variable is unset or the file is absent.
+func containerBuildTLSArgs(runtime string) []string {
+	if !strings.EqualFold(filepath.Base(strings.TrimSpace(runtime)), "podman") {
+		return nil
+	}
+	ca := strings.TrimSpace(os.Getenv("SSL_CERT_FILE"))
+	if ca == "" {
+		return nil
+	}
+	if info, err := os.Stat(ca); err != nil || info.IsDir() {
+		return nil
+	}
+	return []string{"--volume", ca + ":" + ca + ":ro", "--env", "SSL_CERT_FILE=" + ca}
+}
+
 func workspaceDir(workspaceRoot, logicalDir string) (string, error) {
 	if strings.TrimSpace(workspaceRoot) == "" {
 		return "", fmt.Errorf("workspace root is required")

@@ -111,7 +111,11 @@ func TestServiceHardeningAndHostNetworkWithoutServices(t *testing.T) {
 		t.Fatalf("serviceRunArgs() = %#v, missing --env-file", args)
 	}
 
-	// HostNetwork must never force host networking on a network:false check without services.
+	// On a host-network runner, a network:false check without services still
+	// starts no services, but it runs on the host network: --network=none
+	// needs a fresh network namespace the runner cannot create, so it
+	// would fail at container creation. The check's declared isolation is
+	// unenforceable on such a runner; the flag accepts that tradeoff.
 	t.Setenv("GITSLICE_CHECK_HOST_NETWORK", "1")
 	svcs, note, res, err := startServices(context.Background(), RuntimeInfo{Path: "/bin/false", Name: "docker"}, checks.CheckSpec{
 		Name:    "offline",
@@ -129,8 +133,8 @@ func TestServiceHardeningAndHostNetworkWithoutServices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("containerRunArgs() error = %v", err)
 	}
-	if !containsArg(offlineArgs, "--network=none") || containsArg(offlineArgs, "--network=host") {
-		t.Fatalf("offline check on HostNetwork got args %#v, want --network=none", offlineArgs)
+	if !containsArg(offlineArgs, "--network=host") || containsArg(offlineArgs, "--network=none") {
+		t.Fatalf("offline check on HostNetwork got args %#v, want --network=host", offlineArgs)
 	}
 }
 

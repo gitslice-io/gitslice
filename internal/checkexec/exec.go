@@ -442,7 +442,14 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 	switch {
 	case run.network != "":
 		args = append(args, "--network="+run.network)
-	case !spec.Network:
+	case !spec.Network && !HostNetwork():
+		// --network=none isolates a check that declared no network access.
+		// On a host-network runner it cannot start a container at all: the
+		// engine cannot create a network namespace (no CAP_NET_ADMIN to
+		// bring up loopback), so the OCI runtime fails container creation.
+		// The next case maps such a check to the host network instead; the
+		// check's declared isolation is then unenforceable on that runner,
+		// which is the tradeoff the flag accepts.
 		args = append(args, "--network=none")
 	case HostNetwork():
 		args = append(args, "--network="+hostNetwork)

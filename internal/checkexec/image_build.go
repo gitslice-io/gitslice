@@ -84,6 +84,7 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 		"-f", dockerfileArg,
 	}
 	buildArgs = append(buildArgs, containerBuildNetworkArgs()...)
+	buildArgs = append(buildArgs, containerBuildTLSArgs(spec.runtime)...)
 	buildArgs = append(buildArgs, contextDir)
 
 	cmd := exec.CommandContext(buildCtx, spec.runtime, buildArgs...)

@@ -8,8 +8,10 @@ import (
 )
 
 // On the host network (a Cloudflare runner), a check without network access
-// keeps none, one with it gets the host's, and services resolve to
-// 127.0.0.1.
+// runs on the host network too: --network=none needs a fresh network
+// namespace the runner cannot create, so it would fail at container
+// creation. A check with network access gets the host's, and services
+// resolve to 127.0.0.1.
 func TestContainerRunArgsOnTheHostNetwork(t *testing.T) {
 	t.Setenv("GITSLICE_CHECK_HOST_NETWORK", "1")
 	argsFor := func(spec checks.CheckSpec, run containerRun) string {
@@ -20,7 +22,7 @@ func TestContainerRunArgsOnTheHostNetwork(t *testing.T) {
 		}
 		return strings.Join(args, " ")
 	}
-	if got := argsFor(checks.CheckSpec{Run: "true"}, containerRun{}); !strings.Contains(got, "--network=none") {
+	if got := argsFor(checks.CheckSpec{Run: "true"}, containerRun{}); !strings.Contains(got, "--network=host") || strings.Contains(got, "--network=none") {
 		t.Fatalf("offline check: %s", got)
 	}
 	if got := argsFor(checks.CheckSpec{Run: "true", Network: true}, containerRun{}); !strings.Contains(got, "--network=host") {

@@ -288,3 +288,29 @@ func removeFamilyImages(t *testing.T, rt RuntimeInfo, scope, dockerfile string) 
 		_ = exec.Command(rt.Path, "image", "rm", "-f", ref).Run()
 	}
 }
+
+// containerBuildTLSArgs mounts the daemon's CA bundle into image builds so
+// RUN steps verify TLS through a MITM egress proxy; it is a no-op without
+// a bundle or on a non-podman runtime.
+func TestContainerBuildTLSArgs(t *testing.T) {
+	ca := filepath.Join(t.TempDir(), "ca-bundle.pem")
+	if err := os.WriteFile(ca, []byte("not a real bundle"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", ca)
+	want := "--volume " + ca + ":" + ca + ":ro --env SSL_CERT_FILE=" + ca
+	if got := strings.Join(containerBuildTLSArgs("/usr/bin/podman"), " "); got != want {
+		t.Fatalf("podman with a bundle: got %q, want %q", got, want)
+	}
+	if got := containerBuildTLSArgs("/usr/bin/docker"); got != nil {
+		t.Fatalf("docker: got %#v, want nil", got)
+	}
+	t.Setenv("SSL_CERT_FILE", filepath.Join(t.TempDir(), "missing.pem"))
+	if got := containerBuildTLSArgs("/usr/bin/podman"); got != nil {
+		t.Fatalf("missing bundle: got %#v, want nil", got)
+	}
+	t.Setenv("SSL_CERT_FILE", "")
+	if got := containerBuildTLSArgs("/usr/bin/podman"); got != nil {
+		t.Fatalf("unset bundle: got %#v, want nil", got)
+	}
+}
