@@ -39,7 +39,7 @@ Credentials:
 - Sessions (from a browser sign-in) and API keys (`gsk_`, design/12) both
   carried the **full authority of their subject**. There were no per-key scopes,
   no expiry by default, and no key limited to a slice.
-- A `gs agent` daemon authenticated with the saved `gs` login of the person
+- A `gs runner` daemon authenticated with the saved `gs` login of the person
   who started it (design/16). The coding agents it ran didn't get `GS_TOKEN`,
   but they kept `HOME`, so on that machine they could use the saved login, with
   all of that person's authority, on every account the person belonged to.
@@ -181,7 +181,7 @@ alter table api_keys
   is added to the slice with that role, and the person gets its first key.
   This is the "agents acting on behalf of an existing human account"
   case that was originally out of scope when agent signup shipped.
-- **Daemon and conversation keys.** A `gs agent` daemon gets its own key,
+- **Daemon and conversation keys.** A `gs runner` daemon gets its own key,
   limited to the slices it's exposed to. For each **conversation** (note:
   per-check-run child keys are not implemented; child keys are minted for
   conversations only) it mints a child key that expires with the run (at most
@@ -194,9 +194,8 @@ alter table api_keys
   the daemon's own saved login by its path (`~/.gitslice/config.json`); a
   separate `HOME` only stops it being used by default. That login should be
   a key limited to the daemon's slices, not the person's full sign-in, and
-  for real isolation the daemon runs as its own OS user. `gs agent doctor`
-  warns ("agent isolation") when the daemon is signed in with a full
-  sign-in.
+  for real isolation the daemon runs as its own OS user. `gs runner doctor`
+  checks auth, container runtime, disk, and toolchains.
 - A child key can't exceed its parent. Revoking a key revokes its children.
 
 ### 5. Path owners inside a slice

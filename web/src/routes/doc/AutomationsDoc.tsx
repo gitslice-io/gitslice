@@ -195,7 +195,7 @@ automations:
           <InlineCode>.gitslice/automations.yaml</InlineCode> using file-level{" "}
           <InlineCode>defaults:</InlineCode>, <InlineCode>services:</InlineCode>,{" "}
           <InlineCode>required: true</InlineCode>, and <InlineCode>action.bash</InlineCode> (with
-          self-hosted automation daemons, targeted <InlineCode>runs_on</InlineCode> runners, or
+          self-hosted runners, targeted <InlineCode>runs_on</InlineCode> runners, or
           hosted containers). Setting <InlineCode>required: true</InlineCode> on a changeset{" "}
           <InlineCode>action.bash</InlineCode> automation automatically projects a patchset check (
           <InlineCode>queued</InlineCode> → <InlineCode>running</InlineCode> →{" "}
@@ -229,7 +229,7 @@ automations:
         run: DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test ./tests/...`}</CommandBlock>
         <p>
           See the <DocLink section="checks">CI Checks guide</DocLink> for Dockerfile caching,
-          sidecar services, self-hosted daemons, and <InlineCode>gs auto</InlineCode> commands.
+          sidecar services, self-hosted runners, and <InlineCode>gs auto</InlineCode> commands.
         </p>
       </DocSectionCard>
 

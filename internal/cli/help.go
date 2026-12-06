@@ -200,7 +200,7 @@ folder-scoped secrets. Its action is:
   - http:   signed HTTP POST of the event payload
   - worker: JavaScript ES module under .gitslice/ on Cloudflare Dynamic Workers
   - bash:   shell command or script in a hosted Cloudflare Container or on self-hosted
-            automation daemons (with image/build, services, cache, and required: true for CI)
+            runners (with image/build, services, cache, and required: true for CI)
   - uses:   calls a standalone reusable template (<folder>/<name>.yaml) with typed inputs & secret bindings
   - steps:  runs a sequential multi-step pipeline with step outputs & conditions
 
@@ -311,7 +311,7 @@ Folders and precedence
   folders out of a secret that has others.
 
 Who can read a secret
-  A secret on a folder reaches the CI daemon of every slice whose changes run
+  A secret on a folder reaches the runner of every slice whose changes run
   a check defined in it, and every writer who can add a check there: writers
   of slices that include the folder, a folder above it, or one inside it.
   Choose folders with care. Values of 4 or more characters are shown as *** in

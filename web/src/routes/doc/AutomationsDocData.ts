@@ -1,7 +1,7 @@
 export const actionTypeRows: Array<[string, string, string]> = [
   [
     "bash",
-    "Self-hosted daemon container, targeted runs_on runner, or Cloudflare Container",
+    "Self-hosted runner container, targeted runs_on runner, or Cloudflare Container",
     "CI checks (with image/build, services, cache, required: true), deploys, and ops runbooks."
   ],
   [
@@ -98,7 +98,7 @@ export const fieldRows: Array<[string, string]> = [
   ],
   [
     "action",
-    "bash (self-hosted daemon container, targeted runs_on runner, or Cloudflare Container shell run/script), worker (.js/.mjs module under .gitslice/), http (url, headers, sign, wait_for_callback), uses (call a standalone reusable template YAML file outside .gitslice/), or steps (sequential multi-step pipeline)."
+    "bash (self-hosted runner container, targeted runs_on runner, or Cloudflare Container shell run/script), worker (.js/.mjs module under .gitslice/), http (url, headers, sign, wait_for_callback), uses (call a standalone reusable template YAML file outside .gitslice/), or steps (sequential multi-step pipeline)."
   ]
 ];
 

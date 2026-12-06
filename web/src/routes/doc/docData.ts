@@ -116,7 +116,7 @@ export const docNavGroups: DocNavGroup[] = [
         groupId: "workspaces-agents",
         groupTitle: "Workspaces & agents",
         title: "Agents",
-        description: "Agent Skill, single-use invites, capability leases, safe contributor roles, 17-tool MCP, and CI daemons.",
+        description: "Agent Skill, single-use invites, capability leases, safe contributor roles, .gitslice/agent.yaml, and 17-tool MCP.",
         toc: [
           { id: "agent-skill", title: "Install the Agent Skill & Plugin" },
           { id: "agent-invites", title: "Option 1: Single-use invite" },
@@ -125,8 +125,7 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "guardrails", title: "Keep agents safe" },
           { id: "mcp", title: "MCP server" },
           { id: "agent-harness", title: "Ancestor guides & agent.yaml" },
-          { id: "agent-web-login", title: "Sign in to the web UI" },
-          { id: "ci-daemon", title: "Run an automation daemon" }
+          { id: "agent-web-login", title: "Sign in to the web UI" }
         ]
       }
     ]
@@ -148,7 +147,7 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "inspect-rerun", title: "Inspect, rerun, and allow" },
           { id: "build-image", title: "Build check images" },
           { id: "services", title: "Add services" },
-          { id: "ci-daemon", title: "Run an automation daemon" },
+          { id: "runners", title: "Run a self-hosted runner" },
           { id: "secrets", title: "Pass secrets to checks" }
         ]
       },
@@ -247,7 +246,8 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "secrets", title: "Secrets" },
           { id: "automations", title: "Automations" },
           { id: "mirrors", title: "Git mirrors" },
-          { id: "agents", title: "Agents & MCP" }
+          { id: "agents", title: "Agents & MCP" },
+          { id: "runners", title: "Runners" }
         ]
       }
     ]

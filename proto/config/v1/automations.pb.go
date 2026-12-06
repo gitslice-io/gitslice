@@ -694,7 +694,7 @@ type Action struct {
 	Http *HttpAction `protobuf:"bytes,2,opt,name=http,proto3" json:"http,omitempty"`
 	// Relative path under .gitslice/ to a JS/ESM worker module (for example, "ops/runbook.js").
 	Worker string `protobuf:"bytes,3,opt,name=worker,proto3" json:"worker,omitempty"`
-	// Run a shell command or script in a hosted container or on self-hosted automation daemons.
+	// Run a shell command or script in a hosted container or on self-hosted runners.
 	Bash *BashAction `protobuf:"bytes,5,opt,name=bash,proto3" json:"bash,omitempty"`
 	// Invoke a standalone reusable template YAML file (inlined as uses and with under action).
 	Uses *UsesAction `protobuf:"bytes,6,opt,name=uses,proto3" json:"uses,omitempty"`
@@ -849,16 +849,16 @@ func (x *HttpAction) GetWaitForCallback() bool {
 	return false
 }
 
-// BashAction runs a bash command or script in a hosted container or on self-hosted automation daemons.
+// BashAction runs a bash command or script in a hosted container or on self-hosted runners.
 type BashAction struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Inline shell commands to execute (mutually exclusive with script; max 64 KiB).
 	Run string `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
 	// Relative path under .gitslice/ to a shell script to execute (mutually exclusive with run).
 	Script string `protobuf:"bytes,2,opt,name=script,proto3" json:"script,omitempty"`
-	// Hosted container image profile (not used when image/build or runs_on targets self-hosted daemons).
+	// Hosted container image profile (not used when image/build or runs_on targets self-hosted runners).
 	Runtime string `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`
-	// Hosted container compute size (not used when image/build or runs_on targets self-hosted daemons).
+	// Hosted container compute size (not used when image/build or runs_on targets self-hosted runners).
 	Size string `protobuf:"bytes,4,opt,name=size,proto3" json:"size,omitempty"`
 	// Repository scope materialized into the workspace before running.
 	Checkout string `protobuf:"bytes,5,opt,name=checkout,proto3" json:"checkout,omitempty"`
@@ -870,19 +870,19 @@ type BashAction struct {
 	Env map[string]string `protobuf:"bytes,8,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Persistent build cache definitions (mount path strings or keyed cache objects; up to 4 keyed entries).
 	Cache []*BashCacheSpec `protobuf:"bytes,9,rep,name=cache,proto3" json:"cache,omitempty"`
-	// Target self-hosted automation agents by group (@account/group), agent ID (agent_<hex>), or runner label (up to 16 targets).
+	// Target self-hosted runners by group (@account/group), runner/agent ID (agent_<hex>), or runner label (up to 16 targets).
 	RunsOn []string `protobuf:"bytes,10,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
-	// OCI container image executed on self-hosted automation daemons (mutually exclusive with build and hosted runtime).
+	// OCI container image executed on self-hosted runners (mutually exclusive with build and hosted runtime).
 	Image string `protobuf:"bytes,11,opt,name=image,proto3" json:"image,omitempty"`
-	// Cached Dockerfile build specification executed on self-hosted automation daemons (mutually exclusive with image and hosted runtime).
+	// Cached Dockerfile build specification executed on self-hosted runners (mutually exclusive with image and hosted runtime).
 	Build *BuildSpec `protobuf:"bytes,12,opt,name=build,proto3" json:"build,omitempty"`
 	// Preparation commands executed once inside the self-hosted container image and cached across runs.
 	Setup []string `protobuf:"bytes,13,rep,name=setup,proto3" json:"setup,omitempty"`
 	// Names of sidecar containers declared under top-level services to start on a private per-run network.
 	Services []string `protobuf:"bytes,14,rep,name=services,proto3" json:"services,omitempty"`
-	// Container memory limit on self-hosted daemons (for example, "4g").
+	// Container memory limit on self-hosted runners (for example, "4g").
 	Memory string `protobuf:"bytes,15,opt,name=memory,proto3" json:"memory,omitempty"`
-	// Container CPU quota on self-hosted daemons (for example, "2").
+	// Container CPU quota on self-hosted runners (for example, "2").
 	Cpus string `protobuf:"bytes,16,opt,name=cpus,proto3" json:"cpus,omitempty"`
 	// Allow outbound internet access inside a self-hosted containerized bash run.
 	ContainerNetwork bool `protobuf:"varint,17,opt,name=container_network,json=containerNetwork,proto3" json:"container_network,omitempty"`

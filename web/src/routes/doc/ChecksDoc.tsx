@@ -20,7 +20,7 @@ const quickstartSteps = [
     title: "Attach an account runner",
     description:
       "Configure a default runner pool on the account page or via CLI. Every slice under /<account> inherits it automatically (per-slice overrides remain optional).",
-    command: "gs account set-runner <account> <daemon-id>",
+    command: "gs account set-runner <account> <runner-id>",
     label: "set account runner command"
   },
   {
@@ -82,10 +82,10 @@ export function ChecksDoc() {
             <InlineCode>gs submit</InlineCode> streams check transitions, fails fast as soon as any
             required check fails, and prints the failing run ID and log tail inline.
           </BulletPoint>
-          <BulletPoint label="One unified runner daemon:">
+          <BulletPoint label="One unified runner:">
             Containerized checks (<InlineCode>image</InlineCode> or <InlineCode>build</InlineCode>)
             run in isolated Docker/Podman containers on your account&apos;s runner pool.
-            A single <InlineCode>gs runner start --account &lt;account&gt;</InlineCode> daemon
+            A single <InlineCode>gs runner start --account &lt;account&gt;</InlineCode> process
             handles both container CI checks and <InlineCode>runs_on</InlineCode> automation jobs.
           </BulletPoint>
         </ul>
@@ -124,7 +124,7 @@ export function ChecksDoc() {
 
 # optional defaults inherited by containerized action.bash automations in this file
 defaults:
-  image: "golang:1.24"     # run in this container on the account's automation daemon
+  image: "golang:1.24"     # run in this container on the account's runner
   required: true           # gate submit for changes matching this folder/paths
   timeout: "10m"
   cache: ["/cache/go-build"]
@@ -223,7 +223,7 @@ gs submit --wait-all                          # wait for all checks (not just re
         <p>
           Use <InlineCode>build</InlineCode> instead of <InlineCode>image</InlineCode> when the
           container environment itself belongs in source control. They are mutually exclusive. The
-          daemon builds the image from the tree and reuses it until the Dockerfile or one of its
+          runner builds the image from the tree and reuses it until the Dockerfile or one of its
           declared inputs changes.
         </p>
         <CommandBlock label="Dockerfile check build example" lang="yaml" title=".gitslice/automations.yaml">{[
@@ -241,7 +241,7 @@ gs submit --wait-all                          # wait for all checks (not just re
           Only the Dockerfile and listed <InlineCode>inputs</InlineCode> are sent to the build
           context. Include dependency manifests such as <InlineCode>go.mod</InlineCode>,{" "}
           <InlineCode>go.sum</InlineCode>, and <InlineCode>package-lock.json</InlineCode> so
-          dependencies are pre-installed in the cached image. To bound disk usage, the daemon keeps
+          dependencies are pre-installed in the cached image. To bound disk usage, the runner keeps
           the two newest images per Dockerfile.
         </p>
       </DocSectionCard>
@@ -284,15 +284,15 @@ gs submit --wait-all                          # wait for all checks (not just re
           stays internal unless the automation sets <InlineCode>network: true</InlineCode>.
         </p>
         <p>
-          Containers run as the daemon&apos;s user, and <InlineCode>cache</InlineCode> directories
-          live under that daemon&apos;s cache folder so they stay writable and easy to prune.
+          Containers run as the runner&apos;s user, and <InlineCode>cache</InlineCode> directories
+          live under that runner&apos;s cache folder so they stay writable and easy to prune.
         </p>
       </DocSectionCard>
 
-      <DocSectionCard id="ci-daemon" title="Run an automation daemon on any machine">
+      <DocSectionCard id="runners" title="Run a self-hosted runner on any machine">
         <p>
-          An automation daemon runs CI checks and self-hosted automation jobs on any machine you
-          control. It needs only <InlineCode>gs</InlineCode> and, when automations use{" "}
+          A runner executes CI checks and self-hosted automation jobs on any machine you control. It
+          needs only <InlineCode>gs</InlineCode> and, when automations use{" "}
           <InlineCode>image</InlineCode> or <InlineCode>build</InlineCode>, Docker or Podman.
         </p>
         <CommandBlock label="Runner installation commands" lang="bash">{[
@@ -302,17 +302,17 @@ gs submit --wait-all                          # wait for all checks (not just re
           "gs runner expose my-runner <account>/<slice>",
           "",
           "# Designate the runner at the account level (inherited by all slices) or per slice.",
-          "gs account set-runner <account> <daemon-id>",
-          "gs slice set-runner <account>/<slice> <backup-daemon-id> --add",
+          "gs account set-runner <account> <runner-id>",
+          "gs slice set-runner <account>/<slice> <backup-runner-id> --add",
           "",
           "# Remove the user service when no longer needed.",
           "gs runner uninstall my-runner"
         ].join("\n")}</CommandBlock>
         <p>
-          With backup daemons configured, each run dispatches to the first online daemon in the
-          pool, and runs waiting on a disconnected daemon move automatically to the next one. If all
-          daemons are offline, runs stay queued and both the Checks panel and{" "}
-          <InlineCode>gs submit</InlineCode> report that checks will begin once a daemon reconnects.
+          With backup runners configured, each run dispatches to the first online runner in the
+          pool, and runs waiting on a disconnected runner move automatically to the next one. If all
+          runners are offline, runs stay queued and both the Checks panel and{" "}
+          <InlineCode>gs submit</InlineCode> report that checks will begin once a runner reconnects.
         </p>
         <p>
           An idle runner detaches after two minutes and sleeps on a lightweight server

@@ -261,7 +261,7 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs ci", "Run applicable .gitslice/automations.yaml changeset action.bash checks locally against pending workspace edits."],
       [
-        "gs account runners [account] | set-runner <account> <daemon-id>",
+        "gs account runners [account] | set-runner <account> <runner-id>",
         "List or configure an account's default runner pool (inherited by all slices; pass --add or --remove)."
       ]
     ]
@@ -285,7 +285,7 @@ export const commandGroups: CommandGroup[] = [
       ["gs slice rename <slice> <new-name>", "Rename a slice; the old name keeps resolving and remains reserved."],
       ["gs slice archive <slice> | delete <slice> --yes", "Archive a slice read-only (gs slice unarchive restores it) or permanently delete it."],
       [
-        "gs slice set-runner <slice> <daemon-id>",
+        "gs slice set-runner <slice> <runner-id>",
         "Designate a runner for the slice (pass --add to add backup runners to its pool)."
       ],
       ["gs slice history <slice>", "Inspect slice definition version history."]
@@ -341,7 +341,7 @@ export const commandGroups: CommandGroup[] = [
   },
   {
     id: "agents",
-    title: "Agents, Runners & MCP",
+    title: "Agents & MCP",
     commands: [
       [
         "gs mcp [--slice <account>/<slice>]",
@@ -350,7 +350,13 @@ export const commandGroups: CommandGroup[] = [
       [
         "gs agent create <name> [--slice <slice> --role contributor]",
         "Create a delegated AI coding agent owned by you and print its API key once."
-      ],
+      ]
+    ]
+  },
+  {
+    id: "runners",
+    title: "Runners",
+    commands: [
       ["gs runner doctor", "Verify Docker/Podman and host prerequisites for running a CI & automation runner."],
       ["gs runner install [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] --name <name>", "Install a runner as a background user service with container & host runtimes configured (gs runner uninstall removes it)."],
       ["gs runner start [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] [--detach-after 0]", "Run a local CI & automation runner in the foreground (handles container CI checks and, with --account, runs_on jobs in one process; prompts to run gs runner install when no service is installed)."],

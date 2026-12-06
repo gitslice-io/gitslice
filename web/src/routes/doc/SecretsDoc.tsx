@@ -132,7 +132,7 @@ gs slice secret rm acme/api CI_TOKEN             # detach the slice's folders fr
           </span>{" "}
           A check executes commands from its changeset, so any writer of a slice that includes a
           secret&apos;s folder (or a folder above or inside it) can access that secret during CI,
-          and that slice&apos;s automation daemon receives it too. Log masking (
+          and that slice&apos;s runner receives it too. Log masking (
           <InlineCode>***</InlineCode>) catches accidental prints, not deliberate exfiltration such
           as base64-encoding a value. Attach secrets only to folders whose writers you trust, and
           assign external collaborators or autonomous agents the{" "}

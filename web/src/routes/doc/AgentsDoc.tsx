@@ -165,12 +165,17 @@ gs auth keys revoke <key-id> --agent triage-bot`}</CommandBlock>
             patchsets, but their CI runs without secrets until a writer or admin reviews the
             patchset and runs <InlineCode>gs auto allow &lt;changeset&gt;</InlineCode>.
           </BulletPoint>
-          <BulletPoint label="Human approval gates:">
+          <BulletPoint label="Human approval & harness protection gates:">
             Require at least one human review before submit with{" "}
             <InlineCode>gs slice update acme/payments --required-human-approvals 1</InlineCode>{" "}
             (or scope eligible reviewers to an account group with{" "}
-            <InlineCode>--approvers @acme/reviewers</InlineCode>, or enforce per-folder rules in{" "}
-            <InlineCode>.gitslice/owners.yaml</InlineCode>).
+            <InlineCode>--approvers @acme/reviewers</InlineCode>). In{" "}
+            <InlineCode>.gitslice/owners.yaml</InlineCode>, set{" "}
+            <InlineCode>require_human_review_for_agents: true</InlineCode> to require a human
+            reviewer whenever an agent authors or co-authors a change, and{" "}
+            <InlineCode>protect_agent_harness: true</InlineCode> to require owner/admin approval for
+            edits to <InlineCode>AGENTS.md</InlineCode>, <InlineCode>CLAUDE.md</InlineCode>, and
+            harness skill/hook files.
           </BulletPoint>
           <BulletPoint label="Parallel coordination:">
             Agents working in the same slice can reserve paths with{" "}
@@ -299,17 +304,6 @@ gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</Com
           session key immediately without affecting the agent&apos;s CLI credential, and
           human-only submit gates remain enforced.
         </p>
-      </DocSectionCard>
-
-      <DocSectionCard id="ci-daemon" title="Run a CI & automation runner on your machine">
-        <p>
-          A runner on any machine with Docker or Podman runs a slice&apos;s CI checks and
-          automation jobs and reports results back to the server. Use{" "}
-          <InlineCode>gs runner start</InlineCode> to test interactively, or install it as a
-          background user service with <InlineCode>gs runner install</InlineCode>. See{" "}
-          <DocLink section="checks">CI Checks</DocLink> for full setup and backup pools.
-        </p>
-        <CommandBlock label="Runner quickstart commands" lang="bash">{`gs runner start`}</CommandBlock>
       </DocSectionCard>
     </div>
   );

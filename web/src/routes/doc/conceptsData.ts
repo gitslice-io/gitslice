@@ -78,6 +78,6 @@ export const sliceRoles: Array<[string, string]> = [
   ["writer", "Submit changesets, approve reviews, create tags, and run CI with secrets."],
   [
     "admin",
-    "Everything a writer can do, plus manage slice members (slice settings, CI daemon, and secrets remain with account owners and admins)."
+    "Everything a writer can do, plus manage slice members (slice settings, runners, and secrets remain with account owners and admins)."
   ]
 ];

@@ -546,7 +546,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "bash",
             "type": "BashAction",
-            "description": "Run a shell command or script in a hosted container or on self-hosted automation daemons.",
+            "description": "Run a shell command or script in a hosted container or on self-hosted runners.",
             "refObjectId": "automations-bashaction"
           },
           {
@@ -657,7 +657,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
         "id": "automations-bashaction",
         "path": "automations.<name>.action.bash",
         "messageName": "BashAction",
-        "description": "Runs a bash command or script in a hosted container or on self-hosted automation daemons.",
+        "description": "Runs a bash command or script in a hosted container or on self-hosted runners.",
         "fields": [
           {
             "key": "run",
@@ -680,7 +680,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
               "go",
               "cloud"
             ],
-            "description": "Hosted container image profile (not used when image/build or runs_on targets self-hosted daemons)."
+            "description": "Hosted container image profile (not used when image/build or runs_on targets self-hosted runners)."
           },
           {
             "key": "size",
@@ -692,7 +692,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
               "standard-1",
               "standard-2"
             ],
-            "description": "Hosted container compute size (not used when image/build or runs_on targets self-hosted daemons)."
+            "description": "Hosted container compute size (not used when image/build or runs_on targets self-hosted runners)."
           },
           {
             "key": "checkout",
@@ -730,17 +730,17 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "runs_on",
             "type": "string | string[]",
-            "description": "Target self-hosted automation agents by group (@account/group), agent ID (agent_<hex>), or runner label (up to 16 targets)."
+            "description": "Target self-hosted runners by group (@account/group), runner/agent ID (agent_<hex>), or runner label (up to 16 targets)."
           },
           {
             "key": "image",
             "type": "string",
-            "description": "OCI container image executed on self-hosted automation daemons (mutually exclusive with build and hosted runtime)."
+            "description": "OCI container image executed on self-hosted runners (mutually exclusive with build and hosted runtime)."
           },
           {
             "key": "build",
             "type": "BuildSpec",
-            "description": "Cached Dockerfile build specification executed on self-hosted automation daemons (mutually exclusive with image and hosted runtime).",
+            "description": "Cached Dockerfile build specification executed on self-hosted runners (mutually exclusive with image and hosted runtime).",
             "refObjectId": "automations-buildspec"
           },
           {
@@ -756,12 +756,12 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "memory",
             "type": "string",
-            "description": "Container memory limit on self-hosted daemons (for example, \"4g\")."
+            "description": "Container memory limit on self-hosted runners (for example, \"4g\")."
           },
           {
             "key": "cpus",
             "type": "string",
-            "description": "Container CPU quota on self-hosted daemons (for example, \"2\")."
+            "description": "Container CPU quota on self-hosted runners (for example, \"2\")."
           },
           {
             "key": "network",
@@ -843,7 +843,7 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
           {
             "key": "bash",
             "type": "BashAction",
-            "description": "Run a shell command or script in a hosted container or on self-hosted automation daemons.",
+            "description": "Run a shell command or script in a hosted container or on self-hosted runners.",
             "refObjectId": "automations-bashaction"
           },
           {
