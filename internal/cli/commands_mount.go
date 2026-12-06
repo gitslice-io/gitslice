@@ -9,7 +9,7 @@ import (
 // mountCommands builds gs mount (with list and status), gs unmount and gs
 // fetch: lazy workspaces (design/30_lazy_workspaces.md).
 func (r Runner) mountCommands(opts *commandOptions) []*cobra.Command {
-	foreground, workspaceID, debug, readOnly, lazyTree, backend, agentConversationID := false, "", false, false, false, "auto", ""
+	foreground, workspaceID, debug, readOnly, lazyTree, ensure, backend, agentConversationID := false, "", false, false, false, false, "auto", ""
 	var prefetch []string
 	mountCmd := &cobra.Command{
 		Use:   "mount <dir>",
@@ -37,7 +37,8 @@ changeset's files are fetched when something reads them. --prefetch <glob>
 now and after every sync.
 
 Mounting the same directory again re-attaches the same workspace, edits
-included; --workspace <id> re-attaches one at another path. gs mount list shows
+included; --workspace <id> re-attaches one at another path; --ensure succeeds as
+a no-op when the directory is already mounted and healthy. gs mount list shows
 them all; gs mount discard deletes one.`,
 		Args: rangeArgs(1, 2, "gs mount <dir>  |  gs mount --workspace <id> <dir>  |  gs mount <slice|account:slice> <dir>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -75,6 +76,7 @@ them all; gs mount discard deletes one.`,
 				agentConversationID: agentConversationID,
 				backend:             backendSetting,
 				lazyTree:            lazyTreeSetting,
+				ensure:              ensure,
 			})
 		},
 	}
@@ -84,6 +86,7 @@ them all; gs mount discard deletes one.`,
 	mountCmd.Flags().StringArrayVar(&prefetch, "prefetch", nil, "fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable; kept for later mounts")
 	mountCmd.Flags().StringVar(&backend, "backend", "auto", "mount backend: auto, fuse, or nfs (macOS auto defaults to local NFSv3; Linux auto uses FUSE)")
 	mountCmd.Flags().BoolVar(&lazyTree, "lazy-tree", false, "load subdirectories on demand via ListDirectory instead of fetching the full tree listing up front")
+	mountCmd.Flags().BoolVar(&ensure, "ensure", false, "succeed without error if the workspace is already mounted and healthy")
 	mountCmd.Flags().BoolVar(&debug, "debug-fuse", false, "log every FUSE request (with --foreground)")
 	_ = mountCmd.Flags().MarkHidden("debug-fuse")
 	mountCmd.Flags().StringVar(&agentConversationID, "agent-conversation", "", "link changesets in this workspace to an agent conversation id")

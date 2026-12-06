@@ -141,6 +141,10 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs diff [--against <changeset>]", "Inspect pending workspace edits, commit/patchset diffs (-U N), or compare overlapping paths against another open changeset (--against)."],
       [
+        "gs workspace info [dir]",
+        "Inspect local workspace metadata (kind, slice, root, files_under, mount state, active changeset, guides, redirects) with zero network calls."
+      ],
+      [
         "gs workspace delete [dir]",
         "Remove a workspace from this machine (unmounting a lazy one). Refuses if uncaptured edits exist unless --force is passed."
       ],
@@ -148,7 +152,7 @@ export const commandGroups: CommandGroup[] = [
         "gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--dry-run]",
         "Project .gitslice/agent.yaml ignore rules into .claude/settings.json (preserving existing user settings) and symlink configured skills into selected coding agent harness directories."
       ],
-      ["gs mount <dir>", "Re-mount a lazy workspace after gs unmount or a reboot, preserving local edits."],
+      ["gs mount <dir>", "Re-mount a lazy workspace after gs unmount or a reboot, preserving local edits (--ensure succeeds as a no-op if already mounted)."],
       ["gs unmount <dir>", "Unmount a lazy workspace while keeping its edits."],
       [
         "gs mount list",

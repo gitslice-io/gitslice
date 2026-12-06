@@ -27,6 +27,7 @@ type mountRunOptions struct {
 	backend             *string
 	lazyTree            *bool
 	changesetArg        string
+	ensure              bool
 }
 
 func isLazyTreeEnv(getenv func(string) string) bool {
@@ -57,6 +58,9 @@ func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dir
 func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cfg mountRunOptions) (err error) {
 	sliceArg, dirArg, workspaceID := cfg.sliceArg, cfg.dirArg, cfg.workspaceID
 	foreground, debug, readOnly, prefetch, agentConversationID := cfg.foreground, cfg.debug, cfg.readOnly, cfg.prefetch, cfg.agentConversationID
+	if cfg.ensure && foreground {
+		return userError("invalid_args", "--ensure cannot be used with --foreground", "Remove --foreground to ensure a background mount.")
+	}
 	for _, pattern := range prefetch {
 		if !doublestar.ValidatePattern(pattern) {
 			return userError("invalid_args", "invalid --prefetch pattern "+pattern, "Use a glob relative to the mount, such as 'acme/app/**/*.go'.")
@@ -106,7 +110,10 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 		if created || prevMountPath != dir {
 			return userError("already_mounted", dir+" is already a mount point", "Run gs mount list, or gs unmount "+dir+" first.")
 		}
-		if _, err := r.callMountDaemon(rec.ID, mountControlRequest{Op: "status"}); err == nil || foreground {
+		if status, statusErr := r.callMountDaemon(rec.ID, mountControlRequest{Op: "status"}); statusErr == nil || foreground {
+			if cfg.ensure && statusErr == nil && !foreground {
+				return r.writeMountOutput(opts, rec, target, &status, true)
+			}
 			return userError("already_mounted", dir+" is already a mount point", "Run gs mount list, or gs unmount "+dir+" first.")
 		}
 		// The daemon is gone and left its mount behind ("transport endpoint
@@ -166,28 +173,29 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 			return err
 		}
 	}
+	var liveStatus *mountControlReply
 	if opts.JSONOutput() {
-		payload := map[string]any{"id": rec.ID, "ref": rec.Account + ":" + rec.Slice, "mount_path": rec.MountPath, "base_commit": rec.BaseCommit, "files": rec.Files}
-		if target != nil {
-			payload["changeset_id"] = target.cs.Id
-			if handle := displayChangesetID(target.cs); handle != "" {
-				payload["changeset_handle"] = handle
-			}
-			if target.cs.CurrentPatchsetId != "" {
-				payload["patchset_id"] = target.cs.CurrentPatchsetId
-			}
-			if target.cs.StackId != "" {
-				payload["stack_id"] = target.cs.StackId
-			}
+		if got, statusErr := r.callMountDaemon(rec.ID, mountControlRequest{Op: "status"}); statusErr == nil {
+			liveStatus = &got
 		}
-		return r.writeJSONOutput(opts, payload)
+	}
+	return r.writeMountOutput(opts, rec, target, liveStatus, false)
+}
+
+func (r Runner) writeMountOutput(opts commandOptions, rec mountRecord, target *initChangesetTarget, liveStatus *mountControlReply, alreadyMounted bool) error {
+	if opts.JSONOutput() {
+		return r.writeJSONOutput(opts, r.buildMountJSONPayload(rec, target, liveStatus, alreadyMounted))
 	}
 	if !opts.Quiet {
 		mode := "edits stay on this machine until gs create"
 		if rec.ReadOnly {
 			mode = "read-only"
 		}
-		fmt.Fprintf(r.Stdout, "mounted %s:%s at %s (%d files, fetched on first read; %s)\n", rec.Account, rec.Slice, rec.MountPath, rec.Files, mode)
+		verb := "mounted"
+		if alreadyMounted {
+			verb = "already mounted"
+		}
+		fmt.Fprintf(r.Stdout, "%s %s:%s at %s (%d files, fetched on first read; %s)\n", verb, rec.Account, rec.Slice, rec.MountPath, rec.Files, mode)
 		if target != nil {
 			fmt.Fprintf(r.Stdout, "active changeset: %s\n", firstNonEmpty(displayChangesetID(target.cs), target.cs.Id))
 			if target.cs.StackId != "" {
@@ -197,6 +205,82 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 		fmt.Fprintf(r.Stdout, "workspace %s; gs unmount %s to stop\n", rec.ID, rec.MountPath)
 	}
 	return nil
+}
+
+func (r Runner) buildMountJSONPayload(rec mountRecord, target *initChangesetTarget, liveStatus *mountControlReply, alreadyMounted bool) map[string]any {
+	backend := firstNonEmpty(rec.Backend, mountd.BackendAuto)
+	if liveStatus != nil && liveStatus.Backend != "" {
+		backend = liveStatus.Backend
+	}
+	payload := map[string]any{
+		"kind":           "lazy",
+		"root":           rec.MountPath,
+		"id":             rec.ID,
+		"ref":            rec.Account + ":" + rec.Slice,
+		"workspace":      rec.Account + ":" + rec.Slice,
+		"slice_ref":      rec.Account + "/" + rec.Slice,
+		"mount_path":     rec.MountPath,
+		"base_commit":    rec.BaseCommit,
+		"base_commit_id": rec.BaseCommit,
+		"files":          rec.Files,
+		"backend":        backend,
+	}
+	if rec.SliceID != "" {
+		payload["slice_id"] = rec.SliceID
+	}
+	if len(rec.IncludedPaths) > 0 {
+		payload["included_paths"] = rec.IncludedPaths
+		if where := workspaceFilesLocation(rec.IncludedPaths); where != "" {
+			payload["files_under"] = where
+		}
+	}
+	if rec.ReadOnly {
+		payload["read_only"] = true
+	}
+	if rec.LazyTree {
+		payload["lazy_tree"] = true
+	}
+	if alreadyMounted {
+		payload["already_mounted"] = true
+	}
+	if redirects := mountRedirectPaths(rec.Redirects); len(redirects) > 0 {
+		payload["redirects"] = redirects
+	}
+	if target != nil {
+		payload["changeset_id"] = target.cs.Id
+		if handle := displayChangesetID(target.cs); handle != "" {
+			payload["changeset_handle"] = handle
+		}
+		if target.cs.CurrentPatchsetId != "" {
+			payload["patchset_id"] = target.cs.CurrentPatchsetId
+		}
+		if target.cs.StackId != "" {
+			payload["stack_id"] = target.cs.StackId
+		}
+	} else {
+		var wsState WorkspaceState
+		if err := readJSONFile(filepath.Join(r.mountGsDir(rec.ID), "state.json"), &wsState); err == nil {
+			if wsState.CurrentChangesetID != "" {
+				payload["changeset_id"] = wsState.CurrentChangesetID
+			}
+			if wsState.CurrentPatchsetID != "" {
+				payload["patchset_id"] = wsState.CurrentPatchsetID
+			}
+			if wsState.ActiveStackID != "" {
+				payload["stack_id"] = wsState.ActiveStackID
+			}
+		}
+	}
+	if guides := discoverWorkspaceAgentGuidesAt(rec.MountPath, rec.IncludedPaths); len(guides) > 0 {
+		payload["agent_guides"] = guides
+	}
+	if ancGuides := listLocalAncestorAgentGuides(r.mountGsDir(rec.ID)); len(ancGuides) > 0 {
+		payload["ancestor_agent_guides"] = ancGuides
+	}
+	if agentCfgs := discoverWorkspaceAgentConfigsAt(rec.MountPath, rec.IncludedPaths); len(agentCfgs) > 0 {
+		payload["agent_configs"] = agentCfgs
+	}
+	return payload
 }
 
 func (r Runner) applyInitChangesetToLazyWorkspace(ctx context.Context, rec mountRecord, target *initChangesetTarget) error {
@@ -539,12 +623,22 @@ func (r Runner) lazyWorkspaceAt(dir string) (mountRecord, bool) {
 }
 
 type mountListEntry struct {
-	ID         string `json:"id"`
-	Ref        string `json:"ref"`
-	MountPath  string `json:"mount_path"`
-	Mounted    bool   `json:"mounted"`
-	BaseCommit string `json:"base_commit"`
-	Files      int    `json:"files"`
+	ID            string   `json:"id"`
+	Ref           string   `json:"ref"`
+	SliceRef      string   `json:"slice_ref"`
+	MountPath     string   `json:"mount_path"`
+	Mounted       bool     `json:"mounted"`
+	BaseCommit    string   `json:"base_commit"`
+	BaseCommitID  string   `json:"base_commit_id"`
+	Files         int      `json:"files"`
+	IncludedPaths []string `json:"included_paths,omitempty"`
+	FilesUnder    string   `json:"files_under,omitempty"`
+	Backend       string   `json:"backend,omitempty"`
+	ReadOnly      bool     `json:"read_only,omitempty"`
+	LazyTree      bool     `json:"lazy_tree,omitempty"`
+	ChangesetID   string   `json:"changeset_id,omitempty"`
+	StackID       string   `json:"stack_id,omitempty"`
+	Redirects     []string `json:"redirects,omitempty"`
 }
 
 func (r Runner) runMountList(opts commandOptions) error {
@@ -554,7 +648,26 @@ func (r Runner) runMountList(opts commandOptions) error {
 	}
 	out := make([]mountListEntry, 0, len(records))
 	for _, rec := range records {
-		out = append(out, mountListEntry{ID: rec.ID, Ref: rec.Account + ":" + rec.Slice, MountPath: rec.MountPath, Mounted: isMounted(rec.MountPath), BaseCommit: rec.BaseCommit, Files: rec.Files})
+		var wsState WorkspaceState
+		_ = readJSONFile(filepath.Join(r.mountGsDir(rec.ID), "state.json"), &wsState)
+		out = append(out, mountListEntry{
+			ID:            rec.ID,
+			Ref:           rec.Account + ":" + rec.Slice,
+			SliceRef:      rec.Account + "/" + rec.Slice,
+			MountPath:     rec.MountPath,
+			Mounted:       isMounted(rec.MountPath),
+			BaseCommit:    rec.BaseCommit,
+			BaseCommitID:  rec.BaseCommit,
+			Files:         rec.Files,
+			IncludedPaths: rec.IncludedPaths,
+			FilesUnder:    workspaceFilesLocation(rec.IncludedPaths),
+			Backend:       firstNonEmpty(rec.Backend, mountd.BackendAuto),
+			ReadOnly:      rec.ReadOnly,
+			LazyTree:      rec.LazyTree,
+			ChangesetID:   wsState.CurrentChangesetID,
+			StackID:       wsState.ActiveStackID,
+			Redirects:     mountRedirectPaths(rec.Redirects),
+		})
 	}
 	if opts.JSONOutput() {
 		return r.writeJSONOutput(opts, map[string]any{"workspaces": out})

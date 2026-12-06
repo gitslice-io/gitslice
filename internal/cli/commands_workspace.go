@@ -181,7 +181,27 @@ skill directory:
 	workspaceAgentSetupCmd.Flags().BoolVar(&agentSetupDryRun, "dry-run", false, "preview changes without writing settings or skill symlinks")
 	withSchemaOutput[workspaceAgentSetupOutput](workspaceAgentSetupCmd)
 
-	workspaceCmd.AddCommand(workspaceInitCmd, workspaceHydrateCmd, workspaceSyncCmd, workspaceDeleteCmd, workspaceAgentSetupCmd)
+	workspaceInfoLocal := true
+	workspaceInfoCmd := &cobra.Command{
+		Use:   "info [dir]",
+		Short: "Inspect local workspace metadata (kind, slice, root, mount state, active changeset) without network calls",
+		Long: `Inspect local Gitslice workspace metadata for dir (default: current directory)
+without making any network calls. Works from any directory inside either a lazy
+mount (mounted or unmounted) or an eager checkout workspace.`,
+		Args: maxArgs(1, "gs workspace info [dir] [--local] [--json]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir := ""
+			if len(args) > 0 {
+				dir = args[0]
+			}
+			_ = workspaceInfoLocal
+			return r.runWorkspaceInfo(*opts, dir)
+		},
+	}
+	workspaceInfoCmd.Flags().BoolVar(&workspaceInfoLocal, "local", true, "inspect local metadata only without contacting the server (always local)")
+	withSchemaOutput[workspaceInfoOutput](workspaceInfoCmd)
+
+	workspaceCmd.AddCommand(workspaceInitCmd, workspaceInfoCmd, workspaceHydrateCmd, workspaceSyncCmd, workspaceDeleteCmd, workspaceAgentSetupCmd)
 
 	syncMerge := defaultWorkspaceSyncMergeStrategy
 	syncNoRegen := false

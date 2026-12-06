@@ -230,6 +230,8 @@ func (r Runner) runWorkspaceInitWithChangeset(ctx context.Context, opts commandO
 	}
 	if opts.JSONOutput() {
 		payload := map[string]any{
+			"kind":                "checkout",
+			"root":                root,
 			"workspace":           ref.Account + ":" + ref.Slice,
 			"slice_ref":           ref.Account + "/" + ref.Slice,
 			"slice_id":            slice.Id,
@@ -303,62 +305,11 @@ func (r Runner) runWorkspaceInitWithChangeset(ctx context.Context, opts commandO
 }
 
 func (r Runner) discoverWorkspaceAgentGuides(includedPaths []string) []string {
-	var found []string
-	seen := map[string]bool{}
-	guideNames := []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"}
-	roots := make([]string, 0, len(includedPaths)+1)
-	for _, p := range includedPaths {
-		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
-		if rel != "" {
-			roots = append(roots, rel)
-		}
-	}
-	roots = append(roots, "")
-	for _, relRoot := range roots {
-		for _, name := range guideNames {
-			relPath := name
-			if relRoot != "" {
-				relPath = relRoot + "/" + name
-			}
-			if seen[relPath] {
-				continue
-			}
-			full := r.cwd() + "/" + relPath
-			if info, err := os.Stat(full); err == nil && !info.IsDir() {
-				seen[relPath] = true
-				found = append(found, relPath)
-			}
-		}
-	}
-	return found
+	return discoverWorkspaceAgentGuidesAt(r.cwd(), includedPaths)
 }
 
 func (r Runner) discoverWorkspaceAgentConfigs(includedPaths []string) []string {
-	var found []string
-	seen := map[string]bool{}
-	roots := make([]string, 0, len(includedPaths)+1)
-	for _, p := range includedPaths {
-		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
-		if rel != "" {
-			roots = append(roots, rel)
-		}
-	}
-	roots = append(roots, "")
-	for _, relRoot := range roots {
-		relPath := ".gitslice/agent.yaml"
-		if relRoot != "" {
-			relPath = relRoot + "/" + relPath
-		}
-		if seen[relPath] {
-			continue
-		}
-		full := filepath.Join(r.cwd(), filepath.FromSlash(relPath))
-		if info, err := os.Stat(full); err == nil && !info.IsDir() {
-			seen[relPath] = true
-			found = append(found, relPath)
-		}
-	}
-	return found
+	return discoverWorkspaceAgentConfigsAt(r.cwd(), includedPaths)
 }
 
 func (r Runner) requireEmptyWorkspaceInitDir() error {
