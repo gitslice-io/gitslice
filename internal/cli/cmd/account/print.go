@@ -21,7 +21,7 @@ type ciRunnersOutput struct {
 
 func printCIRunners(w io.Writer, out ciRunnersOutput) error {
 	if len(out.DaemonIDs) == 0 {
-		fmt.Fprintf(w, "no CI runners configured for %s\n", out.Account)
+		fmt.Fprintf(w, "no runners configured for %s\n", out.Account)
 		return nil
 	}
 	fmt.Fprintf(w, "account: %s\n", out.Account)

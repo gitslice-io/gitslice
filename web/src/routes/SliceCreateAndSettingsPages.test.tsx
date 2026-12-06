@@ -134,7 +134,7 @@ describe("slice creation and settings route pages", () => {
     renderSliceRoute(<SliceSettingsPage />);
 
     expect(await screen.findByText("daemon_1")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("CI daemon"), {
+    fireEvent.change(screen.getByLabelText("Slice runner"), {
       target: { value: "daemon_2" }
     });
 
@@ -146,7 +146,7 @@ describe("slice creation and settings route pages", () => {
     );
   });
 
-  it("adds a backup CI daemon and removes one from the pool", async () => {
+  it("adds a backup runner and removes one from the pool", async () => {
     authMock.current = { isLoaded: true, isSignedIn: true };
     const api = makeSlicePagesApi();
     const slice = {
@@ -173,7 +173,7 @@ describe("slice creation and settings route pages", () => {
 
     expect(await screen.findByText("Pool")).toBeInTheDocument();
     expect(screen.getByText("2. offline-runner")).toBeInTheDocument();
-    const backup = await screen.findByLabelText("Add a backup CI daemon");
+    const backup = await screen.findByLabelText("Add backup runner");
     // Only online daemons not in the pool can be added.
     expect(within(backup).queryByText(/runner-one/)).not.toBeInTheDocument();
     fireEvent.change(backup, { target: { value: "daemon_2" } });

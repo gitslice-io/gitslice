@@ -257,8 +257,8 @@ export const commandGroups: CommandGroup[] = [
       ],
       ["gs ci", "Run applicable .gitslice/automations.yaml changeset action.bash checks locally against pending workspace edits."],
       [
-        "gs account ci-runners [account] | set-daemon <account> <daemon-id>",
-        "List or configure an account's default automation & CI daemon pool (inherited by all slices; pass --add or --remove)."
+        "gs account runners [account] | set-runner <account> <daemon-id>",
+        "List or configure an account's default runner pool (inherited by all slices; pass --add or --remove)."
       ]
     ]
   },
@@ -281,8 +281,8 @@ export const commandGroups: CommandGroup[] = [
       ["gs slice rename <slice> <new-name>", "Rename a slice; the old name keeps resolving and remains reserved."],
       ["gs slice archive <slice> | delete <slice> --yes", "Archive a slice read-only (gs slice unarchive restores it) or permanently delete it."],
       [
-        "gs slice set-daemon <slice> <daemon-id>",
-        "Designate an automation & CI daemon for the slice (pass --add to add backup daemons to its pool)."
+        "gs slice set-runner <slice> <daemon-id>",
+        "Designate a runner for the slice (pass --add to add backup runners to its pool)."
       ],
       ["gs slice history <slice>", "Inspect slice definition version history."]
     ]

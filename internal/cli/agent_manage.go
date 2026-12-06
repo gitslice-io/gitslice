@@ -130,7 +130,7 @@ func (r Runner) runAgentExpose(ctx context.Context, opts commandOptions, selecto
 	}
 	name := firstNonEmpty(updated.GetDisplayName(), updated.GetName())
 	if expose {
-		fmt.Fprintf(r.Stdout, "%s (%s) is exposed to %s: its owners and admins can choose it with gs slice set-ci-daemon\n", name, updated.GetId(), sliceRefLabel(ref))
+		fmt.Fprintf(r.Stdout, "%s (%s) is exposed to %s: its owners and admins can choose it with gs slice set-runner\n", name, updated.GetId(), sliceRefLabel(ref))
 		return nil
 	}
 	fmt.Fprintf(r.Stdout, "%s (%s) is no longer exposed to %s\n", name, updated.GetId(), sliceRefLabel(ref))

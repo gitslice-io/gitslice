@@ -90,7 +90,7 @@ func TestCIDaemonDetachesWhenIdleAndWakesForQueuedChecks(t *testing.T) {
 	if d := listed.Daemons[0]; d.Name != "detach-ci" || d.Status != "online" {
 		t.Fatalf("a detached daemon must still be online: %+v", d)
 	}
-	runCLI(t, home, workspace, "slice", "set-ci-daemon", "acme/payment", listed.Daemons[0].ID)
+	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
 
 	// A patchset made while the daemon is detached queues a check; the
 	// daemon's next poll finds it, reconnects, and runs it.

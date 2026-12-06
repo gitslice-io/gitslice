@@ -229,7 +229,7 @@ func (r Runner) printFolderPolicy(out folderPolicyOutput) error {
 		}
 	}
 
-	fmt.Fprintln(r.Stdout, "\nCI Runners:")
+	fmt.Fprintln(r.Stdout, "\nRunners:")
 	if len(out.CIDaemonIDs) == 0 {
 		fmt.Fprintln(r.Stdout, "  (none configured on account)")
 	} else {

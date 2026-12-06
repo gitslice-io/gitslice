@@ -46,7 +46,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 	waitUntil(t, "the daemon to come online", 20*time.Second, func() bool {
 		return json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
 	})
-	runCLI(t, home, workspace, "slice", "set-ci-daemon", "acme/payment", listed.Daemons[0].ID)
+	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
 
 	writeWorkspaceFile(t, workspace, "acme/payment/a.go", "package payment\n")
 	_, stderr := runCLIFails(t, home, workspace, "create", "--all", "--message", "failing", "--submit", "--watch-timeout", "60s")

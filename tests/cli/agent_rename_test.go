@@ -36,7 +36,7 @@ func TestAgentRenameNamesADaemonEverywhereItIsShown(t *testing.T) {
 		t.Fatalf("register: %v, %v", reg, err)
 	}
 	id := reg.GetRegistered().GetDaemonId()
-	runCLI(t, home, workspace, "slice", "set-ci-daemon", "acme/payment", id)
+	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", id)
 
 	type daemonJSON struct {
 		ID          string   `json:"id"`
@@ -153,7 +153,7 @@ func TestAgentExposeListsAndWithdrawsSlices(t *testing.T) {
 	if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed); err != nil || len(listed.Daemons) != 1 {
 		t.Fatalf("gs agent status --json = %+v, %v", listed, err)
 	}
-	runCLI(t, home, workspace, "slice", "set-ci-daemon", "acme/payment", listed.Daemons[0].ID)
+	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
 	if out := runCLI(t, home, workspace, "agent", "unexpose", "expose-ci", "acme/payment"); !strings.Contains(out, "no longer exposed") || !strings.Contains(out, "checks are refused") {
 		t.Fatalf("gs agent unexpose: %s", out)
 	}

@@ -94,9 +94,9 @@ gs cache [status | prune [--max SIZE] [--dry-run]]
 ```text
 gs auth ...            # login, status, token, logout, register-agent, keys, gen-service-key, mint-service-token
 gs claims ...          # list, accept (co-ownership of registered agents)
-gs account ...         # create-org, members, set-member, remove-member, invite, invitations, accept, decline, cancel-invite, use, current, profile, set-profile, ci-runners, set-ci-daemon
+gs account ...         # create-org, members, set-member, remove-member, invite, invitations, accept, decline, cancel-invite, use, current, profile, set-profile, runners, set-runner
 gs group ...           # create, list, show, delete, add, rm
-gs slice ...           # alias: slices; create, list, info, paths, history, update, set-ci-daemon, secret, delete, rename, archive, unarchive, member, mirror
+gs slice ...           # alias: slices; create, list, info, paths, history, update, set-runner, secret, delete, rename, archive, unarchive, member, mirror
 gs workspace ...       # alias: ws; hydrate, sync, delete, agent-setup (init is hidden compatibility)
 gs cs ...              # alias: changeset; list, show, status, edit, collaborators, handoff, link, explain, versions/patchsets, approve, check, abandon (create/update/submit/diff also exist under cs)
 gs fs ...              # alias: file; ls, cat, mkdir, touch, write, upload, mv, rm
@@ -310,7 +310,7 @@ gs slice update <slice|account:slice> [--include ...] [--visibility private|publ
   [--required-approvals n] [--required-human-approvals n] [--required-check name] \
   [--clear-required-checks] [--approvers @account/group] [--description text] \
   [--merge-on-submit on|off]
-gs slice set-ci-daemon <slice|account:slice> <daemon-id> [--add|--remove]
+gs slice set-runner <slice|account:slice> <daemon-id> [--add|--remove]
 gs slice secret set|rm|ls <slice|account:slice> ...
 gs slice member ...
 gs slice mirror ...

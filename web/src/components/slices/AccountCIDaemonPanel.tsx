@@ -43,7 +43,7 @@ export function AccountCIDaemonPanel({
     onError: () => setSaveMessage(null),
     onMutate: () => setSaveMessage(null),
     onSuccess: async (updated) => {
-      setSaveMessage("CI runner pool updated.");
+      setSaveMessage("Runner pool updated.");
       queryClient.setQueryData(accountCIDaemonsKey(account), updated);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: accountCIDaemonsKey(account) }),
@@ -80,18 +80,18 @@ export function AccountCIDaemonPanel({
   }
 
   return (
-    <section aria-label="Default CI runner pool" className={className || undefined}>
+    <section aria-label="Default runner pool" className={className || undefined}>
       <SlicePanel>
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,24rem)] lg:items-start">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
-                Default CI runner pool
+                Default runner pool
               </h2>
-              <InfoPopover docSection="checks" label="About default CI runner pool">
-                Containerized <span className="font-mono">.gitslice/automations.yaml</span> CI
-                checks under <span className="font-mono">/{account}</span> run on the first online
-                runner here unless a slice sets its own override.
+              <InfoPopover docSection="automations" label="About default runner pool">
+                Containerized <span className="font-mono">.gitslice/automations.yaml</span> actions
+                under <span className="font-mono">/{account}</span> run on the first online runner
+                here unless a slice sets its own override.
               </InfoPopover>
             </div>
             <p className="mt-3 text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
@@ -133,7 +133,7 @@ export function AccountCIDaemonPanel({
               </>
             ) : (
               <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
-                No account CI runners configured
+                No account runners configured
               </p>
             )}
           </div>
@@ -141,9 +141,9 @@ export function AccountCIDaemonPanel({
           {canEdit ? (
             <div className="grid gap-2">
               <label className="grid gap-1.5 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                Account CI runner
+                Account runner
                 <select
-                  aria-label="Account CI runner"
+                  aria-label="Account runner"
                   className={selectClass}
                   disabled={disabled}
                   onChange={(event) => mutation.mutate({ daemonId: event.target.value })}
@@ -167,7 +167,7 @@ export function AccountCIDaemonPanel({
                 <label className="grid gap-1.5 text-sm font-medium text-zinc-800 dark:text-zinc-200">
                   Add backup runner
                   <select
-                    aria-label="Add backup CI runner"
+                    aria-label="Add backup runner"
                     className={selectClass}
                     disabled={disabled}
                     onChange={(event) => {
@@ -191,8 +191,8 @@ export function AccountCIDaemonPanel({
                 <p className="text-xs text-slate-500 dark:text-zinc-400">Loading runners…</p>
               ) : onlineDaemons.length === 0 ? (
                 <p className="text-xs leading-5 text-slate-500 dark:text-zinc-400">
-                  No online CI runners found. Start one with{" "}
-                  <code className="font-mono">gs agent start --ci --name &lt;name&gt;</code>.
+                  No online runners found. Start one with{" "}
+                  <code className="font-mono">gs agent start --automation --name &lt;name&gt;</code>.
                 </p>
               ) : null}
 

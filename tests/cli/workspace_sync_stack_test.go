@@ -94,7 +94,7 @@ func TestSyncRestackDispatchesChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv registered: %v", err)
 	}
-	runCLI(t, home, workspaceA, "slice", "set-ci-daemon", "acme/payment", reg.GetRegistered().GetDaemonId())
+	runCLI(t, home, workspaceA, "slice", "set-runner", "acme/payment", reg.GetRegistered().GetDaemonId())
 	// Every changeset in the slice reaches the daemon, so wait for the
 	// draft's own patchset. The stream's context bounds the wait.
 	waitRunChecks := func(changesetID, patchsetID string) {

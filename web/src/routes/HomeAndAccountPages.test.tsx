@@ -267,9 +267,9 @@ describe("home, account, and organization route pages", () => {
     expect(within(orgs).getByRole("link", { name: /gitslice/ })).toBeInTheDocument();
     expect(within(orgs).getByText("owner")).toBeInTheDocument();
     expect(within(orgs).getByRole("link", { name: "New organization" })).toBeInTheDocument();
-    // Agents and CI runners stay tucked in their dedicated tabs instead of crowding Overview.
+    // Agents and runners stay tucked in their dedicated tabs instead of crowding Overview.
     expect(screen.queryByRole("region", { name: "Your agents" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Registered CI runners" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Registered runners" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Agents" }));
     expect(routerMock.navigate).toHaveBeenCalledWith({
@@ -281,14 +281,14 @@ describe("home, account, and organization route pages", () => {
     const agents = await screen.findByRole("region", { name: "Your agents" });
     expect(within(agents).getByText("hei")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "CI Runners" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Runners" }));
     expect(routerMock.navigate).toHaveBeenCalledWith({
       params: { account: "nic" },
       replace: true,
       search: { tab: "runners" },
       to: "/accounts/$account"
     });
-    expect(await screen.findByRole("region", { name: "Default CI runner pool" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Default runner pool" })).toBeInTheDocument();
     expect(await screen.findByText("mac-ci")).toBeInTheDocument();
   });
 
@@ -540,7 +540,7 @@ describe("home, account, and organization route pages", () => {
     expect(within(people).queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
     expect(within(people).queryByPlaceholderText("username")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "New slice" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "CI Runners" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Runners" })).not.toBeInTheDocument();
   });
 
   it("lets an account owner create groups, manage members, and delete a group", async () => {

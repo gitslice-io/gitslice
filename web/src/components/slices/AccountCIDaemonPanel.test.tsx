@@ -51,13 +51,13 @@ describe("AccountCIDaemonPanel", () => {
 
     renderWithQuery(<AccountCIDaemonPanel account="acme" canEdit />);
 
-    expect(await screen.findByText("No account CI runners configured")).toBeInTheDocument();
-    const select = await screen.findByLabelText("Account CI runner");
+    expect(await screen.findByText("No account runners configured")).toBeInTheDocument();
+    const select = await screen.findByLabelText("Account runner");
     fireEvent.change(select, { target: { value: "daemon_1" } });
 
     await waitFor(() =>
       expect(setAccountCIDaemon).toHaveBeenCalledWith({ account: "acme", daemonId: "daemon_1" })
     );
-    expect(await screen.findByText("CI runner pool updated.")).toBeInTheDocument();
+    expect(await screen.findByText("Runner pool updated.")).toBeInTheDocument();
   });
 });

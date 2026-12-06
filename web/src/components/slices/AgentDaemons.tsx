@@ -44,24 +44,24 @@ export function AgentDaemons() {
   const daemons = query.data ?? [];
 
   return (
-    <section aria-labelledby="ci-runners-heading">
+    <section aria-labelledby="runners-heading">
       <div className="flex items-center gap-1.5">
         <h2
           className="text-sm font-semibold text-zinc-950 dark:text-zinc-50"
-          id="ci-runners-heading"
+          id="runners-heading"
         >
-          Registered CI runners
+          Registered runners
         </h2>
-        <InfoPopover docSection="checks" label="About registered CI runners">
-          Machines running <code className="font-mono text-[11px]">gs agent start --ci --name &lt;name&gt;</code> — yours
+        <InfoPopover docSection="automations" label="About registered runners">
+          Machines running <code className="font-mono text-[11px]">gs agent start --automation --name &lt;name&gt;</code> — yours
           and those of agents you co-own.
         </InfoPopover>
       </div>
       <div className="mt-3">
         {daemons.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-300 p-4 text-sm leading-6 text-slate-600 dark:border-zinc-700 dark:text-zinc-400">
-            No CI runners registered yet. On a machine that should run checks and folder automations, run{" "}
-            <code className="font-mono text-xs">gs agent start --ci --name &lt;name&gt;</code> and it appears here.
+            No runners registered yet. On a machine that should run checks and folder automations, run{" "}
+            <code className="font-mono text-xs">gs agent start --automation --name &lt;name&gt;</code> and it appears here.
           </div>
         ) : (
           <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm shadow-slate-200/50 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50">
@@ -298,8 +298,8 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
               <p className="font-medium text-zinc-800 dark:text-zinc-200">Share with slices</p>
               <p>
                 {exposedTo.length === 0
-                  ? "Not shared with any slice yet. Share it so a slice owner can choose it as a CI runner."
-                  : "Shared with (their owners can choose this runner for CI):"}
+                  ? "Not shared with any slice yet. Share it so a slice owner can choose it as a runner."
+                  : "Shared with (their owners can choose this runner):"}
               </p>
               {exposedTo.length > 0 ? (
                 <ul className="flex flex-wrap gap-1.5">

@@ -105,7 +105,7 @@ export function AccountPage() {
       tabs.push({ id: "agents", label: "Agents" });
     }
     if (membership.kind === "personal" || canAdmin(membership)) {
-      tabs.push({ id: "runners", label: "CI Runners" });
+      tabs.push({ id: "runners", label: "Runners" });
     }
     tabs.push({ id: "groups", label: "Groups" });
     if (kind === "organization") {

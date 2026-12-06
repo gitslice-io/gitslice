@@ -65,7 +65,7 @@ export function SliceCIDaemonPanel({
       setCiSaveMessage(null);
     },
     onSuccess: async (updatedSlice) => {
-      setCiSaveMessage("CI daemon updated.");
+      setCiSaveMessage("Runner pool updated.");
       queryClient.setQueryData(
         sliceRefKey(routeAccount, routeSlice),
         updatedSlice
@@ -92,7 +92,7 @@ export function SliceCIDaemonPanel({
   );
   const canUpdate = canEdit && Boolean(slice.ref?.account && slice.ref.slice);
   const disabled = daemonsQuery.isPending || ciDaemonMutation.isPending || !canUpdate;
-  // The pool (design/32): each run goes to the first one online.
+  // The pool (design/34): each run goes to the first one online.
   const poolIds = slice.ciDaemonIds?.length ? slice.ciDaemonIds : currentDaemonId ? [currentDaemonId] : [];
   const pool = poolIds.map((id, index) => ({
     id,
@@ -112,7 +112,7 @@ export function SliceCIDaemonPanel({
     <SlicePanel>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,24rem)] lg:items-start">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">CI daemon</h2>
+          <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">Runner pool</h2>
           <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
             Inherits{" "}
             <Link
@@ -122,7 +122,7 @@ export function SliceCIDaemonPanel({
             >
               @{routeAccount}
             </Link>
-            &apos;s default CI runners unless overridden here.
+            &apos;s default runners unless overridden here.
           </p>
           <p className="mt-3 text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
             {pool.length > 1 ? "Pool" : "Current"}
@@ -173,9 +173,9 @@ export function SliceCIDaemonPanel({
 
         <div className="grid gap-2">
           <label className="grid gap-1.5 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-            CI daemon
+            Slice runner
             <select
-              aria-label="CI daemon"
+              aria-label="Slice runner"
               className={selectClass}
               disabled={disabled}
               onChange={(event) => ciDaemonMutation.mutate({ daemonId: event.target.value })}
@@ -198,9 +198,9 @@ export function SliceCIDaemonPanel({
           </label>
           {currentDaemonId && backups.length > 0 ? (
             <label className="grid gap-1.5 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-              Add a backup
+              Add backup runner
               <select
-                aria-label="Add a backup CI daemon"
+                aria-label="Add backup runner"
                 className={selectClass}
                 disabled={disabled}
                 onChange={(event) => {
@@ -210,7 +210,7 @@ export function SliceCIDaemonPanel({
                 }}
                 value=""
               >
-                <option value="">Choose a daemon</option>
+                <option value="">Choose a runner</option>
                 {backups.map((daemon) => (
                   <option key={daemon.id} value={daemon.id}>
                     {daemonLabel(daemon, daemon.id ?? "")}
@@ -220,10 +220,10 @@ export function SliceCIDaemonPanel({
             </label>
           ) : null}
           {daemonsQuery.isPending ? (
-            <p className="text-xs text-slate-500 dark:text-zinc-400">Loading daemons...</p>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">Loading runners…</p>
           ) : onlineDaemons.length === 0 ? (
             <p className="text-xs leading-5 text-slate-500 dark:text-zinc-400">
-              No online daemons are available. You can still clear the current
+              No online runners are available. You can still clear the current
               runner by choosing None.
             </p>
           ) : null}

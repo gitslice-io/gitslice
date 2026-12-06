@@ -61,10 +61,10 @@ export function PolicyOwnersTab({
         )}
       </section>
 
-      <section aria-label="CI runners">
+      <section aria-label="Runners">
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
-            CI runners
+            Runners
           </h3>
           {account ? (
             <Link
@@ -82,7 +82,7 @@ export function PolicyOwnersTab({
               Slice override: {sliceCIDaemonNames.join(", ")}
             </p>
             <p className="mt-1 text-slate-600 dark:text-zinc-400">
-              This slice overrides the account CI runner pool.{" "}
+              This slice overrides the account runner pool.{" "}
               {sliceRouteParams ? (
                 <Link
                   className="font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
@@ -97,7 +97,7 @@ export function PolicyOwnersTab({
         ) : ciDaemonIds.length > 0 ? (
           <div className="rounded-md border border-slate-200 px-3 py-2.5 text-xs dark:border-zinc-800">
             <p className="text-slate-600 dark:text-zinc-400">
-              Inherited from <span className="font-mono">/{account}</span> default CI runner pool:
+              Inherited from <span className="font-mono">/{account}</span> default runner pool:
             </p>
             <ul className="mt-2 grid gap-1">
               {ciDaemonIds.map((id, i) => (
@@ -111,8 +111,8 @@ export function PolicyOwnersTab({
             </ul>
           </div>
         ) : (
-          <SliceNotice title="No account CI runners configured.">
-            Configure a default CI runner pool on{" "}
+          <SliceNotice title="No account runners configured.">
+            Configure a default runner pool on{" "}
             {account ? (
               <Link
                 className="font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
@@ -124,7 +124,7 @@ export function PolicyOwnersTab({
             ) : (
               "the account page"
             )}{" "}
-            so checks in every slice run automatically.
+            so checks and automations in every slice run automatically.
           </SliceNotice>
         )}
       </section>

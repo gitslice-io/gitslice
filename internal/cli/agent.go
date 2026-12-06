@@ -105,7 +105,7 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 		Long: `List the daemons you started and those of agents you own, with the slices that
 use each as their CI daemon and the slices each is exposed to. With --slice, also
 list the daemons their owners exposed to that slice: the ones you can choose from
-with gs slice set-daemon.`,
+with gs slice set-runner.`,
 		Args: noArgs("gs agent status [--slice <slice>] [--format text|json] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return r.runAgentStatus(cmd.Context(), *opts, statusSlice)
@@ -118,7 +118,7 @@ with gs slice set-daemon.`,
 		Short: "Let a slice's owners choose a daemon of yours as its automation daemon",
 		Long: `An automation daemon runs a slice's checks and receives its secrets, so you decide which
 slices yours is exposed to. Once you expose it, the owners and admins of that
-slice can choose it with gs slice set-daemon. You must be able to read the
+slice can choose it with gs slice set-runner. You must be able to read the
 slice. gs agent unexpose withdraws it: the slice's checks are then refused until
 it names another daemon.`,
 		Args: exactArgs(2, "gs agent expose <daemon> <slice|account:slice>"),

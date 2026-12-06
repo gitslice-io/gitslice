@@ -93,7 +93,7 @@ func TestMultiChangesetSubmitLandsFullPathAndReusesPassingChecks(t *testing.T) {
 	waitUntil(t, "CI daemon online", 20*time.Second, func() bool {
 		return json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
 	})
-	runCLI(t, home, workspace, "slice", "set-ci-daemon", "acme/payment", listed.Daemons[0].ID)
+	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
 
 	// Build a 3-entry stack C1 -> C2 -> C3.
 	writeWorkspaceFile(t, workspace, "acme/payment/p1.go", "package payment\nconst P1 = 1\n")
@@ -335,7 +335,7 @@ func TestSubmitReportsAlreadyFailedCheckLogAndFastFailsOnFolderRequiredCheck(t *
 	waitUntil(t, "CI daemon online", 20*time.Second, func() bool {
 		return json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
 	})
-	runCLI(t, home, workspace, "slice", "set-ci-daemon", "acme/payment", listed.Daemons[0].ID)
+	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
 
 	// 1. Fast-fail while z-slow-check is still running: create --submit should
 	// abort as soon as fast-failer fails (< 6s, well under z-slow-check's 8s) and

@@ -310,7 +310,7 @@ containerized checks):
     gs agent doctor --automation
     gs agent install --automation --account <account> --name my-runner
     gs agent expose my-runner <account>:<slice>
-    gs account set-daemon <account> <daemon-id>
+    gs account set-runner <account> <daemon-id>
 
 One unified daemon (`gs agent start --account <account> --label linux`) handles both
 container CI checks and `runs_on` automation jobs. Local `gs ci` runs applicable

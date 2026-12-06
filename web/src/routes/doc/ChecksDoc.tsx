@@ -17,11 +17,11 @@ const quickstartSteps = [
     label: undefined
   },
   {
-    title: "Attach an account automation daemon",
+    title: "Attach an account runner",
     description:
-      "Configure a default automation & CI daemon pool on the account page or via CLI. Every slice under /<account> inherits it automatically (per-slice overrides remain optional).",
-    command: "gs account set-daemon <account> <daemon-id>",
-    label: "set account automation daemon command"
+      "Configure a default runner pool on the account page or via CLI. Every slice under /<account> inherits it automatically (per-slice overrides remain optional).",
+    command: "gs account set-runner <account> <daemon-id>",
+    label: "set account runner command"
   },
   {
     title: "Test locally, then capture a patchset",
@@ -294,15 +294,15 @@ gs submit --wait-all                          # wait for all checks (not just re
           control. It needs only <InlineCode>gs</InlineCode> and, when automations use{" "}
           <InlineCode>image</InlineCode> or <InlineCode>build</InlineCode>, Docker or Podman.
         </p>
-        <CommandBlock label="CI daemon installation commands" lang="bash">{[
+        <CommandBlock label="Runner installation commands" lang="bash">{[
           "gs auth login",
           "gs agent doctor --automation",
           "gs agent install --automation --account <account> --name my-runner",
           "gs agent expose my-runner <account>/<slice>",
           "",
-          "# Designate the daemon at the account level (inherited by all slices) or per slice.",
-          "gs account set-daemon <account> <daemon-id>",
-          "gs slice set-daemon <account>/<slice> <backup-daemon-id> --add",
+          "# Designate the runner at the account level (inherited by all slices) or per slice.",
+          "gs account set-runner <account> <daemon-id>",
+          "gs slice set-runner <account>/<slice> <backup-daemon-id> --add",
           "",
           "# Remove the user service when no longer needed.",
           "gs agent uninstall my-runner"

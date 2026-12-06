@@ -75,11 +75,11 @@ describe("AgentDaemons", () => {
     expect(screen.queryByLabelText("Display name")).not.toBeInTheDocument();
   });
 
-  it("says how to start a CI runner when there are none", async () => {
+  it("says how to start a runner when there are none", async () => {
     apiMock.current = { listDaemons: vi.fn().mockResolvedValue({ daemons: [] }) };
     renderDaemons();
-    expect(await screen.findByText(/No CI runners registered yet/)).toBeInTheDocument();
-    expect(screen.getAllByText(/gs agent start --ci --name <name>/).length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText(/No runners registered yet/)).toBeInTheDocument();
+    expect(screen.getAllByText(/gs agent start --automation --name <name>/).length).toBeGreaterThanOrEqual(1);
   });
 
   it("renames a runner and clears its name via the Manage panel", async () => {
@@ -131,7 +131,7 @@ describe("AgentDaemons", () => {
     expect(await screen.findByText(/Shared with 1 slice/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Manage laptop-ci" }));
 
-    expect(screen.getByText(/Shared with \(their owners can choose this runner for CI\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Shared with \(their owners can choose this runner\)/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Stop sharing laptop-ci with nic/app" }));
     await waitFor(() =>
       expect(unexposeDaemon).toHaveBeenCalledWith({ daemonId: "agent_own", slice: { account: "nic", slice: "app" } })

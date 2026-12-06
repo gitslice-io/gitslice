@@ -154,9 +154,9 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	setProfileCmd.Flags().StringVar(&profileWebsite, "website", "", "an http or https URL")
 
 	ciRunnersCmd := &cobra.Command{
-		Use:   "ci-runners [account]",
-		Short: "List an account's default CI runner pool (inherited by all slices)",
-		Args:  clibase.MaxArgs(1, "gs account ci-runners [account]"),
+		Use:   "runners [account]",
+		Short: "List an account's default runner pool (inherited by all slices)",
+		Args:  clibase.MaxArgs(1, "gs account runners [account]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			account := ""
 			if len(args) == 1 {
@@ -167,13 +167,12 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	}
 	var ciDaemonAdd, ciDaemonRemove bool
 	setCIDaemonCmd := &cobra.Command{
-		Use:     "set-ci-daemon <account> <daemon-id>",
-		Aliases: []string{"set-daemon"},
-		Short:   "Set an account's default automation/CI runner, or add/remove one in its pool",
-		Long: "Set the default CI runner pool for an account. Every slice under /<account> inherits this pool\n" +
+		Use:   "set-runner <account> <daemon-id>",
+		Short: "Set an account's default runner, or add/remove one in its pool",
+		Long: "Set the default runner pool for an account. Every slice under /<account> inherits this pool\n" +
 			"unless it configures its own slice override. Pass --add to append a backup runner, --remove to\n" +
 			"remove one, or \"\" as <daemon-id> to clear the pool.",
-		Args: clibase.ExactArgs(2, "gs account set-ci-daemon <account> <daemon-id> [--add|--remove]"),
+		Args: clibase.ExactArgs(2, "gs account set-runner <account> <daemon-id> [--add|--remove]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if ciDaemonAdd && ciDaemonRemove {
 				return clibase.UserError("invalid_args", "--add and --remove cannot be used together", "Run the command once for each.")
@@ -181,8 +180,8 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			return runSetCIDaemon(app, cmd.Context(), *opts, args[0], args[1], ciDaemonAdd, ciDaemonRemove)
 		},
 	}
-	setCIDaemonCmd.Flags().BoolVar(&ciDaemonAdd, "add", false, "add the daemon to the account's CI runner pool")
-	setCIDaemonCmd.Flags().BoolVar(&ciDaemonRemove, "remove", false, "remove the daemon from the account's CI runner pool")
+	setCIDaemonCmd.Flags().BoolVar(&ciDaemonAdd, "add", false, "add the runner to the account's default runner pool")
+	setCIDaemonCmd.Flags().BoolVar(&ciDaemonRemove, "remove", false, "remove the runner from the account's default runner pool")
 	chooseUsernameCmd := &cobra.Command{
 		Use:     "choose-username <username>",
 		Aliases: []string{"claim-username"},
