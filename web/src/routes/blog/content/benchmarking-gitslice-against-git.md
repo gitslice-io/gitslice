@@ -110,4 +110,4 @@ GITSLICE_TEST_DATABASE_URL=... GITSLICE_BENCH=1 \
   go test ./tests/cli -run TestBenchmarkAgainstGit -v -timeout 60m
 ```
 
-Run `gs upgrade` for v0.4.7+ streamed checkouts and batched transfers, and send any slow workload with `gs feedback`.
+Run `gs upgrade` for v0.4.7+ streamed checkouts and batched transfers, see our [48-language AST merge benchmark vs. Mergiraf, Weave, and Git](/blogs/ast-merge-for-coding-agents), and send any slow workload with `gs feedback`.

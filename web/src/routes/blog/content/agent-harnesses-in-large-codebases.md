@@ -267,4 +267,4 @@ gs hooks trust
 
 4. **Connect commit-exact MCP** via `https://gitslice.io/mcp?slice=acme/payments-checkout` or `claude --plugin-dir ./plugins/gitslice` — and let `gs submit` / MCP reflection nudges plus `protect_agent_harness: true` turn real review corrections into human-reviewed `AGENTS.md` draft changesets.
 
-Read the [Agents guide](/doc/agents), [Concepts: Slice roles & owners.yaml](/doc/concepts#slice-roles), [Local hooks docs](/doc/git-users#local-hooks), and [Config Reference](/doc/config) for full configuration references — and if anything feels rough in your monorepo, tell us directly with `gs feedback`.
+Read the [Agents guide](/doc/agents), [Fail-Safe AST Merge Across 48 Languages](/blogs/ast-merge-for-coding-agents), [Concepts: Slice roles & owners.yaml](/doc/concepts#slice-roles), [Local hooks docs](/doc/git-users#local-hooks), and [Config Reference](/doc/config) for full configuration references — and if anything feels rough in your monorepo, tell us directly with `gs feedback`.

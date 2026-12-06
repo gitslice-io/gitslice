@@ -193,6 +193,7 @@ gs mcp
 ```
 
 **Related reading:**
+- [Fail-Safe AST Merge Across 48 Languages for Parallel Coding Agents](/blogs/ast-merge-for-coding-agents) — pure-Go (`CGO_ENABLED=0`) semistructured merge on server and CLI, 66-scenario benchmark vs. Mergiraf and Weave (42/42 clean, 0 false negatives), and `.gitslice/merge.yaml`.
 - [Coding Agents in Large Codebases: Building the Harness Into Source Control](/blogs/agent-harnesses-in-large-codebases) — ancestor `AGENTS.md` / `CLAUDE.md` inheritance, `.gitslice/agent.yaml`, commit-exact MCP code search, and `protect_agent_harness` review gates.
 - [Gitslice vs. Git Worktrees](/doc/vs-worktrees) — side-by-side disk, checkout, lockfile contention, and macOS lazy-mount comparison (including when plain `git worktree` is simpler).
 - [Config Reference (`/doc/config`)](/doc/config) — complete YAML schema reference for `.gitslice/merge.yaml`, `checks.yaml`, `owners.yaml`, `hooks.yaml`, `agent.yaml`, and `automations.yaml`.
