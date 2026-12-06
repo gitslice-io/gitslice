@@ -131,22 +131,22 @@ describe("auto-release-cli worker", () => {
       assert.equal(init?.headers?.Authorization, "Bearer gs-secret:placeholder");
       if (url.endsWith("/ListTags")) {
         return jsonResponse({
-          tags: [{ name: "v0.4.41", commitId: "base1111111111", createdAt: new Date(lastTagMs).toISOString() }],
+          tags: [{ name: "v0.4.41", commitId: "sha256:base1111111111", createdAt: new Date(lastTagMs).toISOString() }],
         });
       }
       if (url.endsWith("/CreateTag")) {
         createdTagBody = JSON.parse(String(init?.body));
-        return jsonResponse({ name: "v0.4.42", commitId: "head2222222222" });
+        return jsonResponse({ name: "v0.4.42", commitId: "sha256:head2222222222" });
       }
       if (url.endsWith("/mcp")) {
         const req = JSON.parse(String(init?.body));
         if (req.params.name === "history") {
           return mcpSuccess(req.id, {
             commits: [
-              { commit: "head2222222222", message: "cli: add fast status\n\nDetails" },
-              { commit: "mid33333333333", message: "release: publish CLI v0.4.41 notes" },
-              { commit: "mid44444444444", message: "runner: polish auto-upgrade logs" },
-              { commit: "base1111111111", message: "old commit" },
+              { commit: "sha256:head2222222222", message: "cli: add fast status\n\nDetails" },
+              { commit: "sha256:mid33333333333", message: "release: publish CLI v0.4.41 notes" },
+              { commit: "sha256:mid44444444444", message: "runner: polish auto-upgrade logs" },
+              { commit: "sha256:base1111111111", message: "old commit" },
             ],
           });
         }
@@ -173,7 +173,7 @@ describe("auto-release-cli worker", () => {
     };
 
     const result = await runAutoRelease(
-      { event: "push", commit: { id: "head2222222222" } },
+      { event: "push", commit: { id: "sha256:head2222222222" } },
       gs,
       { fetch: fetchMock, now: () => now }
     );
@@ -187,7 +187,7 @@ describe("auto-release-cli worker", () => {
     assert.deepEqual(gs.outputs, { tag: "v0.4.42", changeset: "abcd123456" });
     assert.deepEqual(createdTagBody.slice, { account: "gitslice", slice: "gitslice" });
     assert.equal(createdTagBody.name, "v0.4.42");
-    assert.equal(createdTagBody.commitId, "head2222222222");
+    assert.equal(createdTagBody.commitId, "sha256:head2222222222");
     assert.equal(createdChangesetArgs.slice, "gitslice/gitslice");
     assert.equal(createdChangesetArgs.title, "release: publish CLI v0.4.42 notes");
     assert.equal(createdChangesetArgs.submit, false);

@@ -64,6 +64,13 @@ export function firstLine(message) {
     .trim();
 }
 
+export function shortSha(commitId) {
+  return String(commitId ?? "")
+    .trim()
+    .replace(/^sha256:/, "")
+    .slice(0, 12);
+}
+
 export function formatDuration(ms) {
   const totalMinutes = Math.max(1, Math.round(ms / 60_000));
   const hours = Math.floor(totalMinutes / 60);
@@ -93,7 +100,7 @@ export function buildReleaseEntry({ tag, headCommit, commits, previousTag, nowDa
     if (!subject || RELEASE_NOTES_TITLE_RE.test(subject)) {
       continue;
     }
-    items.push(`${subject} (${sha.slice(0, 12)})`);
+    items.push(`${subject} (${shortSha(sha)})`);
     if (items.length >= MAX_COMMIT_ITEMS) {
       break;
     }
@@ -102,7 +109,7 @@ export function buildReleaseEntry({ tag, headCommit, commits, previousTag, nowDa
     const fallback = commits.find((c) => String(c?.commit ?? c?.id ?? "").trim() === headCommit) ?? commits[0];
     const subject = firstLine(fallback?.message) || `Release ${tag}`;
     const sha = String(fallback?.commit ?? fallback?.id ?? headCommit).trim();
-    items.push(`${subject} (${sha.slice(0, 12)})`);
+    items.push(`${subject} (${shortSha(sha)})`);
   }
 
   let summary;
@@ -118,7 +125,7 @@ export function buildReleaseEntry({ tag, headCommit, commits, previousTag, nowDa
   return {
     tag,
     date,
-    commit: String(headCommit).slice(0, 12),
+    commit: shortSha(headCommit),
     summary,
     items,
   };
@@ -232,7 +239,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
   }
 
   if (latest && latest.commitId === headCommit) {
-    console.log(`HEAD ${headCommit.slice(0, 12)} is already tagged as ${latest.name}; skipping`);
+    console.log(`HEAD ${shortSha(headCommit)} is already tagged as ${latest.name}; skipping`);
     return { action: "skipped", reason: "already_tagged", tag: latest.name };
   }
 
@@ -260,7 +267,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
   });
 
   if (dryRun) {
-    console.log(`[dry-run] would create tag ${tag} at ${headCommit.slice(0, 12)} with ${entry.items.length} release note item(s)`);
+    console.log(`[dry-run] would create tag ${tag} at ${shortSha(headCommit)} with ${entry.items.length} release note item(s)`);
     return { action: "dry_run", tag, entry };
   }
 
@@ -270,7 +277,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
     commitId: headCommit,
     message: buildTagMessage(entry),
   });
-  console.log(`created tag ${tag} at ${headCommit.slice(0, 12)} (triggers src/release)`);
+  console.log(`created tag ${tag} at ${shortSha(headCommit)} (triggers src/release)`);
   if (typeof gs.setOutput === "function") {
     await gs.setOutput("tag", tag);
   }
@@ -289,7 +296,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
     `Automated CLI release notes update for \`gs ${tag}\`.`,
     "",
     `- Release page: https://gitslice.io/releases/tag/${tag}`,
-    `- Commit: \`${headCommit.slice(0, 12)}\``,
+    `- Commit: \`${shortSha(headCommit)}\``,
     "",
     entry.summary,
     "",

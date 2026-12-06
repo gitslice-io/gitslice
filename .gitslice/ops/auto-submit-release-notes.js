@@ -118,7 +118,7 @@ export async function runAutoSubmitReleaseNotes(event, gs, deps = {}) {
   }
 
   console.log(
-    `auto-submitted release-notes changeset ${cs.changeset ?? csRef} (status=${submitRes.status}${submitRes.commit_id ? `, commit=${String(submitRes.commit_id).slice(0, 12)}` : ""})`
+    `auto-submitted release-notes changeset ${cs.changeset ?? csRef} (status=${submitRes.status}${submitRes.commit_id ? `, commit=${String(submitRes.commit_id).replace(/^sha256:/, "").slice(0, 12)}` : ""})`
   );
   if (typeof gs.setOutput === "function") {
     await gs.setOutput("submitted", "true");
