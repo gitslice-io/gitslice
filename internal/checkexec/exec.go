@@ -416,6 +416,7 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		"--memory=" + memLimit,
 		"--cpus=" + cpuLimit,
 	}
+	args = append(args, managedContainerLabelArgs()...)
 	args = append(args, run.user...)
 	workdir := containerWorkingDir(spec.WorkingDir)
 	if run.workspaceTmpfs != "" {

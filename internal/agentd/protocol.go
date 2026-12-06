@@ -175,19 +175,25 @@ func DetachDaemonMessage() *corev1.DaemonMessage {
 const (
 	defaultMinCheckConcurrency = 1
 	defaultMaxCheckConcurrency = 8
+	reservedHostMemoryBytes    = 4 * 1024 * 1024 * 1024 // 4 GiB reserved for host OS + container VM
 	bytesPerCheckSlotMemory    = 4 * 1024 * 1024 * 1024 // 4 GiB per concurrent containerized check
 )
 
 // DefaultCheckConcurrencyFor computes a safe default concurrent check limit
-// from host CPU cores and RAM so containerized E2E checks do not thrash memory
-// or exhaust Docker's default bridge address pools.
+// from host CPU cores and RAM (after reserving headroom for the host OS and
+// container runtime VM) so containerized E2E checks do not thrash memory or
+// exhaust Docker's default bridge address pools.
 func DefaultCheckConcurrencyFor(cpus int, memBytes int64) int {
 	n := cpus / 2
 	if n < defaultMinCheckConcurrency {
 		n = defaultMinCheckConcurrency
 	}
 	if memBytes > 0 {
-		memSlots := int(memBytes / bytesPerCheckSlotMemory)
+		usable := memBytes - reservedHostMemoryBytes
+		if usable < 0 {
+			usable = 0
+		}
+		memSlots := int(usable / bytesPerCheckSlotMemory)
 		if memSlots < defaultMinCheckConcurrency {
 			memSlots = defaultMinCheckConcurrency
 		}

@@ -3,8 +3,10 @@ package checkexec
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,12 +16,26 @@ import (
 const (
 	networkNamePrefix          = "gitslice-net-"
 	serviceNamePrefix          = "gitslice-svc-"
+	managedLabelKey            = "gitslice.managed"
+	ownerPIDLabelKey           = "gitslice.owner_pid"
 	defaultServiceReadyTimeout = 60 * time.Second
 	defaultServiceMemory       = "1g"
 	defaultServiceCPUs         = "1"
 	serviceReadyPoll           = 500 * time.Millisecond
 	serviceLogTailLines        = "40"
 )
+
+var (
+	pidAliveFunc = isHostPIDAlive
+	currentPIDFn = os.Getpid
+)
+
+func managedContainerLabelArgs() []string {
+	return []string{
+		"--label", managedLabelKey + "=1",
+		"--label", fmt.Sprintf("%s=%d", ownerPIDLabelKey, currentPIDFn()),
+	}
+}
 
 var validServiceHostPattern = regexp.MustCompile(`\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\z`)
 
@@ -125,6 +141,7 @@ func serviceRunArgs(name, network string, service checks.ServiceSpec, envFile st
 		"--memory=" + memLimit,
 		"--cpus=" + cpuLimit,
 	}
+	args = append(args, managedContainerLabelArgs()...)
 	if network != hostNetwork {
 		args = append(args, "--network-alias", service.Name)
 	}
@@ -260,7 +277,9 @@ func createRunNetwork(ctx context.Context, rt RuntimeInfo, name string, internal
 		return nil
 	}
 	if isNetworkPoolExhausted(msg) {
-		if removed := CleanupOrphanedNetworks(ctx, rt); removed > 0 {
+		removed := CleanupOrphanedContainers(ctx, rt)
+		removed += CleanupOrphanedNetworks(ctx, rt)
+		if removed > 0 {
 			if retryMsg, retryErr := runCreate(); retryErr == nil {
 				return nil
 			} else {
@@ -285,15 +304,141 @@ func isNetworkPoolExhausted(msg string) bool {
 		strings.Contains(lower, "pool overlaps with other one")
 }
 
-// CleanupOrphanedResources removes unused gitslice-net-* networks on the
-// detected container runtime. Networks still attached to active containers are
-// refused by the container runtime and left untouched.
+// CleanupOrphanedResources removes orphaned gitslice-run-* / gitslice-svc-*
+// containers and unused gitslice-net-* networks on the detected container
+// runtime. Containers owned by a live daemon process and networks still
+// attached to active containers are left untouched.
 func CleanupOrphanedResources(ctx context.Context) int {
 	rt := DetectRuntime(ctx)
 	if strings.TrimSpace(rt.Path) == "" {
 		return 0
 	}
-	return CleanupOrphanedNetworks(ctx, rt)
+	removed := CleanupOrphanedContainers(ctx, rt)
+	removed += CleanupOrphanedNetworks(ctx, rt)
+	return removed
+}
+
+type managedContainerInfo struct {
+	name        string
+	state       string
+	ownerPID    int
+	hasOwnerPID bool
+	networks    []string
+}
+
+// CleanupOrphanedContainers removes gitslice-run-* and gitslice-svc-*
+// containers left behind by crashed or killed daemons while leaving containers
+// belonging to live daemon processes untouched.
+func CleanupOrphanedContainers(ctx context.Context, rt RuntimeInfo) int {
+	if strings.TrimSpace(rt.Path) == "" {
+		return 0
+	}
+	lsCmd := exec.CommandContext(
+		ctx,
+		rt.Path,
+		"ps", "-a",
+		"--filter", "name=^gitslice-",
+		"--format", `{{.Names}}	{{.State}}	{{.Label "`+ownerPIDLabelKey+`"}}	{{.Networks}}`,
+	)
+	lsCmd.Env = containerClientEnv()
+	out, err := lsCmd.Output()
+	if err != nil {
+		return 0
+	}
+
+	selfPID := currentPIDFn()
+	var containers []managedContainerInfo
+	liveRunNetworks := make(map[string]struct{})
+
+	for _, rawLine := range strings.Split(string(out), "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		name := strings.TrimSpace(fields[0])
+		if !strings.HasPrefix(name, containerNamePrefix) && !strings.HasPrefix(name, serviceNamePrefix) {
+			continue
+		}
+		state := ""
+		if len(fields) > 1 {
+			state = strings.ToLower(strings.TrimSpace(fields[1]))
+		}
+		ownerPID := 0
+		hasOwnerPID := false
+		if len(fields) > 2 {
+			if parsed, parseErr := strconv.Atoi(strings.TrimSpace(fields[2])); parseErr == nil && parsed > 0 {
+				ownerPID = parsed
+				hasOwnerPID = true
+			}
+		}
+		var networks []string
+		if len(fields) > 3 {
+			for _, netName := range strings.Split(fields[3], ",") {
+				netName = strings.TrimSpace(netName)
+				if netName != "" {
+					networks = append(networks, netName)
+				}
+			}
+		}
+		info := managedContainerInfo{
+			name:        name,
+			state:       state,
+			ownerPID:    ownerPID,
+			hasOwnerPID: hasOwnerPID,
+			networks:    networks,
+		}
+		containers = append(containers, info)
+
+		if strings.HasPrefix(name, containerNamePrefix) && state == "running" {
+			if !hasOwnerPID || ownerPID == selfPID || pidAliveFunc(ownerPID) {
+				for _, netName := range networks {
+					liveRunNetworks[netName] = struct{}{}
+				}
+			}
+		}
+	}
+
+	removed := 0
+	for _, c := range containers {
+		if !isOrphanedManagedContainer(c, selfPID, liveRunNetworks) {
+			continue
+		}
+		rmCmd := exec.CommandContext(ctx, rt.Path, "rm", "-f", "-v", "--", c.name)
+		rmCmd.Env = containerClientEnv()
+		if rmCmd.Run() == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+func isOrphanedManagedContainer(c managedContainerInfo, selfPID int, liveRunNetworks map[string]struct{}) bool {
+	if c.hasOwnerPID {
+		if c.ownerPID == selfPID {
+			return false
+		}
+		return !pidAliveFunc(c.ownerPID)
+	}
+	// Legacy containers started before owner_pid labeling was introduced:
+	// prune any non-running container, and prune running gitslice-svc-*
+	// sidecars whose gitslice-net-* network has no live gitslice-run-* container.
+	if c.state != "running" {
+		return true
+	}
+	if !strings.HasPrefix(c.name, serviceNamePrefix) {
+		return false
+	}
+	hasRunNetwork := false
+	for _, netName := range c.networks {
+		if strings.HasPrefix(netName, networkNamePrefix) {
+			hasRunNetwork = true
+		}
+		if _, alive := liveRunNetworks[netName]; alive {
+			return false
+		}
+	}
+	return hasRunNetwork
 }
 
 // CleanupOrphanedNetworks attempts to remove leftover gitslice-net-* bridge

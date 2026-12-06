@@ -181,13 +181,13 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 	if idleTimeout > 0 {
 		go d.runIdleMonitor(agentCtx, cancel, idleTimeout)
 	}
-	// Best-effort cleanup of any leaked gitslice-net-* container networks left
-	// behind by a previously crashed daemon process.
+	// Best-effort cleanup of any leaked gitslice containers and gitslice-net-*
+	// networks left behind by a previously crashed daemon process.
 	go func() {
-		cleanCtx, cleanCancel := context.WithTimeout(agentCtx, 5*time.Second)
+		cleanCtx, cleanCancel := context.WithTimeout(agentCtx, 15*time.Second)
 		defer cleanCancel()
 		if removed := checkexec.CleanupOrphanedResources(cleanCtx); removed > 0 && !d.Quiet {
-			fmt.Fprintf(d.Host.stderr(), "cleaned up %d orphaned gitslice container network(s)\n", removed)
+			fmt.Fprintf(d.Host.stderr(), "cleaned up %d orphaned gitslice container resource(s)\n", removed)
 		}
 	}()
 	defer func() {

@@ -160,6 +160,11 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 		return err
 	}
 	env := ServiceEnvironment(home, p.Environ())
+	if p.OSName == "darwin" {
+		if err := configureLaunchdDockerEnv(serviceHome, env, !in.Print); err != nil {
+			return err
+		}
+	}
 	automationFlag := ""
 	if in.Automation {
 		automationFlag = "--automation"
@@ -302,7 +307,16 @@ func ServiceEnvironment(home string, environ []string) map[string]string {
 	env := map[string]string{"HOME": home, "PATH": path}
 	for _, entry := range environ {
 		key, value, ok := strings.Cut(entry, "=")
-		if !ok || !strings.HasPrefix(key, "GITSLICE_") || ServiceSecretEnv(key) {
+		if !ok {
+			continue
+		}
+		if key == "DOCKER_HOST" || key == "DOCKER_CONFIG" {
+			if strings.TrimSpace(value) != "" {
+				env[key] = value
+			}
+			continue
+		}
+		if !strings.HasPrefix(key, "GITSLICE_") || ServiceSecretEnv(key) {
 			continue
 		}
 		env[key] = value
@@ -310,10 +324,41 @@ func ServiceEnvironment(home string, environ []string) map[string]string {
 	return env
 }
 
+// configureLaunchdDockerEnv ensures macOS LaunchAgents can talk to OrbStack
+// when installed and never hang on docker-credential-osxkeychain inside a
+// non-interactive launchd session.
+func configureLaunchdDockerEnv(serviceHome string, env map[string]string, ensureFiles bool) error {
+	if strings.TrimSpace(serviceHome) == "" {
+		return nil
+	}
+	if strings.TrimSpace(env["DOCKER_HOST"]) == "" {
+		orbSock := filepath.Join(serviceHome, ".orbstack", "run", "docker.sock")
+		if _, err := os.Stat(orbSock); err == nil {
+			env["DOCKER_HOST"] = "unix://" + orbSock
+		}
+	}
+	if strings.TrimSpace(env["DOCKER_CONFIG"]) == "" {
+		dockerConfigDir := filepath.Join(serviceHome, ".gitslice", "docker-config")
+		env["DOCKER_CONFIG"] = dockerConfigDir
+		if ensureFiles {
+			if err := os.MkdirAll(dockerConfigDir, 0o700); err != nil {
+				return err
+			}
+			cfgPath := filepath.Join(dockerConfigDir, "config.json")
+			if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+				if err := os.WriteFile(cfgPath, []byte("{}\n"), 0o600); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // servicePathWithStandardDirs preserves the caller's PATH entries and appends
-// standard Go toolchain locations (such as /usr/local/go/bin) when they exist
-// on disk so installed launchd/systemd daemons find `go` even if installed from
-// a minimal shell environment.
+// standard Go and OrbStack toolchain locations when they exist on disk so
+// installed launchd/systemd daemons find `go` and `docker` even if installed
+// from a minimal shell environment.
 func servicePathWithStandardDirs(home, rawPath string, isDir func(string) bool) string {
 	parts := make([]string, 0, 8)
 	seen := make(map[string]struct{})
@@ -331,7 +376,10 @@ func servicePathWithStandardDirs(home, rawPath string, isDir func(string) bool) 
 	}
 	candidates := []string{"/usr/local/go/bin"}
 	if strings.TrimSpace(home) != "" {
-		candidates = append(candidates, filepath.Join(home, "go", "bin"))
+		candidates = append(candidates,
+			filepath.Join(home, "go", "bin"),
+			filepath.Join(home, ".orbstack", "bin"),
+		)
 	}
 	for _, dir := range candidates {
 		cleaned := filepath.Clean(dir)

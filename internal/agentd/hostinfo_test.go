@@ -113,8 +113,10 @@ func TestDefaultCheckConcurrencyForAndCheckSlotsFor(t *testing.T) {
 		want int
 	}{
 		{"small_vm_4c_4g", 4, 3800 * 1024 * 1024, 1},
-		{"laptop_8c_16g", 8, 16 * gib, 4},
-		{"mbp_11c_18g", 11, 18 * gib, 4},
+		{"laptop_8c_16g", 8, 16 * gib, 3},
+		{"mbp_11c_18g", 11, 18 * gib, 3},
+		{"laptop_12c_24g", 12, 24 * gib, 5},
+		{"workstation_16c_32g", 16, 32 * gib, 7},
 		{"workstation_32c_64g", 32, 64 * gib, 8},
 		{"unknown_mem_6c", 6, 0, 3},
 	}

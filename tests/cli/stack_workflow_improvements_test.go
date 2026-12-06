@@ -316,7 +316,7 @@ func TestSubmitReportsAlreadyFailedCheckLogAndFastFailsOnFolderRequiredCheck(t *
 	done := make(chan error, 1)
 	go func() {
 		r := cli.Runner{Home: home, Dir: t.TempDir(), Stdout: &lockedBuffer{}, Stderr: &lockedBuffer{}}
-		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "fast-fail-ci"})
+		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "fast-fail-ci", "--concurrency", "2"})
 	}()
 	defer func() {
 		stop()
