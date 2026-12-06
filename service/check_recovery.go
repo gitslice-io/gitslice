@@ -171,8 +171,10 @@ func (d *checkDispatcher) runContext(ctx context.Context, run *corev1.CheckRun) 
 func (d *checkDispatcher) retryLostRun(ctx context.Context, run *corev1.CheckRun) {
 	lost := "the CI daemon process running it stopped responding"
 	if run.GetAttempt() >= storage.MaxCheckRunAttempts {
-		if _, err := d.Checks.UpdateCheckRunStatus(ctx, run.GetId(), "errored", -1, fmt.Sprintf("%s (tried %d times)", lost, run.GetAttempt())); err != nil && !errors.Is(err, storage.ErrConflict) {
+		if updated, err := d.Checks.UpdateCheckRunStatus(ctx, run.GetId(), "errored", -1, fmt.Sprintf("%s (tried %d times)", lost, run.GetAttempt())); err != nil && !errors.Is(err, storage.ErrConflict) {
 			slog.Warn("failed to end a lost check run", "run_id", run.GetId(), "error", err)
+		} else if err == nil {
+			d.settleTerminalCheckRunAutomation(ctx, updated)
 		}
 		return
 	}
@@ -183,8 +185,10 @@ func (d *checkDispatcher) retryLostRun(ctx context.Context, run *corev1.CheckRun
 	}
 	daemonID, refusal := d.pickDaemon(ctx, slice)
 	if daemonID == "" || refusal != "" {
-		if _, err := d.Checks.UpdateCheckRunStatus(ctx, run.GetId(), "errored", -1, lost+"; "+firstNonEmptyString(refusal, "the slice has no CI daemon to try it again")); err != nil && !errors.Is(err, storage.ErrConflict) {
+		if updated, err := d.Checks.UpdateCheckRunStatus(ctx, run.GetId(), "errored", -1, lost+"; "+firstNonEmptyString(refusal, "the slice has no CI daemon to try it again")); err != nil && !errors.Is(err, storage.ErrConflict) {
 			slog.Warn("failed to end a lost check run", "run_id", run.GetId(), "error", err)
+		} else if err == nil {
+			d.settleTerminalCheckRunAutomation(ctx, updated)
 		}
 		return
 	}
@@ -447,6 +451,7 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 		}
 		if model.IsTerminalCheckRunStatus(updated.GetStatus()) {
 			terminalRun = updated
+			s.settleTerminalCheckRunAutomation(ctx, terminalRun)
 		}
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
@@ -469,6 +474,7 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 			return
 		}
 		terminalRun = updated
+		s.settleTerminalCheckRunAutomation(ctx, terminalRun)
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
 		}
@@ -481,6 +487,20 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 	if terminalRun != nil && (terminalRun.GetStatus() == "failed" || terminalRun.GetStatus() == "errored") {
 		s.maybeAutoRetryFlakyCheckAsync(ctx, terminalRun)
 	}
+}
+
+func (s *AgentService) settleTerminalCheckRunAutomation(ctx context.Context, run *corev1.CheckRun) {
+	if s == nil {
+		return
+	}
+	s.dispatcher.settleTerminalCheckRunAutomation(ctx, run)
+}
+
+func (d *checkDispatcher) settleTerminalCheckRunAutomation(ctx context.Context, run *corev1.CheckRun) {
+	if d == nil || d.Engine == nil || run == nil || run.GetAutomationRunId() == "" {
+		return
+	}
+	d.Engine.FinishIfDone(ctx, run.GetAutomationRunId())
 }
 
 func (s *AgentService) persistedCheckRunLog(ctx context.Context, runID string, seq int64) *corev1.CheckRunLog {
