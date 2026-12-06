@@ -122,7 +122,6 @@ func discoverRepoGoModules(t *testing.T, root string) []string {
 // and .github/workflows/ci.yml so Go modules, DB service versions, Worker/Web
 // suites, and newly added CI jobs never silently drift apart.
 func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
-	t.Skip("temporarily skipped while moving repo to /gitslice/src")
 	root := filepath.Clean("../..")
 	wf := loadRepoGitHubCIWorkflow(t, root)
 
@@ -347,7 +346,6 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 // automation in .gitslice/automations.yaml blocks gs submit on every non-manual
 // job in .github/workflows/ci.yml.
 func TestRepositoryGitHubCIMergeGateParity(t *testing.T) {
-	t.Skip("temporarily skipped while moving repo to /gitslice/src")
 	root := filepath.Clean("../..")
 	wf := loadRepoGitHubCIWorkflow(t, root)
 
@@ -404,20 +402,30 @@ func TestRepositoryGitHubCIMergeGateParity(t *testing.T) {
 		t.Errorf("github-ci with.checks mismatch with .github/workflows/ci.yml:\n  got:  %v\n  want: %v", gotCheckNames, wantCheckNames)
 	}
 
-	// Verify the checked-in /gitslice/automations/github-actions-ci.yaml template
-	// resolves and binds cleanly against the repository's github-ci caller.
-	tplBytes, err := os.ReadFile(filepath.Join(root, "automations", "github-actions-ci.yaml"))
+	// Verify the /gitslice/automations/github-actions-ci.yaml reference parses,
+	// and when the sibling /gitslice/automations folder is present in the
+	// checkout (e.g. gitslice:home), also verify template resolution and binding.
+	ref, err := ParseUsesRef(ghCI.Action.Uses.Ref)
 	if err != nil {
-		t.Fatalf("read automations/github-actions-ci.yaml: %v", err)
+		t.Fatalf("ParseUsesRef: %v", err)
+	}
+	var tplBytes []byte
+	for _, candidate := range []string{
+		filepath.Join(root, "automations", "github-actions-ci.yaml"),
+		filepath.Join(root, "..", "automations", "github-actions-ci.yaml"),
+	} {
+		if b, readErr := os.ReadFile(candidate); readErr == nil {
+			tplBytes = b
+			break
+		}
+	}
+	if len(tplBytes) == 0 {
+		return
 	}
 	tree := validateTestTree{
 		"tree-main": {
 			"/gitslice/automations/github-actions-ci.yaml": string(tplBytes),
 		},
-	}
-	ref, err := ParseUsesRef(ghCI.Action.Uses.Ref)
-	if err != nil {
-		t.Fatalf("ParseUsesRef: %v", err)
 	}
 	loaded, err := ResolveTemplate(context.Background(), tree, nil, "gitslice", "commit-1", "tree-main", ref)
 	if err != nil {

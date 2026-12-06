@@ -5,7 +5,7 @@ automations:
   test:
     description: "Type-check and test the agents Cloudflare Worker"
     on: [changeset.created, changeset.updated, manual]
-    required: false
+    required: true
     timeout: "15m"
     action:
       bash:

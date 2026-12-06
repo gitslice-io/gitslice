@@ -9,7 +9,6 @@ import (
 )
 
 func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
-	t.Skip("temporarily skipped while moving repo to /gitslice/src")
 	repoRoot := filepath.Clean("../../..")
 
 	rules, err := loadJobPatterns(repoRoot)

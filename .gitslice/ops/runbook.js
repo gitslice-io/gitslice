@@ -33,7 +33,7 @@ export default {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         event: "manual",
-        automation: { id: event.automation?.id },
+        automation: { id: (event.automation?.id ?? "").replace(/^.*\//, "") },
         sender: { username: event.sender?.username },
         inputs: event.inputs ?? {},
         tag: { name: tag },

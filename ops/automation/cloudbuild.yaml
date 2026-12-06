@@ -96,8 +96,8 @@ steps:
         server_build() {
           git clone -q --depth 1 -- https://gitslice.io/git/gitslice/gitslice.git /workspace/server
           tag="$$(git -C /workspace/server rev-parse --short=12 HEAD)"
-          id="$$(gcloud builds submit /workspace/server/gitslice --async --region=global --project "$$PROJECT" \
-            --config /workspace/server/gitslice/cloudbuild.yaml --substitutions="$$PROD_SUBS,_TAG=$$tag" --format='value(id)')"
+          id="$$(gcloud builds submit /workspace/server/gitslice/src --async --region=global --project "$$PROJECT" \
+            --config /workspace/server/gitslice/src/cloudbuild.yaml --substitutions="$$PROD_SUBS,_TAG=$$tag" --format='value(id)')"
           say "deploy build $$id of main at $$tag: https://console.cloud.google.com/cloud-build/builds/$$id?project=$$PROJECT"
           while :; do
             status="$$(gcloud builds describe "$$id" --region=global --project "$$PROJECT" --format='value(status)')"
@@ -113,7 +113,7 @@ steps:
         release_build() {
           git clone -q --depth 1 -- https://gitslice.io/git/gitslice/gitslice.git /workspace/src
           id="$$(gcloud builds submit --no-source --async --region=global --project "$$PROJECT" \
-            --config /workspace/src/gitslice/ops/release/cloudbuild.yaml "$$@" --format='value(id)')"
+            --config /workspace/src/gitslice/src/ops/release/cloudbuild.yaml "$$@" --format='value(id)')"
           say "release build $$id: https://console.cloud.google.com/cloud-build/builds/$$id?project=$$PROJECT"
           while :; do
             status="$$(gcloud builds describe "$$id" --region=global --project "$$PROJECT" --format='value(status)')"
@@ -135,7 +135,7 @@ steps:
           git clone -q --depth 1 -- https://gitslice.io/git/gitslice/gitslice.git /workspace/dispatcher
           tag="$$(git -C /workspace/dispatcher rev-parse --short=12 HEAD)"
           id="$$(gcloud builds submit --no-source --async --region=global --project "$$PROJECT" \
-            --config /workspace/dispatcher/gitslice/ops/automation/dispatcher-images-cloudbuild.yaml --format='value(id)')"
+            --config /workspace/dispatcher/gitslice/src/ops/automation/dispatcher-images-cloudbuild.yaml --format='value(id)')"
           say "dispatcher-images build $$id of main at $$tag: https://console.cloud.google.com/cloud-build/builds/$$id?project=$$PROJECT"
           while :; do
             status="$$(gcloud builds describe "$$id" --region=global --project "$$PROJECT" --format='value(status)')"

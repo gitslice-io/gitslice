@@ -2,7 +2,7 @@
 version: 1
 
 defaults:
-  required: false
+  required: true
   timeout: "20m"
   build:
     dockerfile: ops/ci/Dockerfile
@@ -430,7 +430,7 @@ automations:
   github-ci:
     description: Block changeset submission until all GitHub Actions CI checks pass on the mirrored draft commit
     on: [changeset.mirrored]
-    required: false
+    required: true
     checks: [github-ci]
     secrets:
       GITHUB_TOKEN: GITSLICE_MIRROR
