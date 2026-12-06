@@ -308,11 +308,11 @@ containerized checks):
 
     gs auth login
     gs agent doctor --automation
-    gs agent install --automation --account <account> --name my-runner
+    gs agent install --automation --concurrency <n> --account <account> --name my-runner
     gs agent expose my-runner <account>:<slice>
     gs account set-runner <account> <daemon-id>
 
-One unified daemon (`gs agent start --account <account> --label linux`) handles both
+One unified daemon (`gs agent start --concurrency <n> --account <account> --label linux`) handles both
 container CI checks and `runs_on` automation jobs. Local `gs ci` runs applicable
 changeset `action.bash` automations against pending workspace edits.
 

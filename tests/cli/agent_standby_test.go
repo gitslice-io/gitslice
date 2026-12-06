@@ -63,7 +63,7 @@ func TestCIDaemonDetachesWhenIdleAndWakesForQueuedChecks(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		r := cli.Runner{Home: home, Dir: daemonDir, Stdout: &lockedBuffer{}, Stderr: stderr}
-		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "detach-ci", "--detach-after", "1s"})
+		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "detach-ci", "--concurrency", "1", "--detach-after", "1s"})
 	}()
 	defer func() {
 		stop()

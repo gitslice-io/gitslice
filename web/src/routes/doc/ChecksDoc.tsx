@@ -85,8 +85,10 @@ export function ChecksDoc() {
           <BulletPoint label="One unified automation daemon:">
             Containerized checks (<InlineCode>image</InlineCode> or <InlineCode>build</InlineCode>)
             run in isolated Docker/Podman containers on your account&apos;s automation daemon pool.
-            A single <InlineCode>gs agent start --account &lt;account&gt;</InlineCode> daemon
-            handles both container CI checks and <InlineCode>runs_on</InlineCode> automation jobs.
+            A single{" "}
+            <InlineCode>gs agent start --concurrency &lt;n&gt; --account &lt;account&gt;</InlineCode>{" "}
+            daemon handles both container CI checks and <InlineCode>runs_on</InlineCode> automation
+            jobs.
           </BulletPoint>
         </ul>
       </DocSectionCard>
@@ -298,7 +300,7 @@ gs submit --wait-all                          # wait for all checks (not just re
         <CommandBlock label="Runner installation commands" lang="bash">{[
           "gs auth login",
           "gs agent doctor --automation",
-          "gs agent install --automation --account <account> --name my-runner",
+          "gs agent install --automation --concurrency <n> --account <account> --name my-runner",
           "gs agent expose my-runner <account>/<slice>",
           "",
           "# Designate the runner at the account level (inherited by all slices) or per slice.",

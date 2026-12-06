@@ -79,7 +79,9 @@ describe("AgentDaemons", () => {
     apiMock.current = { listDaemons: vi.fn().mockResolvedValue({ daemons: [] }) };
     renderDaemons();
     expect(await screen.findByText(/No runners registered yet/)).toBeInTheDocument();
-    expect(screen.getAllByText(/gs agent start --automation --name <name>/).length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText(/gs agent start --automation --name <name> --concurrency <n>/).length
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it("renames a runner and clears its name via the Manage panel", async () => {
@@ -216,7 +218,6 @@ describe("AgentDaemons", () => {
     expect(screen.getByText("gitslice-prod-vm")).toBeInTheDocument();
     expect(screen.getByText("Intel Xeon E2")).toBeInTheDocument();
     expect(screen.getByText("Container + host")).toBeInTheDocument();
-
     // Quick-add a server-managed label.
     fireEvent.click(screen.getByRole("button", { name: "Quick add label deploy to gitslice-prod-vm-deployer" }));
     await waitFor(() =>
@@ -225,6 +226,32 @@ describe("AgentDaemons", () => {
         labels: ["prod-vm", "deploy"]
       })
     );
+  });
+
+  it("renders the concurrency badge even when checkConcurrency is 1", async () => {
+    apiMock.current = {
+      listDaemons: vi.fn().mockResolvedValue({
+        daemons: [
+          {
+            ...ownCi,
+            name: "devbox",
+            metadata: {
+              os: "linux",
+              arch: "amd64",
+              osVersion: "Ubuntu 24.04.5 LTS",
+              cpuCores: 2,
+              memoryBytes: String(8 * 1024 * 1024 * 1024),
+              containerRuntimes: ["docker"],
+              checkConcurrency: 1
+            }
+          }
+        ]
+      })
+    };
+    renderDaemons();
+
+    expect(await screen.findByText("devbox")).toBeInTheDocument();
+    expect(screen.getByText("1 parallel")).toBeInTheDocument();
   });
 
   it("tucks offline runners inside a collapsible disclosure and filters by role or tag", async () => {

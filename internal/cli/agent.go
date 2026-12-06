@@ -27,6 +27,7 @@ type agentStartOptions struct {
 	PollInterval     time.Duration
 	PollIntervalSet  bool
 	Concurrency      int
+	ConcurrencySet   bool
 	ContainerRuntime string
 	IdleTimeout      time.Duration
 	DetachAfter      time.Duration
@@ -130,10 +131,11 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a unified local automation & CI agent daemon",
-		Args:  noArgs("gs agent start [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--automation] [--detach-after DURATION]"),
+		Args:  noArgs("gs agent start --concurrency N [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--automation] [--detach-after DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
+			start.ConcurrencySet = cmd.Flags().Changed("concurrency")
 			return r.runAgentStart(cmd.Context(), *opts, start)
 		},
 	}
@@ -141,7 +143,7 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	startCmd.Flags().StringVar(&start.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same daemon process (env GITSLICE_RUNNER_ACCOUNT)")
 	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for action.bash runs_on jobs when --account is set")
-	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
+	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (required; positive integer)")
 	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
 	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
@@ -254,6 +256,20 @@ runs_on routing and label-filtered CI checks even for non-admin runner agents.`,
 }
 
 func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agentStartOptions) error {
+	if !in.ConcurrencySet && in.Concurrency == 0 {
+		return userError(
+			"invalid_args",
+			"--concurrency is required",
+			"Pass --concurrency <N> with a positive integer (for example: gs agent start --concurrency 1 --name <name>).",
+		)
+	}
+	if in.Concurrency < 1 {
+		return userError(
+			"invalid_args",
+			"--concurrency must be a positive integer",
+			"Pass --concurrency 1 or higher.",
+		)
+	}
 	if strings.TrimSpace(in.ContainerRuntime) != "" {
 		pref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
 		if err != nil {
@@ -482,8 +498,22 @@ func (r Runner) agentInstallCommand(opts *commandOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install a unified automation & CI agent daemon as a user service",
-		Args:  noArgs("gs agent install [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--print]"),
+		Args:  noArgs("gs agent install --concurrency N [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !cmd.Flags().Changed("concurrency") {
+				return userError(
+					"invalid_args",
+					"--concurrency is required",
+					"Pass --concurrency <N> with a positive integer (for example: gs agent install --concurrency 1 --name <name>).",
+				)
+			}
+			if in.Concurrency < 1 {
+				return userError(
+					"invalid_args",
+					"--concurrency must be a positive integer",
+					"Pass --concurrency 1 or higher.",
+				)
+			}
 			return r.runAgentInstall(cmd.Context(), *opts, in)
 		},
 	}
@@ -494,7 +524,7 @@ func (r Runner) agentInstallCommand(opts *commandOptions) *cobra.Command {
 	cmd.Flags().StringVar(&in.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same daemon service")
 	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
-	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
+	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (required; positive integer)")
 	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
 	return cmd

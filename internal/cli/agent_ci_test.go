@@ -28,10 +28,10 @@ func TestAgentInstallAutomationRendersAutomationFlag(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "deploy-vm", Automation: true, Print: true}); err != nil {
+	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "deploy-vm", Automation: true, Concurrency: 2, Print: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout.String(), `ExecStart="/opt/gs" agent start --name "deploy-vm" --automation`) {
+	if !strings.Contains(stdout.String(), `ExecStart="/opt/gs" agent start --name "deploy-vm" --automation --concurrency "2"`) {
 		t.Fatalf("automation unit =\n%s", stdout.String())
 	}
 }
@@ -207,7 +207,7 @@ func TestAgentInstallAndUninstallLinux(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci-1", CI: true}); err != nil {
+	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci-1", CI: true, Concurrency: 1}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(accountHome, ".config", "systemd", "user", "gs-agent-ci-1.service")
@@ -216,7 +216,7 @@ func TestAgentInstallAndUninstallLinux(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if !strings.Contains(text, `ExecStart="/usr/local/bin/gs" agent start --name "ci-1" --ci`) || !strings.Contains(text, "Environment=\"GITSLICE_TRACE=1\"") || strings.Contains(text, "API_TOKEN") || !strings.Contains(text, "Environment=\"HOME="+home+"\"") || !strings.Contains(text, "WorkingDirectory="+home+"\n") {
+	if !strings.Contains(text, `ExecStart="/usr/local/bin/gs" agent start --name "ci-1" --ci --concurrency "1"`) || !strings.Contains(text, "Environment=\"GITSLICE_TRACE=1\"") || strings.Contains(text, "API_TOKEN") || !strings.Contains(text, "Environment=\"HOME="+home+"\"") || !strings.Contains(text, "WorkingDirectory="+home+"\n") {
 		t.Fatalf("unit =\n%s", text)
 	}
 	if !reflect.DeepEqual(calls, [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", "gs-agent-ci-1.service"}, {"loginctl", "show-user", "ci-user", "-p", "Linger", "--value"}}) {
@@ -255,12 +255,16 @@ func TestAgentInstallAndUninstallLaunchd(t *testing.T) {
 		},
 	}
 	r := Runner{Home: home, Dir: t.TempDir(), AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "mac-ci", CI: true}); err != nil {
+	if err := r.runAgentInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "mac-ci", CI: true, Concurrency: 4}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "Library", "LaunchAgents", "io.gitslice.agent.mac-ci.plist")
-	if _, err := os.Stat(path); err != nil {
+	data, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "<string>--concurrency</string>\n    <string>4</string>") {
+		t.Fatalf("plist missing --concurrency 4:\n%s", string(data))
 	}
 	if _, err := os.Stat(filepath.Join(home, "Library", "Logs", "gitslice")); err != nil {
 		t.Fatal(err)
@@ -294,7 +298,7 @@ func TestAgentInstallPrintAndInvalidName(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci", CI: true, Print: true}); err != nil {
+	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci", CI: true, Concurrency: 1, Print: true}); err != nil {
 		t.Fatal(err)
 	}
 	if called || stdout.Len() == 0 {
@@ -304,7 +308,7 @@ func TestAgentInstallPrintAndInvalidName(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("--print wrote %s: %v", path, err)
 	}
-	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "bad/name", CI: true}); !isUserErrorCode(err, "invalid_args") {
+	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "bad/name", CI: true, Concurrency: 1}); !isUserErrorCode(err, "invalid_args") {
 		t.Fatalf("invalid name error = %v", err)
 	}
 }
@@ -322,11 +326,65 @@ func TestAgentInstallWithoutAccountHomeProbeStaysUnderHome(t *testing.T) {
 		Command:      func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 	}
 	r := Runner{Home: home, Dir: t.TempDir(), AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "guarded", CI: true}); err != nil {
+	if err := r.runAgentInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "guarded", CI: true, Concurrency: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "gs-agent-guarded.service")); err != nil {
 		t.Fatalf("unit not under HOME: %v", err)
+	}
+}
+
+func TestAgentStartAndInstallRequirePositiveConcurrency(t *testing.T) {
+	home := t.TempDir()
+	cases := []struct {
+		name    string
+		args    []string
+		wantMsg string
+	}{
+		{
+			name:    "start missing concurrency",
+			args:    []string{"agent", "start", "--name", "devbox"},
+			wantMsg: "--concurrency is required",
+		},
+		{
+			name:    "start zero concurrency",
+			args:    []string{"agent", "start", "--name", "devbox", "--concurrency", "0"},
+			wantMsg: "--concurrency must be a positive integer",
+		},
+		{
+			name:    "start negative concurrency",
+			args:    []string{"agent", "start", "--name", "devbox", "--concurrency", "-2"},
+			wantMsg: "--concurrency must be a positive integer",
+		},
+		{
+			name:    "install missing concurrency",
+			args:    []string{"agent", "install", "--name", "devbox", "--print"},
+			wantMsg: "--concurrency is required",
+		},
+		{
+			name:    "install zero concurrency",
+			args:    []string{"agent", "install", "--name", "devbox", "--concurrency", "0", "--print"},
+			wantMsg: "--concurrency must be a positive integer",
+		},
+		{
+			name:    "install negative concurrency",
+			args:    []string{"agent", "install", "--name", "devbox", "--concurrency", "-1", "--print"},
+			wantMsg: "--concurrency must be a positive integer",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
+			err := r.Run(context.Background(), tc.args)
+			if !isUserErrorCode(err, "invalid_args") {
+				t.Fatalf("args %v: error = %v, want invalid_args", tc.args, err)
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("args %v: error = %q, want substring %q", tc.args, err.Error(), tc.wantMsg)
+			}
+		})
 	}
 }
 

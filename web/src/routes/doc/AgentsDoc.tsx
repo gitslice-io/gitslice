@@ -305,13 +305,15 @@ gs auth web-login --expires 2h --slice acme/payments --role reader --open`}</Com
         <p>
           An automation daemon on any machine with Docker or Podman runs a slice&apos;s CI checks
           and automation jobs and reports results back to the server. Use{" "}
-          <InlineCode>gs agent start --automation</InlineCode> to test interactively, or install it
-          as a background user service with <InlineCode>gs agent install --automation</InlineCode>{" "}
-          (<InlineCode>--automation</InlineCode> is the default on <InlineCode>install</InlineCode>;{" "}
-          <InlineCode>--ci</InlineCode> is kept as a legacy alias). See{" "}
-          <DocLink section="checks">CI Checks</DocLink> for full setup and backup pools.
+          <InlineCode>gs agent start --automation --concurrency 2</InlineCode> to test
+          interactively, or install it as a background user service with{" "}
+          <InlineCode>gs agent install --automation --concurrency 2</InlineCode> (
+          <InlineCode>--concurrency</InlineCode> is required; <InlineCode>--automation</InlineCode>{" "}
+          is the default on <InlineCode>install</InlineCode>; <InlineCode>--ci</InlineCode> is kept
+          as a legacy alias). See <DocLink section="checks">CI Checks</DocLink> for full setup and
+          backup pools.
         </p>
-        <CommandBlock label="CI daemon quickstart commands" lang="bash">{`gs agent start --automation`}</CommandBlock>
+        <CommandBlock label="CI daemon quickstart commands" lang="bash">{`gs agent start --automation --concurrency 2`}</CommandBlock>
       </DocSectionCard>
     </div>
   );

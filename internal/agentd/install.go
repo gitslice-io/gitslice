@@ -151,6 +151,9 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	if err != nil {
 		return err
 	}
+	if in.Concurrency < 1 {
+		return NewError("invalid_args", "--concurrency is required and must be a positive integer", "Pass --concurrency 1 or higher.")
+	}
 	runtimePref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
 	if err != nil {
 		return NewError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
@@ -195,9 +198,7 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	if in.PollInterval > 0 {
 		extraArgs = append(extraArgs, "--poll-interval", in.PollInterval.String())
 	}
-	if in.Concurrency > 0 {
-		extraArgs = append(extraArgs, "--concurrency", strconv.Itoa(in.Concurrency))
-	}
+	extraArgs = append(extraArgs, "--concurrency", strconv.Itoa(in.Concurrency))
 	definition, path, logPath := serviceDefinitionWithMode(p.OSName, serviceHome, name, gs, workingDir, automationFlag, allowedSlices, extraArgs, env)
 	if in.Print {
 		_, err := fmt.Fprint(stdout, definition)

@@ -124,7 +124,7 @@ export function runnerSpecChips(
     chips.push({ key: "runtime", label: "Host exec" });
   }
 
-  if (!compact && Number(metadata.checkConcurrency ?? 0) > 1) {
+  if (!compact && Number(metadata.checkConcurrency ?? 0) > 0) {
     chips.push({ key: "concurrency", label: `${metadata.checkConcurrency} parallel` });
   }
 

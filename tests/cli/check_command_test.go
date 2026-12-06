@@ -28,7 +28,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		r := cli.Runner{Home: home, Dir: t.TempDir(), Stdout: &lockedBuffer{}, Stderr: &lockedBuffer{}}
-		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "check-cmd-ci"})
+		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "check-cmd-ci", "--concurrency", "1"})
 	}()
 	defer func() {
 		stop()

@@ -687,13 +687,13 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
   checks, and services run on the host network with `--add-host <svc>:127.0.0.1`,
   while non-networked checks keep `--network=none`.
 - **Unified daemon CLI (`internal/agentd/`):**
-  - `gs agent start --automation --account <account> [--label <label>]` runs
+  - `gs agent start --concurrency <n> --automation --account <account> [--label <label>]` runs
     both the `agentd` `RunChecks` stream (for daemon-container `action.bash`)
-    and the `runs_on` claim loop in one process (`--ci` remains a compatible
-    alias).
+    and the `runs_on` claim loop in one process (`--concurrency` is required
+    and must be a positive integer; `--ci` remains a compatible alias).
   - `gs agent doctor` checks auth status, container runtime reachability,
     rootful/rootless mode, free disk, and host toolchains.
-  - `gs agent install --automation --name <name>` installs a persistent user
+  - `gs agent install --concurrency <n> --automation --name <name>` installs a persistent user
     service (systemd on Linux, LaunchAgent on macOS; `gs agent uninstall <name>`
     removes it).
 

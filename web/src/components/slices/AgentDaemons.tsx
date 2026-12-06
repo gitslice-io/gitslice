@@ -115,7 +115,7 @@ export function AgentDaemons() {
           <InfoPopover docSection="automations" label="About registered runners">
             Machines running{" "}
             <code className="font-mono text-[11px]">
-              gs agent start --automation --name &lt;name&gt;
+              gs agent start --automation --name &lt;name&gt; --concurrency &lt;n&gt;
             </code>{" "}
             or <code className="font-mono text-[11px]">gs agent runner</code> — yours and those of
             agents and accounts you administer. Assign labels inside Manage to route CI checks or
@@ -183,7 +183,7 @@ export function AgentDaemons() {
             No runners registered yet. On a machine that should run checks and folder automations,
             run{" "}
             <code className="font-mono text-xs">
-              gs agent start --automation --name &lt;name&gt;
+              gs agent start --automation --name &lt;name&gt; --concurrency &lt;n&gt;
             </code>{" "}
             and it appears here.
           </div>

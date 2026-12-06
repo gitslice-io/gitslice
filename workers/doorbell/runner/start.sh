@@ -79,7 +79,8 @@ if id -u runner >/dev/null 2>&1 && command -v su-exec >/dev/null 2>&1; then
 	chown -R runner:runner "$HOME" /var/cache/gitslice-checks
 	chmod 0700 "$HOME" "$HOME/.gitslice" /var/cache/gitslice-checks
 	chmod 0600 "$HOME/.gitslice/config.json"
-	exec su-exec runner gs agent start --ci --name "${GITSLICE_RUNNER_NAME:-cf-ci}" --detach-after 0 \
+	exec su-exec runner gs agent start --ci --name "${GITSLICE_RUNNER_NAME:-cf-ci}" \
+		--concurrency "${GITSLICE_CHECK_CONCURRENCY:-1}" --detach-after 0 \
 		--idle-timeout "${GITSLICE_RUNNER_IDLE:-90s}"
 fi
 
