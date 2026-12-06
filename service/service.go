@@ -203,6 +203,8 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Repository:      stores.Repository,
 			Slices:          stores.Slices,
 			Agents:          stores.Agents,
+			Blobs:           stores.Blobs,
+			Objects:         objectStore,
 			Analytics:       analyticsClient,
 			gitMirrorRunner: opts.GitMirrors,
 		},

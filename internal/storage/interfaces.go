@@ -177,6 +177,12 @@ type SliceStore interface {
 	CoveringIDsByPath(ctx context.Context, paths []string) (map[string][]string, error)
 }
 
+// AllSliceLister is optionally implemented by SliceStore backends to enumerate
+// every slice across all accounts (used by server-side migrations).
+type AllSliceLister interface {
+	ListAllSlices(ctx context.Context, includeArchived bool) ([]*corev1.Slice, error)
+}
+
 type CheckStore interface {
 	CreateCheckRun(ctx context.Context, in CheckRunInput) (*corev1.CheckRun, error)
 	GetCheckRun(ctx context.Context, runID string) (*corev1.CheckRun, error)

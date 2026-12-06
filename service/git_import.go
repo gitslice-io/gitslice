@@ -422,6 +422,9 @@ func (s *RepositoryService) requireImportSubmitApprovals(ctx context.Context, ch
 	if err := rules.requireGitsliceApproval(ctx, cs, headCommitID); err != nil {
 		return importRequirementError(cs, err)
 	}
+	if err := rules.validateAndAuthorizeSliceManifests(ctx, cs, headCommitID); err != nil {
+		return importRequirementError(cs, err)
+	}
 	if err := rules.requirePathOwnersApproval(ctx, cs, headCommitID); err != nil {
 		return importRequirementError(cs, err)
 	}

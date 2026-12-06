@@ -25,6 +25,7 @@ import (
 	"gitslice.io/gitslice/internal/model"
 	_ "gitslice.io/gitslice/internal/postgres"
 	"gitslice.io/gitslice/internal/storage"
+	"gitslice.io/gitslice/service"
 )
 
 type adminError struct {
@@ -114,8 +115,44 @@ func newRootCommand(stdout, stderr io.Writer, jsonMode *bool) *cobra.Command {
 	gcCmd.Flags().BoolVar(&gcDryRun, "dry-run", gcDryRun, "report only; required because deletion is future work")
 	gcCmd.Flags().IntVar(&gcSampleLimit, "sample-limit", gcSampleLimit, "maximum sample ids to print per category")
 
-	root.AddCommand(rebuildCmd, gcCmd)
+	migrateManifestsCmd := &cobra.Command{
+		Use:   "migrate-slice-manifests",
+		Short: "Materialize /<account>/.gitslice/slices/<slice>.yaml manifests for all existing slices",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runAdminMigrateSliceManifests(cmd.Context(), stdout, *jsonMode)
+		},
+	}
+
+	root.AddCommand(rebuildCmd, gcCmd, migrateManifestsCmd)
 	return root
+}
+
+func runAdminMigrateSliceManifests(ctx context.Context, stdout io.Writer, jsonOutput bool) error {
+	db, objectStore, err := openAdminStores(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	summary, err := service.MigrateAllSliceManifests(ctx, service.SliceManifestMigrationDeps{
+		Auth:       db.Auth(),
+		Repository: db.Repository(),
+		Slices:     db.Slices(),
+		Blobs:      db.Blobs(),
+		Objects:    objectStore,
+		Mirrors:    db.GitMirrors(),
+	})
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(summary)
+	}
+	fmt.Fprintf(stdout, "migrated %d/%d account(s): %d slice manifest(s) written, %d merge.yaml updated, %d slice(s) already migrated\n",
+		summary.AccountsMigrated, summary.AccountsScanned, summary.ManifestsWritten, summary.MergeFilesUpdated, summary.SlicesSkipped)
+	return nil
 }
 
 func runAdminRebuildIndexes(ctx context.Context, stdout io.Writer, jsonOutput bool, targetRef string, yes bool) error {

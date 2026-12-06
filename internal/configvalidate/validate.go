@@ -15,6 +15,7 @@ import (
 	"gitslice.io/gitslice/internal/hooks"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/owners"
+	"gitslice.io/gitslice/internal/slicemanifest"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 	"gopkg.in/yaml.v3"
 )
@@ -58,6 +59,7 @@ func SupportedConfigNames() []string {
 		"hooks.yaml",
 		"owners.yaml",
 		"merge.yaml",
+		"slices/<slice>.yaml",
 	}
 }
 
@@ -66,6 +68,9 @@ func KindFromPath(p string) (configv1.ConfigKind, bool) {
 	cleaned := cleanSlashPath(p)
 	if cleaned == "" || cleaned == "." || cleaned == "/" {
 		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false
+	}
+	if slicemanifest.IsManifestPath(cleaned) {
+		return configv1.ConfigKind_CONFIG_KIND_SLICE, true
 	}
 	if path.Base(path.Dir(cleaned)) != ".gitslice" {
 		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false
@@ -99,6 +104,8 @@ func KindName(k configv1.ConfigKind) string {
 		return "owners"
 	case configv1.ConfigKind_CONFIG_KIND_MERGE:
 		return "merge"
+	case configv1.ConfigKind_CONFIG_KIND_SLICE:
+		return "slice"
 	default:
 		return "unknown"
 	}
@@ -355,7 +362,10 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 			return res
 		}
 		if parsed != nil {
-			entries := make([]string, 0, len(parsed.Rules))
+			entries := make([]string, 0, len(parsed.Rules)+1)
+			if parsed.MergeOnSubmit != nil {
+				entries = append(entries, fmt.Sprintf("merge_on_submit=%t", *parsed.MergeOnSubmit))
+			}
 			for _, rule := range parsed.Rules {
 				entries = append(entries, strings.Join(rule.Paths, ", "))
 			}
@@ -424,6 +434,29 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 			if opts.IncludeParsed {
 				res.Parsed = &configv1.FileValidationResult_Agent{
 					Agent: AgentToProto(parsed),
+				}
+			}
+		}
+		return res
+
+	case configv1.ConfigKind_CONFIG_KIND_SLICE:
+		acct, slug, _ := slicemanifest.ParseManifestPath(cleanSlashPath(p))
+		parsed, err := slicemanifest.Parse(acct, slug, data)
+		if err != nil {
+			addIssue("", err.Error())
+			return res
+		}
+		if parsed != nil {
+			entries := make([]string, 0, len(parsed.Paths)+1)
+			entries = append(entries, parsed.Paths...)
+			if parsed.Mirror != nil {
+				entries = append(entries, "mirror:"+parsed.Mirror.URL)
+			}
+			res.Entries = entries
+			res.EntryCount = int32(len(entries))
+			if opts.IncludeParsed {
+				res.Parsed = &configv1.FileValidationResult_Slice{
+					Slice: SliceManifestToProto(parsed),
 				}
 			}
 		}

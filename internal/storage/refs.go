@@ -141,3 +141,21 @@ type RefLister interface {
 type RefDirectoryEnsurer interface {
 	EnsureDirectoriesOnRef(ctx context.Context, targetRef, subjectID string, dirPaths []string, message string) ([]string, error)
 }
+
+// DirectFileEdit describes a single file upsert, delete, or mkdir edit applied
+// directly onto a ref via RefEditCommitter.
+type DirectFileEdit struct {
+	Op          string // "upsert", "delete", or "mkdir"
+	Path        string
+	BlobID      string
+	ContentHash string
+	Size        int64
+	Mode        uint32
+}
+
+// RefEditCommitter is optionally implemented by RepositoryStore backends to
+// commit file edits directly onto a target ref in a single atomic commit.
+// Blobs referenced by upsert edits must already be persisted in object storage.
+type RefEditCommitter interface {
+	CommitEditsOnRef(ctx context.Context, targetRef, subjectID string, edits []DirectFileEdit, message string) (commitID string, err error)
+}

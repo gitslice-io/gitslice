@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -60,9 +61,6 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	if !slice.GetMergeOnSubmit() {
-		return nil, nil
-	}
 	targetRef := strings.TrimSpace(cs.GetTargetRef())
 	if targetRef == "" {
 		var refErr error
@@ -74,6 +72,13 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 	head, err := s.Repository.GetRef(ctx, targetRef)
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	mergeEnabled, err := s.effectiveMergeOnSubmit(ctx, slice, cs, head.GetCommitId())
+	if err != nil {
+		return nil, err
+	}
+	if !mergeEnabled {
+		return nil, nil
 	}
 	stack := s.stacks()
 	update, err := stack.rebasedUpdate(ctx, cs, current, head.GetCommitId(), "", &corev1.UpdateChangesetRequest{
@@ -313,4 +318,78 @@ func (s *ChangesetService) lockMergeTarget(ctx context.Context, cs *corev1.Chang
 			localUnlock()
 		})
 	}, nil
+}
+
+// effectiveMergeOnSubmit resolves merge_on_submit from the landed head's
+// .gitslice/merge.yaml files across every touched path in cs (strictest false
+// wins across multi-directory changesets), falling back to slice.MergeOnSubmit
+// when no governing .gitslice/merge.yaml specifies merge_on_submit.
+func (s *ChangesetService) effectiveMergeOnSubmit(ctx context.Context, slice *corev1.Slice, cs *corev1.Changeset, headCommitID string) (bool, error) {
+	fallback := slice.GetMergeOnSubmit()
+	if s.Repository == nil || s.ObjectStore == nil || strings.TrimSpace(headCommitID) == "" {
+		return fallback, nil
+	}
+	touched := collectChangesetTouchedPaths(cs)
+	if len(touched) == 0 {
+		return fallback, nil
+	}
+	rootTreeID, err := s.Repository.RootTreeForCommit(ctx, headCommitID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return fallback, nil
+		}
+		return false, grpcError(err)
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	resolver := newMergeRuleResolver(s.Repository, s.ObjectStore)
+	sawTrue := false
+	for _, p := range touched {
+		enabled, ok, lookupErr := mergerules.LookupMergeOnSubmitWithResolver(ctx, resolver, rootTreeID, account, p)
+		if lookupErr != nil {
+			return false, status.Errorf(codes.FailedPrecondition, "invalid .gitslice/merge.yaml: %v", lookupErr)
+		}
+		if !ok {
+			continue
+		}
+		if !enabled {
+			return false, nil
+		}
+		sawTrue = true
+	}
+	if sawTrue {
+		return true, nil
+	}
+	return fallback, nil
+}
+
+func collectChangesetTouchedPaths(cs *corev1.Changeset) []string {
+	if cs == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	for _, p := range cs.GetAffectedPaths() {
+		add(p)
+	}
+	if cur := currentPatchset(cs); cur != nil {
+		for _, p := range cur.GetChangedPaths() {
+			add(p)
+		}
+		for _, edit := range cur.GetFileEdits() {
+			add(edit.GetPath())
+			add(edit.GetOldPath())
+		}
+	}
+	return out
 }

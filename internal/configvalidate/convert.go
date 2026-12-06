@@ -10,6 +10,7 @@ import (
 	"gitslice.io/gitslice/internal/hooks"
 	"gitslice.io/gitslice/internal/mergerules"
 	"gitslice.io/gitslice/internal/owners"
+	"gitslice.io/gitslice/internal/slicemanifest"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 )
 
@@ -282,6 +283,10 @@ func MergeToProto(f *mergerules.File) *configv1.MergeFile {
 		Version: 1,
 		Dir:     f.Dir,
 	}
+	if f.MergeOnSubmit != nil {
+		v := *f.MergeOnSubmit
+		out.MergeOnSubmit = &v
+	}
 	if len(f.Rules) > 0 {
 		out.Rules = make([]*configv1.MergeRule, 0, len(f.Rules))
 		for _, r := range f.Rules {
@@ -399,5 +404,36 @@ func cloneStringMap(src map[string]string) map[string]string {
 	}
 	out := make(map[string]string, len(src))
 	maps.Copy(out, src)
+	return out
+}
+
+// SliceManifestToProto converts a parsed slicemanifest.File to its canonical protobuf representation.
+func SliceManifestToProto(f *slicemanifest.File) *configv1.SliceManifestFile {
+	if f == nil {
+		return nil
+	}
+	out := &configv1.SliceManifestFile{
+		Version:     1,
+		Account:     f.Account,
+		Slice:       f.Slice,
+		Description: f.Description,
+		Paths:       cloneStrings(f.Paths),
+	}
+	if f.Mirror != nil {
+		out.Mirror = &configv1.SliceMirrorConfig{
+			Mode:                f.Mirror.Mode,
+			Url:                 f.Mirror.URL,
+			Branch:              f.Mirror.Branch,
+			Username:            f.Mirror.Username,
+			TokenSecret:         f.Mirror.TokenSecret,
+			WebhookSecret:       f.Mirror.WebhookSecret,
+			PollIntervalSeconds: f.Mirror.PollIntervalSeconds,
+			MirrorChangesets:    f.Mirror.MirrorChangesets,
+			ChangesetRefPrefix:  f.Mirror.ChangesetRefPrefix,
+			OpenPullRequests:    f.Mirror.OpenPullRequests,
+			PrIdentity:          f.Mirror.PRIdentity,
+			RequireUserIdentity: f.Mirror.RequireUserIdentity,
+		}
+	}
 	return out
 }

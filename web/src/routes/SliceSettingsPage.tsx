@@ -1,24 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { useParams } from "@tanstack/react-router";
 
 import { useApi } from "../api/useApi";
 import { Breadcrumb } from "../components/Breadcrumb";
 import { PageHeader } from "../components/PageHeader";
-import { ConnectAgentPanel } from "../components/slices/ConnectAgentPanel";
-import { SliceCIDaemonPanel } from "../components/slices/SliceCIDaemonPanel";
-import { SliceDefinitionSettingsPanel } from "../components/slices/SliceDefinitionSettingsPanel";
-import { SliceDescriptionPanel } from "../components/slices/SliceDescriptionPanel";
-import { SliceGitMirrorPanel } from "../components/slices/SliceGitMirrorPanel";
+import { SliceConfigFilesPanel } from "../components/slices/SliceConfigFilesPanel";
 import { SliceMembersPanel } from "../components/slices/SliceMembersPanel";
-import { SliceMergeOnSubmitPanel } from "../components/slices/SliceMergeOnSubmitPanel";
 import {
   SliceLoadingBlock,
   SliceNotice,
   SlicePageHeader,
-  SlicePanel,
   getErrorMessage,
   sliceDisplayName
 } from "../components/slices/SlicePageParts";
+import { SliceVisibilityPanel } from "../components/slices/SliceVisibilityPanel";
 import { useSlicePermissions } from "../lib/permissions";
 import { sliceBreadcrumbItems, toSliceRouteParams } from "../lib/sliceRoutes";
 import { sliceRefQuery } from "../queries/slices";
@@ -83,9 +78,8 @@ export function SliceSettingsPage() {
 
   const sliceLabel = sliceDisplayName(slice);
   const sliceCrumbs = sliceBreadcrumbItems(slice.ref ?? routeSliceRef, viewerAccounts);
-  // Slice admins (including external or @group slice admins) manage slice
-  // members; account owners and admins manage the slice definition, CI daemon,
-  // secrets, and Git mirror.
+  // Slice admins manage slice members; account owners and admins manage
+  // control-plane visibility, secrets, and mirror sync operations.
   const settingsSlice = slice.ref ?? routeSliceRef;
   const canManageMembers = Boolean(settingsSlice) && slicePermissions.canAdmin;
   const canManageAccountSettings = Boolean(settingsSlice) && slicePermissions.isAccountAdmin;
@@ -108,78 +102,30 @@ export function SliceSettingsPage() {
           </h1>
         }
       />
-      {canManageAccountSettings ? (
-        <div className="mt-6">
-          <SliceDescriptionPanel slice={slice} />
-        </div>
-      ) : null}
 
-      {canManageAccountSettings ? (
-        <div className="mt-8">
-          <SliceMergeOnSubmitPanel slice={slice} />
-        </div>
-      ) : null}
-
-      <SliceDefinitionSettingsPanel
-        canEdit={canManageAccountSettings}
-        isReloading={sliceQuery.isFetching}
-        onReload={() => {
-          void sliceQuery.refetch();
-        }}
-        routeAccount={routeAccount}
-        routeSlice={routeSlice}
-        slice={slice}
-      >
-        <SliceCIDaemonPanel
+      <div className="mt-6 space-y-8">
+        <SliceVisibilityPanel
           canEdit={canManageAccountSettings}
+          isReloading={sliceQuery.isFetching}
+          onReload={() => {
+            void sliceQuery.refetch();
+          }}
           routeAccount={routeAccount}
           routeSlice={routeSlice}
           slice={slice}
         />
-      </SliceDefinitionSettingsPanel>
 
-      {canManageMembers && settingsSlice ? (
-        <div className="mt-8">
+        <SliceConfigFilesPanel
+          canManageAccountSettings={canManageAccountSettings}
+          routeAccount={routeAccount}
+          routeSlice={routeSlice}
+          slice={slice}
+        />
+
+        {canManageMembers && settingsSlice ? (
           <SliceMembersPanel slice={settingsSlice} />
-        </div>
-      ) : null}
-
-      {canManageMembers && settingsSlice ? (
-        <div className="mt-8">
-          <ConnectAgentPanel slice={settingsSlice} />
-        </div>
-      ) : null}
-
-      {canManageAccountSettings && settingsSlice ? (
-        <div className="mt-8">
-          <SlicePanel>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 max-w-2xl">
-                <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
-                  Folder policy & secrets
-                </h2>
-                <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-                  Secrets, checks, automations, and owners live on folders in{" "}
-                  <span className="font-mono">/{routeAccount}</span> rather than individual slices.
-                </p>
-              </div>
-              <Link
-                className="shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-950"
-                params={{ account: routeAccount }}
-                to="/accounts/$account/secrets"
-              >
-                Manage folder secrets
-              </Link>
-            </div>
-          </SlicePanel>
-        </div>
-      ) : null}
-
-      {canManageAccountSettings && settingsSlice ? (
-        <div className="mt-8">
-          <SliceGitMirrorPanel slice={settingsSlice} />
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </section>
   );
 }

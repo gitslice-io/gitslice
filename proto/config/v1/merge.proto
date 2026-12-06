@@ -42,6 +42,9 @@ message MergeFile {
 
   // Ordered list of path-based merge policy and hot-file conflict resolution rules (first matching rule wins).
   repeated MergeRule rules = 3;
+
+  // When true, stale changesets touching paths governed by this file auto-merge onto the latest base on submit (re-running required checks and approvals). When false, auto-merge on submit is explicitly disabled even if an ancestor folder or slice enables it; across multi-directory changesets, strictest (false) wins.
+  optional bool merge_on_submit = 4;
 }
 
 // MergeRule maps path globs to a merge policy or hot-file conflict resolution strategy.

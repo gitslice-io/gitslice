@@ -89,13 +89,15 @@ type MatchedRule struct {
 
 // File is a parsed rules file, for the folder Dir.
 type File struct {
-	Dir   string
-	Rules []Rule
+	Dir           string
+	MergeOnSubmit *bool
+	Rules         []Rule
 }
 
 type rawFile struct {
-	Version int `yaml:"version"`
-	Rules   []struct {
+	Version       int   `yaml:"version"`
+	MergeOnSubmit *bool `yaml:"merge_on_submit"`
+	Rules         []struct {
 		Paths               []string `yaml:"paths"`
 		Merge               string   `yaml:"merge"`
 		Recheck             []string `yaml:"recheck"`
@@ -118,6 +120,10 @@ func Parse(dir string, data []byte) (*File, error) {
 		return nil, fmt.Errorf("%s/%s: version must be 1", strings.TrimSuffix(dir, "/"), ConfigName)
 	}
 	out := &File{Dir: dir}
+	if raw.MergeOnSubmit != nil {
+		v := *raw.MergeOnSubmit
+		out.MergeOnSubmit = &v
+	}
 	for i, r := range raw.Rules {
 		if len(r.Paths) == 0 {
 			return nil, fmt.Errorf("rule %d: paths is required", i+1)
@@ -302,6 +308,25 @@ func LookupRuleWithResolver(ctx context.Context, resolver *gitslicecfg.Resolver[
 		return MatchedRule{}, false, nil
 	}
 	return MatchedRule{Dir: f.Dir, Rule: r}, true, nil
+}
+
+// LookupMergeOnSubmitWithResolver walks candidate .gitslice/merge.yaml files
+// above p (nearest-first, bounded at /<account>) and returns the first explicit
+// merge_on_submit setting. ok is false when no ancestor sets merge_on_submit.
+func LookupMergeOnSubmitWithResolver(ctx context.Context, resolver *gitslicecfg.Resolver[*File], treeID, account, p string) (enabled bool, ok bool, err error) {
+	if resolver == nil {
+		return false, false, nil
+	}
+	for _, cfgPath := range gitslicecfg.ConfigPaths(account, p, ConfigName) {
+		f, exists, loadErr := resolver.Resolve(ctx, treeID, cfgPath)
+		if loadErr != nil {
+			return false, false, loadErr
+		}
+		if exists && f != nil && f.MergeOnSubmit != nil {
+			return *f.MergeOnSubmit, true, nil
+		}
+	}
+	return false, false, nil
 }
 
 // Lookup finds the strategy for p. read returns a rules file's content at

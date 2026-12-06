@@ -279,6 +279,7 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 		return nil, grpcError(err)
 	}
 	runner.Notify()
+	s.syncSliceManifest(ctx, subjectID, slice, "Update slice manifest mirror for "+slice.GetRef().GetAccount()+":"+slice.GetRef().GetSlice())
 	out := gitMirrorProto(mirror, slice)
 	if csStore, ok := runner.Mirrors.(storage.GitMirrorChangesetStore); ok {
 		if tasks, listErr := csStore.ListChangesetMirrors(ctx, slice.GetId()); listErr == nil && len(tasks) > 0 {
@@ -290,13 +291,14 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 
 // DeleteSliceGitMirror stops mirroring the slice.
 func (s *SliceService) DeleteSliceGitMirror(ctx context.Context, req *corev1.DeleteSliceGitMirrorRequest) (*corev1.Empty, error) {
-	_, slice, runner, err := s.gitMirrorSlice(ctx, req.GetSlice(), true)
+	subjectID, slice, runner, err := s.gitMirrorSlice(ctx, req.GetSlice(), true)
 	if err != nil {
 		return nil, err
 	}
 	if err := runner.Mirrors.DeleteGitMirror(ctx, slice.GetId()); err != nil {
 		return nil, grpcError(err)
 	}
+	s.syncSliceManifest(ctx, subjectID, slice, "Remove Git mirror from slice manifest for "+slice.GetRef().GetAccount()+":"+slice.GetRef().GetSlice())
 	return &corev1.Empty{}, nil
 }
 

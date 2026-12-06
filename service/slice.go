@@ -23,6 +23,8 @@ type SliceService struct {
 	Repository      storage.RepositoryStore
 	Slices          storage.SliceStore
 	Agents          storage.AgentStore
+	Blobs           storage.BlobStore
+	Objects         ObjectStore
 	Analytics       analytics.Client
 	gitMirrorRunner *gitmirror.Runner
 }
@@ -102,6 +104,7 @@ func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceR
 		}
 	}
 	if slice != nil {
+		s.syncSliceManifest(ctx, subjectID, slice, fmt.Sprintf("Create slice manifest for %s:%s", ref.Account, ref.Slice))
 		captureAnalytics(ctx, s.Analytics, analytics.EventSliceCreated, map[string]any{
 			analytics.PropSliceID: slice.Id,
 		})
@@ -280,6 +283,11 @@ func (s *SliceService) UpdateSliceDefinition(ctx context.Context, req *corev1.Up
 	definition, err := s.Slices.UpdateDefinition(ctx, subjectID, req.SliceId, req.ExpectedDefinitionHash, def)
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	if !sameStringSet(current.Definition.GetIncludedPaths(), definition.GetIncludedPaths()) {
+		if updated, getErr := s.Slices.Get(ctx, req.SliceId); getErr == nil && updated != nil {
+			s.syncSliceManifest(ctx, subjectID, updated, fmt.Sprintf("Update slice manifest paths for %s:%s", updated.GetRef().GetAccount(), updated.GetRef().GetSlice()))
+		}
 	}
 	return definition, nil
 }
@@ -551,10 +559,12 @@ func (s *SliceService) DeleteSlice(ctx context.Context, req *corev1.DeleteSliceR
 		if err := s.Slices.Delete(ctx, req.SliceId); err != nil {
 			return nil, grpcError(err)
 		}
+		s.deleteSliceManifest(ctx, subjectID, slice)
 		return &corev1.DeleteSliceResponse{SliceId: req.SliceId}, nil
 	}
 	if err := s.retireSlice(ctx, slice); err != nil {
 		return nil, err
 	}
+	s.deleteSliceManifest(ctx, subjectID, slice)
 	return &corev1.DeleteSliceResponse{SliceId: req.SliceId, HistoryKept: true}, nil
 }

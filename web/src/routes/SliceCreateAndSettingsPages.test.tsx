@@ -83,140 +83,72 @@ describe("slice creation and settings route pages", () => {
     expectHealthy(consoleError);
   });
 
-  it("updates the slice CI daemon from settings", async () => {
+  it("renders links to file-backed config and updates visibility from settings", async () => {
     authMock.current = { isLoaded: true, isSignedIn: true };
     const api = makeSlicePagesApi();
     const slice = {
-      id: "slice_nic_home",
-      ref: { account: "nic", slice: "home" },
+      id: "slice_nic_billing",
+      ref: { account: "nic", slice: "billing" },
       definition: {
-        sliceId: "slice_nic_home",
+        sliceId: "slice_nic_billing",
         version: "2",
-        includedPaths: ["/nic"],
-        visibility: "public",
+        includedPaths: ["/nic/billing", "/nic/shared"],
+        visibility: "private",
         requiredApprovals: 0
       },
-      definitionHash: "sha256:abc",
-      ciDaemonId: "daemon_1"
+      definitionHash: "sha256:abc"
     };
     api.resolveSlice = vi.fn().mockResolvedValue(slice);
-    api.listDaemons = vi.fn().mockResolvedValue({
-      daemons: [
-        {
-          id: "daemon_1",
-          name: "runner-one",
-          runtime: "codex",
-          status: "online",
-          version: "1.0.0"
+    api.updateSliceDefinition = vi.fn().mockResolvedValue({
+      ...slice.definition,
+      visibility: "public"
+    });
+    api.getSliceGitMirror = vi.fn().mockResolvedValue({
+      slice: { account: "nic", slice: "billing" },
+      url: "https://github.com/nic/billing.git",
+      branch: "main",
+      mode: "push",
+      lastPushedCommit: "abcdef1234567890"
+    });
+    api.pushSliceGitMirror = vi.fn().mockResolvedValue({
+      slice: { account: "nic", slice: "billing" },
+      url: "https://github.com/nic/billing.git",
+      branch: "main",
+      mode: "push",
+      pending: true
+    });
+    apiMock.current = api;
+
+    renderSliceRoute(<SliceSettingsPage />);
+
+    // Links directly to the account-root slice manifest and folder policy files.
+    expect(await screen.findByText("/nic/.gitslice/slices/billing.yaml")).toBeInTheDocument();
+    expect(screen.getByText("/nic/.gitslice/merge.yaml")).toBeInTheDocument();
+    expect(screen.getByText("/nic/.gitslice/automations.yaml")).toBeInTheDocument();
+    expect(screen.getByText("/nic/.gitslice/owners.yaml")).toBeInTheDocument();
+
+    // Displays read-only Git mirror status and Push now without rendering a config form.
+    expect(await screen.findByText(/https:\/\/github\.com\/nic\/billing\.git/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Push now" }));
+    await waitFor(() =>
+      expect(api.pushSliceGitMirror).toHaveBeenCalledWith({
+        slice: { account: "nic", slice: "billing" }
+      })
+    );
+
+    // Visibility can still be updated via the control plane.
+    fireEvent.change(screen.getByLabelText("Visibility"), { target: { value: "public" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
+    await waitFor(() =>
+      expect(api.updateSliceDefinition).toHaveBeenCalledWith({
+        definition: {
+          ...slice.definition,
+          visibility: "public"
         },
-        {
-          id: "daemon_2",
-          name: "runner-two",
-          runtime: "codex",
-          status: "online",
-          version: "1.0.1"
-        },
-        {
-          id: "daemon_3",
-          name: "offline-runner",
-          runtime: "codex",
-          status: "offline",
-          version: "1.0.0"
-        }
-      ]
-    });
-    api.setSliceCIDaemon = vi.fn().mockResolvedValue({
-      ...slice,
-      ciDaemonId: "daemon_2"
-    });
-    apiMock.current = api;
-
-    renderSliceRoute(<SliceSettingsPage />);
-
-    expect(await screen.findByText("daemon_1")).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "Add to pool: runner-two" }));
-
-    await waitFor(() =>
-      expect(api.setSliceCIDaemon).toHaveBeenCalledWith({
-        add: true,
-        daemonId: "daemon_2",
-        slice: { account: "nic", slice: "home" }
+        expectedDefinitionHash: "sha256:abc",
+        sliceId: "slice_nic_billing"
       })
     );
-  });
-
-  it("adds a backup runner and removes one from the pool", async () => {
-    authMock.current = { isLoaded: true, isSignedIn: true };
-    const api = makeSlicePagesApi();
-    const slice = {
-      id: "slice_nic_home",
-      ref: { account: "nic", slice: "home" },
-      definition: { sliceId: "slice_nic_home", version: "2", includedPaths: ["/nic"], visibility: "private" },
-      ciDaemonId: "daemon_1",
-      ciDaemonName: "runner-one",
-      ciDaemonIds: ["daemon_1", "daemon_3"],
-      ciDaemonNames: ["runner-one", "offline-runner"]
-    };
-    api.resolveSlice = vi.fn().mockResolvedValue(slice);
-    api.listDaemons = vi.fn().mockResolvedValue({
-      daemons: [
-        { id: "daemon_1", name: "runner-one", runtime: "ci", status: "online" },
-        { id: "daemon_2", name: "runner-two", runtime: "ci", status: "online" },
-        { id: "daemon_3", name: "offline-runner", runtime: "ci", status: "offline" }
-      ]
-    });
-    api.setSliceCIDaemon = vi.fn().mockResolvedValue(slice);
-    apiMock.current = api;
-
-    renderSliceRoute(<SliceSettingsPage />);
-
-    expect(await screen.findByText("Primary")).toBeInTheDocument();
-    expect(screen.getByText("Fallback #2")).toBeInTheDocument();
-    expect(screen.getByText("offline-runner")).toBeInTheDocument();
-    // Only online daemons not in the pool are offered to add.
-    expect(screen.queryByRole("button", { name: "Add to pool: runner-one" })).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "Add to pool: runner-two" }));
-    await waitFor(() =>
-      expect(api.setSliceCIDaemon).toHaveBeenCalledWith({
-        add: true,
-        daemonId: "daemon_2",
-        slice: { account: "nic", slice: "home" }
-      })
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Remove offline-runner" }));
-    await waitFor(() =>
-      expect(api.setSliceCIDaemon).toHaveBeenLastCalledWith({
-        daemonId: "daemon_3",
-        remove: true,
-        slice: { account: "nic", slice: "home" }
-      })
-    );
-  });
-
-  it("names the slice's CI daemon, even for someone who cannot list it", async () => {
-    const api = makeSlicePagesApi();
-    api.resolveSlice = vi.fn().mockResolvedValue({
-      id: "slice_nic_home",
-      ref: { account: "nic", slice: "home" },
-      definition: {
-        sliceId: "slice_nic_home",
-        version: "2",
-        includedPaths: ["/nic"],
-        visibility: "public",
-        requiredApprovals: 0
-      },
-      definitionHash: "sha256:abc",
-      ciDaemonId: "agent_f83ad2fa",
-      ciDaemonName: "Main CI"
-    });
-    // The viewer lists no daemons: the agent that runs CI is not theirs.
-    api.listDaemons = vi.fn().mockResolvedValue({ daemons: [] });
-    apiMock.current = api;
-
-    renderSliceRoute(<SliceSettingsPage />);
-
-    expect(await screen.findByText("Main CI")).toBeInTheDocument();
-    expect(screen.getByText("agent_f83ad2fa")).toBeInTheDocument();
   });
 
   it("renders the new slice page", async () => {

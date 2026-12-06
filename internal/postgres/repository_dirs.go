@@ -380,3 +380,251 @@ func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.D
 	`, targetRef, commitID, baseCommitID)
 	return err
 }
+
+// CommitEditsOnRef applies validated direct file edits (upsert, delete, mkdir)
+// onto targetRef in a single atomic commit. Blobs referenced by upsert edits
+// must already exist in object storage.
+func (s *RepositoryStore) CommitEditsOnRef(ctx context.Context, targetRef, subjectID string, edits []storage.DirectFileEdit, message string) (string, error) {
+	targetRef = normalizeTargetRef(targetRef)
+	if len(edits) == 0 {
+		return "", nil
+	}
+	if s.trees == nil {
+		return "", fmt.Errorf("tree store is not configured")
+	}
+	message = strings.TrimSpace(message)
+	if message == "" {
+		message = "Update files"
+	}
+
+	if s.leases != nil {
+		leaseName := storage.PublisherLeaseName(targetRef)
+		leaseOwner, randErr := objectid.RandomID("edit")
+		if randErr != nil || leaseOwner == "" {
+			leaseOwner = "commit_edits"
+		} else {
+			leaseOwner = storage.FormatLeaseOwner("commit_edits", leaseOwner)
+		}
+		releaseLease, acquired, leaseErr := storage.AcquireLeaseWithRetry(
+			ctx,
+			s.leases,
+			leaseName,
+			leaseOwner,
+			ensureDirsLeaseTTL,
+			ensureDirsLeaseWait,
+		)
+		if leaseErr != nil {
+			if ctx.Err() != nil {
+				return "", leaseErr
+			}
+			slog.Debug("commit edits publisher lease acquire failed; falling back to ref CAS", "ref", targetRef, "error", leaseErr)
+		} else if acquired && releaseLease != nil {
+			stopRenew := storage.KeepLeaseAlive(ctx, s.leases, leaseName, leaseOwner, ensureDirsLeaseTTL)
+			defer func() {
+				stopRenew()
+				releaseLease()
+			}()
+		}
+	}
+
+	const maxCASAttempts = 5
+	for attempt := 0; attempt < maxCASAttempts; attempt++ {
+		var currentCommitID, rootTreeID string
+		err := s.db.QueryRowContext(ctx, `
+			select r.commit_id, c.root_tree_id
+			from refs r
+			join commits c on c.id = r.commit_id
+			where r.name = $1
+		`, targetRef).Scan(&currentCommitID, &rootTreeID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		if err != nil {
+			return "", err
+		}
+
+		var treeEdits []treestore.FileEdit
+		var fileEdits []*corev1.FileEdit
+		var changedPaths []string
+		seenChanged := make(map[string]struct{}, len(edits))
+		addChanged := func(p string) {
+			if _, dup := seenChanged[p]; dup {
+				return
+			}
+			seenChanged[p] = struct{}{}
+			changedPaths = append(changedPaths, p)
+		}
+
+		for _, edit := range edits {
+			p := strings.TrimSpace(edit.Path)
+			if p == "" {
+				continue
+			}
+			switch edit.Op {
+			case "mkdir":
+				treeEdits = append(treeEdits, treestore.FileEdit{Op: "mkdir", Path: p})
+				fileEdits = append(fileEdits, &corev1.FileEdit{Op: "mkdir", Path: p})
+				addChanged(p)
+			case "upsert":
+				mode := edit.Mode
+				if mode == 0 {
+					mode = 0o100644
+				}
+				treeEdits = append(treeEdits, treestore.FileEdit{
+					Op:   "upsert",
+					Path: p,
+					File: &treestore.FileEntry{
+						Path:        p,
+						BlobID:      edit.BlobID,
+						ContentHash: edit.ContentHash,
+						Mode:        mode,
+						Size:        edit.Size,
+					},
+				})
+				fileEdits = append(fileEdits, &corev1.FileEdit{
+					Op:          "upsert",
+					Path:        p,
+					BlobId:      edit.BlobID,
+					ContentHash: edit.ContentHash,
+					Mode:        mode,
+				})
+				addChanged(p)
+			case "delete":
+				if _, getErr := s.trees.GetEntry(ctx, rootTreeID, p); errors.Is(getErr, treestore.ErrNotFound) {
+					continue
+				} else if getErr != nil {
+					return "", getErr
+				}
+				treeEdits = append(treeEdits, treestore.FileEdit{Op: "delete", Path: p})
+				fileEdits = append(fileEdits, &corev1.FileEdit{Op: "delete", Path: p})
+				addChanged(p)
+			}
+		}
+		if len(treeEdits) == 0 {
+			return currentCommitID, nil
+		}
+
+		newRootTreeID, err := s.trees.ApplyEdits(ctx, rootTreeID, treeEdits)
+		if err != nil {
+			if strings.Contains(err.Error(), "is not a directory") {
+				return "", fmt.Errorf("%w: %v", ErrInvalid, err)
+			}
+			return "", err
+		}
+
+		targets := pathHeadRefreshTargetsForEdits(fileEdits)
+		heads := make([]PathHead, 0, len(targets))
+		for _, target := range targets {
+			entry, getErr := s.trees.GetEntry(ctx, newRootTreeID, target.Path)
+			if errors.Is(getErr, treestore.ErrNotFound) {
+				heads = append(heads, PathHead{
+					Path:             target.Path,
+					EntryFingerprint: MissingEntryFingerprint(),
+				})
+				continue
+			}
+			if getErr != nil {
+				return "", getErr
+			}
+			heads = append(heads, pathHeadFromTreeEntry(treeEntryFromTree(*entry)))
+		}
+
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return "", err
+		}
+		d := dialectForDB(s.db)
+		var lockedCommitID string
+		err = tx.QueryRowContext(ctx, `
+			select commit_id
+			from refs
+			where name = $1
+			`+rowLockNoKeyUpdateDialect(d), targetRef).Scan(&lockedCommitID)
+		if errors.Is(err, sql.ErrNoRows) {
+			_ = tx.Rollback()
+			return "", ErrNotFound
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return "", err
+		}
+		if lockedCommitID != currentCommitID {
+			_ = tx.Rollback()
+			continue
+		}
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		commitID := objectid.CommitID(objectid.CommitObject{
+			ParentIDs:    []string{currentCommitID},
+			RootTreeID:   newRootTreeID,
+			Author:       subjectID,
+			Message:      message,
+			CreatedAt:    now,
+			ChangedPaths: changedPaths,
+		})
+		parentJSON, err := encodeJSON([]string{currentCommitID})
+		if err != nil {
+			_ = tx.Rollback()
+			return "", err
+		}
+		changedJSON, err := encodeJSON(changedPaths)
+		if err != nil {
+			_ = tx.Rollback()
+			return "", err
+		}
+		commitInsertSQL := d.UpsertDoNothingSQL(
+			"commits",
+			[]string{"id", "parent_ids", "first_parent_id", "root_tree_id", "author_subject_id", "message", "created_at", "changed_paths", "metadata"},
+			[]string{"id"},
+			1,
+		)
+		if _, err := tx.ExecContext(ctx, commitInsertSQL, commitID, parentJSON, nullString(currentCommitID), newRootTreeID, subjectID, message, now, changedJSON, "{}"); err != nil {
+			_ = tx.Rollback()
+			return "", err
+		}
+		res, err := tx.ExecContext(ctx, `
+			update refs
+			set commit_id = $1, version = version + 1, updated_at = $2, updated_by = $3
+			where name = $4 and commit_id = $5
+		`, commitID, now, subjectID, targetRef, currentCommitID)
+		if err != nil {
+			_ = tx.Rollback()
+			return "", err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			_ = tx.Rollback()
+			return "", err
+		}
+		if affected == 0 {
+			_ = tx.Rollback()
+			continue
+		}
+		if err := insertCommitChangedPathsTx(ctx, tx, d, targetRef, commitID, changedPaths, now); err != nil {
+			_ = tx.Rollback()
+			return "", err
+		}
+		if len(heads) > 0 {
+			if err := upsertPathHeadsTx(ctx, tx, d, targetRef, heads, "", ""); err != nil {
+				_ = tx.Rollback()
+				return "", err
+			}
+		}
+		if err := insertCommitPublishedOutboxTx(ctx, tx, []commitPublishedPayload{{
+			TargetRef:    targetRef,
+			CommitID:     commitID,
+			BaseCommitID: currentCommitID,
+			ChangedPaths: changedPaths,
+			FileEdits:    fileEdits,
+			CommittedAt:  now,
+		}}); err != nil {
+			_ = tx.Rollback()
+			return "", err
+		}
+		if err := tx.Commit(); err != nil {
+			return "", err
+		}
+		return commitID, nil
+	}
+	return "", ErrConflict
+}

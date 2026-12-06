@@ -127,5 +127,20 @@ owners:
 
   - paths: ["**"]
     owners: ["@acme/maintainers"]
-    require: 1`
+    require: 1`,
+
+  slice: `# /acme/.gitslice/slices/billing.yaml
+version: 1
+description: Billing service and shared money library
+paths:
+  - /acme/services/billing
+  - /acme/libs/money
+mirror:
+  mode: push
+  url: https://github.com/acme/billing.git
+  branch: main
+  token_secret: GITHUB_MIRROR_TOKEN
+  mirror_changesets: true
+  open_pull_requests: true
+  pr_identity: author`
 };

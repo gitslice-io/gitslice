@@ -886,3 +886,101 @@ func (s *RepositoryStore) EnsureDirectoriesOnRef(ctx context.Context, targetRef,
 	}
 	return missing, nil
 }
+
+func (s *RepositoryStore) CommitEditsOnRef(ctx context.Context, targetRef, subjectID string, edits []storage.DirectFileEdit, message string) (string, error) {
+	targetRef = strings.TrimSpace(targetRef)
+	if targetRef == "" {
+		targetRef = storage.DefaultTargetRef
+	}
+	if len(edits) == 0 {
+		return "", nil
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+
+	ref := s.b.refs[targetRef]
+	if ref == nil {
+		return "", storage.ErrNotFound
+	}
+	nextFiles := cloneFileMap(s.b.commitFiles[ref.CommitId])
+	nextDirs := cloneDirSet(s.b.commitDirs[ref.CommitId])
+
+	var changed []string
+	seenChanged := make(map[string]struct{}, len(edits))
+	addChanged := func(p string) {
+		if _, dup := seenChanged[p]; dup {
+			return
+		}
+		seenChanged[p] = struct{}{}
+		changed = append(changed, p)
+	}
+	for _, edit := range edits {
+		p := strings.TrimSpace(edit.Path)
+		if p == "" {
+			continue
+		}
+		switch edit.Op {
+		case "mkdir":
+			for _, anc := range storage.DirectoryHierarchy([]string{p}) {
+				nextDirs[anc] = struct{}{}
+			}
+			addChanged(p)
+		case "upsert":
+			if idx := strings.LastIndex(p, "/"); idx > 0 {
+				for _, anc := range storage.DirectoryHierarchy([]string{p[:idx]}) {
+					nextDirs[anc] = struct{}{}
+				}
+			}
+			mode := edit.Mode
+			if mode == 0 {
+				mode = 0o100644
+			}
+			nextFiles[p] = storage.FileEntry{
+				Path:        p,
+				BlobID:      edit.BlobID,
+				ContentHash: edit.ContentHash,
+				Mode:        mode,
+				Size:        edit.Size,
+			}
+			delete(nextDirs, p)
+			addChanged(p)
+		case "delete":
+			if _, ok := nextFiles[p]; ok {
+				delete(nextFiles, p)
+				addChanged(p)
+			} else if _, ok := nextDirs[p]; ok {
+				delete(nextDirs, p)
+				addChanged(p)
+			}
+		}
+	}
+	if len(changed) == 0 {
+		return ref.CommitId, nil
+	}
+	sort.Strings(changed)
+	message = strings.TrimSpace(message)
+	if message == "" {
+		message = "Update files"
+	}
+	commitID := s.b.nextIDLocked("commit")
+	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
+	commit := &corev1.Commit{
+		Id:           commitID,
+		ParentIds:    []string{ref.CommitId},
+		RootTreeId:   "mem_tree_" + commitID,
+		Author:       subjectID,
+		Message:      message,
+		CreatedAt:    createdAt,
+		ChangedPaths: changed,
+	}
+	s.b.commits[commitID] = cloneCommit(commit)
+	s.b.commitFiles[commitID] = nextFiles
+	s.b.commitDirs[commitID] = nextDirs
+	s.b.refs[targetRef] = &corev1.Ref{
+		Name:      targetRef,
+		CommitId:  commitID,
+		UpdatedAt: createdAt,
+		UpdatedBy: subjectID,
+	}
+	return commitID, nil
+}

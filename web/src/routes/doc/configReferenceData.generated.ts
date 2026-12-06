@@ -981,6 +981,11 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "type": "MergeRule[]",
             "description": "Ordered list of path-based merge policy and hot-file conflict resolution rules (first matching rule wins).",
             "refObjectId": "merge-mergerule"
+          },
+          {
+            "key": "merge_on_submit",
+            "type": "boolean",
+            "description": "When true, stale changesets touching paths governed by this file auto-merge onto the latest base on submit (re-running required checks and approvals). When false, auto-merge on submit is explicitly disabled even if an ancestor folder or slice enables it; across multi-directory changesets, strictest (false) wins."
           }
         ]
       },
@@ -1119,6 +1124,137 @@ export const generatedConfigFiles: ReadonlyArray<GeneratedConfigFile> = [
             "type": "boolean",
             "defaultValue": "false",
             "description": "When true, agent-authored changesets matching this rule require at least one human approval from the rule's owners."
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "filename": "slices/<slice>.yaml",
+    "slug": "slice",
+    "title": ".gitslice/slices/<slice>.yaml",
+    "summary": "SliceManifestFile is the canonical schema for /<account>/.gitslice/slices/<slice>.yaml. Declares a slice's description, included folder paths, and optional Git mirror configuration. Visibility, members/RBAC, secret values, and runtime mirror state stay in the server database.",
+    "resolution": "Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets).",
+    "guideSection": "concepts",
+    "guideLabel": "Concepts guide",
+    "protoFile": "proto/config/v1/slice.proto",
+    "rootMessage": "SliceManifestFile",
+    "objects": [
+      {
+        "id": "slice-slicemanifestfile",
+        "path": "Top-level",
+        "messageName": "SliceManifestFile",
+        "description": "SliceManifestFile is the canonical schema for /<account>/.gitslice/slices/<slice>.yaml. Declares a slice's description, included folder paths, and optional Git mirror configuration. Visibility, members/RBAC, secret values, and runtime mirror state stay in the server database.",
+        "fields": [
+          {
+            "key": "version",
+            "type": "integer",
+            "required": true,
+            "allowedValues": [
+              "1"
+            ],
+            "description": "Schema version; must be 1."
+          },
+          {
+            "key": "description",
+            "type": "string",
+            "description": "Short note shown on the slice's page (max 500 characters)."
+          },
+          {
+            "key": "paths",
+            "type": "string[]",
+            "required": true,
+            "description": "Canonical folder paths included in this slice (all under /<account>; non-overlapping). The home slice is locked to [\"/<account>\"]."
+          },
+          {
+            "key": "mirror",
+            "type": "SliceMirrorConfig",
+            "description": "Optional Git mirror configuration synchronizing this slice with an external Git repository.",
+            "refObjectId": "slice-slicemirrorconfig"
+          }
+        ]
+      },
+      {
+        "id": "slice-slicemirrorconfig",
+        "path": "mirror",
+        "messageName": "SliceMirrorConfig",
+        "description": "A slice's Git mirror synchronization settings.",
+        "fields": [
+          {
+            "key": "mode",
+            "type": "string",
+            "defaultValue": "push",
+            "allowedValues": [
+              "push",
+              "follow"
+            ],
+            "description": "Mirror direction: push (Gitslice -> Git; default) or follow (Git -> Gitslice)."
+          },
+          {
+            "key": "url",
+            "type": "string",
+            "required": true,
+            "description": "Target Git repository https URL (no embedded credentials; use token_secret)."
+          },
+          {
+            "key": "branch",
+            "type": "string",
+            "defaultValue": "main",
+            "description": "Target branch name on the external Git repository."
+          },
+          {
+            "key": "username",
+            "type": "string",
+            "description": "HTTP basic auth username sent alongside token_secret (defaults to x-access-token)."
+          },
+          {
+            "key": "token_secret",
+            "type": "string",
+            "description": "Name of a folder-scoped Gitslice secret holding the Git authentication token."
+          },
+          {
+            "key": "webhook_secret",
+            "type": "string",
+            "description": "Name of a folder-scoped Gitslice secret verifying GitHub webhooks (follow mode only)."
+          },
+          {
+            "key": "poll_interval_seconds",
+            "type": "integer",
+            "description": "Background poll interval in seconds for follow mode (60 to 86400; 0 uses server default)."
+          },
+          {
+            "key": "mirror_changesets",
+            "type": "boolean",
+            "defaultValue": "false",
+            "description": "When true, mirrors draft changesets to branches on the external repository."
+          },
+          {
+            "key": "changeset_ref_prefix",
+            "type": "string",
+            "description": "Ref prefix for mirrored draft changeset branches (for example, gitslice/cs-)."
+          },
+          {
+            "key": "open_pull_requests",
+            "type": "boolean",
+            "defaultValue": "false",
+            "description": "When true, automatically opens and updates GitHub pull requests for draft changesets (requires token_secret)."
+          },
+          {
+            "key": "pr_identity",
+            "type": "string",
+            "defaultValue": "author",
+            "allowedValues": [
+              "author",
+              "controller",
+              "mirror"
+            ],
+            "description": "Which identity opens mirrored GitHub pull requests: author, controller, or mirror."
+          },
+          {
+            "key": "require_user_identity",
+            "type": "boolean",
+            "defaultValue": "false",
+            "description": "When true, refuse falling back to token_secret when opening PRs if the author/controller has no linked GitHub identity."
           }
         ]
       }

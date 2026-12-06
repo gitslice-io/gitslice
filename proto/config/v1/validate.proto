@@ -7,6 +7,7 @@ import "proto/config/v1/automations.proto";
 import "proto/config/v1/hooks.proto";
 import "proto/config/v1/merge.proto";
 import "proto/config/v1/owners.proto";
+import "proto/config/v1/slice.proto";
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
@@ -20,6 +21,7 @@ enum ConfigKind {
   CONFIG_KIND_MERGE = 4;
   CONFIG_KIND_HOOKS = 5;
   CONFIG_KIND_AGENT = 6;
+  CONFIG_KIND_SLICE = 7;
 }
 
 // ValidationSeverity controls how validation diagnostics are reported.
@@ -71,6 +73,7 @@ message FileValidationResult {
     MergeFile merge = 10;
     HooksFile hooks = 11;
     AgentFile agent = 12;
+    SliceManifestFile slice = 13;
   }
 }
 

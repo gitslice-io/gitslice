@@ -1,0 +1,94 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+import "proto/config/v1/doc_options.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// SliceManifestFile is the canonical schema for /<account>/.gitslice/slices/<slice>.yaml.
+// Declares a slice's description, included folder paths, and optional Git mirror configuration.
+// Visibility, members/RBAC, secret values, and runtime mirror state stay in the server database.
+message SliceManifestFile {
+  option (file_doc) = {
+    filename: "slices/<slice>.yaml"
+    slug: "slice"
+    title: ".gitslice/slices/<slice>.yaml"
+    guide_section: "concepts"
+    guide_label: "Concepts guide"
+    resolution: "Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets)."
+  };
+
+  // Schema version; must be 1.
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["1"]
+  }];
+
+  // Owning account slug populated by the parser.
+  string account = 2 [(field_doc) = {internal: true}];
+
+  // Slice slug populated by the parser.
+  string slice = 3 [(field_doc) = {internal: true}];
+
+  // Short note shown on the slice's page (max 500 characters).
+  string description = 4;
+
+  // Canonical folder paths included in this slice (all under /<account>; non-overlapping). The home slice is locked to ["/<account>"].
+  repeated string paths = 5 [(field_doc) = {required: true}];
+
+  // Optional Git mirror configuration synchronizing this slice with an external Git repository.
+  SliceMirrorConfig mirror = 6;
+}
+
+// SliceMirrorConfig declares a slice's Git mirror synchronization settings.
+message SliceMirrorConfig {
+  // Mirror direction: push (Gitslice -> Git; default) or follow (Git -> Gitslice).
+  string mode = 1 [(field_doc) = {
+    default_value: "push"
+    allowed_values: [
+      "push",
+      "follow"
+    ]
+  }];
+
+  // Target Git repository https URL (no embedded credentials; use token_secret).
+  string url = 2 [(field_doc) = {required: true}];
+
+  // Target branch name on the external Git repository.
+  string branch = 3 [(field_doc) = {default_value: "main"}];
+
+  // HTTP basic auth username sent alongside token_secret (defaults to x-access-token).
+  string username = 4;
+
+  // Name of a folder-scoped Gitslice secret holding the Git authentication token.
+  string token_secret = 5;
+
+  // Name of a folder-scoped Gitslice secret verifying GitHub webhooks (follow mode only).
+  string webhook_secret = 6;
+
+  // Background poll interval in seconds for follow mode (60 to 86400; 0 uses server default).
+  int32 poll_interval_seconds = 7;
+
+  // When true, mirrors draft changesets to branches on the external repository.
+  bool mirror_changesets = 8 [(field_doc) = {default_value: "false"}];
+
+  // Ref prefix for mirrored draft changeset branches (for example, gitslice/cs-).
+  string changeset_ref_prefix = 9;
+
+  // When true, automatically opens and updates GitHub pull requests for draft changesets (requires token_secret).
+  bool open_pull_requests = 10 [(field_doc) = {default_value: "false"}];
+
+  // Which identity opens mirrored GitHub pull requests: author, controller, or mirror.
+  string pr_identity = 11 [(field_doc) = {
+    default_value: "author"
+    allowed_values: [
+      "author",
+      "controller",
+      "mirror"
+    ]
+  }];
+
+  // When true, refuse falling back to token_secret when opening PRs if the author/controller has no linked GitHub identity.
+  bool require_user_identity = 12 [(field_doc) = {default_value: "false"}];
+}

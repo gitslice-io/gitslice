@@ -1,6 +1,7 @@
 package mergerules
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -170,5 +171,57 @@ func TestMergeUnion(t *testing.T) {
 	}
 	if !strings.HasSuffix(string(MergeUnion(nil, []byte("x\n"), []byte("y\n"))), "\n") {
 		t.Fatal("union should end with a newline")
+	}
+}
+
+func TestParseAndLookupMergeOnSubmit(t *testing.T) {
+	fUnset, err := Parse("/acme/app", []byte("version: 1\n"))
+	if err != nil {
+		t.Fatalf("Parse(unset): %v", err)
+	}
+	if fUnset.MergeOnSubmit != nil {
+		t.Fatalf("MergeOnSubmit(unset) = %v, want nil", *fUnset.MergeOnSubmit)
+	}
+
+	fTrue, err := Parse("/acme/app", []byte("version: 1\nmerge_on_submit: true\n"))
+	if err != nil {
+		t.Fatalf("Parse(true): %v", err)
+	}
+	if fTrue.MergeOnSubmit == nil || !*fTrue.MergeOnSubmit {
+		t.Fatalf("MergeOnSubmit(true) = %v, want true", fTrue.MergeOnSubmit)
+	}
+
+	fFalse, err := Parse("/acme/app", []byte("version: 1\nmerge_on_submit: false\n"))
+	if err != nil {
+		t.Fatalf("Parse(false): %v", err)
+	}
+	if fFalse.MergeOnSubmit == nil || *fFalse.MergeOnSubmit {
+		t.Fatalf("MergeOnSubmit(false) = %v, want false", fFalse.MergeOnSubmit)
+	}
+
+	files := map[string]string{
+		"/acme/.gitslice/merge.yaml":            "version: 1\nmerge_on_submit: true\n",
+		"/acme/app/.gitslice/merge.yaml":        "version: 1\nrules:\n  - paths: [\"go.sum\"]\n    merge: union\n",
+		"/acme/app/strict/.gitslice/merge.yaml": "version: 1\nmerge_on_submit: false\n",
+	}
+	resolver := NewResolver(func(_ context.Context, _, cfg string) ([]byte, bool, error) {
+		raw, ok := files[cfg]
+		return []byte(raw), ok, nil
+	})
+
+	// Subfolder with rules-only merge.yaml inherits parent's merge_on_submit: true.
+	got, ok, err := LookupMergeOnSubmitWithResolver(context.Background(), resolver, "t1", "acme", "/acme/app/main.go")
+	if err != nil || !ok || !got {
+		t.Fatalf("inherit from parent: got=(%v, %v, %v), want (true, true, nil)", got, ok, err)
+	}
+	// Explicit false in deeper folder overrides parent's true.
+	got, ok, err = LookupMergeOnSubmitWithResolver(context.Background(), resolver, "t1", "acme", "/acme/app/strict/db.go")
+	if err != nil || !ok || got {
+		t.Fatalf("override to false: got=(%v, %v, %v), want (false, true, nil)", got, ok, err)
+	}
+	// Unrelated account without merge.yaml returns ok=false.
+	got, ok, err = LookupMergeOnSubmitWithResolver(context.Background(), resolver, "t1", "other", "/other/pkg/a.go")
+	if err != nil || ok || got {
+		t.Fatalf("unset account: got=(%v, %v, %v), want (false, false, nil)", got, ok, err)
 	}
 }

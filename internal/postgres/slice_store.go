@@ -631,3 +631,38 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 		},
 	}, nil
 }
+
+// ListAllSlices returns every active (and optionally archived) slice across all accounts.
+func (s *SliceStore) ListAllSlices(ctx context.Context, includeArchived bool) ([]*corev1.Slice, error) {
+	d := dialectForDB(s.db)
+	where := "where slices.retired_at is null"
+	if !includeArchived {
+		where += " and slices.archived_at is null"
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		select `+sliceSelectColumnsFor(d)+`
+		from slices
+		join accounts on accounts.id = slices.account_id
+		`+where+`
+		order by accounts.slug asc, slices.slug asc
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*corev1.Slice
+	for rows.Next() {
+		sl, scanErr := scanSlice(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, sl)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateSlices(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

@@ -98,7 +98,9 @@ type MergeFile struct {
 	// Owning folder path populated by the parser.
 	Dir string `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
 	// Ordered list of path-based merge policy and hot-file conflict resolution rules (first matching rule wins).
-	Rules         []*MergeRule `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
+	Rules []*MergeRule `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
+	// When true, stale changesets touching paths governed by this file auto-merge onto the latest base on submit (re-running required checks and approvals). When false, auto-merge on submit is explicitly disabled even if an ancestor folder or slice enables it; across multi-directory changesets, strictest (false) wins.
+	MergeOnSubmit *bool `protobuf:"varint,4,opt,name=merge_on_submit,json=mergeOnSubmit,proto3,oneof" json:"merge_on_submit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -152,6 +154,13 @@ func (x *MergeFile) GetRules() []*MergeRule {
 		return x.Rules
 	}
 	return nil
+}
+
+func (x *MergeFile) GetMergeOnSubmit() bool {
+	if x != nil && x.MergeOnSubmit != nil {
+		return *x.MergeOnSubmit
+	}
+	return false
 }
 
 // MergeRule maps path globs to a merge policy or hot-file conflict resolution strategy.
@@ -249,13 +258,15 @@ var File_proto_config_v1_merge_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_merge_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/merge.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xdb\x02\n" +
+	"\x1bproto/config/v1/merge.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\x9c\x03\n" +
 	"\tMergeFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
 	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x123\n" +
-	"\x05rules\x18\x03 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rules:\xd9\x01\xca\xf3\x18\xd4\x01\n" +
+	"\x05rules\x18\x03 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rules\x12+\n" +
+	"\x0fmerge_on_submit\x18\x04 \x01(\bH\x00R\rmergeOnSubmit\x88\x01\x01:\xd9\x01\xca\xf3\x18\xd4\x01\n" +
 	"\n" +
-	"merge.yaml\x12\x05merge\x1a\x14.gitslice/merge.yaml\"\bconcepts*\x0eConcepts guide2\x8e\x01Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base.\"\xce\x02\n" +
+	"merge.yaml\x12\x05merge\x1a\x14.gitslice/merge.yaml\"\bconcepts*\x0eConcepts guide2\x8e\x01Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base.B\x12\n" +
+	"\x10_merge_on_submit\"\xce\x02\n" +
 	"\tMergeRule\x12\x1c\n" +
 	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x96\x01\n" +
 	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyB]\xca\xf3\x18Y\x12\x06string\x18\x01*\x03ast*\x04line*\x04fail*\x05union*\x06newest*\x04ours*\arecheck*\n" +
@@ -310,6 +321,7 @@ func file_proto_config_v1_merge_proto_init() {
 		return
 	}
 	file_proto_config_v1_doc_options_proto_init()
+	file_proto_config_v1_merge_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

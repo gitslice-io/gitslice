@@ -108,6 +108,9 @@ func (s *ChangesetService) requireGitsliceApproval(ctx context.Context, cs *core
 		return nil
 	}
 	account := cs.GetAuthoringSlice().GetAccount()
+	if segs := strings.Split(strings.TrimPrefix(strings.TrimSpace(touched), "/"), "/"); len(segs) >= 2 && segs[0] != "" {
+		account = segs[0]
+	}
 	ownerSubjects, err := s.accountAdminSubjects(ctx, account)
 	if err != nil {
 		return grpcError(err)

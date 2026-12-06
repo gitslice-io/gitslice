@@ -42,6 +42,7 @@ func (s *SliceService) RenameSlice(ctx context.Context, req *corev1.RenameSliceR
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.moveSliceManifest(ctx, subjectID, current.GetRef().GetAccount(), current.GetRef().GetSlice(), renamed)
 	return renamed, nil
 }
 
@@ -101,6 +102,7 @@ func (s *SliceService) SetSliceDescription(ctx context.Context, req *corev1.SetS
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.syncSliceManifest(ctx, subjectID, updated, "Update slice manifest description for "+updated.GetRef().GetAccount()+":"+updated.GetRef().GetSlice())
 	return updated, nil
 }
 

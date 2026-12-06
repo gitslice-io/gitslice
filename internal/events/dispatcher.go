@@ -42,6 +42,9 @@ type Options struct {
 	Automations Automations
 	// Mirrors, when set, queues and pushes slice Git mirrors.
 	Mirrors Mirrors
+	// SliceManifests, when set, projects landed /<account>/.gitslice/slices/<slice>.yaml
+	// files into slice definitions and Git mirror configs before Mirrors runs.
+	SliceManifests SliceManifests
 	// Gate pauses timer-driven polls while the server is idle.
 	// Defaults to activity.Default when nil.
 	Gate *activity.Gate
@@ -55,6 +58,12 @@ type Options struct {
 type Mirrors interface {
 	FanOut(ctx context.Context, event storage.Event)
 	Drain(ctx context.Context)
+}
+
+// SliceManifests projects landed slice manifest files into slice definitions
+// and Git mirror configurations.
+type SliceManifests interface {
+	FanOut(ctx context.Context, event storage.Event) error
 }
 
 // Triggers turns recorded events into trigger runs and runs them.
@@ -97,6 +106,12 @@ func (d *Dispatcher) SetConsumers(automations Automations, mirrors Mirrors) {
 	d.opts.Mirrors = mirrors
 }
 
+// SetSliceManifests attaches the slice manifest projector consumer to the
+// dispatcher during server wiring, before Run starts.
+func (d *Dispatcher) SetSliceManifests(sm SliceManifests) {
+	d.opts.SliceManifests = sm
+}
+
 // Emit records an event and fans it out (see Flush).
 func (d *Dispatcher) Emit(ctx context.Context, event storage.Event) {
 	if _, err := d.stores.Events.AppendEvent(context.WithoutCancel(ctx), event); err != nil {
@@ -111,7 +126,7 @@ func (d *Dispatcher) Emit(ctx context.Context, event storage.Event) {
 // trigger is likely to run. Otherwise it only nudges the background loop, so a
 // request that records an event doesn't wait for mirrors.
 func (d *Dispatcher) Flush(ctx context.Context) {
-	if d.opts.Automations == nil && d.opts.Mirrors == nil {
+	if d.opts.Automations == nil && d.opts.Mirrors == nil && d.opts.SliceManifests == nil {
 		return
 	}
 	if d.opts.Automations == nil || !d.opts.Automations.MayHaveAutomations(ctx) {
@@ -233,10 +248,16 @@ func (d *Dispatcher) DrainOnce(ctx context.Context) error {
 			break
 		}
 		for _, event := range events {
+			transientErr := false
+			if d.opts.SliceManifests != nil {
+				if err := d.opts.SliceManifests.FanOut(ctx, event); err != nil {
+					slog.Warn("slice manifest fan-out", "event", event.ID, "kind", event.Kind, "error", err)
+					transientErr = true
+				}
+			}
 			if d.opts.Mirrors != nil {
 				d.opts.Mirrors.FanOut(ctx, event)
 			}
-			transientErr := false
 			if d.opts.Automations != nil {
 				ec, err := d.loadContext(ctx, event)
 				if err != nil {

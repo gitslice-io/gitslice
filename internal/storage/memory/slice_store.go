@@ -536,3 +536,26 @@ func compareMemoryTagTimesDesc(a, b string) int {
 	}
 	return 0
 }
+
+func (s *SliceStore) ListAllSlices(ctx context.Context, includeArchived bool) ([]*corev1.Slice, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	out := make([]*corev1.Slice, 0, len(s.b.slices))
+	for id, sl := range s.b.slices {
+		if sl == nil || s.b.retiredSlices[id] {
+			continue
+		}
+		if !includeArchived && sl.Archived {
+			continue
+		}
+		out = append(out, s.withCIDaemonName(sl))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ai, aj := out[i].GetRef().GetAccount(), out[j].GetRef().GetAccount()
+		if ai != aj {
+			return ai < aj
+		}
+		return out[i].GetRef().GetSlice() < out[j].GetRef().GetSlice()
+	})
+	return out, nil
+}

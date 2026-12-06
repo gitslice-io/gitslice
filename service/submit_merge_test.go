@@ -741,3 +741,48 @@ func TestLockMergeTargetDistributedSerializationAcrossReplicas(t *testing.T) {
 		t.Fatalf("podB mergeLocks.Len() = %d, want 0", got)
 	}
 }
+
+func TestEffectiveMergeOnSubmitFromMergeYAML(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	mem.AddAccountRole("user_alice", "acme", "owner")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "billing"}
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/billing", "/acme/shared"}, "private", 0)
+
+	// Slice DB flag is off; /acme/billing/.gitslice/merge.yaml turns it on;
+	// /acme/shared/.gitslice/merge.yaml explicitly turns it off.
+	head := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/billing/.gitslice/merge.yaml": "version: 1\nmerge_on_submit: true\n",
+		"/acme/billing/svc.go":               "package billing\n",
+		"/acme/shared/.gitslice/merge.yaml":  "version: 1\nmerge_on_submit: false\n",
+		"/acme/shared/money.go":              "package shared\n",
+	}, "seed merge_on_submit configs")
+
+	// Touching only /acme/billing -> enabled via .gitslice/merge.yaml even though slice DB flag is false.
+	got, err := handlers.Changeset.effectiveMergeOnSubmit(ctx, slice, &corev1.Changeset{
+		AffectedPaths: []string{"/acme/billing/svc.go"},
+	}, head)
+	if err != nil || !got {
+		t.Fatalf("billing-only effectiveMergeOnSubmit = (%v, %v), want (true, nil)", got, err)
+	}
+
+	// Touching both /acme/billing (true) and /acme/shared (false) -> strictest false wins!
+	got, err = handlers.Changeset.effectiveMergeOnSubmit(ctx, slice, &corev1.Changeset{
+		AffectedPaths: []string{"/acme/billing/svc.go", "/acme/shared/money.go"},
+	}, head)
+	if err != nil || got {
+		t.Fatalf("multi-dir strictest-wins effectiveMergeOnSubmit = (%v, %v), want (false, nil)", got, err)
+	}
+
+	// Even when legacy slice DB flag is true, explicit false in /acme/shared/.gitslice/merge.yaml wins!
+	sliceWithDBTrue, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = handlers.Changeset.effectiveMergeOnSubmit(ctx, sliceWithDBTrue, &corev1.Changeset{
+		AffectedPaths: []string{"/acme/shared/money.go"},
+	}, head)
+	if err != nil || got {
+		t.Fatalf("explicit false overrides DB true: effectiveMergeOnSubmit = (%v, %v), want (false, nil)", got, err)
+	}
+}

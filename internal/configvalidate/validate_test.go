@@ -14,7 +14,7 @@ import (
 )
 
 func TestKindHelpers(t *testing.T) {
-	wantNames := []string{"agent.yaml", "automations.yaml", "hooks.yaml", "owners.yaml", "merge.yaml"}
+	wantNames := []string{"agent.yaml", "automations.yaml", "hooks.yaml", "owners.yaml", "merge.yaml", "slices/<slice>.yaml"}
 	if got := SupportedConfigNames(); !reflect.DeepEqual(got, wantNames) {
 		t.Fatalf("SupportedConfigNames() = %v, want %v", got, wantNames)
 	}

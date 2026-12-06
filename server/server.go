@@ -325,6 +325,15 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Nudge:               dispatcher.Nudge,
 	}
 	dispatcher.SetConsumers(automationEngine, gitMirrors)
+	dispatcher.SetSliceManifests(&service.SliceManifestProjector{
+		Auth:         db.Auth(),
+		Repository:   commitRepo,
+		Slices:       db.Slices(),
+		Changesets:   db.Changesets(),
+		Objects:      objectStore,
+		Mirrors:      db.GitMirrors(),
+		MirrorRunner: gitMirrors,
+	})
 	app.dispatcher = dispatcher
 
 	// Build the versioned derived data manager (fsnodes + skeleton_manifests)
@@ -600,6 +609,9 @@ func (a *App) StartWorkers(ctx context.Context) {
 	if a.dispatcher != nil {
 		a.workers.Go(func() { a.dispatcher.Run(ctx) })
 	}
+	if a.infra != nil && a.infra.db != nil && a.infra.objectStore != nil {
+		a.workers.Go(func() { a.runSliceManifestMigration(ctx) })
+	}
 	if a.indexWorker != nil {
 		a.workers.Go(func() { a.indexWorker.Run(ctx) })
 	}
@@ -622,6 +634,34 @@ func (a *App) StartWorkers(ctx context.Context) {
 			a.workers.Go(func() { worker(ctx) })
 		}
 	}
+}
+
+func (a *App) runSliceManifestMigration(ctx context.Context) {
+	storage.WithLease(ctx, a.infra.db.Coordinator(), "slice_manifest_migration", a.nodeID, 2*time.Minute, func(leaseCtx context.Context) {
+		summary, err := service.MigrateAllSliceManifests(leaseCtx, service.SliceManifestMigrationDeps{
+			Auth:       a.infra.db.Auth(),
+			Repository: a.infra.db.Repository(),
+			Slices:     a.infra.db.Slices(),
+			Blobs:      a.infra.db.Blobs(),
+			Objects:    a.infra.objectStore,
+			Mirrors:    a.infra.db.GitMirrors(),
+		})
+		if err != nil {
+			if leaseCtx.Err() == nil {
+				slog.Warn("slice manifest startup migration failed", "error", err)
+			}
+			return
+		}
+		if summary.ManifestsWritten > 0 || summary.MergeFilesUpdated > 0 {
+			slog.Info("slice manifest startup migration complete",
+				"accounts_scanned", summary.AccountsScanned,
+				"accounts_migrated", summary.AccountsMigrated,
+				"manifests_written", summary.ManifestsWritten,
+				"merge_files_updated", summary.MergeFilesUpdated,
+				"slices_skipped", summary.SlicesSkipped,
+			)
+		}
+	})
 }
 
 func (a *App) runCommitPublishedBroadcaster(ctx context.Context) {

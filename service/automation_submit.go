@@ -43,6 +43,9 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 	if err := s.requireGitsliceApproval(ctx, cs, headCommitID); err != nil {
 		return submitExtraResult{}, err
 	}
+	if err := s.validateAndAuthorizeSliceManifests(ctx, cs, headCommitID); err != nil {
+		return submitExtraResult{}, err
+	}
 	if err := s.requirePathOwnersApproval(ctx, cs, headCommitID); err != nil {
 		return submitExtraResult{}, err
 	}
