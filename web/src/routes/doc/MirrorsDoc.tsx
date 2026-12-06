@@ -75,21 +75,17 @@ gs slice mirror acme/app          # last push, pending work, last error
 gs slice mirror push acme/app     # trigger a push now
 gs slice mirror rm acme/app       # stop mirroring`}</CommandBlock>
         <p>
-          In the web app, open the slice&apos;s{" "}
-          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Settings</span> and use the{" "}
-          <span className="font-semibold text-zinc-950 dark:text-zinc-50">
-            Git mirror &amp; follower sync
-          </span>{" "}
-          panel below{" "}
-          <span className="font-semibold text-zinc-950 dark:text-zinc-50">
-            Folder policy &amp; secrets
-          </span>{" "}
-          to set the sync direction, repository URL, token secret, branch, and username, or to click{" "}
+          Mirror configuration is stored in the slice&apos;s account-root manifest at{" "}
+          <InlineCode>/&lt;account&gt;/.gitslice/slices/&lt;slice&gt;.yaml</InlineCode> (managed
+          through <InlineCode>&lt;account&gt;:home</InlineCode>, or updated automatically by{" "}
+          <InlineCode>gs slice mirror set</InlineCode> / <InlineCode>rm</InlineCode>). In the web
+          app, open the slice&apos;s{" "}
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Settings</span> →{" "}
+          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Configuration</span> to
+          jump directly to the slice manifest, inspect live sync status, or click{" "}
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Push now</span> (or{" "}
           <span className="font-semibold text-zinc-950 dark:text-zinc-50">Sync now</span> in
-          follower mode) or{" "}
-          <span className="font-semibold text-zinc-950 dark:text-zinc-50">Stop mirroring</span>.
-          The first sync starts immediately on save.
+          follower mode). The first sync starts immediately once the change lands.
         </p>
         <ul className="space-y-2.5">
           <BulletPoint label="Branch:">
@@ -335,9 +331,14 @@ gs slice mirror push acme/app`}</CommandBlock>
             The push token is passed to Git as an HTTP header via environment variables, never on
             the command line, and scrubbed from any stored or displayed error message.
           </BulletPoint>
-          <BulletPoint label="Stored outside the source tree:">
-            Mirror URLs and token secret names live in slice settings rather than committed files,
-            so a changeset cannot redirect backups.
+          <BulletPoint label="Account-root manifest with human-admin gate:">
+            Mirror URLs, modes, and token secret names live in{" "}
+            <InlineCode>/&lt;account&gt;/.gitslice/slices/&lt;slice&gt;.yaml</InlineCode> (outside
+            every custom slice&apos;s folders). Any changeset adding or modifying{" "}
+            <InlineCode>mirror.url</InlineCode>, <InlineCode>mirror.mode</InlineCode>,{" "}
+            <InlineCode>mirror.token_secret</InlineCode>, or{" "}
+            <InlineCode>mirror.webhook_secret</InlineCode> requires at least one human account owner
+            or admin as author or approver, so neither contributors nor agents can redirect mirrors.
           </BulletPoint>
           <BulletPoint label="Visibility check:">
             A mirror exports the exact tree a reader of the slice can clone. Confirm the destination

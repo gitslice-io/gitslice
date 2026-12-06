@@ -48,7 +48,7 @@ Run codex non-interactively, scoped to a workspace, in the background:
 ```bash
 mkdir ../gs-<task> && (cd ../gs-<task> && gs init gitslice/gitslice)
 codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check \
-  --cd /abs/path/to/gs-<task>/gitslice "$(cat /tmp/<task>_prompt.md)" \
+  --cd /abs/path/to/gs-<task>/gitslice/src "$(cat /tmp/<task>_prompt.md)" \
   > /tmp/<task>.log 2>&1            # run with run_in_background so you stay free
 ```
 

@@ -54,6 +54,76 @@ Workspace:            ~/work/payments/
 Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native commit on refs/global/main`}</CommandBlock>
       </DocSectionCard>
 
+      <DocSectionCard id="slice-config" title="File-backed slice configuration">
+        <p>
+          Gitslice keeps declarative configuration in version-controlled{" "}
+          <InlineCode>.gitslice/</InlineCode> YAML files so humans and agents can review, diff, and
+          validate changes (<InlineCode>gs validate</InlineCode>) alongside code, while keeping
+          security boundaries and runtime state in Slice Settings:
+        </p>
+        <ul className="space-y-2.5">
+          <BulletPoint label="Folder policy (<dir>/.gitslice/*.yaml):">
+            Governs every changeset that touches a path under that folder, regardless of authoring
+            slice: <InlineCode>automations.yaml</InlineCode> (CI checks, deploys,{" "}
+            <InlineCode>runs_on</InlineCode> runner labels), <InlineCode>owners.yaml</InlineCode>,{" "}
+            <InlineCode>hooks.yaml</InlineCode>, <InlineCode>agent.yaml</InlineCode>, and{" "}
+            <InlineCode>merge.yaml</InlineCode> (including top-level{" "}
+            <InlineCode>merge_on_submit: true | false</InlineCode>).
+          </BulletPoint>
+          <BulletPoint label="Slice manifest (/<account>/.gitslice/slices/<slice>.yaml):">
+            Lives at the account root in <InlineCode>&lt;account&gt;:home</InlineCode> and declares
+            the slice&apos;s <InlineCode>description</InlineCode>, <InlineCode>paths</InlineCode>,
+            and optional <InlineCode>mirror</InlineCode> (referencing secret names only). Keeping
+            manifests at the account root gives multi-directory slices one unambiguous config file
+            without leaking into sub-slice checkouts or Git mirrors.
+          </BulletPoint>
+          <BulletPoint label="Custom slice path boundary:">
+            Custom (non-<InlineCode>home</InlineCode>) slices must target subdirectories under{" "}
+            <InlineCode>/&lt;account&gt;/&lt;dir&gt;</InlineCode> and cannot include the account
+            root <InlineCode>/&lt;account&gt;</InlineCode> or{" "}
+            <InlineCode>/&lt;account&gt;/.gitslice/**</InlineCode> — both are reserved for{" "}
+            <InlineCode>&lt;account&gt;:home</InlineCode> so public or shared slices never expose
+            account-root manifests or sibling private folders.
+          </BulletPoint>
+          <BulletPoint label="Control plane (Slice Settings):">
+            Visibility (<InlineCode>private</InlineCode>/<InlineCode>public</InlineCode>), member
+            roles, encrypted secret values, runner registrations, slice lifecycle (rename, archive,
+            delete), and read-only mirror sync status stay in the server database for instant access
+            control and revocation. Slice Settings links directly to each governing{" "}
+            <InlineCode>.gitslice/</InlineCode> file.
+          </BulletPoint>
+          <BulletPoint label="Security gates on manifest edits:">
+            All <InlineCode>.gitslice/**</InlineCode> edits require account owner or admin approval.
+            Additionally, widening <InlineCode>paths</InlineCode> on a{" "}
+            <InlineCode>public</InlineCode> or shared slice — or adding/changing{" "}
+            <InlineCode>mirror.url</InlineCode>, <InlineCode>mirror.mode</InlineCode>,{" "}
+            <InlineCode>mirror.token_secret</InlineCode>, or{" "}
+            <InlineCode>mirror.webhook_secret</InlineCode> — requires at least one{" "}
+            <span className="font-semibold text-zinc-950 dark:text-zinc-50">
+              human account owner or admin
+            </span>{" "}
+            as author or approver.
+          </BulletPoint>
+        </ul>
+        <CommandBlock
+          label="slice manifest example"
+          lang="yaml"
+          title="/acme/.gitslice/slices/payments.yaml"
+        >{`version: 1
+description: Payments service and shared money library
+paths:
+  - /acme/services/payments
+  - /acme/libs/money
+mirror:
+  mode: push
+  url: https://github.com/acme/payments.git
+  branch: main
+  token_secret: GITHUB_MIRROR_TOKEN`}</CommandBlock>
+        <p>
+          See the full schema in <DocLink section="config">Config Reference</DocLink>.
+        </p>
+      </DocSectionCard>
+
       <DocSectionCard id="submit-lifecycle" title="Submit lifecycle">
         <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
           {lifecycleSteps.map(([title, description]) => (
@@ -69,10 +139,12 @@ Changeset:            edits inside acme/payments -> patchset 1, 2, ... -> native
         <ul className="mt-2 space-y-2.5">
           <BulletPoint label="Moving bases:">
             By default, if <InlineCode>refs/global/main</InlineCode> advances while a changeset is
-            open, run <InlineCode>gs sync</InlineCode> before submitting. Enable{" "}
-            <InlineCode>--merge-on-submit on</InlineCode> on a slice to let the server merge
-            non-overlapping stale changesets automatically as a new patchset (re-running checks and
-            approvals).
+            open, run <InlineCode>gs sync</InlineCode> before submitting. Set{" "}
+            <InlineCode>merge_on_submit: true</InlineCode> in <InlineCode>.gitslice/merge.yaml</InlineCode>{" "}
+            to let the server merge non-overlapping stale changesets automatically as a new patchset
+            (re-running checks and approvals). Across multi-directory changesets, strictest wins (any
+            touched path resolving to <InlineCode>merge_on_submit: false</InlineCode> disables
+            auto-merge).
           </BulletPoint>
           <BulletPoint label="Advisory path intents:">
             When multiple people or agents edit the same slice in parallel, reserve a path or glob

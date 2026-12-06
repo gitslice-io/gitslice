@@ -36,7 +36,7 @@ Canonical skills live in `.agents/skills/` and are symlinked into `.claude/skill
 
 The canonical source is the public slice `gitslice/gitslice` on Gitslice (`design/21_self_hosting.md`). GitHub is a read-only mirror — never push to it or open pull requests there.
 
-1. Work in a dedicated workspace: `gs init gitslice/gitslice` in an empty directory (repo root is `gitslice/` inside it).
+1. Work in a dedicated workspace: `gs init gitslice/gitslice` in an empty directory (repo root is `gitslice/src/` inside it).
 2. Run slice checks with `gs ci` (local hooks live in `.gitslice/hooks.yaml`; trust once with `gs hooks trust`).
 3. Run `gs sync` before submitting when the base may have moved, then land changes via `gs create` and `gs submit`.
 

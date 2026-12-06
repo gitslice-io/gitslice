@@ -6,7 +6,7 @@ export const gitTranslations: Array<[string, string]> = [
   ["Local commit / push to PR branch", "Patchset created by gs create or updated with gs modify"],
   ["Merged commit on main", "Immutable native commit created automatically on submit"],
   ["main branch", "Latest accepted tree at refs/global/main"],
-  ["git pull / git rebase", "gs sync (or enable --merge-on-submit on for non-overlapping auto-merges)"],
+  ["git pull / git rebase", "gs sync (or set merge_on_submit: true in .gitslice/merge.yaml for non-overlapping auto-merges)"],
   [
     "Stacked branches / git rebase -i",
     "Stacked changesets (gs stack, gs up/down, gs move --up|--down|--before, gs reorder, gs restack --continue)"
@@ -36,7 +36,7 @@ export const gitQuestions = [
   {
     question: "What happens if main moves while I'm working?",
     answer:
-      "Run gs sync to bring your workspace onto the latest base and merge local edits. Slice owners can also enable --merge-on-submit on so non-overlapping stale changesets are merged server-side as a fresh patchset (re-running checks and approvals) when submitted."
+      "Run gs sync to bring your workspace onto the latest base and merge local edits. Folder owners can also set merge_on_submit: true in .gitslice/merge.yaml so non-overlapping stale changesets are merged server-side as a fresh patchset (re-running checks and approvals) when submitted."
   },
   {
     question: "Can I use a slice as a Go module?",

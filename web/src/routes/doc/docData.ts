@@ -55,6 +55,7 @@ export const docNavGroups: DocNavGroup[] = [
         toc: [
           { id: "core-primitives", title: "Core primitives" },
           { id: "how-pieces-line-up", title: "How the pieces line up" },
+          { id: "slice-config", title: "File-backed slice config" },
           { id: "submit-lifecycle", title: "Submit lifecycle" },
           { id: "stacked-changesets", title: "Stacked changeset workflow" },
           { id: "slice-roles", title: "Slice roles and approver groups" }
@@ -221,7 +222,8 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "automations", title: ".gitslice/automations.yaml" },
           { id: "hooks", title: ".gitslice/hooks.yaml" },
           { id: "merge", title: ".gitslice/merge.yaml" },
-          { id: "owners", title: ".gitslice/owners.yaml" }
+          { id: "owners", title: ".gitslice/owners.yaml" },
+          { id: "slice", title: ".gitslice/slices/<slice>.yaml" }
         ]
       },
       {
