@@ -360,7 +360,8 @@ export const commandGroups: CommandGroup[] = [
       ["gs runner doctor", "Verify Docker/Podman and host prerequisites for running a CI & automation runner."],
       ["gs runner install [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] --name <name>", "Install a runner as a background user service with container & host runtimes configured (gs runner uninstall removes it)."],
       ["gs runner start [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] [--detach-after 0]", "Run a local CI & automation runner in the foreground (handles container CI checks and, with --account, runs_on jobs in one process; prompts to run gs runner install when no service is installed)."],
-      ["gs runner status [--slice <slice>]", "List your runners and owned agents' runners, status, labels, and assigned slices."],
+      ["gs runner status [--slice <slice>]", "List your runners and owned agents' runners, status, 24h throughput, labels, and assigned slices."],
+      ["gs runner stats [runner] [--window 24h|7d|30d]", "Inspect run counts, pass/error rates, queue & execution latency percentiles (p50/p95), and per-check breakdown for a runner."],
       [
         "gs runner expose <runner> <slice>",
         "Allow a slice's owners to designate your runner for CI & automations (gs runner unexpose withdraws it)."

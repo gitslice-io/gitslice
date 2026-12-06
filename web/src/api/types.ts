@@ -161,8 +161,14 @@ export type MarkAllNotificationsReadResponse = NormalizedMessage<NotificationPro
 
 // Agents
 export type AgentDaemon = NormalizedMessage<AgentProto.AgentDaemon>;
+export type RunnerStatsSummary = NormalizedMessage<AgentProto.RunnerStatsSummary>;
+export type RunnerCheckStat = NormalizedMessage<AgentProto.RunnerCheckStat>;
+export type RunnerStatsBucket = NormalizedMessage<AgentProto.RunnerStatsBucket>;
+export type RunnerRecentRun = NormalizedMessage<AgentProto.RunnerRecentRun>;
 export type ListDaemonsRequest = NormalizedRequest<AgentProto.ListDaemonsRequest>;
 export type ListDaemonsResponse = NormalizedMessage<AgentProto.ListDaemonsResponse>;
+export type GetDaemonStatsRequest = NormalizedRequest<AgentProto.GetDaemonStatsRequest>;
+export type GetDaemonStatsResponse = NormalizedMessage<AgentProto.GetDaemonStatsResponse>;
 
 // Secrets
 export type SecretScope = NormalizedMessage<SecretProto.SecretScope>;

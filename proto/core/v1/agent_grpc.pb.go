@@ -26,6 +26,7 @@ const (
 	AgentService_ExposeDaemon_FullMethodName    = "/gitslice.core.v1.AgentService/ExposeDaemon"
 	AgentService_UnexposeDaemon_FullMethodName  = "/gitslice.core.v1.AgentService/UnexposeDaemon"
 	AgentService_SetDaemonLabels_FullMethodName = "/gitslice.core.v1.AgentService/SetDaemonLabels"
+	AgentService_GetDaemonStats_FullMethodName  = "/gitslice.core.v1.AgentService/GetDaemonStats"
 )
 
 // AgentServiceClient is the client API for AgentService service.
@@ -45,7 +46,7 @@ type AgentServiceClient interface {
 	// owner has claimed it).
 	ListDaemons(ctx context.Context, in *ListDaemonsRequest, opts ...grpc.CallOption) (*ListDaemonsResponse, error)
 	// RenameDaemon sets the name a daemon is shown by. The name it registered
-	// with (gs agent start --name) is unchanged, so a restart finds the same
+	// with (gs runner start --name) is unchanged, so a restart finds the same
 	// daemon.
 	RenameDaemon(ctx context.Context, in *RenameDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
 	// ExposeDaemon lets the owners and admins of a slice choose the daemon as the
@@ -60,6 +61,10 @@ type AgentServiceClient interface {
 	// Server-managed labels are trusted for runs_on and pool routing even when
 	// the runner authenticates as a least-privilege non-admin agent.
 	SetDaemonLabels(ctx context.Context, in *SetDaemonLabelsRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
+	// GetDaemonStats returns run throughput, queue and execution latency
+	// percentiles, per-check breakdown, time-series buckets, and recent runs
+	// for a runner over a rolling window (24h, 7d, or 30d).
+	GetDaemonStats(ctx context.Context, in *GetDaemonStatsRequest, opts ...grpc.CallOption) (*GetDaemonStatsResponse, error)
 }
 
 type agentServiceClient struct {
@@ -155,6 +160,15 @@ func (c *agentServiceClient) SetDaemonLabels(ctx context.Context, in *SetDaemonL
 	return out, nil
 }
 
+func (c *agentServiceClient) GetDaemonStats(ctx context.Context, in *GetDaemonStatsRequest, opts ...grpc.CallOption) (*GetDaemonStatsResponse, error) {
+	out := new(GetDaemonStatsResponse)
+	err := c.cc.Invoke(ctx, AgentService_GetDaemonStats_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentServiceServer is the server API for AgentService service.
 // All implementations should embed UnimplementedAgentServiceServer
 // for forward compatibility
@@ -172,7 +186,7 @@ type AgentServiceServer interface {
 	// owner has claimed it).
 	ListDaemons(context.Context, *ListDaemonsRequest) (*ListDaemonsResponse, error)
 	// RenameDaemon sets the name a daemon is shown by. The name it registered
-	// with (gs agent start --name) is unchanged, so a restart finds the same
+	// with (gs runner start --name) is unchanged, so a restart finds the same
 	// daemon.
 	RenameDaemon(context.Context, *RenameDaemonRequest) (*AgentDaemon, error)
 	// ExposeDaemon lets the owners and admins of a slice choose the daemon as the
@@ -187,6 +201,10 @@ type AgentServiceServer interface {
 	// Server-managed labels are trusted for runs_on and pool routing even when
 	// the runner authenticates as a least-privilege non-admin agent.
 	SetDaemonLabels(context.Context, *SetDaemonLabelsRequest) (*AgentDaemon, error)
+	// GetDaemonStats returns run throughput, queue and execution latency
+	// percentiles, per-check breakdown, time-series buckets, and recent runs
+	// for a runner over a rolling window (24h, 7d, or 30d).
+	GetDaemonStats(context.Context, *GetDaemonStatsRequest) (*GetDaemonStatsResponse, error)
 }
 
 // UnimplementedAgentServiceServer should be embedded to have forward compatible implementations.
@@ -213,6 +231,9 @@ func (UnimplementedAgentServiceServer) UnexposeDaemon(context.Context, *Unexpose
 }
 func (UnimplementedAgentServiceServer) SetDaemonLabels(context.Context, *SetDaemonLabelsRequest) (*AgentDaemon, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SetDaemonLabels not implemented")
+}
+func (UnimplementedAgentServiceServer) GetDaemonStats(context.Context, *GetDaemonStatsRequest) (*GetDaemonStatsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetDaemonStats not implemented")
 }
 
 // UnsafeAgentServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -360,6 +381,24 @@ func _AgentService_SetDaemonLabels_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentService_GetDaemonStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDaemonStatsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServiceServer).GetDaemonStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentService_GetDaemonStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServiceServer).GetDaemonStats(ctx, req.(*GetDaemonStatsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentService_ServiceDesc is the grpc.ServiceDesc for AgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -390,6 +429,10 @@ var AgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetDaemonLabels",
 			Handler:    _AgentService_SetDaemonLabels_Handler,
+		},
+		{
+			MethodName: "GetDaemonStats",
+			Handler:    _AgentService_GetDaemonStats_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

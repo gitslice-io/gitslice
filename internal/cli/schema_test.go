@@ -131,6 +131,7 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		"gs agent create <name>",
 		"gs runner start",
 		"gs runner status",
+		"gs runner stats [runner]",
 		"gs runner stop",
 		"gs runner doctor",
 		"gs runner install",

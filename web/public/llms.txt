@@ -309,6 +309,7 @@ containerized checks):
     gs auth login
     gs runner doctor
     gs runner install --account <account> --name my-runner
+    gs runner stats [runner] [--window 24h|7d|30d] [--json]
     gs runner expose my-runner <account>:<slice>
     gs account set-runner <account> <runner-id>
 

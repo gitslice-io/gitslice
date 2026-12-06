@@ -23,6 +23,7 @@ import { Button } from "../ui/Button";
 import { InfoPopover } from "../ui/InfoPopover";
 import { Input } from "../ui/Input";
 import { RunnerIdChip, RunnerSpecBadges, RunnerStatusPill } from "./RunnerUI";
+import { formatUptimeSeconds, RunnerStatsPanel, RunnerStatsStrip } from "./RunnerStatsPanel";
 import { getErrorMessage } from "./SlicePageParts";
 
 const MAX_NAME_LENGTH = 64;
@@ -240,6 +241,7 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
   const api = useApi();
   const queryClient = useQueryClient();
   const [managing, setManaging] = useState(false);
+  const [viewingStats, setViewingStats] = useState(false);
   const [name, setName] = useState("");
   const [labelInput, setLabelInput] = useState("");
   const shown = daemonName(daemon);
@@ -373,15 +375,28 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
             </span>
           ) : null}
         </div>
-        <Button
-          aria-expanded={managing}
-          aria-label={`Manage ${shown}`}
-          onClick={toggleManage}
-          size="xs"
-          variant="secondary"
-        >
-          {managing ? "Done" : "Manage"}
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {manageable && typeof api.getDaemonStats === "function" && daemon.id ? (
+            <Button
+              aria-expanded={viewingStats}
+              aria-label={`Stats ${shown}`}
+              onClick={() => setViewingStats((open) => !open)}
+              size="xs"
+              variant="secondary"
+            >
+              {viewingStats ? "Hide stats" : "Stats"}
+            </Button>
+          ) : null}
+          <Button
+            aria-expanded={managing}
+            aria-label={`Manage ${shown}`}
+            onClick={toggleManage}
+            size="xs"
+            variant="secondary"
+          >
+            {managing ? "Done" : "Manage"}
+          </Button>
+        </div>
       </div>
 
       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-zinc-400">
@@ -390,6 +405,7 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
       </div>
 
       <RunnerSpecBadges daemon={daemon} />
+      <RunnerStatsStrip daemon={daemon} />
 
       <p className="mt-1.5 text-xs text-slate-500 dark:text-zinc-400">
         {ciAccounts.length === 0 && ciSlices.length === 0 ? (
@@ -450,6 +466,8 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
         ) : null}
       </p>
 
+      {viewingStats && daemon.id ? <RunnerStatsPanel daemonId={daemon.id} /> : null}
+
       {managing ? (
         <div className="mt-3 grid gap-4 border-t border-slate-200 pt-3 dark:border-zinc-800 sm:grid-cols-2">
           {daemon.metadata ? (
@@ -481,6 +499,14 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
                   <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Free disk</dt>
                   <dd className="text-zinc-900 dark:text-zinc-100">
                     {formatByteSize(daemon.metadata.diskFreeBytes)}
+                  </dd>
+                </div>
+              ) : null}
+              {formatUptimeSeconds(daemon.metadata.uptimeSeconds) ? (
+                <div>
+                  <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Uptime</dt>
+                  <dd className="text-zinc-900 dark:text-zinc-100">
+                    {formatUptimeSeconds(daemon.metadata.uptimeSeconds)}
                   </dd>
                 </div>
               ) : null}

@@ -63,8 +63,9 @@ gs runner install --name my-runner --container-runtime podman --print
 # Or test interactively in the foreground
 gs runner start --account <account> --name my-runner
 
-# Inspect connected runners and remove a background service when no longer needed
+# Inspect connected runners, throughput/latency stats, and remove a service when no longer needed
 gs runner status
+gs runner stats my-runner --window 24h
 gs runner uninstall my-runner`}</CommandBlock>
         <p>
           On macOS, <InlineCode>gs runner install</InlineCode> writes a LaunchAgent under{" "}

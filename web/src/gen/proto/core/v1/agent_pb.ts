@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file proto/core/v1/agent.proto.
  */
 export const file_proto_core_v1_agent: GenFile = /*@__PURE__*/
-  fileDesc("Chlwcm90by9jb3JlL3YxL2FnZW50LnByb3RvEhBnaXRzbGljZS5jb3JlLnYxIpQDCgtBZ2VudERhZW1vbhIKCgJpZBgBIAEoCRIPCgdhY2NvdW50GAIgASgJEgwKBG5hbWUYAyABKAkSDwoHcnVudGltZRgEIAEoCRIPCgd2ZXJzaW9uGAUgASgJEg4KBnN0YXR1cxgGIAEoCRIUCgxsYXN0X3NlZW5fYXQYByABKAkSEgoKY3JlYXRlZF9hdBgIIAEoCRIUCgxkaXNwbGF5X25hbWUYCSABKAkSLQoJY2lfc2xpY2VzGAogAygLMhouZ2l0c2xpY2UuY29yZS52MS5TbGljZVJlZhIMCgRtaW5lGAsgASgIEhIKCm1hbmFnZWFibGUYDSABKAgSLgoKZXhwb3NlZF90bxgMIAMoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEwoLY2lfYWNjb3VudHMYDiADKAkSMgoIbWV0YWRhdGEYDyABKAsyIC5naXRzbGljZS5jb3JlLnYxLlJ1bm5lck1ldGFkYXRhEg4KBmxhYmVscxgQIAMoCRIOCgZncm91cHMYESADKAkihQIKDlJ1bm5lck1ldGFkYXRhEgoKAm9zGAEgASgJEgwKBGFyY2gYAiABKAkSEgoKb3NfdmVyc2lvbhgDIAEoCRIRCgljcHVfY29yZXMYBCABKAUSEQoJY3B1X21vZGVsGAUgASgJEhQKDG1lbW9yeV9ieXRlcxgGIAEoAxIXCg9kaXNrX2ZyZWVfYnl0ZXMYByABKAMSGgoSY29udGFpbmVyX3J1bnRpbWVzGAggAygJEhcKD2FsbG93X2hvc3RfZXhlYxgJIAEoCBIZChFjaGVja19jb25jdXJyZW5jeRgKIAEoBRIOCgZsYWJlbHMYCyADKAkSEAoIaG9zdG5hbWUYDCABKAkiPgoTUmVuYW1lRGFlbW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJIjsKFlNldERhZW1vbkxhYmVsc1JlcXVlc3QSEQoJZGFlbW9uX2lkGAEgASgJEg4KBmxhYmVscxgCIAMoCSKEAgoNRGFlbW9uTWVzc2FnZRI0CghyZWdpc3RlchgBIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuUmVnaXN0ZXJEYWVtb25IABIwCgloZWFydGJlYXQYAiABKAsyGy5naXRzbGljZS5jb3JlLnYxLkhlYXJ0YmVhdEgAEjgKDGNoZWNrX3VwZGF0ZRgFIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5VcGRhdGVIABIqCgZkZXRhY2gYBiABKAsyGC5naXRzbGljZS5jb3JlLnYxLkRldGFjaEgAQgkKB3BheWxvYWRKBAgDEARKBAgEEAVSBWV2ZW50UgdzdGFydGVkIggKBkRldGFjaCLZAQoSU3RhbmRieVBvbGxSZXF1ZXN0EgwKBG5hbWUYASABKAkSDwoHcnVudGltZRgCIAEoCRIPCgd2ZXJzaW9uGAMgASgJEhoKEmNvbnRhaW5lcl9ydW50aW1lcxgEIAMoCRIXCg9hbGxvd19ob3N0X2V4ZWMYBSABKAgSEwoLaW5zdGFuY2VfaWQYBiABKAkSFQoNZG9vcmJlbGxfb3BlbhgHIAEoCBIyCghtZXRhZGF0YRgIIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuUnVubmVyTWV0YWRhdGEinAEKE1N0YW5kYnlQb2xsUmVzcG9uc2USEQoJZGFlbW9uX2lkGAEgASgJEg8KB3BlbmRpbmcYAiABKAgSFQoNcG9sbF9hZnRlcl9tcxgDIAEoAxIUCgxkb29yYmVsbF91cmwYBCABKAkSFgoOZG9vcmJlbGxfdG9rZW4YBSABKAkSHAoUc2FmZXR5X3BvbGxfYWZ0ZXJfbXMYBiABKAMi2QEKDlJlZ2lzdGVyRGFlbW9uEgwKBG5hbWUYASABKAkSDwoHcnVudGltZRgCIAEoCRIPCgd2ZXJzaW9uGAMgASgJEhoKEmNvbnRhaW5lcl9ydW50aW1lcxgEIAMoCRIXCg9hbGxvd19ob3N0X2V4ZWMYBSABKAgSEwoLaW5zdGFuY2VfaWQYBiABKAkSGQoRY2hlY2tfY29uY3VycmVuY3kYByABKAUSMgoIbWV0YWRhdGEYCCABKAsyIC5naXRzbGljZS5jb3JlLnYxLlJ1bm5lck1ldGFkYXRhIgsKCUhlYXJ0YmVhdCL1AgoNU2VydmVyTWVzc2FnZRI4CgpyZWdpc3RlcmVkGAEgASgLMiIuZ2l0c2xpY2UuY29yZS52MS5EYWVtb25SZWdpc3RlcmVkSAASJgoEcGluZxgFIAEoCzIWLmdpdHNsaWNlLmNvcmUudjEuUGluZ0gAEjEKCnJ1bl9jaGVja3MYCSABKAsyGy5naXRzbGljZS5jb3JlLnYxLlJ1bkNoZWNrc0gAEjgKDGNhbmNlbF9jaGVjaxgKIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuQ2FuY2VsQ2hlY2tSdW5IABIyCgljaGVja19hY2sYCyABKAsyHS5naXRzbGljZS5jb3JlLnYxLkNoZWNrUnVuQWNrSABCCQoHcGF5bG9hZEoECAIQA0oECAMQBEoECAQQBUoECAYQB0oECAcQCEoECAgQCVIFc3RhcnRSDHVzZXJfbWVzc2FnZVIGY2FuY2VsUgNhY2tSBWNsb3NlUglyZWNvbmNpbGUiJQoQRGFlbW9uUmVnaXN0ZXJlZBIRCglkYWVtb25faWQYASABKAkiBgoEUGluZyLQAQoJUnVuQ2hlY2tzEhQKDGNoYW5nZXNldF9pZBgBIAEoCRITCgtwYXRjaHNldF9pZBgCIAEoCRIWCg5yZXN1bHRfdHJlZV9pZBgDIAEoCRIpCgVzbGljZRgEIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEAoIc2xpY2VfaWQYBSABKAkSEwoLc2VydmVyX2FkZHIYBiABKAkSLgoGY2hlY2tzGAcgAygLMh4uZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1blNwZWMi1wMKDENoZWNrUnVuU3BlYxIOCgZydW5faWQYASABKAkSDAoEbmFtZRgCIAEoCRIPCgdjb21tYW5kGAMgASgJEg0KBWltYWdlGAQgASgJEhMKC3dvcmtpbmdfZGlyGAUgASgJEhkKEW1hdGVyaWFsaXplX3BhdGhzGAYgAygJEjQKA2VudhgHIAMoCzInLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5TcGVjLkVudkVudHJ5Eg8KB25ldHdvcmsYCCABKAgSEgoKdGltZW91dF9tcxgJIAEoAxINCgVzZXR1cBgKIAMoCRINCgVjYWNoZRgLIAMoCRIOCgZtZW1vcnkYDCABKAkSDAoEY3B1cxgNIAEoCRIwCgVidWlsZBgOIAEoCzIhLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tJbWFnZUJ1aWxkEjkKCHNlcnZpY2VzGA8gAygLMicuZ2l0c2xpY2UuY29yZS52MS5DaGVja1NlcnZpY2VDb250YWluZXISEgoKc2VjcmV0X2VudhgQIAMoCRIVCg1jYXB0dXJlX3BhdGhzGBEgAygJGioKCEVudkVudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiXgoPQ2hlY2tJbWFnZUJ1aWxkEhMKC2NvbnRleHRfZGlyGAEgASgJEhIKCmRvY2tlcmZpbGUYAiABKAkSDgoGaW5wdXRzGAMgAygJEhIKCnRpbWVvdXRfbXMYBCABKAMi2AEKFUNoZWNrU2VydmljZUNvbnRhaW5lchIMCgRuYW1lGAEgASgJEg0KBWltYWdlGAIgASgJEj0KA2VudhgDIAMoCzIwLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tTZXJ2aWNlQ29udGFpbmVyLkVudkVudHJ5Eg0KBXJlYWR5GAQgASgJEhgKEHJlYWR5X3RpbWVvdXRfbXMYBSABKAMSDgoGbWVtb3J5GAYgASgJGioKCEVudkVudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiIAoOQ2FuY2VsQ2hlY2tSdW4SDgoGcnVuX2lkGAEgASgJIjcKC0NoZWNrUnVuQWNrEg4KBnJ1bl9pZBgBIAEoCRIYChBhY2tlZF9jbGllbnRfc2VxGAIgASgDItcBCg5DaGVja1J1blVwZGF0ZRIOCgZydW5faWQYASABKAkSDgoGc3RhdHVzGAIgASgJEhEKCWV4aXRfY29kZRgDIAEoBRIRCglsb2dfY2h1bmsYBCABKAkSDgoGc3RyZWFtGAUgASgJEhIKCmNsaWVudF9zZXEYBiABKAMSDQoFZmluYWwYByABKAgSDwoHc3VtbWFyeRgIIAEoCRI7Cg5jYXB0dXJlZF9maWxlcxgJIAMoCzIjLmdpdHNsaWNlLmNvcmUudjEuQ2FwdHVyZWRDaGVja0ZpbGUiUQoRQ2FwdHVyZWRDaGVja0ZpbGUSDAoEcGF0aBgBIAEoCRIPCgdjb250ZW50GAIgASgMEgwKBG1vZGUYAyABKA0SDwoHZGVsZXRlZBgEIAEoCCJDChJMaXN0RGFlbW9uc1JlcXVlc3QSLQoJZm9yX3NsaWNlGAEgASgLMhouZ2l0c2xpY2UuY29yZS52MS5TbGljZVJlZiJTChNFeHBvc2VEYWVtb25SZXF1ZXN0EhEKCWRhZW1vbl9pZBgBIAEoCRIpCgVzbGljZRgCIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYiVQoVVW5leHBvc2VEYWVtb25SZXF1ZXN0EhEKCWRhZW1vbl9pZBgBIAEoCRIpCgVzbGljZRgCIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYiRQoTTGlzdERhZW1vbnNSZXNwb25zZRIuCgdkYWVtb25zGAEgAygLMh0uZ2l0c2xpY2UuY29yZS52MS5BZ2VudERhZW1vbjL5BAoMQWdlbnRTZXJ2aWNlEk8KB0Nvbm5lY3QSHy5naXRzbGljZS5jb3JlLnYxLkRhZW1vbk1lc3NhZ2UaHy5naXRzbGljZS5jb3JlLnYxLlNlcnZlck1lc3NhZ2UoATABEloKC1N0YW5kYnlQb2xsEiQuZ2l0c2xpY2UuY29yZS52MS5TdGFuZGJ5UG9sbFJlcXVlc3QaJS5naXRzbGljZS5jb3JlLnYxLlN0YW5kYnlQb2xsUmVzcG9uc2USWgoLTGlzdERhZW1vbnMSJC5naXRzbGljZS5jb3JlLnYxLkxpc3REYWVtb25zUmVxdWVzdBolLmdpdHNsaWNlLmNvcmUudjEuTGlzdERhZW1vbnNSZXNwb25zZRJUCgxSZW5hbWVEYWVtb24SJS5naXRzbGljZS5jb3JlLnYxLlJlbmFtZURhZW1vblJlcXVlc3QaHS5naXRzbGljZS5jb3JlLnYxLkFnZW50RGFlbW9uElQKDEV4cG9zZURhZW1vbhIlLmdpdHNsaWNlLmNvcmUudjEuRXhwb3NlRGFlbW9uUmVxdWVzdBodLmdpdHNsaWNlLmNvcmUudjEuQWdlbnREYWVtb24SWAoOVW5leHBvc2VEYWVtb24SJy5naXRzbGljZS5jb3JlLnYxLlVuZXhwb3NlRGFlbW9uUmVxdWVzdBodLmdpdHNsaWNlLmNvcmUudjEuQWdlbnREYWVtb24SWgoPU2V0RGFlbW9uTGFiZWxzEiguZ2l0c2xpY2UuY29yZS52MS5TZXREYWVtb25MYWJlbHNSZXF1ZXN0Gh0uZ2l0c2xpY2UuY29yZS52MS5BZ2VudERhZW1vbkIrWilnaXRzbGljZS5pby9naXRzbGljZS9wcm90by9jb3JlL3YxO2NvcmV2MWIGcHJvdG8z", [file_proto_core_v1_common]);
+  fileDesc("Chlwcm90by9jb3JlL3YxL2FnZW50LnByb3RvEhBnaXRzbGljZS5jb3JlLnYxIs0DCgtBZ2VudERhZW1vbhIKCgJpZBgBIAEoCRIPCgdhY2NvdW50GAIgASgJEgwKBG5hbWUYAyABKAkSDwoHcnVudGltZRgEIAEoCRIPCgd2ZXJzaW9uGAUgASgJEg4KBnN0YXR1cxgGIAEoCRIUCgxsYXN0X3NlZW5fYXQYByABKAkSEgoKY3JlYXRlZF9hdBgIIAEoCRIUCgxkaXNwbGF5X25hbWUYCSABKAkSLQoJY2lfc2xpY2VzGAogAygLMhouZ2l0c2xpY2UuY29yZS52MS5TbGljZVJlZhIMCgRtaW5lGAsgASgIEhIKCm1hbmFnZWFibGUYDSABKAgSLgoKZXhwb3NlZF90bxgMIAMoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEwoLY2lfYWNjb3VudHMYDiADKAkSMgoIbWV0YWRhdGEYDyABKAsyIC5naXRzbGljZS5jb3JlLnYxLlJ1bm5lck1ldGFkYXRhEg4KBmxhYmVscxgQIAMoCRIOCgZncm91cHMYESADKAkSNwoJc3RhdHNfMjRoGBIgASgLMiQuZ2l0c2xpY2UuY29yZS52MS5SdW5uZXJTdGF0c1N1bW1hcnkinQIKDlJ1bm5lck1ldGFkYXRhEgoKAm9zGAEgASgJEgwKBGFyY2gYAiABKAkSEgoKb3NfdmVyc2lvbhgDIAEoCRIRCgljcHVfY29yZXMYBCABKAUSEQoJY3B1X21vZGVsGAUgASgJEhQKDG1lbW9yeV9ieXRlcxgGIAEoAxIXCg9kaXNrX2ZyZWVfYnl0ZXMYByABKAMSGgoSY29udGFpbmVyX3J1bnRpbWVzGAggAygJEhcKD2FsbG93X2hvc3RfZXhlYxgJIAEoCBIZChFjaGVja19jb25jdXJyZW5jeRgKIAEoBRIOCgZsYWJlbHMYCyADKAkSEAoIaG9zdG5hbWUYDCABKAkSFgoOdXB0aW1lX3NlY29uZHMYDSABKAMihAMKElJ1bm5lclN0YXRzU3VtbWFyeRISCgp0b3RhbF9ydW5zGAEgASgFEhMKC3Bhc3NlZF9ydW5zGAIgASgFEhMKC2ZhaWxlZF9ydW5zGAMgASgFEhQKDGVycm9yZWRfcnVucxgEIAEoBRIVCg1jYW5jZWxlZF9ydW5zGAUgASgFEhQKDHJ1bm5pbmdfcnVucxgGIAEoBRITCgtxdWV1ZWRfcnVucxgHIAEoBRIUCgxxdWV1ZV9wNTBfbXMYCCABKAMSFAoMcXVldWVfcDk1X21zGAkgASgDEhUKDXF1ZXVlX21lYW5fbXMYCiABKAMSEgoKcnVuX3A1MF9tcxgLIAEoAxISCgpydW5fcDk1X21zGAwgASgDEhMKC3J1bl9tZWFuX21zGA0gASgDEhQKDHRvdGFsX3A1MF9tcxgOIAEoAxIUCgx0b3RhbF9wOTVfbXMYDyABKAMSFQoNdG90YWxfbWVhbl9tcxgQIAEoAxIVCg10b3RhbF9leGVjX21zGBEgASgDIvsBCg9SdW5uZXJDaGVja1N0YXQSEgoKY2hlY2tfbmFtZRgBIAEoCRISCgp0b3RhbF9ydW5zGAIgASgFEhMKC3Bhc3NlZF9ydW5zGAMgASgFEhMKC2ZhaWxlZF9ydW5zGAQgASgFEhQKDGVycm9yZWRfcnVucxgFIAEoBRIVCg1jYW5jZWxlZF9ydW5zGAYgASgFEhQKDHF1ZXVlX3A1MF9tcxgHIAEoAxIUCgxxdWV1ZV9wOTVfbXMYCCABKAMSEgoKcnVuX3A1MF9tcxgJIAEoAxISCgpydW5fcDk1X21zGAogASgDEhUKDXRvdGFsX2V4ZWNfbXMYCyABKAMipwEKEVJ1bm5lclN0YXRzQnVja2V0EhQKDGJ1Y2tldF9zdGFydBgBIAEoCRISCgp0b3RhbF9ydW5zGAIgASgFEhMKC3Bhc3NlZF9ydW5zGAMgASgFEhMKC2ZhaWxlZF9ydW5zGAQgASgFEhQKDGVycm9yZWRfcnVucxgFIAEoBRIUCgxxdWV1ZV9wNTBfbXMYBiABKAMSEgoKcnVuX3A1MF9tcxgHIAEoAyLQAQoPUnVubmVyUmVjZW50UnVuEgoKAmlkGAEgASgJEhQKDGNoYW5nZXNldF9pZBgCIAEoCRITCgtwYXRjaHNldF9pZBgDIAEoCRISCgpjaGVja19uYW1lGAQgASgJEg4KBnN0YXR1cxgFIAEoCRIQCghxdWV1ZV9tcxgGIAEoAxITCgtkdXJhdGlvbl9tcxgHIAEoAxISCgpjcmVhdGVkX2F0GAggASgJEhIKCnN0YXJ0ZWRfYXQYCSABKAkSEwoLZmluaXNoZWRfYXQYCiABKAkiOgoVR2V0RGFlbW9uU3RhdHNSZXF1ZXN0EhEKCWRhZW1vbl9pZBgBIAEoCRIOCgZ3aW5kb3cYAiABKAkizQIKFkdldERhZW1vblN0YXRzUmVzcG9uc2USLQoGZGFlbW9uGAEgASgLMh0uZ2l0c2xpY2UuY29yZS52MS5BZ2VudERhZW1vbhIOCgZ3aW5kb3cYAiABKAkSDQoFc2luY2UYAyABKAkSDQoFdW50aWwYBCABKAkSNQoHc3VtbWFyeRgFIAEoCzIkLmdpdHNsaWNlLmNvcmUudjEuUnVubmVyU3RhdHNTdW1tYXJ5EjEKBmNoZWNrcxgGIAMoCzIhLmdpdHNsaWNlLmNvcmUudjEuUnVubmVyQ2hlY2tTdGF0EjQKB2J1Y2tldHMYByADKAsyIy5naXRzbGljZS5jb3JlLnYxLlJ1bm5lclN0YXRzQnVja2V0EjYKC3JlY2VudF9ydW5zGAggAygLMiEuZ2l0c2xpY2UuY29yZS52MS5SdW5uZXJSZWNlbnRSdW4iPgoTUmVuYW1lRGFlbW9uUmVxdWVzdBIRCglkYWVtb25faWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJIjsKFlNldERhZW1vbkxhYmVsc1JlcXVlc3QSEQoJZGFlbW9uX2lkGAEgASgJEg4KBmxhYmVscxgCIAMoCSKEAgoNRGFlbW9uTWVzc2FnZRI0CghyZWdpc3RlchgBIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuUmVnaXN0ZXJEYWVtb25IABIwCgloZWFydGJlYXQYAiABKAsyGy5naXRzbGljZS5jb3JlLnYxLkhlYXJ0YmVhdEgAEjgKDGNoZWNrX3VwZGF0ZRgFIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5VcGRhdGVIABIqCgZkZXRhY2gYBiABKAsyGC5naXRzbGljZS5jb3JlLnYxLkRldGFjaEgAQgkKB3BheWxvYWRKBAgDEARKBAgEEAVSBWV2ZW50UgdzdGFydGVkIggKBkRldGFjaCLZAQoSU3RhbmRieVBvbGxSZXF1ZXN0EgwKBG5hbWUYASABKAkSDwoHcnVudGltZRgCIAEoCRIPCgd2ZXJzaW9uGAMgASgJEhoKEmNvbnRhaW5lcl9ydW50aW1lcxgEIAMoCRIXCg9hbGxvd19ob3N0X2V4ZWMYBSABKAgSEwoLaW5zdGFuY2VfaWQYBiABKAkSFQoNZG9vcmJlbGxfb3BlbhgHIAEoCBIyCghtZXRhZGF0YRgIIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuUnVubmVyTWV0YWRhdGEinAEKE1N0YW5kYnlQb2xsUmVzcG9uc2USEQoJZGFlbW9uX2lkGAEgASgJEg8KB3BlbmRpbmcYAiABKAgSFQoNcG9sbF9hZnRlcl9tcxgDIAEoAxIUCgxkb29yYmVsbF91cmwYBCABKAkSFgoOZG9vcmJlbGxfdG9rZW4YBSABKAkSHAoUc2FmZXR5X3BvbGxfYWZ0ZXJfbXMYBiABKAMi2QEKDlJlZ2lzdGVyRGFlbW9uEgwKBG5hbWUYASABKAkSDwoHcnVudGltZRgCIAEoCRIPCgd2ZXJzaW9uGAMgASgJEhoKEmNvbnRhaW5lcl9ydW50aW1lcxgEIAMoCRIXCg9hbGxvd19ob3N0X2V4ZWMYBSABKAgSEwoLaW5zdGFuY2VfaWQYBiABKAkSGQoRY2hlY2tfY29uY3VycmVuY3kYByABKAUSMgoIbWV0YWRhdGEYCCABKAsyIC5naXRzbGljZS5jb3JlLnYxLlJ1bm5lck1ldGFkYXRhIgsKCUhlYXJ0YmVhdCL1AgoNU2VydmVyTWVzc2FnZRI4CgpyZWdpc3RlcmVkGAEgASgLMiIuZ2l0c2xpY2UuY29yZS52MS5EYWVtb25SZWdpc3RlcmVkSAASJgoEcGluZxgFIAEoCzIWLmdpdHNsaWNlLmNvcmUudjEuUGluZ0gAEjEKCnJ1bl9jaGVja3MYCSABKAsyGy5naXRzbGljZS5jb3JlLnYxLlJ1bkNoZWNrc0gAEjgKDGNhbmNlbF9jaGVjaxgKIAEoCzIgLmdpdHNsaWNlLmNvcmUudjEuQ2FuY2VsQ2hlY2tSdW5IABIyCgljaGVja19hY2sYCyABKAsyHS5naXRzbGljZS5jb3JlLnYxLkNoZWNrUnVuQWNrSABCCQoHcGF5bG9hZEoECAIQA0oECAMQBEoECAQQBUoECAYQB0oECAcQCEoECAgQCVIFc3RhcnRSDHVzZXJfbWVzc2FnZVIGY2FuY2VsUgNhY2tSBWNsb3NlUglyZWNvbmNpbGUiJQoQRGFlbW9uUmVnaXN0ZXJlZBIRCglkYWVtb25faWQYASABKAkiBgoEUGluZyLQAQoJUnVuQ2hlY2tzEhQKDGNoYW5nZXNldF9pZBgBIAEoCRITCgtwYXRjaHNldF9pZBgCIAEoCRIWCg5yZXN1bHRfdHJlZV9pZBgDIAEoCRIpCgVzbGljZRgEIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYSEAoIc2xpY2VfaWQYBSABKAkSEwoLc2VydmVyX2FkZHIYBiABKAkSLgoGY2hlY2tzGAcgAygLMh4uZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1blNwZWMi1wMKDENoZWNrUnVuU3BlYxIOCgZydW5faWQYASABKAkSDAoEbmFtZRgCIAEoCRIPCgdjb21tYW5kGAMgASgJEg0KBWltYWdlGAQgASgJEhMKC3dvcmtpbmdfZGlyGAUgASgJEhkKEW1hdGVyaWFsaXplX3BhdGhzGAYgAygJEjQKA2VudhgHIAMoCzInLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5TcGVjLkVudkVudHJ5Eg8KB25ldHdvcmsYCCABKAgSEgoKdGltZW91dF9tcxgJIAEoAxINCgVzZXR1cBgKIAMoCRINCgVjYWNoZRgLIAMoCRIOCgZtZW1vcnkYDCABKAkSDAoEY3B1cxgNIAEoCRIwCgVidWlsZBgOIAEoCzIhLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tJbWFnZUJ1aWxkEjkKCHNlcnZpY2VzGA8gAygLMicuZ2l0c2xpY2UuY29yZS52MS5DaGVja1NlcnZpY2VDb250YWluZXISEgoKc2VjcmV0X2VudhgQIAMoCRIVCg1jYXB0dXJlX3BhdGhzGBEgAygJGioKCEVudkVudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiXgoPQ2hlY2tJbWFnZUJ1aWxkEhMKC2NvbnRleHRfZGlyGAEgASgJEhIKCmRvY2tlcmZpbGUYAiABKAkSDgoGaW5wdXRzGAMgAygJEhIKCnRpbWVvdXRfbXMYBCABKAMi2AEKFUNoZWNrU2VydmljZUNvbnRhaW5lchIMCgRuYW1lGAEgASgJEg0KBWltYWdlGAIgASgJEj0KA2VudhgDIAMoCzIwLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tTZXJ2aWNlQ29udGFpbmVyLkVudkVudHJ5Eg0KBXJlYWR5GAQgASgJEhgKEHJlYWR5X3RpbWVvdXRfbXMYBSABKAMSDgoGbWVtb3J5GAYgASgJGioKCEVudkVudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiIAoOQ2FuY2VsQ2hlY2tSdW4SDgoGcnVuX2lkGAEgASgJIjcKC0NoZWNrUnVuQWNrEg4KBnJ1bl9pZBgBIAEoCRIYChBhY2tlZF9jbGllbnRfc2VxGAIgASgDItcBCg5DaGVja1J1blVwZGF0ZRIOCgZydW5faWQYASABKAkSDgoGc3RhdHVzGAIgASgJEhEKCWV4aXRfY29kZRgDIAEoBRIRCglsb2dfY2h1bmsYBCABKAkSDgoGc3RyZWFtGAUgASgJEhIKCmNsaWVudF9zZXEYBiABKAMSDQoFZmluYWwYByABKAgSDwoHc3VtbWFyeRgIIAEoCRI7Cg5jYXB0dXJlZF9maWxlcxgJIAMoCzIjLmdpdHNsaWNlLmNvcmUudjEuQ2FwdHVyZWRDaGVja0ZpbGUiUQoRQ2FwdHVyZWRDaGVja0ZpbGUSDAoEcGF0aBgBIAEoCRIPCgdjb250ZW50GAIgASgMEgwKBG1vZGUYAyABKA0SDwoHZGVsZXRlZBgEIAEoCCJDChJMaXN0RGFlbW9uc1JlcXVlc3QSLQoJZm9yX3NsaWNlGAEgASgLMhouZ2l0c2xpY2UuY29yZS52MS5TbGljZVJlZiJTChNFeHBvc2VEYWVtb25SZXF1ZXN0EhEKCWRhZW1vbl9pZBgBIAEoCRIpCgVzbGljZRgCIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYiVQoVVW5leHBvc2VEYWVtb25SZXF1ZXN0EhEKCWRhZW1vbl9pZBgBIAEoCRIpCgVzbGljZRgCIAEoCzIaLmdpdHNsaWNlLmNvcmUudjEuU2xpY2VSZWYiRQoTTGlzdERhZW1vbnNSZXNwb25zZRIuCgdkYWVtb25zGAEgAygLMh0uZ2l0c2xpY2UuY29yZS52MS5BZ2VudERhZW1vbjLeBQoMQWdlbnRTZXJ2aWNlEk8KB0Nvbm5lY3QSHy5naXRzbGljZS5jb3JlLnYxLkRhZW1vbk1lc3NhZ2UaHy5naXRzbGljZS5jb3JlLnYxLlNlcnZlck1lc3NhZ2UoATABEloKC1N0YW5kYnlQb2xsEiQuZ2l0c2xpY2UuY29yZS52MS5TdGFuZGJ5UG9sbFJlcXVlc3QaJS5naXRzbGljZS5jb3JlLnYxLlN0YW5kYnlQb2xsUmVzcG9uc2USWgoLTGlzdERhZW1vbnMSJC5naXRzbGljZS5jb3JlLnYxLkxpc3REYWVtb25zUmVxdWVzdBolLmdpdHNsaWNlLmNvcmUudjEuTGlzdERhZW1vbnNSZXNwb25zZRJUCgxSZW5hbWVEYWVtb24SJS5naXRzbGljZS5jb3JlLnYxLlJlbmFtZURhZW1vblJlcXVlc3QaHS5naXRzbGljZS5jb3JlLnYxLkFnZW50RGFlbW9uElQKDEV4cG9zZURhZW1vbhIlLmdpdHNsaWNlLmNvcmUudjEuRXhwb3NlRGFlbW9uUmVxdWVzdBodLmdpdHNsaWNlLmNvcmUudjEuQWdlbnREYWVtb24SWAoOVW5leHBvc2VEYWVtb24SJy5naXRzbGljZS5jb3JlLnYxLlVuZXhwb3NlRGFlbW9uUmVxdWVzdBodLmdpdHNsaWNlLmNvcmUudjEuQWdlbnREYWVtb24SWgoPU2V0RGFlbW9uTGFiZWxzEiguZ2l0c2xpY2UuY29yZS52MS5TZXREYWVtb25MYWJlbHNSZXF1ZXN0Gh0uZ2l0c2xpY2UuY29yZS52MS5BZ2VudERhZW1vbhJjCg5HZXREYWVtb25TdGF0cxInLmdpdHNsaWNlLmNvcmUudjEuR2V0RGFlbW9uU3RhdHNSZXF1ZXN0GiguZ2l0c2xpY2UuY29yZS52MS5HZXREYWVtb25TdGF0c1Jlc3BvbnNlQitaKWdpdHNsaWNlLmlvL2dpdHNsaWNlL3Byb3RvL2NvcmUvdjE7Y29yZXYxYgZwcm90bzM", [file_proto_core_v1_common]);
 
 /**
  * @generated from message gitslice.core.v1.AgentDaemon
@@ -133,6 +133,13 @@ export type AgentDaemon = Message<"gitslice.core.v1.AgentDaemon"> & {
    * @generated from field: repeated string groups = 17;
    */
   groups: string[];
+
+  /**
+   * stats_24h summarizes check run activity for this runner over the last 24 hours.
+   *
+   * @generated from field: gitslice.core.v1.RunnerStatsSummary stats_24h = 18;
+   */
+  stats24h?: RunnerStatsSummary | undefined;
 };
 
 /**
@@ -144,7 +151,7 @@ export const AgentDaemonSchema: GenMessage<AgentDaemon> = /*@__PURE__*/
 
 /**
  * RunnerMetadata describes the machine specs, OS, capabilities, and labels
- * reported by a runner (`gs agent start` or `gs agent runner`).
+ * reported by a runner (`gs runner start` or `gs runner poll`).
  *
  * @generated from message gitslice.core.v1.RunnerMetadata
  */
@@ -214,6 +221,11 @@ export type RunnerMetadata = Message<"gitslice.core.v1.RunnerMetadata"> & {
    * @generated from field: string hostname = 12;
    */
   hostname: string;
+
+  /**
+   * @generated from field: int64 uptime_seconds = 13;
+   */
+  uptimeSeconds: bigint;
 };
 
 /**
@@ -222,6 +234,355 @@ export type RunnerMetadata = Message<"gitslice.core.v1.RunnerMetadata"> & {
  */
 export const RunnerMetadataSchema: GenMessage<RunnerMetadata> = /*@__PURE__*/
   messageDesc(file_proto_core_v1_agent, 1);
+
+/**
+ * @generated from message gitslice.core.v1.RunnerStatsSummary
+ */
+export type RunnerStatsSummary = Message<"gitslice.core.v1.RunnerStatsSummary"> & {
+  /**
+   * @generated from field: int32 total_runs = 1;
+   */
+  totalRuns: number;
+
+  /**
+   * @generated from field: int32 passed_runs = 2;
+   */
+  passedRuns: number;
+
+  /**
+   * @generated from field: int32 failed_runs = 3;
+   */
+  failedRuns: number;
+
+  /**
+   * @generated from field: int32 errored_runs = 4;
+   */
+  erroredRuns: number;
+
+  /**
+   * @generated from field: int32 canceled_runs = 5;
+   */
+  canceledRuns: number;
+
+  /**
+   * @generated from field: int32 running_runs = 6;
+   */
+  runningRuns: number;
+
+  /**
+   * @generated from field: int32 queued_runs = 7;
+   */
+  queuedRuns: number;
+
+  /**
+   * @generated from field: int64 queue_p50_ms = 8;
+   */
+  queueP50Ms: bigint;
+
+  /**
+   * @generated from field: int64 queue_p95_ms = 9;
+   */
+  queueP95Ms: bigint;
+
+  /**
+   * @generated from field: int64 queue_mean_ms = 10;
+   */
+  queueMeanMs: bigint;
+
+  /**
+   * @generated from field: int64 run_p50_ms = 11;
+   */
+  runP50Ms: bigint;
+
+  /**
+   * @generated from field: int64 run_p95_ms = 12;
+   */
+  runP95Ms: bigint;
+
+  /**
+   * @generated from field: int64 run_mean_ms = 13;
+   */
+  runMeanMs: bigint;
+
+  /**
+   * @generated from field: int64 total_p50_ms = 14;
+   */
+  totalP50Ms: bigint;
+
+  /**
+   * @generated from field: int64 total_p95_ms = 15;
+   */
+  totalP95Ms: bigint;
+
+  /**
+   * @generated from field: int64 total_mean_ms = 16;
+   */
+  totalMeanMs: bigint;
+
+  /**
+   * @generated from field: int64 total_exec_ms = 17;
+   */
+  totalExecMs: bigint;
+};
+
+/**
+ * Describes the message gitslice.core.v1.RunnerStatsSummary.
+ * Use `create(RunnerStatsSummarySchema)` to create a new message.
+ */
+export const RunnerStatsSummarySchema: GenMessage<RunnerStatsSummary> = /*@__PURE__*/
+  messageDesc(file_proto_core_v1_agent, 2);
+
+/**
+ * @generated from message gitslice.core.v1.RunnerCheckStat
+ */
+export type RunnerCheckStat = Message<"gitslice.core.v1.RunnerCheckStat"> & {
+  /**
+   * @generated from field: string check_name = 1;
+   */
+  checkName: string;
+
+  /**
+   * @generated from field: int32 total_runs = 2;
+   */
+  totalRuns: number;
+
+  /**
+   * @generated from field: int32 passed_runs = 3;
+   */
+  passedRuns: number;
+
+  /**
+   * @generated from field: int32 failed_runs = 4;
+   */
+  failedRuns: number;
+
+  /**
+   * @generated from field: int32 errored_runs = 5;
+   */
+  erroredRuns: number;
+
+  /**
+   * @generated from field: int32 canceled_runs = 6;
+   */
+  canceledRuns: number;
+
+  /**
+   * @generated from field: int64 queue_p50_ms = 7;
+   */
+  queueP50Ms: bigint;
+
+  /**
+   * @generated from field: int64 queue_p95_ms = 8;
+   */
+  queueP95Ms: bigint;
+
+  /**
+   * @generated from field: int64 run_p50_ms = 9;
+   */
+  runP50Ms: bigint;
+
+  /**
+   * @generated from field: int64 run_p95_ms = 10;
+   */
+  runP95Ms: bigint;
+
+  /**
+   * @generated from field: int64 total_exec_ms = 11;
+   */
+  totalExecMs: bigint;
+};
+
+/**
+ * Describes the message gitslice.core.v1.RunnerCheckStat.
+ * Use `create(RunnerCheckStatSchema)` to create a new message.
+ */
+export const RunnerCheckStatSchema: GenMessage<RunnerCheckStat> = /*@__PURE__*/
+  messageDesc(file_proto_core_v1_agent, 3);
+
+/**
+ * @generated from message gitslice.core.v1.RunnerStatsBucket
+ */
+export type RunnerStatsBucket = Message<"gitslice.core.v1.RunnerStatsBucket"> & {
+  /**
+   * @generated from field: string bucket_start = 1;
+   */
+  bucketStart: string;
+
+  /**
+   * @generated from field: int32 total_runs = 2;
+   */
+  totalRuns: number;
+
+  /**
+   * @generated from field: int32 passed_runs = 3;
+   */
+  passedRuns: number;
+
+  /**
+   * @generated from field: int32 failed_runs = 4;
+   */
+  failedRuns: number;
+
+  /**
+   * @generated from field: int32 errored_runs = 5;
+   */
+  erroredRuns: number;
+
+  /**
+   * @generated from field: int64 queue_p50_ms = 6;
+   */
+  queueP50Ms: bigint;
+
+  /**
+   * @generated from field: int64 run_p50_ms = 7;
+   */
+  runP50Ms: bigint;
+};
+
+/**
+ * Describes the message gitslice.core.v1.RunnerStatsBucket.
+ * Use `create(RunnerStatsBucketSchema)` to create a new message.
+ */
+export const RunnerStatsBucketSchema: GenMessage<RunnerStatsBucket> = /*@__PURE__*/
+  messageDesc(file_proto_core_v1_agent, 4);
+
+/**
+ * @generated from message gitslice.core.v1.RunnerRecentRun
+ */
+export type RunnerRecentRun = Message<"gitslice.core.v1.RunnerRecentRun"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string changeset_id = 2;
+   */
+  changesetId: string;
+
+  /**
+   * @generated from field: string patchset_id = 3;
+   */
+  patchsetId: string;
+
+  /**
+   * @generated from field: string check_name = 4;
+   */
+  checkName: string;
+
+  /**
+   * @generated from field: string status = 5;
+   */
+  status: string;
+
+  /**
+   * @generated from field: int64 queue_ms = 6;
+   */
+  queueMs: bigint;
+
+  /**
+   * @generated from field: int64 duration_ms = 7;
+   */
+  durationMs: bigint;
+
+  /**
+   * @generated from field: string created_at = 8;
+   */
+  createdAt: string;
+
+  /**
+   * @generated from field: string started_at = 9;
+   */
+  startedAt: string;
+
+  /**
+   * @generated from field: string finished_at = 10;
+   */
+  finishedAt: string;
+};
+
+/**
+ * Describes the message gitslice.core.v1.RunnerRecentRun.
+ * Use `create(RunnerRecentRunSchema)` to create a new message.
+ */
+export const RunnerRecentRunSchema: GenMessage<RunnerRecentRun> = /*@__PURE__*/
+  messageDesc(file_proto_core_v1_agent, 5);
+
+/**
+ * @generated from message gitslice.core.v1.GetDaemonStatsRequest
+ */
+export type GetDaemonStatsRequest = Message<"gitslice.core.v1.GetDaemonStatsRequest"> & {
+  /**
+   * @generated from field: string daemon_id = 1;
+   */
+  daemonId: string;
+
+  /**
+   * window is "24h" (default), "7d", or "30d".
+   *
+   * @generated from field: string window = 2;
+   */
+  window: string;
+};
+
+/**
+ * Describes the message gitslice.core.v1.GetDaemonStatsRequest.
+ * Use `create(GetDaemonStatsRequestSchema)` to create a new message.
+ */
+export const GetDaemonStatsRequestSchema: GenMessage<GetDaemonStatsRequest> = /*@__PURE__*/
+  messageDesc(file_proto_core_v1_agent, 6);
+
+/**
+ * @generated from message gitslice.core.v1.GetDaemonStatsResponse
+ */
+export type GetDaemonStatsResponse = Message<"gitslice.core.v1.GetDaemonStatsResponse"> & {
+  /**
+   * @generated from field: gitslice.core.v1.AgentDaemon daemon = 1;
+   */
+  daemon?: AgentDaemon | undefined;
+
+  /**
+   * @generated from field: string window = 2;
+   */
+  window: string;
+
+  /**
+   * @generated from field: string since = 3;
+   */
+  since: string;
+
+  /**
+   * @generated from field: string until = 4;
+   */
+  until: string;
+
+  /**
+   * @generated from field: gitslice.core.v1.RunnerStatsSummary summary = 5;
+   */
+  summary?: RunnerStatsSummary | undefined;
+
+  /**
+   * @generated from field: repeated gitslice.core.v1.RunnerCheckStat checks = 6;
+   */
+  checks: RunnerCheckStat[];
+
+  /**
+   * @generated from field: repeated gitslice.core.v1.RunnerStatsBucket buckets = 7;
+   */
+  buckets: RunnerStatsBucket[];
+
+  /**
+   * @generated from field: repeated gitslice.core.v1.RunnerRecentRun recent_runs = 8;
+   */
+  recentRuns: RunnerRecentRun[];
+};
+
+/**
+ * Describes the message gitslice.core.v1.GetDaemonStatsResponse.
+ * Use `create(GetDaemonStatsResponseSchema)` to create a new message.
+ */
+export const GetDaemonStatsResponseSchema: GenMessage<GetDaemonStatsResponse> = /*@__PURE__*/
+  messageDesc(file_proto_core_v1_agent, 7);
 
 /**
  * @generated from message gitslice.core.v1.RenameDaemonRequest
@@ -246,7 +607,7 @@ export type RenameDaemonRequest = Message<"gitslice.core.v1.RenameDaemonRequest"
  * Use `create(RenameDaemonRequestSchema)` to create a new message.
  */
 export const RenameDaemonRequestSchema: GenMessage<RenameDaemonRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 2);
+  messageDesc(file_proto_core_v1_agent, 8);
 
 /**
  * @generated from message gitslice.core.v1.SetDaemonLabelsRequest
@@ -270,7 +631,7 @@ export type SetDaemonLabelsRequest = Message<"gitslice.core.v1.SetDaemonLabelsRe
  * Use `create(SetDaemonLabelsRequestSchema)` to create a new message.
  */
 export const SetDaemonLabelsRequestSchema: GenMessage<SetDaemonLabelsRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 3);
+  messageDesc(file_proto_core_v1_agent, 9);
 
 /**
  * @generated from message gitslice.core.v1.DaemonMessage
@@ -314,7 +675,7 @@ export type DaemonMessage = Message<"gitslice.core.v1.DaemonMessage"> & {
  * Use `create(DaemonMessageSchema)` to create a new message.
  */
 export const DaemonMessageSchema: GenMessage<DaemonMessage> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 4);
+  messageDesc(file_proto_core_v1_agent, 10);
 
 /**
  * @generated from message gitslice.core.v1.Detach
@@ -327,7 +688,7 @@ export type Detach = Message<"gitslice.core.v1.Detach"> & {
  * Use `create(DetachSchema)` to create a new message.
  */
 export const DetachSchema: GenMessage<Detach> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 5);
+  messageDesc(file_proto_core_v1_agent, 11);
 
 /**
  * @generated from message gitslice.core.v1.StandbyPollRequest
@@ -385,7 +746,7 @@ export type StandbyPollRequest = Message<"gitslice.core.v1.StandbyPollRequest"> 
  * Use `create(StandbyPollRequestSchema)` to create a new message.
  */
 export const StandbyPollRequestSchema: GenMessage<StandbyPollRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 6);
+  messageDesc(file_proto_core_v1_agent, 12);
 
 /**
  * @generated from message gitslice.core.v1.StandbyPollResponse
@@ -437,7 +798,7 @@ export type StandbyPollResponse = Message<"gitslice.core.v1.StandbyPollResponse"
  * Use `create(StandbyPollResponseSchema)` to create a new message.
  */
 export const StandbyPollResponseSchema: GenMessage<StandbyPollResponse> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 7);
+  messageDesc(file_proto_core_v1_agent, 13);
 
 /**
  * @generated from message gitslice.core.v1.RegisterDaemon
@@ -496,7 +857,7 @@ export type RegisterDaemon = Message<"gitslice.core.v1.RegisterDaemon"> & {
  * Use `create(RegisterDaemonSchema)` to create a new message.
  */
 export const RegisterDaemonSchema: GenMessage<RegisterDaemon> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 8);
+  messageDesc(file_proto_core_v1_agent, 14);
 
 /**
  * @generated from message gitslice.core.v1.Heartbeat
@@ -509,7 +870,7 @@ export type Heartbeat = Message<"gitslice.core.v1.Heartbeat"> & {
  * Use `create(HeartbeatSchema)` to create a new message.
  */
 export const HeartbeatSchema: GenMessage<Heartbeat> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 9);
+  messageDesc(file_proto_core_v1_agent, 15);
 
 /**
  * @generated from message gitslice.core.v1.ServerMessage
@@ -556,7 +917,7 @@ export type ServerMessage = Message<"gitslice.core.v1.ServerMessage"> & {
  * Use `create(ServerMessageSchema)` to create a new message.
  */
 export const ServerMessageSchema: GenMessage<ServerMessage> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 10);
+  messageDesc(file_proto_core_v1_agent, 16);
 
 /**
  * @generated from message gitslice.core.v1.DaemonRegistered
@@ -573,7 +934,7 @@ export type DaemonRegistered = Message<"gitslice.core.v1.DaemonRegistered"> & {
  * Use `create(DaemonRegisteredSchema)` to create a new message.
  */
 export const DaemonRegisteredSchema: GenMessage<DaemonRegistered> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 11);
+  messageDesc(file_proto_core_v1_agent, 17);
 
 /**
  * @generated from message gitslice.core.v1.Ping
@@ -586,7 +947,7 @@ export type Ping = Message<"gitslice.core.v1.Ping"> & {
  * Use `create(PingSchema)` to create a new message.
  */
 export const PingSchema: GenMessage<Ping> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 12);
+  messageDesc(file_proto_core_v1_agent, 18);
 
 /**
  * @generated from message gitslice.core.v1.RunChecks
@@ -633,7 +994,7 @@ export type RunChecks = Message<"gitslice.core.v1.RunChecks"> & {
  * Use `create(RunChecksSchema)` to create a new message.
  */
 export const RunChecksSchema: GenMessage<RunChecks> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 13);
+  messageDesc(file_proto_core_v1_agent, 19);
 
 /**
  * @generated from message gitslice.core.v1.CheckRunSpec
@@ -742,7 +1103,7 @@ export type CheckRunSpec = Message<"gitslice.core.v1.CheckRunSpec"> & {
  * Use `create(CheckRunSpecSchema)` to create a new message.
  */
 export const CheckRunSpecSchema: GenMessage<CheckRunSpec> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 14);
+  messageDesc(file_proto_core_v1_agent, 20);
 
 /**
  * @generated from message gitslice.core.v1.CheckImageBuild
@@ -777,7 +1138,7 @@ export type CheckImageBuild = Message<"gitslice.core.v1.CheckImageBuild"> & {
  * Use `create(CheckImageBuildSchema)` to create a new message.
  */
 export const CheckImageBuildSchema: GenMessage<CheckImageBuild> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 15);
+  messageDesc(file_proto_core_v1_agent, 21);
 
 /**
  * @generated from message gitslice.core.v1.CheckServiceContainer
@@ -823,7 +1184,7 @@ export type CheckServiceContainer = Message<"gitslice.core.v1.CheckServiceContai
  * Use `create(CheckServiceContainerSchema)` to create a new message.
  */
 export const CheckServiceContainerSchema: GenMessage<CheckServiceContainer> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 16);
+  messageDesc(file_proto_core_v1_agent, 22);
 
 /**
  * @generated from message gitslice.core.v1.CancelCheckRun
@@ -840,7 +1201,7 @@ export type CancelCheckRun = Message<"gitslice.core.v1.CancelCheckRun"> & {
  * Use `create(CancelCheckRunSchema)` to create a new message.
  */
 export const CancelCheckRunSchema: GenMessage<CancelCheckRun> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 17);
+  messageDesc(file_proto_core_v1_agent, 23);
 
 /**
  * @generated from message gitslice.core.v1.CheckRunAck
@@ -862,7 +1223,7 @@ export type CheckRunAck = Message<"gitslice.core.v1.CheckRunAck"> & {
  * Use `create(CheckRunAckSchema)` to create a new message.
  */
 export const CheckRunAckSchema: GenMessage<CheckRunAck> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 18);
+  messageDesc(file_proto_core_v1_agent, 24);
 
 /**
  * @generated from message gitslice.core.v1.CheckRunUpdate
@@ -922,7 +1283,7 @@ export type CheckRunUpdate = Message<"gitslice.core.v1.CheckRunUpdate"> & {
  * Use `create(CheckRunUpdateSchema)` to create a new message.
  */
 export const CheckRunUpdateSchema: GenMessage<CheckRunUpdate> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 19);
+  messageDesc(file_proto_core_v1_agent, 25);
 
 /**
  * @generated from message gitslice.core.v1.CapturedCheckFile
@@ -956,7 +1317,7 @@ export type CapturedCheckFile = Message<"gitslice.core.v1.CapturedCheckFile"> & 
  * Use `create(CapturedCheckFileSchema)` to create a new message.
  */
 export const CapturedCheckFileSchema: GenMessage<CapturedCheckFile> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 20);
+  messageDesc(file_proto_core_v1_agent, 26);
 
 /**
  * @generated from message gitslice.core.v1.ListDaemonsRequest
@@ -977,7 +1338,7 @@ export type ListDaemonsRequest = Message<"gitslice.core.v1.ListDaemonsRequest"> 
  * Use `create(ListDaemonsRequestSchema)` to create a new message.
  */
 export const ListDaemonsRequestSchema: GenMessage<ListDaemonsRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 21);
+  messageDesc(file_proto_core_v1_agent, 27);
 
 /**
  * @generated from message gitslice.core.v1.ExposeDaemonRequest
@@ -999,7 +1360,7 @@ export type ExposeDaemonRequest = Message<"gitslice.core.v1.ExposeDaemonRequest"
  * Use `create(ExposeDaemonRequestSchema)` to create a new message.
  */
 export const ExposeDaemonRequestSchema: GenMessage<ExposeDaemonRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 22);
+  messageDesc(file_proto_core_v1_agent, 28);
 
 /**
  * @generated from message gitslice.core.v1.UnexposeDaemonRequest
@@ -1021,7 +1382,7 @@ export type UnexposeDaemonRequest = Message<"gitslice.core.v1.UnexposeDaemonRequ
  * Use `create(UnexposeDaemonRequestSchema)` to create a new message.
  */
 export const UnexposeDaemonRequestSchema: GenMessage<UnexposeDaemonRequest> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 23);
+  messageDesc(file_proto_core_v1_agent, 29);
 
 /**
  * @generated from message gitslice.core.v1.ListDaemonsResponse
@@ -1038,11 +1399,11 @@ export type ListDaemonsResponse = Message<"gitslice.core.v1.ListDaemonsResponse"
  * Use `create(ListDaemonsResponseSchema)` to create a new message.
  */
 export const ListDaemonsResponseSchema: GenMessage<ListDaemonsResponse> = /*@__PURE__*/
-  messageDesc(file_proto_core_v1_agent, 24);
+  messageDesc(file_proto_core_v1_agent, 30);
 
 /**
- * AgentService manages remote automation/CI daemons (`gs agent start`).
- * A daemon holds a bidirectional stream (`Connect`) or detaches to poll
+ * AgentService manages remote CI & automation runners (`gs runner start`).
+ * A runner holds a bidirectional stream (`Connect`) or detaches to poll
  * (`StandbyPoll`) while executing slice checks and automation jobs.
  *
  * @generated from service gitslice.core.v1.AgentService
@@ -1086,7 +1447,7 @@ export const AgentService: GenService<{
   },
   /**
    * RenameDaemon sets the name a daemon is shown by. The name it registered
-   * with (gs agent start --name) is unchanged, so a restart finds the same
+   * with (gs runner start --name) is unchanged, so a restart finds the same
    * daemon.
    *
    * @generated from rpc gitslice.core.v1.AgentService.RenameDaemon
@@ -1131,6 +1492,18 @@ export const AgentService: GenService<{
     methodKind: "unary";
     input: typeof SetDaemonLabelsRequestSchema;
     output: typeof AgentDaemonSchema;
+  },
+  /**
+   * GetDaemonStats returns run throughput, queue and execution latency
+   * percentiles, per-check breakdown, time-series buckets, and recent runs
+   * for a runner over a rolling window (24h, 7d, or 30d).
+   *
+   * @generated from rpc gitslice.core.v1.AgentService.GetDaemonStats
+   */
+  getDaemonStats: {
+    methodKind: "unary";
+    input: typeof GetDaemonStatsRequestSchema;
+    output: typeof GetDaemonStatsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_proto_core_v1_agent, 0);

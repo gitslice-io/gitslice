@@ -64,6 +64,7 @@ func NormalizeRunnerMetadata(m *corev1.RunnerMetadata) *corev1.RunnerMetadata {
 		CheckConcurrency:  max(m.GetCheckConcurrency(), 0),
 		Labels:            normalizeMetaSlice(m.GetLabels(), maxRunnerMetaLabels, maxRunnerMetaLabelLen),
 		Hostname:          clampTrimString(m.GetHostname(), maxRunnerMetaStringLen),
+		UptimeSeconds:     max(m.GetUptimeSeconds(), 0),
 	}
 	if out.Os == "" &&
 		out.Arch == "" &&
@@ -76,7 +77,8 @@ func NormalizeRunnerMetadata(m *corev1.RunnerMetadata) *corev1.RunnerMetadata {
 		!out.AllowHostExec &&
 		out.CheckConcurrency == 0 &&
 		len(out.Labels) == 0 &&
-		out.Hostname == "" {
+		out.Hostname == "" &&
+		out.UptimeSeconds == 0 {
 		return nil
 	}
 	return out

@@ -53,6 +53,9 @@ const (
 	// AgentServiceSetDaemonLabelsProcedure is the fully-qualified name of the AgentService's
 	// SetDaemonLabels RPC.
 	AgentServiceSetDaemonLabelsProcedure = "/gitslice.core.v1.AgentService/SetDaemonLabels"
+	// AgentServiceGetDaemonStatsProcedure is the fully-qualified name of the AgentService's
+	// GetDaemonStats RPC.
+	AgentServiceGetDaemonStatsProcedure = "/gitslice.core.v1.AgentService/GetDaemonStats"
 )
 
 // AgentServiceClient is a client for the gitslice.core.v1.AgentService service.
@@ -70,7 +73,7 @@ type AgentServiceClient interface {
 	// owner has claimed it).
 	ListDaemons(context.Context, *connect.Request[v1.ListDaemonsRequest]) (*connect.Response[v1.ListDaemonsResponse], error)
 	// RenameDaemon sets the name a daemon is shown by. The name it registered
-	// with (gs agent start --name) is unchanged, so a restart finds the same
+	// with (gs runner start --name) is unchanged, so a restart finds the same
 	// daemon.
 	RenameDaemon(context.Context, *connect.Request[v1.RenameDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
 	// ExposeDaemon lets the owners and admins of a slice choose the daemon as the
@@ -85,6 +88,10 @@ type AgentServiceClient interface {
 	// Server-managed labels are trusted for runs_on and pool routing even when
 	// the runner authenticates as a least-privilege non-admin agent.
 	SetDaemonLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error)
+	// GetDaemonStats returns run throughput, queue and execution latency
+	// percentiles, per-check breakdown, time-series buckets, and recent runs
+	// for a runner over a rolling window (24h, 7d, or 30d).
+	GetDaemonStats(context.Context, *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error)
 }
 
 // NewAgentServiceClient constructs a client for the gitslice.core.v1.AgentService service. By
@@ -140,6 +147,12 @@ func NewAgentServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(agentServiceMethods.ByName("SetDaemonLabels")),
 			connect.WithClientOptions(opts...),
 		),
+		getDaemonStats: connect.NewClient[v1.GetDaemonStatsRequest, v1.GetDaemonStatsResponse](
+			httpClient,
+			baseURL+AgentServiceGetDaemonStatsProcedure,
+			connect.WithSchema(agentServiceMethods.ByName("GetDaemonStats")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -152,6 +165,7 @@ type agentServiceClient struct {
 	exposeDaemon    *connect.Client[v1.ExposeDaemonRequest, v1.AgentDaemon]
 	unexposeDaemon  *connect.Client[v1.UnexposeDaemonRequest, v1.AgentDaemon]
 	setDaemonLabels *connect.Client[v1.SetDaemonLabelsRequest, v1.AgentDaemon]
+	getDaemonStats  *connect.Client[v1.GetDaemonStatsRequest, v1.GetDaemonStatsResponse]
 }
 
 // Connect calls gitslice.core.v1.AgentService.Connect.
@@ -189,6 +203,11 @@ func (c *agentServiceClient) SetDaemonLabels(ctx context.Context, req *connect.R
 	return c.setDaemonLabels.CallUnary(ctx, req)
 }
 
+// GetDaemonStats calls gitslice.core.v1.AgentService.GetDaemonStats.
+func (c *agentServiceClient) GetDaemonStats(ctx context.Context, req *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error) {
+	return c.getDaemonStats.CallUnary(ctx, req)
+}
+
 // AgentServiceHandler is an implementation of the gitslice.core.v1.AgentService service.
 type AgentServiceHandler interface {
 	// Connect is the daemon's long-lived bidirectional channel. The first message
@@ -204,7 +223,7 @@ type AgentServiceHandler interface {
 	// owner has claimed it).
 	ListDaemons(context.Context, *connect.Request[v1.ListDaemonsRequest]) (*connect.Response[v1.ListDaemonsResponse], error)
 	// RenameDaemon sets the name a daemon is shown by. The name it registered
-	// with (gs agent start --name) is unchanged, so a restart finds the same
+	// with (gs runner start --name) is unchanged, so a restart finds the same
 	// daemon.
 	RenameDaemon(context.Context, *connect.Request[v1.RenameDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
 	// ExposeDaemon lets the owners and admins of a slice choose the daemon as the
@@ -219,6 +238,10 @@ type AgentServiceHandler interface {
 	// Server-managed labels are trusted for runs_on and pool routing even when
 	// the runner authenticates as a least-privilege non-admin agent.
 	SetDaemonLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error)
+	// GetDaemonStats returns run throughput, queue and execution latency
+	// percentiles, per-check breakdown, time-series buckets, and recent runs
+	// for a runner over a rolling window (24h, 7d, or 30d).
+	GetDaemonStats(context.Context, *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error)
 }
 
 // NewAgentServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -270,6 +293,12 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(agentServiceMethods.ByName("SetDaemonLabels")),
 		connect.WithHandlerOptions(opts...),
 	)
+	agentServiceGetDaemonStatsHandler := connect.NewUnaryHandler(
+		AgentServiceGetDaemonStatsProcedure,
+		svc.GetDaemonStats,
+		connect.WithSchema(agentServiceMethods.ByName("GetDaemonStats")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.AgentService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AgentServiceConnectProcedure:
@@ -286,6 +315,8 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 			agentServiceUnexposeDaemonHandler.ServeHTTP(w, r)
 		case AgentServiceSetDaemonLabelsProcedure:
 			agentServiceSetDaemonLabelsHandler.ServeHTTP(w, r)
+		case AgentServiceGetDaemonStatsProcedure:
+			agentServiceGetDaemonStatsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -321,4 +352,8 @@ func (UnimplementedAgentServiceHandler) UnexposeDaemon(context.Context, *connect
 
 func (UnimplementedAgentServiceHandler) SetDaemonLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.SetDaemonLabels is not implemented"))
+}
+
+func (UnimplementedAgentServiceHandler) GetDaemonStats(context.Context, *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.GetDaemonStats is not implemented"))
 }

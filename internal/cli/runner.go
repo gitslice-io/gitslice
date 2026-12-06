@@ -44,25 +44,47 @@ type runnerMetadataOutput struct {
 	CheckConcurrency  int32    `json:"check_concurrency,omitempty"`
 	Labels            []string `json:"labels,omitempty"`
 	Hostname          string   `json:"hostname,omitempty"`
+	UptimeSeconds     int64    `json:"uptime_seconds,omitempty"`
+}
+
+type runnerStatsSummaryOutput struct {
+	TotalRuns    int32 `json:"total_runs"`
+	PassedRuns   int32 `json:"passed_runs"`
+	FailedRuns   int32 `json:"failed_runs"`
+	ErroredRuns  int32 `json:"errored_runs"`
+	CanceledRuns int32 `json:"canceled_runs"`
+	RunningRuns  int32 `json:"running_runs"`
+	QueuedRuns   int32 `json:"queued_runs"`
+	QueueP50Ms   int64 `json:"queue_p50_ms"`
+	QueueP95Ms   int64 `json:"queue_p95_ms"`
+	QueueMeanMs  int64 `json:"queue_mean_ms"`
+	RunP50Ms     int64 `json:"run_p50_ms"`
+	RunP95Ms     int64 `json:"run_p95_ms"`
+	RunMeanMs    int64 `json:"run_mean_ms"`
+	TotalP50Ms   int64 `json:"total_p50_ms"`
+	TotalP95Ms   int64 `json:"total_p95_ms"`
+	TotalMeanMs  int64 `json:"total_mean_ms"`
+	TotalExecMs  int64 `json:"total_exec_ms"`
 }
 
 type runnerDaemonOutput struct {
-	ID          string                `json:"id"`
-	Name        string                `json:"name"`
-	Runtime     string                `json:"runtime"`
-	Version     string                `json:"version,omitempty"`
-	Status      string                `json:"status"`
-	LastSeenAt  string                `json:"last_seen_at"`
-	DisplayName string                `json:"display_name,omitempty"`
-	Account     string                `json:"account,omitempty"`
-	Mine        bool                  `json:"mine"`
-	CISlices    []string              `json:"ci_slices,omitempty"`
-	Manageable  bool                  `json:"manageable"`
-	ExposedTo   []string              `json:"exposed_to,omitempty"`
-	Labels      []string              `json:"labels,omitempty"`
-	Groups      []string              `json:"groups,omitempty"`
-	Metadata    *runnerMetadataOutput `json:"metadata,omitempty"`
-	specSummary string                `json:"-"`
+	ID          string                    `json:"id"`
+	Name        string                    `json:"name"`
+	Runtime     string                    `json:"runtime"`
+	Version     string                    `json:"version,omitempty"`
+	Status      string                    `json:"status"`
+	LastSeenAt  string                    `json:"last_seen_at"`
+	DisplayName string                    `json:"display_name,omitempty"`
+	Account     string                    `json:"account,omitempty"`
+	Mine        bool                      `json:"mine"`
+	CISlices    []string                  `json:"ci_slices,omitempty"`
+	Manageable  bool                      `json:"manageable"`
+	ExposedTo   []string                  `json:"exposed_to,omitempty"`
+	Labels      []string                  `json:"labels,omitempty"`
+	Groups      []string                  `json:"groups,omitempty"`
+	Metadata    *runnerMetadataOutput     `json:"metadata,omitempty"`
+	Stats24H    *runnerStatsSummaryOutput `json:"stats_24h,omitempty"`
+	specSummary string                    `json:"-"`
 }
 
 func (d runnerDaemonOutput) shownName() string { return firstNonEmpty(d.DisplayName, d.Name) }
@@ -84,6 +106,32 @@ func runnerMetadataToOutput(m *corev1.RunnerMetadata) *runnerMetadataOutput {
 		CheckConcurrency:  m.GetCheckConcurrency(),
 		Labels:            append([]string(nil), m.GetLabels()...),
 		Hostname:          m.GetHostname(),
+		UptimeSeconds:     m.GetUptimeSeconds(),
+	}
+}
+
+func runnerStatsSummaryToOutput(s *corev1.RunnerStatsSummary) *runnerStatsSummaryOutput {
+	if s == nil {
+		return nil
+	}
+	return &runnerStatsSummaryOutput{
+		TotalRuns:    s.GetTotalRuns(),
+		PassedRuns:   s.GetPassedRuns(),
+		FailedRuns:   s.GetFailedRuns(),
+		ErroredRuns:  s.GetErroredRuns(),
+		CanceledRuns: s.GetCanceledRuns(),
+		RunningRuns:  s.GetRunningRuns(),
+		QueuedRuns:   s.GetQueuedRuns(),
+		QueueP50Ms:   s.GetQueueP50Ms(),
+		QueueP95Ms:   s.GetQueueP95Ms(),
+		QueueMeanMs:  s.GetQueueMeanMs(),
+		RunP50Ms:     s.GetRunP50Ms(),
+		RunP95Ms:     s.GetRunP95Ms(),
+		RunMeanMs:    s.GetRunMeanMs(),
+		TotalP50Ms:   s.GetTotalP50Ms(),
+		TotalP95Ms:   s.GetTotalP95Ms(),
+		TotalMeanMs:  s.GetTotalMeanMs(),
+		TotalExecMs:  s.GetTotalExecMs(),
 	}
 }
 
@@ -102,6 +150,7 @@ func runnerDaemonToOutput(daemon *corev1.AgentDaemon) runnerDaemonOutput {
 		Labels:      append([]string(nil), daemon.GetLabels()...),
 		Groups:      append([]string(nil), daemon.GetGroups()...),
 		Metadata:    runnerMetadataToOutput(daemon.GetMetadata()),
+		Stats24H:    runnerStatsSummaryToOutput(daemon.GetStats_24H()),
 		specSummary: agentd.FormatRunnerSpec(daemon.GetMetadata()),
 	}
 	for _, ref := range daemon.GetExposedTo() {
@@ -245,9 +294,29 @@ runs_on routing and label-filtered CI checks even for non-admin runner agents.`,
 	labelCmd.Flags().BoolVar(&labelRemove, "remove", false, "remove label(s) from the runner's existing labels")
 	labelCmd.Flags().BoolVar(&labelClear, "clear", false, "clear all server-managed labels on the runner")
 
+	statsWindow := "24h"
+	statsCmd := &cobra.Command{
+		Use:   "stats [runner]",
+		Short: "Show run throughput, queue/execution latencies, and per-check stats for a runner",
+		Long: `Inspect check run volume, pass/error rates, queue and execution latency
+percentiles (p50/p95/mean), per-check breakdown, and recent runs for a runner
+over a rolling window (24h, 7d, or 30d). If runner is omitted, selects your
+only manageable runner (or only online manageable runner).`,
+		Args: maxArgs(1, "gs runner stats [runner] [--window 24h|7d|30d] [--json]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			selector := ""
+			if len(args) == 1 {
+				selector = args[0]
+			}
+			return r.runRunnerStats(cmd.Context(), *opts, selector, statsWindow)
+		},
+	}
+	statsCmd.Flags().StringVar(&statsWindow, "window", "24h", "rolling window: 24h, 7d, or 30d")
+
 	runnerCmd.AddCommand(
 		startCmd,
 		statusCmd,
+		statsCmd,
 		stopCmd,
 		renameCmd,
 		labelCmd,

@@ -73,6 +73,10 @@ func (a connectAgentServiceAdapter) SetDaemonLabels(ctx context.Context, req *co
 	return connectResponse(a.svc.SetDaemonLabels(ctx, req.Msg))
 }
 
+func (a connectAgentServiceAdapter) GetDaemonStats(ctx context.Context, req *connect.Request[corev1.GetDaemonStatsRequest]) (*connect.Response[corev1.GetDaemonStatsResponse], error) {
+	return connectResponse(a.svc.GetDaemonStats(ctx, req.Msg))
+}
+
 type connectAuthServiceAdapter struct {
 	svc *service.AuthService
 }

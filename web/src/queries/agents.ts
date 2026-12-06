@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import type { AgentDaemon, SliceRef } from "../api/types";
+import type { AgentDaemon, GetDaemonStatsResponse, SliceRef } from "../api/types";
 import type { ApiClient } from "../api/useApi";
 
 // Agent daemons. The cache holds the arrays, not the wire-level responses;
@@ -21,5 +21,19 @@ export function sliceDaemonsQuery(api: Pick<ApiClient, "listDaemons">, slice: Sl
   return queryOptions({
     queryKey: [...agentDaemonsKey, "forSlice", slice.account ?? "", slice.slice ?? ""] as const,
     queryFn: async (): Promise<AgentDaemon[]> => (await api.listDaemons({ forSlice: slice })).daemons ?? []
+  });
+}
+
+export type RunnerStatsWindow = "24h" | "7d" | "30d";
+
+export function daemonStatsQuery(
+  api: Pick<ApiClient, "getDaemonStats">,
+  daemonId: string,
+  window: RunnerStatsWindow
+) {
+  return queryOptions({
+    queryKey: [...agentDaemonsKey, "stats", daemonId, window] as const,
+    queryFn: async (): Promise<GetDaemonStatsResponse> =>
+      api.getDaemonStats({ daemonId, window })
   });
 }

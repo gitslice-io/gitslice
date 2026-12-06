@@ -42,7 +42,7 @@ func (r Runner) runRunnerStatus(ctx context.Context, opts commandOptions, forSli
 		return nil
 	}
 	w := tabwriter.NewWriter(r.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tACCOUNT\tRUNTIME\tVERSION\tSTATUS\tSPEC\tLABELS\tLAST_SEEN\tCI_FOR\tEXPOSED_TO")
+	fmt.Fprintln(w, "ID\tNAME\tACCOUNT\tRUNTIME\tVERSION\tSTATUS\tSPEC\t24H\tLABELS\tLAST_SEEN\tCI_FOR\tEXPOSED_TO")
 	for _, daemon := range out.Daemons {
 		name := daemon.shownName()
 		if daemon.DisplayName != "" && daemon.DisplayName != daemon.Name {
@@ -80,7 +80,8 @@ func (r Runner) runRunnerStatus(ctx context.Context, opts commandOptions, forSli
 			}
 		}
 		labels := firstNonEmpty(strings.Join(tags, ","), "-")
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		statsCol := formatRunnerStatus24H(daemon.Stats24H)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			daemon.ID,
 			name,
 			daemon.Account,
@@ -88,6 +89,7 @@ func (r Runner) runRunnerStatus(ctx context.Context, opts commandOptions, forSli
 			firstNonEmpty(daemon.Version, "-"),
 			daemon.Status,
 			firstNonEmpty(daemon.specSummary, "-"),
+			statsCol,
 			labels,
 			daemon.LastSeenAt,
 			firstNonEmpty(strings.Join(daemon.CISlices, ", "), "-"),
@@ -95,6 +97,233 @@ func (r Runner) runRunnerStatus(ctx context.Context, opts commandOptions, forSli
 		)
 	}
 	return w.Flush()
+}
+
+func formatRunnerStatus24H(s *runnerStatsSummaryOutput) string {
+	if s == nil || s.TotalRuns == 0 {
+		return "-"
+	}
+	part := fmt.Sprintf("%d runs", s.TotalRuns)
+	if s.RunningRuns > 0 {
+		part += fmt.Sprintf(" (%d active)", s.RunningRuns)
+	}
+	if s.QueueP50Ms > 0 || s.RunP50Ms > 0 {
+		part += fmt.Sprintf(" · q50 %s · r50 %s", formatCompactMS(s.QueueP50Ms), formatCompactMS(s.RunP50Ms))
+	}
+	return part
+}
+
+func formatCompactMS(ms int64) string {
+	if ms <= 0 {
+		return "0s"
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	secs := float64(ms) / 1000.0
+	if secs < 60 {
+		return fmt.Sprintf("%.1fs", secs)
+	}
+	mins := int(secs) / 60
+	rem := int(secs) % 60
+	if mins < 60 {
+		return fmt.Sprintf("%dm%ds", mins, rem)
+	}
+	hours := mins / 60
+	remMins := mins % 60
+	return fmt.Sprintf("%dh%dm", hours, remMins)
+}
+
+type runnerCheckStatOutput struct {
+	CheckName    string `json:"check_name"`
+	TotalRuns    int32  `json:"total_runs"`
+	PassedRuns   int32  `json:"passed_runs"`
+	FailedRuns   int32  `json:"failed_runs"`
+	ErroredRuns  int32  `json:"errored_runs"`
+	CanceledRuns int32  `json:"canceled_runs"`
+	QueueP50Ms   int64  `json:"queue_p50_ms"`
+	QueueP95Ms   int64  `json:"queue_p95_ms"`
+	RunP50Ms     int64  `json:"run_p50_ms"`
+	RunP95Ms     int64  `json:"run_p95_ms"`
+	TotalExecMs  int64  `json:"total_exec_ms"`
+}
+
+type runnerStatsBucketOutput struct {
+	BucketStart string `json:"bucket_start"`
+	TotalRuns   int32  `json:"total_runs"`
+	PassedRuns  int32  `json:"passed_runs"`
+	FailedRuns  int32  `json:"failed_runs"`
+	ErroredRuns int32  `json:"errored_runs"`
+	QueueP50Ms  int64  `json:"queue_p50_ms"`
+	RunP50Ms    int64  `json:"run_p50_ms"`
+}
+
+type runnerRecentRunOutput struct {
+	ID          string `json:"id"`
+	ChangesetID string `json:"changeset_id"`
+	PatchsetID  string `json:"patchset_id"`
+	CheckName   string `json:"check_name"`
+	Status      string `json:"status"`
+	QueueMs     int64  `json:"queue_ms"`
+	DurationMs  int64  `json:"duration_ms"`
+	CreatedAt   string `json:"created_at"`
+	StartedAt   string `json:"started_at,omitempty"`
+	FinishedAt  string `json:"finished_at,omitempty"`
+}
+
+type runnerStatsOutput struct {
+	Daemon     runnerDaemonOutput        `json:"daemon"`
+	Window     string                    `json:"window"`
+	Since      string                    `json:"since"`
+	Until      string                    `json:"until"`
+	Summary    *runnerStatsSummaryOutput `json:"summary"`
+	Checks     []runnerCheckStatOutput   `json:"checks"`
+	Buckets    []runnerStatsBucketOutput `json:"buckets"`
+	RecentRuns []runnerRecentRunOutput   `json:"recent_runs"`
+}
+
+func (r Runner) runRunnerStats(ctx context.Context, opts commandOptions, selector, window string) error {
+	var resp *corev1.GetDaemonStatsResponse
+	if err := r.withSession(ctx, func(s *Session) error {
+		listed, err := s.Agent().ListDaemons(s.Ctx(), &corev1.ListDaemonsRequest{})
+		if err != nil {
+			return err
+		}
+		var target *corev1.AgentDaemon
+		if strings.TrimSpace(selector) != "" {
+			target, err = pickRunner(listed.GetDaemons(), selector)
+			if err != nil {
+				return err
+			}
+		} else {
+			var manageable []*corev1.AgentDaemon
+			var onlineManageable []*corev1.AgentDaemon
+			for _, d := range listed.GetDaemons() {
+				if !d.GetManageable() {
+					continue
+				}
+				manageable = append(manageable, d)
+				if d.GetStatus() == "online" {
+					onlineManageable = append(onlineManageable, d)
+				}
+			}
+			switch {
+			case len(manageable) == 0:
+				return userError("daemon_not_found", "no runners found", "Start one with gs runner start or gs runner install.")
+			case len(manageable) == 1:
+				target = manageable[0]
+			case len(onlineManageable) == 1:
+				target = onlineManageable[0]
+			default:
+				return userError("ambiguous_daemon", "multiple runners available; specify a runner name or id", "Run gs runner status to list them, then gs runner stats <runner>.")
+			}
+		}
+		resp, err = s.Agent().GetDaemonStats(s.Ctx(), &corev1.GetDaemonStatsRequest{
+			DaemonId: target.GetId(),
+			Window:   window,
+		})
+		return err
+	}); err != nil {
+		return err
+	}
+
+	out := runnerStatsOutput{
+		Daemon:     runnerDaemonToOutput(resp.GetDaemon()),
+		Window:     resp.GetWindow(),
+		Since:      resp.GetSince(),
+		Until:      resp.GetUntil(),
+		Summary:    runnerStatsSummaryToOutput(resp.GetSummary()),
+		Checks:     make([]runnerCheckStatOutput, 0, len(resp.GetChecks())),
+		Buckets:    make([]runnerStatsBucketOutput, 0, len(resp.GetBuckets())),
+		RecentRuns: make([]runnerRecentRunOutput, 0, len(resp.GetRecentRuns())),
+	}
+	for _, c := range resp.GetChecks() {
+		out.Checks = append(out.Checks, runnerCheckStatOutput{
+			CheckName:    c.GetCheckName(),
+			TotalRuns:    c.GetTotalRuns(),
+			PassedRuns:   c.GetPassedRuns(),
+			FailedRuns:   c.GetFailedRuns(),
+			ErroredRuns:  c.GetErroredRuns(),
+			CanceledRuns: c.GetCanceledRuns(),
+			QueueP50Ms:   c.GetQueueP50Ms(),
+			QueueP95Ms:   c.GetQueueP95Ms(),
+			RunP50Ms:     c.GetRunP50Ms(),
+			RunP95Ms:     c.GetRunP95Ms(),
+			TotalExecMs:  c.GetTotalExecMs(),
+		})
+	}
+	for _, b := range resp.GetBuckets() {
+		out.Buckets = append(out.Buckets, runnerStatsBucketOutput{
+			BucketStart: b.GetBucketStart(),
+			TotalRuns:   b.GetTotalRuns(),
+			PassedRuns:  b.GetPassedRuns(),
+			FailedRuns:  b.GetFailedRuns(),
+			ErroredRuns: b.GetErroredRuns(),
+			QueueP50Ms:  b.GetQueueP50Ms(),
+			RunP50Ms:    b.GetRunP50Ms(),
+		})
+	}
+	for _, rr := range resp.GetRecentRuns() {
+		out.RecentRuns = append(out.RecentRuns, runnerRecentRunOutput{
+			ID:          rr.GetId(),
+			ChangesetID: rr.GetChangesetId(),
+			PatchsetID:  rr.GetPatchsetId(),
+			CheckName:   rr.GetCheckName(),
+			Status:      rr.GetStatus(),
+			QueueMs:     rr.GetQueueMs(),
+			DurationMs:  rr.GetDurationMs(),
+			CreatedAt:   rr.GetCreatedAt(),
+			StartedAt:   rr.GetStartedAt(),
+			FinishedAt:  rr.GetFinishedAt(),
+		})
+	}
+	if opts.JSONOutput() {
+		return r.writeJSONOutput(opts, out)
+	}
+	if opts.Quiet {
+		return nil
+	}
+
+	d := out.Daemon
+	fmt.Fprintf(r.Stdout, "runner: %s (%s)  status: %s  window: %s\n", d.shownName(), d.ID, d.Status, out.Window)
+	if d.specSummary != "" {
+		fmt.Fprintf(r.Stdout, "spec:   %s\n", d.specSummary)
+	}
+	s := out.Summary
+	if s == nil || s.TotalRuns == 0 {
+		fmt.Fprintf(r.Stdout, "no check runs recorded in the last %s\n", out.Window)
+		return nil
+	}
+	fmt.Fprintf(r.Stdout, "runs:   %d total (%d passed, %d failed, %d errored, %d canceled, %d running, %d queued)  busy: %s\n",
+		s.TotalRuns, s.PassedRuns, s.FailedRuns, s.ErroredRuns, s.CanceledRuns, s.RunningRuns, s.QueuedRuns, formatCompactMS(s.TotalExecMs))
+	fmt.Fprintf(r.Stdout, "queue:  p50=%s  mean=%s  p95=%s\n",
+		formatCompactMS(s.QueueP50Ms), formatCompactMS(s.QueueMeanMs), formatCompactMS(s.QueueP95Ms))
+	fmt.Fprintf(r.Stdout, "run:    p50=%s  mean=%s  p95=%s\n",
+		formatCompactMS(s.RunP50Ms), formatCompactMS(s.RunMeanMs), formatCompactMS(s.RunP95Ms))
+	fmt.Fprintf(r.Stdout, "e2e:    p50=%s  mean=%s  p95=%s\n",
+		formatCompactMS(s.TotalP50Ms), formatCompactMS(s.TotalMeanMs), formatCompactMS(s.TotalP95Ms))
+	if len(out.Checks) > 0 {
+		fmt.Fprintln(r.Stdout)
+		w := tabwriter.NewWriter(r.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "CHECK\tRUNS\tPASS\tFAIL\tERR\tQUEUE_P50\tRUN_P50\tRUN_P95\tBUSY")
+		for _, c := range out.Checks {
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n",
+				c.CheckName,
+				c.TotalRuns,
+				c.PassedRuns,
+				c.FailedRuns,
+				c.ErroredRuns,
+				formatCompactMS(c.QueueP50Ms),
+				formatCompactMS(c.RunP50Ms),
+				formatCompactMS(c.RunP95Ms),
+				formatCompactMS(c.TotalExecMs),
+			)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r Runner) runRunnerLabel(ctx context.Context, opts commandOptions, selector string, input []string, add, remove, clear bool) error {

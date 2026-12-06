@@ -159,6 +159,47 @@ func (s *CheckStore) ListRunsByDaemonStatus(ctx context.Context, daemonID, statu
 	return out, nil
 }
 
+func (s *CheckStore) ListDaemonCheckRunsSince(ctx context.Context, daemonIDs []string, since time.Time, limit int) ([]*corev1.CheckRun, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	wanted := make(map[string]struct{}, len(daemonIDs))
+	for _, raw := range daemonIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			wanted[id] = struct{}{}
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 20000 {
+		limit = 5000
+	}
+	sinceUTC := since.UTC()
+	var out []*corev1.CheckRun
+	for _, run := range s.b.checkRuns {
+		if _, ok := wanted[run.DaemonId]; !ok {
+			continue
+		}
+		active := run.Status == "queued" || run.Status == "running"
+		if !active {
+			if ts, err := time.Parse(time.RFC3339Nano, run.CreatedAt); err == nil && ts.UTC().Before(sinceUTC) {
+				continue
+			}
+		}
+		out = append(out, cloneCheckRun(run))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt > out[j].CreatedAt
+		}
+		return out[i].Id > out[j].Id
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]*corev1.CheckRun, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

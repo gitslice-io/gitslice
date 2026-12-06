@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -89,7 +90,82 @@ func (s *AgentService) ListDaemons(ctx context.Context, req *corev1.ListDaemonsR
 		return nil, err
 	}
 	s.attachGroups(ctx, subjectID, daemons)
+	s.attachStats24h(ctx, daemons)
 	return &corev1.ListDaemonsResponse{Daemons: daemons}, nil
+}
+
+// GetDaemonStats returns check run throughput, queue and execution latency
+// percentiles, per-check breakdown, time-series buckets, and recent runs for
+// one runner over window ("24h", "7d", or "30d").
+func (s *AgentService) GetDaemonStats(ctx context.Context, req *corev1.GetDaemonStatsRequest) (*corev1.GetDaemonStatsResponse, error) {
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	daemon, mine, err := s.manageableDaemon(ctx, subjectID, strings.TrimSpace(req.GetDaemonId()))
+	if err != nil {
+		return nil, err
+	}
+	daemon, err = s.daemonForManager(ctx, subjectID, daemon, mine)
+	if err != nil {
+		return nil, err
+	}
+	window, dur, _, err := storage.ParseRunnerStatsWindow(req.GetWindow())
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	now := time.Now().UTC()
+	var runs []*corev1.CheckRun
+	if s.Checks != nil {
+		runs, err = s.Checks.ListDaemonCheckRunsSince(ctx, []string{daemon.GetId()}, now.Add(-dur), 10000)
+		if err != nil {
+			return nil, grpcError(err)
+		}
+	}
+	resp, err := storage.BuildDaemonStats(daemon, runs, window, now, 25)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if window == "24h" {
+		daemon.Stats_24H = resp.GetSummary()
+	} else if s.Checks != nil {
+		cutoff := now.Add(-24 * time.Hour)
+		recent24h := make([]*corev1.CheckRun, 0, len(runs))
+		for _, r := range runs {
+			if r.GetStatus() == "running" || r.GetStatus() == "queued" {
+				recent24h = append(recent24h, r)
+				continue
+			}
+			if ts, err := time.Parse(time.RFC3339Nano, r.GetCreatedAt()); err == nil && !ts.UTC().Before(cutoff) {
+				recent24h = append(recent24h, r)
+			}
+		}
+		daemon.Stats_24H = storage.AggregateRunnerStatsSummary(recent24h)
+	}
+	return resp, nil
+}
+
+// attachStats24h populates the rolling 24h check-run summary for every daemon
+// in one batched query.
+func (s *AgentService) attachStats24h(ctx context.Context, daemons []*corev1.AgentDaemon) {
+	if len(daemons) == 0 || s.Checks == nil {
+		return
+	}
+	ids := make([]string, len(daemons))
+	for i, d := range daemons {
+		d.Stats_24H = nil
+		ids[i] = d.GetId()
+	}
+	runs, err := s.Checks.ListDaemonCheckRunsSince(ctx, ids, time.Now().UTC().Add(-24*time.Hour), 5000)
+	if err != nil || len(runs) == 0 {
+		return
+	}
+	byDaemon := storage.AggregateRunnerStatsSummaryByDaemon(runs)
+	for _, d := range daemons {
+		if sum, ok := byDaemon[d.GetId()]; ok {
+			d.Stats_24H = sum
+		}
+	}
 }
 
 // ExposeDaemon exposes a daemon to a slice, so the slice's owners and admins

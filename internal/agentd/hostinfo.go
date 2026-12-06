@@ -7,9 +7,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
+
+var runnerProcessStartedAt = time.Now()
 
 type platformHostInfo struct {
 	OSVersion   string
@@ -59,6 +62,7 @@ func CollectRunnerMetadata(labels []string, containerRuntimes []string, allowHos
 		CheckConcurrency:  int32(concurrency),
 		Labels:            NormalizeRunnerLabels(labels),
 		Hostname:          strings.TrimSpace(hostname),
+		UptimeSeconds:     max(int64(time.Since(runnerProcessStartedAt).Seconds()), 0),
 	}
 }
 

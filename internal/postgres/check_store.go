@@ -156,6 +156,75 @@ func (s *CheckStore) ListRunsByDaemonStatus(ctx context.Context, daemonID, statu
 	`, daemonID, normalizedStatus)
 }
 
+func (s *CheckStore) ListDaemonCheckRunsSince(ctx context.Context, daemonIDs []string, since time.Time, limit int) ([]*corev1.CheckRun, error) {
+	cleaned := make([]string, 0, len(daemonIDs))
+	seen := make(map[string]struct{}, len(daemonIDs))
+	for _, raw := range daemonIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 20000 {
+		limit = 5000
+	}
+	inSQL, inArgs := inClauseStrings(1, cleaned)
+	sinceIdx := len(inArgs) + 1
+	limitIdx := len(inArgs) + 2
+	args := append(inArgs, since.UTC(), limit)
+	return querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.CheckRun, error) {
+		var (
+			r          corev1.CheckRun
+			daemonID   sql.NullString
+			durationMs sql.NullInt64
+			createdAt  time.Time
+			startedAt  sql.NullTime
+			finishedAt sql.NullTime
+		)
+		if err := rows.Scan(
+			&r.Id,
+			&r.ChangesetId,
+			&r.PatchsetId,
+			&r.CheckName,
+			&daemonID,
+			&r.Status,
+			&durationMs,
+			&createdAt,
+			&startedAt,
+			&finishedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.DaemonId = daemonID.String
+		if durationMs.Valid {
+			r.DurationMs = durationMs.Int64
+		}
+		r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+		if startedAt.Valid {
+			r.StartedAt = startedAt.Time.UTC().Format(time.RFC3339Nano)
+		}
+		if finishedAt.Valid {
+			r.FinishedAt = finishedAt.Time.UTC().Format(time.RFC3339Nano)
+		}
+		return &r, nil
+	}, fmt.Sprintf(`
+		select id, changeset_id, patchset_id, check_name, daemon_id, status, duration_ms, created_at, started_at, finished_at
+		from check_runs
+		where daemon_id in (%s)
+		  and (created_at >= $%d or status in ('queued', 'running'))
+		order by created_at desc, id desc
+		limit $%d
+	`, inSQL, sinceIdx, limitIdx), args...)
+}
+
 func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]*corev1.CheckRun, error) {
 	changesetID = strings.TrimSpace(changesetID)
 	currentPatchsetID = strings.TrimSpace(currentPatchsetID)

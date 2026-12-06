@@ -6,8 +6,8 @@ import "proto/core/v1/common.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
-// AgentService manages remote automation/CI daemons (`gs agent start`).
-// A daemon holds a bidirectional stream (`Connect`) or detaches to poll
+// AgentService manages remote CI & automation runners (`gs runner start`).
+// A runner holds a bidirectional stream (`Connect`) or detaches to poll
 // (`StandbyPoll`) while executing slice checks and automation jobs.
 service AgentService {
   // Connect is the daemon's long-lived bidirectional channel. The first message
@@ -25,7 +25,7 @@ service AgentService {
   // owner has claimed it).
   rpc ListDaemons(ListDaemonsRequest) returns (ListDaemonsResponse);
   // RenameDaemon sets the name a daemon is shown by. The name it registered
-  // with (gs agent start --name) is unchanged, so a restart finds the same
+  // with (gs runner start --name) is unchanged, so a restart finds the same
   // daemon.
   rpc RenameDaemon(RenameDaemonRequest) returns (AgentDaemon);
   // ExposeDaemon lets the owners and admins of a slice choose the daemon as the
@@ -40,6 +40,10 @@ service AgentService {
   // Server-managed labels are trusted for runs_on and pool routing even when
   // the runner authenticates as a least-privilege non-admin agent.
   rpc SetDaemonLabels(SetDaemonLabelsRequest) returns (AgentDaemon);
+  // GetDaemonStats returns run throughput, queue and execution latency
+  // percentiles, per-check breakdown, time-series buckets, and recent runs
+  // for a runner over a rolling window (24h, 7d, or 30d).
+  rpc GetDaemonStats(GetDaemonStatsRequest) returns (GetDaemonStatsResponse);
 }
 
 message AgentDaemon {
@@ -78,10 +82,12 @@ message AgentDaemon {
   // groups are the @account/group handles this runner's identity belongs to,
   // among accounts the caller can read.
   repeated string groups = 17;
+  // stats_24h summarizes check run activity for this runner over the last 24 hours.
+  RunnerStatsSummary stats_24h = 18;
 }
 
 // RunnerMetadata describes the machine specs, OS, capabilities, and labels
-// reported by a runner (`gs agent start` or `gs agent runner`).
+// reported by a runner (`gs runner start` or `gs runner poll`).
 message RunnerMetadata {
   string os = 1; // e.g. "darwin", "linux", "windows"
   string arch = 2; // e.g. "arm64", "amd64"
@@ -95,6 +101,81 @@ message RunnerMetadata {
   int32 check_concurrency = 10;
   repeated string labels = 11;
   string hostname = 12;
+  int64 uptime_seconds = 13;
+}
+
+message RunnerStatsSummary {
+  int32 total_runs = 1;
+  int32 passed_runs = 2;
+  int32 failed_runs = 3;
+  int32 errored_runs = 4;
+  int32 canceled_runs = 5;
+  int32 running_runs = 6;
+  int32 queued_runs = 7;
+  int64 queue_p50_ms = 8;
+  int64 queue_p95_ms = 9;
+  int64 queue_mean_ms = 10;
+  int64 run_p50_ms = 11;
+  int64 run_p95_ms = 12;
+  int64 run_mean_ms = 13;
+  int64 total_p50_ms = 14;
+  int64 total_p95_ms = 15;
+  int64 total_mean_ms = 16;
+  int64 total_exec_ms = 17;
+}
+
+message RunnerCheckStat {
+  string check_name = 1;
+  int32 total_runs = 2;
+  int32 passed_runs = 3;
+  int32 failed_runs = 4;
+  int32 errored_runs = 5;
+  int32 canceled_runs = 6;
+  int64 queue_p50_ms = 7;
+  int64 queue_p95_ms = 8;
+  int64 run_p50_ms = 9;
+  int64 run_p95_ms = 10;
+  int64 total_exec_ms = 11;
+}
+
+message RunnerStatsBucket {
+  string bucket_start = 1;
+  int32 total_runs = 2;
+  int32 passed_runs = 3;
+  int32 failed_runs = 4;
+  int32 errored_runs = 5;
+  int64 queue_p50_ms = 6;
+  int64 run_p50_ms = 7;
+}
+
+message RunnerRecentRun {
+  string id = 1;
+  string changeset_id = 2;
+  string patchset_id = 3;
+  string check_name = 4;
+  string status = 5;
+  int64 queue_ms = 6;
+  int64 duration_ms = 7;
+  string created_at = 8;
+  string started_at = 9;
+  string finished_at = 10;
+}
+
+message GetDaemonStatsRequest {
+  string daemon_id = 1;
+  // window is "24h" (default), "7d", or "30d".
+  string window = 2;
+}
+
+message GetDaemonStatsResponse {
+  AgentDaemon daemon = 1;
+  string window = 2;
+  string since = 3;
+  string until = 4;
+  RunnerStatsSummary summary = 5;
+  repeated RunnerCheckStat checks = 6;
+  repeated RunnerStatsBucket buckets = 7;
+  repeated RunnerRecentRun recent_runs = 8;
 }
 
 message RenameDaemonRequest {
