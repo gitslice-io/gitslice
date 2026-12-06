@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 
+import { AnalyticsEvents, AnalyticsProps } from "../../analytics/events";
+import { capture } from "../../analytics/posthog";
 import { MobileDetailsToggle } from "../../components/MobileDetails";
 import { Button, buttonClassName } from "../../components/ui/Button";
 import { shortHash } from "../../lib/objectId";
@@ -78,6 +80,10 @@ export function SignedOutQuickstartBanner({ sliceLabel }: { sliceLabel: string }
   async function copyInstallCommand() {
     try {
       await navigator.clipboard.writeText(INSTALL_CLI_COMMAND);
+      capture(AnalyticsEvents.installCmdCopied, {
+        [AnalyticsProps.source]: "slice_quickstart_banner",
+        [AnalyticsProps.sliceId]: sliceLabel
+      });
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -118,12 +124,26 @@ export function SignedOutQuickstartBanner({ sliceLabel }: { sliceLabel: string }
           className={buttonClassName({
             className: "border-slate-300 py-1 text-xs font-semibold dark:border-zinc-700"
           })}
+          onClick={() =>
+            capture(AnalyticsEvents.docCtaClicked, {
+              [AnalyticsProps.source]: "slice_quickstart_banner",
+              [AnalyticsProps.target]: "/doc",
+              [AnalyticsProps.sliceId]: sliceLabel
+            })
+          }
           to="/doc"
         >
           Read Docs
         </Link>
         <Link
           className="text-xs font-semibold text-slate-700 underline decoration-slate-300 underline-offset-4 hover:text-zinc-950 hover:decoration-zinc-500 dark:text-zinc-300 dark:decoration-zinc-700 dark:hover:text-zinc-50"
+          onClick={() =>
+            capture(AnalyticsEvents.docCtaClicked, {
+              [AnalyticsProps.source]: "slice_quickstart_banner",
+              [AnalyticsProps.target]: "/doc/vs-worktrees",
+              [AnalyticsProps.sliceId]: sliceLabel
+            })
+          }
           params={{ section: "vs-worktrees" }}
           to="/doc/$section"
         >

@@ -8,7 +8,10 @@ type PostHogClient = PostHogModule["default"];
 type AnalyticsPropName =
   (typeof AnalyticsProps)[keyof typeof AnalyticsProps];
 
-export type WebAnalyticsEventName = typeof AnalyticsEvents.sliceViewed;
+export type WebAnalyticsEventName =
+  | typeof AnalyticsEvents.sliceViewed
+  | typeof AnalyticsEvents.installCmdCopied
+  | typeof AnalyticsEvents.docCtaClicked;
 export type AnalyticsCaptureProperties = Partial<
   Record<AnalyticsPropName, string | number | boolean | null | undefined>
 >;

@@ -1,3 +1,6 @@
+import { AnalyticsEvents, AnalyticsProps } from "../analytics/events";
+import { capture } from "../analytics/posthog";
+
 const registeredDocuments = new WeakSet<Document>();
 let lastCopyMessage = "";
 const copyTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
@@ -53,6 +56,11 @@ async function copyElementText(button: HTMLElement, target: HTMLElement) {
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
+    if (text.includes("gitslice.io/install.sh")) {
+      capture(AnalyticsEvents.installCmdCopied, {
+        [AnalyticsProps.source]: typeof window !== "undefined" ? window.location.pathname : "unknown"
+      });
+    }
     reportCopyResult(button, true);
   } catch {
     reportCopyResult(button, false);
