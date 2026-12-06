@@ -119,11 +119,17 @@ func copyCheckEnv(in map[string]string) map[string]string {
 }
 
 func DetectContainerRuntimes() []string {
-	rt := checkexec.DetectRuntime(context.Background())
-	if !rt.OK() {
+	rts := checkexec.DetectAvailableRuntimes(context.Background())
+	if len(rts) == 0 {
 		return nil
 	}
-	return []string{rt.Name}
+	names := make([]string, 0, len(rts))
+	for _, rt := range rts {
+		if rt.OK() && rt.Name != "" {
+			names = append(names, rt.Name)
+		}
+	}
+	return names
 }
 
 func CheckSecretMasker(spec *corev1.CheckRunSpec) *secretmask.Masker {

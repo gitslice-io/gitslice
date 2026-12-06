@@ -173,3 +173,132 @@ func TestInstallServiceDarwinDockerEnv(t *testing.T) {
 		t.Fatalf("explicit DOCKER_CONFIG not preserved:\n%s", printed.String())
 	}
 }
+
+func TestServiceEnvironmentPreservesPodmanVarsAndPath(t *testing.T) {
+	home := t.TempDir()
+	env := ServiceEnvironment(home, []string{
+		"PATH=/usr/bin",
+		"CONTAINER_HOST=unix:///run/user/1000/podman/podman.sock",
+		"CONTAINER_CONNECTION=podman-machine-default",
+		"CONTAINERS_CONF=/etc/containers/custom.conf",
+		"CONTAINERS_STORAGE_CONF=/etc/containers/storage.conf",
+		"CONTAINERS_REGISTRIES_CONF=/etc/containers/registries.conf",
+		"XDG_RUNTIME_DIR=/run/user/1000",
+		"GITSLICE_CONTAINER_RUNTIME=podman",
+	})
+	for key, want := range map[string]string{
+		"CONTAINER_HOST":             "unix:///run/user/1000/podman/podman.sock",
+		"CONTAINER_CONNECTION":       "podman-machine-default",
+		"CONTAINERS_CONF":            "/etc/containers/custom.conf",
+		"CONTAINERS_STORAGE_CONF":    "/etc/containers/storage.conf",
+		"CONTAINERS_REGISTRIES_CONF": "/etc/containers/registries.conf",
+		"XDG_RUNTIME_DIR":            "/run/user/1000",
+		"GITSLICE_CONTAINER_RUNTIME": "podman",
+	} {
+		if env[key] != want {
+			t.Fatalf("%s = %q, want %q", key, env[key], want)
+		}
+	}
+
+	gotPath := servicePathWithStandardDirs(home, "/usr/bin", func(dir string) bool {
+		return dir == "/opt/podman/bin"
+	})
+	if gotPath != "/usr/bin"+string(os.PathListSeparator)+"/opt/podman/bin" {
+		t.Fatalf("podman path = %q", gotPath)
+	}
+}
+
+func TestInstallServiceContainerRuntimeOption(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "config")
+	makeProbes := func(environ []string) ServiceProbes {
+		return ServiceProbes{
+			OSName:       "linux",
+			Executable:   func() (string, error) { return "/opt/gs", nil },
+			EvalSymlinks: func(path string) (string, error) { return path, nil },
+			LookPath:     func(string) (string, error) { return "", os.ErrNotExist },
+			Environ:      func() []string { return environ },
+			UserHome:     func() (string, error) { return home, nil },
+			Command:      func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
+		}
+	}
+
+	var printed bytes.Buffer
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{
+		Name:             "podman-ci",
+		Automation:       true,
+		ContainerRuntime: "podman",
+		Print:            true,
+	}, nil, true, &printed); err != nil {
+		t.Fatalf("InstallService(podman) error = %v", err)
+	}
+	if !strings.Contains(printed.String(), `Environment="GITSLICE_CONTAINER_RUNTIME=podman"`) {
+		t.Fatalf("unit missing GITSLICE_CONTAINER_RUNTIME=podman:\n%s", printed.String())
+	}
+
+	// Explicit --container-runtime auto clears a caller-provided override.
+	printed.Reset()
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin", "GITSLICE_CONTAINER_RUNTIME=podman"}), home, home, InstallOptions{
+		Name:             "auto-ci",
+		Automation:       true,
+		ContainerRuntime: "auto",
+		Print:            true,
+	}, nil, true, &printed); err != nil {
+		t.Fatalf("InstallService(auto) error = %v", err)
+	}
+	if strings.Contains(printed.String(), "GITSLICE_CONTAINER_RUNTIME") {
+		t.Fatalf("unit should clear GITSLICE_CONTAINER_RUNTIME when auto:\n%s", printed.String())
+	}
+
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{
+		Name:             "bad-rt",
+		ContainerRuntime: "lxc",
+		Print:            true,
+	}, nil, true, &printed); err == nil {
+		t.Fatalf("expected invalid_args error for unknown container runtime")
+	}
+}
+
+func TestIsServiceInstalledRunningUnderServiceManagerAndFormatInstallCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	p := ServiceProbes{
+		OSName:   "linux",
+		UserHome: func() (string, error) { return home, nil },
+	}
+	if IsServiceInstalled(p, home, "runner-1") {
+		t.Fatalf("expected runner-1 not installed initially")
+	}
+	unitPath := ServiceFilePath("linux", home, "runner-1")
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unitPath, []byte("[Unit]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !IsServiceInstalled(p, home, "runner-1") {
+		t.Fatalf("expected runner-1 installed after creating %s", unitPath)
+	}
+
+	if RunningUnderServiceManager([]string{"PATH=/usr/bin", "XPC_SERVICE_NAME=0"}) {
+		t.Fatalf("expected interactive env not to look like service manager")
+	}
+	if !RunningUnderServiceManager([]string{"INVOCATION_ID=abc123"}) {
+		t.Fatalf("expected INVOCATION_ID to detect systemd")
+	}
+	if !RunningUnderServiceManager([]string{"XPC_SERVICE_NAME=io.gitslice.agent.mac-ci"}) {
+		t.Fatalf("expected XPC_SERVICE_NAME to detect launchd")
+	}
+
+	got := FormatInstallCommand(InstallOptions{
+		Name:             "devbox",
+		Account:          "gitslice",
+		Labels:           []string{"ci", "prod vm"},
+		Concurrency:      4,
+		ContainerRuntime: "podman",
+	})
+	want := "gs agent install --name devbox --account gitslice --label ci --label 'prod vm' --concurrency 4 --container-runtime podman"
+	if got != want {
+		t.Fatalf("FormatInstallCommand = %q, want %q", got, want)
+	}
+}

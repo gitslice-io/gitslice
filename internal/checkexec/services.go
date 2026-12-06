@@ -169,7 +169,7 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, s.rt.Path, args...)
-	cmd.Env = containerClientEnv()
+	cmd.Env = containerEnvForRuntime(s.rt)
 	out, err := cmd.CombinedOutput()
 	cleanupEnv()
 	s.containers = append(s.containers, name)

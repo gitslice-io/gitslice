@@ -329,3 +329,72 @@ func TestAgentInstallWithoutAccountHomeProbeStaysUnderHome(t *testing.T) {
 		t.Fatalf("unit not under HOME: %v", err)
 	}
 }
+
+func TestMaybeHintAgentInstall(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	newRunner := func(environ []string) (Runner, *bytes.Buffer) {
+		var stderr bytes.Buffer
+		r := Runner{
+			Home:   home,
+			Dir:    t.TempDir(),
+			Stderr: &stderr,
+			AgentService: &agentd.ServiceProbes{
+				OSName:   "linux",
+				UserHome: func() (string, error) { return home, nil },
+				Environ:  func() []string { return environ },
+			},
+		}
+		return r, &stderr
+	}
+
+	// Emits hint when not installed and not under a service manager.
+	r, stderr := newRunner([]string{"PATH=/usr/bin"})
+	r.maybeHintAgentInstall(commandOptions{}, agentStartOptions{
+		Name:             "podman-box",
+		Account:          "gitslice",
+		ContainerRuntime: "podman",
+	})
+	wantCmd := `gs agent install --name podman-box --account gitslice --container-runtime podman`
+	if !strings.Contains(stderr.String(), wantCmd) {
+		t.Fatalf("stderr = %q, want hint containing %q", stderr.String(), wantCmd)
+	}
+
+	// Suppresses hint under systemd or launchd.
+	r, stderr = newRunner([]string{"INVOCATION_ID=systemd-123"})
+	r.maybeHintAgentInstall(commandOptions{}, agentStartOptions{Name: "podman-box"})
+	if stderr.Len() != 0 {
+		t.Fatalf("expected no hint under systemd, got %q", stderr.String())
+	}
+
+	// Suppresses hint when --quiet or --json is set.
+	r, stderr = newRunner([]string{"PATH=/usr/bin"})
+	r.maybeHintAgentInstall(commandOptions{Quiet: true}, agentStartOptions{Name: "podman-box"})
+	r.maybeHintAgentInstall(commandOptions{Format: "json"}, agentStartOptions{Name: "podman-box"})
+	if stderr.Len() != 0 {
+		t.Fatalf("expected no hint in quiet/json mode, got %q", stderr.String())
+	}
+
+	// Suppresses hint once the service file is installed.
+	unitPath := agentd.ServiceFilePath("linux", home, "podman-box")
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unitPath, []byte("[Unit]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, stderr = newRunner([]string{"PATH=/usr/bin"})
+	r.maybeHintAgentInstall(commandOptions{}, agentStartOptions{Name: "podman-box"})
+	if stderr.Len() != 0 {
+		t.Fatalf("expected no hint when service is installed, got %q", stderr.String())
+	}
+}
+
+func TestAgentStartRejectsInvalidContainerRuntime(t *testing.T) {
+	r := Runner{Home: t.TempDir(), Dir: t.TempDir(), Stderr: &bytes.Buffer{}}
+	err := r.runAgentStart(context.Background(), commandOptions{}, agentStartOptions{ContainerRuntime: "bogus"})
+	if !isUserErrorCode(err, "invalid_args") {
+		t.Fatalf("err = %v, want invalid_args", err)
+	}
+}

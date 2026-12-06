@@ -243,7 +243,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 	}
 
 	cmd := exec.CommandContext(ctx, rt.Path, args...)
-	cmd.Env = containerClientEnv()
+	cmd.Env = containerEnvForRuntime(rt)
 	cleanup := func() {
 		cleanupEnv()
 		removeContainer(rt.Path, containerName)

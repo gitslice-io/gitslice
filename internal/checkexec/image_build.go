@@ -87,7 +87,7 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 	buildArgs = append(buildArgs, contextDir)
 
 	cmd := exec.CommandContext(buildCtx, spec.runtime, buildArgs...)
-	cmd.Env = containerClientEnv()
+	cmd.Env = containerEnvForBinary(spec.runtime)
 	if spec.stdin != nil {
 		cmd.Stdin = spec.stdin
 	}

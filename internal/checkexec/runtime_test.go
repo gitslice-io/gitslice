@@ -1,0 +1,153 @@
+package checkexec
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestValidateRuntimePreference(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"", "", false},
+		{"auto", "", false},
+		{" AUTO ", "", false},
+		{"docker", "docker", false},
+		{"Docker", "docker", false},
+		{"podman", "podman", false},
+		{" PODMAN ", "podman", false},
+		{"nerdctl", "", true},
+	}
+	for _, tc := range cases {
+		got, err := ValidateRuntimePreference(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("ValidateRuntimePreference(%q) err=%v, wantErr=%t", tc.in, err, tc.wantErr)
+		}
+		if got != tc.want {
+			t.Fatalf("ValidateRuntimePreference(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func writeFakeRuntimeBin(t *testing.T, dir, name, script string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestDetectRuntimePreferenceAndAvailableRuntimes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	binDir := t.TempDir()
+	writeFakeRuntimeBin(t, binDir, "docker", "#!/bin/sh\necho '[\"name=seccomp\"]'\n")
+	writeFakeRuntimeBin(t, binDir, "podman", "#!/bin/sh\necho 'true'\n")
+
+	t.Setenv("PATH", binDir)
+	forgetRuntime()
+	t.Cleanup(forgetRuntime)
+
+	// Default auto mode prefers docker, while DetectAvailableRuntimes reports both.
+	t.Setenv(ContainerRuntimeEnv, "")
+	rt := DetectRuntime(context.Background())
+	if !rt.OK() || rt.Name != "docker" || rt.Rootless {
+		t.Fatalf("auto DetectRuntime = %+v, want rootful docker", rt)
+	}
+	all := DetectAvailableRuntimes(context.Background())
+	if len(all) != 2 || all[0].Name != "docker" || all[1].Name != "podman" || !all[1].Rootless {
+		t.Fatalf("auto DetectAvailableRuntimes = %+v, want [docker, rootless podman]", all)
+	}
+
+	// Explicit podman override selects podman and narrows DetectAvailableRuntimes.
+	t.Setenv(ContainerRuntimeEnv, "podman")
+	rt = DetectRuntime(context.Background())
+	if !rt.OK() || rt.Name != "podman" || !rt.Rootless {
+		t.Fatalf("podman DetectRuntime = %+v, want rootless podman", rt)
+	}
+	all = DetectAvailableRuntimes(context.Background())
+	if len(all) != 1 || all[0].Name != "podman" {
+		t.Fatalf("podman DetectAvailableRuntimes = %+v, want [podman]", all)
+	}
+
+	// Invalid preference fails cleanly.
+	t.Setenv(ContainerRuntimeEnv, "bogus")
+	rt = DetectRuntime(context.Background())
+	if rt.OK() || rt.Err == nil || !strings.Contains(rt.Err.Error(), "invalid container runtime") {
+		t.Fatalf("invalid DetectRuntime = %+v, want invalid container runtime error", rt)
+	}
+
+	// Missing pinned runtime fails instead of falling back to docker.
+	onlyDockerDir := t.TempDir()
+	writeFakeRuntimeBin(t, onlyDockerDir, "docker", "#!/bin/sh\necho '[\"name=seccomp\"]'\n")
+	t.Setenv("PATH", onlyDockerDir)
+	t.Setenv(ContainerRuntimeEnv, "podman")
+	forgetRuntime()
+	rt = DetectRuntime(context.Background())
+	if rt.OK() || rt.Err == nil || !strings.Contains(rt.Err.Error(), ContainerRuntimeEnv+"=podman") {
+		t.Fatalf("missing pinned podman DetectRuntime = %+v, want error mentioning %s=podman", rt, ContainerRuntimeEnv)
+	}
+}
+
+func TestPodmanClientEnvRegistriesFallback(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", dir)
+
+	// Host registries.conf with only commented-out unqualified-search-registries triggers fallback.
+	emptyConf := filepath.Join(dir, "empty-registries.conf")
+	if err := os.WriteFile(emptyConf, []byte("# unqualified-search-registries = [\"docker.io\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := podmanClientEnvWithPaths([]string{"PATH=/usr/bin"}, []string{emptyConf})
+	confPath := ""
+	for _, entry := range env {
+		if v, ok := strings.CutPrefix(entry, "CONTAINERS_REGISTRIES_CONF="); ok {
+			confPath = v
+		}
+	}
+	if confPath == "" {
+		t.Fatalf("expected fallback CONTAINERS_REGISTRIES_CONF in %v", env)
+	}
+	data, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatalf("read fallback registries.conf: %v", err)
+	}
+	if !strings.Contains(string(data), `unqualified-search-registries = ["docker.io"]`) {
+		t.Fatalf("fallback registries.conf = %q", string(data))
+	}
+
+	// Host registries.conf with an active unqualified-search-registries is left untouched.
+	activeConf := filepath.Join(dir, "active-registries.conf")
+	if err := os.WriteFile(activeConf, []byte("unqualified-search-registries = [\"quay.io\", \"docker.io\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env = podmanClientEnvWithPaths([]string{"PATH=/usr/bin"}, []string{activeConf})
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CONTAINERS_REGISTRIES_CONF=") {
+			t.Fatalf("should not inject CONTAINERS_REGISTRIES_CONF when host config already sets unqualified-search-registries: %v", env)
+		}
+	}
+
+	// Explicit caller CONTAINERS_REGISTRIES_CONF is preserved untouched.
+	env = podmanClientEnvWithPaths([]string{"PATH=/usr/bin", "CONTAINERS_REGISTRIES_CONF=/custom/reg.conf"}, []string{emptyConf})
+	count := 0
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CONTAINERS_REGISTRIES_CONF=") {
+			count++
+			if entry != "CONTAINERS_REGISTRIES_CONF=/custom/reg.conf" {
+				t.Fatalf("unexpected CONTAINERS_REGISTRIES_CONF = %q", entry)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("CONTAINERS_REGISTRIES_CONF count = %d, want 1", count)
+	}
+}

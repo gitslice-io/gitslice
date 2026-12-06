@@ -14,20 +14,23 @@ import (
 	"github.com/spf13/cobra"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/internal/agentd"
+	"gitslice.io/gitslice/internal/checkexec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 type agentStartOptions struct {
-	Name         string
-	Automation   bool
-	CI           bool
-	Account      string
-	Labels       []string
-	PollInterval time.Duration
-	Concurrency  int
-	IdleTimeout  time.Duration
-	DetachAfter  time.Duration
-	DetachSet    bool
+	Name             string
+	Automation       bool
+	CI               bool
+	Account          string
+	Labels           []string
+	PollInterval     time.Duration
+	PollIntervalSet  bool
+	Concurrency      int
+	ContainerRuntime string
+	IdleTimeout      time.Duration
+	DetachAfter      time.Duration
+	DetachSet        bool
 }
 
 type agentDaemonMetadataOutput struct {
@@ -127,9 +130,10 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a unified local automation & CI agent daemon",
-		Args:  noArgs("gs agent start [--name NAME] [--account ACCOUNT] [--label LABEL]... [--automation] [--detach-after DURATION]"),
+		Args:  noArgs("gs agent start [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--automation] [--detach-after DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
+			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
 			return r.runAgentStart(cmd.Context(), *opts, start)
 		},
 	}
@@ -138,6 +142,7 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for action.bash runs_on jobs when --account is set")
 	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
+	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
 	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
 	startCmd.Flags().BoolVar(&start.Automation, "automation", false, "run as an automation agent (checks and automation jobs; default)")
@@ -249,6 +254,25 @@ runs_on routing and label-filtered CI checks even for non-admin runner agents.`,
 }
 
 func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agentStartOptions) error {
+	if strings.TrimSpace(in.ContainerRuntime) != "" {
+		pref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
+		if err != nil {
+			return userError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
+		}
+		prev, hadPrev := os.LookupEnv(checkexec.ContainerRuntimeEnv)
+		if pref == "" {
+			_ = os.Unsetenv(checkexec.ContainerRuntimeEnv)
+		} else {
+			_ = os.Setenv(checkexec.ContainerRuntimeEnv, pref)
+		}
+		defer func() {
+			if hadPrev {
+				_ = os.Setenv(checkexec.ContainerRuntimeEnv, prev)
+			} else {
+				_ = os.Unsetenv(checkexec.ContainerRuntimeEnv)
+			}
+		}()
+	}
 	checks := r.agentDoctorChecks(ctx, true)
 	if !opts.Quiet {
 		for _, check := range checks {
@@ -270,6 +294,8 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	if err != nil {
 		return err
 	}
+
+	r.maybeHintAgentInstall(opts, in)
 
 	runtimeName := agentd.AutomationRuntimeName
 
@@ -424,12 +450,39 @@ func (r Runner) agentDoctorChecks(ctx context.Context, ci bool) []agentd.DoctorC
 	}, agentd.MergeDoctorProbes(r.AgentDoctorProbes))
 }
 
+func (r Runner) maybeHintAgentInstall(opts commandOptions, in agentStartOptions) {
+	if opts.Quiet || opts.JSONOutput() {
+		return
+	}
+	p := agentd.MergeServiceProbes(r.AgentService)
+	if p.OSName != "linux" && p.OSName != "darwin" {
+		return
+	}
+	if agentd.RunningUnderServiceManager(p.Environ()) {
+		return
+	}
+	if agentd.IsServiceInstalled(p, r.homeDir(), in.Name) {
+		return
+	}
+	installOpts := agentd.InstallOptions{
+		Name:             in.Name,
+		Account:          in.Account,
+		Labels:           in.Labels,
+		Concurrency:      in.Concurrency,
+		ContainerRuntime: in.ContainerRuntime,
+	}
+	if in.PollIntervalSet {
+		installOpts.PollInterval = in.PollInterval
+	}
+	fmt.Fprintf(r.stderr(), "hint: agent service is not installed on this machine; run %q to configure all container and host runtimes and keep the agent running in the background.\n", agentd.FormatInstallCommand(installOpts))
+}
+
 func (r Runner) agentInstallCommand(opts *commandOptions) *cobra.Command {
 	in := agentd.InstallOptions{Automation: true}
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install a unified automation & CI agent daemon as a user service",
-		Args:  noArgs("gs agent install [--name NAME] [--account ACCOUNT] [--label LABEL]... [--poll-interval DURATION] [--print]"),
+		Args:  noArgs("gs agent install [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return r.runAgentInstall(cmd.Context(), *opts, in)
 		},
@@ -442,6 +495,7 @@ func (r Runner) agentInstallCommand(opts *commandOptions) *cobra.Command {
 	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
 	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
+	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
 	return cmd
 }

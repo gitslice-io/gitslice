@@ -29,31 +29,113 @@ type RuntimeInfo struct {
 // OK reports whether checks can run in containers.
 func (r RuntimeInfo) OK() bool { return r.Err == nil && r.Path != "" }
 
-const runtimeProbeTimeout = 15 * time.Second
-
-var (
-	runtimeMu     sync.Mutex
-	runtimeCached *RuntimeInfo
+const (
+	runtimeProbeTimeout = 15 * time.Second
+	// ContainerRuntimeEnv selects the preferred container runtime ("auto", "docker", or "podman").
+	ContainerRuntimeEnv = "GITSLICE_CONTAINER_RUNTIME"
 )
 
-// DetectRuntime finds docker or podman and asks it for its info, so a
-// runtime whose daemon is down counts as missing. A usable runtime is
-// remembered for the process; a missing one is asked for again next time,
-// so starting Docker later is enough.
+var (
+	runtimeMu         sync.Mutex
+	runtimeCached     *RuntimeInfo
+	runtimeCachedPref string
+)
+
+// ValidateRuntimePreference normalizes a container runtime selector.
+// Empty string and "auto" both normalize to "" (auto-detect docker then podman).
+func ValidateRuntimePreference(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "auto":
+		return "", nil
+	case "docker", "podman":
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid container runtime %q (expected auto, docker, or podman)", strings.TrimSpace(raw))
+	}
+}
+
+// ConfiguredRuntimePreference returns the validated runtime selected by
+// GITSLICE_CONTAINER_RUNTIME ("" means auto-detect).
+func ConfiguredRuntimePreference() (string, error) {
+	return ValidateRuntimePreference(os.Getenv(ContainerRuntimeEnv))
+}
+
+// DetectRuntime finds docker or podman (respecting GITSLICE_CONTAINER_RUNTIME)
+// and asks it for its info, so a runtime whose daemon is down counts as
+// missing. A usable runtime is remembered for the process; a missing one is
+// asked for again next time, so starting Docker or Podman later is enough.
 func DetectRuntime(ctx context.Context) RuntimeInfo {
+	pref, err := ConfiguredRuntimePreference()
+	if err != nil {
+		return RuntimeInfo{Err: err}
+	}
 	runtimeMu.Lock()
 	defer runtimeMu.Unlock()
-	if runtimeCached != nil {
+	if runtimeCached != nil && runtimeCachedPref == pref {
 		return *runtimeCached
 	}
-	info := probeRuntimes(ctx)
+	info := probeRuntimesFor(ctx, pref)
 	if info.OK() {
 		runtimeCached = &info
+		runtimeCachedPref = pref
 	}
 	return info
 }
 
+// DetectAvailableRuntimes returns all responding container runtimes allowed by
+// GITSLICE_CONTAINER_RUNTIME (both docker and podman when auto-detecting and
+// both respond, or only the pinned runtime when explicitly configured).
+func DetectAvailableRuntimes(ctx context.Context) []RuntimeInfo {
+	pref, err := ConfiguredRuntimePreference()
+	if err != nil {
+		return nil
+	}
+	if pref != "" {
+		info := DetectRuntime(ctx)
+		if info.OK() {
+			return []RuntimeInfo{info}
+		}
+		return nil
+	}
+	var out []RuntimeInfo
+	for _, name := range []string{"docker", "podman"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		info := probeRuntime(ctx, name, path)
+		if info.OK() {
+			out = append(out, info)
+		}
+	}
+	if len(out) > 0 {
+		runtimeMu.Lock()
+		if runtimeCached == nil || runtimeCachedPref != "" {
+			first := out[0]
+			runtimeCached = &first
+			runtimeCachedPref = ""
+		}
+		runtimeMu.Unlock()
+	}
+	return out
+}
+
 func probeRuntimes(ctx context.Context) RuntimeInfo {
+	return probeRuntimesFor(ctx, "")
+}
+
+func probeRuntimesFor(ctx context.Context, pref string) RuntimeInfo {
+	if pref != "" {
+		path, err := exec.LookPath(pref)
+		if err != nil {
+			return RuntimeInfo{
+				Name: pref,
+				Err:  fmt.Errorf("configured container runtime %q not found on PATH (%s=%s)", pref, ContainerRuntimeEnv, pref),
+			}
+		}
+		return probeRuntime(ctx, pref, path)
+	}
 	var firstErr error
 	for _, name := range []string{"docker", "podman"} {
 		path, err := exec.LookPath(name)
@@ -161,9 +243,118 @@ func lastLine(s string) string {
 	return lines[len(lines)-1]
 }
 
+func containerEnvForRuntime(rt RuntimeInfo) []string {
+	env := containerClientEnv()
+	if rt.Name == "podman" {
+		return podmanClientEnv(env)
+	}
+	return env
+}
+
+func containerEnvForBinary(binaryPath string) []string {
+	env := containerClientEnv()
+	if strings.EqualFold(filepath.Base(strings.TrimSpace(binaryPath)), "podman") {
+		return podmanClientEnv(env)
+	}
+	return env
+}
+
+// podmanClientEnv ensures Podman can resolve Docker Hub short image names
+// (such as "golang:1.24.1-bookworm" or "node:22-bookworm") on hosts like
+// Ubuntu where /etc/containers/registries.conf ships without
+// unqualified-search-registries configured. If the caller or host already
+// configured registries, their config is preserved untouched.
+func podmanClientEnv(base []string) []string {
+	return podmanClientEnvWithPaths(base, podmanHostRegistriesPaths())
+}
+
+func podmanHostRegistriesPaths() []string {
+	var paths []string
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		paths = append(paths, filepath.Join(cfgDir, "containers", "registries.conf"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		p := filepath.Join(home, ".config", "containers", "registries.conf")
+		if len(paths) == 0 || paths[0] != p {
+			paths = append(paths, p)
+		}
+	}
+	paths = append(paths, "/etc/containers/registries.conf")
+	return paths
+}
+
+func podmanClientEnvWithPaths(base []string, hostPaths []string) []string {
+	for _, entry := range base {
+		if key, val, ok := strings.Cut(entry, "="); ok && key == "CONTAINERS_REGISTRIES_CONF" && strings.TrimSpace(val) != "" {
+			return base
+		}
+	}
+	for _, p := range hostPaths {
+		if hasUnqualifiedSearchRegistries(p) {
+			return base
+		}
+	}
+	fallbackPath, err := ensurePodmanFallbackRegistriesConf()
+	if err != nil || fallbackPath == "" {
+		return base
+	}
+	return append(append([]string(nil), base...), "CONTAINERS_REGISTRIES_CONF="+fallbackPath)
+}
+
+func hasUnqualifiedSearchRegistries(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := rawLine
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(key) != "unqualified-search-registries" {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
+			inner := strings.TrimSpace(val[1 : len(val)-1])
+			if inner != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func ensurePodmanFallbackRegistriesConf() (string, error) {
+	dir := ""
+	if base, err := os.UserCacheDir(); err == nil && strings.TrimSpace(base) != "" {
+		dir = filepath.Join(base, "gitslice")
+	} else {
+		dir = filepath.Join(os.TempDir(), "gitslice")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "podman-registries.conf")
+	const content = "# Auto-generated by gitslice because host registries.conf has no unqualified-search-registries.\nunqualified-search-registries = [\"docker.io\"]\n"
+	if existing, err := os.ReadFile(path); err == nil && string(existing) == content {
+		return path, nil
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 // forgetRuntime drops the remembered runtime, for tests that change PATH.
 func forgetRuntime() {
 	runtimeMu.Lock()
 	defer runtimeMu.Unlock()
 	runtimeCached = nil
+	runtimeCachedPref = ""
 }

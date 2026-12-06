@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gitslice.io/gitslice/internal/checkexec"
 )
 
 var serviceNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -96,15 +98,16 @@ func MergeServiceProbes(override *ServiceProbes) ServiceProbes {
 }
 
 type InstallOptions struct {
-	Name         string
-	Automation   bool
-	CI           bool
-	Account      string
-	Labels       []string
-	PollInterval time.Duration
-	Concurrency  int
-	Print        bool
-	Slices       []string
+	Name             string
+	Automation       bool
+	CI               bool
+	Account          string
+	Labels           []string
+	PollInterval     time.Duration
+	Concurrency      int
+	ContainerRuntime string
+	Print            bool
+	Slices           []string
 }
 
 func DefaultAgentName() string {
@@ -148,6 +151,10 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	if err != nil {
 		return err
 	}
+	runtimePref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
+	if err != nil {
+		return NewError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
+	}
 	if p.OSName != "linux" && p.OSName != "darwin" {
 		return NewError("unsupported_platform", "gs agent install supports Linux (systemd) and macOS (launchd)", "")
 	}
@@ -160,6 +167,11 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 		return err
 	}
 	env := ServiceEnvironment(home, p.Environ())
+	if runtimePref != "" {
+		env[checkexec.ContainerRuntimeEnv] = runtimePref
+	} else if strings.EqualFold(strings.TrimSpace(in.ContainerRuntime), "auto") {
+		delete(env, checkexec.ContainerRuntimeEnv)
+	}
 	if p.OSName == "darwin" {
 		if err := configureLaunchdDockerEnv(serviceHome, env, !in.Print); err != nil {
 			return err
@@ -292,6 +304,22 @@ func ServiceExecutable(p ServiceProbes) (string, error) {
 	return path, nil
 }
 
+func isPreservedRuntimeEnv(key string) bool {
+	switch key {
+	case "DOCKER_HOST",
+		"DOCKER_CONFIG",
+		"CONTAINER_HOST",
+		"CONTAINER_CONNECTION",
+		"CONTAINERS_CONF",
+		"CONTAINERS_STORAGE_CONF",
+		"CONTAINERS_REGISTRIES_CONF",
+		"XDG_RUNTIME_DIR":
+		return true
+	default:
+		return false
+	}
+}
+
 func ServiceEnvironment(home string, environ []string) map[string]string {
 	path := ""
 	for _, entry := range environ {
@@ -310,7 +338,7 @@ func ServiceEnvironment(home string, environ []string) map[string]string {
 		if !ok {
 			continue
 		}
-		if key == "DOCKER_HOST" || key == "DOCKER_CONFIG" {
+		if isPreservedRuntimeEnv(key) {
 			if strings.TrimSpace(value) != "" {
 				env[key] = value
 			}
@@ -322,6 +350,87 @@ func ServiceEnvironment(home string, environ []string) map[string]string {
 		env[key] = value
 	}
 	return env
+}
+
+// IsServiceInstalled reports whether a user service definition for requestedName
+// already exists on disk for the current platform.
+func IsServiceInstalled(p ServiceProbes, home, requestedName string) bool {
+	if p.OSName != "linux" && p.OSName != "darwin" {
+		return false
+	}
+	name, err := NormalizedServiceName(requestedName)
+	if err != nil {
+		return false
+	}
+	serviceHome, err := ServiceHome(p, home)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(ServiceFilePath(p.OSName, serviceHome, name))
+	return err == nil
+}
+
+// RunningUnderServiceManager reports whether environ looks like a process
+// launched by systemd or a Gitslice launchd user agent.
+func RunningUnderServiceManager(environ []string) bool {
+	for _, entry := range environ {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch key {
+		case "INVOCATION_ID":
+			if value != "" {
+				return true
+			}
+		case "XPC_SERVICE_NAME":
+			if strings.HasPrefix(value, "io.gitslice.agent.") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// FormatInstallCommand builds a copy-pasteable `gs agent install` command
+// matching the relevant flags from in.
+func FormatInstallCommand(in InstallOptions) string {
+	args := []string{"gs", "agent", "install"}
+	if name := strings.TrimSpace(in.Name); name != "" {
+		args = append(args, "--name", shellArg(name))
+	}
+	if acct := strings.TrimSpace(in.Account); acct != "" {
+		args = append(args, "--account", shellArg(acct))
+	}
+	for _, lbl := range in.Labels {
+		if trimmed := strings.TrimSpace(lbl); trimmed != "" {
+			args = append(args, "--label", shellArg(trimmed))
+		}
+	}
+	if in.PollInterval > 0 {
+		args = append(args, "--poll-interval", in.PollInterval.String())
+	}
+	if in.Concurrency > 0 {
+		args = append(args, "--concurrency", strconv.Itoa(in.Concurrency))
+	}
+	if rt := strings.ToLower(strings.TrimSpace(in.ContainerRuntime)); rt != "" && rt != "auto" {
+		args = append(args, "--container-runtime", shellArg(rt))
+	}
+	return strings.Join(args, " ")
+}
+
+func shellArg(value string) string {
+	if value == "" {
+		return "''"
+	}
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == '@' {
+			continue
+		}
+		return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+	}
+	return value
 }
 
 // configureLaunchdDockerEnv ensures macOS LaunchAgents can talk to OrbStack
@@ -356,9 +465,9 @@ func configureLaunchdDockerEnv(serviceHome string, env map[string]string, ensure
 }
 
 // servicePathWithStandardDirs preserves the caller's PATH entries and appends
-// standard Go and OrbStack toolchain locations when they exist on disk so
-// installed launchd/systemd daemons find `go` and `docker` even if installed
-// from a minimal shell environment.
+// standard Go, OrbStack, and Podman toolchain locations when they exist on disk
+// so installed launchd/systemd daemons find `go`, `docker`, and `podman` even
+// if installed from a minimal shell environment.
 func servicePathWithStandardDirs(home, rawPath string, isDir func(string) bool) string {
 	parts := make([]string, 0, 8)
 	seen := make(map[string]struct{})
@@ -374,7 +483,7 @@ func servicePathWithStandardDirs(home, rawPath string, isDir func(string) bool) 
 		seen[cleaned] = struct{}{}
 		parts = append(parts, entry)
 	}
-	candidates := []string{"/usr/local/go/bin"}
+	candidates := []string{"/usr/local/go/bin", "/opt/podman/bin"}
 	if strings.TrimSpace(home) != "" {
 		candidates = append(candidates,
 			filepath.Join(home, "go", "bin"),

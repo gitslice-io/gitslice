@@ -352,8 +352,8 @@ export const commandGroups: CommandGroup[] = [
         "Create a delegated agent owned by you and print its API key once."
       ],
       ["gs agent doctor --automation", "Verify Docker/Podman and host prerequisites for running an automation daemon."],
-      ["gs agent install --automation [--account <account>] [--label <label>] --name <name>", "Install an automation daemon as a background user service (gs agent uninstall removes it)."],
-      ["gs agent start [--automation] [--account <account>] [--label <label>] [--detach-after 0]", "Run a unified automation daemon interactively (handles container CI checks and, with --account, runs_on jobs in one process; default detaches after 2m when idle)."],
+      ["gs agent install --automation [--account <account>] [--label <label>] [--container-runtime auto|docker|podman] --name <name>", "Install an automation daemon as a background user service with container & host runtimes configured (gs agent uninstall removes it)."],
+      ["gs agent start [--automation] [--account <account>] [--label <label>] [--container-runtime auto|docker|podman] [--detach-after 0]", "Run a unified automation daemon in the foreground (handles container CI checks and, with --account, runs_on jobs in one process; prompts to run gs agent install when no service is installed)."],
       ["gs agent status", "List your daemons and owned agents' daemons, status, and assigned slices."],
       [
         "gs agent expose <daemon> <slice>",
