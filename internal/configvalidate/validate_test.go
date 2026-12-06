@@ -717,6 +717,12 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 				continue
 			}
 			assertProtoRoundTrip(t, f.GetMerge())
+		case configv1.ConfigKind_CONFIG_KIND_SLICE:
+			if f.GetSlice() == nil {
+				t.Errorf("file %s missing parsed SliceFile", f.GetPath())
+				continue
+			}
+			assertProtoRoundTrip(t, f.GetSlice())
 		default:
 			t.Errorf("unexpected kind %v for %s", f.GetKind(), f.GetPath())
 		}

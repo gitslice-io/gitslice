@@ -258,7 +258,7 @@ func normalizePaths(account, slice string, raw []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, p := range raw {
-		canon, err := paths.Canonical(p)
+		canon, err := paths.CanonicalPrefix(p)
 		if err != nil {
 			return nil, fmt.Errorf("invalid path %q: %w", p, err)
 		}

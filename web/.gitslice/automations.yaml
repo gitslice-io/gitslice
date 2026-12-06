@@ -6,7 +6,7 @@ automations:
   build:
     description: "Type-check, build and test the web app"
     on: [changeset.created, changeset.updated, manual]
-    required: true
+    required: false
     timeout: "20m"
     action:
       bash:

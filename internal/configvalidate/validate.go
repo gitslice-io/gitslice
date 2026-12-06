@@ -440,7 +440,11 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 		return res
 
 	case configv1.ConfigKind_CONFIG_KIND_SLICE:
-		acct, slug, _ := slicemanifest.ParseManifestPath(cleanSlashPath(p))
+		cleaned := cleanSlashPath(p)
+		acct, slug, ok := slicemanifest.ParseManifestPath(cleaned)
+		if !ok {
+			slug = strings.ToLower(strings.TrimSuffix(path.Base(cleaned), ".yaml"))
+		}
 		parsed, err := slicemanifest.Parse(acct, slug, data)
 		if err != nil {
 			addIssue("", err.Error())
