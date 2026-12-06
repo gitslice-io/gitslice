@@ -86,7 +86,7 @@ func TestMaterializeCheckTreeAndOutbox(t *testing.T) {
 }
 
 func TestDoctorAndServiceRendering(t *testing.T) {
-	checks := RunDoctorChecks(context.Background(), true, DoctorConfig{
+	checks := RunDoctorChecks(context.Background(), DoctorConfig{
 		Token:      "gsk_live",
 		SubjectID:  "agent_1",
 		ConfigPath: "/tmp/config.json",
@@ -103,12 +103,12 @@ func TestDoctorAndServiceRendering(t *testing.T) {
 		t.Fatalf("DoctorFailure: %v (%+v)", err, checks)
 	}
 
-	unit := RenderSystemdServiceWithSlices("ci-1", "/usr/local/bin/gs", "/home/dev", true, []string{"acme/app"}, map[string]string{"HOME": "/home/dev"})
-	if !strings.Contains(unit, "--ci") || !strings.Contains(unit, "acme/app") {
+	unit := RenderSystemdService("ci-1", "/usr/local/bin/gs", "/home/dev", []string{"--account", "acme"}, map[string]string{"HOME": "/home/dev"})
+	if !strings.Contains(unit, "runner start") || !strings.Contains(unit, "--account") || !strings.Contains(unit, "acme") {
 		t.Fatalf("unexpected systemd unit:\n%s", unit)
 	}
-	plist := RenderLaunchdServiceWithSlices("ci-1", "/usr/local/bin/gs", "/Users/dev", true, nil, map[string]string{"HOME": "/Users/dev"}, "/Users/dev/agent.log")
-	if !strings.Contains(plist, "io.gitslice.agent.ci-1") {
+	plist := RenderLaunchdService("ci-1", "/usr/local/bin/gs", "/Users/dev", nil, map[string]string{"HOME": "/Users/dev"}, "/Users/dev/runner.log")
+	if !strings.Contains(plist, "io.gitslice.runner.ci-1") {
 		t.Fatalf("unexpected launchd plist:\n%s", plist)
 	}
 

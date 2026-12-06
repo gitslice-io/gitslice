@@ -4,8 +4,7 @@
 
 Let a user run their own coding agent on their own machine and drive it from the
 Gitslice web UI (or use the same daemon as a checks-only CI runner). The user
-runs `gs agent start` in an empty directory (or `gs agent start --ci` for
-checks-only in any directory); that process becomes a long-lived **agent
+runs `gs runner start`; that process becomes a long-lived **runner
 daemon** (`internal/agentd/`). From the **Agents** view of a slice, the user can
 open one or more **conversations** with that daemon. Each conversation runs the
 agent (initially Codex via `codex app-server` JSON-RPC) inside its own `gs`
@@ -52,7 +51,7 @@ daemon's single `Connect` stream, tagged by `conversation_id` / run id.
   RPC.
 - **Daemon auth & per-conversation keys.** The daemon authenticates with its
   saved `gs` credential (ideally a scoped `gsk_` API key limited to the daemon's
-  slices; `gs agent doctor` warns when running on a full interactive sign-in).
+  slices; `gs runner doctor` verifies auth, container runtime, disk, and toolchains).
   For each conversation, `internal/agentd/daemon_keys.go` mints a **12-hour
   per-conversation scoped child key** restricted to that conversation's slice
   and role.
@@ -136,9 +135,9 @@ Postgres log. The daemon is the only place agent code runs.
 
 ### StandbyPoll & Cloudflare Doorbell (`service/doorbell.go`, `internal/agentd/doorbell.go`, `internal/agentd/daemon_standby.go`)
 
-A checks-only daemon (`gs agent start --ci`) can detach from `Connect` after
+A runner daemon (`gs runner start`) can detach from `Connect` after
 `--detach-after` (default `agentd.DefaultDetachAfter`, env
-`GITSLICE_AGENT_DETACH_AFTER`; `0` disables detaching) so an idle Cloud Run
+`GITSLICE_RUNNER_DETACH_AFTER`; `0` disables detaching) so an idle Cloud Run
 server and database can scale to zero:
 
 - When idle, the daemon closes `Connect` cleanly and enters `StandbyPoll`.
@@ -188,26 +187,23 @@ from CLI command wiring:
 - `doctor.go`, `install.go`: environment/isolation/disk diagnostics and
   OS service installation (`systemd` / `launchd`).
 
-CLI commands (`gs agent`):
+CLI commands (`gs runner` and `gs agent`):
 
-- `gs agent start [--name N] [--runtime codex] [--slice account/slice]... [--ci] [--detach-after D] [--lazy] [--idle-timeout D]` — starts the daemon. In
-  agent mode, must be run in an empty directory; each conversation gets
-  `./conversations/<conversation_id>/` (eager checkout or `--lazy` FUSE mount,
-  falling back to eager if FUSE is unavailable). In `--ci` mode, runs checks
-  only with no agent runtime in any directory.
-- `gs agent create <name> [--slice account/slice] [--role reader|contributor|writer|admin] [--display-name N]` — creates a delegated agent owned and controlled
+- `gs runner start [--name N] [--account ACCOUNT] [--label L]... [--container-runtime auto|docker|podman] [--concurrency N] [--detach-after D]` — starts the CI & automation runner daemon.
+- `gs agent create <name> [--slice account/slice] [--role reader|contributor|writer|admin] [--display-name N]` — creates a delegated AI coding agent owned and controlled
   by the signed-in user (see [12_account_auth.md](12_account_auth.md)).
-- `gs agent status [--slice account/slice]` / `gs agent stop` — inspect or stop
-  daemons.
-- `gs agent rename <daemon> [new-name] [--clear]` — set or clear the daemon's
+- `gs runner status [--slice account/slice]` / `gs runner stop` — inspect or stop
+  runners.
+- `gs runner rename <runner> [new-name] [--clear]` — set or clear the runner's
   display name (`agent_daemons.label`).
-- `gs agent expose <daemon> <slice>` / `unexpose <daemon> <slice>` — manage
-  slice CI exposure.
-- `gs agent doctor [--ci]` — checks auth, runtime availability, disk space, and
-  agent isolation (warning when running on a full interactive sign-in instead of
-  a scoped daemon key).
-- `gs agent install [--ci] [--name N] [--slice account/slice]... [--print]` /
-  `gs agent uninstall [NAME]` — install or remove a background OS service.
+- `gs runner label <runner> [label...] [--add|--remove|--clear]` — manage
+  server-trusted purpose labels on a runner.
+- `gs runner expose <runner> <slice>` / `unexpose <runner> <slice>` — manage
+  slice runner exposure.
+- `gs runner doctor` — checks auth, container runtime availability, disk space,
+  and host toolchains.
+- `gs runner install [--name N] [--account ACCOUNT] [--label L]... [--print]` /
+  `gs runner uninstall [NAME]` — install or remove a background OS service.
 
 ### Per-conversation scoped keys (`internal/agentd/daemon_keys.go`)
 
@@ -234,12 +230,12 @@ unauthenticated read-only viewing of conversations.
 
 ## Naming and seeing daemons
 
-A daemon registers under the name it was started with (`gs agent start --name`)
+A runner registers under the name it was started with (`gs runner start --name`)
 and the account of the identity that started it; a restart with the same name
 finds the same daemon row, so slices keep pointing at it. That name is its
-identity, so renaming cannot change it. Instead a daemon has a **display name**
-(`agent_daemons.label`), set by `RenameDaemon` and shown wherever the daemon is
-named: `gs agent status`, the web app, a slice's CI daemon (`Slice.ci_daemon_name`)
+identity, so renaming cannot change it. Instead a runner has a **display name**
+(`agent_daemons.label`), set by `RenameDaemon` and shown wherever the runner is
+named: `gs runner status`, the web app, a slice's runner (`Slice.ci_daemon_name`)
 and the check runs it ran (`CheckRun.daemon_name`). Both are joined in when the
 slice or run is read, so a rename shows everywhere at once and to people who
 cannot list the daemon. Clearing the display name shows the registered one again.
@@ -262,7 +258,7 @@ A daemon runs the checks of every slice that names it, with that slice's
 secrets, so its owner decides which slices it serves:
 
 - **Exposure (`daemon_slice_exposures`).** A daemon's owner exposes it to chosen
-  slices (`gs agent expose <daemon> <slice>` or the account page) and withdraws
+  slices (`gs runner expose <runner> <slice>` or the account page) and withdraws
   with `unexpose`. The owner must be able to read the slice.
 - **Choosing.** `SetSliceCIDaemon` requires the caller to own or administer the
   slice's account and either manage the daemon or have it exposed to the slice.

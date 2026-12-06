@@ -268,7 +268,7 @@ export function RunnerPoolManager({
             <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-zinc-400">
               No online runners available yet. On a machine with Docker, run{" "}
               <code className="font-mono text-zinc-800 dark:text-zinc-200">
-                gs agent start --automation --name &lt;name&gt;
+                gs runner start --name &lt;name&gt;
               </code>{" "}
               and it will appear here to add in one click.
             </p>

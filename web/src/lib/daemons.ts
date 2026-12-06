@@ -7,7 +7,7 @@ export interface RunnerSpecChip {
 }
 
 // The name a daemon is shown by: what it was renamed to, else the name it
-// registered with (gs agent start --name), else its id.
+// registered with (gs runner start --name), else its id.
 export function daemonName(daemon: AgentDaemon | undefined, fallback = ""): string {
   return daemon?.displayName || daemon?.name || daemon?.id || fallback;
 }

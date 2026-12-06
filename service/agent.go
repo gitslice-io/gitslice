@@ -48,9 +48,9 @@ func (s *AgentService) activityGate() *activity.Gate {
 	return activity.Default
 }
 
-// automationDaemonRuntime is the canonical runtime for an automation agent
-// daemon (gs agent start --automation). ciDaemonRuntime ("ci") is accepted as
-// a backward-compatible alias from older daemons (gs agent start --ci).
+// automationDaemonRuntime is the canonical runtime for a runner daemon
+// (gs runner start). ciDaemonRuntime ("ci") is accepted as a wire alias from
+// older daemons.
 const (
 	automationDaemonRuntime = "automation"
 	ciDaemonRuntime         = "ci"

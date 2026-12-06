@@ -41,7 +41,7 @@ type RunnerFilter =
   | { kind: "tag"; value: string };
 
 // AgentDaemons lists the registered runners you started with
-// `gs agent start --automation --name <name>` (and those of agents/accounts
+// `gs runner start --name <name>` (and those of agents/accounts
 // you administer), sorted online-first with purpose filters, server-managed
 // label editing, and offline runners tucked in a native <details> disclosure.
 export function AgentDaemons() {
@@ -115,9 +115,9 @@ export function AgentDaemons() {
           <InfoPopover docSection="automations" label="About registered runners">
             Machines running{" "}
             <code className="font-mono text-[11px]">
-              gs agent start --automation --name &lt;name&gt;
+              gs runner start --name &lt;name&gt;
             </code>{" "}
-            or <code className="font-mono text-[11px]">gs agent runner</code> — yours and those of
+            or <code className="font-mono text-[11px]">gs runner poll</code> — yours and those of
             agents and accounts you administer. Assign labels inside Manage to route CI checks or
             deploy automations to specific machines.
           </InfoPopover>
@@ -183,7 +183,7 @@ export function AgentDaemons() {
             No runners registered yet. On a machine that should run checks and folder automations,
             run{" "}
             <code className="font-mono text-xs">
-              gs agent start --automation --name &lt;name&gt;
+              gs runner start --name &lt;name&gt;
             </code>{" "}
             and it appears here.
           </div>

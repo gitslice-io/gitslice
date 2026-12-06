@@ -14,7 +14,7 @@ import (
 // failing required check prints the end of its log, gs auto runs|logs|rerun
 // work by automation/check name, and gs rpc call streams a server-streaming RPC.
 func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
-	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "200ms")
+	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "200ms")
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -28,7 +28,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		r := cli.Runner{Home: home, Dir: t.TempDir(), Stdout: &lockedBuffer{}, Stderr: &lockedBuffer{}}
-		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "check-cmd-ci"})
+		done <- r.Run(ctx, []string{"runner", "start", "--name", "check-cmd-ci"})
 	}()
 	defer func() {
 		stop()
@@ -44,7 +44,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 		} `json:"daemons"`
 	}
 	waitUntil(t, "the daemon to come online", 20*time.Second, func() bool {
-		return json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
+		return json.Unmarshal([]byte(runCLI(t, home, workspace, "runner", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
 	})
 	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
 

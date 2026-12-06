@@ -10,10 +10,10 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// TestAgentRenameNamesADaemonEverywhereItIsShown renames a daemon from the CLI
-// and checks the name where a person meets the daemon: gs agent status, a
-// slice's CI daemon, and the check runs of a changeset.
-func TestAgentRenameNamesADaemonEverywhereItIsShown(t *testing.T) {
+// TestRunnerRenameNamesARunnerEverywhereItIsShown renames a runner from the CLI
+// and checks the name where a person meets the runner: gs runner status, a
+// slice's runner, and the check runs of a changeset.
+func TestRunnerRenameNamesARunnerEverywhereItIsShown(t *testing.T) {
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -50,8 +50,8 @@ func TestAgentRenameNamesADaemonEverywhereItIsShown(t *testing.T) {
 		var out struct {
 			Daemons []daemonJSON `json:"daemons"`
 		}
-		if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &out); err != nil || len(out.Daemons) != 1 {
-			t.Fatalf("gs agent status --json = %+v, %v", out, err)
+		if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "runner", "status", "--json")), &out); err != nil || len(out.Daemons) != 1 {
+			t.Fatalf("gs runner status --json = %+v, %v", out, err)
 		}
 		return out.Daemons[0]
 	}
@@ -60,24 +60,24 @@ func TestAgentRenameNamesADaemonEverywhereItIsShown(t *testing.T) {
 	}
 
 	// By the name it registered with, or by id.
-	if out := runCLI(t, home, workspace, "agent", "rename", "grok-bot-ci", "Main CI"); !strings.Contains(out, "Main CI") || !strings.Contains(out, "grok-bot-ci") {
-		t.Fatalf("gs agent rename: %s", out)
+	if out := runCLI(t, home, workspace, "runner", "rename", "grok-bot-ci", "Main CI"); !strings.Contains(out, "Main CI") || !strings.Contains(out, "grok-bot-ci") {
+		t.Fatalf("gs runner rename: %s", out)
 	}
 	if d := status(); d.DisplayName != "Main CI" || d.Name != "grok-bot-ci" {
 		t.Fatalf("after renaming: %+v", d)
 	}
-	if text := runCLI(t, home, workspace, "agent", "status"); !strings.Contains(text, "Main CI (grok-bot-ci)") || !strings.Contains(text, "acme:payment") {
-		t.Fatalf("gs agent status:\n%s", text)
+	if text := runCLI(t, home, workspace, "runner", "status"); !strings.Contains(text, "Main CI (grok-bot-ci)") || !strings.Contains(text, "acme:payment") {
+		t.Fatalf("gs runner status:\n%s", text)
 	}
 	if show := runCLI(t, home, workspace, "slice", "info", "acme/payment"); !strings.Contains(show, "ci_daemon: Main CI") {
 		t.Fatalf("gs slice info:\n%s", show)
 	}
-	runCLI(t, home, workspace, "agent", "rename", id, "Primary CI")
+	runCLI(t, home, workspace, "runner", "rename", id, "Primary CI")
 	if d := status(); d.DisplayName != "Primary CI" {
 		t.Fatalf("renamed by id: %+v", d)
 	}
 	// Found by the name it is shown by.
-	runCLI(t, home, workspace, "agent", "rename", "primary ci", "--clear")
+	runCLI(t, home, workspace, "runner", "rename", "primary ci", "--clear")
 	if d := status(); d.DisplayName != "" {
 		t.Fatalf("after --clear: %+v", d)
 	}
@@ -85,17 +85,17 @@ func TestAgentRenameNamesADaemonEverywhereItIsShown(t *testing.T) {
 		t.Fatalf("gs slice info after clearing:\n%s", show)
 	}
 
-	if _, stderr := runCLIFails(t, home, workspace, "agent", "rename", "no-such-daemon", "x"); !strings.Contains(stderr, "no agent daemon no-such-daemon") {
-		t.Fatalf("renaming a daemon that is not there: %s", stderr)
+	if _, stderr := runCLIFails(t, home, workspace, "runner", "rename", "no-such-daemon", "x"); !strings.Contains(stderr, "no runner no-such-daemon") {
+		t.Fatalf("renaming a runner that is not there: %s", stderr)
 	}
-	if _, stderr := runCLIFails(t, home, workspace, "agent", "rename", id); !strings.Contains(stderr, "give a new name, or --clear") {
-		t.Fatalf("gs agent rename with no name: %s", stderr)
+	if _, stderr := runCLIFails(t, home, workspace, "runner", "rename", id); !strings.Contains(stderr, "give a new name, or --clear") {
+		t.Fatalf("gs runner rename with no name: %s", stderr)
 	}
 }
 
-// TestAgentExposeListsAndWithdrawsSlices: gs agent expose and unexpose, and
-// the exposure showing in gs agent status.
-func TestAgentExposeListsAndWithdrawsSlices(t *testing.T) {
+// TestRunnerExposeListsAndWithdrawsSlices: gs runner expose and unexpose, and
+// the exposure showing in gs runner status.
+func TestRunnerExposeListsAndWithdrawsSlices(t *testing.T) {
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -123,8 +123,8 @@ func TestAgentExposeListsAndWithdrawsSlices(t *testing.T) {
 				ExposedTo []string `json:"exposed_to"`
 			} `json:"daemons"`
 		}
-		if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &out); err != nil || len(out.Daemons) != 1 {
-			t.Fatalf("gs agent status --json = %+v, %v", out, err)
+		if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "runner", "status", "--json")), &out); err != nil || len(out.Daemons) != 1 {
+			t.Fatalf("gs runner status --json = %+v, %v", out, err)
 		}
 		return out.Daemons[0].ExposedTo
 	}
@@ -132,30 +132,30 @@ func TestAgentExposeListsAndWithdrawsSlices(t *testing.T) {
 	if got := exposedTo(); len(got) != 0 {
 		t.Fatalf("exposed before anything: %v", got)
 	}
-	if out := runCLI(t, home, workspace, "agent", "expose", "expose-ci", "acme/payment"); !strings.Contains(out, "exposed to acme:payment") {
-		t.Fatalf("gs agent expose: %s", out)
+	if out := runCLI(t, home, workspace, "runner", "expose", "expose-ci", "acme/payment"); !strings.Contains(out, "exposed to acme:payment") {
+		t.Fatalf("gs runner expose: %s", out)
 	}
 	if got := exposedTo(); len(got) != 1 || got[0] != "acme:payment" {
 		t.Fatalf("exposed after expose: %v", got)
 	}
-	if text := runCLI(t, home, workspace, "agent", "status"); !strings.Contains(text, "EXPOSED_TO") || !strings.Contains(text, "acme:payment") {
-		t.Fatalf("gs agent status:\n%s", text)
+	if text := runCLI(t, home, workspace, "runner", "status"); !strings.Contains(text, "EXPOSED_TO") || !strings.Contains(text, "acme:payment") {
+		t.Fatalf("gs runner status:\n%s", text)
 	}
-	if text := runCLI(t, home, workspace, "agent", "status", "--slice", "acme/payment"); !strings.Contains(text, "expose-ci") {
-		t.Fatalf("gs agent status --slice:\n%s", text)
+	if text := runCLI(t, home, workspace, "runner", "status", "--slice", "acme/payment"); !strings.Contains(text, "expose-ci") {
+		t.Fatalf("gs runner status --slice:\n%s", text)
 	}
-	// Choosing it names it the slice's CI daemon; withdrawing it says the slice still names it.
+	// Choosing it names it the slice's runner; withdrawing it says the slice still names it.
 	var listed struct {
 		Daemons []struct {
 			ID string `json:"id"`
 		} `json:"daemons"`
 	}
-	if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed); err != nil || len(listed.Daemons) != 1 {
-		t.Fatalf("gs agent status --json = %+v, %v", listed, err)
+	if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "runner", "status", "--json")), &listed); err != nil || len(listed.Daemons) != 1 {
+		t.Fatalf("gs runner status --json = %+v, %v", listed, err)
 	}
 	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
-	if out := runCLI(t, home, workspace, "agent", "unexpose", "expose-ci", "acme/payment"); !strings.Contains(out, "no longer exposed") || !strings.Contains(out, "checks are refused") {
-		t.Fatalf("gs agent unexpose: %s", out)
+	if out := runCLI(t, home, workspace, "runner", "unexpose", "expose-ci", "acme/payment"); !strings.Contains(out, "no longer exposed") || !strings.Contains(out, "checks are refused") {
+		t.Fatalf("gs runner unexpose: %s", out)
 	}
 	if got := exposedTo(); len(got) != 0 {
 		t.Fatalf("exposed after unexpose: %v", got)

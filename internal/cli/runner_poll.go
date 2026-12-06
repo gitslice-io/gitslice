@@ -67,7 +67,7 @@ func (j *runnerClaimJob) hasContainer() bool {
 	return j != nil && (strings.TrimSpace(j.Image) != "" || j.Build != nil || len(j.Setup) > 0 || len(j.Services) > 0)
 }
 
-func (r Runner) agentRunnerCommand(opts *commandOptions) *cobra.Command {
+func (r Runner) runnerPollCommand(opts *commandOptions) *cobra.Command {
 	var account string
 	var daemonID string
 	var labels []string
@@ -76,21 +76,20 @@ func (r Runner) agentRunnerCommand(opts *commandOptions) *cobra.Command {
 	var serverURL string
 
 	cmd := &cobra.Command{
-		Use:     "runner",
-		Aliases: []string{"automation-runner"},
-		Hidden:  true,
-		Short:   "Run a standalone HTTP poller for action.bash runs_on jobs (prefer gs agent start --account)",
+		Use:    "poll",
+		Hidden: true,
+		Short:  "Run a lightweight HTTP poller for action.bash runs_on jobs (prefer gs runner start --account)",
 		Long: `Poll Gitslice over outbound HTTPS for queued action.bash runs_on jobs
-matching this agent's identity (agent ID, daemon ID, @account/group
-memberships, username, or optional --label). For normal daemons, prefer the
-unified command: gs agent start --account <account> [--label <label>].`,
-		Args: noArgs("gs agent runner --account <account> [--daemon-id <id>] [--label <label>]... [--poll-interval 5s] [--once]"),
+matching this runner's identity (agent ID, daemon ID, @account/group
+memberships, username, or optional --label). For normal runners, prefer the
+unified command: gs runner start --account <account> [--label <label>].`,
+		Args: noArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--poll-interval 5s] [--once]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runAgentRunner(cmd.Context(), *opts, account, daemonID, labels, pollInterval, once, serverURL)
+			return r.runRunnerPoll(cmd.Context(), *opts, account, daemonID, labels, pollInterval, once, serverURL)
 		},
 	}
 	cmd.Flags().StringVar(&account, "account", "", "account slug to claim runs_on jobs for")
-	cmd.Flags().StringVar(&daemonID, "daemon-id", "", "optional automation agent daemon ID to claim jobs targeted at that daemon")
+	cmd.Flags().StringVar(&daemonID, "daemon-id", "", "optional runner daemon ID to claim jobs targeted at that runner")
 	cmd.Flags().StringArrayVar(&labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	cmd.Flags().DurationVar(&pollInterval, "poll-interval", 5*time.Second, "poll interval when no job is queued")
 	cmd.Flags().BoolVar(&once, "once", false, "claim and run at most one job, then exit")
@@ -98,11 +97,11 @@ unified command: gs agent start --account <account> [--label <label>].`,
 	return cmd
 }
 
-func (r Runner) runAgentRunner(ctx context.Context, opts commandOptions, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string) error {
+func (r Runner) runRunnerPoll(ctx context.Context, opts commandOptions, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string) error {
 	account = strings.TrimSpace(account)
 	daemonID = strings.TrimSpace(daemonID)
 	if account == "" {
-		return userError("invalid_args", "--account is required", "Usage: gs agent runner --account <account> [--daemon-id <id>] [--label <label>]")
+		return userError("invalid_args", "--account is required", "Usage: gs runner poll --account <account> [--daemon-id <id>] [--label <label>]")
 	}
 	cfg, err := r.readUserConfig()
 	if err != nil {
@@ -113,10 +112,10 @@ func (r Runner) runAgentRunner(ctx context.Context, opts commandOptions, account
 	}
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return r.runAgentRunnerLoop(runCtx, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL)
+	return r.runRunnerPollLoop(runCtx, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL)
 }
 
-func (r Runner) runAgentRunnerLoop(runCtx context.Context, opts commandOptions, cfg UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string) error {
+func (r Runner) runRunnerPollLoop(runCtx context.Context, opts commandOptions, cfg UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string) error {
 	if pollInterval < 250*time.Millisecond {
 		pollInterval = 250 * time.Millisecond
 	}
@@ -127,7 +126,7 @@ func (r Runner) runAgentRunnerLoop(runCtx context.Context, opts commandOptions, 
 
 	client := &http.Client{Timeout: 60 * time.Second}
 	if !opts.Quiet {
-		fmt.Fprintf(r.stderr(), "automation agent listening for %s against %s\n", account, baseURL)
+		fmt.Fprintf(r.stderr(), "runner listening for %s against %s\n", account, baseURL)
 	}
 
 	for {

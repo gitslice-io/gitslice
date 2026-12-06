@@ -142,7 +142,7 @@ func RegisterDaemonMessage(name, runtimeName, version, instanceID string, concur
 }
 
 func RegisterDaemonMessageWithLabels(name, runtimeName, version, instanceID string, concurrency int, allowHostExec bool, labels []string) *corev1.DaemonMessage {
-	name = ResolvedAgentName(name)
+	name = ResolvedRunnerName(name)
 	version = strings.TrimSpace(version)
 	if version == "" {
 		version = "dev"
@@ -257,7 +257,7 @@ func StandbyRetryWait(failures int) time.Duration {
 }
 
 func StandbyPollOverride() (time.Duration, bool) {
-	value := strings.TrimSpace(os.Getenv("GITSLICE_AGENT_POLL_INTERVAL"))
+	value := strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_POLL_INTERVAL"))
 	if value == "" {
 		return 0, false
 	}

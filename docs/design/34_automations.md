@@ -267,8 +267,8 @@ Go server (gitslice-server)                   Cloudflare (triggers.gitslice.io)
 `action: { bash: ... }` executes inline `run:` commands or `.gitslice/` scripts
 on one of three targets determined by its fields:
 
-- **`runs_on:` set** → self-hosted automation runner (`gs agent runner` /
-  `gs agent start --automation`) polling `POST /automation-runner/claim`, with
+- **`runs_on:` set** → self-hosted runner (`gs runner poll` /
+  `gs runner start --account`) polling `POST /automation-runner/claim`, with
   optional Docker/Podman `image:`, `build:`, `setup:`, and `services:` execution
   via `internal/checkexec`.
 - **`image:` or `build:` set (without `runs_on:`)** → slice or account CI daemon
@@ -328,9 +328,7 @@ on one of three targets determined by its fields:
 To support end-to-end build-and-deploy pipelines (such as building a Go server
 in a Cloudflare container and deploying it onto a self-hosted VM) without
 custom R2 upload scripts, SSH keys, or webhook daemons, `action.bash` supports
-three composable extensions, backed by **automation agents** (the generalized
-successor to CI-only daemons: `gs agent start --automation`, with `--ci`
-retained as a backward-compatible alias):
+three composable extensions, backed by **runners** (`gs runner start` / `gs runner install`):
 
 ```yaml
 deploy-server:
@@ -399,12 +397,13 @@ deploy-server:
   uploaded via `PUT /cache?key=<k>` (capped at `256 MiB`, 14-day TTL,
   best-effort on failure).
 
-#### Automation Agents (`gs agent start --automation`, `action.bash.runs_on` & `/automation-runner`)
-- **Rename from CI agent → Automation agent:** Checks-only daemons are
-  generalized as **automation agents** (`runtime: "automation"` via
-  `gs agent start --automation` and `gs agent install --automation`). Legacy
-  `--ci` flags and `runtime: "ci"` daemons remain accepted as backward-compatible
-  aliases on both `Connect`/`Detach`, `StandbyPoll`, and conversation guards.
+#### Runners (`gs runner start`, `action.bash.runs_on` & `/automation-runner`)
+- **Unified runner CLI:** Machine daemons are managed under `gs runner`
+  (`gs runner start`, `gs runner install`, `gs runner doctor`, `gs runner status`,
+  `gs runner expose/unexpose`, `gs runner rename`, `gs runner label`, `gs runner uninstall`),
+  separating machine runners from AI coding agent accounts (`gs agent create`).
+  On the wire, `runtime: "automation"` (and legacy `"ci"`) are accepted by
+  `Connect`/`Detach` and `StandbyPoll`.
 - **Targeting (`runs_on`):** `action.bash.runs_on` accepts a single target or a
   list of up to `16` targets, routing the run to matching automation agents
   instead of Cloudflare Containers (`runtime`, `size`, `egress`, and `network`
@@ -424,22 +423,22 @@ deploy-server:
   claiming jobs targeted at their agent ID, daemon ID, or `@account/group` do
   **not** need account admin privileges—granting least-privilege execution per
   VM or fleet group.
-- **Execution:** `gs agent runner --account <acct> [--daemon-id <id>] [--label <label>]`
+- **Execution:** `gs runner poll --account <acct> [--daemon-id <id>] [--label <label>]`
   polls `POST /automation-runner/claim` (outbound-only HTTPS, zero open inbound
   ports on the target VM), receives the standard run payload (`run_token`,
   script, env, revealed secrets, checkout/cache settings), runs a local
   `gs-auto` bridge to `api.gitslice.io`, streams secret-masked logs, supports
   `gs-auto artifact` / `set-output` / `set-details-url`, and reports completion
   via `FinishRun`.
-- **Runner metadata & labels:** Both `gs agent start` (`RegisterDaemon` /
-  `StandbyPollRequest`) and standalone `gs agent runner`
+- **Runner metadata & labels:** Both `gs runner start` (`RegisterDaemon` /
+  `StandbyPollRequest`) and standalone `gs runner poll`
   (`POST /automation-runner/claim`, upserted into `agent_daemons` with
   `runtime: "runner"`) report `RunnerMetadata` (`os`, `arch`, `os_version`,
   `cpu_cores`, `cpu_model`, `memory_bytes`, `disk_free_bytes`,
   `container_runtimes`, `allow_host_exec`, `check_concurrency`, `hostname`, and
   normalized `labels` combining explicit `--label` flags with OS/arch tags).
   Metadata is persisted as JSON in `agent_daemons.metadata` and displayed in
-  the Web UI (**Runners** tab & pool cards) and CLI (`gs agent status`,
+  the Web UI (**Runners** tab & pool cards) and CLI (`gs runner status`,
   `gs account runners`).
 
 #### Restart-Resilient Callbacks & Idempotent `FinishRun`
@@ -447,7 +446,7 @@ deploy-server:
   terminal outcome** (`succeeded`, `failed`, or `errored`) as idempotent and
   returns the persisted `AutomationRun` (`200 OK`) instead of
   `FailedPrecondition`.
-- `workers/automation-dispatch` (`Api.call`), `cmd/gs-exec`, and `gs agent runner` retry
+- `workers/automation-dispatch` (`Api.call`), `cmd/gs-exec`, and `gs runner poll` retry
   transient network errors and HTTP `429`/`502`/`503`/`504` responses on run
   lifecycle calls (`AppendRunLog`, `SetRunOutput`, `SetRunDetailsUrl`,
   `FinishRun`) with bounded exponential backoff (~30 s window) so restarting
@@ -695,15 +694,14 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
   when `SSL_CERT_FILE` names an existing file, it is mounted read-only into
   the build (Podman only) so dependency fetches verify TLS through a MITM
   egress proxy.
-- **Unified daemon CLI (`internal/agentd/`):**
-  - `gs agent start --automation --account <account> [--label <label>]` runs
-    both the `agentd` `RunChecks` stream (for daemon-container `action.bash`)
-    and the `runs_on` claim loop in one process (`--ci` remains a compatible
-    alias).
-  - `gs agent doctor` checks auth status, container runtime reachability,
+- **Unified runner CLI (`internal/agentd/`):**
+  - `gs runner start --account <account> [--label <label>]` runs both the
+    `agentd` `RunChecks` stream (for daemon-container `action.bash`) and the
+    `runs_on` claim loop in one process.
+  - `gs runner doctor` checks auth status, container runtime reachability,
     rootful/rootless mode, free disk, and host toolchains.
-  - `gs agent install --automation --name <name>` installs a persistent user
-    service (systemd on Linux, LaunchAgent on macOS; `gs agent uninstall <name>`
+  - `gs runner install --name <name>` installs a persistent user service
+    (systemd on Linux, LaunchAgent on macOS; `gs runner uninstall <name>`
     removes it).
 
 ### Idle Cost Control: Detach-and-Poll & Cloudflare Doorbell
@@ -712,7 +710,7 @@ To let scale-to-zero deployments idle without open gRPC streams:
 
 1. **Detach-and-Poll (`internal/agentd/daemon_standby.go`):** A daemon with no
    active runs or unacked updates for `--detach-after` (default `2m`,
-   `GITSLICE_AGENT_DETACH_AFTER`, `0` disables) probes `StandbyPoll`, sends
+   `GITSLICE_RUNNER_DETACH_AFTER`, `0` disables) probes `StandbyPoll`, sends
    `Detach`, and closes `Connect` without going offline. Without a doorbell, it
    polls `StandbyPoll` every 30 s and reconnects when runs are queued.
 2. **Cloudflare Doorbell (`workers/doorbell/`, `internal/agentd/doorbell.go`):**

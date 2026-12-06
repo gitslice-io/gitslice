@@ -393,10 +393,10 @@ func (m *runnerClaimMetadata) toProto(extraLabel string, extraLabels []string) *
 	return storage.NormalizeRunnerMetadata(&out)
 }
 
-// recordStandaloneRunnerPresence upserts a standalone `gs agent runner` poller
+// recordStandaloneRunnerPresence upserts a standalone `gs runner poll` poller
 // into agent_daemons (throttled to runnerPresenceRefreshInterval) so it shows
-// up with its host specs and labels in the Runners tab and `gs agent status`.
-// Unified `gs agent start --account` daemons pass daemon_id and already
+// up with its host specs and labels in the Runners tab and `gs runner status`.
+// Unified `gs runner start --account` daemons pass daemon_id and already
 // register over gRPC Connect/StandbyPoll, so they are skipped here.
 func (s *AutomationRunService) recordStandaloneRunnerPresence(ctx context.Context, subjectID string, caller *runnerCallerIdentity, account string, req runnerClaimRequest) {
 	if s.Agents == nil || caller == nil || caller.verifiedDaemonID != "" {

@@ -33,12 +33,12 @@ type Runner struct {
 	// Dial overrides gRPC dialing for Session and command RPCs (primarily for
 	// unit tests); nil uses the default dialer.
 	Dial func(ctx context.Context, addr string) (*grpc.ClientConn, error)
-	// AgentDoctorProbes and AgentService are optional host-operation seams for
-	// the agent preflight and user-service commands. They are primarily useful
+	// RunnerDoctorProbes and RunnerService are optional host-operation seams for
+	// the runner preflight and user-service commands. They are primarily useful
 	// to unit tests; nil uses the real machine.
-	AgentDoctorProbes *agentd.DoctorProbes
-	AgentService      *agentd.ServiceProbes
-	changesetWait     *changesetWaitConfig
+	RunnerDoctorProbes *agentd.DoctorProbes
+	RunnerService      *agentd.ServiceProbes
+	changesetWait      *changesetWaitConfig
 	// excludePatterns filters workspace paths out of snapshotEditsFromSourceWithStats
 	// when --exclude is passed to create/modify commands.
 	excludePatterns []string
@@ -195,6 +195,7 @@ func (r Runner) rootCommand() *cobra.Command {
 		r.policyCommand(opts),
 		secret.NewCommand(app, opts),
 		r.automationCommand(opts),
+		r.runnerCommand(opts),
 		r.agentCommand(opts),
 		r.mcpCommand(opts),
 	)

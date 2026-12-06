@@ -99,54 +99,42 @@ func MergeServiceProbes(override *ServiceProbes) ServiceProbes {
 
 type InstallOptions struct {
 	Name             string
-	Automation       bool
-	CI               bool
 	Account          string
 	Labels           []string
 	PollInterval     time.Duration
 	Concurrency      int
 	ContainerRuntime string
 	Print            bool
-	Slices           []string
 }
 
-func DefaultAgentName() string {
+func DefaultRunnerName() string {
 	hostname, err := os.Hostname()
 	if err == nil && strings.TrimSpace(hostname) != "" {
 		return hostname
 	}
-	return "gs-agent"
+	return "gs-runner"
 }
 
-func ResolvedAgentName(name string) string {
+func ResolvedRunnerName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = DefaultAgentName()
+		name = DefaultRunnerName()
 	}
 	return name
-}
-
-func CanonicalSliceKey(account, slice string) string {
-	a := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(account), "_", "-"))
-	s := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(slice), "_", "-"))
-	if a == "" || s == "" {
-		return ""
-	}
-	return a + "/" + s
 }
 
 func NormalizedServiceName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = DefaultAgentName()
+		name = DefaultRunnerName()
 	}
 	if !serviceNamePattern.MatchString(name) {
-		return "", NewError("invalid_args", "invalid agent daemon name: "+name, "Use 1-64 letters, digits, dots, underscores, or hyphens, starting with a letter or digit.")
+		return "", NewError("invalid_args", "invalid runner name: "+name, "Use 1-64 letters, digits, dots, underscores, or hyphens, starting with a letter or digit.")
 	}
 	return name, nil
 }
 
-func InstallService(ctx context.Context, p ServiceProbes, home, workingDir string, in InstallOptions, allowedSlices []string, quiet bool, stdout io.Writer) error {
+func InstallService(ctx context.Context, p ServiceProbes, home, workingDir string, in InstallOptions, quiet bool, stdout io.Writer) error {
 	name, err := NormalizedServiceName(in.Name)
 	if err != nil {
 		return err
@@ -156,7 +144,7 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 		return NewError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
 	}
 	if p.OSName != "linux" && p.OSName != "darwin" {
-		return NewError("unsupported_platform", "gs agent install supports Linux (systemd) and macOS (launchd)", "")
+		return NewError("unsupported_platform", "gs runner install supports Linux (systemd) and macOS (launchd)", "")
 	}
 	gs, err := ServiceExecutable(p)
 	if err != nil {
@@ -177,12 +165,6 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 			return err
 		}
 	}
-	automationFlag := ""
-	if in.Automation {
-		automationFlag = "--automation"
-	} else if in.CI {
-		automationFlag = "--ci"
-	}
 	var extraArgs []string
 	if acct := strings.TrimSpace(in.Account); acct != "" {
 		extraArgs = append(extraArgs, "--account", acct)
@@ -198,7 +180,7 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	if in.Concurrency > 0 {
 		extraArgs = append(extraArgs, "--concurrency", strconv.Itoa(in.Concurrency))
 	}
-	definition, path, logPath := serviceDefinitionWithMode(p.OSName, serviceHome, name, gs, workingDir, automationFlag, allowedSlices, extraArgs, env)
+	definition, path, logPath := serviceDefinition(p.OSName, serviceHome, name, gs, workingDir, extraArgs, env)
 	if in.Print {
 		_, err := fmt.Fprint(stdout, definition)
 		return err
@@ -251,7 +233,7 @@ func UninstallService(ctx context.Context, p ServiceProbes, home, requestedName 
 		return err
 	}
 	if p.OSName != "linux" && p.OSName != "darwin" {
-		return NewError("unsupported_platform", "gs agent install supports Linux (systemd) and macOS (launchd)", "")
+		return NewError("unsupported_platform", "gs runner install supports Linux (systemd) and macOS (launchd)", "")
 	}
 	serviceHome, err := ServiceHome(p, home)
 	if err != nil {
@@ -260,7 +242,7 @@ func UninstallService(ctx context.Context, p ServiceProbes, home, requestedName 
 	path := ServiceFilePath(p.OSName, serviceHome, name)
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
-			return NewError("agent_not_installed", "no installed agent daemon named "+name, "")
+			return NewError("runner_not_installed", "no installed runner named "+name, "")
 		}
 		return err
 	}
@@ -282,7 +264,7 @@ func UninstallService(ctx context.Context, p ServiceProbes, home, requestedName 
 		}
 	}
 	if !quiet {
-		fmt.Fprintf(stdout, "uninstalled agent daemon %s\n", name)
+		fmt.Fprintf(stdout, "uninstalled runner %s\n", name)
 	}
 	return nil
 }
@@ -385,7 +367,7 @@ func RunningUnderServiceManager(environ []string) bool {
 				return true
 			}
 		case "XPC_SERVICE_NAME":
-			if strings.HasPrefix(value, "io.gitslice.agent.") {
+			if strings.HasPrefix(value, "io.gitslice.runner.") {
 				return true
 			}
 		}
@@ -393,10 +375,10 @@ func RunningUnderServiceManager(environ []string) bool {
 	return false
 }
 
-// FormatInstallCommand builds a copy-pasteable `gs agent install` command
+// FormatInstallCommand builds a copy-pasteable `gs runner install` command
 // matching the relevant flags from in.
 func FormatInstallCommand(in InstallOptions) string {
-	args := []string{"gs", "agent", "install"}
+	args := []string{"gs", "runner", "install"}
 	if name := strings.TrimSpace(in.Name); name != "" {
 		args = append(args, "--name", shellArg(name))
 	}
@@ -508,21 +490,13 @@ func ServiceSecretEnv(name string) bool {
 	return strings.Contains(name, "TOKEN") || strings.Contains(name, "SECRET") || strings.Contains(name, "PASSWORD") || strings.Contains(name, "KEY")
 }
 
-func ServiceDefinitionWithSlices(osName, home, name, gs, workingDir string, ci bool, slices []string, env map[string]string) (definition, path, logPath string) {
-	flag := ""
-	if ci {
-		flag = "--ci"
-	}
-	return serviceDefinitionWithMode(osName, home, name, gs, workingDir, flag, slices, nil, env)
-}
-
-func serviceDefinitionWithMode(osName, home, name, gs, workingDir, modeFlag string, slices, extraArgs []string, env map[string]string) (definition, path, logPath string) {
+func serviceDefinition(osName, home, name, gs, workingDir string, extraArgs []string, env map[string]string) (definition, path, logPath string) {
 	switch osName {
 	case "linux":
-		return renderSystemdServiceWithMode(name, gs, workingDir, modeFlag, slices, extraArgs, env), ServiceFilePath(osName, home, name), ""
+		return RenderSystemdService(name, gs, workingDir, extraArgs, env), ServiceFilePath(osName, home, name), ""
 	case "darwin":
-		logPath = filepath.Join(home, "Library", "Logs", "gitslice", "agent-"+name+".log")
-		return renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag, slices, extraArgs, env, logPath), ServiceFilePath(osName, home, name), logPath
+		logPath = filepath.Join(home, "Library", "Logs", "gitslice", "runner-"+name+".log")
+		return RenderLaunchdService(name, gs, workingDir, extraArgs, env, logPath), ServiceFilePath(osName, home, name), logPath
 	default:
 		return "", "", ""
 	}
@@ -551,9 +525,9 @@ func ServiceFilePath(osName, serviceHome, name string) string {
 	return filepath.Join(config, "systemd", "user", SystemdUnitName(name))
 }
 
-func SystemdUnitName(name string) string { return "gs-agent-" + name + ".service" }
+func SystemdUnitName(name string) string { return "gs-runner-" + name + ".service" }
 
-func LaunchdLabel(name string) string { return "io.gitslice.agent." + name }
+func LaunchdLabel(name string) string { return "io.gitslice.runner." + name }
 
 func systemdQuote(value string) string {
 	value = strings.ReplaceAll(value, "\\", "\\\\")
@@ -562,28 +536,9 @@ func systemdQuote(value string) string {
 	return "\"" + value + "\""
 }
 
-func RenderSystemdService(name, gs, workingDir string, ci bool, env map[string]string) string {
-	return RenderSystemdServiceWithSlices(name, gs, workingDir, ci, nil, env)
-}
-
-func RenderSystemdServiceWithSlices(name, gs, workingDir string, ci bool, slices []string, env map[string]string) string {
-	flag := ""
-	if ci {
-		flag = "--ci"
-	}
-	return renderSystemdServiceWithMode(name, gs, workingDir, flag, slices, nil, env)
-}
-
-func renderSystemdServiceWithMode(name, gs, workingDir, modeFlag string, slices, extraArgs []string, env map[string]string) string {
-	args := []string{systemdQuote(gs), "agent", "start", "--name", systemdQuote(name)}
-	if modeFlag != "" {
-		args = append(args, modeFlag)
-	}
-	for _, slice := range slices {
-		args = append(args, "--slice", systemdQuote(slice))
-	}
-	for i := 0; i < len(extraArgs); i++ {
-		arg := extraArgs[i]
+func RenderSystemdService(name, gs, workingDir string, extraArgs []string, env map[string]string) string {
+	args := []string{systemdQuote(gs), "runner", "start", "--name", systemdQuote(name)}
+	for _, arg := range extraArgs {
 		if strings.HasPrefix(arg, "--") {
 			args = append(args, arg)
 		} else {
@@ -592,7 +547,7 @@ func renderSystemdServiceWithMode(name, gs, workingDir, modeFlag string, slices,
 	}
 	keys := sortedServiceEnv(env)
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Unit]\nDescription=Gitslice agent daemon %s\nWants=network-online.target\nAfter=network-online.target\n\n", name)
+	fmt.Fprintf(&b, "[Unit]\nDescription=Gitslice runner %s\nWants=network-online.target\nAfter=network-online.target\n\n", name)
 	fmt.Fprintf(&b, "[Service]\nExecStart=%s\nWorkingDirectory=%s\n", strings.Join(args, " "), strings.ReplaceAll(workingDir, "%", "%%"))
 	for _, key := range keys {
 		fmt.Fprintf(&b, "Environment=%s\n", systemdQuote(key+"="+env[key]))
@@ -601,26 +556,8 @@ func renderSystemdServiceWithMode(name, gs, workingDir, modeFlag string, slices,
 	return b.String()
 }
 
-func RenderLaunchdService(name, gs, workingDir string, ci bool, env map[string]string, logPath string) string {
-	return RenderLaunchdServiceWithSlices(name, gs, workingDir, ci, nil, env, logPath)
-}
-
-func RenderLaunchdServiceWithSlices(name, gs, workingDir string, ci bool, slices []string, env map[string]string, logPath string) string {
-	flag := ""
-	if ci {
-		flag = "--ci"
-	}
-	return renderLaunchdServiceWithMode(name, gs, workingDir, flag, slices, nil, env, logPath)
-}
-
-func renderLaunchdServiceWithMode(name, gs, workingDir, modeFlag string, slices, extraArgs []string, env map[string]string, logPath string) string {
-	args := []string{gs, "agent", "start", "--name", name}
-	if modeFlag != "" {
-		args = append(args, modeFlag)
-	}
-	for _, slice := range slices {
-		args = append(args, "--slice", slice)
-	}
+func RenderLaunchdService(name, gs, workingDir string, extraArgs []string, env map[string]string, logPath string) string {
+	args := []string{gs, "runner", "start", "--name", name}
 	args = append(args, extraArgs...)
 	var b strings.Builder
 	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")

@@ -82,10 +82,10 @@ export function ChecksDoc() {
             <InlineCode>gs submit</InlineCode> streams check transitions, fails fast as soon as any
             required check fails, and prints the failing run ID and log tail inline.
           </BulletPoint>
-          <BulletPoint label="One unified automation daemon:">
+          <BulletPoint label="One unified runner daemon:">
             Containerized checks (<InlineCode>image</InlineCode> or <InlineCode>build</InlineCode>)
-            run in isolated Docker/Podman containers on your account&apos;s automation daemon pool.
-            A single <InlineCode>gs agent start --account &lt;account&gt;</InlineCode> daemon
+            run in isolated Docker/Podman containers on your account&apos;s runner pool.
+            A single <InlineCode>gs runner start --account &lt;account&gt;</InlineCode> daemon
             handles both container CI checks and <InlineCode>runs_on</InlineCode> automation jobs.
           </BulletPoint>
         </ul>
@@ -297,16 +297,16 @@ gs submit --wait-all                          # wait for all checks (not just re
         </p>
         <CommandBlock label="Runner installation commands" lang="bash">{[
           "gs auth login",
-          "gs agent doctor --automation",
-          "gs agent install --automation --account <account> --name my-runner",
-          "gs agent expose my-runner <account>/<slice>",
+          "gs runner doctor",
+          "gs runner install --account <account> --name my-runner",
+          "gs runner expose my-runner <account>/<slice>",
           "",
           "# Designate the runner at the account level (inherited by all slices) or per slice.",
           "gs account set-runner <account> <daemon-id>",
           "gs slice set-runner <account>/<slice> <backup-daemon-id> --add",
           "",
           "# Remove the user service when no longer needed.",
-          "gs agent uninstall my-runner"
+          "gs runner uninstall my-runner"
         ].join("\n")}</CommandBlock>
         <p>
           With backup daemons configured, each run dispatches to the first online daemon in the
@@ -315,12 +315,12 @@ gs submit --wait-all                          # wait for all checks (not just re
           <InlineCode>gs submit</InlineCode> report that checks will begin once a daemon reconnects.
         </p>
         <p>
-          An idle automation daemon detaches after two minutes and sleeps on a lightweight server
+          An idle runner detaches after two minutes and sleeps on a lightweight server
           wake signal (doorbell) that wakes it as soon as work is queued, polling once an hour as a
           safety net (or every 30 seconds on deployments without wake signals). When running
-          interactively with <InlineCode>gs agent start</InlineCode>, pass{" "}
+          interactively with <InlineCode>gs runner start</InlineCode>, pass{" "}
           <InlineCode>--detach-after 0</InlineCode> (or set{" "}
-          <InlineCode>GITSLICE_AGENT_DETACH_AFTER=0</InlineCode>) to keep a persistent connection.
+          <InlineCode>GITSLICE_RUNNER_DETACH_AFTER=0</InlineCode>) to keep a persistent connection.
         </p>
       </DocSectionCard>
 

@@ -318,7 +318,7 @@ func OriginForDoorbell(waitURL string) string {
 	return u.String()
 }
 
-// DoorbellDisabled reports whether GITSLICE_AGENT_DOORBELL=off is set.
+// DoorbellDisabled reports whether GITSLICE_RUNNER_DOORBELL=off is set.
 func DoorbellDisabled() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("GITSLICE_AGENT_DOORBELL")), "off")
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_DOORBELL")), "off")
 }

@@ -15,7 +15,7 @@ import (
 	"gitslice.io/gitslice/internal/checkexec"
 )
 
-func TestAgentInstallAutomationRendersAutomationFlag(t *testing.T) {
+func TestRunnerInstallRendersRunnerStartCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "config")
 	p := &agentd.ServiceProbes{
@@ -27,22 +27,22 @@ func TestAgentInstallAutomationRendersAutomationFlag(t *testing.T) {
 		Command:      func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 	}
 	var stdout bytes.Buffer
-	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "deploy-vm", Automation: true, Print: true}); err != nil {
+	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, RunnerService: p}
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "deploy-vm", Account: "gitslice", Print: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout.String(), `ExecStart="/opt/gs" agent start --name "deploy-vm" --automation`) {
-		t.Fatalf("automation unit =\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), `ExecStart="/opt/gs" runner start --name "deploy-vm" --account "gitslice"`) {
+		t.Fatalf("runner unit =\n%s", stdout.String())
 	}
 }
 
-func TestAgentDoctorInjectedChecksAndFailure(t *testing.T) {
+func TestRunnerDoctorInjectedChecksAndFailure(t *testing.T) {
 	home := t.TempDir()
 	var stdout bytes.Buffer
 	r := Runner{
 		Home:   home,
 		Stdout: &stdout,
-		AgentDoctorProbes: &agentd.DoctorProbes{
+		RunnerDoctorProbes: &agentd.DoctorProbes{
 			DetectRuntime: func(context.Context) checkexec.RuntimeInfo {
 				return checkexec.RuntimeInfo{Err: errors.New("docker is stopped")}
 			},
@@ -62,8 +62,8 @@ func TestAgentDoctorInjectedChecksAndFailure(t *testing.T) {
 			},
 		},
 	}
-	err := r.runAgentDoctor(context.Background(), commandOptions{}, false)
-	if !isUserErrorCode(err, "agent_doctor_failed") || err.Error() != "2 check(s) failed" {
+	err := r.runRunnerDoctor(context.Background(), commandOptions{})
+	if !isUserErrorCode(err, "runner_doctor_failed") || err.Error() != "2 check(s) failed" {
 		t.Fatalf("error = %v, want two doctor failures", err)
 	}
 	text := stdout.String()
@@ -79,11 +79,11 @@ func TestAgentDoctorInjectedChecksAndFailure(t *testing.T) {
 	}
 }
 
-func TestAgentDoctorCIJSONOmitsRuntimeAndUsesInjectedStatuses(t *testing.T) {
+func TestRunnerDoctorJSONUsesInjectedStatuses(t *testing.T) {
 	home := t.TempDir()
 	r := Runner{
 		Home: home,
-		AgentDoctorProbes: &agentd.DoctorProbes{
+		RunnerDoctorProbes: &agentd.DoctorProbes{
 			DetectRuntime: func(context.Context) checkexec.RuntimeInfo {
 				return checkexec.RuntimeInfo{Name: "podman", Path: "/bin/podman", Rootless: true}
 			},
@@ -100,7 +100,7 @@ func TestAgentDoctorCIJSONOmitsRuntimeAndUsesInjectedStatuses(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	r.Stdout = &stdout
-	if err := r.runAgentDoctor(context.Background(), commandOptions{Format: "json"}, true); err != nil {
+	if err := r.runRunnerDoctor(context.Background(), commandOptions{Format: "json"}); err != nil {
 		t.Fatal(err)
 	}
 	var out agentd.DoctorOutput
@@ -108,26 +108,26 @@ func TestAgentDoctorCIJSONOmitsRuntimeAndUsesInjectedStatuses(t *testing.T) {
 		t.Fatalf("JSON = %q: %v", stdout.String(), err)
 	}
 	if len(out.Checks) != 4 {
-		t.Fatalf("checks = %#v, want ci checks without agent runtime", out.Checks)
+		t.Fatalf("checks = %#v, want 4 runner checks", out.Checks)
 	}
 	if got := out.Checks[1]; got.Name != "container runtime" || got.Status != "ok" || got.Detail != "podman (rootless; keep-id)" {
 		t.Fatalf("runtime check = %#v", got)
 	}
 }
 
-func TestAgentServiceRenderGolden(t *testing.T) {
+func TestRunnerServiceRenderGolden(t *testing.T) {
 	env := map[string]string{
 		"HOME":             `/tmp/a%"b\\c`,
 		"PATH":             "/bin:/usr/bin",
 		"GITSLICE_FEATURE": "a&b",
 	}
-	if got, want := agentd.RenderSystemdService("ci.1", "/Applications/gs tool", `/work/a%"b\\c`, true, env), `[Unit]
-Description=Gitslice agent daemon ci.1
+	if got, want := agentd.RenderSystemdService("ci.1", "/Applications/gs tool", `/work/a%"b\\c`, []string{"--account", "gitslice"}, env), `[Unit]
+Description=Gitslice runner ci.1
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart="/Applications/gs tool" agent start --name "ci.1" --ci
+ExecStart="/Applications/gs tool" runner start --name "ci.1" --account "gitslice"
 WorkingDirectory=/work/a%%"b\\c
 Environment="GITSLICE_FEATURE=a&b"
 Environment="HOME=/tmp/a%%\"b\\\\c"
@@ -141,20 +141,21 @@ WantedBy=default.target
 		t.Fatalf("systemd unit =\n%s\nwant:\n%s", got, want)
 	}
 
-	if got, want := agentd.RenderLaunchdService("ci.1", "/Applications/gs&tool", "/work/a", true, env, "/logs/a&b.log"), `<?xml version="1.0" encoding="UTF-8"?>
+	if got, want := agentd.RenderLaunchdService("ci.1", "/Applications/gs&tool", "/work/a", []string{"--concurrency", "4"}, env, "/logs/a&b.log"), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>io.gitslice.agent.ci.1</string>
+  <string>io.gitslice.runner.ci.1</string>
   <key>ProgramArguments</key>
   <array>
     <string>/Applications/gs&amp;tool</string>
-    <string>agent</string>
+    <string>runner</string>
     <string>start</string>
     <string>--name</string>
     <string>ci.1</string>
-    <string>--ci</string>
+    <string>--concurrency</string>
+    <string>4</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/work/a</string>
@@ -182,7 +183,7 @@ WantedBy=default.target
 	}
 }
 
-func TestAgentInstallAndUninstallLinux(t *testing.T) {
+func TestRunnerInstallAndUninstallLinux(t *testing.T) {
 	home := t.TempDir()
 	accountHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "config")
@@ -206,39 +207,39 @@ func TestAgentInstallAndUninstallLinux(t *testing.T) {
 		},
 	}
 	var stdout bytes.Buffer
-	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci-1", CI: true}); err != nil {
+	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, RunnerService: p}
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci-1"}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(accountHome, ".config", "systemd", "user", "gs-agent-ci-1.service")
+	path := filepath.Join(accountHome, ".config", "systemd", "user", "gs-runner-ci-1.service")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if !strings.Contains(text, `ExecStart="/usr/local/bin/gs" agent start --name "ci-1" --ci`) || !strings.Contains(text, "Environment=\"GITSLICE_TRACE=1\"") || strings.Contains(text, "API_TOKEN") || !strings.Contains(text, "Environment=\"HOME="+home+"\"") || !strings.Contains(text, "WorkingDirectory="+home+"\n") {
+	if !strings.Contains(text, `ExecStart="/usr/local/bin/gs" runner start --name "ci-1"`) || !strings.Contains(text, "Environment=\"GITSLICE_TRACE=1\"") || strings.Contains(text, "API_TOKEN") || !strings.Contains(text, "Environment=\"HOME="+home+"\"") || !strings.Contains(text, "WorkingDirectory="+home+"\n") {
 		t.Fatalf("unit =\n%s", text)
 	}
-	if !reflect.DeepEqual(calls, [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", "gs-agent-ci-1.service"}, {"loginctl", "show-user", "ci-user", "-p", "Linger", "--value"}}) {
+	if !reflect.DeepEqual(calls, [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", "gs-runner-ci-1.service"}, {"loginctl", "show-user", "ci-user", "-p", "Linger", "--value"}}) {
 		t.Fatalf("install commands = %#v", calls)
 	}
-	if !strings.Contains(stdout.String(), `sudo loginctl enable-linger ci-user`) || !strings.Contains(stdout.String(), "journalctl --user -u gs-agent-ci-1.service -f") {
+	if !strings.Contains(stdout.String(), `sudo loginctl enable-linger ci-user`) || !strings.Contains(stdout.String(), "journalctl --user -u gs-runner-ci-1.service -f") {
 		t.Fatalf("install output = %q", stdout.String())
 	}
 
 	calls = nil
-	if err := r.runAgentUninstall(context.Background(), commandOptions{}, "ci-1"); err != nil {
+	if err := r.runRunnerUninstall(context.Background(), commandOptions{}, "ci-1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("unit remains after uninstall: %v", err)
 	}
-	if !reflect.DeepEqual(calls, [][]string{{"systemctl", "--user", "disable", "--now", "gs-agent-ci-1.service"}, {"systemctl", "--user", "daemon-reload"}}) {
+	if !reflect.DeepEqual(calls, [][]string{{"systemctl", "--user", "disable", "--now", "gs-runner-ci-1.service"}, {"systemctl", "--user", "daemon-reload"}}) {
 		t.Fatalf("uninstall commands = %#v", calls)
 	}
 }
 
-func TestAgentInstallAndUninstallLaunchd(t *testing.T) {
+func TestRunnerInstallAndUninstallLaunchd(t *testing.T) {
 	home := t.TempDir()
 	var calls [][]string
 	p := &agentd.ServiceProbes{
@@ -254,33 +255,33 @@ func TestAgentInstallAndUninstallLaunchd(t *testing.T) {
 			return nil, nil
 		},
 	}
-	r := Runner{Home: home, Dir: t.TempDir(), AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "mac-ci", CI: true}); err != nil {
+	r := Runner{Home: home, Dir: t.TempDir(), RunnerService: p}
+	if err := r.runRunnerInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "mac-ci"}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(home, "Library", "LaunchAgents", "io.gitslice.agent.mac-ci.plist")
+	path := filepath.Join(home, "Library", "LaunchAgents", "io.gitslice.runner.mac-ci.plist")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, "Library", "Logs", "gitslice")); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(calls, [][]string{{"launchctl", "bootout", "gui/501/io.gitslice.agent.mac-ci"}, {"launchctl", "bootstrap", "gui/501", path}}) {
+	if !reflect.DeepEqual(calls, [][]string{{"launchctl", "bootout", "gui/501/io.gitslice.runner.mac-ci"}, {"launchctl", "bootstrap", "gui/501", path}}) {
 		t.Fatalf("install commands = %#v", calls)
 	}
 	calls = nil
-	if err := r.runAgentUninstall(context.Background(), commandOptions{}, "mac-ci"); err != nil {
+	if err := r.runRunnerUninstall(context.Background(), commandOptions{}, "mac-ci"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("plist remains after uninstall: %v", err)
 	}
-	if !reflect.DeepEqual(calls, [][]string{{"launchctl", "bootout", "gui/501/io.gitslice.agent.mac-ci"}}) {
+	if !reflect.DeepEqual(calls, [][]string{{"launchctl", "bootout", "gui/501/io.gitslice.runner.mac-ci"}}) {
 		t.Fatalf("uninstall commands = %#v", calls)
 	}
 }
 
-func TestAgentInstallPrintAndInvalidName(t *testing.T) {
+func TestRunnerInstallPrintAndInvalidName(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "config")
 	called := false
@@ -293,23 +294,23 @@ func TestAgentInstallPrintAndInvalidName(t *testing.T) {
 		Command:      func(context.Context, string, ...string) ([]byte, error) { called = true; return nil, nil },
 	}
 	var stdout bytes.Buffer
-	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci", CI: true, Print: true}); err != nil {
+	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, RunnerService: p}
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci", Print: true}); err != nil {
 		t.Fatal(err)
 	}
 	if called || stdout.Len() == 0 {
 		t.Fatalf("--print called=%t output=%q", called, stdout.String())
 	}
-	path := filepath.Join(home, "config", "systemd", "user", "gs-agent-ci.service")
+	path := filepath.Join(home, "config", "systemd", "user", "gs-runner-ci.service")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("--print wrote %s: %v", path, err)
 	}
-	if err := r.runAgentInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "bad/name", CI: true}); !isUserErrorCode(err, "invalid_args") {
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "bad/name"}); !isUserErrorCode(err, "invalid_args") {
 		t.Fatalf("invalid name error = %v", err)
 	}
 }
 
-func TestAgentInstallWithoutAccountHomeProbeStaysUnderHome(t *testing.T) {
+func TestRunnerInstallWithoutAccountHomeProbeStaysUnderHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "")
 	p := &agentd.ServiceProbes{
@@ -321,16 +322,16 @@ func TestAgentInstallWithoutAccountHomeProbeStaysUnderHome(t *testing.T) {
 		UserName:     func() string { return "ci-user" },
 		Command:      func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 	}
-	r := Runner{Home: home, Dir: t.TempDir(), AgentService: p}
-	if err := r.runAgentInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "guarded", CI: true}); err != nil {
+	r := Runner{Home: home, Dir: t.TempDir(), RunnerService: p}
+	if err := r.runRunnerInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "guarded"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "gs-agent-guarded.service")); err != nil {
+	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "gs-runner-guarded.service")); err != nil {
 		t.Fatalf("unit not under HOME: %v", err)
 	}
 }
 
-func TestMaybeHintAgentInstall(t *testing.T) {
+func TestMaybeHintRunnerInstall(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "")
 
@@ -340,7 +341,7 @@ func TestMaybeHintAgentInstall(t *testing.T) {
 			Home:   home,
 			Dir:    t.TempDir(),
 			Stderr: &stderr,
-			AgentService: &agentd.ServiceProbes{
+			RunnerService: &agentd.ServiceProbes{
 				OSName:   "linux",
 				UserHome: func() (string, error) { return home, nil },
 				Environ:  func() []string { return environ },
@@ -351,27 +352,27 @@ func TestMaybeHintAgentInstall(t *testing.T) {
 
 	// Emits hint when not installed and not under a service manager.
 	r, stderr := newRunner([]string{"PATH=/usr/bin"})
-	r.maybeHintAgentInstall(commandOptions{}, agentStartOptions{
+	r.maybeHintRunnerInstall(commandOptions{}, runnerStartOptions{
 		Name:             "podman-box",
 		Account:          "gitslice",
 		ContainerRuntime: "podman",
 	})
-	wantCmd := `gs agent install --name podman-box --account gitslice --container-runtime podman`
+	wantCmd := `gs runner install --name podman-box --account gitslice --container-runtime podman`
 	if !strings.Contains(stderr.String(), wantCmd) {
 		t.Fatalf("stderr = %q, want hint containing %q", stderr.String(), wantCmd)
 	}
 
 	// Suppresses hint under systemd or launchd.
 	r, stderr = newRunner([]string{"INVOCATION_ID=systemd-123"})
-	r.maybeHintAgentInstall(commandOptions{}, agentStartOptions{Name: "podman-box"})
+	r.maybeHintRunnerInstall(commandOptions{}, runnerStartOptions{Name: "podman-box"})
 	if stderr.Len() != 0 {
 		t.Fatalf("expected no hint under systemd, got %q", stderr.String())
 	}
 
 	// Suppresses hint when --quiet or --json is set.
 	r, stderr = newRunner([]string{"PATH=/usr/bin"})
-	r.maybeHintAgentInstall(commandOptions{Quiet: true}, agentStartOptions{Name: "podman-box"})
-	r.maybeHintAgentInstall(commandOptions{Format: "json"}, agentStartOptions{Name: "podman-box"})
+	r.maybeHintRunnerInstall(commandOptions{Quiet: true}, runnerStartOptions{Name: "podman-box"})
+	r.maybeHintRunnerInstall(commandOptions{Format: "json"}, runnerStartOptions{Name: "podman-box"})
 	if stderr.Len() != 0 {
 		t.Fatalf("expected no hint in quiet/json mode, got %q", stderr.String())
 	}
@@ -385,15 +386,15 @@ func TestMaybeHintAgentInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, stderr = newRunner([]string{"PATH=/usr/bin"})
-	r.maybeHintAgentInstall(commandOptions{}, agentStartOptions{Name: "podman-box"})
+	r.maybeHintRunnerInstall(commandOptions{}, runnerStartOptions{Name: "podman-box"})
 	if stderr.Len() != 0 {
 		t.Fatalf("expected no hint when service is installed, got %q", stderr.String())
 	}
 }
 
-func TestAgentStartRejectsInvalidContainerRuntime(t *testing.T) {
+func TestRunnerStartRejectsInvalidContainerRuntime(t *testing.T) {
 	r := Runner{Home: t.TempDir(), Dir: t.TempDir(), Stderr: &bytes.Buffer{}}
-	err := r.runAgentStart(context.Background(), commandOptions{}, agentStartOptions{ContainerRuntime: "bogus"})
+	err := r.runRunnerStart(context.Background(), commandOptions{}, runnerStartOptions{ContainerRuntime: "bogus"})
 	if !isUserErrorCode(err, "invalid_args") {
 		t.Fatalf("err = %v, want invalid_args", err)
 	}

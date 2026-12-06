@@ -115,7 +115,7 @@ func TestInstallServiceDarwinDockerEnv(t *testing.T) {
 
 	// --print should render both vars without creating files on disk.
 	var printed bytes.Buffer
-	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{Name: "mac-ci", Print: true}, nil, true, &printed); err != nil {
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{Name: "mac-ci", Print: true}, true, &printed); err != nil {
 		t.Fatalf("InstallService(--print) error = %v", err)
 	}
 	if !strings.Contains(printed.String(), "<key>DOCKER_HOST</key>\n    <string>"+wantDockerHost+"</string>") {
@@ -129,7 +129,7 @@ func TestInstallServiceDarwinDockerEnv(t *testing.T) {
 	}
 
 	// Real install creates keyless config.json and writes both env vars to plist.
-	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{Name: "mac-ci"}, nil, true, &bytes.Buffer{}); err != nil {
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{Name: "mac-ci"}, true, &bytes.Buffer{}); err != nil {
 		t.Fatalf("InstallService() error = %v", err)
 	}
 	rawCfg, err := os.ReadFile(cfgFile)
@@ -145,7 +145,7 @@ func TestInstallServiceDarwinDockerEnv(t *testing.T) {
 	if err := os.WriteFile(cfgFile, []byte(customCfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{Name: "mac-ci"}, nil, true, &bytes.Buffer{}); err != nil {
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{Name: "mac-ci"}, true, &bytes.Buffer{}); err != nil {
 		t.Fatalf("re-InstallService() error = %v", err)
 	}
 	rawCfg, err = os.ReadFile(cfgFile)
@@ -163,7 +163,7 @@ func TestInstallServiceDarwinDockerEnv(t *testing.T) {
 		"DOCKER_HOST=unix:///var/run/docker.sock",
 		"DOCKER_CONFIG=/custom/docker-cfg",
 	}
-	if err := InstallService(context.Background(), makeProbes(explicitEnv), home, home, InstallOptions{Name: "mac-ci", Print: true}, nil, true, &printed); err != nil {
+	if err := InstallService(context.Background(), makeProbes(explicitEnv), home, home, InstallOptions{Name: "mac-ci", Print: true}, true, &printed); err != nil {
 		t.Fatalf("InstallService(explicit env) error = %v", err)
 	}
 	if !strings.Contains(printed.String(), "<key>DOCKER_HOST</key>\n    <string>unix:///var/run/docker.sock</string>") {
@@ -226,10 +226,9 @@ func TestInstallServiceContainerRuntimeOption(t *testing.T) {
 	var printed bytes.Buffer
 	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin"}), home, home, InstallOptions{
 		Name:             "podman-ci",
-		Automation:       true,
 		ContainerRuntime: "podman",
 		Print:            true,
-	}, nil, true, &printed); err != nil {
+	}, true, &printed); err != nil {
 		t.Fatalf("InstallService(podman) error = %v", err)
 	}
 	if !strings.Contains(printed.String(), `Environment="GITSLICE_CONTAINER_RUNTIME=podman"`) {
@@ -240,10 +239,9 @@ func TestInstallServiceContainerRuntimeOption(t *testing.T) {
 	printed.Reset()
 	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin", "GITSLICE_CONTAINER_RUNTIME=podman"}), home, home, InstallOptions{
 		Name:             "auto-ci",
-		Automation:       true,
 		ContainerRuntime: "auto",
 		Print:            true,
-	}, nil, true, &printed); err != nil {
+	}, true, &printed); err != nil {
 		t.Fatalf("InstallService(auto) error = %v", err)
 	}
 	if strings.Contains(printed.String(), "GITSLICE_CONTAINER_RUNTIME") {
@@ -254,7 +252,7 @@ func TestInstallServiceContainerRuntimeOption(t *testing.T) {
 		Name:             "bad-rt",
 		ContainerRuntime: "lxc",
 		Print:            true,
-	}, nil, true, &printed); err == nil {
+	}, true, &printed); err == nil {
 		t.Fatalf("expected invalid_args error for unknown container runtime")
 	}
 }
@@ -286,7 +284,7 @@ func TestIsServiceInstalledRunningUnderServiceManagerAndFormatInstallCommand(t *
 	if !RunningUnderServiceManager([]string{"INVOCATION_ID=abc123"}) {
 		t.Fatalf("expected INVOCATION_ID to detect systemd")
 	}
-	if !RunningUnderServiceManager([]string{"XPC_SERVICE_NAME=io.gitslice.agent.mac-ci"}) {
+	if !RunningUnderServiceManager([]string{"XPC_SERVICE_NAME=io.gitslice.runner.mac-ci"}) {
 		t.Fatalf("expected XPC_SERVICE_NAME to detect launchd")
 	}
 
@@ -297,7 +295,7 @@ func TestIsServiceInstalledRunningUnderServiceManagerAndFormatInstallCommand(t *
 		Concurrency:      4,
 		ContainerRuntime: "podman",
 	})
-	want := "gs agent install --name devbox --account gitslice --label ci --label 'prod vm' --concurrency 4 --container-runtime podman"
+	want := "gs runner install --name devbox --account gitslice --label ci --label 'prod vm' --concurrency 4 --container-runtime podman"
 	if got != want {
 		t.Fatalf("FormatInstallCommand = %q, want %q", got, want)
 	}

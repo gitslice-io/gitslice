@@ -187,7 +187,7 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 			idleStatusAt = nextIdleAt
 		case *corev1.DaemonMessage_Detach:
 			if !isAutomationDaemonRuntime(reg.Runtime) {
-				return status.Error(codes.FailedPrecondition, "only an automation agent (gs agent start --automation) can detach")
+				return status.Error(codes.FailedPrecondition, "only a runner daemon (gs runner start) can detach")
 			}
 			// The daemon has nothing running and polls from here on. Count
 			// this as a sign of life, so it stays online until its first poll.

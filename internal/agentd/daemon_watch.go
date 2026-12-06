@@ -106,7 +106,7 @@ func (d *Daemon) runIdleMonitor(ctx context.Context, cancel context.CancelFunc, 
 				return
 			}
 			if d.isIdle(time.Now(), timeout) {
-				fmt.Fprintf(d.Host.stderr(), "no activity for %s; disconnecting and exiting (run 'gs agent start' to resume)\n", timeout)
+				fmt.Fprintf(d.Host.stderr(), "no activity for %s; disconnecting and exiting (run 'gs runner start' to resume)\n", timeout)
 				d.requestIdleShutdown()
 				cancel()
 				return

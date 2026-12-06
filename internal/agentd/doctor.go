@@ -88,10 +88,10 @@ func DoctorFailure(checks []DoctorCheck) error {
 	if failed == 0 {
 		return nil
 	}
-	return NewError("agent_doctor_failed", fmt.Sprintf("%d check(s) failed", failed), "")
+	return NewError("runner_doctor_failed", fmt.Sprintf("%d check(s) failed", failed), "")
 }
 
-func RunDoctorChecks(ctx context.Context, _ bool, cfg DoctorConfig, probes DoctorProbes) []DoctorCheck {
+func RunDoctorChecks(ctx context.Context, cfg DoctorConfig, probes DoctorProbes) []DoctorCheck {
 	checks := make([]DoctorCheck, 0, 4)
 	checks = append(checks, doctorSignedIn(cfg))
 	checks = append(checks, doctorRuntime(ctx, probes))

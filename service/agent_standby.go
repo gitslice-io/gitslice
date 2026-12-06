@@ -29,7 +29,7 @@ func (s *AgentService) StandbyPoll(ctx context.Context, req *corev1.StandbyPollR
 		return nil, err
 	}
 	if !isAutomationDaemonRuntime(req.GetRuntime()) {
-		return nil, status.Error(codes.FailedPrecondition, "only an automation agent (gs agent start --automation) can wait on standby; stay connected instead")
+		return nil, status.Error(codes.FailedPrecondition, "only a runner daemon (gs runner start) can wait on standby; stay connected instead")
 	}
 	account, err := s.daemonAccountForSubject(ctx, subjectID)
 	if err != nil {

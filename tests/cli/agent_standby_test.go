@@ -48,7 +48,7 @@ func waitUntil(t *testing.T, what string, within time.Duration, ok func() bool) 
 // the server has nothing to hold open, yet it stays online; a check queued
 // meanwhile (a new patchset, then a rerun) is picked up on its next poll.
 func TestCIDaemonDetachesWhenIdleAndWakesForQueuedChecks(t *testing.T) {
-	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "200ms")
+	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "200ms")
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -63,7 +63,7 @@ func TestCIDaemonDetachesWhenIdleAndWakesForQueuedChecks(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		r := cli.Runner{Home: home, Dir: daemonDir, Stdout: &lockedBuffer{}, Stderr: stderr}
-		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "detach-ci", "--detach-after", "1s"})
+		done <- r.Run(ctx, []string{"runner", "start", "--name", "detach-ci", "--detach-after", "1s"})
 	}()
 	defer func() {
 		stop()
@@ -84,8 +84,8 @@ func TestCIDaemonDetachesWhenIdleAndWakesForQueuedChecks(t *testing.T) {
 			Status string `json:"status"`
 		} `json:"daemons"`
 	}
-	if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed); err != nil || len(listed.Daemons) != 1 {
-		t.Fatalf("gs agent status = %+v, %v", listed, err)
+	if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "runner", "status", "--json")), &listed); err != nil || len(listed.Daemons) != 1 {
+		t.Fatalf("gs runner status = %+v, %v", listed, err)
 	}
 	if d := listed.Daemons[0]; d.Name != "detach-ci" || d.Status != "online" {
 		t.Fatalf("a detached daemon must still be online: %+v", d)

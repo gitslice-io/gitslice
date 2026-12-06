@@ -316,7 +316,7 @@ func TestValidateBrowserURLAndDynamicReservedAliases(t *testing.T) {
 	// Dynamic reservedAliasNames blocks hidden commands (mountd) and core subcommands/aliases.
 	reserved := reservedAliasNames()
 	for _, mustReserve := range []string{
-		"mountd", "mount", "unmount", "submit", "create", "modify", "sync", "mcp", "agent", "upgrade", "cfg", "st", "ws",
+		"mountd", "mount", "unmount", "submit", "create", "modify", "sync", "mcp", "agent", "runner", "upgrade", "cfg", "st", "ws",
 	} {
 		if !reserved[mustReserve] {
 			t.Fatalf("expected %q to be reserved in reservedAliasNames()", mustReserve)

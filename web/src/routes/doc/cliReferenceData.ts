@@ -341,7 +341,7 @@ export const commandGroups: CommandGroup[] = [
   },
   {
     id: "agents",
-    title: "Agents & MCP",
+    title: "Agents, Runners & MCP",
     commands: [
       [
         "gs mcp [--slice <account>/<slice>]",
@@ -349,18 +349,19 @@ export const commandGroups: CommandGroup[] = [
       ],
       [
         "gs agent create <name> [--slice <slice> --role contributor]",
-        "Create a delegated agent owned by you and print its API key once."
+        "Create a delegated AI coding agent owned by you and print its API key once."
       ],
-      ["gs agent doctor --automation", "Verify Docker/Podman and host prerequisites for running an automation daemon."],
-      ["gs agent install --automation [--account <account>] [--label <label>] [--container-runtime auto|docker|podman] --name <name>", "Install an automation daemon as a background user service with container & host runtimes configured (gs agent uninstall removes it)."],
-      ["gs agent start [--automation] [--account <account>] [--label <label>] [--container-runtime auto|docker|podman] [--detach-after 0]", "Run a unified automation daemon in the foreground (handles container CI checks and, with --account, runs_on jobs in one process; prompts to run gs agent install when no service is installed)."],
-      ["gs agent status", "List your daemons and owned agents' daemons, status, and assigned slices."],
+      ["gs runner doctor", "Verify Docker/Podman and host prerequisites for running a CI & automation runner."],
+      ["gs runner install [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] --name <name>", "Install a runner as a background user service with container & host runtimes configured (gs runner uninstall removes it)."],
+      ["gs runner start [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] [--detach-after 0]", "Run a local CI & automation runner in the foreground (handles container CI checks and, with --account, runs_on jobs in one process; prompts to run gs runner install when no service is installed)."],
+      ["gs runner status [--slice <slice>]", "List your runners and owned agents' runners, status, labels, and assigned slices."],
       [
-        "gs agent expose <daemon> <slice>",
-        "Allow a slice's owners to designate your daemon as its CI daemon (gs agent unexpose withdraws it)."
+        "gs runner expose <runner> <slice>",
+        "Allow a slice's owners to designate your runner for CI & automations (gs runner unexpose withdraws it)."
       ],
-      ["gs agent rename <daemon> <name>", "Set a friendly name shown in the web UI, slice settings, and check runs (--clear removes it)."],
-      ["gs agent stop", "Show how to stop a running local daemon."]
+      ["gs runner rename <runner> <name>", "Set a friendly name shown in the web UI, slice settings, and check runs (--clear removes it)."],
+      ["gs runner label <runner> <label>... [--add|--remove|--clear]", "Set, add, remove, or clear server-managed purpose labels on a runner."],
+      ["gs runner stop", "Show how to stop a running local runner."]
     ]
   }
 ];

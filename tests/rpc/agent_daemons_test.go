@@ -42,7 +42,7 @@ func TestDaemonsShowToTheAgentsOwnersAndCanBeRenamed(t *testing.T) {
 		return grpcAuthContext(token)
 	}
 
-	// The agent starts two daemons, as gs agent start does.
+	// The agent starts two daemons, as gs runner start does.
 	register := func(name string) string {
 		t.Helper()
 		ctx, cancel := context.WithCancel(agentCtx)

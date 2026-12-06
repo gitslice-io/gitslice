@@ -303,16 +303,16 @@ Redis) on a private per-run network reachable by service name.
               GITSLICE_TEST_DATABASE_URL: "postgres://postgres@postgres:5432/postgres?sslmode=disable"
             run: "go test ./tests/..."
 
-Run a unified automation daemon on any machine with `gs` (and Docker or Podman for
+Run a unified runner on any machine with `gs` (and Docker or Podman for
 containerized checks):
 
     gs auth login
-    gs agent doctor --automation
-    gs agent install --automation --account <account> --name my-runner
-    gs agent expose my-runner <account>:<slice>
+    gs runner doctor
+    gs runner install --account <account> --name my-runner
+    gs runner expose my-runner <account>:<slice>
     gs account set-runner <account> <daemon-id>
 
-One unified daemon (`gs agent start --account <account> --label linux`) handles both
+One unified runner (`gs runner start --account <account> --label linux`) handles both
 container CI checks and `runs_on` automation jobs. Local `gs ci` runs applicable
 changeset `action.bash` automations against pending workspace edits.
 

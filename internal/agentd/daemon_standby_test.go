@@ -27,7 +27,7 @@ func standbyDaemon(poll func(context.Context) (*corev1.StandbyPollResponse, erro
 }
 
 func TestStandbyPollsUntilChecksAreQueued(t *testing.T) {
-	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "10ms")
+	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "10ms")
 	var polls atomic.Int32
 	d, stderr := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
 		n := polls.Add(1)
@@ -100,27 +100,24 @@ func TestDaemonDoesNotDetachWhileBusyOrWhenWorkIsQueued(t *testing.T) {
 func TestDetachAfterFlagAndEnv(t *testing.T) {
 	cases := []struct {
 		name      string
-		ci        bool
 		detachSet bool
 		detach    time.Duration
 		env       string
 		want      time.Duration
 		wantErr   bool
 	}{
-		{"checks-only default", true, false, 0, "", DefaultDetachAfter, false},
-		{"agent daemons never detach", false, false, 0, "5m", 0, false},
-		{"env", true, false, 0, "45s", 45 * time.Second, false},
-		{"env 0 stays connected", true, false, 0, "0", 0, false},
-		{"flag beats env", true, true, time.Minute, "5m", time.Minute, false},
-		{"flag 0 stays connected", true, true, 0, "", 0, false},
-		{"flag on an agent daemon", false, true, time.Minute, "", 0, true},
-		{"negative", true, true, -time.Second, "", 0, true},
-		{"bad env", true, false, 0, "soon", 0, true},
+		{"default", false, 0, "", DefaultDetachAfter, false},
+		{"env", false, 0, "45s", 45 * time.Second, false},
+		{"env 0 stays connected", false, 0, "0", 0, false},
+		{"flag beats env", true, time.Minute, "5m", time.Minute, false},
+		{"flag 0 stays connected", true, 0, "", 0, false},
+		{"negative", true, -time.Second, "", 0, true},
+		{"bad env", false, 0, "soon", 0, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("GITSLICE_AGENT_DETACH_AFTER", c.env)
-			got, err := DetachAfterFor(c.ci, c.detachSet, c.detach)
+			t.Setenv("GITSLICE_RUNNER_DETACH_AFTER", c.env)
+			got, err := DetachAfterFor(c.detachSet, c.detach)
 			if (err != nil) != c.wantErr || (err == nil && got != c.want) {
 				t.Fatalf("DetachAfterFor = %v, %v; want %v (error %v)", got, err, c.want, c.wantErr)
 			}
@@ -129,7 +126,7 @@ func TestDetachAfterFlagAndEnv(t *testing.T) {
 }
 
 func TestStandbyRetriesAFailedPollInsteadOfConnecting(t *testing.T) {
-	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "10ms")
+	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "10ms")
 	var polls atomic.Int32
 	d, stderr := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
 		switch n := polls.Add(1); {
@@ -217,7 +214,7 @@ func (b *fakeDoorbell) waitURL() string {
 }
 
 func TestStandbyPollsWhenTheDoorbellRings(t *testing.T) {
-	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "")
+	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "")
 	bell := newFakeDoorbell(t)
 	var polls atomic.Int32
 	var d *Daemon
@@ -266,7 +263,7 @@ func TestStandbyPollsWhenTheDoorbellRings(t *testing.T) {
 }
 
 func TestStandbyPollsWhenTheDoorbellDrops(t *testing.T) {
-	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "")
+	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "")
 	bell := newFakeDoorbell(t)
 	var polls atomic.Int32
 	d, _ := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {

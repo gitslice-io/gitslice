@@ -177,7 +177,7 @@ func (d *Daemon) standbyPollRPC(ctx context.Context) (*corev1.StandbyPollRespons
 	runtimes := DetectContainerRuntimes()
 	allowHostExec := !checkexec.RequireContainerChecks()
 	return corev1.NewAgentServiceClient(conn).StandbyPoll(callCtx, &corev1.StandbyPollRequest{
-		Name:              ResolvedAgentName(d.Name),
+		Name:              ResolvedRunnerName(d.Name),
 		Runtime:           CIRuntimeName,
 		Version:           version,
 		ContainerRuntimes: runtimes,
@@ -218,23 +218,17 @@ func (d *Daemon) say(line string) {
 	fmt.Fprintln(d.Host.Stderr, line)
 }
 
-func DetachAfterFor(ci, detachSet bool, detachAfter time.Duration) (time.Duration, error) {
+func DetachAfterFor(detachSet bool, detachAfter time.Duration) (time.Duration, error) {
 	if detachSet {
 		if detachAfter < 0 {
 			return 0, NewError("invalid_args", "--detach-after must not be negative", "Use 0 to stay connected.")
 		}
-		if detachAfter > 0 && !ci {
-			return 0, NewError("invalid_args", "--detach-after works with --automation (or --ci) only", "Only an automation agent can detach; an interactive agent daemon holds its stream for its conversations.")
-		}
 		return detachAfter, nil
 	}
-	if !ci {
-		return 0, nil
-	}
-	if value := strings.TrimSpace(os.Getenv("GITSLICE_AGENT_DETACH_AFTER")); value != "" {
+	if value := strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_DETACH_AFTER")); value != "" {
 		parsed, err := time.ParseDuration(value)
 		if err != nil || parsed < 0 {
-			return 0, NewError("invalid_args", "GITSLICE_AGENT_DETACH_AFTER is not a duration: "+value, "Use a value like 2m, or 0 to stay connected.")
+			return 0, NewError("invalid_args", "GITSLICE_RUNNER_DETACH_AFTER is not a duration: "+value, "Use a value like 2m, or 0 to stay connected.")
 		}
 		return parsed, nil
 	}

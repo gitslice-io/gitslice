@@ -85,7 +85,7 @@ const faqs: Array<{ q: string; a: string }> = [
   },
   {
     q: "How are CI runners billed?",
-    a: "CI checks run on your own Docker or Podman runner daemons (gs agent start --ci), so you never pay per-minute CI markups on your own hardware."
+    a: "CI checks run on your own Docker or Podman runners (gs runner start), so you never pay per-minute CI markups on your own hardware."
   },
   {
     q: "Can we self-host Gitslice on our own infrastructure?",

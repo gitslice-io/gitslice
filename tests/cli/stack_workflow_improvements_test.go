@@ -58,7 +58,7 @@ func TestPartialStackSubmitThenSyncAdvancesOpenChildrenWithoutDetach(t *testing.
 }
 
 func TestMultiChangesetSubmitLandsFullPathAndReusesPassingChecks(t *testing.T) {
-	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "150ms")
+	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "150ms")
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -74,7 +74,7 @@ func TestMultiChangesetSubmitLandsFullPathAndReusesPassingChecks(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		r := cli.Runner{Home: home, Dir: t.TempDir(), Stdout: &lockedBuffer{}, Stderr: &lockedBuffer{}}
-		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "stack-reuse-ci"})
+		done <- r.Run(ctx, []string{"runner", "start", "--name", "stack-reuse-ci"})
 	}()
 	defer func() {
 		stop()
@@ -91,7 +91,7 @@ func TestMultiChangesetSubmitLandsFullPathAndReusesPassingChecks(t *testing.T) {
 		} `json:"daemons"`
 	}
 	waitUntil(t, "CI daemon online", 20*time.Second, func() bool {
-		return json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
+		return json.Unmarshal([]byte(runCLI(t, home, workspace, "runner", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
 	})
 	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
 
@@ -282,7 +282,7 @@ func TestGuidedRestackContinueBottomUpConflictResolution(t *testing.T) {
 }
 
 func TestSubmitReportsAlreadyFailedCheckLogAndFastFailsOnFolderRequiredCheck(t *testing.T) {
-	t.Setenv("GITSLICE_AGENT_POLL_INTERVAL", "150ms")
+	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "150ms")
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -316,7 +316,7 @@ func TestSubmitReportsAlreadyFailedCheckLogAndFastFailsOnFolderRequiredCheck(t *
 	done := make(chan error, 1)
 	go func() {
 		r := cli.Runner{Home: home, Dir: t.TempDir(), Stdout: &lockedBuffer{}, Stderr: &lockedBuffer{}}
-		done <- r.Run(ctx, []string{"agent", "start", "--ci", "--name", "fast-fail-ci", "--concurrency", "2"})
+		done <- r.Run(ctx, []string{"runner", "start", "--name", "fast-fail-ci", "--concurrency", "2"})
 	}()
 	defer func() {
 		stop()
@@ -333,7 +333,7 @@ func TestSubmitReportsAlreadyFailedCheckLogAndFastFailsOnFolderRequiredCheck(t *
 		} `json:"daemons"`
 	}
 	waitUntil(t, "CI daemon online", 20*time.Second, func() bool {
-		return json.Unmarshal([]byte(runCLI(t, home, workspace, "agent", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
+		return json.Unmarshal([]byte(runCLI(t, home, workspace, "runner", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
 	})
 	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
 

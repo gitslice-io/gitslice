@@ -10,7 +10,7 @@ Group=gitslice-deployer
 WorkingDirectory=/var/lib/gitslice-deployer
 Environment=HOME=/var/lib/gitslice-deployer
 Environment=PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/local/bin/gs agent runner --account gitslice --server-url http://127.0.0.1:8080 --poll-interval 5s
+ExecStart=/usr/local/bin/gs runner poll --account gitslice --server-url http://127.0.0.1:8080 --poll-interval 5s
 Restart=always
 RestartSec=5
 

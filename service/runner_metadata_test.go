@@ -87,7 +87,7 @@ func TestStandaloneRunnerClaimRegistersMetadataWithoutDuplicatingUnifiedDaemon(t
 	}
 	alice := subjectCtx("user_alice")
 
-	// 1) Standalone `gs agent runner` (no daemon_id) registers itself in agent_daemons.
+	// 1) Standalone `gs runner poll` (no daemon_id) registers itself in agent_daemons.
 	body, _ := json.Marshal(runnerClaimRequest{
 		Account: "acme",
 		Name:    "prod-vm-deployer",
@@ -131,7 +131,7 @@ func TestStandaloneRunnerClaimRegistersMetadataWithoutDuplicatingUnifiedDaemon(t
 		t.Fatalf("unexpected labels: %v", d.GetMetadata().GetLabels())
 	}
 
-	// 2) Unified `gs agent start --account` passes daemon_id and must NOT create a second daemon row.
+	// 2) Unified `gs runner start --account` passes daemon_id and must NOT create a second daemon row.
 	existing, err := handlers.Agent.StandbyPoll(alice, &corev1.StandbyPollRequest{
 		Name:    "unified-box",
 		Runtime: "automation",

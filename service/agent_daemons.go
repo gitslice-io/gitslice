@@ -218,7 +218,7 @@ func validateDaemonLabels(raw []string) ([]string, error) {
 
 // RenameDaemon sets the name a daemon is shown by. The daemon's owner (the
 // subject that registered it) and the owners and admins of its account may.
-// The name it registered with is unchanged, so a restart of gs agent start
+// The name it registered with is unchanged, so a restart of gs runner start
 // --name finds the same daemon and the new name stays.
 func (s *AgentService) RenameDaemon(ctx context.Context, req *corev1.RenameDaemonRequest) (*corev1.AgentDaemon, error) {
 	subjectID, err := requireSubject(ctx)

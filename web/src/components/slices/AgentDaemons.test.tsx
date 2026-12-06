@@ -79,7 +79,7 @@ describe("AgentDaemons", () => {
     apiMock.current = { listDaemons: vi.fn().mockResolvedValue({ daemons: [] }) };
     renderDaemons();
     expect(await screen.findByText(/No runners registered yet/)).toBeInTheDocument();
-    expect(screen.getAllByText(/gs agent start --automation --name <name>/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/gs runner start --name <name>/).length).toBeGreaterThanOrEqual(1);
   });
 
   it("renames a runner and clears its name via the Manage panel", async () => {
