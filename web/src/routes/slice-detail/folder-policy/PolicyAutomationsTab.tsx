@@ -48,7 +48,8 @@ export function PolicyAutomationsTab({
           </h3>
           <Link
             className="shrink-0 text-xs font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
-            params={{ section: "checks" } as never}
+            hash="check-actions"
+            params={{ section: "automations" } as never}
             to="/doc/$section"
           >
             CI checks docs

@@ -377,7 +377,7 @@ Four design rules keep merge policy safe under concurrent agent traffic:
 - **Nearest `.gitslice/merge.yaml` wins, first matching rule applies:** A parent folder can set `merge: line` across an entire subtree while a specific subfolder overrides back to `merge: ast` (or vice versa).
 - **Always read from the landed base:** A changeset can never edit `.gitslice/merge.yaml` to weaken the rules governing its own merge.
 - **Identical semantics on server and CLI:** `merge: ast`, `merge: line`, `merge: fail`, `merge: regenerate`, `merge: union`, `merge: newest`, and `merge: ours` all execute consistently across `merge_on_submit`, `Restack`, and local `gs sync`.
-- **CI `recheck` closes the semantic loop:** Pairing `merge: ast` or `merge: recheck` with `recheck: [...]` guarantees that [required CI checks](/doc/checks) verify the combined post-merge tree before it lands on `main`.
+- **CI `recheck` closes the semantic loop:** Pairing `merge: ast` or `merge: recheck` with `recheck: [...]` guarantees that [required CI checks](/doc/automations#check-actions) verify the combined post-merge tree before it lands on `main`.
 
 ## 6. Honest limitations (and where Mergiraf and Weave still shine)
 
@@ -419,4 +419,4 @@ go run ./tests/bench/merge_eval \
   --out-md tests/bench/results/ast_merge_eval.md
 ```
 
-Read the [`.gitslice/merge.yaml` Config Reference](/doc/config#merge), [Submit Lifecycle & Merge Policies](/doc/concepts#submit-lifecycle), [Required CI Checks](/doc/checks), [Agents & MCP Guide](/doc/agents#mcp), and [CLI Changeset Reference](/doc/cli#changesets) — and pair AST merge with [Copy-on-Write Workspaces](/blogs/cow-shared-storage-workspaces) and [Coding Agents in Large Codebases](/blogs/agent-harnesses-in-large-codebases) to run parallel coding agents without drowning in false conflicts.
+Read the [`.gitslice/merge.yaml` Config Reference](/doc/config#merge), [Submit Lifecycle & Merge Policies](/doc/concepts#submit-lifecycle), [Automations & Required CI Checks](/doc/automations#check-actions), [Agents & MCP Guide](/doc/agents#mcp), and [CLI Changeset Reference](/doc/cli#changesets) — and pair AST merge with [Copy-on-Write Workspaces](/blogs/cow-shared-storage-workspaces) and [Coding Agents in Large Codebases](/blogs/agent-harnesses-in-large-codebases) to run parallel coding agents without drowning in false conflicts.

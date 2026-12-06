@@ -110,7 +110,7 @@ export function AccountCIDaemonPanel({
             <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
               Default runner pool
             </h2>
-            <InfoPopover docSection="automations" label="About default runner pool">
+            <InfoPopover docSection="runners" label="About default runner pool">
               Containerized <span className="font-mono">.gitslice/automations.yaml</span> actions
               under <span className="font-mono">/{account}</span> run on the first online runner in
               this pool unless a slice overrides it.

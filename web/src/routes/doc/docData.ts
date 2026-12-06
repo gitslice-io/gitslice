@@ -135,20 +135,36 @@ export const docNavGroups: DocNavGroup[] = [
     title: "Delivery & security",
     sections: [
       {
-        id: "checks",
+        id: "automations",
         groupId: "delivery-security",
         groupTitle: "Delivery & security",
-        title: "CI Checks",
-        description: "Folder-scoped build and test checks in source that run per patchset and gate submit.",
+        title: "Automations & CI",
+        description: "Define CI checks, Dockerfile builds, sidecar services, bash containers, JS workers, webhooks, templates, and pipelines in .gitslice/automations.yaml.",
         toc: [
-          { id: "how-it-works", title: "How it works" },
-          { id: "first-check", title: "Add your first check" },
-          { id: "checks-yaml", title: "Defining CI checks in automations.yaml" },
-          { id: "inspect-rerun", title: "Inspect, rerun, and allow" },
-          { id: "build-image", title: "Build check images" },
-          { id: "services", title: "Add services" },
-          { id: "runners", title: "Run a self-hosted runner" },
-          { id: "secrets", title: "Pass secrets to checks" }
+          { id: "how-automations-work", title: "How automations work" },
+          { id: "automations-yaml", title: "Write an automations.yaml" },
+          { id: "bash-containers", title: "Bash containers" },
+          { id: "check-actions", title: "CI checks, builds & services" },
+          { id: "worker-scripts", title: "Worker scripts" },
+          { id: "reusable-templates", title: "Reusable templates" },
+          { id: "official-templates", title: "Official catalog" },
+          { id: "pipelines", title: "Multi-step pipelines" },
+          { id: "inspect-run", title: "Inspect, rerun, and allow" },
+          { id: "try-before-landing", title: "Try before landing" }
+        ]
+      },
+      {
+        id: "runners",
+        groupId: "delivery-security",
+        groupTitle: "Delivery & security",
+        title: "Runners",
+        description: "Run containerized CI checks and targeted runs_on jobs on your own Linux or macOS machines with gs runner.",
+        toc: [
+          { id: "how-runners-work", title: "How runners work" },
+          { id: "install-runner", title: "Install and start a runner" },
+          { id: "pools-and-exposure", title: "Account pools, failover & exposure" },
+          { id: "runs-on-targeting", title: "Labels & runs_on targeting" },
+          { id: "standby-doorbell", title: "Idle standby & wake signals" }
         ]
       },
       {
@@ -163,25 +179,6 @@ export const docNavGroups: DocNavGroup[] = [
           { id: "slice-secrets", title: "One slice at a time" },
           { id: "access-model", title: "Who can see what" },
           { id: "local-env", title: "Fill a local env file" }
-        ]
-      },
-      {
-        id: "automations",
-        groupId: "delivery-security",
-        groupTitle: "Delivery & security",
-        title: "Automations",
-        description: "Run CI checks, bash containers, JS workers, webhooks, templates, and pipelines on events or manually.",
-        toc: [
-          { id: "how-automations-work", title: "How automations work" },
-          { id: "automations-yaml", title: "Write an automations.yaml" },
-          { id: "bash-containers", title: "Bash containers" },
-          { id: "check-actions", title: "CI checks as automations" },
-          { id: "worker-scripts", title: "Worker scripts" },
-          { id: "reusable-templates", title: "Reusable templates" },
-          { id: "official-templates", title: "Official catalog" },
-          { id: "pipelines", title: "Multi-step pipelines" },
-          { id: "inspect-run", title: "Inspect and run" },
-          { id: "try-before-landing", title: "Try before landing" }
         ]
       },
       {
@@ -279,16 +276,16 @@ export function docPath(section: DocSection) {
 }
 
 export function normalizeSection(value: string | undefined): DocSection {
-  if (value === "triggers") {
+  if (value === "triggers" || value === "checks") {
     return "automations";
   }
   if (
     value === "concepts" ||
     value === "agents" ||
     value === "lazy" ||
-    value === "checks" ||
-    value === "secrets" ||
     value === "automations" ||
+    value === "runners" ||
+    value === "secrets" ||
     value === "mirrors" ||
     value === "git-users" ||
     value === "vs-worktrees" ||

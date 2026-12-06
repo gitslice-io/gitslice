@@ -139,24 +139,35 @@ describe("DocPage", () => {
     expect(screen.getByText(/gitslice-secret:CLOUDFLARE_API_TOKEN/)).toBeInTheDocument();
   });
 
-  it("links the checks doc to the secrets doc, separates per-automation vs defaults fields, and covers gs auto commands", async () => {
+  it("aliases /doc/checks to Automations & CI and covers unified CI checks, defaults, secrets, and gs auto commands", async () => {
     params.current = { section: "checks" };
     render(<DocPage />);
-    expect(await screen.findByRole("heading", { level: 2, name: "Pass secrets to checks" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Automations & CI" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "CI checks, Dockerfile builds & services" })).toBeInTheDocument();
     expect(screen.getAllByText("Secrets").length).toBeGreaterThan(0);
-    expect(screen.getByText(/gs auto allow \[changeset\]/)).toBeInTheDocument();
+    expect(screen.getAllByText(/gs auto allow \[changeset\]/).length).toBeGreaterThan(0);
     expect(screen.getByText(/not valid under/i)).toBeInTheDocument();
+  });
+
+  it("documents Runners: gs runner install, pools, labels, runs_on targeting, and doorbell standby", async () => {
+    params.current = { section: "runners" };
+    render(<DocPage />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Runners" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Install and start a runner" })).toBeInTheDocument();
+    expect(screen.getByText(/gs runner install --account <account> --name my-runner/)).toBeInTheDocument();
+    expect(screen.getByText(/gs runner label <runner-id> ci linux prod-vm/)).toBeInTheDocument();
+    expect(screen.getByText(/GITSLICE_RUNNER_DETACH_AFTER=0/)).toBeInTheDocument();
   });
 
   it("documents automations: all 5 action types, collapse-queued, wait_for_callback, bash containers, and signatures", async () => {
     params.current = { section: "automations" };
     render(<DocPage />);
-    expect(await screen.findByRole("heading", { level: 1, name: "Automations" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Automations & CI" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "reveal" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "egress" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "required" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "defaults / services" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "Run CI checks as automations" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "CI checks, Dockerfile builds & services" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "gs.revealSecret(name)" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "gs.runToken()" })).toBeInTheDocument();
     expect(screen.getAllByText(/sha256=<hex>/).length).toBeGreaterThan(0);

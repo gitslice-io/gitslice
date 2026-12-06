@@ -112,7 +112,7 @@ export function AgentDaemons() {
           >
             Registered runners
           </h2>
-          <InfoPopover docSection="automations" label="About registered runners">
+          <InfoPopover docSection="runners" label="About registered runners">
             Machines running{" "}
             <code className="font-mono text-[11px]">
               gs runner start --name &lt;name&gt;

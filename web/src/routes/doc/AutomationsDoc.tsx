@@ -16,9 +16,9 @@ export function AutomationsDoc() {
   return (
     <div>
       <PageHeader
-        description="Run folder workflows on repository events or invoke secure manual runbooks with typed inputs, folder-scoped secrets, Cloudflare Workers, and ephemeral Cloudflare Containers."
+        description="Define CI checks, folder workflows, and secure manual runbooks in .gitslice/automations.yaml — running on self-hosted runners, Cloudflare Containers, or Cloudflare Workers."
         section="automations"
-        title="Automations"
+        title="Automations & CI"
       />
 
       <DocSectionCard id="how-automations-work" title="How automations work">
@@ -46,7 +46,7 @@ export function AutomationsDoc() {
             requires approval from an account owner or admin.
           </BulletPoint>
         </ul>
-        <p>Choose from six action types depending on where and how the workflow should run:</p>
+        <p>Choose from five action types depending on where and how the workflow should run:</p>
         <DocTable
           ariaLabel="Automation action types"
           firstColMono
@@ -189,25 +189,27 @@ automations:
         script: scripts/migrate.sh`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard id="check-actions" title="Run CI checks as automations">
+      <DocSectionCard id="check-actions" title="CI checks, Dockerfile builds & services">
         <p>
-          You can define CI checks directly inside{" "}
-          <InlineCode>.gitslice/automations.yaml</InlineCode> using file-level{" "}
-          <InlineCode>defaults:</InlineCode>, <InlineCode>services:</InlineCode>,{" "}
-          <InlineCode>required: true</InlineCode>, and <InlineCode>action.bash</InlineCode> (with
-          self-hosted runners, targeted <InlineCode>runs_on</InlineCode> runners, or
-          hosted containers). Setting <InlineCode>required: true</InlineCode> on a changeset{" "}
-          <InlineCode>action.bash</InlineCode> automation automatically projects a patchset check (
+          CI checks are standard <InlineCode>action.bash</InlineCode> automations in{" "}
+          <InlineCode>&lt;folder&gt;/.gitslice/automations.yaml</InlineCode> using file-level{" "}
+          <InlineCode>defaults:</InlineCode>, <InlineCode>services:</InlineCode>, and{" "}
+          <InlineCode>required: true</InlineCode>. Setting <InlineCode>required: true</InlineCode>{" "}
+          on a changeset <InlineCode>action.bash</InlineCode> automation projects a patchset check (
           <InlineCode>queued</InlineCode> → <InlineCode>running</InlineCode> →{" "}
           <InlineCode>passed</InlineCode>/<InlineCode>failed</InlineCode>), gates{" "}
-          <InlineCode>gs submit</InlineCode>, and runs locally with <InlineCode>gs ci</InlineCode>:
+          <InlineCode>gs submit</InlineCode> with fast-fail inline log tails, reuses passing results
+          automatically when a stacked changeset restacks to the exact same repository tree, and
+          runs locally with <InlineCode>gs ci</InlineCode>:
         </p>
         <CommandBlock label="unified CI automation example" lang="yaml" title=".gitslice/automations.yaml">{`version: 1
 defaults:
   required: true
   timeout: 20m
+  cache: ["/cache/go-build"]
   build:
     dockerfile: ci/Dockerfile
+    context: "."
     inputs: [go.mod, go.sum]
 services:
   postgres:
@@ -227,10 +229,44 @@ automations:
       bash:
         services: [postgres]
         run: DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test ./tests/...`}</CommandBlock>
-        <p>
-          See the <DocLink section="checks">CI Checks guide</DocLink> for Dockerfile caching,
-          sidecar services, self-hosted runners, and <InlineCode>gs auto</InlineCode> commands.
-        </p>
+        <ul className="space-y-2.5">
+          <BulletPoint
+            label={
+              <>
+                Shared <InlineCode>defaults:</InlineCode> vs. per-automation fields:
+              </>
+            }
+          >
+            <InlineCode>required</InlineCode>, <InlineCode>image</InlineCode>,{" "}
+            <InlineCode>build</InlineCode>, <InlineCode>setup</InlineCode>,{" "}
+            <InlineCode>env</InlineCode>, <InlineCode>network</InlineCode>,{" "}
+            <InlineCode>timeout</InlineCode>, <InlineCode>cache</InlineCode>,{" "}
+            <InlineCode>memory</InlineCode>, and <InlineCode>cpus</InlineCode> can be shared under{" "}
+            <InlineCode>defaults:</InlineCode> or overridden per automation (explicit{" "}
+            <InlineCode>runs_on</InlineCode> jobs do not inherit container{" "}
+            <InlineCode>defaults</InlineCode>). <InlineCode>paths</InlineCode>,{" "}
+            <InlineCode>working_dir</InlineCode>, <InlineCode>include</InlineCode>, and{" "}
+            <InlineCode>description</InlineCode> are per-automation only (not valid under{" "}
+            <InlineCode>defaults</InlineCode>).
+          </BulletPoint>
+          <BulletPoint label="Dockerfile build caching & sidecar services:">
+            Use <InlineCode>build:</InlineCode> (mutually exclusive with{" "}
+            <InlineCode>image:</InlineCode>) to build check images from source; only the Dockerfile
+            and listed <InlineCode>inputs</InlineCode> are hashed and cached until they change (the
+            runner keeps the two newest images per Dockerfile). Top-level{" "}
+            <InlineCode>services:</InlineCode> start fresh sidecar containers on a private per-run
+            Docker/Podman network reachable by service name, waiting for each{" "}
+            <InlineCode>ready</InlineCode> probe before the check begins.
+          </BulletPoint>
+          <BulletPoint label="Secretless contributor runs & self-hosted runners:">
+            Patchsets from <InlineCode>contributor</InlineCode>-role members (or non-admins editing{" "}
+            <InlineCode>.gitslice/</InlineCode>) run without secrets until approved with{" "}
+            <InlineCode>gs auto allow [changeset]</InlineCode>. Containerized checks run on your
+            account or slice&apos;s <DocLink section="runners">self-hosted runners</DocLink> (
+            <InlineCode>gs runner install</InlineCode>) with folder secrets from{" "}
+            <DocLink section="secrets">Secrets</DocLink>.
+          </BulletPoint>
+        </ul>
       </DocSectionCard>
 
       <DocSectionCard id="worker-scripts" title="Worker scripts">
@@ -467,8 +503,8 @@ automations:
         <p>
           Chain up to 20 sequential steps with <InlineCode>action.steps</InlineCode>. Each step can
           invoke a reusable template (<InlineCode>uses</InlineCode>) or run inline{" "}
-          <InlineCode>bash</InlineCode>, <InlineCode>worker</InlineCode>,{" "}
-          <InlineCode>http</InlineCode>, or <InlineCode>check</InlineCode> actions. Steps emit
+          <InlineCode>bash</InlineCode>, <InlineCode>worker</InlineCode>, or{" "}
+          <InlineCode>http</InlineCode> actions. Steps emit
           outputs via <InlineCode>gs-auto set-output</InlineCode> (bash) or{" "}
           <InlineCode>gs.setOutput</InlineCode> (worker) and pass them downstream with{" "}
           <InlineCode>{"${{ steps.<id>.outputs.<key> }}"}</InlineCode>. Control error handling with{" "}
@@ -502,17 +538,22 @@ automations:
             url: https://hooks.slack.com/services/\${{ secrets.SLACK_WEBHOOK }}`}</CommandBlock>
       </DocSectionCard>
 
-      <DocSectionCard id="inspect-run" title="Inspect and run automations">
-        <CommandBlock label="automation CLI commands" lang="bash">{`gs auto ls [folder]                                      # automations applying at a folder
+      <DocSectionCard id="inspect-run" title="Inspect, rerun, and allow">
+        <CommandBlock label="automation CLI commands" lang="bash">{`gs ci                                                    # run applicable changeset checks locally
+gs auto ls [folder]                                      # automations applying at a folder
 gs auto validate [file|dir]                              # validate automations.yaml before uploading
 gs auto inspect /acme/platform/templates/deploy-cloudrun # inspect a reusable template & tags
 gs auto runs --changeset <id> [--event push]             # runs for a changeset (or --automation, --account)
 gs auto show <run-id>                                    # run status, template, outputs, and pipeline steps
 gs auto logs --changeset <id> [automation] --follow      # stream logs by changeset (follows collapsed runs)
-gs auto logs <run-id> --follow                           # or stream by explicit run ID (including pipeline steps)
+gs auto logs <run-id> --tail 80 --grep FAIL              # filter or stream by explicit run ID
 gs auto run <id> -i version=v1.4.2 --yes --follow        # invoke a manual automation and follow logs
-gs auto rerun <run-id>                                   # rerun a finished automation
-gs auto cancel <run-id>                                  # stop a queued, running, or waiting run`}</CommandBlock>
+gs auto rerun <run-id>                                   # rerun a finished automation or check run
+gs auto rerun --failed                                   # rerun all failed runs on the active changeset
+gs auto allow [changeset]                                # allow folder secrets on a contributor patchset
+gs auto approve-ci [changeset]                           # approve secretless CI & mirroring on an external patchset
+gs auto cancel <run-id>                                  # stop a queued, running, or waiting run
+gs submit --wait-all                                     # wait for all checks (not just required gates) before landing`}</CommandBlock>
         <p>
           By default, an <InlineCode>http</InlineCode> automation ends when its endpoint accepts the
           POST (its run records <InlineCode>delivered</InlineCode> in the log). To follow an outside

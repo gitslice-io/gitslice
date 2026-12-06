@@ -88,4 +88,4 @@ Paired with cover packs on Git endpoints, both native CI workspaces and Git clon
 
 Pando keeps Git's repository model intact and scales branches independently. Gitslice changes the underlying write model: changesets are admitted per path on a single main line, so agents working on different files never wait on each other or manage long-lived branches, while slices provide sparse, permissioned views over the codebase.
 
-Git remains our compatibility boundary — see [For Git Users](/doc/git-users) and [CI Checks](/doc/checks) to try `git clone` or `gs agent start --ci` against your own slice or inspect [gitslice/gitslice](https://gitslice.io/slices/gitslice/gitslice).
+Git remains our compatibility boundary — see [For Git Users](/doc/git-users) and [Runners](/doc/runners) to try `git clone` or `gs runner start` against your own slice or inspect [gitslice/gitslice](https://gitslice.io/slices/gitslice/gitslice).

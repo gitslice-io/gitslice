@@ -42,14 +42,13 @@ export function SecretsDoc() {
             <InlineCode>/acme</InlineCode> covers the entire account.
           </BulletPoint>
           <BulletPoint label="Injected into checks, automations, and mirrors:">
-            <DocLink section="checks">CI checks</DocLink> and{" "}
-            <DocLink section="automations">automations</DocLink> declare needed secrets in{" "}
-            <InlineCode>secrets: [...]</InlineCode> and read them as environment variables matching
-            the secret name (such as <InlineCode>DEPLOY_TOKEN</InlineCode>), resolved from the
-            folder of the <InlineCode>.gitslice/automations.yaml</InlineCode> that defines them. A
-            secret overrides an entry&apos;s own <InlineCode>env</InlineCode> map of the same name.{" "}
-            <DocLink section="mirrors">Git mirrors</DocLink> reference the same folder and slice
-            secrets by name.
+            <DocLink section="automations">Automations &amp; CI checks</DocLink> declare needed
+            secrets in <InlineCode>secrets: [...]</InlineCode> and read them as environment
+            variables matching the secret name (such as <InlineCode>DEPLOY_TOKEN</InlineCode>),
+            resolved from the folder of the <InlineCode>.gitslice/automations.yaml</InlineCode> that
+            defines them. A secret overrides an entry&apos;s own <InlineCode>env</InlineCode> map of
+            the same name. <DocLink section="mirrors">Git mirrors</DocLink> reference the same
+            folder and slice secrets by name.
           </BulletPoint>
           <BulletPoint label="Closest folder wins:">
             A folder holds at most one secret per name. When multiple ancestor folders define the

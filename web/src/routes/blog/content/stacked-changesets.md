@@ -56,7 +56,7 @@ flowchart LR
   C2 --> C3["3. Billing CLI (ps1)"]
 ```
 
-Each layer is its own changeset with its own review page, immutable patchset history, [CI checks](/doc/checks), and approvals. You never invent branch names like `feat/billing-part-2-v3` or juggle `git stash` when switching layers:
+Each layer is its own changeset with its own review page, immutable patchset history, [CI checks](/doc/automations#check-actions), and approvals. You never invent branch names like `feat/billing-part-2-v3` or juggle `git stash` when switching layers:
 
 ```bash
 gs stack                        # full stack overview: titles, check tallies, approvals, web URLs
@@ -170,4 +170,4 @@ gs stack
 gs submit --stack
 ```
 
-Read the [Concepts guide](/doc/concepts), [CI Checks docs](/doc/checks), and [CLI Reference](/doc/cli) for every command and flag, or send ideas and friction straight to us with `gs feedback`.
+Read the [Concepts guide](/doc/concepts), [Automations & CI docs](/doc/automations), and [CLI Reference](/doc/cli) for every command and flag, or send ideas and friction straight to us with `gs feedback`.
