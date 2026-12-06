@@ -143,6 +143,11 @@ func (d *Daemon) Standby(ctx context.Context) error {
 					wait = time.Duration(resp.GetSafetyPollAfterMs()) * time.Millisecond
 				}
 			}
+			// Completely idle in standby (no active checks, no open stream):
+			// safe point to check for and install a newer gs release.
+			if d.tryAutoUpgrade(ctx) {
+				return ErrUpgradeRestart
+			}
 		}
 		if override, ok := StandbyPollOverride(); ok && !bell.IsConnected() {
 			wait = override

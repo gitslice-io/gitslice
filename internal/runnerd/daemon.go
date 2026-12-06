@@ -158,6 +158,13 @@ type Daemon struct {
 	EventsSocket string
 	eventRelay   *eventRelayHub
 
+	// AutoUpgrade, when configured and enabled, checks for newer gs releases
+	// while the runner is idle, installs atomically, and returns
+	// ErrUpgradeRestart from Run so the process restarts cleanly.
+	AutoUpgrade    *AutoUpgrader
+	upgradeDrain   atomic.Bool
+	upgradedBinary atomic.Value // string
+
 	mu                  sync.Mutex
 	checkRuns           map[string]context.CancelFunc
 	checkRunOutboxes    map[string]*CheckRunOutbox
@@ -219,10 +226,27 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 			// Work that arrived as the stream closed stays here to be done:
 			// reconnect instead of waiting.
 			if d.ChecksIdle() {
+				if d.tryAutoUpgrade(agentCtx) {
+					return ErrUpgradeRestart
+				}
 				if standbyErr := d.Standby(agentCtx); standbyErr != nil {
+					if errors.Is(standbyErr, ErrUpgradeRestart) {
+						return ErrUpgradeRestart
+					}
 					reportIdleExit()
 					return nil
 				}
+			}
+			continue
+		}
+		if d.upgradeDrain.Swap(false) {
+			reportedOnline = true
+			if agentCtx.Err() != nil {
+				reportIdleExit()
+				return nil
+			}
+			if d.tryAutoUpgrade(agentCtx) {
+				return ErrUpgradeRestart
 			}
 			continue
 		}
@@ -332,6 +356,9 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 	if d.DetachAfter > 0 && !d.StandbyUnsupported.Load() {
 		go d.runDetachWatch(connCtx)
 	}
+	if d.AutoUpgrade != nil && d.AutoUpgrade.Enabled() {
+		go d.runAutoUpgradeWatch(connCtx, cancel)
+	}
 	go d.runInboundWatchdog(connCtx, cancel, lastInbound)
 
 	for {
@@ -379,6 +406,51 @@ func (d *Daemon) CurrentDaemonID() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.DaemonID
+}
+
+// UpgradedBinaryPath returns the binary path installed when Run returned
+// ErrUpgradeRestart.
+func (d *Daemon) UpgradedBinaryPath() string {
+	if v, ok := d.upgradedBinary.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+func (d *Daemon) tryAutoUpgrade(ctx context.Context) bool {
+	if d.AutoUpgrade == nil || !d.AutoUpgrade.Enabled() || !d.ChecksIdle() {
+		return false
+	}
+	_, binPath, ok := d.AutoUpgrade.MaybeUpgrade(ctx)
+	if !ok {
+		return false
+	}
+	d.upgradedBinary.Store(binPath)
+	return true
+}
+
+func (d *Daemon) runAutoUpgradeWatch(ctx context.Context, cancelConn context.CancelFunc) {
+	every := min(max(d.AutoUpgrade.Interval()/4, 5*time.Second), 5*time.Minute)
+	if d.AutoUpgrade.Interval() < every {
+		every = max(d.AutoUpgrade.Interval(), 10*time.Millisecond)
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !d.AutoUpgrade.Due() || !d.ChecksIdle() {
+				continue
+			}
+			// Close the Connect stream cleanly first so the server cannot
+			// dispatch a new check while the binary is being replaced.
+			d.upgradeDrain.Store(true)
+			cancelConn()
+			return
+		}
+	}
 }
 
 func streamEndedCleanly(ctx context.Context, err error) bool {

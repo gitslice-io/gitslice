@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -19,17 +20,20 @@ import (
 )
 
 type runnerStartOptions struct {
-	Name             string
-	Account          string
-	Labels           []string
-	PollInterval     time.Duration
-	PollIntervalSet  bool
-	Concurrency      int
-	ContainerRuntime string
-	IdleTimeout      time.Duration
-	DetachAfter      time.Duration
-	DetachSet        bool
-	EventsSocket     string
+	Name                   string
+	Account                string
+	Labels                 []string
+	PollInterval           time.Duration
+	PollIntervalSet        bool
+	Concurrency            int
+	ContainerRuntime       string
+	IdleTimeout            time.Duration
+	DetachAfter            time.Duration
+	DetachSet              bool
+	EventsSocket           string
+	NoAutoUpgrade          bool
+	AutoUpgradeInterval    time.Duration
+	AutoUpgradeIntervalSet bool
 }
 
 type runnerMetadataOutput struct {
@@ -179,10 +183,11 @@ func (r Runner) runnerCommand(opts *commandOptions) *cobra.Command {
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a local CI & automation runner daemon",
-		Args:  noArgs("gs runner start [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION]"),
+		Args:  noArgs("gs runner start [--name NAME] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
+			start.AutoUpgradeIntervalSet = cmd.Flags().Changed("auto-upgrade-interval")
 			return r.runRunnerStart(cmd.Context(), *opts, start)
 		},
 	}
@@ -195,6 +200,8 @@ func (r Runner) runnerCommand(opts *commandOptions) *cobra.Command {
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
 	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", runnerd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_RUNNER_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
 	startCmd.Flags().StringVar(&start.EventsSocket, "events-socket", "", "local Unix socket path for multiplexing gs auto watch push events over this runner's connection (default ~/.gitslice/runner-events.sock; \"none\" to disable; env GITSLICE_RUNNER_EVENTS_SOCK)")
+	startCmd.Flags().BoolVar(&start.NoAutoUpgrade, "no-auto-upgrade", false, "disable automatic self-upgrade to newer gs releases while idle (env GS_RUNNER_AUTO_UPGRADE=0)")
+	startCmd.Flags().DurationVar(&start.AutoUpgradeInterval, "auto-upgrade-interval", runnerd.DefaultAutoUpgradeInterval, "how often to check for a newer gs release while idle (env GS_RUNNER_AUTO_UPGRADE_INTERVAL)")
 	_ = startCmd.Flags().MarkHidden("idle-timeout")
 
 	statusSlice := ""
@@ -387,9 +394,24 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 	if err != nil {
 		return err
 	}
+	upgradeCfg, err := runnerd.ResolveAutoUpgradeConfig(
+		in.NoAutoUpgrade,
+		in.AutoUpgradeInterval,
+		in.AutoUpgradeIntervalSet,
+		cliVersionInfo().Version,
+		r.homeDir(),
+		ReleasePublicKey,
+		r.stderr(),
+		opts.Quiet,
+	)
+	if err != nil {
+		return err
+	}
 
 	signalCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	pollCtx, cancelPoll := context.WithCancel(signalCtx)
+	defer cancelPoll()
 
 	runnerAccount := strings.TrimSpace(in.Account)
 	if runnerAccount == "" {
@@ -416,7 +438,7 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 				runnerWG.Add(1)
 				go func() {
 					defer runnerWG.Done()
-					_ = r.runRunnerPollLoop(signalCtx, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "")
+					_ = r.runRunnerPollLoop(pollCtx, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil)
 				}()
 			})
 			if origReportOnline != nil {
@@ -433,10 +455,15 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 	daemon.CheckSlots = runnerd.CheckSlotsFor(in.Concurrency)
 	daemon.DetachAfter = detachAfter
 	daemon.EventsSocket = runnerd.ResolveEventsSocketPath(in.EventsSocket, r.Home, os.Getenv)
+	daemon.AutoUpgrade = runnerd.NewAutoUpgrader(upgradeCfg)
 	daemon.Quiet = opts.Quiet
 	runErr := daemon.Run(signalCtx, runtimeName, idleTimeout, true)
+	cancelPoll()
 	stopSignals()
 	runnerWG.Wait()
+	if errors.Is(runErr, runnerd.ErrUpgradeRestart) {
+		return runnerd.RestartUpgradedRunner(daemon.UpgradedBinaryPath(), os.Args, os.Environ())
+	}
 	return runErr
 }
 
@@ -544,6 +571,7 @@ func (r Runner) maybeHintRunnerInstall(opts commandOptions, in runnerStartOption
 		Labels:           in.Labels,
 		Concurrency:      in.Concurrency,
 		ContainerRuntime: in.ContainerRuntime,
+		NoAutoUpgrade:    in.NoAutoUpgrade,
 	}
 	if in.PollIntervalSet {
 		installOpts.PollInterval = in.PollInterval
@@ -556,7 +584,7 @@ func (r Runner) runnerInstallCommand(opts *commandOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install a CI & automation runner as a background user service",
-		Args:  noArgs("gs runner install [--name NAME] [--account ACCOUNT] [--label LABEL]... [--concurrency N] [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--print]"),
+		Args:  noArgs("gs runner install [--name NAME] [--account ACCOUNT] [--label LABEL]... [--concurrency N] [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--no-auto-upgrade] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return r.runRunnerInstall(cmd.Context(), *opts, in)
 		},
@@ -567,6 +595,7 @@ func (r Runner) runnerInstallCommand(opts *commandOptions) *cobra.Command {
 	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
 	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
 	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
+	cmd.Flags().BoolVar(&in.NoAutoUpgrade, "no-auto-upgrade", false, "disable automatic self-upgrade to newer gs releases while idle")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
 	return cmd
 }

@@ -153,8 +153,16 @@ automations:
           When running interactively with <InlineCode>gs runner start</InlineCode>, pass{" "}
           <InlineCode>--detach-after 0</InlineCode> (or set{" "}
           <InlineCode>GITSLICE_RUNNER_DETACH_AFTER=0</InlineCode>) to hold a persistent connection.
-          Stop a foreground runner with <InlineCode>Ctrl-C</InlineCode>, or remove a background
-          service with <InlineCode>gs runner uninstall &lt;name&gt;</InlineCode> (
+          Release builds automatically check for newer <InlineCode>gs</InlineCode> versions every
+          hour while idle, verify checksums/signatures, atomically replace the binary, and restart
+          cleanly (via <InlineCode>launchd</InlineCode>/<InlineCode>systemd</InlineCode> or
+          in-place <InlineCode>exec</InlineCode>). Pass{" "}
+          <InlineCode>--no-auto-upgrade</InlineCode> or set{" "}
+          <InlineCode>GS_RUNNER_AUTO_UPGRADE=0</InlineCode> (or{" "}
+          <InlineCode>GS_DISABLE_SELF_UPDATE=1</InlineCode>) to disable; local{" "}
+          <InlineCode>dev</InlineCode> builds skip auto-upgrade by default. Stop a foreground
+          runner with <InlineCode>Ctrl-C</InlineCode>, or remove a background service with{" "}
+          <InlineCode>gs runner uninstall &lt;name&gt;</InlineCode> (
           <InlineCode>gs runner stop</InlineCode> prints a reminder).
         </p>
         <div className="mt-4">

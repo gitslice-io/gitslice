@@ -104,6 +104,7 @@ type InstallOptions struct {
 	PollInterval     time.Duration
 	Concurrency      int
 	ContainerRuntime string
+	NoAutoUpgrade    bool
 	Print            bool
 }
 
@@ -179,6 +180,9 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	}
 	if in.Concurrency > 0 {
 		extraArgs = append(extraArgs, "--concurrency", strconv.Itoa(in.Concurrency))
+	}
+	if in.NoAutoUpgrade {
+		extraArgs = append(extraArgs, "--no-auto-upgrade")
 	}
 	definition, path, logPath := serviceDefinition(p.OSName, serviceHome, name, gs, workingDir, extraArgs, env)
 	if in.Print {
@@ -398,6 +402,9 @@ func FormatInstallCommand(in InstallOptions) string {
 	}
 	if rt := strings.ToLower(strings.TrimSpace(in.ContainerRuntime)); rt != "" && rt != "auto" {
 		args = append(args, "--container-runtime", shellArg(rt))
+	}
+	if in.NoAutoUpgrade {
+		args = append(args, "--no-auto-upgrade")
 	}
 	return strings.Join(args, " ")
 }

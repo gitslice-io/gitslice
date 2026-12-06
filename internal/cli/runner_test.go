@@ -301,6 +301,16 @@ func TestRunnerInstallPrintAndInvalidName(t *testing.T) {
 	if called || stdout.Len() == 0 {
 		t.Fatalf("--print called=%t output=%q", called, stdout.String())
 	}
+	if strings.Contains(stdout.String(), "--no-auto-upgrade") {
+		t.Fatalf("default install should leave auto-upgrade enabled, got:\n%s", stdout.String())
+	}
+	stdout.Reset()
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, runnerd.InstallOptions{Name: "ci", NoAutoUpgrade: true, Print: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "--no-auto-upgrade") {
+		t.Fatalf("expected --no-auto-upgrade in unit output, got:\n%s", stdout.String())
+	}
 	path := filepath.Join(home, "config", "systemd", "user", "gs-runner-ci.service")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("--print wrote %s: %v", path, err)

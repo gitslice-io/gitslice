@@ -74,6 +74,8 @@ func (r Runner) runnerPollCommand(opts *commandOptions) *cobra.Command {
 	var pollInterval time.Duration
 	var once bool
 	var serverURL string
+	var noAutoUpgrade bool
+	var autoUpgradeInterval time.Duration
 
 	cmd := &cobra.Command{
 		Use:    "poll",
@@ -83,9 +85,9 @@ func (r Runner) runnerPollCommand(opts *commandOptions) *cobra.Command {
 matching this runner's identity (agent ID, daemon ID, @account/group
 memberships, username, or optional --label). For normal runners, prefer the
 unified command: gs runner start --account <account> [--label <label>].`,
-		Args: noArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--poll-interval 5s] [--once]"),
+		Args: noArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runRunnerPoll(cmd.Context(), *opts, account, daemonID, labels, pollInterval, once, serverURL)
+			return r.runRunnerPoll(cmd.Context(), *opts, account, daemonID, labels, pollInterval, once, serverURL, noAutoUpgrade, autoUpgradeInterval, cmd.Flags().Changed("auto-upgrade-interval"))
 		},
 	}
 	cmd.Flags().StringVar(&account, "account", "", "account slug to claim runs_on jobs for")
@@ -94,10 +96,12 @@ unified command: gs runner start --account <account> [--label <label>].`,
 	cmd.Flags().DurationVar(&pollInterval, "poll-interval", 5*time.Second, "poll interval when no job is queued")
 	cmd.Flags().BoolVar(&once, "once", false, "claim and run at most one job, then exit")
 	cmd.Flags().StringVar(&serverURL, "server-url", "", "override HTTP(S) base URL (defaults to signed-in server)")
+	cmd.Flags().BoolVar(&noAutoUpgrade, "no-auto-upgrade", false, "disable automatic self-upgrade to newer gs releases while idle (env GS_RUNNER_AUTO_UPGRADE=0)")
+	cmd.Flags().DurationVar(&autoUpgradeInterval, "auto-upgrade-interval", runnerd.DefaultAutoUpgradeInterval, "how often to check for a newer gs release while idle (env GS_RUNNER_AUTO_UPGRADE_INTERVAL)")
 	return cmd
 }
 
-func (r Runner) runRunnerPoll(ctx context.Context, opts commandOptions, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string) error {
+func (r Runner) runRunnerPoll(ctx context.Context, opts commandOptions, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, noAutoUpgrade bool, autoUpgradeInterval time.Duration, autoUpgradeIntervalSet bool) error {
 	account = strings.TrimSpace(account)
 	daemonID = strings.TrimSpace(daemonID)
 	if account == "" {
@@ -110,12 +114,29 @@ func (r Runner) runRunnerPoll(ctx context.Context, opts commandOptions, account,
 	if strings.TrimSpace(cfg.Token) == "" {
 		return userError("not_logged_in", "no saved auth token", "Sign in with gs auth login or gs auth use-key first.")
 	}
+	var upgrader *runnerd.AutoUpgrader
+	if !once {
+		upgradeCfg, err := runnerd.ResolveAutoUpgradeConfig(
+			noAutoUpgrade,
+			autoUpgradeInterval,
+			autoUpgradeIntervalSet,
+			cliVersionInfo().Version,
+			r.homeDir(),
+			ReleasePublicKey,
+			r.stderr(),
+			opts.Quiet,
+		)
+		if err != nil {
+			return err
+		}
+		upgrader = runnerd.NewAutoUpgrader(upgradeCfg)
+	}
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return r.runRunnerPollLoop(runCtx, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL)
+	return r.runRunnerPollLoop(runCtx, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL, upgrader)
 }
 
-func (r Runner) runRunnerPollLoop(runCtx context.Context, opts commandOptions, cfg UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string) error {
+func (r Runner) runRunnerPollLoop(runCtx context.Context, opts commandOptions, cfg UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, upgrader *runnerd.AutoUpgrader) error {
 	if pollInterval < 250*time.Millisecond {
 		pollInterval = 250 * time.Millisecond
 	}
@@ -154,6 +175,10 @@ func (r Runner) runRunnerPollLoop(runCtx context.Context, opts commandOptions, c
 			continue
 		} else if once {
 			return nil
+		} else if upgrader != nil {
+			if _, binPath, upgraded := upgrader.MaybeUpgrade(runCtx); upgraded {
+				return runnerd.RestartUpgradedRunner(binPath, os.Args, os.Environ())
+			}
 		}
 
 		select {
