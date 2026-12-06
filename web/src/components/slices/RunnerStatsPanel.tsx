@@ -1,13 +1,17 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
-import type { AgentDaemon, RunnerStatsBucket, RunnerStatsSummary } from "../../api/types";
-import { useApi } from "../../api/useApi";
+import type {
+  AgentDaemon,
+  GetDaemonStatsResponse,
+  RunnerCheckStat,
+  RunnerStatsBucket,
+  RunnerStatsSummary
+} from "../../api/types";
 import { formatByteSize } from "../../lib/daemons";
 import { shortChangesetId } from "../../lib/objectId";
 import { formatRelativeTime } from "../../lib/time";
-import { daemonStatsQuery, type RunnerStatsWindow } from "../../queries/agents";
+import type { RunnerStatsWindow } from "../../queries/agents";
+import { RunnerSpecBadges } from "./RunnerUI";
 
 const WINDOWS: readonly RunnerStatsWindow[] = ["24h", "7d", "30d"];
 
@@ -71,6 +75,52 @@ function passRatePercent(summary?: RunnerStatsSummary): number | null {
 const LOW_DISK_WARN_BYTES = 5 * 1024 * 1024 * 1024;
 const LOW_DISK_CRIT_BYTES = 1 * 1024 * 1024 * 1024;
 
+function diskStatus(daemon?: AgentDaemon): { freeBytes: number; low: boolean; crit: boolean } {
+  const raw = daemon?.metadata?.diskFreeBytes;
+  const freeBytes = typeof raw === "string" ? Number(raw) : (raw ?? 0);
+  const valid = Number.isFinite(freeBytes) && freeBytes > 0;
+  return {
+    freeBytes: valid ? freeBytes : 0,
+    low: valid && freeBytes < LOW_DISK_WARN_BYTES,
+    crit: valid && freeBytes < LOW_DISK_CRIT_BYTES
+  };
+}
+
+export function RunnerWindowSwitcher({
+  window,
+  onChange
+}: {
+  window: RunnerStatsWindow;
+  onChange: (next: RunnerStatsWindow) => void;
+}) {
+  return (
+    <div
+      aria-label="Stats window"
+      className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900"
+      role="group"
+    >
+      {WINDOWS.map((w) => {
+        const active = window === w;
+        return (
+          <button
+            aria-pressed={active}
+            className={
+              active
+                ? "min-h-7 rounded px-2.5 py-1 text-xs font-medium bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950"
+                : "min-h-7 rounded px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+            }
+            key={w}
+            onClick={() => onChange(w)}
+            type="button"
+          >
+            {w}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function RunnerStatsStrip({ daemon }: { daemon: AgentDaemon }) {
   const s = daemon.stats24h;
   const totalRuns = s?.totalRuns ?? 0;
@@ -78,12 +128,9 @@ export function RunnerStatsStrip({ daemon }: { daemon: AgentDaemon }) {
   const queued = s?.queuedRuns ?? 0;
   const errored = s?.erroredRuns ?? 0;
   const slots = daemon.metadata?.checkConcurrency ?? 0;
-  const diskFreeRaw = daemon.metadata?.diskFreeBytes;
-  const diskFree = typeof diskFreeRaw === "string" ? Number(diskFreeRaw) : (diskFreeRaw ?? 0);
-  const lowDisk = Number.isFinite(diskFree) && diskFree > 0 && diskFree < LOW_DISK_WARN_BYTES;
-  const critDisk = Number.isFinite(diskFree) && diskFree > 0 && diskFree < LOW_DISK_CRIT_BYTES;
+  const disk = diskStatus(daemon);
 
-  if (totalRuns === 0 && running === 0 && queued === 0 && !lowDisk) {
+  if (totalRuns === 0 && running === 0 && queued === 0 && !disk.low) {
     return null;
   }
 
@@ -117,15 +164,15 @@ export function RunnerStatsStrip({ daemon }: { daemon: AgentDaemon }) {
           {errored} errored
         </span>
       ) : null}
-      {lowDisk ? (
+      {disk.low ? (
         <span
           className={
-            critDisk
+            disk.crit
               ? "inline-flex items-center rounded-full bg-rose-50 px-2 py-0.5 font-medium text-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
               : "inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
           }
         >
-          Low disk: {formatByteSize(diskFree)} free
+          Low disk: {formatByteSize(disk.freeBytes)} free
         </span>
       ) : null}
     </div>
@@ -163,7 +210,7 @@ function formatBucketLabel(iso: string | undefined, window: RunnerStatsWindow): 
   return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function ThroughputBars({
+function ThroughputChartCard({
   buckets,
   window
 }: {
@@ -174,15 +221,40 @@ function ThroughputBars({
     return null;
   }
   const maxRuns = Math.max(1, ...buckets.map((b) => b.totalRuns ?? 0));
+  const firstLabel = formatBucketLabel(buckets[0]?.bucketStart, window);
+  const midLabel = formatBucketLabel(buckets[Math.floor(buckets.length / 2)]?.bucketStart, window);
+  const lastLabel = formatBucketLabel(buckets[buckets.length - 1]?.bucketStart, window);
+
   return (
-    <div>
-      <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
-        <span>Throughput ({window === "24h" ? "hourly" : "daily"})</span>
-        <span className="tabular-nums">peak {maxRuns} runs/{window === "24h" ? "hr" : "day"}</span>
+    <section className="rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+            Throughput ({window === "24h" ? "hourly" : "daily"})
+          </h2>
+          <p className="text-xs tabular-nums text-slate-500 dark:text-zinc-400">
+            Peak {maxRuns} {maxRuns === 1 ? "run" : "runs"}/{window === "24h" ? "hr" : "day"}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-zinc-400">
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-2 w-2 rounded-xs bg-emerald-500" />
+            Passed
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-2 w-2 rounded-xs bg-rose-500" />
+            Failed
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-2 w-2 rounded-xs bg-amber-500" />
+            Errored
+          </span>
+        </div>
       </div>
+
       <div
         aria-label="Runner throughput chart"
-        className="flex h-14 items-end gap-0.5 rounded-md border border-slate-200/80 bg-slate-50/70 px-2 py-1.5 dark:border-zinc-800 dark:bg-zinc-950/60"
+        className="flex h-28 items-end gap-1 rounded-md border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 sm:h-32 dark:border-zinc-800 dark:bg-zinc-950/60"
       >
         {buckets.map((b) => {
           const total = b.totalRuns ?? 0;
@@ -190,7 +262,7 @@ function ThroughputBars({
           const failed = b.failedRuns ?? 0;
           const errored = b.erroredRuns ?? 0;
           const other = Math.max(0, total - passed - failed - errored);
-          const heightPct = total === 0 ? 4 : Math.max(10, Math.round((total / maxRuns) * 100));
+          const heightPct = total === 0 ? 3 : Math.max(8, Math.round((total / maxRuns) * 100));
           const title = `${formatBucketLabel(b.bucketStart, window)}: ${total} runs (${passed} passed, ${failed} failed, ${errored} errored)${b.queueP50Ms ? ` · queue p50 ${formatDurationMs(b.queueP50Ms)}` : ""}`;
           return (
             <div
@@ -218,16 +290,10 @@ function ThroughputBars({
                     />
                   ) : null}
                   {errored > 0 ? (
-                    <div
-                      className="w-full bg-amber-500/90"
-                      style={{ flexGrow: errored }}
-                    />
+                    <div className="w-full bg-amber-500/90" style={{ flexGrow: errored }} />
                   ) : null}
                   {failed > 0 ? (
-                    <div
-                      className="w-full bg-rose-500/90"
-                      style={{ flexGrow: failed }}
-                    />
+                    <div className="w-full bg-rose-500/90" style={{ flexGrow: failed }} />
                   ) : null}
                 </div>
               )}
@@ -235,183 +301,282 @@ function ThroughputBars({
           );
         })}
       </div>
-    </div>
+
+      <div className="mt-1.5 flex items-center justify-between text-[11px] tabular-nums text-slate-500 dark:text-zinc-400">
+        <span>{firstLabel}</span>
+        <span>{midLabel}</span>
+        <span>{lastLabel}</span>
+      </div>
+    </section>
   );
 }
 
-export function RunnerStatsPanel({ daemonId }: { daemonId: string }) {
-  const api = useApi();
-  const [window, setWindow] = useState<RunnerStatsWindow>("24h");
-  const { data, error, isLoading } = useQuery(daemonStatsQuery(api, daemonId, window));
-
-  const summary = data?.summary;
-  const checks = data?.checks ?? [];
-  const buckets = data?.buckets ?? [];
-  const recentRuns = data?.recentRuns ?? [];
-  const passPct = passRatePercent(summary);
+function PerCheckBreakdown({ checks }: { checks: RunnerCheckStat[] }) {
+  if (checks.length === 0) {
+    return null;
+  }
 
   return (
-    <div className="mt-3 grid gap-3 border-t border-slate-200 pt-3 dark:border-zinc-800">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-          Runner stats &amp; latency
-        </p>
-        <div
-          aria-label="Stats window"
-          className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950"
-          role="group"
-        >
-          {WINDOWS.map((w) => {
-            const active = window === w;
-            return (
-              <button
-                aria-pressed={active}
-                className={
-                  active
-                    ? "rounded px-2 py-0.5 text-[11px] font-medium bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950"
-                    : "rounded px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                }
-                key={w}
-                onClick={() => setWindow(w)}
-                type="button"
-              >
-                {w}
-              </button>
-            );
-          })}
-        </div>
+    <section className="rounded-lg border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+        <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+          By check ({checks.length})
+        </h2>
       </div>
 
-      {isLoading ? (
-        <p className="text-xs text-slate-500 dark:text-zinc-400">Loading runner stats…</p>
-      ) : error ? (
-        <p className="text-xs text-rose-700 dark:text-rose-300">
-          Failed to load stats: {error instanceof Error ? error.message : String(error)}
-        </p>
-      ) : !summary || (summary.totalRuns ?? 0) === 0 ? (
-        <p className="rounded-md border border-dashed border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+      {/* Stacked card layout on mobile (< sm) to avoid horizontal table scrolling. */}
+      <ul className="divide-y divide-slate-100 sm:hidden dark:divide-zinc-800/80">
+        {checks.map((c) => (
+          <li className="grid gap-2 px-4 py-3" key={c.checkName}>
+            <div className="flex items-start justify-between gap-2">
+              <span className="break-all font-mono text-xs font-medium text-zinc-950 dark:text-zinc-50">
+                {c.checkName}
+              </span>
+              <span className="shrink-0 text-xs tabular-nums text-slate-600 dark:text-zinc-400">
+                <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                  {c.passedRuns ?? 0} ok
+                </span>
+                {(c.failedRuns ?? 0) > 0 ? (
+                  <>
+                    {" · "}
+                    <span className="font-medium text-rose-700 dark:text-rose-400">
+                      {c.failedRuns} fail
+                    </span>
+                  </>
+                ) : null}
+                {(c.erroredRuns ?? 0) > 0 ? (
+                  <>
+                    {" · "}
+                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                      {c.erroredRuns} err
+                    </span>
+                  </>
+                ) : null}
+              </span>
+            </div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-500 dark:text-zinc-400">Runs</dt>
+                <dd className="font-medium text-zinc-900 dark:text-zinc-100">{c.totalRuns ?? 0}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-500 dark:text-zinc-400">Queue p50</dt>
+                <dd className="text-slate-700 dark:text-zinc-300">
+                  {formatDurationMs(c.queueP50Ms)}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-500 dark:text-zinc-400">Run p50 / p95</dt>
+                <dd className="text-zinc-900 dark:text-zinc-100">
+                  {formatDurationMs(c.runP50Ms)} / {formatDurationMs(c.runP95Ms)}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-500 dark:text-zinc-400">Busy</dt>
+                <dd className="text-slate-700 dark:text-zinc-300">
+                  {formatDurationMs(c.totalExecMs)}
+                </dd>
+              </div>
+            </dl>
+          </li>
+        ))}
+      </ul>
+
+      {/* Clean aligned table on sm+ viewports. */}
+      <div className="hidden overflow-x-auto sm:block">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+            <tr>
+              <th className="px-4 py-2">Check</th>
+              <th className="px-3 py-2 text-right">Runs</th>
+              <th className="px-3 py-2 text-right">Pass / Fail / Err</th>
+              <th className="px-3 py-2 text-right">Queue p50</th>
+              <th className="px-3 py-2 text-right">Run p50</th>
+              <th className="px-3 py-2 text-right">Run p95</th>
+              <th className="px-4 py-2 text-right">Busy</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-zinc-800/80">
+            {checks.map((c) => (
+              <tr key={c.checkName}>
+                <td className="px-4 py-2.5 font-mono text-xs text-zinc-900 dark:text-zinc-100">
+                  {c.checkName}
+                </td>
+                <td className="px-3 py-2.5 text-right text-slate-700 dark:text-zinc-300">
+                  {c.totalRuns ?? 0}
+                </td>
+                <td className="px-3 py-2.5 text-right text-xs text-slate-600 dark:text-zinc-400">
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    {c.passedRuns ?? 0}
+                  </span>
+                  {" / "}
+                  <span className={(c.failedRuns ?? 0) > 0 ? "text-rose-700 dark:text-rose-400" : ""}>
+                    {c.failedRuns ?? 0}
+                  </span>
+                  {" / "}
+                  <span
+                    className={(c.erroredRuns ?? 0) > 0 ? "text-amber-700 dark:text-amber-400" : ""}
+                  >
+                    {c.erroredRuns ?? 0}
+                  </span>
+                </td>
+                <td className="px-3 py-2.5 text-right text-slate-600 dark:text-zinc-400">
+                  {formatDurationMs(c.queueP50Ms)}
+                </td>
+                <td className="px-3 py-2.5 text-right font-medium text-zinc-900 dark:text-zinc-100">
+                  {formatDurationMs(c.runP50Ms)}
+                </td>
+                <td className="px-3 py-2.5 text-right text-slate-600 dark:text-zinc-400">
+                  {formatDurationMs(c.runP95Ms)}
+                </td>
+                <td className="px-4 py-2.5 text-right text-slate-600 dark:text-zinc-400">
+                  {formatDurationMs(c.totalExecMs)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+export function RunnerStatsView({
+  data,
+  window
+}: {
+  data: GetDaemonStatsResponse;
+  window: RunnerStatsWindow;
+}) {
+  const daemon = data.daemon;
+  const summary = data.summary;
+  const checks = data.checks ?? [];
+  const buckets = data.buckets ?? [];
+  const recentRuns = data.recentRuns ?? [];
+  const passPct = passRatePercent(summary);
+  const uptime = formatUptimeSeconds(daemon?.metadata?.uptimeSeconds);
+  const slots = daemon?.metadata?.checkConcurrency ?? 0;
+  const running = summary?.runningRuns ?? 0;
+  const queued = summary?.queuedRuns ?? 0;
+  const disk = diskStatus(daemon);
+
+  return (
+    <div className="grid gap-6">
+      {daemon ? (
+        <section className="rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-600 dark:text-zinc-400">
+            {daemon.version ? <span className="font-mono">v{daemon.version}</span> : null}
+            {uptime ? <span>Uptime {uptime}</span> : null}
+            <span>
+              {daemon.status === "online"
+                ? "Connected"
+                : daemon.lastSeenAt
+                  ? `Last seen ${formatRelativeTime(daemon.lastSeenAt)}`
+                  : "Offline"}
+            </span>
+            {running > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 font-medium text-sky-800 dark:bg-sky-950/50 dark:text-sky-300">
+                <span aria-hidden="true" className="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-500" />
+                {slots > 0 ? `${running}/${slots} busy` : `${running} running`}
+              </span>
+            ) : null}
+            {queued > 0 ? (
+              <span className="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                {queued} queued
+              </span>
+            ) : null}
+            {disk.low ? (
+              <span
+                className={
+                  disk.crit
+                    ? "inline-flex items-center rounded-full bg-rose-50 px-2 py-0.5 font-medium text-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+                    : "inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                }
+              >
+                Low disk: {formatByteSize(disk.freeBytes)} free
+              </span>
+            ) : null}
+          </div>
+          <RunnerSpecBadges daemon={daemon} />
+        </section>
+      ) : null}
+
+      {!summary || (summary.totalRuns ?? 0) === 0 ? (
+        <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
           No check runs recorded on this runner in the last {window}.
-        </p>
+        </div>
       ) : (
         <>
-          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <div className="rounded-md border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-              <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Runs ({window})</dt>
-              <dd className="mt-0.5 text-base font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
+          <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <dt className="text-xs text-slate-500 dark:text-zinc-400">Runs ({window})</dt>
+              <dd className="mt-1 text-2xl font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {summary.totalRuns ?? 0}
               </dd>
-              <p className="mt-0.5 text-[11px] tabular-nums text-slate-500 dark:text-zinc-400">
+              <p className="mt-1 text-xs tabular-nums text-slate-500 dark:text-zinc-400">
                 {summary.passedRuns ?? 0} ok · {summary.failedRuns ?? 0} fail
                 {(summary.erroredRuns ?? 0) > 0 ? ` · ${summary.erroredRuns} err` : ""}
               </p>
             </div>
-            <div className="rounded-md border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-              <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Pass rate</dt>
-              <dd className="mt-0.5 text-base font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
+            <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <dt className="text-xs text-slate-500 dark:text-zinc-400">Pass rate</dt>
+              <dd className="mt-1 text-2xl font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {passPct !== null ? `${passPct}%` : "—"}
               </dd>
-              <p className="mt-0.5 text-[11px] tabular-nums text-slate-500 dark:text-zinc-400">
-                busy {formatDurationMs(summary.totalExecMs)}
+              <p className="mt-1 text-xs tabular-nums text-slate-500 dark:text-zinc-400">
+                Busy {formatDurationMs(summary.totalExecMs)}
               </p>
             </div>
-            <div className="rounded-md border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-              <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Queue latency p50</dt>
-              <dd className="mt-0.5 text-base font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
+            <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <dt className="text-xs text-slate-500 dark:text-zinc-400">Queue latency p50</dt>
+              <dd className="mt-1 text-2xl font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {formatDurationMs(summary.queueP50Ms)}
               </dd>
-              <p className="mt-0.5 text-[11px] tabular-nums text-slate-500 dark:text-zinc-400">
-                p95 {formatDurationMs(summary.queueP95Ms)} · avg {formatDurationMs(summary.queueMeanMs)}
+              <p className="mt-1 text-xs tabular-nums text-slate-500 dark:text-zinc-400">
+                p95 {formatDurationMs(summary.queueP95Ms)} · avg{" "}
+                {formatDurationMs(summary.queueMeanMs)}
               </p>
             </div>
-            <div className="rounded-md border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-              <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Run duration p50</dt>
-              <dd className="mt-0.5 text-base font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
+            <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <dt className="text-xs text-slate-500 dark:text-zinc-400">Run duration p50</dt>
+              <dd className="mt-1 text-2xl font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {formatDurationMs(summary.runP50Ms)}
               </dd>
-              <p className="mt-0.5 text-[11px] tabular-nums text-slate-500 dark:text-zinc-400">
+              <p className="mt-1 text-xs tabular-nums text-slate-500 dark:text-zinc-400">
                 p95 {formatDurationMs(summary.runP95Ms)} · e2e {formatDurationMs(summary.totalP50Ms)}
               </p>
             </div>
           </dl>
 
-          <ThroughputBars buckets={buckets} window={window} />
+          <ThroughputChartCard buckets={buckets} window={window} />
 
-          {checks.length > 0 ? (
-            <div className="overflow-x-auto rounded-md border border-slate-200/80 dark:border-zinc-800">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
-                  <tr>
-                    <th className="px-2.5 py-1.5">Check</th>
-                    <th className="px-2 py-1.5 text-right">Runs</th>
-                    <th className="px-2 py-1.5 text-right">Pass / Fail / Err</th>
-                    <th className="px-2 py-1.5 text-right">Queue p50</th>
-                    <th className="px-2 py-1.5 text-right">Run p50</th>
-                    <th className="px-2 py-1.5 text-right">Run p95</th>
-                    <th className="px-2.5 py-1.5 text-right">Busy</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-zinc-800/80">
-                  {checks.map((c) => (
-                    <tr key={c.checkName}>
-                      <td className="px-2.5 py-1.5 font-mono text-[11px] text-zinc-900 dark:text-zinc-100">
-                        {c.checkName}
-                      </td>
-                      <td className="px-2 py-1.5 text-right text-slate-700 dark:text-zinc-300">
-                        {c.totalRuns ?? 0}
-                      </td>
-                      <td className="px-2 py-1.5 text-right text-[11px] text-slate-600 dark:text-zinc-400">
-                        <span className="text-emerald-700 dark:text-emerald-400">{c.passedRuns ?? 0}</span>
-                        {" / "}
-                        <span className={(c.failedRuns ?? 0) > 0 ? "text-rose-700 dark:text-rose-400" : ""}>
-                          {c.failedRuns ?? 0}
-                        </span>
-                        {" / "}
-                        <span className={(c.erroredRuns ?? 0) > 0 ? "text-amber-700 dark:text-amber-400" : ""}>
-                          {c.erroredRuns ?? 0}
-                        </span>
-                      </td>
-                      <td className="px-2 py-1.5 text-right text-slate-600 dark:text-zinc-400">
-                        {formatDurationMs(c.queueP50Ms)}
-                      </td>
-                      <td className="px-2 py-1.5 text-right text-zinc-900 dark:text-zinc-100">
-                        {formatDurationMs(c.runP50Ms)}
-                      </td>
-                      <td className="px-2 py-1.5 text-right text-slate-600 dark:text-zinc-400">
-                        {formatDurationMs(c.runP95Ms)}
-                      </td>
-                      <td className="px-2.5 py-1.5 text-right text-slate-600 dark:text-zinc-400">
-                        {formatDurationMs(c.totalExecMs)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
+          <PerCheckBreakdown checks={checks} />
 
           {recentRuns.length > 0 ? (
-            <div>
-              <p className="mb-1 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-                Recent runs
-              </p>
-              <ul className="divide-y divide-slate-100 rounded-md border border-slate-200/80 text-xs dark:divide-zinc-800/80 dark:border-zinc-800">
-                {recentRuns.slice(0, 10).map((run) => (
+            <section className="rounded-lg border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+                <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+                  Recent runs ({recentRuns.length})
+                </h2>
+              </div>
+              <ul className="divide-y divide-slate-100 text-xs dark:divide-zinc-800/80">
+                {recentRuns.map((run) => (
                   <li
-                    className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
+                    className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                     key={run.id}
                   >
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <span
-                        className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium ${runStatusClass(run.status)}`}
+                        className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${runStatusClass(run.status)}`}
                       >
                         {run.status}
                       </span>
-                      <span className="truncate font-mono text-[11px] text-zinc-900 dark:text-zinc-100">
+                      <span className="min-w-0 truncate font-mono text-xs text-zinc-900 dark:text-zinc-100">
                         {run.checkName}
                       </span>
                       {run.changesetId ? (
                         <Link
-                          className="shrink-0 font-mono text-[11px] text-sky-700 underline decoration-sky-300 underline-offset-2 hover:decoration-sky-700 dark:text-sky-300"
+                          className="shrink-0 font-mono text-xs text-sky-700 underline decoration-sky-300 underline-offset-2 hover:decoration-sky-700 dark:text-sky-300"
                           params={{ id: shortChangesetId(run.changesetId) || run.changesetId }}
                           to="/cs/$id"
                         >
@@ -419,14 +584,14 @@ export function RunnerStatsPanel({ daemonId }: { daemonId: string }) {
                         </Link>
                       ) : null}
                     </div>
-                    <span className="text-[11px] tabular-nums text-slate-500 dark:text-zinc-400">
-                      q {formatDurationMs(run.queueMs)} · {formatDurationMs(run.durationMs)}
+                    <span className="shrink-0 text-xs tabular-nums text-slate-500 dark:text-zinc-400">
+                      queue {formatDurationMs(run.queueMs)} · run {formatDurationMs(run.durationMs)}
                       {run.createdAt ? ` · ${formatRelativeTime(run.createdAt)}` : ""}
                     </span>
                   </li>
                 ))}
               </ul>
-            </div>
+            </section>
           ) : null}
         </>
       )}

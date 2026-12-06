@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -387,6 +388,13 @@ func TestMySQLMigration0083PopulatedPathHeadsUpgrade(t *testing.T) {
 	`, "/acme/app/a.txt", "fp:a", "sha256:bloba", "sha256:hasha", "cs_pre83", "ps_1", "/acme/app/deleted.txt", "fp:del"); err != nil {
 		t.Fatalf("seed path_heads: %v", err)
 	}
+	// Seed a check_runs row before applying 0088 to verify populated-table upgrade on MySQL/TiDB.
+	if _, err := store.db.ExecContext(ctx, `
+		insert into check_runs (id, changeset_id, patchset_id, check_name, daemon_id, provenance, attempt, status, duration_ms, started_at, finished_at)
+		values ($1, $2, $3, $4, $5, 'ci', 1, 'passed', 1500, now(), now())
+	`, "run_pre88_my", "cs_pre83", "ps_1", "unit", "daemon_pre88"); err != nil {
+		t.Fatalf("seed pre-0088 check_run: %v", err)
+	}
 
 	// Run full Migrate() to apply 0083_per_account_refs.sql via atomic RENAME TABLE swap.
 	if err := store.Migrate(ctx); err != nil {
@@ -447,5 +455,142 @@ func TestMySQLMigration0083PopulatedPathHeadsUpgrade(t *testing.T) {
 	}
 	if acctDefaultRef != DefaultTargetRef {
 		t.Fatalf("accounts.default_target_ref = %q, want %q", acctDefaultRef, DefaultTargetRef)
+	}
+
+	// 6. 0088 composite index check_runs_daemon_created_idx exists and preserves pre-existing rows.
+	var indexCols int
+	if err := store.db.QueryRowContext(ctx, `
+		select count(*)
+		from information_schema.statistics
+		where table_schema = database()
+		  and table_name = 'check_runs'
+		  and index_name = 'check_runs_daemon_created_idx'
+	`).Scan(&indexCols); err != nil {
+		t.Fatalf("query information_schema.statistics for check_runs_daemon_created_idx: %v", err)
+	}
+	if indexCols != 2 {
+		t.Fatalf("check_runs_daemon_created_idx column count = %d, want 2 (daemon_id, created_at)", indexCols)
+	}
+	runs, err := store.Checks().ListDaemonCheckRunsSince(ctx, []string{"daemon_pre88"}, time.Now().Add(-time.Hour), 10)
+	if err != nil {
+		t.Fatalf("ListDaemonCheckRunsSince after 0088 upgrade: %v", err)
+	}
+	if len(runs) != 1 || runs[0].Id != "run_pre88_my" || runs[0].DurationMs != 1500 {
+		t.Fatalf("unexpected pre-0088 check_runs after upgrade: %+v", runs)
+	}
+}
+
+func TestMigration0088DaemonCreatedIndexValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	pg := findMigration(loadMigrationsFor(defaultDialect), "0088_check_runs_daemon_created_idx.sql")
+	pgJoined := strings.Join(pg.statements, ";\n")
+	if !strings.Contains(pgJoined, "check_runs_daemon_created_idx") || !strings.Contains(pgJoined, "check_runs") {
+		t.Fatalf("postgres 0088_check_runs_daemon_created_idx.sql missing expected index definition:\n%s", pgJoined)
+	}
+
+	my := findMigration(loadMigrationsFor(mysqlDialect), "0088_check_runs_daemon_created_idx.sql")
+	if len(my.statements) == 0 {
+		t.Fatal("mysql 0088_check_runs_daemon_created_idx.sql has no statements")
+	}
+	for i, stmt := range my.statements {
+		var sqlLines []string
+		for _, line := range strings.Split(stmt, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				sqlLines = append(sqlLines, trimmed)
+			}
+		}
+		if len(sqlLines) == 0 {
+			t.Fatalf("mysql 0088 statement %d is comment-only: %q", i, stmt)
+		}
+		upperSQL := strings.ToUpper(strings.Join(sqlLines, " "))
+		if strings.Contains(upperSQL, "CREATE INDEX IF NOT EXISTS") {
+			t.Fatalf("mysql 0088 uses unsupported CREATE INDEX IF NOT EXISTS: %s", stmt)
+		}
+		if strings.Contains(upperSQL, " WHERE ") {
+			t.Fatalf("mysql 0088 uses unsupported partial index WHERE clause: %s", stmt)
+		}
+	}
+	myJoined := strings.Join(my.statements, ";\n")
+	if !strings.Contains(myJoined, "check_runs_daemon_created_idx") || !strings.Contains(myJoined, "check_runs") {
+		t.Fatalf("mysql 0088_check_runs_daemon_created_idx.sql missing expected index definition:\n%s", myJoined)
+	}
+}
+
+func TestMigration0088DaemonCreatedIndexAppliedAndUpgrade(t *testing.T) {
+	databaseURL := os.Getenv("GITSLICE_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("set GITSLICE_TEST_DATABASE_URL to run Postgres migration tests")
+	}
+	ctx := context.Background()
+	schema := "gitslice_m88_" + sanitizeSchemaName(t.Name()) + "_" + time.Now().Format("150405000000")
+	createTestSchema(t, databaseURL, schema)
+	store, err := Open(ctx, databaseURLWithSearchPath(t, databaseURL, schema))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = store.Close()
+		dropTestSchema(t, databaseURL, schema)
+	})
+
+	// Apply every migration prior to 0088_check_runs_daemon_created_idx.sql.
+	if err := store.ensureMigrationTables(ctx); err != nil {
+		t.Fatalf("ensureMigrationTables: %v", err)
+	}
+	for _, m := range loadMigrationsFor(store.Dialect()) {
+		if m.filename >= "0088_check_runs_daemon_created_idx.sql" {
+			break
+		}
+		if err := store.applyMigration(ctx, m); err != nil {
+			t.Fatalf("pre-0088 migration %s: %v", m.filename, err)
+		}
+	}
+
+	// Seed a check_runs row before applying 0088 to verify populated-table upgrade.
+	if _, err := store.db.ExecContext(ctx, `
+		insert into check_runs (id, changeset_id, patchset_id, check_name, daemon_id, provenance, attempt, status, duration_ms, started_at, finished_at)
+		values ($1, $2, $3, $4, $5, 'ci', 1, 'passed', 1200, now(), now())
+	`, "run_pre88_pg", "cs_pre88", "ps_pre88", "unit", "daemon_pre88"); err != nil {
+		t.Fatalf("seed pre-0088 check_run: %v", err)
+	}
+
+	// Run full Migrate() to apply 0088 (and any later migrations).
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate through 0088 failed: %v", err)
+	}
+
+	var exists bool
+	if err := store.db.QueryRowContext(ctx, `
+		select exists(
+			select 1
+			from pg_indexes
+			where schemaname = current_schema()
+			  and tablename = 'check_runs'
+			  and indexname = 'check_runs_daemon_created_idx'
+		)
+	`).Scan(&exists); err != nil {
+		t.Fatalf("check pg_indexes for check_runs_daemon_created_idx: %v", err)
+	}
+	if !exists {
+		t.Fatal("expected check_runs_daemon_created_idx to exist on check_runs after 0088")
+	}
+
+	runs, err := store.Checks().ListDaemonCheckRunsSince(ctx, []string{"daemon_pre88"}, time.Now().Add(-time.Hour), 10)
+	if err != nil {
+		t.Fatalf("ListDaemonCheckRunsSince after 0088 upgrade: %v", err)
+	}
+	if len(runs) != 1 || runs[0].Id != "run_pre88_pg" || runs[0].DurationMs != 1200 {
+		t.Fatalf("unexpected pre-0088 check_runs after upgrade: %+v", runs)
 	}
 }

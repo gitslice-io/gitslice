@@ -157,5 +157,18 @@ export function validateReaderSearch(search: Record<string, unknown>): ReaderSea
   return at ? { at } : {};
 }
 
+export interface RunnerStatsSearch {
+  // The aggregation window; 24h is the default and stays out of the address.
+  window?: "7d" | "30d";
+}
+
+export function validateRunnerStatsSearch(search: Record<string, unknown>): RunnerStatsSearch {
+  const raw = text(search.window);
+  if (raw === "7d" || raw === "30d") {
+    return { window: raw };
+  }
+  return {};
+}
+
 export { validateSearchPageSearch, type SearchPageSearch } from "../lib/searchQuery";
 

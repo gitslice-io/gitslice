@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/internal/auth/servicetoken"
+	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
@@ -281,5 +282,151 @@ func TestADaemonsOwnerExposesItToASlicesOwner(t *testing.T) {
 		if _, err := slices.SetSliceCIDaemon(owner, &corev1.SetSliceCIDaemonRequest{Slice: other, DaemonId: daemonID}); grpcstatus.Code(err) != codes.NotFound {
 			t.Fatalf("choosing the withdrawn daemon for another slice: %v; want NotFound", err)
 		}
+	}
+}
+
+// TestDaemonStatsEndToEnd verifies runner uptime metadata, batched 24h rollups
+// on ListDaemons, manager-scoped GetDaemonStats, and stranger access denial
+// against real PostgreSQL storage.
+func TestDaemonStatsEndToEnd(t *testing.T) {
+	ts := startRPCServer(t)
+	conn := dialTestGRPC(t, ts.addr)
+	defer conn.Close()
+	auth := corev1.NewAuthServiceClient(conn)
+	agents := corev1.NewAgentServiceClient(conn)
+	clients := newTestCoreClients(conn)
+
+	agent, err := auth.RegisterAgent(context.Background(), &corev1.RegisterAgentRequest{
+		Username:   "stats-bot",
+		OwnerEmail: "stats-owner@example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentCtx := grpcAuthContext(agent.ApiKey)
+	mint := func(subject, email string) context.Context {
+		t.Helper()
+		token, err := servicetoken.MintVerifiedEmail(ts.servicePriv, subject, email, servicetoken.DefaultIssuer, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grpcAuthContext(token)
+	}
+	ownerCtx := mint("svc_stats_owner", "stats-owner@example.com")
+	if _, err := auth.AcceptClaim(ownerCtx, &corev1.AcceptClaimRequest{AgentSubjectId: agent.SubjectId}); err != nil {
+		t.Fatal(err)
+	}
+	strangerCtx := mint("svc_stats_stranger", "stats-stranger@example.com")
+
+	streamCtx, cancel := context.WithCancel(agentCtx)
+	defer cancel()
+	stream, err := agents.Connect(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&corev1.DaemonMessage{
+		Payload: &corev1.DaemonMessage_Register{
+			Register: &corev1.RegisterDaemon{
+				Name:    "stats-runner",
+				Runtime: "runner",
+				Version: "1.0.0",
+				Metadata: &corev1.RunnerMetadata{
+					Os:               "linux",
+					Arch:             "amd64",
+					CheckConcurrency: 2,
+					UptimeSeconds:    4321,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := stream.Recv()
+	if err != nil || reg.GetRegistered().GetDaemonId() == "" {
+		t.Fatalf("register stats-runner: %v, %v", reg, err)
+	}
+	daemonID := reg.GetRegistered().GetDaemonId()
+
+	// Seed a real changeset + patchset and record check runs against the daemon.
+	aliceCtx := grpcAuthContext(ts.loginViaGRPC(t, "alice"))
+	changesetID, patchsetID := createDirectPatchsetForSlice(
+		t, aliceCtx, clients,
+		&corev1.SliceRef{Account: "acme", Slice: "payment"},
+		"/acme/payment/daemon-stats-e2e.go",
+		"package payment\nconst Stats = 1\n",
+		"daemon stats e2e",
+	)
+	checkStore := openRPCCheckStore(t, ts)
+	run1, err := checkStore.CreateCheckRun(context.Background(), storage.CheckRunInput{
+		ChangesetID: changesetID,
+		PatchsetID:  patchsetID,
+		CheckName:   "unit",
+		DaemonID:    daemonID,
+		Provenance:  "ci",
+		Status:      "queued",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkStore.UpdateCheckRunStatus(context.Background(), run1.Id, "running", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkStore.UpdateCheckRunStatus(context.Background(), run1.Id, "passed", 0, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkStore.CreateCheckRun(context.Background(), storage.CheckRunInput{
+		ChangesetID: changesetID,
+		PatchsetID:  patchsetID,
+		CheckName:   "lint",
+		DaemonID:    daemonID,
+		Provenance:  "ci",
+		Status:      "failed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// ListDaemons surfaces uptime metadata and batched 24h summary.
+	listed, err := agents.ListDaemons(ownerCtx, &corev1.ListDaemonsRequest{})
+	if err != nil {
+		t.Fatalf("ListDaemons: %v", err)
+	}
+	var found *corev1.AgentDaemon
+	for _, d := range listed.Daemons {
+		if d.Id == daemonID {
+			found = d
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("ListDaemons missing daemon %s", daemonID)
+	}
+	if found.GetMetadata().GetUptimeSeconds() != 4321 {
+		t.Fatalf("ListDaemons uptime_seconds = %d, want 4321", found.GetMetadata().GetUptimeSeconds())
+	}
+	if s := found.GetStats_24H(); s.GetTotalRuns() != 2 || s.GetPassedRuns() != 1 || s.GetFailedRuns() != 1 {
+		t.Fatalf("ListDaemons stats_24h = %+v, want total=2 passed=1 failed=1", s)
+	}
+
+	// GetDaemonStats succeeds for the claiming owner over Postgres and returns checks + recent runs.
+	stats, err := agents.GetDaemonStats(ownerCtx, &corev1.GetDaemonStatsRequest{
+		DaemonId: daemonID,
+		Window:   "24h",
+	})
+	if err != nil {
+		t.Fatalf("GetDaemonStats(owner): %v", err)
+	}
+	if stats.GetWindow() != "24h" || stats.GetSummary().GetTotalRuns() != 2 {
+		t.Fatalf("GetDaemonStats summary = %+v", stats.GetSummary())
+	}
+	if len(stats.GetChecks()) != 2 || len(stats.GetRecentRuns()) != 2 || len(stats.GetBuckets()) != 24 {
+		t.Fatalf("GetDaemonStats checks=%d recent=%d buckets=%d, want 2, 2, 24", len(stats.GetChecks()), len(stats.GetRecentRuns()), len(stats.GetBuckets()))
+	}
+
+	// Stranger cannot inspect another account's runner stats.
+	if _, err := agents.GetDaemonStats(strangerCtx, &corev1.GetDaemonStatsRequest{
+		DaemonId: daemonID,
+		Window:   "24h",
+	}); grpcstatus.Code(err) != codes.NotFound {
+		t.Fatalf("GetDaemonStats(stranger) code = %v, want NotFound", grpcstatus.Code(err))
 	}
 }

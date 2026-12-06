@@ -35,6 +35,7 @@ import {
   validateChangesetDetailSearch,
   validateChangesetsSearch,
   validateReaderSearch,
+  validateRunnerStatsSearch,
   validateSearchPageSearch,
   validateSliceCreateSearch,
   validateSliceDetailSearch
@@ -66,6 +67,7 @@ const lazyPages = {
   PricingPage: lazyRouteComponent(() => import("./PricingPage"), "PricingPage"),
   PrivacyPage: lazyRouteComponent(() => import("./PrivacyPage"), "PrivacyPage"),
   ReaderPage: lazyRouteComponent(() => import("./ReaderPage"), "ReaderPage"),
+  RunnerStatsPage: lazyRouteComponent(() => import("./RunnerStatsPage"), "RunnerStatsPage"),
   SearchPage: lazyRouteComponent(() => import("./SearchPage"), "SearchPage"),
   SecurityPage: lazyRouteComponent(() => import("./SecurityPage"), "SecurityPage"),
   SignupPage: lazyRouteComponent(() => import("./SignupPage"), "SignupPage"),
@@ -211,6 +213,13 @@ const slicesRoute = createRoute({ getParentRoute: () => appRoute, path: "slices"
 const organizationCreateRoute = createRoute({ getParentRoute: () => appRoute, path: "organizations/new", component: lazyPages.NewOrganizationPage });
 const sliceCreateRoute = createRoute({ getParentRoute: () => appRoute, path: "slices/new", validateSearch: validateSliceCreateSearch, component: lazyPages.SliceCreatePage });
 const accountSecretsRoute = createRoute({ getParentRoute: () => appRoute, path: "accounts/$account/secrets", component: lazyPages.AccountSecretsPage });
+const runnerStatsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "runners/$daemonId",
+  validateSearch: validateRunnerStatsSearch,
+  head: () => ({ meta: [{ title: "Runner stats · Gitslice" }] }),
+  component: lazyPages.RunnerStatsPage
+});
 
 const accountRoute = createRoute({
   getParentRoute: () => publicAppRoute,
@@ -311,7 +320,7 @@ const searchRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   indexRoute, loginRoute, loginFlowRoute, agentLoginRoute, signupRoute, signupFlowRoute, cliLoginRoute,
   readSliceRoute, readSlicePathRoute,
-  appRoute.addChildren([claimsRoute, invitationsRoute, notificationsRoute, slicesRoute, sliceCreateRoute, organizationCreateRoute, sliceSettingsRoute, accountSecretsRoute]),
+  appRoute.addChildren([claimsRoute, invitationsRoute, notificationsRoute, slicesRoute, sliceCreateRoute, organizationCreateRoute, sliceSettingsRoute, accountSecretsRoute, runnerStatsRoute]),
   publicAppRoute.addChildren([
     docRoute, docSectionRoute, blogsRoute, blogPostRoute,
     securityRoute, pricingRoute, changelogRoute, statusRoute, aboutRoute, privacyRoute, termsRoute,

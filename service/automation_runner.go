@@ -30,6 +30,7 @@ type runnerClaimMetadata struct {
 	CheckConcurrency  int32    `json:"check_concurrency,omitempty"`
 	Labels            []string `json:"labels,omitempty"`
 	Hostname          string   `json:"hostname,omitempty"`
+	UptimeSeconds     int64    `json:"uptime_seconds,omitempty"`
 }
 
 type runnerClaimRequest struct {
@@ -382,6 +383,7 @@ func (m *runnerClaimMetadata) toProto(extraLabel string, extraLabels []string) *
 			CheckConcurrency:  m.CheckConcurrency,
 			Labels:            append([]string(nil), m.Labels...),
 			Hostname:          m.Hostname,
+			UptimeSeconds:     m.UptimeSeconds,
 		}
 	}
 	if strings.TrimSpace(extraLabel) != "" {

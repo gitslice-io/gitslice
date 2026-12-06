@@ -355,6 +355,154 @@ func testCheckRunAttemptsAndLeaseClaims(t *testing.T, f Fixture) {
 	if len(claimedB2) == 0 {
 		t.Fatal("expected inst-b to claim released run")
 	}
+
+	// Reuse this fixture to exercise ListDaemonCheckRunsSince with distinct daemon IDs
+	// (avoids spinning up an extra database on slow DDL backends like TiDB).
+	t.Run("DaemonCheckRunsSince", func(t *testing.T) {
+		testDaemonCheckRunsSince(t, f, cs, ps)
+	})
+}
+
+func testDaemonCheckRunsSince(t *testing.T, f Fixture, cs *corev1.Changeset, ps *corev1.Patchset) {
+	ctx := context.Background()
+
+	// Empty or whitespace-only daemon list returns nil without hitting errors.
+	empty, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"", "   "}, time.Now().Add(-time.Hour), 100)
+	if err != nil {
+		t.Fatalf("ListDaemonCheckRunsSince(empty): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("expected 0 runs for empty daemon list, got %d", len(empty))
+	}
+
+	// Create runs across three daemons:
+	// - daemon_stats_a: 1 passed, 1 failed, 1 active running
+	// - daemon_stats_b: 1 active queued
+	// - daemon_stats_other: 1 passed (must be excluded)
+	runPass, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "unit",
+		DaemonID:    "daemon_stats_a",
+		Provenance:  "ci",
+		Status:      "queued",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckRun(pass): %v", err)
+	}
+	if _, err := f.Checks.UpdateCheckRunStatus(ctx, runPass.Id, "running", 0, ""); err != nil {
+		t.Fatalf("UpdateCheckRunStatus(running): %v", err)
+	}
+	if _, err := f.Checks.UpdateCheckRunStatus(ctx, runPass.Id, "passed", 0, "ok"); err != nil {
+		t.Fatalf("UpdateCheckRunStatus(passed): %v", err)
+	}
+
+	runFail, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "lint",
+		DaemonID:    "daemon_stats_a",
+		Provenance:  "ci",
+		Status:      "failed",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckRun(fail): %v", err)
+	}
+	runRunning, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "e2e",
+		DaemonID:    "daemon_stats_a",
+		Provenance:  "ci",
+		Status:      "running",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckRun(running): %v", err)
+	}
+	runQueued, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "build",
+		DaemonID:    "daemon_stats_b",
+		Provenance:  "ci",
+		Status:      "queued",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckRun(queued): %v", err)
+	}
+	if _, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "other-check",
+		DaemonID:    "daemon_stats_other",
+		Provenance:  "ci",
+		Status:      "passed",
+	}); err != nil {
+		t.Fatalf("CreateCheckRun(other): %v", err)
+	}
+
+	// Multi-daemon query (with duplicate daemon ID) returns all 4 runs for a & b, excluding other.
+	got, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"daemon_stats_a", "daemon_stats_b", "daemon_stats_a"}, time.Now().Add(-time.Hour), 100)
+	if err != nil {
+		t.Fatalf("ListDaemonCheckRunsSince(a,b): %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("ListDaemonCheckRunsSince(a,b) len = %d, want 4", len(got))
+	}
+	seenIDs := map[string]*corev1.CheckRun{}
+	for _, r := range got {
+		if r.DaemonId != "daemon_stats_a" && r.DaemonId != "daemon_stats_b" {
+			t.Fatalf("unexpected daemon_id %q in result", r.DaemonId)
+		}
+		if r.CreatedAt == "" {
+			t.Fatalf("expected CreatedAt on run %s", r.Id)
+		}
+		seenIDs[r.Id] = r
+	}
+	for _, wantID := range []string{runPass.Id, runFail.Id, runRunning.Id, runQueued.Id} {
+		if seenIDs[wantID] == nil {
+			t.Fatalf("missing expected run %s in ListDaemonCheckRunsSince output", wantID)
+		}
+	}
+	if seenIDs[runPass.Id].StartedAt == "" || seenIDs[runPass.Id].FinishedAt == "" {
+		t.Fatalf("expected StartedAt and FinishedAt on passed run, got %+v", seenIDs[runPass.Id])
+	}
+
+	// Future `since` filters out completed runs while retaining active (queued/running) runs.
+	activeOnly, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"daemon_stats_a", "daemon_stats_b"}, time.Now().Add(time.Hour), 100)
+	if err != nil {
+		t.Fatalf("ListDaemonCheckRunsSince(future since): %v", err)
+	}
+	if len(activeOnly) != 2 {
+		t.Fatalf("future since returned %d runs, want 2 active runs", len(activeOnly))
+	}
+	for _, r := range activeOnly {
+		if r.Status != "queued" && r.Status != "running" {
+			t.Fatalf("future since unexpectedly returned terminal run %s (%s)", r.Id, r.Status)
+		}
+	}
+
+	// Limit caps returned rows.
+	capped, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"daemon_stats_a", "daemon_stats_b"}, time.Now().Add(-time.Hour), 2)
+	if err != nil {
+		t.Fatalf("ListDaemonCheckRunsSince(limit=2): %v", err)
+	}
+	if len(capped) != 2 {
+		t.Fatalf("limit=2 returned %d runs, want 2", len(capped))
+	}
+
+	// Aggregation helper produces valid stats from backend rows.
+	daemonARuns, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"daemon_stats_a"}, time.Now().Add(-time.Hour), 100)
+	if err != nil {
+		t.Fatalf("ListDaemonCheckRunsSince(a): %v", err)
+	}
+	statsResp, err := storage.BuildDaemonStats(&corev1.AgentDaemon{Id: "daemon_stats_a"}, daemonARuns, "24h", time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("BuildDaemonStats: %v", err)
+	}
+	if s := statsResp.GetSummary(); s.GetTotalRuns() != 3 || s.GetPassedRuns() != 1 || s.GetFailedRuns() != 1 || s.GetRunningRuns() != 1 {
+		t.Fatalf("unexpected BuildDaemonStats summary: %+v", s)
+	}
 }
 
 func testSecretPathPrecedenceAndUniqueness(t *testing.T, f Fixture) {

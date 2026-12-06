@@ -103,6 +103,7 @@ func mergeRunnerMetadata(meta *corev1.RunnerMetadata, runtimes []string, allowHo
 		CheckConcurrency:  meta.GetCheckConcurrency(),
 		Labels:            append([]string(nil), meta.GetLabels()...),
 		Hostname:          meta.GetHostname(),
+		UptimeSeconds:     meta.GetUptimeSeconds(),
 	}
 	if len(out.ContainerRuntimes) == 0 && len(runtimes) > 0 {
 		out.ContainerRuntimes = append([]string(nil), runtimes...)

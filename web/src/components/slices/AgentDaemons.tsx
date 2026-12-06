@@ -23,7 +23,7 @@ import { Button } from "../ui/Button";
 import { InfoPopover } from "../ui/InfoPopover";
 import { Input } from "../ui/Input";
 import { RunnerIdChip, RunnerSpecBadges, RunnerStatusPill } from "./RunnerUI";
-import { formatUptimeSeconds, RunnerStatsPanel, RunnerStatsStrip } from "./RunnerStatsPanel";
+import { formatUptimeSeconds, RunnerStatsStrip } from "./RunnerStatsPanel";
 import { getErrorMessage } from "./SlicePageParts";
 
 const MAX_NAME_LENGTH = 64;
@@ -241,7 +241,6 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
   const api = useApi();
   const queryClient = useQueryClient();
   const [managing, setManaging] = useState(false);
-  const [viewingStats, setViewingStats] = useState(false);
   const [name, setName] = useState("");
   const [labelInput, setLabelInput] = useState("");
   const shown = daemonName(daemon);
@@ -376,16 +375,15 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {manageable && typeof api.getDaemonStats === "function" && daemon.id ? (
-            <Button
-              aria-expanded={viewingStats}
+          {manageable && daemon.id ? (
+            <Link
               aria-label={`Stats ${shown}`}
-              onClick={() => setViewingStats((open) => !open)}
-              size="xs"
-              variant="secondary"
+              className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-900 shadow-xs transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+              params={{ daemonId: daemon.id }}
+              to="/runners/$daemonId"
             >
-              {viewingStats ? "Hide stats" : "Stats"}
-            </Button>
+              Stats
+            </Link>
           ) : null}
           <Button
             aria-expanded={managing}
@@ -465,8 +463,6 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
           </>
         ) : null}
       </p>
-
-      {viewingStats && daemon.id ? <RunnerStatsPanel daemonId={daemon.id} /> : null}
 
       {managing ? (
         <div className="mt-3 grid gap-4 border-t border-slate-200 pt-3 dark:border-zinc-800 sm:grid-cols-2">

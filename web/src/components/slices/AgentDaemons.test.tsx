@@ -14,7 +14,19 @@ vi.mock("@clerk/tanstack-react-start", () => ({
   useAuth: () => ({ isLoaded: true, isSignedIn: true })
 }));
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, to }: { children: ReactNode; to?: string }) => <a href={to}>{children}</a>
+  Link: ({
+    children,
+    to,
+    "aria-label": ariaLabel
+  }: {
+    children: ReactNode;
+    to?: string;
+    "aria-label"?: string;
+  }) => (
+    <a aria-label={ariaLabel} href={to}>
+      {children}
+    </a>
+  )
 }));
 
 function renderDaemons() {
@@ -257,67 +269,7 @@ describe("AgentDaemons", () => {
     expect(screen.queryByText("laptop-ci")).not.toBeInTheDocument();
   });
 
-  it("renders inline 24h runner stats strip, low disk warning, uptime in Manage, and expandable Stats panel with window switching", async () => {
-    const getDaemonStats = vi.fn().mockImplementation(async ({ window }: { window: string }) => ({
-      daemonId: "agent_own",
-      window,
-      summary: {
-        totalRuns: window === "7d" ? 210 : 42,
-        passedRuns: window === "7d" ? 200 : 38,
-        failedRuns: window === "7d" ? 8 : 2,
-        erroredRuns: window === "7d" ? 2 : 0,
-        queueP50Ms: "2100",
-        queueP95Ms: "5400",
-        queueMeanMs: "2600",
-        runP50Ms: "48000",
-        runP95Ms: "120000",
-        totalP50Ms: "51000",
-        totalExecMs: "1800000"
-      },
-      checks: [
-        {
-          checkName: "e2e-cli",
-          totalRuns: 18,
-          passedRuns: 17,
-          failedRuns: 1,
-          erroredRuns: 0,
-          queueP50Ms: "1900",
-          runP50Ms: "62000",
-          runP95Ms: "110000",
-          totalExecMs: "1120000"
-        }
-      ],
-      buckets: [
-        {
-          bucketStart: "2026-12-06T07:00:00Z",
-          totalRuns: 12,
-          passedRuns: 11,
-          failedRuns: 1,
-          erroredRuns: 0,
-          queueP50Ms: "2000"
-        },
-        {
-          bucketStart: "2026-12-06T08:00:00Z",
-          totalRuns: 30,
-          passedRuns: 27,
-          failedRuns: 1,
-          erroredRuns: 0,
-          queueP50Ms: "2100"
-        }
-      ],
-      recentRuns: [
-        {
-          id: "run_1",
-          changesetId: "cs_abcdef123456",
-          checkName: "e2e-cli",
-          status: "passed",
-          queueMs: "1800",
-          durationMs: "45000",
-          createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString()
-        }
-      ]
-    }));
-
+  it("renders inline 24h runner stats strip, low disk warning, uptime in Manage, and links Stats to the dedicated runner page", async () => {
     apiMock.current = {
       listDaemons: vi.fn().mockResolvedValue({
         daemons: [
@@ -343,8 +295,7 @@ describe("AgentDaemons", () => {
             }
           }
         ]
-      }),
-      getDaemonStats
+      })
     };
     renderDaemons();
 
@@ -357,22 +308,10 @@ describe("AgentDaemons", () => {
     fireEvent.click(screen.getByRole("button", { name: "Manage laptop-ci" }));
     expect(screen.getByText("3h 25m")).toBeInTheDocument();
 
-    // Expand the Stats panel and verify 24h KPIs, chart, per-check table, and recent run.
-    fireEvent.click(screen.getByRole("button", { name: "Stats laptop-ci" }));
-    await waitFor(() =>
-      expect(getDaemonStats).toHaveBeenCalledWith({ daemonId: "agent_own", window: "24h" })
-    );
-    expect(await screen.findByText("Runner stats & latency")).toBeInTheDocument();
-    expect(screen.getByLabelText("Runner throughput chart")).toBeInTheDocument();
-    expect(screen.getAllByText("e2e-cli").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("abcdef1234")).toBeInTheDocument();
-
-    // Switch window to 7d.
-    fireEvent.click(screen.getByRole("button", { name: "7d" }));
-    await waitFor(() =>
-      expect(getDaemonStats).toHaveBeenCalledWith({ daemonId: "agent_own", window: "7d" })
-    );
-    expect(await screen.findByText("210")).toBeInTheDocument();
+    // Stats navigates to the dedicated runner stats page instead of expanding inline.
+    const statsLink = screen.getByRole("link", { name: "Stats laptop-ci" });
+    expect(statsLink).toHaveAttribute("href", "/runners/$daemonId");
+    expect(screen.queryByLabelText("Runner throughput chart")).not.toBeInTheDocument();
   });
 
   it("renders nothing when the runners cannot be listed", async () => {
