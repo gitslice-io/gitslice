@@ -4,16 +4,13 @@ import { describe, it } from "node:test";
 import {
   COOLDOWN_MS,
   RELEASE_NOTES_PATH,
+  RELEASE_NOTES_SLICE_REF,
   buildReleaseEntry,
   findLatestReleaseTag,
   mergeReleaseNotesJson,
   nextPatchTag,
   runAutoRelease,
 } from "./auto-release.js";
-import {
-  isEligibleReleaseNotesChangeset,
-  runAutoSubmitReleaseNotes,
-} from "./auto-submit-release-notes.js";
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -151,6 +148,7 @@ describe("auto-release-cli worker", () => {
           });
         }
         if (req.params.name === "read_file") {
+          assert.equal(req.params.arguments.slice, RELEASE_NOTES_SLICE_REF);
           assert.equal(req.params.arguments.path, RELEASE_NOTES_PATH);
           return mcpSuccess(req.id, {
             path: RELEASE_NOTES_PATH,
@@ -188,11 +186,12 @@ describe("auto-release-cli worker", () => {
     assert.deepEqual(createdTagBody.slice, { account: "gitslice", slice: "gitslice" });
     assert.equal(createdTagBody.name, "v0.4.42");
     assert.equal(createdTagBody.commitId, "sha256:head2222222222");
-    assert.equal(createdChangesetArgs.slice, "gitslice/gitslice");
+    assert.equal(createdChangesetArgs.slice, RELEASE_NOTES_SLICE_REF);
+    assert.equal(createdChangesetArgs.slice, "gitslice/web");
     assert.equal(createdChangesetArgs.title, "release: publish CLI v0.4.42 notes");
     assert.equal(createdChangesetArgs.submit, false);
     assert.equal(createdChangesetArgs.edits.length, 1);
-    assert.equal(createdChangesetArgs.edits[0].path, RELEASE_NOTES_PATH);
+    assert.equal(createdChangesetArgs.edits[0].path, "/gitslice/web/src/routes/cliReleases.json");
 
     const updatedJson = JSON.parse(createdChangesetArgs.edits[0].content);
     assert.equal(updatedJson.releases.length, 2);
@@ -247,153 +246,5 @@ describe("auto-release-cli worker", () => {
     });
     const existing = JSON.stringify({ releases: [entry] });
     assert.equal(mergeReleaseNotesJson(existing, entry).alreadyPresent, true);
-  });
-});
-
-describe("auto-submit-release-notes worker", () => {
-  it("enforces strict single-file, title, draft, and conflict-free invariants", () => {
-    assert.deepEqual(
-      isEligibleReleaseNotesChangeset({
-        status: "draft",
-        title: "release: publish CLI v0.4.42 notes",
-        changed_paths: [RELEASE_NOTES_PATH],
-      }),
-      { ok: true, reason: "eligible" }
-    );
-
-    assert.deepEqual(
-      isEligibleReleaseNotesChangeset({
-        status: "submitted",
-        title: "release: publish CLI v0.4.42 notes",
-        changed_paths: [RELEASE_NOTES_PATH],
-      }),
-      { ok: false, reason: "status_submitted" }
-    );
-
-    assert.deepEqual(
-      isEligibleReleaseNotesChangeset({
-        status: "draft",
-        title: "feat: edit changelog manually",
-        changed_paths: [RELEASE_NOTES_PATH],
-      }),
-      { ok: false, reason: "title_mismatch" }
-    );
-
-    assert.deepEqual(
-      isEligibleReleaseNotesChangeset({
-        status: "draft",
-        title: "release: publish CLI v0.4.42 notes",
-        changed_paths: [RELEASE_NOTES_PATH, "/gitslice/src/cmd/gs/main.go"],
-      }),
-      { ok: false, reason: "unexpected_changed_paths" }
-    );
-
-    assert.deepEqual(
-      isEligibleReleaseNotesChangeset({
-        status: "draft",
-        title: "release: publish CLI v0.4.42 notes",
-        changed_paths: [RELEASE_NOTES_PATH],
-        conflicts: [RELEASE_NOTES_PATH],
-      }),
-      { ok: false, reason: "has_conflicts" }
-    );
-  });
-
-  it("skips non-passing check runs without calling MCP", async () => {
-    let called = false;
-    const res = await runAutoSubmitReleaseNotes(
-      {
-        event: "check_run.completed",
-        check_run: { name: "web/build", status: "failed" },
-        changeset: { id: "cs_1", title: "release: publish CLI v0.4.42 notes" },
-      },
-      fakeGs(),
-      {
-        fetch: async () => {
-          called = true;
-          throw new Error("should not call fetch");
-        },
-      }
-    );
-    assert.deepEqual(res, { action: "skipped", reason: "check_not_passing" });
-    assert.equal(called, false);
-  });
-
-  it("treats blocked submit_changeset as clean waiting state when another required check is still running", async () => {
-    const fetchMock = async (_url, init) => {
-      const req = JSON.parse(String(init?.body));
-      if (req.params.name === "get_changeset") {
-        return mcpSuccess(req.id, {
-          changeset: "abcd123456",
-          changeset_id: "cs_abcd123456",
-          status: "draft",
-          title: "release: publish CLI v0.4.42 notes",
-          changed_paths: [RELEASE_NOTES_PATH],
-        });
-      }
-      if (req.params.name === "submit_changeset") {
-        return mcpSuccess(req.id, {
-          status: "blocked",
-          blocked_reason: 'required check "github-ci" has no result',
-          waiting_for_check: "github-ci",
-        });
-      }
-      throw new Error(`unexpected tool ${req.params.name}`);
-    };
-
-    const res = await runAutoSubmitReleaseNotes(
-      {
-        event: "check_run.completed",
-        check_run: { name: "web/build", status: "passed" },
-        changeset: { id: "cs_abcd123456", title: "release: publish CLI v0.4.42 notes" },
-      },
-      fakeGs(),
-      { fetch: fetchMock }
-    );
-    assert.deepEqual(res, {
-      action: "waiting",
-      reason: 'required check "github-ci" has no result',
-      waitingForCheck: "github-ci",
-    });
-  });
-
-  it("submits eligible release-notes changeset once all checks pass", async () => {
-    const gs = fakeGs();
-    const fetchMock = async (_url, init) => {
-      const req = JSON.parse(String(init?.body));
-      if (req.params.name === "get_changeset") {
-        return mcpSuccess(req.id, {
-          changeset: "abcd123456",
-          changeset_id: "cs_abcd123456",
-          status: "draft",
-          title: "release: publish CLI v0.4.42 notes",
-          changed_paths: [RELEASE_NOTES_PATH],
-        });
-      }
-      if (req.params.name === "submit_changeset") {
-        assert.deepEqual(req.params.arguments, { changeset: "cs_abcd123456" });
-        return mcpSuccess(req.id, {
-          status: "submitted",
-          commit_id: "deadbeef123456",
-        });
-      }
-      throw new Error(`unexpected tool ${req.params.name}`);
-    };
-
-    const res = await runAutoSubmitReleaseNotes(
-      {
-        event: "check_run.completed",
-        check_run: { name: "github-ci", status: "pass" },
-        changeset: { id: "cs_abcd123456", title: "release: publish CLI v0.4.42 notes" },
-      },
-      gs,
-      { fetch: fetchMock }
-    );
-    assert.deepEqual(res, {
-      action: "submitted",
-      status: "submitted",
-      commitId: "deadbeef123456",
-    });
-    assert.deepEqual(gs.outputs, { submitted: "true", commit: "deadbeef123456" });
   });
 });

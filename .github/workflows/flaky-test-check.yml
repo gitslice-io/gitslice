@@ -16,7 +16,7 @@ on:
         default: "3"
         type: string
       packages:
-        description: "Optional Go package pattern override for the root module (e.g. ./internal/mountd)"
+        description: "Optional Go package pattern override for the server module (e.g. ./internal/mountd)"
         required: false
         default: ""
         type: string
@@ -40,6 +40,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: proto
+            dir: proto
+            race: "true"
+            packages: "./..."
+          - name: contracts
+            dir: contracts
+            race: "true"
+            packages: "./..."
           - name: core
             dir: core
             race: "true"
@@ -60,10 +68,18 @@ jobs:
             dir: client/nfsfs
             race: "true"
             packages: "./..."
-          - name: root-concurrency-race
-            dir: .
+          - name: cli
+            dir: cli
             race: "true"
-            packages: "./internal/activity ./internal/agentd ./internal/auth/clerk ./internal/bgloop ./internal/blame ./internal/checkexec ./internal/cli/... ./internal/clusterbus ./internal/events ./internal/gitcompat ./internal/gitimport ./internal/gitmirror ./internal/indexworker ./internal/keylock ./internal/lru ./internal/mountd ./internal/pubsub ./internal/searchshard ./internal/workspace ./server ./service"
+            packages: "./..."
+          - name: server-concurrency-race
+            dir: server
+            race: "true"
+            packages: "./internal/activity ./internal/auth/clerk ./internal/automations ./internal/bgloop ./internal/blame ./internal/clusterbus ./internal/events ./internal/gitimport ./internal/indexworker ./internal/lru ./internal/pubsub ./internal/runnerhub ./internal/searchshard ./gitcompat ./gitmirror ./service ."
+          - name: server-all-shuffled
+            dir: server
+            race: "false"
+            packages: "./..."
           - name: root-all-shuffled
             dir: .
             race: "false"
@@ -96,8 +112,8 @@ jobs:
           fi
           PKGS="$DEFAULT_PACKAGES"
           if [ -n "$INPUT_PACKAGES" ]; then
-            if [ "$MOD_DIR" != "." ]; then
-              echo "Skipping non-root module $MOD_DIR when root package override is set"
+            if [ "$MOD_DIR" != "server" ]; then
+              echo "Skipping non-server module $MOD_DIR when package override is set"
               exit 0
             fi
             PKGS="$INPUT_PACKAGES"
@@ -115,7 +131,7 @@ jobs:
             cd "$MOD_DIR"
             # shellcheck disable=SC2086
             env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL \
-              go test $RACE_FLAG -shuffle=on -count="$COUNT" -timeout=20m -json $PKGS
+              GOWORK=off go test $RACE_FLAG -shuffle=on -count="$COUNT" -timeout=20m -json $PKGS
           ) > "$JSON_LOG"
           STATUS=$?
           set -e

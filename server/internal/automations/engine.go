@@ -689,28 +689,45 @@ func (e *Engine) cancelSuperseded(ctx context.Context, account, triggerID, chang
 	}
 }
 
-// collapseQueued cancels older queued runs in the same concurrency group (or
-// for the same automation when no group is set), leaving any running or
-// waiting run untouched so an in-flight deploy finishes cleanly. When
-// supersededByRunID is non-empty, that run is preserved and named in each
-// canceled run's reason so callers can follow the coalesced run directly.
+// collapseQueued cancels older queued runs of the same automation (so a newer
+// push coalesces waiting deploys of that automation without dropping distinct
+// automations that merely share a concurrency group to serialize execution),
+// leaving any running or waiting run untouched so an in-flight deploy finishes
+// cleanly. When supersededByRunID is non-empty, that run is preserved and named
+// in each canceled run's reason so callers can follow the coalesced run directly.
 func (e *Engine) collapseQueued(ctx context.Context, account, triggerID, concurrencyGroup, supersededByRunID string) {
-	var open []storage.AutomationRun
-	var err error
-	if concurrencyGroup != "" {
-		open, err = e.stores.Automations.OpenAutomationRunsInGroup(ctx, account, concurrencyGroup)
-	} else {
-		open, err = e.stores.Automations.OpenAutomationRuns(ctx, account, triggerID, "")
-	}
+	open, err := e.stores.Automations.OpenAutomationRuns(ctx, account, triggerID, "")
 	if err != nil {
 		return
+	}
+	var superseded *storage.AutomationRun
+	if supersededByRunID != "" {
+		for i := range open {
+			if open[i].ID == supersededByRunID {
+				superseded = &open[i]
+				break
+			}
+		}
+		// Never let an already-canceled or terminal run supersede another run.
+		if superseded == nil || (superseded.Status != storage.AutomationRunQueued && superseded.Status != storage.AutomationRunRunning) {
+			return
+		}
 	}
 	reason := "superseded by a newer queued run"
 	if supersededByRunID != "" {
 		reason = "superseded by newer queued run " + supersededByRunID
 	}
 	for _, run := range open {
-		if run.Status != storage.AutomationRunQueued || (supersededByRunID != "" && run.ID == supersededByRunID) {
+		if run.Status != storage.AutomationRunQueued || run.AutomationID != triggerID {
+			continue
+		}
+		if concurrencyGroup != "" && run.ConcurrencyGroup != concurrencyGroup {
+			continue
+		}
+		if supersededByRunID != "" && run.ID == supersededByRunID {
+			continue
+		}
+		if superseded != nil && !superseded.CreatedAt.IsZero() && run.CreatedAt.After(superseded.CreatedAt) {
 			continue
 		}
 		updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{

@@ -719,3 +719,110 @@ func TestRunnerChangesetMirrorReNudgesOnConcurrentEnqueueAndFullBatch(t *testing
 		t.Fatal("expected Nudge when DrainChangesets hit mirrorClaimBatch limit")
 	}
 }
+
+func TestRunnerChangesetMirrorCoversNarrowAndUmbrellaSlices(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	sliceParent := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "src"}, []string{"/acme/src"}, "public")
+	sliceNarrow := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "cli"}, []string{"/acme/src/cli"}, "public")
+	_ = mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "home"}, []string{"/acme"}, "private")
+	mem.PutCommitWithFiles("sha256:base1", []storage.FileEntry{
+		{Path: "/acme/src/cli/main.go", ContentHash: "sha256:h1", Mode: 0o100644, Size: 5},
+	}, []string{"/acme/src/cli/main.go"})
+
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:            sliceParent.Id,
+		URL:                "https://127.0.0.1/acme/src.git",
+		Branch:             "main",
+		MirrorChangesets:   true,
+		ChangesetRefPrefix: "ci/cs-",
+		CreatedBy:          "user_alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:          sliceNarrow.Id,
+		URL:              "https://127.0.0.1/acme/cli.git",
+		Branch:           "main",
+		MirrorChangesets: false,
+		CreatedBy:        "user_alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = mem.GitMirrors.FinishGitMirror(ctx, sliceParent.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: now})
+	_ = mem.GitMirrors.FinishGitMirror(ctx, sliceNarrow.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: now})
+
+	// Create a changeset in the narrow cli slice (which has MirrorChangesets=false)
+	// touching /acme/src/cli/main.go (covered by sliceParent which has MirrorChangesets=true).
+	csNarrow, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "cli"},
+		BaseCommitId:   "sha256:base1",
+		Title:          "Edit CLI in narrow slice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	psNarrow, err := mem.Changesets.AddPatchset(ctx, csNarrow.Id, "", &corev1.Patchset{
+		BaseCommitId: "sha256:base1",
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/src/cli/main.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/src/cli/main.go", BlobId: "b1", ContentHash: "sha256:h2", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var pushedSlices []string
+	var deletedSlices []string
+	r := &Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Events:              mem.Events,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
+	}
+	r.SetChangesetPusher(ChangesetPusherFuncs{
+		Push: func(_ context.Context, account, slice string, _ Target, spec ChangesetSpec) (*ChangesetPushResult, error) {
+			pushedSlices = append(pushedSlices, account+"/"+slice)
+			return &ChangesetPushResult{GitSHA: "cafebabe1234", Ref: spec.Ref, Subdir: "acme/src"}, nil
+		},
+		Delete: func(_ context.Context, account, slice string, _ Target, _ string) error {
+			deletedSlices = append(deletedSlices, account+"/"+slice)
+			return nil
+		},
+	})
+
+	r.FanOut(ctx, storage.Event{
+		Kind:         storage.EventChangesetUpdated,
+		SliceID:      sliceNarrow.Id,
+		ChangesetID:  csNarrow.Id,
+		PatchsetID:   psNarrow.Id,
+		ChangedPaths: []string{"/acme/src/cli/main.go"},
+	})
+	r.Drain(ctx)
+
+	if len(pushedSlices) != 1 || pushedSlices[0] != "acme/src" {
+		t.Fatalf("pushedSlices = %+v, want [acme/src]", pushedSlices)
+	}
+	evts, err := mem.Events.ClaimEvents(ctx, 10, time.Minute)
+	if err != nil || len(evts) != 1 || evts[0].Kind != storage.EventChangesetMirrored || evts[0].SliceID != sliceParent.Id {
+		t.Fatalf("events = %+v (err=%v), want 1 changeset.mirrored for parent slice", evts, err)
+	}
+
+	// Abandoning the narrow changeset deletes the draft ref on the covering parent mirror.
+	r.FanOut(ctx, storage.Event{
+		Kind:        storage.EventChangesetAbandoned,
+		SliceID:     sliceNarrow.Id,
+		ChangesetID: csNarrow.Id,
+	})
+	r.Drain(ctx)
+	if len(deletedSlices) != 1 || deletedSlices[0] != "acme/src" {
+		t.Fatalf("deletedSlices = %+v, want [acme/src]", deletedSlices)
+	}
+}

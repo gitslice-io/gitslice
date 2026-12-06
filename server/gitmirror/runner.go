@@ -330,10 +330,10 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 	}
 	sliceID := event.SliceID
 	patchsetID := event.PatchsetID
+	changedPaths := event.ChangedPaths
 	var cs *corev1.Changeset
-	var slice *corev1.Slice
 	needAuthCheck := action == storage.GitMirrorChangesetActionPush && r.Auth != nil
-	if (needAuthCheck || sliceID == "" || (action == storage.GitMirrorChangesetActionPush && patchsetID == "")) && r.Changesets != nil {
+	if (needAuthCheck || sliceID == "" || len(changedPaths) == 0 || (action == storage.GitMirrorChangesetActionPush && patchsetID == "")) && r.Changesets != nil {
 		loadedCS, err := r.Changesets.Get(ctx, event.ChangesetID)
 		if err == nil && loadedCS != nil {
 			cs = loadedCS
@@ -342,42 +342,88 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 			}
 			if sliceID == "" && cs.GetAuthoringSlice() != nil && r.Slices != nil {
 				if resolved, serr := r.Slices.Resolve(ctx, cs.GetAuthoringSlice()); serr == nil && resolved != nil {
-					slice = resolved
-					sliceID = slice.GetId()
+					sliceID = resolved.GetId()
+				}
+			}
+			if len(changedPaths) == 0 {
+				if ps := selectChangesetPatchset(cs, patchsetID); ps != nil {
+					changedPaths = changedPathsFromPatchset(ps)
+				}
+				if len(changedPaths) == 0 {
+					changedPaths = cs.GetAffectedPaths()
 				}
 			}
 		}
 	}
-	if sliceID == "" {
-		return
-	}
-	if needAuthCheck {
-		if slice == nil && r.Slices != nil {
-			if resolved, serr := r.Slices.Get(ctx, sliceID); serr == nil {
-				slice = resolved
-			}
-		}
-		if slice == nil || cs == nil {
+
+	// Collect candidate slice mirrors: the authoring slice plus any slice whose
+	// included paths cover the changeset's edited paths (so changesets authored
+	// in narrow or umbrella slices still mirror draft refs on a covering slice
+	// that has mirror_changesets enabled, e.g. gitslice:cli -> gitslice:gitslice).
+	candidateIDs := make([]string, 0, 4)
+	seen := map[string]struct{}{}
+	addCandidate := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
 			return
 		}
-		actor := changesetProposerSubject(event, cs, patchsetID)
-		allowed, err := authz.New(r.Auth).AllowsPublicSliceAutoCompute(ctx, actor, cs.GetAuthor(), slice)
-		if (err != nil || !allowed) && r.Checks != nil && patchsetID != "" {
-			if _, aerr := r.Checks.GetPatchsetCIAllowance(ctx, event.ChangesetID, patchsetID); aerr == nil {
-				allowed, err = true, nil
-			}
-		}
-		if err != nil || !allowed {
-			slog.InfoContext(ctx, "skipping draft changeset git mirror push for external public-slice proposer", "event", event.ID, "slice", sliceID, "changeset", event.ChangesetID, "proposer", actor, "error", err)
+		if _, ok := seen[id]; ok {
 			return
 		}
+		seen[id] = struct{}{}
+		candidateIDs = append(candidateIDs, id)
 	}
-	mirror, err := r.Mirrors.GetGitMirror(ctx, sliceID)
-	if err != nil || !mirror.MirrorChangesets {
+	addCandidate(sliceID)
+	if r.Slices != nil && len(changedPaths) > 0 {
+		if covering, err := r.Slices.CoveringIDsByPath(ctx, changedPaths); err == nil {
+			for _, ids := range covering {
+				for _, id := range ids {
+					addCandidate(id)
+				}
+			}
+		} else {
+			slog.WarnContext(ctx, "resolve covering slices for draft changeset mirrors", "event", event.ID, "changeset", event.ChangesetID, "error", err)
+		}
+	}
+	if action == storage.GitMirrorChangesetActionDelete {
+		if existing, err := r.Mirrors.GetChangesetMirrorByChangeset(ctx, event.ChangesetID); err == nil && existing != nil {
+			addCandidate(existing.SliceID)
+		}
+	}
+	if len(candidateIDs) == 0 {
 		return
 	}
-	if err := r.Mirrors.EnqueueChangesetMirror(ctx, mirror.SliceID, event.ChangesetID, patchsetID, action); err != nil {
-		slog.WarnContext(ctx, "enqueue changeset git mirror", "event", event.ID, "slice", sliceID, "changeset", event.ChangesetID, "action", action, "error", err)
+
+	for _, candidateID := range candidateIDs {
+		mirror, err := r.Mirrors.GetGitMirror(ctx, candidateID)
+		if err != nil || !mirror.MirrorChangesets {
+			continue
+		}
+		if needAuthCheck {
+			var targetSlice *corev1.Slice
+			if r.Slices != nil {
+				if resolved, serr := r.Slices.Get(ctx, candidateID); serr == nil {
+					targetSlice = resolved
+				}
+			}
+			if targetSlice == nil || cs == nil {
+				continue
+			}
+			actor := changesetProposerSubject(event, cs, patchsetID)
+			allowed, aerr := authz.New(r.Auth).AllowsPublicSliceAutoCompute(ctx, actor, cs.GetAuthor(), targetSlice)
+			if (aerr != nil || !allowed) && r.Checks != nil && patchsetID != "" {
+				if _, cerr := r.Checks.GetPatchsetCIAllowance(ctx, event.ChangesetID, patchsetID); cerr == nil {
+					allowed, aerr = true, nil
+				}
+			}
+			if aerr != nil || !allowed {
+				slog.InfoContext(ctx, "skipping draft changeset git mirror push for external public-slice proposer", "event", event.ID, "slice", candidateID, "changeset", event.ChangesetID, "proposer", actor, "error", aerr)
+				continue
+			}
+		}
+		if err := r.Mirrors.EnqueueChangesetMirror(ctx, mirror.SliceID, event.ChangesetID, patchsetID, action); err != nil {
+			slog.WarnContext(ctx, "enqueue changeset git mirror", "event", event.ID, "slice", candidateID, "changeset", event.ChangesetID, "action", action, "error", err)
+		}
 	}
 }
 

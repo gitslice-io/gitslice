@@ -57,7 +57,7 @@ services:
 
 automations:
   # Go CI automations: mirror .github/workflows/ci.yml and run on the account's
-  # automation daemon pool in the image built from ops/ci/Dockerfile.
+  # automation daemon pool in the image built from ci/Dockerfile.
   gofmt:
     description: "gofmt reports no unformatted Go files"
     on: [changeset.created, changeset.updated, manual]
@@ -182,6 +182,7 @@ automations:
       - go.mod
       - go.sum
       - go.work
+      - "!**/*.md"
     manual:
       roles: [admin, writer]
     inputs:
@@ -197,26 +198,13 @@ automations:
     action:
       worker: ops/auto-release.js
 
-  auto-submit-release-notes:
-    description: Auto-submit automated CLI release-notes changesets once all required CI checks pass
-    on: [check_run.completed]
-    paths: [web/src/routes/cliReleases.json]
-    required: false
-    secrets: [GS_RELEASE_BOT_TOKEN]
-    network: [api.gitslice.io]
-    concurrency_group: cli-release-notes-submit
-    concurrency: serial
-    timeout: 2m
-    action:
-      worker: ops/auto-submit-release-notes.js
-
   # Single-VM production backend deploy (design/41_single_vm_deployment.md).
   # Builds a static Linux amd64 gitslice-server binary directly on the production
   # VM with persistent local Go module/build caches and activates it atomically.
   deploy-server-vm:
     description: Build static gitslice-server and activate on the production VM via @gitslice/prod-vm-runners
     on: [push, manual]
-    paths: [cmd/**, core/**, vfs/**, client/**, contracts/**, proto/**, server/**, cli/**, "**/go.mod", "**/go.sum", go.work]
+    paths: [cmd/**, core/**, vfs/**, client/**, contracts/**, proto/**, server/**, cli/**, "**/go.mod", "**/go.sum", go.work, "!**/*.md"]
     manual:
       roles: [admin, writer]
     concurrency_group: prod-vm-server
@@ -266,9 +254,8 @@ automations:
           sudo /opt/gitslice/bin/rollback.sh "$INPUT_RELEASE"
 
   # Full GitHub Actions CI merge gate: waits for every non-manual job in
-  # .github/workflows/ci.yml (Go, Web, Workers, Edge Cache, Postgres, MySQL,
-  # TiDB, and Self-hosted Docker Compose + Playwright E2E) on every mirrored
-  # draft changeset and blocks gs submit until all pass.
+  # .github/workflows/ci.yml (Go, Protobuf, Postgres, MySQL, and TiDB) on every
+  # mirrored draft changeset and blocks gs submit until all pass.
   github-ci:
     description: Block changeset submission until all GitHub Actions CI checks pass on the mirrored draft commit
     on: [changeset.mirrored]

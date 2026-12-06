@@ -3,14 +3,16 @@
 // On push events touching CLI code paths, enforces a 6-hour cooldown since the
 // latest vX.Y.Z tag (bypassed on manual runs), cuts the next patch tag via
 // SliceService/CreateTag (which triggers src/release to build & publish to R2),
-// and opens a release-notes changeset for web/src/routes/cliReleases.json via
-// Gitslice's hosted Streamable HTTP MCP endpoint (/mcp).
+// and opens a release-notes changeset for /gitslice/web/src/routes/cliReleases.json
+// on gitslice/web via Gitslice's hosted Streamable HTTP MCP endpoint (/mcp).
 
 export const API_BASE = "https://api.gitslice.io";
 export const SLICE_ACCOUNT = "gitslice";
 export const SLICE_NAME = "gitslice";
 export const SLICE_REF = `${SLICE_ACCOUNT}/${SLICE_NAME}`;
-export const RELEASE_NOTES_PATH = "/gitslice/src/web/src/routes/cliReleases.json";
+export const RELEASE_NOTES_SLICE_NAME = "web";
+export const RELEASE_NOTES_SLICE_REF = `${SLICE_ACCOUNT}/${RELEASE_NOTES_SLICE_NAME}`;
+export const RELEASE_NOTES_PATH = "/gitslice/web/src/routes/cliReleases.json";
 export const COOLDOWN_MS = 6 * 60 * 60 * 1000;
 export const MAX_RELEASE_ENTRIES = 50;
 export const MAX_COMMIT_ITEMS = 25;
@@ -283,7 +285,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
   }
 
   const currentFile = await mcpCall(fetchFn, token, 2, "read_file", {
-    slice: SLICE_REF,
+    slice: RELEASE_NOTES_SLICE_REF,
     path: RELEASE_NOTES_PATH,
   });
   const merged = mergeReleaseNotesJson(currentFile.content ?? "", entry);
@@ -302,11 +304,11 @@ export async function runAutoRelease(event, gs, deps = {}) {
     "",
     ...entry.items.map((item) => `- ${item}`),
     "",
-    "Auto-submitted by `src/auto-submit-release-notes` once required CI checks pass.",
+    "Auto-submitted by `web/auto-submit-release-notes` once required CI checks pass.",
   ].join("\n");
 
   const cs = await mcpCall(fetchFn, token, 3, "create_changeset", {
-    slice: SLICE_REF,
+    slice: RELEASE_NOTES_SLICE_REF,
     title: `release: publish CLI ${tag} notes`,
     description,
     submit: false,

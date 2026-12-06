@@ -209,6 +209,35 @@ func TestCollapseQueuedCancelsOnlyQueuedRuns(t *testing.T) {
 	}
 }
 
+func TestCollapseQueuedDoesNotCancelDifferentAutomationInSameGroup(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewAutomationStore()
+	engine := NewEngine(Stores{Automations: store}, Options{})
+
+	created, err := store.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{Account: "acme", AutomationID: "workers/deploy-dispatcher", Folder: "/acme/workers", Action: ActionBash, EventID: "e1", EventKind: EventPush, ConcurrencyGroup: "prod-dispatcher", Status: storage.AutomationRunQueued},
+		{Account: "acme", AutomationID: "workers/deploy-dispatcher-images", Folder: "/acme/workers", Action: ActionWorker, EventID: "e1", EventKind: EventPush, ConcurrencyGroup: "prod-dispatcher", Status: storage.AutomationRunQueued},
+	})
+	if err != nil || len(created) != 2 {
+		t.Fatalf("CreateAutomationRuns: %v (%d)", err, len(created))
+	}
+
+	// Collapsing queued runs for both automations from the same push must keep
+	// both queued so concurrency_group serializes them rather than mutually
+	// canceling each other.
+	engine.collapseQueued(ctx, "acme", created[0].AutomationID, "prod-dispatcher", created[0].ID)
+	engine.collapseQueued(ctx, "acme", created[1].AutomationID, "prod-dispatcher", created[1].ID)
+
+	r0, _ := store.GetAutomationRun(ctx, created[0].ID)
+	r1, _ := store.GetAutomationRun(ctx, created[1].ID)
+	if r0.Status != storage.AutomationRunQueued {
+		t.Fatalf("deploy-dispatcher status = %s (%q), want queued", r0.Status, r0.Error)
+	}
+	if r1.Status != storage.AutomationRunQueued {
+		t.Fatalf("deploy-dispatcher-images status = %s (%q), want queued", r1.Status, r1.Error)
+	}
+}
+
 func TestHTTPWaitForCallbackInjectsURLAndWaits(t *testing.T) {
 	ctx := context.Background()
 	store := memory.NewAutomationStore()
