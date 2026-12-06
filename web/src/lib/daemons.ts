@@ -141,5 +141,42 @@ export function formatRunnerSpec(
 }
 
 export function runnerLabels(daemon: AgentDaemon | undefined): string[] {
-  return (daemon?.metadata?.labels ?? []).filter(Boolean);
+  if (!daemon) {
+    return [];
+  }
+  const osTag = daemon.metadata?.os?.trim().toLowerCase() ?? "";
+  const archTag = daemon.metadata?.arch?.trim().toLowerCase() ?? "";
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: string | undefined) => {
+    const v = raw?.trim().toLowerCase() ?? "";
+    if (!v || seen.has(v)) {
+      return;
+    }
+    seen.add(v);
+    out.push(v);
+  };
+  for (const label of daemon.labels ?? []) {
+    push(label);
+  }
+  for (const label of daemon.metadata?.labels ?? []) {
+    const norm = label.trim().toLowerCase();
+    if (!norm || norm === osTag || norm === archTag) {
+      continue;
+    }
+    push(norm);
+  }
+  return out;
+}
+
+export function runnerGroups(daemon: AgentDaemon | undefined): string[] {
+  return (daemon?.groups ?? []).filter(Boolean);
+}
+
+export function isStandaloneJobRunner(daemon: AgentDaemon | undefined): boolean {
+  return daemon?.runtime?.toLowerCase() === "runner";
+}
+
+export function isInAnyPool(daemon: AgentDaemon | undefined): boolean {
+  return (daemon?.ciAccounts?.length ?? 0) > 0 || (daemon?.ciSlices?.length ?? 0) > 0;
 }

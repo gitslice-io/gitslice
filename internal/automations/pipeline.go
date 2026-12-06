@@ -435,11 +435,11 @@ func (e *Engine) dispatchRun(ctx context.Context, run storage.AutomationRun) {
 		e.sendHTTP(ctx, run)
 	case ActionWorker, ActionBash:
 		if run.Action == ActionBash {
-			if run.RunsOn != "" {
+			if e.isDaemonBackedRun(ctx, run) {
+				e.launchDaemonBash(ctx, run)
 				return
 			}
-			if e.isDaemonBackedRun(run) {
-				e.launchDaemonBash(ctx, run)
+			if run.RunsOn != "" {
 				return
 			}
 		}

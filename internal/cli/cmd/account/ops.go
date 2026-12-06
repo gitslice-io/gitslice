@@ -45,9 +45,29 @@ func runCIRunners(app clibase.App, ctx context.Context, opts clibase.Options, ac
 						item.Status = d.GetStatus()
 						item.Version = d.GetVersion()
 						item.Runtime = d.GetRuntime()
+						seenLabel := map[string]struct{}{}
+						addLabel := func(raw string) {
+							v := strings.TrimSpace(raw)
+							if v == "" {
+								return
+							}
+							if _, dup := seenLabel[v]; dup {
+								return
+							}
+							seenLabel[v] = struct{}{}
+							item.Labels = append(item.Labels, v)
+						}
+						for _, l := range d.GetLabels() {
+							addLabel(l)
+						}
 						if m := d.GetMetadata(); m != nil {
 							item.Spec = agentd.FormatRunnerSpec(m)
-							item.Labels = append([]string(nil), m.GetLabels()...)
+							for _, l := range m.GetLabels() {
+								if strings.EqualFold(l, m.GetOs()) || strings.EqualFold(l, m.GetArch()) {
+									continue
+								}
+								addLabel(l)
+							}
 							item.OS = m.GetOs()
 							item.Arch = m.GetArch()
 							item.OSVersion = m.GetOsVersion()

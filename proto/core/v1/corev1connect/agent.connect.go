@@ -50,6 +50,9 @@ const (
 	// AgentServiceUnexposeDaemonProcedure is the fully-qualified name of the AgentService's
 	// UnexposeDaemon RPC.
 	AgentServiceUnexposeDaemonProcedure = "/gitslice.core.v1.AgentService/UnexposeDaemon"
+	// AgentServiceSetDaemonLabelsProcedure is the fully-qualified name of the AgentService's
+	// SetDaemonLabels RPC.
+	AgentServiceSetDaemonLabelsProcedure = "/gitslice.core.v1.AgentService/SetDaemonLabels"
 )
 
 // AgentServiceClient is a client for the gitslice.core.v1.AgentService service.
@@ -77,6 +80,11 @@ type AgentServiceClient interface {
 	// UnexposeDaemon takes the slice back off the list. A slice that still names
 	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
+	// SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
+	// "deploy", "gpu") assigned to a runner by an owner or account admin.
+	// Server-managed labels are trusted for runs_on and pool routing even when
+	// the runner authenticates as a least-privilege non-admin agent.
+	SetDaemonLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error)
 }
 
 // NewAgentServiceClient constructs a client for the gitslice.core.v1.AgentService service. By
@@ -126,17 +134,24 @@ func NewAgentServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(agentServiceMethods.ByName("UnexposeDaemon")),
 			connect.WithClientOptions(opts...),
 		),
+		setDaemonLabels: connect.NewClient[v1.SetDaemonLabelsRequest, v1.AgentDaemon](
+			httpClient,
+			baseURL+AgentServiceSetDaemonLabelsProcedure,
+			connect.WithSchema(agentServiceMethods.ByName("SetDaemonLabels")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // agentServiceClient implements AgentServiceClient.
 type agentServiceClient struct {
-	connect        *connect.Client[v1.DaemonMessage, v1.ServerMessage]
-	standbyPoll    *connect.Client[v1.StandbyPollRequest, v1.StandbyPollResponse]
-	listDaemons    *connect.Client[v1.ListDaemonsRequest, v1.ListDaemonsResponse]
-	renameDaemon   *connect.Client[v1.RenameDaemonRequest, v1.AgentDaemon]
-	exposeDaemon   *connect.Client[v1.ExposeDaemonRequest, v1.AgentDaemon]
-	unexposeDaemon *connect.Client[v1.UnexposeDaemonRequest, v1.AgentDaemon]
+	connect         *connect.Client[v1.DaemonMessage, v1.ServerMessage]
+	standbyPoll     *connect.Client[v1.StandbyPollRequest, v1.StandbyPollResponse]
+	listDaemons     *connect.Client[v1.ListDaemonsRequest, v1.ListDaemonsResponse]
+	renameDaemon    *connect.Client[v1.RenameDaemonRequest, v1.AgentDaemon]
+	exposeDaemon    *connect.Client[v1.ExposeDaemonRequest, v1.AgentDaemon]
+	unexposeDaemon  *connect.Client[v1.UnexposeDaemonRequest, v1.AgentDaemon]
+	setDaemonLabels *connect.Client[v1.SetDaemonLabelsRequest, v1.AgentDaemon]
 }
 
 // Connect calls gitslice.core.v1.AgentService.Connect.
@@ -169,6 +184,11 @@ func (c *agentServiceClient) UnexposeDaemon(ctx context.Context, req *connect.Re
 	return c.unexposeDaemon.CallUnary(ctx, req)
 }
 
+// SetDaemonLabels calls gitslice.core.v1.AgentService.SetDaemonLabels.
+func (c *agentServiceClient) SetDaemonLabels(ctx context.Context, req *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error) {
+	return c.setDaemonLabels.CallUnary(ctx, req)
+}
+
 // AgentServiceHandler is an implementation of the gitslice.core.v1.AgentService service.
 type AgentServiceHandler interface {
 	// Connect is the daemon's long-lived bidirectional channel. The first message
@@ -194,6 +214,11 @@ type AgentServiceHandler interface {
 	// UnexposeDaemon takes the slice back off the list. A slice that still names
 	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
+	// SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
+	// "deploy", "gpu") assigned to a runner by an owner or account admin.
+	// Server-managed labels are trusted for runs_on and pool routing even when
+	// the runner authenticates as a least-privilege non-admin agent.
+	SetDaemonLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error)
 }
 
 // NewAgentServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -239,6 +264,12 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(agentServiceMethods.ByName("UnexposeDaemon")),
 		connect.WithHandlerOptions(opts...),
 	)
+	agentServiceSetDaemonLabelsHandler := connect.NewUnaryHandler(
+		AgentServiceSetDaemonLabelsProcedure,
+		svc.SetDaemonLabels,
+		connect.WithSchema(agentServiceMethods.ByName("SetDaemonLabels")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.AgentService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AgentServiceConnectProcedure:
@@ -253,6 +284,8 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 			agentServiceExposeDaemonHandler.ServeHTTP(w, r)
 		case AgentServiceUnexposeDaemonProcedure:
 			agentServiceUnexposeDaemonHandler.ServeHTTP(w, r)
+		case AgentServiceSetDaemonLabelsProcedure:
+			agentServiceSetDaemonLabelsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -284,4 +317,8 @@ func (UnimplementedAgentServiceHandler) ExposeDaemon(context.Context, *connect.R
 
 func (UnimplementedAgentServiceHandler) UnexposeDaemon(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.UnexposeDaemon is not implemented"))
+}
+
+func (UnimplementedAgentServiceHandler) SetDaemonLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AgentService.SetDaemonLabels is not implemented"))
 }

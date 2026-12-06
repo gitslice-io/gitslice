@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"gitslice.io/gitslice/internal/authz"
+	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -87,6 +88,7 @@ func (s *AgentService) ListDaemons(ctx context.Context, req *corev1.ListDaemonsR
 	if err := s.attachExposures(ctx, subjectID, daemons); err != nil {
 		return nil, err
 	}
+	s.attachGroups(ctx, subjectID, daemons)
 	return &corev1.ListDaemonsResponse{Daemons: daemons}, nil
 }
 
@@ -157,7 +159,61 @@ func (s *AgentService) daemonForManager(ctx context.Context, subjectID string, d
 	if err := s.attachExposures(ctx, subjectID, list); err != nil {
 		return nil, err
 	}
+	s.attachGroups(ctx, subjectID, list)
 	return fresh, nil
+}
+
+// SetDaemonLabels replaces the server-managed purpose labels assigned to a
+// runner. Only the runner's owner or an owner/admin of its account may set them.
+func (s *AgentService) SetDaemonLabels(ctx context.Context, req *corev1.SetDaemonLabelsRequest) (*corev1.AgentDaemon, error) {
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireUnrestrictedKey(ctx, subjectID); err != nil {
+		return nil, err
+	}
+	daemonID := strings.TrimSpace(req.GetDaemonId())
+	if daemonID == "" {
+		return nil, status.Error(codes.InvalidArgument, "daemon_id is required")
+	}
+	labels, err := validateDaemonLabels(req.GetLabels())
+	if err != nil {
+		return nil, err
+	}
+	daemon, mine, err := s.manageableDaemon(ctx, subjectID, daemonID)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := s.Agents.SetDaemonLabels(ctx, daemon.Id, labels)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	return s.daemonForManager(ctx, subjectID, updated, mine)
+}
+
+func validateDaemonLabels(raw []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		kind, canonical, err := automations.ParseRunsOnTarget(trimmed)
+		if err != nil || kind != automations.RunsOnKindLabel {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid runner label %q: use lowercase letters, digits, dots, underscores, or hyphens (e.g. deploy, prod-vm, gpu)", trimmed)
+		}
+		if _, ok := seen[canonical]; ok {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, canonical)
+		if len(out) > 32 {
+			return nil, status.Error(codes.InvalidArgument, "at most 32 labels may be assigned to a runner")
+		}
+	}
+	return out, nil
 }
 
 // RenameDaemon sets the name a daemon is shown by. The daemon's owner (the
@@ -369,4 +425,78 @@ func (s *AgentService) attachCISlices(ctx context.Context, subjectID string, dae
 		}
 	}
 	return nil
+}
+
+// attachGroups fills in the @account/group handles each daemon's registering
+// subject belongs to, among accounts the caller can read.
+func (s *AgentService) attachGroups(ctx context.Context, subjectID string, daemons []*corev1.AgentDaemon) {
+	if len(daemons) == 0 || s.Auth == nil || s.Agents == nil {
+		return
+	}
+	ids := make([]string, len(daemons))
+	for i, d := range daemons {
+		d.Groups = nil
+		ids[i] = d.Id
+	}
+	subjectsByDaemon, err := s.Agents.DaemonSubjects(ctx, ids)
+	if err != nil || len(subjectsByDaemon) == 0 {
+		return
+	}
+	accounts := map[string]bool{}
+	if slugs, err := s.Auth.ListSubjectAccountSlugs(ctx, subjectID); err == nil {
+		for _, slug := range slugs {
+			if s := strings.ToLower(strings.TrimSpace(slug)); s != "" {
+				accounts[s] = true
+			}
+		}
+	}
+	for _, d := range daemons {
+		acct := strings.ToLower(strings.TrimSpace(d.Account))
+		if acct == "" || accounts[acct] {
+			continue
+		}
+		if ok, err := canAuthorizeAccount(ctx, s.Auth, subjectID, acct, authz.ActionRead); err == nil && ok {
+			accounts[acct] = true
+		}
+	}
+	groupsBySubject := map[string][]string{}
+	for acct := range accounts {
+		groups, err := s.Auth.ListGroups(ctx, acct)
+		if err != nil {
+			continue
+		}
+		for _, g := range groups {
+			handle := strings.TrimSpace(g.Handle)
+			if handle == "" {
+				continue
+			}
+			for _, m := range g.Members {
+				sub := strings.ToLower(strings.TrimSpace(m.SubjectID))
+				if sub != "" {
+					groupsBySubject[sub] = append(groupsBySubject[sub], handle)
+				}
+			}
+		}
+	}
+	for _, d := range daemons {
+		sub := strings.ToLower(strings.TrimSpace(subjectsByDaemon[d.Id]))
+		if sub == "" {
+			continue
+		}
+		handles := groupsBySubject[sub]
+		if len(handles) == 0 {
+			continue
+		}
+		seen := map[string]struct{}{}
+		unique := make([]string, 0, len(handles))
+		for _, h := range handles {
+			if _, ok := seen[h]; ok {
+				continue
+			}
+			seen[h] = struct{}{}
+			unique = append(unique, h)
+		}
+		sort.Strings(unique)
+		d.Groups = unique
+	}
 }

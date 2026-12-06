@@ -62,6 +62,10 @@ type checkDispatcher struct {
 // the runs to the trigger run that asked for them. It returns how many runs it
 // created.
 func (d *checkDispatcher) sendChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, specs []checks.CheckSpec, triggerRunID string) (int, error) {
+	return d.sendChecksForTargets(ctx, cs, slice, patchset, specs, triggerRunID, nil)
+}
+
+func (d *checkDispatcher) sendChecksForTargets(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, specs []checks.CheckSpec, triggerRunID string, targets []string) (int, error) {
 	var handOutOrder []string
 	seenHandOut := map[string]struct{}{}
 	created := 0
@@ -78,7 +82,7 @@ func (d *checkDispatcher) sendChecks(ctx context.Context, cs *corev1.Changeset, 
 		// Re-evaluate capacity per check: each CreateCheckRun increments the
 		// daemon's queued count in storage so multi-check batches spread across
 		// runners with free slots automatically.
-		daemonID, refusal := d.pickDaemon(ctx, slice)
+		daemonID, refusal := d.pickDaemonForTargets(ctx, slice, targets)
 		runDaemon := daemonID
 		if refusal != "" {
 			runDaemon = "" // no daemon ran it
@@ -165,13 +169,37 @@ func (d *checkDispatcher) effectiveCIDaemonPool(ctx context.Context, slice *core
 	return pool, true
 }
 
+// MatchesPoolRunsOn reports whether any daemon in the changeset slice's
+// effective runner pool matches targets (server-managed labels, CLI labels,
+// OS/arch, daemon ID/name, or group membership), allowing containerized checks
+// with runs_on to route across the check pool over gRPC.
+func (d *checkDispatcher) MatchesPoolRunsOn(ctx context.Context, run storage.AutomationRun, targets []string) bool {
+	if d == nil || d.Changesets == nil || d.Slices == nil || d.Agents == nil || len(targets) == 0 || run.ChangesetID == "" {
+		return false
+	}
+	cs, err := d.Changesets.Get(ctx, run.ChangesetID)
+	if err != nil || cs == nil {
+		return false
+	}
+	slice, err := d.Slices.Resolve(ctx, cs.AuthoringSlice)
+	if err != nil || slice == nil {
+		return false
+	}
+	daemonID, refusal := d.pickDaemonForTargets(ctx, slice, targets)
+	return daemonID != "" && refusal == ""
+}
+
 // pickDaemon chooses the best eligible CI daemon from the effective pool
 // (slice override or account pool), preferring online daemons with free check
 // capacity. With none reachable it falls back to the first eligible daemon;
 // with none eligible it returns the first daemon and why it may not run them;
 // with no pool, "".
 func (d *checkDispatcher) pickDaemon(ctx context.Context, slice *corev1.Slice) (string, string) {
-	return d.pickDaemonForLoad(ctx, slice, nil)
+	return d.pickDaemonForLoadAndTargets(ctx, slice, nil, nil)
+}
+
+func (d *checkDispatcher) pickDaemonForTargets(ctx context.Context, slice *corev1.Slice, targets []string) (string, string) {
+	return d.pickDaemonForLoadAndTargets(ctx, slice, nil, targets)
 }
 
 type daemonCandidate struct {
@@ -277,14 +305,31 @@ func (d *checkDispatcher) daemonCapacity(ctx context.Context, daemonID string, e
 }
 
 func (d *checkDispatcher) pickDaemonForLoad(ctx context.Context, slice *corev1.Slice, extraLoad map[string]int) (string, string) {
+	return d.pickDaemonForLoadAndTargets(ctx, slice, extraLoad, nil)
+}
+
+func (d *checkDispatcher) pickDaemonForLoadAndTargets(ctx context.Context, slice *corev1.Slice, extraLoad map[string]int, targets []string) (string, string) {
 	pool, fromAccount := d.effectiveCIDaemonPool(ctx, slice)
 	if len(pool) == 0 {
 		return "", ""
 	}
+	var daemonsByID map[string]*corev1.AgentDaemon
+	var subjectsByID map[string]string
+	if len(targets) > 0 && d.Agents != nil {
+		daemonsByID, _ = d.Agents.GetDaemonsByIDs(ctx, pool)
+		subjectsByID, _ = d.Agents.DaemonSubjects(ctx, pool)
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
 	firstRefusal, fallback := "", ""
 	var best daemonCandidate
 	haveBest := false
 	for idx, daemonID := range pool {
+		if len(targets) > 0 {
+			daemon := daemonsByID[daemonID]
+			if daemon == nil || !d.daemonMatchesRunsOn(ctx, account, daemon, subjectsByID[daemonID], targets) {
+				continue
+			}
+		}
 		if !fromAccount {
 			if refusal := d.ciDaemonRefusal(ctx, slice.GetId(), daemonID); refusal != "" {
 				if firstRefusal == "" {
@@ -312,7 +357,75 @@ func (d *checkDispatcher) pickDaemonForLoad(ctx context.Context, slice *corev1.S
 	if fallback != "" {
 		return fallback, ""
 	}
+	if len(targets) > 0 {
+		if firstRefusal != "" {
+			return pool[0], firstRefusal
+		}
+		return "", ""
+	}
 	return pool[0], firstRefusal
+}
+
+func (d *checkDispatcher) daemonMatchesRunsOn(ctx context.Context, account string, daemon *corev1.AgentDaemon, subjectID string, targets []string) bool {
+	if daemon == nil {
+		return false
+	}
+	labels := map[string]bool{}
+	addLabel := func(raw string) {
+		if v := strings.ToLower(strings.TrimSpace(raw)); v != "" {
+			labels[v] = true
+		}
+	}
+	for _, l := range daemon.GetLabels() {
+		addLabel(l)
+	}
+	if meta := daemon.GetMetadata(); meta != nil {
+		for _, l := range meta.GetLabels() {
+			addLabel(l)
+		}
+		addLabel(meta.GetOs())
+		addLabel(meta.GetArch())
+	}
+	addLabel(daemon.GetName())
+	addLabel(daemon.GetDisplayName())
+
+	for _, raw := range targets {
+		kind, canonical, err := automations.ParseRunsOnTarget(raw)
+		if err != nil {
+			continue
+		}
+		switch kind {
+		case automations.RunsOnKindAgent:
+			if strings.EqualFold(daemon.GetId(), canonical) || (subjectID != "" && strings.EqualFold(subjectID, canonical)) {
+				return true
+			}
+		case automations.RunsOnKindLabel:
+			if labels[canonical] {
+				return true
+			}
+		case automations.RunsOnKindGroup:
+			groupLookup, ok := d.Auth.(interface {
+				GetGroup(context.Context, string, string) (*storage.AccountGroup, error)
+			})
+			if !ok || subjectID == "" {
+				continue
+			}
+			acct, groupName, parsed := storage.ParseGroupRef(canonical)
+			if !parsed || (account != "" && !strings.EqualFold(acct, account)) {
+				continue
+			}
+			group, gerr := groupLookup.GetGroup(ctx, acct, groupName)
+			if gerr != nil || group == nil {
+				continue
+			}
+			for _, m := range group.Members {
+				if strings.EqualFold(strings.TrimSpace(m.SubjectID), subjectID) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // daemonReachable reports whether a daemon is connected here or counts as
@@ -620,10 +733,14 @@ func (d *checkDispatcher) LaunchAutomationBash(ctx context.Context, run storage.
 	if !ok {
 		return 0, fmt.Errorf("automation %s has no runnable container bash spec", run.AutomationID)
 	}
-	if daemonID, _ := d.pickDaemon(ctx, slice); daemonID == "" && checkSpec.Image == "" && checkSpec.Build == nil && checkSpecInSlice(slice, checkSpec) {
+	var targets []string
+	if spec.Automation.Action.Bash != nil {
+		targets = spec.Automation.Action.Bash.RunsOn
+	}
+	if daemonID, _ := d.pickDaemonForTargets(ctx, slice, targets); daemonID == "" && checkSpec.Image == "" && checkSpec.Build == nil && checkSpecInSlice(slice, checkSpec) {
 		return 0, nil
 	}
-	return d.sendChecks(ctx, cs, slice, patchset, []checks.CheckSpec{checkSpec}, run.ID)
+	return d.sendChecksForTargets(ctx, cs, slice, patchset, []checks.CheckSpec{checkSpec}, run.ID, targets)
 }
 
 func checkSpecInSlice(slice *corev1.Slice, spec checks.CheckSpec) bool {

@@ -212,7 +212,9 @@ type AgentStore interface {
 	ListDaemons(ctx context.Context, subjectID string) ([]*corev1.AgentDaemon, error)
 	ListDaemonsForAccounts(ctx context.Context, accounts []string) ([]*corev1.AgentDaemon, error)
 	DaemonSubject(ctx context.Context, daemonID string) (string, error)
+	DaemonSubjects(ctx context.Context, daemonIDs []string) (map[string]string, error)
 	RenameDaemon(ctx context.Context, daemonID, displayName string) (*corev1.AgentDaemon, error)
+	SetDaemonLabels(ctx context.Context, daemonID string, labels []string) (*corev1.AgentDaemon, error)
 	ExposeDaemon(ctx context.Context, daemonID, sliceID, exposedBy string) error
 	UnexposeDaemon(ctx context.Context, daemonID, sliceID string) error
 	DaemonExposedTo(ctx context.Context, daemonID, sliceID string) (bool, error)

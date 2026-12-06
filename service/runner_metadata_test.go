@@ -161,3 +161,134 @@ func TestStandaloneRunnerClaimRegistersMetadataWithoutDuplicatingUnifiedDaemon(t
 		t.Fatalf("expected exactly 2 daemons (standalone + unified), got %d", len(all))
 	}
 }
+
+func TestSetDaemonLabelsSurvivesReconnectAndAttachesGroups(t *testing.T) {
+	ctx := context.Background()
+	mem, handlers := newSliceMemberHandlers(t)
+	alice := subjectCtx("user_alice")
+
+	// Register a daemon and put its owner in an account group.
+	poll, err := handlers.Agent.StandbyPoll(alice, &corev1.StandbyPollRequest{
+		Name:    "deploy-vm",
+		Runtime: "automation",
+		Version: "0.2.0",
+	})
+	if err != nil {
+		t.Fatalf("StandbyPoll: %v", err)
+	}
+	if _, err := mem.Auth.CreateGroup(ctx, "acme", "prod-vm-runners", "Deploy fleet", "user_alice"); err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	if _, err := mem.Auth.AddGroupMember(ctx, "acme", "prod-vm-runners", "user_alice", "user_alice"); err != nil {
+		t.Fatalf("AddGroupMember: %v", err)
+	}
+
+	// Set server-managed labels.
+	labeled, err := handlers.Agent.SetDaemonLabels(alice, &corev1.SetDaemonLabelsRequest{
+		DaemonId: poll.GetDaemonId(),
+		Labels:   []string{"Deploy", "prod-vm", "deploy"},
+	})
+	if err != nil {
+		t.Fatalf("SetDaemonLabels: %v", err)
+	}
+	if !reflect.DeepEqual(labeled.GetLabels(), []string{"deploy", "prod-vm"}) {
+		t.Fatalf("labels = %v, want [deploy prod-vm]", labeled.GetLabels())
+	}
+	if !reflect.DeepEqual(labeled.GetGroups(), []string{"@acme/prod-vm-runners"}) {
+		t.Fatalf("groups = %v, want [@acme/prod-vm-runners]", labeled.GetGroups())
+	}
+
+	// Invalid label is rejected.
+	if _, err := handlers.Agent.SetDaemonLabels(alice, &corev1.SetDaemonLabelsRequest{
+		DaemonId: poll.GetDaemonId(),
+		Labels:   []string{"bad label!"},
+	}); err == nil {
+		t.Fatal("expected error for invalid label")
+	}
+
+	// Reconnecting must NOT wipe server-managed labels.
+	if _, err := handlers.Agent.StandbyPoll(alice, &corev1.StandbyPollRequest{
+		Name:    "deploy-vm",
+		Runtime: "automation",
+		Version: "0.3.0",
+		Metadata: &corev1.RunnerMetadata{
+			Os:   "linux",
+			Arch: "amd64",
+		},
+	}); err != nil {
+		t.Fatalf("reconnect StandbyPoll: %v", err)
+	}
+	listed, err := handlers.Agent.ListDaemons(alice, &corev1.ListDaemonsRequest{})
+	if err != nil {
+		t.Fatalf("ListDaemons: %v", err)
+	}
+	if len(listed.GetDaemons()) != 1 || !reflect.DeepEqual(listed.GetDaemons()[0].GetLabels(), []string{"deploy", "prod-vm"}) {
+		t.Fatalf("server labels did not survive reconnect: %+v", listed.GetDaemons())
+	}
+}
+
+func TestCheckPoolLabelRoutingPicksMatchingOnlineDaemon(t *testing.T) {
+	ctx := context.Background()
+	mem, handlers := newSliceMemberHandlers(t)
+	alice := subjectCtx("user_alice")
+
+	slice, err := mem.Slices.Resolve(ctx, &corev1.SliceRef{Account: "acme", Slice: "payment"})
+	if err != nil {
+		t.Fatalf("Resolve slice: %v", err)
+	}
+
+	mac, err := handlers.Agent.StandbyPoll(alice, &corev1.StandbyPollRequest{
+		Name:    "mac-primary",
+		Runtime: "automation",
+		Version: "0.2.0",
+		Metadata: &corev1.RunnerMetadata{
+			Os:   "darwin",
+			Arch: "arm64",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpu, err := handlers.Agent.StandbyPoll(alice, &corev1.StandbyPollRequest{
+		Name:    "linux-gpu",
+		Runtime: "automation",
+		Version: "0.2.0",
+		Metadata: &corev1.RunnerMetadata{
+			Os:   "linux",
+			Arch: "amd64",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Agent.SetDaemonLabels(alice, &corev1.SetDaemonLabelsRequest{
+		DaemonId: gpu.GetDaemonId(),
+		Labels:   []string{"gpu", "ci"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mem.Slices.SetAccountCIDaemons(ctx, "acme", []string{mac.GetDaemonId(), gpu.GetDaemonId()}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default (no target) picks primary (#1 mac-primary).
+	gotDefault, refusal := handlers.Agent.dispatcher.pickDaemonForTargets(ctx, slice, nil)
+	if refusal != "" || gotDefault != mac.GetDaemonId() {
+		t.Fatalf("default pick = (%q, %q), want %q", gotDefault, refusal, mac.GetDaemonId())
+	}
+	// Label target "gpu" skips mac-primary and picks linux-gpu.
+	gotGPU, refusal := handlers.Agent.dispatcher.pickDaemonForTargets(ctx, slice, []string{"gpu"})
+	if refusal != "" || gotGPU != gpu.GetDaemonId() {
+		t.Fatalf("gpu pick = (%q, %q), want %q", gotGPU, refusal, gpu.GetDaemonId())
+	}
+	// OS target "darwin" picks mac-primary even without an explicit "darwin" label.
+	gotDarwin, refusal := handlers.Agent.dispatcher.pickDaemonForTargets(ctx, slice, []string{"darwin"})
+	if refusal != "" || gotDarwin != mac.GetDaemonId() {
+		t.Fatalf("darwin pick = (%q, %q), want %q", gotDarwin, refusal, mac.GetDaemonId())
+	}
+	// Unmatched target returns empty so non-pool runs_on runners can claim instead.
+	gotNone, _ := handlers.Agent.dispatcher.pickDaemonForTargets(ctx, slice, []string{"nonexistent-fleet"})
+	if gotNone != "" {
+		t.Fatalf("unmatched target pick = %q, want empty", gotNone)
+	}
+}

@@ -58,6 +58,8 @@ type agentDaemonOutput struct {
 	CISlices    []string                   `json:"ci_slices,omitempty"`
 	Manageable  bool                       `json:"manageable"`
 	ExposedTo   []string                   `json:"exposed_to,omitempty"`
+	Labels      []string                   `json:"labels,omitempty"`
+	Groups      []string                   `json:"groups,omitempty"`
 	Metadata    *agentDaemonMetadataOutput `json:"metadata,omitempty"`
 	specSummary string                     `json:"-"`
 }
@@ -96,6 +98,8 @@ func agentDaemonToOutput(daemon *corev1.AgentDaemon) agentDaemonOutput {
 		LastSeenAt:  daemon.GetLastSeenAt(),
 		Mine:        daemon.GetMine(),
 		Manageable:  daemon.GetManageable(),
+		Labels:      append([]string(nil), daemon.GetLabels()...),
+		Groups:      append([]string(nil), daemon.GetGroups()...),
 		Metadata:    runnerMetadataToOutput(daemon.GetMetadata()),
 		specSummary: agentd.FormatRunnerSpec(daemon.GetMetadata()),
 	}
@@ -212,7 +216,35 @@ You can rename the daemons you started and those of agents you own.`,
 	}
 	renameCmd.Flags().BoolVar(&renameClear, "clear", false, "drop the name, showing the registered one again")
 
-	agentCmd.AddCommand(r.agentCreateCommand(opts), startCmd, statusCmd, stopCmd, renameCmd, exposeCmd, unexposeCmd, r.agentDoctorCommand(opts), r.agentInstallCommand(opts), r.agentUninstallCommand(opts), r.agentRunnerCommand(opts))
+	labelClear := false
+	labelAdd := false
+	labelRemove := false
+	labelCmd := &cobra.Command{
+		Use:   "label <daemon> [label...]",
+		Short: "Set, add, remove, or clear server-managed purpose labels on a runner",
+		Long: `Manage trusted purpose labels (such as ci, deploy, prod-vm, macos, gpu) on a
+runner without restarting it. Labels assigned here are honored by automation
+runs_on routing and label-filtered CI checks even for non-admin runner agents.`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			labels := args[1:]
+			if labelClear && (len(labels) > 0 || labelAdd || labelRemove) {
+				return userError("invalid_args", "--clear cannot be combined with labels, --add, or --remove", "Usage: gs agent label <daemon> <label>... | gs agent label <daemon> --clear")
+			}
+			if labelAdd && labelRemove {
+				return userError("invalid_args", "--add and --remove cannot both be set", "Pass either --add or --remove.")
+			}
+			if !labelClear && len(labels) == 0 {
+				return userError("invalid_args", "give at least one label, or --clear to remove all labels", "Usage: gs agent label <daemon> <label>... | gs agent label <daemon> --clear")
+			}
+			return r.runAgentLabel(cmd.Context(), *opts, args[0], labels, labelAdd, labelRemove, labelClear)
+		},
+	}
+	labelCmd.Flags().BoolVar(&labelAdd, "add", false, "add label(s) to the runner's existing labels")
+	labelCmd.Flags().BoolVar(&labelRemove, "remove", false, "remove label(s) from the runner's existing labels")
+	labelCmd.Flags().BoolVar(&labelClear, "clear", false, "clear all server-managed labels on the runner")
+
+	agentCmd.AddCommand(r.agentCreateCommand(opts), startCmd, statusCmd, stopCmd, renameCmd, labelCmd, exposeCmd, unexposeCmd, r.agentDoctorCommand(opts), r.agentInstallCommand(opts), r.agentUninstallCommand(opts), r.agentRunnerCommand(opts))
 	return agentCmd
 }
 

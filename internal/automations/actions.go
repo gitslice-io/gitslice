@@ -76,7 +76,7 @@ func (e *Engine) EnsureProjectedChecks(ctx context.Context, run storage.Automati
 	if json.Unmarshal(run.Spec, &spec) != nil || len(spec.Automation.Checks) == 0 {
 		return
 	}
-	if e.isDaemonBackedRun(run) {
+	if e.isDaemonBackedRun(ctx, run) {
 		return
 	}
 	existing := map[string]bool{}
@@ -178,17 +178,34 @@ func (e *Engine) SecretsFor(ctx context.Context, folder string, names []string) 
 	return out, missing, nil
 }
 
-func (e *Engine) isDaemonBackedRun(run storage.AutomationRun) bool {
-	if run.Action == ActionBash && run.RunsOn == "" {
-		var spec RunSpec
-		if json.Unmarshal(run.Spec, &spec) == nil && spec.Automation.Action.Bash != nil {
-			b := spec.Automation.Action.Bash
-			if b.UsesDaemonContainer() {
-				return true
-			}
-			if e.launcher != nil && !e.HasCloudDispatcher() && run.ChangesetID != "" {
-				return true
-			}
+// TargetedCheckMatcher is optionally implemented by a CheckLauncher to report
+// whether a changeset-scoped container bash run with explicit runs_on targets
+// matches a daemon in the slice/account check pool.
+type TargetedCheckMatcher interface {
+	MatchesPoolRunsOn(ctx context.Context, run storage.AutomationRun, targets []string) bool
+}
+
+func (e *Engine) isDaemonBackedRun(ctx context.Context, run storage.AutomationRun) bool {
+	if run.Action != ActionBash {
+		return false
+	}
+	var spec RunSpec
+	if json.Unmarshal(run.Spec, &spec) != nil || spec.Automation.Action.Bash == nil {
+		return false
+	}
+	b := spec.Automation.Action.Bash
+	if run.RunsOn == "" {
+		if b.UsesDaemonContainer() {
+			return true
+		}
+		if e.launcher != nil && !e.HasCloudDispatcher() && run.ChangesetID != "" {
+			return true
+		}
+		return false
+	}
+	if run.ChangesetID != "" && b.HasContainer() {
+		if matcher, ok := e.launcher.(TargetedCheckMatcher); ok && matcher.MatchesPoolRunsOn(ctx, run, b.RunsOn) {
+			return true
 		}
 	}
 	return false
@@ -283,7 +300,7 @@ func (e *Engine) ReopenForCheckRerun(ctx context.Context, runID string) {
 		return
 	}
 	run, err := e.stores.Automations.GetAutomationRun(ctx, runID)
-	if err != nil || run == nil || !e.isDaemonBackedRun(*run) {
+	if err != nil || run == nil || !e.isDaemonBackedRun(ctx, *run) {
 		return
 	}
 	if !storage.AutomationRunFinal(run.Status) {
@@ -321,7 +338,7 @@ func (e *Engine) FinishIfDone(ctx context.Context, runID string) {
 	}
 	inCallback := run.Status == storage.AutomationRunRunning && !run.Deadline.IsZero()
 	isOpen := run.Status == storage.AutomationRunWaiting || inCallback
-	canResettleCheck := e.isDaemonBackedRun(*run) && storage.AutomationRunFinal(run.Status)
+	canResettleCheck := e.isDaemonBackedRun(ctx, *run) && storage.AutomationRunFinal(run.Status)
 	if !isOpen && !canResettleCheck {
 		return
 	}

@@ -200,6 +200,33 @@ func (s *AgentStore) DaemonSubject(ctx context.Context, daemonID string) (string
 	return s.b.agentDaemonOwner[daemonID], nil
 }
 
+func (s *AgentStore) DaemonSubjects(ctx context.Context, daemonIDs []string) (map[string]string, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	out := make(map[string]string, len(daemonIDs))
+	for _, raw := range daemonIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if owner, ok := s.b.agentDaemonOwner[id]; ok {
+			out[id] = owner
+		}
+	}
+	return out, nil
+}
+
+func (s *AgentStore) SetDaemonLabels(ctx context.Context, daemonID string, labels []string) (*corev1.AgentDaemon, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	d, ok := s.b.agentDaemons[daemonID]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	d.Labels = storage.NormalizeDaemonLabels(labels)
+	return s.b.cloneDaemon(d), nil
+}
+
 func (s *AgentStore) RenameDaemon(ctx context.Context, daemonID, displayName string) (*corev1.AgentDaemon, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

@@ -78,6 +78,7 @@ type runnerCallerIdentity struct {
 	verifiedDaemonID string
 	isAdmin          bool
 	labels           map[string]bool
+	trustedLabels    map[string]bool
 	groupCache       map[string]bool
 }
 
@@ -87,14 +88,48 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 		return nil, err
 	}
 	verifiedDaemonID := ""
+	trustedLabels := map[string]bool{}
+	addTrusted := func(values ...string) {
+		for _, raw := range values {
+			if l := strings.ToLower(strings.TrimSpace(raw)); l != "" {
+				trustedLabels[l] = true
+			}
+		}
+	}
 	if daemonID := strings.TrimSpace(req.DaemonID); daemonID != "" {
 		if s.Agents == nil {
 			return nil, errors.New("agent daemon lookup is not configured")
 		}
-		if _, _, merr := manageableDaemon(ctx, s.Auth, s.Agents, subjectID, daemonID); merr != nil {
+		daemon, _, merr := manageableDaemon(ctx, s.Auth, s.Agents, subjectID, daemonID)
+		if merr != nil {
 			return nil, merr
 		}
 		verifiedDaemonID = strings.ToLower(daemonID)
+		addTrusted(daemon.GetLabels()...)
+		if meta := daemon.GetMetadata(); meta != nil {
+			addTrusted(meta.GetOs(), meta.GetArch())
+		}
+	} else if s.Agents != nil {
+		// Load server-managed labels from the standalone runner's daemon record(s)
+		// for this account so admin-assigned labels work for least-privilege agents.
+		if daemons, derr := s.Agents.ListDaemons(ctx, subjectID); derr == nil {
+			reqName := strings.TrimSpace(req.Name)
+			for _, d := range daemons {
+				if !strings.EqualFold(d.GetAccount(), account) {
+					continue
+				}
+				if reqName != "" && !strings.EqualFold(d.GetName(), reqName) {
+					continue
+				}
+				addTrusted(d.GetLabels()...)
+				if meta := d.GetMetadata(); meta != nil {
+					addTrusted(meta.GetOs(), meta.GetArch())
+				}
+			}
+		}
+	}
+	if req.Metadata != nil {
+		addTrusted(req.Metadata.OS, req.Metadata.Arch)
 	}
 	labels := map[string]bool{}
 	if l := strings.ToLower(strings.TrimSpace(req.Label)); l != "" {
@@ -112,13 +147,14 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 		verifiedDaemonID: verifiedDaemonID,
 		isAdmin:          isAdmin,
 		labels:           labels,
+		trustedLabels:    trustedLabels,
 		groupCache:       map[string]bool{},
 	}, nil
 }
 
 // matchesRunsOn reports whether caller is authorized to execute a job whose
 // action.bash.runs_on lists targets (agent IDs, @account/group agent groups,
-// or agent usernames / admin-claimed labels).
+// agent usernames, server-managed daemon labels, or admin-claimed CLI labels).
 func (s *AutomationRunService) matchesRunsOn(ctx context.Context, caller *runnerCallerIdentity, jobAccount string, targets []string) bool {
 	for _, raw := range targets {
 		kind, canonical, err := automations.ParseRunsOnTarget(raw)
@@ -160,6 +196,9 @@ func (s *AutomationRunService) matchesRunsOn(ctx context.Context, caller *runner
 			}
 		case automations.RunsOnKindLabel:
 			if caller.username != "" && caller.username == canonical {
+				return true
+			}
+			if caller.trustedLabels[canonical] {
 				return true
 			}
 			if caller.isAdmin && caller.labels[canonical] {

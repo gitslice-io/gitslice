@@ -11,6 +11,10 @@ import { sliceRefKeyPrefix } from "../../queries/slices";
 import {
   daemonName,
   formatByteSize,
+  isInAnyPool,
+  isStandaloneJobRunner,
+  runnerGroups,
+  runnerLabels,
   sortDaemonsOnlineFirst
 } from "../../lib/daemons";
 import { toSliceRouteParams } from "../../lib/sliceRoutes";
@@ -22,6 +26,7 @@ import { RunnerIdChip, RunnerSpecBadges, RunnerStatusPill } from "./RunnerUI";
 import { getErrorMessage } from "./SlicePageParts";
 
 const MAX_NAME_LENGTH = 64;
+const LABEL_SUGGESTIONS = ["ci", "deploy", "prod", "gpu", "macos"] as const;
 
 // parseSliceInput reads "account/slice" or "account:slice".
 function parseSliceInput(input: string): SliceRef | null {
@@ -29,13 +34,20 @@ function parseSliceInput(input: string): SliceRef | null {
   return match ? { account: match[1], slice: match[2] } : null;
 }
 
+type RunnerFilter =
+  | { kind: "all" }
+  | { kind: "ci_pool" }
+  | { kind: "job_runners" }
+  | { kind: "tag"; value: string };
+
 // AgentDaemons lists the registered runners you started with
 // `gs agent start --automation --name <name>` (and those of agents/accounts
-// you administer), sorted online-first with offline/historical runners tucked
-// in a native <details> disclosure to keep the active fleet scannable.
+// you administer), sorted online-first with purpose filters, server-managed
+// label editing, and offline runners tucked in a native <details> disclosure.
 export function AgentDaemons() {
   const api = useApi();
   const { isLoaded, isSignedIn } = useAppAuth();
+  const [filter, setFilter] = useState<RunnerFilter>({ kind: "all" });
   const enabled = Boolean(isLoaded && isSignedIn);
   const query = useQuery({
     ...agentDaemonsQuery(api),
@@ -46,8 +58,49 @@ export function AgentDaemons() {
     return null;
   }
   const sorted = sortDaemonsOnlineFirst(query.data ?? []);
-  const onlineDaemons = sorted.filter((d) => d.status === "online");
-  const offlineDaemons = sorted.filter((d) => d.status !== "online");
+  const hasPoolRunners = sorted.some((d) => isInAnyPool(d));
+  const hasJobRunners = sorted.some((d) => isStandaloneJobRunner(d));
+
+  const filterTags: string[] = [];
+  const seenTag = new Set<string>();
+  for (const daemon of sorted) {
+    for (const group of runnerGroups(daemon)) {
+      if (!seenTag.has(group)) {
+        seenTag.add(group);
+        filterTags.push(group);
+      }
+    }
+    for (const label of runnerLabels(daemon)) {
+      if (!seenTag.has(label)) {
+        seenTag.add(label);
+        filterTags.push(label);
+      }
+    }
+  }
+
+  const filtered = sorted.filter((daemon) => {
+    switch (filter.kind) {
+      case "all":
+        return true;
+      case "ci_pool":
+        return isInAnyPool(daemon);
+      case "job_runners":
+        return isStandaloneJobRunner(daemon);
+      case "tag":
+        return (
+          runnerGroups(daemon).includes(filter.value) ||
+          runnerLabels(daemon).includes(filter.value)
+        );
+    }
+  });
+  const onlineDaemons = filtered.filter((d) => d.status === "online");
+  const offlineDaemons = filtered.filter((d) => d.status !== "online");
+  const showFilterBar = sorted.length > 1 && (hasPoolRunners || hasJobRunners || filterTags.length > 0);
+
+  const filterPillClass = (active: boolean) =>
+    active
+      ? "inline-flex items-center rounded-full bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-950"
+      : "inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100";
 
   return (
     <section aria-labelledby="runners-heading">
@@ -65,7 +118,8 @@ export function AgentDaemons() {
               gs agent start --automation --name &lt;name&gt;
             </code>{" "}
             or <code className="font-mono text-[11px]">gs agent runner</code> — yours and those of
-            agents and accounts you administer.
+            agents and accounts you administer. Assign labels inside Manage to route CI checks or
+            deploy automations to specific machines.
           </InfoPopover>
         </div>
         {sorted.length > 0 ? (
@@ -76,6 +130,53 @@ export function AgentDaemons() {
         ) : null}
       </div>
 
+      {showFilterBar ? (
+        <div aria-label="Filter runners" className="mt-2.5 flex flex-wrap items-center gap-1.5" role="group">
+          <button
+            aria-pressed={filter.kind === "all"}
+            className={filterPillClass(filter.kind === "all")}
+            onClick={() => setFilter({ kind: "all" })}
+            type="button"
+          >
+            All ({sorted.length})
+          </button>
+          {hasPoolRunners ? (
+            <button
+              aria-pressed={filter.kind === "ci_pool"}
+              className={filterPillClass(filter.kind === "ci_pool")}
+              onClick={() => setFilter({ kind: "ci_pool" })}
+              type="button"
+            >
+              CI pool
+            </button>
+          ) : null}
+          {hasJobRunners ? (
+            <button
+              aria-pressed={filter.kind === "job_runners"}
+              className={filterPillClass(filter.kind === "job_runners")}
+              onClick={() => setFilter({ kind: "job_runners" })}
+              type="button"
+            >
+              Job runners
+            </button>
+          ) : null}
+          {filterTags.map((tag) => {
+            const active = filter.kind === "tag" && filter.value === tag;
+            return (
+              <button
+                aria-pressed={active}
+                className={`${filterPillClass(active)} font-mono`}
+                key={tag}
+                onClick={() => setFilter(active ? { kind: "all" } : { kind: "tag", value: tag })}
+                type="button"
+              >
+                {tag}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       <div className="mt-3 grid gap-3">
         {sorted.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-300 p-4 text-sm leading-6 text-slate-600 dark:border-zinc-700 dark:text-zinc-400">
@@ -85,6 +186,17 @@ export function AgentDaemons() {
               gs agent start --automation --name &lt;name&gt;
             </code>{" "}
             and it appears here.
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-slate-200 p-4 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+            No runners match this filter.{" "}
+            <button
+              className="font-medium text-sky-700 underline underline-offset-2 dark:text-sky-300"
+              onClick={() => setFilter({ kind: "all" })}
+              type="button"
+            >
+              Show all runners
+            </button>
           </div>
         ) : (
           <>
@@ -129,14 +241,17 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
   const queryClient = useQueryClient();
   const [managing, setManaging] = useState(false);
   const [name, setName] = useState("");
+  const [labelInput, setLabelInput] = useState("");
   const shown = daemonName(daemon);
   const renamed = Boolean(daemon.displayName) && daemon.displayName !== daemon.name;
   const online = daemon.status === "online";
   const ciSlices = daemon.ciSlices ?? [];
   const ciAccounts = daemon.ciAccounts ?? [];
   const exposedTo = daemon.exposedTo ?? [];
+  const serverLabels = daemon.labels ?? [];
   const manageable = daemon.manageable !== false;
-  const isStandaloneRunner = daemon.runtime?.toLowerCase() === "runner";
+  const standalone = isStandaloneJobRunner(daemon);
+  const inPool = isInAnyPool(daemon);
   const [exposeInput, setExposeInput] = useState("");
   const exposeRef = parseSliceInput(exposeInput);
 
@@ -157,7 +272,13 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
     mutationFn: (slice: SliceRef) => api.unexposeDaemon({ daemonId: daemon.id, slice }),
     onSuccess: refreshDaemons
   });
-
+  const updateLabels = useMutation({
+    mutationFn: (labels: string[]) => api.setDaemonLabels({ daemonId: daemon.id, labels }),
+    onSuccess: async () => {
+      setLabelInput("");
+      await refreshDaemons();
+    }
+  });
   const rename = useMutation({
     mutationFn: (displayName: string) =>
       api.renameDaemon({ daemonId: daemon.id, displayName }),
@@ -175,6 +296,8 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
       rename.reset();
       expose.reset();
       unexpose.reset();
+      updateLabels.reset();
+      setLabelInput("");
       setName(daemon.displayName || daemon.name || "");
     }
     setManaging((open) => !open);
@@ -187,6 +310,23 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
       return;
     }
     rename.mutate(next);
+  }
+
+  function addLabel(raw: string) {
+    const clean = raw.trim().toLowerCase();
+    if (!clean) {
+      return;
+    }
+    const existing = serverLabels.map((l) => l.toLowerCase());
+    if (existing.includes(clean)) {
+      setLabelInput("");
+      return;
+    }
+    updateLabels.mutate([...serverLabels, clean]);
+  }
+
+  function removeLabel(target: string) {
+    updateLabels.mutate(serverLabels.filter((l) => l.toLowerCase() !== target.toLowerCase()));
   }
 
   const metaParts: string[] = [];
@@ -207,6 +347,10 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
     metaParts.push("co-owned");
   }
 
+  const unusedSuggestions = LABEL_SUGGESTIONS.filter(
+    (suggestion) => !serverLabels.some((l) => l.toLowerCase() === suggestion)
+  );
+
   return (
     <li className="px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -215,9 +359,17 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
             {shown}
           </p>
           <RunnerStatusPill online={online} />
-          {isStandaloneRunner ? (
-            <span className="inline-flex shrink-0 items-center rounded-full bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-800 dark:bg-sky-950/40 dark:text-sky-300">
-              runs_on
+          {inPool ? (
+            <span className="inline-flex shrink-0 items-center rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+              CI pool
+            </span>
+          ) : null}
+          {standalone ? (
+            <span
+              className="inline-flex shrink-0 items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+              title="Polls for targeted automations (such as deploys)"
+            >
+              Job runner
             </span>
           ) : null}
         </div>
@@ -241,8 +393,8 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
 
       <p className="mt-1.5 text-xs text-slate-500 dark:text-zinc-400">
         {ciAccounts.length === 0 && ciSlices.length === 0 ? (
-          isStandaloneRunner
-            ? "Claims runs_on automation jobs"
+          standalone
+            ? "Runs targeted automations (e.g. deploys)"
             : "Not assigned to an account or slice"
         ) : (
           <>
@@ -340,6 +492,83 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
               </div>
             </dl>
           ) : null}
+
+          {manageable && typeof api.setDaemonLabels === "function" ? (
+            <div className="grid content-start gap-2 text-xs text-slate-600 dark:text-zinc-400 sm:col-span-2">
+              <p className="font-medium text-zinc-800 dark:text-zinc-200">Purpose labels</p>
+              <p>
+                Tag this runner (for example <code className="font-mono">ci</code>,{" "}
+                <code className="font-mono">deploy</code>, <code className="font-mono">gpu</code>)
+                to route checks or deploy automations to it without restarting.
+              </p>
+              {serverLabels.length > 0 ? (
+                <ul className="flex flex-wrap gap-1.5">
+                  {serverLabels.map((label) => (
+                    <li
+                      className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200"
+                      key={label}
+                    >
+                      <span>{label}</span>
+                      <button
+                        aria-label={`Remove label ${label} from ${shown}`}
+                        className="ml-0.5 text-sky-600 hover:text-rose-700 dark:text-sky-300 dark:hover:text-rose-300"
+                        disabled={updateLabels.isPending}
+                        onClick={() => removeLabel(label)}
+                        type="button"
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <form
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  addLabel(labelInput);
+                }}
+              >
+                <Input
+                  aria-label={`Add label to ${shown}`}
+                  className="h-8 max-w-xs px-2 font-mono text-xs"
+                  onChange={(event) => setLabelInput(event.target.value)}
+                  placeholder="deploy, prod-vm, gpu…"
+                  value={labelInput}
+                />
+                <Button
+                  disabled={updateLabels.isPending || !labelInput.trim()}
+                  size="xs"
+                  type="submit"
+                  variant="secondary"
+                >
+                  {updateLabels.isPending ? "Saving…" : "Add label"}
+                </Button>
+                {unusedSuggestions.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {unusedSuggestions.map((suggestion) => (
+                      <button
+                        aria-label={`Quick add label ${suggestion} to ${shown}`}
+                        className="rounded border border-dashed border-slate-300 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 transition hover:border-slate-400 hover:text-zinc-900 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
+                        disabled={updateLabels.isPending}
+                        key={suggestion}
+                        onClick={() => addLabel(suggestion)}
+                        type="button"
+                      >
+                        +{suggestion}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </form>
+              {updateLabels.error ? (
+                <p className="text-xs text-rose-700 dark:text-rose-300" role="alert">
+                  {getErrorMessage(updateLabels.error)}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           <form className="grid content-start gap-2" onSubmit={submitRename}>
             <label className="grid gap-1 text-xs font-medium text-zinc-800 dark:text-zinc-200">
               Display name

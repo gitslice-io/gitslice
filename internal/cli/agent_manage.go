@@ -52,10 +52,34 @@ func (r Runner) runAgentStatus(ctx context.Context, opts commandOptions, forSlic
 		if !daemon.Manageable {
 			exposed = "(exposed to you)"
 		}
-		labels := "-"
-		if daemon.Metadata != nil && len(daemon.Metadata.Labels) > 0 {
-			labels = strings.Join(daemon.Metadata.Labels, ",")
+		tags := make([]string, 0, len(daemon.Labels)+len(daemon.Groups))
+		seenTag := map[string]struct{}{}
+		addTag := func(raw string) {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				return
+			}
+			if _, ok := seenTag[v]; ok {
+				return
+			}
+			seenTag[v] = struct{}{}
+			tags = append(tags, v)
 		}
+		for _, g := range daemon.Groups {
+			addTag(g)
+		}
+		for _, l := range daemon.Labels {
+			addTag(l)
+		}
+		if daemon.Metadata != nil {
+			for _, l := range daemon.Metadata.Labels {
+				if strings.EqualFold(l, daemon.Metadata.OS) || strings.EqualFold(l, daemon.Metadata.Arch) {
+					continue
+				}
+				addTag(l)
+			}
+		}
+		labels := firstNonEmpty(strings.Join(tags, ","), "-")
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			daemon.ID,
 			name,
@@ -71,6 +95,61 @@ func (r Runner) runAgentStatus(ctx context.Context, opts commandOptions, forSlic
 		)
 	}
 	return w.Flush()
+}
+
+func (r Runner) runAgentLabel(ctx context.Context, opts commandOptions, selector string, input []string, add, remove, clear bool) error {
+	var updated *corev1.AgentDaemon
+	if err := r.withSession(ctx, func(s *Session) error {
+		res, err := s.Agent().ListDaemons(s.Ctx(), &corev1.ListDaemonsRequest{})
+		if err != nil {
+			return err
+		}
+		daemon, err := pickDaemon(res.GetDaemons(), selector)
+		if err != nil {
+			return err
+		}
+		var next []string
+		switch {
+		case clear:
+			next = nil
+		case add:
+			next = append(append([]string(nil), daemon.GetLabels()...), input...)
+		case remove:
+			drop := map[string]bool{}
+			for _, raw := range input {
+				if l := strings.ToLower(strings.TrimSpace(raw)); l != "" {
+					drop[l] = true
+				}
+			}
+			for _, existing := range daemon.GetLabels() {
+				if !drop[strings.ToLower(strings.TrimSpace(existing))] {
+					next = append(next, existing)
+				}
+			}
+		default:
+			next = append([]string(nil), input...)
+		}
+		updated, err = s.Agent().SetDaemonLabels(s.Ctx(), &corev1.SetDaemonLabelsRequest{
+			DaemonId: daemon.GetId(),
+			Labels:   next,
+		})
+		return err
+	}); err != nil {
+		return err
+	}
+	out := agentDaemonToOutput(updated)
+	if opts.JSONOutput() {
+		return r.writeJSONOutput(opts, out)
+	}
+	if opts.Quiet {
+		return nil
+	}
+	if len(updated.GetLabels()) == 0 {
+		fmt.Fprintf(r.Stdout, "%s (%s) labels cleared\n", out.shownName(), updated.GetId())
+		return nil
+	}
+	fmt.Fprintf(r.Stdout, "%s (%s) labels: %s\n", out.shownName(), updated.GetId(), strings.Join(updated.GetLabels(), ", "))
+	return nil
 }
 
 // runAgentRename sets, or with an empty name clears, the name a daemon is

@@ -154,7 +154,14 @@ describe("AgentDaemons", () => {
     expect(screen.getByText(/Not shared with any slice yet/)).toBeInTheDocument();
   });
 
-  it("renders machine specs, label pills, runs_on badge, and expanded host details", async () => {
+  it("renders machine specs, purpose labels, group pills, Job runner badge, and edits labels inside Manage", async () => {
+    const setDaemonLabels = vi.fn().mockResolvedValue({
+      id: "agent_vm",
+      account: "gitslice",
+      name: "gitslice-prod-vm-deployer",
+      runtime: "runner",
+      labels: ["prod-vm", "deploy"]
+    });
     apiMock.current = {
       listDaemons: vi.fn().mockResolvedValue({
         daemons: [
@@ -167,6 +174,8 @@ describe("AgentDaemons", () => {
             status: "online",
             mine: true,
             ciSlices: [],
+            labels: ["prod-vm"],
+            groups: ["@gitslice/prod-vm-runners"],
             metadata: {
               os: "linux",
               arch: "amd64",
@@ -183,35 +192,69 @@ describe("AgentDaemons", () => {
             }
           }
         ]
-      })
+      }),
+      setDaemonLabels
     };
     renderDaemons();
 
     expect(await screen.findByText("gitslice-prod-vm-deployer")).toBeInTheDocument();
-    expect(screen.getByText("runs_on")).toBeInTheDocument();
+    expect(screen.getByText("Job runner")).toBeInTheDocument();
+    expect(screen.queryByText("runs_on")).not.toBeInTheDocument();
     expect(screen.getByText("Ubuntu 24.04.2 LTS · amd64")).toBeInTheDocument();
     expect(screen.getByText("4 CPU · 16 GiB")).toBeInTheDocument();
     expect(screen.getByText("42 GiB free")).toBeInTheDocument();
     expect(screen.getByText("Docker")).toBeInTheDocument();
     expect(screen.getByText("2 parallel")).toBeInTheDocument();
+    expect(screen.getByText("@gitslice/prod-vm-runners")).toBeInTheDocument();
     expect(screen.getByText("prod-vm")).toBeInTheDocument();
-    expect(screen.getByText("linux")).toBeInTheDocument();
-    expect(screen.getByText("amd64")).toBeInTheDocument();
-    expect(screen.getByText("Claims runs_on automation jobs")).toBeInTheDocument();
+    // Redundant OS/arch auto-tags are omitted from purpose label pills.
+    expect(screen.queryByText("linux")).not.toBeInTheDocument();
+    expect(screen.queryByText("amd64")).not.toBeInTheDocument();
+    expect(screen.getByText("Runs targeted automations (e.g. deploys)")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Manage gitslice-prod-vm-deployer" }));
     expect(screen.getByText("gitslice-prod-vm")).toBeInTheDocument();
     expect(screen.getByText("Intel Xeon E2")).toBeInTheDocument();
     expect(screen.getByText("Container + host")).toBeInTheDocument();
+
+    // Quick-add a server-managed label.
+    fireEvent.click(screen.getByRole("button", { name: "Quick add label deploy to gitslice-prod-vm-deployer" }));
+    await waitFor(() =>
+      expect(setDaemonLabels).toHaveBeenCalledWith({
+        daemonId: "agent_vm",
+        labels: ["prod-vm", "deploy"]
+      })
+    );
   });
 
-  it("tucks offline runners inside a collapsible disclosure when online runners exist", async () => {
-    apiMock.current = { listDaemons: vi.fn().mockResolvedValue({ daemons: [botCi, ownCi] }) };
+  it("tucks offline runners inside a collapsible disclosure and filters by role or tag", async () => {
+    apiMock.current = {
+      listDaemons: vi.fn().mockResolvedValue({
+        daemons: [
+          botCi,
+          ownCi,
+          {
+            id: "agent_deploy",
+            account: "gitslice",
+            name: "prod-deployer",
+            runtime: "runner",
+            status: "online",
+            labels: ["deploy"],
+            groups: ["@gitslice/prod-vm-runners"]
+          }
+        ]
+      })
+    };
     renderDaemons();
 
     expect(await screen.findByText("laptop-ci")).toBeInTheDocument();
-    expect(screen.getByText("1 online · 1 offline")).toBeInTheDocument();
+    expect(screen.getByText("2 online · 1 offline")).toBeInTheDocument();
     expect(screen.getByText("Offline runners (1)")).toBeInTheDocument();
+
+    // Filter to Job runners only.
+    fireEvent.click(screen.getByRole("button", { name: "Job runners" }));
+    expect(screen.getByText("prod-deployer")).toBeInTheDocument();
+    expect(screen.queryByText("laptop-ci")).not.toBeInTheDocument();
   });
 
   it("renders nothing when the runners cannot be listed", async () => {

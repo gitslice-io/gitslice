@@ -19,12 +19,13 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	AgentService_Connect_FullMethodName        = "/gitslice.core.v1.AgentService/Connect"
-	AgentService_StandbyPoll_FullMethodName    = "/gitslice.core.v1.AgentService/StandbyPoll"
-	AgentService_ListDaemons_FullMethodName    = "/gitslice.core.v1.AgentService/ListDaemons"
-	AgentService_RenameDaemon_FullMethodName   = "/gitslice.core.v1.AgentService/RenameDaemon"
-	AgentService_ExposeDaemon_FullMethodName   = "/gitslice.core.v1.AgentService/ExposeDaemon"
-	AgentService_UnexposeDaemon_FullMethodName = "/gitslice.core.v1.AgentService/UnexposeDaemon"
+	AgentService_Connect_FullMethodName         = "/gitslice.core.v1.AgentService/Connect"
+	AgentService_StandbyPoll_FullMethodName     = "/gitslice.core.v1.AgentService/StandbyPoll"
+	AgentService_ListDaemons_FullMethodName     = "/gitslice.core.v1.AgentService/ListDaemons"
+	AgentService_RenameDaemon_FullMethodName    = "/gitslice.core.v1.AgentService/RenameDaemon"
+	AgentService_ExposeDaemon_FullMethodName    = "/gitslice.core.v1.AgentService/ExposeDaemon"
+	AgentService_UnexposeDaemon_FullMethodName  = "/gitslice.core.v1.AgentService/UnexposeDaemon"
+	AgentService_SetDaemonLabels_FullMethodName = "/gitslice.core.v1.AgentService/SetDaemonLabels"
 )
 
 // AgentServiceClient is the client API for AgentService service.
@@ -54,6 +55,11 @@ type AgentServiceClient interface {
 	// UnexposeDaemon takes the slice back off the list. A slice that still names
 	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(ctx context.Context, in *UnexposeDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
+	// SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
+	// "deploy", "gpu") assigned to a runner by an owner or account admin.
+	// Server-managed labels are trusted for runs_on and pool routing even when
+	// the runner authenticates as a least-privilege non-admin agent.
+	SetDaemonLabels(ctx context.Context, in *SetDaemonLabelsRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
 }
 
 type agentServiceClient struct {
@@ -140,6 +146,15 @@ func (c *agentServiceClient) UnexposeDaemon(ctx context.Context, in *UnexposeDae
 	return out, nil
 }
 
+func (c *agentServiceClient) SetDaemonLabels(ctx context.Context, in *SetDaemonLabelsRequest, opts ...grpc.CallOption) (*AgentDaemon, error) {
+	out := new(AgentDaemon)
+	err := c.cc.Invoke(ctx, AgentService_SetDaemonLabels_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentServiceServer is the server API for AgentService service.
 // All implementations should embed UnimplementedAgentServiceServer
 // for forward compatibility
@@ -167,6 +182,11 @@ type AgentServiceServer interface {
 	// UnexposeDaemon takes the slice back off the list. A slice that still names
 	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *UnexposeDaemonRequest) (*AgentDaemon, error)
+	// SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
+	// "deploy", "gpu") assigned to a runner by an owner or account admin.
+	// Server-managed labels are trusted for runs_on and pool routing even when
+	// the runner authenticates as a least-privilege non-admin agent.
+	SetDaemonLabels(context.Context, *SetDaemonLabelsRequest) (*AgentDaemon, error)
 }
 
 // UnimplementedAgentServiceServer should be embedded to have forward compatible implementations.
@@ -190,6 +210,9 @@ func (UnimplementedAgentServiceServer) ExposeDaemon(context.Context, *ExposeDaem
 }
 func (UnimplementedAgentServiceServer) UnexposeDaemon(context.Context, *UnexposeDaemonRequest) (*AgentDaemon, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UnexposeDaemon not implemented")
+}
+func (UnimplementedAgentServiceServer) SetDaemonLabels(context.Context, *SetDaemonLabelsRequest) (*AgentDaemon, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetDaemonLabels not implemented")
 }
 
 // UnsafeAgentServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -319,6 +342,24 @@ func _AgentService_UnexposeDaemon_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentService_SetDaemonLabels_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetDaemonLabelsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServiceServer).SetDaemonLabels(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentService_SetDaemonLabels_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServiceServer).SetDaemonLabels(ctx, req.(*SetDaemonLabelsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentService_ServiceDesc is the grpc.ServiceDesc for AgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -345,6 +386,10 @@ var AgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UnexposeDaemon",
 			Handler:    _AgentService_UnexposeDaemon_Handler,
+		},
+		{
+			MethodName: "SetDaemonLabels",
+			Handler:    _AgentService_SetDaemonLabels_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

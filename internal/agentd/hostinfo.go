@@ -57,7 +57,7 @@ func CollectRunnerMetadata(labels []string, containerRuntimes []string, allowHos
 		ContainerRuntimes: runtimes,
 		AllowHostExec:     allowHostExec,
 		CheckConcurrency:  int32(concurrency),
-		Labels:            NormalizeRunnerLabels(labels, runtime.GOOS, runtime.GOARCH),
+		Labels:            NormalizeRunnerLabels(labels),
 		Hostname:          strings.TrimSpace(hostname),
 	}
 }
@@ -133,17 +133,9 @@ func FormatRunnerSpec(m *corev1.RunnerMetadata) string {
 }
 
 // NormalizeRunnerLabels lowercases, trims, and deduplicates explicit runner
-// labels and appends OS and architecture auto-labels when not already present.
-func NormalizeRunnerLabels(labels []string, osName, archName string) []string {
-	combined := make([]string, 0, len(labels)+2)
-	combined = append(combined, labels...)
-	if osName != "" {
-		combined = append(combined, osName)
-	}
-	if archName != "" {
-		combined = append(combined, archName)
-	}
-	return normalizeUniqueStrings(combined, true)
+// purpose labels (OS and architecture live in their own metadata fields).
+func NormalizeRunnerLabels(labels []string) []string {
+	return normalizeUniqueStrings(labels, true)
 }
 
 func normalizeUniqueStrings(values []string, lower bool) []string {

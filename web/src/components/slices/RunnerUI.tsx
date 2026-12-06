@@ -4,6 +4,7 @@ import type { AgentDaemon } from "../../api/types";
 import {
   daemonName,
   formatDaemonVersion,
+  runnerGroups,
   runnerLabels,
   runnerSpecChips,
   shortDaemonId
@@ -67,9 +68,10 @@ export function RunnerSpecBadges({
   }
   const chips = runnerSpecChips(daemon.metadata, { compact });
   const version = formatDaemonVersion(daemon.version);
+  const groups = runnerGroups(daemon);
   const labels = runnerLabels(daemon);
 
-  if (chips.length === 0 && !version && labels.length === 0) {
+  if (chips.length === 0 && !version && groups.length === 0 && labels.length === 0) {
     return null;
   }
 
@@ -89,10 +91,20 @@ export function RunnerSpecBadges({
           {version}
         </span>
       ) : null}
+      {groups.map((group) => (
+        <span
+          className="inline-flex items-center rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] text-violet-800 dark:bg-violet-950/40 dark:text-violet-300"
+          key={group}
+          title="Runner fleet group"
+        >
+          {group}
+        </span>
+      ))}
       {labels.map((label) => (
         <span
           className="inline-flex items-center rounded bg-sky-50 px-1.5 py-0.5 font-mono text-[11px] text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
           key={label}
+          title="Purpose label"
         >
           {label}
         </span>

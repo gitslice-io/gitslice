@@ -69,6 +69,10 @@ func (a connectAgentServiceAdapter) UnexposeDaemon(ctx context.Context, req *con
 	return connectResponse(a.svc.UnexposeDaemon(ctx, req.Msg))
 }
 
+func (a connectAgentServiceAdapter) SetDaemonLabels(ctx context.Context, req *connect.Request[corev1.SetDaemonLabelsRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+	return connectResponse(a.svc.SetDaemonLabels(ctx, req.Msg))
+}
+
 type connectAuthServiceAdapter struct {
 	svc *service.AuthService
 }

@@ -43,8 +43,8 @@ func TestParseLinuxCPUModel(t *testing.T) {
 }
 
 func TestNormalizeRunnerLabels(t *testing.T) {
-	got := NormalizeRunnerLabels([]string{" Prod-VM ", "gpu", "LINUX", "gpu", ""}, "linux", "amd64")
-	want := []string{"prod-vm", "gpu", "linux", "amd64"}
+	got := NormalizeRunnerLabels([]string{" Prod-VM ", "gpu", "DEPLOY", "gpu", ""})
+	want := []string{"prod-vm", "gpu", "deploy"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("NormalizeRunnerLabels = %v, want %v", got, want)
 	}
@@ -64,7 +64,7 @@ func TestCollectRunnerMetadata(t *testing.T) {
 	if !reflect.DeepEqual(meta.GetContainerRuntimes(), []string{"docker"}) {
 		t.Fatalf("container_runtimes = %v", meta.GetContainerRuntimes())
 	}
-	wantLabels := []string{"deploy-prod", runtime.GOOS, runtime.GOARCH}
+	wantLabels := []string{"deploy-prod"}
 	if !reflect.DeepEqual(meta.GetLabels(), wantLabels) {
 		t.Fatalf("labels = %v, want %v", meta.GetLabels(), wantLabels)
 	}

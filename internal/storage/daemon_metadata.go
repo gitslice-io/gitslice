@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -14,6 +15,35 @@ const (
 	maxRunnerMetaLabels    = 32
 	maxRunnerMetaRuntimes  = 8
 )
+
+// NormalizeDaemonLabels lowercases, trims, and deduplicates server-managed
+// runner labels (at most maxRunnerMetaLabels entries).
+func NormalizeDaemonLabels(labels []string) []string {
+	return normalizeMetaSlice(labels, maxRunnerMetaLabels, maxRunnerMetaLabelLen)
+}
+
+// MarshalDaemonLabels encodes server-managed runner labels as JSON, returning
+// nil, nil when the list is empty.
+func MarshalDaemonLabels(labels []string) ([]byte, error) {
+	norm := NormalizeDaemonLabels(labels)
+	if len(norm) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(norm)
+}
+
+// UnmarshalDaemonLabels decodes JSON stored in agent_daemons.runner_labels.
+func UnmarshalDaemonLabels(raw []byte) ([]string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) {
+		return nil, nil
+	}
+	var out []string
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return nil, err
+	}
+	return NormalizeDaemonLabels(out), nil
+}
 
 // NormalizeRunnerMetadata returns a sanitized copy of m, or nil if m carries
 // no populated runner metadata fields.

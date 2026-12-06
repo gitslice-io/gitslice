@@ -35,13 +35,18 @@ service AgentService {
   // UnexposeDaemon takes the slice back off the list. A slice that still names
   // the daemon has its checks refused until it names another.
   rpc UnexposeDaemon(UnexposeDaemonRequest) returns (AgentDaemon);
+  // SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
+  // "deploy", "gpu") assigned to a runner by an owner or account admin.
+  // Server-managed labels are trusted for runs_on and pool routing even when
+  // the runner authenticates as a least-privilege non-admin agent.
+  rpc SetDaemonLabels(SetDaemonLabelsRequest) returns (AgentDaemon);
 }
 
 message AgentDaemon {
   string id = 1;
   string account = 2;
   string name = 3;
-  string runtime = 4; // e.g. "automation" or "ci"
+  string runtime = 4; // e.g. "automation", "ci", or "runner"
   string version = 5;
   string status = 6; // "online" | "offline"
   string last_seen_at = 7;
@@ -65,8 +70,14 @@ message AgentDaemon {
   // CI runner pool, among accounts the caller can read.
   repeated string ci_accounts = 14;
   // metadata holds the machine specs, OS version, container runtimes, and
-  // labels reported by the runner.
+  // CLI-reported labels from the runner.
   RunnerMetadata metadata = 15;
+  // labels are server-managed purpose labels set via SetDaemonLabels (trusted
+  // for automation routing).
+  repeated string labels = 16;
+  // groups are the @account/group handles this runner's identity belongs to,
+  // among accounts the caller can read.
+  repeated string groups = 17;
 }
 
 // RunnerMetadata describes the machine specs, OS, capabilities, and labels
@@ -91,6 +102,12 @@ message RenameDaemonRequest {
   // display_name is 1 to 64 characters; "" clears it, so the registered name
   // shows again.
   string display_name = 2;
+}
+
+message SetDaemonLabelsRequest {
+  string daemon_id = 1;
+  // labels replaces the daemon's server-managed labels (lowercase, at most 32).
+  repeated string labels = 2;
 }
 
 // ---- Daemon <-> server stream payloads ----
