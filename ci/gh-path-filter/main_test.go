@@ -44,22 +44,17 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 		{
 			name:  "go cli only",
 			files: []string{"cli/commands_workspace.go"},
-			want:  []string{"go", "postgres", "selfhost_e2e"},
+			want:  []string{"go", "postgres"},
 		},
 		{
 			name:  "postgres store triggers mysql and tidb too",
 			files: []string{"server/postgres/store.go"},
-			want:  []string{"go", "mysql", "postgres", "selfhost_e2e", "tidb"},
+			want:  []string{"go", "mysql", "postgres", "tidb"},
 		},
 		{
 			name:  "proto change triggers proto job",
 			files: []string{"proto/core/v1/slice.proto"},
 			want:  []string{"proto"},
-		},
-		{
-			name:  "deploy only triggers selfhost_e2e",
-			files: []string{"deploy/docker-compose/docker-compose.yml"},
-			want:  []string{"selfhost_e2e"},
 		},
 		{
 			name:  "ci workflow triggers all jobs",
@@ -69,7 +64,6 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 				"mysql",
 				"postgres",
 				"proto",
-				"selfhost_e2e",
 				"tidb",
 			},
 		},
@@ -81,7 +75,6 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 				"mysql",
 				"postgres",
 				"proto",
-				"selfhost_e2e",
 				"tidb",
 			},
 		},
@@ -93,7 +86,6 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 				"mysql",
 				"postgres",
 				"proto",
-				"selfhost_e2e",
 				"tidb",
 			},
 		},

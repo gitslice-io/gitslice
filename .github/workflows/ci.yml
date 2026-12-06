@@ -25,15 +25,9 @@ jobs:
     outputs:
       go: ${{ steps.filter.outputs.go }}
       proto: ${{ steps.filter.outputs.proto }}
-      web: ${{ steps.filter.outputs.web }}
-      worker_agents: ${{ steps.filter.outputs.worker_agents }}
-      worker_automation_dispatch: ${{ steps.filter.outputs.worker_automation_dispatch }}
-      worker_doorbell: ${{ steps.filter.outputs.worker_doorbell }}
-      edge_cache: ${{ steps.filter.outputs.edge_cache }}
       postgres: ${{ steps.filter.outputs.postgres }}
       mysql: ${{ steps.filter.outputs.mysql }}
       tidb: ${{ steps.filter.outputs.tidb }}
-      selfhost_e2e: ${{ steps.filter.outputs.selfhost_e2e }}
 
     steps:
       - name: Check out repository
@@ -274,26 +268,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.5.0
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-
       - name: Install pinned buf and Go protoc plugins
         run: |
           ./ci/proto/install-tools.sh "${RUNNER_TEMP}/proto-tools"
           echo "${RUNNER_TEMP}/proto-tools" >> "$GITHUB_PATH"
-
-      - name: Install web dependencies (for protoc-gen-es)
-        working-directory: web
-        run: pnpm install --frozen-lockfile
 
       - name: Lint protobuf schemas
         run: buf lint
@@ -329,224 +307,18 @@ jobs:
           fi
           buf breaking --against ".git#ref=${BASE_REF}" --against-config buf.yaml
 
-      - name: Verify generated Go, Connect, config doc, and web TypeScript files are up to date
+      - name: Verify generated Go and Connect files are up to date
         run: |
           set -euo pipefail
           buf generate
-          (cd contracts && GOWORK=off go generate ./configvalidate)
           (cd server && GOWORK=off go generate .)
-          buf generate --template buf.gen.web.yaml --path proto/core/v1
-          git diff --exit-code -- proto web/src/gen web/src/routes/doc/configReferenceData.generated.ts server/connect_adapters_gen.go
-          untracked="$(git ls-files --others --exclude-standard -- proto web/src/gen)"
+          git diff --exit-code -- proto server/connect_adapters_gen.go
+          untracked="$(git ls-files --others --exclude-standard -- proto)"
           if [ -n "$untracked" ]; then
             echo "Untracked generated protobuf files detected:"
             echo "$untracked"
             exit 1
           fi
-
-  web:
-    name: Web build and tests
-    needs: changes
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: web
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.5.0
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Type-check and build
-        run: pnpm run build
-
-      - name: Run unit and render-smoke tests
-        run: |
-          set -o pipefail
-          vitest_rc=0
-          pnpm exec vitest run --reporter=default --reporter=json --outputFile=/tmp/vitest.json || vitest_rc=$?
-          if [ ! -f /tmp/vitest.json ]; then
-            exit "$vitest_rc"
-          fi
-          python3 -c '
-          import json, os, sys
-
-          def esc_data(s):
-              return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-          def esc_prop(s):
-              return esc_data(s).replace(":", "%3A").replace(",", "%2C")
-
-          data = json.load(open("/tmp/vitest.json"))
-          passed = data.get("numPassedTests", 0)
-          failed = data.get("numFailedTests", 0)
-          skipped = data.get("numPendingTests", 0)
-          suites = data.get("numTotalTestSuites", 0)
-          emitted = 0
-          for suite in data.get("testResults", []):
-              suite_name = os.path.basename(suite.get("name") or "vitest")
-              for a in suite.get("assertionResults", []):
-                  if a.get("status") != "failed" or emitted >= 20:
-                      continue
-                  emitted += 1
-                  test_name = a.get("fullName") or a.get("title") or "test"
-                  title = f"{suite_name} {test_name}"
-                  msgs = a.get("failureMessages") or []
-                  first = " | ".join(ln.strip() for ln in "\n".join(msgs).splitlines() if ln.strip())
-                  if len(first) > 400:
-                      first = first[:397] + "..."
-                  msg = first or "test failed"
-                  print(f"::error title={esc_prop(title)}::{esc_data(msg)}")
-          total = passed + failed
-          rate = (100.0 * passed / total) if total else 100.0
-          summary = f"### Web Tests (Vitest)\n\n| Suites | Passed | Failed | Skipped | Pass Rate |\n| ---: | ---: | ---: | ---: | ---: |\n| {suites} | {passed} | {failed} | {skipped} | **{rate:.1f}%** |\n"
-          with open(sys.argv[1], "a") as f:
-              f.write(summary)
-          ' "$GITHUB_STEP_SUMMARY"
-          exit "$vitest_rc"
-
-  worker-agents:
-    name: Cloudflare Workers check and tests (agents)
-    needs: changes
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: workers/agents
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.5.0
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: workers/agents/pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Type-check Worker
-        run: pnpm run check
-
-      - name: Run Worker tests
-        run: pnpm test
-
-  worker-automation-dispatch:
-    name: Cloudflare Workers check and tests (automation-dispatch)
-    needs: changes
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: workers/automation-dispatch
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.5.0
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: workers/automation-dispatch/pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Type-check Worker
-        run: pnpm run check
-
-      - name: Run Worker tests
-        run: pnpm test
-
-  worker-doorbell:
-    name: Cloudflare Workers check and tests (doorbell)
-    needs: changes
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: workers/doorbell
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.5.0
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: workers/doorbell/pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Type-check Worker
-        run: pnpm run check
-
-      - name: Run Worker tests
-        run: pnpm test
-
-  edge-cache:
-    name: Edge cache Worker tests
-    needs: changes
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: workers/edge-cache
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-
-      - name: Run edge-cache tests
-        run: npm test
 
   postgres:
     name: PostgreSQL e2e tests
@@ -795,95 +567,3 @@ jobs:
       - name: Run opt-in load tests
         run: go test -count=1 -tags load ./tests/load -v
 
-  selfhost-e2e:
-    name: Self-hosted stack E2E (CLI + Web Playwright)
-    needs: changes
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.5.0
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Build gs CLI binary
-        run: go build -o "${RUNNER_TEMP}/gs" ./cmd/gs
-
-      - name: Install web dependencies
-        working-directory: web
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Playwright Chromium
-        working-directory: web
-        run: pnpm exec playwright install --with-deps chromium
-
-      - name: Start self-hosted Docker Compose stack
-        working-directory: deploy/docker-compose
-        env:
-          DOCKER_BUILDKIT: "1"
-          COMPOSE_DOCKER_CLI_BUILD: "1"
-        run: |
-          cp .env.example .env
-          docker compose up -d --build --wait --wait-timeout 240
-
-      - name: Run self-hosted Go + gs CLI + Git + SSR/asset E2E suite
-        env:
-          GITSLICE_SELFHOST_BASE_URL: http://localhost:8080
-          GITSLICE_SELFHOST_GRPC_ADDR: localhost:8080
-          GITSLICE_SELFHOST_DIRECT_GRPC_ADDR: 127.0.0.1:50051
-          GITSLICE_SELFHOST_GS_BIN: ${{ runner.temp }}/gs
-        run: go test -count=1 -v ./tests/selfhost
-
-      - name: Run Playwright public and self-hosted browser E2E suite
-        working-directory: web
-        env:
-          E2E_BASE_URL: http://localhost:8080
-          E2E_SERVER_ADDR: localhost:8080
-          E2E_GS_BIN: ${{ runner.temp }}/gs
-          E2E_TARGET: selfhost
-        run: |
-          pnpm run test:e2e:public
-          pnpm run test:e2e:selfhost
-
-      - name: Collect Docker Compose logs on failure
-        if: failure()
-        working-directory: deploy/docker-compose
-        run: |
-          mkdir -p "${RUNNER_TEMP}/selfhost-logs"
-          docker compose ps > "${RUNNER_TEMP}/selfhost-logs/compose-ps.txt" || true
-          docker compose logs --no-color > "${RUNNER_TEMP}/selfhost-logs/compose-logs.txt" || true
-
-      - name: Upload Playwright report and Compose logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: selfhost-e2e-diagnostics
-          path: |
-            web/playwright-report
-            web/test-results
-            ${{ runner.temp }}/selfhost-logs
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Tear down Docker Compose stack
-        if: always()
-        working-directory: deploy/docker-compose
-        run: docker compose down -v --remove-orphans || true

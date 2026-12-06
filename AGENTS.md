@@ -14,9 +14,17 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | `core/`, `vfs/`, `client/` | Reusable storage kernel, VFS, and client/FUSE/NFS Go modules | — |
 | `server/` (`gitslice.io/gitslice/server`) | Backend wiring (`server/`), RPC services (`server/service/`), storage/Postgres (`server/postgres/`, `server/storage/`), and 30 server-private packages under `server/internal/` | [server/postgres/AGENTS.md](server/postgres/AGENTS.md) |
 | `cli/` (`gitslice.io/gitslice/cli`) | Cobra CLI (`cli/`), `cli/mountd/`, standalone `cli/cmd/gs`, and CLI-private daemon packages under `cli/internal/` | [cli/AGENTS.md](cli/AGENTS.md) |
-| `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart | [deploy/AGENTS.md](deploy/AGENTS.md) |
+| `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart (`gitslice:deploy`) | [deploy/AGENTS.md](deploy/AGENTS.md) |
+| `ci/` | Go CI container image (`ci/Dockerfile`), path filter (`ci/gh-path-filter`), and pinned `buf`/protoc installers (`ci/proto`) | — |
 | `tests/` | Real-Postgres CLI/RPC e2e (`tests/cli`, `tests/rpc`), in-memory CLI↔Server integration (`tests/climem`), self-hosted e2e (`tests/selfhost`), opt-in `-tags load` tests, and benchmarks | `.agents/skills/selfhost-e2e/SKILL.md` |
 | `docs/design/` | Holistic living technical design specs (one owning doc per major subsystem; never append-only) | [docs/design/AGENTS.md](docs/design/AGENTS.md) |
+
+Sibling domains live outside `/gitslice/src` under the `gitslice:home` umbrella slice (`/gitslice`) with their own disjoint slices declared in `/gitslice/.gitslice/slices/`:
+- `/gitslice/web` (`gitslice:web`) — TanStack Start / React web app, docs, and blog (**uses `pnpm`**).
+- `/gitslice/workers` (`gitslice:workers`) — Hosted Cloudflare Workers (`agents`, `automation-dispatch` + standalone `gs-exec`, `doorbell`, `edge-cache`).
+- `/gitslice/ops` (`gitslice:ops`) — Production VM runbooks, Cloud Build pipelines, release scripts, and `ops/mirror`.
+- `/gitslice/plugins` (`gitslice:plugins`) — First-party Gitslice IDE/agent plugins.
+- Narrow Go slices inside `/gitslice/src`: `gitslice:server` (`proto`, `contracts`, `core`, `client`, `server`) and `gitslice:cli` (`proto`, `contracts`, `core`, `vfs`, `client`, `cli`).
 
 Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` — follow [docs/design/AGENTS.md](docs/design/AGENTS.md) when updating or consolidating design specs (rewrite existing sections in place rather than appending dated phases or creating one-off numbered proposals).
 

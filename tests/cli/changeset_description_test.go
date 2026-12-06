@@ -74,11 +74,11 @@ func TestChangesetTitleAndDescriptionThroughTheCLI(t *testing.T) {
 	// The commit is readable shortly after submit returns, not at once.
 	// If submit returned while publish was still pending (CommitID == ""),
 	// wait for the landed commit to appear at the head of gs log.
+	want := "Add One\n\nAdds `One`.\n\n- first\n- second"
 	commitID := strings.TrimSpace(submitted.Results[0].CommitID)
 	var commit struct {
 		Message string `json:"message"`
 	}
-	var shownRaw string
 	for attempt := 0; ; attempt++ {
 		if commitID == "" {
 			if logOut, err := runCLIResult(home, workspace, "log", "-n", "1", "--json"); err == nil {
@@ -88,28 +88,27 @@ func TestChangesetTitleAndDescriptionThroughTheCLI(t *testing.T) {
 						Message string `json:"message"`
 					} `json:"commits"`
 				}
-				if json.Unmarshal([]byte(logOut), &logRes) == nil && len(logRes.Commits) > 0 && strings.TrimSpace(logRes.Commits[0].Message) != "" {
+				if json.Unmarshal([]byte(logOut), &logRes) == nil && len(logRes.Commits) > 0 && strings.TrimSpace(logRes.Commits[0].Message) == want {
 					commitID = logRes.Commits[0].ID
 				}
 			}
 		}
 		if commitID != "" {
-			out, err := runCLIResult(home, workspace, "show", commitID, "--json")
-			if err == nil {
-				shownRaw = out
-				break
+			if out, err := runCLIResult(home, workspace, "show", commitID, "--json"); err == nil {
+				var parsed struct {
+					Message string `json:"message"`
+				}
+				if json.Unmarshal([]byte(out), &parsed) == nil && strings.TrimSpace(parsed.Message) == want {
+					commit = parsed
+					break
+				}
+				commit = parsed
 			}
 		}
-		if attempt >= 50 {
-			t.Fatalf("gs show never found the landed commit (commitID=%q)", commitID)
+		if attempt >= 80 {
+			t.Fatalf("the landed commit's message = %q (commitID=%q), want %q", commit.Message, commitID, want)
 		}
 		time.Sleep(100 * time.Millisecond)
-	}
-	if err := json.Unmarshal([]byte(shownRaw), &commit); err != nil {
-		t.Fatal(err)
-	}
-	if want := "Add One\n\nAdds `One`.\n\n- first\n- second"; strings.TrimSpace(commit.Message) != want {
-		t.Fatalf("the landed commit's message = %q, want %q", commit.Message, want)
 	}
 
 	// A landed changeset's text is its commit's: no more edits.

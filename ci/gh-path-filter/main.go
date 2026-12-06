@@ -52,11 +52,6 @@ var rootCheckGroups = map[string]rootCheckGroup{
 
 var folderCheckJobs = map[string]string{}
 
-var selfhostE2EExtraGlobs = []string{
-	"deploy/**",
-	"tests/selfhost/**",
-}
-
 var forceAllGlobs = []string{
 	".github/workflows/ci.yml",
 	"ci/gh-path-filter/**",
@@ -158,13 +153,6 @@ func loadJobPatterns(repoRoot string) (map[string][]string, error) {
 		}
 		patterns[jobKey] = dedupeStrings(globs)
 	}
-
-	var selfhostGlobs []string
-	selfhostGlobs = append(selfhostGlobs, patterns["go"]...)
-	selfhostGlobs = append(selfhostGlobs, patterns["postgres"]...)
-	selfhostGlobs = append(selfhostGlobs, patterns["web"]...)
-	selfhostGlobs = append(selfhostGlobs, selfhostE2EExtraGlobs...)
-	patterns["selfhost_e2e"] = dedupeStrings(selfhostGlobs)
 
 	return patterns, nil
 }
@@ -273,21 +261,6 @@ func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, f
 		for checkID := range matchedChecks {
 			if strings.HasPrefix(checkID, prefix) {
 				results[jobKey] = true
-				break
-			}
-		}
-	}
-
-	if results["go"] || results["postgres"] || results["web"] {
-		results["selfhost_e2e"] = true
-	} else {
-		for _, f := range normalized {
-			ok, err := matchAnyGlob(f, selfhostE2EExtraGlobs)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				results["selfhost_e2e"] = true
 				break
 			}
 		}

@@ -29,7 +29,7 @@ LOAD_TWO_SLICE_EDITS ?= 100
 
 GO_MODULES := proto core vfs client client/fusefs client/nfsfs contracts server cli .
 GO_PACKAGES := ./...
-GO_FILES := $(shell find cmd ci core vfs client contracts server cli ops tests -name '*.go' -type f)
+GO_FILES := $(shell find cmd ci core vfs client contracts server cli tests -name '*.go' -type f)
 
 .DEFAULT_GOAL := help
 
@@ -50,8 +50,8 @@ vet: ## Run go vet across all Go modules.
 test: ## Run the default Go test suite across all Go modules.
 	@for dir in $(GO_MODULES); do (cd "$$dir" && $(GO) test $(GO_PACKAGES)) || exit 1; done
 
-workers-test: ## Run unit tests for all Cloudflare Workers (workers/agents, workers/automation-dispatch, workers/doorbell, workers/edge-cache).
-	@for dir in workers/agents workers/automation-dispatch workers/doorbell workers/edge-cache; do \
+workers-test: ## Run unit tests for all Cloudflare Workers (sibling ../workers in gitslice:home).
+	@for dir in ../workers/agents ../workers/automation-dispatch ../workers/doorbell ../workers/edge-cache; do \
 		printf '==> testing %s\n' "$$dir"; \
 		(cd "$$dir" && pnpm test) || exit 1; \
 	done
@@ -82,8 +82,8 @@ run-server: ## Run the local server with PostgreSQL and filesystem object storag
 	GITSLICE_GIT_CACHE_ROOT="$(GIT_CACHE_ROOT)" \
 	$(GO) run ./cmd/gitslice-server
 
-run-web: ## Run the web app Vite dev server locally.
-	cd web && pnpm run dev --host "$(WEB_HOST)" --port "$(WEB_PORT)"
+run-web: ## Run the web app Vite dev server locally (sibling ../web in gitslice:home).
+	cd ../web && pnpm run dev --host "$(WEB_HOST)" --port "$(WEB_PORT)"
 
 server: run-server ## Alias for run-server.
 
@@ -119,12 +119,14 @@ proto-lint: proto-tools ## Lint and check formatting of .proto files with buf.
 proto-fmt: proto-tools ## Format all .proto files with buf format.
 	$(PROTO_PATH_ENV) $(BUF) format -w
 
-proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, config doc data, and web TypeScript files.
+proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, and (in gitslice:home) config doc + web TS files.
 	$(PROTO_PATH_ENV) $(BUF) generate
-	(cd contracts && $(GO) generate ./configvalidate)
 	(cd server && $(GO) generate .)
-	mkdir -p web/src/gen
-	$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.web.yaml --path proto/core/v1
+	@if [ -d ../web ]; then \
+		(cd contracts && $(GO) generate ./configvalidate) && \
+		mkdir -p ../web/src/gen && \
+		$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.web.yaml --path proto/core/v1; \
+	fi
 
 clean: ## Remove local build and development scratch directories.
 	rm -rf $(BIN_DIR) $(TMP_DIR)
