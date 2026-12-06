@@ -31,8 +31,10 @@ if [[ ! "${SINCE:-}" =~ $TAG_RE ]]; then
 fi
 
 tags_file="$(mktemp)"
+tags_map="$(mktemp)"
 list_tags() {
-  git ls-remote --tags -- "$GIT_URL" 'refs/tags/v*' | awk '{ sub("refs/tags/", "", $2); print $2 }' | grep -v '\^{}$' | sort -u > "$tags_file"
+  git ls-remote --tags -- "$GIT_URL" 'refs/tags/v*' > "$tags_map"
+  awk '{ sub("refs/tags/", "", $2); sub(/\^\{\}$/, "", $2); print $2 }' "$tags_map" | sort -u > "$tags_file"
 }
 list_tags
 # A webhook fires as the tag is created; give the Git endpoint a moment to
@@ -92,16 +94,85 @@ fi
 
 apt-get update -qq && apt-get install -y -qq zip >/dev/null
 
+# json_escape encodes a single line as a JSON string literal.
+json_escape() {
+  awk 'BEGIN { ORS=""; s="" } {
+    if (NR > 1) s = s " "
+    s = s $0
+  } END {
+    gsub(/\\/, "\\\\", s)
+    gsub(/"/, "\\\"", s)
+    gsub(/\t/, "\\t", s)
+    gsub(/[\r\001-\037]/, "", s)
+    printf "\"%s\"", s
+  }'
+}
+
 for tag in "${pending[@]}"; do
   echo "== building $tag"
   src="$(mktemp -d)"
-  git clone -q --depth 1 --branch "$tag" -- "$GIT_URL" "$src"
+  git clone -q --depth 50 --branch "$tag" -- "$GIT_URL" "$src"
   commit="$(git -C "$src" rev-parse HEAD)"
   date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  date_short="${date%%T*}"
   pkg="gitslice.io/gitslice/internal/cli"
   ldflags="-s -w -X ${pkg}.Version=${tag} -X ${pkg}.BuildCommit=${commit} -X ${pkg}.BuildDate=${date}"
   out="/workspace/dist/$tag"
   mkdir -p "$out"
+
+  # Generate release notes JSON from commits since the previous vX.Y.Z tag.
+  prev_tag=""
+  while IFS= read -r candidate; do
+    [[ "$candidate" =~ $RELEASE_RE ]] || continue
+    semver_gt "$tag" "$candidate" || continue
+    if [ -z "$prev_tag" ] || semver_gt "$candidate" "$prev_tag"; then
+      prev_tag="$candidate"
+    fi
+  done < "$tags_file"
+  prev_commit=""
+  if [ -n "$prev_tag" ]; then
+    prev_commit="$(awk -v t="refs/tags/$prev_tag^{}" '$2 == t { print $1; exit }' "$tags_map")"
+    if [ -z "$prev_commit" ]; then
+      prev_commit="$(awk -v t="refs/tags/$prev_tag" '$2 == t { print $1; exit }' "$tags_map")"
+    fi
+  fi
+  notes_items=()
+  while IFS=$'\t' read -r csha csubj; do
+    [ -z "$csha" ] && continue
+    if [ -n "$prev_commit" ] && [ "$csha" = "$prev_commit" ]; then
+      break
+    fi
+    if [[ "$csubj" =~ ^release:\ publish\ CLI\ v[0-9]+\.[0-9]+\.[0-9]+\ notes ]]; then
+      continue
+    fi
+    notes_items+=("${csubj} (${csha:0:12})")
+    [ "${#notes_items[@]}" -ge 25 ] && break
+  done < <(git -C "$src" log --no-merges -n 40 --format=$'%H\t%s')
+  if [ "${#notes_items[@]}" -eq 0 ]; then
+    head_subj="$(git -C "$src" log -1 --format='%s')"
+    [ -n "$head_subj" ] && notes_items+=("${head_subj} (${commit:0:12})")
+  fi
+  if [ "${#notes_items[@]}" -eq 1 ]; then
+    summary="${notes_items[0]% (*)}"
+  elif [ -n "$prev_tag" ]; then
+    summary="Includes ${#notes_items[@]} changes since ${prev_tag}."
+  else
+    summary="Includes ${#notes_items[@]} changes."
+  fi
+  {
+    printf '{\n'
+    printf '  "tag": %s,\n' "$(printf '%s' "$tag" | json_escape)"
+    printf '  "date": %s,\n' "$(printf '%s' "$date_short" | json_escape)"
+    printf '  "commit": %s,\n' "$(printf '%s' "${commit:0:12}" | json_escape)"
+    printf '  "summary": %s,\n' "$(printf '%s' "$summary" | json_escape)"
+    printf '  "items": ['
+    for i in "${!notes_items[@]}"; do
+      [ "$i" -gt 0 ] && printf ','
+      printf '\n    %s' "$(printf '%s' "${notes_items[$i]}" | json_escape)"
+    done
+    [ "${#notes_items[@]}" -gt 0 ] && printf '\n  '
+    printf ']\n}\n'
+  } > "$out/notes.json"
   (
     cd "$src/$MODULE_DIR"
     go mod download

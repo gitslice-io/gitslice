@@ -9,7 +9,94 @@
 
 // Tags and asset names: letters, digits, '.', '_', '+' and '-', starting with
 // a letter or digit. This keeps every key inside releases/ (no '/' or '..').
+import cliReleasesData from "../routes/cliReleases.json";
 import { THEME_BOOTSTRAP_SCRIPT, THEME_STORAGE_KEY } from "../theme";
+
+interface ReleaseNotes {
+  date?: string;
+  commit?: string;
+  summary?: string;
+  items: string[];
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function normalizeReleaseNotes(raw: unknown): ReleaseNotes | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as { date?: unknown; commit?: unknown; summary?: unknown; items?: unknown };
+  const date = typeof rec.date === "string" && rec.date.trim() ? rec.date.trim() : undefined;
+  const commit = typeof rec.commit === "string" && rec.commit.trim() ? rec.commit.trim() : undefined;
+  const summary = typeof rec.summary === "string" && rec.summary.trim() ? rec.summary.trim() : undefined;
+  const items = Array.isArray(rec.items)
+    ? rec.items
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim())
+    : [];
+  if (!summary && items.length === 0) {
+    return null;
+  }
+  return { date, commit, summary, items };
+}
+
+function bundledReleaseNotes(tag: string): ReleaseNotes | null {
+  const list = Array.isArray(cliReleasesData.releases) ? cliReleasesData.releases : [];
+  const match = list.find((entry) => entry && entry.tag === tag);
+  return match ? normalizeReleaseNotes(match) : null;
+}
+
+async function loadReleaseNotes(bucket: ReleaseBucket, tag: string): Promise<ReleaseNotes | null> {
+  try {
+    const obj = await bucket.get(`releases/${tag}/notes.json`);
+    if (obj) {
+      const parsed = normalizeReleaseNotes(JSON.parse(await obj.text()));
+      if (parsed) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fall back to bundled release notes if R2 notes.json is missing or malformed.
+  }
+  return bundledReleaseNotes(tag);
+}
+
+function renderNotesSection(tag: string, notes: ReleaseNotes | null): string {
+  if (!notes) {
+    return "";
+  }
+  const metaParts: string[] = [];
+  if (notes.date) {
+    metaParts.push(`<time datetime="${escapeHtml(notes.date)}">${escapeHtml(notes.date)}</time>`);
+  }
+  if (notes.commit) {
+    metaParts.push(`<code>${escapeHtml(notes.commit.slice(0, 12))}</code>`);
+  }
+  const metaHtml = metaParts.length > 0 ? `<span class="notes-meta">${metaParts.join(' <span aria-hidden="true">·</span> ')}</span>` : "";
+  const summaryHtml = notes.summary ? `<p class="notes-summary">${escapeHtml(notes.summary)}</p>` : "";
+  const itemsHtml =
+    notes.items.length > 0
+      ? `<ul class="notes-list">${notes.items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`
+      : "";
+  return `
+    <section class="card notes-card" aria-labelledby="release-notes-heading">
+      <div class="card-head">
+        <h2 id="release-notes-heading">Release notes · ${escapeHtml(tag)}</h2>
+        ${metaHtml || '<a class="tag-link" href="/changelog">Full changelog →</a>'}
+      </div>
+      <div class="notes-body">
+        ${summaryHtml}
+        ${itemsHtml}
+      </div>
+    </section>`;
+}
 
 const segment = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 
@@ -109,7 +196,10 @@ async function assetResponse(request: Request, bucket: ReleaseBucket, tag: strin
 }
 
 async function tagPage(request: Request, bucket: ReleaseBucket, tag: string) {
-  const sums = await bucket.get(`releases/${tag}/checksums.txt`);
+  const [sums, notes] = await Promise.all([
+    bucket.get(`releases/${tag}/checksums.txt`),
+    loadReleaseNotes(bucket, tag)
+  ]);
   if (!sums) {
     return null;
   }
@@ -124,6 +214,7 @@ async function tagPage(request: Request, bucket: ReleaseBucket, tag: string) {
         `<tr><th scope="row"><a class="asset" href="/releases/download/${tag}/${a.name}">${a.name}</a></th><td><code class="sha">${a.sha}</code></td></tr>`
     )
     .join("");
+  const notesSection = renderNotesSection(tag, notes);
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -281,6 +372,13 @@ async function tagPage(request: Request, bucket: ReleaseBucket, tag: string) {
   .card { margin-top: 1.5rem; background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; overflow: hidden; }
   .card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.875rem 1.25rem; border-bottom: 1px solid var(--border); }
   .card-head h2 { margin: 0; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .notes-meta { display: inline-flex; align-items: center; gap: 0.375rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; color: var(--muted); }
+  .notes-meta code { background: var(--code-bg); color: var(--fg); padding: 0.125rem 0.375rem; border-radius: 0.25rem; font-size: 0.75rem; }
+  .notes-body { padding: 1rem 1.25rem 1.25rem; }
+  .notes-summary { margin: 0; font-size: 0.9375rem; font-weight: 500; color: var(--fg); }
+  .notes-list { margin: 0.75rem 0 0; padding-left: 1.25rem; font-size: 0.875rem; color: var(--fg-secondary); display: flex; flex-direction: column; gap: 0.375rem; }
+  .notes-summary + .notes-list { margin-top: 0.75rem; }
+  .notes-body > .notes-list:first-child { margin-top: 0; }
   .table-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; text-align: left; }
   caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -367,7 +465,7 @@ async function tagPage(request: Request, bucket: ReleaseBucket, tag: string) {
         Already installed? Run <code>gs upgrade</code>, inspect <a href="/install.sh">install.sh</a>, or build from source with <code>go install gitslice.io/gitslice/cmd/gs@${tag}</code>.
       </p>
     </section>
-
+${notesSection}
     <section class="card">
       <div class="card-head">
         <h2>Release archives &amp; checksums</h2>

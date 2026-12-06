@@ -126,6 +126,40 @@ describe("releaseResponse", () => {
     expect(await serve("/releases/latest", stored, "POST")).toBeNull();
   });
 
+  it("renders R2 release notes with HTML escaping and falls back to bundled CLI release notes", async () => {
+    const withNotes = {
+      ...stored,
+      "releases/v0.4.2/notes.json": JSON.stringify({
+        date: "2026-12-06",
+        commit: "abcdef1234567890",
+        summary: "Fixes <script>alert(1)</script> & adds auto-upgrade",
+        items: ["runner: enable idle self-upgrade (abcdef123456)"]
+      })
+    };
+    const page = await serve("/releases/tag/v0.4.2", withNotes);
+    expect(page?.status).toBe(200);
+    const html = await page!.text();
+    expect(html).toContain("Release notes · v0.4.2");
+    expect(html).toContain("2026-12-06");
+    expect(html).toContain("abcdef123456");
+    expect(html).toContain("Fixes &lt;script&gt;alert(1)&lt;/script&gt; &amp; adds auto-upgrade");
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("runner: enable idle self-upgrade (abcdef123456)");
+
+    const bundledOnly = {
+      "releases/v0.4.41/checksums.txt": "abc123  gs_linux_amd64.tar.gz\n"
+    };
+    const bundledPage = await serve("/releases/tag/v0.4.41", bundledOnly);
+    expect(bundledPage?.status).toBe(200);
+    const bundledHtml = await bundledPage!.text();
+    expect(bundledHtml).toContain("Release notes · v0.4.41");
+    expect(bundledHtml).toContain("Idle runner auto-upgrade");
+
+    const plainPage = await serve("/releases/tag/v0.4.2", stored);
+    const plainHtml = await plainPage!.text();
+    expect(plainHtml).not.toContain('id="release-notes-heading"');
+  });
+
   it("answers 503 when R2 fails", async () => {
     const broken = { get: async () => { throw new Error("down"); } };
     const response = await releaseResponse(new Request("https://gitslice.io/releases/download/v0.4.2/gs_linux_amd64.tar.gz"), broken);

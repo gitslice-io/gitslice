@@ -1,0 +1,31 @@
+{
+  "releases": [
+    {
+      "tag": "v0.4.41",
+      "date": "2026-12-06",
+      "commit": "8be548137c8f",
+      "summary": "Idle runner auto-upgrade by default, RunnerService naming consistency, push-based agent notifications, and faster CI suites.",
+      "items": [
+        "ci: support both pre-split and multi-module Go paths in automations.yaml (8be548137c8f)",
+        "runner: add idle automatic self-upgrade by default for release runners (dbf9f0645db7)",
+        "perf: speed up e2e-postgres with Postgres template DB and t.Parallel (3020a709ad16)",
+        "Rename runner-facing AgentService, agentd, agenthub, and web runner modules to RunnerService / runner (cd87c14caf76)",
+        "perf: speed up CLI and RPC E2E suites with Postgres template DB and t.Parallel (73d9fff51461)",
+        "Add push-based agent notifications, stream keepalives, and gs auto watch (039a674b0ef8)",
+        "perf: optimize runner stats query, filter stale active runs, and reuse migrated MySQL/TiDB test DB (947f5aeb5c10)",
+        "runner: dedicated /runners/$daemonId stats page and Postgres/MySQL/TiDB E2E migration tests (2decd826fb28)",
+        "runner: add server-side runner stats API, gs runner stats CLI, and Runners UI panel (6d5bdae6dbd4)"
+      ]
+    },
+    {
+      "tag": "v0.4.40",
+      "date": "2026-12-06",
+      "commit": "412a78a5ec86",
+      "summary": "File-backed slice configuration, custom slice path rules, and /gitslice/src repository layout.",
+      "items": [
+        "slices: disallow account root and account-root .gitslice paths in custom slices (19d53bfc275e)",
+        "Move Gitslice codebase to /gitslice/src and update gitslice:gitslice manifest (234caecf7f74)"
+      ]
+    }
+  ]
+}

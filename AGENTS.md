@@ -93,6 +93,7 @@ Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect r
   - `deploy-server-vm` (`@gitslice/prod-vm-runners`): builds a static Linux amd64 `gitslice-server` binary and runs `ops/vm/activate.sh` (migrations -> blue/green slot warmup -> nginx switch -> drain old slot).
   - `deploy-web` (`web/**`): builds and deploys `gitslice.io` via Cloudflare Workers.
   - `deploy-dispatcher` / `deploy-dispatcher-images`: deploys the automation dispatcher Worker or rebuilds its BashRunner container images.
+  - `auto-release-cli` / `auto-submit-release-notes` (Cloudflare Workers, requires `GS_RELEASE_BOT_TOKEN`): enforces a 6-hour cooldown after CLI-affecting landings, tags the next `vX.Y.Z` release (triggering `src/release`), opens a release-notes changeset updating `web/src/routes/cliReleases.json` via hosted MCP (`/mcp`), and auto-submits it once required CI checks pass.
 - **Manual deploy & rollback runbooks (`gs auto run <name> --follow`):**
   - `deploy-server` / `rollback-server` — Cloud Run `gitslice-prod` via the Cloud Build webhook (`ops/runbook.js`).
   - `deploy-server-vm` / `rollback-server-vm` — single-VM production backend (`rollback-server-vm` accepts `release=previous|<sha>`).

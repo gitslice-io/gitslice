@@ -1,10 +1,23 @@
 import { Link } from "@tanstack/react-router";
 
+import cliReleasesData from "./cliReleases.json";
 import {
   RELEASES_URL,
   SitePageHeader
 } from "./site/SitePageChrome";
 import type { DocSection } from "./doc/docData";
+
+interface CliReleaseEntry {
+  tag: string;
+  date: string;
+  commit?: string;
+  summary: string;
+  items: string[];
+}
+
+const cliReleases: CliReleaseEntry[] = Array.isArray(cliReleasesData.releases)
+  ? cliReleasesData.releases
+  : [];
 
 interface ChangelogEntry {
   date: string;
@@ -150,59 +163,136 @@ export function ChangelogPage() {
         </a>
       </div>
 
-      <ol className="mt-8 border-t border-slate-200 dark:border-zinc-800">
-        {entries.map((entry) => (
-          <li
-            className="grid gap-x-10 gap-y-2 border-b border-slate-200 py-8 dark:border-zinc-800 sm:grid-cols-[9rem_1fr]"
-            key={`${entry.date}-${entry.title}`}
-          >
-            <div className="pt-1">
-              <time
-                className="block font-mono text-xs font-medium tabular-nums text-slate-500 dark:text-zinc-400"
-                dateTime={entry.date}
+      {cliReleases.length > 0 ? (
+        <section aria-labelledby="cli-releases-heading" className="mt-10">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 pb-3 dark:border-zinc-800">
+            <h2
+              className="font-mono text-xs font-semibold uppercase tracking-widest text-sky-700 dark:text-sky-300"
+              id="cli-releases-heading"
+            >
+              CLI Releases
+            </h2>
+            <a
+              className="text-xs font-medium text-slate-600 underline underline-offset-4 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100"
+              href={RELEASES_URL}
+            >
+              Latest binaries &amp; checksums →
+            </a>
+          </div>
+          <ol>
+            {cliReleases.map((release) => (
+              <li
+                className="grid gap-x-10 gap-y-2 border-b border-slate-200 py-6 dark:border-zinc-800 sm:grid-cols-[9rem_1fr]"
+                key={release.tag}
               >
-                {entry.date}
-              </time>
-              <span className="mt-2 inline-block rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-                {entry.category}
-              </span>
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 sm:text-xl">
-                {entry.title}
-              </h2>
-              <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-zinc-400">
-                {entry.summary}
-              </p>
-              <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm leading-6 text-slate-700 dark:text-zinc-300">
-                {entry.items.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-              <div className="mt-4 flex flex-wrap items-center gap-4 text-xs font-medium">
-                {entry.blogSlug ? (
-                  <Link
-                    className="text-sky-700 underline underline-offset-4 dark:text-sky-300"
-                    params={{ slug: entry.blogSlug }}
-                    to="/blogs/$slug"
+                <div className="pt-0.5">
+                  <a
+                    className="inline-block font-mono text-sm font-semibold text-sky-700 underline-offset-4 hover:underline dark:text-sky-300"
+                    href={`/releases/tag/${release.tag}`}
                   >
-                    Read announcement →
-                  </Link>
-                ) : null}
-                {entry.docSection ? (
-                  <Link
-                    className="text-slate-600 underline underline-offset-4 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100"
-                    params={{ section: entry.docSection }}
-                    to="/doc/$section"
+                    gs {release.tag}
+                  </a>
+                  <time
+                    className="mt-1 block font-mono text-xs tabular-nums text-slate-500 dark:text-zinc-400"
+                    dateTime={release.date}
                   >
-                    Documentation →
-                  </Link>
-                ) : null}
+                    {release.date}
+                  </time>
+                  {release.commit ? (
+                    <code className="mt-1.5 inline-block rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+                      {release.commit.slice(0, 12)}
+                    </code>
+                  ) : null}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-medium leading-6 text-zinc-900 dark:text-zinc-100">
+                    {release.summary}
+                  </p>
+                  {release.items.length > 0 ? (
+                    <ul className="mt-2.5 list-disc space-y-1 pl-5 text-sm leading-6 text-slate-700 dark:text-zinc-300">
+                      {release.items.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <div className="mt-3 flex flex-wrap items-center gap-4 text-xs font-medium">
+                    <a
+                      className="text-sky-700 underline underline-offset-4 dark:text-sky-300"
+                      href={`/releases/tag/${release.tag}`}
+                    >
+                      Download {release.tag} →
+                    </a>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+
+      <section aria-labelledby="milestones-heading" className="mt-10">
+        <div className="border-b border-slate-200 pb-3 dark:border-zinc-800">
+          <h2
+            className="font-mono text-xs font-semibold uppercase tracking-widest text-slate-500 dark:text-zinc-400"
+            id="milestones-heading"
+          >
+            Platform Milestones
+          </h2>
+        </div>
+        <ol>
+          {entries.map((entry) => (
+            <li
+              className="grid gap-x-10 gap-y-2 border-b border-slate-200 py-8 dark:border-zinc-800 sm:grid-cols-[9rem_1fr]"
+              key={`${entry.date}-${entry.title}`}
+            >
+              <div className="pt-1">
+                <time
+                  className="block font-mono text-xs font-medium tabular-nums text-slate-500 dark:text-zinc-400"
+                  dateTime={entry.date}
+                >
+                  {entry.date}
+                </time>
+                <span className="mt-2 inline-block rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+                  {entry.category}
+                </span>
               </div>
-            </div>
-          </li>
-        ))}
-      </ol>
+              <div className="min-w-0">
+                <h3 className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 sm:text-xl">
+                  {entry.title}
+                </h3>
+                <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-zinc-400">
+                  {entry.summary}
+                </p>
+                <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm leading-6 text-slate-700 dark:text-zinc-300">
+                  {entry.items.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+                <div className="mt-4 flex flex-wrap items-center gap-4 text-xs font-medium">
+                  {entry.blogSlug ? (
+                    <Link
+                      className="text-sky-700 underline underline-offset-4 dark:text-sky-300"
+                      params={{ slug: entry.blogSlug }}
+                      to="/blogs/$slug"
+                    >
+                      Read announcement →
+                    </Link>
+                  ) : null}
+                  {entry.docSection ? (
+                    <Link
+                      className="text-slate-600 underline underline-offset-4 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100"
+                      params={{ section: entry.docSection }}
+                      to="/doc/$section"
+                    >
+                      Documentation →
+                    </Link>
+                  ) : null}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
     </article>
   );
 }

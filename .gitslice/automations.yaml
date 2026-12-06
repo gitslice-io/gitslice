@@ -177,6 +177,50 @@ automations:
     action:
       worker: ops/runbook.js
 
+  auto-release-cli:
+    description: Automatically tag a new gs CLI patch release (vX.Y.Z) with a 6-hour cooldown after CLI landings and open a release-notes changeset via MCP
+    on: [push, manual]
+    paths:
+      - cmd/gs/**
+      - internal/cli/**
+      - internal/runnerd/**
+      - internal/selfupdate/**
+      - internal/checkexec/**
+      - internal/mcpserver/**
+      - client/**
+      - core/**
+      - vfs/**
+      - proto/**
+      - go.mod
+      - go.sum
+    manual:
+      roles: [admin, writer]
+    inputs:
+      dry_run:
+        type: boolean
+        description: Compute the next release tag and notes without creating a tag or changeset
+        default: "false"
+    secrets: [GS_RELEASE_BOT_TOKEN]
+    network: [api.gitslice.io]
+    concurrency_group: cli-auto-release
+    concurrency: collapse-queued
+    timeout: 5m
+    action:
+      worker: ops/auto-release.js
+
+  auto-submit-release-notes:
+    description: Auto-submit automated CLI release-notes changesets once all required CI checks pass
+    on: [check_run.completed]
+    paths: [web/src/routes/cliReleases.json]
+    required: false
+    secrets: [GS_RELEASE_BOT_TOKEN]
+    network: [api.gitslice.io]
+    concurrency_group: cli-release-notes-submit
+    concurrency: serial
+    timeout: 2m
+    action:
+      worker: ops/auto-submit-release-notes.js
+
   # Deployment runbooks. Each runs the worker ops/runbook.js, which hands
   # the run to the Cloud Build webhook trigger gs-ops-webhook (ops/automation)
   # with the run's callback URL. The build holds the Google Cloud credentials,

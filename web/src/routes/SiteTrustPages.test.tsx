@@ -65,9 +65,11 @@ describe("Institutional trust & legal pages", () => {
     expect(screen.getByText(/Will free accounts lose access/)).toBeInTheDocument();
   });
 
-  it("renders ChangelogPage with dated milestones and native Gitslice releases link", () => {
+  it("renders ChangelogPage with dated milestones, CLI releases, and native Gitslice releases link", () => {
     render(<ChangelogPage />);
     expect(screen.getByRole("heading", { level: 1, name: "What we've shipped" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "CLI Releases" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "gs v0.4.41" })).toHaveAttribute("href", "/releases/tag/v0.4.41");
     expect(screen.getByText("Reusable automation templates & multi-step pipelines")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Browse Gitslice CLI releases/i })).toHaveAttribute(
       "href",

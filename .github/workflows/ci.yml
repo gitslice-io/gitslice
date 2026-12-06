@@ -585,7 +585,9 @@ jobs:
       - name: Run PostgreSQL, CLI, and RPC e2e tests
         run: |
           set -o pipefail
-          go test -count=1 -json ./internal/postgres ./tests/cli ./tests/rpc | python3 -c '
+          # Run one package at a time (-p 1) so each package's internal t.Parallel()
+          # pool stays well under postgres:16's default max_connections=100.
+          go test -count=1 -p 1 -json ./internal/postgres ./tests/cli ./tests/rpc | python3 -c '
           import json, sys
           from collections import defaultdict
 
