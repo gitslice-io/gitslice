@@ -19,6 +19,7 @@ const (
 	defaultDBMaxOpenConns = 32
 	defaultDBMaxIdleConns = 16
 	publishPoolConns      = 2
+	maxPublishPoolConns   = 16
 )
 
 // DBOptions configures optional database pool settings when opening a DB.
@@ -97,14 +98,18 @@ func OpenWithDialectAndOptions(ctx context.Context, dialect sqldb.Dialect, datab
 	frontendConns := maxConns
 	var publishDB *sql.DB
 	if maxConns >= publishPoolConns*2 {
-		frontendConns = maxConns - publishPoolConns
+		pubConns := min(max(publishPoolConns, maxConns/4), maxPublishPoolConns)
+		if pubConns > maxConns/2 {
+			pubConns = maxConns / 2
+		}
+		frontendConns = maxConns - pubConns
 		pdb, err := sql.Open(driverName, databaseURL)
 		if err != nil {
 			_ = db.Close()
 			return nil, err
 		}
-		pdb.SetMaxOpenConns(publishPoolConns)
-		pdb.SetMaxIdleConns(publishPoolConns)
+		pdb.SetMaxOpenConns(pubConns)
+		pdb.SetMaxIdleConns(min(pubConns, defaultDBMaxIdleConns))
 		pdb.SetConnMaxIdleTime(2 * time.Minute)
 		pdb.SetConnMaxLifetime(30 * time.Minute)
 		if err := pdb.PingContext(ctx); err != nil {

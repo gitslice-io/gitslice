@@ -390,7 +390,24 @@ func upsertPathHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetR
 }
 
 func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, targetRef string, exactPaths, deletePrefixes []string) (bool, error) {
+	if len(exactPaths) == 0 && len(deletePrefixes) == 0 {
+		return false, nil
+	}
 	targetRef = normalizeTargetRef(targetRef)
+	var hasPending bool
+	if err := tx.QueryRowContext(ctx, `
+		select exists(
+			select 1
+			from pending_publish
+			where target_ref = $1
+			  and status in ('pending', 'publishing')
+		)
+	`, targetRef).Scan(&hasPending); err != nil {
+		return false, err
+	}
+	if !hasPending {
+		return false, nil
+	}
 	if len(exactPaths) > 0 {
 		var conflict bool
 		err := sqldb.ChunkSlice(uniqueSortedStrings(exactPaths), 1000, func(chunk []string) error {
@@ -402,11 +419,14 @@ func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, targe
 			return tx.QueryRowContext(ctx, `
 				select exists(
 					select 1
-					from path_heads ph
-					join pending_publish pp on pp.changeset_id = ph.accepted_changeset_id
-					where ph.target_ref = $1
-					  and ph.path in (`+inSQL+`)
+					from pending_publish pp
+					join path_heads ph on ph.accepted_changeset_id = pp.changeset_id
+					where pp.target_ref = $1
 					  and pp.status in ('pending', 'publishing')
+					  and ph.target_ref = $1
+					  and ph.accepted_changeset_id is not null
+					  and ph.accepted_changeset_id <> ''
+					  and ph.path in (`+inSQL+`)
 				)
 			`, args...).Scan(&conflict)
 		})
@@ -422,11 +442,14 @@ func hasConflictingProvisionalPathHeadsTx(ctx context.Context, tx *sql.Tx, targe
 		err := tx.QueryRowContext(ctx, `
 			select exists(
 				select 1
-				from path_heads ph
-				join pending_publish pp on pp.changeset_id = ph.accepted_changeset_id
-				where ph.target_ref = $1
-				  and (ph.path = $2 or ph.path like $3 escape '\')
+				from pending_publish pp
+				join path_heads ph on ph.accepted_changeset_id = pp.changeset_id
+				where pp.target_ref = $1
 				  and pp.status in ('pending', 'publishing')
+				  and ph.target_ref = $1
+				  and ph.accepted_changeset_id is not null
+				  and ph.accepted_changeset_id <> ''
+				  and (ph.path = $2 or ph.path like $3 escape '\')
 			)
 		`, targetRef, prefix, likePrefixPattern(prefix)).Scan(&conflict)
 		if err != nil {

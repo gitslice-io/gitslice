@@ -3,7 +3,9 @@ package storage_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -155,11 +157,17 @@ func TestDrainLeaseSkipsStandbyReleasesOnEmptyAndError(t *testing.T) {
 type countingCoord struct {
 	storage.LeaseCoordinator
 	acquires atomic.Int32
+	releases atomic.Int32
 }
 
 func (c *countingCoord) TryAcquireLease(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
 	c.acquires.Add(1)
 	return c.LeaseCoordinator.TryAcquireLease(ctx, name, owner, ttl)
+}
+
+func (c *countingCoord) ReleaseLease(ctx context.Context, name, owner string) error {
+	c.releases.Add(1)
+	return c.LeaseCoordinator.ReleaseLease(ctx, name, owner)
 }
 
 func TestDrainLeaseRenewsUnderSustainedFastLoad(t *testing.T) {
@@ -190,5 +198,251 @@ func TestDrainLeaseRenewsUnderSustainedFastLoad(t *testing.T) {
 	}
 	if got := coord.acquires.Load(); got < 3 {
 		t.Fatalf("TryAcquireLease calls during 250ms of 120ms-TTL load = %d, want >= 3 (periodic renewals)", got)
+	}
+}
+
+func TestRefLeasePoolWarmReuseNoThrashAndIdleRelease(t *testing.T) {
+	mem := memory.New()
+	coord := &countingCoord{LeaseCoordinator: mem.Coordinator}
+	ctx := context.Background()
+	awake := atomic.Bool{}
+	awake.Store(true)
+
+	now := time.Now()
+	pool := storage.NewRefLeasePool(coord, storage.PublisherLeaseName, "pod-a", 15*time.Second, awake.Load, 128, 3*time.Second)
+	pool.SetClock(func() time.Time { return now })
+
+	waveA := []string{"refs/accounts/a1/main", "refs/accounts/a2/main"}
+	waveB := []string{"refs/accounts/b1/main", "refs/accounts/b2/main"}
+
+	runWave := func(refs []string) {
+		t.Helper()
+		pool.SyncActive(ctx, refs)
+		for _, ref := range refs {
+			d := pool.Get(ref)
+			n, err := d.RunStep(ctx, nil, func(context.Context) (int, error) { return 1, nil })
+			if err != nil || n != 1 {
+				t.Fatalf("RunStep(%s) = (%d, %v), want (1, nil)", ref, n, err)
+			}
+		}
+	}
+
+	// Alternate waveA and waveB 5 times within idleGrace (3s):
+	// Each of the 4 unique refs should acquire ONCE and release ZERO times!
+	for i := 0; i < 5; i++ {
+		now = now.Add(200 * time.Millisecond)
+		runWave(waveA)
+		now = now.Add(200 * time.Millisecond)
+		runWave(waveB)
+	}
+	if got := coord.acquires.Load(); got != 4 {
+		t.Fatalf("TryAcquireLease calls across 5 alternating waves = %d, want 4 (no thrashing)", got)
+	}
+	if got := coord.releases.Load(); got != 0 {
+		t.Fatalf("ReleaseLease calls during warm alternating waves = %d, want 0", got)
+	}
+	if got := pool.HeldCount(); got != 4 {
+		t.Fatalf("HeldCount = %d, want 4", got)
+	}
+
+	// Advancing past idleGrace while only waveA stays active releases waveB only.
+	now = now.Add(4 * time.Second)
+	pool.SyncActive(ctx, waveA)
+	if got := coord.releases.Load(); got != 2 {
+		t.Fatalf("ReleaseLease calls after waveB idleGrace expiry = %d, want 2", got)
+	}
+	if got := pool.HeldCount(); got != 2 {
+		t.Fatalf("HeldCount after waveB expiry = %d, want 2", got)
+	}
+	for _, ref := range waveB {
+		ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.PublisherLeaseName(ref), "pod-other", time.Second)
+		if err != nil || !ok {
+			t.Fatalf("expired ref %s was not released: (%v, %v)", ref, ok, err)
+		}
+		_ = mem.Coordinator.ReleaseLease(ctx, storage.PublisherLeaseName(ref), "pod-other")
+	}
+
+	// Draining empty (len(activeRefs) == 0) immediately releases ALL remaining leases (Idle-When-Unused).
+	pool.SyncActive(ctx, nil)
+	if got := pool.HeldCount(); got != 0 {
+		t.Fatalf("HeldCount after empty SyncActive = %d, want 0", got)
+	}
+	if got := coord.releases.Load(); got != 4 {
+		t.Fatalf("ReleaseLease calls after empty SyncActive = %d, want 4", got)
+	}
+	for _, ref := range waveA {
+		ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.PublisherLeaseName(ref), "pod-other", time.Second)
+		if err != nil || !ok {
+			t.Fatalf("ref %s still held after empty SyncActive: (%v, %v)", ref, ok, err)
+		}
+		_ = mem.Coordinator.ReleaseLease(ctx, storage.PublisherLeaseName(ref), "pod-other")
+	}
+
+	// Flipping shouldHold() to false immediately releases all held leases even with non-empty activeRefs.
+	runWave(waveA)
+	if got := pool.HeldCount(); got != 2 {
+		t.Fatalf("HeldCount after re-acquiring waveA = %d, want 2", got)
+	}
+	awake.Store(false)
+	pool.SyncActive(ctx, waveA)
+	if got := pool.HeldCount(); got != 0 {
+		t.Fatalf("HeldCount after gate idle = %d, want 0", got)
+	}
+	for _, ref := range waveA {
+		ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.PublisherLeaseName(ref), "pod-other", time.Second)
+		if err != nil || !ok {
+			t.Fatalf("ref %s still held after shouldHold=false: (%v, %v)", ref, ok, err)
+		}
+		_ = mem.Coordinator.ReleaseLease(ctx, storage.PublisherLeaseName(ref), "pod-other")
+	}
+}
+
+func TestRefLeasePoolBoundedLRUEvictionAndDrop(t *testing.T) {
+	mem := memory.New()
+	coord := &countingCoord{LeaseCoordinator: mem.Coordinator}
+	ctx := context.Background()
+	now := time.Now()
+
+	pool := storage.NewRefLeasePool(coord, storage.OutboxLeaseName, "pod-a", 15*time.Second, func() bool { return true }, 2, 10*time.Second)
+	pool.SetClock(func() time.Time { return now })
+
+	runRef := func(ref string) *storage.DrainLease {
+		t.Helper()
+		pool.SyncActive(ctx, []string{ref})
+		d := pool.Get(ref)
+		if n, err := d.RunStep(ctx, nil, func(context.Context) (int, error) { return 1, nil }); err != nil || n != 1 {
+			t.Fatalf("RunStep(%s) = (%d, %v)", ref, n, err)
+		}
+		return d
+	}
+
+	runRef("refs/accounts/r1/main")
+	now = now.Add(100 * time.Millisecond)
+	runRef("refs/accounts/r2/main")
+	now = now.Add(100 * time.Millisecond)
+	// Adding r3 exceeds maxHeld=2; LRU inactive r1 must be evicted while r2 stays warm.
+	d3 := runRef("refs/accounts/r3/main")
+
+	if got := pool.HeldCount(); got != 2 {
+		t.Fatalf("HeldCount = %d, want 2", got)
+	}
+	if ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.OutboxLeaseName("refs/accounts/r1/main"), "pod-other", time.Second); err != nil || !ok {
+		t.Fatalf("LRU r1 was not evicted: (%v, %v)", ok, err)
+	} else {
+		_ = mem.Coordinator.ReleaseLease(ctx, storage.OutboxLeaseName("refs/accounts/r1/main"), "pod-other")
+	}
+	if ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.OutboxLeaseName("refs/accounts/r2/main"), "pod-other", time.Second); err != nil || ok {
+		t.Fatalf("MRU r2 should remain warm, got (%v, %v)", ok, err)
+	}
+
+	// Drop removes r3 and releases it immediately.
+	pool.Drop(ctx, "refs/accounts/r3/main", d3)
+	if got := pool.HeldCount(); got != 1 {
+		t.Fatalf("HeldCount after Drop(r3) = %d, want 1", got)
+	}
+	if ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.OutboxLeaseName("refs/accounts/r3/main"), "pod-other", time.Second); err != nil || !ok {
+		t.Fatalf("dropped r3 was not released: (%v, %v)", ok, err)
+	} else {
+		_ = mem.Coordinator.ReleaseLease(ctx, storage.OutboxLeaseName("refs/accounts/r3/main"), "pod-other")
+	}
+
+	pool.ReleaseAll(ctx)
+	if got := pool.HeldCount(); got != 0 {
+		t.Fatalf("HeldCount after ReleaseAll = %d, want 0", got)
+	}
+}
+
+func TestRefLeasePoolConcurrentRaceSafety(t *testing.T) {
+	mem := memory.New()
+	ctx := context.Background()
+	pool := storage.NewRefLeasePool(mem.Coordinator, storage.PublisherLeaseName, "pod-race", 5*time.Second, func() bool { return true }, 8, 20*time.Millisecond)
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for step := 0; step < 25; step++ {
+				refs := []string{
+					fmt.Sprintf("refs/accounts/acct%02d/main", (id*5+step)%16),
+					fmt.Sprintf("refs/accounts/acct%02d/main", (id*5+step+1)%16),
+				}
+				pool.SyncActive(ctx, refs)
+				for _, ref := range refs {
+					d := pool.Get(ref)
+					n, err := d.RunStep(ctx, nil, func(context.Context) (int, error) {
+						if step%7 == 0 {
+							return 0, nil
+						}
+						return 1, nil
+					})
+					if err != nil {
+						t.Errorf("RunStep(%s): %v", ref, err)
+					}
+					if n == 0 {
+						pool.Drop(ctx, ref, d)
+					}
+				}
+				_ = pool.HeldCount()
+			}
+		}(g)
+	}
+	wg.Wait()
+	pool.ReleaseAll(ctx)
+	if got := pool.HeldCount(); got != 0 {
+		t.Fatalf("HeldCount after final ReleaseAll = %d, want 0", got)
+	}
+}
+
+func TestRefLeasePoolReleaseIfIdle(t *testing.T) {
+	mem := memory.New()
+	ctx := context.Background()
+	awake := atomic.Bool{}
+	awake.Store(true)
+
+	pool := storage.NewRefLeasePool(mem.Coordinator, storage.PublisherLeaseName, "pod-a", 15*time.Second, awake.Load, 16, 3*time.Second)
+
+	warmRef := "refs/accounts/warm/main"
+	acquireWarm := func() {
+		t.Helper()
+		pool.SyncActive(ctx, []string{warmRef})
+		d := pool.Get(warmRef)
+		if n, err := d.RunStep(ctx, nil, func(context.Context) (int, error) { return 1, nil }); err != nil || n != 1 {
+			t.Fatalf("RunStep(%s) = (%d, %v)", warmRef, n, err)
+		}
+	}
+
+	// Awake + active context: ReleaseIfIdle keeps warm lease held.
+	acquireWarm()
+	pool.ReleaseIfIdle(ctx)
+	if got := pool.HeldCount(); got != 1 {
+		t.Fatalf("HeldCount while awake = %d, want 1", got)
+	}
+
+	// Mid-step gate idle: ReleaseIfIdle immediately releases warm inactive leases.
+	awake.Store(false)
+	pool.ReleaseIfIdle(ctx)
+	if got := pool.HeldCount(); got != 0 {
+		t.Fatalf("HeldCount after gate idle = %d, want 0", got)
+	}
+	if ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.PublisherLeaseName(warmRef), "pod-other", time.Second); err != nil || !ok {
+		t.Fatalf("warm lease still held after gate idle ReleaseIfIdle: (%v, %v)", ok, err)
+	} else {
+		_ = mem.Coordinator.ReleaseLease(ctx, storage.PublisherLeaseName(warmRef), "pod-other")
+	}
+
+	// Canceled context while still awake: ReleaseIfIdle immediately releases warm leases.
+	awake.Store(true)
+	acquireWarm()
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	pool.ReleaseIfIdle(canceledCtx)
+	if got := pool.HeldCount(); got != 0 {
+		t.Fatalf("HeldCount after canceled ctx ReleaseIfIdle = %d, want 0", got)
+	}
+	if ok, err := mem.Coordinator.TryAcquireLease(ctx, storage.PublisherLeaseName(warmRef), "pod-other", time.Second); err != nil || !ok {
+		t.Fatalf("warm lease still held after canceled ctx ReleaseIfIdle: (%v, %v)", ok, err)
+	} else {
+		_ = mem.Coordinator.ReleaseLease(ctx, storage.PublisherLeaseName(warmRef), "pod-other")
 	}
 }

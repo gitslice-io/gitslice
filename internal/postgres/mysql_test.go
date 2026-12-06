@@ -244,7 +244,7 @@ func seedMySQLDevFixture(t *testing.T, ctx context.Context, store *DB) {
 // blame, git mirrors, orgs/invites/scoped API keys, stacks, tags, and packed
 // objects) against a real MySQL or TiDB instance.
 func TestMySQLStoresExtended(t *testing.T) {
-	ctx, store, _ := newMySQLTestDB(t)
+	ctx, store, objectStore := newMySQLTestDB(t)
 	seedMySQLDevFixture(t, ctx, store)
 	b := store.Backend()
 
@@ -572,6 +572,51 @@ func TestMySQLStoresExtended(t *testing.T) {
 		loc, ok, err := b.PackedObjects().Lookup(ctx, "blobs/obj2")
 		if err != nil || !ok || loc.PackKey != "pack_1" || loc.Offset != 128 {
 			t.Fatalf("PackedObjects.Lookup: err=%v ok=%v loc=%+v", err, ok, loc)
+		}
+	})
+
+	t.Run("ProvisionalPathHeads", func(t *testing.T) {
+		check := func(targetRef string, exactPaths, deletePrefixes []string) bool {
+			t.Helper()
+			var conflict bool
+			err := execInTx(ctx, store.db, func(tx *sql.Tx) error {
+				var err error
+				conflict, err = hasConflictingProvisionalPathHeadsTx(ctx, tx, targetRef, exactPaths, deletePrefixes)
+				return err
+			})
+			if err != nil {
+				t.Fatalf("hasConflictingProvisionalPathHeadsTx(%q): %v", targetRef, err)
+			}
+			return conflict
+		}
+		if check(DefaultTargetRef, []string{"/acme/payment/provisional.go"}, []string{"/acme/payment"}) {
+			t.Fatal("expected false with empty pending_publish on MySQL")
+		}
+		base := getTestRef(t, ctx, store)
+		blobID, hash := upsertTestBlobObject(t, ctx, store, objectStore, "package payment\nconst MySQL = 1\n")
+		ps := createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+			{Op: "upsert", Path: "/acme/payment/mysql_sub/provisional.go", BlobId: blobID, ContentHash: hash, Mode: 0o100644},
+		})
+		if _, err := store.Changesets().Submit(ctx, ps.ChangesetId, ps.Id); err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		if !check(DefaultTargetRef, []string{"/acme/payment/mysql_sub/provisional.go"}, nil) {
+			t.Fatal("expected exact-path provisional conflict on MySQL")
+		}
+		if !check(DefaultTargetRef, nil, []string{"/acme/payment/mysql_sub"}) {
+			t.Fatal("expected delete-prefix provisional conflict on MySQL")
+		}
+		if check(DefaultTargetRef, []string{"/acme/payment/mysql_sub/other.go"}, []string{"/acme/payment/mysql_sub2"}) {
+			t.Fatal("expected no provisional conflict for unrelated path/prefix on MySQL")
+		}
+		if check(storage.AccountMainRef("other"), []string{"/acme/payment/mysql_sub/provisional.go"}, []string{"/acme/payment/mysql_sub"}) {
+			t.Fatal("pending row on DefaultTargetRef unexpectedly blocked another ref on MySQL")
+		}
+		if n, err := store.Changesets().PublishPending(ctx, 10); err != nil || n != 1 {
+			t.Fatalf("PublishPending = (%d, %v), want (1, nil)", n, err)
+		}
+		if check(DefaultTargetRef, []string{"/acme/payment/mysql_sub/provisional.go"}, []string{"/acme/payment/mysql_sub"}) {
+			t.Fatal("expected fast-path false after publish drained pending_publish on MySQL")
 		}
 	})
 }

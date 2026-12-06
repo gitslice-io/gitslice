@@ -460,30 +460,42 @@ func (h *Hydrator) Run(ctx context.Context) {
 func (h *Hydrator) syncOnce(ctx context.Context) {
 	stepCtx, cancel := context.WithTimeout(ctx, hydratorStepTimeout)
 	defer cancel()
-	refNames := []string{h.refName}
 	if h.refName == storage.DefaultTargetRef {
 		if lister, ok := h.repo.RepositoryStore.(storage.RefLister); ok {
 			if refs, err := lister.ListRefs(stepCtx); err == nil && len(refs) > 0 {
-				refNames = refNames[:0]
 				for _, ref := range refs {
-					if ref != nil && strings.TrimSpace(ref.GetName()) != "" {
-						refNames = append(refNames, strings.TrimSpace(ref.GetName()))
+					if ref == nil {
+						continue
+					}
+					refName := strings.TrimSpace(ref.GetName())
+					commitID := strings.TrimSpace(ref.GetCommitId())
+					if refName == "" || commitID == "" || (h.repo.dag != nil && h.repo.dag.HasCommit(commitID)) {
+						continue
+					}
+					added, err := h.repo.HydrateCommit(stepCtx, commitID)
+					if err != nil {
+						if ctx.Err() == nil {
+							slog.Warn("commit graph async sync failed; queries will fall back to storage", "ref", refName, "error", err)
+						}
+						continue
+					}
+					if added > 0 {
+						slog.Info("commit graph synced", "ref", refName, "added", added, "commits", h.repo.dag.Len(), "segments", h.repo.dag.SegmentCount())
 					}
 				}
+				return
 			}
 		}
 	}
-	for _, refName := range refNames {
-		added, err := h.repo.HydrateRef(stepCtx, refName)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.Warn("commit graph async sync failed; queries will fall back to storage", "ref", refName, "error", err)
-			}
-			continue
+	added, err := h.repo.HydrateRef(stepCtx, h.refName)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("commit graph async sync failed; queries will fall back to storage", "ref", h.refName, "error", err)
 		}
-		if added > 0 {
-			slog.Info("commit graph synced", "ref", refName, "added", added, "commits", h.repo.dag.Len(), "segments", h.repo.dag.SegmentCount())
-		}
+		return
+	}
+	if added > 0 {
+		slog.Info("commit graph synced", "ref", h.refName, "added", added, "commits", h.repo.dag.Len(), "segments", h.repo.dag.SegmentCount())
 	}
 }
 
@@ -558,6 +570,17 @@ func (r *Repository) HydrateRef(ctx context.Context, refName string) (int, error
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
 	return Hydrate(ctx, r.dag, r.RepositoryStore, refName)
+}
+
+// HydrateCommit incrementally synchronizes commitID and its unknown ancestors
+// into the in-memory IdDag without an extra GetRef lookup.
+func (r *Repository) HydrateCommit(ctx context.Context, commitID string) (int, error) {
+	if r == nil || r.dag == nil || r.RepositoryStore == nil {
+		return 0, nil
+	}
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	return SyncCommit(ctx, r.dag, r.RepositoryStore, commitID)
 }
 
 // CommitAncestry serves first-parent ancestry directly from RAM when

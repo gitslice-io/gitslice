@@ -21,6 +21,7 @@ const (
 	defaultOutboxTTL               = 15 * time.Second
 	derivedQueueCap                = 1024
 	defaultMaxConcurrentOutboxRefs = 16
+	defaultMaxOutboxRefsPerStep    = 64
 )
 
 // SearchIndexer builds or incrementally compacts stateless search shards for
@@ -37,18 +38,18 @@ type RefSearchIndexer interface {
 }
 
 type Worker struct {
-	store     storage.DerivedIndexStore
-	batchSize int
-	loop      *bgloop.Runner
-	gatePtr   atomic.Pointer[activity.Gate]
-	drain     *storage.DrainLease
-	wantDepth atomic.Bool
+	store        storage.DerivedIndexStore
+	batchSize    int
+	loop         *bgloop.Runner
+	gatePtr      atomic.Pointer[activity.Gate]
+	drain        *storage.DrainLease
+	refLeasePool *storage.RefLeasePool
+	wantDepth    atomic.Bool
 
 	leaseMu    sync.Mutex
 	leaseCoord storage.LeaseCoordinator
 	leaseOwner string
 	pinnedRef  string
-	refLeases  map[string]*storage.DrainLease
 
 	derivedMu    sync.RWMutex
 	derivedMgr   *derived.Manager
@@ -69,11 +70,19 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 		store:             store,
 		batchSize:         batchSize,
 		drain:             &storage.DrainLease{},
-		refLeases:         map[string]*storage.DrainLease{},
 		derivedCh:         make(chan string, derivedQueueCap),
 		searchLatestByRef: map[string]string{},
 		searchNotify:      make(chan struct{}, 1),
 	}
+	w.refLeasePool = storage.NewRefLeasePool(
+		nil,
+		storage.OutboxLeaseName,
+		"",
+		defaultOutboxTTL,
+		w.gateAwake,
+		storage.DefaultRefLeasePoolMaxHeld,
+		storage.DefaultRefLeasePoolIdleGrace,
+	)
 	w.loop = bgloop.New(bgloop.Config{
 		Name:                "indexworker",
 		BaseInterval:        interval,
@@ -84,7 +93,7 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 		Step:                w.step,
 		OnStop: func() {
 			w.drain.Release(context.Background())
-			w.releaseAllRefLeases(context.Background())
+			w.refLeasePool.ReleaseAll(context.Background())
 		},
 	})
 	return w
@@ -121,42 +130,13 @@ func (w *Worker) SetLeaseCoordinatorForRef(coord storage.LeaseCoordinator, owner
 	w.pinnedRef = strings.TrimSpace(targetRef)
 	w.leaseMu.Unlock()
 	w.drain.Configure(coord, storage.OutboxLeaseName(targetRef), owner, defaultOutboxTTL, w.gateAwake)
+	w.refLeasePool.Configure(context.Background(), coord, storage.OutboxLeaseName, owner, defaultOutboxTTL, w.gateAwake)
 }
 
 func (w *Worker) leaseSettings() (storage.LeaseCoordinator, string, string) {
 	w.leaseMu.Lock()
 	defer w.leaseMu.Unlock()
 	return w.leaseCoord, w.leaseOwner, w.pinnedRef
-}
-
-func (w *Worker) getOrCreateRefLease(coord storage.LeaseCoordinator, owner, ref string) *storage.DrainLease {
-	w.leaseMu.Lock()
-	defer w.leaseMu.Unlock()
-	if d, ok := w.refLeases[ref]; ok {
-		return d
-	}
-	d := storage.NewDrainLease(coord, storage.OutboxLeaseName(ref), owner, defaultOutboxTTL, w.gateAwake)
-	w.refLeases[ref] = d
-	return d
-}
-
-func (w *Worker) releaseInactiveRefLeases(ctx context.Context, active map[string]struct{}) {
-	w.leaseMu.Lock()
-	var toRelease []*storage.DrainLease
-	for ref, d := range w.refLeases {
-		if _, ok := active[ref]; !ok {
-			toRelease = append(toRelease, d)
-			delete(w.refLeases, ref)
-		}
-	}
-	w.leaseMu.Unlock()
-	for _, d := range toRelease {
-		d.Release(ctx)
-	}
-}
-
-func (w *Worker) releaseAllRefLeases(ctx context.Context) {
-	w.releaseInactiveRefLeases(ctx, nil)
 }
 
 // SetDerivedManager optionally attaches a derived.Manager so newly published
@@ -386,8 +366,8 @@ func (w *Worker) step(ctx context.Context) (int, error) {
 	})
 }
 
-func (w *Worker) stepPerRef(ctx context.Context, perRef storage.PerRefOutboxStore, coord storage.LeaseCoordinator, owner string) (int, error) {
-	refs, err := perRef.ListUnprocessedOutboxRefs(ctx, defaultMaxConcurrentOutboxRefs)
+func (w *Worker) stepPerRef(ctx context.Context, perRef storage.PerRefOutboxStore, coord storage.LeaseCoordinator, _ string) (int, error) {
+	refs, err := perRef.ListUnprocessedOutboxRefs(ctx, defaultMaxOutboxRefsPerStep)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("list unprocessed outbox refs failed", "error", err)
@@ -395,17 +375,13 @@ func (w *Worker) stepPerRef(ctx context.Context, perRef storage.PerRefOutboxStor
 		return 0, err
 	}
 	if len(refs) == 0 {
-		w.releaseAllRefLeases(ctx)
+		w.refLeasePool.ReleaseAll(ctx)
 		if w.wantDepth.Swap(false) && coord == nil {
 			w.sampleDepthNow(ctx)
 		}
 		return 0, nil
 	}
-	active := make(map[string]struct{}, len(refs))
-	for _, ref := range refs {
-		active[ref] = struct{}{}
-	}
-	w.releaseInactiveRefLeases(ctx, active)
+	w.refLeasePool.SyncActive(ctx, refs)
 
 	var (
 		totalProcessed atomic.Int64
@@ -416,7 +392,7 @@ func (w *Worker) stepPerRef(ctx context.Context, perRef storage.PerRefOutboxStor
 	sem := make(chan struct{}, defaultMaxConcurrentOutboxRefs)
 	for _, ref := range refs {
 		ref := ref
-		drain := w.getOrCreateRefLease(coord, owner, ref)
+		drain := w.refLeasePool.Get(ref)
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -442,11 +418,7 @@ func (w *Worker) stepPerRef(ctx context.Context, perRef storage.PerRefOutboxStor
 			if processed > 0 {
 				totalProcessed.Add(int64(processed))
 			} else {
-				w.leaseMu.Lock()
-				if w.refLeases[ref] == drain {
-					delete(w.refLeases, ref)
-				}
-				w.leaseMu.Unlock()
+				w.refLeasePool.Drop(ctx, ref, drain)
 			}
 			if stepErr != nil {
 				firstErrMu.Lock()
@@ -458,5 +430,11 @@ func (w *Worker) stepPerRef(ctx context.Context, perRef storage.PerRefOutboxStor
 		}()
 	}
 	wg.Wait()
-	return int(totalProcessed.Load()), firstErr
+	processed := int(totalProcessed.Load())
+	if processed == 0 {
+		w.refLeasePool.ReleaseAll(ctx)
+	} else {
+		w.refLeasePool.ReleaseIfIdle(ctx)
+	}
+	return processed, firstErr
 }

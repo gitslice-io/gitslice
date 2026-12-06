@@ -18,6 +18,7 @@ const (
 	defaultPublishMaxInterval       = bgloop.DefaultMaxInterval
 	defaultPublisherLeaseTTL        = 15 * time.Second
 	defaultMaxConcurrentPublishRefs = 16
+	defaultMaxPublishRefsPerStep    = 64
 )
 
 func newPublisherRunner(
@@ -106,44 +107,15 @@ func newLeasedPublisherRunner(
 		})
 	}
 
-	var refLeasesMu sync.Mutex
-	refLeases := map[string]*storage.DrainLease{}
-
-	getOrCreateRefLease := func(ref string) *storage.DrainLease {
-		refLeasesMu.Lock()
-		defer refLeasesMu.Unlock()
-		if d, ok := refLeases[ref]; ok {
-			return d
-		}
-		d := storage.NewDrainLease(
-			leases,
-			storage.PublisherLeaseName(ref),
-			ownerID,
-			defaultPublisherLeaseTTL,
-			shouldHold,
-		)
-		refLeases[ref] = d
-		return d
-	}
-
-	releaseInactiveLeases := func(ctx context.Context, active map[string]struct{}) {
-		refLeasesMu.Lock()
-		var toRelease []*storage.DrainLease
-		for ref, d := range refLeases {
-			if _, ok := active[ref]; !ok {
-				toRelease = append(toRelease, d)
-				delete(refLeases, ref)
-			}
-		}
-		refLeasesMu.Unlock()
-		for _, d := range toRelease {
-			d.Release(ctx)
-		}
-	}
-
-	releaseAllLeases := func(ctx context.Context) {
-		releaseInactiveLeases(ctx, nil)
-	}
+	refLeases := storage.NewRefLeasePool(
+		leases,
+		storage.PublisherLeaseName,
+		ownerID,
+		defaultPublisherLeaseTTL,
+		shouldHold,
+		storage.DefaultRefLeasePoolMaxHeld,
+		storage.DefaultRefLeasePoolIdleGrace,
+	)
 
 	return bgloop.New(bgloop.Config{
 		Name:         "publisher",
@@ -151,7 +123,7 @@ func newLeasedPublisherRunner(
 		MaxInterval:  maxInterval,
 		Gate:         gate,
 		Step: func(ctx context.Context) (int, error) {
-			refs, err := changesets.ListPendingPublishRefs(ctx, defaultMaxConcurrentPublishRefs)
+			refs, err := changesets.ListPendingPublishRefs(ctx, defaultMaxPublishRefsPerStep)
 			if err != nil {
 				if ctx.Err() == nil {
 					slog.Warn("list pending publish refs failed", "error", err)
@@ -159,17 +131,13 @@ func newLeasedPublisherRunner(
 				return 0, err
 			}
 			if len(refs) == 0 {
-				releaseAllLeases(ctx)
+				refLeases.ReleaseAll(ctx)
 				if wantDepth.Swap(false) && leases == nil {
 					sampleDepth(ctx)
 				}
 				return 0, nil
 			}
-			active := make(map[string]struct{}, len(refs))
-			for _, ref := range refs {
-				active[ref] = struct{}{}
-			}
-			releaseInactiveLeases(ctx, active)
+			refLeases.SyncActive(ctx, refs)
 
 			var (
 				totalPublished atomic.Int64
@@ -180,7 +148,7 @@ func newLeasedPublisherRunner(
 			sem := make(chan struct{}, defaultMaxConcurrentPublishRefs)
 			for _, ref := range refs {
 				ref := ref
-				drain := getOrCreateRefLease(ref)
+				drain := refLeases.Get(ref)
 				wg.Add(1)
 				sem <- struct{}{}
 				go func() {
@@ -200,11 +168,7 @@ func newLeasedPublisherRunner(
 					if published > 0 {
 						totalPublished.Add(int64(published))
 					} else {
-						refLeasesMu.Lock()
-						if refLeases[ref] == drain {
-							delete(refLeases, ref)
-						}
-						refLeasesMu.Unlock()
+						refLeases.Drop(ctx, ref, drain)
 					}
 					if stepErr != nil {
 						firstErrMu.Lock()
@@ -216,7 +180,13 @@ func newLeasedPublisherRunner(
 				}()
 			}
 			wg.Wait()
-			return int(totalPublished.Load()), firstErr
+			published := int(totalPublished.Load())
+			if published == 0 {
+				refLeases.ReleaseAll(ctx)
+			} else {
+				refLeases.ReleaseIfIdle(ctx)
+			}
+			return published, firstErr
 		},
 		SampleDepth: func(ctx context.Context) {
 			if leases != nil {
@@ -227,7 +197,7 @@ func newLeasedPublisherRunner(
 		},
 		OnProcessed: onPublished,
 		OnStop: func() {
-			releaseAllLeases(context.Background())
+			refLeases.ReleaseAll(context.Background())
 		},
 	})
 }

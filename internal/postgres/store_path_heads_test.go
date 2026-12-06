@@ -1,9 +1,11 @@
 package postgres
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 
+	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -171,5 +173,164 @@ func TestStorageRefreshesRenamedDirectoryDescendantPathHeads(t *testing.T) {
 	report, err := store.VerifyIntegrity(ctx, objectStore)
 	if err != nil || !report.OK() {
 		t.Fatalf("integrity after directory rename failed: err=%v report=%#v", err, report)
+	}
+}
+
+func TestHasConflictingProvisionalPathHeads(t *testing.T) {
+	ctx, store, objectStore := newPostgresTestStoreWithObjects(t)
+	check := func(targetRef string, exactPaths, deletePrefixes []string) bool {
+		t.Helper()
+		var conflict bool
+		err := execInTx(ctx, store.db, func(tx *sql.Tx) error {
+			var err error
+			conflict, err = hasConflictingProvisionalPathHeadsTx(ctx, tx, targetRef, exactPaths, deletePrefixes)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("hasConflictingProvisionalPathHeadsTx(%q, %v, %v): %v", targetRef, exactPaths, deletePrefixes, err)
+		}
+		return conflict
+	}
+
+	// 1. Empty inputs always short-circuit cleanly.
+	if check(DefaultTargetRef, nil, nil) {
+		t.Fatal("expected false for empty exactPaths and deletePrefixes")
+	}
+
+	// 2. Seed and publish a file so path_heads has populated accepted_changeset_id,
+	//    while pending_publish has zero pending/publishing rows -> fast-path returns false.
+	base := getTestRef(t, ctx, store)
+	blob1, hash1 := upsertTestBlobObject(t, ctx, store, objectStore, "package payment\nconst V = 1\n")
+	ps1 := createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "mkdir", Path: "/acme/payment/sub"},
+		{Op: "upsert", Path: "/acme/payment/sub/published.go", BlobId: blob1, ContentHash: hash1, Mode: 0o100644},
+	})
+	if _, err := store.Changesets().Submit(ctx, ps1.ChangesetId, ps1.Id); err != nil {
+		t.Fatalf("Submit(ps1): %v", err)
+	}
+	if n, err := store.Changesets().PublishPending(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("PublishPending(ps1) = (%d, %v), want (1, nil)", n, err)
+	}
+	if check(DefaultTargetRef, []string{"/acme/payment/sub/published.go"}, []string{"/acme/payment/sub"}) {
+		t.Fatal("expected fast-path false when pending_publish has no pending/publishing rows")
+	}
+
+	// 3. Submit a provisional changeset on DefaultTargetRef (status = 'pending')
+	//    and verify exact-path and delete-prefix conflict detection.
+	base = getTestRef(t, ctx, store)
+	blob2, hash2 := upsertTestBlobObject(t, ctx, store, objectStore, "package payment\nconst V = 2\n")
+	ps2 := createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/payment/sub/nested/pending.go", BlobId: blob2, ContentHash: hash2, Mode: 0o100644},
+	})
+	if _, err := store.Changesets().Submit(ctx, ps2.ChangesetId, ps2.Id); err != nil {
+		t.Fatalf("Submit(ps2): %v", err)
+	}
+
+	if !check(DefaultTargetRef, []string{"/acme/payment/sub/nested/pending.go"}, nil) {
+		t.Fatal("expected exact-path conflict while changeset is pending")
+	}
+	if check(DefaultTargetRef, []string{"/acme/payment/sub/unrelated.go"}, nil) {
+		t.Fatal("expected no exact-path conflict for unrelated path")
+	}
+	if !check(DefaultTargetRef, nil, []string{"/acme/payment/sub/nested"}) {
+		t.Fatal("expected delete-prefix conflict for parent directory of pending path")
+	}
+	if !check(DefaultTargetRef, nil, []string{"/acme/payment/sub/nested/pending.go"}) {
+		t.Fatal("expected delete-prefix conflict for exact pending path")
+	}
+	if check(DefaultTargetRef, nil, []string{"/acme/payment/sub/nested2"}) {
+		t.Fatal("expected no delete-prefix conflict for sibling directory prefix")
+	}
+
+	// 4. Transition pending_publish row to 'publishing' and verify BOTH exact-path
+	//    and delete-prefix checks still detect the conflict.
+	if _, err := store.db.ExecContext(ctx, `
+		update pending_publish
+		set status = 'publishing'
+		where changeset_id = $1
+	`, ps2.ChangesetId); err != nil {
+		t.Fatalf("mark pending_publish publishing: %v", err)
+	}
+	if !check(DefaultTargetRef, []string{"/acme/payment/sub/nested/pending.go"}, nil) {
+		t.Fatal("expected exact-path conflict while changeset is publishing")
+	}
+	if !check(DefaultTargetRef, nil, []string{"/acme/payment/sub"}) {
+		t.Fatal("expected delete-prefix conflict while changeset is publishing")
+	}
+
+	// 5. Pending rows on a different target_ref must NOT block DefaultTargetRef,
+	//    and DefaultTargetRef's publishing row must NOT block another target_ref.
+	store.SetPerAccountRefs(true)
+	otherSubject, err := store.Auth().EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_other_ph", "other@example.com")
+	if err != nil {
+		t.Fatalf("EnsureExternalSubject(other): %v", err)
+	}
+	if _, err := store.Auth().ChooseUsername(ctx, otherSubject, "other"); err != nil {
+		t.Fatalf("ChooseUsername(other): %v", err)
+	}
+	otherRef := storage.AccountMainRef("other")
+	if check(otherRef, []string{"/acme/payment/sub/nested/pending.go"}, []string{"/acme/payment/sub"}) {
+		t.Fatal("pending row on DefaultTargetRef unexpectedly blocked otherRef")
+	}
+
+	// Clear DefaultTargetRef pending_publish and leave a pending row ONLY on otherRef.
+	if _, err := store.db.ExecContext(ctx, `
+		update pending_publish
+		set status = 'pending'
+		where changeset_id = $1
+	`, ps2.ChangesetId); err != nil {
+		t.Fatalf("restore pending status: %v", err)
+	}
+	if n, err := store.Changesets().PublishPendingForRef(ctx, DefaultTargetRef, 10); err != nil || n != 1 {
+		t.Fatalf("PublishPendingForRef(DefaultTargetRef) = (%d, %v), want (1, nil)", n, err)
+	}
+
+	otherSlice, err := store.Slices().Resolve(ctx, &corev1.SliceRef{Account: "other", Slice: "home"})
+	if err != nil {
+		t.Fatalf("Resolve(other/home): %v", err)
+	}
+	otherHead, err := store.Repository().GetRef(ctx, otherRef)
+	if err != nil {
+		t.Fatalf("GetRef(other): %v", err)
+	}
+	otherBlob, otherHash := upsertTestBlobObject(t, ctx, store, objectStore, "package other\n")
+	csOther, err := store.Changesets().Create(ctx, otherSubject, &corev1.CreateChangesetRequest{
+		AuthoringSlice: otherSlice.Ref,
+		TargetRef:      otherRef,
+		BaseCommitId:   otherHead.CommitId,
+		Title:          "other pending",
+	})
+	if err != nil {
+		t.Fatalf("Create(other): %v", err)
+	}
+	psOther, err := store.Changesets().AddPatchset(ctx, csOther.Id, "", &corev1.Patchset{
+		BaseCommitId: otherHead.CommitId,
+		Author:       otherSubject,
+		ChangedPaths: []string{"/other/file.go"},
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/other/file.go", BlobId: otherBlob, ContentHash: otherHash, Mode: 0o100644},
+		},
+		PathBases: []*corev1.PathBase{{
+			Path:             "/other/file.go",
+			BaseCommitId:     otherHead.CommitId,
+			Exists:           false,
+			EntryFingerprint: storage.MissingEntryFingerprint(),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("AddPatchset(other): %v", err)
+	}
+	if _, err := store.Changesets().Submit(ctx, csOther.Id, psOther.Id); err != nil {
+		t.Fatalf("Submit(other): %v", err)
+	}
+
+	if check(DefaultTargetRef, []string{"/other/file.go", "/acme/payment/sub/nested/pending.go"}, []string{"/other", "/acme/payment/sub"}) {
+		t.Fatal("pending row on otherRef unexpectedly blocked DefaultTargetRef")
+	}
+	if !check(otherRef, []string{"/other/file.go"}, nil) {
+		t.Fatal("expected exact-path conflict on otherRef")
+	}
+	if !check(otherRef, nil, []string{"/other"}) {
+		t.Fatal("expected delete-prefix conflict on otherRef")
 	}
 }
