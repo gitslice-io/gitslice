@@ -1,0 +1,4 @@
+version: 1
+description: Official first-party reusable Gitslice automations (Slack, GitHub Actions, Linear, Vercel, Cloudflare)
+paths:
+  - /gitslice/automations
