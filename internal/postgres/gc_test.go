@@ -3,6 +3,7 @@ package postgres
 import "testing"
 
 func TestReportUnreachableConservativeRoots(t *testing.T) {
+	t.Parallel()
 	ctx, store, objectStore := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 

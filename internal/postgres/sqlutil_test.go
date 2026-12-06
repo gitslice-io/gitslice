@@ -15,6 +15,7 @@ import (
 )
 
 func TestRetryTxRetriesTransientErrors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// Retries serialization failures (40001) and deadlocks (40P01) until success.
@@ -50,6 +51,7 @@ func TestRetryTxRetriesTransientErrors(t *testing.T) {
 }
 
 func TestSQLUtilJSONColumnScanAndValue(t *testing.T) {
+	t.Parallel()
 	var list []string
 	col := jsonCol(&list)
 	if err := col.Scan(`["a","b"]`); err != nil {
@@ -75,6 +77,7 @@ func TestSQLUtilJSONColumnScanAndValue(t *testing.T) {
 }
 
 func TestInTxRollbackAndSingleVsBatchGetParityPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 

@@ -15,6 +15,7 @@ import (
 )
 
 func TestPackedObjectStoreAndColdRead(t *testing.T) {
+	t.Parallel()
 	ctx, store, fsStore := newPostgresTestStoreWithObjects(t)
 
 	packedStore := packed.New(fsStore, store.PackedObjects())
@@ -74,6 +75,7 @@ func TestPackedObjectStoreAndColdRead(t *testing.T) {
 }
 
 func TestPublishGitImportBatchPacksTreesAndDrainsBatchOutbox(t *testing.T) {
+	t.Parallel()
 	ctx, store, fsStore := newPostgresTestStoreWithObjects(t)
 	packedStore := packed.New(fsStore, store.PackedObjects())
 	store.SetTreeStore(treestore.New(packedStore))

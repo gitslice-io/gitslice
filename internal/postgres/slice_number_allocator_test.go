@@ -12,6 +12,7 @@ import (
 )
 
 func TestSliceNumberAllocatorConcurrentCreateAndDirectResponseParity(t *testing.T) {
+	t.Parallel()
 	ctx, store, _ := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 

@@ -13,6 +13,7 @@ import (
 )
 
 func TestSubmitBatchesMixedPathHeads(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	updatePath := "/acme/payment/batch_update.txt"
@@ -112,6 +113,7 @@ func TestSubmitBatchesMixedPathHeads(t *testing.T) {
 }
 
 func TestSubmitInitializesColdFilePathBasesFromMaterializedIndex(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -168,6 +170,7 @@ func TestSubmitInitializesColdFilePathBasesFromMaterializedIndex(t *testing.T) {
 }
 
 func TestSubmitColdPathBasesFallbackToTreeWhenMaterializedMarkerAbsent(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -222,6 +225,7 @@ func TestSubmitColdPathBasesFallbackToTreeWhenMaterializedMarkerAbsent(t *testin
 }
 
 func TestSubmitMissingPathBaseFromMaterializedIndexUsesMissingFingerprint(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -250,6 +254,7 @@ func TestSubmitMissingPathBaseFromMaterializedIndexUsesMissingFingerprint(t *tes
 }
 
 func TestSubmitBatchedPathBaseFingerprintMismatch(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	p := "/acme/payment/batch_fingerprint.txt"
@@ -304,6 +309,7 @@ func TestSubmitBatchedPathBaseFingerprintMismatch(t *testing.T) {
 }
 
 func TestSubmitBatchedDuplicateEditsLaterWins(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	p := "/acme/payment/batch_duplicate.txt"
@@ -326,6 +332,7 @@ func TestSubmitBatchedDuplicateEditsLaterWins(t *testing.T) {
 }
 
 func TestBatchedPathHeadEditErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		prepare func(context.Context, *sql.Tx) error
@@ -378,6 +385,7 @@ func TestBatchedPathHeadEditErrors(t *testing.T) {
 }
 
 func TestBatchedTreeEditsMissingBlob(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {

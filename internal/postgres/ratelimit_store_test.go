@@ -6,6 +6,7 @@ import (
 )
 
 func TestPostgresRateLimiterSharedAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	// Two separate RateLimiter instances representing two pods sharing Postgres.

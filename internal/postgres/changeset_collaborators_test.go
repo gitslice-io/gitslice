@@ -9,6 +9,7 @@ import (
 )
 
 func TestChangesetCollaboratorsAndHandoffStore(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	cs, err := store.Changesets().Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
 		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "payment"},

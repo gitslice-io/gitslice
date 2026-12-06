@@ -6,6 +6,7 @@ import (
 )
 
 func TestBlobStoreSliceAssociationsAndPathsByContentHash(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	_, firstHash := upsertTestBlob(t, ctx, store, "first blob\n")
 	secondBlobID, secondHash := upsertTestBlob(t, ctx, store, "second blob\n")
@@ -68,6 +69,7 @@ func TestBlobStoreSliceAssociationsAndPathsByContentHash(t *testing.T) {
 }
 
 func TestBlobStoreGitBlobIDs(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	for i, hash := range []string{"sha256:aa", "sha256:bb", "sha256:cc"} {
 		if err := store.Blobs().Upsert(ctx, "blob_"+hash, hash, int64(i+1), "blobs/"+hash); err != nil {

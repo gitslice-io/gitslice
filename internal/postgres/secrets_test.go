@@ -13,6 +13,7 @@ import (
 )
 
 func TestSecretsEncryptionAtRest(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	store.Slices().Secrets = postgresTestSecretBox(t)
 
@@ -37,6 +38,7 @@ func TestSecretsEncryptionAtRest(t *testing.T) {
 }
 
 func TestSecretsLegacyPlaintextCompatibility(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	store.Slices().Secrets = postgresTestSecretBox(t)
 	for _, stmt := range []string{
@@ -58,6 +60,7 @@ func TestSecretsLegacyPlaintextCompatibility(t *testing.T) {
 }
 
 func TestSecretsPlaintextMode(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	if err := store.Slices().SetSliceSecret(ctx, "slice_acme_payment", "API_TOKEN", "plaintext dev value", "user_alice"); err != nil {
 		t.Fatal(err)
@@ -75,6 +78,7 @@ func TestSecretsPlaintextMode(t *testing.T) {
 }
 
 func TestSecretsEncryptedValueRequiresBox(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	store.Slices().Secrets = postgresTestSecretBox(t)
 	if err := store.Slices().SetSliceSecret(ctx, "slice_acme_payment", "API_TOKEN", "super secret", "user_alice"); err != nil {
@@ -88,6 +92,7 @@ func TestSecretsEncryptedValueRequiresBox(t *testing.T) {
 }
 
 func TestSecretPathsAndPrecedence(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
 	slices.Secrets = postgresTestSecretBox(t)
@@ -186,6 +191,7 @@ func TestSecretPathsAndPrecedence(t *testing.T) {
 }
 
 func TestListSliceSecretsCoversAndNests(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
 	// backend includes /acme/backend and /acme/payment/shared.
@@ -219,6 +225,7 @@ func TestListSliceSecretsCoversAndNests(t *testing.T) {
 }
 
 func TestSliceSecretCallsUseIncludedPaths(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
 
@@ -287,6 +294,7 @@ func TestSliceSecretCallsUseIncludedPaths(t *testing.T) {
 }
 
 func TestSecretsKeepPathsWhenSliceDeleted(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	secret, err := store.Slices().CreateSecret(ctx, "acme", "TOKEN", "x", []string{"/acme/payment"}, "user_alice")
 	if err != nil {
@@ -307,6 +315,7 @@ func TestSecretsKeepPathsWhenSliceDeleted(t *testing.T) {
 // TestSecretPathsRescopePersistsAcrossMigrate verifies that rescoped secret
 // paths survive subsequent Migrate() runs on restart.
 func TestSecretPathsRescopePersistsAcrossMigrate(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	store.Slices().Secrets = postgresTestSecretBox(t)
 
@@ -330,6 +339,7 @@ func TestSecretPathsRescopePersistsAcrossMigrate(t *testing.T) {
 }
 
 func TestSecretsAADPreventsTransplantAndSupportsV1Fallback(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	box := postgresTestSecretBox(t)
 	slices := store.Slices()

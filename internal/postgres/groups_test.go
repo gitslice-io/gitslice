@@ -36,6 +36,7 @@ func insertPGPersonalUser(t *testing.T, ctx context.Context, store *DB, subjectI
 }
 
 func TestMigration0058AndAccountGroupsStorePostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	for _, table := range []string{"account_groups", "account_group_members", "slice_group_members"} {
@@ -149,6 +150,7 @@ func TestMigration0058AndAccountGroupsStorePostgres(t *testing.T) {
 }
 
 func TestSliceApproversGroupSubmitGatePostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 
 	author := provisionHumanPGTest(t, ctx, store, "grp_author", "grp-author@example.com")
@@ -248,6 +250,7 @@ func TestSliceApproversGroupSubmitGatePostgres(t *testing.T) {
 }
 
 func TestRecordAndClearPathOwnerAndGitsliceBlocksPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	reviewer := provisionHumanPGTest(t, ctx, store, "blk_rev", "blk-rev@example.com")
 	ref := getTestRef(t, ctx, store)

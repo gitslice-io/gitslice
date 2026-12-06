@@ -9,6 +9,7 @@ import (
 )
 
 func TestFeedbackStore(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	feedback := store.Feedback()
 

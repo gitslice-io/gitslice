@@ -8,6 +8,7 @@ import (
 )
 
 func TestRoleValidationAndOrdering(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	auth, slices := store.Auth(), store.Slices()
 

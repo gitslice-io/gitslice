@@ -7,6 +7,7 @@ import (
 )
 
 func TestGetDaemonsByIDsPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	auth := store.Auth()
 	agents := store.Agents()

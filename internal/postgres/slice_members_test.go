@@ -8,6 +8,7 @@ import (
 )
 
 func TestSliceMembersStore(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	// dave is outside acme, with an account of his own.
 	if _, err := store.db.ExecContext(ctx, `

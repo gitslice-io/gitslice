@@ -10,6 +10,7 @@ import (
 )
 
 func TestAppendTriggerRunLogConcurrentLinearSeq(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	created, err := store.Automations().CreateAutomationRuns(ctx, []storage.AutomationRun{{
 		Account:      "acme",

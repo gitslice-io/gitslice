@@ -10,6 +10,7 @@ import (
 )
 
 func TestScopedAndChildAPIKeysPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	auth := store.Auth()
 
@@ -191,6 +192,7 @@ func TestScopedAndChildAPIKeysPostgres(t *testing.T) {
 }
 
 func TestAPIKeyLeasesQuotaAndWritePathsPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	auth := store.Auth()
 

@@ -11,6 +11,7 @@ import (
 )
 
 func TestAccountRefsAutoProvisionEnsureForkAndPerRefPublishOutbox(t *testing.T) {
+	t.Parallel()
 	ctx, store, objectStore := newPostgresTestStoreWithObjects(t)
 
 	// 1. Auto-provisioning when PerAccountRefs is enabled across personal, org, and agent accounts.

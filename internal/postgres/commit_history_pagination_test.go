@@ -33,6 +33,7 @@ func assertValidPlaceholdersAndRebind(t *testing.T, query string, args []any) {
 }
 
 func TestCommitHistoryQueryCursorPushdownAndRebind(t *testing.T) {
+	t.Parallel()
 	cursorTime := time.Date(2026, 6, 15, 12, 0, 0, 123456000, time.UTC)
 	cursor := &storage.CommitPageCursor{
 		CommitID:    "sha256:0000cursor",
@@ -126,6 +127,7 @@ func TestCommitHistoryQueryCursorPushdownAndRebind(t *testing.T) {
 }
 
 func TestResolveCommitCandidatesQueryPushdownAndRebind(t *testing.T) {
+	t.Parallel()
 	refs := []HistoryEntityRef{{AccountID: "acct_acme", EntityID: "ent_1"}}
 	prefixes := []string{"/acme/payment"}
 
@@ -163,6 +165,7 @@ func TestResolveCommitCandidatesQueryPushdownAndRebind(t *testing.T) {
 }
 
 func TestCommitHistoryMultiPageCursorWithIdenticalTimestamps(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 
@@ -322,6 +325,7 @@ func TestCommitHistoryMultiPageCursorWithIdenticalTimestamps(t *testing.T) {
 }
 
 func TestCurrentPathEntitiesByPrefixesLimited(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	paths := make([]string, 0, 10)
 	for i := 0; i < 10; i++ {

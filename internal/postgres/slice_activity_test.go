@@ -11,6 +11,7 @@ import (
 // Listings carry each slice's creation time and when a changeset authored
 // from it last landed, for account pages to sort by.
 func TestListSlicesActivity(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	listed := func() (created, active time.Time) {
 		t.Helper()

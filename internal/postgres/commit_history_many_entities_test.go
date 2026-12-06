@@ -14,6 +14,7 @@ import (
 // entity: with 5,500 files the planner ran Neon out of memory (SQLSTATE
 // 53200) after 12 seconds, and the slice's history page returned a 500.
 func TestHistoryOfThousandsOfEntitiesStaysCheap(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	prefix := "/acme/payment/many"

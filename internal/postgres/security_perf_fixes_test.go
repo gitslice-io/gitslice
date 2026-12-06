@@ -11,6 +11,7 @@ import (
 )
 
 func TestListCommitPageRecursiveCTEPagination(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	wantOrder, err := store.Repository().CommitAncestry(ctx, base.CommitId, 50)
@@ -60,6 +61,7 @@ func TestListCommitPageRecursiveCTEPagination(t *testing.T) {
 }
 
 func TestRecordGitImportCommitIncrementsCountIdempotently(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
 	imp, err := store.Repository().GetOrCreateGitImport(

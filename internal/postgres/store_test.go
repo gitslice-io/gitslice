@@ -27,27 +27,29 @@ func newPostgresTestStoreWithObjects(t *testing.T) (context.Context, *DB, *files
 		t.Skip("set GITSLICE_TEST_DATABASE_URL to run Postgres storage tests")
 	}
 	ctx := context.Background()
-	schema := "gitslice_store_" + sanitizeSchemaName(t.Name()) + "_" + time.Now().Format("150405000000")
-	createTestSchema(t, databaseURL, schema)
-	store, err := Open(ctx, databaseURLWithSearchPath(t, databaseURL, schema))
+	pgTestSlots <- struct{}{}
+	t.Cleanup(func() { <-pgTestSlots })
+	testDBURL, dbName := createPostgresTestDBFromTemplate(t, databaseURL)
+	t.Cleanup(func() { dropPostgresTestDB(t, databaseURL, dbName) })
+	store, err := Open(ctx, testDBURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectStore, err := filesystem.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	store.SetTreeStore(treestore.New(objectStore))
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	seedStoreTestFixture(t, ctx, store)
 	t.Cleanup(func() {
 		if err := store.Close(); err != nil {
 			t.Fatalf("close store: %v", err)
 		}
-		dropTestSchema(t, databaseURL, schema)
 	})
+	objectStore, err := filesystem.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trees := treestore.New(objectStore)
+	store.SetTreeStore(trees)
+	if err := trees.EnsureEmptyRoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seedStoreTestFixture(t, ctx, store)
 	return ctx, store, objectStore
 }
 

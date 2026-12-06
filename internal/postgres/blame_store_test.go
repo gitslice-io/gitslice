@@ -8,6 +8,7 @@ import (
 )
 
 func TestBlameSnapshotStore(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	blames := store.Blames()
 	owners := []string{"sha256:a", "sha256:a", "sha256:b", "sha256:a", "sha256:c", "sha256:c"}
@@ -36,6 +37,7 @@ func TestBlameSnapshotStore(t *testing.T) {
 }
 
 func TestBlameSnapshotEncodingIsCompact(t *testing.T) {
+	t.Parallel()
 	owners := make([]string, 14000)
 	for i := range owners {
 		owners[i] = "sha256:" + strings.Repeat(string(rune('a'+i/1000)), 64)

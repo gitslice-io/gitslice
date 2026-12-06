@@ -35,6 +35,7 @@ func (s *countingTreeObjectStore) getCount() int64 {
 }
 
 func TestRepositoryStoreGetFileAtMaterializedHeadUsesFlatIndex(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -72,6 +73,7 @@ func TestRepositoryStoreGetFileAtMaterializedHeadUsesFlatIndex(t *testing.T) {
 }
 
 func TestRepositoryStoreGetFileHistoricalCommitFallsBackToTree(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -109,6 +111,7 @@ func TestRepositoryStoreGetFileHistoricalCommitFallsBackToTree(t *testing.T) {
 }
 
 func TestRepositoryStoreGetFileStaleMarkerFallsBackToNewHeadTree(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -146,6 +149,7 @@ func TestRepositoryStoreGetFileStaleMarkerFallsBackToNewHeadTree(t *testing.T) {
 }
 
 func TestRepositoryStoreGetEntryDirectoryAtMaterializedHeadFallsBackToTree(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -182,6 +186,7 @@ func TestRepositoryStoreGetEntryDirectoryAtMaterializedHeadFallsBackToTree(t *te
 }
 
 func TestRepositoryStoreGetFileMissingPathAtMaterializedHead(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -216,6 +221,7 @@ func TestRepositoryStoreGetFileMissingPathAtMaterializedHead(t *testing.T) {
 // ProcessOutbox (incremental), NOT RebuildDerivedIndexes. The materialized-head
 // marker must be set on that path too, or the read fast path never engages.
 func TestRepositoryStoreIncrementalOutboxAdvancesMaterializedHead(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	counter := useCountingTreeStore(store, objects)
 	base := getTestRef(t, ctx, store)
@@ -258,6 +264,7 @@ func TestRepositoryStoreIncrementalOutboxAdvancesMaterializedHead(t *testing.T) 
 }
 
 func TestCurrentPathEntityPrefixQueriesEscapeLikeMetacharacters(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	metaPrefix := `/acme/literal%_\dir`
 	deletePrefix := `/acme/delete%_\dir`
@@ -411,6 +418,7 @@ func requireMaterializedHead(t *testing.T, ctx context.Context, store *DB, wantC
 }
 
 func TestTreeAuthorizationLookups(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	baseTreeID, err := store.Repository().RootTreeForCommit(ctx, base.CommitId)

@@ -10,6 +10,7 @@ import (
 )
 
 func TestEntityHistoryBatchedMixedPatchsetMatchesRowSemantics(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	prefix := "/acme/payment/entity_batch"
@@ -70,6 +71,7 @@ func TestEntityHistoryBatchedMixedPatchsetMatchesRowSemantics(t *testing.T) {
 }
 
 func TestEntityHistoryBatchedAddThenRenameSamePatchset(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	prefix := "/acme/payment/entity_add_rename"

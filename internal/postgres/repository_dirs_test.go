@@ -9,6 +9,7 @@ import (
 )
 
 func TestRepositoryStoreEnsureDirectories(t *testing.T) {
+	t.Parallel()
 	ctx, store, _ := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 	requireMaterializedHead(t, ctx, store, base.CommitId)
@@ -57,6 +58,7 @@ func TestRepositoryStoreEnsureDirectories(t *testing.T) {
 }
 
 func TestRepositoryStoreCommitEditsOnRefAndListAllSlices(t *testing.T) {
+	t.Parallel()
 	ctx, store, _ := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 	requireMaterializedHead(t, ctx, store, base.CommitId)

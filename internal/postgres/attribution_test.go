@@ -10,6 +10,7 @@ import (
 )
 
 func TestMigration0060AndAuditAttributionPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	insertPGPersonalUser(t, ctx, store, "user_nic", "nic", "Nic")

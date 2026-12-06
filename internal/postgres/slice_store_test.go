@@ -9,6 +9,7 @@ import (
 )
 
 func TestSliceDefinitionValidation(t *testing.T) {
+	t.Parallel()
 	ref := &corev1.SliceRef{Account: "nic", Slice: "tools"}
 	def, err := storage.ValidateSliceDefinition(ref, &corev1.SliceDefinition{
 		IncludedPaths:     []string{"/nic/tools", "nic/tools"},
@@ -57,6 +58,7 @@ func TestSliceDefinitionValidation(t *testing.T) {
 }
 
 func TestSliceStoreListPublic(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	before, _, err := store.Slices().ListSorted(ctx, "acme", "public", "", "", 50, false, storage.SliceSortName)
 	if err != nil {
@@ -104,6 +106,7 @@ func TestSliceStoreListPublic(t *testing.T) {
 }
 
 func TestSliceIDNoCollisionBetweenHyphenatedAccountsAndSlices(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	subA, err := store.Auth().EnsureExternalSubject(ctx, "clerk", "ext_alice_hyphen", "alice-h@example.com")

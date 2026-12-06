@@ -8,6 +8,7 @@ import (
 )
 
 func TestOrganizationInvitationsAndProfiles(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	auth := store.Auth()
 	if err := auth.CreateOrganization(ctx, "labs", []string{"user_alice"}, "user_alice"); err != nil {

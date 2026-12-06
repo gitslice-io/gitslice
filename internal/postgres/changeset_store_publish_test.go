@@ -18,6 +18,7 @@ import (
 )
 
 func TestPublishPendingRevalidatesRefAfterTreeBuild(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 	pendingPath := "/acme/payment/late_lock_pending.go"
@@ -111,6 +112,7 @@ func TestPublishPendingRevalidatesRefAfterTreeBuild(t *testing.T) {
 }
 
 func TestPublishPendingBatchPublishesAndSkipsNonPendingChangesets(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	firstPath := "/acme/payment/batch_publish_first.go"
@@ -214,6 +216,7 @@ func TestPublishPendingBatchPublishesAndSkipsNonPendingChangesets(t *testing.T) 
 }
 
 func TestPublishPendingMultiChangesetDeterministicChainMovesRefOnce(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	firstPath := "/acme/payment/deterministic_first.go"
@@ -280,6 +283,7 @@ func TestPublishPendingMultiChangesetDeterministicChainMovesRefOnce(t *testing.T
 }
 
 func TestPublishPendingConcurrentWorkersDoNotDoublePublishOrLoseRows(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 	firstPath := "/acme/payment/concurrent_first.go"
@@ -396,6 +400,7 @@ func TestPublishPendingConcurrentWorkersDoNotDoublePublishOrLoseRows(t *testing.
 }
 
 func TestPublishPendingReapsStaleClaim(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	p := "/acme/payment/reaped_claim.go"
@@ -671,6 +676,7 @@ func requireOutboxPayloadsForTest(t *testing.T, ctx context.Context, store *DB, 
 // A failed publish batch must hand its claimed rows back immediately rather
 // than leave them in 'publishing' until the stale-claim reaper (60s) runs.
 func TestPublishPendingReleasesClaimsOnFailure(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	p := "/acme/payment/released_claim.go"
@@ -710,6 +716,7 @@ func TestPublishPendingReleasesClaimsOnFailure(t *testing.T) {
 // A landed commit's id, full or shortened the way gs prints it, finds the
 // changeset that landed it: such ids get pasted where a changeset id belongs.
 func TestGetChangesetByLandedCommitID(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	blobID, hash := upsertTestBlob(t, ctx, store, "package payment\nconst Landed = true\n")
@@ -741,6 +748,7 @@ func TestGetChangesetByLandedCommitID(t *testing.T) {
 }
 
 func TestPendingPublishRejectsMutationsAndAllowsResubmitAfterFailedClaim(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 	p := "/acme/payment/pending_immutable.go"
@@ -795,6 +803,7 @@ func TestPendingPublishRejectsMutationsAndAllowsResubmitAfterFailedClaim(t *test
 }
 
 func TestSubmitRejectsArchivedOrDeletedSliceAndPatchsetSelfApproval(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 

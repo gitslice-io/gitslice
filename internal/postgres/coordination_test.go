@@ -9,6 +9,7 @@ import (
 )
 
 func TestLeaseStoreMutualExclusionAndExpiry(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	coord := store.Coordinator()
 

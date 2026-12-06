@@ -14,6 +14,7 @@ import (
 // A summary list is the full list without patchsets: same changesets, same
 // order, same fields, including the current patchset's submit requirements.
 func TestListChangesetSummaries(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	blobID, hash := upsertTestBlob(t, ctx, store, "package payment\nconst Listed = true\n")
@@ -52,6 +53,7 @@ func TestListChangesetSummaries(t *testing.T) {
 }
 
 func TestListChangesetsFiltersAndPages(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	slice := &corev1.SliceRef{Account: "acme", Slice: "payment"}

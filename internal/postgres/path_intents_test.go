@@ -11,6 +11,7 @@ import (
 )
 
 func TestMigration0059AndPathIntentsPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	var exists bool

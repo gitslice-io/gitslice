@@ -8,6 +8,7 @@ import (
 // GetCommits reads what GetCommit does, many at once; an id with no commit is
 // left out.
 func TestGetCommitsMatchesGetCommit(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	blobID, contentHash := upsertTestBlob(t, ctx, store, "package payment\nconst A = 1\n")

@@ -10,6 +10,7 @@ import (
 )
 
 func TestPendingPublishClaimTokenFencing(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	blobID, blobHash := upsertTestBlob(t, ctx, store, "hello\n")
@@ -68,6 +69,7 @@ func TestPendingPublishClaimTokenFencing(t *testing.T) {
 }
 
 func TestOutboxRetryCeilingDeadLettersBrokenRowAndGuardsMaterializedHead(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	// Drain any seeded outbox rows first.
@@ -123,6 +125,7 @@ func TestOutboxRetryCeilingDeadLettersBrokenRowAndGuardsMaterializedHead(t *test
 }
 
 func TestPostgresEnsureDirectoriesAndPathIntentsAndCheckDetailsGuards(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	slice, err := store.Slices().Resolve(ctx, &corev1.SliceRef{Account: "acme", Slice: "payment"})
 	if err != nil {

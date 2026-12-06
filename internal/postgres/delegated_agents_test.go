@@ -10,6 +10,7 @@ import (
 )
 
 func TestDelegatedAgentsAndConversationRolesPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	auth := store.Auth()
 	slices := store.Slices()

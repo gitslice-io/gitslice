@@ -9,6 +9,7 @@ import (
 )
 
 func TestPatchsetSecretAllowancesPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 
 	var tableExists bool

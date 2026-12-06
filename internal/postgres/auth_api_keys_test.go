@@ -13,6 +13,7 @@ import (
 // agent's owner lists its keys, creates a replacement, and revokes the lost one,
 // while strangers and unclaimed humans can do none of it.
 func TestAgentAPIKeysAreManagedByTheAgentAndItsOwners(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	auth := store.Auth()
 	agent, err := auth.RegisterAgent(ctx, storage.RegisterAgentInput{Username: "keybot", OwnerEmail: "owner@example.com"})

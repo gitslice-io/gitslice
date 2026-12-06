@@ -8,6 +8,7 @@ import (
 )
 
 func TestStoragePublishesObjectStoreTreeAndReadsFiles(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	blobID, contentHash := upsertTestBlob(t, ctx, store, "package payment\nconst A = 1\n")
@@ -56,6 +57,7 @@ func TestStoragePublishesObjectStoreTreeAndReadsFiles(t *testing.T) {
 }
 
 func TestStoragePublishEnqueuesOutboxAndDrainIndexesChangedPaths(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	blobID, contentHash := upsertTestBlob(t, ctx, store, "package payment\nconst Indexed = true\n")
@@ -92,6 +94,7 @@ func TestStoragePublishEnqueuesOutboxAndDrainIndexesChangedPaths(t *testing.T) {
 }
 
 func TestStorageOutboxFailureIncrementsAttemptsAndRetries(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	var id int64
 	if err := store.db.QueryRowContext(ctx, `
@@ -126,6 +129,7 @@ func TestStorageOutboxFailureIncrementsAttemptsAndRetries(t *testing.T) {
 }
 
 func TestStorageRebuildDerivedIndexesMatchesIncrementalChangedPaths(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	firstBlobID, firstHash := upsertTestBlob(t, ctx, store, "package payment\nconst A = 1\n")

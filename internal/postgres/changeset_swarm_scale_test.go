@@ -31,6 +31,7 @@ func (s *publishCountingObjectStore) Get(ctx context.Context, key string, offset
 }
 
 func TestPublishPendingCoalescesPathHeadsWithoutIntermediateObjectReads(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 
@@ -163,6 +164,7 @@ func (ns *sqlNullString) Scan(value any) error {
 }
 
 func TestConcurrentCreateAndSubmitDisjointFilesSameSlice(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 
@@ -275,6 +277,7 @@ func TestConcurrentCreateAndSubmitDisjointFilesSameSlice(t *testing.T) {
 }
 
 func TestConcurrentChildUpsertAndParentDeleteSerializeSafely(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 
 	for round := 0; round < 5; round++ {

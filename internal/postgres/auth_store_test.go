@@ -7,6 +7,7 @@ import (
 )
 
 func TestAuthStoreCLILoginDeviceFlow(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	// Seed an expired CLI login row and verify StartCliLogin prunes it.

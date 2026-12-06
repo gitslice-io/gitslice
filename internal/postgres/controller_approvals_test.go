@@ -67,6 +67,7 @@ func createPatchsetPGTest(t *testing.T, ctx context.Context, store *DB, objects 
 }
 
 func TestMigration0053BackfillAndIndexPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	var indexExists bool
@@ -110,6 +111,7 @@ func TestMigration0053BackfillAndIndexPostgres(t *testing.T) {
 }
 
 func TestSubjectControllersAndSliceHumanApprovalsPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	human := provisionHumanPGTest(t, ctx, store, "ctrl_human", "ctrl@example.com")
@@ -180,6 +182,7 @@ func TestSubjectControllersAndSliceHumanApprovalsPostgres(t *testing.T) {
 }
 
 func TestControllerCountedApprovalsAndHumanGatePostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store, objects := newPostgresTestStoreWithObjects(t)
 
 	humanA := provisionHumanPGTest(t, ctx, store, "pg_a", "pga@example.com")

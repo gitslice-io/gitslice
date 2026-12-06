@@ -9,6 +9,7 @@ import (
 )
 
 func TestSliceRenameKeepsTheOldNameWorking(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
 	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "bot-channels"}, []string{"/acme/bot-channels"}, "private", 0)
@@ -81,6 +82,7 @@ func TestSliceRenameKeepsTheOldNameWorking(t *testing.T) {
 }
 
 func TestSliceArchiveHidesFromListings(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
 	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "old-ideas"}, []string{"/acme/old-ideas"}, "public", 0)
@@ -134,6 +136,7 @@ func TestSliceArchiveHidesFromListings(t *testing.T) {
 }
 
 func TestSliceRetireKeepsHistoryAndTheName(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	slices := store.Slices()
 	created, err := slices.Create(ctx, "user_alice", &corev1.SliceRef{Account: "acme", Slice: "scratch"}, []string{"/acme/scratch"}, "private", 0)

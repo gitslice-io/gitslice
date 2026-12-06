@@ -107,8 +107,12 @@ type sharedMySQLState struct {
 var sharedMySQL sharedMySQLState
 
 func TestMain(m *testing.M) {
+	if strings.TrimSpace(os.Getenv("GITSLICE_DB_MAX_OPEN_CONNS")) == "" {
+		_ = os.Setenv("GITSLICE_DB_MAX_OPEN_CONNS", "6")
+	}
 	code := m.Run()
 	sharedMySQL.close()
+	dropPostgresTemplateDB()
 	os.Exit(code)
 }
 

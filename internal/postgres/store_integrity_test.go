@@ -8,6 +8,7 @@ import (
 )
 
 func TestStorageIntegrityVerifierPassesAfterPublish(t *testing.T) {
+	t.Parallel()
 	ctx, store, objectStore := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 	blobID, contentHash := upsertTestBlobObject(t, ctx, store, objectStore, "package payment\nconst Integrity = true\n")
@@ -35,6 +36,7 @@ func TestStorageIntegrityVerifierPassesAfterPublish(t *testing.T) {
 }
 
 func TestStorageIntegrityVerifierDetectsMissingBlobObject(t *testing.T) {
+	t.Parallel()
 	ctx, store, objectStore := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 	blobID, contentHash := upsertTestBlobObject(t, ctx, store, objectStore, "package payment\nconst Broken = true\n")

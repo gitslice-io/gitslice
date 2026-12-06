@@ -10,6 +10,7 @@ import (
 )
 
 func TestPostgresStorageConformance(t *testing.T) {
+	t.Parallel()
 	storagetest.RunContractSuite(t, func(t *testing.T) storagetest.Fixture {
 		_, store, objectStore := newPostgresTestStoreWithObjects(t)
 		box, err := secretbox.New(base64.StdEncoding.EncodeToString(make([]byte, 32)))

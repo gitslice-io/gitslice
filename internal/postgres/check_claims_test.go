@@ -12,6 +12,7 @@ import (
 // queued run goes to one process, a lapsed claim frees it, and a run whose
 // daemon is gone can move to another daemon.
 func TestCheckRunClaims(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	blobID, hash := upsertTestBlob(t, ctx, store, "package payment\nconst Claims = true\n")
@@ -91,6 +92,7 @@ func TestCheckRunClaims(t *testing.T) {
 // A slice's pool of CI daemons keeps its order, and ci_daemon_id is its
 // first daemon.
 func TestSliceCIDaemonPool(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	slice, err := store.Slices().Resolve(ctx, &corev1.SliceRef{Account: "acme", Slice: "payment"})
 	if err != nil {
@@ -114,6 +116,7 @@ func TestSliceCIDaemonPool(t *testing.T) {
 }
 
 func TestAccountCIDaemonPool(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	ids, names, err := store.Slices().SetAccountCIDaemons(ctx, "acme", []string{"agent_b", "agent_a", "agent_b", " "})
 	if err != nil {

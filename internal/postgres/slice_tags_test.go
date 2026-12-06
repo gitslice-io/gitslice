@@ -8,6 +8,7 @@ import (
 )
 
 func TestSliceTagsListAccountTagsPostgres(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 
 	insertPGPersonalUser(t, ctx, store, "user_guest", "guest", "Guest")

@@ -10,6 +10,7 @@ import (
 )
 
 func TestStoragePathHeadRejectsSamePathBeforePublish(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	path := "/acme/payment/conflict.go"
@@ -32,6 +33,7 @@ func TestStoragePathHeadRejectsSamePathBeforePublish(t *testing.T) {
 }
 
 func TestStorageDisjointPendingPublishesAsBatch(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	firstBlobID, firstHash := upsertTestBlob(t, ctx, store, "package payment\nconst A = 1\n")
@@ -61,6 +63,7 @@ func TestStorageDisjointPendingPublishesAsBatch(t *testing.T) {
 }
 
 func TestStorageRefreshesDirectoryPathHeadsAfterPublish(t *testing.T) {
+	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
 	base := getTestRef(t, ctx, store)
 	firstBlobID, firstHash := upsertTestBlob(t, ctx, store, "package payment\nconst A = 1\n")
@@ -100,6 +103,7 @@ func TestStorageRefreshesDirectoryPathHeadsAfterPublish(t *testing.T) {
 }
 
 func TestStorageRefreshesRenamedDirectoryDescendantPathHeads(t *testing.T) {
+	t.Parallel()
 	ctx, store, objectStore := newPostgresTestStoreWithObjects(t)
 	base := getTestRef(t, ctx, store)
 	firstBlobID, firstHash := upsertTestBlobObject(t, ctx, store, objectStore, "package payment\nconst A = 1\n")
@@ -177,6 +181,7 @@ func TestStorageRefreshesRenamedDirectoryDescendantPathHeads(t *testing.T) {
 }
 
 func TestHasConflictingProvisionalPathHeads(t *testing.T) {
+	t.Parallel()
 	ctx, store, objectStore := newPostgresTestStoreWithObjects(t)
 	check := func(targetRef string, exactPaths, deletePrefixes []string) bool {
 		t.Helper()
