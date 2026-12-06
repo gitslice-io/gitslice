@@ -513,12 +513,31 @@ func (s *RepositoryStore) CommitEditsOnRef(ctx context.Context, targetRef, subje
 		}
 
 		targets := pathHeadRefreshTargetsForEdits(fileEdits)
-		heads := make([]PathHead, 0, len(targets))
+		refreshPaths := make([]string, 0, len(targets)+len(fileEdits))
+		seenRefresh := make(map[string]struct{}, len(targets)+len(fileEdits))
 		for _, target := range targets {
-			entry, getErr := s.trees.GetEntry(ctx, newRootTreeID, target.Path)
+			if _, dup := seenRefresh[target.Path]; dup {
+				continue
+			}
+			seenRefresh[target.Path] = struct{}{}
+			refreshPaths = append(refreshPaths, target.Path)
+		}
+		for _, fe := range fileEdits {
+			if fe == nil || fe.Op != "upsert" || fe.Path == "" {
+				continue
+			}
+			if _, dup := seenRefresh[fe.Path]; dup {
+				continue
+			}
+			seenRefresh[fe.Path] = struct{}{}
+			refreshPaths = append(refreshPaths, fe.Path)
+		}
+		heads := make([]PathHead, 0, len(refreshPaths))
+		for _, targetPath := range refreshPaths {
+			entry, getErr := s.trees.GetEntry(ctx, newRootTreeID, targetPath)
 			if errors.Is(getErr, treestore.ErrNotFound) {
 				heads = append(heads, PathHead{
-					Path:             target.Path,
+					Path:             targetPath,
 					EntryFingerprint: MissingEntryFingerprint(),
 				})
 				continue

@@ -648,9 +648,14 @@ func (a *App) runSliceManifestMigration(ctx context.Context) {
 		})
 		if err != nil {
 			if leaseCtx.Err() == nil {
-				slog.Warn("slice manifest startup migration failed", "error", err)
+				slog.Warn("slice manifest startup migration finished with errors",
+					"error", err,
+					"accounts_scanned", summary.AccountsScanned,
+					"accounts_migrated", summary.AccountsMigrated,
+					"manifests_written", summary.ManifestsWritten,
+					"merge_files_updated", summary.MergeFilesUpdated,
+				)
 			}
-			return
 		}
 		if summary.ManifestsWritten > 0 || summary.MergeFilesUpdated > 0 {
 			slog.Info("slice manifest startup migration complete",
@@ -660,6 +665,18 @@ func (a *App) runSliceManifestMigration(ctx context.Context) {
 				"merge_files_updated", summary.MergeFilesUpdated,
 				"slices_skipped", summary.SlicesSkipped,
 			)
+			if a.indexWorker != nil {
+				a.indexWorker.Nudge()
+			}
+			if a.commitHydrator != nil {
+				a.commitHydrator.Nudge()
+			}
+			if a.commitPublishedCh != nil {
+				select {
+				case a.commitPublishedCh <- struct{}{}:
+				default:
+				}
+			}
 		}
 	})
 }

@@ -247,6 +247,11 @@ func TestRPCListCommitsSupportsPathAndCustomSlice(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	headAfterCreate, err := clients.repository.GetRef(ctx, &corev1.GetRefRequest{RefName: postgres.DefaultTargetRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestCommit := headAfterCreate.GetCommitId()
 
 	pathHistory, err := clients.repository.ListCommits(ctx, &corev1.ListCommitsRequest{
 		RefName: postgres.DefaultTargetRef,
@@ -277,7 +282,7 @@ func TestRPCListCommitsSupportsPathAndCustomSlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertCommitIDs(t, allFirstPage.Commits, backendCommit)
+	assertCommitIDs(t, allFirstPage.Commits, manifestCommit)
 	if allFirstPage.NextPageToken == "" {
 		t.Fatalf("unfiltered first page missing next token: %#v", allFirstPage)
 	}
@@ -289,7 +294,7 @@ func TestRPCListCommitsSupportsPathAndCustomSlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertCommitIDs(t, allSecondPage.Commits, sharedCommit)
+	assertCommitIDs(t, allSecondPage.Commits, backendCommit)
 	if allSecondPage.NextPageToken == "" {
 		t.Fatalf("unfiltered second page missing next token: %#v", allSecondPage)
 	}

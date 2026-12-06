@@ -837,6 +837,50 @@ func TestWrapRepositoryForwardsOptionalGitImportLookup(t *testing.T) {
 	}
 }
 
+type fakeRefEditRepo struct {
+	*fakeRepoStore
+	calls int
+}
+
+func (f *fakeRefEditRepo) CommitEditsOnRef(_ context.Context, targetRef, _ string, _ []storage.DirectFileEdit, _ string) (string, error) {
+	f.calls++
+	parent := f.refs[targetRef]
+	commitID := fmt.Sprintf("direct_%d", f.calls)
+	var parents []string
+	if parent != "" {
+		parents = []string{parent}
+	}
+	f.addCommit(commitID, parents, time.Date(2026, 1, 2, 0, 0, f.calls, 0, time.UTC))
+	f.setRef(targetRef, commitID)
+	return commitID, nil
+}
+
+func TestWrapRepositoryForwardsRefEditCommitter(t *testing.T) {
+	ctx := context.Background()
+	base := &fakeRefEditRepo{fakeRepoStore: newFakeRepoStore()}
+	base.addCommit("c0", nil, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	base.setRef(storage.DefaultTargetRef, "c0")
+
+	var wrapped storage.RepositoryStore = WrapRepository(base, New())
+	committer, ok := wrapped.(storage.RefEditCommitter)
+	if !ok {
+		t.Fatal("WrapRepository does not implement storage.RefEditCommitter")
+	}
+	commitID, err := committer.CommitEditsOnRef(ctx, storage.DefaultTargetRef, "system", []storage.DirectFileEdit{{
+		Op:   "upsert",
+		Path: "/acme/.gitslice/slices/app.yaml",
+	}}, "sync manifest")
+	if err != nil {
+		t.Fatalf("CommitEditsOnRef failed: %v", err)
+	}
+	if commitID != "direct_1" || base.calls != 1 {
+		t.Fatalf("CommitEditsOnRef = (%q, calls=%d), want (direct_1, 1)", commitID, base.calls)
+	}
+	if !wrapped.(*Repository).CommitGraph().HasCommit("direct_1") {
+		t.Fatal("expected CommitEditsOnRef to hydrate new commit into IdDag")
+	}
+}
+
 func TestDanglingParentsWithheldAndConflictingParentsRejected(t *testing.T) {
 	ctx := context.Background()
 	store := newFakeRepoStore()

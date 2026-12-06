@@ -247,6 +247,7 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 	sort.Strings(accounts)
 	summary.AccountsScanned = len(accounts)
 
+	var accountErrs []error
 	for _, account := range accounts {
 		targetRef, refErr := resolveAccountTargetRef(ctx, deps.Auth, account, "")
 		if refErr != nil || strings.TrimSpace(targetRef) == "" {
@@ -257,14 +258,20 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 			if errors.Is(err, storage.ErrNotFound) {
 				continue
 			}
-			return summary, fmt.Errorf("get ref %s for %s: %w", targetRef, account, err)
+			err = fmt.Errorf("get ref %s for %s: %w", targetRef, account, err)
+			slog.WarnContext(ctx, "slice manifest migration skipped account", "account", account, "error", err)
+			accountErrs = append(accountErrs, err)
+			continue
 		}
 		rootTreeID, err := deps.Repository.RootTreeForCommit(ctx, head.GetCommitId())
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				continue
 			}
-			return summary, fmt.Errorf("root tree for %s: %w", account, err)
+			err = fmt.Errorf("root tree for %s: %w", account, err)
+			slog.WarnContext(ctx, "slice manifest migration skipped account", "account", account, "error", err)
+			accountErrs = append(accountErrs, err)
+			continue
 		}
 
 		reader := newGitsliceTreeReader(deps.Repository, deps.Objects, maxMergeRuleFileBytes, "", storage.ErrNotFound)
@@ -272,6 +279,7 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 		plannedMergePaths := make(map[string]struct{})
 		accountManifests := 0
 		accountMergeFiles := 0
+		var accountFailed error
 
 		for _, sl := range byAccount[account] {
 			manifestPath := slicemanifest.ManifestPath(account, sl.GetRef().GetSlice())
@@ -280,11 +288,13 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 			} else if errors.Is(getErr, storage.ErrNotFound) {
 				data, mErr := slicemanifest.Marshal(manifestFromSliceAndMirror(sl, mirrorsBySliceID[sl.GetId()]))
 				if mErr != nil {
-					return summary, fmt.Errorf("marshal manifest for %s:%s: %w", account, sl.GetRef().GetSlice(), mErr)
+					accountFailed = fmt.Errorf("marshal manifest for %s:%s: %w", account, sl.GetRef().GetSlice(), mErr)
+					break
 				}
 				blobID, contentHash, bErr := storeDirectFileBlob(ctx, deps.Blobs, deps.Objects, data)
 				if bErr != nil {
-					return summary, fmt.Errorf("store manifest blob for %s:%s: %w", account, sl.GetRef().GetSlice(), bErr)
+					accountFailed = fmt.Errorf("store manifest blob for %s:%s: %w", account, sl.GetRef().GetSlice(), bErr)
+					break
 				}
 				edits = append(edits, storage.DirectFileEdit{
 					Op:          "upsert",
@@ -296,7 +306,8 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 				})
 				accountManifests++
 			} else {
-				return summary, fmt.Errorf("check %s: %w", manifestPath, getErr)
+				accountFailed = fmt.Errorf("check %s: %w", manifestPath, getErr)
+				break
 			}
 
 			// Propagate legacy merge_on_submit: true into <folder>/.gitslice/merge.yaml.
@@ -311,7 +322,8 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 					if errors.Is(rErr, storage.ErrNotFound) {
 						nextData = []byte("version: 1\nmerge_on_submit: true\n")
 					} else if rErr != nil {
-						return summary, fmt.Errorf("read %s: %w", mergePath, rErr)
+						accountFailed = fmt.Errorf("read %s: %w", mergePath, rErr)
+						break
 					} else {
 						parsed, pErr := mergerules.Parse(dir, existingData)
 						if pErr != nil || parsed.MergeOnSubmit != nil {
@@ -321,7 +333,8 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 					}
 					blobID, contentHash, bErr := storeDirectFileBlob(ctx, deps.Blobs, deps.Objects, nextData)
 					if bErr != nil {
-						return summary, fmt.Errorf("store merge.yaml blob for %s: %w", mergePath, bErr)
+						accountFailed = fmt.Errorf("store merge.yaml blob for %s: %w", mergePath, bErr)
+						break
 					}
 					edits = append(edits, storage.DirectFileEdit{
 						Op:          "upsert",
@@ -334,14 +347,25 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 					plannedMergePaths[mergePath] = struct{}{}
 					accountMergeFiles++
 				}
+				if accountFailed != nil {
+					break
+				}
 			}
 		}
 
+		if accountFailed != nil {
+			slog.WarnContext(ctx, "slice manifest migration skipped account", "account", account, "error", accountFailed)
+			accountErrs = append(accountErrs, accountFailed)
+			continue
+		}
 		if len(edits) == 0 {
 			continue
 		}
 		if _, err := committer.CommitEditsOnRef(ctx, targetRef, "system", edits, fmt.Sprintf("Migrate %s slice settings to .gitslice/ config files", account)); err != nil {
-			return summary, fmt.Errorf("commit migrated manifests for %s on %s: %w", account, targetRef, err)
+			err = fmt.Errorf("commit migrated manifests for %s on %s: %w", account, targetRef, err)
+			slog.WarnContext(ctx, "slice manifest migration commit failed", "account", account, "ref", targetRef, "error", err)
+			accountErrs = append(accountErrs, err)
+			continue
 		}
 		summary.AccountsMigrated++
 		summary.ManifestsWritten += accountManifests
@@ -349,7 +373,7 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 		summary.CommittedRefs = append(summary.CommittedRefs, targetRef)
 	}
 
-	return summary, nil
+	return summary, errors.Join(accountErrs...)
 }
 
 func injectMergeOnSubmitTrue(existing []byte) []byte {

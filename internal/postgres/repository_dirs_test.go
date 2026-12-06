@@ -55,3 +55,67 @@ func TestRepositoryStoreEnsureDirectories(t *testing.T) {
 		t.Fatalf("EnsureDirectories under file err = %v, want ErrInvalid", err)
 	}
 }
+
+func TestRepositoryStoreCommitEditsOnRefAndListAllSlices(t *testing.T) {
+	ctx, store, _ := newPostgresTestStoreWithObjects(t)
+	base := getTestRef(t, ctx, store)
+	requireMaterializedHead(t, ctx, store, base.CommitId)
+
+	// Verify ListAllSlices works against PostgreSQL schema (deleted_at / archived_at).
+	slices, err := store.Slices().ListAllSlices(ctx, true)
+	if err != nil {
+		t.Fatalf("ListAllSlices failed: %v", err)
+	}
+	if len(slices) == 0 {
+		t.Fatalf("expected seeded slices from ListAllSlices, got 0")
+	}
+
+	// Upsert a slice manifest via CommitEditsOnRef and verify tree, path_heads, and outbox.
+	content := "version: 1\ndescription: Payment service\npaths:\n  - /acme/payment\n"
+	blobID, contentHash := upsertTestBlob(t, ctx, store, content)
+	manifestPath := "/acme/.gitslice/slices/payment.yaml"
+	commitID, err := store.Repository().CommitEditsOnRef(ctx, storage.DefaultTargetRef, "system", []storage.DirectFileEdit{{
+		Op:          "upsert",
+		Path:        manifestPath,
+		BlobID:      blobID,
+		ContentHash: contentHash,
+		Size:        int64(len(content)),
+		Mode:        0o100644,
+	}}, "Migrate acme slice settings to .gitslice/ config files")
+	if err != nil {
+		t.Fatalf("CommitEditsOnRef upsert failed: %v", err)
+	}
+	if commitID == "" || commitID == base.CommitId {
+		t.Fatalf("expected new commit id, got %q (base %q)", commitID, base.CommitId)
+	}
+
+	entry, err := store.Repository().GetEntry(ctx, commitID, manifestPath)
+	if err != nil || entry.Kind != "file" || entry.ContentHash != contentHash {
+		t.Fatalf("GetEntry(%s) = %#v, %v", manifestPath, entry, err)
+	}
+	var headFingerprint string
+	if err := store.SQLDB().QueryRowContext(ctx, `select entry_fingerprint from path_heads where target_ref = $1 and path = $2`, storage.DefaultTargetRef, manifestPath).Scan(&headFingerprint); err != nil || headFingerprint == MissingEntryFingerprint() {
+		t.Fatalf("path_heads(%s) = %q, %v", manifestPath, headFingerprint, err)
+	}
+
+	// Process the outbox row emitted by CommitEditsOnRef so derived indexes stay healthy.
+	res, err := store.Changesets().ProcessOutbox(ctx, 10)
+	if err != nil {
+		t.Fatalf("ProcessOutbox failed: %v", err)
+	}
+	if res.Processed == 0 {
+		t.Fatalf("expected outbox row from CommitEditsOnRef to be processed, got %+v", res)
+	}
+
+	// Delete the manifest via CommitEditsOnRef and confirm removal.
+	deleteCommitID, err := store.Repository().CommitEditsOnRef(ctx, storage.DefaultTargetRef, "system", []storage.DirectFileEdit{{
+		Op:   "delete",
+		Path: manifestPath,
+	}}, "Remove slice manifest")
+	if err != nil {
+		t.Fatalf("CommitEditsOnRef delete failed: %v", err)
+	}
+	if _, err := store.Repository().GetEntry(ctx, deleteCommitID, manifestPath); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}

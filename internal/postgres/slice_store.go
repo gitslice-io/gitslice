@@ -635,7 +635,7 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 // ListAllSlices returns every active (and optionally archived) slice across all accounts.
 func (s *SliceStore) ListAllSlices(ctx context.Context, includeArchived bool) ([]*corev1.Slice, error) {
 	d := dialectForDB(s.db)
-	where := "where slices.retired_at is null"
+	where := "where slices.deleted_at is null"
 	if !includeArchived {
 		where += " and slices.archived_at is null"
 	}

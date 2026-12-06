@@ -531,6 +531,28 @@ func (r *Repository) CommitGraph() *IdDag {
 	return r.dag
 }
 
+// CommitEditsOnRef forwards the optional direct-commit interface implemented
+// by backing RepositoryStores so callers holding a commitgraph-wrapped
+// repository can materialize direct edits (such as slice manifests) and keep
+// the in-memory commit graph up to date.
+func (r *Repository) CommitEditsOnRef(ctx context.Context, targetRef, subjectID string, edits []storage.DirectFileEdit, message string) (string, error) {
+	if r == nil || r.RepositoryStore == nil {
+		return "", storage.ErrNotFound
+	}
+	committer, ok := r.RepositoryStore.(storage.RefEditCommitter)
+	if !ok {
+		return "", fmt.Errorf("backing repository store does not implement RefEditCommitter")
+	}
+	commitID, err := committer.CommitEditsOnRef(ctx, targetRef, subjectID, edits, message)
+	if err != nil {
+		return "", err
+	}
+	if r.dag != nil && commitID != "" {
+		_, _ = r.HydrateCommit(ctx, commitID)
+	}
+	return commitID, nil
+}
+
 // ListGitImportCommitsByGitIDs forwards the optional targeted lookup interface
 // implemented by PostgreSQL's RepositoryStore so git import batches avoid
 // falling back to an O(N^2) full ListGitImportCommits scan.
