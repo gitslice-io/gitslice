@@ -3,7 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useAppAuth } from "../auth/AppAuthProvider";
+import { cn } from "../lib/cn";
 import { useSelection } from "../state/selection";
+import { MobileOverlayScrim, POPOVER_SURFACE_CLASS } from "./ui/OverlaySurface";
 
 interface MenuPosition {
   right: number;
@@ -84,48 +86,54 @@ export function OidcAccountMenu() {
 
   const menu =
     open && pos ? (
-      <div
-        className="fixed z-[70] w-64 max-w-[calc(100vw-1rem)] rounded-lg border border-slate-200 bg-white p-3 text-sm shadow-lg shadow-slate-200/60 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50"
-        ref={menuRef}
-        role="menu"
-        style={{ right: pos.right, top: pos.top }}
-      >
-        <div className="border-b border-slate-100 pb-2.5 dark:border-zinc-800">
-          <p className="truncate font-semibold text-zinc-950 dark:text-zinc-50">{label}</p>
-          {oidcEmail && oidcEmail !== label ? (
-            <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-zinc-400">
-              {oidcEmail}
-            </p>
-          ) : null}
-          {account ? (
-            <p className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-zinc-400">
-              @{account}
-            </p>
-          ) : null}
-        </div>
-        <div className="mt-2 flex flex-col gap-1">
-          {account ? (
-            <Link
-              className="rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              onClick={() => setOpen(false)}
-              params={{ account }}
+      <>
+        <MobileOverlayScrim onClose={() => setOpen(false)} />
+        <div
+          className={cn(
+            "fixed z-[100] w-64 max-w-[calc(100vw-1rem)] p-3 text-sm",
+            POPOVER_SURFACE_CLASS
+          )}
+          ref={menuRef}
+          role="menu"
+          style={{ right: pos.right, top: pos.top }}
+        >
+          <div className="border-b border-slate-100 pb-2.5 dark:border-zinc-800">
+            <p className="truncate font-semibold text-zinc-950 dark:text-zinc-50">{label}</p>
+            {oidcEmail && oidcEmail !== label ? (
+              <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-zinc-400">
+                {oidcEmail}
+              </p>
+            ) : null}
+            {account ? (
+              <p className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-zinc-400">
+                @{account}
+              </p>
+            ) : null}
+          </div>
+          <div className="mt-2 flex flex-col gap-1">
+            {account ? (
+              <Link
+                className="rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                onClick={() => setOpen(false)}
+                params={{ account }}
+                role="menuitem"
+                to="/accounts/$account"
+              >
+                Account settings
+              </Link>
+            ) : null}
+            <button
+              className="rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-rose-700 transition hover:bg-rose-50 disabled:opacity-50 dark:text-rose-300 dark:hover:bg-rose-950/40"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
               role="menuitem"
-              to="/accounts/$account"
+              type="button"
             >
-              Account settings
-            </Link>
-          ) : null}
-          <button
-            className="rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-rose-700 transition hover:bg-rose-50 disabled:opacity-50 dark:text-rose-300 dark:hover:bg-rose-950/40"
-            disabled={signingOut}
-            onClick={() => void handleSignOut()}
-            role="menuitem"
-            type="button"
-          >
-            {signingOut ? "Signing out..." : "Sign out"}
-          </button>
+              {signingOut ? "Signing out..." : "Sign out"}
+            </button>
+          </div>
         </div>
-      </div>
+      </>
     ) : null;
 
   return (

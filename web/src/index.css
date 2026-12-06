@@ -46,6 +46,63 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 
+/* Floating overlay elevation: crisp hairline ring + multi-tier ambient/key
+   shadows so popovers and dropdown menus clearly lift off white cards behind
+   them in light mode and off zinc-950 canvases in dark mode. */
+@layer components {
+  .surface-popover {
+    box-shadow:
+      0 0 0 1px rgb(15 23 42 / 0.08),
+      0 2px 6px -1px rgb(15 23 42 / 0.08),
+      0 12px 28px -4px rgb(15 23 42 / 0.16),
+      0 24px 48px -12px rgb(15 23 42 / 0.22);
+  }
+
+  :root.dark .surface-popover {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.07),
+      0 0 0 1px rgb(255 255 255 / 0.1),
+      0 8px 20px -4px rgb(0 0 0 / 0.55),
+      0 24px 52px -12px rgb(0 0 0 / 0.78);
+  }
+}
+
+@keyframes surface-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes surface-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.surface-popover-enter {
+  transform-origin: top center;
+  animation: surface-popover-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.surface-scrim-enter {
+  animation: surface-scrim-in 140ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surface-popover-enter,
+  .surface-scrim-enter {
+    animation: none;
+  }
+}
+
 /* Compact contextual info popovers (components/ui/InfoPopover).
    Uses native Popover API + CSS Anchor Positioning when available,
    and falls back to viewport-clamped custom properties or UA centering. */

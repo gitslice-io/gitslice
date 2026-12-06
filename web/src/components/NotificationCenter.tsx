@@ -14,6 +14,7 @@ import { notificationsKeyPrefix, notificationsQuery } from "../queries/notificat
 import { slicesKeyPrefix } from "../queries/slices";
 import { useSelection } from "../state/selection";
 import { getErrorMessage } from "./slices/SlicePageParts";
+import { MobileOverlayScrim, POPOVER_SURFACE_CLASS } from "./ui/OverlaySurface";
 
 function notificationKindMeta(kind?: string): { label: string; dotClass: string; badgeClass: string } {
   switch (kind) {
@@ -292,33 +293,37 @@ export function NotificationCenter() {
 
       {open && place && typeof document !== "undefined"
         ? createPortal(
-            <div
-              aria-label="Notification center"
-              className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg shadow-slate-900/10 dark:border-zinc-800 dark:bg-zinc-950 dark:shadow-black/50"
-              ref={panelRef}
-              role="dialog"
-              style={{
-                left: place.left,
-                maxHeight: place.maxHeight,
-                top: place.top,
-                width: place.width
-              }}
-            >
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-zinc-800">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
-                    Notifications
-                  </h2>
-                  {actionableCount > 0 ? (
-                    <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-zinc-800 dark:text-zinc-300">
-                      {actionableCount}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="flex items-center gap-2.5 text-xs">
+            <>
+              <MobileOverlayScrim onClose={() => setOpen(false)} />
+              <div
+                aria-label="Notification center"
+                className={cn(
+                  "fixed z-[100] flex flex-col overflow-hidden",
+                  POPOVER_SURFACE_CLASS
+                )}
+                ref={panelRef}
+                role="dialog"
+                style={{
+                  left: place.left,
+                  maxHeight: place.maxHeight,
+                  top: place.top,
+                  width: place.width
+                }}
+              >
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/90 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+                      Notifications
+                    </h2>
+                    {actionableCount > 0 ? (
+                      <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold text-sky-800 dark:bg-sky-950/70 dark:text-sky-300">
+                        {actionableCount}
+                      </span>
+                    ) : null}
+                  </div>
                   {unreadCount > 0 ? (
                     <button
-                      className="font-medium text-slate-600 transition hover:text-zinc-950 disabled:opacity-50 dark:text-zinc-400 dark:hover:text-zinc-100"
+                      className="text-xs font-medium text-slate-600 transition hover:text-zinc-950 disabled:opacity-50 dark:text-zinc-400 dark:hover:text-zinc-100"
                       disabled={markAllReadMutation.isPending}
                       onClick={() => markAllReadMutation.mutate()}
                       type="button"
@@ -326,98 +331,102 @@ export function NotificationCenter() {
                       Mark all read
                     </button>
                   ) : null}
+                </div>
+
+                {actionError ? (
+                  <p
+                    className="shrink-0 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"
+                    role="alert"
+                  >
+                    {getErrorMessage(actionError)}
+                  </p>
+                ) : null}
+
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain divide-y divide-slate-100 dark:divide-zinc-800/80">
+                  {hasActionItems ? (
+                    <div className="bg-slate-50/70 px-3.5 py-3 dark:bg-zinc-950/40">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
+                        Action needed
+                      </p>
+                      <ul className="mt-2 space-y-2">
+                        {pendingClaims.map((claim) => (
+                          <ClaimActionRow
+                            claim={claim}
+                            isPending={
+                              acceptClaimMutation.isPending &&
+                              acceptClaimMutation.variables?.agentSubjectId === claim.agentSubjectId
+                            }
+                            key={`claim:${claim.agentSubjectId ?? claim.account}`}
+                            onAccept={() => acceptClaimMutation.mutate(claim)}
+                            onClose={() => setOpen(false)}
+                          />
+                        ))}
+                        {pendingInvitations.map((invitation) => {
+                          const account = invitation.account ?? "";
+                          const invitee = invitation.username ?? "";
+                          const forAgent = Boolean(
+                            invitee && personalAccount && invitee !== personalAccount
+                          );
+                          const isPending =
+                            respondInvitationMutation.isPending &&
+                            respondInvitationMutation.variables?.account === account &&
+                            (respondInvitationMutation.variables?.username ?? "") ===
+                              (forAgent ? invitee : "");
+                          return (
+                            <InvitationActionRow
+                              forAgent={forAgent}
+                              invitation={invitation}
+                              isPending={isPending}
+                              key={`invite:${account}:${invitee}`}
+                              onClose={() => setOpen(false)}
+                              onRespond={(accept) =>
+                                respondInvitationMutation.mutate(
+                                  forAgent
+                                    ? { account, accept, username: invitee, forAgent: true }
+                                    : { account, accept }
+                                )
+                              }
+                            />
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  {notifications.length > 0 ? (
+                    <ul className="divide-y divide-slate-100 dark:divide-zinc-800/80">
+                      {notifications.map((item) => (
+                        <NotificationItemRow
+                          item={item}
+                          key={item.id}
+                          onSelect={() => {
+                            if (!item.read && item.id) {
+                              markReadMutation.mutate(item.id);
+                            }
+                            setOpen(false);
+                          }}
+                        />
+                      ))}
+                    </ul>
+                  ) : !hasAnyItems ? (
+                    <div className="px-4 py-10 text-center text-sm text-slate-500 dark:text-zinc-400">
+                      {inboxQuery.isPending ? "Loading notifications..." : "You're all caught up."}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="shrink-0 border-t border-slate-200/80 bg-slate-50/90 px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <Link
-                    className="font-medium text-sky-700 transition hover:underline dark:text-sky-400"
+                    className="flex items-center justify-between text-xs font-medium text-sky-700 transition hover:text-sky-800 dark:text-sky-400 dark:hover:text-sky-300"
                     onClick={() => setOpen(false)}
                     to={"/notifications" as never}
                   >
-                    View all
+                    <span>View all notifications</span>
+                    <span aria-hidden="true">→</span>
                   </Link>
                 </div>
               </div>
-
-              {actionError ? (
-                <p
-                  className="shrink-0 border-b border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"
-                  role="alert"
-                >
-                  {getErrorMessage(actionError)}
-                </p>
-              ) : null}
-
-              <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
-                {hasActionItems ? (
-                  <div className="bg-slate-50/70 px-3.5 py-2.5 dark:bg-zinc-900/60">
-                    <p className="text-[11px] font-semibold uppercase tracking-normal text-slate-500 dark:text-zinc-400">
-                      Action needed
-                    </p>
-                    <ul className="mt-2 space-y-2">
-                      {pendingClaims.map((claim) => (
-                        <ClaimActionRow
-                          claim={claim}
-                          isPending={
-                            acceptClaimMutation.isPending &&
-                            acceptClaimMutation.variables?.agentSubjectId === claim.agentSubjectId
-                          }
-                          key={`claim:${claim.agentSubjectId ?? claim.account}`}
-                          onAccept={() => acceptClaimMutation.mutate(claim)}
-                          onClose={() => setOpen(false)}
-                        />
-                      ))}
-                      {pendingInvitations.map((invitation) => {
-                        const account = invitation.account ?? "";
-                        const invitee = invitation.username ?? "";
-                        const forAgent = Boolean(
-                          invitee && personalAccount && invitee !== personalAccount
-                        );
-                        const isPending =
-                          respondInvitationMutation.isPending &&
-                          respondInvitationMutation.variables?.account === account &&
-                          (respondInvitationMutation.variables?.username ?? "") ===
-                            (forAgent ? invitee : "");
-                        return (
-                          <InvitationActionRow
-                            forAgent={forAgent}
-                            invitation={invitation}
-                            isPending={isPending}
-                            key={`invite:${account}:${invitee}`}
-                            onClose={() => setOpen(false)}
-                            onRespond={(accept) =>
-                              respondInvitationMutation.mutate(
-                                forAgent
-                                  ? { account, accept, username: invitee, forAgent: true }
-                                  : { account, accept }
-                              )
-                            }
-                          />
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ) : null}
-
-                {notifications.length > 0 ? (
-                  <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
-                    {notifications.map((item) => (
-                      <NotificationItemRow
-                        item={item}
-                        key={item.id}
-                        onSelect={() => {
-                          if (!item.read && item.id) {
-                            markReadMutation.mutate(item.id);
-                          }
-                          setOpen(false);
-                        }}
-                      />
-                    ))}
-                  </ul>
-                ) : !hasAnyItems ? (
-                  <div className="px-4 py-8 text-center text-sm text-slate-500 dark:text-zinc-400">
-                    {inboxQuery.isPending ? "Loading notifications..." : "You're all caught up."}
-                  </div>
-                ) : null}
-              </div>
-            </div>,
+            </>,
             document.body
           )
         : null}
@@ -538,8 +547,10 @@ function NotificationItemRow({
     <li>
       <Link
         className={cn(
-          "block px-3.5 py-2.5 transition hover:bg-slate-50 dark:hover:bg-zinc-900/80",
-          !item.read && "bg-sky-50/40 dark:bg-sky-950/15"
+          "block border-l-2 px-4 py-3 transition hover:bg-slate-50 dark:hover:bg-zinc-800/60",
+          !item.read
+            ? "border-l-sky-500 bg-sky-50/45 dark:bg-sky-950/25"
+            : "border-l-transparent"
         )}
         onClick={onSelect}
         to={href as never}

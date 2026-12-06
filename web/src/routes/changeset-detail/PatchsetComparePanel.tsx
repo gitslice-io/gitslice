@@ -100,7 +100,7 @@ export function PatchsetComparePanel({
       </div>
       <div
         className={cn(
-          "mt-2 lg:absolute lg:left-0 lg:right-0 lg:top-full lg:z-30 lg:mt-1 lg:rounded-md lg:border lg:border-slate-200 dark:lg:border-zinc-800 lg:bg-white dark:lg:bg-zinc-900 lg:p-3 lg:shadow-lg lg:shadow-slate-900/10",
+          "mt-2 lg:absolute lg:left-0 lg:right-0 lg:top-full lg:z-30 lg:mt-1.5 lg:rounded-xl lg:bg-white dark:lg:bg-zinc-900 lg:p-3 lg:surface-popover",
           open ? "block" : "hidden"
         )}
         id="patchset-timeline"

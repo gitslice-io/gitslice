@@ -3,8 +3,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useAppAuth } from "../auth/AppAuthProvider";
+import { cn } from "../lib/cn";
 import { formatDateTime } from "../lib/time";
 import { useSelection } from "../state/selection";
+import { MobileOverlayScrim, POPOVER_SURFACE_CLASS } from "./ui/OverlaySurface";
 
 interface MenuPosition {
   right: number;
@@ -98,54 +100,60 @@ export function AgentAccountMenu() {
 
   const menu =
     open && pos ? (
-      <div
-        className="fixed z-[70] w-64 max-w-[calc(100vw-1rem)] rounded-lg border border-slate-200 bg-white p-3 text-sm shadow-lg shadow-slate-200/60 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/50"
-        ref={menuRef}
-        role="menu"
-        style={{ right: pos.right, top: pos.top }}
-      >
-        <div className="border-b border-slate-100 pb-2.5 dark:border-zinc-800">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
-            Agent web session
-          </p>
-          <p className="mt-0.5 truncate font-semibold text-zinc-950 dark:text-zinc-50">
-            @{displayAccount}
-          </p>
-          {userId ? (
-            <p className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-zinc-400">
-              {userId}
+      <>
+        <MobileOverlayScrim onClose={() => setOpen(false)} />
+        <div
+          className={cn(
+            "fixed z-[100] w-64 max-w-[calc(100vw-1rem)] p-3 text-sm",
+            POPOVER_SURFACE_CLASS
+          )}
+          ref={menuRef}
+          role="menu"
+          style={{ right: pos.right, top: pos.top }}
+        >
+          <div className="border-b border-slate-100 pb-2.5 dark:border-zinc-800">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+              Agent web session
             </p>
-          ) : null}
-          {expiryLabel ? (
-            <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-              Expires {expiryLabel}
+            <p className="mt-0.5 truncate font-semibold text-zinc-950 dark:text-zinc-50">
+              @{displayAccount}
             </p>
-          ) : null}
-        </div>
+            {userId ? (
+              <p className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-zinc-400">
+                {userId}
+              </p>
+            ) : null}
+            {expiryLabel ? (
+              <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+                Expires {expiryLabel}
+              </p>
+            ) : null}
+          </div>
 
-        <div className="mt-2 flex flex-col gap-1">
-          {account || agentAccount ? (
-            <Link
-              className="rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              onClick={() => setOpen(false)}
-              params={{ account: account || agentAccount || "" }}
+          <div className="mt-2 flex flex-col gap-1">
+            {account || agentAccount ? (
+              <Link
+                className="rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                onClick={() => setOpen(false)}
+                params={{ account: account || agentAccount || "" }}
+                role="menuitem"
+                to="/accounts/$account"
+              >
+                Agent account
+              </Link>
+            ) : null}
+            <button
+              className="rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-rose-700 transition hover:bg-rose-50 disabled:opacity-50 dark:text-rose-300 dark:hover:bg-rose-950/40"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
               role="menuitem"
-              to="/accounts/$account"
+              type="button"
             >
-              Agent account
-            </Link>
-          ) : null}
-          <button
-            className="rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-rose-700 transition hover:bg-rose-50 disabled:opacity-50 dark:text-rose-300 dark:hover:bg-rose-950/40"
-            disabled={signingOut}
-            onClick={() => void handleSignOut()}
-            role="menuitem"
-            type="button"
-          >
-            {signingOut ? "Signing out..." : "Sign out & revoke session"}
-          </button>
+              {signingOut ? "Signing out..." : "Sign out & revoke session"}
+            </button>
+          </div>
         </div>
-      </div>
+      </>
     ) : null;
 
   return (

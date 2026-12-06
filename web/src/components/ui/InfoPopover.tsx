@@ -256,7 +256,7 @@ export function InfoPopover({
         </svg>
       </button>
       <div
-        className="info-popover-panel rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs leading-5 text-slate-600 shadow-lg shadow-slate-900/10 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-black/50"
+        className="info-popover-panel surface-popover surface-popover-enter rounded-xl bg-white px-3.5 py-2.5 text-xs leading-5 text-slate-600 dark:bg-zinc-900 dark:text-zinc-300"
         data-fallback-open={fallbackOpen ? "true" : undefined}
         id={popoverId}
         ref={panelRef}

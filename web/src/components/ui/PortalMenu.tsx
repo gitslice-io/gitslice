@@ -9,6 +9,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { cn } from "../../lib/cn";
+import { MobileOverlayScrim, POPOVER_SURFACE_CLASS } from "./OverlaySurface";
 
 export interface PortalMenuRenderTriggerProps {
   open: boolean;
@@ -106,17 +107,21 @@ export function PortalMenu({
       {renderTrigger({ open, ref: triggerRef, toggle })}
       {open
         ? createPortal(
-            <div
-              className={cn(
-                "fixed z-50 max-w-[calc(100vw-1rem)] rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-lg shadow-slate-900/10",
-                panelClassName
-              )}
-              ref={menuRef}
-              role="menu"
-              style={{ top: coords.top, left: coords.left }}
-            >
-              {typeof children === "function" ? children({ close }) : children}
-            </div>,
+            <>
+              <MobileOverlayScrim onClose={close} />
+              <div
+                className={cn(
+                  "fixed z-[100] max-w-[calc(100vw-1rem)]",
+                  POPOVER_SURFACE_CLASS,
+                  panelClassName
+                )}
+                ref={menuRef}
+                role="menu"
+                style={{ top: coords.top, left: coords.left }}
+              >
+                {typeof children === "function" ? children({ close }) : children}
+              </div>
+            </>,
             document.body
           )
         : null}

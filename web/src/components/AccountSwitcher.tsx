@@ -8,6 +8,7 @@ import { cn } from "../lib/cn";
 import { useSelection } from "../state/selection";
 import { useMyInvitations } from "./slices/PendingInvitations";
 import { AccountAvatar } from "./AccountAvatar";
+import { MobileOverlayScrim, POPOVER_SURFACE_CLASS } from "./ui/OverlaySurface";
 
 // The account switcher in the top bar: like GitHub's context switcher, it
 // picks which of the viewer's accounts (personal, organizations, claimed
@@ -148,94 +149,100 @@ export function AccountSwitcher() {
         </span>
       </button>
       {open && place ? createPortal(
-        <div
-          className="fixed z-[100] flex flex-col overflow-hidden rounded-md border border-slate-200 bg-white shadow-lg shadow-slate-900/10 dark:border-zinc-800 dark:bg-zinc-900"
-          ref={menu}
-          role="menu"
-          style={{ left: place.left, maxHeight: place.maxHeight, top: place.top, width: place.width }}
-        >
-          <p className="shrink-0 border-b border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
-            Switch dashboard context
-          </p>
-          {showFilter ? (
-            <div className="shrink-0 border-b border-slate-200 p-2 dark:border-zinc-800">
-              <input
-                aria-label="Find an account"
-                autoFocus
-                className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-sm text-zinc-950 outline-none focus:border-slate-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50"
-                onChange={(event) => setFilter(event.target.value)}
-                placeholder="Find an account"
-                type="search"
-                value={filter}
-              />
+        <>
+          <MobileOverlayScrim onClose={() => setOpen(false)} />
+          <div
+            className={cn(
+              "fixed z-[100] flex flex-col overflow-hidden",
+              POPOVER_SURFACE_CLASS
+            )}
+            ref={menu}
+            role="menu"
+            style={{ left: place.left, maxHeight: place.maxHeight, top: place.top, width: place.width }}
+          >
+            <p className="shrink-0 border-b border-slate-200/80 bg-slate-50/90 px-3.5 py-2.5 text-xs font-medium text-slate-600 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+              Switch dashboard context
+            </p>
+            {showFilter ? (
+              <div className="shrink-0 border-b border-slate-200/80 bg-slate-50/50 p-2 dark:border-zinc-800 dark:bg-zinc-950/40">
+                <input
+                  aria-label="Find an account"
+                  autoFocus
+                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-sm text-zinc-950 outline-none focus:border-slate-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50"
+                  onChange={(event) => setFilter(event.target.value)}
+                  placeholder="Find an account"
+                  type="search"
+                  value={filter}
+                />
+              </div>
+            ) : null}
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1">
+              {shown.length === 0 ? (
+                <p className="px-3.5 py-2 text-sm text-slate-500 dark:text-zinc-400">No account matches.</p>
+              ) : null}
+              {groups
+                .filter(([, items]) => items.length > 0)
+                .map(([title, items]) => (
+                  <div key={title}>
+                    {groups.filter(([, other]) => other.length > 0).length > 1 ? (
+                      <p className="px-3.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-zinc-500">
+                        {title}
+                      </p>
+                    ) : null}
+                    {items.map((m) => (
+                      <button
+                        aria-checked={m.account === activeAccount}
+                        className={cn(
+                          "flex w-full items-center gap-2 px-3.5 py-2 text-left text-sm transition hover:bg-slate-50 dark:hover:bg-zinc-800/60",
+                          m.account === activeAccount && "bg-slate-50 dark:bg-zinc-800/60"
+                        )}
+                        key={m.account}
+                        onClick={() => choose(m.account)}
+                        role="menuitemradio"
+                        type="button"
+                      >
+                        <AccountAvatar account={m.account} kind={m.kind} />
+                        <span className="min-w-0 flex-1 truncate font-medium text-zinc-900 dark:text-zinc-100">{m.account}</span>
+                        {m.role ? <span className="text-xs text-slate-500 dark:text-zinc-400">{m.role}</span> : null}
+                        <span aria-hidden className="w-4 text-right text-sky-600">
+                          {m.account === activeAccount ? "✓" : ""}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ))}
             </div>
-          ) : null}
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1">
-            {shown.length === 0 ? (
-              <p className="px-3 py-2 text-sm text-slate-500 dark:text-zinc-400">No account matches.</p>
-            ) : null}
-            {groups
-              .filter(([, items]) => items.length > 0)
-              .map(([title, items]) => (
-                <div key={title}>
-                  {groups.filter(([, other]) => other.length > 0).length > 1 ? (
-                    <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-zinc-500">
-                      {title}
-                    </p>
-                  ) : null}
-                  {items.map((m) => (
-                    <button
-                      aria-checked={m.account === activeAccount}
-                      className={cn(
-                        "flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition hover:bg-slate-50 dark:hover:bg-zinc-950",
-                        m.account === activeAccount && "bg-slate-50 dark:bg-zinc-950"
-                      )}
-                      key={m.account}
-                      onClick={() => choose(m.account)}
-                      role="menuitemradio"
-                      type="button"
-                    >
-                      <AccountAvatar account={m.account} kind={m.kind} />
-                      <span className="min-w-0 flex-1 truncate font-medium text-zinc-900 dark:text-zinc-100">{m.account}</span>
-                      {m.role ? <span className="text-xs text-slate-500 dark:text-zinc-400">{m.role}</span> : null}
-                      <span aria-hidden className="w-4 text-right text-sky-600">
-                        {m.account === activeAccount ? "✓" : ""}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ))}
-          </div>
-          <div className="shrink-0 border-t border-slate-200 py-1 dark:border-zinc-800">
-            {invitations.length > 0 ? (
+            <div className="shrink-0 border-t border-slate-200/80 bg-slate-50/90 py-1 dark:border-zinc-800 dark:bg-zinc-950/60">
+              {invitations.length > 0 ? (
+                <Link
+                  className="block px-3.5 py-2 text-sm font-medium text-sky-700 transition hover:bg-slate-100/80 dark:text-sky-300 dark:hover:bg-zinc-900"
+                  onClick={openInvitations}
+                  role="menuitem"
+                  to="/invitations"
+                >
+                  {invitations.length === 1 ? "1 pending invitation" : `${invitations.length} pending invitations`}
+                </Link>
+              ) : null}
               <Link
-                className="block px-3 py-2 text-sm font-medium text-sky-700 transition hover:bg-slate-50 dark:text-sky-300 dark:hover:bg-zinc-950"
-                onClick={openInvitations}
+                className="block px-3.5 py-2 text-sm text-slate-700 transition hover:bg-slate-100/80 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                onClick={() => setOpen(false)}
                 role="menuitem"
-                to="/invitations"
+                to="/organizations/new"
               >
-                {invitations.length === 1 ? "1 pending invitation" : `${invitations.length} pending invitations`}
+                New organization
               </Link>
-            ) : null}
-            <Link
-              className="block px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-50 dark:text-zinc-300 dark:hover:bg-zinc-950"
-              onClick={() => setOpen(false)}
-              role="menuitem"
-              to="/organizations/new"
-            >
-              New organization
-            </Link>
-            <Link
-              className="block px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-50 dark:text-zinc-300 dark:hover:bg-zinc-950"
-              onClick={() => setOpen(false)}
-              params={{ account: activeAccount }}
-              role="menuitem"
-              to="/accounts/$account"
-            >
-              {activeMembership?.kind === "organization" ? "Organization profile and people" : "Your profile"}
-            </Link>
+              <Link
+                className="block px-3.5 py-2 text-sm text-slate-700 transition hover:bg-slate-100/80 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                onClick={() => setOpen(false)}
+                params={{ account: activeAccount }}
+                role="menuitem"
+                to="/accounts/$account"
+              >
+                {activeMembership?.kind === "organization" ? "Organization profile and people" : "Your profile"}
+              </Link>
+            </div>
           </div>
-        </div>,
+        </>,
         document.body
       ) : null}
     </div>

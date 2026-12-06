@@ -394,7 +394,7 @@ export function SliceDefinitionForm({
                 />
                 {showPathSuggestions ? (
                   <div
-                    className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-lg"
+                    className="surface-popover surface-popover-enter absolute left-0 right-0 top-full z-20 mt-1.5 overflow-hidden rounded-xl bg-white dark:bg-zinc-900"
                     role="listbox"
                   >
                     {pathSuggestions.map((entry) => (
