@@ -485,6 +485,14 @@ export function validateIncludedPaths(paths: string[]) {
       errors.push(`${path} must not contain . or .. path segments.`);
     }
 
+    if (segments.length === 1) {
+      errors.push(`${path} must include a folder under /${segments[0]} (the account root is reserved for the home slice).`);
+    }
+
+    if (segments.length >= 2 && segments[1] === ".gitslice") {
+      errors.push(`${path} cannot target account-root .gitslice configuration.`);
+    }
+
     if (seen.has(path)) {
       errors.push(`${path} is duplicated.`);
     }

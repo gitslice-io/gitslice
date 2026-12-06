@@ -70,7 +70,7 @@ func setupCarryoverTestEnv(t *testing.T, slug string, initialFiles map[string]st
 	t.Helper()
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
-	sliceRef := &corev1.SliceRef{Account: "acme", Slice: slug}
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "home"}
 	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme"}, "private", 0)
 	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
 		t.Fatal(err)

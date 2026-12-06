@@ -55,7 +55,7 @@ mirror:
 
 1. **Account-root ownership & `.gitslice/**` protection:**
    - Every path matching `/<account>/.gitslice/slices/<slice>.yaml` is governed by `requireGitsliceApproval`, verifying account owner/admin status on `<account>` (the path's own root account).
-   - `paths` must all be canonical paths under `/<account>/...`. The `home` slice's `paths` is locked to `["/<account>"]`.
+   - `paths` must all be canonical subdirectories under `/<account>/<dir>` (custom slices cannot include the account root `/<account>` or `/<account>/.gitslice/**`). The `home` slice's `paths` is locked to `["/<account>"]`.
    - Deleting a manifest file for an existing active slice is rejected on submit (use lifecycle `DeleteSlice` / `gs slice delete`, which cleans up the manifest file alongside safety checks for open changesets).
 2. **Human-admin escalation gate on exfiltration transitions (`require_human: 1`):**
    - Regular manifest edits (e.g. changing `description`, or editing `paths` on a `private` unshared slice) follow the standard `.gitslice/**` rule (account owner/admin).

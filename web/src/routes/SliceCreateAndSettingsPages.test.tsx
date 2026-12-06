@@ -4,6 +4,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RpcError } from "../api/rpcError";
+import { validateIncludedPaths } from "../components/slices/SliceDefinitionForm";
 import { SliceCreatePage } from "./SliceCreatePage";
 import { SliceSettingsPage } from "./SliceSettingsPage";
 import {
@@ -212,5 +213,18 @@ describe("slice creation and settings route pages", () => {
         to: "/slices/$account/$slice"
       })
     );
+  });
+
+  it("rejects the account root and account-root .gitslice paths for custom slices", () => {
+    expect(validateIncludedPaths(["/gitslice"]).errors).toEqual([
+      "/gitslice must include a folder under /gitslice (the account root is reserved for the home slice)."
+    ]);
+    expect(validateIncludedPaths(["/gitslice/.gitslice"]).errors).toEqual([
+      "/gitslice/.gitslice cannot target account-root .gitslice configuration."
+    ]);
+    expect(validateIncludedPaths(["/gitslice/.gitslice/slices"]).errors).toEqual([
+      "/gitslice/.gitslice/slices cannot target account-root .gitslice configuration."
+    ]);
+    expect(validateIncludedPaths(["/gitslice/src"]).errors).toEqual([]);
   });
 });

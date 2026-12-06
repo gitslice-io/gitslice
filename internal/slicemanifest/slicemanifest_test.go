@@ -66,6 +66,14 @@ mirror:
 	if !reflect.DeepEqual(f, f2) {
 		t.Fatalf("round-trip mismatch:\n got: %#v\nwant: %#v", f2, f)
 	}
+
+	homeFile, err := Parse("acme", "home", []byte("version: 1\npaths:\n  - /acme\n"))
+	if err != nil {
+		t.Fatalf("Parse home manifest: %v", err)
+	}
+	if !reflect.DeepEqual(homeFile.Paths, []string{"/acme"}) {
+		t.Fatalf("home Paths = %v, want [/acme]", homeFile.Paths)
+	}
 }
 
 func TestParseValidationErrors(t *testing.T) {
@@ -103,6 +111,20 @@ func TestParseValidationErrors(t *testing.T) {
 			slice:   "home",
 			yaml:    "version: 1\npaths: [/acme/sub]\n",
 			wantErr: "home slice paths",
+		},
+		{
+			name:    "custom slice cannot include account root",
+			account: "acme",
+			slice:   "app",
+			yaml:    "version: 1\npaths: [/acme]\n",
+			wantErr: "cannot include account root",
+		},
+		{
+			name:    "custom slice cannot include account-root .gitslice",
+			account: "acme",
+			slice:   "app",
+			yaml:    "version: 1\npaths: [/acme/.gitslice/slices]\n",
+			wantErr: "account-root .gitslice",
 		},
 		{
 			name:    "embedded credentials in mirror url",

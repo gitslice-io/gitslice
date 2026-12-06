@@ -141,7 +141,7 @@ func TestServerImprovementsUnifiedWiring(t *testing.T) {
 	ctx := context.Background()
 	mem := memory.New()
 	mem.AddAccount("user_alice", "acme")
-	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "core"}
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "home"}
 	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme"}, "private", 0)
 	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
 		t.Fatal(err)
@@ -371,7 +371,7 @@ func TestServerImprovementsUnifiedWiring(t *testing.T) {
 	defer srv.Close()
 
 	// Mint an edge read token via POST /v1/objects/token.
-	tokBody := bytes.NewBufferString(`{"account":"acme","slice":"core","kind":"blobs"}`)
+	tokBody := bytes.NewBufferString(`{"account":"acme","slice":"home","kind":"blobs"}`)
 	tokReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/objects/token", tokBody)
 	tokReq.Header.Set("Authorization", "Bearer test-token")
 	tokReq.Header.Set("Content-Type", "application/json")

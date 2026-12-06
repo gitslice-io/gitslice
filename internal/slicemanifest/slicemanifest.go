@@ -265,10 +265,19 @@ func normalizePaths(account, slice string, raw []string) ([]string, error) {
 		if canon == "/" {
 			return nil, fmt.Errorf("path %q cannot be the repository root", p)
 		}
+		segments := strings.Split(strings.Trim(canon, "/"), "/")
 		if account != "" {
 			prefix := "/" + account
 			if canon != prefix && !strings.HasPrefix(canon, prefix+"/") {
 				return nil, fmt.Errorf("path %q must stay under %s", canon, prefix)
+			}
+		}
+		if slice != "home" {
+			if len(segments) < 2 {
+				return nil, fmt.Errorf("custom slice cannot include account root %q; choose a subdirectory under %s", canon, canon)
+			}
+			if segments[1] == ".gitslice" {
+				return nil, fmt.Errorf("custom slice cannot include %q; account-root .gitslice configuration is managed through home", canon)
 			}
 		}
 		if _, dup := seen[canon]; dup {

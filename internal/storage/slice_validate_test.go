@@ -42,9 +42,18 @@ func TestValidateSliceDefinition(t *testing.T) {
 	if err != nil || len(homeDef.IncludedPaths) != 1 || homeDef.IncludedPaths[0] != "/nic" {
 		t.Fatalf("home slice root failed: %+v, err=%v", homeDef, err)
 	}
-	namedRootDef, err := ValidateSliceDefinition(&corev1.SliceRef{Account: "nic", Slice: "nic"}, &corev1.SliceDefinition{IncludedPaths: []string{"/nic"}})
-	if err != nil || len(namedRootDef.IncludedPaths) != 1 || namedRootDef.IncludedPaths[0] != "/nic" {
-		t.Fatalf("named slice account root failed: %+v, err=%v", namedRootDef, err)
+	for _, tc := range []struct {
+		name string
+		ref  *corev1.SliceRef
+		path string
+	}{
+		{"custom slice own account root", &corev1.SliceRef{Account: "nic", Slice: "nic"}, "/nic"},
+		{"custom slice account-root .gitslice", &corev1.SliceRef{Account: "nic", Slice: "tools"}, "/nic/.gitslice"},
+		{"custom slice account-root .gitslice/slices", &corev1.SliceRef{Account: "nic", Slice: "tools"}, "/nic/.gitslice/slices"},
+	} {
+		if _, err := ValidateSliceDefinition(tc.ref, &corev1.SliceDefinition{IncludedPaths: []string{tc.path}}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s: expected ErrInvalid, got %v", tc.name, err)
+		}
 	}
 }
 
