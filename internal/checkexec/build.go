@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,16 @@ const (
 	// The newest serves current changesets; the one before it serves
 	// changesets that have not picked up a dependency change yet.
 	keptBuiltImages = 2
+	// keptTotalBuiltImages caps built CI images across all families on a
+	// runner so retired families (e.g. after moving a Dockerfile or context
+	// directory) do not accumulate indefinitely.
+	keptTotalBuiltImages = 6
+	// BuilderCacheMaxEnv overrides the Docker BuildKit cache byte cap
+	// (e.g. "4g", "2048m", or "off"/"0" to disable).
+	BuilderCacheMaxEnv = "GITSLICE_CHECK_BUILDER_CACHE_MAX"
+	// defaultBuilderCacheMaxBytes caps Docker's BuildKit build cache so
+	// repeated dependency/Dockerfile rebuilds do not consume tens of GB.
+	defaultBuilderCacheMaxBytes int64 = 4 << 30
 )
 
 // builtImage is the image a check's build resolves to.
@@ -415,8 +426,9 @@ func mkdirAllRealInRoot(root *os.Root, relDir string) error {
 }
 
 // pruneBuiltImages removes all but the newest images built from one
-// Dockerfile, so a daemon's disk does not fill with one image per
-// dependency change. An image a running check still uses stays.
+// Dockerfile, enforces the global built-image cap across retired families,
+// and bounds Docker's BuildKit cache so a daemon's disk does not fill across
+// dependency changes. An image a running check still uses stays.
 func pruneBuiltImages(rt RuntimeInfo, family string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -424,20 +436,77 @@ func pruneBuiltImages(rt RuntimeInfo, family string) {
 		"--filter", "label="+builtImageFamilyKey+"="+family,
 		"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
 	lsCmd.Env = containerClientEnv()
-	out, err := lsCmd.Output()
-	if err != nil {
-		return
+	if out, err := lsCmd.Output(); err == nil {
+		pruneImageListing(ctx, rt.Path, string(out), keptBuiltImages)
 	}
-	pruneImageListing(ctx, rt.Path, string(out), keptBuiltImages)
+	pruneAllBuiltImages(ctx, rt, keptTotalBuiltImages)
+	PruneBuilderCache(ctx, rt)
 }
 
-func pruneImageListing(ctx context.Context, runtimePath, raw string, keep int) {
+// pruneAllBuiltImages enforces a global cap across every built CI image
+// family on this runtime so images from retired context paths or scopes are
+// eventually reclaimed.
+func pruneAllBuiltImages(ctx context.Context, rt RuntimeInfo, keep int) int {
+	if strings.TrimSpace(rt.Path) == "" || keep < 0 {
+		return 0
+	}
+	lsCmd := exec.CommandContext(ctx, rt.Path, "image", "ls",
+		"--filter", "label="+builtImageFamilyKey,
+		"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
+	lsCmd.Env = containerClientEnv()
+	out, err := lsCmd.Output()
+	if err != nil {
+		return 0
+	}
+	return pruneImageListing(ctx, rt.Path, string(out), keep)
+}
+
+// BuilderCacheMaxBytes returns the configured Docker BuildKit cache limit
+// (defaultBuilderCacheMaxBytes when unset, 0 when disabled via "0" or "off").
+func BuilderCacheMaxBytes() (int64, error) {
+	raw := strings.TrimSpace(os.Getenv(BuilderCacheMaxEnv))
+	if raw == "" {
+		return defaultBuilderCacheMaxBytes, nil
+	}
+	if strings.EqualFold(raw, "off") || raw == "0" {
+		return 0, nil
+	}
+	return checks.ParseMemoryBytes(raw)
+}
+
+// PruneBuilderCache bounds Docker's BuildKit cache to BuilderCacheMaxBytes.
+// No-op for Podman or when disabled.
+func PruneBuilderCache(ctx context.Context, rt RuntimeInfo) {
+	if strings.TrimSpace(rt.Path) == "" || rt.Name != "docker" {
+		return
+	}
+	limitBytes, err := BuilderCacheMaxBytes()
+	if err != nil || limitBytes <= 0 {
+		return
+	}
+	limitArg := strconv.FormatInt(limitBytes, 10)
+	cmd := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f", "--max-used-space", limitArg)
+	cmd.Env = containerClientEnv()
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return
+	}
+	// Older Docker CLIs expose --keep-storage instead of --max-used-space.
+	if strings.Contains(strings.ToLower(string(out)), "unknown flag") {
+		fallback := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f", "--keep-storage", limitArg)
+		fallback.Env = containerClientEnv()
+		_ = fallback.Run()
+	}
+}
+
+func pruneImageListing(ctx context.Context, runtimePath, raw string, keep int) int {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return
+		return 0
 	}
 	lines := strings.Split(trimmed, "\n")
 	sort.Sort(sort.Reverse(sort.StringSlice(lines)))
+	removed := 0
 	for i, line := range lines {
 		if i < keep {
 			continue
@@ -452,6 +521,9 @@ func pruneImageListing(ctx context.Context, runtimePath, raw string, keep int) {
 		}
 		rmCmd := exec.CommandContext(ctx, runtimePath, "image", "rm", "--", ref)
 		rmCmd.Env = containerClientEnv()
-		_ = rmCmd.Run()
+		if rmCmd.Run() == nil {
+			removed++
+		}
 	}
+	return removed
 }

@@ -1,0 +1,319 @@
+package checkexec
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCheckCacheMaxBytesEnv(t *testing.T) {
+	t.Setenv(CheckCacheMaxEnv, "")
+	got, err := CheckCacheMaxBytes()
+	if err != nil || got != DefaultCheckCacheMaxBytes {
+		t.Fatalf("default CheckCacheMaxBytes() = (%d, %v), want (%d, nil)", got, err, DefaultCheckCacheMaxBytes)
+	}
+
+	for _, disabled := range []string{"0", "off", "OFF"} {
+		t.Setenv(CheckCacheMaxEnv, disabled)
+		got, err := CheckCacheMaxBytes()
+		if err != nil || got != 0 {
+			t.Fatalf("CheckCacheMaxBytes(%q) = (%d, %v), want (0, nil)", disabled, got, err)
+		}
+	}
+
+	t.Setenv(CheckCacheMaxEnv, "512m")
+	got, err = CheckCacheMaxBytes()
+	if err != nil || got != 512<<20 {
+		t.Fatalf("CheckCacheMaxBytes(512m) = (%d, %v), want (%d, nil)", got, err, 512<<20)
+	}
+
+	t.Setenv(CheckCacheMaxEnv, "not-a-size")
+	if _, err := CheckCacheMaxBytes(); err == nil {
+		t.Fatal("expected error for invalid GITSLICE_CHECK_CACHE_MAX")
+	}
+}
+
+func TestPruneCheckCacheEvictsOldestFilesAndPreservesMetadataAndRecent(t *testing.T) {
+	root := t.TempDir()
+	bucket := filepath.Join(root, "1f75eb98b697721d0768b6ba")
+	oldDir := filepath.Join(bucket, "01")
+	midDir := filepath.Join(bucket, "02")
+	freshDir := filepath.Join(bucket, "03")
+	for _, d := range []string{oldDir, midDir, freshDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Now()
+	oldTime := now.Add(-4 * time.Hour)
+	midTime := now.Add(-2 * time.Hour)
+	freshTime := now.Add(-2 * time.Minute)
+
+	readme := filepath.Join(bucket, "README")
+	trim := filepath.Join(bucket, "trim.txt")
+	for _, meta := range []string{readme, trim} {
+		if err := os.WriteFile(meta, []byte("meta"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(meta, oldTime, oldTime)
+	}
+
+	// Simulate a read-only Go module/cache file inside a 0555 directory.
+	oldFile := filepath.Join(oldDir, "oldest.bin")
+	midFile := filepath.Join(midDir, "middle.bin")
+	freshFile := filepath.Join(freshDir, "fresh.bin")
+	for _, tc := range []struct {
+		path string
+		size int
+		mt   time.Time
+		mode os.FileMode
+	}{
+		{oldFile, 4096, oldTime, 0o444},
+		{midFile, 4096, midTime, 0o644},
+		{freshFile, 4096, freshTime, 0o644},
+	} {
+		if err := os.WriteFile(tc.path, make([]byte, tc.size), tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(tc.path, tc.mt, tc.mt)
+	}
+	_ = os.Chmod(oldDir, 0o555)
+	_ = os.Chtimes(oldDir, oldTime, oldTime)
+	defer func() {
+		_ = removeAllWritable(bucket)
+	}()
+
+	// Cap at 5000 bytes: oldest + middle (8192 bytes) should be evicted,
+	// leaving freshFile (4096) + metadata (8 bytes) <= 5000.
+	dry := PruneCheckCache(root, 5000, 15*time.Minute, true)
+	if dry.RemovedFiles != 2 || dry.RemovedBytes != 8192 {
+		t.Fatalf("dry PruneCheckCache() = %+v, want 2 files / 8192 bytes", dry)
+	}
+	if _, err := os.Stat(oldFile); err != nil {
+		t.Fatal("dry run deleted oldFile")
+	}
+
+	res := PruneCheckCache(root, 5000, 15*time.Minute, false)
+	if res.RemovedFiles != 2 || res.RemovedBytes != 8192 {
+		t.Fatalf("PruneCheckCache() = %+v, want 2 files / 8192 bytes", res)
+	}
+	for _, gone := range []string{oldFile, midFile} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{freshFile, readme, trim} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected %s preserved, err=%v", kept, err)
+		}
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("expected emptied oldDir removed, err=%v", err)
+	}
+}
+
+func TestCleanupOrphanedTempDirs(t *testing.T) {
+	origPID := currentPIDFn
+	origAlive := pidAliveFunc
+	currentPIDFn = func() int { return 5000 }
+	pidAliveFunc = func(pid int) bool { return pid == 5000 || pid == 6000 }
+	t.Cleanup(func() {
+		currentPIDFn = origPID
+		pidAliveFunc = origAlive
+	})
+
+	tmp := t.TempDir()
+	now := time.Now()
+	oldTime := now.Add(-4 * time.Hour)
+
+	mkDir := func(name string, mt time.Time) string {
+		p := filepath.Join(tmp, name)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "f"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, mt, mt)
+		return p
+	}
+	mkFile := func(name string, mt time.Time) string {
+		p := filepath.Join(tmp, name)
+		if err := os.WriteFile(p, []byte("A=B\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, mt, mt)
+		return p
+	}
+
+	deadCheck := mkDir("gitslice-check-p7000-dead", now)
+	deadHome := mkDir("gs-check-home-p7000-dead", now)
+	liveCheck := mkDir("gitslice-check-p6000-live", oldTime)
+	selfCheck := mkDir("gitslice-check-p5000-self", oldTime)
+	legacyOld := mkDir("gitslice-check-123456", oldTime)
+	legacyEnvOld := mkFile("gitslice-ci-env-123456", oldTime)
+	legacyFresh := mkDir("gitslice-check-999999", now)
+	unrelated := mkDir("other-app-dir", oldTime)
+
+	removed := CleanupOrphanedTempDirs(tmp, 2*time.Hour)
+	if removed != 4 {
+		t.Fatalf("CleanupOrphanedTempDirs() = %d, want 4", removed)
+	}
+	for _, gone := range []string{deadCheck, deadHome, legacyOld, legacyEnvOld} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{liveCheck, selfCheck, legacyFresh, unrelated} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected %s preserved, err=%v", kept, err)
+		}
+	}
+}
+
+func TestPruneAllBuiltImagesAcrossFamilies(t *testing.T) {
+	dir := t.TempDir()
+	removedLog := filepath.Join(dir, "removed.txt")
+	fakeDocker := filepath.Join(dir, "docker")
+	images := strings.Join([]string{
+		"2026-12-06 11:00:00 -0800 PST\tgitslice-ci/build-aaaa111122223333:tag1",
+		"2026-12-06 10:00:00 -0800 PST\tgitslice-ci/build-bbbb111122223333:tag2",
+		"2026-12-05 12:00:00 -0800 PST\tgitslice-ci/build-cccc111122223333:tag3",
+		"2026-12-04 12:00:00 -0800 PST\tgitslice-ci/build-dddd111122223333:tag4",
+	}, "\n") + "\n"
+	imgFile := filepath.Join(dir, "images.txt")
+	if err := os.WriteFile(imgFile, []byte(images), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "ls" ]; then
+  cat %q
+  exit 0
+fi
+if [ "$1" = "image" ] && [ "$2" = "rm" ]; then
+  last=""
+  for arg in "$@"; do
+    last="$arg"
+  done
+  echo "$last" >> %q
+  exit 0
+fi
+exit 1
+`, imgFile, removedLog)
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := RuntimeInfo{Name: "docker", Path: fakeDocker}
+	removed := pruneAllBuiltImages(context.Background(), rt, 2)
+	if removed != 2 {
+		t.Fatalf("pruneAllBuiltImages() = %d, want 2", removed)
+	}
+	raw, err := os.ReadFile(removedLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(string(raw))
+	sort.Strings(got)
+	want := []string{
+		"gitslice-ci/build-cccc111122223333:tag3",
+		"gitslice-ci/build-dddd111122223333:tag4",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("removed images = %v, want %v", got, want)
+	}
+}
+
+func TestPruneBuilderCacheFallbackAndDisable(t *testing.T) {
+	dir := t.TempDir()
+	callsLog := filepath.Join(dir, "calls.txt")
+	fakeDocker := filepath.Join(dir, "docker")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %q
+for arg in "$@"; do
+  if [ "$arg" = "--max-used-space" ]; then
+    echo "unknown flag: --max-used-space" >&2
+    exit 125
+  fi
+done
+exit 0
+`, callsLog)
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(BuilderCacheMaxEnv, "2g")
+	PruneBuilderCache(context.Background(), RuntimeInfo{Name: "docker", Path: fakeDocker})
+	raw, err := os.ReadFile(callsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("calls = %q, want 2 (max-used-space then keep-storage fallback)", string(raw))
+	}
+	wantBytes := fmt.Sprintf("%d", int64(2<<30))
+	if !strings.Contains(lines[0], "--max-used-space "+wantBytes) || !strings.Contains(lines[1], "--keep-storage "+wantBytes) {
+		t.Fatalf("unexpected prune calls: %#v", lines)
+	}
+
+	// Podman and disabled env should make zero calls.
+	_ = os.Remove(callsLog)
+	PruneBuilderCache(context.Background(), RuntimeInfo{Name: "podman", Path: fakeDocker})
+	t.Setenv(BuilderCacheMaxEnv, "off")
+	PruneBuilderCache(context.Background(), RuntimeInfo{Name: "docker", Path: fakeDocker})
+	if _, err := os.Stat(callsLog); !os.IsNotExist(err) {
+		t.Fatalf("expected no builder prune calls for podman/off, err=%v", err)
+	}
+}
+
+func TestCleanupOrphanedAnonymousVolumes(t *testing.T) {
+	dir := t.TempDir()
+	removedLog := filepath.Join(dir, "vols.txt")
+	fakeDocker := filepath.Join(dir, "docker")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "volume" ] && [ "$2" = "ls" ]; then
+  echo "vol-aaa"
+  echo "vol-bbb"
+  exit 0
+fi
+if [ "$1" = "volume" ] && [ "$2" = "rm" ]; then
+  last=""
+  for arg in "$@"; do
+    last="$arg"
+  done
+  echo "$last" >> %q
+  exit 0
+fi
+exit 1
+`, removedLog)
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	removed := CleanupOrphanedAnonymousVolumes(context.Background(), RuntimeInfo{Name: "docker", Path: fakeDocker})
+	if removed != 2 {
+		t.Fatalf("CleanupOrphanedAnonymousVolumes() = %d, want 2", removed)
+	}
+	raw, err := os.ReadFile(removedLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(string(raw))
+	want := []string{"vol-aaa", "vol-bbb"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("removed volumes = %v, want %v", got, want)
+	}
+
+	// Podman should be a no-op.
+	if got := CleanupOrphanedAnonymousVolumes(context.Background(), RuntimeInfo{Name: "podman", Path: fakeDocker}); got != 0 {
+		t.Fatalf("podman CleanupOrphanedAnonymousVolumes() = %d, want 0", got)
+	}
+}

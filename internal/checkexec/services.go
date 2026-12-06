@@ -313,9 +313,10 @@ func isNetworkPoolExhausted(msg string) bool {
 }
 
 // CleanupOrphanedResources removes orphaned gitslice-run-* / gitslice-svc-*
-// containers and unused gitslice-net-* networks on the detected container
-// runtime. Containers owned by a live daemon process and networks still
-// attached to active containers are left untouched.
+// containers, unused gitslice-net-* networks, dangling anonymous volumes, and
+// excess built CI images on the detected container runtime. Containers owned
+// by a live daemon process and resources attached to active containers are
+// left untouched.
 func CleanupOrphanedResources(ctx context.Context) int {
 	rt := DetectRuntime(ctx)
 	if strings.TrimSpace(rt.Path) == "" {
@@ -323,6 +324,45 @@ func CleanupOrphanedResources(ctx context.Context) int {
 	}
 	removed := CleanupOrphanedContainers(ctx, rt)
 	removed += CleanupOrphanedNetworks(ctx, rt)
+	removed += CleanupOrphanedAnonymousVolumes(ctx, rt)
+	removed += pruneAllBuiltImages(ctx, rt, keptTotalBuiltImages)
+	PruneBuilderCache(ctx, rt)
+	return removed
+}
+
+// CleanupOrphanedAnonymousVolumes removes unreferenced anonymous Docker
+// volumes (dangling=true + com.docker.volume.anonymous) left behind when DB
+// service containers such as postgres, mysql, or tidb were interrupted before
+// normal `rm -f -v` cleanup ran. Named volumes and any volume attached to a
+// container are never touched.
+func CleanupOrphanedAnonymousVolumes(ctx context.Context, rt RuntimeInfo) int {
+	if strings.TrimSpace(rt.Path) == "" || rt.Name != "docker" {
+		return 0
+	}
+	lsCmd := exec.CommandContext(
+		ctx,
+		rt.Path,
+		"volume", "ls", "-q",
+		"--filter", "dangling=true",
+		"--filter", "label=com.docker.volume.anonymous",
+	)
+	lsCmd.Env = containerClientEnv()
+	out, err := lsCmd.Output()
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, " \t\r\n\x00") {
+			continue
+		}
+		rmCmd := exec.CommandContext(ctx, rt.Path, "volume", "rm", "--", name)
+		rmCmd.Env = containerClientEnv()
+		if rmCmd.Run() == nil {
+			removed++
+		}
+	}
 	return removed
 }
 

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/internal/checkexec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -176,6 +175,11 @@ type Daemon struct {
 	checkRunOutboxOrder []string
 	recentCheckRuns     map[string]struct{}
 	recentCheckRunOrder []string
+
+	maintenanceMu          sync.Mutex
+	maintenanceRunning     bool
+	lastDiskMaintenanceAt  time.Time
+	diskMaintenanceEnabled atomic.Bool
 }
 
 // NewDaemon constructs a Daemon with initialized state maps and instance ID.
@@ -216,16 +220,12 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 	if idleTimeout > 0 {
 		go d.runIdleMonitor(agentCtx, cancel, idleTimeout)
 	}
-	// Best-effort cleanup of any leaked gitslice containers and gitslice-net-*
-	// networks left behind by a previously crashed daemon process.
+	// Best-effort startup cleanup of leaked containers, networks, anonymous
+	// volumes, excess built images, BuildKit cache, check-cache files, and
+	// orphaned check temp directories left behind by prior runs.
 	if !d.EventsOnly {
-		go func() {
-			cleanCtx, cleanCancel := context.WithTimeout(agentCtx, 15*time.Second)
-			defer cleanCancel()
-			if removed := checkexec.CleanupOrphanedResources(cleanCtx); removed > 0 && !d.Quiet {
-				fmt.Fprintf(d.Host.stderr(), "cleaned up %d orphaned gitslice container resource(s)\n", removed)
-			}
-		}()
+		d.diskMaintenanceEnabled.Store(true)
+		go d.runDiskMaintenance(agentCtx, true)
 	}
 	defer func() {
 		d.CancelAll()

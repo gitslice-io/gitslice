@@ -66,3 +66,47 @@ func TestPruneAuxCaches(t *testing.T) {
 		t.Fatalf("remaining trees = %d, want 4", len(remainingTrees))
 	}
 }
+
+func TestPruneAuxCachesTrimsActiveCheckCacheFiles(t *testing.T) {
+	base := t.TempDir()
+	cacheRoot := filepath.Join(base, "cache")
+	checkCacheRoot := filepath.Join(cacheRoot, "check-cache")
+	activeBucket := filepath.Join(checkCacheRoot, "active-go-build")
+	oldSub := filepath.Join(activeBucket, "0a")
+	freshSub := filepath.Join(activeBucket, "0b")
+	if err := os.MkdirAll(oldSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(freshSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	oldTime := now.Add(-2 * time.Hour)
+	freshTime := now.Add(-2 * time.Minute)
+
+	oldFile := filepath.Join(oldSub, "old-artifact")
+	freshFile := filepath.Join(freshSub, "fresh-artifact")
+	if err := os.WriteFile(oldFile, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(freshFile, make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(oldFile, oldTime, oldTime)
+	_ = os.Chtimes(freshFile, freshTime, freshTime)
+	// Keep the top-level active bucket directory fresh so whole-dir deletion
+	// is skipped under minAge=6h and per-file LRU trimming takes over.
+	_ = os.Chtimes(activeBucket, now, now)
+
+	res := pruneAuxCaches(cacheRoot, checkCacheRoot, 3000, 0, 6*time.Hour, false)
+	if res.CheckCacheRemoved != 0 || res.CheckCacheFilesRemoved != 1 || res.CheckCacheBytes != 4096 {
+		t.Fatalf("pruneAuxCaches() = %+v, want 0 dirs / 1 file / 4096 bytes", res)
+	}
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Fatalf("expected oldFile evicted, err=%v", err)
+	}
+	if _, err := os.Stat(freshFile); err != nil {
+		t.Fatalf("expected freshFile preserved, err=%v", err)
+	}
+}

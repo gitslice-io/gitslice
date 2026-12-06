@@ -233,10 +233,11 @@ type auxCacheSummary struct {
 }
 
 type auxPruneResult struct {
-	TreesRemoved      int   `json:"trees_removed,omitempty"`
-	SnapshotsRemoved  int   `json:"snapshots_removed,omitempty"`
-	CheckCacheRemoved int   `json:"check_cache_removed,omitempty"`
-	CheckCacheBytes   int64 `json:"check_cache_removed_bytes,omitempty"`
+	TreesRemoved           int   `json:"trees_removed,omitempty"`
+	SnapshotsRemoved       int   `json:"snapshots_removed,omitempty"`
+	CheckCacheRemoved      int   `json:"check_cache_removed,omitempty"`
+	CheckCacheFilesRemoved int   `json:"check_cache_files_removed,omitempty"`
+	CheckCacheBytes        int64 `json:"check_cache_removed_bytes,omitempty"`
 }
 
 func (r Runner) checkCacheDir(cacheRoot string) string {
@@ -432,6 +433,30 @@ func pruneAuxCaches(cacheRoot, checkCacheRoot string, maxBytes, objectBytesRemai
 					_ = removeAllWritable(item.path)
 				}
 			}
+			// If an active check-cache directory (e.g. a single-project Go
+			// build cache) still pushes combined cache over maxBytes because
+			// its top-level mtime is fresher than minAge, trim oldest
+			// individual files inside check-cache instead of skipping it.
+			if combined > maxBytes {
+				checkBudget := maxBytes - objectBytesRemaining
+				if checkBudget < 0 {
+					checkBudget = 0
+				}
+				// Reserve a floor so we still enforce a positive budget cap
+				// when object cache alone doesn't exceed maxBytes; when
+				// checkBudget == 0, pass 1 byte so PruneCheckCache trims
+				// eligible old files down as far as minFileAge allows.
+				if checkBudget == 0 {
+					checkBudget = 1
+				}
+				fileMinAge := checkexec.DefaultCheckCacheMinFileAge
+				if minAge > 0 && minAge < fileMinAge {
+					fileMinAge = minAge
+				}
+				filePrune := checkexec.PruneCheckCache(checkCacheRoot, checkBudget, fileMinAge, dryRun)
+				res.CheckCacheFilesRemoved += filePrune.RemovedFiles
+				res.CheckCacheBytes += filePrune.RemovedBytes
+			}
 		}
 	}
 	return res
@@ -517,6 +542,7 @@ func (r Runner) runCachePrune(opts commandOptions, maxFlag string, dryRun bool) 
 			"trees_removed":             aux.TreesRemoved,
 			"snapshots_removed":         aux.SnapshotsRemoved,
 			"check_cache_removed":       aux.CheckCacheRemoved,
+			"check_cache_files_removed": aux.CheckCacheFilesRemoved,
 			"check_cache_removed_bytes": aux.CheckCacheBytes,
 		})
 	}
@@ -527,7 +553,7 @@ func (r Runner) runCachePrune(opts commandOptions, maxFlag string, dryRun bool) 
 	switch {
 	case limit <= 0:
 		fmt.Fprintf(r.Stdout, "cache limit is off; %d objects (%s) kept\n", res.Objects, humanBytes(res.Bytes))
-	case res.Bytes <= limit && aux.CheckCacheRemoved == 0 && aux.TreesRemoved == 0 && aux.SnapshotsRemoved == 0:
+	case res.Bytes <= limit && aux.CheckCacheRemoved == 0 && aux.CheckCacheFilesRemoved == 0 && aux.TreesRemoved == 0 && aux.SnapshotsRemoved == 0:
 		fmt.Fprintf(r.Stdout, "cache is %s, under its %s limit; nothing to prune\n", humanBytes(res.Bytes), humanBytes(limit))
 	default:
 		if res.Removed > 0 || res.Bytes > limit {
@@ -536,8 +562,15 @@ func (r Runner) runCachePrune(opts commandOptions, maxFlag string, dryRun bool) 
 				fmt.Fprintf(r.Stdout, "still %s: the rest was used in the last %s or is pinned\n", humanBytes(left), cacheMinAge)
 			}
 		}
-		if aux.CheckCacheRemoved > 0 {
-			fmt.Fprintf(r.Stdout, "%s %d check-cache dir(s) (%s)\n", verb, aux.CheckCacheRemoved, humanBytes(aux.CheckCacheBytes))
+		if aux.CheckCacheRemoved > 0 || aux.CheckCacheFilesRemoved > 0 {
+			switch {
+			case aux.CheckCacheRemoved > 0 && aux.CheckCacheFilesRemoved > 0:
+				fmt.Fprintf(r.Stdout, "%s %d check-cache dir(s) and %d file(s) (%s)\n", verb, aux.CheckCacheRemoved, aux.CheckCacheFilesRemoved, humanBytes(aux.CheckCacheBytes))
+			case aux.CheckCacheRemoved > 0:
+				fmt.Fprintf(r.Stdout, "%s %d check-cache dir(s) (%s)\n", verb, aux.CheckCacheRemoved, humanBytes(aux.CheckCacheBytes))
+			default:
+				fmt.Fprintf(r.Stdout, "%s %d check-cache file(s) (%s)\n", verb, aux.CheckCacheFilesRemoved, humanBytes(aux.CheckCacheBytes))
+			}
 		}
 		if aux.TreesRemoved > 0 {
 			fmt.Fprintf(r.Stdout, "%s %d old CoW tree template(s)\n", verb, aux.TreesRemoved)

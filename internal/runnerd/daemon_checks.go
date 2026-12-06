@@ -25,7 +25,10 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 		return
 	}
 	d.activeCheckHandlers.Add(1)
-	defer d.activeCheckHandlers.Add(-1)
+	defer func() {
+		d.activeCheckHandlers.Add(-1)
+		d.maybeTriggerDiskMaintenance()
+	}()
 	baseCtx := d.checkBaseContext()
 	serverAddr, err := ResolveRunChecksServerAddr(d.Host.ServerAddr, req.GetServerAddr())
 	if err != nil {
@@ -97,7 +100,7 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, repo RepoClient, spec
 	}
 	d.emitCheckRunRunning(spec.GetRunId(), &seq)
 
-	tempDir, err := os.MkdirTemp("", "gitslice-check-*")
+	tempDir, err := os.MkdirTemp("", checkexec.CheckTempDirPattern("gitslice-check"))
 	if err != nil {
 		emitLog(&seq, err.Error())
 		emitTerminal(&seq, "errored", -1, OneLineSummary(err.Error()))
@@ -123,7 +126,7 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, repo RepoClient, spec
 	checkSpec := CheckSpecFromProto(spec)
 	checkSpec.Scope = req.GetSliceId()
 	if checkSpec.Image == "" && checkSpec.Build == nil && len(checkSpec.Setup) == 0 {
-		checkHome, err := os.MkdirTemp("", "gs-check-home-*")
+		checkHome, err := os.MkdirTemp("", checkexec.CheckTempDirPattern("gs-check-home"))
 		if err != nil {
 			emitLog(&seq, err.Error())
 			emitTerminal(&seq, "errored", -1, OneLineSummary(err.Error()))
