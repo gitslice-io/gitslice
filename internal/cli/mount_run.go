@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,11 +24,68 @@ type mountRunOptions struct {
 	debug               bool
 	readOnly            *bool
 	prefetch            []string
+	redirects           []string
 	agentConversationID string
 	backend             *string
 	lazyTree            *bool
 	changesetArg        string
 	ensure              bool
+}
+
+func parseMountFlagRedirects(raw []string) ([]mountd.Redirect, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]mountd.Redirect, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		norm, err := mountd.NormalizeRedirectPath(item)
+		if err != nil {
+			return nil, userError("invalid_redirect_path", "invalid --redirect path "+item+": "+err.Error(), "Use a clean mount-relative path, such as 'acme/app/target' (not /, .., or .gs).")
+		}
+		if seen[norm] {
+			continue
+		}
+		if err := mountd.CheckRedirectOverlap(out, norm); err != nil {
+			return nil, userError("invalid_redirect_path", err.Error(), "Remove overlapping --redirect paths.")
+		}
+		seen[norm] = true
+		out = append(out, mountd.Redirect{Path: norm, Type: mountd.RedirectTypeAuto})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
+}
+
+func mergeMountRedirects(rec mountRecord, requested []mountd.Redirect) ([]mountd.Redirect, []mountd.Redirect, bool, error) {
+	if len(requested) == 0 {
+		return rec.Redirects, nil, false, nil
+	}
+	merged := append([]mountd.Redirect(nil), rec.Redirects...)
+	existing := make(map[string]bool, len(merged))
+	for _, r := range merged {
+		existing[r.Path] = true
+	}
+	var added []mountd.Redirect
+	for _, cand := range requested {
+		validated, err := mountd.ValidateRedirect(rec, cand)
+		if err != nil {
+			return nil, nil, false, userError("invalid_redirect_path", err.Error(), "Use a clean mount-relative path, such as 'acme/app/target'.")
+		}
+		if err := mountd.CheckRedirectOverlap(merged, validated.Path); err != nil {
+			return nil, nil, false, userError("invalid_redirect_path", err.Error(), "Remove the overlapping redirect first.")
+		}
+		if existing[validated.Path] {
+			continue
+		}
+		existing[validated.Path] = true
+		merged = append(merged, validated)
+		added = append(added, validated)
+	}
+	if len(added) == 0 {
+		return rec.Redirects, nil, false, nil
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Path < merged[j].Path })
+	return merged, added, true, nil
 }
 
 func isLazyTreeEnv(getenv func(string) string) bool {
@@ -65,6 +123,10 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 		if !doublestar.ValidatePattern(pattern) {
 			return userError("invalid_args", "invalid --prefetch pattern "+pattern, "Use a glob relative to the mount, such as 'acme/app/**/*.go'.")
 		}
+	}
+	requestedRedirects, err := parseMountFlagRedirects(cfg.redirects)
+	if err != nil {
+		return err
 	}
 	var normalizedBackend *string
 	if cfg.backend != nil {
@@ -112,6 +174,23 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 		}
 		if status, statusErr := r.callMountDaemon(rec.ID, mountControlRequest{Op: "status"}); statusErr == nil || foreground {
 			if cfg.ensure && statusErr == nil && !foreground {
+				if len(requestedRedirects) > 0 {
+					merged, added, _, mergeErr := mergeMountRedirects(rec, requestedRedirects)
+					if mergeErr != nil {
+						return mergeErr
+					}
+					for _, cand := range added {
+						candCopy := cand
+						reply, applyErr := r.callMountDaemon(rec.ID, mountControlRequest{Op: "redirect_apply", Redirect: &candCopy})
+						if applyErr != nil {
+							return applyErr
+						}
+						if reply.Error != "" {
+							return userError("redirect_failed", reply.Error, "Check gs mount redirect list.")
+						}
+					}
+					rec.Redirects = merged
+				}
 				return r.writeMountOutput(opts, rec, target, &status, true)
 			}
 			return userError("already_mounted", dir+" is already a mount point", "Run gs mount list, or gs unmount "+dir+" first.")
@@ -139,6 +218,16 @@ func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cf
 	if prefetch != nil {
 		rec.Prefetch = prefetch
 		recChanged = true
+	}
+	if len(requestedRedirects) > 0 {
+		merged, _, changed, mergeErr := mergeMountRedirects(rec, requestedRedirects)
+		if mergeErr != nil {
+			return mergeErr
+		}
+		if changed {
+			rec.Redirects = merged
+			recChanged = true
+		}
 	}
 	if normalizedBackend != nil && *normalizedBackend != rec.Backend {
 		rec.Backend = *normalizedBackend

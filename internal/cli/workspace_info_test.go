@@ -312,3 +312,123 @@ func TestMountEnsureAlreadyMountedSucceedsWithUnifiedJSON(t *testing.T) {
 		t.Fatalf("expected invalid_args for --ensure --foreground, got %v", err)
 	}
 }
+
+func TestMountRedirectFlagValidationAndLiveEnsureApply(t *testing.T) {
+	home := t.TempDir()
+	mountDir := filepath.Join(t.TempDir(), "mnt")
+	if err := os.MkdirAll(mountDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r := Runner{Home: home, Dir: t.TempDir()}
+	var stdout, stderr bytes.Buffer
+	r.Stdout = &stdout
+	r.Stderr = &stderr
+
+	// 1. gs init --redirect without --lazy is rejected.
+	err := r.Run(context.Background(), []string{"init", "acme/app", "--redirect", "acme/app/target"})
+	if !isUserErrorCode(err, "invalid_args") {
+		t.Fatalf("expected invalid_args without --lazy, got %v", err)
+	}
+
+	// 2. Invalid and overlapping --redirect flags fail before creating any state.
+	err = r.Run(context.Background(), []string{"mount", "--redirect", "../escape", mountDir})
+	if !isUserErrorCode(err, "invalid_redirect_path") {
+		t.Fatalf("expected invalid_redirect_path for ../escape, got %v", err)
+	}
+	err = r.Run(context.Background(), []string{"mount", "--redirect", "acme/app/target", "--redirect", "acme/app/target/debug", mountDir})
+	if !isUserErrorCode(err, "invalid_redirect_path") {
+		t.Fatalf("expected invalid_redirect_path for overlapping redirects, got %v", err)
+	}
+
+	// 3. mergeMountRedirects deduplicates, sorts, and rejects overlaps with existing redirects.
+	id, err := newMountID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := mountRecord{
+		ID:            id,
+		Account:       "acme",
+		Slice:         "app",
+		MountPath:     mountDir,
+		BaseCommit:    "sha256:abc",
+		IncludedPaths: []string{"/acme/app"},
+		Redirects:     []mountd.Redirect{{Path: "acme/app/node_modules", Type: mountd.RedirectTypeAuto}},
+	}
+	parsed, err := parseMountFlagRedirects([]string{"acme/app/target", "acme/app/node_modules", "acme/app/target"})
+	if err != nil {
+		t.Fatalf("parseMountFlagRedirects: %v", err)
+	}
+	merged, added, changed, err := mergeMountRedirects(rec, parsed)
+	if err != nil || !changed || len(merged) != 2 || len(added) != 1 || added[0].Path != "acme/app/target" {
+		t.Fatalf("unexpected mergeMountRedirects result: merged=%+v added=%+v changed=%v err=%v", merged, added, changed, err)
+	}
+	if _, _, _, overlapErr := mergeMountRedirects(rec, []mountd.Redirect{{Path: "acme/app/node_modules/sub", Type: mountd.RedirectTypeAuto}}); !isUserErrorCode(overlapErr, "invalid_redirect_path") {
+		t.Fatalf("expected overlap error, got %v", overlapErr)
+	}
+
+	// 4. gs mount --ensure --redirect applies missing redirects live on an already-mounted workspace.
+	if err := r.writeMountRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := r.mountControlPath(id)
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	appliedPaths := make(chan string, 4)
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			var req mountControlRequest
+			_ = json.NewDecoder(conn).Decode(&req)
+			switch req.Op {
+			case "status":
+				_ = json.NewEncoder(conn).Encode(mountControlReply{Backend: mountd.BackendFUSE})
+			case "redirect_apply":
+				if req.Redirect != nil {
+					appliedPaths <- req.Redirect.Path
+				}
+				_ = json.NewEncoder(conn).Encode(mountControlReply{})
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	prevIsMounted := isMounted
+	isMounted = func(path string) bool { return filepath.Clean(path) == filepath.Clean(mountDir) }
+	t.Cleanup(func() { isMounted = prevIsMounted })
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := r.Run(context.Background(), []string{"mount", "--ensure", "--redirect", "acme/app/target", mountDir, "--json"}); err != nil {
+		t.Fatalf("gs mount --ensure --redirect failed: %v (stderr=%s)", err, stderr.String())
+	}
+	select {
+	case got := <-appliedPaths:
+		if got != "acme/app/target" {
+			t.Fatalf("redirect_apply path = %q, want acme/app/target", got)
+		}
+	default:
+		t.Fatal("expected redirect_apply call for new redirect on --ensure")
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	rawRedirects, _ := payload["redirects"].([]any)
+	gotRedirects := make([]string, 0, len(rawRedirects))
+	for _, item := range rawRedirects {
+		gotRedirects = append(gotRedirects, item.(string))
+	}
+	if !reflect.DeepEqual(gotRedirects, []string{"acme/app/node_modules", "acme/app/target"}) {
+		t.Fatalf("payload redirects = %+v", gotRedirects)
+	}
+}

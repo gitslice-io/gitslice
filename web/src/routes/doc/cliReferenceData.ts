@@ -131,7 +131,7 @@ export const commandGroups: CommandGroup[] = [
       ["gs -C <dir> <command>", "Run any gs command as if it started in dir, like git -C."],
       [
         "gs init --lazy <account>/<slice> [dir]",
-        "Mount a slice on demand (kext-less local NFSv3 on macOS, FUSE 3 on Linux). Fetches file contents on first read; supports --lazy-tree, --backend auto|nfs|fuse, --prefetch <glob>, --read-only, and --changeset <id-or-handle>."
+        "Mount a slice on demand (kext-less local NFSv3 on macOS, FUSE 3 on Linux). Fetches file contents on first read; supports --lazy-tree, --backend auto|nfs|fuse, --prefetch <glob>, --redirect <path>, --read-only, and --changeset <id-or-handle>."
       ],
       ["gs sync", "Sync the workspace to the latest remote base commit and advance open stack entries (--merge line|manual|ours|theirs, --no-regenerate)."],
       ["gs status", "Show pending local workspace edits against the base snapshot."],
@@ -152,7 +152,7 @@ export const commandGroups: CommandGroup[] = [
         "gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--dry-run]",
         "Project .gitslice/agent.yaml ignore rules into .claude/settings.json (preserving existing user settings) and symlink configured skills into selected coding agent harness directories."
       ],
-      ["gs mount <dir>", "Re-mount a lazy workspace after gs unmount or a reboot, preserving local edits (--ensure succeeds as a no-op if already mounted)."],
+      ["gs mount <dir>", "Re-mount a lazy workspace after gs unmount or a reboot, preserving local edits (--ensure succeeds as a no-op if already mounted; --redirect <path> redirects build outputs onto native local disk)."],
       ["gs unmount <dir>", "Unmount a lazy workspace while keeping its edits."],
       [
         "gs mount list",

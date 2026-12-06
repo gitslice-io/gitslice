@@ -49,7 +49,7 @@ The implemented CLI (`internal/cli/cli.go`, `commands_*.go`) organizes commands 
 ### 3.1 Workspace, Changeset, and History Workflow (Top-Level)
 
 ```text
-gs init [slice|account:slice] [dir] [--changeset <id-or-handle>] [--lazy] [--read-only] [--prefetch <glob>]
+gs init [slice|account:slice] [dir] [--changeset <id-or-handle>] [--lazy] [--lazy-tree] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
 gs status [--local] [--relative]                  # alias: st
 gs diff [commit-or-changeset] [commit] [--against <other-cs>] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs cs diff [changeset] [--patchset ps] [--from ps --to ps] [--name-only] [--stat] [-U n]
@@ -78,8 +78,8 @@ gs ci                                              # run workspace checks locall
 ### 3.2 Lazy Workspaces & Local Cache
 
 ```text
-gs mount <dir> | <slice> <dir> [--workspace id] [--foreground] [--read-only] [--prefetch <glob>]
-gs mount list | status [dir|id] | discard <dir|id> --yes
+gs mount <dir> | <slice> <dir> [--workspace id] [--ensure] [--foreground] [--read-only] [--prefetch <glob>] [--redirect <path>]
+gs mount list | status [dir|id] | discard <dir|id> --yes | redirect add|list|remove|fixup
 gs unmount <dir|id>
 gs fetch [path...] [--workspace id|dir]
 gs restore <path>... | --all
@@ -97,7 +97,7 @@ gs claims ...          # list, accept (co-ownership of registered agents)
 gs account ...         # create-org, members, set-member, remove-member, invite, invitations, accept, decline, cancel-invite, use, current, profile, set-profile, runners, set-runner
 gs group ...           # create, list, show, delete, add, rm
 gs slice ...           # alias: slices; create, list, info, paths, history, update, set-runner, secret, delete, rename, archive, unarchive, member, mirror
-gs workspace ...       # alias: ws; hydrate, sync, delete, agent-setup (init is hidden compatibility)
+gs workspace ...       # alias: ws; info, hydrate, sync, delete, agent-setup (init is hidden compatibility)
 gs cs ...              # alias: changeset; list, show, status, edit, collaborators, handoff, link, explain, versions/patchsets, approve, check, abandon (create/update/submit/diff also exist under cs)
 gs fs ...              # alias: file; ls, cat, mkdir, touch, write, upload, mv, rm
 gs shell               # interactive remote file shell

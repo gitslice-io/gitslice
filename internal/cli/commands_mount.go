@@ -10,7 +10,7 @@ import (
 // fetch: lazy workspaces (design/30_lazy_workspaces.md).
 func (r Runner) mountCommands(opts *commandOptions) []*cobra.Command {
 	foreground, workspaceID, debug, readOnly, lazyTree, ensure, backend, agentConversationID := false, "", false, false, false, false, "auto", ""
-	var prefetch []string
+	var prefetch, redirects []string
 	mountCmd := &cobra.Command{
 		Use:   "mount <dir>",
 		Short: "Mount a lazy workspace again after an unmount or reboot (gs init --lazy creates one)",
@@ -34,7 +34,8 @@ and switching between changesets (gs switch, up, down) move the mount without
 rewriting or fetching files: files nobody changed take the new base, and a
 changeset's files are fetched when something reads them. --prefetch <glob>
 (relative to the mount, repeatable) fetches matching files in the background,
-now and after every sync.
+now and after every sync; --redirect <path> (relative to the mount, repeatable)
+redirects heavy build-output directories onto native local disk.
 
 Mounting the same directory again re-attaches the same workspace, edits
 included; --workspace <id> re-attaches one at another path; --ensure succeeds as
@@ -57,6 +58,10 @@ them all; gs mount discard deletes one.`,
 			if cmd.Flags().Changed("prefetch") {
 				prefetchSetting = append([]string{}, prefetch...)
 			}
+			var redirectSetting []string
+			if cmd.Flags().Changed("redirect") {
+				redirectSetting = append([]string{}, redirects...)
+			}
 			var backendSetting *string
 			if cmd.Flags().Changed("backend") {
 				backendSetting = &backend
@@ -73,6 +78,7 @@ them all; gs mount discard deletes one.`,
 				debug:               debug,
 				readOnly:            readOnlySetting,
 				prefetch:            prefetchSetting,
+				redirects:           redirectSetting,
 				agentConversationID: agentConversationID,
 				backend:             backendSetting,
 				lazyTree:            lazyTreeSetting,
@@ -84,6 +90,7 @@ them all; gs mount discard deletes one.`,
 	mountCmd.Flags().StringVar(&workspaceID, "workspace", "", "re-attach the lazy workspace with this id (from gs mount list)")
 	mountCmd.Flags().BoolVar(&readOnly, "read-only", false, "refuse writes")
 	mountCmd.Flags().StringArrayVar(&prefetch, "prefetch", nil, "fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable; kept for later mounts")
+	mountCmd.Flags().StringArrayVar(&redirects, "redirect", nil, "redirect a mount-relative build-output path (such as 'acme/app/target') onto native local disk; repeatable; kept for later mounts")
 	mountCmd.Flags().StringVar(&backend, "backend", "auto", "mount backend: auto, fuse, or nfs (macOS auto defaults to local NFSv3; Linux auto uses FUSE)")
 	mountCmd.Flags().BoolVar(&lazyTree, "lazy-tree", false, "load subdirectories on demand via ListDirectory instead of fetching the full tree listing up front")
 	mountCmd.Flags().BoolVar(&ensure, "ensure", false, "succeed without error if the workspace is already mounted and healthy")

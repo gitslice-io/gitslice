@@ -9,7 +9,7 @@ import (
 func (r Runner) workspaceCommands(opts *commandOptions) []*cobra.Command {
 	initLazy, initReadOnly, initLazyTree, initBackend := false, false, false, "auto"
 	initChangeset := ""
-	var initPrefetch []string
+	var initPrefetch, initRedirects []string
 	initCmd := &cobra.Command{
 		Use:   "init <slice|account:slice> [dir]",
 		Short: "Create a workspace for a slice: check it out here, or with --lazy mount it",
@@ -36,7 +36,9 @@ local layer, until you run gs create. Every other command works as in a checkout
 process shared by all your lazy workspaces, which exits when the last is
 unmounted. After a reboot or gs unmount, gs mount <dir> brings the workspace back
 with its edits. --prefetch <glob> (relative to the mount, repeatable) fetches
-matching files in the background; --read-only refuses writes.`,
+matching files in the background; --redirect <path> (relative to the mount,
+repeatable) redirects heavy build-output directories onto native local disk;
+--read-only refuses writes.`,
 		Args: maxArgs(2, "gs init <slice|account:slice> [dir] [--changeset <id-or-handle>]  |  gs init --changeset <id-or-handle> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sliceArg, dirArg, err := parseInitPositionalArgs(args, initChangeset)
@@ -44,8 +46,8 @@ matching files in the background; --read-only refuses writes.`,
 				return err
 			}
 			if !initLazy {
-				if initReadOnly || len(initPrefetch) > 0 || cmd.Flags().Changed("backend") || initLazyTree {
-					return userError("invalid_args", "--read-only, --prefetch, --backend, and --lazy-tree apply to lazy workspaces only", "Add --lazy.")
+				if initReadOnly || len(initPrefetch) > 0 || len(initRedirects) > 0 || cmd.Flags().Changed("backend") || initLazyTree {
+					return userError("invalid_args", "--read-only, --prefetch, --redirect, --backend, and --lazy-tree apply to lazy workspaces only", "Add --lazy.")
 				}
 				if dirArg != "" {
 					into, err := r.prepareInitDir(dirArg)
@@ -70,13 +72,14 @@ matching files in the background; --read-only refuses writes.`,
 			if cmd.Flags().Changed("lazy-tree") {
 				lazyTreeSetting = &initLazyTree
 			}
-			return r.runInitLazyWithChangeset(cmd.Context(), *opts, sliceArg, dirArg, readOnlySetting, initPrefetch, backendSetting, lazyTreeSetting, initChangeset)
+			return r.runInitLazyWithChangeset(cmd.Context(), *opts, sliceArg, dirArg, readOnlySetting, initPrefetch, initRedirects, backendSetting, lazyTreeSetting, initChangeset)
 		},
 	}
 	initCmd.Flags().StringVar(&initChangeset, "changeset", "", "materialize an open changeset (id or handle) into the new workspace")
 	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a lazy workspace (FUSE or local NFSv3) instead of checking it out")
 	initCmd.Flags().BoolVar(&initReadOnly, "read-only", false, "with --lazy, refuse writes")
 	initCmd.Flags().StringArrayVar(&initPrefetch, "prefetch", nil, "with --lazy, fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable")
+	initCmd.Flags().StringArrayVar(&initRedirects, "redirect", nil, "with --lazy, redirect a mount-relative build-output path (such as 'acme/app/target') onto native local disk; repeatable")
 	initCmd.Flags().StringVar(&initBackend, "backend", "auto", "with --lazy, mount backend: auto, fuse, or nfs (macOS auto defaults to local NFSv3; Linux auto uses FUSE)")
 	initCmd.Flags().BoolVar(&initLazyTree, "lazy-tree", false, "with --lazy, load subdirectories on demand via ListDirectory")
 

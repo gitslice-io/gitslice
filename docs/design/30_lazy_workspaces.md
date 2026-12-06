@@ -54,11 +54,12 @@ gs down; gs up                                # switch changesets: references, n
 gs unmount ~/src/gitslice                     # edits survive; gs mount ~/src/gitslice picks them up again
 ```
 
-- `gs init --lazy <slice> [dir] [--prefetch <glob>...] [--read-only]` creates a
+- `gs init --lazy <slice> [dir] [--prefetch <glob>...] [--redirect <path>...] [--read-only]` creates a
   lazy workspace and mounts it at dir (default: the current, empty directory,
   after which the shell that ran it must `cd "$PWD"` to leave the directory
   underneath the mount). `gs mount <dir>` mounts an existing one again after an
-  unmount or a reboot, and `gs mount <slice> <dir> [--foreground]` still creates
+  unmount or a reboot (`--ensure` succeeds as a no-op if already mounted and
+  healthy), and `gs mount <slice> <dir> [--foreground]` still creates
   one, as an alias of `init --lazy`. The directory must be empty and not inside a
   `gs init` workspace or another mount (its `.gs` would hide theirs). A directory that
   cannot be used is refused before anything is made, so it leaves nothing in
@@ -66,17 +67,27 @@ gs unmount ~/src/gitslice                     # edits survive; gs mount ~/src/gi
   the same workspace (found by the mount path in its `mount.json`), edits
   included. `--prefetch` patterns (relative to the mount) are kept in
   `mount.json`: the daemon fetches matching files in the background when it
-  mounts and after every base move.
+  mounts and after every base move. `--redirect <path>` (repeatable, mount-relative)
+  configures native-disk build-output redirections up front and persists them in
+  `mount.json`. With `--json`, both `gs init --lazy` and `gs init` emit a
+  unified envelope (`kind`, `root`, `workspace`, `slice_ref`, `base_commit_id`,
+  `included_paths`, `files_under`, `agent_guides`, `ancestor_agent_guides`).
 - `gs unmount <dir>` flushes and unmounts. Local edits are kept.
 - `gs fetch [path...]` warms the cache for paths (default: everything), for work
   offline or before a build.
 - `gs mount status [--json]` reports the base commit, the local edits, cache
   hits and misses, bytes fetched, fetches in flight and the last error.
+- `gs workspace info [dir] [--local] [--json]` inspects local workspace metadata
+  (`kind`, `root`, `slice_ref`, `files_under`, `mounted`, `backend`, active
+  `changeset_id`/`stack_id`, `redirects`, guides) from any subdirectory with
+  zero network calls.
 - `gs restore <path>... | --all` drops local edits in lazy workspaces (not yet
   implemented for eager `gs init` workspaces, and there is no `--ignored` flag
   yet).
-- `gs mount list [--json]` lists every lazy workspace on the machine: mounted
-  ones, and unmounted ones that still hold local edits, so none is forgotten.
+- `gs mount list [--json]` lists every lazy workspace on the machine (including
+  `slice_ref`, `files_under`, `backend`, active `changeset_id`/`stack_id`, and
+  `redirects`): mounted ones, and unmounted ones that still hold local edits, so
+  none is forgotten.
 - `gs mount discard <dir|id>` deletes an unmounted workspace and its local
   edits, after asking (or with `--yes`).
 

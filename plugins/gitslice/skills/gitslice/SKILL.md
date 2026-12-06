@@ -64,8 +64,10 @@ cd ./work-<task>
 > **One fresh workspace per task (and parallel work):** Always create a **new**
 > workspace directory when starting a new task instead of reusing an existing
 > checkout. All workspaces share the local content-addressed object cache, so
-> `gs init` hydrates thousands of files in seconds (use `gs init --lazy <slice> <dir>`
-> for very large slices). You can spin up **multiple workspaces in parallel**—even
+> `gs init` hydrates thousands of files in seconds (use `gs init --lazy <slice> <dir> [--redirect <build-dir>...]`
+> for very large slices, `gs mount --ensure <dir>` to idempotently re-attach
+> after a reboot, and `gs workspace info [dir] --json` for zero-network local
+> metadata inspection). You can spin up **multiple workspaces in parallel**—even
 > on the same slice or across parallel subagents—to work on independent tasks at
 > once without mixing edits or colliding on active changesets (use `gs -C <dir>`
 > to target a specific workspace). Once your changeset has landed, remove the
