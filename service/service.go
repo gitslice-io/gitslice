@@ -59,17 +59,18 @@ type WorkerOptions struct {
 
 // Handlers groups all Gitslice RPC service implementations constructed by [New].
 type Handlers struct {
-	Auth       *AuthService
-	Repository *RepositoryService
-	Blob       *BlobService
-	Slice      *SliceService
-	Workspace  *WorkspaceService
-	Changeset  *ChangesetService
-	Stack      *ChangesetStackService
-	Agent      *AgentService
-	Check      *CheckService
-	Secret     *SecretService
-	Feedback   *FeedbackService
+	Auth         *AuthService
+	Repository   *RepositoryService
+	Blob         *BlobService
+	Slice        *SliceService
+	Workspace    *WorkspaceService
+	Changeset    *ChangesetService
+	Stack        *ChangesetStackService
+	Agent        *AgentService
+	Check        *CheckService
+	Secret       *SecretService
+	Feedback     *FeedbackService
+	Notification *NotificationService
 	// Trigger and AutomationRun need an engine (design/34_triggers.md), which
 	// the server sets.
 	Automation    *AutomationService
@@ -92,6 +93,8 @@ type Stores struct {
 	Checks     storage.CheckStore
 	// Feedback is optional: without it the FeedbackService is unavailable.
 	Feedback storage.FeedbackStore
+	// Notifications is optional: without it persisted inbox items are disabled.
+	Notifications storage.NotificationStore
 	// Blames is optional: without it every blame walks the file's history.
 	Blames storage.BlameStore
 	// Automations is optional: without it the trigger services are unavailable.
@@ -141,6 +144,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Slices:          stores.Slices,
 		Agents:          stores.Agents,
 		Checks:          stores.Checks,
+		Notifications:   stores.Notifications,
 		ObjectStore:     objectStore,
 		Analytics:       analyticsClient,
 		validator:       validator,
@@ -152,31 +156,33 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	}
 	changesetSvc := &ChangesetService{changesetCore: csCore}
 	checkSvc := &CheckService{
-		Auth:        stores.Auth,
-		Changesets:  stores.Changesets,
-		Slices:      stores.Slices,
-		Repository:  stores.Repository,
-		Checks:      stores.Checks,
-		Automations: stores.Automations,
-		Agents:      stores.Agents,
-		checkLogs:   checkLogs,
-		dispatcher:  checkDispatcher,
-		hub:         hub,
+		Auth:          stores.Auth,
+		Changesets:    stores.Changesets,
+		Slices:        stores.Slices,
+		Repository:    stores.Repository,
+		Checks:        stores.Checks,
+		Notifications: stores.Notifications,
+		Automations:   stores.Automations,
+		Agents:        stores.Agents,
+		checkLogs:     checkLogs,
+		dispatcher:    checkDispatcher,
+		hub:           hub,
 	}
 	if opts.FlakeRetryPolicy != nil {
 		checkSvc.SetFlakeRetryPolicy(*opts.FlakeRetryPolicy)
 	}
+	authSvc := &AuthService{
+		Auth:               stores.Auth,
+		Slices:             stores.Slices,
+		Analytics:          analyticsClient,
+		AgentSignupEnabled: opts.AgentSignupEnabled,
+		ClerkUsers:         opts.ClerkUsers,
+		OperatorSubjects:   opts.OperatorSubjects,
+		ObjectStore:        objectStore,
+	}
 	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, opts.LandQueue)
 	h := &Handlers{
-		Auth: &AuthService{
-			Auth:               stores.Auth,
-			Slices:             stores.Slices,
-			Analytics:          analyticsClient,
-			AgentSignupEnabled: opts.AgentSignupEnabled,
-			ClerkUsers:         opts.ClerkUsers,
-			OperatorSubjects:   opts.OperatorSubjects,
-			ObjectStore:        objectStore,
-		},
+		Auth: authSvc,
 		Repository: &RepositoryService{
 			Auth:           stores.Auth,
 			Blobs:          stores.Blobs,
@@ -234,6 +240,11 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Feedback:         stores.Feedback,
 			Account:          opts.FeedbackAccount,
 			OperatorSubjects: opts.OperatorSubjects,
+		},
+		Notification: &NotificationService{
+			Auth:          stores.Auth,
+			Notifications: stores.Notifications,
+			AuthService:   authSvc,
 		},
 		Automation: &AutomationService{
 			Auth: stores.Auth, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,

@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+package gitslice.core.v1;
+
+import "proto/core/v1/auth.proto";
+
+option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
+
+// NotificationService serves the unified user inbox: persisted activity
+// notifications (changeset approvals, CI approvals, external CI approval
+// requests, landings) alongside live actionable items (pending agent claims
+// and organization invitations).
+service NotificationService {
+  rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse);
+  rpc MarkNotificationRead(MarkNotificationReadRequest) returns (Notification);
+  rpc MarkAllNotificationsRead(MarkAllNotificationsReadRequest) returns (MarkAllNotificationsReadResponse);
+}
+
+message Notification {
+  string id = 1;
+  // "changeset.approved", "changeset.ci_approved", "changeset.submitted",
+  // or "changeset.ci_approval_needed".
+  string kind = 2;
+  string actor_subject_id = 3;
+  string actor_username = 4;
+  string title = 5;
+  string body = 6;
+  string href = 7;
+  string changeset_id = 8;
+  string patchset_id = 9;
+  string account = 10;
+  string slice_id = 11;
+  bool read = 12;
+  string read_at = 13;
+  string created_at = 14;
+}
+
+message ListNotificationsRequest {
+  bool unread_only = 1;
+  int32 limit = 2;
+  // When true, also returns live pending agent claims and pending organization
+  // invitations so the top-bar notification center needs only one RPC.
+  bool include_action_items = 3;
+}
+
+message ListNotificationsResponse {
+  repeated Notification notifications = 1;
+  int32 unread_count = 2;
+  repeated PendingClaim pending_claims = 3;
+  repeated AccountInvitation pending_invitations = 4;
+  // Total badge count: unread_count + pending_claims + pending_invitations.
+  int32 actionable_count = 5;
+}
+
+message MarkNotificationReadRequest {
+  string id = 1;
+}
+
+message MarkAllNotificationsReadRequest {}
+
+message MarkAllNotificationsReadResponse {
+  int64 updated_count = 1;
+}

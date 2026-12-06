@@ -137,6 +137,7 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 		return nil, grpcError(err)
 	}
 	if createdPatchset {
+		notifyExternalCIApprovalNeeded(ctx, s.Auth, s.Slices, s.Notifications, cs, slice, patchset, subjectID)
 		captureAnalytics(ctx, s.Analytics, analytics.EventPatchsetPushed, map[string]any{
 			analytics.PropChangesetID: cs.Id,
 			analytics.PropPatchsetID:  patchset.Id,

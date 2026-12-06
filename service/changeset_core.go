@@ -27,6 +27,7 @@ type changesetCore struct {
 	Slices          storage.SliceStore
 	Agents          storage.AgentStore
 	Checks          storage.CheckStore
+	Notifications   storage.NotificationStore
 	ObjectStore     ObjectStore
 	Analytics       analytics.Client
 	validator       diffValidator

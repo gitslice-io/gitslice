@@ -207,14 +207,25 @@ table:
   are restricted to unrestricted operators (`GITSLICE_OPERATOR_SUBJECTS`) and
   owners/admins of `GITSLICE_FEEDBACK_ACCOUNT` (default `gitslice`).
 
-### 3.12 `AutomationService` (`proto/core/v1/automation.proto`)
+### 3.12 `NotificationService` (`proto/core/v1/notification.proto`)
+Unified per-subject notification center backed by the `notifications` table
+combined with live actionable items:
+
+- `ListNotifications` (with `include_action_items` returning live pending agent
+  claims and organization invitations alongside persisted notifications and total
+  `actionable_count`), `MarkNotificationRead`, `MarkAllNotificationsRead`
+- Persisted notification kinds: `changeset.approved`, `changeset.ci_approved`,
+  `changeset.submitted`, and `changeset.ci_approval_needed`. When a changeset
+  author is a claimed agent, notifications also fan out to its human controller.
+
+### 3.13 `AutomationService` (`proto/core/v1/automation.proto`)
 Folder policy inspection and `.gitslice/automations.yaml` run management:
 
 - `GetFolderPolicy`, `ListAutomations`, `ListAutomationRuns`,
   `GetAutomationRun`, `ListAutomationRunLogs`, `RunAutomation`,
   `RerunAutomationRun`, `CancelAutomationRun`, `InspectAutomationTemplate`
 
-### 3.13 `AutomationRunService` (`proto/core/v1/automation.proto`)
+### 3.14 `AutomationRunService` (`proto/core/v1/automation.proto`)
 Run-token-authenticated callbacks used by `workers/automation-dispatch/` Dynamic
 Workers and `BashRunner` containers (`gs-exec`) during an active automation run:
 

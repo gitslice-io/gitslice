@@ -18,12 +18,13 @@ import (
 // CheckService implements gitslice.core.v1.CheckService for querying and
 // reporting CI check runs, artifacts, and logs on patchsets.
 type CheckService struct {
-	Auth        roleAndSubjectStore
-	Changesets  storage.ChangesetStore
-	Slices      storage.SliceStore
-	Repository  storage.RepositoryStore
-	Checks      storage.CheckStore
-	Automations storage.AutomationStore
+	Auth          roleAndSubjectStore
+	Changesets    storage.ChangesetStore
+	Slices        storage.SliceStore
+	Repository    storage.RepositoryStore
+	Checks        storage.CheckStore
+	Notifications storage.NotificationStore
+	Automations   storage.AutomationStore
 	// Agents and hub say whether a run's daemon is connected, so a queued
 	// run can say what it waits for.
 	Agents storage.AgentStore
@@ -389,6 +390,9 @@ func (s *CheckService) ApprovePatchsetCI(ctx context.Context, req *corev1.Approv
 	allowance, created, err := s.Checks.ApprovePatchsetCI(storeCtx, cs.GetId(), patchset.GetId(), subjectID)
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	if created {
+		notifyPatchsetCIApproved(ctx, s.Auth, s.Notifications, cs, patchset, subjectID)
 	}
 
 	var queuedChecks []*corev1.CheckRun

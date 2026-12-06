@@ -34,6 +34,7 @@ func mountConnectServices(mount func(string, http.Handler), handlers *service.Ha
 	mount(corev1connect.NewChangesetStackServiceHandler(connectChangesetStackServiceAdapter{svc: handlers.Stack}, opts...))
 	mount(corev1connect.NewCheckServiceHandler(connectCheckServiceAdapter{svc: handlers.Check}, opts...))
 	mount(corev1connect.NewFeedbackServiceHandler(connectFeedbackServiceAdapter{svc: handlers.Feedback}, opts...))
+	mount(corev1connect.NewNotificationServiceHandler(connectNotificationServiceAdapter{svc: handlers.Notification}, opts...))
 	mount(corev1connect.NewRepositoryServiceHandler(connectRepositoryServiceAdapter{svc: handlers.Repository}, opts...))
 	mount(corev1connect.NewSecretServiceHandler(connectSecretServiceAdapter{svc: handlers.Secret}, opts...))
 	mount(corev1connect.NewSliceServiceHandler(connectSliceServiceAdapter{svc: handlers.Slice}, opts...))
@@ -514,6 +515,22 @@ func (a connectFeedbackServiceAdapter) ListFeedback(ctx context.Context, req *co
 
 func (a connectFeedbackServiceAdapter) ResolveFeedback(ctx context.Context, req *connect.Request[corev1.ResolveFeedbackRequest]) (*connect.Response[corev1.Feedback], error) {
 	return connectResponse(a.svc.ResolveFeedback(ctx, req.Msg))
+}
+
+type connectNotificationServiceAdapter struct {
+	svc *service.NotificationService
+}
+
+func (a connectNotificationServiceAdapter) ListNotifications(ctx context.Context, req *connect.Request[corev1.ListNotificationsRequest]) (*connect.Response[corev1.ListNotificationsResponse], error) {
+	return connectResponse(a.svc.ListNotifications(ctx, req.Msg))
+}
+
+func (a connectNotificationServiceAdapter) MarkNotificationRead(ctx context.Context, req *connect.Request[corev1.MarkNotificationReadRequest]) (*connect.Response[corev1.Notification], error) {
+	return connectResponse(a.svc.MarkNotificationRead(ctx, req.Msg))
+}
+
+func (a connectNotificationServiceAdapter) MarkAllNotificationsRead(ctx context.Context, req *connect.Request[corev1.MarkAllNotificationsReadRequest]) (*connect.Response[corev1.MarkAllNotificationsReadResponse], error) {
+	return connectResponse(a.svc.MarkAllNotificationsRead(ctx, req.Msg))
 }
 
 type connectRepositoryServiceAdapter struct {

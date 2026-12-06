@@ -53,6 +53,7 @@ type DB struct {
 	events         *EventStore
 	automations    *AutomationStore
 	feedback       *FeedbackStore
+	notifications  *NotificationStore
 	blames         *BlameStore
 	mirrors        *GitMirrorStore
 	packedObjects  *PackedObjectStore
@@ -319,6 +320,11 @@ func (d *DB) Feedback() *FeedbackStore {
 	return d.feedback
 }
 
+// Notifications returns the inbox notifications store.
+func (d *DB) Notifications() *NotificationStore {
+	return d.notifications
+}
+
 // PackedObjects returns the Postgres byte-range index for packed object storage.
 func (d *DB) PackedObjects() *PackedObjectStore {
 	return d.packedObjects
@@ -359,6 +365,7 @@ func (d *DB) initStores() {
 	d.events = &EventStore{db: d.db}
 	d.automations = &AutomationStore{db: d.db}
 	d.feedback = &FeedbackStore{db: d.db}
+	d.notifications = &NotificationStore{db: d.db}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}

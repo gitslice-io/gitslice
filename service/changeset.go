@@ -274,6 +274,7 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	}
 	if emitSubmitted {
 		s.captureChangesetSubmitted(ctx, cs)
+		notifyChangesetSubmitted(ctx, s.Auth, s.Notifications, cs, subjectID)
 	}
 	return res, nil
 }
@@ -347,6 +348,7 @@ func (s *ChangesetService) ApproveChangeset(ctx context.Context, req *corev1.App
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	notifyChangesetApproved(ctx, s.Auth, s.Notifications, cs, subjectID)
 	if res != nil && res.Attribution != nil {
 		if err := enrichActorAttributions(ctx, s.Auth, s.Agents, res.Attribution); err != nil {
 			return nil, grpcError(err)

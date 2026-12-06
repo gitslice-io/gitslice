@@ -283,16 +283,17 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Owner:       nodeID,
 	})
 	stores := service.Stores{
-		Auth:        db.Auth(),
-		Blobs:       db.Blobs(),
-		Changesets:  events.WrapChangesets(db.Changesets(), dispatcher),
-		Repository:  commitRepo,
-		Slices:      events.WrapSlices(db.Slices(), dispatcher),
-		Agents:      db.Agents(),
-		Checks:      events.WrapChecks(db.Checks(), dispatcher),
-		Feedback:    db.Feedback(),
-		Blames:      db.Blames(),
-		Automations: db.Automations(),
+		Auth:          db.Auth(),
+		Blobs:         db.Blobs(),
+		Changesets:    events.WrapChangesets(db.Changesets(), dispatcher),
+		Repository:    commitRepo,
+		Slices:        events.WrapSlices(db.Slices(), dispatcher),
+		Agents:        db.Agents(),
+		Checks:        events.WrapChecks(db.Checks(), dispatcher),
+		Feedback:      db.Feedback(),
+		Notifications: db.Notifications(),
+		Blames:        db.Blames(),
+		Automations:   db.Automations(),
 	}
 	automationEngine := automations.NewEngine(automations.Stores{
 		Auth:        db.Auth(),

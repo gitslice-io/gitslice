@@ -85,6 +85,7 @@ type Backend interface {
 	Blames() BlameStore
 	GitMirrors() GitMirrorStore
 	Feedback() FeedbackStore
+	Notifications() NotificationStore
 	PackedObjects() packed.Index
 	Coordinator() LeaseCoordinator
 
