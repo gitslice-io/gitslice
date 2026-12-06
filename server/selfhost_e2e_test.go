@@ -99,6 +99,9 @@ func TestSelfHostedDeployRoutingConfigs(t *testing.T) {
 	caddyPath := filepath.Join(root, "deploy", "docker-compose", "caddy", "Caddyfile")
 	caddyBytes, err := os.ReadFile(caddyPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			t.Skipf("deploy/ not present in standalone server slice: %v", err)
+		}
 		t.Fatalf("read %s: %v", caddyPath, err)
 	}
 	caddy := string(caddyBytes)
