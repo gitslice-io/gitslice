@@ -174,14 +174,17 @@ func (d *Daemon) standbyPollRPC(ctx context.Context) (*corev1.StandbyPollRespons
 	if version == "" {
 		version = "dev"
 	}
+	runtimes := DetectContainerRuntimes()
+	allowHostExec := !checkexec.RequireContainerChecks()
 	return corev1.NewAgentServiceClient(conn).StandbyPoll(callCtx, &corev1.StandbyPollRequest{
 		Name:              ResolvedAgentName(d.Name),
 		Runtime:           CIRuntimeName,
 		Version:           version,
-		ContainerRuntimes: DetectContainerRuntimes(),
-		AllowHostExec:     !checkexec.RequireContainerChecks(),
+		ContainerRuntimes: runtimes,
+		AllowHostExec:     allowHostExec,
 		InstanceId:        d.InstanceID,
 		DoorbellOpen:      d.DoorbellOpen.Load(),
+		Metadata:          CollectRunnerMetadata(d.Labels, runtimes, allowHostExec, cap(d.CheckSlots)),
 	})
 }
 

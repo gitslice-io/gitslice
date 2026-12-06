@@ -121,8 +121,9 @@ type Daemon struct {
 	BaseCtx    context.Context
 	WorkingDir string
 	SendQueue  *SendQueue
-	Name       string // registered daemon name, as given
-	DaemonID   string // registered daemon id from server ack; guarded by mu
+	Name       string   // registered daemon name, as given
+	Labels     []string // optional runner labels (--label / GITSLICE_RUNNER_LABELS)
+	DaemonID   string   // registered daemon id from server ack; guarded by mu
 	// InstanceID names this process to the server, which sends each check
 	// run to one process of a daemon (design/32 layer 3).
 	InstanceID string

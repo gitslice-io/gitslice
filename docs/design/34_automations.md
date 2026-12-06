@@ -431,6 +431,16 @@ deploy-server:
   `gs-auto` bridge to `api.gitslice.io`, streams secret-masked logs, supports
   `gs-auto artifact` / `set-output` / `set-details-url`, and reports completion
   via `FinishRun`.
+- **Runner metadata & labels:** Both `gs agent start` (`RegisterDaemon` /
+  `StandbyPollRequest`) and standalone `gs agent runner`
+  (`POST /automation-runner/claim`, upserted into `agent_daemons` with
+  `runtime: "runner"`) report `RunnerMetadata` (`os`, `arch`, `os_version`,
+  `cpu_cores`, `cpu_model`, `memory_bytes`, `disk_free_bytes`,
+  `container_runtimes`, `allow_host_exec`, `check_concurrency`, `hostname`, and
+  normalized `labels` combining explicit `--label` flags with OS/arch tags).
+  Metadata is persisted as JSON in `agent_daemons.metadata` and displayed in
+  the Web UI (**Runners** tab & pool cards) and CLI (`gs agent status`,
+  `gs account runners`).
 
 #### Restart-Resilient Callbacks & Idempotent `FinishRun`
 - `AutomationRunService.FinishRun` treats a repeated call with the **same

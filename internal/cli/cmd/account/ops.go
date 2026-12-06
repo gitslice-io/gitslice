@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gitslice.io/gitslice/internal/agentd"
 	"gitslice.io/gitslice/internal/cli/clibase"
 	"gitslice.io/gitslice/internal/model"
 	"gitslice.io/gitslice/internal/workspace"
@@ -26,6 +27,40 @@ func runCIRunners(app clibase.App, ctx context.Context, opts clibase.Options, ac
 			Account:     resp.GetAccount(),
 			DaemonIDs:   append([]string(nil), resp.GetDaemonIds()...),
 			DaemonNames: append([]string(nil), resp.GetDaemonNames()...),
+		}
+		if len(out.DaemonIDs) > 0 {
+			if list, lerr := s.Agent().ListDaemons(s.Ctx(), &corev1.ListDaemonsRequest{}); lerr == nil && list != nil {
+				byID := make(map[string]*corev1.AgentDaemon, len(list.GetDaemons()))
+				for _, d := range list.GetDaemons() {
+					byID[d.GetId()] = d
+				}
+				details := make([]ciRunnerDetail, 0, len(out.DaemonIDs))
+				for i, id := range out.DaemonIDs {
+					name := ""
+					if i < len(out.DaemonNames) {
+						name = out.DaemonNames[i]
+					}
+					item := ciRunnerDetail{ID: id, Name: name}
+					if d, ok := byID[id]; ok {
+						item.Status = d.GetStatus()
+						item.Version = d.GetVersion()
+						item.Runtime = d.GetRuntime()
+						if m := d.GetMetadata(); m != nil {
+							item.Spec = agentd.FormatRunnerSpec(m)
+							item.Labels = append([]string(nil), m.GetLabels()...)
+							item.OS = m.GetOs()
+							item.Arch = m.GetArch()
+							item.OSVersion = m.GetOsVersion()
+							item.CPUCores = m.GetCpuCores()
+							item.MemoryBytes = m.GetMemoryBytes()
+							item.DiskFreeBytes = m.GetDiskFreeBytes()
+							item.ContainerRuntimes = append([]string(nil), m.GetContainerRuntimes()...)
+						}
+					}
+					details = append(details, item)
+				}
+				out.Runners = details
+			}
 		}
 		return nil
 	}); err != nil {

@@ -42,7 +42,7 @@ func (r Runner) runAgentStatus(ctx context.Context, opts commandOptions, forSlic
 		return nil
 	}
 	w := tabwriter.NewWriter(r.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tACCOUNT\tRUNTIME\tSTATUS\tLAST_SEEN\tCI_FOR\tEXPOSED_TO")
+	fmt.Fprintln(w, "ID\tNAME\tACCOUNT\tRUNTIME\tVERSION\tSTATUS\tSPEC\tLABELS\tLAST_SEEN\tCI_FOR\tEXPOSED_TO")
 	for _, daemon := range out.Daemons {
 		name := daemon.shownName()
 		if daemon.DisplayName != "" && daemon.DisplayName != daemon.Name {
@@ -52,7 +52,23 @@ func (r Runner) runAgentStatus(ctx context.Context, opts commandOptions, forSlic
 		if !daemon.Manageable {
 			exposed = "(exposed to you)"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", daemon.ID, name, daemon.Account, daemon.Runtime, daemon.Status, daemon.LastSeenAt, firstNonEmpty(strings.Join(daemon.CISlices, ", "), "-"), exposed)
+		labels := "-"
+		if daemon.Metadata != nil && len(daemon.Metadata.Labels) > 0 {
+			labels = strings.Join(daemon.Metadata.Labels, ",")
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			daemon.ID,
+			name,
+			daemon.Account,
+			daemon.Runtime,
+			firstNonEmpty(daemon.Version, "-"),
+			daemon.Status,
+			firstNonEmpty(daemon.specSummary, "-"),
+			labels,
+			daemon.LastSeenAt,
+			firstNonEmpty(strings.Join(daemon.CISlices, ", "), "-"),
+			exposed,
+		)
 	}
 	return w.Flush()
 }

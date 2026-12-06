@@ -29,21 +29,59 @@ type agentStartOptions struct {
 	DetachSet    bool
 }
 
+type agentDaemonMetadataOutput struct {
+	OS                string   `json:"os,omitempty"`
+	Arch              string   `json:"arch,omitempty"`
+	OSVersion         string   `json:"os_version,omitempty"`
+	CPUCores          int32    `json:"cpu_cores,omitempty"`
+	CPUModel          string   `json:"cpu_model,omitempty"`
+	MemoryBytes       int64    `json:"memory_bytes,omitempty"`
+	DiskFreeBytes     int64    `json:"disk_free_bytes,omitempty"`
+	ContainerRuntimes []string `json:"container_runtimes,omitempty"`
+	AllowHostExec     bool     `json:"allow_host_exec,omitempty"`
+	CheckConcurrency  int32    `json:"check_concurrency,omitempty"`
+	Labels            []string `json:"labels,omitempty"`
+	Hostname          string   `json:"hostname,omitempty"`
+}
+
 type agentDaemonOutput struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Runtime     string   `json:"runtime"`
-	Status      string   `json:"status"`
-	LastSeenAt  string   `json:"last_seen_at"`
-	DisplayName string   `json:"display_name,omitempty"`
-	Account     string   `json:"account,omitempty"`
-	Mine        bool     `json:"mine"`
-	CISlices    []string `json:"ci_slices,omitempty"`
-	Manageable  bool     `json:"manageable"`
-	ExposedTo   []string `json:"exposed_to,omitempty"`
+	ID          string                     `json:"id"`
+	Name        string                     `json:"name"`
+	Runtime     string                     `json:"runtime"`
+	Version     string                     `json:"version,omitempty"`
+	Status      string                     `json:"status"`
+	LastSeenAt  string                     `json:"last_seen_at"`
+	DisplayName string                     `json:"display_name,omitempty"`
+	Account     string                     `json:"account,omitempty"`
+	Mine        bool                       `json:"mine"`
+	CISlices    []string                   `json:"ci_slices,omitempty"`
+	Manageable  bool                       `json:"manageable"`
+	ExposedTo   []string                   `json:"exposed_to,omitempty"`
+	Metadata    *agentDaemonMetadataOutput `json:"metadata,omitempty"`
+	specSummary string                     `json:"-"`
 }
 
 func (d agentDaemonOutput) shownName() string { return firstNonEmpty(d.DisplayName, d.Name) }
+
+func runnerMetadataToOutput(m *corev1.RunnerMetadata) *agentDaemonMetadataOutput {
+	if m == nil {
+		return nil
+	}
+	return &agentDaemonMetadataOutput{
+		OS:                m.GetOs(),
+		Arch:              m.GetArch(),
+		OSVersion:         m.GetOsVersion(),
+		CPUCores:          m.GetCpuCores(),
+		CPUModel:          m.GetCpuModel(),
+		MemoryBytes:       m.GetMemoryBytes(),
+		DiskFreeBytes:     m.GetDiskFreeBytes(),
+		ContainerRuntimes: append([]string(nil), m.GetContainerRuntimes()...),
+		AllowHostExec:     m.GetAllowHostExec(),
+		CheckConcurrency:  m.GetCheckConcurrency(),
+		Labels:            append([]string(nil), m.GetLabels()...),
+		Hostname:          m.GetHostname(),
+	}
+}
 
 func agentDaemonToOutput(daemon *corev1.AgentDaemon) agentDaemonOutput {
 	out := agentDaemonOutput{
@@ -52,10 +90,13 @@ func agentDaemonToOutput(daemon *corev1.AgentDaemon) agentDaemonOutput {
 		DisplayName: daemon.GetDisplayName(),
 		Account:     daemon.GetAccount(),
 		Runtime:     daemon.GetRuntime(),
+		Version:     daemon.GetVersion(),
 		Status:      daemon.GetStatus(),
 		LastSeenAt:  daemon.GetLastSeenAt(),
 		Mine:        daemon.GetMine(),
 		Manageable:  daemon.GetManageable(),
+		Metadata:    runnerMetadataToOutput(daemon.GetMetadata()),
+		specSummary: agentd.FormatRunnerSpec(daemon.GetMetadata()),
 	}
 	for _, ref := range daemon.GetExposedTo() {
 		out.ExposedTo = append(out.ExposedTo, sliceRefLabel(ref))
@@ -249,6 +290,7 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	daemon := agentd.NewDaemon(signalCtx, host)
 	daemon.WorkingDir = root
 	daemon.Name = in.Name
+	daemon.Labels = runnerLabels
 	daemon.DetachAfter = detachAfter
 	daemon.Quiet = opts.Quiet
 	runErr := daemon.Run(signalCtx, runtimeName, idleTimeout, true)

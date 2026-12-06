@@ -154,6 +154,55 @@ describe("AgentDaemons", () => {
     expect(screen.getByText(/Not shared with any slice yet/)).toBeInTheDocument();
   });
 
+  it("renders machine specs, label pills, runs_on badge, and expanded host details", async () => {
+    apiMock.current = {
+      listDaemons: vi.fn().mockResolvedValue({
+        daemons: [
+          {
+            id: "agent_vm",
+            account: "gitslice",
+            name: "gitslice-prod-vm-deployer",
+            runtime: "runner",
+            version: "0.2.0",
+            status: "online",
+            mine: true,
+            ciSlices: [],
+            metadata: {
+              os: "linux",
+              arch: "amd64",
+              osVersion: "Ubuntu 24.04.2 LTS",
+              cpuCores: 4,
+              cpuModel: "Intel Xeon E2",
+              memoryBytes: String(16 * 1024 * 1024 * 1024),
+              diskFreeBytes: String(42 * 1024 * 1024 * 1024),
+              containerRuntimes: ["docker"],
+              allowHostExec: true,
+              checkConcurrency: 2,
+              labels: ["prod-vm", "linux", "amd64"],
+              hostname: "gitslice-prod-vm"
+            }
+          }
+        ]
+      })
+    };
+    renderDaemons();
+
+    expect(await screen.findByText("gitslice-prod-vm-deployer")).toBeInTheDocument();
+    expect(screen.getByText("runs_on")).toBeInTheDocument();
+    expect(
+      screen.getByText("Ubuntu 24.04.2 LTS · amd64 · 4 CPU · 16 GiB RAM · 42 GiB free · docker · concurrency 2")
+    ).toBeInTheDocument();
+    expect(screen.getByText("prod-vm")).toBeInTheDocument();
+    expect(screen.getByText("linux")).toBeInTheDocument();
+    expect(screen.getByText("amd64")).toBeInTheDocument();
+    expect(screen.getByText("Claims runs_on automation jobs")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Manage gitslice-prod-vm-deployer" }));
+    expect(screen.getByText("gitslice-prod-vm")).toBeInTheDocument();
+    expect(screen.getByText("Intel Xeon E2")).toBeInTheDocument();
+    expect(screen.getByText("Container + host")).toBeInTheDocument();
+  });
+
   it("renders nothing when the runners cannot be listed", async () => {
     apiMock.current = { listDaemons: vi.fn().mockRejectedValue(new Error("unavailable")) };
     const { container } = renderDaemons();

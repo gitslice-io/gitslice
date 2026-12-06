@@ -8,7 +8,7 @@ import { useAppAuth } from "../../auth/AppAuthProvider";
 import { agentDaemonsKey, agentDaemonsQuery } from "../../queries/agents";
 import { checkRunsAllKeyPrefix } from "../../queries/checks";
 import { sliceRefKeyPrefix } from "../../queries/slices";
-import { daemonName } from "../../lib/daemons";
+import { daemonName, formatByteSize, formatRunnerSpec, runnerLabels } from "../../lib/daemons";
 import { toSliceRouteParams } from "../../lib/sliceRoutes";
 import { formatRelativeTime } from "../../lib/time";
 import { Button } from "../ui/Button";
@@ -159,6 +159,9 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
   if (daemon.mine === false) {
     metaParts.push("co-owned");
   }
+  const specLine = formatRunnerSpec(daemon.metadata);
+  const labels = runnerLabels(daemon);
+  const isStandaloneRunner = daemon.runtime?.toLowerCase() === "runner";
 
   return (
     <li className="px-4 py-3">
@@ -180,6 +183,11 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
             />
             {online ? "online" : "offline"}
           </span>
+          {isStandaloneRunner ? (
+            <span className="inline-flex shrink-0 items-center rounded-full bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-800 dark:bg-sky-950/40 dark:text-sky-300">
+              runs_on
+            </span>
+          ) : null}
         </div>
         <Button
           aria-expanded={managing}
@@ -194,11 +202,41 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
 
       <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
         {metaParts.join(" · ")}
+        {daemon.id ? (
+          <>
+            {" · "}
+            <code className="font-mono text-[11px] text-slate-400 dark:text-zinc-500">{daemon.id}</code>
+          </>
+        ) : null}
       </p>
+
+      {specLine ? (
+        <p
+          className="mt-1 text-xs text-slate-600 dark:text-zinc-300"
+          title={daemon.metadata?.cpuModel || undefined}
+        >
+          {specLine}
+        </p>
+      ) : null}
+
+      {labels.length > 0 ? (
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {labels.map((label) => (
+            <span
+              className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700 dark:bg-zinc-800 dark:text-zinc-300"
+              key={label}
+            >
+              {label}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
         {ciAccounts.length === 0 && ciSlices.length === 0 ? (
-          "Not assigned to an account or slice"
+          isStandaloneRunner
+            ? "Claims runs_on automation jobs"
+            : "Not assigned to an account or slice"
         ) : (
           <>
             {ciAccounts.length > 0 ? (
@@ -255,6 +293,40 @@ function RunnerRow({ daemon }: { daemon: AgentDaemon }) {
 
       {managing ? (
         <div className="mt-3 grid gap-4 border-t border-slate-200 pt-3 dark:border-zinc-800 sm:grid-cols-2">
+          {daemon.metadata ? (
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-md border border-slate-200 bg-slate-50/70 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/60 sm:col-span-2 sm:grid-cols-4">
+              {daemon.metadata.hostname ? (
+                <div>
+                  <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Host</dt>
+                  <dd className="truncate font-mono text-zinc-900 dark:text-zinc-100" title={daemon.metadata.hostname}>
+                    {daemon.metadata.hostname}
+                  </dd>
+                </div>
+              ) : null}
+              {daemon.metadata.cpuModel ? (
+                <div className="col-span-2">
+                  <dt className="text-[11px] text-slate-500 dark:text-zinc-400">CPU</dt>
+                  <dd className="truncate text-zinc-900 dark:text-zinc-100" title={daemon.metadata.cpuModel}>
+                    {daemon.metadata.cpuModel}
+                  </dd>
+                </div>
+              ) : null}
+              {formatByteSize(daemon.metadata.diskFreeBytes) ? (
+                <div>
+                  <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Free disk</dt>
+                  <dd className="text-zinc-900 dark:text-zinc-100">
+                    {formatByteSize(daemon.metadata.diskFreeBytes)}
+                  </dd>
+                </div>
+              ) : null}
+              <div>
+                <dt className="text-[11px] text-slate-500 dark:text-zinc-400">Execution</dt>
+                <dd className="text-zinc-900 dark:text-zinc-100">
+                  {daemon.metadata.allowHostExec ? "Container + host" : "Container only"}
+                </dd>
+              </div>
+            </dl>
+          ) : null}
           <form className="grid content-start gap-2" onSubmit={submitRename}>
             <label className="grid gap-1 text-xs font-medium text-zinc-800 dark:text-zinc-200">
               Display name

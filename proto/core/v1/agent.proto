@@ -64,6 +64,26 @@ message AgentDaemon {
   // ci_accounts are the accounts that use this daemon in their account-level
   // CI runner pool, among accounts the caller can read.
   repeated string ci_accounts = 14;
+  // metadata holds the machine specs, OS version, container runtimes, and
+  // labels reported by the runner.
+  RunnerMetadata metadata = 15;
+}
+
+// RunnerMetadata describes the machine specs, OS, capabilities, and labels
+// reported by a runner (`gs agent start` or `gs agent runner`).
+message RunnerMetadata {
+  string os = 1; // e.g. "darwin", "linux", "windows"
+  string arch = 2; // e.g. "arm64", "amd64"
+  string os_version = 3; // e.g. "macOS 15.3", "Ubuntu 24.04.2 LTS"
+  int32 cpu_cores = 4;
+  string cpu_model = 5;
+  int64 memory_bytes = 6;
+  int64 disk_free_bytes = 7;
+  repeated string container_runtimes = 8;
+  bool allow_host_exec = 9;
+  int32 check_concurrency = 10;
+  repeated string labels = 11;
+  string hostname = 12;
 }
 
 message RenameDaemonRequest {
@@ -103,6 +123,7 @@ message StandbyPollRequest {
   // (StandbyPollResponse.doorbell_url), so it counts as online until its
   // next safety poll is due.
   bool doorbell_open = 7;
+  RunnerMetadata metadata = 8;
 }
 
 message StandbyPollResponse {
@@ -134,6 +155,7 @@ message RegisterDaemon {
   // check_concurrency is how many checks the process runs at once; the
   // server sends it no more. 0 means no limit.
   int32 check_concurrency = 7;
+  RunnerMetadata metadata = 8;
 }
 
 message Heartbeat {}

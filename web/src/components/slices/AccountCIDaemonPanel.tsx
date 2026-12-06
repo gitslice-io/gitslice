@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import type { AgentDaemon } from "../../api/types";
 import { useApi } from "../../api/useApi";
-import { daemonName } from "../../lib/daemons";
+import { daemonName, formatRunnerSpec, runnerLabels } from "../../lib/daemons";
 import { accountCIDaemonsKey, accountCIDaemonsQuery } from "../../queries/accounts";
 import { agentDaemonsKey, agentDaemonsQuery } from "../../queries/agents";
 import { InfoPopover } from "../ui/InfoPopover";
@@ -55,15 +55,21 @@ export function AccountCIDaemonPanel({
   const poolIds = poolQuery.data?.daemonIds ?? [];
   const poolNames = poolQuery.data?.daemonNames ?? [];
   const daemons = (allDaemonsQuery.data ?? []).filter((d) => d.manageable !== false);
-  const onlineDaemons = daemons.filter((d) => d.status === "online");
+  const onlineDaemons = daemons.filter(
+    (d) => d.status === "online" && d.runtime?.toLowerCase() !== "runner"
+  );
   const primaryId = poolIds[0] ?? "";
   const primaryDaemon = daemons.find((d) => d.id === primaryId);
   const primaryIsOnline = onlineDaemons.some((d) => d.id === primaryId);
 
-  const pool = poolIds.map((id, index) => ({
-    id,
-    name: poolNames[index] || daemonName(daemons.find((d) => d.id === id), id)
-  }));
+  const pool = poolIds.map((id, index) => {
+    const daemon = daemons.find((d) => d.id === id);
+    return {
+      id,
+      daemon,
+      name: poolNames[index] || daemonName(daemon, id)
+    };
+  });
   const backups = onlineDaemons.filter((d) => d.id && !poolIds.includes(d.id));
   const disabled = poolQuery.isPending || allDaemonsQuery.isPending || mutation.isPending || !canEdit;
 
@@ -98,17 +104,15 @@ export function AccountCIDaemonPanel({
               {pool.length > 1 ? "Pool" : "Current"}
             </p>
             {pool.length > 1 ? (
-              <ol className="mt-1 grid gap-2">
+              <ol className="mt-1 grid gap-2.5">
                 {pool.map((member, index) => (
                   <li className="flex items-start justify-between gap-3" key={member.id}>
-                    <span className="min-w-0">
-                      <span className="block break-words text-sm font-medium text-zinc-950 dark:text-zinc-50">
-                        {index + 1}. {member.name}
-                      </span>
-                      <code className="block break-all font-mono text-xs text-slate-500 dark:text-zinc-400">
-                        {member.id}
-                      </code>
-                    </span>
+                    <PoolMemberSummary
+                      daemon={member.daemon}
+                      id={member.id}
+                      index={index + 1}
+                      name={member.name}
+                    />
                     {canEdit ? (
                       <button
                         className="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-950"
@@ -123,14 +127,13 @@ export function AccountCIDaemonPanel({
                 ))}
               </ol>
             ) : pool.length === 1 ? (
-              <>
-                <p className="mt-1 break-words text-sm font-medium text-zinc-950 dark:text-zinc-50">
-                  {pool[0].name}
-                </p>
-                <code className="mt-0.5 block break-all font-mono text-xs text-slate-500 dark:text-zinc-400">
-                  {pool[0].id}
-                </code>
-              </>
+              <div className="mt-1">
+                <PoolMemberSummary
+                  daemon={pool[0].daemon}
+                  id={pool[0].id}
+                  name={pool[0].name}
+                />
+              </div>
             ) : (
               <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
                 No account runners configured
@@ -213,13 +216,79 @@ export function AccountCIDaemonPanel({
   );
 }
 
+function PoolMemberSummary({
+  daemon,
+  id,
+  index,
+  name
+}: {
+  daemon?: AgentDaemon;
+  id: string;
+  index?: number;
+  name: string;
+}) {
+  const online = daemon?.status === "online";
+  const spec = formatRunnerSpec(daemon?.metadata, { compact: true });
+  const labels = runnerLabels(daemon);
+  const version = daemon?.version ? `v${daemon.version.replace(/^v/, "")}` : "";
+  const specLine = [spec, version].filter(Boolean).join(" · ");
+
+  return (
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="break-words text-sm font-medium text-zinc-950 dark:text-zinc-50">
+          {index ? `${index}. ${name}` : name}
+        </span>
+        {daemon ? (
+          <span
+            className={
+              online
+                ? "inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                : "inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-zinc-800 dark:text-zinc-400"
+            }
+          >
+            <span
+              aria-hidden="true"
+              className={online ? "h-1.5 w-1.5 rounded-full bg-emerald-500" : "h-1.5 w-1.5 rounded-full bg-slate-400"}
+            />
+            {online ? "online" : "offline"}
+          </span>
+        ) : null}
+      </div>
+      <code className="mt-0.5 block break-all font-mono text-xs text-slate-500 dark:text-zinc-400">
+        {id}
+      </code>
+      {specLine ? (
+        <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">{specLine}</p>
+      ) : null}
+      {labels.length > 0 ? (
+        <div className="mt-1 flex flex-wrap gap-1">
+          {labels.map((label) => (
+            <span
+              className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-zinc-800 dark:text-zinc-300"
+              key={label}
+            >
+              {label}
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function daemonLabel(daemon: AgentDaemon | undefined, fallback: string) {
   if (!daemon) {
     return fallback;
   }
   const name = daemonName(daemon, fallback);
-  const runtime = [daemon.runtime?.toLowerCase() === "ci" ? "" : daemon.runtime, daemon.version]
+  const spec = formatRunnerSpec(daemon.metadata, { compact: true });
+  const version = daemon.version ? `v${daemon.version.replace(/^v/, "")}` : "";
+  const detail = [
+    spec,
+    spec ? version : [daemon.runtime?.toLowerCase() === "ci" ? "" : daemon.runtime, daemon.version].filter(Boolean).join(" ")
+  ]
     .filter(Boolean)
-    .join(" ");
-  return runtime ? `${name} - ${runtime}` : name;
+    .join(" · ");
+  return detail ? `${name} - ${detail}` : name;
 }

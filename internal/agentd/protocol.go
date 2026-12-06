@@ -137,20 +137,26 @@ func InboundStale(last time.Time, now time.Time, timeout time.Duration) bool {
 }
 
 func RegisterDaemonMessage(name, runtimeName, version, instanceID string, concurrency int, allowHostExec bool) *corev1.DaemonMessage {
+	return RegisterDaemonMessageWithLabels(name, runtimeName, version, instanceID, concurrency, allowHostExec, nil)
+}
+
+func RegisterDaemonMessageWithLabels(name, runtimeName, version, instanceID string, concurrency int, allowHostExec bool, labels []string) *corev1.DaemonMessage {
 	name = ResolvedAgentName(name)
 	version = strings.TrimSpace(version)
 	if version == "" {
 		version = "dev"
 	}
+	runtimes := DetectContainerRuntimes()
 	return &corev1.DaemonMessage{
 		Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{
 			Name:              name,
 			Runtime:           runtimeName,
 			Version:           version,
-			ContainerRuntimes: DetectContainerRuntimes(),
+			ContainerRuntimes: runtimes,
 			AllowHostExec:     allowHostExec,
 			InstanceId:        instanceID,
 			CheckConcurrency:  int32(concurrency),
+			Metadata:          CollectRunnerMetadata(labels, runtimes, allowHostExec, concurrency),
 		}},
 	}
 }

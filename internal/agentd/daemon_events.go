@@ -55,5 +55,5 @@ func (d *Daemon) sendDaemonMessage(ctx context.Context, msg *corev1.DaemonMessag
 }
 
 func (d *Daemon) registerDaemonMessage(name, runtimeName, instanceID string, concurrency int) *corev1.DaemonMessage {
-	return RegisterDaemonMessage(name, runtimeName, d.Host.Version, instanceID, concurrency, !checkexec.RequireContainerChecks())
+	return RegisterDaemonMessageWithLabels(name, runtimeName, d.Host.Version, instanceID, concurrency, !checkexec.RequireContainerChecks(), d.Labels)
 }

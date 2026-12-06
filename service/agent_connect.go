@@ -70,6 +70,7 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 		Name:      reg.Name,
 		Runtime:   reg.Runtime,
 		Version:   reg.Version,
+		Metadata:  mergeRunnerMetadata(reg.GetMetadata(), reg.GetContainerRuntimes(), reg.GetAllowHostExec(), reg.GetCheckConcurrency()),
 	})
 	if err != nil {
 		return grpcError(err)

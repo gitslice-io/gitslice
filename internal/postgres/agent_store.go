@@ -19,9 +19,18 @@ type AgentStore struct {
 }
 
 func (s *AgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonInput) (*corev1.AgentDaemon, error) {
+	metaBytes, err := storage.MarshalRunnerMetadata(in.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	var metaArg any
+	if len(metaBytes) > 0 {
+		metaArg = metaBytes
+	}
+
 	// Reuse the daemon row for the same account+name so a restart keeps its id.
 	var id string
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		select id from agent_daemons where account = $1 and name = $2
 	`, in.Account, in.Name).Scan(&id)
 	switch {
@@ -31,19 +40,28 @@ func (s *AgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonI
 			return nil, err
 		}
 		if _, err := s.db.ExecContext(ctx, `
-			insert into agent_daemons(id, subject_id, account, name, runtime, version, status, last_seen_at)
-			values ($1, $2, $3, $4, $5, $6, 'online', now())
-		`, id, in.SubjectID, in.Account, in.Name, in.Runtime, in.Version); err != nil {
+			insert into agent_daemons(id, subject_id, account, name, runtime, version, status, last_seen_at, metadata)
+			values ($1, $2, $3, $4, $5, $6, 'online', now(), $7)
+		`, id, in.SubjectID, in.Account, in.Name, in.Runtime, in.Version, metaArg); err != nil {
 			return nil, err
 		}
 	case err != nil:
 		return nil, err
 	default:
-		if _, err := s.db.ExecContext(ctx, `
-			update agent_daemons set runtime = $2, version = $3, status = 'online', standby_until = null, last_seen_at = now()
-			where id = $1
-		`, id, in.Runtime, in.Version); err != nil {
-			return nil, err
+		if metaArg != nil {
+			if _, err := s.db.ExecContext(ctx, `
+				update agent_daemons set runtime = $2, version = $3, status = 'online', standby_until = null, last_seen_at = now(), metadata = $4
+				where id = $1
+			`, id, in.Runtime, in.Version, metaArg); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := s.db.ExecContext(ctx, `
+				update agent_daemons set runtime = $2, version = $3, status = 'online', standby_until = null, last_seen_at = now()
+				where id = $1
+			`, id, in.Runtime, in.Version); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return s.GetDaemon(ctx, id)
@@ -80,7 +98,7 @@ func (s *AgentStore) SetDaemonStandby(ctx context.Context, daemonID string, unti
 
 func (s *AgentStore) GetDaemon(ctx context.Context, daemonID string) (*corev1.AgentDaemon, error) {
 	row := s.db.QueryRowContext(ctx, `
-		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until
+		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until, metadata
 		from agent_daemons where id = $1
 	`, daemonID)
 	return scanDaemon(row)
@@ -105,7 +123,7 @@ func (s *AgentStore) GetDaemonsByIDs(ctx context.Context, daemonIDs []string) (m
 	}
 	inSQL, inArgs := inClauseStrings(1, ids)
 	rows, err := s.db.QueryContext(ctx, `
-		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until
+		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until, metadata
 		from agent_daemons
 		where id in (`+inSQL+`)
 	`, inArgs...)
@@ -174,7 +192,7 @@ func (s *AgentStore) RenameDaemon(ctx context.Context, daemonID, displayName str
 
 func (s *AgentStore) ListDaemons(ctx context.Context, subjectID string) ([]*corev1.AgentDaemon, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until
+		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until, metadata
 		from agent_daemons where subject_id = $1 order by created_at asc
 	`, subjectID)
 	if err != nil {
@@ -241,7 +259,7 @@ func (s *AgentStore) ListDaemonExposures(ctx context.Context, daemonIDs []string
 
 func (s *AgentStore) ListDaemonsExposedToSlice(ctx context.Context, sliceID string) ([]*corev1.AgentDaemon, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		select d.id, d.account, d.name, d.runtime, d.version, d.status, d.last_seen_at, d.created_at, d.label, d.standby_until
+		select d.id, d.account, d.name, d.runtime, d.version, d.status, d.last_seen_at, d.created_at, d.label, d.standby_until, d.metadata
 		from agent_daemons d
 		join daemon_slice_exposures e on e.daemon_id = d.id
 		where e.slice_id = $1
@@ -269,7 +287,7 @@ func (s *AgentStore) ListDaemonsForAccounts(ctx context.Context, accounts []stri
 	}
 	inSQL, inArgs := inClauseStrings(1, accounts)
 	rows, err := s.db.QueryContext(ctx, `
-		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until
+		select id, account, name, runtime, version, status, last_seen_at, created_at, label, standby_until, metadata
 		from agent_daemons where account in (`+inSQL+`) order by created_at asc
 	`, inArgs...)
 	if err != nil {
@@ -292,12 +310,18 @@ func scanDaemon(row scanner) (*corev1.AgentDaemon, error) {
 		d                     corev1.AgentDaemon
 		lastSeenAt, createdAt time.Time
 		standbyUntil          sql.NullTime
+		metadataRaw           []byte
 	)
-	if err := row.Scan(&d.Id, &d.Account, &d.Name, &d.Runtime, &d.Version, &d.Status, &lastSeenAt, &createdAt, &d.DisplayName, &standbyUntil); err != nil {
+	if err := row.Scan(&d.Id, &d.Account, &d.Name, &d.Runtime, &d.Version, &d.Status, &lastSeenAt, &createdAt, &d.DisplayName, &standbyUntil, &metadataRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, storage.ErrNotFound
 		}
 		return nil, err
+	}
+	if len(metadataRaw) > 0 {
+		if meta, err := storage.UnmarshalRunnerMetadata(metadataRaw); err == nil {
+			d.Metadata = meta
+		}
 	}
 	d.LastSeenAt = lastSeenAt.UTC().Format(time.RFC3339Nano)
 	d.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)

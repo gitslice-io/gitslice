@@ -6,18 +6,40 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/storage"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
+const runnerPresenceRefreshInterval = 30 * time.Second
+
+type runnerClaimMetadata struct {
+	OS                string   `json:"os,omitempty"`
+	Arch              string   `json:"arch,omitempty"`
+	OSVersion         string   `json:"os_version,omitempty"`
+	CPUCores          int32    `json:"cpu_cores,omitempty"`
+	CPUModel          string   `json:"cpu_model,omitempty"`
+	MemoryBytes       int64    `json:"memory_bytes,omitempty"`
+	DiskFreeBytes     int64    `json:"disk_free_bytes,omitempty"`
+	ContainerRuntimes []string `json:"container_runtimes,omitempty"`
+	AllowHostExec     bool     `json:"allow_host_exec,omitempty"`
+	CheckConcurrency  int32    `json:"check_concurrency,omitempty"`
+	Labels            []string `json:"labels,omitempty"`
+	Hostname          string   `json:"hostname,omitempty"`
+}
+
 type runnerClaimRequest struct {
-	Account  string   `json:"account"`
-	DaemonID string   `json:"daemon_id,omitempty"`
-	Label    string   `json:"label,omitempty"`
-	Labels   []string `json:"labels,omitempty"`
+	Account  string               `json:"account"`
+	DaemonID string               `json:"daemon_id,omitempty"`
+	Name     string               `json:"name,omitempty"`
+	Version  string               `json:"version,omitempty"`
+	Label    string               `json:"label,omitempty"`
+	Labels   []string             `json:"labels,omitempty"`
+	Metadata *runnerClaimMetadata `json:"metadata,omitempty"`
 }
 
 // RunnerJob is the payload returned to an automation agent when it claims a
@@ -291,6 +313,7 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 			job.CPUs = bashSpec.CPUs
 			job.AllowNetwork = bashSpec.ContainerNetwork
 		}
+		s.recordStandaloneRunnerPresence(r.Context(), subjectID, caller, account, req)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(job)
 		return
@@ -300,5 +323,76 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		http.Error(w, "access denied: caller is not an authorized automation agent for "+account, http.StatusForbidden)
 		return
 	}
+	s.recordStandaloneRunnerPresence(r.Context(), subjectID, caller, account, req)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (m *runnerClaimMetadata) toProto(extraLabel string, extraLabels []string) *corev1.RunnerMetadata {
+	var out corev1.RunnerMetadata
+	if m != nil {
+		out = corev1.RunnerMetadata{
+			Os:                m.OS,
+			Arch:              m.Arch,
+			OsVersion:         m.OSVersion,
+			CpuCores:          m.CPUCores,
+			CpuModel:          m.CPUModel,
+			MemoryBytes:       m.MemoryBytes,
+			DiskFreeBytes:     m.DiskFreeBytes,
+			ContainerRuntimes: append([]string(nil), m.ContainerRuntimes...),
+			AllowHostExec:     m.AllowHostExec,
+			CheckConcurrency:  m.CheckConcurrency,
+			Labels:            append([]string(nil), m.Labels...),
+			Hostname:          m.Hostname,
+		}
+	}
+	if strings.TrimSpace(extraLabel) != "" {
+		out.Labels = append(out.Labels, extraLabel)
+	}
+	if len(extraLabels) > 0 {
+		out.Labels = append(out.Labels, extraLabels...)
+	}
+	return storage.NormalizeRunnerMetadata(&out)
+}
+
+// recordStandaloneRunnerPresence upserts a standalone `gs agent runner` poller
+// into agent_daemons (throttled to runnerPresenceRefreshInterval) so it shows
+// up with its host specs and labels in the Runners tab and `gs agent status`.
+// Unified `gs agent start --account` daemons pass daemon_id and already
+// register over gRPC Connect/StandbyPoll, so they are skipped here.
+func (s *AutomationRunService) recordStandaloneRunnerPresence(ctx context.Context, subjectID string, caller *runnerCallerIdentity, account string, req runnerClaimRequest) {
+	if s.Agents == nil || caller == nil || caller.verifiedDaemonID != "" {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = caller.username
+	}
+	if name == "" && req.Metadata != nil {
+		name = strings.TrimSpace(req.Metadata.Hostname)
+	}
+	if name == "" {
+		name = subjectID
+	}
+	key := subjectID + "\x00" + account + "\x00" + name
+	now := time.Now()
+	s.runnerPresenceMu.Lock()
+	if s.runnerPresenceSeen == nil {
+		s.runnerPresenceSeen = map[string]time.Time{}
+	}
+	if last, ok := s.runnerPresenceSeen[key]; ok && now.Sub(last) < runnerPresenceRefreshInterval {
+		s.runnerPresenceMu.Unlock()
+		return
+	}
+	s.runnerPresenceSeen[key] = now
+	s.runnerPresenceMu.Unlock()
+
+	version := strings.TrimSpace(req.Version)
+	_, _ = s.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+		SubjectID: subjectID,
+		Account:   account,
+		Name:      name,
+		Runtime:   "runner",
+		Version:   version,
+		Metadata:  req.Metadata.toProto(req.Label, req.Labels),
+	})
 }

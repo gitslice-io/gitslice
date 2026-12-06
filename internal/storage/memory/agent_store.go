@@ -22,6 +22,7 @@ func (s *AgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonI
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	now := nowRFC()
+	meta := storage.NormalizeRunnerMetadata(in.Metadata)
 	// Reuse an existing daemon for the same account+name so a restart keeps its id.
 	for _, d := range s.b.agentDaemons {
 		if d.Name == in.Name && d.Account == in.Account {
@@ -29,6 +30,9 @@ func (s *AgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonI
 			d.Version = in.Version
 			d.Status = "online"
 			d.LastSeenAt = now
+			if meta != nil {
+				d.Metadata = meta
+			}
 			delete(s.b.daemonStandby, d.Id)
 			return s.b.cloneDaemon(d), nil
 		}
@@ -46,6 +50,7 @@ func (s *AgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonI
 		Status:     "online",
 		LastSeenAt: now,
 		CreatedAt:  now,
+		Metadata:   meta,
 	}
 	s.b.agentDaemons[id] = d
 	s.b.agentDaemonOwner[id] = in.SubjectID

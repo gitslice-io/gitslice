@@ -41,6 +41,7 @@ func (s *AgentService) StandbyPoll(ctx context.Context, req *corev1.StandbyPollR
 		Name:      req.GetName(),
 		Runtime:   req.GetRuntime(),
 		Version:   req.GetVersion(),
+		Metadata:  mergeRunnerMetadata(req.GetMetadata(), req.GetContainerRuntimes(), req.GetAllowHostExec(), 0),
 	})
 	if err != nil {
 		return nil, grpcError(err)
@@ -79,4 +80,38 @@ func (s *AgentService) StandbyPoll(ctx context.Context, req *corev1.StandbyPollR
 		}
 	}
 	return resp, nil
+}
+
+// mergeRunnerMetadata clones incoming metadata and fills in top-level
+// container_runtimes, allow_host_exec, and check_concurrency when absent.
+// Returns nil when the client sent no metadata (preserving stored metadata
+// from newer daemons and keeping legacy daemons clean).
+func mergeRunnerMetadata(meta *corev1.RunnerMetadata, runtimes []string, allowHostExec bool, concurrency int32) *corev1.RunnerMetadata {
+	if meta == nil {
+		return nil
+	}
+	out := &corev1.RunnerMetadata{
+		Os:                meta.GetOs(),
+		Arch:              meta.GetArch(),
+		OsVersion:         meta.GetOsVersion(),
+		CpuCores:          meta.GetCpuCores(),
+		CpuModel:          meta.GetCpuModel(),
+		MemoryBytes:       meta.GetMemoryBytes(),
+		DiskFreeBytes:     meta.GetDiskFreeBytes(),
+		ContainerRuntimes: append([]string(nil), meta.GetContainerRuntimes()...),
+		AllowHostExec:     meta.GetAllowHostExec(),
+		CheckConcurrency:  meta.GetCheckConcurrency(),
+		Labels:            append([]string(nil), meta.GetLabels()...),
+		Hostname:          meta.GetHostname(),
+	}
+	if len(out.ContainerRuntimes) == 0 && len(runtimes) > 0 {
+		out.ContainerRuntimes = append([]string(nil), runtimes...)
+	}
+	if !out.AllowHostExec && allowHostExec {
+		out.AllowHostExec = true
+	}
+	if out.CheckConcurrency == 0 && concurrency > 0 {
+		out.CheckConcurrency = concurrency
+	}
+	return storage.NormalizeRunnerMetadata(out)
 }

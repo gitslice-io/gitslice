@@ -165,6 +165,7 @@ type AgentDaemonInput struct {
 	Name      string
 	Runtime   string
 	Version   string
+	Metadata  *corev1.RunnerMetadata
 }
 
 // CheckRunInput is the creation payload for a persisted CI/self-check run.

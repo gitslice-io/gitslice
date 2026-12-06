@@ -3,6 +3,7 @@ package account
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"gitslice.io/gitslice/internal/cli/clibase"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -13,10 +14,28 @@ type chooseUsernameOutput struct {
 	Account   string `json:"account"`
 }
 
+type ciRunnerDetail struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name,omitempty"`
+	Status            string   `json:"status,omitempty"`
+	Runtime           string   `json:"runtime,omitempty"`
+	Version           string   `json:"version,omitempty"`
+	Spec              string   `json:"spec,omitempty"`
+	OS                string   `json:"os,omitempty"`
+	Arch              string   `json:"arch,omitempty"`
+	OSVersion         string   `json:"os_version,omitempty"`
+	CPUCores          int32    `json:"cpu_cores,omitempty"`
+	MemoryBytes       int64    `json:"memory_bytes,omitempty"`
+	DiskFreeBytes     int64    `json:"disk_free_bytes,omitempty"`
+	ContainerRuntimes []string `json:"container_runtimes,omitempty"`
+	Labels            []string `json:"labels,omitempty"`
+}
+
 type ciRunnersOutput struct {
-	Account     string   `json:"account"`
-	DaemonIDs   []string `json:"daemon_ids"`
-	DaemonNames []string `json:"daemon_names"`
+	Account     string           `json:"account"`
+	DaemonIDs   []string         `json:"daemon_ids"`
+	DaemonNames []string         `json:"daemon_names"`
+	Runners     []ciRunnerDetail `json:"runners,omitempty"`
 }
 
 func printCIRunners(w io.Writer, out ciRunnersOutput) error {
@@ -30,10 +49,33 @@ func printCIRunners(w io.Writer, out ciRunnersOutput) error {
 		if i < len(out.DaemonNames) {
 			name = out.DaemonNames[i]
 		}
+		var detail *ciRunnerDetail
+		if i < len(out.Runners) {
+			detail = &out.Runners[i]
+		}
+		var extras []string
+		if detail != nil {
+			if detail.Status != "" {
+				extras = append(extras, "["+detail.Status+"]")
+			}
+			if detail.Version != "" {
+				extras = append(extras, "v"+strings.TrimPrefix(detail.Version, "v"))
+			}
+			if detail.Spec != "" {
+				extras = append(extras, detail.Spec)
+			}
+			if len(detail.Labels) > 0 {
+				extras = append(extras, "labels: "+strings.Join(detail.Labels, ", "))
+			}
+		}
+		suffix := ""
+		if len(extras) > 0 {
+			suffix = "  " + strings.Join(extras, " · ")
+		}
 		if name != "" && name != id {
-			fmt.Fprintf(w, "  %d. %s (%s)\n", i+1, name, id)
+			fmt.Fprintf(w, "  %d. %s (%s)%s\n", i+1, name, id, suffix)
 		} else {
-			fmt.Fprintf(w, "  %d. %s\n", i+1, id)
+			fmt.Fprintf(w, "  %d. %s%s\n", i+1, id, suffix)
 		}
 	}
 	return nil

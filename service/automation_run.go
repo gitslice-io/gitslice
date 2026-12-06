@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gitslice.io/gitslice/internal/authctx"
@@ -48,6 +49,9 @@ type AutomationRunService struct {
 	Tree             TreeFiles
 	Engine           *automations.Engine
 	ChangesetService *ChangesetService
+
+	runnerPresenceMu   sync.Mutex
+	runnerPresenceSeen map[string]time.Time
 }
 
 func (s *AutomationRunService) ready() error {

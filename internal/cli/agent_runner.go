@@ -23,6 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"gitslice.io/gitslice/internal/agentd"
 	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checkexec"
 	"gitslice.io/gitslice/internal/checks"
@@ -184,12 +185,18 @@ func serverHTTPBaseURL(serverAddr string, allowInsecure bool) string {
 }
 
 func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, token, account, daemonID string, labels []string) (*runnerClaimJob, error) {
-	payload := map[string]any{"account": account}
+	payload := map[string]any{
+		"account": account,
+		"version": cliVersionInfo().Version,
+	}
 	if daemonID != "" {
 		payload["daemon_id"] = daemonID
 	}
 	if len(labels) > 0 {
 		payload["labels"] = labels
+	}
+	if meta := runnerMetadataToOutput(agentd.CollectRunnerMetadata(labels, agentd.DetectContainerRuntimes(), !checkexec.RequireContainerChecks(), 1)); meta != nil {
+		payload["metadata"] = meta
 	}
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/automation-runner/claim", bytes.NewReader(body))
