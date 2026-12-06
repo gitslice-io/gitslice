@@ -7,10 +7,10 @@ import type {
   RunnerStatsBucket,
   RunnerStatsSummary
 } from "../../api/types";
-import { formatByteSize } from "../../lib/daemons";
+import { formatByteSize } from "../../lib/runners";
 import { shortChangesetId } from "../../lib/objectId";
 import { formatRelativeTime } from "../../lib/time";
-import type { RunnerStatsWindow } from "../../queries/agents";
+import type { RunnerStatsWindow } from "../../queries/runners";
 import { RunnerSpecBadges } from "./RunnerUI";
 
 const WINDOWS: readonly RunnerStatsWindow[] = ["24h", "7d", "30d"];

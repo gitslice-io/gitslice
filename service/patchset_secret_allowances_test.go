@@ -5,15 +5,15 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authctx"
+	"gitslice.io/gitslice/internal/runnerhub"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 )
 
-func setupSecretAllowanceTestSlice(t *testing.T, checksYAML string) (*memory.Stores, *Handlers, string, *agenthub.DaemonConn) {
+func setupSecretAllowanceTestSlice(t *testing.T, checksYAML string) (*memory.Stores, *Handlers, string, *runnerhub.DaemonConn) {
 	t.Helper()
 	mem, handlers := newSliceMemberHandlers(t)
 	mem.AddPersonalAccount("user_dana", "dana")

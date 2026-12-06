@@ -8,10 +8,10 @@ import { useApi } from "../api/useApi";
 import { useAppAuth } from "../auth/AppAuthProvider";
 import { rememberAvatarVersion } from "../components/AccountAvatar";
 import { Breadcrumb } from "../components/Breadcrumb";
-import { AccountCIDaemonPanel } from "../components/slices/AccountCIDaemonPanel";
+import { AccountRunnerPanel } from "../components/slices/AccountRunnerPanel";
 import { AccountGroups } from "../components/slices/AccountGroups";
 import { AccountPeople } from "../components/slices/AccountPeople";
-import { AgentDaemons } from "../components/slices/AgentDaemons";
+import { RunnersList } from "../components/slices/RunnersList";
 import { MonorepoCard } from "../components/slices/MonorepoCard";
 import { OwnedAgents } from "../components/slices/OwnedAgents";
 import {
@@ -367,13 +367,13 @@ export function AccountPage() {
                 {resolvedTab === "agents" && membership?.kind === "personal" ? <OwnedAgents /> : null}
                 {resolvedTab === "runners" && membership ? (
                   <div className="grid gap-8">
-                    <AccountCIDaemonPanel
+                    <AccountRunnerPanel
                       account={account}
                       canEdit={canAdmin(membership)}
                       className=""
                     />
                     {membership.kind === "personal" || canAdmin(membership) ? (
-                      <AgentDaemons />
+                      <RunnersList />
                     ) : null}
                   </div>
                 ) : null}

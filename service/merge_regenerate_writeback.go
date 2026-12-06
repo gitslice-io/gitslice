@@ -54,7 +54,7 @@ func ensureMaterializePaths(existing, required []string) []string {
 // Every captured path is strictly validated against the landed base's
 // `.gitslice/merge.yaml` for run.CheckName so a daemon can never write to
 // arbitrary paths.
-func (s *AgentService) applyRegeneratedCheckFiles(ctx context.Context, run *corev1.CheckRun, captured []*corev1.CapturedCheckFile) error {
+func (s *RunnerService) applyRegeneratedCheckFiles(ctx context.Context, run *corev1.CheckRun, captured []*corev1.CapturedCheckFile) error {
 	if s == nil || s.changesets == nil || s.Changesets == nil || s.Repository == nil || s.ObjectStore == nil || run == nil || len(captured) == 0 {
 		return nil
 	}

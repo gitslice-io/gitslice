@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"gitslice.io/gitslice/internal/agentd"
 	"gitslice.io/gitslice/internal/cli/clibase"
 	"gitslice.io/gitslice/internal/model"
+	"gitslice.io/gitslice/internal/runnerd"
 	"gitslice.io/gitslice/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -29,7 +29,7 @@ func runCIRunners(app clibase.App, ctx context.Context, opts clibase.Options, ac
 			DaemonNames: append([]string(nil), resp.GetDaemonNames()...),
 		}
 		if len(out.DaemonIDs) > 0 {
-			if list, lerr := s.Agent().ListDaemons(s.Ctx(), &corev1.ListDaemonsRequest{}); lerr == nil && list != nil {
+			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{}); lerr == nil && list != nil {
 				byID := make(map[string]*corev1.AgentDaemon, len(list.GetDaemons()))
 				for _, d := range list.GetDaemons() {
 					byID[d.GetId()] = d
@@ -61,7 +61,7 @@ func runCIRunners(app clibase.App, ctx context.Context, opts clibase.Options, ac
 							addLabel(l)
 						}
 						if m := d.GetMetadata(); m != nil {
-							item.Spec = agentd.FormatRunnerSpec(m)
+							item.Spec = runnerd.FormatRunnerSpec(m)
 							for _, l := range m.GetLabels() {
 								if strings.EqualFold(l, m.GetOs()) || strings.EqualFold(l, m.GetArch()) {
 									continue

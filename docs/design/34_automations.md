@@ -661,9 +661,9 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
   flushed (`events.WithDeferredEmit`) and skipped during dispatch. Failed,
   errored, or canceled runs are never reused.
 
-### Execution Engine (`internal/checkexec/`) & Daemon (`internal/agentd/`)
+### Execution Engine (`internal/checkexec/`) & Daemon (`internal/runnerd/`)
 
-- **Tree materialization (`workspace_stage.go`, `internal/agentd/checks_materialize.go`):**
+- **Tree materialization (`workspace_stage.go`, `internal/runnerd/checks_materialize.go`):**
   Incremental, content-addressed sparse checkout of `materialize_paths` from
   `result_tree_id`, shared across checks with the same `(result_tree_id,
   materialize_paths)`.
@@ -694,7 +694,7 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
   when `SSL_CERT_FILE` names an existing file, it is mounted read-only into
   the build (Podman only) so dependency fetches verify TLS through a MITM
   egress proxy.
-- **Unified runner CLI (`internal/agentd/`):**
+- **Unified runner CLI (`internal/runnerd/`):**
   - `gs runner start --account <account> [--label <label>]` runs both the
     `agentd` `RunChecks` stream (for daemon-container `action.bash`) and the
     `runs_on` claim loop in one process.
@@ -708,12 +708,12 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
 
 To let scale-to-zero deployments idle without open gRPC streams:
 
-1. **Detach-and-Poll (`internal/agentd/daemon_standby.go`):** A daemon with no
+1. **Detach-and-Poll (`internal/runnerd/daemon_standby.go`):** A daemon with no
    active runs or unacked updates for `--detach-after` (default `2m`,
    `GITSLICE_RUNNER_DETACH_AFTER`, `0` disables) probes `StandbyPoll`, sends
    `Detach`, and closes `Connect` without going offline. Without a doorbell, it
    polls `StandbyPoll` every 30 s and reconnects when runs are queued.
-2. **Cloudflare Doorbell (`workers/doorbell/`, `internal/agentd/doorbell.go`):**
+2. **Cloudflare Doorbell (`workers/doorbell/`, `internal/runnerd/doorbell.go`):**
    One `Bell` Durable Object per daemon holds hibernating WebSockets. When
    `handOut` leaves queued runs unclaimed, the server POSTs HMAC-signed `/ring`
    to the Worker (up to 3 retries), waking the daemon immediately.
@@ -788,7 +788,7 @@ Two workflows allow testing draft automations without landing to `main`:
 | Parser, resolver, inputs, templates, pipeline, engine, tokens | `internal/automations/` (`parse.go`, `resolve.go`, `changes.go`, `actions.go`, `inputs.go`, `modules.go`, `templates.go`, `pipeline.go`, `engine.go`, `tokens.go`), `internal/automationspec/` |
 | Service handlers & submit gate | `service/automation.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_submit.go`, `automation_templates.go`, `automation_runner.go` |
 | CI check dispatch, pool, secrets, logs, recovery & reuse | `service/check.go`, `check_plan.go`, `check_dispatch.go`, `check_secrets.go`, `check_log_hub.go`, `check_recovery.go`, `check_reuse.go` |
-| Container execution engine & daemon | `internal/checkexec/`, `internal/agentd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`) |
+| Container execution engine & daemon | `internal/checkexec/`, `internal/runnerd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`) |
 | Event bus & outbound SSRF/HMAC | `internal/events/`, `internal/outbound/` |
 | Storage & schema | `internal/postgres/` (`trigger_runs`, `trigger_run_logs`, `check_runs`, `check_run_logs`, `slice_ci_daemons`, `account_ci_daemons`, `patchset_secret_allowances`, `events`, `automation_states`, `automation_artifacts` in `0001_baseline.sql`) |
 | Cloudflare dispatcher, containers & doorbell | `workers/automation-dispatch/`, `workers/doorbell/` |

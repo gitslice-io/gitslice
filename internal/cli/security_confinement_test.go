@@ -10,7 +10,7 @@ import (
 
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/core/objectid"
-	"gitslice.io/gitslice/internal/agentd"
+	"gitslice.io/gitslice/internal/runnerd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -49,7 +49,7 @@ func TestWorkspaceConfinementRejectsReservedGsPaths(t *testing.T) {
 	}
 
 	for _, badCheckRel := range []string{".gs", ".gs/slice.json", "sub/.gs/state.json"} {
-		if _, err := agentd.CheckTreeTarget(root, badCheckRel); err == nil {
+		if _, err := runnerd.CheckTreeTarget(root, badCheckRel); err == nil {
 			t.Fatalf("CheckTreeTarget(%q) unexpectedly succeeded", badCheckRel)
 		}
 	}

@@ -60,37 +60,13 @@ const (
 
 // AgentServiceClient is a client for the gitslice.core.v1.AgentService service.
 type AgentServiceClient interface {
-	// Connect is the daemon's long-lived bidirectional channel. The first message
-	// the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
 	Connect(context.Context) *connect.BidiStreamForClient[v1.DaemonMessage, v1.ServerMessage]
-	// StandbyPoll is how a daemon that has detached from Connect stays registered
-	// and finds out whether work is waiting for it. A daemon that holds Connect
-	// open keeps a scale-to-zero instance busy around the clock; one that detaches
-	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(context.Context, *connect.Request[v1.StandbyPollRequest]) (*connect.Response[v1.StandbyPollResponse], error)
-	// ListDaemons lists the daemons the caller registered and those registered
-	// under accounts the caller owns or administers (an agent's daemons, once its
-	// owner has claimed it).
 	ListDaemons(context.Context, *connect.Request[v1.ListDaemonsRequest]) (*connect.Response[v1.ListDaemonsResponse], error)
-	// RenameDaemon sets the name a daemon is shown by. The name it registered
-	// with (gs runner start --name) is unchanged, so a restart finds the same
-	// daemon.
 	RenameDaemon(context.Context, *connect.Request[v1.RenameDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// ExposeDaemon lets the owners and admins of a slice choose the daemon as the
-	// slice's CI daemon. Only the daemon's owner can: it runs the slice's checks
-	// and receives its secrets.
 	ExposeDaemon(context.Context, *connect.Request[v1.ExposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// UnexposeDaemon takes the slice back off the list. A slice that still names
-	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
-	// "deploy", "gpu") assigned to a runner by an owner or account admin.
-	// Server-managed labels are trusted for runs_on and pool routing even when
-	// the runner authenticates as a least-privilege non-admin agent.
 	SetDaemonLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// GetDaemonStats returns run throughput, queue and execution latency
-	// percentiles, per-check breakdown, time-series buckets, and recent runs
-	// for a runner over a rolling window (24h, 7d, or 30d).
 	GetDaemonStats(context.Context, *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error)
 }
 
@@ -210,37 +186,13 @@ func (c *agentServiceClient) GetDaemonStats(ctx context.Context, req *connect.Re
 
 // AgentServiceHandler is an implementation of the gitslice.core.v1.AgentService service.
 type AgentServiceHandler interface {
-	// Connect is the daemon's long-lived bidirectional channel. The first message
-	// the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
 	Connect(context.Context, *connect.BidiStream[v1.DaemonMessage, v1.ServerMessage]) error
-	// StandbyPoll is how a daemon that has detached from Connect stays registered
-	// and finds out whether work is waiting for it. A daemon that holds Connect
-	// open keeps a scale-to-zero instance busy around the clock; one that detaches
-	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(context.Context, *connect.Request[v1.StandbyPollRequest]) (*connect.Response[v1.StandbyPollResponse], error)
-	// ListDaemons lists the daemons the caller registered and those registered
-	// under accounts the caller owns or administers (an agent's daemons, once its
-	// owner has claimed it).
 	ListDaemons(context.Context, *connect.Request[v1.ListDaemonsRequest]) (*connect.Response[v1.ListDaemonsResponse], error)
-	// RenameDaemon sets the name a daemon is shown by. The name it registered
-	// with (gs runner start --name) is unchanged, so a restart finds the same
-	// daemon.
 	RenameDaemon(context.Context, *connect.Request[v1.RenameDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// ExposeDaemon lets the owners and admins of a slice choose the daemon as the
-	// slice's CI daemon. Only the daemon's owner can: it runs the slice's checks
-	// and receives its secrets.
 	ExposeDaemon(context.Context, *connect.Request[v1.ExposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// UnexposeDaemon takes the slice back off the list. A slice that still names
-	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
-	// "deploy", "gpu") assigned to a runner by an owner or account admin.
-	// Server-managed labels are trusted for runs_on and pool routing even when
-	// the runner authenticates as a least-privilege non-admin agent.
 	SetDaemonLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// GetDaemonStats returns run throughput, queue and execution latency
-	// percentiles, per-check breakdown, time-series buckets, and recent runs
-	// for a runner over a rolling window (24h, 7d, or 30d).
 	GetDaemonStats(context.Context, *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error)
 }
 

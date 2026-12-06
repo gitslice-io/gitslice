@@ -6,13 +6,16 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/internal/activity"
-	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authctx"
+	"gitslice.io/gitslice/internal/runnerhub"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 func TestDaemonConnectPathIsAgentConnect(t *testing.T) {
+	if activity.RunnerConnectPath != corev1.RunnerService_Connect_FullMethodName {
+		t.Fatalf("activity.RunnerConnectPath = %q, want %q", activity.RunnerConnectPath, corev1.RunnerService_Connect_FullMethodName)
+	}
 	if activity.DaemonConnectPath != corev1.AgentService_Connect_FullMethodName {
 		t.Fatalf("activity.DaemonConnectPath = %q, want %q", activity.DaemonConnectPath, corev1.AgentService_Connect_FullMethodName)
 	}
@@ -34,7 +37,7 @@ func TestDaemonHeartbeatLeavesTheDatabaseAloneWhileIdle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterDaemon: %v", err)
 	}
-	conn := &agenthub.DaemonConn{DaemonID: daemon.Id, Instance: "idle-daemon/1"}
+	conn := &runnerhub.DaemonConn{DaemonID: daemon.Id, Instance: "idle-daemon/1"}
 	svc := handlers.Agent
 
 	// wrote reports whether the heartbeat wrote the daemon's status.

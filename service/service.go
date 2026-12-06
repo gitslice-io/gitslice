@@ -5,7 +5,6 @@ import (
 
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/internal/activity"
-	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/analytics"
 	"gitslice.io/gitslice/internal/authctx"
 	"gitslice.io/gitslice/internal/automations"
@@ -15,6 +14,7 @@ import (
 	"gitslice.io/gitslice/internal/doorbell"
 	"gitslice.io/gitslice/internal/gitmirror"
 	"gitslice.io/gitslice/internal/pubsub"
+	"gitslice.io/gitslice/internal/runnerhub"
 	"gitslice.io/gitslice/internal/searchshard"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -66,6 +66,7 @@ type Handlers struct {
 	Workspace    *WorkspaceService
 	Changeset    *ChangesetService
 	Stack        *ChangesetStackService
+	Runner       *RunnerService
 	Agent        *AgentService
 	Check        *CheckService
 	Secret       *SecretService
@@ -114,7 +115,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Repository: stores.Repository,
 		Slices:     stores.Slices,
 	}
-	hub := agenthub.New()
+	hub := runnerhub.New()
 	checkLogs := pubsub.NewHub[*corev1.CheckRunLog](256)
 	watch := newWatchHub(opts.ClusterBus)
 	stores.Checks = wrapWatchChecks(stores.Checks, watch)
@@ -190,6 +191,28 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Auth: stores.Auth, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
 		Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
 	}
+	runnerSvc := &RunnerService{
+		Auth:              stores.Auth,
+		Slices:            stores.Slices,
+		Agents:            stores.Agents,
+		Changesets:        stores.Changesets,
+		Repository:        stores.Repository,
+		Checks:            stores.Checks,
+		Automations:       stores.Automations,
+		Notifications:     stores.Notifications,
+		ObjectStore:       objectStore,
+		hub:               hub,
+		checkLogs:         checkLogs,
+		watch:             watch,
+		dispatcher:        checkDispatcher,
+		changesets:        changesetSvc,
+		automationSvc:     automationSvc,
+		gate:              opts.ActivityGate,
+		bus:               opts.ClusterBus,
+		leases:            opts.LeaseCoordinator,
+		nodeID:            opts.NodeID,
+		onCommitPublished: opts.OnCommitPublished,
+	}
 	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, opts.LandQueue)
 	h := &Handlers{
 		Auth: authSvc,
@@ -227,30 +250,10 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		},
 		Changeset: changesetSvc,
 		Stack:     &ChangesetStackService{changesetCore: csCore},
-		Agent: &AgentService{
-			Auth:              stores.Auth,
-			Slices:            stores.Slices,
-			Agents:            stores.Agents,
-			Changesets:        stores.Changesets,
-			Repository:        stores.Repository,
-			Checks:            stores.Checks,
-			Automations:       stores.Automations,
-			Notifications:     stores.Notifications,
-			ObjectStore:       objectStore,
-			hub:               hub,
-			checkLogs:         checkLogs,
-			watch:             watch,
-			dispatcher:        checkDispatcher,
-			changesets:        changesetSvc,
-			automationSvc:     automationSvc,
-			gate:              opts.ActivityGate,
-			bus:               opts.ClusterBus,
-			leases:            opts.LeaseCoordinator,
-			nodeID:            opts.NodeID,
-			onCommitPublished: opts.OnCommitPublished,
-		},
-		Check:  checkSvc,
-		Secret: &SecretService{Auth: stores.Auth, Slices: stores.Slices},
+		Runner:    runnerSvc,
+		Agent:     &AgentService{RunnerService: runnerSvc},
+		Check:     checkSvc,
+		Secret:    &SecretService{Auth: stores.Auth, Slices: stores.Slices},
 		Feedback: &FeedbackService{
 			Auth:             stores.Auth,
 			Feedback:         stores.Feedback,
@@ -326,24 +329,24 @@ func (h *Handlers) NewBlameWarmer(gate *activity.Gate) *blame.Warmer {
 
 // CheckDispatchSweeper runs periodic CI check dispatch sweeps and recovery.
 type CheckDispatchSweeper struct {
-	agent *AgentService
-	gate  *activity.Gate
+	runner *RunnerService
+	gate   *activity.Gate
 }
 
 // NewCheckDispatchSweeper constructs a standalone check dispatch sweep worker.
 func (h *Handlers) NewCheckDispatchSweeper(gate *activity.Gate) *CheckDispatchSweeper {
-	if h == nil || h.Agent == nil {
+	if h == nil || h.Runner == nil {
 		return nil
 	}
-	return &CheckDispatchSweeper{agent: h.Agent, gate: h.resolveGate(gate)}
+	return &CheckDispatchSweeper{runner: h.Runner, gate: h.resolveGate(gate)}
 }
 
 // Run executes the check dispatch sweep loop until ctx is canceled.
 func (w *CheckDispatchSweeper) Run(ctx context.Context) {
-	if w == nil || w.agent == nil {
+	if w == nil || w.runner == nil {
 		return
 	}
-	w.agent.runCheckDispatchSweepWithGate(ctx, w.gate)
+	w.runner.runCheckDispatchSweepWithGate(ctx, w.gate)
 }
 
 // GitBlobBackfillWorker backfills Git blob IDs for previously uploaded blobs.
@@ -375,8 +378,8 @@ func (h *Handlers) Workers(opts WorkerOptions) []WorkerFunc {
 	}
 	gate := h.resolveGate(opts.Gate)
 	var workers []WorkerFunc
-	if h.Agent != nil && h.Agent.bus != nil {
-		workers = append(workers, h.Agent.runClusterBus)
+	if h.Runner != nil && h.Runner.bus != nil {
+		workers = append(workers, h.Runner.runClusterBus)
 	}
 	if sweeper := h.NewCheckDispatchSweeper(gate); sweeper != nil {
 		workers = append(workers, sweeper.Run)

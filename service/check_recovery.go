@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/internal/activity"
-	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/model"
+	"gitslice.io/gitslice/internal/runnerhub"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -30,7 +30,7 @@ var strandedRunAfter = 2 * time.Minute
 
 // replayDaemonCheckRuns sends a process that (re)connected the runs it
 // holds claims on, then the daemon's unclaimed queued runs it has room for.
-func (s *AgentService) replayDaemonCheckRuns(ctx context.Context, daemonID string, conn *agenthub.DaemonConn) {
+func (s *RunnerService) replayDaemonCheckRuns(ctx context.Context, daemonID string, conn *runnerhub.DaemonConn) {
 	if s.Checks == nil || s.dispatcher == nil || conn == nil {
 		return
 	}
@@ -40,7 +40,7 @@ func (s *AgentService) replayDaemonCheckRuns(ctx context.Context, daemonID strin
 	s.dispatcher.dispatchQueued(ctx, daemonID)
 }
 
-func (s *AgentService) runCheckDispatchSweepWithGate(ctx context.Context, gate *activity.Gate) {
+func (s *RunnerService) runCheckDispatchSweepWithGate(ctx context.Context, gate *activity.Gate) {
 	if s == nil || s.hub == nil || s.Checks == nil || s.dispatcher == nil {
 		return
 	}
@@ -71,7 +71,7 @@ func (s *AgentService) runCheckDispatchSweepWithGate(ctx context.Context, gate *
 // runCheckDispatchSweepOnce sends each connected process again the queued
 // runs it holds that it has not started (a message may have been lost), and
 // hands out queued runs nobody holds.
-func (s *AgentService) runCheckDispatchSweepOnce(ctx context.Context, now time.Time) {
+func (s *RunnerService) runCheckDispatchSweepOnce(ctx context.Context, now time.Time) {
 	if s == nil || s.hub == nil || s.Checks == nil || s.dispatcher == nil {
 		return
 	}
@@ -363,7 +363,7 @@ func (d *checkDispatcher) rebuildRunChecksMessage(ctx context.Context, runs []*c
 	}}}, nil
 }
 
-func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string, conn *agenthub.DaemonConn, update *corev1.CheckRunUpdate) {
+func (s *RunnerService) handleCheckRunUpdate(ctx context.Context, daemonID string, conn *runnerhub.DaemonConn, update *corev1.CheckRunUpdate) {
 	if s.Checks == nil || conn == nil || update == nil {
 		return
 	}
@@ -483,7 +483,7 @@ func (s *AgentService) handleCheckRunUpdate(ctx context.Context, daemonID string
 	}
 }
 
-func (s *AgentService) persistedCheckRunLog(ctx context.Context, runID string, seq int64) *corev1.CheckRunLog {
+func (s *RunnerService) persistedCheckRunLog(ctx context.Context, runID string, seq int64) *corev1.CheckRunLog {
 	logs, err := s.Checks.ListCheckRunLogs(ctx, runID, seq-1)
 	if err != nil {
 		return nil

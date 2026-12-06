@@ -23,9 +23,9 @@ func publishClusterSignal(ctx context.Context, bus clusterbus.Bus, sig clusterbu
 	}
 }
 
-// runClusterBus subscribes this replica's AgentService and CheckDispatcher to
+// runClusterBus subscribes this replica's RunnerService and CheckDispatcher to
 // peer signals on s.bus and runs the bus loop until ctx is canceled.
-func (s *AgentService) runClusterBus(ctx context.Context) {
+func (s *RunnerService) runClusterBus(ctx context.Context) {
 	if s == nil || s.bus == nil {
 		return
 	}

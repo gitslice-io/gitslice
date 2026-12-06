@@ -9,8 +9,8 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
-	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authctx"
+	"gitslice.io/gitslice/internal/runnerhub"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -256,12 +256,12 @@ automations:
 }
 
 func TestHandleCheckRunUpdateAcksPermanentConflict(t *testing.T) {
-	conn := &agenthub.DaemonConn{DaemonID: "daemon-1", Send: make(chan *corev1.ServerMessage, 1), Done: make(chan struct{})}
+	conn := &runnerhub.DaemonConn{DaemonID: "daemon-1", Send: make(chan *corev1.ServerMessage, 1), Done: make(chan struct{})}
 	checks := &checkUpdateFakeStore{
 		run:       &corev1.CheckRun{Id: "run-1", DaemonId: "daemon-1", Status: "running"},
 		updateErr: storage.ErrConflict,
 	}
-	agent := &AgentService{Checks: checks}
+	agent := &RunnerService{Checks: checks}
 
 	agent.handleCheckRunUpdate(context.Background(), "daemon-1", conn, &corev1.CheckRunUpdate{
 		RunId:     "run-1",
@@ -277,12 +277,12 @@ func TestHandleCheckRunUpdateAcksPermanentConflict(t *testing.T) {
 }
 
 func TestHandleCheckRunUpdateDoesNotAckTransientStatusError(t *testing.T) {
-	conn := &agenthub.DaemonConn{DaemonID: "daemon-1", Send: make(chan *corev1.ServerMessage, 1), Done: make(chan struct{})}
+	conn := &runnerhub.DaemonConn{DaemonID: "daemon-1", Send: make(chan *corev1.ServerMessage, 1), Done: make(chan struct{})}
 	checks := &checkUpdateFakeStore{
 		run:       &corev1.CheckRun{Id: "run-1", DaemonId: "daemon-1", Status: "running"},
 		updateErr: errors.New("database temporarily unavailable"),
 	}
-	agent := &AgentService{Checks: checks}
+	agent := &RunnerService{Checks: checks}
 
 	agent.handleCheckRunUpdate(context.Background(), "daemon-1", conn, &corev1.CheckRunUpdate{
 		RunId:     "run-1",
@@ -474,7 +474,7 @@ func createDispatchTestPatchset(t *testing.T, ctx context.Context, handlers *Han
 	return cs, patchset
 }
 
-func waitForRunChecksMessage(t *testing.T, conn *agenthub.DaemonConn) *corev1.RunChecks {
+func waitForRunChecksMessage(t *testing.T, conn *runnerhub.DaemonConn) *corev1.RunChecks {
 	t.Helper()
 	for {
 		select {
@@ -488,7 +488,7 @@ func waitForRunChecksMessage(t *testing.T, conn *agenthub.DaemonConn) *corev1.Ru
 	}
 }
 
-func waitForCancelCheckMessage(t *testing.T, conn *agenthub.DaemonConn) *corev1.CancelCheckRun {
+func waitForCancelCheckMessage(t *testing.T, conn *runnerhub.DaemonConn) *corev1.CancelCheckRun {
 	t.Helper()
 	for {
 		select {

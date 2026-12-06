@@ -8,7 +8,7 @@ import {
   runnerLabels,
   runnerSpecChips,
   shortDaemonId
-} from "../../lib/daemons";
+} from "../../lib/runners";
 import { Button } from "../ui/Button";
 import { CopyButton } from "../ui/CopyButton";
 

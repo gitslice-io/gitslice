@@ -7,8 +7,8 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
-	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authctx"
+	"gitslice.io/gitslice/internal/runnerhub"
 	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -52,7 +52,7 @@ func poolSlice(t *testing.T, ctx context.Context, mem *memory.Stores, name strin
 	return ref, slice
 }
 
-func noMessage(t *testing.T, conn *agenthub.DaemonConn) {
+func noMessage(t *testing.T, conn *runnerhub.DaemonConn) {
 	t.Helper()
 	select {
 	case msg := <-conn.Send:
@@ -269,7 +269,7 @@ func TestServerAutoPicksDaemonWithFreeCapacityAndSpreadsBatch(t *testing.T) {
 	}
 	cs, ps := createDispatchTestPatchset(t, ctx, handlers, ref, base.CommitId, "/acme/payment/cap-spread/a.go", "package spread\n", "cap-spread")
 
-	collectChecks := func(conn *agenthub.DaemonConn, want int) int {
+	collectChecks := func(conn *runnerhub.DaemonConn, want int) int {
 		t.Helper()
 		got := 0
 		deadline := time.After(2 * time.Second)

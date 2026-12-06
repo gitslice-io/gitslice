@@ -9,7 +9,7 @@ Coding agents and CLI users frequently wait on asynchronous server-side work:
 - Human review actions and inbox events (`changeset.approved`, `changeset.ci_approved`, `changeset.submitted`, `changeset.ci_approval_needed`).
 - Live build logs (`gs auto logs --follow`) where silent compilation periods exceed Cloudflare's 100-second origin idle timeout and fail with HTTP 524.
 
-Previously, agents had to poll unary RPCs or schedule external timers to detect state changes, burning tokens and adding multi-second latency (`submitRetryInterval = 5s`). Meanwhile, machines running a local runner (`gs runner start`) already maintain an authenticated, keepalive-protected bidirectional stream (`AgentService.Connect`) to the server.
+Previously, agents had to poll unary RPCs or schedule external timers to detect state changes, burning tokens and adding multi-second latency (`submitRetryInterval = 5s`). Meanwhile, machines running a local runner (`gs runner start`) already maintain an authenticated, keepalive-protected bidirectional stream (`RunnerService.Connect`) to the server.
 
 ## Design Goals
 
@@ -40,21 +40,21 @@ Previously, agents had to poll unary RPCs or schedule external timers to detect 
    - Accepts `changeset_ids`, `automation_run_ids`, `include_inbox`, and `include_snapshot`.
    - Authorizes every requested `changeset_id` (`authz.ActionRead` on its authoring slice) and `automation_run_id` (`authz.ActionRead` on the run's folder/account) upfront before subscribing.
    - Emits an initial snapshot when `include_snapshot` is true, diffs subsequent durable state on every wakeup, and emits `"heartbeat"` frames every 20 seconds during quiet periods.
-   - Exempted from QoS active RPC slot accounting in `internal/qos/qos.go` alongside `AgentService/Connect` and `CheckService/StreamCheckRun`.
+   - Exempted from QoS active RPC slot accounting in `internal/qos/qos.go` alongside `RunnerService/Connect` and `CheckService/StreamCheckRun`.
 2. **`CheckService.StreamCheckRun` keepalive (`service/check.go`):**
    - Emits a keepalive `CheckRunLog{RunId: runID, Stream: "heartbeat"}` every 20 seconds while waiting for logs on a non-terminal check run.
    - Both the CLI (`gs auto logs --follow`) and the web UI (`CheckRunLogTail.tsx`) ignore heartbeat frames without inflating chunk counts or output.
    - The CLI reconnects transparently from `lastSeq` on transient stream errors while the run is non-terminal.
 
-### Layer 3: Reusing the Runner Long Connection (`AgentService.Connect`)
+### Layer 3: Reusing the Runner Long Connection (`RunnerService.Connect`)
 
-- **Protocol extension (`proto/core/v1/agent.proto`):**
+- **Protocol extension (`proto/core/v1/runner.proto`):**
   - `DaemonMessage.subscribe_events` (`SubscribeEvents`): Replaces the daemon connection's active event watch filters (`changeset_ids`, `automation_run_ids`, `include_inbox`). An empty message unsubscribes.
-  - `ServerMessage.event_notice` (`WatchEvent`): Pushes authorized `WatchEvent` messages over the existing `AgentService.Connect` stream, reusing the runner's already-open connection and 20-second `Ping`/`Heartbeat` keepalive.
-  - **Security invariant:** In `service/agent_connect.go`, `SubscribeEvents` authorizes every target exclusively with `subjectID` (the authenticated identity of the `Connect` stream), never via `daemon.ExposedTo`. Unauthorized targets are silently excluded or rejected without leaking existence.
-- **Local Unix Socket Fan-Out (`internal/agentd/events_socket.go`):**
+  - `ServerMessage.event_notice` (`WatchEvent`): Pushes authorized `WatchEvent` messages over the existing `RunnerService.Connect` stream, reusing the runner's already-open connection and 20-second `Ping`/`Heartbeat` keepalive.
+  - **Security invariant:** In `service/runner_connect.go`, `SubscribeEvents` authorizes every target exclusively with `subjectID` (the authenticated identity of the `Connect` stream), never via `daemon.ExposedTo`. Unauthorized targets are silently excluded or rejected without leaking existence.
+- **Local Unix Socket Fan-Out (`internal/runnerd/events_socket.go`):**
   - When `gs runner start` runs on Unix, it optionally binds a user-private Unix domain socket (`~/.gitslice/runner-events.sock` by default, mode `0600`, configurable via `--events-socket` / `GITSLICE_RUNNER_EVENTS_SOCK`, or `none` to disable).
-  - Local CLI watchers (`gs auto watch`, `gs submit`) connect to the socket when it matches the active server address. The runner computes the union of all local subscribers' filters, sends a single `SubscribeEvents` update over `AgentService.Connect`, and fans received `ServerMessage.event_notice` frames back out to matching local clients.
+  - Local CLI watchers (`gs auto watch`, `gs submit`) connect to the socket when it matches the active server address. The runner computes the union of all local subscribers' filters, sends a single `SubscribeEvents` update over `RunnerService.Connect`, and fans received `ServerMessage.event_notice` frames back out to matching local clients.
   - While local event subscribers are attached, `Daemon.ChecksIdle()` returns `false` so `DetachAfter` does not detach the connection mid-watch.
   - If no local runner is running, the runner is detached on standby, or it targets a different server, the CLI falls back transparently to `NotificationService.WatchEvents`.
 

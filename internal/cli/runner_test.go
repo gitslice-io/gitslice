@@ -11,14 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/agentd"
 	"gitslice.io/gitslice/internal/checkexec"
+	"gitslice.io/gitslice/internal/runnerd"
 )
 
 func TestRunnerInstallRendersRunnerStartCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "config")
-	p := &agentd.ServiceProbes{
+	p := &runnerd.ServiceProbes{
 		OSName:       "linux",
 		Executable:   func() (string, error) { return "/opt/gs", nil },
 		EvalSymlinks: func(path string) (string, error) { return path, nil },
@@ -28,7 +28,7 @@ func TestRunnerInstallRendersRunnerStartCommand(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, RunnerService: p}
-	if err := r.runRunnerInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "deploy-vm", Account: "gitslice", Print: true}); err != nil {
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, runnerd.InstallOptions{Name: "deploy-vm", Account: "gitslice", Print: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stdout.String(), `ExecStart="/opt/gs" runner start --name "deploy-vm" --account "gitslice"`) {
@@ -42,7 +42,7 @@ func TestRunnerDoctorInjectedChecksAndFailure(t *testing.T) {
 	r := Runner{
 		Home:   home,
 		Stdout: &stdout,
-		RunnerDoctorProbes: &agentd.DoctorProbes{
+		RunnerDoctorProbes: &runnerd.DoctorProbes{
 			DetectRuntime: func(context.Context) checkexec.RuntimeInfo {
 				return checkexec.RuntimeInfo{Err: errors.New("docker is stopped")}
 			},
@@ -83,7 +83,7 @@ func TestRunnerDoctorJSONUsesInjectedStatuses(t *testing.T) {
 	home := t.TempDir()
 	r := Runner{
 		Home: home,
-		RunnerDoctorProbes: &agentd.DoctorProbes{
+		RunnerDoctorProbes: &runnerd.DoctorProbes{
 			DetectRuntime: func(context.Context) checkexec.RuntimeInfo {
 				return checkexec.RuntimeInfo{Name: "podman", Path: "/bin/podman", Rootless: true}
 			},
@@ -103,7 +103,7 @@ func TestRunnerDoctorJSONUsesInjectedStatuses(t *testing.T) {
 	if err := r.runRunnerDoctor(context.Background(), commandOptions{Format: "json"}); err != nil {
 		t.Fatal(err)
 	}
-	var out agentd.DoctorOutput
+	var out runnerd.DoctorOutput
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("JSON = %q: %v", stdout.String(), err)
 	}
@@ -121,7 +121,7 @@ func TestRunnerServiceRenderGolden(t *testing.T) {
 		"PATH":             "/bin:/usr/bin",
 		"GITSLICE_FEATURE": "a&b",
 	}
-	if got, want := agentd.RenderSystemdService("ci.1", "/Applications/gs tool", `/work/a%"b\\c`, []string{"--account", "gitslice"}, env), `[Unit]
+	if got, want := runnerd.RenderSystemdService("ci.1", "/Applications/gs tool", `/work/a%"b\\c`, []string{"--account", "gitslice"}, env), `[Unit]
 Description=Gitslice runner ci.1
 Wants=network-online.target
 After=network-online.target
@@ -141,7 +141,7 @@ WantedBy=default.target
 		t.Fatalf("systemd unit =\n%s\nwant:\n%s", got, want)
 	}
 
-	if got, want := agentd.RenderLaunchdService("ci.1", "/Applications/gs&tool", "/work/a", []string{"--concurrency", "4"}, env, "/logs/a&b.log"), `<?xml version="1.0" encoding="UTF-8"?>
+	if got, want := runnerd.RenderLaunchdService("ci.1", "/Applications/gs&tool", "/work/a", []string{"--concurrency", "4"}, env, "/logs/a&b.log"), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -188,7 +188,7 @@ func TestRunnerInstallAndUninstallLinux(t *testing.T) {
 	accountHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "config")
 	var calls [][]string
-	p := &agentd.ServiceProbes{
+	p := &runnerd.ServiceProbes{
 		OSName:     "linux",
 		Executable: func() (string, error) { return "/opt/gs-real", nil },
 		EvalSymlinks: func(path string) (string, error) {
@@ -208,7 +208,7 @@ func TestRunnerInstallAndUninstallLinux(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, RunnerService: p}
-	if err := r.runRunnerInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci-1"}); err != nil {
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, runnerd.InstallOptions{Name: "ci-1"}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(accountHome, ".config", "systemd", "user", "gs-runner-ci-1.service")
@@ -242,7 +242,7 @@ func TestRunnerInstallAndUninstallLinux(t *testing.T) {
 func TestRunnerInstallAndUninstallLaunchd(t *testing.T) {
 	home := t.TempDir()
 	var calls [][]string
-	p := &agentd.ServiceProbes{
+	p := &runnerd.ServiceProbes{
 		OSName:       "darwin",
 		Executable:   func() (string, error) { return "/opt/gs", nil },
 		EvalSymlinks: func(path string) (string, error) { return path, nil },
@@ -256,7 +256,7 @@ func TestRunnerInstallAndUninstallLaunchd(t *testing.T) {
 		},
 	}
 	r := Runner{Home: home, Dir: t.TempDir(), RunnerService: p}
-	if err := r.runRunnerInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "mac-ci"}); err != nil {
+	if err := r.runRunnerInstall(context.Background(), commandOptions{Quiet: true}, runnerd.InstallOptions{Name: "mac-ci"}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "Library", "LaunchAgents", "io.gitslice.runner.mac-ci.plist")
@@ -285,7 +285,7 @@ func TestRunnerInstallPrintAndInvalidName(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "config")
 	called := false
-	p := &agentd.ServiceProbes{
+	p := &runnerd.ServiceProbes{
 		OSName:       "linux",
 		Executable:   func() (string, error) { return "/opt/gs", nil },
 		EvalSymlinks: func(path string) (string, error) { return path, nil },
@@ -295,7 +295,7 @@ func TestRunnerInstallPrintAndInvalidName(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	r := Runner{Home: home, Dir: t.TempDir(), Stdout: &stdout, RunnerService: p}
-	if err := r.runRunnerInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "ci", Print: true}); err != nil {
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, runnerd.InstallOptions{Name: "ci", Print: true}); err != nil {
 		t.Fatal(err)
 	}
 	if called || stdout.Len() == 0 {
@@ -305,7 +305,7 @@ func TestRunnerInstallPrintAndInvalidName(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("--print wrote %s: %v", path, err)
 	}
-	if err := r.runRunnerInstall(context.Background(), commandOptions{}, agentd.InstallOptions{Name: "bad/name"}); !isUserErrorCode(err, "invalid_args") {
+	if err := r.runRunnerInstall(context.Background(), commandOptions{}, runnerd.InstallOptions{Name: "bad/name"}); !isUserErrorCode(err, "invalid_args") {
 		t.Fatalf("invalid name error = %v", err)
 	}
 }
@@ -313,7 +313,7 @@ func TestRunnerInstallPrintAndInvalidName(t *testing.T) {
 func TestRunnerInstallWithoutAccountHomeProbeStaysUnderHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "")
-	p := &agentd.ServiceProbes{
+	p := &runnerd.ServiceProbes{
 		OSName:       "linux",
 		Executable:   func() (string, error) { return "/opt/gs", nil },
 		EvalSymlinks: func(path string) (string, error) { return path, nil },
@@ -323,7 +323,7 @@ func TestRunnerInstallWithoutAccountHomeProbeStaysUnderHome(t *testing.T) {
 		Command:      func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 	}
 	r := Runner{Home: home, Dir: t.TempDir(), RunnerService: p}
-	if err := r.runRunnerInstall(context.Background(), commandOptions{Quiet: true}, agentd.InstallOptions{Name: "guarded"}); err != nil {
+	if err := r.runRunnerInstall(context.Background(), commandOptions{Quiet: true}, runnerd.InstallOptions{Name: "guarded"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "gs-runner-guarded.service")); err != nil {
@@ -341,7 +341,7 @@ func TestMaybeHintRunnerInstall(t *testing.T) {
 			Home:   home,
 			Dir:    t.TempDir(),
 			Stderr: &stderr,
-			RunnerService: &agentd.ServiceProbes{
+			RunnerService: &runnerd.ServiceProbes{
 				OSName:   "linux",
 				UserHome: func() (string, error) { return home, nil },
 				Environ:  func() []string { return environ },
@@ -378,7 +378,7 @@ func TestMaybeHintRunnerInstall(t *testing.T) {
 	}
 
 	// Suppresses hint once the service file is installed.
-	unitPath := agentd.ServiceFilePath("linux", home, "podman-box")
+	unitPath := runnerd.ServiceFilePath("linux", home, "podman-box")
 	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
 		t.Fatal(err)
 	}

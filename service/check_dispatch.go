@@ -10,13 +10,13 @@ import (
 	"sort"
 	"strings"
 
-	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/automations"
 	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checks"
 	"gitslice.io/gitslice/internal/clusterbus"
 	"gitslice.io/gitslice/internal/keylock"
+	"gitslice.io/gitslice/internal/runnerhub"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -34,7 +34,7 @@ type checkDispatcher struct {
 	Engine      *automations.Engine
 	ObjectStore ObjectStore
 
-	hub        *agenthub.Hub
+	hub        *runnerhub.Hub
 	bus        clusterbus.Bus
 	serverAddr string
 
@@ -473,7 +473,7 @@ func (d *checkDispatcher) dispatchQueued(ctx context.Context, daemonID string) {
 }
 
 // sendRuns sends runs to a daemon process, one RunChecks per patchset.
-func (d *checkDispatcher) sendRuns(ctx context.Context, conn *agenthub.DaemonConn, runs []*corev1.CheckRun, logErrors bool) bool {
+func (d *checkDispatcher) sendRuns(ctx context.Context, conn *runnerhub.DaemonConn, runs []*corev1.CheckRun, logErrors bool) bool {
 	grouped := map[string][]*corev1.CheckRun{}
 	for _, run := range runs {
 		if run == nil || run.Provenance != "ci" {

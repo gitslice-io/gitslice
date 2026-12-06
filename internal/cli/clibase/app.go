@@ -30,7 +30,7 @@ type Session interface {
 	ChangesetStack() corev1.ChangesetStackServiceClient
 	Repository() corev1.RepositoryServiceClient
 	Blob() corev1.BlobServiceClient
-	Agent() corev1.AgentServiceClient
+	Runner() corev1.RunnerServiceClient
 	Check() corev1.CheckServiceClient
 	Secret() corev1.SecretServiceClient
 	Automation() corev1.AutomationServiceClient

@@ -21,7 +21,7 @@ const (
 // ringDaemon rings for the daemon in the background, trying a few times. A
 // daemon nobody hears loses its standby, so it counts as offline and its
 // queued runs can move to another daemon of the pool.
-func (s *AgentService) ringDaemon(ctx context.Context, daemonID string, queued int) {
+func (s *RunnerService) ringDaemon(ctx context.Context, daemonID string, queued int) {
 	if s.doorbell == nil || daemonID == "" {
 		return
 	}
@@ -61,7 +61,7 @@ func (s *AgentService) ringDaemon(ctx context.Context, daemonID string, queued i
 // replica receiving listening==0 from the doorbell does not clear its
 // standby_until horizon. Read-only checks run first to avoid unnecessary
 // worker_leases writes.
-func (s *AgentService) daemonConnectedElsewhere(ctx context.Context, daemonID string) bool {
+func (s *RunnerService) daemonConnectedElsewhere(ctx context.Context, daemonID string) bool {
 	if s == nil {
 		return false
 	}

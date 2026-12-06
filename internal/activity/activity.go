@@ -20,12 +20,16 @@ import (
 	"time"
 )
 
-// DaemonConnectPath is the agent daemons' long-lived Connect stream
-// (AgentService/Connect). An open stream is not activity: a connected daemon
+// RunnerConnectPath is the runners' long-lived Connect stream
+// (RunnerService/Connect), and DaemonConnectPath is its legacy alias
+// (AgentService/Connect). An open stream is not activity: a connected runner
 // with nothing to do would otherwise keep the server awake for as long as it
-// stays connected. The daemon's messages that carry work (check updates,
-// agent events) count as activity one by one; see service.AgentService.
-const DaemonConnectPath = "/gitslice.core.v1.AgentService/Connect"
+// stays connected. Messages that carry work (check updates, event subscriptions)
+// count as activity one by one; see service.RunnerService.
+const (
+	RunnerConnectPath = "/gitslice.core.v1.RunnerService/Connect"
+	DaemonConnectPath = "/gitslice.core.v1.AgentService/Connect"
+)
 
 // IdleAfter is how long after the last request ends the loops keep going.
 const IdleAfter = 5 * time.Minute
@@ -164,7 +168,7 @@ func isExemptRequest(r *http.Request) bool {
 		return true
 	}
 	switch r.URL.Path {
-	case "/metrics", "/healthz", "/readyz", DaemonConnectPath:
+	case "/metrics", "/healthz", "/readyz", RunnerConnectPath, DaemonConnectPath:
 		return true
 	}
 	return strings.HasPrefix(r.URL.Path, "/grpc.health.v1.Health/")

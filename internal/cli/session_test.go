@@ -42,7 +42,7 @@ func TestSessionCachesServiceClients(t *testing.T) {
 	if s.Blob() == nil || s.Blob() != s.Blob() {
 		t.Fatal("expected cached BlobServiceClient instance")
 	}
-	if s.Agent() == nil || s.Agent() != s.Agent() {
+	if s.Runner() == nil || s.Runner() != s.Runner() {
 		t.Fatal("expected cached AgentServiceClient instance")
 	}
 	if s.Check() == nil || s.Check() != s.Check() {

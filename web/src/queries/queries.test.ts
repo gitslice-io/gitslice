@@ -5,10 +5,10 @@ import { RpcError } from "../api/rpcError";
 import type { ApiClient } from "../api/useApi";
 import { accountProfileQuery, accountSlicesQuery } from "./accounts";
 import {
-  agentDaemonsKey,
-  agentDaemonsQuery,
-  sliceDaemonsQuery
-} from "./agents";
+  runnersKey,
+  runnersQuery,
+  sliceRunnersQuery
+} from "./runners";
 import {
   authStatusQuery,
   ownedAgentsKey,
@@ -50,7 +50,7 @@ function run<T>(options: { queryFn?: unknown }, context: Record<string, unknown>
 describe("query options", () => {
   it("unwraps list responses, so the cache holds the arrays", async () => {
     const api = {
-      listDaemons: vi.fn().mockResolvedValue({ daemons: [{ id: "d1" }] }),
+      listRunners: vi.fn().mockResolvedValue({ daemons: [{ id: "d1" }] }),
       listCheckRuns: vi.fn().mockResolvedValue({ runs: [{ id: "r1" }] }),
       listAutomationRuns: vi.fn().mockResolvedValue({}),
       listAutomationRunLogs: vi.fn().mockResolvedValue({ logs: [{ seq: "1", chunk: "ok\n" }] }),
@@ -59,7 +59,7 @@ describe("query options", () => {
       listSecrets: vi.fn().mockResolvedValue({ secrets: [{ id: "s1", name: "TOKEN" }] }),
       listSliceSecrets: vi.fn().mockResolvedValue({ secrets: [{ name: "TOKEN" }] })
     } as unknown as ApiClient;
-    await expect(run(agentDaemonsQuery(api))).resolves.toEqual([{ id: "d1" }]);
+    await expect(run(runnersQuery(api))).resolves.toEqual([{ id: "d1" }]);
     await expect(run(checkRunsQuery(api, "cs_1", "ps_1"))).resolves.toEqual([{ id: "r1" }]);
     await expect(run(automationRunsQuery(api, "cs_1"))).resolves.toEqual([]);
     expect(api.listAutomationRuns).toHaveBeenCalledWith({ changesetId: "cs_1", limit: 50 });
@@ -74,7 +74,7 @@ describe("query options", () => {
 
   it("keeps keys the callers invalidate by prefix", () => {
     const slice = { account: "acme", slice: "shop" };
-    expect(sliceDaemonsQuery({} as ApiClient, slice).queryKey.slice(0, 1)).toEqual(agentDaemonsKey);
+    expect(sliceRunnersQuery({} as ApiClient, slice).queryKey.slice(0, 1)).toEqual(runnersKey);
     expect(checkRunsQuery({} as ApiClient, "cs_1", "ps_2").queryKey).toEqual([...checkRunsKeyPrefix("cs_1"), "ps_2"]);
     expect(automationRunLogsQuery({} as ApiClient, "run_7").queryKey).toEqual(["automationRunLogs", "run_7"]);
     expect(authStatusQuery({} as ApiClient).queryKey).toEqual(["authStatus"]);
@@ -144,7 +144,7 @@ describe("query options", () => {
     await expect(run(globalRefQuery(api))).rejects.toThrow(/commit id/);
 
     const client = new QueryClient();
-    const options = sliceDaemonsQuery({} as ApiClient, { account: "acme", slice: "shop" });
+    const options = sliceRunnersQuery({} as ApiClient, { account: "acme", slice: "shop" });
     client.setQueryData(options.queryKey, [{ id: "d1" }]);
     expect(client.getQueryData(options.queryKey)).toEqual([{ id: "d1" }]);
   });

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/agentd"
 	"gitslice.io/gitslice/internal/model"
+	"gitslice.io/gitslice/internal/runnerd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -82,9 +82,9 @@ func (r Runner) openPushEventStream(
 
 		// 1. Try local runner socket reuse when permitted.
 		if !direct {
-			sockPath := agentd.ResolveEventsSocketPath("", r.Home, os.Getenv)
+			sockPath := runnerd.ResolveEventsSocketPath("", r.Home, os.Getenv)
 			if sockPath != "" && strings.TrimSpace(cfg.Token) != "" {
-				localCh, closeLocal, derr := agentd.DialEventsSocket(ctx, sockPath, cfg.ServerAddr, cfg.Token, agentd.LocalEventSubscribeRequest{
+				localCh, closeLocal, derr := runnerd.DialEventsSocket(ctx, sockPath, cfg.ServerAddr, cfg.Token, runnerd.LocalEventSubscribeRequest{
 					ChangesetIDs:     append([]string(nil), req.GetChangesetIds()...),
 					AutomationRunIDs: append([]string(nil), req.GetAutomationRunIds()...),
 					IncludeInbox:     req.GetIncludeInbox(),

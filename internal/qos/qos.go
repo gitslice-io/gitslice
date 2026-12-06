@@ -114,11 +114,15 @@ func Classify(headerValue, method string) Priority {
 	return base
 }
 
-const daemonConnectPath = "/gitslice.core.v1.AgentService/Connect"
+const (
+	runnerConnectPath = "/gitslice.core.v1.RunnerService/Connect"
+	daemonConnectPath = "/gitslice.core.v1.AgentService/Connect"
+)
 
 // IsExemptMethod reports whether method/path must bypass QoS load shedding:
 // health probes, Prometheus metrics, and long-lived passive control/watch
-// streams (AgentService/Connect, CheckService/StreamCheckRun) whose lifetimes
+// streams (RunnerService/Connect, legacy AgentService/Connect,
+// CheckService/StreamCheckRun, NotificationService/WatchEvents) whose lifetimes
 // would otherwise occupy active RPC concurrency slots indefinitely.
 func IsExemptMethod(method string) bool {
 	if method == "" {
@@ -127,6 +131,7 @@ func IsExemptMethod(method string) bool {
 	return method == "/healthz" ||
 		method == "/readyz" ||
 		method == "/metrics" ||
+		method == runnerConnectPath ||
 		method == daemonConnectPath ||
 		method == streamCheckRunPath ||
 		method == watchEventsPath ||

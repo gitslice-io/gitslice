@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authz"
 	"gitslice.io/gitslice/internal/model"
 	"gitslice.io/gitslice/internal/pubsub"
+	"gitslice.io/gitslice/internal/runnerhub"
 	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -32,7 +32,7 @@ type CheckService struct {
 
 	checkLogs  *pubsub.Hub[*corev1.CheckRunLog]
 	dispatcher *checkDispatcher
-	hub        *agenthub.Hub
+	hub        *runnerhub.Hub
 
 	localFlakeMu    sync.Mutex
 	localFlakeState *dispatcherFlakeState

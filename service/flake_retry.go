@@ -768,9 +768,9 @@ func (c *FlakeRetryController) isCheckRequired(
 }
 
 // maybeAutoRetryFlakyCheckAsync schedules bounded asynchronous flake evaluation
-// so AgentService.handleCheckRunUpdate never blocks the daemon Connect receive
+// so RunnerService.handleCheckRunUpdate never blocks the daemon Connect receive
 // loop (preserving heartbeats and lease renewals).
-func (s *AgentService) maybeAutoRetryFlakyCheckAsync(ctx context.Context, failedRun *corev1.CheckRun) {
+func (s *RunnerService) maybeAutoRetryFlakyCheckAsync(ctx context.Context, failedRun *corev1.CheckRun) {
 	if s == nil || failedRun == nil || s.Checks == nil || s.Changesets == nil || s.Slices == nil || s.dispatcher == nil {
 		return
 	}

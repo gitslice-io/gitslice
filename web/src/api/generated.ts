@@ -6,7 +6,7 @@ import type {
   MessageShape
 } from "@bufbuild/protobuf";
 
-import type { AgentService } from "../gen/proto/core/v1/agent_pb";
+import type { RunnerService } from "../gen/proto/core/v1/runner_pb";
 import type { AuthService } from "../gen/proto/core/v1/auth_pb";
 import type { BlobService } from "../gen/proto/core/v1/blob_pb";
 import type { ChangesetService, ChangesetStackService } from "../gen/proto/core/v1/changeset_pb";
@@ -103,7 +103,7 @@ export type ServiceApi<S extends DescService> = {
 
 // Every RPC of the services a browser calls.
 export type GeneratedApi = ServiceApi<typeof AuthService> &
-  ServiceApi<typeof AgentService> &
+  ServiceApi<typeof RunnerService> &
   ServiceApi<typeof BlobService> &
   ServiceApi<typeof CheckService> &
   ServiceApi<typeof ChangesetService> &

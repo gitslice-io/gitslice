@@ -23,10 +23,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"gitslice.io/gitslice/internal/agentd"
 	"gitslice.io/gitslice/internal/automationspec"
 	"gitslice.io/gitslice/internal/checkexec"
 	"gitslice.io/gitslice/internal/checks"
+	"gitslice.io/gitslice/internal/runnerd"
 	"gitslice.io/gitslice/internal/secretmask"
 )
 
@@ -194,7 +194,7 @@ func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, token, ac
 	if len(labels) > 0 {
 		payload["labels"] = labels
 	}
-	if meta := runnerMetadataToOutput(agentd.CollectRunnerMetadata(labels, agentd.DetectContainerRuntimes(), !checkexec.RequireContainerChecks(), 1)); meta != nil {
+	if meta := runnerMetadataToOutput(runnerd.CollectRunnerMetadata(labels, runnerd.DetectContainerRuntimes(), !checkexec.RequireContainerChecks(), 1)); meta != nil {
 		payload["metadata"] = meta
 	}
 	body, _ := json.Marshal(payload)

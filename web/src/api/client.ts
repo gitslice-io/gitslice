@@ -2,7 +2,7 @@ import { ConnectError, Code, createClient, type Interceptor } from "@connectrpc/
 import { createConnectTransport } from "@connectrpc/connect-web";
 import type { DescMethod, DescService } from "@bufbuild/protobuf";
 
-import { AgentService } from "../gen/proto/core/v1/agent_pb";
+import { RunnerService } from "../gen/proto/core/v1/runner_pb";
 import { AuthService } from "../gen/proto/core/v1/auth_pb";
 import { BlobService } from "../gen/proto/core/v1/blob_pb";
 import { CheckService } from "../gen/proto/core/v1/check_pb";
@@ -22,11 +22,11 @@ import { decodeMessage, encodeMessage } from "./codec";
 import { RpcError, defaultApiBaseUrl, type CreateApiClientOptions } from "./rpcError";
 
 // The services a browser calls. AutomationRunService, WorkspaceService and the
-// daemon half of AgentService are for the CLI and agents, and share method
+// daemon half of RunnerService are for the CLI and agents, and share method
 // names (readFile, listDirectory, getChangeset) with these.
 export const API_SERVICES: readonly DescService[] = [
   AuthService,
-  AgentService,
+  RunnerService,
   BlobService,
   CheckService,
   ChangesetService,

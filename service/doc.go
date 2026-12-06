@@ -4,5 +4,5 @@
 // object-store interfaces, including [RepositoryService], [SliceService],
 // [WorkspaceService], [ChangesetService], [ChangesetStackService],
 // [BlobService], [CheckService], [AutomationService], [AutomationRunService],
-// [AgentService], [AuthService], [SecretService], and [FeedbackService].
+// [RunnerService], [AuthService], [SecretService], and [FeedbackService].
 package service

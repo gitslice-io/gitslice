@@ -13,8 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/internal/agentd"
 	"gitslice.io/gitslice/internal/checkexec"
+	"gitslice.io/gitslice/internal/runnerd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -152,7 +152,7 @@ func runnerDaemonToOutput(daemon *corev1.AgentDaemon) runnerDaemonOutput {
 		Groups:      append([]string(nil), daemon.GetGroups()...),
 		Metadata:    runnerMetadataToOutput(daemon.GetMetadata()),
 		Stats24H:    runnerStatsSummaryToOutput(daemon.GetStats_24H()),
-		specSummary: agentd.FormatRunnerSpec(daemon.GetMetadata()),
+		specSummary: runnerd.FormatRunnerSpec(daemon.GetMetadata()),
 	}
 	for _, ref := range daemon.GetExposedTo() {
 		out.ExposedTo = append(out.ExposedTo, sliceRefLabel(ref))
@@ -193,7 +193,7 @@ func (r Runner) runnerCommand(opts *commandOptions) *cobra.Command {
 	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
 	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
-	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_RUNNER_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
+	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", runnerd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_RUNNER_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
 	startCmd.Flags().StringVar(&start.EventsSocket, "events-socket", "", "local Unix socket path for multiplexing gs auto watch push events over this runner's connection (default ~/.gitslice/runner-events.sock; \"none\" to disable; env GITSLICE_RUNNER_EVENTS_SOCK)")
 	_ = startCmd.Flags().MarkHidden("idle-timeout")
 
@@ -376,14 +376,14 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 
 	r.maybeHintRunnerInstall(opts, in)
 
-	runtimeName := agentd.AutomationRuntimeName
+	runtimeName := runnerd.AutomationRuntimeName
 
 	root := r.cwd()
 	if abs, err := filepath.Abs(root); err == nil {
 		root = abs
 	}
 
-	detachAfter, err := agentd.DetachAfterFor(in.DetachSet, in.DetachAfter)
+	detachAfter, err := runnerd.DetachAfterFor(in.DetachSet, in.DetachAfter)
 	if err != nil {
 		return err
 	}
@@ -426,13 +426,13 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 		}
 	}
 
-	daemon := agentd.NewDaemon(signalCtx, host)
+	daemon := runnerd.NewDaemon(signalCtx, host)
 	daemon.WorkingDir = root
 	daemon.Name = in.Name
 	daemon.Labels = runnerLabels
-	daemon.CheckSlots = agentd.CheckSlotsFor(in.Concurrency)
+	daemon.CheckSlots = runnerd.CheckSlotsFor(in.Concurrency)
 	daemon.DetachAfter = detachAfter
-	daemon.EventsSocket = agentd.ResolveEventsSocketPath(in.EventsSocket, r.Home, os.Getenv)
+	daemon.EventsSocket = runnerd.ResolveEventsSocketPath(in.EventsSocket, r.Home, os.Getenv)
 	daemon.Quiet = opts.Quiet
 	runErr := daemon.Run(signalCtx, runtimeName, idleTimeout, true)
 	stopSignals()
@@ -440,8 +440,8 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 	return runErr
 }
 
-func (r Runner) runnerHost(cfg UserConfig, opts commandOptions) agentd.HostCallbacks {
-	return agentd.HostCallbacks{
+func (r Runner) runnerHost(cfg UserConfig, opts commandOptions) runnerd.HostCallbacks {
+	return runnerd.HostCallbacks{
 		ServerAddr:          cfg.ServerAddr,
 		Token:               cfg.Token,
 		Home:                r.Home,
@@ -457,7 +457,7 @@ func (r Runner) runnerHost(cfg UserConfig, opts commandOptions) agentd.HostCallb
 		InsecureFromContext: insecureFromContext,
 		EnvServerAddr:       envServerAddrOverride,
 		ObjectCache:         r.objectCache,
-		FetchCheckBatch: func(ctx context.Context, rf agentd.BatchReadClient, cache *clientcache.ObjectCache, rootTreeID string, targets []agentd.BatchReadTarget, workers int) error {
+		FetchCheckBatch: func(ctx context.Context, rf runnerd.BatchReadClient, cache *clientcache.ObjectCache, rootTreeID string, targets []runnerd.BatchReadTarget, workers int) error {
 			readTargets := make([]remoteReadTarget, len(targets))
 			for i, t := range targets {
 				readTargets[i] = remoteReadTarget{Path: t.Path, ContentHash: t.ContentHash, Size: t.Size}
@@ -469,7 +469,7 @@ func (r Runner) runnerHost(cfg UserConfig, opts commandOptions) agentd.HostCallb
 			})
 			return err
 		},
-		CheckTreeWriter: agentd.CheckTreeWriter{
+		CheckTreeWriter: runnerd.CheckTreeWriter{
 			EnsureDir: ensureConfinedDir,
 			WriteFile: writeConfinedWorkspaceFile,
 		},
@@ -502,7 +502,7 @@ func (r Runner) runnerDoctorCommand(opts *commandOptions) *cobra.Command {
 func (r Runner) runRunnerDoctor(ctx context.Context, opts commandOptions) error {
 	checks := r.runnerDoctorChecks(ctx)
 	if opts.JSONOutput() {
-		if err := r.writeJSONOutput(opts, agentd.DoctorOutput{Checks: checks}); err != nil {
+		if err := r.writeJSONOutput(opts, runnerd.DoctorOutput{Checks: checks}); err != nil {
 			return err
 		}
 	} else if !opts.Quiet {
@@ -510,35 +510,35 @@ func (r Runner) runRunnerDoctor(ctx context.Context, opts commandOptions) error 
 			fmt.Fprintf(r.stdout(), "%s  %s  %s\n", check.Status, check.Name, check.Detail)
 		}
 	}
-	return agentd.DoctorFailure(checks)
+	return runnerd.DoctorFailure(checks)
 }
 
-func (r Runner) runnerDoctorChecks(ctx context.Context) []agentd.DoctorCheck {
+func (r Runner) runnerDoctorChecks(ctx context.Context) []runnerd.DoctorCheck {
 	cfg, cfgErr := r.readPartialUserConfig()
-	return agentd.RunDoctorChecks(ctx, agentd.DoctorConfig{
+	return runnerd.RunDoctorChecks(ctx, runnerd.DoctorConfig{
 		Token:         cfg.Token,
 		SubjectID:     cfg.SubjectID,
 		ConfigPath:    r.userConfigPath(),
 		ConfigErr:     cfgErr,
 		DescribeToken: describeToken,
-	}, agentd.MergeDoctorProbes(r.RunnerDoctorProbes))
+	}, runnerd.MergeDoctorProbes(r.RunnerDoctorProbes))
 }
 
 func (r Runner) maybeHintRunnerInstall(opts commandOptions, in runnerStartOptions) {
 	if opts.Quiet || opts.JSONOutput() {
 		return
 	}
-	p := agentd.MergeServiceProbes(r.RunnerService)
+	p := runnerd.MergeServiceProbes(r.RunnerService)
 	if p.OSName != "linux" && p.OSName != "darwin" {
 		return
 	}
-	if agentd.RunningUnderServiceManager(p.Environ()) {
+	if runnerd.RunningUnderServiceManager(p.Environ()) {
 		return
 	}
-	if agentd.IsServiceInstalled(p, r.homeDir(), in.Name) {
+	if runnerd.IsServiceInstalled(p, r.homeDir(), in.Name) {
 		return
 	}
-	installOpts := agentd.InstallOptions{
+	installOpts := runnerd.InstallOptions{
 		Name:             in.Name,
 		Account:          in.Account,
 		Labels:           in.Labels,
@@ -548,11 +548,11 @@ func (r Runner) maybeHintRunnerInstall(opts commandOptions, in runnerStartOption
 	if in.PollIntervalSet {
 		installOpts.PollInterval = in.PollInterval
 	}
-	fmt.Fprintf(r.stderr(), "hint: runner service is not installed on this machine; run %q to configure all container and host runtimes and keep the runner active in the background.\n", agentd.FormatInstallCommand(installOpts))
+	fmt.Fprintf(r.stderr(), "hint: runner service is not installed on this machine; run %q to configure all container and host runtimes and keep the runner active in the background.\n", runnerd.FormatInstallCommand(installOpts))
 }
 
 func (r Runner) runnerInstallCommand(opts *commandOptions) *cobra.Command {
-	in := agentd.InstallOptions{}
+	in := runnerd.InstallOptions{}
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install a CI & automation runner as a background user service",
@@ -586,14 +586,14 @@ func (r Runner) runnerUninstallCommand(opts *commandOptions) *cobra.Command {
 	}
 }
 
-func (r Runner) runRunnerInstall(ctx context.Context, opts commandOptions, in agentd.InstallOptions) error {
+func (r Runner) runRunnerInstall(ctx context.Context, opts commandOptions, in runnerd.InstallOptions) error {
 	workingDir, err := filepath.Abs(r.homeDir())
 	if err != nil {
 		return err
 	}
-	return agentd.InstallService(ctx, agentd.MergeServiceProbes(r.RunnerService), r.homeDir(), workingDir, in, opts.Quiet, r.stdout())
+	return runnerd.InstallService(ctx, runnerd.MergeServiceProbes(r.RunnerService), r.homeDir(), workingDir, in, opts.Quiet, r.stdout())
 }
 
 func (r Runner) runRunnerUninstall(ctx context.Context, opts commandOptions, requestedName string) error {
-	return agentd.UninstallService(ctx, agentd.MergeServiceProbes(r.RunnerService), r.homeDir(), requestedName, opts.Quiet, r.stdout())
+	return runnerd.UninstallService(ctx, runnerd.MergeServiceProbes(r.RunnerService), r.homeDir(), requestedName, opts.Quiet, r.stdout())
 }

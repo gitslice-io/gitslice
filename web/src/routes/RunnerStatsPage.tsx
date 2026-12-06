@@ -8,8 +8,8 @@ import { PageHeader } from "../components/PageHeader";
 import { RunnerStatsView, RunnerWindowSwitcher } from "../components/slices/RunnerStatsPanel";
 import { RunnerIdChip, RunnerStatusPill } from "../components/slices/RunnerUI";
 import { getErrorMessage, SliceLoadingBlock, SliceNotice } from "../components/slices/SlicePageParts";
-import { daemonName } from "../lib/daemons";
-import { daemonStatsQuery, type RunnerStatsWindow } from "../queries/agents";
+import { daemonName } from "../lib/runners";
+import { runnerStatsQuery, type RunnerStatsWindow } from "../queries/runners";
 import type { RunnerStatsSearch } from "./searchSchemas";
 
 export function RunnerStatsPage() {
@@ -24,7 +24,7 @@ export function RunnerStatsPage() {
 
   const enabled = Boolean(isLoaded && isSignedIn && daemonId);
   const query = useQuery({
-    ...daemonStatsQuery(api, daemonId, window),
+    ...runnerStatsQuery(api, daemonId, window),
     enabled,
     retry: false
   });

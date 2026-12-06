@@ -1,4 +1,4 @@
-import type * as AgentProto from "../gen/proto/core/v1/agent_pb";
+import type * as RunnerProto from "../gen/proto/core/v1/runner_pb";
 import type * as AuthProto from "../gen/proto/core/v1/auth_pb";
 import type * as BlobProto from "../gen/proto/core/v1/blob_pb";
 import type * as ChangesetProto from "../gen/proto/core/v1/changeset_pb";
@@ -160,15 +160,15 @@ export type MarkNotificationReadRequest = NormalizedRequest<NotificationProto.Ma
 export type MarkAllNotificationsReadResponse = NormalizedMessage<NotificationProto.MarkAllNotificationsReadResponse>;
 
 // Agents
-export type AgentDaemon = NormalizedMessage<AgentProto.AgentDaemon>;
-export type RunnerStatsSummary = NormalizedMessage<AgentProto.RunnerStatsSummary>;
-export type RunnerCheckStat = NormalizedMessage<AgentProto.RunnerCheckStat>;
-export type RunnerStatsBucket = NormalizedMessage<AgentProto.RunnerStatsBucket>;
-export type RunnerRecentRun = NormalizedMessage<AgentProto.RunnerRecentRun>;
-export type ListDaemonsRequest = NormalizedRequest<AgentProto.ListDaemonsRequest>;
-export type ListDaemonsResponse = NormalizedMessage<AgentProto.ListDaemonsResponse>;
-export type GetDaemonStatsRequest = NormalizedRequest<AgentProto.GetDaemonStatsRequest>;
-export type GetDaemonStatsResponse = NormalizedMessage<AgentProto.GetDaemonStatsResponse>;
+export type AgentDaemon = NormalizedMessage<RunnerProto.AgentDaemon>;
+export type RunnerStatsSummary = NormalizedMessage<RunnerProto.RunnerStatsSummary>;
+export type RunnerCheckStat = NormalizedMessage<RunnerProto.RunnerCheckStat>;
+export type RunnerStatsBucket = NormalizedMessage<RunnerProto.RunnerStatsBucket>;
+export type RunnerRecentRun = NormalizedMessage<RunnerProto.RunnerRecentRun>;
+export type ListDaemonsRequest = NormalizedRequest<RunnerProto.ListDaemonsRequest>;
+export type ListDaemonsResponse = NormalizedMessage<RunnerProto.ListDaemonsResponse>;
+export type GetDaemonStatsRequest = NormalizedRequest<RunnerProto.GetDaemonStatsRequest>;
+export type GetDaemonStatsResponse = NormalizedMessage<RunnerProto.GetDaemonStatsResponse>;
 
 // Secrets
 export type SecretScope = NormalizedMessage<SecretProto.SecretScope>;

@@ -5,7 +5,7 @@ import (
 	"os"
 
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/internal/agentd"
+	"gitslice.io/gitslice/internal/runnerd"
 )
 
 func (r Runner) stdin() io.Reader {
@@ -74,7 +74,7 @@ func (r Runner) Getenv(key string) string {
 		if value, ok := r.Env[key]; ok {
 			return value
 		}
-		if agentd.IsSensitiveHostEnvKey(key, false) {
+		if runnerd.IsSensitiveHostEnvKey(key, false) {
 			return ""
 		}
 	}

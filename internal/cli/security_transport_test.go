@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"gitslice.io/gitslice/internal/agentd"
+	"gitslice.io/gitslice/internal/runnerd"
 )
 
 func TestResolveDialTargetTLSDefaultsAndBearerSecurity(t *testing.T) {
@@ -58,7 +58,7 @@ func TestResolveDialTargetTLSDefaultsAndBearerSecurity(t *testing.T) {
 }
 
 func TestResolveRunChecksServerAddrPinsConfiguredServer(t *testing.T) {
-	got, err := agentd.ResolveRunChecksServerAddr("https://api.gitslice.io:443", "evil.attacker.example:50051")
+	got, err := runnerd.ResolveRunChecksServerAddr("https://api.gitslice.io:443", "evil.attacker.example:50051")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -66,11 +66,11 @@ func TestResolveRunChecksServerAddrPinsConfiguredServer(t *testing.T) {
 		t.Fatalf("got %q, want configured server address", got)
 	}
 
-	if _, err := agentd.ResolveRunChecksServerAddr("", "evil.attacker.example:50051"); err == nil {
+	if _, err := runnerd.ResolveRunChecksServerAddr("", "evil.attacker.example:50051"); err == nil {
 		t.Fatal("expected untrusted non-loopback req.ServerAddr to be rejected when daemon ServerAddr is empty")
 	}
 
-	gotLoopback, err := agentd.ResolveRunChecksServerAddr("", "127.0.0.1:50051")
+	gotLoopback, err := runnerd.ResolveRunChecksServerAddr("", "127.0.0.1:50051")
 	if err != nil || gotLoopback != "127.0.0.1:50051" {
 		t.Fatalf("expected loopback fallback in tests, got %q (err=%v)", gotLoopback, err)
 	}
@@ -79,17 +79,17 @@ func TestResolveRunChecksServerAddrPinsConfiguredServer(t *testing.T) {
 func TestNormalizeDoorbellURLRequiresWSSForRemoteTLS(t *testing.T) {
 	t.Setenv("GS_INSECURE", "")
 
-	if _, err := agentd.NormalizeDoorbellURL("ws://doorbell.gitslice.io/wait", true, false); err == nil {
+	if _, err := runnerd.NormalizeDoorbellURL("ws://doorbell.gitslice.io/wait", true, false); err == nil {
 		t.Fatal("expected ws:// doorbell URL to be rejected when requireTLS is true")
 	}
-	if _, err := agentd.NormalizeDoorbellURL("http://doorbell.gitslice.io/wait", false, false); err == nil {
+	if _, err := runnerd.NormalizeDoorbellURL("http://doorbell.gitslice.io/wait", false, false); err == nil {
 		t.Fatal("expected http:// doorbell URL to non-loopback host to be rejected")
 	}
-	got, err := agentd.NormalizeDoorbellURL("https://doorbell.gitslice.io/wait?daemon=1", true, false)
+	got, err := runnerd.NormalizeDoorbellURL("https://doorbell.gitslice.io/wait?daemon=1", true, false)
 	if err != nil || got != "wss://doorbell.gitslice.io/wait?daemon=1" {
 		t.Fatalf("NormalizeDoorbellURL(https) = %q, err=%v", got, err)
 	}
-	gotLoop, err := agentd.NormalizeDoorbellURL("ws://127.0.0.1:9123/wait", false, false)
+	gotLoop, err := runnerd.NormalizeDoorbellURL("ws://127.0.0.1:9123/wait", false, false)
 	if err != nil || gotLoop != "ws://127.0.0.1:9123/wait" {
 		t.Fatalf("NormalizeDoorbellURL(loopback ws) = %q, err=%v", gotLoop, err)
 	}

@@ -22,7 +22,7 @@ func (r Runner) runRunnerStatus(ctx context.Context, opts commandOptions, forSli
 			}
 		}
 		var err error
-		res, err = s.Agent().ListDaemons(s.Ctx(), request)
+		res, err = s.Runner().ListRunners(s.Ctx(), request)
 		return err
 	}); err != nil {
 		return err
@@ -185,7 +185,7 @@ type runnerStatsOutput struct {
 func (r Runner) runRunnerStats(ctx context.Context, opts commandOptions, selector, window string) error {
 	var resp *corev1.GetDaemonStatsResponse
 	if err := r.withSession(ctx, func(s *Session) error {
-		listed, err := s.Agent().ListDaemons(s.Ctx(), &corev1.ListDaemonsRequest{})
+		listed, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
 		if err != nil {
 			return err
 		}
@@ -218,7 +218,7 @@ func (r Runner) runRunnerStats(ctx context.Context, opts commandOptions, selecto
 				return userError("ambiguous_daemon", "multiple runners available; specify a runner name or id", "Run gs runner status to list them, then gs runner stats <runner>.")
 			}
 		}
-		resp, err = s.Agent().GetDaemonStats(s.Ctx(), &corev1.GetDaemonStatsRequest{
+		resp, err = s.Runner().GetRunnerStats(s.Ctx(), &corev1.GetDaemonStatsRequest{
 			DaemonId: target.GetId(),
 			Window:   window,
 		})
@@ -329,7 +329,7 @@ func (r Runner) runRunnerStats(ctx context.Context, opts commandOptions, selecto
 func (r Runner) runRunnerLabel(ctx context.Context, opts commandOptions, selector string, input []string, add, remove, clear bool) error {
 	var updated *corev1.AgentDaemon
 	if err := r.withSession(ctx, func(s *Session) error {
-		res, err := s.Agent().ListDaemons(s.Ctx(), &corev1.ListDaemonsRequest{})
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
 		if err != nil {
 			return err
 		}
@@ -358,7 +358,7 @@ func (r Runner) runRunnerLabel(ctx context.Context, opts commandOptions, selecto
 		default:
 			next = append([]string(nil), input...)
 		}
-		updated, err = s.Agent().SetDaemonLabels(s.Ctx(), &corev1.SetDaemonLabelsRequest{
+		updated, err = s.Runner().SetRunnerLabels(s.Ctx(), &corev1.SetDaemonLabelsRequest{
 			DaemonId: daemon.GetId(),
 			Labels:   next,
 		})
@@ -386,7 +386,7 @@ func (r Runner) runRunnerLabel(ctx context.Context, opts commandOptions, selecto
 func (r Runner) runRunnerRename(ctx context.Context, opts commandOptions, selector, newName string) error {
 	var renamed *corev1.AgentDaemon
 	if err := r.withSession(ctx, func(s *Session) error {
-		res, err := s.Agent().ListDaemons(s.Ctx(), &corev1.ListDaemonsRequest{})
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
 		if err != nil {
 			return err
 		}
@@ -394,7 +394,7 @@ func (r Runner) runRunnerRename(ctx context.Context, opts commandOptions, select
 		if err != nil {
 			return err
 		}
-		renamed, err = s.Agent().RenameDaemon(s.Ctx(), &corev1.RenameDaemonRequest{DaemonId: daemon.GetId(), DisplayName: newName})
+		renamed, err = s.Runner().RenameRunner(s.Ctx(), &corev1.RenameDaemonRequest{DaemonId: daemon.GetId(), DisplayName: newName})
 		if err != nil {
 			if grpcstatus.Code(err) == codes.AlreadyExists {
 				return userError("name_taken", grpcstatus.Convert(err).Message(), "Pick another name; gs runner status lists the account's runners.")
@@ -425,7 +425,7 @@ func (r Runner) runRunnerExpose(ctx context.Context, opts commandOptions, select
 	var updated *corev1.AgentDaemon
 	var ref *corev1.SliceRef
 	if err := r.withSession(ctx, func(s *Session) error {
-		res, err := s.Agent().ListDaemons(s.Ctx(), &corev1.ListDaemonsRequest{})
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
 		if err != nil {
 			return err
 		}
@@ -438,9 +438,9 @@ func (r Runner) runRunnerExpose(ctx context.Context, opts commandOptions, select
 			return err
 		}
 		if expose {
-			updated, err = s.Agent().ExposeDaemon(s.Ctx(), &corev1.ExposeDaemonRequest{DaemonId: daemon.GetId(), Slice: ref})
+			updated, err = s.Runner().ExposeRunner(s.Ctx(), &corev1.ExposeDaemonRequest{DaemonId: daemon.GetId(), Slice: ref})
 		} else {
-			updated, err = s.Agent().UnexposeDaemon(s.Ctx(), &corev1.UnexposeDaemonRequest{DaemonId: daemon.GetId(), Slice: ref})
+			updated, err = s.Runner().UnexposeRunner(s.Ctx(), &corev1.UnexposeDaemonRequest{DaemonId: daemon.GetId(), Slice: ref})
 		}
 		return err
 	}); err != nil {

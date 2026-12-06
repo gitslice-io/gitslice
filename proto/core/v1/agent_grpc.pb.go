@@ -33,37 +33,13 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type AgentServiceClient interface {
-	// Connect is the daemon's long-lived bidirectional channel. The first message
-	// the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
 	Connect(ctx context.Context, opts ...grpc.CallOption) (AgentService_ConnectClient, error)
-	// StandbyPoll is how a daemon that has detached from Connect stays registered
-	// and finds out whether work is waiting for it. A daemon that holds Connect
-	// open keeps a scale-to-zero instance busy around the clock; one that detaches
-	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(ctx context.Context, in *StandbyPollRequest, opts ...grpc.CallOption) (*StandbyPollResponse, error)
-	// ListDaemons lists the daemons the caller registered and those registered
-	// under accounts the caller owns or administers (an agent's daemons, once its
-	// owner has claimed it).
 	ListDaemons(ctx context.Context, in *ListDaemonsRequest, opts ...grpc.CallOption) (*ListDaemonsResponse, error)
-	// RenameDaemon sets the name a daemon is shown by. The name it registered
-	// with (gs runner start --name) is unchanged, so a restart finds the same
-	// daemon.
 	RenameDaemon(ctx context.Context, in *RenameDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	// ExposeDaemon lets the owners and admins of a slice choose the daemon as the
-	// slice's CI daemon. Only the daemon's owner can: it runs the slice's checks
-	// and receives its secrets.
 	ExposeDaemon(ctx context.Context, in *ExposeDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	// UnexposeDaemon takes the slice back off the list. A slice that still names
-	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(ctx context.Context, in *UnexposeDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	// SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
-	// "deploy", "gpu") assigned to a runner by an owner or account admin.
-	// Server-managed labels are trusted for runs_on and pool routing even when
-	// the runner authenticates as a least-privilege non-admin agent.
 	SetDaemonLabels(ctx context.Context, in *SetDaemonLabelsRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	// GetDaemonStats returns run throughput, queue and execution latency
-	// percentiles, per-check breakdown, time-series buckets, and recent runs
-	// for a runner over a rolling window (24h, 7d, or 30d).
 	GetDaemonStats(ctx context.Context, in *GetDaemonStatsRequest, opts ...grpc.CallOption) (*GetDaemonStatsResponse, error)
 }
 
@@ -173,37 +149,13 @@ func (c *agentServiceClient) GetDaemonStats(ctx context.Context, in *GetDaemonSt
 // All implementations should embed UnimplementedAgentServiceServer
 // for forward compatibility
 type AgentServiceServer interface {
-	// Connect is the daemon's long-lived bidirectional channel. The first message
-	// the daemon sends must be RegisterDaemon; the server replies DaemonRegistered.
 	Connect(AgentService_ConnectServer) error
-	// StandbyPoll is how a daemon that has detached from Connect stays registered
-	// and finds out whether work is waiting for it. A daemon that holds Connect
-	// open keeps a scale-to-zero instance busy around the clock; one that detaches
-	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(context.Context, *StandbyPollRequest) (*StandbyPollResponse, error)
-	// ListDaemons lists the daemons the caller registered and those registered
-	// under accounts the caller owns or administers (an agent's daemons, once its
-	// owner has claimed it).
 	ListDaemons(context.Context, *ListDaemonsRequest) (*ListDaemonsResponse, error)
-	// RenameDaemon sets the name a daemon is shown by. The name it registered
-	// with (gs runner start --name) is unchanged, so a restart finds the same
-	// daemon.
 	RenameDaemon(context.Context, *RenameDaemonRequest) (*AgentDaemon, error)
-	// ExposeDaemon lets the owners and admins of a slice choose the daemon as the
-	// slice's CI daemon. Only the daemon's owner can: it runs the slice's checks
-	// and receives its secrets.
 	ExposeDaemon(context.Context, *ExposeDaemonRequest) (*AgentDaemon, error)
-	// UnexposeDaemon takes the slice back off the list. A slice that still names
-	// the daemon has its checks refused until it names another.
 	UnexposeDaemon(context.Context, *UnexposeDaemonRequest) (*AgentDaemon, error)
-	// SetDaemonLabels replaces the server-managed purpose labels (e.g. "ci",
-	// "deploy", "gpu") assigned to a runner by an owner or account admin.
-	// Server-managed labels are trusted for runs_on and pool routing even when
-	// the runner authenticates as a least-privilege non-admin agent.
 	SetDaemonLabels(context.Context, *SetDaemonLabelsRequest) (*AgentDaemon, error)
-	// GetDaemonStats returns run throughput, queue and execution latency
-	// percentiles, per-check breakdown, time-series buckets, and recent runs
-	// for a runner over a rolling window (24h, 7d, or 30d).
 	GetDaemonStats(context.Context, *GetDaemonStatsRequest) (*GetDaemonStatsResponse, error)
 }
 

@@ -8,11 +8,11 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
-	"gitslice.io/gitslice/internal/agentd"
 	"gitslice.io/gitslice/internal/cli/cmd/account"
 	"gitslice.io/gitslice/internal/cli/cmd/configcmd"
 	"gitslice.io/gitslice/internal/cli/cmd/feedback"
 	"gitslice.io/gitslice/internal/cli/cmd/secret"
+	"gitslice.io/gitslice/internal/runnerd"
 	"google.golang.org/grpc"
 )
 
@@ -36,8 +36,8 @@ type Runner struct {
 	// RunnerDoctorProbes and RunnerService are optional host-operation seams for
 	// the runner preflight and user-service commands. They are primarily useful
 	// to unit tests; nil uses the real machine.
-	RunnerDoctorProbes *agentd.DoctorProbes
-	RunnerService      *agentd.ServiceProbes
+	RunnerDoctorProbes *runnerd.DoctorProbes
+	RunnerService      *runnerd.ServiceProbes
 	changesetWait      *changesetWaitConfig
 	// excludePatterns filters workspace paths out of snapshotEditsFromSourceWithStats
 	// when --exclude is passed to create/modify commands.

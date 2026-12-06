@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/agentd"
+	"gitslice.io/gitslice/internal/runnerd"
 )
 
 func TestSanitizedAgentRuntimeEnvScrubsSecrets(t *testing.T) {
@@ -23,7 +23,7 @@ func TestSanitizedAgentRuntimeEnvScrubsSecrets(t *testing.T) {
 		"CLERK_SECRET_KEY=sk_live_clerk",
 		"GS_SERVICE_PRIVATE_KEY=pem",
 	}
-	got := agentd.SanitizedRuntimeEnv(in)
+	got := runnerd.SanitizedRuntimeEnv(in)
 	joined := "\n" + strings.Join(got, "\n") + "\n"
 	for _, forbidden := range []string{
 		"GS_TOKEN=",
@@ -48,7 +48,7 @@ func TestRequireContainerChecksDisablesHostExecAndHostWorkspaceChecks(t *testing
 	if requireContainerChecks() {
 		t.Fatal("expected requireContainerChecks() == false by default")
 	}
-	msgDefault := agentd.RegisterDaemonMessage("d1", "ci", "dev", "inst1", 2, !requireContainerChecks())
+	msgDefault := runnerd.RegisterDaemonMessage("d1", "ci", "dev", "inst1", 2, !requireContainerChecks())
 	if !msgDefault.GetRegister().GetAllowHostExec() {
 		t.Fatal("expected AllowHostExec == true when GITSLICE_CHECKS_REQUIRE_CONTAINER is unset")
 	}
@@ -57,7 +57,7 @@ func TestRequireContainerChecksDisablesHostExecAndHostWorkspaceChecks(t *testing
 	if !requireContainerChecks() {
 		t.Fatal("expected requireContainerChecks() == true when GITSLICE_CHECKS_REQUIRE_CONTAINER=1")
 	}
-	msgContainerOnly := agentd.RegisterDaemonMessage("d1", "ci", "dev", "inst1", 2, !requireContainerChecks())
+	msgContainerOnly := runnerd.RegisterDaemonMessage("d1", "ci", "dev", "inst1", 2, !requireContainerChecks())
 	if msgContainerOnly.GetRegister().GetAllowHostExec() {
 		t.Fatal("expected AllowHostExec == false when GITSLICE_CHECKS_REQUIRE_CONTAINER=1")
 	}

@@ -22,6 +22,7 @@ var streamingProcedures = map[string]bool{
 	"/gitslice.core.v1.NotificationService/WatchEvents":             true,
 	"/gitslice.core.v1.RepositoryService/Checkout":                  true,
 	"/gitslice.core.v1.RepositoryService/ImportGitRepositoryStream": true,
+	"/gitslice.core.v1.RunnerService/Connect":                       true,
 }
 
 func mountConnectServices(mount func(string, http.Handler), handlers *service.Handlers, limiters *serverLimiters, opts ...connect.HandlerOption) {
@@ -37,6 +38,7 @@ func mountConnectServices(mount func(string, http.Handler), handlers *service.Ha
 	mount(corev1connect.NewFeedbackServiceHandler(connectFeedbackServiceAdapter{svc: handlers.Feedback}, opts...))
 	mount(corev1connect.NewNotificationServiceHandler(connectNotificationServiceAdapter{svc: handlers.Notification}, opts...))
 	mount(corev1connect.NewRepositoryServiceHandler(connectRepositoryServiceAdapter{svc: handlers.Repository}, opts...))
+	mount(corev1connect.NewRunnerServiceHandler(connectRunnerServiceAdapter{svc: handlers.Runner}, opts...))
 	mount(corev1connect.NewSecretServiceHandler(connectSecretServiceAdapter{svc: handlers.Secret}, opts...))
 	mount(corev1connect.NewSliceServiceHandler(connectSliceServiceAdapter{svc: handlers.Slice}, opts...))
 	mount(corev1connect.NewWorkspaceServiceHandler(connectWorkspaceServiceAdapter{svc: handlers.Workspace}, opts...))
@@ -620,6 +622,42 @@ func (a connectRepositoryServiceAdapter) ImportGitCommitBatch(ctx context.Contex
 
 func (a connectRepositoryServiceAdapter) CompleteGitImport(ctx context.Context, req *connect.Request[corev1.CompleteGitImportRequest]) (*connect.Response[corev1.CompleteGitImportResponse], error) {
 	return connectResponse(a.svc.CompleteGitImport(ctx, req.Msg))
+}
+
+type connectRunnerServiceAdapter struct {
+	svc *service.RunnerService
+}
+
+func (a connectRunnerServiceAdapter) Connect(ctx context.Context, stream *connect.BidiStream[corev1.DaemonMessage, corev1.ServerMessage]) error {
+	return connectError(a.svc.Connect(newConnectBidiStream(ctx, stream)))
+}
+
+func (a connectRunnerServiceAdapter) StandbyPoll(ctx context.Context, req *connect.Request[corev1.StandbyPollRequest]) (*connect.Response[corev1.StandbyPollResponse], error) {
+	return connectResponse(a.svc.StandbyPoll(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) ListRunners(ctx context.Context, req *connect.Request[corev1.ListDaemonsRequest]) (*connect.Response[corev1.ListDaemonsResponse], error) {
+	return connectResponse(a.svc.ListRunners(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) RenameRunner(ctx context.Context, req *connect.Request[corev1.RenameDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+	return connectResponse(a.svc.RenameRunner(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) ExposeRunner(ctx context.Context, req *connect.Request[corev1.ExposeDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+	return connectResponse(a.svc.ExposeRunner(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) UnexposeRunner(ctx context.Context, req *connect.Request[corev1.UnexposeDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+	return connectResponse(a.svc.UnexposeRunner(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) SetRunnerLabels(ctx context.Context, req *connect.Request[corev1.SetDaemonLabelsRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+	return connectResponse(a.svc.SetRunnerLabels(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) GetRunnerStats(ctx context.Context, req *connect.Request[corev1.GetDaemonStatsRequest]) (*connect.Response[corev1.GetDaemonStatsResponse], error) {
+	return connectResponse(a.svc.GetRunnerStats(ctx, req.Msg))
 }
 
 type connectSecretServiceAdapter struct {

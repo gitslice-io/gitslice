@@ -47,7 +47,7 @@ describe("RunnerStatsPage", () => {
   });
 
   it("renders runner header, specs, KPIs, throughput chart, per-check breakdown, and recent runs", async () => {
-    const getDaemonStats = vi.fn().mockResolvedValue({
+    const getRunnerStats = vi.fn().mockResolvedValue({
       daemonId: "daemon_123",
       window: "24h",
       daemon: {
@@ -125,12 +125,12 @@ describe("RunnerStatsPage", () => {
         }
       ]
     });
-    apiMock.current = { getDaemonStats };
+    apiMock.current = { getRunnerStats };
 
     renderPage();
 
     await waitFor(() =>
-      expect(getDaemonStats).toHaveBeenCalledWith({ daemonId: "daemon_123", window: "24h" })
+      expect(getRunnerStats).toHaveBeenCalledWith({ daemonId: "daemon_123", window: "24h" })
     );
     expect(await screen.findByRole("heading", { name: "Mac Studio CI" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "@gitslice" })).toHaveAttribute(
@@ -157,13 +157,13 @@ describe("RunnerStatsPage", () => {
 
   it("reads the window from search params and shows an error notice when stats cannot load", async () => {
     routerState.search = { window: "30d" };
-    const getDaemonStats = vi.fn().mockRejectedValue(new Error("runner not found"));
-    apiMock.current = { getDaemonStats };
+    const getRunnerStats = vi.fn().mockRejectedValue(new Error("runner not found"));
+    apiMock.current = { getRunnerStats };
 
     renderPage();
 
     await waitFor(() =>
-      expect(getDaemonStats).toHaveBeenCalledWith({ daemonId: "daemon_123", window: "30d" })
+      expect(getRunnerStats).toHaveBeenCalledWith({ daemonId: "daemon_123", window: "30d" })
     );
     expect(await screen.findByText("Could not load runner stats")).toBeInTheDocument();
     expect(screen.getByText(/runner not found/)).toBeInTheDocument();

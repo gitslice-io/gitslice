@@ -22,7 +22,7 @@ type Session struct {
 	changesetStackClient corev1.ChangesetStackServiceClient
 	repositoryClient     corev1.RepositoryServiceClient
 	blobClient           corev1.BlobServiceClient
-	agentClient          corev1.AgentServiceClient
+	runnerClient         corev1.RunnerServiceClient
 	checkClient          corev1.CheckServiceClient
 	secretClient         corev1.SecretServiceClient
 	automationClient     corev1.AutomationServiceClient
@@ -158,11 +158,11 @@ func (s *Session) Blob() corev1.BlobServiceClient {
 	return s.blobClient
 }
 
-func (s *Session) Agent() corev1.AgentServiceClient {
-	if s.agentClient == nil {
-		s.agentClient = corev1.NewAgentServiceClient(s.conn)
+func (s *Session) Runner() corev1.RunnerServiceClient {
+	if s.runnerClient == nil {
+		s.runnerClient = corev1.NewRunnerServiceClient(s.conn)
 	}
-	return s.agentClient
+	return s.runnerClient
 }
 
 func (s *Session) Check() corev1.CheckServiceClient {

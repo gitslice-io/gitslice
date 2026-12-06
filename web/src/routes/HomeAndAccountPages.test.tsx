@@ -257,7 +257,7 @@ describe("home, account, and organization route pages", () => {
       agents: [{ account: "heibot", agentDisplayName: "hei", agentSubjectId: "agent_1", claimedAt: "2026-09-30T02:01:48Z" }]
     });
     api.getAccountCIDaemons = vi.fn().mockResolvedValue({ account: "nic", daemonIds: [], daemonNames: [] });
-    api.listDaemons = vi.fn().mockResolvedValue({
+    api.listRunners = vi.fn().mockResolvedValue({
       daemons: [{ id: "d1", account: "nic", name: "mac-ci", runtime: "ci", version: "0.4.34", status: "online", mine: true }]
     });
     apiMock.current = api;

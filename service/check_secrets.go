@@ -87,7 +87,7 @@ func (d *checkDispatcher) dispatchAllowedPatchsetChecks(ctx context.Context, cs 
 // that every reader of the changeset can open.
 // Daemons mask too, with the values they were sent (CheckRunSpec.secret_env),
 // which also covers a secret changed while the check ran.
-func (s *AgentService) runSecretMasker(ctx context.Context, run *corev1.CheckRun) *secretmask.Masker {
+func (s *RunnerService) runSecretMasker(ctx context.Context, run *corev1.CheckRun) *secretmask.Masker {
 	if s.Changesets == nil || s.Slices == nil || run == nil {
 		return nil
 	}
