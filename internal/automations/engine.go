@@ -193,6 +193,60 @@ func (e *Engine) SetTemplateLookup(l TemplateLookup) {
 	e.templates = l
 }
 
+// SetOnRunChanged wraps the engine's AutomationStore so every run creation,
+// claim, status transition, or details URL update notifies fn (design/44).
+func (e *Engine) SetOnRunChanged(fn func(context.Context, storage.AutomationRun)) {
+	if e == nil || e.stores.Automations == nil || fn == nil {
+		return
+	}
+	if prev, ok := e.stores.Automations.(*notifyingAutomationStore); ok {
+		e.stores.Automations = &notifyingAutomationStore{AutomationStore: prev.AutomationStore, onChanged: fn}
+		return
+	}
+	e.stores.Automations = &notifyingAutomationStore{AutomationStore: e.stores.Automations, onChanged: fn}
+}
+
+type notifyingAutomationStore struct {
+	storage.AutomationStore
+	onChanged func(context.Context, storage.AutomationRun)
+}
+
+func (s *notifyingAutomationStore) CreateAutomationRuns(ctx context.Context, runs []storage.AutomationRun) ([]storage.AutomationRun, error) {
+	created, err := s.AutomationStore.CreateAutomationRuns(ctx, runs)
+	if err == nil && s.onChanged != nil {
+		for _, run := range created {
+			s.onChanged(ctx, run)
+		}
+	}
+	return created, err
+}
+
+func (s *notifyingAutomationStore) ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*storage.AutomationRun, error) {
+	run, err := s.AutomationStore.ClaimAutomationRun(ctx, id, lease)
+	if err == nil && run != nil && s.onChanged != nil {
+		s.onChanged(ctx, *run)
+	}
+	return run, err
+}
+
+func (s *notifyingAutomationStore) UpdateAutomationRun(ctx context.Context, id string, from []string, update storage.AutomationRunUpdate) (*storage.AutomationRun, error) {
+	run, err := s.AutomationStore.UpdateAutomationRun(ctx, id, from, update)
+	if err == nil && run != nil && s.onChanged != nil {
+		s.onChanged(ctx, *run)
+	}
+	return run, err
+}
+
+func (s *notifyingAutomationStore) SetAutomationRunDetailsURL(ctx context.Context, id, url string) error {
+	err := s.AutomationStore.SetAutomationRunDetailsURL(ctx, id, url)
+	if err == nil && s.onChanged != nil {
+		if run, gerr := s.AutomationStore.GetAutomationRun(ctx, id); gerr == nil && run != nil {
+			s.onChanged(ctx, *run)
+		}
+	}
+	return err
+}
+
 // TemplateLookup returns the configured TemplateLookup (may be nil).
 func (e *Engine) TemplateLookup() TemplateLookup {
 	return e.templates

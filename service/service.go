@@ -80,6 +80,7 @@ type Handlers struct {
 	gate   *activity.Gate
 	leases storage.LeaseCoordinator
 	nodeID string
+	watch  *watchHub
 }
 
 // Stores supplies the metadata persistence backends required by [New].
@@ -115,6 +116,11 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	}
 	hub := agenthub.New()
 	checkLogs := pubsub.NewHub[*corev1.CheckRunLog](256)
+	watch := newWatchHub(opts.ClusterBus)
+	stores.Checks = wrapWatchChecks(stores.Checks, watch)
+	stores.Automations = wrapWatchAutomations(stores.Automations, watch)
+	stores.Notifications = wrapWatchNotifications(stores.Notifications, watch)
+	stores.Changesets = wrapWatchChangesets(stores.Changesets, watch)
 	checkDispatcher := &checkDispatcher{
 		Auth:        stores.Auth,
 		Checks:      stores.Checks,
@@ -180,6 +186,10 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		OperatorSubjects:   opts.OperatorSubjects,
 		ObjectStore:        objectStore,
 	}
+	automationSvc := &AutomationService{
+		Auth: stores.Auth, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
+		Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
+	}
 	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, opts.LandQueue)
 	h := &Handlers{
 		Auth: authSvc,
@@ -224,11 +234,15 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Changesets:        stores.Changesets,
 			Repository:        stores.Repository,
 			Checks:            stores.Checks,
+			Automations:       stores.Automations,
+			Notifications:     stores.Notifications,
 			ObjectStore:       objectStore,
 			hub:               hub,
 			checkLogs:         checkLogs,
+			watch:             watch,
 			dispatcher:        checkDispatcher,
 			changesets:        changesetSvc,
+			automationSvc:     automationSvc,
 			gate:              opts.ActivityGate,
 			bus:               opts.ClusterBus,
 			leases:            opts.LeaseCoordinator,
@@ -245,13 +259,16 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		},
 		Notification: &NotificationService{
 			Auth:          stores.Auth,
+			Changesets:    stores.Changesets,
+			Slices:        stores.Slices,
+			Checks:        stores.Checks,
+			Automations:   stores.Automations,
 			Notifications: stores.Notifications,
 			AuthService:   authSvc,
+			AutomationSvc: automationSvc,
+			watch:         watch,
 		},
-		Automation: &AutomationService{
-			Auth: stores.Auth, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
-			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
-		},
+		Automation: automationSvc,
 		AutomationRun: &AutomationRunService{
 			Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Blobs: stores.Blobs, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
 			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
@@ -261,6 +278,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		gate:      opts.ActivityGate,
 		leases:    opts.LeaseCoordinator,
 		nodeID:    opts.NodeID,
+		watch:     watch,
 	}
 	checkDispatcher.reuseChecks = changesetSvc.reuseIdenticalTreeChecks
 	if opts.AutomationEngine != nil {
@@ -376,11 +394,22 @@ func (h *Handlers) Workers(opts WorkerOptions) []WorkerFunc {
 	return workers
 }
 
+// NotifyCommitPublished wakes local event watch subscribers after commits
+// publish asynchronously outside request handlers.
+func (h *Handlers) NotifyCommitPublished() {
+	if h != nil && h.watch != nil {
+		h.watch.NotifyAll()
+	}
+}
+
 // setAutomationEngine gives the automation services their engine, and the engine
 // what runs check actions on CI daemons.
 func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 	h.Automation.Engine = engine
 	h.AutomationRun.Engine = engine
+	if engine != nil && h.watch != nil {
+		engine.SetOnRunChanged(h.watch.NotifyAutomationRun)
+	}
 	if h.Changeset != nil && h.Changeset.dispatcher != nil {
 		engine.SetCheckLauncher(h.Changeset.dispatcher)
 		h.Changeset.dispatcher.Engine = engine

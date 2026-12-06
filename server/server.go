@@ -426,6 +426,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 			}
 			dispatcher.Nudge()
 			app.commitHydrator.Nudge()
+			if app.handlers != nil {
+				app.handlers.NotifyCommitPublished()
+			}
 			if app.commitPublishedCh != nil {
 				select {
 				case app.commitPublishedCh <- struct{}{}:

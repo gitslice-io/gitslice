@@ -332,6 +332,7 @@ Definitions come from the target branch head, so a changed automation takes effe
 when it lands; changes under `.gitslice/` need an account owner's or admin's approval.
 Inspect and manage runs with `gs auto ls [folder]`, `gs auto runs --changeset <id>`,
 `gs auto logs --changeset <id> <name> --follow [--tail n] [--grep pat]`,
+`gs auto watch [changeset] [--run <id>] [--event push] [--fail-fast] [--inbox [--once]]` (real-time push notifications for CI checks, post-merge deploys, and inbox approvals — reusing a running local runner's connection when available),
 `gs auto rerun [cs] <run-id|automation> | --failed`, `gs auto allow [changeset]`,
 and `gs auto run <automation-id>` (for `on: [manual]`).
 

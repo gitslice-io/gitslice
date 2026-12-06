@@ -19,19 +19,23 @@ import (
 // AgentService manages remote automation/CI daemons (Connect, StandbyPoll,
 // ListDaemons, RenameDaemon, ExposeDaemon, UnexposeDaemon).
 type AgentService struct {
-	Auth        storage.AuthStore
-	Slices      storage.SliceStore
-	Agents      storage.AgentStore
-	Changesets  storage.ChangesetStore
-	Repository  storage.RepositoryStore
-	Checks      storage.CheckStore
-	ObjectStore ObjectStore
+	Auth          storage.AuthStore
+	Slices        storage.SliceStore
+	Agents        storage.AgentStore
+	Changesets    storage.ChangesetStore
+	Repository    storage.RepositoryStore
+	Checks        storage.CheckStore
+	Automations   storage.AutomationStore
+	Notifications storage.NotificationStore
+	ObjectStore   ObjectStore
 
-	hub        *agenthub.Hub
-	checkLogs  *pubsub.Hub[*corev1.CheckRunLog]
-	dispatcher *checkDispatcher
-	changesets *ChangesetService
-	serverAddr string
+	hub           *agenthub.Hub
+	checkLogs     *pubsub.Hub[*corev1.CheckRunLog]
+	watch         *watchHub
+	dispatcher    *checkDispatcher
+	changesets    *ChangesetService
+	automationSvc *AutomationService
+	serverAddr    string
 	// doorbell wakes daemons waiting on standby (design/32 layer 1).
 	doorbell          *doorbell.Client
 	gate              *activity.Gate

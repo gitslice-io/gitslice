@@ -22,6 +22,7 @@ const (
 	NotificationService_ListNotifications_FullMethodName        = "/gitslice.core.v1.NotificationService/ListNotifications"
 	NotificationService_MarkNotificationRead_FullMethodName     = "/gitslice.core.v1.NotificationService/MarkNotificationRead"
 	NotificationService_MarkAllNotificationsRead_FullMethodName = "/gitslice.core.v1.NotificationService/MarkAllNotificationsRead"
+	NotificationService_WatchEvents_FullMethodName              = "/gitslice.core.v1.NotificationService/WatchEvents"
 )
 
 // NotificationServiceClient is the client API for NotificationService service.
@@ -31,6 +32,11 @@ type NotificationServiceClient interface {
 	ListNotifications(ctx context.Context, in *ListNotificationsRequest, opts ...grpc.CallOption) (*ListNotificationsResponse, error)
 	MarkNotificationRead(ctx context.Context, in *MarkNotificationReadRequest, opts ...grpc.CallOption) (*Notification, error)
 	MarkAllNotificationsRead(ctx context.Context, in *MarkAllNotificationsReadRequest, opts ...grpc.CallOption) (*MarkAllNotificationsReadResponse, error)
+	// WatchEvents streams live push updates (check runs, automation runs,
+	// changeset transitions, and inbox notifications) for targets the caller is
+	// authorized to read, with periodic heartbeat frames to keep streams alive
+	// through edge proxies.
+	WatchEvents(ctx context.Context, in *WatchEventsRequest, opts ...grpc.CallOption) (NotificationService_WatchEventsClient, error)
 }
 
 type notificationServiceClient struct {
@@ -68,6 +74,38 @@ func (c *notificationServiceClient) MarkAllNotificationsRead(ctx context.Context
 	return out, nil
 }
 
+func (c *notificationServiceClient) WatchEvents(ctx context.Context, in *WatchEventsRequest, opts ...grpc.CallOption) (NotificationService_WatchEventsClient, error) {
+	stream, err := c.cc.NewStream(ctx, &NotificationService_ServiceDesc.Streams[0], NotificationService_WatchEvents_FullMethodName, opts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &notificationServiceWatchEventsClient{stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+type NotificationService_WatchEventsClient interface {
+	Recv() (*WatchEvent, error)
+	grpc.ClientStream
+}
+
+type notificationServiceWatchEventsClient struct {
+	grpc.ClientStream
+}
+
+func (x *notificationServiceWatchEventsClient) Recv() (*WatchEvent, error) {
+	m := new(WatchEvent)
+	if err := x.ClientStream.RecvMsg(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 // NotificationServiceServer is the server API for NotificationService service.
 // All implementations should embed UnimplementedNotificationServiceServer
 // for forward compatibility
@@ -75,6 +113,11 @@ type NotificationServiceServer interface {
 	ListNotifications(context.Context, *ListNotificationsRequest) (*ListNotificationsResponse, error)
 	MarkNotificationRead(context.Context, *MarkNotificationReadRequest) (*Notification, error)
 	MarkAllNotificationsRead(context.Context, *MarkAllNotificationsReadRequest) (*MarkAllNotificationsReadResponse, error)
+	// WatchEvents streams live push updates (check runs, automation runs,
+	// changeset transitions, and inbox notifications) for targets the caller is
+	// authorized to read, with periodic heartbeat frames to keep streams alive
+	// through edge proxies.
+	WatchEvents(*WatchEventsRequest, NotificationService_WatchEventsServer) error
 }
 
 // UnimplementedNotificationServiceServer should be embedded to have forward compatible implementations.
@@ -89,6 +132,9 @@ func (UnimplementedNotificationServiceServer) MarkNotificationRead(context.Conte
 }
 func (UnimplementedNotificationServiceServer) MarkAllNotificationsRead(context.Context, *MarkAllNotificationsReadRequest) (*MarkAllNotificationsReadResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method MarkAllNotificationsRead not implemented")
+}
+func (UnimplementedNotificationServiceServer) WatchEvents(*WatchEventsRequest, NotificationService_WatchEventsServer) error {
+	return status.Errorf(codes.Unimplemented, "method WatchEvents not implemented")
 }
 
 // UnsafeNotificationServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -156,6 +202,27 @@ func _NotificationService_MarkAllNotificationsRead_Handler(srv interface{}, ctx 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NotificationService_WatchEvents_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchEventsRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(NotificationServiceServer).WatchEvents(m, &notificationServiceWatchEventsServer{stream})
+}
+
+type NotificationService_WatchEventsServer interface {
+	Send(*WatchEvent) error
+	grpc.ServerStream
+}
+
+type notificationServiceWatchEventsServer struct {
+	grpc.ServerStream
+}
+
+func (x *notificationServiceWatchEventsServer) Send(m *WatchEvent) error {
+	return x.ServerStream.SendMsg(m)
+}
+
 // NotificationService_ServiceDesc is the grpc.ServiceDesc for NotificationService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -176,6 +243,12 @@ var NotificationService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _NotificationService_MarkAllNotificationsRead_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "WatchEvents",
+			Handler:       _NotificationService_WatchEvents_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "proto/core/v1/notification.proto",
 }

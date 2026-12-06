@@ -34,6 +34,9 @@ export function appendCheckLogChunk(
 ): CheckLogBuffer {
   const nextSeq = Number(nextLog.seq ?? 0);
   const validSeq = Number.isFinite(nextSeq) && nextSeq > 0 ? nextSeq : undefined;
+  if (nextLog.stream === "heartbeat" || (validSeq === undefined && !(nextLog.chunk ?? ""))) {
+    return current;
+  }
   if (validSeq !== undefined && current.seenSeqs.has(validSeq)) {
     return current;
   }

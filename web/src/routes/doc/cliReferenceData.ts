@@ -318,7 +318,8 @@ export const commandGroups: CommandGroup[] = [
       ["gs auto inspect <uses-ref>", "Inspect a reusable automation template's inputs, secret slots, network hosts, commit, and available tags."],
       ["gs auto runs --changeset <id> [--event push]", "List automation runs for a changeset (or --automation, --account, --event), newest first."],
       ["gs auto show <run-id>", "Inspect status, actor attribution, inputs, template provenance, outputs, and pipeline steps for a run."],
-      ["gs auto logs <run-id> | --changeset <id> [automation] [--follow] [--tail n] [--grep pat]", "Print, filter, or stream an automation or check run's stdout/stderr log output (automatically following collapsed/superseded runs and pipeline child steps)."],
+      ["gs auto logs <run-id> | --changeset <id> [automation] [--follow] [--tail n] [--grep pat]", "Print, filter, or stream an automation or check run's stdout/stderr log output (automatically following collapsed/superseded runs and pipeline child steps, with keepalive heartbeats and reconnect)."],
+      ["gs auto watch [changeset] [--run <id>] [--event push] [--fail-fast] [--inbox [--once]] [--timeout 30m]", "Watch CI checks, post-merge automation/deploy runs, a specific run, or live inbox notifications via server push (reusing a local runner's connection when available); exits 0 on pass and non-zero with log tails on failure."],
       ["gs auto run <id> [-i k=v] [--yes] [-f]", "Invoke a manual automation with typed inputs, optional confirmation, and live log streaming."],
       ["gs auto rerun [cs] <run-id|automation> | --failed", "Rerun one finished automation/check run or all --failed runs on a changeset."],
       ["gs auto allow [changeset] [--patchset <id>]", "Authorize folder secrets for a contributor patchset's CI & automation runs and rerun them."],
@@ -359,7 +360,7 @@ export const commandGroups: CommandGroup[] = [
     commands: [
       ["gs runner doctor", "Verify Docker/Podman and host prerequisites for running a CI & automation runner."],
       ["gs runner install [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] --name <name>", "Install a runner as a background user service with container & host runtimes configured (gs runner uninstall removes it)."],
-      ["gs runner start [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] [--detach-after 0]", "Run a local CI & automation runner in the foreground (handles container CI checks and, with --account, runs_on jobs in one process; prompts to run gs runner install when no service is installed)."],
+      ["gs runner start [--account <account>] [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman] [--detach-after 0] [--events-socket <path|none>]", "Run a local CI & automation runner in the foreground (handles container CI checks and, with --account, runs_on jobs in one process; exposes a user-private Unix socket so local gs auto watch commands reuse its live connection)."],
       ["gs runner status [--slice <slice>]", "List your runners and owned agents' runners, status, 24h throughput, labels, and assigned slices."],
       ["gs runner stats [runner] [--window 24h|7d|30d]", "Inspect run counts, pass/error rates, queue & execution latency percentiles (p50/p95), and per-check breakdown for a runner."],
       [

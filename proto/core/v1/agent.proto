@@ -3,6 +3,7 @@ syntax = "proto3";
 package gitslice.core.v1;
 
 import "proto/core/v1/common.proto";
+import "proto/core/v1/notification.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
@@ -204,7 +205,16 @@ message DaemonMessage {
     // detach ends the stream on purpose: the daemon stays registered and
     // online, and polls with StandbyPoll until work is waiting.
     Detach detach = 6;
+    // subscribe_events updates the event push subscriptions delivered as
+    // ServerMessage.event_notice over this Connect stream (design/44).
+    SubscribeEvents subscribe_events = 7;
   }
+}
+
+message SubscribeEvents {
+  repeated string changeset_ids = 1;
+  repeated string automation_run_ids = 2;
+  bool include_inbox = 3;
 }
 
 message Detach {}
@@ -268,6 +278,10 @@ message ServerMessage {
     RunChecks run_checks = 9;
     CancelCheckRun cancel_check = 10;
     CheckRunAck check_ack = 11;
+    // event_notice carries a push event matching the daemon's active
+    // SubscribeEvents filter, authorized strictly against the connecting
+    // principal's own read permissions (design/44).
+    WatchEvent event_notice = 12;
   }
 }
 

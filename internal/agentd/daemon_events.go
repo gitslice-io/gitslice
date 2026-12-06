@@ -27,6 +27,9 @@ func (d *Daemon) HandleServerMessage(ctx context.Context, cancel context.CancelF
 	case *corev1.ServerMessage_CheckAck:
 		d.markActivity()
 		d.HandleCheckRunAck(payload.CheckAck)
+	case *corev1.ServerMessage_EventNotice:
+		d.markActivity()
+		d.HandleEventNotice(payload.EventNotice)
 	}
 }
 

@@ -75,12 +75,22 @@ func (s *AgentService) runClusterBus(ctx context.Context) {
 				}}})
 			}
 		case clusterbus.KindCommitPublished:
+			if s.watch != nil {
+				s.watch.HandleClusterSignal(sig)
+			}
 			if s.onCommitPublished != nil {
 				s.onCommitPublished(sig.Target)
+			}
+		case clusterbus.KindChangesetEvent, clusterbus.KindAutomationRun, clusterbus.KindNotification:
+			if s.watch != nil {
+				s.watch.HandleClusterSignal(sig)
 			}
 		case clusterbus.KindBusReconnected:
 			if s.checkLogs != nil {
 				s.checkLogs.PublishAll(nil)
+			}
+			if s.watch != nil {
+				s.watch.HandleClusterSignal(sig)
 			}
 			if s.onCommitPublished != nil {
 				s.onCommitPublished("")

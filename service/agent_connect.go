@@ -153,6 +153,15 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 		s.replayDaemonCheckRuns(ctx, daemon.Id, conn)
 	}()
 
+	var eventSubCancel context.CancelFunc
+	stopEventSub := func() {
+		if eventSubCancel != nil {
+			eventSubCancel()
+			eventSubCancel = nil
+		}
+	}
+	defer stopEventSub()
+
 	var idleStatusAt time.Time
 	for {
 		msg, err := stream.Recv()
@@ -196,8 +205,52 @@ func (s *AgentService) Connect(stream corev1.AgentService_ConnectServer) error {
 			return nil
 		case *corev1.DaemonMessage_CheckUpdate:
 			s.handleCheckRunUpdate(ctx, daemon.Id, conn, p.CheckUpdate)
+		case *corev1.DaemonMessage_SubscribeEvents:
+			stopEventSub()
+			sub := p.SubscribeEvents
+			if s.watch == nil || sub == nil || (len(sub.GetChangesetIds()) == 0 && len(sub.GetAutomationRunIds()) == 0 && !sub.GetIncludeInbox()) {
+				continue
+			}
+			subCtx, cancelSub := context.WithCancel(ctx)
+			eventSubCancel = cancelSub
+			deps := watchDeps{
+				Auth:          s.Auth,
+				Changesets:    s.Changesets,
+				Slices:        s.Slices,
+				Checks:        s.Checks,
+				Automations:   s.Automations,
+				Notifications: s.Notifications,
+				AutomationSvc: s.automationSvc,
+				Watch:         s.watch,
+			}
+			opts := watchSessionOptions{
+				SubjectID:        subjectID,
+				ChangesetIDs:     append([]string(nil), sub.GetChangesetIds()...),
+				AutomationRunIDs: append([]string(nil), sub.GetAutomationRunIds()...),
+				IncludeInbox:     sub.GetIncludeInbox(),
+				IncludeSnapshot:  true,
+				EmitHeartbeats:   false,
+				SkipUnauthorized: true,
+			}
+			go func() {
+				_ = runWatchSession(subCtx, deps, opts, daemonEventSink{conn: conn})
+			}()
 		}
 	}
+}
+
+type daemonEventSink struct {
+	conn *agenthub.DaemonConn
+}
+
+func (s daemonEventSink) Send(ev *corev1.WatchEvent) error {
+	if s.conn == nil {
+		return nil
+	}
+	s.conn.TrySend(&corev1.ServerMessage{
+		Payload: &corev1.ServerMessage_EventNotice{EventNotice: ev},
+	})
+	return nil
 }
 
 // daemonHeartbeat records a heartbeat on a daemon's Connect stream. While the

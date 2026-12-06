@@ -41,6 +41,7 @@ const (
 	defaultRetryAfter              = time.Second
 
 	streamCheckRunPath = "/gitslice.core.v1.CheckService/StreamCheckRun"
+	watchEventsPath    = "/gitslice.core.v1.NotificationService/WatchEvents"
 )
 
 // Priority identifies the workload scheduling class of a request.
@@ -128,6 +129,7 @@ func IsExemptMethod(method string) bool {
 		method == "/metrics" ||
 		method == daemonConnectPath ||
 		method == streamCheckRunPath ||
+		method == watchEventsPath ||
 		strings.HasPrefix(method, "/grpc.health.v1.Health/")
 }
 

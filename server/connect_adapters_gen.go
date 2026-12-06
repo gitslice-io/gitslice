@@ -19,6 +19,7 @@ var streamingProcedures = map[string]bool{
 	"/gitslice.core.v1.BlobService/ReadBlobStream":                  true,
 	"/gitslice.core.v1.BlobService/UploadBlobStream":                true,
 	"/gitslice.core.v1.CheckService/StreamCheckRun":                 true,
+	"/gitslice.core.v1.NotificationService/WatchEvents":             true,
 	"/gitslice.core.v1.RepositoryService/Checkout":                  true,
 	"/gitslice.core.v1.RepositoryService/ImportGitRepositoryStream": true,
 }
@@ -539,6 +540,10 @@ func (a connectNotificationServiceAdapter) MarkNotificationRead(ctx context.Cont
 
 func (a connectNotificationServiceAdapter) MarkAllNotificationsRead(ctx context.Context, req *connect.Request[corev1.MarkAllNotificationsReadRequest]) (*connect.Response[corev1.MarkAllNotificationsReadResponse], error) {
 	return connectResponse(a.svc.MarkAllNotificationsRead(ctx, req.Msg))
+}
+
+func (a connectNotificationServiceAdapter) WatchEvents(ctx context.Context, req *connect.Request[corev1.WatchEventsRequest], stream *connect.ServerStream[corev1.WatchEvent]) error {
+	return connectError(a.svc.WatchEvents(req.Msg, newConnectServerStream(ctx, stream)))
 }
 
 type connectRepositoryServiceAdapter struct {

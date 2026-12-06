@@ -191,48 +191,124 @@ func (r Runner) checkRunLog(ctx context.Context, conn *grpc.ClientConn, cfg User
 }
 
 // streamCheckRunLog writes a run's log to w. The server follows a run that
-// has not ended; without follow, reading stops once the stored log has been
-// sent (nothing new for a second).
+// has not ended (emitting periodic heartbeat frames to survive proxy idle
+// timeouts); without follow, reading stops once the stored log has been sent
+// (nothing new for a second). When follow is set, transient stream drops
+// transparently reconnect from the last received sequence number.
 func (r Runner) streamCheckRunLog(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, run *corev1.CheckRun, follow bool, w io.Writer) error {
-	streamCtx, cancel := context.WithCancel(authContext(ctx, cfg))
-	defer cancel()
-	stream, err := corev1.NewCheckServiceClient(conn).StreamCheckRun(streamCtx, &corev1.StreamCheckRunRequest{RunId: run.GetId()})
-	if err != nil {
-		return err
-	}
+	client := corev1.NewCheckServiceClient(conn)
 	terminal := model.IsTerminalCheckRunStatus(run.GetStatus())
-	type recvResult struct {
-		log *corev1.CheckRunLog
-		err error
-	}
-	results := make(chan recvResult, 1)
-	go func() {
-		for {
-			log, err := stream.Recv()
-			results <- recvResult{log, err}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	var lastSeq int64
+	const maxReconnects = 5
+	reconnects := 0
+
 	for {
-		var res recvResult
-		if follow || terminal {
-			res = <-results
-		} else {
-			select {
-			case res = <-results:
-			case <-time.After(time.Second):
+		streamCtx, cancel := context.WithCancel(authContext(ctx, cfg))
+		stream, err := client.StreamCheckRun(streamCtx, &corev1.StreamCheckRunRequest{
+			RunId:    run.GetId(),
+			AfterSeq: lastSeq,
+		})
+		if err != nil {
+			cancel()
+			return err
+		}
+		type recvResult struct {
+			log *corev1.CheckRunLog
+			err error
+		}
+		results := make(chan recvResult, 1)
+		go func() {
+			for {
+				log, rerr := stream.Recv()
+				select {
+				case results <- recvResult{log, rerr}:
+				case <-streamCtx.Done():
+					return
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+
+		var streamErr error
+		var idleTimer *time.Timer
+		var idleC <-chan time.Time
+		if !follow && !terminal {
+			idleTimer = time.NewTimer(time.Second)
+			idleC = idleTimer.C
+		}
+		for {
+			var res recvResult
+			if follow || terminal {
+				select {
+				case res = <-results:
+				case <-ctx.Done():
+					cancel()
+					return ctx.Err()
+				}
+			} else {
+				select {
+				case res = <-results:
+				case <-idleC:
+					cancel()
+					return nil
+				case <-ctx.Done():
+					cancel()
+					return ctx.Err()
+				}
+			}
+			if errors.Is(res.err, io.EOF) {
+				if idleTimer != nil {
+					idleTimer.Stop()
+				}
+				cancel()
 				return nil
 			}
+			if res.err != nil {
+				if idleTimer != nil {
+					idleTimer.Stop()
+				}
+				cancel()
+				streamErr = res.err
+				break
+			}
+			// Skip server keepalive heartbeat frames without printing or resetting the non-follow cutoff.
+			if res.log.GetStream() == "heartbeat" || (res.log.GetSeq() == 0 && res.log.GetChunk() == "") {
+				continue
+			}
+			reconnects = 0
+			if idleTimer != nil {
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleTimer.Reset(time.Second)
+			}
+			if seq := res.log.GetSeq(); seq > lastSeq {
+				lastSeq = seq
+			}
+			if _, err := io.WriteString(w, res.log.GetChunk()); err != nil {
+				if idleTimer != nil {
+					idleTimer.Stop()
+				}
+				cancel()
+				return err
+			}
 		}
-		if errors.Is(res.err, io.EOF) {
+
+		if !follow || ctx.Err() != nil || reconnects >= maxReconnects {
+			return streamErr
+		}
+		// Before retrying, check if the run finished while the stream dropped.
+		if latest, gerr := client.GetCheckRun(authContext(ctx, cfg), &corev1.GetCheckRunRequest{RunId: run.GetId()}); gerr == nil && model.IsTerminalCheckRunStatus(latest.GetStatus()) {
 			return nil
 		}
-		if res.err != nil {
-			return res.err
-		}
-		if _, err := io.WriteString(w, res.log.GetChunk()); err != nil {
+		reconnects++
+		backoff := time.Duration(reconnects) * time.Second
+		if err := sleepWithContext(ctx, backoff); err != nil {
 			return err
 		}
 	}

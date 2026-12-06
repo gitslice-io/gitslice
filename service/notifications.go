@@ -20,8 +20,15 @@ import (
 // claims and organization invitations).
 type NotificationService struct {
 	Auth          storage.AuthStore
+	Changesets    storage.ChangesetStore
+	Slices        storage.SliceStore
+	Checks        storage.CheckStore
+	Automations   storage.AutomationStore
 	Notifications storage.NotificationStore
 	AuthService   *AuthService
+	AutomationSvc *AutomationService
+
+	watch *watchHub
 }
 
 func (s *NotificationService) ListNotifications(ctx context.Context, req *corev1.ListNotificationsRequest) (*corev1.ListNotificationsResponse, error) {

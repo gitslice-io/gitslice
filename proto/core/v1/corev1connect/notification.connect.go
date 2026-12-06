@@ -42,6 +42,9 @@ const (
 	// NotificationServiceMarkAllNotificationsReadProcedure is the fully-qualified name of the
 	// NotificationService's MarkAllNotificationsRead RPC.
 	NotificationServiceMarkAllNotificationsReadProcedure = "/gitslice.core.v1.NotificationService/MarkAllNotificationsRead"
+	// NotificationServiceWatchEventsProcedure is the fully-qualified name of the NotificationService's
+	// WatchEvents RPC.
+	NotificationServiceWatchEventsProcedure = "/gitslice.core.v1.NotificationService/WatchEvents"
 )
 
 // NotificationServiceClient is a client for the gitslice.core.v1.NotificationService service.
@@ -49,6 +52,11 @@ type NotificationServiceClient interface {
 	ListNotifications(context.Context, *connect.Request[v1.ListNotificationsRequest]) (*connect.Response[v1.ListNotificationsResponse], error)
 	MarkNotificationRead(context.Context, *connect.Request[v1.MarkNotificationReadRequest]) (*connect.Response[v1.Notification], error)
 	MarkAllNotificationsRead(context.Context, *connect.Request[v1.MarkAllNotificationsReadRequest]) (*connect.Response[v1.MarkAllNotificationsReadResponse], error)
+	// WatchEvents streams live push updates (check runs, automation runs,
+	// changeset transitions, and inbox notifications) for targets the caller is
+	// authorized to read, with periodic heartbeat frames to keep streams alive
+	// through edge proxies.
+	WatchEvents(context.Context, *connect.Request[v1.WatchEventsRequest]) (*connect.ServerStreamForClient[v1.WatchEvent], error)
 }
 
 // NewNotificationServiceClient constructs a client for the gitslice.core.v1.NotificationService
@@ -80,6 +88,12 @@ func NewNotificationServiceClient(httpClient connect.HTTPClient, baseURL string,
 			connect.WithSchema(notificationServiceMethods.ByName("MarkAllNotificationsRead")),
 			connect.WithClientOptions(opts...),
 		),
+		watchEvents: connect.NewClient[v1.WatchEventsRequest, v1.WatchEvent](
+			httpClient,
+			baseURL+NotificationServiceWatchEventsProcedure,
+			connect.WithSchema(notificationServiceMethods.ByName("WatchEvents")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -88,6 +102,7 @@ type notificationServiceClient struct {
 	listNotifications        *connect.Client[v1.ListNotificationsRequest, v1.ListNotificationsResponse]
 	markNotificationRead     *connect.Client[v1.MarkNotificationReadRequest, v1.Notification]
 	markAllNotificationsRead *connect.Client[v1.MarkAllNotificationsReadRequest, v1.MarkAllNotificationsReadResponse]
+	watchEvents              *connect.Client[v1.WatchEventsRequest, v1.WatchEvent]
 }
 
 // ListNotifications calls gitslice.core.v1.NotificationService.ListNotifications.
@@ -105,12 +120,22 @@ func (c *notificationServiceClient) MarkAllNotificationsRead(ctx context.Context
 	return c.markAllNotificationsRead.CallUnary(ctx, req)
 }
 
+// WatchEvents calls gitslice.core.v1.NotificationService.WatchEvents.
+func (c *notificationServiceClient) WatchEvents(ctx context.Context, req *connect.Request[v1.WatchEventsRequest]) (*connect.ServerStreamForClient[v1.WatchEvent], error) {
+	return c.watchEvents.CallServerStream(ctx, req)
+}
+
 // NotificationServiceHandler is an implementation of the gitslice.core.v1.NotificationService
 // service.
 type NotificationServiceHandler interface {
 	ListNotifications(context.Context, *connect.Request[v1.ListNotificationsRequest]) (*connect.Response[v1.ListNotificationsResponse], error)
 	MarkNotificationRead(context.Context, *connect.Request[v1.MarkNotificationReadRequest]) (*connect.Response[v1.Notification], error)
 	MarkAllNotificationsRead(context.Context, *connect.Request[v1.MarkAllNotificationsReadRequest]) (*connect.Response[v1.MarkAllNotificationsReadResponse], error)
+	// WatchEvents streams live push updates (check runs, automation runs,
+	// changeset transitions, and inbox notifications) for targets the caller is
+	// authorized to read, with periodic heartbeat frames to keep streams alive
+	// through edge proxies.
+	WatchEvents(context.Context, *connect.Request[v1.WatchEventsRequest], *connect.ServerStream[v1.WatchEvent]) error
 }
 
 // NewNotificationServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -138,6 +163,12 @@ func NewNotificationServiceHandler(svc NotificationServiceHandler, opts ...conne
 		connect.WithSchema(notificationServiceMethods.ByName("MarkAllNotificationsRead")),
 		connect.WithHandlerOptions(opts...),
 	)
+	notificationServiceWatchEventsHandler := connect.NewServerStreamHandler(
+		NotificationServiceWatchEventsProcedure,
+		svc.WatchEvents,
+		connect.WithSchema(notificationServiceMethods.ByName("WatchEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.NotificationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case NotificationServiceListNotificationsProcedure:
@@ -146,6 +177,8 @@ func NewNotificationServiceHandler(svc NotificationServiceHandler, opts ...conne
 			notificationServiceMarkNotificationReadHandler.ServeHTTP(w, r)
 		case NotificationServiceMarkAllNotificationsReadProcedure:
 			notificationServiceMarkAllNotificationsReadHandler.ServeHTTP(w, r)
+		case NotificationServiceWatchEventsProcedure:
+			notificationServiceWatchEventsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -165,4 +198,8 @@ func (UnimplementedNotificationServiceHandler) MarkNotificationRead(context.Cont
 
 func (UnimplementedNotificationServiceHandler) MarkAllNotificationsRead(context.Context, *connect.Request[v1.MarkAllNotificationsReadRequest]) (*connect.Response[v1.MarkAllNotificationsReadResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.NotificationService.MarkAllNotificationsRead is not implemented"))
+}
+
+func (UnimplementedNotificationServiceHandler) WatchEvents(context.Context, *connect.Request[v1.WatchEventsRequest], *connect.ServerStream[v1.WatchEvent]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.NotificationService.WatchEvents is not implemented"))
 }

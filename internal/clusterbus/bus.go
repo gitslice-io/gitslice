@@ -25,6 +25,15 @@ const (
 	// (target ref, e.g. refs/global/main) so their commit-graph IdDag hydrators
 	// can sync incrementally without polling.
 	KindCommitPublished = "commit.published"
+	// KindChangesetEvent wakes live WatchEvents / Connect subscribers watching
+	// Target (changeset ID) when checks, automations, or changeset status change.
+	KindChangesetEvent = "changeset.event"
+	// KindAutomationRun wakes live WatchEvents / Connect subscribers watching
+	// Target (automation run ID) and optionally Ref (changeset ID).
+	KindAutomationRun = "automation.run"
+	// KindNotification wakes live WatchEvents / Connect inbox subscribers for
+	// Target (recipient subject ID) when a notification is created.
+	KindNotification = "notification.created"
 	// KindBusReconnected is emitted locally after a remote bus listener
 	// reconnects so subscribers can catch up from durable storage.
 	KindBusReconnected = "bus.reconnected"

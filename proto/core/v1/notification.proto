@@ -3,17 +3,25 @@ syntax = "proto3";
 package gitslice.core.v1;
 
 import "proto/core/v1/auth.proto";
+import "proto/core/v1/automation.proto";
+import "proto/core/v1/changeset.proto";
+import "proto/core/v1/check.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
 // NotificationService serves the unified user inbox: persisted activity
 // notifications (changeset approvals, CI approvals, external CI approval
 // requests, landings) alongside live actionable items (pending agent claims
-// and organization invitations).
+// and organization invitations), plus live push event streaming (design/44).
 service NotificationService {
   rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse);
   rpc MarkNotificationRead(MarkNotificationReadRequest) returns (Notification);
   rpc MarkAllNotificationsRead(MarkAllNotificationsReadRequest) returns (MarkAllNotificationsReadResponse);
+  // WatchEvents streams live push updates (check runs, automation runs,
+  // changeset transitions, and inbox notifications) for targets the caller is
+  // authorized to read, with periodic heartbeat frames to keep streams alive
+  // through edge proxies.
+  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEvent);
 }
 
 message Notification {
@@ -60,4 +68,31 @@ message MarkAllNotificationsReadRequest {}
 
 message MarkAllNotificationsReadResponse {
   int64 updated_count = 1;
+}
+
+message WatchEventsRequest {
+  // Changeset IDs to watch for check runs, automation runs, and status transitions.
+  repeated string changeset_ids = 1;
+  // Automation run IDs to watch (including child pipeline step runs).
+  repeated string automation_run_ids = 2;
+  // When true, streams persisted inbox notifications delivered to the caller.
+  bool include_inbox = 3;
+  // When true, emits an initial snapshot of watched resources immediately
+  // before waiting for subsequent live transitions.
+  bool include_snapshot = 4;
+}
+
+message WatchEvent {
+  // Event kind: "heartbeat", "snapshot", "check.updated",
+  // "automation.updated", "changeset.updated", or "notification.created".
+  string kind = 1;
+  // RFC 3339 UTC timestamp when the event was emitted.
+  string timestamp = 2;
+  string changeset_id = 3;
+  string run_id = 4;
+  string summary = 5;
+  CheckRun check_run = 6;
+  AutomationRun automation_run = 7;
+  Changeset changeset = 8;
+  Notification notification = 9;
 }

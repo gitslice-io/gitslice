@@ -22,7 +22,7 @@ const (
 )
 
 func (d *Daemon) ChecksIdle() bool {
-	if d.activeCheckHandlers.Load() > 0 {
+	if d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() {
 		return false
 	}
 	d.mu.Lock()

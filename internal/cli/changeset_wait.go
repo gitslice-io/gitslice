@@ -141,6 +141,16 @@ func (r Runner) retrySubmitWhileChecksPending(
 	progress := newCheckProgressWatch(progressOut)
 	progress.waitAll = r.waitAllChecks
 	progress.localRequired = r.workspaceRequiredChecksForChangeset
+	var (
+		pushWakeChangeset string
+		pushWakeCh        <-chan struct{}
+		stopPushWake      func()
+	)
+	defer func() {
+		if stopPushWake != nil {
+			stopPushWake()
+		}
+	}()
 	for {
 		check, checkChangeset, err := attempt(time.Until(deadline))
 		if err != nil {
@@ -149,6 +159,13 @@ func (r Runner) retrySubmitWhileChecksPending(
 		remaining := time.Until(deadline)
 		if check == "" || remaining <= 0 {
 			return nil
+		}
+		if checkChangeset != "" && checkChangeset != pushWakeChangeset && conn != nil && r.changesetWait == nil {
+			if stopPushWake != nil {
+				stopPushWake()
+			}
+			pushWakeChangeset = checkChangeset
+			pushWakeCh, stopPushWake = r.startChangesetPushWakeup(ctx, conn, cfg, checkChangeset)
 		}
 		if check != waitingFor && progressOut != nil {
 			fmt.Fprintf(progressOut, "waiting for required check %q to pass...\n", check)
@@ -163,9 +180,29 @@ func (r Runner) retrySubmitWhileChecksPending(
 		}
 		daemons.look(ctx, conn, cfg, checkChangeset, check, check != waitingFor)
 		waitingFor = check
-		if err := waitCfg.sleep(ctx, min(waitCfg.checkRetryDelay, remaining)); err != nil {
+		if pushWakeCh != nil {
+			if err := sleepOrWakeWithContext(ctx, min(waitCfg.checkRetryDelay, remaining), pushWakeCh); err != nil {
+				return err
+			}
+		} else if err := waitCfg.sleep(ctx, min(waitCfg.checkRetryDelay, remaining)); err != nil {
 			return err
 		}
+	}
+}
+
+func sleepOrWakeWithContext(ctx context.Context, d time.Duration, wake <-chan struct{}) error {
+	if d <= 0 {
+		return sleepWithContext(ctx, 0)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-wake:
+		return nil
+	case <-timer.C:
+		return nil
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"gitslice.io/gitslice/internal/agenthub"
 	"gitslice.io/gitslice/internal/authz"
@@ -459,6 +460,12 @@ func (s *CheckService) streamCheckRun(req *corev1.StreamCheckRunRequest, stream 
 	if ch == nil {
 		return status.Error(codes.FailedPrecondition, "check log stream hub is not configured")
 	}
+	var heartbeatC <-chan time.Time
+	if checkLogHeartbeatInterval > 0 {
+		ticker := time.NewTicker(checkLogHeartbeatInterval)
+		defer ticker.Stop()
+		heartbeatC = ticker.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -476,6 +483,23 @@ func (s *CheckService) streamCheckRun(req *corev1.StreamCheckRunRequest, stream 
 			}
 			if model.IsTerminalCheckRunStatus(run.GetStatus()) {
 				return nil
+			}
+		case <-heartbeatC:
+			if err := s.sendPersistedCheckLogs(ctx, runID, &lastSeq, stream); err != nil {
+				return err
+			}
+			run, err = s.Checks.GetCheckRun(ctx, runID)
+			if err != nil {
+				return grpcError(err)
+			}
+			if model.IsTerminalCheckRunStatus(run.GetStatus()) {
+				return nil
+			}
+			if err := stream.Send(&corev1.CheckRunLog{
+				RunId:  runID,
+				Stream: "heartbeat",
+			}); err != nil {
+				return grpcError(err)
 			}
 		}
 	}

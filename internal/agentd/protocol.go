@@ -172,6 +172,13 @@ func DetachDaemonMessage() *corev1.DaemonMessage {
 	return &corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Detach{Detach: &corev1.Detach{}}}
 }
 
+func SubscribeEventsDaemonMessage(sub *corev1.SubscribeEvents) *corev1.DaemonMessage {
+	if sub == nil {
+		sub = &corev1.SubscribeEvents{}
+	}
+	return &corev1.DaemonMessage{Payload: &corev1.DaemonMessage_SubscribeEvents{SubscribeEvents: sub}}
+}
+
 const (
 	defaultMinCheckConcurrency = 1
 	defaultMaxCheckConcurrency = 8

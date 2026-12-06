@@ -29,6 +29,7 @@ type runnerStartOptions struct {
 	IdleTimeout      time.Duration
 	DetachAfter      time.Duration
 	DetachSet        bool
+	EventsSocket     string
 }
 
 type runnerMetadataOutput struct {
@@ -193,6 +194,7 @@ func (r Runner) runnerCommand(opts *commandOptions) *cobra.Command {
 	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
 	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_RUNNER_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
+	startCmd.Flags().StringVar(&start.EventsSocket, "events-socket", "", "local Unix socket path for multiplexing gs auto watch push events over this runner's connection (default ~/.gitslice/runner-events.sock; \"none\" to disable; env GITSLICE_RUNNER_EVENTS_SOCK)")
 	_ = startCmd.Flags().MarkHidden("idle-timeout")
 
 	statusSlice := ""
@@ -430,6 +432,7 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 	daemon.Labels = runnerLabels
 	daemon.CheckSlots = agentd.CheckSlotsFor(in.Concurrency)
 	daemon.DetachAfter = detachAfter
+	daemon.EventsSocket = agentd.ResolveEventsSocketPath(in.EventsSocket, r.Home, os.Getenv)
 	daemon.Quiet = opts.Quiet
 	runErr := daemon.Run(signalCtx, runtimeName, idleTimeout, true)
 	stopSignals()

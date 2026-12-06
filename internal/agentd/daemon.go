@@ -150,6 +150,12 @@ type Daemon struct {
 	// (GITSLICE_CHECK_CONCURRENCY); nil runs every dispatched check at once.
 	CheckSlots chan struct{}
 
+	// EventsSocket, when non-empty on Unix, exposes a local user-private Unix
+	// domain socket so local CLI watchers can reuse this daemon's live
+	// AgentService.Connect stream for push notifications (design/44).
+	EventsSocket string
+	eventRelay   *eventRelayHub
+
 	mu                  sync.Mutex
 	checkRuns           map[string]context.CancelFunc
 	checkRunOutboxes    map[string]*CheckRunOutbox
@@ -167,6 +173,7 @@ func NewDaemon(baseCtx context.Context, host HostCallbacks) *Daemon {
 		recentCheckRuns: map[string]struct{}{},
 		CheckSlots:      CheckSlotsFromEnv(),
 		InstanceID:      NewInstanceID(),
+		eventRelay:      newEventRelayHub(),
 	}
 }
 
@@ -176,6 +183,8 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 	defer cancel()
 	d.BaseCtx = agentCtx
 	defer d.ClosePollConnection()
+	stopEventsSocket := d.startEventsSocketServer(agentCtx)
+	defer stopEventsSocket()
 
 	d.lastActivity = time.Now()
 	if idleTimeout > 0 {
@@ -293,6 +302,9 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 	}
 
 	go d.resendPendingAll()
+	if d.HasEventSubscribers() {
+		go d.syncEventSubscriptions(connCtx)
+	}
 	go d.runHeartbeat(connCtx, cancel)
 	if d.DetachAfter > 0 && !d.StandbyUnsupported.Load() {
 		go d.runDetachWatch(connCtx)
