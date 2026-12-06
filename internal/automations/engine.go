@@ -422,6 +422,11 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 			actor = info.psAuthorSubjectID
 		}
 		allowed, err := authz.New(e.stores.Auth).AllowsPublicSliceAutoCompute(ctx, actor, info.authorSubjectID, info.slice)
+		if (err != nil || !allowed) && e.stores.Checks != nil && info.changesetID != "" && info.patchsetID != "" {
+			if _, aerr := e.stores.Checks.GetPatchsetCIAllowance(ctx, info.changesetID, info.patchsetID); aerr == nil {
+				allowed, err = true, nil
+			}
+		}
 		if err != nil || !allowed {
 			slog.InfoContext(ctx, "skipping automation fan-out for external public-slice proposer",
 				"event", event.ID, "kind", event.Kind, "changeset_id", info.changesetID, "actor", actor, "error", err)

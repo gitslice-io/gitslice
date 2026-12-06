@@ -122,6 +122,7 @@ type backend struct {
 	checkRunSupersededBy    map[string]string
 	checkRunLogs            map[string][]*corev1.CheckRunLog
 	patchsetSecretAllowance map[string]storage.PatchsetSecretAllowance
+	patchsetCIAllowance     map[string]storage.PatchsetCIAllowance
 	workerLeases            map[string]workerLeaseRecord
 	perAccountRefs          bool
 	accountDefaultRefs      map[string]string
@@ -249,6 +250,7 @@ func New() *Stores {
 		checkRunSupersededBy:    map[string]string{},
 		checkRunLogs:            map[string][]*corev1.CheckRunLog{},
 		patchsetSecretAllowance: map[string]storage.PatchsetSecretAllowance{},
+		patchsetCIAllowance:     map[string]storage.PatchsetCIAllowance{},
 		workerLeases:            map[string]workerLeaseRecord{},
 		accountDefaultRefs:      map[string]string{},
 	}

@@ -24,6 +24,7 @@ const (
 	CheckService_RerunCheck_FullMethodName           = "/gitslice.core.v1.CheckService/RerunCheck"
 	CheckService_StreamCheckRun_FullMethodName       = "/gitslice.core.v1.CheckService/StreamCheckRun"
 	CheckService_AllowPatchsetSecrets_FullMethodName = "/gitslice.core.v1.CheckService/AllowPatchsetSecrets"
+	CheckService_ApprovePatchsetCI_FullMethodName    = "/gitslice.core.v1.CheckService/ApprovePatchsetCI"
 )
 
 // CheckServiceClient is the client API for CheckService service.
@@ -35,6 +36,7 @@ type CheckServiceClient interface {
 	RerunCheck(ctx context.Context, in *RerunCheckRequest, opts ...grpc.CallOption) (*CheckRun, error)
 	StreamCheckRun(ctx context.Context, in *StreamCheckRunRequest, opts ...grpc.CallOption) (CheckService_StreamCheckRunClient, error)
 	AllowPatchsetSecrets(ctx context.Context, in *AllowPatchsetSecretsRequest, opts ...grpc.CallOption) (*AllowPatchsetSecretsResponse, error)
+	ApprovePatchsetCI(ctx context.Context, in *ApprovePatchsetCIRequest, opts ...grpc.CallOption) (*ApprovePatchsetCIResponse, error)
 }
 
 type checkServiceClient struct {
@@ -113,6 +115,15 @@ func (c *checkServiceClient) AllowPatchsetSecrets(ctx context.Context, in *Allow
 	return out, nil
 }
 
+func (c *checkServiceClient) ApprovePatchsetCI(ctx context.Context, in *ApprovePatchsetCIRequest, opts ...grpc.CallOption) (*ApprovePatchsetCIResponse, error) {
+	out := new(ApprovePatchsetCIResponse)
+	err := c.cc.Invoke(ctx, CheckService_ApprovePatchsetCI_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CheckServiceServer is the server API for CheckService service.
 // All implementations should embed UnimplementedCheckServiceServer
 // for forward compatibility
@@ -122,6 +133,7 @@ type CheckServiceServer interface {
 	RerunCheck(context.Context, *RerunCheckRequest) (*CheckRun, error)
 	StreamCheckRun(*StreamCheckRunRequest, CheckService_StreamCheckRunServer) error
 	AllowPatchsetSecrets(context.Context, *AllowPatchsetSecretsRequest) (*AllowPatchsetSecretsResponse, error)
+	ApprovePatchsetCI(context.Context, *ApprovePatchsetCIRequest) (*ApprovePatchsetCIResponse, error)
 }
 
 // UnimplementedCheckServiceServer should be embedded to have forward compatible implementations.
@@ -142,6 +154,9 @@ func (UnimplementedCheckServiceServer) StreamCheckRun(*StreamCheckRunRequest, Ch
 }
 func (UnimplementedCheckServiceServer) AllowPatchsetSecrets(context.Context, *AllowPatchsetSecretsRequest) (*AllowPatchsetSecretsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method AllowPatchsetSecrets not implemented")
+}
+func (UnimplementedCheckServiceServer) ApprovePatchsetCI(context.Context, *ApprovePatchsetCIRequest) (*ApprovePatchsetCIResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApprovePatchsetCI not implemented")
 }
 
 // UnsafeCheckServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -248,6 +263,24 @@ func _CheckService_AllowPatchsetSecrets_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CheckService_ApprovePatchsetCI_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApprovePatchsetCIRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CheckServiceServer).ApprovePatchsetCI(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CheckService_ApprovePatchsetCI_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CheckServiceServer).ApprovePatchsetCI(ctx, req.(*ApprovePatchsetCIRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CheckService_ServiceDesc is the grpc.ServiceDesc for CheckService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -270,6 +303,10 @@ var CheckService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AllowPatchsetSecrets",
 			Handler:    _CheckService_AllowPatchsetSecrets_Handler,
+		},
+		{
+			MethodName: "ApprovePatchsetCI",
+			Handler:    _CheckService_ApprovePatchsetCI_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

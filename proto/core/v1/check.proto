@@ -14,6 +14,7 @@ service CheckService {
   rpc RerunCheck(RerunCheckRequest) returns (CheckRun);
   rpc StreamCheckRun(StreamCheckRunRequest) returns (stream CheckRunLog);
   rpc AllowPatchsetSecrets(AllowPatchsetSecretsRequest) returns (AllowPatchsetSecretsResponse);
+  rpc ApprovePatchsetCI(ApprovePatchsetCIRequest) returns (ApprovePatchsetCIResponse);
 }
 
 message CheckRun {
@@ -100,4 +101,22 @@ message AllowPatchsetSecretsResponse {
   string allowed_at = 4;
   repeated CheckRun rerun_checks = 5;
   ActorAttribution attribution = 6;
+}
+
+// ApprovePatchsetCIRequest authorizes secretless CI checks, folder automations,
+// and draft branch mirroring for one external public-slice patchset.
+message ApprovePatchsetCIRequest {
+  string changeset_id = 1;
+  // Optional; defaults to the changeset's current patchset.
+  string patchset_id = 2;
+}
+
+message ApprovePatchsetCIResponse {
+  string changeset_id = 1;
+  string patchset_id = 2;
+  string allowed_by_subject_id = 3;
+  string allowed_at = 4;
+  repeated CheckRun queued_checks = 5;
+  ActorAttribution attribution = 6;
+  bool created = 7;
 }

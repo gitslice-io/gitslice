@@ -496,6 +496,10 @@ func (a connectCheckServiceAdapter) AllowPatchsetSecrets(ctx context.Context, re
 	return connectResponse(a.svc.AllowPatchsetSecrets(ctx, req.Msg))
 }
 
+func (a connectCheckServiceAdapter) ApprovePatchsetCI(ctx context.Context, req *connect.Request[corev1.ApprovePatchsetCIRequest]) (*connect.Response[corev1.ApprovePatchsetCIResponse], error) {
+	return connectResponse(a.svc.ApprovePatchsetCI(ctx, req.Msg))
+}
+
 type connectFeedbackServiceAdapter struct {
 	svc *service.FeedbackService
 }

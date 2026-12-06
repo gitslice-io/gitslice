@@ -184,10 +184,10 @@ conversations:
   `GetConversationEvents`, `CloseConversation`
 
 ### 3.9 `CheckService` (`proto/core/v1/check.proto`)
-CI check run inspection, reruns, live log streaming, and secret allowances:
+CI check run inspection, reruns, live log streaming, and per-patchset CI & secret allowances:
 
 - `ListCheckRuns`, `GetCheckRun`, `RerunCheck`,
-  `StreamCheckRun` `[server-stream]`, `AllowPatchsetSecrets`
+  `StreamCheckRun` `[server-stream]`, `AllowPatchsetSecrets`, `ApprovePatchsetCI`
 
 ### 3.10 `SecretService` (`proto/core/v1/secret.proto`)
 Encrypted account secrets scoped to slices and path prefixes:

@@ -322,6 +322,7 @@ export const commandGroups: CommandGroup[] = [
       ["gs auto run <id> [-i k=v] [--yes] [-f]", "Invoke a manual automation with typed inputs, optional confirmation, and live log streaming."],
       ["gs auto rerun [cs] <run-id|automation> | --failed", "Rerun one finished automation/check run or all --failed runs on a changeset."],
       ["gs auto allow [changeset] [--patchset <id>]", "Authorize folder secrets for a contributor patchset's CI & automation runs and rerun them."],
+      ["gs auto approve-ci [changeset] [--patchset <id>]", "Approve secretless CI checks, automations, and draft mirroring for one external public-slice patchset."],
       ["gs auto cancel <run-id>", "Cancel an active automation run."]
     ]
   },

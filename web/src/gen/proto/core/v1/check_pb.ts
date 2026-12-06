@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file proto/core/v1/check.proto.
  */
 export const file_proto_core_v1_check: GenFile = /*@__PURE__*/
-  fileDesc("Chlwcm90by9jb3JlL3YxL2NoZWNrLnByb3RvEhBnaXRzbGljZS5jb3JlLnYxIsQDCghDaGVja1J1bhIKCgJpZBgBIAEoCRIUCgxjaGFuZ2VzZXRfaWQYAiABKAkSEwoLcGF0Y2hzZXRfaWQYAyABKAkSEgoKY2hlY2tfbmFtZRgEIAEoCRIRCglkYWVtb25faWQYBSABKAkSEgoKcHJvdmVuYW5jZRgGIAEoCRIPCgdhdHRlbXB0GAcgASgFEg4KBnN0YXR1cxgIIAEoCRIRCglleGl0X2NvZGUYCSABKAUSDwoHc3VtbWFyeRgKIAEoCRISCgpzdGFydGVkX2F0GAsgASgJEhMKC2ZpbmlzaGVkX2F0GAwgASgJEhMKC2R1cmF0aW9uX21zGA0gASgDEhIKCmNyZWF0ZWRfYXQYDiABKAkSEwoLZGFlbW9uX25hbWUYDyABKAkSFQoNZGFlbW9uX29ubGluZRgQIAEoCBIbChNkYWVtb25fbGFzdF9zZWVuX2F0GBEgASgJEhkKEWF1dG9tYXRpb25fcnVuX2lkGBIgASgJEhMKC2RldGFpbHNfdXJsGBMgASgJEjYKC2Fubm90YXRpb25zGBQgAygLMiEuZ2l0c2xpY2UuY29yZS52MS5DaGVja0Fubm90YXRpb24iZQoPQ2hlY2tBbm5vdGF0aW9uEgwKBHBhdGgYASABKAkSEgoKc3RhcnRfbGluZRgCIAEoBRIQCghlbmRfbGluZRgDIAEoBRINCgVsZXZlbBgEIAEoCRIPCgdtZXNzYWdlGAUgASgJIl0KC0NoZWNrUnVuTG9nEg4KBnJ1bl9pZBgBIAEoCRILCgNzZXEYAiABKAMSDgoGc3RyZWFtGAMgASgJEg0KBWNodW5rGAQgASgJEhIKCmNyZWF0ZWRfYXQYBSABKAkiQQoUTGlzdENoZWNrUnVuc1JlcXVlc3QSFAoMY2hhbmdlc2V0X2lkGAEgASgJEhMKC3BhdGNoc2V0X2lkGAIgASgJIkEKFUxpc3RDaGVja1J1bnNSZXNwb25zZRIoCgRydW5zGAEgAygLMhouZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1biIkChJHZXRDaGVja1J1blJlcXVlc3QSDgoGcnVuX2lkGAEgASgJIiMKEVJlcnVuQ2hlY2tSZXF1ZXN0Eg4KBnJ1bl9pZBgBIAEoCSI6ChVTdHJlYW1DaGVja1J1blJlcXVlc3QSDgoGcnVuX2lkGAEgASgJEhEKCWFmdGVyX3NlcRgCIAEoAyJIChtBbGxvd1BhdGNoc2V0U2VjcmV0c1JlcXVlc3QSFAoMY2hhbmdlc2V0X2lkGAEgASgJEhMKC3BhdGNoc2V0X2lkGAIgASgJIucBChxBbGxvd1BhdGNoc2V0U2VjcmV0c1Jlc3BvbnNlEhQKDGNoYW5nZXNldF9pZBgBIAEoCRITCgtwYXRjaHNldF9pZBgCIAEoCRIdChVhbGxvd2VkX2J5X3N1YmplY3RfaWQYAyABKAkSEgoKYWxsb3dlZF9hdBgEIAEoCRIwCgxyZXJ1bl9jaGVja3MYBSADKAsyGi5naXRzbGljZS5jb3JlLnYxLkNoZWNrUnVuEjcKC2F0dHJpYnV0aW9uGAYgASgLMiIuZ2l0c2xpY2UuY29yZS52MS5BY3RvckF0dHJpYnV0aW9uMuMDCgxDaGVja1NlcnZpY2USYAoNTGlzdENoZWNrUnVucxImLmdpdHNsaWNlLmNvcmUudjEuTGlzdENoZWNrUnVuc1JlcXVlc3QaJy5naXRzbGljZS5jb3JlLnYxLkxpc3RDaGVja1J1bnNSZXNwb25zZRJPCgtHZXRDaGVja1J1bhIkLmdpdHNsaWNlLmNvcmUudjEuR2V0Q2hlY2tSdW5SZXF1ZXN0GhouZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1bhJNCgpSZXJ1bkNoZWNrEiMuZ2l0c2xpY2UuY29yZS52MS5SZXJ1bkNoZWNrUmVxdWVzdBoaLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW4SWgoOU3RyZWFtQ2hlY2tSdW4SJy5naXRzbGljZS5jb3JlLnYxLlN0cmVhbUNoZWNrUnVuUmVxdWVzdBodLmdpdHNsaWNlLmNvcmUudjEuQ2hlY2tSdW5Mb2cwARJ1ChRBbGxvd1BhdGNoc2V0U2VjcmV0cxItLmdpdHNsaWNlLmNvcmUudjEuQWxsb3dQYXRjaHNldFNlY3JldHNSZXF1ZXN0Gi4uZ2l0c2xpY2UuY29yZS52MS5BbGxvd1BhdGNoc2V0U2VjcmV0c1Jlc3BvbnNlQitaKWdpdHNsaWNlLmlvL2dpdHNsaWNlL3Byb3RvL2NvcmUvdjE7Y29yZXYxYgZwcm90bzM", [file_proto_core_v1_common]);
+  fileDesc("Chlwcm90by9jb3JlL3YxL2NoZWNrLnByb3RvEhBnaXRzbGljZS5jb3JlLnYxIsQDCghDaGVja1J1bhIKCgJpZBgBIAEoCRIUCgxjaGFuZ2VzZXRfaWQYAiABKAkSEwoLcGF0Y2hzZXRfaWQYAyABKAkSEgoKY2hlY2tfbmFtZRgEIAEoCRIRCglkYWVtb25faWQYBSABKAkSEgoKcHJvdmVuYW5jZRgGIAEoCRIPCgdhdHRlbXB0GAcgASgFEg4KBnN0YXR1cxgIIAEoCRIRCglleGl0X2NvZGUYCSABKAUSDwoHc3VtbWFyeRgKIAEoCRISCgpzdGFydGVkX2F0GAsgASgJEhMKC2ZpbmlzaGVkX2F0GAwgASgJEhMKC2R1cmF0aW9uX21zGA0gASgDEhIKCmNyZWF0ZWRfYXQYDiABKAkSEwoLZGFlbW9uX25hbWUYDyABKAkSFQoNZGFlbW9uX29ubGluZRgQIAEoCBIbChNkYWVtb25fbGFzdF9zZWVuX2F0GBEgASgJEhkKEWF1dG9tYXRpb25fcnVuX2lkGBIgASgJEhMKC2RldGFpbHNfdXJsGBMgASgJEjYKC2Fubm90YXRpb25zGBQgAygLMiEuZ2l0c2xpY2UuY29yZS52MS5DaGVja0Fubm90YXRpb24iZQoPQ2hlY2tBbm5vdGF0aW9uEgwKBHBhdGgYASABKAkSEgoKc3RhcnRfbGluZRgCIAEoBRIQCghlbmRfbGluZRgDIAEoBRINCgVsZXZlbBgEIAEoCRIPCgdtZXNzYWdlGAUgASgJIl0KC0NoZWNrUnVuTG9nEg4KBnJ1bl9pZBgBIAEoCRILCgNzZXEYAiABKAMSDgoGc3RyZWFtGAMgASgJEg0KBWNodW5rGAQgASgJEhIKCmNyZWF0ZWRfYXQYBSABKAkiQQoUTGlzdENoZWNrUnVuc1JlcXVlc3QSFAoMY2hhbmdlc2V0X2lkGAEgASgJEhMKC3BhdGNoc2V0X2lkGAIgASgJIkEKFUxpc3RDaGVja1J1bnNSZXNwb25zZRIoCgRydW5zGAEgAygLMhouZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1biIkChJHZXRDaGVja1J1blJlcXVlc3QSDgoGcnVuX2lkGAEgASgJIiMKEVJlcnVuQ2hlY2tSZXF1ZXN0Eg4KBnJ1bl9pZBgBIAEoCSI6ChVTdHJlYW1DaGVja1J1blJlcXVlc3QSDgoGcnVuX2lkGAEgASgJEhEKCWFmdGVyX3NlcRgCIAEoAyJIChtBbGxvd1BhdGNoc2V0U2VjcmV0c1JlcXVlc3QSFAoMY2hhbmdlc2V0X2lkGAEgASgJEhMKC3BhdGNoc2V0X2lkGAIgASgJIucBChxBbGxvd1BhdGNoc2V0U2VjcmV0c1Jlc3BvbnNlEhQKDGNoYW5nZXNldF9pZBgBIAEoCRITCgtwYXRjaHNldF9pZBgCIAEoCRIdChVhbGxvd2VkX2J5X3N1YmplY3RfaWQYAyABKAkSEgoKYWxsb3dlZF9hdBgEIAEoCRIwCgxyZXJ1bl9jaGVja3MYBSADKAsyGi5naXRzbGljZS5jb3JlLnYxLkNoZWNrUnVuEjcKC2F0dHJpYnV0aW9uGAYgASgLMiIuZ2l0c2xpY2UuY29yZS52MS5BY3RvckF0dHJpYnV0aW9uIkUKGEFwcHJvdmVQYXRjaHNldENJUmVxdWVzdBIUCgxjaGFuZ2VzZXRfaWQYASABKAkSEwoLcGF0Y2hzZXRfaWQYAiABKAki9gEKGUFwcHJvdmVQYXRjaHNldENJUmVzcG9uc2USFAoMY2hhbmdlc2V0X2lkGAEgASgJEhMKC3BhdGNoc2V0X2lkGAIgASgJEh0KFWFsbG93ZWRfYnlfc3ViamVjdF9pZBgDIAEoCRISCgphbGxvd2VkX2F0GAQgASgJEjEKDXF1ZXVlZF9jaGVja3MYBSADKAsyGi5naXRzbGljZS5jb3JlLnYxLkNoZWNrUnVuEjcKC2F0dHJpYnV0aW9uGAYgASgLMiIuZ2l0c2xpY2UuY29yZS52MS5BY3RvckF0dHJpYnV0aW9uEg8KB2NyZWF0ZWQYByABKAgy0QQKDENoZWNrU2VydmljZRJgCg1MaXN0Q2hlY2tSdW5zEiYuZ2l0c2xpY2UuY29yZS52MS5MaXN0Q2hlY2tSdW5zUmVxdWVzdBonLmdpdHNsaWNlLmNvcmUudjEuTGlzdENoZWNrUnVuc1Jlc3BvbnNlEk8KC0dldENoZWNrUnVuEiQuZ2l0c2xpY2UuY29yZS52MS5HZXRDaGVja1J1blJlcXVlc3QaGi5naXRzbGljZS5jb3JlLnYxLkNoZWNrUnVuEk0KClJlcnVuQ2hlY2sSIy5naXRzbGljZS5jb3JlLnYxLlJlcnVuQ2hlY2tSZXF1ZXN0GhouZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1bhJaCg5TdHJlYW1DaGVja1J1bhInLmdpdHNsaWNlLmNvcmUudjEuU3RyZWFtQ2hlY2tSdW5SZXF1ZXN0Gh0uZ2l0c2xpY2UuY29yZS52MS5DaGVja1J1bkxvZzABEnUKFEFsbG93UGF0Y2hzZXRTZWNyZXRzEi0uZ2l0c2xpY2UuY29yZS52MS5BbGxvd1BhdGNoc2V0U2VjcmV0c1JlcXVlc3QaLi5naXRzbGljZS5jb3JlLnYxLkFsbG93UGF0Y2hzZXRTZWNyZXRzUmVzcG9uc2USbAoRQXBwcm92ZVBhdGNoc2V0Q0kSKi5naXRzbGljZS5jb3JlLnYxLkFwcHJvdmVQYXRjaHNldENJUmVxdWVzdBorLmdpdHNsaWNlLmNvcmUudjEuQXBwcm92ZVBhdGNoc2V0Q0lSZXNwb25zZUIrWilnaXRzbGljZS5pby9naXRzbGljZS9wcm90by9jb3JlL3YxO2NvcmV2MWIGcHJvdG8z", [file_proto_core_v1_common]);
 
 /**
  * @generated from message gitslice.core.v1.CheckRun
@@ -378,6 +378,80 @@ export const AllowPatchsetSecretsResponseSchema: GenMessage<AllowPatchsetSecrets
   messageDesc(file_proto_core_v1_check, 9);
 
 /**
+ * ApprovePatchsetCIRequest authorizes secretless CI checks, folder automations,
+ * and draft branch mirroring for one external public-slice patchset.
+ *
+ * @generated from message gitslice.core.v1.ApprovePatchsetCIRequest
+ */
+export type ApprovePatchsetCIRequest = Message<"gitslice.core.v1.ApprovePatchsetCIRequest"> & {
+  /**
+   * @generated from field: string changeset_id = 1;
+   */
+  changesetId: string;
+
+  /**
+   * Optional; defaults to the changeset's current patchset.
+   *
+   * @generated from field: string patchset_id = 2;
+   */
+  patchsetId: string;
+};
+
+/**
+ * Describes the message gitslice.core.v1.ApprovePatchsetCIRequest.
+ * Use `create(ApprovePatchsetCIRequestSchema)` to create a new message.
+ */
+export const ApprovePatchsetCIRequestSchema: GenMessage<ApprovePatchsetCIRequest> = /*@__PURE__*/
+  messageDesc(file_proto_core_v1_check, 10);
+
+/**
+ * @generated from message gitslice.core.v1.ApprovePatchsetCIResponse
+ */
+export type ApprovePatchsetCIResponse = Message<"gitslice.core.v1.ApprovePatchsetCIResponse"> & {
+  /**
+   * @generated from field: string changeset_id = 1;
+   */
+  changesetId: string;
+
+  /**
+   * @generated from field: string patchset_id = 2;
+   */
+  patchsetId: string;
+
+  /**
+   * @generated from field: string allowed_by_subject_id = 3;
+   */
+  allowedBySubjectId: string;
+
+  /**
+   * @generated from field: string allowed_at = 4;
+   */
+  allowedAt: string;
+
+  /**
+   * @generated from field: repeated gitslice.core.v1.CheckRun queued_checks = 5;
+   */
+  queuedChecks: CheckRun[];
+
+  /**
+   * @generated from field: gitslice.core.v1.ActorAttribution attribution = 6;
+   */
+  attribution?: ActorAttribution | undefined;
+
+  /**
+   * @generated from field: bool created = 7;
+   */
+  created: boolean;
+};
+
+/**
+ * Describes the message gitslice.core.v1.ApprovePatchsetCIResponse.
+ * Use `create(ApprovePatchsetCIResponseSchema)` to create a new message.
+ */
+export const ApprovePatchsetCIResponseSchema: GenMessage<ApprovePatchsetCIResponse> = /*@__PURE__*/
+  messageDesc(file_proto_core_v1_check, 11);
+
+/**
  * CheckService queries and reports CI check runs, artifacts, and logs attached
  * to changeset patchsets.
  *
@@ -423,6 +497,14 @@ export const CheckService: GenService<{
     methodKind: "unary";
     input: typeof AllowPatchsetSecretsRequestSchema;
     output: typeof AllowPatchsetSecretsResponseSchema;
+  },
+  /**
+   * @generated from rpc gitslice.core.v1.CheckService.ApprovePatchsetCI
+   */
+  approvePatchsetCI: {
+    methodKind: "unary";
+    input: typeof ApprovePatchsetCIRequestSchema;
+    output: typeof ApprovePatchsetCIResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_proto_core_v1_check, 0);

@@ -39,6 +39,16 @@ type allowPatchsetSecretsOutput struct {
 	RerunChecks []checkRunOutput `json:"rerun_checks,omitempty"`
 }
 
+type approvePatchsetCIOutput struct {
+	Changeset    string           `json:"changeset"`
+	ChangesetID  string           `json:"changeset_id"`
+	PatchsetID   string           `json:"patchset_id"`
+	AllowedBy    string           `json:"allowed_by"`
+	AllowedAt    string           `json:"allowed_at,omitempty"`
+	Created      bool             `json:"created"`
+	QueuedChecks []checkRunOutput `json:"queued_checks,omitempty"`
+}
+
 type checkRunOutput struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`
@@ -473,6 +483,56 @@ func (r Runner) runCheckAllow(ctx context.Context, opts commandOptions, requeste
 				return nil
 			}
 			fmt.Fprintf(r.Stdout, "allowed secrets for %s (%s); running %d check(s):\n", csLabel, out.PatchsetID, len(runs))
+			for _, c := range runs {
+				fmt.Fprintf(r.Stdout, "  %-10s %-24s %s\n", c.Status, c.Name, c.RunID)
+			}
+			return nil
+		})
+	})
+}
+
+func (r Runner) runCheckApproveCI(ctx context.Context, opts commandOptions, requested, patchsetID string) error {
+	return r.withChangesetSession(ctx, requested, func(s *Session, target ChangesetTarget) error {
+		changesetID := target.ChangesetID
+		res, err := s.Check().ApprovePatchsetCI(s.Ctx(), &corev1.ApprovePatchsetCIRequest{
+			ChangesetId: changesetID,
+			PatchsetId:  strings.TrimSpace(patchsetID),
+		})
+		if err != nil {
+			return err
+		}
+		runs := make([]checkRunOutput, 0, len(res.GetQueuedChecks()))
+		for _, run := range res.GetQueuedChecks() {
+			runs = append(runs, checkRunOutput{
+				Name:       run.GetCheckName(),
+				Status:     run.GetStatus(),
+				RunID:      run.GetId(),
+				Attempt:    run.GetAttempt(),
+				Summary:    run.GetSummary(),
+				Daemon:     run.GetDaemonName(),
+				DurationMs: run.GetDurationMs(),
+			})
+		}
+		csLabel := firstNonEmpty(model.ShortChangesetID(res.GetChangesetId()), res.GetChangesetId(), changesetID)
+		out := approvePatchsetCIOutput{
+			Changeset:    csLabel,
+			ChangesetID:  res.GetChangesetId(),
+			PatchsetID:   res.GetPatchsetId(),
+			AllowedBy:    res.GetAllowedBySubjectId(),
+			AllowedAt:    res.GetAllowedAt(),
+			Created:      res.GetCreated(),
+			QueuedChecks: runs,
+		}
+		return writeSchemaOutput[approvePatchsetCIOutput](r, opts, out, func() error {
+			if len(runs) == 0 {
+				if out.Created {
+					fmt.Fprintf(r.Stdout, "approved CI for %s (%s)\n", csLabel, out.PatchsetID)
+				} else {
+					fmt.Fprintf(r.Stdout, "CI already approved for %s (%s)\n", csLabel, out.PatchsetID)
+				}
+				return nil
+			}
+			fmt.Fprintf(r.Stdout, "approved CI for %s (%s); %d check(s):\n", csLabel, out.PatchsetID, len(runs))
 			for _, c := range runs {
 				fmt.Fprintf(r.Stdout, "  %-10s %-24s %s\n", c.Status, c.Name, c.RunID)
 			}

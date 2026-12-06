@@ -332,6 +332,85 @@ func (s *CheckService) AllowPatchsetSecrets(ctx context.Context, req *corev1.All
 	}, nil
 }
 
+// ApprovePatchsetCI explicitly authorizes secretless CI compute (automations,
+// checks, and draft branch mirroring) for a specific external patchset on a
+// public slice without granting standing contributor membership or secrets.
+func (s *CheckService) ApprovePatchsetCI(ctx context.Context, req *corev1.ApprovePatchsetCIRequest) (*corev1.ApprovePatchsetCIResponse, error) {
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	changesetID := strings.TrimSpace(req.GetChangesetId())
+	if changesetID == "" {
+		return nil, status.Error(codes.InvalidArgument, "changeset_id is required")
+	}
+	cs, slice, err := s.authorizedChangesetAndSlice(ctx, subjectID, changesetID, authz.ActionReview)
+	if err != nil {
+		return nil, err
+	}
+	if cs.GetStatus() != "draft" {
+		return nil, status.Errorf(codes.FailedPrecondition, "cannot approve CI on %s changeset", cs.GetStatus())
+	}
+
+	var patchset *corev1.Patchset
+	if patchsetID := strings.TrimSpace(req.GetPatchsetId()); patchsetID != "" {
+		patchset = patchsetByID(cs, patchsetID)
+		if patchset == nil {
+			return nil, grpcError(storage.ErrNotFound)
+		}
+	} else {
+		patchset = currentPatchset(cs)
+		if patchset == nil {
+			return nil, status.Error(codes.FailedPrecondition, "changeset has no patchset")
+		}
+	}
+
+	repo := s.Repository
+	if repo == nil && s.dispatcher != nil {
+		repo = s.dispatcher.Repository
+	}
+	if repo != nil {
+		headCommitID, herr := targetRefHeadCommitID(ctx, repo, cs)
+		if herr != nil {
+			return nil, grpcError(herr)
+		}
+		sensitive, serr := patchsetTouchedSensitiveCIPathAt(ctx, repo, headCommitID, patchset)
+		if serr != nil {
+			return nil, grpcError(serr)
+		}
+		if sensitive != "" {
+			if err := authorizeAccount(ctx, s.Auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
+				return nil, status.Errorf(codes.PermissionDenied, "patchset modifies %s; only an account admin can approve CI for it", sensitive)
+			}
+		}
+	}
+
+	storeCtx, _ := withCapturedAttribution(ctx, s.Auth, subjectID)
+	allowance, created, err := s.Checks.ApprovePatchsetCI(storeCtx, cs.GetId(), patchset.GetId(), subjectID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+
+	var queuedChecks []*corev1.CheckRun
+	if runs, lerr := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); lerr == nil {
+		queuedChecks = runs
+		s.annotateDaemons(ctx, queuedChecks...)
+	}
+	attrProto := allowance.Attribution.ToProto()
+	if err := enrichActorAttributions(ctx, s.Auth, s.Agents, attrProto); err != nil {
+		return nil, grpcError(err)
+	}
+	return &corev1.ApprovePatchsetCIResponse{
+		ChangesetId:        allowance.ChangesetID,
+		PatchsetId:         allowance.PatchsetID,
+		AllowedBySubjectId: allowance.AllowedBySubjectID,
+		AllowedAt:          formatTime(allowance.CreatedAt),
+		QueuedChecks:       queuedChecks,
+		Attribution:        attrProto,
+		Created:            created,
+	}, nil
+}
+
 func (s *CheckService) StreamCheckRun(req *corev1.StreamCheckRunRequest, stream corev1.CheckService_StreamCheckRunServer) error {
 	return s.streamCheckRun(req, stream)
 }

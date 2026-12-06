@@ -607,6 +607,16 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
   `gs auto allow [changeset] [--patchset <id>]`) records an allowance row in
   `patchset_secret_allowances` and immediately reruns secret-bearing CI checks
   on that patchset with secrets enabled (`dispatchAllowedPatchsetChecks`).
+- **Approving CI for external public-slice patchsets:** Drafts proposed on a
+  public slice by an external user without explicit slice membership do not
+  auto-run automations, daemon checks, or draft branch mirrors
+  (`AllowsPublicSliceAutoCompute`). A reviewer (`ActionReview`, or account admin
+  when the patchset edits `.gitslice/` or Dockerfile/build paths) can approve
+  secretless CI for one specific patchset via `CheckService.ApprovePatchsetCI`
+  (CLI: `gs auto approve-ci [changeset] [--patchset <id>]`), recording a row in
+  `patchset_ci_allowances` and replaying `changeset.updated` so automations,
+  checks, and draft Git mirrors run for that patchset without granting standing
+  membership or folder secrets. Subsequent patchsets stay paused until approved.
 
 ### Daemon Pools, Claims, Leases & Check Reuse
 
@@ -617,6 +627,7 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
 | `slice_ci_daemons` | Ordered per-slice CI daemon pool `(slice_id, daemon_id, position)`. `slices.ci_daemon_id` mirrors the first member for compatibility. |
 | `account_ci_daemons` | Account-level CI daemon pool `(account_id, daemon_id, position)` used by any slice in the account without its own `slice_ci_daemons` override. |
 | `patchset_secret_allowances` | Explicit per-patchset approval to inject folder secrets into CI checks. |
+| `patchset_ci_allowances` | Explicit per-patchset approval to run secretless CI checks, automations, and draft Git mirroring for an external public-slice proposer. |
 
 - **Daemon selection (`pickDaemon`):** Picks the first daemon in the effective
   pool (slice pool if configured, otherwise account pool) that is exposed to the

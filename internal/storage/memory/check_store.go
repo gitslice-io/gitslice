@@ -371,3 +371,46 @@ func (s *CheckStore) GetPatchsetSecretAllowance(ctx context.Context, changesetID
 	}
 	return allowance, nil
 }
+
+func (s *CheckStore) ApprovePatchsetCI(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (storage.PatchsetCIAllowance, bool, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	changesetID = strings.TrimSpace(changesetID)
+	patchsetID = strings.TrimSpace(patchsetID)
+	allowedBySubjectID = strings.TrimSpace(allowedBySubjectID)
+	if changesetID == "" || patchsetID == "" || allowedBySubjectID == "" {
+		return storage.PatchsetCIAllowance{}, false, storage.ErrInvalid
+	}
+	cs := s.b.changesets[changesetID]
+	if cs == nil || !changesetHasPatchsetID(cs, patchsetID) {
+		return storage.PatchsetCIAllowance{}, false, storage.ErrNotFound
+	}
+	key := patchsetRequirementKey(changesetID, patchsetID)
+	if existing, ok := s.b.patchsetCIAllowance[key]; ok {
+		return existing, false, nil
+	}
+	allowance := storage.PatchsetCIAllowance{
+		ChangesetID:        changesetID,
+		PatchsetID:         patchsetID,
+		AllowedBySubjectID: allowedBySubjectID,
+		CreatedAt:          time.Now().UTC(),
+		Attribution:        s.b.resolveAttributionLocked(ctx, allowedBySubjectID),
+	}
+	s.b.patchsetCIAllowance[key] = allowance
+	return allowance, true, nil
+}
+
+func (s *CheckStore) GetPatchsetCIAllowance(ctx context.Context, changesetID, patchsetID string) (storage.PatchsetCIAllowance, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	changesetID = strings.TrimSpace(changesetID)
+	patchsetID = strings.TrimSpace(patchsetID)
+	if changesetID == "" || patchsetID == "" {
+		return storage.PatchsetCIAllowance{}, storage.ErrInvalid
+	}
+	allowance, ok := s.b.patchsetCIAllowance[patchsetRequirementKey(changesetID, patchsetID)]
+	if !ok {
+		return storage.PatchsetCIAllowance{}, storage.ErrNotFound
+	}
+	return allowance, nil
+}

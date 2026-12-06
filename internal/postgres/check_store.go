@@ -621,6 +621,105 @@ func (s *CheckStore) GetPatchsetSecretAllowance(ctx context.Context, changesetID
 	return out, nil
 }
 
+func (s *CheckStore) ApprovePatchsetCI(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (storage.PatchsetCIAllowance, bool, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	patchsetID = strings.TrimSpace(patchsetID)
+	allowedBySubjectID = strings.TrimSpace(allowedBySubjectID)
+	if changesetID == "" {
+		return storage.PatchsetCIAllowance{}, false, fmt.Errorf("%w: changeset_id is required", storage.ErrInvalid)
+	}
+	if patchsetID == "" {
+		return storage.PatchsetCIAllowance{}, false, fmt.Errorf("%w: patchset_id is required", storage.ErrInvalid)
+	}
+	if allowedBySubjectID == "" {
+		return storage.PatchsetCIAllowance{}, false, fmt.Errorf("%w: allowed_by_subject_id is required", storage.ErrInvalid)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return storage.PatchsetCIAllowance{}, false, err
+	}
+	defer tx.Rollback()
+
+	if err := requirePatchsetForChangeset(ctx, tx, changesetID, patchsetID); err != nil {
+		return storage.PatchsetCIAllowance{}, false, err
+	}
+
+	attr := resolveAttributionQuery(ctx, tx, allowedBySubjectID)
+	res, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+		dialectForDB(s.db),
+		"patchset_ci_allowances",
+		[]string{
+			"changeset_id", "patchset_id", "allowed_by_subject_id",
+			"acting_subject_id", "controller_subject_id", "key_id", "daemon_id", "conversation_id",
+		},
+		[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8"},
+		[]string{"changeset_id", "patchset_id"},
+	), changesetID, patchsetID, allowedBySubjectID,
+		attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID,
+	)
+	if err != nil {
+		return storage.PatchsetCIAllowance{}, false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return storage.PatchsetCIAllowance{}, false, err
+	}
+	created := affected > 0
+	var out storage.PatchsetCIAllowance
+	err = tx.QueryRowContext(ctx, `
+		select changeset_id, patchset_id, allowed_by_subject_id, created_at,
+		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+		from patchset_ci_allowances
+		where changeset_id = $1 and patchset_id = $2
+	`, changesetID, patchsetID).Scan(
+		&out.ChangesetID, &out.PatchsetID, &out.AllowedBySubjectID, &out.CreatedAt,
+		&out.Attribution.ActingSubjectID, &out.Attribution.ControllerSubjectID, &out.Attribution.KeyID, &out.Attribution.DaemonID, &out.Attribution.ConversationID,
+	)
+	if err != nil {
+		return storage.PatchsetCIAllowance{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return storage.PatchsetCIAllowance{}, false, err
+	}
+	if out.Attribution.ActingSubjectID == "" {
+		out.Attribution.ActingSubjectID = out.AllowedBySubjectID
+	}
+	out.Attribution = out.Attribution.Normalize()
+	out.CreatedAt = out.CreatedAt.UTC()
+	return out, created, nil
+}
+
+func (s *CheckStore) GetPatchsetCIAllowance(ctx context.Context, changesetID, patchsetID string) (storage.PatchsetCIAllowance, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	patchsetID = strings.TrimSpace(patchsetID)
+	if changesetID == "" || patchsetID == "" {
+		return storage.PatchsetCIAllowance{}, fmt.Errorf("%w: changeset_id and patchset_id are required", storage.ErrInvalid)
+	}
+	var out storage.PatchsetCIAllowance
+	err := s.db.QueryRowContext(ctx, `
+		select changeset_id, patchset_id, allowed_by_subject_id, created_at,
+		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+		from patchset_ci_allowances
+		where changeset_id = $1 and patchset_id = $2
+	`, changesetID, patchsetID).Scan(
+		&out.ChangesetID, &out.PatchsetID, &out.AllowedBySubjectID, &out.CreatedAt,
+		&out.Attribution.ActingSubjectID, &out.Attribution.ControllerSubjectID, &out.Attribution.KeyID, &out.Attribution.DaemonID, &out.Attribution.ConversationID,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return storage.PatchsetCIAllowance{}, storage.ErrNotFound
+	}
+	if err != nil {
+		return storage.PatchsetCIAllowance{}, err
+	}
+	if out.Attribution.ActingSubjectID == "" {
+		out.Attribution.ActingSubjectID = out.AllowedBySubjectID
+	}
+	out.Attribution = out.Attribution.Normalize()
+	out.CreatedAt = out.CreatedAt.UTC()
+	return out, nil
+}
+
 func scanCheckRunLog(row scanner) (*corev1.CheckRunLog, error) {
 	var (
 		log       corev1.CheckRunLog

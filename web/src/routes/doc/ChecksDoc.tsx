@@ -215,6 +215,7 @@ gs auto logs <run-id> --tail 80 --grep FAIL --context 5
 gs auto rerun <run-id>                        # rerun one check or automation run
 gs auto rerun --failed                        # rerun every failed run on the active changeset
 gs auto allow [changeset]                     # allow a contributor patchset to run with secrets
+gs auto approve-ci [changeset]                # approve secretless CI & mirroring for one external patchset
 gs submit --wait-all                          # wait for all checks (not just required gates) before landing`}</CommandBlock>
       </DocSectionCard>
 

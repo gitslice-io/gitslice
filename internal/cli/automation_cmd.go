@@ -186,6 +186,22 @@ Before an automation lands, try it in one of two ways:
 	allowCmd.Flags().StringVar(&allowPatchset, "patchset", "", "specific patchset ID (default: current patchset)")
 	withSchemaOutput[allowPatchsetSecretsOutput](allowCmd)
 
+	var approveCIPatchset string
+	approveCICmd := &cobra.Command{
+		Use:   "approve-ci [changeset]",
+		Short: "Approve secretless CI checks, automations, and draft mirroring for an external patchset",
+		Args:  maxArgs(1, "gs automation approve-ci [changeset] [--patchset <id>]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			changeset := ""
+			if len(args) == 1 {
+				changeset = args[0]
+			}
+			return r.runCheckApproveCI(cmd.Context(), *opts, changeset, approveCIPatchset)
+		},
+	}
+	approveCICmd.Flags().StringVar(&approveCIPatchset, "patchset", "", "specific patchset ID (default: current patchset)")
+	withSchemaOutput[approvePatchsetCIOutput](approveCICmd)
+
 	cancelCmd := &cobra.Command{
 		Use:   "cancel <run-id>",
 		Short: "Cancel an automation run that has not finished",
@@ -228,7 +244,7 @@ Before an automation lands, try it in one of two ways:
 	validateCmd.Flags().StringVar(&validateSeverity, "severity", "error", "issue severity: error (exit non-zero) or warn (advisory, exit 0)")
 	withSchemaOutput[automationValidateOutput](validateCmd)
 
-	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, runCmd, rerunCmd, allowCmd, cancelCmd, inspectCmd, validateCmd)
+	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, runCmd, rerunCmd, allowCmd, approveCICmd, cancelCmd, inspectCmd, validateCmd)
 	return autoCmd
 }
 

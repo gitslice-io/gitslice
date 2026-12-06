@@ -189,6 +189,8 @@ type CheckStore interface {
 	SetCheckRunDetails(ctx context.Context, runID string, details CheckRunDetails) (*corev1.CheckRun, error)
 	AllowPatchsetSecrets(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (allowance PatchsetSecretAllowance, created bool, err error)
 	GetPatchsetSecretAllowance(ctx context.Context, changesetID, patchsetID string) (PatchsetSecretAllowance, error)
+	ApprovePatchsetCI(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (allowance PatchsetCIAllowance, created bool, err error)
+	GetPatchsetCIAllowance(ctx context.Context, changesetID, patchsetID string) (PatchsetCIAllowance, error)
 	ClaimCheckRuns(ctx context.Context, daemonID, instance string, limit int, lease time.Duration) ([]*corev1.CheckRun, error)
 	ListClaimedCheckRuns(ctx context.Context, instance string) ([]*corev1.CheckRun, error)
 	RenewCheckRunClaim(ctx context.Context, runID, instance string, lease time.Duration) error

@@ -118,6 +118,7 @@ type Runner struct {
 	Mirrors    storage.GitMirrorStore
 	Slices     storage.SliceStore
 	Changesets storage.ChangesetStore
+	Checks     storage.CheckStore
 	Events     storage.EventStore
 	Auth       storage.AuthStore
 	// Push pushes a slice to a target (mode = "push").
@@ -361,6 +362,11 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 		}
 		actor := changesetProposerSubject(event, cs, patchsetID)
 		allowed, err := authz.New(r.Auth).AllowsPublicSliceAutoCompute(ctx, actor, cs.GetAuthor(), slice)
+		if (err != nil || !allowed) && r.Checks != nil && patchsetID != "" {
+			if _, aerr := r.Checks.GetPatchsetCIAllowance(ctx, event.ChangesetID, patchsetID); aerr == nil {
+				allowed, err = true, nil
+			}
+		}
 		if err != nil || !allowed {
 			slog.InfoContext(ctx, "skipping draft changeset git mirror push for external public-slice proposer", "event", event.ID, "slice", sliceID, "changeset", event.ChangesetID, "proposer", actor, "error", err)
 			return

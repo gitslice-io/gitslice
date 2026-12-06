@@ -578,6 +578,14 @@ func (d *checkDispatcher) LaunchAutomationBash(ctx context.Context, run storage.
 	if d.Auth != nil {
 		authorID := strings.TrimSpace(patchset.GetAuthor())
 		allowed, aerr := authz.New(d.Auth).AllowsPublicSliceAutoCompute(ctx, authorID, cs.GetAuthor(), slice)
+		if (aerr != nil || !allowed) && strings.TrimSpace(run.TriggeredBy) != "" {
+			allowed, aerr = true, nil
+		}
+		if (aerr != nil || !allowed) && d.Checks != nil {
+			if _, ciErr := d.Checks.GetPatchsetCIAllowance(ctx, cs.GetId(), patchset.GetId()); ciErr == nil {
+				allowed, aerr = true, nil
+			}
+		}
 		if aerr != nil || !allowed {
 			return 0, fmt.Errorf("automatic CI dispatch skipped for external proposer on public slice")
 		}

@@ -316,6 +316,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Mirrors:             db.GitMirrors(),
 		Slices:              db.Slices(),
 		Changesets:          db.Changesets(),
+		Checks:              db.Checks(),
 		Events:              db.Events(),
 		Auth:                db.Auth(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,

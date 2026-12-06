@@ -221,6 +221,19 @@ func (s *checkStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, chan
 	return runs, err
 }
 
+func (s *checkStore) ApprovePatchsetCI(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (storage.PatchsetCIAllowance, bool, error) {
+	allowance, created, err := s.CheckStore.ApprovePatchsetCI(ctx, changesetID, patchsetID, allowedBySubjectID)
+	if err == nil && created {
+		s.emitter.Emit(ctx, storage.Event{
+			Kind:           storage.EventChangesetUpdated,
+			ChangesetID:    changesetID,
+			PatchsetID:     patchsetID,
+			ActorSubjectID: actor(ctx, allowedBySubjectID),
+		})
+	}
+	return allowance, created, err
+}
+
 // WrapSlices emits tag.created around a slice store.
 func WrapSlices(inner storage.SliceStore, emitter Emitter) storage.SliceStore {
 	return &sliceStore{SliceStore: inner, emitter: emitter}

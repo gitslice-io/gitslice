@@ -189,6 +189,17 @@ type PatchsetSecretAllowance struct {
 	Attribution        ActorAttribution
 }
 
+// PatchsetCIAllowance records that a maintainer approved secretless CI compute
+// (checks, automations, and draft mirroring) for a specific external patchset
+// on a public slice without granting standing contributor membership.
+type PatchsetCIAllowance struct {
+	ChangesetID        string
+	PatchsetID         string
+	AllowedBySubjectID string
+	CreatedAt          time.Time
+	Attribution        ActorAttribution
+}
+
 // ChangesetListFilter narrows and pages a list of changesets.
 type ChangesetListFilter struct {
 	Slice           *corev1.SliceRef

@@ -47,6 +47,9 @@ const (
 	// CheckServiceAllowPatchsetSecretsProcedure is the fully-qualified name of the CheckService's
 	// AllowPatchsetSecrets RPC.
 	CheckServiceAllowPatchsetSecretsProcedure = "/gitslice.core.v1.CheckService/AllowPatchsetSecrets"
+	// CheckServiceApprovePatchsetCIProcedure is the fully-qualified name of the CheckService's
+	// ApprovePatchsetCI RPC.
+	CheckServiceApprovePatchsetCIProcedure = "/gitslice.core.v1.CheckService/ApprovePatchsetCI"
 )
 
 // CheckServiceClient is a client for the gitslice.core.v1.CheckService service.
@@ -56,6 +59,7 @@ type CheckServiceClient interface {
 	RerunCheck(context.Context, *connect.Request[v1.RerunCheckRequest]) (*connect.Response[v1.CheckRun], error)
 	StreamCheckRun(context.Context, *connect.Request[v1.StreamCheckRunRequest]) (*connect.ServerStreamForClient[v1.CheckRunLog], error)
 	AllowPatchsetSecrets(context.Context, *connect.Request[v1.AllowPatchsetSecretsRequest]) (*connect.Response[v1.AllowPatchsetSecretsResponse], error)
+	ApprovePatchsetCI(context.Context, *connect.Request[v1.ApprovePatchsetCIRequest]) (*connect.Response[v1.ApprovePatchsetCIResponse], error)
 }
 
 // NewCheckServiceClient constructs a client for the gitslice.core.v1.CheckService service. By
@@ -99,6 +103,12 @@ func NewCheckServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(checkServiceMethods.ByName("AllowPatchsetSecrets")),
 			connect.WithClientOptions(opts...),
 		),
+		approvePatchsetCI: connect.NewClient[v1.ApprovePatchsetCIRequest, v1.ApprovePatchsetCIResponse](
+			httpClient,
+			baseURL+CheckServiceApprovePatchsetCIProcedure,
+			connect.WithSchema(checkServiceMethods.ByName("ApprovePatchsetCI")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -109,6 +119,7 @@ type checkServiceClient struct {
 	rerunCheck           *connect.Client[v1.RerunCheckRequest, v1.CheckRun]
 	streamCheckRun       *connect.Client[v1.StreamCheckRunRequest, v1.CheckRunLog]
 	allowPatchsetSecrets *connect.Client[v1.AllowPatchsetSecretsRequest, v1.AllowPatchsetSecretsResponse]
+	approvePatchsetCI    *connect.Client[v1.ApprovePatchsetCIRequest, v1.ApprovePatchsetCIResponse]
 }
 
 // ListCheckRuns calls gitslice.core.v1.CheckService.ListCheckRuns.
@@ -136,6 +147,11 @@ func (c *checkServiceClient) AllowPatchsetSecrets(ctx context.Context, req *conn
 	return c.allowPatchsetSecrets.CallUnary(ctx, req)
 }
 
+// ApprovePatchsetCI calls gitslice.core.v1.CheckService.ApprovePatchsetCI.
+func (c *checkServiceClient) ApprovePatchsetCI(ctx context.Context, req *connect.Request[v1.ApprovePatchsetCIRequest]) (*connect.Response[v1.ApprovePatchsetCIResponse], error) {
+	return c.approvePatchsetCI.CallUnary(ctx, req)
+}
+
 // CheckServiceHandler is an implementation of the gitslice.core.v1.CheckService service.
 type CheckServiceHandler interface {
 	ListCheckRuns(context.Context, *connect.Request[v1.ListCheckRunsRequest]) (*connect.Response[v1.ListCheckRunsResponse], error)
@@ -143,6 +159,7 @@ type CheckServiceHandler interface {
 	RerunCheck(context.Context, *connect.Request[v1.RerunCheckRequest]) (*connect.Response[v1.CheckRun], error)
 	StreamCheckRun(context.Context, *connect.Request[v1.StreamCheckRunRequest], *connect.ServerStream[v1.CheckRunLog]) error
 	AllowPatchsetSecrets(context.Context, *connect.Request[v1.AllowPatchsetSecretsRequest]) (*connect.Response[v1.AllowPatchsetSecretsResponse], error)
+	ApprovePatchsetCI(context.Context, *connect.Request[v1.ApprovePatchsetCIRequest]) (*connect.Response[v1.ApprovePatchsetCIResponse], error)
 }
 
 // NewCheckServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -182,6 +199,12 @@ func NewCheckServiceHandler(svc CheckServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(checkServiceMethods.ByName("AllowPatchsetSecrets")),
 		connect.WithHandlerOptions(opts...),
 	)
+	checkServiceApprovePatchsetCIHandler := connect.NewUnaryHandler(
+		CheckServiceApprovePatchsetCIProcedure,
+		svc.ApprovePatchsetCI,
+		connect.WithSchema(checkServiceMethods.ByName("ApprovePatchsetCI")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.CheckService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CheckServiceListCheckRunsProcedure:
@@ -194,6 +217,8 @@ func NewCheckServiceHandler(svc CheckServiceHandler, opts ...connect.HandlerOpti
 			checkServiceStreamCheckRunHandler.ServeHTTP(w, r)
 		case CheckServiceAllowPatchsetSecretsProcedure:
 			checkServiceAllowPatchsetSecretsHandler.ServeHTTP(w, r)
+		case CheckServiceApprovePatchsetCIProcedure:
+			checkServiceApprovePatchsetCIHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -221,4 +246,8 @@ func (UnimplementedCheckServiceHandler) StreamCheckRun(context.Context, *connect
 
 func (UnimplementedCheckServiceHandler) AllowPatchsetSecrets(context.Context, *connect.Request[v1.AllowPatchsetSecretsRequest]) (*connect.Response[v1.AllowPatchsetSecretsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.AllowPatchsetSecrets is not implemented"))
+}
+
+func (UnimplementedCheckServiceHandler) ApprovePatchsetCI(context.Context, *connect.Request[v1.ApprovePatchsetCIRequest]) (*connect.Response[v1.ApprovePatchsetCIResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.ApprovePatchsetCI is not implemented"))
 }

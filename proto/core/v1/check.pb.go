@@ -752,6 +752,153 @@ func (x *AllowPatchsetSecretsResponse) GetAttribution() *ActorAttribution {
 	return nil
 }
 
+// ApprovePatchsetCIRequest authorizes secretless CI checks, folder automations,
+// and draft branch mirroring for one external public-slice patchset.
+type ApprovePatchsetCIRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	// Optional; defaults to the changeset's current patchset.
+	PatchsetId    string `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApprovePatchsetCIRequest) Reset() {
+	*x = ApprovePatchsetCIRequest{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApprovePatchsetCIRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApprovePatchsetCIRequest) ProtoMessage() {}
+
+func (x *ApprovePatchsetCIRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApprovePatchsetCIRequest.ProtoReflect.Descriptor instead.
+func (*ApprovePatchsetCIRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ApprovePatchsetCIRequest) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *ApprovePatchsetCIRequest) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+type ApprovePatchsetCIResponse struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId        string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	PatchsetId         string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	AllowedBySubjectId string                 `protobuf:"bytes,3,opt,name=allowed_by_subject_id,json=allowedBySubjectId,proto3" json:"allowed_by_subject_id,omitempty"`
+	AllowedAt          string                 `protobuf:"bytes,4,opt,name=allowed_at,json=allowedAt,proto3" json:"allowed_at,omitempty"`
+	QueuedChecks       []*CheckRun            `protobuf:"bytes,5,rep,name=queued_checks,json=queuedChecks,proto3" json:"queued_checks,omitempty"`
+	Attribution        *ActorAttribution      `protobuf:"bytes,6,opt,name=attribution,proto3" json:"attribution,omitempty"`
+	Created            bool                   `protobuf:"varint,7,opt,name=created,proto3" json:"created,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *ApprovePatchsetCIResponse) Reset() {
+	*x = ApprovePatchsetCIResponse{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApprovePatchsetCIResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApprovePatchsetCIResponse) ProtoMessage() {}
+
+func (x *ApprovePatchsetCIResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApprovePatchsetCIResponse.ProtoReflect.Descriptor instead.
+func (*ApprovePatchsetCIResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ApprovePatchsetCIResponse) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *ApprovePatchsetCIResponse) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+func (x *ApprovePatchsetCIResponse) GetAllowedBySubjectId() string {
+	if x != nil {
+		return x.AllowedBySubjectId
+	}
+	return ""
+}
+
+func (x *ApprovePatchsetCIResponse) GetAllowedAt() string {
+	if x != nil {
+		return x.AllowedAt
+	}
+	return ""
+}
+
+func (x *ApprovePatchsetCIResponse) GetQueuedChecks() []*CheckRun {
+	if x != nil {
+		return x.QueuedChecks
+	}
+	return nil
+}
+
+func (x *ApprovePatchsetCIResponse) GetAttribution() *ActorAttribution {
+	if x != nil {
+		return x.Attribution
+	}
+	return nil
+}
+
+func (x *ApprovePatchsetCIResponse) GetCreated() bool {
+	if x != nil {
+		return x.Created
+	}
+	return false
+}
+
 var File_proto_core_v1_check_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_check_proto_rawDesc = "" +
@@ -828,14 +975,29 @@ const file_proto_core_v1_check_proto_rawDesc = "" +
 	"\n" +
 	"allowed_at\x18\x04 \x01(\tR\tallowedAt\x12=\n" +
 	"\frerun_checks\x18\x05 \x03(\v2\x1a.gitslice.core.v1.CheckRunR\vrerunChecks\x12D\n" +
-	"\vattribution\x18\x06 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution2\xe3\x03\n" +
+	"\vattribution\x18\x06 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution\"^\n" +
+	"\x18ApprovePatchsetCIRequest\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\"\xd2\x02\n" +
+	"\x19ApprovePatchsetCIResponse\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\x121\n" +
+	"\x15allowed_by_subject_id\x18\x03 \x01(\tR\x12allowedBySubjectId\x12\x1d\n" +
+	"\n" +
+	"allowed_at\x18\x04 \x01(\tR\tallowedAt\x12?\n" +
+	"\rqueued_checks\x18\x05 \x03(\v2\x1a.gitslice.core.v1.CheckRunR\fqueuedChecks\x12D\n" +
+	"\vattribution\x18\x06 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution\x12\x18\n" +
+	"\acreated\x18\a \x01(\bR\acreated2\xd1\x04\n" +
 	"\fCheckService\x12`\n" +
 	"\rListCheckRuns\x12&.gitslice.core.v1.ListCheckRunsRequest\x1a'.gitslice.core.v1.ListCheckRunsResponse\x12O\n" +
 	"\vGetCheckRun\x12$.gitslice.core.v1.GetCheckRunRequest\x1a\x1a.gitslice.core.v1.CheckRun\x12M\n" +
 	"\n" +
 	"RerunCheck\x12#.gitslice.core.v1.RerunCheckRequest\x1a\x1a.gitslice.core.v1.CheckRun\x12Z\n" +
 	"\x0eStreamCheckRun\x12'.gitslice.core.v1.StreamCheckRunRequest\x1a\x1d.gitslice.core.v1.CheckRunLog0\x01\x12u\n" +
-	"\x14AllowPatchsetSecrets\x12-.gitslice.core.v1.AllowPatchsetSecretsRequest\x1a..gitslice.core.v1.AllowPatchsetSecretsResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\x14AllowPatchsetSecrets\x12-.gitslice.core.v1.AllowPatchsetSecretsRequest\x1a..gitslice.core.v1.AllowPatchsetSecretsResponse\x12l\n" +
+	"\x11ApprovePatchsetCI\x12*.gitslice.core.v1.ApprovePatchsetCIRequest\x1a+.gitslice.core.v1.ApprovePatchsetCIResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_check_proto_rawDescOnce sync.Once
@@ -849,7 +1011,7 @@ func file_proto_core_v1_check_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_check_proto_rawDescData
 }
 
-var file_proto_core_v1_check_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_proto_core_v1_check_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_proto_core_v1_check_proto_goTypes = []any{
 	(*CheckRun)(nil),                     // 0: gitslice.core.v1.CheckRun
 	(*CheckAnnotation)(nil),              // 1: gitslice.core.v1.CheckAnnotation
@@ -861,28 +1023,34 @@ var file_proto_core_v1_check_proto_goTypes = []any{
 	(*StreamCheckRunRequest)(nil),        // 7: gitslice.core.v1.StreamCheckRunRequest
 	(*AllowPatchsetSecretsRequest)(nil),  // 8: gitslice.core.v1.AllowPatchsetSecretsRequest
 	(*AllowPatchsetSecretsResponse)(nil), // 9: gitslice.core.v1.AllowPatchsetSecretsResponse
-	(*ActorAttribution)(nil),             // 10: gitslice.core.v1.ActorAttribution
+	(*ApprovePatchsetCIRequest)(nil),     // 10: gitslice.core.v1.ApprovePatchsetCIRequest
+	(*ApprovePatchsetCIResponse)(nil),    // 11: gitslice.core.v1.ApprovePatchsetCIResponse
+	(*ActorAttribution)(nil),             // 12: gitslice.core.v1.ActorAttribution
 }
 var file_proto_core_v1_check_proto_depIdxs = []int32{
 	1,  // 0: gitslice.core.v1.CheckRun.annotations:type_name -> gitslice.core.v1.CheckAnnotation
 	0,  // 1: gitslice.core.v1.ListCheckRunsResponse.runs:type_name -> gitslice.core.v1.CheckRun
 	0,  // 2: gitslice.core.v1.AllowPatchsetSecretsResponse.rerun_checks:type_name -> gitslice.core.v1.CheckRun
-	10, // 3: gitslice.core.v1.AllowPatchsetSecretsResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	3,  // 4: gitslice.core.v1.CheckService.ListCheckRuns:input_type -> gitslice.core.v1.ListCheckRunsRequest
-	5,  // 5: gitslice.core.v1.CheckService.GetCheckRun:input_type -> gitslice.core.v1.GetCheckRunRequest
-	6,  // 6: gitslice.core.v1.CheckService.RerunCheck:input_type -> gitslice.core.v1.RerunCheckRequest
-	7,  // 7: gitslice.core.v1.CheckService.StreamCheckRun:input_type -> gitslice.core.v1.StreamCheckRunRequest
-	8,  // 8: gitslice.core.v1.CheckService.AllowPatchsetSecrets:input_type -> gitslice.core.v1.AllowPatchsetSecretsRequest
-	4,  // 9: gitslice.core.v1.CheckService.ListCheckRuns:output_type -> gitslice.core.v1.ListCheckRunsResponse
-	0,  // 10: gitslice.core.v1.CheckService.GetCheckRun:output_type -> gitslice.core.v1.CheckRun
-	0,  // 11: gitslice.core.v1.CheckService.RerunCheck:output_type -> gitslice.core.v1.CheckRun
-	2,  // 12: gitslice.core.v1.CheckService.StreamCheckRun:output_type -> gitslice.core.v1.CheckRunLog
-	9,  // 13: gitslice.core.v1.CheckService.AllowPatchsetSecrets:output_type -> gitslice.core.v1.AllowPatchsetSecretsResponse
-	9,  // [9:14] is the sub-list for method output_type
-	4,  // [4:9] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	12, // 3: gitslice.core.v1.AllowPatchsetSecretsResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	0,  // 4: gitslice.core.v1.ApprovePatchsetCIResponse.queued_checks:type_name -> gitslice.core.v1.CheckRun
+	12, // 5: gitslice.core.v1.ApprovePatchsetCIResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	3,  // 6: gitslice.core.v1.CheckService.ListCheckRuns:input_type -> gitslice.core.v1.ListCheckRunsRequest
+	5,  // 7: gitslice.core.v1.CheckService.GetCheckRun:input_type -> gitslice.core.v1.GetCheckRunRequest
+	6,  // 8: gitslice.core.v1.CheckService.RerunCheck:input_type -> gitslice.core.v1.RerunCheckRequest
+	7,  // 9: gitslice.core.v1.CheckService.StreamCheckRun:input_type -> gitslice.core.v1.StreamCheckRunRequest
+	8,  // 10: gitslice.core.v1.CheckService.AllowPatchsetSecrets:input_type -> gitslice.core.v1.AllowPatchsetSecretsRequest
+	10, // 11: gitslice.core.v1.CheckService.ApprovePatchsetCI:input_type -> gitslice.core.v1.ApprovePatchsetCIRequest
+	4,  // 12: gitslice.core.v1.CheckService.ListCheckRuns:output_type -> gitslice.core.v1.ListCheckRunsResponse
+	0,  // 13: gitslice.core.v1.CheckService.GetCheckRun:output_type -> gitslice.core.v1.CheckRun
+	0,  // 14: gitslice.core.v1.CheckService.RerunCheck:output_type -> gitslice.core.v1.CheckRun
+	2,  // 15: gitslice.core.v1.CheckService.StreamCheckRun:output_type -> gitslice.core.v1.CheckRunLog
+	9,  // 16: gitslice.core.v1.CheckService.AllowPatchsetSecrets:output_type -> gitslice.core.v1.AllowPatchsetSecretsResponse
+	11, // 17: gitslice.core.v1.CheckService.ApprovePatchsetCI:output_type -> gitslice.core.v1.ApprovePatchsetCIResponse
+	12, // [12:18] is the sub-list for method output_type
+	6,  // [6:12] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_check_proto_init() }
@@ -897,7 +1065,7 @@ func file_proto_core_v1_check_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_check_proto_rawDesc), len(file_proto_core_v1_check_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

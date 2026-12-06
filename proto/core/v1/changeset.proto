@@ -86,6 +86,20 @@ message Changeset {
   // Linked external pull request when the authoring slice mirrors changesets
   // with GitHub pull request creation enabled ("Land through GitHub").
   ExternalPullRequest external_pr = 32;
+  // Server-evaluated CI compute approval status for the current patchset on
+  // public slices when proposed by an external contributor without standing
+  // slice membership.
+  PatchsetCIApprovalStatus ci_approval_status = 33;
+}
+
+message PatchsetCIApprovalStatus {
+  bool required = 1;
+  bool approved = 2;
+  string patchset_id = 3;
+  string approved_by = 4;
+  string approved_at = 5;
+  bool touches_sensitive_config = 6;
+  string sensitive_path = 7;
 }
 
 message ExternalPullRequest {
