@@ -412,9 +412,19 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		"--name", containerName,
 		"--security-opt=no-new-privileges",
 		"--cap-drop=ALL",
-		"--pids-limit=" + defaultContainerPIDsLimit,
-		"--memory=" + memLimit,
-		"--cpus=" + cpuLimit,
+	}
+	// Each resource limit is only passed for a controller this host
+	// actually has: on a runner whose cgroup lacks one, the flag makes
+	// container creation fail before the check starts, so it is skipped
+	// (see cgroupControllerAvailable).
+	if cgroupControllerAvailable("pids") {
+		args = append(args, "--pids-limit="+defaultContainerPIDsLimit)
+	}
+	if cgroupControllerAvailable("memory") {
+		args = append(args, "--memory="+memLimit)
+	}
+	if cgroupControllerAvailable("cpu") {
+		args = append(args, "--cpus="+cpuLimit)
 	}
 	args = append(args, managedContainerLabelArgs()...)
 	args = append(args, run.user...)

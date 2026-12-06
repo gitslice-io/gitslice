@@ -137,9 +137,17 @@ func serviceRunArgs(name, network string, service checks.ServiceSpec, envFile st
 		// images such as postgres start as root and need CHOWN, SETUID and
 		// SETGID to set up their data folder and switch to their own user.
 		"--security-opt=no-new-privileges",
-		"--pids-limit=" + defaultContainerPIDsLimit,
-		"--memory=" + memLimit,
-		"--cpus=" + cpuLimit,
+	}
+	// As in containerRunArgs, each limit is only passed for a controller
+	// this host actually has (see cgroupControllerAvailable).
+	if cgroupControllerAvailable("pids") {
+		args = append(args, "--pids-limit="+defaultContainerPIDsLimit)
+	}
+	if cgroupControllerAvailable("memory") {
+		args = append(args, "--memory="+memLimit)
+	}
+	if cgroupControllerAvailable("cpu") {
+		args = append(args, "--cpus="+cpuLimit)
 	}
 	args = append(args, managedContainerLabelArgs()...)
 	if network != hostNetwork {

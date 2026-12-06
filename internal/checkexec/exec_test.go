@@ -103,6 +103,7 @@ func TestRunContainerPass(t *testing.T) {
 }
 
 func TestContainerRunArgsHardeningAndCacheVolume(t *testing.T) {
+	setCgroupControllers(t, "cpu io memory pids")
 	cacheDirs := map[string]string{
 		"/go/pkg/mod":           "/cache/a",
 		"/root/.cache/go-build": "/cache/b",
@@ -213,6 +214,7 @@ func TestContainerRunArgsEnvByNameOnly(t *testing.T) {
 }
 
 func TestContainerRunArgsResourceOverrides(t *testing.T) {
+	setCgroupControllers(t, "cpu io memory pids")
 	args, err := containerRunArgs("/tmp/workspace", "example:latest", testContainerName, checks.CheckSpec{
 		Run:     "true",
 		Network: true,

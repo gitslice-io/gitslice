@@ -173,6 +173,57 @@ func cappedMemoryLimit(value, fallback string) (string, error) {
 	return checks.FormatMemoryBytes(bytes), nil
 }
 
+// cgroupControllersPath is the cgroup v2 controller list, and cgroupV1Root
+// is the cgroup v1 mount point; both are vars so tests can point them at
+// fixtures.
+var (
+	cgroupControllersPath = "/sys/fs/cgroup/cgroup.controllers"
+	cgroupV1Root          = "/sys/fs/cgroup"
+)
+
+// cgroupControllerAvailable reports whether the named cgroup controller
+// ("memory", "cpu", or "pids") can enforce a limit on this host. A limit
+// flag for a controller the host does not have makes the OCI runtime fail
+// container creation outright (crun: memory.max: No such file; the pids
+// controller is not available), so callers skip that flag instead of
+// failing the check before it starts. A sandboxed runner whose cgroup has
+// no controllers at all therefore runs checks without resource limits; a
+// limit the host cannot enforce is dropped, not faked.
+//
+// Detection reads the cgroup v2 controller list; when that file is absent
+// (cgroup v1) it falls back to the v1 subsystem mounts. When no cgroup
+// filesystem is visible at all it assumes every controller is available,
+// keeping today's behaviour rather than silently dropping isolation on an
+// unknown host.
+func cgroupControllerAvailable(name string) bool {
+	if data, err := os.ReadFile(cgroupControllersPath); err == nil {
+		for _, field := range strings.Fields(string(data)) {
+			if field == name {
+				return true
+			}
+		}
+		return false
+	}
+	v1ControlFile := map[string]string{
+		"memory": "memory/memory.limit_in_bytes",
+		"cpu":    "cpu/cpu.cfs_quota_us",
+		"pids":   "pids/pids.max",
+	}
+	control, ok := v1ControlFile[name]
+	if !ok {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(cgroupV1Root, control)); err == nil {
+		return true
+	}
+	// No v2 list and no v1 subsystem: no cgroup filesystem to consult.
+	// Assume the controller exists so the limit stays on.
+	if _, err := os.Stat(cgroupV1Root); os.IsNotExist(err) {
+		return true
+	}
+	return false
+}
+
 func cappedCPULimit(value, fallback string) (string, error) {
 	chosen := value
 	if chosen == "" {

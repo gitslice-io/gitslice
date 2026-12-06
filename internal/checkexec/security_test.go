@@ -89,6 +89,7 @@ func TestImageAndSetupDockerfileInjectionRejected(t *testing.T) {
 }
 
 func TestServiceHardeningAndHostNetworkWithoutServices(t *testing.T) {
+	setCgroupControllers(t, "cpu io memory pids")
 	args, err := serviceRunArgs("gitslice-svc-test", "gitslice-net-test", checks.ServiceSpec{
 		Name:   "postgres",
 		Image:  "postgres:16",
@@ -139,6 +140,7 @@ func TestServiceHardeningAndHostNetworkWithoutServices(t *testing.T) {
 }
 
 func TestResourceLimitCappingAndValidation(t *testing.T) {
+	setCgroupControllers(t, "cpu io memory pids")
 	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
 		Run:    "true",
 		Memory: "128g",
