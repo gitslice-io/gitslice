@@ -40,7 +40,8 @@ func poolSlice(t *testing.T, ctx context.Context, mem *memory.Stores, name strin
 	t.Helper()
 	ref := &corev1.SliceRef{Account: "acme", Slice: name}
 	slice := mem.PutSliceWithSubmitSettings(ref, []string{"/acme/payment/" + name}, "private", 0)
-	if _, err := mem.Slices.SetCIDaemons(ctx, slice.Id, daemons); err != nil {
+	var err error
+	if slice, err = mem.Slices.SetCIDaemons(ctx, slice.Id, daemons); err != nil {
 		t.Fatal(err)
 	}
 	for _, daemonID := range daemons {
@@ -247,5 +248,160 @@ func TestSetSliceCIDaemonAddsAndRemovesPoolMembers(t *testing.T) {
 	}
 	if got := set(&corev1.SetSliceCIDaemonRequest{}); len(got) != 0 {
 		t.Fatalf("clear = %v", got)
+	}
+}
+
+func TestServerAutoPicksDaemonWithFreeCapacityAndSpreadsBatch(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	putChecksForPoolTest(t, mem, "c1", "c2", "c3", "c4")
+	ref, _ := poolSlice(t, ctx, mem, "cap-spread", []string{"daemon-a", "daemon-b"}, "c1", "c2", "c3", "c4")
+
+	// Both runners report a concurrency limit of 2 slots.
+	a := handlers.Agent.hub.RegisterDaemon("daemon-a", storage.InstanceKey("daemon-a", "p1"), 2)
+	b := handlers.Agent.hub.RegisterDaemon("daemon-b", storage.InstanceKey("daemon-b", "p1"), 2)
+	defer handlers.Agent.hub.UnregisterDaemon(a)
+	defer handlers.Agent.hub.UnregisterDaemon(b)
+
+	base, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ps := createDispatchTestPatchset(t, ctx, handlers, ref, base.CommitId, "/acme/payment/cap-spread/a.go", "package spread\n", "cap-spread")
+
+	collectChecks := func(conn *agenthub.DaemonConn, want int) int {
+		t.Helper()
+		got := 0
+		deadline := time.After(2 * time.Second)
+		for got < want {
+			select {
+			case msg := <-conn.Send:
+				if rc := msg.GetRunChecks(); rc != nil {
+					got += len(rc.Checks)
+				}
+			case <-deadline:
+				return got
+			}
+		}
+		return got
+	}
+	gotA := collectChecks(a, 2)
+	gotB := collectChecks(b, 2)
+	if gotA != 2 || gotB != 2 {
+		t.Fatalf("expected 2 checks on daemon-a and 2 on daemon-b, got a=%d b=%d", gotA, gotB)
+	}
+	noMessage(t, a)
+	noMessage(t, b)
+
+	runs, err := handlers.Check.ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: cs.Id, PatchsetId: ps.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, r := range runs.Runs {
+		counts[r.DaemonId]++
+	}
+	if counts["daemon-a"] != 2 || counts["daemon-b"] != 2 {
+		t.Fatalf("assigned runs by daemon = %v, want 2 each", counts)
+	}
+}
+
+func TestServerOverflowsToDaemonWithCapacityWhenPrimaryIsFull(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	putChecksForPoolTest(t, mem, "c1", "c2")
+	_, slice := poolSlice(t, ctx, mem, "cap-overflow", []string{"daemon-a", "daemon-b"}, "c1", "c2")
+
+	// daemon-a has 1 slot and is already running 1 check; daemon-b has 2 free slots.
+	a := handlers.Agent.hub.RegisterDaemon("daemon-a", storage.InstanceKey("daemon-a", "p1"), 1)
+	b := handlers.Agent.hub.RegisterDaemon("daemon-b", storage.InstanceKey("daemon-b", "p1"), 2)
+	defer handlers.Agent.hub.UnregisterDaemon(a)
+	defer handlers.Agent.hub.UnregisterDaemon(b)
+
+	a.TrackRun("busy_run_1")
+	defer a.UntrackRun("busy_run_1")
+
+	picked, refusal := handlers.Agent.dispatcher.pickDaemon(ctx, slice)
+	if refusal != "" || picked != "daemon-b" {
+		t.Fatalf("pickDaemon with daemon-a full = (%q, %q), want (daemon-b, \"\")", picked, refusal)
+	}
+
+	// Fill daemon-b with 2 runs too and add 1 more onto a (a=2/1=200%, b=2/2=100%): prefer b.
+	b.TrackRun("busy_run_2")
+	b.TrackRun("busy_run_3")
+	defer b.UntrackRun("busy_run_2")
+	defer b.UntrackRun("busy_run_3")
+	a.TrackRun("busy_run_4")
+	defer a.UntrackRun("busy_run_4")
+
+	pickedFull, refusal := handlers.Agent.dispatcher.pickDaemon(ctx, slice)
+	if refusal != "" || pickedFull != "daemon-b" {
+		t.Fatalf("pickDaemon when both full = (%q, %q), want daemon-b (lower utilization)", pickedFull, refusal)
+	}
+}
+
+func TestServerUsesStandbyMetadataConcurrencyWhenPickingDaemon(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	putChecksForPoolTest(t, mem, "c1")
+
+	dA, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "standby-a",
+		Runtime:   "automation",
+		Metadata:  &corev1.RunnerMetadata{CheckConcurrency: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dB, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "standby-b",
+		Runtime:   "automation",
+		Metadata:  &corev1.RunnerMetadata{CheckConcurrency: 4},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, slice := poolSlice(t, ctx, mem, "standby-cap", []string{dA.Id, dB.Id}, "c1")
+	_ = mem.Agents.SetDaemonStandby(ctx, dA.Id, time.Now().Add(time.Minute))
+	_ = mem.Agents.SetDaemonStandby(ctx, dB.Id, time.Now().Add(time.Minute))
+
+	base, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ps := createDispatchTestPatchset(t, ctx, handlers, ref, base.CommitId, "/acme/payment/standby-cap/a.go", "package standby\n", "standby")
+	// createDispatchTestPatchset triggers c1 asynchronously; wait until it lands on dB (4 free > 1 free),
+	// then also explicitly saturate dA's 1 slot and verify pickDaemon prefers dB.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runs, _ := mem.Checks.ListCheckRuns(ctx, cs.Id, ps.Id)
+		if len(runs) > 0 {
+			if runs[0].DaemonId != dB.Id {
+				t.Fatalf("initial standby pick = %q, want %q (4 slots > 1 slot)", runs[0].DaemonId, dB.Id)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Put 1 queued run on standby-a (saturating its 1 slot).
+	if _, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "c_busy",
+		DaemonID:    dA.Id,
+		Provenance:  "ci",
+		Status:      "queued",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	picked, refusal := handlers.Agent.dispatcher.pickDaemon(ctx, slice)
+	if refusal != "" || picked != dB.Id {
+		t.Fatalf("pickDaemon(standby) = (%q, %q), want (%q, \"\")", picked, refusal, dB.Id)
 	}
 }

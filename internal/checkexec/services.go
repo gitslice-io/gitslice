@@ -59,15 +59,8 @@ func startServices(ctx context.Context, rt RuntimeInfo, spec checks.CheckSpec) (
 			s.hosts = append(s.hosts, service.Name)
 		}
 	} else {
-		args := []string{"network", "create"}
-		if !spec.Network {
-			args = append(args, "--internal")
-		}
-		args = append(args, "--", s.network)
-		netCmd := exec.CommandContext(ctx, rt.Path, args...)
-		netCmd.Env = containerClientEnv()
-		if out, err := netCmd.CombinedOutput(); err != nil {
-			return nil, "", nil, fmt.Errorf("create the run's network: %s", strings.TrimSpace(firstNonEmptyString(string(out), err.Error())))
+		if err := createRunNetwork(ctx, rt, s.network, !spec.Network); err != nil {
+			return nil, "", nil, err
 		}
 	}
 
@@ -231,11 +224,104 @@ func (s *runServices) stop() {
 	if s.network == "" || s.network == hostNetwork {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), containerCleanupTimeout)
-	defer cancel()
-	rmCmd := exec.CommandContext(ctx, s.rt.Path, "network", "rm", "--", s.network)
-	rmCmd.Env = containerClientEnv()
-	_ = rmCmd.Run()
+	// Retry network removal briefly because container runtimes (especially
+	// Docker Desktop on macOS) can take a few hundred milliseconds to detach
+	// endpoints after a container is force-removed.
+	backoffs := []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond}
+	for _, wait := range backoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), containerCleanupTimeout)
+		rmCmd := exec.CommandContext(ctx, s.rt.Path, "network", "rm", "--", s.network)
+		rmCmd.Env = containerClientEnv()
+		err := rmCmd.Run()
+		cancel()
+		if err == nil {
+			return
+		}
+	}
+}
+
+func createRunNetwork(ctx context.Context, rt RuntimeInfo, name string, internal bool) error {
+	runCreate := func() (string, error) {
+		args := []string{"network", "create"}
+		if internal {
+			args = append(args, "--internal")
+		}
+		args = append(args, "--", name)
+		netCmd := exec.CommandContext(ctx, rt.Path, args...)
+		netCmd.Env = containerClientEnv()
+		out, err := netCmd.CombinedOutput()
+		return strings.TrimSpace(firstNonEmptyString(string(out), errorString(err))), err
+	}
+	msg, err := runCreate()
+	if err == nil {
+		return nil
+	}
+	if isNetworkPoolExhausted(msg) {
+		if removed := CleanupOrphanedNetworks(ctx, rt); removed > 0 {
+			if retryMsg, retryErr := runCreate(); retryErr == nil {
+				return nil
+			} else {
+				msg = retryMsg
+			}
+		}
+	}
+	return fmt.Errorf("create the run's network: %s", msg)
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func isNetworkPoolExhausted(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "address pools have been fully subnetted") ||
+		strings.Contains(lower, "non-overlapping ipv4 address pool") ||
+		strings.Contains(lower, "pool overlaps with other one")
+}
+
+// CleanupOrphanedResources removes unused gitslice-net-* networks on the
+// detected container runtime. Networks still attached to active containers are
+// refused by the container runtime and left untouched.
+func CleanupOrphanedResources(ctx context.Context) int {
+	rt := DetectRuntime(ctx)
+	if strings.TrimSpace(rt.Path) == "" {
+		return 0
+	}
+	return CleanupOrphanedNetworks(ctx, rt)
+}
+
+// CleanupOrphanedNetworks attempts to remove leftover gitslice-net-* bridge
+// networks created by prior runs. Only networks with no active containers can
+// be removed by the runtime, so concurrent checks are never disturbed.
+func CleanupOrphanedNetworks(ctx context.Context, rt RuntimeInfo) int {
+	if strings.TrimSpace(rt.Path) == "" {
+		return 0
+	}
+	lsCmd := exec.CommandContext(ctx, rt.Path, "network", "ls", "--filter", "name=^"+networkNamePrefix, "--format", "{{.Name}}")
+	lsCmd.Env = containerClientEnv()
+	out, err := lsCmd.Output()
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		name := strings.TrimSpace(line)
+		if !strings.HasPrefix(name, networkNamePrefix) {
+			continue
+		}
+		rmCmd := exec.CommandContext(ctx, rt.Path, "network", "rm", "--", name)
+		rmCmd.Env = containerClientEnv()
+		if rmCmd.Run() == nil {
+			removed++
+		}
+	}
+	return removed
 }
 
 func firstNonEmptyString(values ...string) string {

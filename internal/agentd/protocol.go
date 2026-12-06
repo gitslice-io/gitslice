@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -171,12 +172,70 @@ func DetachDaemonMessage() *corev1.DaemonMessage {
 	return &corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Detach{Detach: &corev1.Detach{}}}
 }
 
+const (
+	defaultMinCheckConcurrency = 1
+	defaultMaxCheckConcurrency = 8
+	bytesPerCheckSlotMemory    = 4 * 1024 * 1024 * 1024 // 4 GiB per concurrent containerized check
+)
+
+// DefaultCheckConcurrencyFor computes a safe default concurrent check limit
+// from host CPU cores and RAM so containerized E2E checks do not thrash memory
+// or exhaust Docker's default bridge address pools.
+func DefaultCheckConcurrencyFor(cpus int, memBytes int64) int {
+	n := cpus / 2
+	if n < defaultMinCheckConcurrency {
+		n = defaultMinCheckConcurrency
+	}
+	if memBytes > 0 {
+		memSlots := int(memBytes / bytesPerCheckSlotMemory)
+		if memSlots < defaultMinCheckConcurrency {
+			memSlots = defaultMinCheckConcurrency
+		}
+		if memSlots < n {
+			n = memSlots
+		}
+	}
+	if n > defaultMaxCheckConcurrency {
+		n = defaultMaxCheckConcurrency
+	}
+	return n
+}
+
+// DefaultCheckConcurrency computes the safe default concurrent check limit for
+// this host.
+func DefaultCheckConcurrency() int {
+	info := cachedPlatformHostInfo()
+	return DefaultCheckConcurrencyFor(runtime.NumCPU(), info.MemoryBytes)
+}
+
+// CheckSlotsFromEnv returns the daemon's check concurrency semaphore.
+// GITSLICE_CHECK_CONCURRENCY accepts a positive integer, or "unlimited"/"0" to
+// opt out of a limit. When unset, a safe host-based default is used.
 func CheckSlotsFromEnv() chan struct{} {
-	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("GITSLICE_CHECK_CONCURRENCY")))
-	if err != nil || n <= 0 {
+	return CheckSlotsFor(0)
+}
+
+// CheckSlotsFor resolves check concurrency from an explicit flag override (>0),
+// else GITSLICE_CHECK_CONCURRENCY, else DefaultCheckConcurrency(). Pass -1 (or
+// set GITSLICE_CHECK_CONCURRENCY=unlimited or 0) to opt into unlimited slots.
+func CheckSlotsFor(override int) chan struct{} {
+	if override > 0 {
+		return make(chan struct{}, override)
+	}
+	if override < 0 {
 		return nil
 	}
-	return make(chan struct{}, n)
+	raw, ok := os.LookupEnv("GITSLICE_CHECK_CONCURRENCY")
+	if ok {
+		trimmed := strings.TrimSpace(strings.ToLower(raw))
+		if trimmed == "unlimited" || trimmed == "0" {
+			return nil
+		}
+		if n, err := strconv.Atoi(trimmed); err == nil && n > 0 {
+			return make(chan struct{}, n)
+		}
+	}
+	return make(chan struct{}, DefaultCheckConcurrency())
 }
 
 func NewInstanceID() string {

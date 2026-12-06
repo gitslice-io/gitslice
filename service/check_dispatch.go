@@ -52,17 +52,33 @@ type checkDispatcher struct {
 	// onto a new patchset before daemon dispatch runs.
 	reuseChecks func(ctx context.Context, cs *corev1.Changeset, patchset *corev1.Patchset, alreadyRecorded []*corev1.BundledCheckRun) map[string]struct{}
 
-	claimLocks keylock.Locker
+	claimLocks  keylock.Locker
+	assignLocks keylock.Locker
 }
 
-// sendChecks creates a run for each spec on a CI daemon of the slice's pool
-// (pickDaemon) and hands the runs to it. Without a daemon, or with none
-// exposed to the slice, the runs error. triggerRunID links the runs to the
-// trigger run that asked for them. It returns how many runs it created.
+// sendChecks creates a run for each spec on CI daemon(s) of the slice's pool
+// (capacity-aware via pickDaemon) and hands the runs to them. Without a
+// daemon, or with none exposed to the slice, the runs error. triggerRunID links
+// the runs to the trigger run that asked for them. It returns how many runs it
+// created.
 func (d *checkDispatcher) sendChecks(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, specs []checks.CheckSpec, triggerRunID string) (int, error) {
-	daemonID, refusal := d.pickDaemon(ctx, slice)
+	var handOutOrder []string
+	seenHandOut := map[string]struct{}{}
 	created := 0
+
+	// Serialize pickDaemon + CreateCheckRun per account/slice pool so concurrent
+	// LaunchAutomationBash goroutines observe each other's queued runs and
+	// spread across runners with free capacity instead of racing onto one.
+	assignKey := strings.TrimSpace(slice.GetRef().GetAccount())
+	if assignKey == "" {
+		assignKey = strings.TrimSpace(slice.GetId())
+	}
+	unlockAssign := d.assignLocks.Lock(assignKey)
 	for _, spec := range specs {
+		// Re-evaluate capacity per check: each CreateCheckRun increments the
+		// daemon's queued count in storage so multi-check batches spread across
+		// runners with free slots automatically.
+		daemonID, refusal := d.pickDaemon(ctx, slice)
 		runDaemon := daemonID
 		if refusal != "" {
 			runDaemon = "" // no daemon ran it
@@ -93,8 +109,13 @@ func (d *checkDispatcher) sendChecks(ctx context.Context, cs *corev1.Changeset, 
 			}
 			continue
 		}
+		if _, ok := seenHandOut[daemonID]; !ok {
+			seenHandOut[daemonID] = struct{}{}
+			handOutOrder = append(handOutOrder, daemonID)
+		}
 	}
-	if created > 0 && daemonID != "" && refusal == "" {
+	unlockAssign()
+	for _, daemonID := range handOutOrder {
 		d.handOut(ctx, daemonID)
 	}
 	return created, nil
@@ -144,17 +165,126 @@ func (d *checkDispatcher) effectiveCIDaemonPool(ctx context.Context, slice *core
 	return pool, true
 }
 
-// pickDaemon chooses the daemon of the effective CI pool (slice override or
-// account pool) that gets check runs: the first eligible one that is online,
-// else the first eligible one. With none eligible it returns the first daemon
-// and why it may not run them; with no pool, "".
+// pickDaemon chooses the best eligible CI daemon from the effective pool
+// (slice override or account pool), preferring online daemons with free check
+// capacity. With none reachable it falls back to the first eligible daemon;
+// with none eligible it returns the first daemon and why it may not run them;
+// with no pool, "".
 func (d *checkDispatcher) pickDaemon(ctx context.Context, slice *corev1.Slice) (string, string) {
+	return d.pickDaemonForLoad(ctx, slice, nil)
+}
+
+type daemonCandidate struct {
+	id        string
+	order     int
+	totalCap  int
+	busy      int
+	free      int
+	unlimited bool
+}
+
+func (c daemonCandidate) hasCapacity() bool {
+	return c.unlimited || c.free > 0
+}
+
+// candidateBetter reports whether a should be preferred over b when assigning a
+// check run across online daemons in a slice's runner pool:
+//  1. Any daemon with free capacity beats a daemon that is at or over capacity.
+//  2. Among daemons with free capacity:
+//     - Bounded daemons with more free slots beat bounded daemons with fewer
+//     free slots (balancing load naturally across multiple runners).
+//     - Between a bounded daemon with free capacity and an unlimited/on-demand
+//     failover daemon, pool order wins so primary bounded runners stay in use
+//     until full and then spill over to failover/on-demand runners.
+//  3. When all online daemons are at or over capacity, prefer the one with the
+//     lowest utilization ratio (busy / totalCap), breaking ties by pool order.
+func candidateBetter(a, b daemonCandidate) bool {
+	aCap, bCap := a.hasCapacity(), b.hasCapacity()
+	if aCap != bCap {
+		return aCap
+	}
+	if aCap && bCap {
+		if !a.unlimited && !b.unlimited {
+			if a.free != b.free {
+				return a.free > b.free
+			}
+			return a.order < b.order
+		}
+		// At least one is unlimited/on-demand and both have capacity: keep pool order.
+		return a.order < b.order
+	}
+	// Both are full (bounded, free <= 0): lowest utilization ratio wins (busy/cap).
+	lhs := a.busy * b.totalCap
+	rhs := b.busy * a.totalCap
+	if lhs != rhs {
+		return lhs < rhs
+	}
+	return a.order < b.order
+}
+
+func (d *checkDispatcher) daemonCapacity(ctx context.Context, daemonID string, extraAssigned int) daemonCandidate {
+	cand := daemonCandidate{id: daemonID}
+	if d.onDemand[daemonID] {
+		cand.unlimited = true
+		cand.busy = extraAssigned
+		return cand
+	}
+
+	unclaimed := 0
+	if d.Checks != nil {
+		if n, err := d.Checks.CountUnclaimedCheckRuns(ctx, daemonID); err == nil && n > 0 {
+			unclaimed = n
+		}
+	}
+
+	if d.hub != nil {
+		totalCap, tracked, connected, unlimited := d.hub.CapacitySummary(daemonID)
+		if connected > 0 {
+			claimed := 0
+			if d.Checks != nil {
+				for _, conn := range d.hub.Conns(daemonID) {
+					if list, err := d.Checks.ListClaimedCheckRuns(ctx, conn.Instance); err == nil {
+						claimed += len(list)
+					}
+				}
+			}
+			inFlight := max(tracked, claimed)
+			cand.totalCap = totalCap
+			cand.busy = inFlight + unclaimed + extraAssigned
+			cand.unlimited = unlimited
+			if !unlimited {
+				cand.free = totalCap - cand.busy
+			}
+			return cand
+		}
+	}
+
+	// Standby daemon or connected to another server replica: use reported
+	// CheckConcurrency metadata from storage when present.
+	if d.Agents != nil {
+		if daemon, err := d.Agents.GetDaemon(ctx, daemonID); err == nil && daemon != nil {
+			if capMeta := int(daemon.GetMetadata().GetCheckConcurrency()); capMeta > 0 {
+				cand.totalCap = capMeta
+				cand.busy = unclaimed + extraAssigned
+				cand.free = capMeta - cand.busy
+				return cand
+			}
+		}
+	}
+	cand.unlimited = true
+	cand.busy = unclaimed + extraAssigned
+	return cand
+}
+
+func (d *checkDispatcher) pickDaemonForLoad(ctx context.Context, slice *corev1.Slice, extraLoad map[string]int) (string, string) {
 	pool, fromAccount := d.effectiveCIDaemonPool(ctx, slice)
 	if len(pool) == 0 {
 		return "", ""
 	}
 	firstRefusal, fallback := "", ""
-	for _, daemonID := range pool {
+	var best daemonCandidate
+	haveBest := false
+	for idx, daemonID := range pool {
 		if !fromAccount {
 			if refusal := d.ciDaemonRefusal(ctx, slice.GetId(), daemonID); refusal != "" {
 				if firstRefusal == "" {
@@ -164,11 +294,20 @@ func (d *checkDispatcher) pickDaemon(ctx context.Context, slice *corev1.Slice) (
 			}
 		}
 		if d.daemonReachable(ctx, daemonID) {
-			return daemonID, ""
+			cand := d.daemonCapacity(ctx, daemonID, extraLoad[daemonID])
+			cand.order = idx
+			if !haveBest || candidateBetter(cand, best) {
+				best = cand
+				haveBest = true
+			}
+			continue
 		}
 		if fallback == "" {
 			fallback = daemonID
 		}
+	}
+	if haveBest {
+		return best.id, ""
 	}
 	if fallback != "" {
 		return fallback, ""

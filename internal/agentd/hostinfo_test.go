@@ -89,4 +89,53 @@ func TestFormatByteSizeAndRunnerSpec(t *testing.T) {
 	if spec != want {
 		t.Fatalf("FormatRunnerSpec = %q, want %q", spec, want)
 	}
+	specWithSlots := FormatRunnerSpec(&corev1.RunnerMetadata{
+		Os:                "darwin",
+		Arch:              "arm64",
+		OsVersion:         "macOS 26.3.1",
+		CpuCores:          11,
+		MemoryBytes:       18 * 1024 * 1024 * 1024,
+		ContainerRuntimes: []string{"docker"},
+		CheckConcurrency:  4,
+	})
+	wantSlots := "macOS 26.3.1 · arm64 · 11c/18 GiB · docker · 4 slots"
+	if specWithSlots != wantSlots {
+		t.Fatalf("FormatRunnerSpec(with slots) = %q, want %q", specWithSlots, wantSlots)
+	}
+}
+
+func TestDefaultCheckConcurrencyForAndCheckSlotsFor(t *testing.T) {
+	const gib = 1024 * 1024 * 1024
+	cases := []struct {
+		name string
+		cpus int
+		mem  int64
+		want int
+	}{
+		{"small_vm_4c_4g", 4, 3800 * 1024 * 1024, 1},
+		{"laptop_8c_16g", 8, 16 * gib, 4},
+		{"mbp_11c_18g", 11, 18 * gib, 4},
+		{"workstation_32c_64g", 32, 64 * gib, 8},
+		{"unknown_mem_6c", 6, 0, 3},
+	}
+	for _, tc := range cases {
+		if got := DefaultCheckConcurrencyFor(tc.cpus, tc.mem); got != tc.want {
+			t.Errorf("%s: DefaultCheckConcurrencyFor(%d, %d) = %d, want %d", tc.name, tc.cpus, tc.mem, got, tc.want)
+		}
+	}
+
+	t.Setenv("GITSLICE_CHECK_CONCURRENCY", "5")
+	if got := cap(CheckSlotsFor(0)); got != 5 {
+		t.Fatalf("CheckSlotsFor(0) with env=5 = %d, want 5", got)
+	}
+	if got := cap(CheckSlotsFor(3)); got != 3 {
+		t.Fatalf("CheckSlotsFor(3) override = %d, want 3", got)
+	}
+	t.Setenv("GITSLICE_CHECK_CONCURRENCY", "unlimited")
+	if got := CheckSlotsFor(0); got != nil {
+		t.Fatalf("CheckSlotsFor(0) with env=unlimited = %v, want nil", got)
+	}
+	if got := CheckSlotsFor(-1); got != nil {
+		t.Fatalf("CheckSlotsFor(-1) = %v, want nil", got)
+	}
 }

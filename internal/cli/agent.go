@@ -24,6 +24,7 @@ type agentStartOptions struct {
 	Account      string
 	Labels       []string
 	PollInterval time.Duration
+	Concurrency  int
 	IdleTimeout  time.Duration
 	DetachAfter  time.Duration
 	DetachSet    bool
@@ -132,6 +133,7 @@ func (r Runner) agentCommand(opts *commandOptions) *cobra.Command {
 	startCmd.Flags().StringVar(&start.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same daemon process (env GITSLICE_RUNNER_ACCOUNT)")
 	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for action.bash runs_on jobs when --account is set")
+	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
 	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", agentd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_AGENT_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
 	startCmd.Flags().BoolVar(&start.Automation, "automation", false, "run as an automation agent (checks and automation jobs; default)")
@@ -291,6 +293,7 @@ func (r Runner) runAgentStart(ctx context.Context, opts commandOptions, in agent
 	daemon.WorkingDir = root
 	daemon.Name = in.Name
 	daemon.Labels = runnerLabels
+	daemon.CheckSlots = agentd.CheckSlotsFor(in.Concurrency)
 	daemon.DetachAfter = detachAfter
 	daemon.Quiet = opts.Quiet
 	runErr := daemon.Run(signalCtx, runtimeName, idleTimeout, true)
@@ -406,6 +409,7 @@ func (r Runner) agentInstallCommand(opts *commandOptions) *cobra.Command {
 	cmd.Flags().StringVar(&in.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same daemon service")
 	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
+	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
 	return cmd
 }

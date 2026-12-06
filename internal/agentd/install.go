@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -101,6 +102,7 @@ type InstallOptions struct {
 	Account      string
 	Labels       []string
 	PollInterval time.Duration
+	Concurrency  int
 	Print        bool
 	Slices       []string
 }
@@ -175,6 +177,9 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	}
 	if in.PollInterval > 0 {
 		extraArgs = append(extraArgs, "--poll-interval", in.PollInterval.String())
+	}
+	if in.Concurrency > 0 {
+		extraArgs = append(extraArgs, "--concurrency", strconv.Itoa(in.Concurrency))
 	}
 	definition, path, logPath := serviceDefinitionWithMode(p.OSName, serviceHome, name, gs, workingDir, automationFlag, allowedSlices, extraArgs, env)
 	if in.Print {

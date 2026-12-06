@@ -12,6 +12,7 @@ import (
 	"time"
 
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/internal/checkexec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -180,6 +181,15 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 	if idleTimeout > 0 {
 		go d.runIdleMonitor(agentCtx, cancel, idleTimeout)
 	}
+	// Best-effort cleanup of any leaked gitslice-net-* container networks left
+	// behind by a previously crashed daemon process.
+	go func() {
+		cleanCtx, cleanCancel := context.WithTimeout(agentCtx, 5*time.Second)
+		defer cleanCancel()
+		if removed := checkexec.CleanupOrphanedResources(cleanCtx); removed > 0 && !d.Quiet {
+			fmt.Fprintf(d.Host.stderr(), "cleaned up %d orphaned gitslice container network(s)\n", removed)
+		}
+	}()
 	defer func() {
 		d.CancelAll()
 		cancel()

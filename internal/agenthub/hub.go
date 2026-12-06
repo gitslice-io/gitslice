@@ -61,6 +61,12 @@ func (c *DaemonConn) HasRuns() bool {
 	return len(c.runs) > 0
 }
 
+func (c *DaemonConn) RunCount() int {
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	return len(c.runs)
+}
+
 func (c *DaemonConn) TrySend(msg *corev1.ServerMessage) bool {
 	select {
 	case <-c.Done:
@@ -135,6 +141,23 @@ func (h *Hub) Conns(daemonID string) []*DaemonConn {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]*DaemonConn(nil), h.daemons[daemonID]...)
+}
+
+// CapacitySummary returns the aggregate check concurrency limit and tracked
+// in-flight runs across all connected processes of daemonID. unlimited is true
+// if at least one connected process declared no concurrency cap (Capacity <= 0).
+func (h *Hub) CapacitySummary(daemonID string) (totalCap int, trackedRuns int, connected int, unlimited bool) {
+	conns := h.Conns(daemonID)
+	connected = len(conns)
+	for _, c := range conns {
+		if c.Capacity <= 0 {
+			unlimited = true
+		} else {
+			totalCap += c.Capacity
+		}
+		trackedRuns += c.RunCount()
+	}
+	return totalCap, trackedRuns, connected, unlimited
 }
 
 func (h *Hub) OnlineDaemonIDs() []string {

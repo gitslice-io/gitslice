@@ -122,6 +122,13 @@ func FormatRunnerSpec(m *corev1.RunnerMetadata) string {
 	if len(m.GetContainerRuntimes()) > 0 {
 		parts = append(parts, strings.Join(m.GetContainerRuntimes(), ","))
 	}
+	if c := m.GetCheckConcurrency(); c > 0 {
+		if c == 1 {
+			parts = append(parts, "1 slot")
+		} else {
+			parts = append(parts, fmt.Sprintf("%d slots", c))
+		}
+	}
 	return strings.Join(parts, " · ")
 }
 
