@@ -8,6 +8,7 @@ import (
 )
 
 func TestRepositoryReadAPIs(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

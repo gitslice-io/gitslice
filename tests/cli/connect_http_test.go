@@ -12,6 +12,7 @@ import (
 )
 
 func TestConnectHTTPLoginAndListSlices(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	slicesClient := corev1connect.NewSliceServiceClient(http.DefaultClient, connectBaseURL(ts.httpAddr))
 
@@ -56,6 +57,7 @@ func TestConnectHTTPLoginAndListSlices(t *testing.T) {
 }
 
 func TestConnectHTTPWriteChangesetFlow(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	token, _ := ts.defaultAcmeCredentials(t)
 

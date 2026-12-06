@@ -13,6 +13,7 @@ import (
 )
 
 func TestRPCBlobStatusUploadAndHashValidation(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -63,6 +64,7 @@ func TestRPCBlobStatusUploadAndHashValidation(t *testing.T) {
 }
 
 func TestRPCStreamingBlobUploadReadAndHashMismatch(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

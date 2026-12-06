@@ -7,6 +7,7 @@ import (
 )
 
 func TestPathOwnersGroupsAndGitPushEndToEnd(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 
 	ownerHome := t.TempDir()

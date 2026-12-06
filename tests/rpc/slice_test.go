@@ -12,6 +12,7 @@ import (
 )
 
 func TestSliceServiceCustomSliceValidation(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -122,6 +123,7 @@ func TestSliceServiceCustomSliceValidation(t *testing.T) {
 }
 
 func TestSliceDefinitionVersionHistory(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

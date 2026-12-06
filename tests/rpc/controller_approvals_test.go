@@ -14,6 +14,7 @@ import (
 )
 
 func TestRPCControllerApprovalsAndHumanGateWithPostgres(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServerWith(t, func(cfg *server.Config) {
 		cfg.Auth.AgentSignupEnabled = true
 	})

@@ -10,6 +10,7 @@ import (
 // no dependency tree) when nothing changed, so a scheduled sync cannot land
 // empty commits, and that --if-changed and --allow-empty choose otherwise.
 func TestCreateWithNothingChanged(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

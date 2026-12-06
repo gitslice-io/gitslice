@@ -11,6 +11,7 @@ import (
 )
 
 func TestCLISignupShellDefaultsToPersonalHome(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	outsideWorkspace := t.TempDir()
@@ -60,6 +61,7 @@ func TestCLISignupShellDefaultsToPersonalHome(t *testing.T) {
 }
 
 func TestCLIFileAndShellMutationsStayInHome(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	dir := t.TempDir()
@@ -161,6 +163,7 @@ func TestCLIFileAndShellMutationsStayInHome(t *testing.T) {
 }
 
 func TestCLIUploadLargeDirectory(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	dir := t.TempDir()
@@ -281,6 +284,7 @@ func TestCLIUploadLargeDirectory(t *testing.T) {
 }
 
 func TestCLIFSUploadSyncDiffAndRecursiveList(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	dir := t.TempDir()

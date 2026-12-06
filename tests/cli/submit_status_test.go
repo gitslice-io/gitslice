@@ -11,6 +11,7 @@ import (
 // why; the reason goes once the check reports (it described the last submit
 // attempt), and gs submit waits for a check that reports while it waits.
 func TestSubmitStatusFollowsChecks(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home, workspace := t.TempDir(), t.TempDir()
 	loginTestCLI(t, ts, home, workspace)

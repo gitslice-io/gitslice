@@ -8,6 +8,7 @@ import (
 // TestModifyMessageRetitles checks that gs modify --message gives the
 // changeset its new title along with the new patchset.
 func TestModifyMessageRetitles(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

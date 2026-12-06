@@ -11,6 +11,7 @@ import (
 // hunks with three lines of context, -U changes that, and --json keeps the
 // whole file (the web viewer folds it itself).
 func TestDiffShowsContextAroundChangesOnly(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

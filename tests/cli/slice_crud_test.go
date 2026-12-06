@@ -13,6 +13,7 @@ import (
 )
 
 func TestCLISliceCRUD(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -107,6 +108,7 @@ func TestCLISliceCRUD(t *testing.T) {
 }
 
 func TestSliceDefinitionUpdateConflict(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

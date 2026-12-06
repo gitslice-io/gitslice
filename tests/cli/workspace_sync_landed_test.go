@@ -18,6 +18,7 @@ import (
 // it. Sync used to call Restack on the closed tree (which moved its base and
 // nothing else) and kept the workspace bound to it.
 func TestSyncAfterLandingDropsClosedStack(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA, workspaceB := t.TempDir(), t.TempDir()

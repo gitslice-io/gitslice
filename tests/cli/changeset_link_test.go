@@ -12,6 +12,7 @@ import (
 // leads people (and agents) to the changeset: its id and link come first, the
 // commit id is labelled as one, and gs cs link only prints links that open.
 func TestSubmitNamesTheChangesetLink(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -82,6 +83,7 @@ func TestSubmitNamesTheChangesetLink(t *testing.T) {
 // and land a changeset in one step, print that changeset and its link, not
 // just the commit (an agent turned the commit id into a dead /cs/ link).
 func TestFileCommandsNameTheChangesetLink(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	dir := t.TempDir()
@@ -122,6 +124,7 @@ func TestFileCommandsNameTheChangesetLink(t *testing.T) {
 // each commit, gs browse checks a changeset before printing its URL, and
 // gs fs --no-submit leaves a changeset open for review.
 func TestCLIShowsWhichIDsHaveAPage(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

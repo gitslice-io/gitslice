@@ -12,6 +12,7 @@ import (
 )
 
 func TestGitHTTPAuthAndUnsupportedOperationMatrix(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -99,6 +100,7 @@ func TestGitHTTPAuthAndUnsupportedOperationMatrix(t *testing.T) {
 }
 
 func TestGitCloneProjection(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -144,6 +146,7 @@ func TestGitCloneProjection(t *testing.T) {
 }
 
 func TestGitPushIntoChangesets(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

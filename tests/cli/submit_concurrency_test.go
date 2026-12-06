@@ -10,6 +10,7 @@ import (
 )
 
 func TestStaleDisjointUpdatePreservesFinalState(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	seedWorkspace := t.TempDir()
@@ -37,6 +38,7 @@ func TestStaleDisjointUpdatePreservesFinalState(t *testing.T) {
 }
 
 func TestDeleteUpdateConflicts(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		firstAction string
@@ -80,6 +82,7 @@ func TestDeleteUpdateConflicts(t *testing.T) {
 }
 
 func TestSameNewPathConcurrentOnlyOneSubmitSucceeds(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	firstWorkspace := t.TempDir()
@@ -126,6 +129,7 @@ func TestSameNewPathConcurrentOnlyOneSubmitSucceeds(t *testing.T) {
 }
 
 func TestConcurrentDisjointSubmitFinalProjection(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	firstWorkspace := t.TempDir()
@@ -172,6 +176,7 @@ func TestConcurrentDisjointSubmitFinalProjection(t *testing.T) {
 }
 
 func TestRestartPreservesSubmittedState(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

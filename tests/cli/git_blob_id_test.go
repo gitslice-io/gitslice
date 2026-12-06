@@ -11,6 +11,7 @@ import (
 // TestUploadedFilesGetTheirGitBlobID checks that the id recorded when the CLI
 // uploads a file is the one Git itself computes for the same bytes.
 func TestUploadedFilesGetTheirGitBlobID(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

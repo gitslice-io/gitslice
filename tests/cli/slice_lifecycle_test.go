@@ -21,6 +21,7 @@ func seedLifecycleSlice(t *testing.T, home, workspace, name string) {
 // keep working: the old name in the CLI, in a workspace made before the rename,
 // and as a Git URL.
 func TestSliceRenameKeepsTheOldNameWorking(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -94,6 +95,7 @@ func TestSliceRenameKeepsTheOldNameWorking(t *testing.T) {
 // TestSliceArchiveHidesAndFreezes archives a slice, checks it leaves listings
 // and refuses changes, and restores it.
 func TestSliceArchiveHidesAndFreezes(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -136,6 +138,7 @@ func TestSliceArchiveHidesAndFreezes(t *testing.T) {
 // TestSliceDeleteWithChangesetsKeepsHistory deletes a slice that has landed
 // changesets, which used to be refused.
 func TestSliceDeleteWithChangesetsKeepsHistory(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -173,6 +176,7 @@ func TestSliceDeleteWithChangesetsKeepsHistory(t *testing.T) {
 // TestSliceDescription sets a slice's description when creating it, shows it,
 // replaces and clears it, as someone crediting the project they mirror would.
 func TestSliceDescription(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

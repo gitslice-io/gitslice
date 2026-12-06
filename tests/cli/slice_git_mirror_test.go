@@ -47,6 +47,7 @@ func waitForMirror(t *testing.T, home, dir, slice string, done func(mirrorStatus
 // pushes the slice's history with its folder as the root, then every landing
 // and tag, and stops (with the error shown) when the remote diverges.
 func TestSliceGitMirror(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	payment := t.TempDir()

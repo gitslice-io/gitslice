@@ -12,6 +12,7 @@ import (
 )
 
 func TestRPCSliceServiceCustomSliceDefinitions(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -52,6 +53,7 @@ func TestRPCSliceServiceCustomSliceDefinitions(t *testing.T) {
 }
 
 func TestRPCWorkspaceValidationUsesAllCustomSliceIncludedPaths(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -112,6 +114,7 @@ func TestRPCWorkspaceValidationUsesAllCustomSliceIncludedPaths(t *testing.T) {
 }
 
 func TestRPCChangesetCanWriteCustomSliceSecondIncludedPath(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -181,6 +184,7 @@ func TestRPCChangesetCanWriteCustomSliceSecondIncludedPath(t *testing.T) {
 }
 
 func TestRPCListDirectoryCanUseCustomSliceProjection(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -227,6 +231,7 @@ func TestRPCListDirectoryCanUseCustomSliceProjection(t *testing.T) {
 }
 
 func TestRPCListCommitsSupportsPathAndCustomSlice(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -364,6 +369,7 @@ func TestRPCListCommitsSupportsPathAndCustomSlice(t *testing.T) {
 }
 
 func TestRPCCustomSlicePublishIsConsistentWhenHomeObserves(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
@@ -436,6 +442,7 @@ func TestRPCCustomSlicePublishIsConsistentWhenHomeObserves(t *testing.T) {
 }
 
 func TestRPCChangesetRejectsCustomSliceOutsidePath(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -477,6 +484,7 @@ func TestRPCChangesetRejectsCustomSliceOutsidePath(t *testing.T) {
 }
 
 func TestRPCImportGitRepositoryCustomSliceMount(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

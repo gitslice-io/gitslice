@@ -11,6 +11,7 @@ import (
 )
 
 func TestStackedChangesetsChildUsesParentPreviewAndSubmitOrder(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -173,6 +174,7 @@ func TestStackedChangesetsChildUsesParentPreviewAndSubmitOrder(t *testing.T) {
 }
 
 func TestStackDetachEntryCreatesNewStack(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

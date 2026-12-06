@@ -10,6 +10,7 @@ import (
 )
 
 func TestRPCCommitHistoryFollowsExplicitFileMove(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -51,6 +52,7 @@ func TestRPCCommitHistoryFollowsExplicitFileMove(t *testing.T) {
 }
 
 func TestRPCCommitHistoryInfersExactDeleteAddMove(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -95,6 +97,7 @@ func TestRPCCommitHistoryInfersExactDeleteAddMove(t *testing.T) {
 }
 
 func TestRPCCommitHistoryIncludesAncestorDirectoryMove(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -136,6 +139,7 @@ func TestRPCCommitHistoryIncludesAncestorDirectoryMove(t *testing.T) {
 }
 
 func TestRPCCommitHistoryFollowsMoveWithinCustomSlice(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -180,6 +184,7 @@ func TestRPCCommitHistoryFollowsMoveWithinCustomSlice(t *testing.T) {
 }
 
 func TestRPCCommitHistoryDoesNotInferAmbiguousExactMove(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -215,6 +220,7 @@ func TestRPCCommitHistoryDoesNotInferAmbiguousExactMove(t *testing.T) {
 }
 
 func TestRPCCommitHistoryDeleteRecreateSamePathStartsNewEntity(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

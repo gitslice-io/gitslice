@@ -21,6 +21,7 @@ func wantCode(t *testing.T, err error, want codes.Code, what string) {
 // reserved names) and owner/admin membership management, and checks that
 // organization roles drive slice authorization.
 func TestOrganizationAccounts(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	operatorToken, _, operatorSubject := ts.provisionAccount(t, "org-operator", "org-operator")
 	ts.setOperators(t, operatorSubject)

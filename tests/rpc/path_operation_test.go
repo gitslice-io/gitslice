@@ -9,6 +9,7 @@ import (
 )
 
 func TestRPCCopyAndMovePathLandWithoutReview(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -85,6 +86,7 @@ func TestRPCCopyAndMovePathLandWithoutReview(t *testing.T) {
 }
 
 func TestRPCPathOperationsRejectGitsliceAndCrossSliceIntoProtectedSlice(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

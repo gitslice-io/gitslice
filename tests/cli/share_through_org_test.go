@@ -10,6 +10,7 @@ import (
 // organization and invites the other, who accepts and lands a change in the
 // organization's home slice that the first one then sees.
 func TestTwoAgentsShareThroughAnOrganization(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	aliceToken, _, aliceSubject := ts.provisionAccount(t, "alice-agent", "alice-agent")
 	bobToken, _, bobSubject := ts.provisionAccount(t, "bob-agent", "bob-agent")

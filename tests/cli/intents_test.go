@@ -12,6 +12,7 @@ import (
 )
 
 func TestAdvisoryPathIntentsAndOverlapWarningsEndToEnd(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 
 	aliceHome := t.TempDir()

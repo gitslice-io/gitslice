@@ -12,6 +12,7 @@ import (
 )
 
 func TestAgentClaimWithPostgres(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	conn := dialTestGRPC(t, ts.addr)
 	auth := corev1.NewAuthServiceClient(conn)

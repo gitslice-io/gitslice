@@ -9,6 +9,7 @@ import (
 )
 
 func TestAuditAttributionCLIShowAndControllerSubmitEndToEnd(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 
 	nicHome := t.TempDir()

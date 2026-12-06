@@ -18,6 +18,7 @@ import (
 // at the old head, so the next sync or modify failed with "workspace base does
 // not match the active dependency tree base".
 func TestWorkspaceSyncsDependencyTreeRepeatedly(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA := t.TempDir()
@@ -64,6 +65,7 @@ func TestWorkspaceSyncsDependencyTreeRepeatedly(t *testing.T) {
 // without the check dispatcher, so a synced draft never got results for its
 // required checks.
 func TestSyncRestackDispatchesChecks(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA := t.TempDir()
@@ -150,6 +152,7 @@ func workspaceState(t *testing.T, workspace string) workspaceStateFile {
 // the same lines become a conflict patchset, written with markers, that cannot
 // be submitted until a new patchset resolves it.
 func TestSyncMergesUpstreamChangesToTheSameFile(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA, workspaceB := t.TempDir(), t.TempDir()

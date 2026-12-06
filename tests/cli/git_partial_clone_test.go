@@ -11,6 +11,7 @@ import (
 // the server on demand. Agents and sandboxes use this to start work on a large
 // slice without downloading all of it.
 func TestGitPartialClone(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

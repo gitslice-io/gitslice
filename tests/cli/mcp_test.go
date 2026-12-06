@@ -49,6 +49,7 @@ func mcpCalls(t *testing.T, home, workspace string, calls ...string) map[int]map
 func itoa(n int) string { return strconv.Itoa(n) }
 
 func TestMCPServerReadsSearchesAndChangesASlice(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

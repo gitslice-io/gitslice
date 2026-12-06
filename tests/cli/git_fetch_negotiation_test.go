@@ -13,6 +13,7 @@ import (
 // of unrelated history. Git then sends a large negotiation and gzips it, which
 // http-backend only accepts when the request's Content-Encoding reaches it.
 func TestGitFetchWithLargeNegotiation(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

@@ -13,6 +13,7 @@ import (
 // --description sets one directly, gs cs edit changes either while the
 // changeset is open, and both are the commit's message once it lands.
 func TestChangesetTitleAndDescriptionThroughTheCLI(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -70,19 +71,37 @@ func TestChangesetTitleAndDescriptionThroughTheCLI(t *testing.T) {
 	if err := json.Unmarshal([]byte(runCLI(t, home, workspace, "submit", "--json")), &submitted); err != nil || len(submitted.Results) != 1 {
 		t.Fatalf("submit --json: %v %+v", err, submitted)
 	}
+	// The commit is readable shortly after submit returns, not at once.
+	// If submit returned while publish was still pending (CommitID == ""),
+	// wait for the landed commit to appear at the head of gs log.
+	commitID := strings.TrimSpace(submitted.Results[0].CommitID)
 	var commit struct {
 		Message string `json:"message"`
 	}
-	// The commit is readable shortly after submit returns, not at once.
 	var shownRaw string
 	for attempt := 0; ; attempt++ {
-		out, err := runCLIResult(home, workspace, "show", submitted.Results[0].CommitID, "--json")
-		if err == nil {
-			shownRaw = out
-			break
+		if commitID == "" {
+			if logOut, err := runCLIResult(home, workspace, "log", "-n", "1", "--json"); err == nil {
+				var logRes struct {
+					Commits []struct {
+						ID      string `json:"id"`
+						Message string `json:"message"`
+					} `json:"commits"`
+				}
+				if json.Unmarshal([]byte(logOut), &logRes) == nil && len(logRes.Commits) > 0 && strings.TrimSpace(logRes.Commits[0].Message) != "" {
+					commitID = logRes.Commits[0].ID
+				}
+			}
+		}
+		if commitID != "" {
+			out, err := runCLIResult(home, workspace, "show", commitID, "--json")
+			if err == nil {
+				shownRaw = out
+				break
+			}
 		}
 		if attempt >= 50 {
-			t.Fatalf("gs show never found the landed commit: %v\n%s", err, out)
+			t.Fatalf("gs show never found the landed commit (commitID=%q)", commitID)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

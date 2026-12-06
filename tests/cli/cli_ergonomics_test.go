@@ -10,6 +10,7 @@ import (
 // as well as a commit, -m is --message, and gs modify --submit lands the new
 // patchset.
 func TestShowChangesetAndModifySubmit(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

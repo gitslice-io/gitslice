@@ -34,6 +34,7 @@ func submitWorkspaceFile(t *testing.T, home, workspace, rel, content, title stri
 // native commit that changed the slice, carries only that slice's metadata,
 // is deterministic across a cold rebuild, and fast-forwards on later changes.
 func TestGitProjectionHistory(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	payment := t.TempDir()
@@ -113,6 +114,7 @@ func TestGitProjectionHistory(t *testing.T) {
 // TestGitPushStaleBase checks pushes from clones that missed later native
 // commits: disjoint edits land, overlapping edits hit the normal conflict check.
 func TestGitPushStaleBase(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -178,6 +180,7 @@ func TestGitPushStaleBase(t *testing.T) {
 // TestGitPushIntoEmptySlice pushes an unrelated root commit into a slice that
 // has no history yet.
 func TestGitPushIntoEmptySlice(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

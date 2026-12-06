@@ -11,6 +11,7 @@ import (
 // TestSecretsScopedToFolders manages an account secret with the CLI and
 // checks how the per-slice commands see it.
 func TestSecretsScopedToFolders(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	payment := t.TempDir()
@@ -85,6 +86,7 @@ func TestSecretsScopedToFolders(t *testing.T) {
 // TestSecretEnvFillsATemplate fills an env template from the secrets at its
 // folder into a file only its owner can read.
 func TestSecretEnvFillsATemplate(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	payment := t.TempDir()

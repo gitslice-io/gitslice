@@ -12,6 +12,7 @@ import (
 // TestWorkspacePreservesSymlinks checks that workspaces materialize symlinks
 // and never turn them into regular files on the next changeset.
 func TestWorkspacePreservesSymlinks(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	importer := t.TempDir()

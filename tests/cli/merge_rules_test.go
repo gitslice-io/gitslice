@@ -9,6 +9,7 @@ import (
 // resolves what a line merge cannot, both when the server restacks a
 // dependency tree (gs create) and when the client merges (gs cs create).
 func TestMergeRulesResolveSyncConflicts(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	theirs := t.TempDir()

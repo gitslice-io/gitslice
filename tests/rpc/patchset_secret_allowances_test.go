@@ -13,6 +13,7 @@ import (
 )
 
 func TestRPCAllowPatchsetSecretsEndToEnd(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	aliceToken := ts.loginViaGRPC(t, "alice")
 	aliceCtx := grpcAuthContext(aliceToken)

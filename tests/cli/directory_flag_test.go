@@ -11,6 +11,7 @@ import (
 // checks out into a new directory, says where the files are, and gs -C <dir>
 // runs a command as if started there.
 func TestDirectoryFlagAndInitIntoDir(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	parent := t.TempDir()

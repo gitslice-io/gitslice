@@ -14,6 +14,7 @@ import (
 // and checks the name where a person meets the runner: gs runner status, a
 // slice's runner, and the check runs of a changeset.
 func TestRunnerRenameNamesARunnerEverywhereItIsShown(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -96,6 +97,7 @@ func TestRunnerRenameNamesARunnerEverywhereItIsShown(t *testing.T) {
 // TestRunnerExposeListsAndWithdrawsSlices: gs runner expose and unexpose, and
 // the exposure showing in gs runner status.
 func TestRunnerExposeListsAndWithdrawsSlices(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

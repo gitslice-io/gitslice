@@ -12,6 +12,7 @@ import (
 // repository. Semver tags are also published under the slice's path, for Go
 // modules rooted in that subdirectory.
 func TestSliceTagsInGitProjection(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	payment := t.TempDir()
@@ -81,6 +82,7 @@ func TestSliceTagsInGitProjection(t *testing.T) {
 // deduplicated by tag name) and in the home slice's Git projection (namespaced
 // as <slice>/<tag> for sub-slice tags alongside home's own tags).
 func TestHomeSliceAggregatesTags(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	payment := t.TempDir()

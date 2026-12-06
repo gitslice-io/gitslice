@@ -11,6 +11,7 @@ import (
 )
 
 func TestRPCCheckRunPassingResultSatisfiesSubmitGate(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -92,6 +93,7 @@ func TestRPCCheckRunPassingResultSatisfiesSubmitGate(t *testing.T) {
 }
 
 func TestRPCCheckRunFailedResultKeepsSubmitBlocked(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -139,6 +141,7 @@ func openRPCCheckStore(t *testing.T, ts *testRPCServer) storage.CheckStore {
 // A check run names the daemon that ran it by the name the daemon is shown by,
 // and follows a rename.
 func TestRPCCheckRunShowsItsDaemonByName(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

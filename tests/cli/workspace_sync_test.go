@@ -9,6 +9,7 @@ import (
 )
 
 func TestWorkspaceSyncUpdatesCleanWorkspace(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA := t.TempDir()
@@ -34,6 +35,7 @@ func TestWorkspaceSyncUpdatesCleanWorkspace(t *testing.T) {
 }
 
 func TestWorkspaceSyncRebasesDraftChangeset(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA := t.TempDir()
@@ -79,6 +81,7 @@ func TestWorkspaceSyncRebasesDraftChangeset(t *testing.T) {
 }
 
 func TestWorkspaceSyncLineMergesNonOverlappingTextByDefault(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	seedWorkspace := t.TempDir()
@@ -130,6 +133,7 @@ func TestWorkspaceSyncLineMergesNonOverlappingTextByDefault(t *testing.T) {
 }
 
 func TestWorkspaceSyncRecordsAndResolvesConflicts(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA := t.TempDir()

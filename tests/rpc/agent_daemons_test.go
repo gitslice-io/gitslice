@@ -18,6 +18,7 @@ import (
 // renamed by that human without losing the name it registers with, and shown by
 // its new name wherever a slice points at it.
 func TestDaemonsShowToTheAgentsOwnersAndCanBeRenamed(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
@@ -186,6 +187,7 @@ func TestDaemonsShowToTheAgentsOwnersAndCanBeRenamed(t *testing.T) {
 // TestADaemonsOwnerExposesItToASlicesOwner: the owner of a daemon exposes it to
 // one slice, whose owner can then choose it, and withdraws it again.
 func TestADaemonsOwnerExposesItToASlicesOwner(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
@@ -289,6 +291,7 @@ func TestADaemonsOwnerExposesItToASlicesOwner(t *testing.T) {
 // on ListDaemons, manager-scoped GetDaemonStats, and stranger access denial
 // against real PostgreSQL storage.
 func TestDaemonStatsEndToEnd(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()

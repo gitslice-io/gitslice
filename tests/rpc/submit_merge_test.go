@@ -58,6 +58,7 @@ func readHeadFile(t *testing.T, ctx context.Context, clients testCoreClients, pa
 }
 
 func TestRPCMergeOnSubmitMergesAStaleChangeset(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -120,6 +121,7 @@ func TestRPCMergeOnSubmitMergesAStaleChangeset(t *testing.T) {
 }
 
 func TestRPCMergeOnSubmitMergesAStaleStackRoot(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -175,6 +177,7 @@ func TestRPCMergeOnSubmitMergesAStaleStackRoot(t *testing.T) {
 // it merged and that the check has no result yet, and the client, still
 // naming its own patchset, lands the merge once the check passes.
 func TestRPCMergeOnSubmitWaitsForTheMergesChecks(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -230,6 +233,7 @@ func TestRPCMergeOnSubmitWaitsForTheMergesChecks(t *testing.T) {
 // submit lands, with no retry from the client, however the base moves while a
 // merge is under way, and every agent's change is in the result.
 func TestRPCMergeOnSubmitLandsConcurrentEditsOfOneFile(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

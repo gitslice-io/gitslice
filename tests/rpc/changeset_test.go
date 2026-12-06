@@ -11,6 +11,7 @@ import (
 )
 
 func TestChangesetServiceListAndDiff(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -109,6 +110,7 @@ func TestChangesetServiceListAndDiff(t *testing.T) {
 }
 
 func TestUpdateChangesetDeduplicatesIdenticalPatchset(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

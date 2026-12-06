@@ -11,6 +11,7 @@ import (
 // reports, it waits, gives up at --watch-timeout, and leaves the changeset
 // created.
 func TestCreateSubmitLandsInOneStep(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

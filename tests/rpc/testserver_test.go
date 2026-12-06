@@ -52,30 +52,34 @@ func startRPCServerWith(t *testing.T, configure func(*server.Config)) *testRPCSe
 	if databaseURL == "" {
 		t.Skip("set GITSLICE_TEST_DATABASE_URL to run real Postgres RPC e2e tests")
 	}
-	// Import e2e tests clone from local temp repos, which the production import
-	// allowlist rejects; opt in for the in-process test server only.
-	t.Setenv("GITSLICE_IMPORT_ALLOW_LOCAL", "1")
-	schema := uniqueSchema("gitslice_rpc_", t)
-	createSchema(t, databaseURL, schema)
+	rpcServerSlots <- struct{}{}
+	t.Cleanup(func() { <-rpcServerSlots })
+	testDBURL, dbName := createTestDBFromTemplate(t, databaseURL)
+	t.Cleanup(func() { dropTestDatabase(t, databaseURL, dbName) })
 	servicePriv, servicePub, err := servicetoken.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
 	}
+	objectRoot := t.TempDir()
+	objectStore, err := filesystem.New(objectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := treestore.New(objectStore).EnsureEmptyRoot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	ts := &testRPCServer{
 		addr:         freeAddr(t),
-		databaseURL:  databaseURL,
-		schema:       schema,
-		objectRoot:   t.TempDir(),
+		databaseURL:  testDBURL,
+		schema:       "public",
+		objectRoot:   objectRoot,
 		servicePriv:  servicePriv,
 		servicePub:   servicePub,
 		memberTokens: map[string]string{},
 		configure:    configure,
 	}
 	ts.start(t)
-	t.Cleanup(func() {
-		ts.stop(t)
-		dropSchema(t, databaseURL, schema)
-	})
+	t.Cleanup(func() { ts.stop(t) })
 	return ts
 }
 
@@ -107,7 +111,7 @@ func (ts *testRPCServer) launch(t *testing.T) error {
 		},
 		Storage: server.StorageConfig{
 			DatabaseURL:     databaseURLWithSearchPath(t, ts.databaseURL, ts.schema),
-			RunMigrations:   true,
+			RunMigrations:   false,
 			ObjectStoreRoot: ts.objectRoot,
 		},
 		Auth: server.AuthConfig{

@@ -64,6 +64,7 @@ func setServerAddr(t *testing.T, home, addr string) {
 // when the server is unreachable, including for a changeset that builds on
 // another.
 func TestStatusLabelsChangesAndWorksOffline(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

@@ -16,6 +16,7 @@ import (
 // stays out of status and changesets, while tracked files that match a
 // pattern keep reporting edits and deletes.
 func TestWorkspaceHonorsGitignore(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	importer := t.TempDir()

@@ -11,6 +11,7 @@ import (
 // itself: the copy has its own .gs, which gs create used to commit along with a
 // second copy of the slice under a nested prefix.
 func TestCreateLeavesOutACopiedWorkspace(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -42,6 +43,7 @@ func TestCreateLeavesOutACopiedWorkspace(t *testing.T) {
 // path a second time (a slice copied into itself) split the slice, so with no
 // one to ask gs create stops and --yes goes ahead.
 func TestCreateRefusesTheSlicePathRepeated(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

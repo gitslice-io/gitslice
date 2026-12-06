@@ -10,6 +10,7 @@ import (
 // TestTriggerCommands lists triggers and runs through gs trigger
 // (design/34_triggers.md).
 func TestTriggerCommands(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	payment := t.TempDir()
@@ -70,6 +71,7 @@ automations:
 }
 
 func TestReusableTemplatesAndPipelinesCLI(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	ws := t.TempDir()

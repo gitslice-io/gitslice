@@ -11,6 +11,7 @@ import (
 )
 
 func TestRPCAuthenticationBoundary(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
@@ -41,6 +42,7 @@ func TestRPCAuthenticationBoundary(t *testing.T) {
 }
 
 func TestRPCAccountMembershipProtectsChangesetWritesAndSliceScopes(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	aliceToken := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -194,6 +196,7 @@ func TestRPCAccountMembershipProtectsChangesetWritesAndSliceScopes(t *testing.T)
 }
 
 func TestRPCSliceVisibilityRolesAndBlobScopeAuthorization(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	aliceToken := ts.loginViaGRPC(t, "alice")
 	bobToken := ts.loginViaGRPC(t, "bobby")

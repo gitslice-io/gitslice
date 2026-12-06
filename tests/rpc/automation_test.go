@@ -60,6 +60,7 @@ type hookRequest struct {
 // the dispatcher API: it reports a required check, waits for a callback and
 // gates submit until the check passes (design/34_triggers.md).
 func TestRPCTriggers(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var hooks []hookRequest
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -12,6 +12,7 @@ import (
 )
 
 func TestWorkspaceInitHydrateUsesGlobalClientObjectCache(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	seedHome := t.TempDir()
 	seedWorkspace := t.TempDir()
@@ -39,6 +40,7 @@ func TestWorkspaceInitHydrateUsesGlobalClientObjectCache(t *testing.T) {
 }
 
 func TestWorkspaceInitMaterializesCanonicalLayoutAndRequiresEmptyDirectory(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	outsideWorkspace := t.TempDir()
@@ -80,6 +82,7 @@ func TestWorkspaceInitMaterializesCanonicalLayoutAndRequiresEmptyDirectory(t *te
 }
 
 func TestWorkspaceCommandsWorkFromSubdirectories(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -106,6 +109,7 @@ func TestWorkspaceCommandsWorkFromSubdirectories(t *testing.T) {
 }
 
 func TestWorkspaceServiceHelpers(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

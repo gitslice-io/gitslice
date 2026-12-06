@@ -13,6 +13,7 @@ import (
 // with multi-line messages and checks that the original author, author date
 // and full message come back on the native commits.
 func TestGitImportPreservesOriginalMetadata(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

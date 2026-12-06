@@ -13,6 +13,7 @@ import (
 // each automation run finishes when the daemon reports, and required checks
 // gate submit (design/34_automations.md).
 func TestRPCAutomationBashDaemonChecks(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

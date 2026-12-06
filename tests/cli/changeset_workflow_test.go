@@ -14,6 +14,7 @@ import (
 )
 
 func TestChangesetUpdateAndDelete(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -45,6 +46,7 @@ func TestChangesetUpdateAndDelete(t *testing.T) {
 }
 
 func TestChangesetWorkflowCommandsAndServerDiff(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -142,6 +144,7 @@ func TestChangesetWorkflowCommandsAndServerDiff(t *testing.T) {
 }
 
 func TestChangesetStatusWatchAfterNoWatchSubmit(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -173,6 +176,7 @@ func TestChangesetStatusWatchAfterNoWatchSubmit(t *testing.T) {
 }
 
 func TestOutsideSliceEditRejected(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -186,6 +190,7 @@ func TestOutsideSliceEditRejected(t *testing.T) {
 }
 
 func TestDisjointStaleChangesetsCanSubmit(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA := t.TempDir()
@@ -202,6 +207,7 @@ func TestDisjointStaleChangesetsCanSubmit(t *testing.T) {
 }
 
 func TestSamePathConflictRejected(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspaceA := t.TempDir()
@@ -221,6 +227,7 @@ func TestSamePathConflictRejected(t *testing.T) {
 }
 
 func TestChangesetAbandonAndSubmitIdempotency(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -279,6 +286,7 @@ func TestChangesetAbandonAndSubmitIdempotency(t *testing.T) {
 // command: a no-op when the workspace is clean, a create on first edits, and an
 // update (new patchset) on subsequent edits.
 func TestChangesetCaptureCreatesThenUpdates(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

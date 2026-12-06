@@ -11,6 +11,7 @@ import (
 // feedback from its workspace, the team (an operator here) reads it with the
 // context gs added and answers it, and the agent reads the answer.
 func TestFeedbackLoop(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	operatorToken, _, operatorSubject := ts.provisionAccount(t, "fb-operator", "fb-operator")
 	ts.setOperators(t, operatorSubject)

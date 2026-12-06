@@ -8,6 +8,7 @@ import (
 )
 
 func TestServerShellInspectsServerFilesWithoutLocalFile(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -45,6 +46,7 @@ func TestServerShellInspectsServerFilesWithoutLocalFile(t *testing.T) {
 }
 
 func TestServerShellNavigationAndSliceBoundary(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -86,6 +88,7 @@ func TestServerShellNavigationAndSliceBoundary(t *testing.T) {
 }
 
 func TestServerShellCommitPinning(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -117,6 +120,7 @@ func TestServerShellCommitPinning(t *testing.T) {
 }
 
 func TestServerShellRunsOutsideWorkspace(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -160,6 +164,7 @@ func TestServerShellRunsOutsideWorkspace(t *testing.T) {
 }
 
 func TestServerShellAttachesExplicitSlice(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

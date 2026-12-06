@@ -26,6 +26,7 @@ import (
 // dispatcher's node_modules and the internet (httpbin.org), so it runs only
 // with GITSLICE_TRIGGER_E2E=1.
 func TestRPCTriggerDispatchE2E(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GITSLICE_TRIGGER_E2E") != "1" {
 		t.Skip("set GITSLICE_TRIGGER_E2E=1 to run the dispatcher end to end")
 	}

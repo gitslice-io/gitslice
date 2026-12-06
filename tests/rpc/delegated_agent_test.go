@@ -10,6 +10,7 @@ import (
 )
 
 func TestRPCDelegatedAgentAndConversationRolesWithPostgres(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	aliceToken := ts.loginViaGRPC(t, "alice")
 	bobToken := ts.loginViaGRPC(t, "bobby")

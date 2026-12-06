@@ -10,6 +10,7 @@ import (
 // flow end to end through gs: a user creates an organization, describes it,
 // invites someone who accepts, and that person makes it their active account.
 func TestOrganizationInvitationsProfilesAndActiveAccount(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	ownerToken, _, ownerSubject := ts.provisionAccount(t, "inv-owner", "inv-owner")
 	memberToken, _, memberSubject := ts.provisionAccount(t, "inv-member", "inv-member")

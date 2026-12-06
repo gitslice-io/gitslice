@@ -14,6 +14,7 @@ import (
 // runs in-slice checks for patchsets created without bundled results (gs
 // create, git push), and does not re-run checks the author already bundled.
 func TestRPCCIDaemonRunsUnbundledInSliceChecks(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

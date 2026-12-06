@@ -16,6 +16,7 @@ import (
 // pack progress to stderr, and that output must not end up inside the
 // packfile the client reads.
 func TestGitFetchWithoutSideBand(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

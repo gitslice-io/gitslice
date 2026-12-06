@@ -11,6 +11,7 @@ import (
 )
 
 func TestRPCScopedAndChildAPIKeysWithPostgres(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	ownerToken := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

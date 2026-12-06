@@ -11,6 +11,7 @@ import (
 )
 
 func TestCreateSubmitFlagParityStackOverviewAndDiffAgainst(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	wsA := t.TempDir()
@@ -78,6 +79,7 @@ func TestCreateSubmitFlagParityStackOverviewAndDiffAgainst(t *testing.T) {
 }
 
 func TestSliceCreateMkdirAndAutomationValidate(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	work := t.TempDir()
@@ -134,6 +136,7 @@ automations:
 }
 
 func TestMintVerifiedServiceTokenChooseUsernameAndAgentGitsliceApprovalDiagnostic(t *testing.T) {
+	t.Parallel()
 	// 1. Verify --email-verified mints a verified-email JWT accepted by servicetoken.Verifier.
 	keyDir := t.TempDir()
 	home := t.TempDir()

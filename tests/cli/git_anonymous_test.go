@@ -14,6 +14,7 @@ import (
 // clone a public slice, pushes always need credentials, and anonymous callers
 // cannot tell a private slice from a missing one.
 func TestGitAnonymousPublicReads(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

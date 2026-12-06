@@ -11,6 +11,7 @@ import (
 // (the server refuses to validate them) instead of failing, and --local does
 // the same without asking.
 func TestStatusWithoutWriteAccess(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	homes := map[string]string{}
 	for _, name := range []string{"owner-agent", "reader-agent"} {

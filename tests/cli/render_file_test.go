@@ -13,6 +13,7 @@ import (
 // RenderFile turns a README into safe HTML on the server, with repository
 // images marked for the client, under the same access rules as ReadFile.
 func TestRenderFileServesSafeHTML(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

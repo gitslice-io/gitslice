@@ -13,6 +13,7 @@ import (
 // endpoint without it, then lists tags and fetches the module's version tag,
 // prefixed with the slice's included path, shallowly.
 func TestSliceServesGoModuleFetches(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	payment := t.TempDir()

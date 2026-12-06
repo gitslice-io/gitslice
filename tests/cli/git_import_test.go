@@ -7,6 +7,7 @@ import (
 )
 
 func TestGitImportShallow(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -44,6 +45,7 @@ func TestGitImportShallow(t *testing.T) {
 }
 
 func TestGitImportDefaultsAuthoringSliceFromMount(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -77,6 +79,7 @@ func TestGitImportDefaultsAuthoringSliceFromMount(t *testing.T) {
 }
 
 func TestGitImportProgressText(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -101,6 +104,7 @@ func TestGitImportProgressText(t *testing.T) {
 }
 
 func TestGitImportDeepListAndInspectCommits(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -238,6 +242,7 @@ func TestGitImportDeepListAndInspectCommits(t *testing.T) {
 }
 
 func TestGitImportDeepMaxCommitsAndResume(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -285,6 +290,7 @@ func TestGitImportDeepMaxCommitsAndResume(t *testing.T) {
 }
 
 func TestGitImportLocalDeepEndToEnd(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()

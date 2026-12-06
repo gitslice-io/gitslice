@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/core/objectstore/filesystem"
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/internal/auth/servicetoken"
 	"gitslice.io/gitslice/server"
 	"google.golang.org/grpc"
@@ -60,32 +62,36 @@ func startTestServerWith(t *testing.T, blameWarmer bool) *testServer {
 	if databaseURL == "" {
 		t.Skip("set GITSLICE_TEST_DATABASE_URL to run real Postgres CLI e2e tests")
 	}
-	// Import e2e tests clone from local temp repos, which the production import
-	// allowlist rejects; opt in for the in-process test server only.
-	t.Setenv("GITSLICE_IMPORT_ALLOW_LOCAL", "1")
-	schema := uniqueSchema("gitslice_test_", t)
-	createSchema(t, databaseURL, schema)
+	cliServerSlots <- struct{}{}
+	t.Cleanup(func() { <-cliServerSlots })
+	testDBURL, dbName := createTestDBFromTemplate(t, databaseURL)
+	t.Cleanup(func() { dropTestDatabase(t, databaseURL, dbName) })
 	servicePriv, servicePub, err := servicetoken.GenerateKeyPair()
 	if err != nil {
+		t.Fatal(err)
+	}
+	objectRoot := t.TempDir()
+	objectStore, err := filesystem.New(objectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := treestore.New(objectStore).EnsureEmptyRoot(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	ts := &testServer{
 		addr:         freeAddr(t),
 		httpAddr:     freeAddr(t),
 		gitAddr:      freeAddr(t),
-		databaseURL:  databaseURL,
-		schema:       schema,
-		objectRoot:   t.TempDir(),
+		databaseURL:  testDBURL,
+		schema:       "public",
+		objectRoot:   objectRoot,
 		servicePriv:  servicePriv,
 		servicePub:   servicePub,
 		memberTokens: map[string]string{},
 		blameWarmer:  blameWarmer,
 	}
-	ts.start(t, true)
-	t.Cleanup(func() {
-		ts.stop(t)
-		dropSchema(t, databaseURL, schema)
-	})
+	ts.start(t, false)
+	t.Cleanup(func() { ts.stop(t) })
 	return ts
 }
 

@@ -11,6 +11,7 @@ import (
 // changeset merges the new head into them when it merges cleanly, after a
 // backup, and refuses (changing nothing) when the head conflicts with them.
 func TestSyncMergesUncommittedEdits(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	mine := t.TempDir()

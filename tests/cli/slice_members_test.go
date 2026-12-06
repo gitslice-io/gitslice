@@ -11,6 +11,7 @@ import (
 // cannot land, neither reaches alice's other slices, and leaving ends it. A
 // public slice checks out for anyone.
 func TestSliceShareBetweenAgents(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	homes, tokens := map[string]string{}, map[string]string{}
 	for _, name := range []string{"alice-agent", "bob-agent", "carol-agent"} {

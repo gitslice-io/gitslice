@@ -13,6 +13,7 @@ import (
 )
 
 func TestRPCFullTreeRunnerDispatchSatisfiesSubmitGate(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -107,6 +108,7 @@ automations:
 // the longest path winning, and the server masks those values in what the
 // daemon sends back.
 func TestRPCSecretsReachChecksByFolder(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -286,6 +288,7 @@ automations:
 }
 
 func TestRPCSkippedRequiredCheckDoesNotBlockSubmit(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

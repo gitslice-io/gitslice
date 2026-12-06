@@ -12,6 +12,7 @@ import (
 )
 
 func TestRPCSubmitApprovalRequiredSliceBlocksUntilNonAuthorApproval(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	aliceToken := ts.loginViaGRPC(t, "alice")
 	bobToken := ts.loginViaGRPC(t, "bobby")
@@ -54,6 +55,7 @@ func TestRPCSubmitApprovalRequiredSliceBlocksUntilNonAuthorApproval(t *testing.T
 }
 
 func TestRPCSubmitRequiredCheckBlocksUntilPassing(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -85,6 +87,7 @@ func TestRPCSubmitRequiredCheckBlocksUntilPassing(t *testing.T) {
 }
 
 func TestRPCSubmitFailingRequiredCheckBlocks(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -108,6 +111,7 @@ func TestRPCSubmitFailingRequiredCheckBlocks(t *testing.T) {
 }
 
 func TestRPCSubmitTightenedApprovalsBlocksWithSpecificReason(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -143,6 +147,7 @@ func TestRPCSubmitTightenedApprovalsBlocksWithSpecificReason(t *testing.T) {
 }
 
 func TestRPCSubmitAutoRefreshesLoosenedApprovals(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -203,6 +208,7 @@ func TestRPCSubmitAutoRefreshesLoosenedApprovals(t *testing.T) {
 }
 
 func TestRPCSubmitVisibilityChangeDoesNotBlockRefresh(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

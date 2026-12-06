@@ -15,6 +15,7 @@ import (
 // under a new id, and the slice's ci_daemon_id pointed at a daemon that never
 // returned.
 func TestAgentKeepsPersonalAccountAndDaemonAfterJoiningOrg(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	operatorToken, _, operatorSubject := ts.provisionAccount(t, "zz-operator", "zz-operator")
 	ts.agentSignup = true // applied by the restart in setOperators

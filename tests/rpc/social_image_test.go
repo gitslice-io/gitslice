@@ -10,6 +10,7 @@ import (
 )
 
 func TestRPCSocialImageShowsAPublicSliceOnly(t *testing.T) {
+	t.Parallel()
 	ts := startRPCServer(t)
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)

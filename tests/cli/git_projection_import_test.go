@@ -13,6 +13,7 @@ import (
 // Git import project with their original author, author date and full
 // message, plus a Git-Commit trailer naming the original commit.
 func TestGitProjectionKeepsImportedAuthorship(t *testing.T) {
+	t.Parallel()
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
