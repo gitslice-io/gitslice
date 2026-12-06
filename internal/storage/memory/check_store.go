@@ -175,13 +175,26 @@ func (s *CheckStore) ListDaemonCheckRunsSince(ctx context.Context, daemonIDs []s
 		limit = 5000
 	}
 	sinceUTC := since.UTC()
+	nowUTC := time.Now().UTC()
+	activeCutoff := nowUTC.Add(-2 * time.Hour)
 	var out []*corev1.CheckRun
 	for _, run := range s.b.checkRuns {
 		if _, ok := wanted[run.DaemonId]; !ok {
 			continue
 		}
 		active := run.Status == "queued" || run.Status == "running"
-		if !active {
+		if active {
+			if s.b.checkRunSupersededBy[run.Id] != "" {
+				continue
+			}
+			claim, claimed := s.b.checkRunClaims[run.Id]
+			liveLease := claimed && claim.expires.After(nowUTC)
+			if !liveLease {
+				if ts, err := time.Parse(time.RFC3339Nano, run.CreatedAt); err == nil && ts.UTC().Before(activeCutoff) {
+					continue
+				}
+			}
+		} else {
 			if ts, err := time.Parse(time.RFC3339Nano, run.CreatedAt); err == nil && ts.UTC().Before(sinceUTC) {
 				continue
 			}

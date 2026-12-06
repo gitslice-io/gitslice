@@ -235,6 +235,7 @@ func (d *DB) SQLDB() *sql.DB {
 //   - BlobStore: ListMissingGitBlobIDs.
 //   - SliceStore: ListSorted (list/listSortedKeyset + hydration), ListDefinitionVersions.
 //   - AuthStore: GetAccountProfile (UpdateAccountProfile reads back from primary).
+//   - CheckStore: ListDaemonCheckRunsSince (runner throughput & latency rollups).
 //   - Always kept on primary db (or publishDB) for strict read-your-own-write
 //     and linearizability:
 //   - All writes, mutations, transactions with locks, and Migrate.
@@ -361,7 +362,7 @@ func (d *DB) initStores() {
 		leases:     d.leases,
 	}
 	d.agents = &AgentStore{db: d.db}
-	d.checks = &CheckStore{db: d.db}
+	d.checks = &CheckStore{db: d.db, readPool: d.readPool}
 	d.events = &EventStore{db: d.db}
 	d.automations = &AutomationStore{db: d.db}
 	d.feedback = &FeedbackStore{db: d.db}

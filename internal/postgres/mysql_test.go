@@ -95,8 +95,46 @@ func TestMySQLDriversRegistered(t *testing.T) {
 	}
 }
 
-// newMySQLTestDB creates an isolated per-test MySQL database under
-// GITSLICE_TEST_MYSQL_URL, runs Migrate, and drops the database on cleanup.
+type sharedMySQLState struct {
+	mu      sync.Mutex
+	rawURL  string
+	adminDB *sql.DB
+	dbName  string
+	store   *DB
+	tables  []string
+}
+
+var sharedMySQL sharedMySQLState
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	sharedMySQL.close()
+	os.Exit(code)
+}
+
+func (s *sharedMySQLState) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store != nil {
+		_ = s.store.Close()
+		s.store = nil
+	}
+	if s.adminDB != nil {
+		if s.dbName != "" {
+			_, _ = s.adminDB.ExecContext(context.Background(), fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", s.dbName))
+		}
+		_ = s.adminDB.Close()
+		s.adminDB = nil
+	}
+	s.dbName = ""
+	s.rawURL = ""
+	s.tables = nil
+}
+
+// newMySQLTestDB returns a clean, fully migrated MySQL/TiDB database under
+// GITSLICE_TEST_MYSQL_URL. To avoid running ~88 DDL migrations per subtest
+// (which takes ~40s per DB on TiDB), it migrates one shared database per test
+// process and resets all user tables via DELETE FROM between tests.
 func newMySQLTestDB(t *testing.T) (context.Context, *DB, *filesystem.Store) {
 	t.Helper()
 	rawURL := strings.TrimSpace(os.Getenv("GITSLICE_TEST_MYSQL_URL"))
@@ -104,28 +142,62 @@ func newMySQLTestDB(t *testing.T) (context.Context, *DB, *filesystem.Store) {
 		t.Skip("GITSLICE_TEST_MYSQL_URL is not set")
 	}
 	ctx := context.Background()
+
+	sharedMySQL.mu.Lock()
+	if sharedMySQL.store == nil || sharedMySQL.rawURL != rawURL {
+		sharedMySQL.mu.Unlock()
+		sharedMySQL.close()
+		sharedMySQL.mu.Lock()
+		if err := sharedMySQL.initLocked(ctx, rawURL); err != nil {
+			sharedMySQL.mu.Unlock()
+			t.Fatalf("%v", err)
+		}
+	}
+	store := sharedMySQL.store
+	tables := sharedMySQL.tables
+	sharedMySQL.mu.Unlock()
+
+	resetMySQLTables(t, ctx, store, tables)
+
+	objectStore, err := filesystem.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("filesystem.New: %v", err)
+	}
+	trees := treestore.New(objectStore)
+	store.SetTreeStore(trees)
+	store.SetSecretsBox(nil)
+	if err := trees.EnsureEmptyRoot(ctx); err != nil {
+		t.Fatalf("EnsureEmptyRoot: %v", err)
+	}
+	if err := store.seedBootstrap(ctx); err != nil {
+		t.Fatalf("seedBootstrap: %v", err)
+	}
+	return ctx, store, objectStore
+}
+
+func (s *sharedMySQLState) initLocked(ctx context.Context, rawURL string) error {
 	baseDSN, err := NormalizeMySQLDSN(rawURL)
 	if err != nil {
-		t.Fatalf("NormalizeMySQLDSN: %v", err)
+		return fmt.Errorf("NormalizeMySQLDSN: %w", err)
 	}
 	baseCfg, err := mysql.ParseDSN(baseDSN)
 	if err != nil {
-		t.Fatalf("ParseDSN: %v", err)
+		return fmt.Errorf("ParseDSN: %w", err)
 	}
 
 	adminDB, err := sql.Open("mysql", baseDSN)
 	if err != nil {
-		t.Fatalf("open mysql admin db: %v", err)
+		return fmt.Errorf("open mysql admin db: %w", err)
 	}
 	if err := adminDB.PingContext(ctx); err != nil {
 		_ = adminDB.Close()
-		t.Fatalf("ping mysql admin db: %v", err)
+		return fmt.Errorf("ping mysql admin db: %w", err)
 	}
 
 	id, err := objectid.RandomID("gs")
 	if err != nil {
 		_ = adminDB.Close()
-		t.Fatalf("RandomID: %v", err)
+		return fmt.Errorf("RandomID: %w", err)
 	}
 	dbName := "test_" + strings.ReplaceAll(id, "-", "_")
 	if len(dbName) > 48 {
@@ -134,7 +206,7 @@ func newMySQLTestDB(t *testing.T) (context.Context, *DB, *filesystem.Store) {
 
 	if _, err := adminDB.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", dbName)); err != nil {
 		_ = adminDB.Close()
-		t.Fatalf("create test database %s: %v", dbName, err)
+		return fmt.Errorf("create test database %s: %w", dbName, err)
 	}
 
 	testCfg := *baseCfg
@@ -149,23 +221,78 @@ func newMySQLTestDB(t *testing.T) (context.Context, *DB, *filesystem.Store) {
 	if err != nil {
 		_, _ = adminDB.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
 		_ = adminDB.Close()
-		t.Fatalf("open mysql/tidb: %v", err)
+		return fmt.Errorf("open mysql/tidb: %w", err)
 	}
-	t.Cleanup(func() {
-		_ = store.Close()
-		_, _ = adminDB.ExecContext(context.Background(), fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
-		_ = adminDB.Close()
-	})
 
-	objectStore, err := filesystem.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("filesystem.New: %v", err)
-	}
-	store.SetTreeStore(treestore.New(objectStore))
 	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate(mysql): %v", err)
+		_ = store.Close()
+		_, _ = adminDB.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
+		_ = adminDB.Close()
+		return fmt.Errorf("Migrate(mysql): %w", err)
 	}
-	return ctx, store, objectStore
+
+	rows, err := store.db.QueryContext(ctx, `
+		select table_name
+		from information_schema.tables
+		where table_schema = database()
+		  and table_type = 'BASE TABLE'
+		  and table_name not in ('schema_migrations', 'schema_migration_locks')
+		order by table_name
+	`)
+	if err != nil {
+		_ = store.Close()
+		_, _ = adminDB.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
+		_ = adminDB.Close()
+		return fmt.Errorf("list mysql tables: %w", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			_ = store.Close()
+			_, _ = adminDB.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
+			_ = adminDB.Close()
+			return fmt.Errorf("scan mysql table name: %w", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Close(); err != nil {
+		_ = store.Close()
+		_, _ = adminDB.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
+		_ = adminDB.Close()
+		return fmt.Errorf("close mysql table rows: %w", err)
+	}
+
+	s.rawURL = rawURL
+	s.adminDB = adminDB
+	s.dbName = dbName
+	s.store = store
+	s.tables = tables
+	return nil
+}
+
+// resetMySQLTables clears all user tables on a single pinned connection using
+// DELETE FROM (DML, <1ms per empty/small table on TiDB, avoiding TiDB's slow
+// global DDL lock on TRUNCATE TABLE).
+func resetMySQLTables(t *testing.T, ctx context.Context, store *DB, tables []string) {
+	t.Helper()
+	conn, err := store.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("conn for mysql table reset: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS = 0"); err != nil {
+		t.Fatalf("disable foreign_key_checks: %v", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), "SET FOREIGN_KEY_CHECKS = 1")
+	}()
+	for _, tbl := range tables {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("DELETE FROM `%s`", tbl)); err != nil {
+			t.Fatalf("reset table %s: %v", tbl, err)
+		}
+	}
 }
 
 func TestMySQLMigrateIdempotentAndConcurrent(t *testing.T) {

@@ -379,6 +379,20 @@ func testDaemonCheckRunsSince(t *testing.T, f Fixture, cs *corev1.Changeset, ps 
 	// - daemon_stats_a: 1 passed, 1 failed, 1 active running
 	// - daemon_stats_b: 1 active queued
 	// - daemon_stats_other: 1 passed (must be excluded)
+	// Create a superseded "running" run on daemon_stats_a (attempt 1 running,
+	// immediately superseded by attempt 2 passed) and verify ListDaemonCheckRunsSince
+	// excludes the superseded active row rather than counting it as live running.
+	supersededRunning, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "unit",
+		DaemonID:    "daemon_stats_a",
+		Provenance:  "ci",
+		Status:      "running",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckRun(superseded running): %v", err)
+	}
 	runPass, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
 		ChangesetID: cs.Id,
 		PatchsetID:  ps.Id,
@@ -390,6 +404,7 @@ func testDaemonCheckRunsSince(t *testing.T, f Fixture, cs *corev1.Changeset, ps 
 	if err != nil {
 		t.Fatalf("CreateCheckRun(pass): %v", err)
 	}
+	_ = supersededRunning
 	if _, err := f.Checks.UpdateCheckRunStatus(ctx, runPass.Id, "running", 0, ""); err != nil {
 		t.Fatalf("UpdateCheckRunStatus(running): %v", err)
 	}

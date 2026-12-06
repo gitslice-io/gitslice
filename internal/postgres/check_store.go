@@ -16,7 +16,15 @@ import (
 
 // CheckStore is the PostgreSQL implementation of storage.CheckStore.
 type CheckStore struct {
-	db *sql.DB
+	db       *sql.DB
+	readPool *sql.DB
+}
+
+func (s *CheckStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInput) (*corev1.CheckRun, error) {
@@ -156,6 +164,8 @@ func (s *CheckStore) ListRunsByDaemonStatus(ctx context.Context, daemonID, statu
 	`, daemonID, normalizedStatus)
 }
 
+const staleActiveCheckRunWindow = 2 * time.Hour
+
 func (s *CheckStore) ListDaemonCheckRunsSince(ctx context.Context, daemonIDs []string, since time.Time, limit int) ([]*corev1.CheckRun, error) {
 	cleaned := make([]string, 0, len(daemonIDs))
 	seen := make(map[string]struct{}, len(daemonIDs))
@@ -176,11 +186,22 @@ func (s *CheckStore) ListDaemonCheckRunsSince(ctx context.Context, daemonIDs []s
 	if limit <= 0 || limit > 20000 {
 		limit = 5000
 	}
+	now := time.Now().UTC()
+	activeCutoff := now.Add(-staleActiveCheckRunWindow)
 	inSQL, inArgs := inClauseStrings(1, cleaned)
 	sinceIdx := len(inArgs) + 1
-	limitIdx := len(inArgs) + 2
-	args := append(inArgs, since.UTC(), limit)
-	return querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.CheckRun, error) {
+	nowIdx := len(inArgs) + 2
+	cutoffIdx := len(inArgs) + 3
+	limitIdx := len(inArgs) + 4
+	args := append(inArgs, since.UTC(), now, activeCutoff, limit)
+	// Split windowed history and older live active runs into two index-backed
+	// branches joined with UNION ALL:
+	// - Branch 1 range-scans check_runs_daemon_created_idx (daemon_id, created_at DESC)
+	//   and stops as soon as it gathers `limit` recent rows.
+	// - Branch 2 uses check_runs_daemon_status_idx (daemon_id, status) to include
+	//   any still-active (non-superseded, live-leased or recently updated) runs
+	//   that started before `since`, while excluding ancient orphaned/superseded rows.
+	return querySlice(ctx, s.readDB(), func(rows *sql.Rows) (*corev1.CheckRun, error) {
 		var (
 			r          corev1.CheckRun
 			daemonID   sql.NullString
@@ -216,13 +237,31 @@ func (s *CheckStore) ListDaemonCheckRunsSince(ctx context.Context, daemonIDs []s
 		}
 		return &r, nil
 	}, fmt.Sprintf(`
-		select id, changeset_id, patchset_id, check_name, daemon_id, status, duration_ms, created_at, started_at, finished_at
-		from check_runs
-		where daemon_id in (%s)
-		  and (created_at >= $%d or status in ('queued', 'running'))
+		(
+			select id, changeset_id, patchset_id, check_name, daemon_id, status, duration_ms, created_at, started_at, finished_at
+			from check_runs
+			where daemon_id in (%s)
+			  and created_at >= $%d
+			  and (
+			    status not in ('queued', 'running')
+			    or (superseded_by_run_id is null and (lease_expires_at > $%d or updated_at >= $%d))
+			  )
+			order by created_at desc, id desc
+			limit $%d
+		)
+		union all
+		(
+			select id, changeset_id, patchset_id, check_name, daemon_id, status, duration_ms, created_at, started_at, finished_at
+			from check_runs
+			where daemon_id in (%s)
+			  and status in ('queued', 'running')
+			  and superseded_by_run_id is null
+			  and created_at < $%d
+			  and (lease_expires_at > $%d or updated_at >= $%d)
+		)
 		order by created_at desc, id desc
 		limit $%d
-	`, inSQL, sinceIdx, limitIdx), args...)
+	`, inSQL, sinceIdx, nowIdx, cutoffIdx, limitIdx, inSQL, sinceIdx, nowIdx, cutoffIdx, limitIdx), args...)
 }
 
 func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]*corev1.CheckRun, error) {
