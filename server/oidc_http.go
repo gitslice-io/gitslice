@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/auth/oidc"
-	"gitslice.io/gitslice/internal/storage"
+	"gitslice.io/gitslice/server/internal/auth/oidc"
+	"gitslice.io/gitslice/server/storage"
 )
 
 const (

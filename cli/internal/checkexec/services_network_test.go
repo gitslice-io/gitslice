@@ -1,0 +1,246 @@
+package checkexec
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"gitslice.io/gitslice/contracts/checks"
+)
+
+func TestIsNetworkPoolExhausted(t *testing.T) {
+	if !isNetworkPoolExhausted("Error response from daemon: all predefined address pools have been fully subnetted") {
+		t.Fatal("expected subnet exhaustion error to match")
+	}
+	if !isNetworkPoolExhausted("could not find an available, non-overlapping IPv4 address pool among the defaults") {
+		t.Fatal("expected non-overlapping IPv4 pool error to match")
+	}
+	if isNetworkPoolExhausted("permission denied") {
+		t.Fatal("unexpected match on unrelated error")
+	}
+}
+
+func TestContainerAndServiceRunArgsIncludeManagedLabels(t *testing.T) {
+	origPID := currentPIDFn
+	currentPIDFn = func() int { return 4242 }
+	t.Cleanup(func() { currentPIDFn = origPID })
+
+	runArgs, err := containerRunArgs("/tmp/ws", "busybox:latest", "gitslice-run-abc", checks.CheckSpec{Run: "true"}, containerRun{})
+	if err != nil {
+		t.Fatalf("containerRunArgs() error = %v", err)
+	}
+	for _, want := range []string{managedLabelKey + "=1", ownerPIDLabelKey + "=4242"} {
+		if !containsArgPair(runArgs, "--label", want) {
+			t.Fatalf("containerRunArgs() = %#v, missing --label %s", runArgs, want)
+		}
+	}
+
+	svcArgs, err := serviceRunArgs("gitslice-svc-abc", "gitslice-net-abc", checks.ServiceSpec{Name: "db", Image: "postgres:16"}, "")
+	if err != nil {
+		t.Fatalf("serviceRunArgs() error = %v", err)
+	}
+	for _, want := range []string{managedLabelKey + "=1", ownerPIDLabelKey + "=4242"} {
+		if !containsArgPair(svcArgs, "--label", want) {
+			t.Fatalf("serviceRunArgs() = %#v, missing --label %s", svcArgs, want)
+		}
+	}
+}
+
+func TestCleanupOrphanedContainers(t *testing.T) {
+	origPID := currentPIDFn
+	origAlive := pidAliveFunc
+	currentPIDFn = func() int { return 5000 }
+	pidAliveFunc = func(pid int) bool {
+		return pid == 5000 || pid == 6000
+	}
+	t.Cleanup(func() {
+		currentPIDFn = origPID
+		pidAliveFunc = origAlive
+	})
+
+	dir := t.TempDir()
+	removedLog := filepath.Join(dir, "removed.txt")
+	fakeDocker := filepath.Join(dir, "docker")
+	psOutput := strings.Join([]string{
+		"gitslice-run-dead\trunning\t7000\tgitslice-net-dead",
+		"gitslice-svc-dead\trunning\t7000\tgitslice-net-dead",
+		"gitslice-run-live\trunning\t6000\tgitslice-net-live",
+		"gitslice-svc-live\trunning\t6000\tgitslice-net-live",
+		"gitslice-svc-self\trunning\t5000\tgitslice-net-self",
+		"gitslice-run-legacy-exited\texited\t\tgitslice-net-old",
+		"gitslice-svc-legacy-orphan\trunning\t\tgitslice-net-orphan",
+		"gitslice-run-legacy-active\trunning\t\tgitslice-net-active",
+		"gitslice-svc-legacy-active\trunning\t\tgitslice-net-active",
+		"gitslice-svc-legacy-host\trunning\t\thost",
+		"unrelated-postgres\texited\t7000\tgitslice-net-dead",
+	}, "\n") + "\n"
+	psFile := filepath.Join(dir, "ps.txt")
+	if err := os.WriteFile(psFile, []byte(psOutput), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ps" ]; then
+  cat %q
+  exit 0
+fi
+if [ "$1" = "rm" ]; then
+  last=""
+  for arg in "$@"; do
+    last="$arg"
+  done
+  echo "$last" >> %q
+  exit 0
+fi
+exit 1
+`, psFile, removedLog)
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := RuntimeInfo{Name: "docker", Path: fakeDocker}
+	removed := CleanupOrphanedContainers(context.Background(), rt)
+	if removed != 4 {
+		t.Fatalf("CleanupOrphanedContainers() = %d, want 4", removed)
+	}
+
+	raw, err := os.ReadFile(removedLog)
+	if err != nil {
+		t.Fatalf("read removed log: %v", err)
+	}
+	got := strings.Fields(string(raw))
+	sort.Strings(got)
+	want := []string{
+		"gitslice-run-dead",
+		"gitslice-run-legacy-exited",
+		"gitslice-svc-dead",
+		"gitslice-svc-legacy-orphan",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("removed containers = %v, want %v", got, want)
+	}
+}
+
+func TestCreateRunNetworkSelfHealsAfterCleaningOrphanedNetworks(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "cleaned")
+	fakeDocker := filepath.Join(dir, "docker")
+	script := `#!/bin/sh
+STATE="` + stateFile + `"
+if [ "$1" = "ps" ]; then
+  exit 0
+fi
+if [ "$1" = "network" ] && [ "$2" = "create" ]; then
+  if [ ! -f "$STATE" ]; then
+    echo "Error response from daemon: all predefined address pools have been fully subnetted" >&2
+    exit 1
+  fi
+  echo "net-created"
+  exit 0
+fi
+if [ "$1" = "network" ] && [ "$2" = "ls" ]; then
+  echo "gitslice-net-orphan1"
+  echo "gitslice-net-inuse"
+  echo "bridge"
+  exit 0
+fi
+if [ "$1" = "network" ] && [ "$2" = "rm" ]; then
+  if [ "$4" = "gitslice-net-orphan1" ]; then
+    touch "$STATE"
+    exit 0
+  fi
+  echo "network has active endpoints" >&2
+  exit 1
+fi
+exit 1
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rt := RuntimeInfo{Name: "docker", Path: fakeDocker}
+	if err := createRunNetwork(context.Background(), rt, "gitslice-net-fresh", true); err != nil {
+		t.Fatalf("createRunNetwork should self-heal after pruning orphaned network, got: %v", err)
+	}
+	if _, err := os.Stat(stateFile); err != nil {
+		t.Fatalf("expected orphaned network to be removed: %v", err)
+	}
+	// Verify non-pool errors are not masked.
+	err := createRunNetwork(context.Background(), RuntimeInfo{Name: "docker", Path: "/nonexistent/docker"}, "gitslice-net-x", true)
+	if err == nil || !strings.Contains(err.Error(), "create the run's network") {
+		t.Fatalf("expected error for invalid binary, got %v", err)
+	}
+}
+
+func TestCreateRunNetworkSelfHealsWhenOrphanedContainerPinsNetwork(t *testing.T) {
+	origPID := currentPIDFn
+	origAlive := pidAliveFunc
+	currentPIDFn = func() int { return 5000 }
+	pidAliveFunc = func(pid int) bool { return pid == 5000 }
+	t.Cleanup(func() {
+		currentPIDFn = origPID
+		pidAliveFunc = origAlive
+	})
+
+	dir := t.TempDir()
+	containerRemoved := filepath.Join(dir, "container-removed")
+	netRemoved := filepath.Join(dir, "net-removed")
+	psFile := filepath.Join(dir, "ps.txt")
+	if err := os.WriteFile(psFile, []byte("gitslice-svc-pinned\trunning\t9999\tgitslice-net-pinned\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeDocker := filepath.Join(dir, "docker")
+	script := fmt.Sprintf(`#!/bin/sh
+CONTAINER_REMOVED=%q
+NET_REMOVED=%q
+PS_FILE=%q
+if [ "$1" = "ps" ]; then
+  if [ ! -f "$CONTAINER_REMOVED" ]; then
+    cat "$PS_FILE"
+  fi
+  exit 0
+fi
+if [ "$1" = "rm" ]; then
+  touch "$CONTAINER_REMOVED"
+  exit 0
+fi
+if [ "$1" = "network" ] && [ "$2" = "create" ]; then
+  if [ ! -f "$NET_REMOVED" ]; then
+    echo "Error response from daemon: all predefined address pools have been fully subnetted" >&2
+    exit 1
+  fi
+  echo "net-created"
+  exit 0
+fi
+if [ "$1" = "network" ] && [ "$2" = "ls" ]; then
+  echo "gitslice-net-pinned"
+  exit 0
+fi
+if [ "$1" = "network" ] && [ "$2" = "rm" ]; then
+  if [ ! -f "$CONTAINER_REMOVED" ]; then
+    echo "network has active endpoints" >&2
+    exit 1
+  fi
+  touch "$NET_REMOVED"
+  exit 0
+fi
+exit 1
+`, containerRemoved, netRemoved, psFile)
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := RuntimeInfo{Name: "docker", Path: fakeDocker}
+	if err := createRunNetwork(context.Background(), rt, "gitslice-net-fresh", true); err != nil {
+		t.Fatalf("createRunNetwork should remove orphaned container before pruning network, got: %v", err)
+	}
+	if _, err := os.Stat(containerRemoved); err != nil {
+		t.Fatalf("expected orphaned container to be removed: %v", err)
+	}
+	if _, err := os.Stat(netRemoved); err != nil {
+		t.Fatalf("expected orphaned network to be removed after container removal: %v", err)
+	}
+}

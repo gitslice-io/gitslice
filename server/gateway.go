@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync"
 
-	"gitslice.io/gitslice/internal/authctx"
-	"gitslice.io/gitslice/internal/metrics"
-	"gitslice.io/gitslice/internal/rpclimits"
+	"gitslice.io/gitslice/contracts/rpclimits"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/metrics"
 )
 
 var (

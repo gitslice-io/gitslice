@@ -9,12 +9,12 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
-	"gitslice.io/gitslice/internal/authctx"
-	"gitslice.io/gitslice/internal/requestid"
-	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/proto/core/v1/corev1connect"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/requestid"
+	"gitslice.io/gitslice/server/service"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 func TestHTTPHandlerCORSAllowsConnectTimeoutMs(t *testing.T) {

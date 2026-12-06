@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/service"
 )
 
 // TestBlameFollowsLinesAndMoves lands four changes to a file, the third a

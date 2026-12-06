@@ -20,12 +20,12 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/model"
-	_ "gitslice.io/gitslice/internal/postgres"
-	"gitslice.io/gitslice/internal/storage"
-	"gitslice.io/gitslice/service"
+	_ "gitslice.io/gitslice/server/postgres"
+	"gitslice.io/gitslice/server/service"
+	"gitslice.io/gitslice/server/storage"
 )
 
 type adminError struct {

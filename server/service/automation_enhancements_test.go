@@ -1,0 +1,469 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func setupEnhancementsTestEnv(t *testing.T, yamlContent string) (*memory.Stores, *automations.Engine, *AutomationService, *AutomationRunService, context.Context, context.Context, string) {
+	t.Helper()
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "owner_alice", "alice")
+	bob := asUser(t, h, "user_bobby", "bobby")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "deployorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	if _, err := h.Auth.InviteAccountMember(alice, &corev1.InviteAccountMemberRequest{Account: "deployorg", Username: "bobby", Role: "writer"}); err != nil {
+		t.Fatalf("InviteAccountMember: %v", err)
+	}
+	if _, err := h.Auth.RespondToInvitation(bob, &corev1.RespondToInvitationRequest{Account: "deployorg", Accept: true}); err != nil {
+		t.Fatalf("RespondToInvitation: %v", err)
+	}
+
+	homeRef := &corev1.SliceRef{Account: "deployorg", Slice: "home"}
+	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/go.sum", "example.com/mod v1.0.0 h1:abc=\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/.gitslice/automations.yaml", yamlContent)
+
+	head, err := mem.Repository.GetRef(context.Background(), automations.DefaultRef)
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+
+	engine := automations.NewEngine(automations.Stores{
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+	}, automations.Options{
+		Tree:                h.Automation.Tree,
+		CallbackBaseURL:     "https://api.gitslice.io",
+		DispatchSecret:      "enhancements-dispatch-secret",
+		AllowPrivateTargets: true,
+	})
+	h.Automation.Automations = mem.Automations
+	h.AutomationRun.Automations = mem.Automations
+	h.setAutomationEngine(engine)
+	return mem, engine, h.Automation, h.AutomationRun, alice, bob, head.GetCommitId()
+}
+
+func TestAutomationArtifactsCrossStepAndRollback(t *testing.T) {
+	mem, engine, _, runSvc, _, _, _ := setupEnhancementsTestEnv(t, "version: 1\nautomations: {}\n")
+	ctx := context.Background()
+
+	// Pipeline parent + step 1 + step 2 in /deployorg/app, plus an unrelated run in /deployorg/other.
+	runs, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{ID: "trun_parent", Account: "deployorg", AutomationID: "app/deploy", Folder: "/deployorg/app", Action: automations.ActionSteps, EventID: "e1", Status: storage.AutomationRunWaiting, Spec: []byte(`{}`)},
+		{ID: "trun_step1", Account: "deployorg", AutomationID: "app/deploy", Folder: "/deployorg/app", Action: automations.ActionBash, EventID: "e1:s1", ParentRunID: "trun_parent", StepIndex: 1, StepID: "build", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_step2", Account: "deployorg", AutomationID: "app/deploy", Folder: "/deployorg/app", Action: automations.ActionBash, EventID: "e1:s2", ParentRunID: "trun_parent", StepIndex: 2, StepID: "deploy", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_rollback", Account: "deployorg", AutomationID: "app/rollback", Folder: "/deployorg/app", Action: automations.ActionBash, EventID: "e2", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_other", Account: "deployorg", AutomationID: "other/job", Folder: "/deployorg/other", Action: automations.ActionBash, EventID: "e3", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+	})
+	if err != nil || len(runs) != 5 {
+		t.Fatalf("seed runs: %v", err)
+	}
+
+	step1Tok := engine.RunToken("trun_step1", time.Now().Add(time.Hour))
+	step2Tok := engine.RunToken("trun_step2", time.Now().Add(time.Hour))
+	rbTok := engine.RunToken("trun_rollback", time.Now().Add(time.Hour))
+	otherTok := engine.RunToken("trun_other", time.Now().Add(time.Hour))
+
+	payload := []byte("compiled-gitslice-server-binary-bytes")
+	wantSum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(wantSum[:])
+
+	// Step 1 uploads artifact.
+	putReq := httptest.NewRequest(http.MethodPut, "/automation-artifacts/gitslice-server", bytes.NewReader(payload))
+	putReq.Header.Set("Authorization", "Bearer "+step1Tok)
+	putRec := httptest.NewRecorder()
+	runSvc.ServeArtifactsHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT artifact = %d: %s", putRec.Code, putRec.Body.String())
+	}
+
+	// Step 2 downloads by name automatically (same root_run_id).
+	getReq := httptest.NewRequest(http.MethodGet, "/automation-artifacts/gitslice-server", nil)
+	getReq.Header.Set("Authorization", "Bearer "+step2Tok)
+	getRec := httptest.NewRecorder()
+	runSvc.ServeArtifactsHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK || !bytes.Equal(getRec.Body.Bytes(), payload) {
+		t.Fatalf("GET artifact step2 = %d body=%q", getRec.Code, getRec.Body.String())
+	}
+	if gotSHA := getRec.Header().Get("X-Artifact-SHA256"); gotSHA != wantHex {
+		t.Fatalf("X-Artifact-SHA256 = %q, want %q", gotSHA, wantHex)
+	}
+
+	// Rollback run in same account+folder downloads via ?run_id=trun_parent.
+	rbReq := httptest.NewRequest(http.MethodGet, "/automation-artifacts/gitslice-server?run_id=trun_parent", nil)
+	rbReq.Header.Set("Authorization", "Bearer "+rbTok)
+	rbRec := httptest.NewRecorder()
+	runSvc.ServeArtifactsHTTP(rbRec, rbReq)
+	if rbRec.Code != http.StatusOK || !bytes.Equal(rbRec.Body.Bytes(), payload) {
+		t.Fatalf("rollback GET artifact = %d: %s", rbRec.Code, rbRec.Body.String())
+	}
+
+	// Run in different folder (/acme/other) must be rejected with 403.
+	denyReq := httptest.NewRequest(http.MethodGet, "/automation-artifacts/gitslice-server?run_id=trun_parent", nil)
+	denyReq.Header.Set("Authorization", "Bearer "+otherTok)
+	denyRec := httptest.NewRecorder()
+	runSvc.ServeArtifactsHTTP(denyRec, denyReq)
+	if denyRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-folder GET artifact = %d, want 403", denyRec.Code)
+	}
+}
+
+func TestAutomationCachePlanPutAndLookup(t *testing.T) {
+	mem, engine, _, runSvc, _, _, headCommit := setupEnhancementsTestEnv(t, "version: 1\nautomations: {}\n")
+	ctx := context.Background()
+
+	specBytes, _ := json.Marshal(automations.RunSpec{
+		Name: "build",
+		Automation: automations.Automation{
+			Action: automations.Action{
+				Kind: automations.ActionBash,
+				Bash: &automations.BashAction{
+					Run: "go build",
+					Cache: []automations.BashCacheSpec{{
+						Key:         "go-${{ hashFiles('go.sum') }}",
+						RestoreKeys: []string{"go-"},
+						Paths:       []string{"/go/pkg/mod"},
+					}},
+				},
+			},
+		},
+	})
+	_, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
+		ID:                 "trun_cache_1",
+		Account:            "deployorg",
+		AutomationID:       "app/build",
+		Folder:             "/deployorg/app",
+		Action:             automations.ActionBash,
+		EventID:            "e_cache",
+		DefinitionCommitID: headCommit,
+		Status:             storage.AutomationRunRunning,
+		Spec:               specBytes,
+	}})
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	tok := engine.RunToken("trun_cache_1", time.Now().Add(time.Hour))
+
+	// Plan resolves ${{ hashFiles('go.sum') }} deterministically.
+	planReq := httptest.NewRequest(http.MethodGet, "/automation-cache/plan", nil)
+	planReq.Header.Set("Authorization", "Bearer "+tok)
+	planRec := httptest.NewRecorder()
+	runSvc.ServeCacheHTTP(planRec, planReq)
+	if planRec.Code != http.StatusOK {
+		t.Fatalf("plan = %d: %s", planRec.Code, planRec.Body.String())
+	}
+	var plan struct {
+		Caches []ResolvedBashCache `json:"caches"`
+	}
+	if err := json.Unmarshal(planRec.Body.Bytes(), &plan); err != nil || len(plan.Caches) != 1 {
+		t.Fatalf("decode plan: %v (%+v)", err, plan)
+	}
+	resolvedKey := plan.Caches[0].Key
+	if !strings.HasPrefix(resolvedKey, "go-") || strings.Contains(resolvedKey, "hashFiles") {
+		t.Fatalf("unexpected resolved cache key %q", resolvedKey)
+	}
+
+	// Put cache archive and verify exact hit + prefix fallback hit.
+	archiveBytes := []byte("fake-gzip-cache-archive")
+	putReq := httptest.NewRequest(http.MethodPut, "/automation-cache?key="+resolvedKey, bytes.NewReader(archiveBytes))
+	putReq.Header.Set("Authorization", "Bearer "+tok)
+	putRec := httptest.NewRecorder()
+	runSvc.ServeCacheHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT cache = %d: %s", putRec.Code, putRec.Body.String())
+	}
+
+	exactReq := httptest.NewRequest(http.MethodGet, "/automation-cache?key="+resolvedKey+"&restore_keys=go-", nil)
+	exactReq.Header.Set("Authorization", "Bearer "+tok)
+	exactRec := httptest.NewRecorder()
+	runSvc.ServeCacheHTTP(exactRec, exactReq)
+	if exactRec.Code != http.StatusOK || exactRec.Header().Get("X-Cache-Hit") != "exact" {
+		t.Fatalf("exact GET = %d hit=%q", exactRec.Code, exactRec.Header().Get("X-Cache-Hit"))
+	}
+
+	prefixReq := httptest.NewRequest(http.MethodGet, "/automation-cache?key=go-newer-miss&restore_keys=go-", nil)
+	prefixReq.Header.Set("Authorization", "Bearer "+tok)
+	prefixRec := httptest.NewRecorder()
+	runSvc.ServeCacheHTTP(prefixRec, prefixReq)
+	if prefixRec.Code != http.StatusOK || prefixRec.Header().Get("X-Cache-Hit") != "prefix" || prefixRec.Header().Get("X-Cache-Key") != resolvedKey {
+		t.Fatalf("prefix GET = %d hit=%q key=%q", prefixRec.Code, prefixRec.Header().Get("X-Cache-Hit"), prefixRec.Header().Get("X-Cache-Key"))
+	}
+}
+
+func TestAsyncHTTPCallbackAndIdempotentFinishRun(t *testing.T) {
+	mem, engine, _, runSvc, _, _, _ := setupEnhancementsTestEnv(t, "version: 1\nautomations: {}\n")
+	ctx := context.Background()
+
+	specBytes, _ := json.Marshal(automations.RunSpec{
+		Name: "hook",
+		Automation: automations.Automation{
+			Action: automations.Action{
+				Kind: automations.ActionHTTP,
+				HTTP: &automations.HTTPAction{URL: "https://deploy.example.com/hook", WaitForCallback: true},
+			},
+		},
+	})
+	_, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
+		ID:           "trun_http_cb",
+		Account:      "deployorg",
+		AutomationID: "app/hook",
+		Folder:       "/deployorg/app",
+		Action:       automations.ActionHTTP,
+		EventID:      "e_cb",
+		Status:       storage.AutomationRunWaiting,
+		Spec:         specBytes,
+	}})
+	if err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	sig := engine.CallbackSignature("trun_http_cb")
+
+	// Bad signature rejected.
+	badReq := httptest.NewRequest(http.MethodPost, "/automation-callback/trun_http_cb/deadbeef", strings.NewReader(`{}`))
+	badRec := httptest.NewRecorder()
+	runSvc.ServeCallbackHTTP(badRec, badReq)
+	if badRec.Code != http.StatusForbidden {
+		t.Fatalf("bad sig = %d, want 403", badRec.Code)
+	}
+
+	// Progress callback appends logs, sets details_url and outputs, stays waiting.
+	progBody := `{"lines":["migrating..."],"details_url":"https://ops.example.com/1","outputs":{"sha":"abc123"}}`
+	progReq := httptest.NewRequest(http.MethodPost, "/automation-callback/trun_http_cb/"+sig, strings.NewReader(progBody))
+	progRec := httptest.NewRecorder()
+	runSvc.ServeCallbackHTTP(progRec, progReq)
+	if progRec.Code != http.StatusOK {
+		t.Fatalf("progress cb = %d: %s", progRec.Code, progRec.Body.String())
+	}
+	r, _ := mem.Automations.GetAutomationRun(ctx, "trun_http_cb")
+	if r.Status != storage.AutomationRunWaiting || r.DetailsURL != "https://ops.example.com/1" || r.Outputs["sha"] != "abc123" {
+		t.Fatalf("after progress cb: %+v", r)
+	}
+
+	// Terminal callback succeeds; duplicate retry is idempotent 200 OK.
+	doneReq := httptest.NewRequest(http.MethodPost, "/automation-callback/trun_http_cb/"+sig, strings.NewReader(`{"outcome":"succeeded","lines":["done"]}`))
+	doneRec := httptest.NewRecorder()
+	runSvc.ServeCallbackHTTP(doneRec, doneReq)
+	if doneRec.Code != http.StatusOK {
+		t.Fatalf("terminal cb = %d: %s", doneRec.Code, doneRec.Body.String())
+	}
+	retryReq := httptest.NewRequest(http.MethodPost, "/automation-callback/trun_http_cb/"+sig, strings.NewReader(`{"outcome":"succeeded"}`))
+	retryRec := httptest.NewRecorder()
+	runSvc.ServeCallbackHTTP(retryRec, retryReq)
+	if retryRec.Code != http.StatusOK {
+		t.Fatalf("idempotent terminal retry = %d, want 200", retryRec.Code)
+	}
+
+	// FinishRun idempotency check.
+	tok := engine.RunToken("trun_http_cb", time.Now().Add(time.Hour))
+	res, err := runSvc.FinishRun(ctx, &corev1.FinishAutomationRunRequest{RunToken: tok, Outcome: "succeeded", Finish: true})
+	if err != nil || res.GetStatus() != "succeeded" {
+		t.Fatalf("idempotent FinishRun = (%v, %v), want succeeded", res, err)
+	}
+	if _, err := runSvc.FinishRun(ctx, &corev1.FinishAutomationRunRequest{RunToken: tok, Outcome: "failed", Finish: true}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("mismatched FinishRun err = %v, want FailedPrecondition", err)
+	}
+}
+
+func TestSelfHostedRunnerClaimByAgentIDGroupAndLabel(t *testing.T) {
+	yamlCfg := `
+version: 1
+automations:
+  deploy-label:
+    on: [manual]
+    concurrency_group: prod-vm-group
+    concurrency: collapse-queued
+    action:
+      bash:
+        runs_on: prod-vm
+        checkout: none
+        run: "echo deployed-label"
+  deploy-group:
+    on: [manual]
+    action:
+      bash:
+        runs_on: "@deployorg/prod-runners"
+        checkout: none
+        run: "echo deployed-group"
+`
+	mem, engine, autoSvc, runSvc, alice, bob, _ := setupEnhancementsTestEnv(t, yamlCfg)
+	ctx := context.Background()
+
+	// Register two agents: deploy-agent-1 (in @deployorg/prod-runners) and outsider-agent (not in group/org).
+	agent1, err := mem.Auth.RegisterAgent(ctx, storage.RegisterAgentInput{
+		Username: "deploy-agent-1", OwnerEmail: "alice@example.com", DisplayName: "Deploy Agent 1",
+	})
+	if err != nil {
+		t.Fatalf("RegisterAgent agent1: %v", err)
+	}
+	outsider, err := mem.Auth.RegisterAgent(ctx, storage.RegisterAgentInput{
+		Username: "outsider-agent", OwnerEmail: "other@example.com", DisplayName: "Outsider Agent",
+	})
+	if err != nil {
+		t.Fatalf("RegisterAgent outsider: %v", err)
+	}
+	agent1Ctx := authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: agent1.SubjectID, SubjectKind: "agent"})
+	outsiderCtx := authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: outsider.SubjectID, SubjectKind: "agent"})
+
+	// Create @deployorg/prod-runners and add deploy-agent-1 (NOT an org admin!).
+	if _, err := mem.Auth.CreateGroup(ctx, "deployorg", "prod-runners", "Production deploy agents", "owner_alice"); err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	if _, err := mem.Auth.AddGroupMember(ctx, "deployorg", "prod-runners", agent1.SubjectID, "owner_alice"); err != nil {
+		t.Fatalf("AddGroupMember: %v", err)
+	}
+
+	// 1. Test label targeting (admin-only when label != username).
+	labelRun, err := autoSvc.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "app/deploy-label",
+	})
+	if err != nil {
+		t.Fatalf("RunAutomation(deploy-label): %v", err)
+	}
+	// Engine.Drain must NOT touch or error the runs_on job even without DispatchURL.
+	engine.Drain(ctx)
+	stored, _ := mem.Automations.GetAutomationRun(ctx, labelRun.GetId())
+	if stored.Status != storage.AutomationRunQueued || stored.RunsOn != "prod-vm" {
+		t.Fatalf("after Drain: status=%s runs_on=%q, want queued/prod-vm", stored.Status, stored.RunsOn)
+	}
+	// Non-admin writer ("bobby") cannot claim an admin label job.
+	bobReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","label":"prod-vm"}`)).WithContext(bob)
+	bobRec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(bobRec, bobReq)
+	if bobRec.Code != http.StatusNoContent {
+		t.Fatalf("non-admin writer claim for label = %d, want 204", bobRec.Code)
+	}
+	// Unrelated outsider agent gets 403 Forbidden.
+	outReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","label":"prod-vm"}`)).WithContext(outsiderCtx)
+	outRec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(outRec, outReq)
+	if outRec.Code != http.StatusForbidden {
+		t.Fatalf("outsider claim = %d, want 403", outRec.Code)
+	}
+	// Admin ("alice") claims the label job cleanly.
+	aliceReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","label":"prod-vm"}`)).WithContext(alice)
+	aliceRec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(aliceRec, aliceReq)
+	if aliceRec.Code != http.StatusOK {
+		body, _ := io.ReadAll(aliceRec.Body)
+		t.Fatalf("admin claim = %d: %s", aliceRec.Code, string(body))
+	}
+	var labelJob RunnerJob
+	if err := json.Unmarshal(aliceRec.Body.Bytes(), &labelJob); err != nil {
+		t.Fatalf("decode RunnerJob: %v", err)
+	}
+	if labelJob.RunID != labelRun.GetId() || labelJob.RunToken == "" || strings.TrimSpace(labelJob.Script) != "echo deployed-label" {
+		t.Fatalf("unexpected RunnerJob: %+v", labelJob)
+	}
+
+	// 2. Test agent group targeting (@deployorg/prod-runners): non-admin member agent claims with NO --label!
+	groupRun, err := autoSvc.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "app/deploy-group",
+	})
+	if err != nil {
+		t.Fatalf("RunAutomation(deploy-group): %v", err)
+	}
+	// Non-member writer ("bobby") does not match @deployorg/prod-runners -> 204.
+	bobGroupReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(bob)
+	bobGroupRec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(bobGroupRec, bobGroupReq)
+	if bobGroupRec.Code != http.StatusNoContent {
+		t.Fatalf("non-member group claim = %d, want 204", bobGroupRec.Code)
+	}
+	// Group member agent1 claims without needing org admin or --label!
+	agent1Req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(agent1Ctx)
+	agent1Rec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(agent1Rec, agent1Req)
+	if agent1Rec.Code != http.StatusOK {
+		body, _ := io.ReadAll(agent1Rec.Body)
+		t.Fatalf("group member agent1 claim = %d: %s", agent1Rec.Code, string(body))
+	}
+	var groupJob RunnerJob
+	if err := json.Unmarshal(agent1Rec.Body.Bytes(), &groupJob); err != nil || groupJob.RunID != groupRun.GetId() {
+		t.Fatalf("unexpected group RunnerJob: %+v (%v)", groupJob, err)
+	}
+
+	// 3. Test direct agent ID targeting (agent_<hex>): only that exact agent can claim it.
+	directSpec, _ := json.Marshal(automations.RunSpec{
+		Name: "deploy-direct",
+		Automation: automations.Automation{
+			Action: automations.Action{
+				Kind: automations.ActionBash,
+				Bash: &automations.BashAction{
+					RunsOn:   []string{agent1.SubjectID},
+					Checkout: automations.BashCheckoutNone,
+					Run:      "echo direct-agent",
+				},
+			},
+		},
+	})
+	directCreated, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
+		Account:            "deployorg",
+		AutomationID:       "app/deploy-direct",
+		Folder:             "/deployorg/app",
+		Action:             automations.ActionBash,
+		EventID:            "e_direct",
+		DefinitionCommitID: labelRun.GetDefinitionCommitId(),
+		RunsOn:             agent1.SubjectID,
+		Spec:               directSpec,
+		Status:             storage.AutomationRunQueued,
+	}})
+	if err != nil || len(directCreated) != 1 {
+		t.Fatalf("seed direct agent run: %v", err)
+	}
+	// Even admin alice cannot claim a job targeted strictly at agent1's subject ID.
+	aliceDirectReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(alice)
+	aliceDirectRec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(aliceDirectRec, aliceDirectReq)
+	if aliceDirectRec.Code != http.StatusNoContent {
+		t.Fatalf("non-matching admin claim for direct agent ID = %d, want 204", aliceDirectRec.Code)
+	}
+	// agent1 claims its own direct-ID job.
+	agent1DirectReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(agent1Ctx)
+	agent1DirectRec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(agent1DirectRec, agent1DirectReq)
+	if agent1DirectRec.Code != http.StatusOK {
+		body, _ := io.ReadAll(agent1DirectRec.Body)
+		t.Fatalf("direct agent1 claim = %d: %s", agent1DirectRec.Code, string(body))
+	}
+	var directJob RunnerJob
+	if err := json.Unmarshal(agent1DirectRec.Body.Bytes(), &directJob); err != nil || directJob.RunID != directCreated[0].ID {
+		t.Fatalf("unexpected direct RunnerJob: %+v (%v)", directJob, err)
+	}
+}
+
+func TestAutomationDaemonRuntimeAllowsStandby(t *testing.T) {
+	_, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	_, disconnect := connectTestDaemon(t, ctx, handlers, "prod-automation-agent", automationDaemonRuntime)
+	defer disconnect()
+
+	poll, err := handlers.Agent.StandbyPoll(ctx, &corev1.StandbyPollRequest{
+		Name:    "prod-automation-agent",
+		Runtime: automationDaemonRuntime,
+	})
+	if err != nil || poll.GetDaemonId() == "" {
+		t.Fatalf("StandbyPoll on automation daemon = (%v, %v), want ok", poll, err)
+	}
+}

@@ -1,0 +1,447 @@
+package service
+
+import (
+	"context"
+
+	"gitslice.io/gitslice/core/objectstore"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/gitmirror"
+	"gitslice.io/gitslice/server/internal/activity"
+	"gitslice.io/gitslice/server/internal/analytics"
+	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/internal/blame"
+	"gitslice.io/gitslice/server/internal/clusterbus"
+	"gitslice.io/gitslice/server/internal/derived"
+	"gitslice.io/gitslice/server/internal/doorbell"
+	"gitslice.io/gitslice/server/internal/pubsub"
+	"gitslice.io/gitslice/server/internal/runnerhub"
+	"gitslice.io/gitslice/server/internal/searchshard"
+	"gitslice.io/gitslice/server/storage"
+)
+
+// ObjectStore is the content-addressed blob and tree storage interface used by
+// service handlers.
+type ObjectStore = objectstore.Store
+
+// Options configures optional server integrations and runtime dependencies for
+// service handlers, avoiding post-hoc field mutation after construction.
+type Options struct {
+	AutomationEngine   *automations.Engine
+	Doorbell           *doorbell.Client
+	CIRunners          []string
+	FeedbackAccount    string
+	OperatorSubjects   []string
+	GitMirrors         *gitmirror.Runner
+	AgentSignupEnabled bool
+	ClerkUsers         ClerkUserDirectory
+	ActivityGate       *activity.Gate
+	ClusterBus         clusterbus.Bus
+	LeaseCoordinator   storage.LeaseCoordinator
+	NodeID             string
+	OnCommitPublished  func(targetRef string)
+	Derived            *derived.Manager
+	SearchIndex        *searchshard.Service
+	LandQueue          LandQueueConfig
+	FlakeRetryPolicy   *FlakeRetryPolicy
+}
+
+// WorkerFunc is a blocking background loop that exits when ctx is canceled.
+type WorkerFunc func(ctx context.Context)
+
+// WorkerOptions controls which background workers Handlers.Workers returns.
+type WorkerOptions struct {
+	DisableBlameWarmer bool
+	GitBlobBackfill    bool
+	// Gate overrides the Handlers' ActivityGate when non-nil.
+	Gate *activity.Gate
+}
+
+// Handlers groups all Gitslice RPC service implementations constructed by [New].
+type Handlers struct {
+	Auth         *AuthService
+	Repository   *RepositoryService
+	Blob         *BlobService
+	Slice        *SliceService
+	Workspace    *WorkspaceService
+	Changeset    *ChangesetService
+	Stack        *ChangesetStackService
+	Runner       *RunnerService
+	Agent        *AgentService
+	Check        *CheckService
+	Secret       *SecretService
+	Feedback     *FeedbackService
+	Notification *NotificationService
+	// Trigger and AutomationRun need an engine (design/34_triggers.md), which
+	// the server sets.
+	Automation    *AutomationService
+	AutomationRun *AutomationRunService
+	LandQueue     *ServiceLandQueue
+
+	gate   *activity.Gate
+	leases storage.LeaseCoordinator
+	nodeID string
+	watch  *watchHub
+}
+
+// Stores supplies the metadata persistence backends required by [New].
+type Stores struct {
+	Auth       storage.AuthStore
+	Blobs      storage.BlobStore
+	Changesets storage.ChangesetStore
+	Repository storage.RepositoryStore
+	Slices     storage.SliceStore
+	Agents     storage.AgentStore
+	Checks     storage.CheckStore
+	// Feedback is optional: without it the FeedbackService is unavailable.
+	Feedback storage.FeedbackStore
+	// Notifications is optional: without it persisted inbox items are disabled.
+	Notifications storage.NotificationStore
+	// Blames is optional: without it every blame walks the file's history.
+	Blames storage.BlameStore
+	// Automations is optional: without it the trigger services are unavailable.
+	Automations storage.AutomationStore
+}
+
+// New builds all RPC handlers with optional integrations and background worker
+// dependencies wired upfront.
+func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Client, options ...Options) *Handlers {
+	var opts Options
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	validator := diffValidator{
+		Blobs:      stores.Blobs,
+		Repository: stores.Repository,
+		Slices:     stores.Slices,
+	}
+	hub := runnerhub.New()
+	checkLogs := pubsub.NewHub[*corev1.CheckRunLog](256)
+	watch := newWatchHub(opts.ClusterBus)
+	stores.Checks = wrapWatchChecks(stores.Checks, watch)
+	stores.Automations = wrapWatchAutomations(stores.Automations, watch)
+	stores.Notifications = wrapWatchNotifications(stores.Notifications, watch)
+	stores.Changesets = wrapWatchChangesets(stores.Changesets, watch)
+	checkDispatcher := &checkDispatcher{
+		Auth:        stores.Auth,
+		Checks:      stores.Checks,
+		Changesets:  stores.Changesets,
+		Repository:  stores.Repository,
+		Slices:      stores.Slices,
+		Agents:      stores.Agents,
+		Automations: stores.Automations,
+		ObjectStore: objectStore,
+		hub:         hub,
+		bus:         opts.ClusterBus,
+	}
+	blobService := &BlobService{
+		Auth:        stores.Auth,
+		Blobs:       stores.Blobs,
+		Slices:      stores.Slices,
+		ObjectStore: objectStore,
+		gate:        opts.ActivityGate,
+		leases:      opts.LeaseCoordinator,
+		nodeID:      opts.NodeID,
+	}
+	csCore := &changesetCore{
+		Auth:            stores.Auth,
+		Blobs:           stores.Blobs,
+		Changesets:      stores.Changesets,
+		Repository:      stores.Repository,
+		Slices:          stores.Slices,
+		Agents:          stores.Agents,
+		Checks:          stores.Checks,
+		Notifications:   stores.Notifications,
+		ObjectStore:     objectStore,
+		Analytics:       analyticsClient,
+		validator:       validator,
+		dispatcher:      checkDispatcher,
+		blobService:     blobService,
+		gitMirrorRunner: opts.GitMirrors,
+		Leases:          opts.LeaseCoordinator,
+		NodeID:          opts.NodeID,
+	}
+	changesetSvc := &ChangesetService{changesetCore: csCore}
+	checkSvc := &CheckService{
+		Auth:          stores.Auth,
+		Changesets:    stores.Changesets,
+		Slices:        stores.Slices,
+		Repository:    stores.Repository,
+		Checks:        stores.Checks,
+		Notifications: stores.Notifications,
+		Automations:   stores.Automations,
+		Agents:        stores.Agents,
+		checkLogs:     checkLogs,
+		dispatcher:    checkDispatcher,
+		hub:           hub,
+	}
+	if opts.FlakeRetryPolicy != nil {
+		checkSvc.SetFlakeRetryPolicy(*opts.FlakeRetryPolicy)
+	}
+	authSvc := &AuthService{
+		Auth:               stores.Auth,
+		Slices:             stores.Slices,
+		Analytics:          analyticsClient,
+		AgentSignupEnabled: opts.AgentSignupEnabled,
+		ClerkUsers:         opts.ClerkUsers,
+		OperatorSubjects:   opts.OperatorSubjects,
+		ObjectStore:        objectStore,
+	}
+	automationSvc := &AutomationService{
+		Auth: stores.Auth, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
+		Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
+	}
+	runnerSvc := &RunnerService{
+		Auth:              stores.Auth,
+		Slices:            stores.Slices,
+		Agents:            stores.Agents,
+		Changesets:        stores.Changesets,
+		Repository:        stores.Repository,
+		Checks:            stores.Checks,
+		Automations:       stores.Automations,
+		Notifications:     stores.Notifications,
+		ObjectStore:       objectStore,
+		hub:               hub,
+		checkLogs:         checkLogs,
+		watch:             watch,
+		dispatcher:        checkDispatcher,
+		changesets:        changesetSvc,
+		automationSvc:     automationSvc,
+		gate:              opts.ActivityGate,
+		bus:               opts.ClusterBus,
+		leases:            opts.LeaseCoordinator,
+		nodeID:            opts.NodeID,
+		onCommitPublished: opts.OnCommitPublished,
+	}
+	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, opts.LandQueue)
+	h := &Handlers{
+		Auth: authSvc,
+		Repository: &RepositoryService{
+			Auth:           stores.Auth,
+			Blobs:          stores.Blobs,
+			Changesets:     stores.Changesets,
+			Repository:     stores.Repository,
+			Slices:         stores.Slices,
+			ObjectStore:    objectStore,
+			Blames:         stores.Blames,
+			Derived:        opts.Derived,
+			SearchIndex:    opts.SearchIndex,
+			validator:      validator,
+			changesetsCore: csCore,
+			gate:           opts.ActivityGate,
+		},
+		Blob: blobService,
+		Slice: &SliceService{
+			Auth:            stores.Auth,
+			Repository:      stores.Repository,
+			Slices:          stores.Slices,
+			Agents:          stores.Agents,
+			Blobs:           stores.Blobs,
+			Objects:         objectStore,
+			Analytics:       analyticsClient,
+			gitMirrorRunner: opts.GitMirrors,
+		},
+		Workspace: &WorkspaceService{
+			Auth:        stores.Auth,
+			Repository:  stores.Repository,
+			Slices:      stores.Slices,
+			ObjectStore: objectStore,
+			validator:   validator,
+		},
+		Changeset: changesetSvc,
+		Stack:     &ChangesetStackService{changesetCore: csCore},
+		Runner:    runnerSvc,
+		Agent:     &AgentService{RunnerService: runnerSvc},
+		Check:     checkSvc,
+		Secret:    &SecretService{Auth: stores.Auth, Slices: stores.Slices},
+		Feedback: &FeedbackService{
+			Auth:             stores.Auth,
+			Feedback:         stores.Feedback,
+			Account:          opts.FeedbackAccount,
+			OperatorSubjects: opts.OperatorSubjects,
+		},
+		Notification: &NotificationService{
+			Auth:          stores.Auth,
+			Changesets:    stores.Changesets,
+			Slices:        stores.Slices,
+			Checks:        stores.Checks,
+			Automations:   stores.Automations,
+			Notifications: stores.Notifications,
+			AuthService:   authSvc,
+			AutomationSvc: automationSvc,
+			watch:         watch,
+		},
+		Automation: automationSvc,
+		AutomationRun: &AutomationRunService{
+			Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Blobs: stores.Blobs, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
+			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
+			ChangesetService: changesetSvc,
+		},
+		LandQueue: landQueue,
+		gate:      opts.ActivityGate,
+		leases:    opts.LeaseCoordinator,
+		nodeID:    opts.NodeID,
+		watch:     watch,
+	}
+	checkDispatcher.reuseChecks = changesetSvc.reuseIdenticalTreeChecks
+	if opts.AutomationEngine != nil {
+		h.setAutomationEngine(opts.AutomationEngine)
+	}
+	if opts.Doorbell != nil {
+		h.setDoorbell(opts.Doorbell)
+	}
+	if len(opts.CIRunners) > 0 {
+		h.setCIRunners(opts.CIRunners)
+	}
+	return h
+}
+
+// Close shuts down stateful handler resources (such as the speculative land queue).
+func (h *Handlers) Close(ctx context.Context) error {
+	if h == nil || h.LandQueue == nil {
+		return nil
+	}
+	return h.LandQueue.Close(ctx)
+}
+
+func (h *Handlers) resolveGate(override *activity.Gate) *activity.Gate {
+	if override != nil {
+		return override
+	}
+	if h != nil && h.gate != nil {
+		return h.gate
+	}
+	return activity.Default
+}
+
+// NewBlameWarmer constructs a standalone blame warmer worker for these handlers.
+func (h *Handlers) NewBlameWarmer(gate *activity.Gate) *blame.Warmer {
+	if h == nil || h.Repository == nil {
+		return nil
+	}
+	w := h.Repository.NewBlameWarmer(h.resolveGate(gate))
+	if w != nil {
+		w.Coordinator = h.leases
+		w.Owner = h.nodeID
+	}
+	return w
+}
+
+// CheckDispatchSweeper runs periodic CI check dispatch sweeps and recovery.
+type CheckDispatchSweeper struct {
+	runner *RunnerService
+	gate   *activity.Gate
+}
+
+// NewCheckDispatchSweeper constructs a standalone check dispatch sweep worker.
+func (h *Handlers) NewCheckDispatchSweeper(gate *activity.Gate) *CheckDispatchSweeper {
+	if h == nil || h.Runner == nil {
+		return nil
+	}
+	return &CheckDispatchSweeper{runner: h.Runner, gate: h.resolveGate(gate)}
+}
+
+// Run executes the check dispatch sweep loop until ctx is canceled.
+func (w *CheckDispatchSweeper) Run(ctx context.Context) {
+	if w == nil || w.runner == nil {
+		return
+	}
+	w.runner.runCheckDispatchSweepWithGate(ctx, w.gate)
+}
+
+// GitBlobBackfillWorker backfills Git blob IDs for previously uploaded blobs.
+type GitBlobBackfillWorker struct {
+	blob *BlobService
+	gate *activity.Gate
+}
+
+// NewGitBlobBackfillWorker constructs a standalone Git blob ID backfill worker.
+func (h *Handlers) NewGitBlobBackfillWorker(gate *activity.Gate) *GitBlobBackfillWorker {
+	if h == nil || h.Blob == nil {
+		return nil
+	}
+	return &GitBlobBackfillWorker{blob: h.Blob, gate: h.resolveGate(gate)}
+}
+
+// Run executes the Git blob ID backfill loop until ctx is canceled.
+func (w *GitBlobBackfillWorker) Run(ctx context.Context) {
+	if w == nil || w.blob == nil {
+		return
+	}
+	w.blob.runGitBlobBackfillWithGate(ctx, w.gate)
+}
+
+// Workers returns the enabled background worker loops for these handlers.
+func (h *Handlers) Workers(opts WorkerOptions) []WorkerFunc {
+	if h == nil {
+		return nil
+	}
+	gate := h.resolveGate(opts.Gate)
+	var workers []WorkerFunc
+	if h.Runner != nil && h.Runner.bus != nil {
+		workers = append(workers, h.Runner.runClusterBus)
+	}
+	if sweeper := h.NewCheckDispatchSweeper(gate); sweeper != nil {
+		workers = append(workers, sweeper.Run)
+	}
+	if !opts.DisableBlameWarmer {
+		if warmer := h.NewBlameWarmer(gate); warmer != nil {
+			workers = append(workers, warmer.Run)
+		}
+	}
+	if opts.GitBlobBackfill {
+		if backfill := h.NewGitBlobBackfillWorker(gate); backfill != nil {
+			workers = append(workers, backfill.Run)
+		}
+	}
+	return workers
+}
+
+// NotifyCommitPublished wakes local event watch subscribers after commits
+// publish asynchronously outside request handlers.
+func (h *Handlers) NotifyCommitPublished() {
+	if h != nil && h.watch != nil {
+		h.watch.NotifyAll()
+	}
+}
+
+// setAutomationEngine gives the automation services their engine, and the engine
+// what runs check actions on CI daemons.
+func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
+	h.Automation.Engine = engine
+	h.AutomationRun.Engine = engine
+	if engine != nil && h.watch != nil {
+		engine.SetOnRunChanged(h.watch.NotifyAutomationRun)
+	}
+	if h.Changeset != nil && h.Changeset.dispatcher != nil {
+		engine.SetCheckLauncher(h.Changeset.dispatcher)
+		h.Changeset.dispatcher.Engine = engine
+		if engine != nil {
+			h.Changeset.dispatcher.onCheckRerun = engine.ReopenForCheckRerun
+		} else {
+			h.Changeset.dispatcher.onCheckRerun = nil
+		}
+	}
+	if engine != nil && engine.TemplateLookup() == nil {
+		engine.SetTemplateLookup(&sliceTemplateLookup{
+			Repository: h.Automation.Repository,
+			Slices:     h.Automation.Slices,
+			Auth:       h.Automation.Auth,
+		})
+	}
+}
+
+func captureAnalytics(ctx context.Context, tracker analytics.Client, eventName string, props map[string]any) {
+	if tracker == nil {
+		return
+	}
+	subjectID, ok := authctx.SubjectID(ctx)
+	if !ok || subjectID == "" {
+		return
+	}
+	tracker.Capture(ctx, analytics.Event{
+		Name:       eventName,
+		DistinctID: subjectID,
+		Props:      props,
+	})
+}

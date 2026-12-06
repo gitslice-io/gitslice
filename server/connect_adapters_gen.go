@@ -9,7 +9,7 @@ import (
 	"connectrpc.com/connect"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	corev1connect "gitslice.io/gitslice/proto/core/v1/corev1connect"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/service"
 )
 
 // streamingProcedures lists every client-, server-, or bidi-streaming RPC

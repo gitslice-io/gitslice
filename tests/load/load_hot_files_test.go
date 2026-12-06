@@ -17,9 +17,9 @@ import (
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/gitcompat"
-	"gitslice.io/gitslice/internal/postgres"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/gitcompat"
+	"gitslice.io/gitslice/server/postgres"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

@@ -11,17 +11,17 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/servicetoken"
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/auth/clerk"
-	"gitslice.io/gitslice/internal/auth/oidc"
-	"gitslice.io/gitslice/internal/auth/servicetoken"
-	"gitslice.io/gitslice/internal/clusterbus"
-	"gitslice.io/gitslice/internal/objectstore/r2"
-	"gitslice.io/gitslice/internal/outbound"
-	"gitslice.io/gitslice/internal/qos"
-	"gitslice.io/gitslice/internal/secretbox"
-	"gitslice.io/gitslice/internal/storage"
+	"gitslice.io/gitslice/server/internal/auth/clerk"
+	"gitslice.io/gitslice/server/internal/auth/oidc"
+	"gitslice.io/gitslice/server/internal/clusterbus"
+	"gitslice.io/gitslice/server/internal/objectstore/r2"
+	"gitslice.io/gitslice/server/internal/outbound"
+	"gitslice.io/gitslice/server/internal/qos"
+	"gitslice.io/gitslice/server/internal/secretbox"
+	"gitslice.io/gitslice/server/storage"
 )
 
 // Config holds the full runtime configuration for a Gitslice server instance.

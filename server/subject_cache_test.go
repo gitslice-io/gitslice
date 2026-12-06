@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/authctx"
+	"gitslice.io/gitslice/server/authctx"
 )
 
 func TestCachedPrincipalResolver(t *testing.T) {

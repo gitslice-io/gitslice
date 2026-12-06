@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/postgres"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/postgres"
 )
 
 func TestChangesetServiceListAndDiff(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gitslice.io/gitslice/internal/gitmirror"
+	"gitslice.io/gitslice/server/gitmirror"
 )
 
 // The exporter keeps a Git mirror (the GitHub repository) in step with a

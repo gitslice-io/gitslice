@@ -27,14 +27,14 @@ import (
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/activity"
-	"gitslice.io/gitslice/internal/auth/oidc"
-	"gitslice.io/gitslice/internal/commitgraph"
-	"gitslice.io/gitslice/internal/derived"
-	"gitslice.io/gitslice/internal/storage"
-	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/internal/activity"
+	"gitslice.io/gitslice/server/internal/auth/oidc"
+	"gitslice.io/gitslice/server/internal/commitgraph"
+	"gitslice.io/gitslice/server/internal/derived"
+	"gitslice.io/gitslice/server/service"
+	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 type selfhostTreeRepo struct {

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/cli"
+	"gitslice.io/gitslice/cli"
 )
 
 // TestCheckCommandsAndFailingSubmitTail covers fb_d155: a submit blocked by a

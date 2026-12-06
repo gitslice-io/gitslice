@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/auth/servicetoken"
+	"gitslice.io/gitslice/contracts/servicetoken"
 	"gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server"
 	"google.golang.org/grpc/codes"

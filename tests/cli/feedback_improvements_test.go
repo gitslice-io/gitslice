@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/auth/servicetoken"
+	"gitslice.io/gitslice/contracts/servicetoken"
 )
 
 func TestCreateSubmitFlagParityStackOverviewAndDiffAgainst(t *testing.T) {

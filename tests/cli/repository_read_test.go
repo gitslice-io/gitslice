@@ -3,8 +3,8 @@ package cli_test
 import (
 	"testing"
 
-	"gitslice.io/gitslice/internal/postgres"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/postgres"
 )
 
 func TestRepositoryReadAPIs(t *testing.T) {

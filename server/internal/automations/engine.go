@@ -1,0 +1,783 @@
+package automations
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/authz"
+	"gitslice.io/gitslice/server/internal/outbound"
+	"gitslice.io/gitslice/server/storage"
+)
+
+const (
+	// DefaultRef is where definitions are read from when an event names no
+	// ref.
+	DefaultRef = "refs/global/main"
+	// ActorPrefix marks the subject of writes an automation run makes, so the
+	// events they cause can be traced back to it: "automation:<run id>".
+	ActorPrefix = "automation:"
+	// legacyActorPrefix is accepted when tracing parent depth on runs written before the rename.
+	legacyActorPrefix = "trigger:"
+	// MaxDepth stops chains of automations set off by automations.
+	MaxDepth = 3
+	// MaxActivePerAccount bounds an account's running and waiting runs.
+	MaxActivePerAccount = 20
+	// MaxActiveBashPerAccount bounds an account's concurrent bash containers.
+	MaxActiveBashPerAccount = 4
+	// RunLease is how long a started run may go without a sign of life.
+	RunLease = 2 * time.Minute
+
+	userAgent      = "Gitslice-Automation/1.0"
+	dueBatch       = 50
+	postHold       = time.Minute
+	sendWorkers    = 8
+	filesCacheTTL  = 30 * time.Second
+	pruneInterval  = time.Hour
+	historyKeep    = 30 * 24 * time.Hour
+	dispatchWindow = 10 * time.Second
+	maxResponse    = 2 << 10
+)
+
+// Stores are what the engine reads and writes.
+type Stores struct {
+	Auth        storage.RoleLookupStore
+	Automations storage.AutomationStore
+	Changesets  storage.ChangesetStore
+	Slices      storage.SliceStore
+	Repository  storage.RepositoryStore
+	Checks      storage.CheckStore
+}
+
+// Options configure an Engine.
+type Options struct {
+	// Tree reads files of a tree at canonical paths.
+	Tree TreeReader
+	// DispatchURL is the Cloudflare dispatcher's origin; without it, worker
+	// actions error.
+	DispatchURL string
+	// CallbackBaseURL is an optional direct callback origin (for example
+	// https://api.gitslice.io) used by wait_for_callback HTTP actions when
+	// DispatchURL is not configured.
+	CallbackBaseURL string
+	// DispatchSecret authenticates the server and the dispatcher to each
+	// other, and keys run tokens.
+	DispatchSecret string
+	// TokenKey optionally keys run tokens and callback signatures when
+	// DispatchSecret is unset (for example, derived from GITSLICE_SECRETS_KEY
+	// so self-hosted automation agents and async callbacks survive server
+	// restarts without Cloudflare trigger-dispatch).
+	TokenKey []byte
+	// AllowPrivateTargets lets http actions reach private addresses (tests).
+	AllowPrivateTargets bool
+	// OutboundPolicy configures explicit outbound host/CIDR allowlists and proxy/HTTP policy.
+	OutboundPolicy outbound.Policy
+	// Client sends http actions; DispatchClient posts runs (tests).
+	Client         *http.Client
+	DispatchClient *http.Client
+	// Templates resolves action.uses references (tags, commits, access control).
+	Templates TemplateLookup
+}
+
+// RunSpec is what a run keeps of its automation (automation_runs.spec).
+type RunSpec struct {
+	Name       string            `json:"name"`
+	Automation Automation        `json:"automation"`
+	Depth      int               `json:"depth"`
+	Inputs     map[string]string `json:"inputs,omitempty"`
+	// DefinitionTree is the tree the automation and its script were read from
+	// when that was a changeset's patchset rather than a commit.
+	DefinitionTree string `json:"definition_tree,omitempty"`
+	// Template fields are set when the run came from action.uses; scripts and
+	// modules load from TemplateTreeID + TemplateFolder while checkouts and
+	// secrets stay scoped to the caller's folder.
+	TemplateID       string `json:"template_id,omitempty"`
+	TemplateFolder   string `json:"template_folder,omitempty"`
+	TemplateCommitID string `json:"template_commit_id,omitempty"`
+	TemplateTreeID   string `json:"template_tree_id,omitempty"`
+}
+
+// UnmarshalJSON accepts both current "automation" and legacy "trigger" keys
+// so historical automation_runs.spec rows decode seamlessly.
+func (r *RunSpec) UnmarshalJSON(data []byte) error {
+	type alias RunSpec
+	var aux struct {
+		alias
+		LegacyTrigger *Automation `json:"trigger,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*r = RunSpec(aux.alias)
+	if r.Automation.Action.Kind == "" && aux.LegacyTrigger != nil {
+		r.Automation = *aux.LegacyTrigger
+	}
+	return nil
+}
+
+// LeaseFor is how long a started run may go without a sign of life. A bash
+// run's container may run quietly (a build, a poll) until its timeout, and
+// the dispatcher's watchdog ends it at its timeout, so its lease covers the
+// timeout; other runs report within RunLease.
+func LeaseFor(spec RunSpec) time.Duration {
+	if spec.Automation.Action.Kind == ActionBash && spec.Automation.Timeout > 0 {
+		return spec.Automation.Timeout + RunLease
+	}
+	return RunLease
+}
+
+// CheckLauncher runs containerized action.bash automations on a changeset's
+// automation daemon pool, linked to the automation run, and returns how many
+// check runs it created.
+type CheckLauncher interface {
+	LaunchAutomationBash(ctx context.Context, run storage.AutomationRun, spec RunSpec) (int, error)
+}
+
+// Engine turns events into automation runs and runs them (design/34_automations.md).
+type Engine struct {
+	stores    Stores
+	opts      Options
+	key       []byte
+	client    *http.Client
+	dispatch  *http.Client
+	launcher  CheckLauncher
+	templates TemplateLookup
+
+	mu          sync.Mutex
+	hasFiles    bool
+	filesCached time.Time
+	lastPrune   time.Time
+}
+
+// NewEngine returns an engine. Without a dispatch secret or TokenKey, run
+// tokens are keyed by a random key that lasts as long as the process.
+func NewEngine(stores Stores, opts Options) *Engine {
+	key := []byte(opts.DispatchSecret)
+	if len(key) == 0 && len(opts.TokenKey) > 0 {
+		key = append([]byte(nil), opts.TokenKey...)
+	}
+	if len(key) == 0 {
+		key = make([]byte, 32)
+		_, _ = rand.Read(key)
+	}
+	if opts.AllowPrivateTargets {
+		opts.OutboundPolicy.AllowPrivate = true
+	}
+	client := opts.Client
+	if client == nil {
+		client = opts.OutboundPolicy.NewClient()
+	}
+	dispatch := opts.DispatchClient
+	if dispatch == nil {
+		dispatch = &http.Client{Timeout: dispatchWindow}
+	}
+	opts.DispatchURL = strings.TrimRight(opts.DispatchURL, "/")
+	return &Engine{stores: stores, opts: opts, key: key, client: client, dispatch: dispatch, templates: opts.Templates}
+}
+
+// SetCheckLauncher gives the engine what runs check actions.
+func (e *Engine) SetCheckLauncher(l CheckLauncher) {
+	e.launcher = l
+}
+
+// SetTemplateLookup configures how the engine resolves action.uses references.
+func (e *Engine) SetTemplateLookup(l TemplateLookup) {
+	e.templates = l
+}
+
+// SetOnRunChanged wraps the engine's AutomationStore so every run creation,
+// claim, status transition, or details URL update notifies fn (design/44).
+func (e *Engine) SetOnRunChanged(fn func(context.Context, storage.AutomationRun)) {
+	if e == nil || e.stores.Automations == nil || fn == nil {
+		return
+	}
+	if prev, ok := e.stores.Automations.(*notifyingAutomationStore); ok {
+		e.stores.Automations = &notifyingAutomationStore{AutomationStore: prev.AutomationStore, onChanged: fn}
+		return
+	}
+	e.stores.Automations = &notifyingAutomationStore{AutomationStore: e.stores.Automations, onChanged: fn}
+}
+
+type notifyingAutomationStore struct {
+	storage.AutomationStore
+	onChanged func(context.Context, storage.AutomationRun)
+}
+
+func (s *notifyingAutomationStore) CreateAutomationRuns(ctx context.Context, runs []storage.AutomationRun) ([]storage.AutomationRun, error) {
+	created, err := s.AutomationStore.CreateAutomationRuns(ctx, runs)
+	if err == nil && s.onChanged != nil {
+		for _, run := range created {
+			s.onChanged(ctx, run)
+		}
+	}
+	return created, err
+}
+
+func (s *notifyingAutomationStore) ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*storage.AutomationRun, error) {
+	run, err := s.AutomationStore.ClaimAutomationRun(ctx, id, lease)
+	if err == nil && run != nil && s.onChanged != nil {
+		s.onChanged(ctx, *run)
+	}
+	return run, err
+}
+
+func (s *notifyingAutomationStore) UpdateAutomationRun(ctx context.Context, id string, from []string, update storage.AutomationRunUpdate) (*storage.AutomationRun, error) {
+	run, err := s.AutomationStore.UpdateAutomationRun(ctx, id, from, update)
+	if err == nil && run != nil && s.onChanged != nil {
+		s.onChanged(ctx, *run)
+	}
+	return run, err
+}
+
+func (s *notifyingAutomationStore) SetAutomationRunDetailsURL(ctx context.Context, id, url string) error {
+	err := s.AutomationStore.SetAutomationRunDetailsURL(ctx, id, url)
+	if err == nil && s.onChanged != nil {
+		if run, gerr := s.AutomationStore.GetAutomationRun(ctx, id); gerr == nil && run != nil {
+			s.onChanged(ctx, *run)
+		}
+	}
+	return err
+}
+
+// TemplateLookup returns the configured TemplateLookup (may be nil).
+func (e *Engine) TemplateLookup() TemplateLookup {
+	return e.templates
+}
+
+// DispatchConfigured says whether worker actions can run.
+func (e *Engine) DispatchConfigured() bool {
+	return e.opts.DispatchURL != "" && e.opts.DispatchSecret != ""
+}
+
+// HasCloudDispatcher reports whether the engine is configured with a Cloudflare
+// automation-dispatch origin. When false (self-hosted/local servers), changeset
+// action.bash automations without runs_on fall back to the slice/account daemon
+// pool rather than failing for lack of a cloud container dispatcher.
+func (e *Engine) HasCloudDispatcher() bool {
+	return e != nil && e.opts.DispatchURL != ""
+}
+
+// MayHaveAutomations says whether any triggers file exists, cached for 30 s.
+func (e *Engine) MayHaveAutomations(ctx context.Context) bool {
+	e.mu.Lock()
+	if time.Since(e.filesCached) < filesCacheTTL {
+		has := e.hasFiles
+		e.mu.Unlock()
+		return has
+	}
+	e.mu.Unlock()
+	has, err := e.stores.Automations.HasAutomationFiles(ctx)
+	if err != nil {
+		return true
+	}
+	e.mu.Lock()
+	e.hasFiles, e.filesCached = has, time.Now()
+	e.mu.Unlock()
+	return has
+}
+
+type mirrorPayload struct {
+	GitSHA    string `json:"git_sha"`
+	Ref       string `json:"ref"`
+	RemoteURL string `json:"remote_url"`
+	Branch    string `json:"branch"`
+	Owner     string `json:"owner"`
+	Repo      string `json:"repo"`
+}
+
+// eventInfo is what an event is about, for choosing automations.
+type eventInfo struct {
+	account           string
+	ref               string
+	changes           []Change
+	folders           []string
+	changesetID       string
+	patchsetID        string
+	commitID          string
+	authorSubjectID   string
+	psAuthorSubjectID string
+	slice             *corev1.Slice
+	mirror            *mirrorPayload
+}
+
+func sliceMatchesRef(slice *corev1.Slice, ref *corev1.SliceRef) bool {
+	if slice == nil || slice.GetRef() == nil || ref == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(slice.GetRef().GetAccount()), strings.TrimSpace(ref.GetAccount())) &&
+		strings.EqualFold(strings.TrimSpace(slice.GetRef().GetSlice()), strings.TrimSpace(ref.GetSlice()))
+}
+
+func isDraftChangesetEvent(kind string) bool {
+	switch kind {
+	case storage.EventChangesetCreated, storage.EventChangesetUpdated, storage.EventChangesetAbandoned, "changeset.opened":
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *Engine) describe(ctx context.Context, event storage.Event, entities storage.EventEntities) (*eventInfo, error) {
+	info := &eventInfo{ref: event.TargetRef, commitID: event.CommitID, changesetID: event.ChangesetID}
+	if event.ChangesetID != "" {
+		cs := entities.Changeset
+		if cs == nil || cs.GetId() != event.ChangesetID {
+			var err error
+			cs, err = e.stores.Changesets.Get(ctx, event.ChangesetID)
+			if err != nil {
+				return nil, fmt.Errorf("changeset %s: %w", event.ChangesetID, err)
+			}
+		}
+		info.account = cs.GetAuthoringSlice().GetAccount()
+		info.authorSubjectID = strings.TrimSpace(cs.GetAuthor())
+		if ref := cs.GetAuthoringSlice(); ref != nil {
+			if entities.Slice != nil && sliceMatchesRef(entities.Slice, ref) {
+				info.slice = entities.Slice
+			} else if e.stores.Slices != nil {
+				if resolved, serr := e.stores.Slices.Resolve(ctx, ref); serr == nil {
+					info.slice = resolved
+				}
+			}
+		}
+		if info.ref == "" {
+			info.ref = cs.GetTargetRef()
+		}
+		if info.commitID == "" {
+			info.commitID = cs.GetCommitId()
+		}
+		info.patchsetID = event.PatchsetID
+		if info.patchsetID == "" {
+			info.patchsetID = cs.GetCurrentPatchsetId()
+		}
+		for _, ps := range cs.GetPatchsets() {
+			if ps.GetId() == info.patchsetID {
+				info.changes = ChangesFromPatchset(ps)
+				if author := strings.TrimSpace(ps.GetAuthor()); author != "" {
+					info.psAuthorSubjectID = author
+				}
+			}
+		}
+		if len(info.changes) == 0 && len(event.ChangedPaths) > 0 {
+			info.changes = ChangesFromPaths(event.ChangedPaths)
+		}
+	}
+	if info.account == "" && event.SliceID != "" {
+		slice := entities.Slice
+		if slice == nil || slice.GetId() != event.SliceID {
+			var err error
+			slice, err = e.stores.Slices.Get(ctx, event.SliceID)
+			if err != nil {
+				return nil, fmt.Errorf("slice %s: %w", event.SliceID, err)
+			}
+		}
+		info.account = slice.GetRef().GetAccount()
+		info.folders = slice.GetDefinition().GetIncludedPaths()
+		if info.slice == nil {
+			info.slice = slice
+		}
+	}
+	if event.Kind == storage.EventChangesetMirrored && event.Data != "" {
+		var m mirrorPayload
+		if err := json.Unmarshal([]byte(event.Data), &m); err == nil && (m.GitSHA != "" || m.Ref != "" || m.RemoteURL != "") {
+			info.mirror = &m
+		}
+	}
+	if info.ref == "" {
+		info.ref = DefaultRef
+	}
+	if info.account == "" {
+		return nil, nil
+	}
+	return info, nil
+}
+
+// headTree is the root tree and commit at the head of a ref.
+func (e *Engine) headTree(ctx context.Context, ref string) (string, string, error) {
+	head, err := e.stores.Repository.GetRef(ctx, ref)
+	if err != nil {
+		return "", "", fmt.Errorf("ref %s: %w", ref, err)
+	}
+	tree, err := e.stores.Repository.RootTreeForCommit(ctx, head.GetCommitId())
+	if err != nil {
+		return "", "", fmt.Errorf("tree of %s: %w", head.GetCommitId(), err)
+	}
+	return tree, head.GetCommitId(), nil
+}
+
+// FanOut creates the runs an event sets off. A landed changeset is also a
+// push. It is safe to repeat: a trigger runs at most once per event.
+func (e *Engine) FanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error {
+	if event.Kind == storage.EventCheckRunCompleted && event.CheckRunID != "" {
+		// A check a run reported or launched finished: the run may be done.
+		check := entities.CheckRun
+		if (check == nil || check.GetId() != event.CheckRunID) && e.stores.Checks != nil {
+			var err error
+			check, err = e.stores.Checks.GetCheckRun(ctx, event.CheckRunID)
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return err
+			}
+		}
+		if check != nil && check.GetAutomationRunId() != "" {
+			e.FinishIfDone(ctx, check.GetAutomationRunId())
+		}
+	}
+	if err := e.fanOut(ctx, event, entities, envelope); err != nil {
+		slog.WarnContext(ctx, "trigger fan-out", "event", event.ID, "kind", event.Kind, "error", err)
+		return err
+	}
+	return nil
+}
+
+func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error {
+	for _, p := range event.ChangedPaths {
+		if strings.HasSuffix(p, "/"+FileName) {
+			// A triggers file landed: stop trusting a cached "none".
+			e.mu.Lock()
+			e.filesCached = time.Time{}
+			e.mu.Unlock()
+			break
+		}
+	}
+	depth, parentAutomation := 0, ""
+	runID, ok := strings.CutPrefix(event.ActorSubjectID, ActorPrefix)
+	if !ok {
+		runID, ok = strings.CutPrefix(event.ActorSubjectID, legacyActorPrefix)
+	}
+	if ok {
+		parent, err := e.stores.Automations.GetAutomationRun(ctx, runID)
+		if err == nil {
+			var spec RunSpec
+			_ = json.Unmarshal(parent.Spec, &spec)
+			depth, parentAutomation = spec.Depth+1, parent.Account+":"+parent.AutomationID
+		}
+	}
+	if depth > MaxDepth {
+		return nil
+	}
+	info, err := e.describe(ctx, event, entities)
+	if err != nil || info == nil {
+		return err
+	}
+	if isDraftChangesetEvent(event.Kind) &&
+		!strings.HasPrefix(event.ActorSubjectID, ActorPrefix) &&
+		!strings.HasPrefix(event.ActorSubjectID, legacyActorPrefix) &&
+		e.stores.Auth != nil &&
+		info.slice != nil {
+		actor := strings.TrimSpace(event.ActorSubjectID)
+		if actor == "" {
+			actor = info.psAuthorSubjectID
+		}
+		allowed, err := authz.New(e.stores.Auth).AllowsPublicSliceAutoCompute(ctx, actor, info.authorSubjectID, info.slice)
+		if (err != nil || !allowed) && e.stores.Checks != nil && info.changesetID != "" && info.patchsetID != "" {
+			if _, aerr := e.stores.Checks.GetPatchsetCIAllowance(ctx, info.changesetID, info.patchsetID); aerr == nil {
+				allowed, err = true, nil
+			}
+		}
+		if err != nil || !allowed {
+			slog.InfoContext(ctx, "skipping automation fan-out for external public-slice proposer",
+				"event", event.ID, "kind", event.Kind, "changeset_id", info.changesetID, "actor", actor, "error", err)
+			return nil
+		}
+	}
+	kinds := []string{event.Kind}
+	if event.Kind == storage.EventChangesetSubmitted {
+		kinds = append(kinds, EventPush)
+	}
+	treeID, headCommit, err := e.headTree(ctx, info.ref)
+	if err != nil {
+		return err
+	}
+	for _, kind := range kinds {
+		eventID := event.ID
+		if kind == EventPush {
+			eventID = event.ID + ".push"
+		}
+		ev := Event{Kind: kind, Account: info.account, Ref: info.ref, Changes: info.changes, Folders: info.folders}
+		matches, problems, err := Resolve(ctx, e.opts.Tree, treeID, ev)
+		if err != nil {
+			return err
+		}
+		var runs []storage.AutomationRun
+		for _, problem := range problems {
+			autoID := ID("/"+info.account, problem.Folder, FileName)
+			if problem.Name != "" {
+				autoID = ID("/"+info.account, problem.Folder, problem.Name)
+			}
+			runs = append(runs, storage.AutomationRun{
+				Account: info.account, AutomationID: autoID,
+				Folder: problem.Folder, Action: "", EventID: eventID, EventKind: kind,
+				ChangesetID: info.changesetID, PatchsetID: info.patchsetID, CommitID: info.commitID,
+				TargetRef: info.ref, DefinitionCommitID: headCommit, Status: storage.AutomationRunErrored,
+				Error: problem.Message, Spec: []byte("{}"), Payload: envelope,
+			})
+		}
+		var collapseIdx []int
+		for _, m := range matches {
+			if info.account+":"+m.ID == parentAutomation {
+				continue // an automation never sets itself off
+			}
+			run, err := e.newRun(ctx, info, m, kind, eventID, headCommit, treeID, envelope, depth, event.ActorSubjectID, "", "", nil)
+			if err != nil {
+				runs = append(runs, storage.AutomationRun{
+					Account: info.account, AutomationID: m.ID, Folder: m.Folder, Action: m.Automation.Action.Kind,
+					EventID: eventID, EventKind: kind,
+					ChangesetID: info.changesetID, PatchsetID: info.patchsetID, CommitID: info.commitID,
+					TargetRef: info.ref, DefinitionCommitID: headCommit, Status: storage.AutomationRunErrored,
+					Error: err.Error(), Spec: []byte("{}"), Payload: envelope,
+				})
+				continue
+			}
+			if m.Automation.Concurrency == ConcurrencyCancelSuperseded && info.changesetID != "" {
+				e.cancelSuperseded(ctx, info.account, m.ID, info.changesetID, info.patchsetID)
+			}
+			if m.Automation.Concurrency == ConcurrencyCollapseQueued {
+				collapseIdx = append(collapseIdx, len(runs))
+			}
+			runs = append(runs, run)
+		}
+		created, err := e.stores.Automations.CreateAutomationRuns(ctx, runs)
+		if err != nil {
+			return err
+		}
+		for _, cr := range created {
+			e.EnsureProjectedChecks(ctx, cr)
+		}
+		if len(collapseIdx) > 0 && len(created) > 0 {
+			collapseByKey := make(map[string]struct{}, len(collapseIdx))
+			for _, idx := range collapseIdx {
+				collapseByKey[runs[idx].AutomationID] = struct{}{}
+			}
+			for _, cr := range created {
+				if _, ok := collapseByKey[cr.AutomationID]; ok {
+					e.collapseQueued(ctx, cr.Account, cr.AutomationID, cr.ConcurrencyGroup, cr.ID)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// newRun builds a queued run of a matched automation, with its payload: the
+// event payload plus the automation, the changes it matched, the commit its
+// definition was read from, and how deep in a chain of automations it is.
+func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eventID, headCommit, headTreeID string, envelope []byte, depth int, actor, triggeredBy, triggeredByKind string, inputs map[string]string) (storage.AutomationRun, error) {
+	templateID, templateFolder, templateCommitID, templateTreeID := "", "", "", ""
+	if m.Automation.Action.Kind == ActionUses && m.Automation.Action.Uses != nil {
+		ref, err := ParseUsesRef(m.Automation.Action.Uses.Ref)
+		if err != nil {
+			return storage.AutomationRun{}, err
+		}
+		callerTree := m.DefinitionTree
+		if callerTree == "" {
+			callerTree = headTreeID
+		}
+		loaded, err := ResolveTemplate(ctx, e.opts.Tree, e.templates, info.account, headCommit, callerTree, ref)
+		if err != nil {
+			return storage.AutomationRun{}, err
+		}
+		bound, err := BindTemplate(m.Automation, info.account, loaded, inputs, nil)
+		if err != nil {
+			return storage.AutomationRun{}, err
+		}
+		m.Automation = bound.Automation
+		inputs = bound.Inputs
+		templateID = bound.TemplateID
+		templateFolder = bound.TemplateFolder
+		templateCommitID = bound.TemplateCommitID
+		templateTreeID = bound.TemplateTreeID
+	}
+
+	payload := map[string]any{}
+	if len(envelope) > 0 {
+		if err := json.Unmarshal(envelope, &payload); err != nil {
+			return storage.AutomationRun{}, err
+		}
+	}
+	payload["id"] = eventID
+	payload["event"] = kind
+	meta := map[string]string{"id": m.ID, "name": m.Name, "folder": m.Folder}
+	payload["automation"] = meta
+	payload["trigger"] = meta
+	changes := m.Changes
+	if changes == nil {
+		changes = []Change{}
+	}
+	payload["changes"] = changes
+	payload["definition_commit"] = headCommit
+	if templateID != "" {
+		payload["template"] = map[string]string{"id": templateID, "folder": templateFolder, "commit": templateCommitID}
+	}
+	sender, _ := payload["sender"].(map[string]any)
+	if sender == nil {
+		sender = map[string]any{}
+	}
+	sender["kind"] = "user"
+	if triggeredByKind != "" {
+		sender["kind"] = triggeredByKind
+	}
+	if strings.HasPrefix(actor, ActorPrefix) {
+		sender["kind"] = "automation"
+	}
+	sender["depth"] = depth
+	payload["sender"] = sender
+	if inputs != nil {
+		payload["inputs"] = inputs
+	}
+	if info.mirror != nil {
+		if _, exists := payload["mirror"]; !exists {
+			payload["mirror"] = info.mirror
+		}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return storage.AutomationRun{}, err
+	}
+	spec, err := json.Marshal(RunSpec{
+		Name:             m.Name,
+		Automation:       m.Automation,
+		Depth:            depth,
+		Inputs:           inputs,
+		DefinitionTree:   m.DefinitionTree,
+		TemplateID:       templateID,
+		TemplateFolder:   templateFolder,
+		TemplateCommitID: templateCommitID,
+		TemplateTreeID:   templateTreeID,
+	})
+	if err != nil {
+		return storage.AutomationRun{}, err
+	}
+	maxAttempts := 1 + m.Automation.Retry
+	switch m.Automation.Action.Kind {
+	case ActionHTTP:
+		maxAttempts = len(outbound.DefaultRetryDelays) + 1
+	case ActionSteps:
+		maxAttempts = 1
+	}
+	runsOn := ""
+	if m.Automation.Action.Kind == ActionBash {
+		runsOn = m.Automation.Action.Bash.RunsOnKey()
+	}
+	return storage.AutomationRun{
+		Account: info.account, AutomationID: m.ID, Folder: m.Folder, Action: m.Automation.Action.Kind,
+		EventID: eventID, EventKind: kind, TriggeredBy: triggeredBy, TriggeredByKind: triggeredByKind,
+		ChangesetID: info.changesetID, PatchsetID: info.patchsetID,
+		CommitID: info.commitID, TargetRef: info.ref, DefinitionCommitID: headCommit,
+		TemplateID: templateID, TemplateCommitID: templateCommitID,
+		ConcurrencyGroup: m.Automation.ConcurrencyGroup,
+		RunsOn:           runsOn,
+		Spec:             spec, Payload: body, Status: storage.AutomationRunQueued, MaxAttempts: maxAttempts,
+	}, nil
+}
+
+func (e *Engine) cancelSuperseded(ctx context.Context, account, triggerID, changesetID, patchsetID string) {
+	open, err := e.stores.Automations.OpenAutomationRuns(ctx, account, triggerID, changesetID)
+	if err != nil {
+		return
+	}
+	for _, run := range open {
+		if run.PatchsetID != patchsetID {
+			e.Cancel(ctx, run, "superseded by a newer patchset")
+		}
+	}
+}
+
+// collapseQueued cancels older queued runs in the same concurrency group (or
+// for the same automation when no group is set), leaving any running or
+// waiting run untouched so an in-flight deploy finishes cleanly. When
+// supersededByRunID is non-empty, that run is preserved and named in each
+// canceled run's reason so callers can follow the coalesced run directly.
+func (e *Engine) collapseQueued(ctx context.Context, account, triggerID, concurrencyGroup, supersededByRunID string) {
+	var open []storage.AutomationRun
+	var err error
+	if concurrencyGroup != "" {
+		open, err = e.stores.Automations.OpenAutomationRunsInGroup(ctx, account, concurrencyGroup)
+	} else {
+		open, err = e.stores.Automations.OpenAutomationRuns(ctx, account, triggerID, "")
+	}
+	if err != nil {
+		return
+	}
+	reason := "superseded by a newer queued run"
+	if supersededByRunID != "" {
+		reason = "superseded by newer queued run " + supersededByRunID
+	}
+	for _, run := range open {
+		if run.Status != storage.AutomationRunQueued || (supersededByRunID != "" && run.ID == supersededByRunID) {
+			continue
+		}
+		updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{
+			Status: storage.AutomationRunCanceled,
+			Error:  reason,
+		})
+		if err != nil {
+			continue
+		}
+		e.CloseChecks(ctx, *updated, "canceled", reason)
+	}
+}
+
+// Cancel ends an unfinished run and the checks it left open.
+func (e *Engine) Cancel(ctx context.Context, run storage.AutomationRun, reason string) (*storage.AutomationRun, error) {
+	updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{Status: storage.AutomationRunCanceled, Error: reason})
+	if err != nil {
+		return nil, err
+	}
+	e.CloseChecks(ctx, *updated, "canceled", reason)
+	if updated.Action == ActionBash && updated.RunsOn == "" && e.DispatchConfigured() {
+		go e.postCancel(updated.ID)
+	}
+	if updated.Action == ActionSteps {
+		e.cancelPipelineChildren(ctx, updated.ID, reason)
+	}
+	if updated.ParentRunID != "" {
+		e.OnRunFinished(ctx, *updated)
+	}
+	return updated, nil
+}
+
+// Drain settles expired runs, sends due http actions, posts due worker and
+// bash runs to the dispatcher, and prunes old runs hourly.
+func (e *Engine) Drain(ctx context.Context) {
+	e.settleExpired(ctx)
+	e.recoverWaitingPipelines(ctx)
+	due, err := e.stores.Automations.ClaimDueAutomationRuns(ctx, dueBatch, postHold)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("claim due trigger runs", "error", err)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, sendWorkers)
+	for _, run := range due {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			e.dispatchRun(ctx, run)
+		}()
+	}
+	wg.Wait()
+	e.mu.Lock()
+	prune := time.Since(e.lastPrune) > pruneInterval
+	if prune {
+		e.lastPrune = time.Now()
+	}
+	e.mu.Unlock()
+	if prune {
+		if err := e.stores.Automations.PruneAutomationRuns(ctx, time.Now().Add(-historyKeep)); err != nil && ctx.Err() == nil {
+			slog.Warn("prune trigger runs", "error", err)
+		}
+	}
+}

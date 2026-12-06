@@ -1,0 +1,569 @@
+package r2
+
+import (
+	"bytes"
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"gitslice.io/gitslice/server/storage"
+)
+
+func TestResolveObjectKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		prefix  string
+		key     string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "plain key",
+			key:  "blobs/sha256/ab/cd/hash",
+			want: "blobs/sha256/ab/cd/hash",
+		},
+		{
+			name:   "prefix",
+			prefix: "repo-objects",
+			key:    "blobs/hash",
+			want:   "repo-objects/blobs/hash",
+		},
+		{
+			name:   "prefix with slashes",
+			prefix: "/repo-objects/",
+			key:    "blobs/hash",
+			want:   "repo-objects/blobs/hash",
+		},
+		{
+			name:   "nested prefix is cleaned",
+			prefix: "repo//objects/",
+			key:    "trees//sha256/hash.json",
+			want:   "repo/objects/trees/sha256/hash.json",
+		},
+		{
+			name:   "single leading slash matches filesystem store",
+			prefix: "repo",
+			key:    "/blobs/hash",
+			want:   "repo/blobs/hash",
+		},
+		{
+			name:    "empty key rejected",
+			key:     "",
+			wantErr: true,
+		},
+		{
+			name:    "dot key rejected",
+			key:     ".",
+			wantErr: true,
+		},
+		{
+			name:    "parent key rejected",
+			key:     "..",
+			wantErr: true,
+		},
+		{
+			name:    "parent-prefixed key rejected",
+			key:     "../blob",
+			wantErr: true,
+		},
+		{
+			name:    "parent after clean rejected",
+			key:     "blob/../../other",
+			wantErr: true,
+		},
+		{
+			name:    "absolute key rejected after one leading slash is stripped",
+			key:     "//blobs/hash",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := resolveObjectKey(tt.prefix, tt.key)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("resolveObjectKey(%q, %q) error = nil, want error", tt.prefix, tt.key)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveObjectKey(%q, %q) error = %v", tt.prefix, tt.key, err)
+			}
+			if got != tt.want {
+				t.Fatalf("resolveObjectKey(%q, %q) = %q, want %q", tt.prefix, tt.key, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRangeHeader(t *testing.T) {
+	tests := []struct {
+		name    string
+		offset  int64
+		length  int64
+		want    string
+		wantErr bool
+	}{
+		{name: "full object", want: ""},
+		{name: "offset only", offset: 5, want: "bytes=5-"},
+		{name: "length only", length: 10, want: "bytes=0-9"},
+		{name: "offset and length", offset: 5, length: 10, want: "bytes=5-14"},
+		{name: "negative offset treated as zero", offset: -5, length: 10, want: "bytes=0-9"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := rangeHeader(tt.offset, tt.length)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("rangeHeader(%d, %d) error = nil, want error", tt.offset, tt.length)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("rangeHeader(%d, %d) error = %v", tt.offset, tt.length, err)
+			}
+			if got != tt.want {
+				t.Fatalf("rangeHeader(%d, %d) = %q, want %q", tt.offset, tt.length, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPutStreamsReadSeekerWithContentLengthAndCopyUsesCopyObject(t *testing.T) {
+	var gotMethod, gotPath, gotCopySource string
+	var gotContentLength int64
+	var gotBody []byte
+	return404 := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotCopySource = r.Header.Get("X-Amz-Copy-Source")
+		gotContentLength, _ = strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64)
+		body, _ := io.ReadAll(r.Body)
+		gotBody = body
+		if return404 {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>missing</Message></Error>`))
+			return
+		}
+		if gotCopySource != "" {
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult><ETag>"abc"</ETag></CopyObjectResult>`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:        srv.URL,
+		Region:          "auto",
+		Bucket:          "gitslice-test",
+		Prefix:          "env",
+		AccessKeyID:     "test-key",
+		SecretAccessKey: "test-secret",
+		UsePathStyle:    true,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	// Put via *os.File (io.ReadSeeker) sends explicit Content-Length without chunking.
+	tmpPath := filepath.Join(t.TempDir(), "staged.bin")
+	payload := bytes.Repeat([]byte("abcd"), 256)
+	if err := os.WriteFile(tmpPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if err := store.Put(context.Background(), "staging/u1", f); err != nil {
+		t.Fatalf("Put(*os.File) error = %v", err)
+	}
+	if gotMethod != http.MethodPut || gotPath != "/gitslice-test/env/staging/u1" {
+		t.Fatalf("Put request = %s %s", gotMethod, gotPath)
+	}
+	if gotContentLength != int64(len(payload)) {
+		t.Fatalf("Content-Length = %d, want %d", gotContentLength, len(payload))
+	}
+	if !bytes.Equal(gotBody, payload) {
+		t.Fatalf("Put body mismatch: got %d bytes, want %d", len(gotBody), len(payload))
+	}
+
+	// Copy sends server-side X-Amz-Copy-Source with encoded source key.
+	if err := store.Copy(context.Background(), "blobs/sha256/ab/cd/abcd", "staging/u 1:2"); err != nil {
+		t.Fatalf("Copy() error = %v", err)
+	}
+	if gotPath != "/gitslice-test/env/blobs/sha256/ab/cd/abcd" {
+		t.Fatalf("Copy target path = %q", gotPath)
+	}
+	if want := "gitslice-test/env/staging/u%201:2"; gotCopySource != want {
+		t.Fatalf("X-Amz-Copy-Source = %q, want %q", gotCopySource, want)
+	}
+
+	// Copy missing source maps to storage.ErrNotFound.
+	return404 = true
+	if err := store.Copy(context.Background(), "blobs/dst", "staging/missing"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("Copy(missing) error = %v, want storage.ErrNotFound", err)
+	}
+}
+
+func TestConfigFromEnvPrefersS3OverR2(t *testing.T) {
+	t.Setenv("R2_ENDPOINT", "https://r2.example.com")
+	t.Setenv("R2_REGION", "auto")
+	t.Setenv("R2_BUCKET", "r2-bucket")
+	t.Setenv("R2_PREFIX", "r2-prefix")
+	t.Setenv("R2_ACCESS_KEY_ID", "r2-key")
+	t.Setenv("R2_SECRET_ACCESS_KEY", "r2-secret")
+	t.Setenv("R2_USE_PATH_STYLE", "false")
+
+	gotR2 := ConfigFromEnv()
+	if gotR2.Bucket != "r2-bucket" || gotR2.Endpoint != "https://r2.example.com" || gotR2.AccessKeyID != "r2-key" || gotR2.UsePathStyle {
+		t.Fatalf("R2 fallback ConfigFromEnv() = %+v", gotR2)
+	}
+
+	t.Setenv("S3_ENDPOINT", "http://minio:9000")
+	t.Setenv("S3_REGION", "us-west-2")
+	t.Setenv("S3_BUCKET", "s3-bucket")
+	t.Setenv("S3_PREFIX", "s3-prefix")
+	t.Setenv("S3_ACCESS_KEY_ID", "s3-key")
+	t.Setenv("S3_SECRET_ACCESS_KEY", "s3-secret")
+	t.Setenv("S3_USE_PATH_STYLE", "true")
+
+	gotS3 := ConfigFromEnv()
+	if gotS3.Bucket != "s3-bucket" || gotS3.Region != "us-west-2" || gotS3.Endpoint != "http://minio:9000" ||
+		gotS3.Prefix != "s3-prefix" || gotS3.AccessKeyID != "s3-key" || gotS3.SecretAccessKey != "s3-secret" || !gotS3.UsePathStyle {
+		t.Fatalf("S3 ConfigFromEnv() = %+v", gotS3)
+	}
+}
+
+func TestNewSupportsAmbientCredentialsAndOptionalEndpoint(t *testing.T) {
+	if _, err := New(Config{Bucket: "b", AccessKeyID: "only-key"}); err == nil {
+		t.Fatal("expected error when only AccessKeyID is set")
+	}
+	if _, err := New(Config{Bucket: "b", AccessKeyID: "k", SecretAccessKey: "s"}); err == nil {
+		t.Fatal("expected error when both endpoint and region are unset")
+	}
+	// AWS S3 mode with optional endpoint and explicit region.
+	if _, err := New(Config{Bucket: "aws-bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"}); err != nil {
+		t.Fatalf("AWS S3 mode with static creds failed: %v", err)
+	}
+	// Ambient credentials path (AWS_* env vars / IRSA / IAM role).
+	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret")
+	t.Setenv("AWS_REGION", "us-west-2")
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:     srv.URL,
+		Bucket:       "ambient-bucket",
+		UsePathStyle: true,
+	})
+	if err != nil {
+		t.Fatalf("New(ambient) error = %v", err)
+	}
+	if err := store.Put(context.Background(), "blobs/hello", bytes.NewReader([]byte("hi"))); err != nil {
+		t.Fatalf("Put(ambient) error = %v", err)
+	}
+	if gotAuth == "" || !bytes.Contains([]byte(gotAuth), []byte("ambient-key")) {
+		t.Fatalf("expected ambient credentials in Authorization header, got %q", gotAuth)
+	}
+}
+
+type fakeS3MultipartServer struct {
+	mu             sync.Mutex
+	putCount       int
+	createCount    int
+	completeCount  int
+	abortCount     int
+	abortedIDs     []string
+	failPartNumber int
+	objects        map[string][]byte
+	uploads        map[string]map[int][]byte
+	nextID         atomic.Int64
+}
+
+func newFakeS3MultipartServer() *fakeS3MultipartServer {
+	return &fakeS3MultipartServer{
+		objects: make(map[string][]byte),
+		uploads: make(map[string]map[int][]byte),
+	}
+}
+
+func (f *fakeS3MultipartServer) handler(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	q := r.URL.Query()
+	key := r.URL.Path
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	switch {
+	case r.Method == http.MethodPost && q.Has("uploads"):
+		f.createCount++
+		id := fmt.Sprintf("up-%d", f.nextID.Add(1))
+		f.uploads[id] = make(map[int][]byte)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>b</Bucket><Key>%s</Key><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, key, id)
+	case r.Method == http.MethodPut && q.Has("uploadId"):
+		id := q.Get("uploadId")
+		partNum, _ := strconv.Atoi(q.Get("partNumber"))
+		if f.failPartNumber > 0 && partNum == f.failPartNumber {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>injected</Message></Error>`))
+			return
+		}
+		cl, _ := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64)
+		if cl != int64(len(body)) {
+			w.WriteHeader(http.StatusLengthRequired)
+			return
+		}
+		f.uploads[id][partNum] = body
+		w.Header().Set("ETag", fmt.Sprintf(`"etag-%d"`, partNum))
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodPost && q.Has("uploadId"):
+		f.completeCount++
+		id := q.Get("uploadId")
+		var req struct {
+			Parts []struct {
+				PartNumber int    `xml:"PartNumber"`
+				ETag       string `xml:"ETag"`
+			} `xml:"Part"`
+		}
+		if err := xml.Unmarshal(body, &req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var assembled bytes.Buffer
+		prev := 0
+		for _, p := range req.Parts {
+			if p.PartNumber <= prev {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			prev = p.PartNumber
+			wantETag := fmt.Sprintf(`"etag-%d"`, p.PartNumber)
+			if strings.TrimSpace(p.ETag) != wantETag {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			assembled.Write(f.uploads[id][p.PartNumber])
+		}
+		f.objects[key] = assembled.Bytes()
+		delete(f.uploads, id)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><ETag>"final"</ETag></CompleteMultipartUploadResult>`)
+	case r.Method == http.MethodDelete && q.Has("uploadId"):
+		f.abortCount++
+		id := q.Get("uploadId")
+		f.abortedIDs = append(f.abortedIDs, id)
+		delete(f.uploads, id)
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPut:
+		f.putCount++
+		cl, _ := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64)
+		if cl != int64(len(body)) {
+			w.WriteHeader(http.StatusLengthRequired)
+			return
+		}
+		f.objects[key] = body
+		w.WriteHeader(http.StatusOK)
+	default:
+		w.WriteHeader(http.StatusNotImplemented)
+	}
+}
+
+type nonSeekReader struct {
+	r io.Reader
+}
+
+func (n nonSeekReader) Read(p []byte) (int, error) { return n.r.Read(p) }
+
+type failingReader struct {
+	data []byte
+	pos  int
+	err  error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.pos >= len(f.data) {
+		return 0, f.err
+	}
+	n := copy(p, f.data[f.pos:])
+	f.pos += n
+	return n, nil
+}
+
+func TestPutMultipartStreamingAndBoundaries(t *testing.T) {
+	fake := newFakeS3MultipartServer()
+	srv := httptest.NewServer(http.HandlerFunc(fake.handler))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:             srv.URL,
+		Region:               "auto",
+		Bucket:               "b",
+		AccessKeyID:          "k",
+		SecretAccessKey:      "s",
+		UsePathStyle:         true,
+		MultipartPartBytes:   1024,
+		MultipartConcurrency: 3,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	// 1. Small non-seekable objects (0 bytes and exact boundary 1024 bytes) use single PutObject.
+	for _, tc := range []struct {
+		key  string
+		data []byte
+	}{
+		{key: "blobs/empty", data: nil},
+		{key: "blobs/exact", data: bytes.Repeat([]byte("x"), 1024)},
+	} {
+		if err := store.Put(context.Background(), tc.key, nonSeekReader{r: bytes.NewReader(tc.data)}); err != nil {
+			t.Fatalf("Put(%s) error = %v", tc.key, err)
+		}
+		got := fake.objects["/b/"+tc.key]
+		if !bytes.Equal(got, tc.data) {
+			t.Fatalf("Put(%s) body mismatch: got %d bytes, want %d", tc.key, len(got), len(tc.data))
+		}
+	}
+	if fake.createCount != 0 || fake.putCount != 2 {
+		t.Fatalf("small objects triggered multipart: create=%d put=%d", fake.createCount, fake.putCount)
+	}
+
+	// 2. Non-seekable stream > partSize (3500 bytes -> 4 parts) uses streaming multipart upload.
+	nonSeekPayload := make([]byte, 3500)
+	for i := range nonSeekPayload {
+		nonSeekPayload[i] = byte((i*31 + 7) & 0xff)
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		for off := 0; off < len(nonSeekPayload); off += 257 {
+			end := min(off+257, len(nonSeekPayload))
+			_, _ = pw.Write(nonSeekPayload[off:end])
+		}
+		_ = pw.Close()
+	}()
+	if err := store.Put(context.Background(), "blobs/pipe-big", pr); err != nil {
+		t.Fatalf("Put(pipe-big) error = %v", err)
+	}
+	if !bytes.Equal(fake.objects["/b/blobs/pipe-big"], nonSeekPayload) {
+		t.Fatalf("pipe-big reassembled payload mismatch")
+	}
+	if fake.createCount != 1 || fake.completeCount != 1 {
+		t.Fatalf("pipe-big multipart counts: create=%d complete=%d, want 1/1", fake.createCount, fake.completeCount)
+	}
+
+	// 3. Seekable reader > partSize (5120 bytes -> 5 parts) also uses parallel multipart upload.
+	seekPayload := make([]byte, 5120)
+	for i := range seekPayload {
+		seekPayload[i] = byte((i*17 + 3) & 0xff)
+	}
+	if err := store.Put(context.Background(), "blobs/seek-big", bytes.NewReader(seekPayload)); err != nil {
+		t.Fatalf("Put(seek-big) error = %v", err)
+	}
+	if !bytes.Equal(fake.objects["/b/blobs/seek-big"], seekPayload) {
+		t.Fatalf("seek-big reassembled payload mismatch")
+	}
+	if fake.createCount != 2 || fake.completeCount != 2 {
+		t.Fatalf("seek-big multipart counts: create=%d complete=%d, want 2/2", fake.createCount, fake.completeCount)
+	}
+}
+
+func TestPutMultipartAbortsOnPartOrReaderError(t *testing.T) {
+	fake := newFakeS3MultipartServer()
+	fake.failPartNumber = 2
+	srv := httptest.NewServer(http.HandlerFunc(fake.handler))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:             srv.URL,
+		Region:               "auto",
+		Bucket:               "b",
+		AccessKeyID:          "k",
+		SecretAccessKey:      "s",
+		UsePathStyle:         true,
+		MultipartPartBytes:   512,
+		MultipartConcurrency: 2,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	// Part 2 fails -> must abort multipart upload.
+	if err := store.Put(context.Background(), "blobs/fail-part", nonSeekReader{r: bytes.NewReader(bytes.Repeat([]byte("a"), 2000))}); err == nil {
+		t.Fatal("expected error when part 2 fails")
+	}
+	if fake.abortCount != 1 {
+		t.Fatalf("abortCount after part failure = %d, want 1", fake.abortCount)
+	}
+
+	// Reader fails mid-stream after part 1 -> must abort multipart upload.
+	fake.failPartNumber = 0
+	fr := &failingReader{data: bytes.Repeat([]byte("b"), 700), err: errors.New("broken pipe")}
+	if err := store.Put(context.Background(), "blobs/fail-read", fr); err == nil {
+		t.Fatal("expected error when reader fails mid-stream")
+	}
+	if fake.abortCount != 2 {
+		t.Fatalf("abortCount after reader failure = %d, want 2", fake.abortCount)
+	}
+}
+
+func TestPutOmitsAcceptEncodingFromSigV4SignedHeaders(t *testing.T) {
+	var gotAuth, gotAcceptEnc string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotAcceptEnc = r.Header.Get("Accept-Encoding")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:        srv.URL,
+		Region:          "us-west1",
+		Bucket:          "gcs-interop-bucket",
+		AccessKeyID:     "GOOG1ETEST",
+		SecretAccessKey: "secret",
+		UsePathStyle:    true,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := store.Put(context.Background(), "trees/test.json", bytes.NewReader([]byte("{}"))); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	if strings.Contains(strings.ToLower(gotAuth), "accept-encoding") {
+		t.Fatalf("Accept-Encoding must not be in SigV4 SignedHeaders (breaks GCS S3-interop via GFE): %q", gotAuth)
+	}
+	if gotAcceptEnc == "identity" {
+		t.Fatalf("Accept-Encoding should be stripped before signing, got %q", gotAcceptEnc)
+	}
+}

@@ -8,18 +8,14 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 
 | Path | Responsibility | Local Guide |
 | --- | --- | --- |
-| `cmd/gitslice-server`, `cmd/gs` | Server and CLI binaries (`gs` CLI, gRPC/Connect, Git smart-HTTP) | — |
-| `proto/core/v1`, `proto/config/v1` | Canonical protobuf API & `.gitslice/*.yaml` config schemas | `.agents/skills/proto-change/SKILL.md` |
-| `server/` | Process wiring only (config, listeners, interceptors, health, shutdown) | — |
-| `service/` | Public gRPC/Connect service implementations (`repository*.go`, `changeset*.go`, `check*.go`, `slice*.go`, `runner*.go`, `git_*.go`) | — |
-| `internal/cli/` | Cobra CLI wiring, local workspace/cache state, hooks, TLS roots | [internal/cli/AGENTS.md](internal/cli/AGENTS.md) |
-| `internal/postgres/`, `internal/sqldb/` | PostgreSQL + MySQL/TiDB stores, SQL migrations (`0080+`), dialect helpers | [internal/postgres/AGENTS.md](internal/postgres/AGENTS.md) |
-| `internal/storage/memory/` | In-memory store mirrors used by service tests | — |
-| `internal/treestore`, `internal/objectstore`, `internal/gitcompat`, `internal/lazyfs` | Tree nodes, object storage (filesystem is prototype-only), Git read compat, lazy FUSE model | — |
-| `web/` | TanStack Start / Vite / Nitro SSR web app (**uses `pnpm`**, never `npm`) | [web/AGENTS.md](web/AGENTS.md) |
+| `cmd/gitslice-server`, `cmd/gs`, `cmd/gitslice-admin` | Thin root binary shims preserving `go install gitslice.io/gitslice/cmd/gs@latest` | — |
+| `proto/` (`gitslice.io/gitslice/proto`) | Canonical protobuf API (`proto/core/v1`) & `.gitslice/*.yaml` config schemas (`proto/config/v1`) | `.agents/skills/proto-change/SKILL.md` |
+| `contracts/` (`gitslice.io/gitslice/contracts`) | Pure shared contracts, YAML config parsers (`configvalidate`, `checks`, `automationspec`, `owners`, `mergerules`, `hooks`, `agentconfig`, `slicemanifest`), `model`, `mcpserver`, `qoswire`, `servicetoken` | — |
+| `core/`, `vfs/`, `client/` | Reusable storage kernel, VFS, and client/FUSE/NFS Go modules | — |
+| `server/` (`gitslice.io/gitslice/server`) | Backend wiring (`server/`), RPC services (`server/service/`), storage/Postgres (`server/postgres/`, `server/storage/`), and 30 server-private packages under `server/internal/` | [server/postgres/AGENTS.md](server/postgres/AGENTS.md) |
+| `cli/` (`gitslice.io/gitslice/cli`) | Cobra CLI (`cli/`), `cli/mountd/`, standalone `cli/cmd/gs`, and CLI-private daemon packages under `cli/internal/` | [cli/AGENTS.md](cli/AGENTS.md) |
 | `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart | [deploy/AGENTS.md](deploy/AGENTS.md) |
-| `tests/cli`, `tests/rpc`, `tests/selfhost`, `tests/load`, `tests/bench` | Real-Postgres CLI/RPC e2e, self-hosted e2e, opt-in `-tags load` tests, and benchmarks | `.agents/skills/selfhost-e2e/SKILL.md` |
-| `ops/`, `automations/`, `workers/` | Internal CI/VM/Cloud Build/mirror ops, public automation templates, Cloudflare Workers (`agents`, `automation-dispatch`, `doorbell`, `edge-cache`) | — |
+| `tests/` | Real-Postgres CLI/RPC e2e (`tests/cli`, `tests/rpc`), in-memory CLI↔Server integration (`tests/climem`), self-hosted e2e (`tests/selfhost`), opt-in `-tags load` tests, and benchmarks | `.agents/skills/selfhost-e2e/SKILL.md` |
 | `docs/design/` | Holistic living technical design specs (one owning doc per major subsystem; never append-only) | [docs/design/AGENTS.md](docs/design/AGENTS.md) |
 
 Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` — follow [docs/design/AGENTS.md](docs/design/AGENTS.md) when updating or consolidating design specs (rewrite existing sections in place rather than appending dated phases or creating one-off numbered proposals).

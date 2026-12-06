@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"gitslice.io/gitslice/internal/metrics"
-	"gitslice.io/gitslice/internal/requestid"
+	"gitslice.io/gitslice/server/internal/metrics"
+	"gitslice.io/gitslice/server/internal/requestid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"

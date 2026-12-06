@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gitslice.io/gitslice/internal/activity"
-	"gitslice.io/gitslice/internal/bgloop"
-	"gitslice.io/gitslice/internal/storage"
+	"gitslice.io/gitslice/server/internal/activity"
+	"gitslice.io/gitslice/server/internal/bgloop"
+	"gitslice.io/gitslice/server/storage"
 )
 
 const (

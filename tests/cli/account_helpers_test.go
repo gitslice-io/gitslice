@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/auth/servicetoken"
-	"gitslice.io/gitslice/internal/cli"
-	"gitslice.io/gitslice/internal/postgres"
+	"gitslice.io/gitslice/cli"
+	"gitslice.io/gitslice/contracts/servicetoken"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/postgres"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"

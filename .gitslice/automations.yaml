@@ -5,10 +5,13 @@ defaults:
   required: true
   timeout: "20m"
   build:
-    dockerfile: ops/ci/Dockerfile
+    dockerfile: ci/Dockerfile
     inputs:
+      - go.work
       - go.mod
       - go.sum
+      - proto/go.mod
+      - proto/go.sum
       - core/go.mod
       - core/go.sum
       - vfs/go.mod
@@ -19,8 +22,14 @@ defaults:
       - client/fusefs/go.sum
       - client/nfsfs/go.mod
       - client/nfsfs/go.sum
-      - ops/proto/versions.env
-      - ops/proto/install-tools.sh
+      - contracts/go.mod
+      - contracts/go.sum
+      - server/go.mod
+      - server/go.sum
+      - cli/go.mod
+      - cli/go.sum
+      - ci/proto/versions.env
+      - ci/proto/install-tools.sh
   # Shared by every Go CI automation here, so vet, test and build reuse compiled packages.
   cache: ["/cache/go-build"]
   env:
@@ -60,31 +69,31 @@ automations:
   vet:
     description: "go vet across all Go modules"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["**/*.go", "**/go.mod", "**/go.sum"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work"]
     action:
       bash:
-        run: 'for dir in . proto core vfs client client/fusefs client/nfsfs contracts server cli; do [ -f "$dir/go.mod" ] || continue; (cd "$dir" && GOWORK=off go vet ./...) || exit 1; done'
+        run: 'for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do (cd "$dir" && GOWORK=off go vet ./...) || exit 1; done'
 
   test:
     description: "Go unit tests across all Go modules"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**", "internal/postgres/migrations_mysql/**", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**"]
     action:
       bash:
-        run: 'for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do [ -f "$dir/go.mod" ] || continue; (cd "$dir" && GOWORK=off env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL go test ./...) || exit 1; done'
+        run: 'for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL GOWORK=off go test ./...) || exit 1; done'
 
   build:
     description: "Build the gs CLI and server, and gs for macOS and Windows"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["**/*.go", "**/go.mod", "**/go.sum"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work"]
     action:
       bash:
-        run: "go build ./cmd/... && for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done"
+        run: "go build ./cmd/... && (cd server && GOWORK=off go build ./cmd/...) && (cd cli && GOWORK=off go build ./cmd/gs) && for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done"
 
   proto:
     description: "buf lint, buf format, and Go protobuf stub freshness"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["proto/**", "buf.yaml", "buf.gen.yaml", "buf.gen.web.yaml", "ops/proto/**"]
+    paths: ["proto/**", "buf.yaml", "buf.gen.yaml", "buf.gen.web.yaml", "ci/proto/**"]
     action:
       bash:
         run: |
@@ -100,22 +109,16 @@ automations:
   e2e-postgres:
     description: "PostgreSQL storage end-to-end tests"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**", "server/postgres/migrations/**"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**"]
     action:
       bash:
         services: [postgres]
-        run: |
-          export GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable"
-          if [ -d server/postgres ]; then
-            cd server && GOWORK=off go test -count=1 ./postgres
-          else
-            go test -count=1 ./internal/postgres
-          fi
+        run: '(cd server && GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" GOWORK=off go test -count=1 ./postgres)'
 
   e2e-cli:
     description: "CLI end-to-end tests against PostgreSQL"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**", "server/postgres/migrations/**"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**"]
     action:
       bash:
         services: [postgres]
@@ -124,7 +127,7 @@ automations:
   e2e-rpc:
     description: "RPC end-to-end tests against PostgreSQL"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["**/*.go", "**/go.mod", "**/go.sum", "internal/postgres/migrations/**", "server/postgres/migrations/**"]
+    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**"]
     action:
       bash:
         services: [postgres]
@@ -133,32 +136,20 @@ automations:
   e2e-mysql:
     description: "MySQL 8.0 storage migration, conformance, and extended store tests"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["internal/postgres/**", "internal/sqldb/**", "internal/storage/**", "server/postgres/**", "server/internal/sqldb/**", "server/storage/**", "go.mod", "go.sum", "server/go.mod", "server/go.sum"]
+    paths: ["server/postgres/**", "server/internal/sqldb/**", "server/storage/**", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
     action:
       bash:
         services: [mysql]
-        run: |
-          export GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@mysql:3306/gitslice_test"
-          if [ -d server/postgres ]; then
-            cd server && GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL"
-          else
-            go test -count=1 ./internal/postgres -run "TestNormalizeMySQLDSN|TestMySQL"
-          fi
+        run: '(cd server && GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@mysql:3306/gitslice_test" GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL")'
 
   e2e-tidb:
     description: "TiDB storage migration, conformance, and extended store tests"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["internal/postgres/**", "internal/sqldb/**", "internal/storage/**", "server/postgres/**", "server/internal/sqldb/**", "server/storage/**", "go.mod", "go.sum", "server/go.mod", "server/go.sum"]
+    paths: ["server/postgres/**", "server/internal/sqldb/**", "server/storage/**", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
     action:
       bash:
         services: [tidb]
-        run: |
-          export GITSLICE_TEST_MYSQL_URL="tidb://root@tidb:4000/test"
-          if [ -d server/postgres ]; then
-            cd server && GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL"
-          else
-            go test -count=1 ./internal/postgres -run "TestNormalizeMySQLDSN|TestMySQL"
-          fi
+        run: '(cd server && GITSLICE_TEST_MYSQL_URL="tidb://root@tidb:4000/test" GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL")'
 
   # Releases (design/21 "Releases"): a new vX.Y.Z tag (gs tag create) runs
   # the reporting worker ops/runbook.js, like the runbooks below. The ops
@@ -182,17 +173,15 @@ automations:
     on: [push, manual]
     paths:
       - cmd/gs/**
-      - internal/cli/**
-      - internal/runnerd/**
-      - internal/selfupdate/**
-      - internal/checkexec/**
-      - internal/mcpserver/**
+      - cli/**
+      - contracts/**
       - client/**
       - core/**
       - vfs/**
       - proto/**
       - go.mod
       - go.sum
+      - go.work
     manual:
       roles: [admin, writer]
     inputs:
@@ -436,7 +425,7 @@ automations:
   deploy-server-vm:
     description: Build static gitslice-server and activate on the production VM via @gitslice/prod-vm-runners
     on: [push, manual]
-    paths: [cmd/**, core/**, vfs/**, client/**, internal/**, proto/**, server/**, service/**, "**/go.mod", "**/go.sum", ops/vm/**]
+    paths: [cmd/**, core/**, vfs/**, client/**, contracts/**, proto/**, server/**, cli/**, "**/go.mod", "**/go.sum", go.work, ops/vm/**]
     manual:
       roles: [admin, writer]
     concurrency_group: prod-vm-server

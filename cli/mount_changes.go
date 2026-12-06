@@ -1,0 +1,72 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"text/tabwriter"
+	"time"
+
+	"gitslice.io/gitslice/cli/mountd"
+)
+
+type mountChangesOutput struct {
+	ID         string               `json:"id"`
+	Ref        string               `json:"ref"`
+	MountPath  string               `json:"mount_path"`
+	CurrentSeq uint64               `json:"current_seq"`
+	Truncated  bool                 `json:"truncated"`
+	Events     []mountd.ChangeEvent `json:"events"`
+}
+
+func (r Runner) runMountChanges(ctx context.Context, opts commandOptions, selector string, since uint64) error {
+	_ = ctx
+	rec, err := r.findMountRecord(selector)
+	if err != nil {
+		return err
+	}
+	reply, err := r.callMountDaemon(rec.ID, mountControlRequest{Op: "changes", Since: since})
+	if err != nil {
+		if errors.Is(err, errMountUnreachable) {
+			return userError("not_mounted", rec.MountPath+" is not mounted", "Run gs mount "+rec.MountPath+" first.")
+		}
+		return err
+	}
+	events := reply.Events
+	if events == nil {
+		events = []mountd.ChangeEvent{}
+	}
+	out := mountChangesOutput{
+		ID:         rec.ID,
+		Ref:        rec.Account + ":" + rec.Slice,
+		MountPath:  rec.MountPath,
+		CurrentSeq: reply.CurrentSeq,
+		Truncated:  reply.Truncated,
+		Events:     events,
+	}
+	return writeSchemaOutput(r, opts, out, func() error {
+		if out.Truncated {
+			fmt.Fprintf(r.Stdout, "note: change journal wrapped since sequence %d; older events were evicted\n", since)
+		}
+		if len(out.Events) == 0 {
+			fmt.Fprintf(r.Stdout, "no changes since sequence %d (current sequence: %d)\n", since, out.CurrentSeq)
+			return nil
+		}
+		tw := tabwriter.NewWriter(r.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "SEQ\tTIME\tOP\tPATH")
+		for _, ev := range out.Events {
+			ts := "-"
+			if !ev.Time.IsZero() {
+				ts = ev.Time.UTC().Format(time.RFC3339)
+			}
+			displayPath := ev.Path
+			if ev.OldPath != "" {
+				displayPath = ev.OldPath + " -> " + ev.Path
+			}
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\n", ev.Seq, ts, ev.Op, displayPath)
+		}
+		_ = tw.Flush()
+		fmt.Fprintf(r.Stdout, "current sequence: %d\n", out.CurrentSeq)
+		return nil
+	})
+}

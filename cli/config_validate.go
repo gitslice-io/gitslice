@@ -1,0 +1,935 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/contracts/configvalidate"
+	configv1 "gitslice.io/gitslice/proto/config/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+type configValidateIssueOutput struct {
+	Path     string `json:"path"`
+	Kind     string `json:"kind"`
+	Entry    string `json:"entry,omitempty"`
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Line     int32  `json:"line,omitempty"`
+	Source   string `json:"source,omitempty"`
+}
+
+type configValidateFileOutput struct {
+	Path            string                      `json:"path"`
+	Kind            string                      `json:"kind"`
+	Valid           bool                        `json:"valid"`
+	EntryCount      int32                       `json:"entry_count"`
+	Entries         []string                    `json:"entries,omitempty"`
+	LocalValidated  bool                        `json:"local_validated"`
+	ServerValidated bool                        `json:"server_validated"`
+	ServerWarning   string                      `json:"server_warning,omitempty"`
+	Issues          []configValidateIssueOutput `json:"issues,omitempty"`
+}
+
+type configValidateOutput struct {
+	Valid           bool                        `json:"valid"`
+	SchemaVersion   string                      `json:"schema_version"`
+	Target          string                      `json:"target"`
+	Severity        string                      `json:"severity"`
+	LocalValidated  bool                        `json:"local_validated"`
+	ServerValidated bool                        `json:"server_validated"`
+	ServerWarning   string                      `json:"server_warning,omitempty"`
+	ErrorCount      int32                       `json:"error_count"`
+	WarningCount    int32                       `json:"warning_count"`
+	Files           []configValidateFileOutput  `json:"files"`
+	Issues          []configValidateIssueOutput `json:"issues,omitempty"`
+}
+
+type configValidateParams struct {
+	Targets              []string
+	Severity             string
+	Target               string
+	StrictServer         bool
+	Kind                 string
+	LegacyAutomationMode bool
+}
+
+type discoveredConfigFile struct {
+	absPath     string
+	displayPath string
+	kind        configv1.ConfigKind
+	template    bool
+}
+
+func (r Runner) validateCommand(opts *commandOptions) *cobra.Command {
+	var severity, target, kind string
+	var offline, local, strictServer bool
+
+	cmd := &cobra.Command{
+		Use:     "validate [path...]",
+		Aliases: []string{"lint"},
+		Short:   "Validate .gitslice/ config files locally and against the connected server",
+		Long: "Validate .gitslice/{agent,automations,checks,hooks,owners,merge}.yaml files (default: all supported\n" +
+			"config files in the current directory or workspace) for YAML syntax, canonical schema\n" +
+			"rules, cross-file check references, and live server schema compatibility.\n\n" +
+			"Use --target=both (default) to check both the local CLI schema and the connected server,\n" +
+			"--target=local (or --offline/--local) for offline checks, or --target=server to require\n" +
+			"server-side validation. Use --severity=warn to report issues as warnings and exit 0.",
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			effectiveTarget := target
+			if offline || local {
+				if cmd.Flags().Changed("target") && strings.ToLower(strings.TrimSpace(target)) != "local" {
+					return userError("invalid_argument", fmt.Sprintf("cannot combine --offline/--local with --target=%s", target), "Use either --target=local or drop --offline/--local.")
+				}
+				effectiveTarget = "local"
+			}
+			return r.runConfigValidate(cmd.Context(), *opts, configValidateParams{
+				Targets:      args,
+				Severity:     severity,
+				Target:       effectiveTarget,
+				StrictServer: strictServer,
+				Kind:         kind,
+			})
+		},
+	}
+	cmd.Flags().StringVar(&severity, "severity", "error", "issue severity: error (exit non-zero) or warn (advisory, exit 0)")
+	cmd.Flags().StringVar(&target, "target", "both", "validation target: both, server, or local")
+	cmd.Flags().BoolVar(&offline, "offline", false, "validate locally only (alias for --target=local)")
+	cmd.Flags().BoolVar(&local, "local", false, "validate locally only (alias for --target=local)")
+	cmd.Flags().BoolVar(&strictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
+	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one config kind: agent, automations, checks, hooks, owners, merge, or template")
+	withSchemaOutput[configValidateOutput](cmd)
+	return cmd
+}
+
+func (r Runner) runConfigValidate(ctx context.Context, opts commandOptions, params configValidateParams) error {
+	out, err := r.evaluateConfigValidation(ctx, opts, params)
+	if err != nil {
+		return err
+	}
+
+	if opts.JSONOutput() {
+		if err := r.writeJSONOutput(opts, out); err != nil {
+			return err
+		}
+		if !out.Valid {
+			return userError("invalid_config", "one or more config files failed validation", "")
+		}
+		return nil
+	}
+
+	r.printConfigValidateText(opts, out)
+	if !out.Valid {
+		return userError("invalid_config", "config validation failed", "Fix the errors above before submitting.")
+	}
+	return nil
+}
+
+func (r Runner) printConfigValidateText(opts commandOptions, out configValidateOutput) {
+	for _, f := range out.Files {
+		var fileErrs, fileWarns int
+		for _, iss := range f.Issues {
+			if iss.Severity == "warning" {
+				fileWarns++
+			} else {
+				fileErrs++
+			}
+		}
+		mode := validationModeLabel(f.LocalValidated, f.ServerValidated)
+		if !opts.Quiet {
+			switch {
+			case !f.Valid:
+				fmt.Fprintf(r.Stdout, "fail\t%s\t(%s, %d error(s), %s)\n", f.Path, f.Kind, fileErrs, mode)
+			case fileWarns > 0:
+				fmt.Fprintf(r.Stdout, "warn\t%s\t(%s, %d %s, %d warning(s), %s)\n", f.Path, f.Kind, f.EntryCount, configEntryNoun(f.Kind, f.EntryCount), fileWarns, mode)
+			default:
+				fmt.Fprintf(r.Stdout, "ok\t%s\t(%s, %d %s, %s)\n", f.Path, f.Kind, f.EntryCount, configEntryNoun(f.Kind, f.EntryCount), mode)
+			}
+		}
+		for _, iss := range f.Issues {
+			loc := iss.Path
+			if iss.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", loc, iss.Line)
+			}
+			var metaParts []string
+			if iss.Entry != "" {
+				metaParts = append(metaParts, iss.Entry)
+			}
+			if iss.Source == "server" {
+				metaParts = append(metaParts, "server")
+			}
+			meta := ""
+			if len(metaParts) > 0 {
+				meta = " (" + strings.Join(metaParts, ", ") + ")"
+			}
+			fmt.Fprintf(r.stderr(), "%s: %s [%s]%s: %s\n", iss.Severity, loc, iss.Code, meta, iss.Message)
+		}
+	}
+	if out.ServerWarning != "" && !opts.Quiet {
+		fmt.Fprintf(r.stderr(), "warning: %s\n", out.ServerWarning)
+	}
+	if !opts.Quiet {
+		fmt.Fprintf(r.Stdout, "validated %d file(s): %d error(s), %d warning(s)\n", len(out.Files), out.ErrorCount, out.WarningCount)
+	}
+}
+
+func validationModeLabel(localOK, serverOK bool) string {
+	switch {
+	case localOK && serverOK:
+		return "local + server"
+	case serverOK:
+		return "server"
+	default:
+		return "local"
+	}
+}
+
+func configEntryNoun(kind string, count int32) string {
+	switch kind {
+	case "automations":
+		if count == 1 {
+			return "automation"
+		}
+		return "automations"
+	case "checks":
+		if count == 1 {
+			return "check"
+		}
+		return "checks"
+	case "owners", "merge":
+		if count == 1 {
+			return "rule"
+		}
+		return "rules"
+	case "template":
+		if count == 1 {
+			return "template"
+		}
+		return "templates"
+	default:
+		if count == 1 {
+			return "entry"
+		}
+		return "entries"
+	}
+}
+
+func (r Runner) evaluateConfigValidation(ctx context.Context, opts commandOptions, params configValidateParams) (configValidateOutput, error) {
+	sevName, protoSev, err := parseValidateSeverity(params.Severity)
+	if err != nil {
+		return configValidateOutput{}, err
+	}
+	targetName, err := parseValidateTarget(params.Target)
+	if err != nil {
+		return configValidateOutput{}, err
+	}
+	kindFilter, templateOnly, err := parseValidateKind(params.Kind)
+	if err != nil {
+		return configValidateOutput{}, err
+	}
+
+	discovered, err := r.discoverConfigFiles(params.Targets, kindFilter, templateOnly, params.LegacyAutomationMode)
+	if err != nil {
+		return configValidateOutput{}, err
+	}
+
+	inputs := make([]*configv1.ConfigFileInput, 0, len(discovered))
+	absByDisplay := make(map[string]string, len(discovered))
+	templateByDisplay := make(map[string]bool, len(discovered))
+	for _, f := range discovered {
+		raw, readErr := os.ReadFile(f.absPath)
+		if readErr != nil {
+			return configValidateOutput{}, userError("file_not_found", fmt.Sprintf("cannot read %s: %v", f.displayPath, readErr), "")
+		}
+		inputs = append(inputs, &configv1.ConfigFileInput{
+			Path:    f.displayPath,
+			Kind:    f.kind,
+			Content: raw,
+		})
+		absByDisplay[f.displayPath] = f.absPath
+		if f.template {
+			templateByDisplay[f.displayPath] = true
+		}
+	}
+
+	runLocal := targetName == "local" || targetName == "both"
+	runServer := targetName == "server" || targetName == "both"
+
+	fileResults := make([]*configValidateFileOutput, len(inputs))
+	byPath := make(map[string]*configValidateFileOutput, len(inputs))
+	for i, in := range inputs {
+		k := in.GetKind()
+		if k == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+			if detected, ok := configvalidate.KindFromPath(in.GetPath()); ok {
+				k = detected
+			}
+		}
+		kindLabel := configvalidate.KindName(k)
+		if templateByDisplay[in.GetPath()] || (k == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && configvalidate.DetectStandaloneTemplate(in.GetPath(), in.GetContent())) {
+			kindLabel = "template"
+			templateByDisplay[in.GetPath()] = true
+		}
+		f := &configValidateFileOutput{
+			Path:  in.GetPath(),
+			Kind:  kindLabel,
+			Valid: true,
+		}
+		fileResults[i] = f
+		byPath[in.GetPath()] = f
+	}
+
+	schemaVersion := configvalidate.SchemaVersion
+	if runLocal {
+		var standardInputs []*configv1.ConfigFileInput
+		for _, in := range inputs {
+			if templateByDisplay[in.GetPath()] {
+				lr := configvalidate.ValidateTemplateFile(in.GetPath(), in.GetContent(), configvalidate.Options{
+					Severity:      protoSev,
+					IncludeParsed: true,
+				})
+				checkLocalAutomationScripts(absByDisplay[lr.GetPath()], lr, protoSev)
+				f := byPath[lr.GetPath()]
+				if f != nil {
+					f.Kind = "template"
+					f.LocalValidated = true
+					f.EntryCount = lr.GetEntryCount()
+					f.Entries = append([]string(nil), lr.GetEntries()...)
+					for _, iss := range lr.GetIssues() {
+						f.Issues = append(f.Issues, protoIssueToOutput(iss, "local"))
+					}
+				}
+				continue
+			}
+			standardInputs = append(standardInputs, in)
+		}
+		if len(standardInputs) > 0 {
+			localResp := configvalidate.ValidateFiles(standardInputs, configvalidate.Options{
+				Severity:      protoSev,
+				IncludeParsed: true,
+			})
+			if localResp.GetSchemaVersion() != "" {
+				schemaVersion = localResp.GetSchemaVersion()
+			}
+			for _, lr := range localResp.GetFiles() {
+				checkLocalAutomationScripts(absByDisplay[lr.GetPath()], lr, protoSev)
+				f := byPath[lr.GetPath()]
+				if f == nil {
+					continue
+				}
+				f.Kind = configvalidate.KindName(lr.GetKind())
+				f.LocalValidated = true
+				f.EntryCount = lr.GetEntryCount()
+				f.Entries = append([]string(nil), lr.GetEntries()...)
+				for _, iss := range lr.GetIssues() {
+					f.Issues = append(f.Issues, protoIssueToOutput(iss, "local"))
+				}
+			}
+		}
+	}
+
+	var topServerWarning string
+	var serverValidatedAny bool
+	if runServer {
+		cfg, cfgErr := r.readUserConfig()
+		if cfgErr != nil || strings.TrimSpace(cfg.Token) == "" || strings.TrimSpace(cfg.ServerAddr) == "" {
+			if targetName == "server" {
+				if cfgErr != nil {
+					return configValidateOutput{}, cfgErr
+				}
+				return configValidateOutput{}, userError("not_logged_in", "not logged in; cannot run server validation", "Run gs auth login or use --target=local.")
+			}
+			if !params.LegacyAutomationMode {
+				topServerWarning = "not logged in; skipped server schema validation"
+				if params.StrictServer {
+					return configValidateOutput{}, userError("server_validation_unavailable", topServerWarning, "Run gs auth login or drop --strict-server.")
+				}
+			} else if params.StrictServer {
+				return configValidateOutput{}, userError("server_validation_unavailable", "not logged in; cannot verify compatibility with server", "Run gs auth login or drop --strict-server.")
+			}
+		} else {
+			baseURL := serverHTTPBaseURL(cfg.ServerAddr, opts.Insecure || r.Insecure)
+			httpClient := &http.Client{Timeout: 15 * time.Second}
+			srvOut, srvErr := validateConfigsOnServer(ctx, httpClient, baseURL, cfg.Token, inputs, protoSev)
+			if srvErr != nil {
+				if targetName == "server" {
+					return configValidateOutput{}, userError("server_validation_failed", srvErr.Error(), "Check server connectivity or use --target=local.")
+				}
+				topServerWarning = srvErr.Error()
+				for _, f := range fileResults {
+					f.ServerWarning = topServerWarning
+				}
+				if params.StrictServer {
+					return configValidateOutput{}, userError("server_validation_failed", topServerWarning, "Check server connectivity or drop --strict-server.")
+				}
+			} else {
+				if srvOut.warning != "" {
+					topServerWarning = srvOut.warning
+				}
+				if srvOut.resp != nil && srvOut.resp.GetSchemaVersion() != "" && !runLocal {
+					schemaVersion = srvOut.resp.GetSchemaVersion()
+				}
+				if srvOut.resp != nil {
+					for _, sr := range srvOut.resp.GetFiles() {
+						f := byPath[sr.GetPath()]
+						if f == nil {
+							continue
+						}
+						if srvOut.validatedPaths[sr.GetPath()] {
+							f.ServerValidated = true
+							serverValidatedAny = true
+						}
+						if !f.LocalValidated {
+							f.Kind = configvalidate.KindName(sr.GetKind())
+							f.EntryCount = sr.GetEntryCount()
+							f.Entries = append([]string(nil), sr.GetEntries()...)
+						}
+						for _, iss := range sr.GetIssues() {
+							srvIssue := protoIssueToOutput(iss, "server")
+							if protoSev == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+								srvIssue.Severity = "warning"
+							}
+							mergeFileIssue(f, srvIssue)
+						}
+					}
+				}
+				if topServerWarning != "" {
+					for _, f := range fileResults {
+						if !f.ServerValidated {
+							f.ServerWarning = topServerWarning
+						}
+					}
+					if targetName == "server" {
+						// In --target=server mode, fail if any file could not be server-validated.
+						for _, f := range fileResults {
+							if !f.ServerValidated {
+								return configValidateOutput{}, userError("server_validation_unavailable", topServerWarning, "Deploy an updated server supporting /config/validate or use --target=local.")
+							}
+						}
+					}
+					if params.StrictServer {
+						for _, f := range fileResults {
+							if !f.ServerValidated {
+								return configValidateOutput{}, userError("server_validation_unavailable", topServerWarning, "Deploy an updated server supporting /config/validate or drop --strict-server.")
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	out := configValidateOutput{
+		Valid:           true,
+		SchemaVersion:   schemaVersion,
+		Target:          targetName,
+		Severity:        sevName,
+		LocalValidated:  runLocal,
+		ServerValidated: serverValidatedAny,
+		ServerWarning:   topServerWarning,
+		Files:           make([]configValidateFileOutput, 0, len(fileResults)),
+	}
+
+	for _, f := range fileResults {
+		f.Valid = true
+		for _, iss := range f.Issues {
+			out.Issues = append(out.Issues, iss)
+			if iss.Severity == "warning" {
+				out.WarningCount++
+			} else {
+				out.ErrorCount++
+				f.Valid = false
+			}
+		}
+		if !f.Valid {
+			out.Valid = false
+		}
+		out.Files = append(out.Files, *f)
+	}
+	return out, nil
+}
+
+func parseValidateSeverity(raw string) (string, configv1.ValidationSeverity, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "error":
+		return "error", configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR, nil
+	case "warn", "warning":
+		return "warn", configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING, nil
+	default:
+		return "", configv1.ValidationSeverity_VALIDATION_SEVERITY_UNSPECIFIED, userError("invalid_argument", fmt.Sprintf("invalid --severity %q", raw), "Use error or warn.")
+	}
+}
+
+func parseValidateTarget(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "both":
+		return "both", nil
+	case "local":
+		return "local", nil
+	case "server":
+		return "server", nil
+	default:
+		return "", userError("invalid_argument", fmt.Sprintf("invalid --target %q", raw), "Use both, server, or local.")
+	}
+}
+
+func parseValidateKind(raw string) (configv1.ConfigKind, bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, nil
+	case "agent":
+		return configv1.ConfigKind_CONFIG_KIND_AGENT, false, nil
+	case "automations", "automation":
+		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, false, nil
+	case "hooks", "hook":
+		return configv1.ConfigKind_CONFIG_KIND_HOOKS, false, nil
+	case "owners", "owner":
+		return configv1.ConfigKind_CONFIG_KIND_OWNERS, false, nil
+	case "merge":
+		return configv1.ConfigKind_CONFIG_KIND_MERGE, false, nil
+	case "template", "templates":
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true, nil
+	default:
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, userError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use agent, automations, hooks, owners, merge, or template.")
+	}
+}
+
+func (r Runner) discoverConfigFiles(targets []string, kindFilter configv1.ConfigKind, templateOnly bool, legacyAuto bool) ([]discoveredConfigFile, error) {
+	cwd := r.cwd()
+	seen := map[string]bool{}
+	var found []discoveredConfigFile
+
+	addFile := func(absPath string, kind configv1.ConfigKind, isTemplate bool) {
+		cleaned := filepath.Clean(absPath)
+		if seen[cleaned] {
+			return
+		}
+		seen[cleaned] = true
+		display := filepath.ToSlash(cleaned)
+		if rel, err := filepath.Rel(cwd, cleaned); err == nil && rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			display = filepath.ToSlash(rel)
+		}
+		found = append(found, discoveredConfigFile{
+			absPath:     cleaned,
+			displayPath: display,
+			kind:        kind,
+			template:    isTemplate,
+		})
+	}
+
+	walkDir := func(root string) error {
+		return filepath.WalkDir(root, func(walkPath string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case ".git", ".gs", "node_modules", ".tmp":
+					return filepath.SkipDir
+				}
+				if templateOnly && d.Name() == ".gitslice" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if templateOnly {
+				ext := strings.ToLower(filepath.Ext(walkPath))
+				if ext != ".yaml" && ext != ".yml" {
+					return nil
+				}
+				data, rerr := os.ReadFile(walkPath)
+				if rerr != nil || !configvalidate.DetectStandaloneTemplate(walkPath, data) {
+					return nil
+				}
+				addFile(walkPath, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true)
+				return nil
+			}
+			k, ok := configvalidate.KindFromPath(walkPath)
+			if !ok {
+				return nil
+			}
+			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && k != kindFilter {
+				return nil
+			}
+			addFile(walkPath, k, false)
+			return nil
+		})
+	}
+
+	if len(targets) > 0 {
+		for _, t := range targets {
+			p := t
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(cwd, p)
+			}
+			info, err := os.Stat(p)
+			if err != nil {
+				return nil, userError("file_not_found", fmt.Sprintf("cannot read %s: %v", t, err), "")
+			}
+			if info.IsDir() {
+				if err := walkDir(p); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if templateOnly {
+				addFile(p, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true)
+				continue
+			}
+			detected, ok := configvalidate.KindFromPath(p)
+			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+				if ok && detected != kindFilter {
+					continue
+				}
+				addFile(p, kindFilter, false)
+			} else {
+				addFile(p, detected, false)
+			}
+		}
+	} else {
+		_ = walkDir(cwd)
+		if len(found) == 0 {
+			if root, err := workspaceRootFrom(cwd); err == nil && filepath.Clean(root) != filepath.Clean(cwd) {
+				_ = walkDir(root)
+			}
+		}
+	}
+
+	if len(found) == 0 {
+		if legacyAuto {
+			return nil, userError("no_automation_files", "no .gitslice/automations.yaml files found", "Pass a path to .gitslice/automations.yaml or a folder containing one.")
+		}
+		if templateOnly {
+			return nil, userError("no_config_files", "no standalone automation template YAML files found", "Pass a template file path or directory (for example: gs validate --kind template templates/).")
+		}
+		if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+			return nil, userError("no_config_files", fmt.Sprintf("no .gitslice/%s.yaml files found", configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/ config files.")
+		}
+		return nil, userError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/{agent,automations,checks,hooks,owners,merge}.yaml files.")
+	}
+
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].displayPath != found[j].displayPath {
+			return found[i].displayPath < found[j].displayPath
+		}
+		return found[i].absPath < found[j].absPath
+	})
+	return found, nil
+}
+
+func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationResult, sev configv1.ValidationSeverity) {
+	if absPath == "" || res == nil || res.GetAutomations() == nil {
+		return
+	}
+	scriptBaseDir := filepath.Dir(absPath)
+	autos := res.GetAutomations().GetAutomations()
+	names := make([]string, 0, len(autos))
+	for name := range autos {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	checkScript := func(entry, prefix, rel string) {
+		rel = strings.TrimSpace(rel)
+		if rel == "" {
+			return
+		}
+		cleaned := path.Clean(strings.TrimPrefix(rel, "./"))
+		if strings.HasPrefix(rel, "/") || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			return
+		}
+		onDisk := filepath.Join(scriptBaseDir, filepath.FromSlash(cleaned))
+		if _, err := os.Stat(onDisk); err != nil {
+			res.Issues = append(res.Issues, &configv1.ValidationIssue{
+				Path:     res.GetPath(),
+				Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
+				Entry:    entry,
+				Code:     "missing_script",
+				Severity: sev,
+				Message:  fmt.Sprintf("%s: script %s not found at %s", prefix, rel, onDisk),
+			})
+			if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+				res.Valid = false
+			}
+		}
+	}
+
+	for _, name := range names {
+		a := autos[name]
+		if a == nil || a.GetAction() == nil {
+			continue
+		}
+		act := a.GetAction()
+		if act.GetWorker() != "" {
+			checkScript(name, "automation "+name, act.GetWorker())
+		}
+		if act.GetBash() != nil && act.GetBash().GetScript() != "" {
+			checkScript(name, "automation "+name, act.GetBash().GetScript())
+		}
+		for _, step := range act.GetSteps() {
+			if step == nil || step.GetAction() == nil {
+				continue
+			}
+			prefix := fmt.Sprintf("automation %s: step %s", name, step.GetId())
+			if step.GetAction().GetWorker() != "" {
+				checkScript(name, prefix, step.GetAction().GetWorker())
+			}
+			if step.GetAction().GetBash() != nil && step.GetAction().GetBash().GetScript() != "" {
+				checkScript(name, prefix, step.GetAction().GetBash().GetScript())
+			}
+		}
+	}
+}
+
+type serverValidateResult struct {
+	resp           *configv1.ValidateConfigResponse
+	validatedPaths map[string]bool
+	warning        string
+}
+
+func validateConfigsOnServer(
+	ctx context.Context,
+	client *http.Client,
+	baseURL, token string,
+	inputs []*configv1.ConfigFileInput,
+	severity configv1.ValidationSeverity,
+) (*serverValidateResult, error) {
+	reqMsg := &configv1.ValidateConfigRequest{
+		Files:    inputs,
+		Severity: severity,
+	}
+	payload, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(reqMsg)
+	if err != nil {
+		return nil, fmt.Errorf("encode config validation request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/config/validate", bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("build config validation request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("could not reach %s for server schema check (%v)", baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return validateConfigsViaLegacyFallback(ctx, client, baseURL, token, inputs, severity)
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, fmt.Errorf("server schema check HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read server validation response: %w", err)
+	}
+	var parsed configv1.ValidateConfigResponse
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("decode server validation response: %w", err)
+	}
+	validated := make(map[string]bool, len(parsed.GetFiles()))
+	for _, f := range parsed.GetFiles() {
+		validated[f.GetPath()] = true
+	}
+	return &serverValidateResult{
+		resp:           &parsed,
+		validatedPaths: validated,
+	}, nil
+}
+
+func validateConfigsViaLegacyFallback(
+	ctx context.Context,
+	client *http.Client,
+	baseURL, token string,
+	inputs []*configv1.ConfigFileInput,
+	severity configv1.ValidationSeverity,
+) (*serverValidateResult, error) {
+	out := &configv1.ValidateConfigResponse{
+		Valid:         true,
+		SchemaVersion: configvalidate.SchemaVersion,
+	}
+	validated := make(map[string]bool)
+	var fallbackWarn string
+	anyLegacyNotFound := false
+	anyNonAutomation := false
+
+	for _, in := range inputs {
+		kind := in.GetKind()
+		if kind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+			if detected, ok := configvalidate.KindFromPath(in.GetPath()); ok {
+				kind = detected
+			}
+		}
+		fileRes := &configv1.FileValidationResult{
+			Path:  in.GetPath(),
+			Kind:  kind,
+			Valid: true,
+		}
+		if kind != configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS {
+			anyNonAutomation = true
+			out.Files = append(out.Files, fileRes)
+			continue
+		}
+
+		srvValid, srvNames, srvWarn, srvErr := validateAutomationFileOnLegacyServer(ctx, client, baseURL, token, in.GetContent())
+		if srvErr != nil {
+			issue := &configv1.ValidationIssue{
+				Path:     in.GetPath(),
+				Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
+				Code:     classifyLegacyErrorCode(srvErr.Error()),
+				Severity: severity,
+				Message:  srvErr.Error(),
+				Line:     extractLegacyLine(srvErr.Error()),
+			}
+			fileRes.Issues = append(fileRes.Issues, issue)
+			out.Issues = append(out.Issues, issue)
+			if severity == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+				out.WarningCount++
+			} else {
+				fileRes.Valid = false
+				out.Valid = false
+				out.ErrorCount++
+			}
+			validated[in.GetPath()] = true
+		} else if srvWarn != "" {
+			if strings.Contains(srvWarn, "predates /automation-validate") {
+				anyLegacyNotFound = true
+			}
+			fallbackWarn = srvWarn
+		} else if srvValid {
+			validated[in.GetPath()] = true
+			fileRes.Entries = srvNames
+			fileRes.EntryCount = int32(len(srvNames))
+		}
+		out.Files = append(out.Files, fileRes)
+	}
+
+	switch {
+	case anyLegacyNotFound:
+		fallbackWarn = fmt.Sprintf("connected server (%s) predates /config/validate and /automation-validate; deploy updated server before landing new config fields", baseURL)
+	case fallbackWarn != "":
+		// preserve specific transport/HTTP warning from legacy endpoint
+	case anyNonAutomation:
+		fallbackWarn = fmt.Sprintf("connected server (%s) only supports /automation-validate (not /config/validate); non-automation configs were not server-validated", baseURL)
+	default:
+		fallbackWarn = fmt.Sprintf("connected server (%s) only supports /automation-validate (not /config/validate); fell back to /automation-validate", baseURL)
+	}
+
+	return &serverValidateResult{
+		resp:           out,
+		validatedPaths: validated,
+		warning:        fallbackWarn,
+	}, nil
+}
+
+func validateAutomationFileOnLegacyServer(ctx context.Context, client *http.Client, baseURL, token string, raw []byte) (bool, []string, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/automation-validate", bytes.NewReader(raw))
+	if err != nil {
+		return false, nil, "", nil
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/x-yaml")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, nil, fmt.Sprintf("could not reach %s for server schema check (%v)", baseURL, err), nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil, fmt.Sprintf("connected server (%s) predates /automation-validate; deploy updated server before landing new automation fields", baseURL), nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return false, nil, fmt.Sprintf("server schema check HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg))), nil
+	}
+	var payload struct {
+		Valid       bool     `json:"valid"`
+		Automations []string `json:"automations"`
+		Error       string   `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return false, nil, "", nil
+	}
+	if !payload.Valid {
+		return false, nil, "", fmt.Errorf("%s", payload.Error)
+	}
+	return true, payload.Automations, "", nil
+}
+
+func protoIssueToOutput(iss *configv1.ValidationIssue, source string) configValidateIssueOutput {
+	sev := "error"
+	if iss.GetSeverity() == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+		sev = "warning"
+	}
+	return configValidateIssueOutput{
+		Path:     iss.GetPath(),
+		Kind:     configvalidate.KindName(iss.GetKind()),
+		Entry:    iss.GetEntry(),
+		Code:     iss.GetCode(),
+		Severity: sev,
+		Message:  iss.GetMessage(),
+		Line:     iss.GetLine(),
+		Source:   source,
+	}
+}
+
+func mergeFileIssue(f *configValidateFileOutput, incoming configValidateIssueOutput) {
+	for i := range f.Issues {
+		existing := &f.Issues[i]
+		if existing.Entry == incoming.Entry &&
+			existing.Code == incoming.Code &&
+			existing.Line == incoming.Line &&
+			existing.Message == incoming.Message {
+			if existing.Source == "local" && incoming.Source == "server" {
+				existing.Source = "local+server"
+			}
+			return
+		}
+	}
+	f.Issues = append(f.Issues, incoming)
+}
+
+var (
+	legacyUnknownFieldRe = regexp.MustCompile(`field .+ not found in type `)
+	legacyLineRe         = regexp.MustCompile(`\bline (\d+):`)
+)
+
+func classifyLegacyErrorCode(msg string) string {
+	if legacyUnknownFieldRe.MatchString(msg) {
+		return configvalidate.CodeUnknownField
+	}
+	if strings.Contains(strings.ToLower(msg), "yaml:") {
+		return configvalidate.CodeSyntaxError
+	}
+	return configvalidate.CodeSchemaError
+}
+
+func extractLegacyLine(msg string) int32 {
+	m := legacyLineRe.FindStringSubmatch(msg)
+	if len(m) != 2 {
+		return 0
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return int32(n)
+}

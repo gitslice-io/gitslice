@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/cli"
+	"gitslice.io/gitslice/cli"
 )
 
 func TestPartialStackSubmitThenSyncAdvancesOpenChildrenWithoutDetach(t *testing.T) {

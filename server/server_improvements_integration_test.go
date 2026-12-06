@@ -13,16 +13,16 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/activity"
-	"gitslice.io/gitslice/internal/authctx"
-	"gitslice.io/gitslice/internal/commitgraph"
-	"gitslice.io/gitslice/internal/derived"
-	"gitslice.io/gitslice/internal/indexworker"
-	"gitslice.io/gitslice/internal/qos"
-	"gitslice.io/gitslice/internal/storage"
-	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/activity"
+	"gitslice.io/gitslice/server/internal/commitgraph"
+	"gitslice.io/gitslice/server/internal/derived"
+	"gitslice.io/gitslice/server/internal/indexworker"
+	"gitslice.io/gitslice/server/internal/qos"
+	"gitslice.io/gitslice/server/service"
+	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 type stubDerivedIndexStore struct {

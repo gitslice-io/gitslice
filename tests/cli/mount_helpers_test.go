@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/cli"
-	"gitslice.io/gitslice/internal/mountd"
+	"gitslice.io/gitslice/cli"
+	"gitslice.io/gitslice/cli/mountd"
 )
 
 // isolateClientCache lets each home keep its own content cache even when the

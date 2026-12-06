@@ -7,10 +7,10 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
-	"gitslice.io/gitslice/internal/storage"
-	"gitslice.io/gitslice/internal/storage/memory"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/service"
+	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 func TestConnectMountsPublicRepoImageRoute(t *testing.T) {

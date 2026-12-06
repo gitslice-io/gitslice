@@ -36,7 +36,7 @@ package main
 import (
 	"os"
 
-	"gitslice.io/gitslice/internal/cli"
+	"gitslice.io/gitslice/cli"
 )
 
 func main() {

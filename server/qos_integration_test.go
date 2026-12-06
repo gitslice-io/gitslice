@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/authctx"
-	"gitslice.io/gitslice/internal/qos"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/qos"
+	"gitslice.io/gitslice/server/service"
 )
 
 func TestServerQoSWiringConnectAndGRPC(t *testing.T) {

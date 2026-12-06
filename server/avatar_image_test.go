@@ -5,8 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"gitslice.io/gitslice/internal/storage/memory"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/service"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 func TestConnectMountsAvatarImageRoute(t *testing.T) {

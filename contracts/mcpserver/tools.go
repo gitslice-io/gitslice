@@ -1,0 +1,422 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"path"
+	"strings"
+	"unicode/utf8"
+
+	"google.golang.org/grpc"
+
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/model"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+)
+
+const (
+	mcpReadMaxBytes    = 512 << 10
+	mcpListMaxEntries  = 2000
+	mcpSearchMaxFiles  = 10000
+	mcpSearchFileBytes = 1 << 20
+	mcpSearchBatch     = 200
+	mcpSearchLineChars = 300
+	mcpDefaultMatches  = 100
+	mcpMaxMatches      = 1000
+	mcpDefaultHistory  = 20
+	mcpMaxHistory      = 200
+	mcpMaxEditsPerCall = 500
+)
+
+// ReadTarget names a remote file to prefetch into the object cache.
+type ReadTarget struct {
+	Path        string
+	ContentHash string
+	Size        int64
+}
+
+// BackendDeps configures an MCP tool Backend.
+type BackendDeps struct {
+	Conn              *grpc.ClientConn
+	Slices            SliceClient
+	Repo              RepositoryClient
+	Changesets        ChangesetClient
+	Checks            CheckClient
+	Stacks            StackClient
+	SymbolIndex       SymbolIndex         // optional; accelerates find_symbols and find_references via derived/sharded symbol indexes
+	CodeSearchIndex   CodeSearchIndex     // optional; accelerates search_code via stateless range-read trigram shards
+	DirectoryStats    DirectoryStatsIndex // optional; accelerates codebase_map with O(1) recursive fsnodes totals
+	AuthCtx           func(ctx context.Context) context.Context
+	Cache             *clientcache.ObjectCache
+	DefaultSlice      string
+	ResolveSliceRef   func(ctx context.Context, value string) (*corev1.SliceRef, error)
+	FetchSingle       func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error)
+	FetchSingleAtTree func(ctx context.Context, slice *corev1.SliceRef, commitID, rootTreeID, path string) ([]byte, bool, error)
+	PrefetchToCache   func(ctx context.Context, slice *corev1.SliceRef, commitID string, targets []ReadTarget) (map[string][]byte, error)
+	ReadCached        func(hash string) ([]byte, bool, error)
+	UploadEdits       func(ctx context.Context, slice *corev1.SliceRef, edits []*corev1.FileEdit, byHash map[string][]byte) error
+	LatestCheckRuns   func(runs []*corev1.CheckRun, patchsetID string) []*corev1.CheckRun
+	WebResourceURL    func(path string) string
+}
+
+// Backend implements Gitslice's MCP tool suite against a gRPC connection and
+// local object cache.
+type Backend struct {
+	deps BackendDeps
+}
+
+// NewBackend creates an MCP tool backend from deps.
+func NewBackend(deps BackendDeps) *Backend {
+	deps.DefaultSlice = strings.TrimSpace(deps.DefaultSlice)
+	return &Backend{deps: deps}
+}
+
+func (b *Backend) ctx(ctx context.Context) context.Context {
+	if b.deps.AuthCtx != nil {
+		return b.deps.AuthCtx(ctx)
+	}
+	return ctx
+}
+
+// Schema builds a JSON Schema object definition for an MCP tool.
+func Schema(required []string, properties map[string]any) map[string]any {
+	out := map[string]any{"type": "object", "properties": properties}
+	if len(required) > 0 {
+		out["required"] = required
+	}
+	return out
+}
+
+// Str builds a JSON Schema string property definition.
+func Str(description string) map[string]any {
+	return map[string]any{"type": "string", "description": description}
+}
+
+const sliceArg = "The slice, as account/slice. Defaults to gs mcp's --slice, or the workspace's."
+
+// Tools returns the full set of Gitslice MCP tools backed by b.
+func (b *Backend) Tools() []Tool {
+	return []Tool{
+		{
+			Name:        "read_file",
+			Description: "Read a file from a slice at its latest commit. Text comes back as text (up to 512 KiB, truncated beyond, with start_line/end_line to read a part); a binary file is reported, not returned.",
+			InputSchema: Schema([]string{"path"}, map[string]any{
+				"path":       Str("Repository path, such as /acme/app/main.go, or relative to the slice's folder."),
+				"slice":      Str(sliceArg),
+				"start_line": map[string]any{"type": "integer", "description": "First line to return, 1-based."},
+				"end_line":   map[string]any{"type": "integer", "description": "Last line to return."},
+			}),
+			Call: b.readFile,
+		},
+		{
+			Name:        "list_directory",
+			Description: "List a folder in a slice: names, kinds and sizes. recursive lists everything under it (up to 2000 entries).",
+			InputSchema: Schema(nil, map[string]any{
+				"path":      Str("Folder path; defaults to the slice's folder."),
+				"slice":     Str(sliceArg),
+				"recursive": map[string]any{"type": "boolean", "description": "List everything under the folder."},
+			}),
+			Call: b.listDirectory,
+		},
+		{
+			Name:        "search",
+			Description: "Search file contents in a slice with a regular expression (RE2 syntax), like grep -n. Files are fetched once and kept in the local cache, so later searches are fast.",
+			InputSchema: Schema([]string{"pattern"}, map[string]any{
+				"pattern":     Str("Regular expression (RE2), matched per line."),
+				"path":        Str("Folder to search; defaults to the slice's folder."),
+				"slice":       Str(sliceArg),
+				"glob":        Str("Only files whose path relative to the searched folder matches, such as **/*.go."),
+				"ignore_case": map[string]any{"type": "boolean"},
+				"max_results": map[string]any{"type": "integer", "description": "Matches to return, default 100, at most 1000."},
+			}),
+			Call: b.search,
+		},
+		{
+			Name:        "codebase_map",
+			Description: "Return a commit-exact, structured directory map of a slice (zero disk hydration, no stale index) with per-folder file counts, byte totals, language breakdown, and spotted AGENTS.md/CLAUDE.md/README.md/.gitslice guide files.",
+			InputSchema: Schema(nil, map[string]any{
+				"slice":       Str(sliceArg),
+				"commit":      Str("Optional commit id to pin the map to; defaults to current HEAD."),
+				"path":        Str("Optional subtree folder prefix; defaults to the slice's included folder(s)."),
+				"max_depth":   map[string]any{"type": "integer", "description": "Maximum directory depth below path (default 3, max 8)."},
+				"max_entries": map[string]any{"type": "integer", "description": "Maximum directory entries returned (default 200, max 2000)."},
+			}),
+			Call: b.codebaseMap,
+		},
+		{
+			Name:        "search_code",
+			Description: "Commit-exact bounded code search across a slice (literal by default, or RE2 regex when regex: true). Skips binary/huge files and noisy generated directories by default, returning path, 1-based line and column, line text, commit_id, truncated flag, and scan stats.",
+			InputSchema: Schema([]string{"query"}, map[string]any{
+				"slice":             Str(sliceArg),
+				"commit":            Str("Optional commit id to search at; defaults to current HEAD."),
+				"query":             Str("Literal substring to match, or RE2 regular expression when regex is true."),
+				"regex":             map[string]any{"type": "boolean", "description": "Treat query as an RE2 regular expression (default false)."},
+				"path_prefix":       Str("Optional folder or file prefix inside the slice to narrow the search."),
+				"glob":              Str("Optional file filter glob such as *.go or **/*.ts."),
+				"case_sensitive":    map[string]any{"type": "boolean", "description": "Match case strictly (default false)."},
+				"max_results":       map[string]any{"type": "integer", "description": "Maximum matches to return (default 50, max 500)."},
+				"max_files_scanned": map[string]any{"type": "integer", "description": "Safety cap on files scanned (default 500, max 2000)."},
+				"include_ignored":   map[string]any{"type": "boolean", "description": "Include normally skipped generated/vendored paths such as node_modules and vendor (default false)."},
+			}),
+			Call: b.searchCode,
+		},
+		{
+			Name:        "find_symbols",
+			Description: "Find commit-exact top-level and member symbol declarations (functions, methods, structs, interfaces, classes, types, consts) across a slice using Gitslice's derived per-tree symbol index when available (Go AST parser for .go files and language-aware matchers for TypeScript/JavaScript, Python, Rust, Java/C#/C/C++, and Protobuf).",
+			InputSchema: Schema(nil, map[string]any{
+				"slice":             Str(sliceArg),
+				"commit":            Str("Optional commit id to inspect; defaults to current HEAD."),
+				"query":             Str("Optional symbol name or substring filter (case-insensitive; exact and prefix matches rank first)."),
+				"kind":              map[string]any{"type": "string", "enum": []string{"function", "type", "struct", "interface", "class", "method", "const"}, "description": "Optional symbol kind filter."},
+				"path_prefix":       Str("Optional folder or file prefix inside the slice to narrow the search."),
+				"max_results":       map[string]any{"type": "integer", "description": "Maximum symbols to return (default 50, max 500)."},
+				"max_files_scanned": map[string]any{"type": "integer", "description": "Safety cap on source files scanned during live fallback (default 500, max 2000)."},
+			}),
+			Call: b.findSymbols,
+		},
+		{
+			Name:        "find_references",
+			Description: "Find commit-exact declarations, references/call sites, and imports of a symbol across a slice, backed by Gitslice's derived per-tree symbol/reference index with a bounded live-scan fallback.",
+			InputSchema: Schema([]string{"symbol"}, map[string]any{
+				"slice":             Str(sliceArg),
+				"commit":            Str("Optional commit id to inspect; defaults to current HEAD."),
+				"symbol":            Str("Symbol or imported package/identifier name to find references for."),
+				"kind":              map[string]any{"type": "string", "enum": []string{"declaration", "reference", "import"}, "description": "Optional occurrence kind filter (default: all kinds)."},
+				"path_prefix":       Str("Optional folder or file prefix inside the slice to narrow the search."),
+				"case_sensitive":    map[string]any{"type": "boolean", "description": "Match symbol name case-sensitively (default true)."},
+				"max_results":       map[string]any{"type": "integer", "description": "Maximum references to return (default 100, max 500)."},
+				"max_files_scanned": map[string]any{"type": "integer", "description": "Safety cap on source files scanned during live fallback (default 500, max 2000)."},
+				"include_ignored":   map[string]any{"type": "boolean", "description": "Include normally skipped generated/vendored paths such as node_modules and vendor (default false)."},
+			}),
+			Call: b.findReferences,
+		},
+		{
+			Name:        "history",
+			Description: "Commits that changed a path (or the slice), newest first, with the changeset that landed each.",
+			InputSchema: Schema(nil, map[string]any{
+				"path":  Str("File or folder; defaults to the whole slice."),
+				"slice": Str(sliceArg),
+				"limit": map[string]any{"type": "integer", "description": "Default 20, at most 200."},
+			}),
+			Call: b.history,
+		},
+		{
+			Name:        "blame",
+			Description: "Who last changed each line of a file: runs of lines with their commit, author, time and changeset.",
+			InputSchema: Schema([]string{"path"}, map[string]any{
+				"path":  Str("File path."),
+				"slice": Str(sliceArg),
+			}),
+			Call: b.blame,
+		},
+		{
+			Name: "create_changeset",
+			Description: "Make a changeset of edits on the latest commit (or stacked on parent_changeset), and submit it with submit: true. Each edit is " +
+				`{"op":"write","path":...,"content":...}, {"op":"patch","path":...,"replacements":[{"old_text":...,"new_text":...,"replace_all":false}]}, ` +
+				`{"op":"delete","path":...}, {"op":"move","from":...,"path":...}, {"op":"copy","from":...,"path":...} or {"op":"mkdir","path":...}. ` +
+				"Prefer op: \"patch\" for partial edits on existing files so you do not rewrite entire files. A submit that is refused leaves the " +
+				"changeset open and says why (status blocked, blocked_reason); a required check without a result yet is the usual reason, and submit_changeset tries again.",
+			InputSchema: Schema([]string{"title", "edits"}, map[string]any{
+				"title":            Str("Changeset title: one line, like a commit subject."),
+				"description":      Str("What and why, in Markdown. Shown on the changeset's page and, after the title, in the commit message."),
+				"slice":            Str(sliceArg),
+				"parent_changeset": Str("Optional parent changeset id or handle to stack this changeset on top of (starts parallel CI without waiting on the parent)."),
+				"submit":           map[string]any{"type": "boolean", "description": "Submit after creating it."},
+				"edits": map[string]any{
+					"type":  "array",
+					"items": editItemsSchema(),
+				},
+			}),
+			Call: b.createChangeset,
+		},
+		{
+			Name: "update_changeset",
+			Description: "Push a new patchset to an existing open draft changeset without a local checkout. " +
+				"In default mode \"overlay\", new edits are overlaid onto the changeset's current patchset so untouched edits from earlier patchsets are preserved " +
+				"(and op: \"patch\" reads from the current patchset's tree). In mode \"replace\", edits replace the entire patchset against the changeset's base commit or parent patchset. " +
+				"Supports optional expected_patchset optimistic concurrency check and submit: true.",
+			InputSchema: Schema([]string{"changeset", "edits"}, map[string]any{
+				"changeset": Str("Existing open draft changeset id or handle, such as 8b4ee46085."),
+				"mode": map[string]any{
+					"type":        "string",
+					"enum":        []string{"overlay", "replace"},
+					"description": "How to apply edits: \"overlay\" (default) preserves untouched edits from the current patchset; \"replace\" replaces all edits against the base commit/parent patchset.",
+				},
+				"expected_patchset": Str("Optional optimistic concurrency guard: expected current patchset id, handle, or patchset number (e.g. \"2\"). Fails if another patchset was pushed."),
+				"submit":            map[string]any{"type": "boolean", "description": "Submit after pushing the new patchset."},
+				"edits": map[string]any{
+					"type":  "array",
+					"items": editItemsSchema(),
+				},
+			}),
+			Call: b.updateChangeset,
+		},
+		{
+			Name: "validate_changeset",
+			Description: "Dry-run validate either an existing open changeset, a candidate set of edits, or both (dry-run overlay on an existing changeset) without mutating server state. " +
+				"Runs .gitslice/*.yaml schema validation (checks, hooks, automations, owners, merge, agent), checks slice path bounds and path overlaps against open changesets and active path intents, " +
+				"and reports current submit readiness (approvals, checks, conflicts, submit_blocked_reason) for an existing changeset.",
+			InputSchema: Schema(nil, map[string]any{
+				"changeset":        Str("Optional existing changeset id or handle to validate (and report submit readiness for)."),
+				"slice":            Str(sliceArg + " Optional when changeset is given (inferred from the changeset's authoring slice)."),
+				"parent_changeset": Str("Optional parent changeset id or handle when dry-run validating stacked edits."),
+				"edits": map[string]any{
+					"type":        "array",
+					"description": "Optional candidate edits to dry-run validate (write, patch, delete, move, copy, mkdir) without creating a patchset or uploading blobs.",
+					"items":       editItemsSchema(),
+				},
+			}),
+			Call: b.validateChangeset,
+		},
+		{
+			Name:        "get_changeset",
+			Description: "Where a changeset stands: status, why a submit was refused, its checks, and its conflicts.",
+			InputSchema: Schema([]string{"changeset"}, map[string]any{
+				"changeset": Str("Changeset id or handle, such as 8b4ee46085."),
+			}),
+			Call: b.getChangeset,
+		},
+		{
+			Name:        "submit_changeset",
+			Description: "Submit a changeset. If it is refused, the answer says why (status blocked, blocked_reason) and the changeset stays open.",
+			InputSchema: Schema([]string{"changeset"}, map[string]any{
+				"changeset": Str("Changeset id or handle."),
+			}),
+			Call: b.submitChangeset,
+		},
+		{
+			Name:        "get_stack",
+			Description: "Inspect a stacked changeset chain (layers, statuses, parent links, and URLs) by stack id or any changeset in it; omit both to list open stacks on the slice.",
+			InputSchema: Schema(nil, map[string]any{
+				"stack":     Str("Optional stack id (stk_...)."),
+				"changeset": Str("Optional changeset id or handle whose stack to inspect."),
+				"slice":     Str(sliceArg),
+			}),
+			Call: b.getStack,
+		},
+		{
+			Name:        "restack",
+			Description: "Replay dependent changesets in a stack onto their current base patchsets or target commit on the server.",
+			InputSchema: Schema(nil, map[string]any{
+				"stack":            Str("Stack id (stk_...); optional when changeset is given."),
+				"changeset":        Str("Optional changeset id or handle; resolves its stack and starts restacking from it when start_changeset is omitted."),
+				"start_changeset":  Str("Optional changeset id or handle to begin restacking from."),
+				"include_siblings": map[string]any{"type": "boolean", "description": "Restack sibling branches in the stack too."},
+			}),
+			Call: b.restack,
+		},
+		{
+			Name:        "submit_stack",
+			Description: "Submit all ready changesets in a stack from base to top, auto-restacking children as parents land.",
+			InputSchema: Schema(nil, map[string]any{
+				"stack":        Str("Stack id (stk_...); optional when changeset is given."),
+				"changeset":    Str("Optional changeset id or handle whose stack to submit."),
+				"subtree_root": Str("Optional changeset id or handle to limit submission to one subtree."),
+			}),
+			Call: b.submitStack,
+		},
+	}
+}
+
+func editItemsSchema() map[string]any {
+	return Schema([]string{"op", "path"}, map[string]any{
+		"op":      map[string]any{"type": "string", "enum": []string{"write", "patch", "delete", "move", "copy", "mkdir"}},
+		"path":    Str("The path written, patched, deleted, made, or moved/copied to."),
+		"from":    Str("For move and copy: the source path."),
+		"content": Str("For write: the whole new file, as text."),
+		"replacements": map[string]any{
+			"type":        "array",
+			"description": "For patch: ordered search-and-replace hunks applied to the current file text.",
+			"items": Schema([]string{"old_text", "new_text"}, map[string]any{
+				"old_text":    Str("Exact substring to find in the file. Must be non-empty and match unambiguously unless replace_all is true."),
+				"new_text":    Str("Replacement text (may be empty to delete old_text)."),
+				"replace_all": map[string]any{"type": "boolean", "description": "Replace every occurrence of old_text instead of requiring a unique match (default false)."},
+			}),
+		},
+	})
+}
+
+// Slice holds a resolved slice reference and its included repository folders.
+type Slice struct {
+	Ref      *corev1.SliceRef
+	Included []string
+}
+
+func (b *Backend) slice(ctx context.Context, name string) (Slice, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = b.deps.DefaultSlice
+	}
+	if name == "" {
+		return Slice{}, newUserError("slice_required", "no slice given", "Pass slice (account/slice) in the call, or start gs mcp with --slice.")
+	}
+	ref, err := b.deps.ResolveSliceRef(b.ctx(ctx), name)
+	if err != nil {
+		return Slice{}, err
+	}
+	return b.sliceFromRef(ctx, ref)
+}
+
+func (b *Backend) sliceFromRef(ctx context.Context, ref *corev1.SliceRef) (Slice, error) {
+	if ref == nil || (strings.TrimSpace(ref.GetAccount()) == "" && strings.TrimSpace(ref.GetSlice()) == "") {
+		return Slice{}, newUserError("slice_required", "no slice given", "Pass slice (account/slice) in the call, or start gs mcp with --slice.")
+	}
+	resolved, err := b.slices().ResolveSlice(b.ctx(ctx), &corev1.ResolveSliceRequest{Ref: ref})
+	if err != nil {
+		return Slice{}, err
+	}
+	return Slice{Ref: resolved.GetRef(), Included: resolved.GetDefinition().GetIncludedPaths()}, nil
+}
+
+func (b *Backend) fetchSingle(ctx context.Context, slice *corev1.SliceRef, commitID, rootTreeID, p string) ([]byte, bool, error) {
+	if b.deps.FetchSingleAtTree != nil && (rootTreeID != "" || b.deps.FetchSingle == nil) {
+		return b.deps.FetchSingleAtTree(b.ctx(ctx), slice, commitID, rootTreeID, p)
+	}
+	if b.deps.FetchSingle != nil {
+		return b.deps.FetchSingle(b.ctx(ctx), slice, commitID, p)
+	}
+	return nil, false, newUserError("file_read_unavailable", "file reads are not configured on this MCP server", "")
+}
+
+// RepoPath makes p a repository path: absolute as given, or inside the slice's
+// folder when the slice has one.
+func (s Slice) RepoPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p), nil
+	}
+	if len(s.Included) != 1 {
+		if p == "" {
+			return "", newUserError("path_required", "this slice has several folders; name one", "Use an absolute path such as "+strings.Join(s.Included, " or ")+".")
+		}
+		return "", newUserError("absolute_path_required", "use an absolute path in a slice with several folders", "Such as "+strings.Join(s.Included, " or ")+".")
+	}
+	return path.Clean(path.Join(s.Included[0], p)), nil
+}
+
+func (b *Backend) head(ctx context.Context) (string, error) {
+	ref, err := b.repo().GetRef(b.ctx(ctx), &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+	if err != nil {
+		return "", err
+	}
+	return ref.GetCommitId(), nil
+}
+
+func commitSummary(commit *corev1.Commit) map[string]any {
+	if commit == nil {
+		return map[string]any{}
+	}
+	out := map[string]any{"commit": commit.GetId(), "message": commit.GetMessage(), "author": commit.GetAuthor(), "created_at": commit.GetCreatedAt()}
+	if commit.GetChangesetId() != "" {
+		out["changeset"] = model.ShortChangesetID(commit.GetChangesetId())
+	}
+	return out
+}
+
+func isBinary(data []byte) bool {
+	return bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 || !utf8.Valid(data[:min(len(data), 8000)])
+}
+
+func badArgs(err error) error {
+	return newUserError("invalid_arguments", "arguments: "+err.Error(), "")
+}

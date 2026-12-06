@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/servicetoken"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/auth/servicetoken"
-	"gitslice.io/gitslice/internal/postgres"
 	"gitslice.io/gitslice/server"
+	"gitslice.io/gitslice/server/postgres"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"

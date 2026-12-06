@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/merge"
 	"gitslice.io/gitslice/core/diffutil"
-	"gitslice.io/gitslice/internal/merge"
 )
 
 type benchFixture struct {

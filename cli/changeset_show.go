@@ -1,0 +1,282 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"gitslice.io/gitslice/cli/clibase"
+	"io"
+	"strings"
+	"time"
+
+	"gitslice.io/gitslice/contracts/mcpserver"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc"
+)
+
+type changesetOutput struct {
+	ChangesetID          string                     `json:"changeset_id"`
+	PatchsetID           string                     `json:"patchset_id,omitempty"`
+	PatchsetNumber       int64                      `json:"patchset_number,omitempty"`
+	Status               string                     `json:"status,omitempty"`
+	Author               string                     `json:"author,omitempty"`
+	OriginalAuthor       string                     `json:"original_author,omitempty"`
+	Collaborators        []string                   `json:"collaborators,omitempty"`
+	Attribution          *corev1.ActorAttribution   `json:"attribution,omitempty"`
+	SubmittedAttribution *corev1.ActorAttribution   `json:"submitted_attribution,omitempty"`
+	SubmitBlockedReason  string                     `json:"submit_blocked_reason,omitempty"`
+	SubmitRequirements   *corev1.SubmitRequirements `json:"submit_requirements,omitempty"`
+	StackID              string                     `json:"dependency_id,omitempty"`
+	Title                string                     `json:"title,omitempty"`
+	Description          string                     `json:"description,omitempty"`
+	WebURL               string                     `json:"web_url,omitempty"`
+	// Submit is what gs create --submit did with the changeset.
+	Submit *submitDependenciesOutput `json:"submit,omitempty"`
+	// Checks are the current patchset's check runs (gs cs status), the
+	// latest attempt of each.
+	Checks          []changesetCheckOutput `json:"checks,omitempty"`
+	OverlapWarnings []overlapWarningOutput `json:"overlap_warnings,omitempty"`
+}
+
+type changesetCheckOutput struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	RunID  string `json:"run_id"`
+	// Daemon is the name of the daemon that ran the check, if one did.
+	Daemon string `json:"daemon,omitempty"`
+}
+
+// currentPatchsetChecks lists the latest run of each check on the patchset.
+// A server or caller that cannot list them gets none.
+func currentPatchsetChecks(ctx context.Context, conn *grpc.ClientConn, changesetID, patchsetID string) []changesetCheckOutput {
+	if patchsetID == "" {
+		return nil
+	}
+	res, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
+	if err != nil {
+		return nil
+	}
+	latest := mcpserver.LatestPatchsetCheckRuns(res.GetRuns(), patchsetID)
+	out := make([]changesetCheckOutput, 0, len(latest))
+	for _, run := range latest {
+		out = append(out, changesetCheckOutput{Name: run.GetCheckName(), Status: run.GetStatus(), RunID: run.GetId(), Daemon: run.GetDaemonName()})
+	}
+	return out
+}
+
+func (r Runner) runChangesetStatus(ctx context.Context, opts commandOptions, requestedID string, watch bool, watchTimeout time.Duration) error {
+	return r.withChangesetSession(ctx, requestedID, func(s *Session, target ChangesetTarget) error {
+		cs, err := s.GetChangeset(target.ChangesetID)
+		if err != nil {
+			return err
+		}
+		if watch && (cs.Status != "submitted" || cs.CommitId == "") {
+			cs, _, err = r.waitForChangesetSubmitted(ctx, s.Conn(), s.Config(), target.ChangesetID, displayChangesetID(cs), cs, watchTimeout, !opts.Quiet && !opts.JSONOutput(), false)
+			if err != nil {
+				return err
+			}
+		}
+		output := changesetOutput{
+			ChangesetID:          cs.Id,
+			PatchsetID:           cs.CurrentPatchsetId,
+			PatchsetNumber:       cs.CurrentPatchsetNumber,
+			Status:               cs.Status,
+			Author:               cs.Author,
+			OriginalAuthor:       cs.OriginalAuthor,
+			Collaborators:        cs.Collaborators,
+			Attribution:          effectiveChangesetAttribution(cs),
+			SubmittedAttribution: cs.SubmittedAttribution,
+			SubmitBlockedReason:  displaySubmitBlockedReason(cs.SubmitBlockedReason),
+			SubmitRequirements:   currentPatchsetSubmitRequirements(cs),
+			Title:                cs.Title,
+			Description:          cs.Description,
+		}
+		if cs.Status != "submitted" && cs.Status != "abandoned" {
+			output.Checks = currentPatchsetChecks(s.Ctx(), s.Conn(), cs.Id, cs.CurrentPatchsetId)
+		}
+		if opts.JSONOutput() {
+			return r.writeJSONOutput(opts, output)
+		}
+		if opts.Quiet {
+			if cs.Status == "submitted" {
+				return nil
+			}
+			return userError("changeset_not_submitted", "changeset is not submitted", "Run gs cs status without --quiet for details.")
+		}
+		fmt.Fprintf(r.Stdout, "changeset: %s\nstatus: %s\n", firstNonEmpty(displayChangesetID(cs), cs.Id), cs.Status)
+		if cs.Title != "" {
+			fmt.Fprintf(r.Stdout, "title: %s\n", cs.Title)
+		}
+		if cs.SubmitBlockedReason != "" {
+			fmt.Fprintf(r.Stdout, "submit_blocked_reason: %s\n", displaySubmitBlockedReason(cs.SubmitBlockedReason))
+		}
+		if cs.CurrentPatchsetNumber > 0 {
+			fmt.Fprintf(r.Stdout, "patchset: %d\n", cs.CurrentPatchsetNumber)
+		}
+		printSubmitRequirements(r.Stdout, currentPatchsetSubmitRequirements(cs))
+		if len(output.Checks) > 0 {
+			fmt.Fprintln(r.Stdout, "checks:")
+			for _, check := range output.Checks {
+				if check.Daemon != "" {
+					fmt.Fprintf(r.Stdout, "  %s: %s (on %s)\n", check.Name, check.Status, check.Daemon)
+					continue
+				}
+				fmt.Fprintf(r.Stdout, "  %s: %s\n", check.Name, check.Status)
+			}
+		}
+		return nil
+	})
+}
+
+func (r Runner) runShowChangeset(ctx context.Context, opts commandOptions, requestedID string, showOpts commitShowOptions) error {
+	if showOpts.NameOnly || showOpts.Stat || showOpts.Patch {
+		return r.runChangesetDiff(ctx, opts, requestedID, "", "", "", nil, showOpts.NameOnly, showOpts.Stat, showOpts.DiffContext)
+	}
+	return r.runChangesetShow(ctx, opts, requestedID)
+}
+
+func (r Runner) runChangesetShow(ctx context.Context, opts commandOptions, requestedID string) error {
+	return r.withChangesetSession(ctx, requestedID, func(s *Session, target ChangesetTarget) error {
+		cs, err := s.GetChangeset(target.ChangesetID)
+		if err != nil {
+			return err
+		}
+		cs.SubmitBlockedReason = displaySubmitBlockedReason(cs.SubmitBlockedReason)
+		if opts.JSONOutput() {
+			return r.writeJSONOutput(opts, cs)
+		}
+		if opts.Quiet {
+			return nil
+		}
+		printChangesetDetails(r.Stdout, cs, false)
+		return nil
+	})
+}
+
+func (r Runner) runChangesetExplain(ctx context.Context, opts commandOptions, requestedID string) error {
+	return r.withChangesetSession(ctx, requestedID, func(s *Session, target ChangesetTarget) error {
+		cs, err := s.GetChangeset(target.ChangesetID)
+		if err != nil {
+			return err
+		}
+		cs.SubmitBlockedReason = displaySubmitBlockedReason(cs.SubmitBlockedReason)
+		if opts.JSONOutput() {
+			return r.writeJSONOutput(opts, cs)
+		}
+		if opts.Quiet {
+			return nil
+		}
+		printChangesetDetails(r.Stdout, cs, true)
+		return nil
+	})
+}
+
+func (r Runner) runChangesetVersions(ctx context.Context, opts commandOptions, requestedID string) error {
+	return r.withChangesetSession(ctx, requestedID, func(s *Session, target ChangesetTarget) error {
+		cs, err := s.GetChangeset(target.ChangesetID)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOutput() {
+			return r.writeJSONOutput(opts, map[string]any{
+				"changeset_id": cs.Id,
+				"patchsets":    cs.Patchsets,
+			})
+		}
+		if opts.Quiet {
+			return nil
+		}
+		color := r.colorEnabled(opts)
+		fmt.Fprintf(r.Stdout, "%s %s\n", colorize(color, ansiDim, "changeset:"), colorize(color, ansiGreen, firstNonEmpty(displayChangesetID(cs), cs.Id)))
+		printPatchsetsColor(r.Stdout, cs, color)
+		return nil
+	})
+}
+
+func (r Runner) runChangesetDiff(ctx context.Context, opts commandOptions, requestedID, patchset, from, to string, pathArgs []string, nameOnly, stat bool, diffCtx diffContextOption) error {
+	return r.withChangesetSession(ctx, requestedID, func(s *Session, target ChangesetTarget) error {
+		res, err := s.Changeset().DiffChangeset(s.Ctx(), &corev1.DiffChangesetRequest{
+			ChangesetId:  target.ChangesetID,
+			Patchset:     strings.TrimSpace(patchset),
+			FromPatchset: strings.TrimSpace(from),
+			ToPatchset:   strings.TrimSpace(to),
+		})
+		if err != nil {
+			return err
+		}
+		if len(pathArgs) > 0 {
+			filteredPaths := filterDiffPaths(target.Workspace, target.HasWorkspace, res.ChangedPaths, pathArgs)
+			keep := make(map[string]bool, len(filteredPaths))
+			for _, p := range filteredPaths {
+				keep[p] = true
+			}
+			res.ChangedPaths = filteredPaths
+			res.Diff = filterUnifiedDiffByPaths(res.Diff, keep)
+		}
+		if opts.JSONOutput() {
+			return r.writeJSONOutput(opts, res)
+		}
+		if opts.Quiet {
+			return nil
+		}
+		if nameOnly {
+			printPathListColor(r.Stdout, res.ChangedPaths, r.colorEnabled(opts))
+			return nil
+		}
+		if stat {
+			printUnifiedDiffStatColor(r.Stdout, res.ChangedPaths, res.Diff, r.colorEnabled(opts))
+			return nil
+		}
+		_, err = io.WriteString(r.Stdout, clibase.ColorUnifiedDiff(compactUnifiedDiff(res.Diff, diffCtx.Lines()), r.colorEnabled(opts)))
+		return err
+	})
+}
+
+func (r Runner) runChangesetList(ctx context.Context, opts commandOptions, sliceRef, statusFilter string, limit int) error {
+	return r.withSliceSessionOpts(ctx, sliceRef, SliceResolveOptions{
+		FallbackToWorkspace: true,
+		MissingCode:         "missing_slice",
+		MissingMessage:      "changeset list needs a slice outside a workspace",
+		MissingHint:         "Run gs cs list --slice <slice|account:slice>.",
+	}, func(s *Session, ref *corev1.SliceRef) error {
+		res, err := s.Changeset().ListChangesets(s.Ctx(), &corev1.ListChangesetsRequest{
+			AuthoringSlice: ref,
+			Status:         strings.TrimSpace(statusFilter),
+			Limit:          int32(limit),
+			// The text list shows each changeset's own fields; --json keeps the
+			// full answer, patchsets included, for scripts that read them.
+			Summary: !opts.JSONOutput(),
+		})
+		if err != nil {
+			return err
+		}
+		if opts.JSONOutput() {
+			return r.writeJSONOutput(opts, res)
+		}
+		if opts.Quiet {
+			return nil
+		}
+		label := ref.Account + ":" + ref.Slice
+		if statusFilter != "" {
+			fmt.Fprintf(r.Stdout, "changesets for %s status=%s:\n", label, statusFilter)
+		} else {
+			fmt.Fprintf(r.Stdout, "changesets for %s:\n", label)
+		}
+		if len(res.Changesets) == 0 {
+			fmt.Fprintln(r.Stdout, "  none")
+			return nil
+		}
+		for _, cs := range res.Changesets {
+			printChangesetOneLine(r.Stdout, cs)
+		}
+		return nil
+	})
+}
+
+func (r Runner) getChangeset(ctx context.Context, cfg UserConfig, changesetID string) (*corev1.Changeset, error) {
+	conn, err := r.dialServer(ctx, cfg.ServerAddr)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return corev1.NewChangesetServiceClient(conn).GetChangeset(authContext(ctx, cfg), &corev1.GetChangesetRequest{ChangesetId: changesetID})
+}

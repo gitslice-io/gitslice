@@ -10,15 +10,15 @@ import (
 	"strings"
 
 	"connectrpc.com/connect"
-	"gitslice.io/gitslice/internal/avatar"
-	"gitslice.io/gitslice/internal/codesearch"
-	"gitslice.io/gitslice/internal/derived"
-	"gitslice.io/gitslice/internal/mcpserver"
-	"gitslice.io/gitslice/internal/qos"
-	"gitslice.io/gitslice/internal/searchshard"
-	"gitslice.io/gitslice/internal/socialcard"
+	"gitslice.io/gitslice/contracts/codesearch"
+	"gitslice.io/gitslice/contracts/mcpserver"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/internal/avatar"
+	"gitslice.io/gitslice/server/internal/derived"
+	"gitslice.io/gitslice/server/internal/qos"
+	"gitslice.io/gitslice/server/internal/searchshard"
+	"gitslice.io/gitslice/server/internal/socialcard"
+	"gitslice.io/gitslice/server/service"
 	"google.golang.org/grpc/status"
 )
 

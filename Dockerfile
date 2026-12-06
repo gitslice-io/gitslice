@@ -14,13 +14,17 @@ FROM golang:1.24 AS build
 WORKDIR /src
 
 # Cache module downloads first.
-COPY go.mod go.sum ./
+COPY go.work go.mod go.sum ./
+COPY proto/go.mod proto/go.sum ./proto/
 COPY core/go.mod core/go.sum ./core/
 COPY vfs/go.mod vfs/go.sum ./vfs/
 COPY client/go.mod client/go.sum ./client/
 COPY client/fusefs/go.mod client/fusefs/go.sum ./client/fusefs/
 COPY client/nfsfs/go.mod client/nfsfs/go.sum ./client/nfsfs/
-RUN go mod download
+COPY contracts/go.mod contracts/go.sum ./contracts/
+COPY server/go.mod server/go.sum ./server/
+COPY cli/go.mod cli/go.sum ./cli/
+RUN (cd server && GOWORK=off go mod download) && go mod download
 
 COPY . .
 

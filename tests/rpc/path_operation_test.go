@@ -3,8 +3,8 @@ package rpc_test
 import (
 	"testing"
 
-	"gitslice.io/gitslice/internal/postgres"
 	"gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/postgres"
 	"google.golang.org/grpc/codes"
 )
 

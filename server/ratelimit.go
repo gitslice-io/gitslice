@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/metrics"
-	"gitslice.io/gitslice/internal/ratelimit"
+	"gitslice.io/gitslice/server/internal/metrics"
+	"gitslice.io/gitslice/server/internal/ratelimit"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 )

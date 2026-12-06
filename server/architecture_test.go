@@ -28,13 +28,13 @@ func repoRootFromServer(t *testing.T) string {
 	return filepath.Clean(filepath.Join(wd, ".."))
 }
 
-func listModulePackages(t *testing.T, root string) []goListPackage {
+func listModulePackages(t *testing.T, dir string) []goListPackage {
 	t.Helper()
-	cmd := exec.Command("go", "list", "-json", "./cmd/...", "./server/...", "./service/...", "./internal/...", "./proto/...")
-	cmd.Dir = root
+	cmd := exec.Command("go", "list", "-json", "./...")
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("go list failed: %v\n%s", err, out)
+		t.Fatalf("go list failed in %s: %v\n%s", dir, err, out)
 	}
 	dec := json.NewDecoder(strings.NewReader(string(out)))
 	var pkgs []goListPackage
@@ -50,7 +50,8 @@ func listModulePackages(t *testing.T, root string) []goListPackage {
 
 func TestGoBackendArchitectureBoundaries(t *testing.T) {
 	root := repoRootFromServer(t)
-	const mod = "gitslice.io/gitslice/"
+	serverDir := filepath.Join(root, "server")
+	const srvMod = "gitslice.io/gitslice/server"
 
 	// 1. Zero dead grpc-gateway generated files under proto/.
 	err := filepath.WalkDir(filepath.Join(root, "proto"), func(p string, d fs.DirEntry, err error) error {
@@ -67,81 +68,87 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 	}
 
 	concreteObjectStoreDrivers := []string{
-		mod + "internal/objectstore/filesystem",
-		mod + "internal/objectstore/r2",
-		mod + "internal/objectstore/cache",
-		mod + "internal/objectstore/packed",
-		mod + "internal/objectstore/latency",
+		srvMod + "/internal/objectstore/filesystem",
+		srvMod + "/internal/objectstore/r2",
+		srvMod + "/internal/objectstore/cache",
+		srvMod + "/internal/objectstore/packed",
+		srvMod + "/internal/objectstore/latency",
 	}
 
-	pkgs := listModulePackages(t, root)
+	pkgs := listModulePackages(t, serverDir)
 	for _, pkg := range pkgs {
-		rel := strings.TrimPrefix(pkg.ImportPath, mod)
+		rel := strings.TrimPrefix(pkg.ImportPath, srvMod)
+		rel = strings.TrimPrefix(rel, "/")
 
-		// 2. Zero grpc-gateway imports anywhere in the module.
+		// 2. Zero grpc-gateway or cli imports anywhere in the server module.
 		for _, imp := range pkg.Imports {
 			if strings.HasPrefix(imp, "github.com/grpc-ecosystem/grpc-gateway") {
-				t.Errorf("package %s imports deprecated grpc-gateway: %s", rel, imp)
+				t.Errorf("package %s imports deprecated grpc-gateway: %s", pkg.ImportPath, imp)
+			}
+			if imp == "gitslice.io/gitslice/cli" || strings.HasPrefix(imp, "gitslice.io/gitslice/cli/") {
+				t.Errorf("module boundary violation: server package %s must not import cli package %s", pkg.ImportPath, imp)
 			}
 		}
 
-		// 3. No internal/* package imports service/, server/, or cmd/.
-		if strings.HasPrefix(rel, "internal/") {
+		// 3. No server/internal/* (or storage/postgres/gitcompat/gitmirror/authctx) package imports service/, server root, or cmd/.
+		// Exception: internal/connectgen reflects on server/service at go:generate time.
+		isRuntimeLib := (strings.HasPrefix(rel, "internal/") && !strings.HasPrefix(rel, "internal/connectgen")) ||
+			rel == "storage" || strings.HasPrefix(rel, "storage/") ||
+			rel == "postgres" || strings.HasPrefix(rel, "postgres/") ||
+			rel == "authctx" || rel == "gitcompat" || rel == "gitmirror"
+		if isRuntimeLib {
 			for _, imp := range pkg.Imports {
-				impRel := strings.TrimPrefix(imp, mod)
-				if impRel == "service" || strings.HasPrefix(impRel, "service/") ||
-					impRel == "server" || strings.HasPrefix(impRel, "server/") ||
-					strings.HasPrefix(impRel, "cmd/") {
-					t.Errorf("layer violation: %s must not import %s", rel, impRel)
+				if imp == srvMod || imp == srvMod+"/service" || strings.HasPrefix(imp, srvMod+"/service/") || strings.HasPrefix(imp, srvMod+"/cmd/") {
+					t.Errorf("layer violation: %s must not import %s", pkg.ImportPath, imp)
 				}
 			}
 			// Concrete objectstore drivers must not leak into other internal/* packages.
-			// Exception: internal/postgres implements packed.Index (PackedObjectStore).
+			// Exception: server/postgres implements packed.Index (PackedObjectStore).
 			if !strings.HasPrefix(rel, "internal/objectstore/") {
 				for _, imp := range pkg.Imports {
-					if rel == "internal/postgres" && imp == mod+"internal/objectstore/packed" {
+					if rel == "postgres" && imp == srvMod+"/internal/objectstore/packed" {
 						continue
 					}
 					if slices.Contains(concreteObjectStoreDrivers, imp) {
-						t.Errorf("driver leak: %s must use internal/objectstore instead of %s", rel, strings.TrimPrefix(imp, mod))
+						t.Errorf("driver leak: %s must use server/internal/objectstore instead of %s", pkg.ImportPath, imp)
 					}
 				}
 			}
 		}
 
-		// 4. service/ must not import server/, cmd/, internal/postgres, or concrete objectstore drivers.
+		// 4. server/service must not import server root, cmd/, postgres, or concrete objectstore drivers.
 		if rel == "service" || strings.HasPrefix(rel, "service/") {
 			for _, imp := range pkg.Imports {
-				impRel := strings.TrimPrefix(imp, mod)
-				if impRel == "server" || strings.HasPrefix(impRel, "server/") ||
-					strings.HasPrefix(impRel, "cmd/") ||
-					impRel == "internal/postgres" || strings.HasPrefix(impRel, "internal/postgres/") ||
+				if imp == srvMod ||
+					strings.HasPrefix(imp, srvMod+"/cmd/") ||
+					imp == srvMod+"/postgres" || strings.HasPrefix(imp, srvMod+"/postgres/") ||
 					slices.Contains(concreteObjectStoreDrivers, imp) {
-					t.Errorf("layer violation: %s must not import %s", rel, impRel)
+					t.Errorf("layer violation: %s must not import %s", pkg.ImportPath, imp)
 				}
 			}
 		}
 
-		// 5. internal/storage must not depend on postgres, events, automations, service, or server.
-		if rel == "internal/storage" {
+		// 5. server/storage must not depend on postgres, events, automations, service, or server root.
+		if rel == "storage" {
 			forbidden := []string{
-				mod + "internal/postgres",
-				mod + "internal/events",
-				mod + "internal/automations",
-				mod + "service",
-				mod + "server",
+				srvMod + "/postgres",
+				srvMod + "/internal/events",
+				srvMod + "/internal/automations",
+				srvMod + "/service",
 			}
 			for _, imp := range pkg.Imports {
+				if imp == srvMod {
+					t.Errorf("layer violation: server/storage must not import %s", imp)
+				}
 				for _, f := range forbidden {
 					if imp == f || strings.HasPrefix(imp, f+"/") {
-						t.Errorf("layer violation: internal/storage must not import %s", strings.TrimPrefix(imp, mod))
+						t.Errorf("layer violation: server/storage must not import %s", imp)
 					}
 				}
 			}
 		}
 
-		// 6. Pure leaf runtime primitives (internal/pubsub, internal/agenthub, internal/model)
-		// must stay free of storage, postgres, service, and server layers.
+		// 6. Pure leaf runtime primitives (internal/pubsub, internal/runnerhub) stay free of storage/postgres/service/server.
 		if rel == "internal/pubsub" {
 			for _, imp := range pkg.Imports {
 				if strings.Contains(imp, ".") {
@@ -149,17 +156,19 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 				}
 			}
 		}
-		if rel == "internal/agenthub" || rel == "internal/model" {
+		if rel == "internal/runnerhub" {
 			forbidden := []string{
-				mod + "internal/storage",
-				mod + "internal/postgres",
-				mod + "service",
-				mod + "server",
+				srvMod + "/storage",
+				srvMod + "/postgres",
+				srvMod + "/service",
 			}
 			for _, imp := range pkg.Imports {
+				if imp == srvMod {
+					t.Errorf("layer violation: %s must not import %s", pkg.ImportPath, imp)
+				}
 				for _, f := range forbidden {
 					if imp == f || strings.HasPrefix(imp, f+"/") {
-						t.Errorf("layer violation: %s must not import %s", rel, strings.TrimPrefix(imp, mod))
+						t.Errorf("layer violation: %s must not import %s", pkg.ImportPath, imp)
 					}
 				}
 			}
@@ -190,8 +199,8 @@ func TestServerPackageWiringOnlyInvariants(t *testing.T) {
 			if impPath == "database/sql" {
 				t.Errorf("server/%s must not import database/sql directly", name)
 			}
-			if impPath == "gitslice.io/gitslice/internal/postgres" && name != "server.go" {
-				t.Errorf("server/%s must not import internal/postgres (only composition root server.go may)", name)
+			if impPath == "gitslice.io/gitslice/server/postgres" && name != "server.go" {
+				t.Errorf("server/%s must not import server/postgres (only composition root server.go may)", name)
 			}
 		}
 		ast.Inspect(f, func(n ast.Node) bool {

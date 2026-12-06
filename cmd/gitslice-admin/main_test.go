@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/storage"
+	"gitslice.io/gitslice/server/storage"
 )
 
 func TestAdminCommandsValidateFlagsAndConfig(t *testing.T) {

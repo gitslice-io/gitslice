@@ -11,8 +11,8 @@ import (
 
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/postgres"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/postgres"
 )
 
 func TestLoadLargeDirectoryPaginationAndProjection(t *testing.T) {

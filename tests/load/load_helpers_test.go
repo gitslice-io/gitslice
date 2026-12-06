@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/cli"
 	"gitslice.io/gitslice/core/objectid"
-	"gitslice.io/gitslice/internal/cli"
-	"gitslice.io/gitslice/internal/postgres"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/postgres"
 )
 
 func loadUploadFileEdit(clients loadCoreClients, p string, content []byte) (*corev1.FileEdit, error) {

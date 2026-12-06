@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"gitslice.io/gitslice/internal/storage/memory"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/service"
+	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 

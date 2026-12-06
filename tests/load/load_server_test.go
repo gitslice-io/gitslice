@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/auth/servicetoken"
-	"gitslice.io/gitslice/internal/cli"
-	"gitslice.io/gitslice/internal/rpclimits"
+	"gitslice.io/gitslice/cli"
+	"gitslice.io/gitslice/contracts/rpclimits"
+	"gitslice.io/gitslice/contracts/servicetoken"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server"
 	"google.golang.org/grpc"

@@ -87,9 +87,9 @@ jobs:
           fi
 
           if [ "$FORCE_ALL" -eq 1 ]; then
-            RESULT="$(go run ./ops/ci/gh-path-filter --all --json --github-output "$GITHUB_OUTPUT")"
+            RESULT="$(go run ./ci/gh-path-filter --all --json --github-output "$GITHUB_OUTPUT")"
           else
-            RESULT="$(go run ./ops/ci/gh-path-filter --json --github-output "$GITHUB_OUTPUT" < "$CHANGED_FILE_LIST")"
+            RESULT="$(go run ./ci/gh-path-filter --json --github-output "$GITHUB_OUTPUT" < "$CHANGED_FILE_LIST")"
           fi
 
           echo "Changed files:"
@@ -137,16 +137,16 @@ jobs:
 
       - name: Vet Go packages
         run: |
-          for dir in core vfs client client/fusefs client/nfsfs .; do
-            (cd "$dir" && go vet ./...) || exit 1
+          for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do
+            (cd "$dir" && GOWORK=off go vet ./...) || exit 1
           done
 
       - name: Run unit tests
         run: |
           set -o pipefail
           (
-            for dir in core vfs client client/fusefs client/nfsfs .; do
-              (cd "$dir" && go test -json ./...) || exit 1
+            for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do
+              (cd "$dir" && GOWORK=off go test -json ./...) || exit 1
             done
           ) | tee /tmp/go-unit.json | python3 -c '
           import json, sys
@@ -288,7 +288,7 @@ jobs:
 
       - name: Install pinned buf and Go protoc plugins
         run: |
-          ./ops/proto/install-tools.sh "${RUNNER_TEMP}/proto-tools"
+          ./ci/proto/install-tools.sh "${RUNNER_TEMP}/proto-tools"
           echo "${RUNNER_TEMP}/proto-tools" >> "$GITHUB_PATH"
 
       - name: Install web dependencies (for protoc-gen-es)
@@ -333,8 +333,8 @@ jobs:
         run: |
           set -euo pipefail
           buf generate
-          go generate ./internal/configvalidate
-          go generate ./server
+          (cd contracts && GOWORK=off go generate ./configvalidate)
+          (cd server && GOWORK=off go generate .)
           buf generate --template buf.gen.web.yaml --path proto/core/v1
           git diff --exit-code -- proto web/src/gen web/src/routes/doc/configReferenceData.generated.ts server/connect_adapters_gen.go
           untracked="$(git ls-files --others --exclude-standard -- proto web/src/gen)"
@@ -587,7 +587,7 @@ jobs:
           set -o pipefail
           # Run one package at a time (-p 1) so each package's internal t.Parallel()
           # pool stays well under postgres:16's default max_connections=100.
-          go test -count=1 -p 1 -json ./internal/postgres ./tests/cli ./tests/rpc | python3 -c '
+          ((cd server && GOWORK=off go test -count=1 -json ./postgres) && go test -count=1 -p 1 -json ./tests/cli ./tests/rpc) | python3 -c '
           import json, sys
           from collections import defaultdict
 
@@ -720,7 +720,7 @@ jobs:
           cache: true
 
       - name: Run MySQL 8.0 storage conformance and extended store tests
-        run: go test -v -count=1 ./internal/postgres -run 'TestNormalizeMySQLDSN|TestMySQL'
+        run: (cd server && GOWORK=off go test -v -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL')
 
   tidb:
     name: TiDB storage tests
@@ -754,7 +754,7 @@ jobs:
           cache: true
 
       - name: Run TiDB storage conformance and extended store tests
-        run: go test -v -count=1 ./internal/postgres -run 'TestNormalizeMySQLDSN|TestMySQL'
+        run: (cd server && GOWORK=off go test -v -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL')
 
   load:
     name: Load tests

@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/servicetoken"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/auth/servicetoken"
 	"gitslice.io/gitslice/server"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"

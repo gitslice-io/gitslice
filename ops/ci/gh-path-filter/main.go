@@ -19,8 +19,8 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"gitslice.io/gitslice/internal/automationspec"
-	"gitslice.io/gitslice/internal/configvalidate"
+	"gitslice.io/gitslice/contracts/automationspec"
+	"gitslice.io/gitslice/contracts/configvalidate"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 )
 

@@ -48,12 +48,12 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 		},
 		{
 			name:  "go cli only",
-			files: []string{"internal/cli/commands_workspace.go"},
+			files: []string{"cli/commands_workspace.go"},
 			want:  []string{"go", "postgres", "selfhost_e2e"},
 		},
 		{
 			name:  "postgres store triggers mysql and tidb too",
-			files: []string{"internal/postgres/store.go"},
+			files: []string{"server/postgres/store.go"},
 			want:  []string{"go", "mysql", "postgres", "selfhost_e2e", "tidb"},
 		},
 		{

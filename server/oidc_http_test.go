@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"gitslice.io/gitslice/internal/auth/oidc"
-	"gitslice.io/gitslice/internal/storage/memory"
+	"gitslice.io/gitslice/server/internal/auth/oidc"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 func TestOIDCHTTPLoginCallbackTokenAndLogoutFlow(t *testing.T) {

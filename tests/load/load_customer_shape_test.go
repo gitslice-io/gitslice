@@ -19,9 +19,9 @@ import (
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/internal/postgres"
-	"gitslice.io/gitslice/internal/storage"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/postgres"
+	"gitslice.io/gitslice/server/storage"
 )
 
 // TestLoadCustomerShape100kTo1MScale benchmarks realistic large-monorepo scale

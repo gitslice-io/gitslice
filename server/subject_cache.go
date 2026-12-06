@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/internal/authctx"
-	"gitslice.io/gitslice/internal/lru"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/lru"
 )
 
 // A client making many calls in a row (the web app, a service account) would

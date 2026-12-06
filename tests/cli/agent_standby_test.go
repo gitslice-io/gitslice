@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/cli"
+	"gitslice.io/gitslice/cli"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

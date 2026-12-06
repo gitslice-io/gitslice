@@ -27,9 +27,9 @@ LOAD_WORKERS ?= 8
 LOAD_STATUS_ITERATIONS ?= 4
 LOAD_TWO_SLICE_EDITS ?= 100
 
-GO_MODULES := core vfs client client/fusefs client/nfsfs .
+GO_MODULES := proto core vfs client client/fusefs client/nfsfs contracts server cli .
 GO_PACKAGES := ./...
-GO_FILES := $(shell find cmd core vfs client internal ops server service tests -name '*.go' -type f)
+GO_FILES := $(shell find cmd ci core vfs client contracts server cli ops tests -name '*.go' -type f)
 
 .DEFAULT_GOAL := help
 
@@ -110,7 +110,7 @@ load: require-test-database-url ## Run opt-in load tests against local PostgreSQ
 	$(GO) test -count=1 -tags load ./tests/load -v
 
 proto-tools: ## Install pinned buf CLI and Go protoc plugins into .tmp/proto-tools.
-	./ops/proto/install-tools.sh "$(PROTO_TOOLS_DIR)"
+	./ci/proto/install-tools.sh "$(PROTO_TOOLS_DIR)"
 
 proto-lint: proto-tools ## Lint and check formatting of .proto files with buf.
 	$(PROTO_PATH_ENV) $(BUF) lint
@@ -121,8 +121,8 @@ proto-fmt: proto-tools ## Format all .proto files with buf format.
 
 proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, config doc data, and web TypeScript files.
 	$(PROTO_PATH_ENV) $(BUF) generate
-	$(GO) generate ./internal/configvalidate
-	$(GO) generate ./server
+	(cd contracts && $(GO) generate ./configvalidate)
+	(cd server && $(GO) generate .)
 	mkdir -p web/src/gen
 	$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.web.yaml --path proto/core/v1
 

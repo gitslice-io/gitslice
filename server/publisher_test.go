@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/internal/activity"
-	"gitslice.io/gitslice/internal/storage"
-	"gitslice.io/gitslice/internal/storage/memory"
+	"gitslice.io/gitslice/server/internal/activity"
+	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 func TestPublisherRunnerNudgePublishesSamplesDepthAndHonorsGate(t *testing.T) {

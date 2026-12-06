@@ -1,0 +1,14 @@
+go 1.24
+
+use (
+	.
+	./cli
+	./client
+	./client/fusefs
+	./client/nfsfs
+	./contracts
+	./core
+	./proto
+	./server
+	./vfs
+)

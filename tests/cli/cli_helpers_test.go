@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/internal/cli"
+	"gitslice.io/gitslice/cli"
 )
 
 func runCLI(t *testing.T, home, workspace string, args ...string) string {

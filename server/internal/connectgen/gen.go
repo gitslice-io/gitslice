@@ -10,7 +10,7 @@ import (
 	"sort"
 
 	_ "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/service"
+	"gitslice.io/gitslice/server/service"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
@@ -97,7 +97,7 @@ func Generate() ([]byte, error) {
 	buf.WriteString("\t\"connectrpc.com/connect\"\n")
 	buf.WriteString("\tcorev1 \"gitslice.io/gitslice/proto/core/v1\"\n")
 	buf.WriteString("\tcorev1connect \"gitslice.io/gitslice/proto/core/v1/corev1connect\"\n")
-	buf.WriteString("\t\"gitslice.io/gitslice/service\"\n")
+	buf.WriteString("\t\"gitslice.io/gitslice/server/service\"\n")
 	buf.WriteString(")\n\n")
 
 	buf.WriteString("// streamingProcedures lists every client-, server-, or bidi-streaming RPC\n")
@@ -150,7 +150,7 @@ func handlerFieldByServiceType() map[string]string {
 	out := make(map[string]string, t.NumField())
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if f.Type.Kind() == reflect.Pointer && f.Type.Elem().PkgPath() == "gitslice.io/gitslice/service" {
+		if f.Type.Kind() == reflect.Pointer && f.Type.Elem().PkgPath() == "gitslice.io/gitslice/server/service" {
 			out[f.Type.Elem().Name()] = f.Name
 		}
 	}

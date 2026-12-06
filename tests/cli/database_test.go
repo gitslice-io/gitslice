@@ -15,7 +15,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"gitslice.io/gitslice/internal/postgres"
+	"gitslice.io/gitslice/server/postgres"
 )
 
 var (

@@ -5,9 +5,9 @@ import (
 	"io"
 	"testing"
 
-	"gitslice.io/gitslice/internal/postgres"
-	"gitslice.io/gitslice/internal/storage"
 	"gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/postgres"
+	"gitslice.io/gitslice/server/storage"
 )
 
 func TestRPCCheckRunPassingResultSatisfiesSubmitGate(t *testing.T) {
