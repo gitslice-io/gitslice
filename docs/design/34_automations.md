@@ -695,31 +695,38 @@ Because draft patchsets can run untrusted code or modify `.gitslice/`:
   the build (Podman only) so dependency fetches verify TLS through a MITM
   egress proxy.
 - **Unified runner CLI (`internal/runnerd/`):**
-  - `gs runner start --account <account> [--label <label>]` runs both the
-    `agentd` `RunChecks` stream (for daemon-container `action.bash`) and the
-    `runs_on` claim loop in one process.
+  - `gs runner start --account <account> [--label <label>] [--concurrency N] [--container-runtime auto|docker|podman]`
+    runs both the `runnerd` `RunChecks` stream (for container `action.bash`) and
+    the `runs_on` claim loop in one process. Release builds automatically check
+    for newer `gs` releases every hour while idle (`internal/runnerd/autoupgrade.go`,
+    configurable via `--no-auto-upgrade`, `--auto-upgrade-interval`,
+    `GS_RUNNER_AUTO_UPGRADE`, `GS_RUNNER_AUTO_UPGRADE_INTERVAL`), verify
+    checksums, atomically replace the binary, and restart cleanly.
   - `gs runner doctor` checks auth status, container runtime reachability,
     rootful/rootless mode, free disk, and host toolchains.
   - `gs runner install --name <name>` installs a persistent user service
     (systemd on Linux, LaunchAgent on macOS; `gs runner uninstall <name>`
     removes it).
+  - `gs runner stats [runner] [--window 24h|7d|30d]` inspects throughput,
+    pass/error rates, queue/execution latency percentiles, and per-check
+    breakdowns (also rendered at `/runners/$daemonId`).
 
 ### Idle Cost Control: Detach-and-Poll & Cloudflare Doorbell
 
 To let scale-to-zero deployments idle without open gRPC streams:
 
-1. **Detach-and-Poll (`internal/runnerd/daemon_standby.go`):** A daemon with no
+1. **Detach-and-Poll (`internal/runnerd/daemon_standby.go`):** A runner with no
    active runs or unacked updates for `--detach-after` (default `2m`,
    `GITSLICE_RUNNER_DETACH_AFTER`, `0` disables) probes `StandbyPoll`, sends
    `Detach`, and closes `Connect` without going offline. Without a doorbell, it
    polls `StandbyPoll` every 30 s and reconnects when runs are queued.
 2. **Cloudflare Doorbell (`workers/doorbell/`, `internal/runnerd/doorbell.go`):**
-   One `Bell` Durable Object per daemon holds hibernating WebSockets. When
+   One `Bell` Durable Object per runner holds hibernating WebSockets. When
    `handOut` leaves queued runs unclaimed, the server POSTs HMAC-signed `/ring`
-   to the Worker (up to 3 retries), waking the daemon immediately.
+   to the Worker (up to 3 retries), waking the runner immediately.
    `StandbyPollResponse` mints a 2-hour HMAC doorbell token
    (`gsdb1.<daemon>.<exp>.<hmac>`) and sets `agent_daemons.standby_until`
-   (+3 min grace). If the WebSocket drops, the daemon falls back to 30 s
+   (+3 min grace). If the WebSocket drops, the runner falls back to 30 s
    `StandbyPoll` intervals.
 3. **Cloudflare On-Demand Runners (`workers/doorbell/runner/`):** Exposes a
    `Runner` Container class (`docker:28-dind` + `gs`, `standard-4`,
@@ -751,7 +758,7 @@ Two workflows allow testing draft automations without landing to `main`:
 
 ## API, CLI & Code Layout
 
-### Proto (`proto/core/v1/automation.proto`, `check.proto`, `agent.proto`, `slice.proto`)
+### Proto (`proto/core/v1/automation.proto`, `check.proto`, `runner.proto`, `agent.proto`, `slice.proto`)
 
 - **`AutomationService`** (user-facing): `GetFolderPolicy`, `ListAutomations`,
   `ListAutomationRuns`, `GetAutomationRun`, `ListAutomationRunLogs`,
@@ -762,9 +769,12 @@ Two workflows allow testing draft automations without landing to `main`:
   `SetRunDetailsUrl`, `SetRunOutput`, `CreateCheck`, `UpdateCheck`, `ReadFile`,
   `ListDirectory`, `GetChangeset`.
 - **`CheckService`**: `ListCheckRuns`, `GetCheckRun`, `RerunCheck`,
-  `StreamCheckRun`, `AllowPatchsetSecrets`.
-- **`AgentService`**: `Connect` (`RegisterDaemon`, `RunChecks`,
-  `CheckRunUpdate`, `CancelCheckRun`, `CheckRunAck`, `Detach`), `StandbyPoll`.
+  `StreamCheckRun`, `AllowPatchsetSecrets`, `ApprovePatchsetCI`.
+- **`RunnerService`** (and wire-compatible alias **`AgentService`**): `Connect`
+  (`RegisterDaemon`, `RunChecks`, `CheckRunUpdate`, `CancelCheckRun`,
+  `CheckRunAck`, `SubscribeEvents`, `EventNotice`, `Detach`), `StandbyPoll`,
+  `ListRunners`, `RenameRunner`, `ExposeRunner`, `UnexposeRunner`,
+  `SetRunnerLabels`, `GetRunnerStats`.
 - **`SliceService`**: `SetSliceCIDaemon`, `GetAccountCIDaemons`,
   `SetAccountCIDaemon`.
 
@@ -773,10 +783,12 @@ Two workflows allow testing draft automations without landing to `main`:
 - `gs auto ls [folder]` — effective automations at a folder
 - `gs auto runs [--changeset | --automation | --account | --event]` — list automation runs (and check status)
 - `gs auto show <run>` — inspect a run, outputs, and child steps
-- `gs auto logs [<run> | --changeset <cs> [name]] [--follow] [--tail N] [--grep <re>] [--context N]` — stream automation or linked daemon check logs
+- `gs auto logs [<run> | --changeset <cs> [name]] [--follow] [--tail N] [--grep <re>] [--context N]` — stream automation or linked runner check logs
+- `gs auto watch [changeset] [--run <id>] [--event push] [--fail-fast] [--inbox [--once]]` — stream push updates for checks, deploys, or inbox notifications ([44_agent_push_notifications.md](44_agent_push_notifications.md))
 - `gs auto run <id> [--input k=v] [--follow] [--from-changeset <cs> | --local]` — trigger a manual or draft run
 - `gs auto rerun [<run> | [changeset] <name> | --failed]` — rerun an automation or check run
 - `gs auto allow [changeset] [--patchset <id>]` — allow folder secrets for an untrusted/draft patchset and rerun checks
+- `gs auto approve-ci [changeset]` — approve secretless CI and draft mirroring on an external public-slice patchset
 - `gs auto cancel <run>` — cancel a queued, running, or waiting run
 - `gs auto inspect <uses-ref> [--account <account>]` — inspect a reusable template
 - `gs auto validate [path...]` — validate `.gitslice/automations.yaml` and standalone templates
@@ -788,7 +800,7 @@ Two workflows allow testing draft automations without landing to `main`:
 | Parser, resolver, inputs, templates, pipeline, engine, tokens | `internal/automations/` (`parse.go`, `resolve.go`, `changes.go`, `actions.go`, `inputs.go`, `modules.go`, `templates.go`, `pipeline.go`, `engine.go`, `tokens.go`), `internal/automationspec/` |
 | Service handlers & submit gate | `service/automation.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_submit.go`, `automation_templates.go`, `automation_runner.go` |
 | CI check dispatch, pool, secrets, logs, recovery & reuse | `service/check.go`, `check_plan.go`, `check_dispatch.go`, `check_secrets.go`, `check_log_hub.go`, `check_recovery.go`, `check_reuse.go` |
-| Container execution engine & daemon | `internal/checkexec/`, `internal/runnerd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`) |
+| Container execution engine & runner | `internal/checkexec/`, `internal/runnerd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`, `autoupgrade.go`, `events_socket.go`) |
 | Event bus & outbound SSRF/HMAC | `internal/events/`, `internal/outbound/` |
 | Storage & schema | `internal/postgres/` (`trigger_runs`, `trigger_run_logs`, `check_runs`, `check_run_logs`, `slice_ci_daemons`, `account_ci_daemons`, `patchset_secret_allowances`, `events`, `automation_states`, `automation_artifacts` in `0001_baseline.sql`) |
 | Cloudflare dispatcher, containers & doorbell | `workers/automation-dispatch/`, `workers/doorbell/` |

@@ -222,7 +222,7 @@ chrome folded so the content appears first on screen:
   1. **Description** (`SliceDescriptionPanel.tsx` → `SetSliceDescription`)
   2. **Merge on Submit** (`SliceMergeOnSubmitPanel.tsx` → `SetSliceMergeOnSubmit`)
   3. **Slice Definition** (`SliceDefinitionSettingsPanel.tsx` → `UpdateSliceDefinition` with optimistic concurrency via `expected_definition_hash`, visibility, included paths, rename, archive/unarchive, delete/retire)
-  4. **CI Daemon Pool** (`SliceCIDaemonPanel.tsx` → assign/remove CI daemons for the slice)
+  4. **Runner Pool** (`SliceRunnerPanel.tsx` → assign/remove CI & automation runners for the slice)
   5. **Folder Policy & Secrets** (link to `/accounts/$account/secrets`)
   6. **Git Mirror** (`SliceGitMirrorPanel.tsx` → mirror URL, token secret selector, branch, username, sync status, "Push now", "Stop mirroring")
 - **Slice admins** (`canAdmin`, including external users or `@account/group`
@@ -255,13 +255,16 @@ and provides full review workflows for signed-in users:
   submit-blocked notes. The changed-file tree acts as the primary diff
   navigator on mobile.
 
-### 5.4 Accounts, Secrets, Claims & CLI Login
+### 5.4 Accounts, Runners, Secrets, Claims & CLI Login
 
 - **`/accounts/$account`** (`AccountPage`): Public/member profile with avatar
   (`AccountAvatar.tsx` backed by `GET /avatars/{account}.png`), bio/profile
   editing, account slices, members/invitations/groups (`AccountPeople.tsx`,
-  `PendingInvitations.tsx`), and account-level CI daemon pool
-  (`AccountCIDaemonPanel.tsx`).
+  `PendingInvitations.tsx`), account-level runner pool
+  (`AccountRunnerPanel.tsx`), and registered runners (`RunnersList.tsx`).
+- **`/runners/$daemonId`** (`RunnerStatsPage`): Dedicated runner throughput,
+  pass/error rate, queue and execution latency percentiles (p50/p95), time-series
+  chart, and per-check breakdown backed by `RunnerService.GetRunnerStats`.
 - **`/accounts/$account/secrets`** (`AccountSecretsPage`): Account owners and
   admins create, rotate, and delete folder-scoped secrets
   (`AccountSecretsPanel.tsx`, `SecretForm.tsx`). Values are write-only and

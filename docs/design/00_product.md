@@ -236,8 +236,9 @@ Coding agents can work through the same native workspace and changeset flow:
 - `gs auth register-agent` registers a dedicated agent identity.
 - `gs mcp` exposes workspace, diff, changeset, stack, check, and path-intent
   operations over the Model Context Protocol.
-- BYO agent daemons (`AgentService.Connect`) let users converse with local or
-  hosted agents directly from the web UI on slice/changeset context.
+- Local CI & automation runners (`gs runner`, `RunnerService.Connect`) execute
+  containerized checks and `runs_on` jobs and multiplex real-time push
+  notifications (`gs auto watch`, `NotificationService.WatchEvents`).
 - Multi-agent collaboration uses explicit collaborators, handoffs, and advisory
   path intents (`CreatePathIntent` / `ListPathIntents`).
 
@@ -345,7 +346,7 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [00_product.md](00_product.md): product overview, users, workflows, and scope
 - [01_gitslice_architecture_design.md](01_gitslice_architecture_design.md): system architecture, binaries, Go modules, edge workers, slice lifecycle, and invariants
 - [02_storage.md](02_storage.md): content-addressed object model, PostgreSQL + MySQL/TiDB schema, R2 + packed store + edge cache, and 3-stage publish
-- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API specification across all 13 services plus HTTP/MCP routes
+- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API specification across all 15 registered services (14 canonical + `AgentService` compatibility alias) plus HTTP/MCP routes
 - [04_cli_design.md](04_cli_design.md): native `gs` CLI, workspaces, onboarding (`gs onboard`/`gs skill`), hooks, feedback, and `gs mcp`
 - [05_git_compatibility.md](05_git_compatibility.md): Git Smart HTTP gateway, projections, and push-to-changeset
 - [06_indexing.md](06_indexing.md): derived indexes, transactional outbox, `internal/derived`, `internal/commitgraph`, freshness, and rebuilds
@@ -361,10 +362,12 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [28_benchmarks.md](28_benchmarks.md): performance benchmark methodology and baselines
 - [30_lazy_workspaces.md](30_lazy_workspaces.md): lazy FUSE/NFS workspaces (`gs init --lazy`, `gs mountd`, `client/lazyfs`, `client/fusefs`, `client/nfsfs`)
 - [33_secrets.md](33_secrets.md): encrypted secrets, slice/path scoping, and patchset secret allowances
-- [34_automations.md](34_automations.md): `.gitslice/automations.yaml`, CI checks, daemon pools, `workers/doorbell/`, `workers/automation-dispatch/`, `BashRunner` containers, and pipelines
+- [34_automations.md](34_automations.md): `.gitslice/automations.yaml`, CI checks, runner pools (`internal/runnerd/`), `workers/doorbell/`, `workers/automation-dispatch/`, `BashRunner` containers, and pipelines
 - [35_git_mirrors.md](35_git_mirrors.md): outbound/follower Git mirrors and GitHub PR mirroring
 - [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md): collaborators, handoffs, `.gitslice/owners.yaml`, and advisory path intents
 - [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`internal/searchshard`) and commit delta overlay
+- [43_file_backed_slice_config.md](43_file_backed_slice_config.md): account-root file-backed slice manifests (`/<account>/.gitslice/slices/<slice>.yaml`) and custom slice path validation
+- [44_agent_push_notifications.md](44_agent_push_notifications.md): push-based agent notifications (`NotificationService.WatchEvents`), stream keepalives, runner event socket, and `gs auto watch`
 
 Historical and operational references:
 

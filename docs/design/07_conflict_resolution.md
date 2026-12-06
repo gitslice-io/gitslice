@@ -826,7 +826,7 @@ rules:
 Code: `internal/mergerules`; `service/merge_rules_eval.go`,
 `service/merge_regenerate_writeback.go`, `service/restack_merge.go`,
 `service/submit_merge.go` (server);
-`internal/agentd/daemon_checks.go` (CI daemon capture);
+`internal/runnerd/daemon_checks.go` (runner check capture);
 `internal/cli/workspace_sync_plan.go`, `internal/cli/sync_merge_rules.go` (`gs sync`).
 
 ### 7.6 Path-Disjoint Check Carryover, Transient Flake Auto-Retry & Speculative Land Queue

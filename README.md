@@ -237,10 +237,10 @@ Each release includes its `install.sh` in `checksums.txt` for verification; see 
 **This GitHub repository is a read-only mirror.** The canonical source is the public slice `gitslice/gitslice` on Gitslice itself:
 
 - Browse: https://gitslice.io/slices/gitslice/gitslice
-- Clone: `git clone https://gitslice.io/git/gitslice/gitslice.git` (clones keep the account-rooted layout, so the module is under `gitslice/`).
+- Clone: `git clone https://gitslice.io/git/gitslice/gitslice.git` (clones keep the account-rooted layout, so the module is under `gitslice/src/`).
 - Contribute: `gs init gitslice/gitslice`, then `gs create` and `gs submit` (or `gs init --lazy gitslice/gitslice <dir>` on Linux/macOS with FUSE). Git users can also push `HEAD:refs/changes/new` to create a changeset.
 
-Every change lands on Gitslice first and is continuously mirrored onto `main` here. Do not push or merge directly to `main` on GitHub: the mirror is fast-forward only and refuses to overwrite unmirrored commits ([design/21_self_hosting.md](design/21_self_hosting.md)).
+Every change lands on Gitslice first and is continuously mirrored onto `main` here. Do not push or merge directly to `main` on GitHub: the mirror is fast-forward only and refuses to overwrite unmirrored commits ([docs/design/21_self_hosting.md](docs/design/21_self_hosting.md)).
 
 ## Learn More
 

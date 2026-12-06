@@ -152,7 +152,7 @@ Once configured, the loop is completely automatic:
 
 ## 5. Migrate CI at your own pace
 
-Keeping GitHub Actions doesn't lock you out of native Gitslice features. You can keep macOS/Windows matrices, deployment pipelines, or third-party Actions running on GitHub while gradually adding fast native checks in `.gitslice/checks.yaml` or reusable [folder automations](/blogs/folder-automations). Both report into the same `gs stack` view and the same `gs submit` gate.
+Keeping GitHub Actions doesn't lock you out of native Gitslice features. You can keep macOS/Windows matrices, deployment pipelines, or third-party Actions running on GitHub while gradually adding fast native checks in `.gitslice/automations.yaml` or reusable [folder automations](/blogs/folder-automations). Both report into the same `gs stack` view and the same `gs submit` gate.
 
 ## 6. Try it now
 

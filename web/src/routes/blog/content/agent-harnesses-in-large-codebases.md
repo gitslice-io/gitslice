@@ -70,7 +70,7 @@ ls .gs/ancestor-guides/
 
 Most engineering teams no longer standardize on a single coding agent. One engineer prefers Claude Code, another uses Codex or Antigravity (AGY), and CI scripts or terminal workflows might run OpenCode or Pi. Keeping ignore globs, scoped test commands, skill paths, and MCP settings in sync across five different dotfiles quickly drifts into tribal knowledge.
 
-Slices can now check in a declarative `.gitslice/agent.yaml` right beside `.gitslice/checks.yaml` and `.gitslice/hooks.yaml`:
+Slices can now check in a declarative `.gitslice/agent.yaml` right beside `.gitslice/automations.yaml` and `.gitslice/hooks.yaml`:
 
 ```yaml title=.gitslice/agent.yaml
 version: 1
@@ -209,7 +209,7 @@ owners:
 ```
 
 - **`require_human_review_for_agents: true`** (at the file level or per path rule) requires at least one human approval whenever a changeset is authored or co-authored by an agent identity, while leaving human-authored changesets governed by your normal rules.
-- **`protect_agent_harness: true`** automatically protects your agent guides (`AGENTS.md`, `CLAUDE.md`), skill directories (`.claude/**`, `.agents/**`, `.codex/**`, `.agent/**`, `.gemini/**`, `.opencode/**`, `.pi/**`), and harness configs (`.gitslice/hooks.yaml`, `checks.yaml`, `owners.yaml`, `agent.yaml`). Any changeset touching those paths requires human owner approval — agents can propose harness improvements, never self-approve them.
+- **`protect_agent_harness: true`** automatically protects your agent guides (`AGENTS.md`, `CLAUDE.md`), skill directories (`.claude/**`, `.agents/**`, `.codex/**`, `.agent/**`, `.gemini/**`, `.opencode/**`, `.pi/**`), and harness configs (`.gitslice/hooks.yaml`, `automations.yaml`, `owners.yaml`, `agent.yaml`). Any changeset touching those paths requires human owner approval — agents can propose harness improvements, never self-approve them.
 
 ### Closing the loop with active-agent reflection nudges
 

@@ -11,7 +11,7 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | `cmd/gitslice-server`, `cmd/gs` | Server and CLI binaries (`gs` CLI, gRPC/Connect, Git smart-HTTP) | — |
 | `proto/core/v1`, `proto/config/v1` | Canonical protobuf API & `.gitslice/*.yaml` config schemas | `.agents/skills/proto-change/SKILL.md` |
 | `server/` | Process wiring only (config, listeners, interceptors, health, shutdown) | — |
-| `service/` | Public gRPC/Connect service implementations (`repository*.go`, `changeset*.go`, `check*.go`, `slice*.go`, `agent*.go`, `git_*.go`) | — |
+| `service/` | Public gRPC/Connect service implementations (`repository*.go`, `changeset*.go`, `check*.go`, `slice*.go`, `runner*.go`, `git_*.go`) | — |
 | `internal/cli/` | Cobra CLI wiring, local workspace/cache state, hooks, TLS roots | [internal/cli/AGENTS.md](internal/cli/AGENTS.md) |
 | `internal/postgres/`, `internal/sqldb/` | PostgreSQL + MySQL/TiDB stores, SQL migrations (`0080+`), dialect helpers | [internal/postgres/AGENTS.md](internal/postgres/AGENTS.md) |
 | `internal/storage/memory/` | In-memory store mirrors used by service tests | — |
@@ -58,7 +58,7 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 - Nothing may query the database on a timer while idle. All background loops (publisher, index worker, event dispatch, check sweeps, blame warming, or anything new) must wait on `internal/activity` and run only while a request is in flight or within `activity.IdleAfter`.
 - Record background work in the database so it resumes on the next request; never rely on a loop running while idle.
 - Clients, Workers, Durable Object alarms, daemons, and dashboards must not poll the API on fixed intervals; wait on zero-cost triggers (CI doorbell, automations) and keep any safety-net poll rare (hourly, not seconds).
-- Long-lived streams are not activity: agent daemon Connect streams are exempt (`activity.DaemonConnectPath`), and idle heartbeats write to the DB once an hour, not every 20 seconds.
+- Long-lived streams are not activity: runner Connect streams are exempt (`activity.RunnerConnectPath` and legacy `activity.DaemonConnectPath`), and idle heartbeats write to the DB once an hour, not every 20 seconds.
 - Verify new periodic work by watching `pg_stat_database.xact_commit` with no HTTP traffic: it must stay flat.
 
 ## Execution Rules

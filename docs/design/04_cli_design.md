@@ -104,11 +104,11 @@ gs shell               # interactive remote file shell
 gs import <source>     # shallow or deep Git repository import into a mounted path
 gs tag ...             # create, list (immutable slice tags)
 gs intent ...          # declare, list (ls), clear (rm/delete) path editing intents
-gs runner ...          # start, status, expose, unexpose, stop, rename, label, doctor, install, uninstall
+gs runner ...          # start, status, stats, expose, unexpose, stop, rename, label, doctor, install, uninstall, poll
 gs agent ...           # create (delegated AI coding agent accounts)
 gs policy [folder]     # inspect resolved .gitslice/ rules
 gs secret ...          # ls/list, create, update, rm/delete/remove, env
-gs auto ...            # aliases: automation, automations; ls/list, runs, show, logs, run, rerun, allow, cancel, inspect, validate
+gs auto ...            # aliases: automation, automations; ls/list, runs, show, logs, watch, run, rerun, allow, approve-ci, cancel, inspect, validate
 gs mcp                 # stdio Model Context Protocol server
 ```
 

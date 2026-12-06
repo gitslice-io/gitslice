@@ -411,21 +411,12 @@ tool's output outside the mount (Go already does: its build cache is in
 
 ### Agents
 
-The agent daemon's conversation workspaces can be lazy too, which matters most
-for agents in fresh sandboxes. Decided (2026-10-16): a mounted conversation
-workspace still captures at the end of every turn, exactly as an eager one does.
-That capture is a command the daemon runs on its owner's behalf, the same as a
-person running `gs modify`; the mount itself still never uploads, and nothing
-is sent while the turn runs. In a mount the capture reads the local index, so it
-costs the turn's edits rather than a walk of the workspace.
-
-`gs agent start --lazy` mounts each new conversation's workspace at its
-directory (`gs mount --agent-conversation <id>`), one mount per conversation.
-Where FUSE is missing it says so and checks out instead. On start, the daemon
-mounts again the conversation workspaces that are not mounted (after a reboot),
-so their files and metadata are there; closing a conversation unmounts its
-workspace, then deletes it, or archives it with its state (re-attach with
-`gs mount --workspace <id>`).
+Coding agents running in fresh sandboxes use `gs init --lazy <slice> <dir>`
+directly. Because local writes stay in `local/` and capture reads the local
+index on `gs create` / `gs modify`, agent turns only pay for the files they
+touch rather than a full tree walk. Local checkpoints (`gs checkpoint`,
+`gs rewind`, `gs fork`) let agents snapshot and branch speculative work without
+duplicating the repository.
 
 ### Platforms
 
@@ -449,8 +440,7 @@ workspace, then deletes it, or archives it with its state (re-attach with
   (`fusefs.Probe`) when macFUSE is installed, and `gs init --lazy` prints
   what it is doing (listing, then mounting).
 - **No FUSE** (containers without `/dev/fuse`, Windows): `gs mount` fails with a
-  message that says so and suggests `gs init`; `gs agent start --lazy` checks
-  out instead.
+  message that says so and suggests `gs init` (eager checkout).
 
 ### Security
 

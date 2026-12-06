@@ -41,12 +41,12 @@ gs auto run deploy-staging -i version=v1.4.2 --yes --follow
 
 An automation lives in `<folder>/.gitslice/automations.yaml` and applies to that folder and everything beneath it, whichever slice authored a change. Open the **Policy** drawer on any folder in the web app (or run `gs policy`) to see every automation, check, owner rule, and secret in effect.
 
-Four core actions cover everyday work:
+Five core action kinds cover everyday work:
 
 - **`http`** — delivers an HMAC-signed JSON POST to an external endpoint on events such as `push`, `tag.created`, or `changeset.submitted`.
 - **`worker`** — runs a JavaScript ES module from `.gitslice/` in an isolated sandbox with `fetch`, `gs.checks`, `gs.files`, persistent per-run state, and signed callback URLs for long-running external jobs.
-- **`bash`** — executes shell commands or scripts in a fresh, single-run container with curated toolchains (`base`, `node`, `python`, `go`, `cloud`) that is destroyed immediately on exit.
-- **`check`** — dispatches checks from the folder's `.gitslice/checks.yaml` on your CI runner pool, so `automations.yaml` decides *when* checks run while `checks.yaml` defines *how*.
+- **`bash`** — executes shell commands or scripts in a fresh, single-run container (curated toolchains `base`, `node`, `python`, `go`, `cloud`, or custom `image`/`build`/`services` on your own `gs runner` pool for required CI checks and `runs_on` jobs).
+- **`uses` / `steps`** — invokes pinned reusable automation templates or chains sequential multi-step pipelines with shared caches and artifacts.
 
 Definitions and scripts always load from the head of `refs/global/main` — never from an unsubmitted draft — and edits under `.gitslice/` require account owner or admin approval.
 

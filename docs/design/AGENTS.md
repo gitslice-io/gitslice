@@ -36,10 +36,12 @@ Update the owning document when changing behavior, invariants, data models, or a
 | Benchmark methodology and latest baselines | `28_benchmarks.md` |
 | Lazy workspaces (`gs init --lazy`, `client/lazyfs`, `client/fusefs`, `client/nfsfs`, `internal/mountd`) | `30_lazy_workspaces.md` |
 | Encrypted secrets, scoping, masking, check/automation injection | `33_secrets.md` |
-| `.gitslice/automations.yaml`, CI checks, daemon pools, `internal/events`, `workers/automation-dispatch/`, `workers/doorbell/`, pipelines & templates | `34_automations.md` |
+| `.gitslice/automations.yaml`, CI checks, runner pools (`internal/runnerd/`), `internal/events`, `workers/automation-dispatch/`, `workers/doorbell/`, pipelines & templates | `34_automations.md` |
 | Outbound/follower Git mirrors and GitHub PR mirroring | `35_git_mirrors.md` |
 | Multi-agent collaboration, collaborators, handoffs, owners, advisory path intents | `36_multi_agent_collaboration.md` |
 | Stateless range-read code search shards (`internal/searchshard`) and commit delta overlay | `42_stateless_code_search.md` |
+| Account-root file-backed slice manifests (`/<account>/.gitslice/slices/<slice>.yaml`) and custom slice path rules | `43_file_backed_slice_config.md` |
+| Push-based agent notifications (`NotificationService.WatchEvents`), stream keepalives, runner event socket, `gs auto watch` | `44_agent_push_notifications.md` |
 
 ## Document Structure & Reference Hygiene
 
