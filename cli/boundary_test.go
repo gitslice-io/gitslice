@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -285,5 +287,87 @@ func TestRootCLIPackageFileCountRatchet(t *testing.T) {
 	}
 	if count > maxRootCLIFiles {
 		t.Fatalf("root cli package has %d non-test .go files, exceeding ratchet ceiling %d; put new commands under cli/internal/cmd/<domain>/ or engines under cli/internal/<pkg>/", count, maxRootCLIFiles)
+	}
+}
+
+// TestCLIModuleHasNoServerOrVFSImports enforces that no package or test
+// anywhere in gitslice.io/gitslice/cli imports server, vfs, database drivers,
+// or cloud SDKs, and that cli/go.mod consumes extracted libraries (core,
+// client*) via released versions rather than local replace directives.
+func TestCLIModuleHasNoServerOrVFSImports(t *testing.T) {
+	type goListPkg struct {
+		ImportPath   string   `json:"ImportPath"`
+		Imports      []string `json:"Imports"`
+		TestImports  []string `json:"TestImports"`
+		XTestImports []string `json:"XTestImports"`
+		Deps         []string `json:"Deps"`
+	}
+	type goModFile struct {
+		Replace []struct {
+			Old struct {
+				Path string `json:"Path"`
+			} `json:"Old"`
+			New struct {
+				Path string `json:"Path"`
+			} `json:"New"`
+		} `json:"Replace"`
+	}
+
+	forbidden := []string{
+		"gitslice.io/gitslice/server",
+		"gitslice.io/gitslice/vfs",
+		"github.com/jackc/pgx",
+		"github.com/go-sql-driver/mysql",
+		"github.com/aws/aws-sdk-go-v2",
+	}
+
+	cmd := exec.Command("go", "list", "-json", "./...")
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list -json ./...: %v\n%s%s", err, out, stderr.String())
+	}
+	dec := json.NewDecoder(strings.NewReader(string(out)))
+	for dec.More() {
+		var pkg goListPkg
+		if err := dec.Decode(&pkg); err != nil {
+			t.Fatalf("decode go list package: %v", err)
+		}
+		var all []string
+		all = append(all, pkg.Imports...)
+		all = append(all, pkg.TestImports...)
+		all = append(all, pkg.XTestImports...)
+		all = append(all, pkg.Deps...)
+		for _, imp := range all {
+			for _, bad := range forbidden {
+				if imp == bad || strings.HasPrefix(imp, bad+"/") {
+					t.Errorf("CLI boundary violation: %s must not depend on %s (matches %s)", pkg.ImportPath, imp, bad)
+				}
+			}
+		}
+	}
+
+	modCmd := exec.Command("go", "mod", "edit", "-json")
+	modCmd.Env = append(os.Environ(), "GOWORK=off")
+	var modStderr bytes.Buffer
+	modCmd.Stderr = &modStderr
+	modOut, err := modCmd.Output()
+	if err != nil {
+		t.Fatalf("go mod edit -json: %v\n%s%s", err, modOut, modStderr.String())
+	}
+	allowedReplaces := map[string]bool{
+		"gitslice.io/gitslice/proto":     true,
+		"gitslice.io/gitslice/contracts": true,
+	}
+	var mf goModFile
+	if err := json.Unmarshal(modOut, &mf); err != nil {
+		t.Fatalf("decode go mod edit -json: %v", err)
+	}
+	for _, rep := range mf.Replace {
+		if !allowedReplaces[rep.Old.Path] {
+			t.Errorf("cli/go.mod must not replace %s (=> %s); extracted libraries must be consumed via released versions", rep.Old.Path, rep.New.Path)
+		}
 	}
 }

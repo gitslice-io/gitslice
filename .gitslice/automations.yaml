@@ -292,6 +292,7 @@ automations:
     description: Enforce Go module and layer dependency boundaries on changed files via /gitslice/automations/forbid-deps
     on: [changeset.created, changeset.updated]
     paths:
+      - "proto/**"
       - "cli/**"
       - "contracts/**"
       - "server/**"
@@ -304,6 +305,22 @@ automations:
         check_name: dependency-boundaries
         rules_json: |
           [
+            {
+              "name": "proto-stays-leaf",
+              "from": ["proto/**"],
+              "forbid": [
+                "gitslice.io/gitslice/core",
+                "gitslice.io/gitslice/vfs",
+                "gitslice.io/gitslice/client",
+                "gitslice.io/gitslice/contracts",
+                "gitslice.io/gitslice/server",
+                "gitslice.io/gitslice/cli",
+                "/gitslice/src/contracts",
+                "/gitslice/src/server",
+                "/gitslice/src/cli"
+              ],
+              "reason": "proto must remain a leaf schema module with zero internal Gitslice dependencies"
+            },
             {
               "name": "cli-no-server-or-vfs",
               "from": ["cli/**"],

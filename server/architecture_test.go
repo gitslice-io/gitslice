@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -42,9 +43,12 @@ func listModulePackages(t *testing.T, dir string) []goListPackage {
 	t.Helper()
 	cmd := exec.Command("go", "list", "-json", "./...")
 	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("go list failed in %s: %v\n%s", dir, err, out)
+		t.Fatalf("go list failed in %s: %v\n%s%s", dir, err, out, stderr.String())
 	}
 	dec := json.NewDecoder(strings.NewReader(string(out)))
 	var pkgs []goListPackage
@@ -204,6 +208,61 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 					if imp == forbiddenMod || strings.HasPrefix(imp, forbiddenMod+"/") {
 						t.Errorf("module boundary violation: contracts package %s must not import %s", pkg.ImportPath, imp)
 					}
+				}
+			}
+		}
+	}
+
+	// 8. Standalone server slice module boundaries: proto stays leaf-only, and
+	// server/contracts/proto must not replace extracted standalone libraries.
+	type goModFile struct {
+		Replace []struct {
+			Old struct {
+				Path string `json:"Path"`
+			} `json:"Old"`
+			New struct {
+				Path string `json:"Path"`
+			} `json:"New"`
+		} `json:"Replace"`
+	}
+	checkModuleReplaces := func(dir string, allowed map[string]bool) {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
+			return
+		}
+		cmd := exec.Command("go", "mod", "edit", "-json")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("go mod edit -json in %s: %v\n%s%s", dir, err, out, stderr.String())
+		}
+		var mf goModFile
+		if err := json.Unmarshal(out, &mf); err != nil {
+			t.Fatalf("decode go mod edit -json in %s: %v", dir, err)
+		}
+		for _, rep := range mf.Replace {
+			if !allowed[rep.Old.Path] {
+				t.Errorf("module %s must not replace %s (=> %s); extracted libraries must be consumed via released versions", filepath.Base(dir), rep.Old.Path, rep.New.Path)
+			}
+		}
+	}
+	checkModuleReplaces(serverDir, map[string]bool{
+		"gitslice.io/gitslice/proto":     true,
+		"gitslice.io/gitslice/contracts": true,
+	})
+	checkModuleReplaces(contractsDir, map[string]bool{
+		"gitslice.io/gitslice/proto": true,
+	})
+	protoDir := filepath.Join(root, "proto")
+	checkModuleReplaces(protoDir, map[string]bool{})
+	if _, err := os.Stat(filepath.Join(protoDir, "go.mod")); err == nil {
+		for _, pkg := range listModulePackages(t, protoDir) {
+			for _, imp := range allPackageImports(pkg) {
+				if (imp == "gitslice.io/gitslice" || strings.HasPrefix(imp, "gitslice.io/gitslice/")) &&
+					!strings.HasPrefix(imp, "gitslice.io/gitslice/proto") {
+					t.Errorf("module boundary violation: proto package %s must remain leaf-only, found %s", pkg.ImportPath, imp)
 				}
 			}
 		}
