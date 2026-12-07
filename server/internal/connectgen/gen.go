@@ -8,6 +8,7 @@ import (
 	"go/format"
 	"reflect"
 	"sort"
+	"strings"
 
 	_ "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/service"
@@ -150,8 +151,15 @@ func handlerFieldByServiceType() map[string]string {
 	out := make(map[string]string, t.NumField())
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if f.Type.Kind() == reflect.Pointer && f.Type.Elem().PkgPath() == "gitslice.io/gitslice/server/service" {
-			out[f.Type.Elem().Name()] = f.Name
+		if f.Type.Kind() != reflect.Pointer {
+			continue
+		}
+		elem := f.Type.Elem()
+		switch {
+		case elem.PkgPath() == "gitslice.io/gitslice/server/service":
+			out[elem.Name()] = f.Name
+		case strings.HasPrefix(elem.PkgPath(), "gitslice.io/gitslice/server/service/") && elem.Name() == "Service":
+			out[f.Name+"Service"] = f.Name
 		}
 	}
 	return out

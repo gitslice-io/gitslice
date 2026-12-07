@@ -138,6 +138,9 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		}
 
 		// 4. server/service must not import server root, cmd/, postgres, or concrete objectstore drivers.
+		// Isolated domain sub-packages under server/service/<domain> must not import
+		// parent server/service or sibling server/service/<other> packages (shared
+		// helpers belong under server/service/internal/*).
 		if rel == "service" || strings.HasPrefix(rel, "service/") {
 			for _, imp := range pkg.Imports {
 				if imp == srvMod ||
@@ -145,6 +148,25 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 					imp == srvMod+"/postgres" || strings.HasPrefix(imp, srvMod+"/postgres/") ||
 					slices.Contains(concreteObjectStoreDrivers, imp) {
 					t.Errorf("layer violation: %s must not import %s", pkg.ImportPath, imp)
+				}
+			}
+			if strings.HasPrefix(rel, "service/") {
+				sub := strings.TrimPrefix(rel, "service/")
+				domain := strings.SplitN(sub, "/", 2)[0]
+				for _, imp := range pkg.Imports {
+					if imp == srvMod+"/service" {
+						t.Errorf("service domain isolation violation: %s must not import parent %s", pkg.ImportPath, imp)
+					}
+					if strings.HasPrefix(imp, srvMod+"/service/") {
+						impSub := strings.TrimPrefix(imp, srvMod+"/service/")
+						impDomain := strings.SplitN(impSub, "/", 2)[0]
+						if impDomain != "internal" && impDomain != domain {
+							t.Errorf("service domain isolation violation: %s must not import sibling service domain %s", pkg.ImportPath, imp)
+						}
+						if domain == "internal" && impDomain != "internal" {
+							t.Errorf("service domain isolation violation: shared helper %s must not import domain package %s", pkg.ImportPath, imp)
+						}
+					}
 				}
 			}
 		}

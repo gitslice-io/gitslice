@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/authz"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -449,26 +449,17 @@ func (s *AuthService) refreshVerifiedEmails(ctx context.Context, subjectID strin
 }
 
 func requireSubject(ctx context.Context) (string, error) {
-	subjectID, ok := authctx.SubjectID(ctx)
-	if !ok {
-		return "", status.Error(codes.Unauthenticated, "missing subject")
-	}
-	return subjectID, nil
+	return svckit.RequireSubject(ctx)
 }
 
 func optionalSubject(ctx context.Context) string {
-	subjectID, _ := authctx.SubjectID(ctx)
-	return subjectID
+	return svckit.OptionalSubject(ctx)
 }
 
 func hasRestrictedKey(ctx context.Context, subjectID string) bool {
-	p, ok := authctx.PrincipalFrom(ctx)
-	return ok && strings.TrimSpace(p.SubjectID) == strings.TrimSpace(subjectID) && p.HasKeyGrant()
+	return svckit.HasRestrictedKey(ctx, subjectID)
 }
 
 func requireUnrestrictedKey(ctx context.Context, subjectID string) error {
-	if hasRestrictedKey(ctx, subjectID) {
-		return status.Error(codes.PermissionDenied, "scoped or role-capped API keys cannot perform account-wide actions")
-	}
-	return nil
+	return svckit.RequireUnrestrictedKey(ctx, subjectID)
 }

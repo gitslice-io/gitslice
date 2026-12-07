@@ -1,4 +1,4 @@
-package service
+package feedback
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 
 // newFeedbackService has alice and bob sending feedback, carol an owner of
 // the gitslice account, and agent_op an operator.
-func newFeedbackService(t *testing.T) (*FeedbackService, *time.Time) {
+func newFeedbackService(t *testing.T) (*Service, *time.Time) {
 	t.Helper()
 	mem := memory.New()
 	mem.AddPersonalAccount("user_alice", "alice")
@@ -23,21 +23,14 @@ func newFeedbackService(t *testing.T) (*FeedbackService, *time.Time) {
 	mem.AddPersonalAccount("user_carol", "carol")
 	mem.AddAccountRole("user_carol", "gitslice", "owner")
 	mem.AddAccountRole("user_dave", "gitslice", "reader")
-	handlers := New(Stores{
-		Auth:       mem.Auth,
-		Blobs:      mem.Blobs,
-		Changesets: mem.Changesets,
-		Repository: mem.Repository,
-		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
-		Feedback:   mem.Feedback,
-	}, mem.Objects, nil)
-	svc := handlers.Feedback
-	svc.Account = "gitslice"
-	svc.OperatorSubjects = []string{"agent_op"}
 	now := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
-	svc.Now = func() time.Time { return now }
+	svc := &Service{
+		Auth:             mem.Auth,
+		Feedback:         mem.Feedback,
+		Account:          "gitslice",
+		OperatorSubjects: []string{"agent_op"},
+		Now:              func() time.Time { return now },
+	}
 	return svc, &now
 }
 
@@ -192,7 +185,7 @@ func TestFeedbackOperatorsOnlyWithoutAccount(t *testing.T) {
 	if _, err := svc.ListFeedback(asSubject("agent_op"), &corev1.ListFeedbackRequest{}); err != nil {
 		t.Fatal(err)
 	}
-	var missing *FeedbackService
+	var missing *Service
 	_, err = missing.SubmitFeedback(asSubject("user_alice"), &corev1.SubmitFeedbackRequest{Body: "x"})
 	wantFeedbackErr(t, err, codes.Unimplemented, "")
 }

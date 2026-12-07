@@ -2,10 +2,10 @@ package service
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -58,32 +58,14 @@ func resolveAccountTargetRef(ctx context.Context, auth any, account, requestedRe
 }
 
 func grpcError(err error) error {
-	if err == nil {
-		return nil
+	return svckit.GRPCError(err)
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
 	}
-	if _, ok := status.FromError(err); ok {
-		return err
-	}
-	switch {
-	case errors.Is(err, context.Canceled):
-		return status.Error(codes.Canceled, err.Error())
-	case errors.Is(err, context.DeadlineExceeded):
-		return status.Error(codes.DeadlineExceeded, err.Error())
-	case errors.Is(err, storage.ErrNotFound):
-		return status.Error(codes.NotFound, err.Error())
-	case errors.Is(err, storage.ErrAlreadyExists):
-		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, storage.ErrConflict):
-		return status.Error(codes.FailedPrecondition, err.Error())
-	case errors.Is(err, storage.ErrInvalid):
-		return status.Error(codes.InvalidArgument, err.Error())
-	case errors.Is(err, storage.ErrResourceExhausted):
-		return status.Error(codes.ResourceExhausted, err.Error())
-	case errors.Is(err, storage.ErrUnauthenticated):
-		return status.Error(codes.Unauthenticated, err.Error())
-	case errors.Is(err, storage.ErrUnauthorized):
-		return status.Error(codes.PermissionDenied, err.Error())
-	default:
-		return status.Error(codes.Internal, err.Error())
-	}
+	return ""
 }
