@@ -852,7 +852,10 @@ To keep high-velocity landing fast without weakening submit safety:
         etc., plus optional allowlist);
      3. No `.gitslice/merge.yaml` `recheck`/`regenerate` rule fired;
      4. Every required check on the new head passed on the prior patchset (and
-        was not `"self"` provenance on a CI-daemon slice); and
+        any `"self"` provenance check on a CI-daemon slice remains eligible
+        under the check's landed `local_ci` configuration — `trusted` or
+        `review`, never `off` — with `local_ci: review` still enforcing
+        independent reviewer approval on submit); and
      5. No carried check's `paths:` trigger, subfolder scope, `working_dir`,
         `include:`, or `build:` inputs overlapped upstream changes.
 2. **Transient Flake Classification & Bounded Auto-Retry** (`service/flake_retry.go`,

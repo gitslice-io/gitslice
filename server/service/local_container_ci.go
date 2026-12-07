@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -93,10 +94,163 @@ func buildDockerfileLogicalPath(account, folder string, bash *automations.BashAc
 	return path.Clean(path.Join(ctxDir, strings.TrimSpace(bash.Build.Dockerfile)))
 }
 
+// resolveEligibleLocalContainerAutomation reports whether checkName on
+// headTreeID/headCommitID is an eligible daemon-container bash automation for
+// verified local container CI results from patchset's author (respecting
+// local_ci: review|trusted vs off, secrets, runs_on, trusted author, and
+// non-sensitive patchset edits).
+func (s *ChangesetService) resolveEligibleLocalContainerAutomation(
+	ctx context.Context,
+	cs *corev1.Changeset,
+	slice *corev1.Slice,
+	patchset *corev1.Patchset,
+	headCommitID string,
+	headTreeID string,
+	checkName string,
+) (automations.Match, bool) {
+	if s == nil || cs == nil || slice == nil || patchset == nil || s.Repository == nil || s.ObjectStore == nil {
+		return automations.Match{}, false
+	}
+	if strings.TrimSpace(headCommitID) == "" || strings.TrimSpace(headTreeID) == "" || strings.TrimSpace(checkName) == "" {
+		return automations.Match{}, false
+	}
+	// Trusted author check: external contributors and untrusted roles must run on hosted CI.
+	if !s.isTrustedLocalCIAuthor(ctx, cs, slice, patchset) {
+		return automations.Match{}, false
+	}
+	// Patchsets modifying .gitslice/ (including .gitslice/Dockerfile and
+	// automations.yaml) or sensitive CI build paths must always run on hosted CI.
+	if touched, err := patchsetTouchedSensitiveCIPathAt(ctx, s.Repository, headCommitID, patchset); err != nil || touched != "" {
+		return automations.Match{}, false
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	match, ok := s.resolveHeadBashAutomationForCheck(ctx, headTreeID, account, checkName)
+	if !ok {
+		return automations.Match{}, false
+	}
+	auto := match.Automation
+	bash := auto.Action.Bash
+	// Only daemon-container bash checks without secrets or runs_on targets,
+	// and not opted out via local_ci: off.
+	if !bash.UsesDaemonContainer() || len(auto.Secrets) > 0 || bash.HasRunsOn() {
+		return automations.Match{}, false
+	}
+	if auto.EffectiveLocalCI() == automations.LocalCIOff {
+		return automations.Match{}, false
+	}
+	return match, true
+}
+
+// canCarryOverSelfCheck reports whether a passing Provenance="self" check run
+// is eligible to carry over on a CI-daemon slice under the check's landed
+// local_ci configuration (trusted or review, never off).
+func (s *ChangesetService) canCarryOverSelfCheck(
+	ctx context.Context,
+	cs *corev1.Changeset,
+	slice *corev1.Slice,
+	patchset *corev1.Patchset,
+	baseCommitID string,
+	rootTreeID string,
+	checkName string,
+) bool {
+	_, ok := s.resolveEligibleLocalContainerAutomation(ctx, cs, slice, patchset, baseCommitID, rootTreeID, checkName)
+	return ok
+}
+
+// baseChangeInvalidatesCheck reports whether upstream changes between
+// oldBaseCommitID and newBaseCommitID invalidate checkName according to the
+// check's configuration (paths trigger, folder scope, working_dir, include,
+// build inputs), sensitive carryover paths, edited-path overlap, or
+// `.gitslice/merge.yaml` `recheck_on_base_change: true` rules. Fails closed on
+// missing base commit or resolution errors.
+func (s *ChangesetService) baseChangeInvalidatesCheck(
+	ctx context.Context,
+	cs *corev1.Changeset,
+	slice *corev1.Slice,
+	patchset *corev1.Patchset,
+	oldBaseCommitID string,
+	newBaseCommitID string,
+	newRootTreeID string,
+	checkName string,
+	policy CheckCarryoverPolicy,
+) (bool, string, error) {
+	if s == nil || s.Repository == nil || s.ObjectStore == nil || cs == nil || slice == nil || patchset == nil {
+		return true, "missing dependencies for base-change check", nil
+	}
+	oldBaseCommitID = strings.TrimSpace(oldBaseCommitID)
+	newBaseCommitID = strings.TrimSpace(newBaseCommitID)
+	newRootTreeID = strings.TrimSpace(newRootTreeID)
+	if newBaseCommitID == "" || newRootTreeID == "" {
+		return true, "missing head commit or tree", nil
+	}
+	if oldBaseCommitID == "" {
+		return true, "missing patchset base commit", nil
+	}
+	if oldBaseCommitID == newBaseCommitID {
+		return false, "", nil
+	}
+	oldRootTreeID, err := s.Repository.RootTreeForCommit(ctx, oldBaseCommitID)
+	if err != nil {
+		return true, "failed to load patchset base tree", err
+	}
+	if oldRootTreeID == newRootTreeID {
+		return false, "", nil
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	if account == "" {
+		return true, "missing slice account", nil
+	}
+
+	// Respect `.gitslice/merge.yaml` `recheck_on_base_change: true` hot-file rules.
+	if hotPath, hotErr := findHotBaseChangeBetween(ctx, s.Repository, s.ObjectStore, account, patchset, oldRootTreeID, newRootTreeID); hotErr != nil {
+		return true, "failed to evaluate merge.yaml hot base changes", hotErr
+	} else if hotPath != "" {
+		return true, fmt.Sprintf("hot file %s changed on base (recheck_on_base_change)", hotPath), nil
+	}
+
+	changedEntries, removedPaths, err := s.Repository.DiffTreeAtTree(ctx, oldRootTreeID, newRootTreeID, "/")
+	if err != nil {
+		return true, "failed to diff base trees", err
+	}
+	upstreamPaths := collectDiffPaths(changedEntries, removedPaths)
+	if len(upstreamPaths) == 0 {
+		return false, "", nil
+	}
+
+	editedPaths := collectPatchsetEditedPaths(patchset)
+	for _, u := range upstreamPaths {
+		for _, e := range editedPaths {
+			if pathsOverlap(u, e) {
+				return true, fmt.Sprintf("upstream path %s overlaps edited path %s", u, e), nil
+			}
+		}
+	}
+	for _, u := range upstreamPaths {
+		if sensitive, why := policy.IsSensitivePath(u, account); sensitive {
+			return true, fmt.Sprintf("upstream change to sensitive path %s (%s)", u, why), nil
+		}
+	}
+
+	logicalUpstream := logicalPathsForAccount(account, upstreamPaths)
+	if len(logicalUpstream) > 0 {
+		files := TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}
+		overlap, why, checkErr := checkDefinitionOverlapsUpstream(ctx, files, account, newRootTreeID, checkName, logicalUpstream, policy.StrictRootCheckScope)
+		if checkErr != nil {
+			return true, fmt.Sprintf("failed to resolve check definition: %v", checkErr), checkErr
+		}
+		if overlap {
+			return true, why, nil
+		}
+	}
+	return false, "", nil
+}
+
 // canAcceptBundledContainerCheck reports whether a required CI/automation check
 // uploaded via BundledCheckRuns may be recorded as Provenance="self" (deferring
 // hosted CI auto-dispatch). Only containerized runs from trusted authors on
-// non-sensitive edits whose Dockerfile hash matches HEAD are accepted.
+// non-sensitive edits whose Dockerfile hash matches HEAD and whose base commit
+// has not been invalidated by upstream changes overlapping the check's
+// configuration are accepted.
 func (s *ChangesetService) canAcceptBundledContainerCheck(
 	ctx context.Context,
 	cs *corev1.Changeset,
@@ -112,10 +266,6 @@ func (s *ChangesetService) canAcceptBundledContainerCheck(
 	if !strings.EqualFold(strings.TrimSpace(bundled.GetRuntime()), "container") {
 		return false
 	}
-	// 2. Trusted author check: external contributors and untrusted roles must run on hosted CI.
-	if !s.isTrustedLocalCIAuthor(ctx, cs, slice, patchset) {
-		return false
-	}
 	if s.Repository == nil || s.ObjectStore == nil {
 		return false
 	}
@@ -123,30 +273,18 @@ func (s *ChangesetService) canAcceptBundledContainerCheck(
 	if err != nil || strings.TrimSpace(headCommitID) == "" {
 		return false
 	}
-	// 3. Patchsets modifying .gitslice/ (including .gitslice/Dockerfile and
-	// automations.yaml) or sensitive CI build paths must always run on hosted CI.
-	if touched, err := patchsetTouchedSensitiveCIPathAt(ctx, s.Repository, headCommitID, patchset); err != nil || touched != "" {
-		return false
-	}
 	headTreeID, err := s.Repository.RootTreeForCommit(ctx, headCommitID)
 	if err != nil || strings.TrimSpace(headTreeID) == "" {
 		return false
 	}
-	account := strings.TrimSpace(slice.GetRef().GetAccount())
-	match, ok := s.resolveHeadBashAutomationForCheck(ctx, headTreeID, account, checkName)
+	// 2-4. Trusted author, non-sensitive edits, eligible daemon-container bash
+	// automation, and local_ci != off.
+	match, ok := s.resolveEligibleLocalContainerAutomation(ctx, cs, slice, patchset, headCommitID, headTreeID, checkName)
 	if !ok {
 		return false
 	}
-	auto := match.Automation
-	bash := auto.Action.Bash
-	// 4. Only daemon-container bash checks without secrets or runs_on targets,
-	// and not opted out via local_ci: off.
-	if !bash.UsesDaemonContainer() || len(auto.Secrets) > 0 || bash.HasRunsOn() {
-		return false
-	}
-	if auto.EffectiveLocalCI() == automations.LocalCIOff {
-		return false
-	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	bash := match.Automation.Action.Bash
 	// 5. When the automation builds a Dockerfile (including auto-defaulted
 	// .gitslice/Dockerfile), require an exact SHA-256 hash match against HEAD.
 	if dfPath := buildDockerfileLogicalPath(account, match.Folder, bash); dfPath != "" {
@@ -161,7 +299,84 @@ func (s *ChangesetService) canAcceptBundledContainerCheck(
 			return false
 		}
 	}
+	// 6. Respect the check's configuration when the patchset's base commit lags
+	// behind HEAD: reject stale local results if upstream changes invalidate the
+	// check (edited/sensitive path, check paths/folder/working_dir/include/build
+	// overlap, or merge.yaml recheck_on_base_change).
+	if invalidated, _, invErr := s.baseChangeInvalidatesCheck(
+		ctx, cs, slice, patchset, patchset.GetBaseCommitId(), headCommitID, headTreeID, checkName, DefaultCheckCarryoverPolicy(),
+	); invErr != nil || invalidated {
+		return false
+	}
 	return true
+}
+
+// checkStaleLocalContainerDockerfileBase returns a stale-base submit block
+// error if any required check currently satisfied only by a Provenance="self"
+// local container result had its container Dockerfile change between
+// oldRootTree and headRootTree, so merge_on_submit rebases and runs hosted CI
+// (or the author is prompted to run gs sync).
+func (s *ChangesetService) checkStaleLocalContainerDockerfileBase(
+	ctx context.Context,
+	cs *corev1.Changeset,
+	patchset *corev1.Patchset,
+	oldBase string,
+	oldRootTree string,
+	headCommitID string,
+	headRootTree string,
+) error {
+	if s == nil || s.Checks == nil || s.Repository == nil || s.ObjectStore == nil || cs == nil || patchset == nil {
+		return nil
+	}
+	runs, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId())
+	if err != nil || len(runs) == 0 {
+		return nil
+	}
+	latestRuns := latestCheckRunsByName(runs)
+	hasSelfPassed := false
+	for _, r := range latestRuns {
+		if r != nil && r.GetProvenance() == "self" && strings.EqualFold(strings.TrimSpace(r.GetStatus()), "passed") {
+			hasSelfPassed = true
+			break
+		}
+	}
+	if !hasSelfPassed {
+		return nil
+	}
+	account := strings.TrimSpace(cs.GetAuthoringSlice().GetAccount())
+	if account == "" {
+		return nil
+	}
+	requiredChecks, err := s.folderRequiredChecksAtCommit(ctx, cs, patchset, headCommitID)
+	if err != nil {
+		return err
+	}
+	sort.Strings(requiredChecks)
+	for _, name := range requiredChecks {
+		run := latestRuns[name]
+		if run == nil || run.GetProvenance() != "self" || !strings.EqualFold(strings.TrimSpace(run.GetStatus()), "passed") {
+			continue
+		}
+		match, ok := s.resolveHeadBashAutomationForCheck(ctx, headRootTree, account, name)
+		if !ok || !match.Automation.Action.Bash.UsesDaemonContainer() {
+			continue
+		}
+		dfPath := buildDockerfileLogicalPath(account, match.Folder, match.Automation.Action.Bash)
+		if dfPath == "" {
+			continue
+		}
+		changed, cerr := entryFingerprintChanged(ctx, s.Repository, oldRootTree, headRootTree, dfPath)
+		if cerr != nil {
+			return cerr
+		}
+		if changed {
+			return storage.NewSubmitBlockedError(
+				storage.SubmitBlockCodeStalePathBase,
+				fmt.Sprintf("container Dockerfile %s for local check %q changed on base since %s; rebase and re-check before submitting", dfPath, name, shortHotCommitID(oldBase)),
+			)
+		}
+	}
+	return nil
 }
 
 // hasQualifiedReviewerApproval reports whether patchset has at least one

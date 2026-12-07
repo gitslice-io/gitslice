@@ -378,6 +378,46 @@ func (s *ChangesetService) reuseIdenticalTreeChecks(
 		}
 	}
 
+	var (
+		identicalSlice       *corev1.Slice
+		identicalHasCIDaemon bool
+		identicalHeadCommit  string
+		identicalHeadTree    string
+		identicalHeadLoaded  bool
+		identicalRequiredSet map[string]struct{}
+	)
+	ensureIdenticalSelfGate := func() {
+		if identicalHeadLoaded {
+			return
+		}
+		identicalHeadLoaded = true
+		if s.Slices == nil || s.Repository == nil {
+			return
+		}
+		sl, serr := s.Slices.Resolve(ctx, cs.GetAuthoringSlice())
+		if serr != nil || sl == nil {
+			return
+		}
+		identicalSlice = sl
+		identicalHasCIDaemon = s.hasCIDaemonForSlice(ctx, sl)
+		if !identicalHasCIDaemon {
+			return
+		}
+		if hc, herr := targetRefHeadCommitID(ctx, s.Repository, cs); herr == nil && strings.TrimSpace(hc) != "" {
+			identicalHeadCommit = strings.TrimSpace(hc)
+			if ht, terr := s.Repository.RootTreeForCommit(ctx, identicalHeadCommit); terr == nil {
+				identicalHeadTree = strings.TrimSpace(ht)
+			}
+			if reqs, rerr := s.allRequiredChecksForPatchset(ctx, cs, sl, patchset, identicalHeadCommit); rerr == nil {
+				identicalRequiredSet = make(map[string]struct{}, len(reqs))
+				for _, r := range reqs {
+					identicalRequiredSet[r] = struct{}{}
+				}
+			}
+		}
+	}
+
+	matchedIdenticalTree := false
 	patchsets := cs.GetPatchsets()
 	for i := len(patchsets) - 1; i >= 0; i-- {
 		prev := patchsets[i]
@@ -387,6 +427,7 @@ func (s *ChangesetService) reuseIdenticalTreeChecks(
 		if strings.TrimSpace(prev.GetResultTreeId()) != treeID || len(prev.GetConflicts()) > 0 {
 			continue
 		}
+		matchedIdenticalTree = true
 
 		runs, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), prev.GetId())
 		if err != nil {
@@ -401,6 +442,21 @@ func (s *ChangesetService) reuseIdenticalTreeChecks(
 			if prevRun.GetStatus() != "passed" {
 				continue
 			}
+			if prevRun.GetProvenance() == "self" {
+				ensureIdenticalSelfGate()
+				if identicalHasCIDaemon {
+					if _, isReq := identicalRequiredSet[name]; isReq {
+						if !s.canCarryOverSelfCheck(ctx, cs, identicalSlice, patchset, identicalHeadCommit, identicalHeadTree, name) {
+							continue
+						}
+						if invalidated, _, invErr := s.baseChangeInvalidatesCheck(
+							ctx, cs, identicalSlice, patchset, patchset.GetBaseCommitId(), identicalHeadCommit, identicalHeadTree, name, DefaultCheckCarryoverPolicy(),
+						); invErr != nil || invalidated {
+							continue
+						}
+					}
+				}
+			}
 			summary := reusedCheckSummary(prev.GetNumber(), prevRun.GetSummary())
 			if s.recordCarriedCheckRun(ctx, cs, patchset, name, prevRun, summary) {
 				reused[name] = struct{}{}
@@ -412,7 +468,7 @@ func (s *ChangesetService) reuseIdenticalTreeChecks(
 	// (SubmitMergeKind from mergeStaleOnSubmit, or RestackKind from `gs sync`
 	// / stack Restack) advances onto a newer target_ref head with strictly
 	// path-disjoint upstream commits, carry over passing checks when safe.
-	if isCarryoverEligiblePatchsetKind(patchset.GetKind()) && len(reused) == 0 {
+	if isCarryoverEligiblePatchsetKind(patchset.GetKind()) && !matchedIdenticalTree {
 		carried := s.carryOverPathDisjointPushrebaseChecks(ctx, cs, patchset, seen, DefaultCheckCarryoverPolicy())
 		for name := range carried {
 			reused[name] = struct{}{}
@@ -627,8 +683,8 @@ func (s *ChangesetService) EvaluatePathDisjointCarryover(
 			decision.Reason = fmt.Sprintf("required check %q did not pass on previous patchset %d (status=%s)", reqName, prev.GetNumber(), run.GetStatus())
 			return decision, nil
 		}
-		if hasCIDaemon && run.GetProvenance() == "self" {
-			decision.Reason = fmt.Sprintf("required check %q has self provenance on a CI-daemon slice", reqName)
+		if hasCIDaemon && run.GetProvenance() == "self" && !s.canCarryOverSelfCheck(ctx, cs, slice, patchset, newBase, newRootTree, reqName) {
+			decision.Reason = fmt.Sprintf("required check %q has self provenance ineligible under check local_ci policy", reqName)
 			return decision, nil
 		}
 	}
@@ -652,8 +708,8 @@ func (s *ChangesetService) EvaluatePathDisjointCarryover(
 		if run == nil || run.GetStatus() != "passed" {
 			continue
 		}
-		if _, isReq := requiredSet[name]; isReq && hasCIDaemon && run.GetProvenance() == "self" {
-			decision.DisqualifiedChecks[name] = "self provenance not eligible for required CI check"
+		if _, isReq := requiredSet[name]; isReq && hasCIDaemon && run.GetProvenance() == "self" && !s.canCarryOverSelfCheck(ctx, cs, slice, patchset, newBase, newRootTree, name) {
+			decision.DisqualifiedChecks[name] = "self provenance not eligible under check local_ci policy"
 			continue
 		}
 		candidateNames = append(candidateNames, name)

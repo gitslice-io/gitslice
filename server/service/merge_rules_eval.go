@@ -303,11 +303,87 @@ func evaluateMergedPatchsetRules(
 	return out, nil
 }
 
+// findHotBaseChangeBetween returns the first file governed by a
+// `recheck_on_base_change: true` rule in `.gitslice/merge.yaml` (on
+// headRootTree) that changed or was removed between oldRootTree and
+// headRootTree in any governing folder touched by patchset.
+func findHotBaseChangeBetween(
+	ctx context.Context,
+	repo storage.RepositoryStore,
+	objects ObjectStore,
+	account string,
+	patchset *corev1.Patchset,
+	oldRootTree string,
+	headRootTree string,
+) (string, error) {
+	if repo == nil || objects == nil || patchset == nil || strings.TrimSpace(account) == "" || oldRootTree == "" || headRootTree == "" || oldRootTree == headRootTree {
+		return "", nil
+	}
+	resolver := newMergeRuleResolver(repo, objects)
+	seenFolders := map[string]*mergerules.File{}
+	for _, p := range collectPatchsetEditedPaths(patchset) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		_, mf, exists, err := resolver.Nearest(ctx, headRootTree, account, p)
+		if err != nil {
+			return "", err
+		}
+		if exists && mf != nil && mf.HasBaseChangeRecheck() {
+			seenFolders[mf.Dir] = mf
+		}
+	}
+	if len(seenFolders) == 0 {
+		return "", nil
+	}
+
+	dirs := make([]string, 0, len(seenFolders))
+	for dir := range seenFolders {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		mf := seenFolders[dir]
+		changedEntries, removedPaths, err := repo.DiffTreeAtTree(ctx, oldRootTree, headRootTree, dir)
+		if err != nil {
+			return "", err
+		}
+		for _, e := range changedEntries {
+			_, nearest, exists, err := resolver.Nearest(ctx, headRootTree, account, e.Path)
+			if err != nil {
+				return "", err
+			}
+			if !exists || nearest == nil || nearest.Dir != mf.Dir {
+				continue
+			}
+			if _, ok := mf.MatchBaseChangeRecheck(e.Path); ok {
+				return e.Path, nil
+			}
+		}
+		for _, rp := range removedPaths {
+			_, nearest, exists, err := resolver.Nearest(ctx, headRootTree, account, rp)
+			if err != nil {
+				return "", err
+			}
+			if !exists || nearest == nil || nearest.Dir != mf.Dir {
+				continue
+			}
+			if _, ok := mf.MatchBaseChangeRecheck(rp); ok {
+				return rp, nil
+			}
+		}
+	}
+	return "", nil
+}
+
 // checkHotBaseChanges checks whether any file governed by a
 // `recheck_on_base_change: true` rule in `.gitslice/merge.yaml` (on the landed
-// head tree) moved between the patchset's base commit and headCommitID. When
-// one moved, it returns a stale-base submit block error so merge_on_submit
-// rebases and re-runs CI (or the author is prompted to run gs sync).
+// head tree) moved between the patchset's base commit and headCommitID, or
+// whether a required check backed only by a user-uploaded local container
+// result had its Dockerfile change on base. When one moved, it returns a
+// stale-base submit block error so merge_on_submit rebases and re-runs CI (or
+// the author is prompted to run gs sync).
 func (s *ChangesetService) checkHotBaseChanges(ctx context.Context, cs *corev1.Changeset, headCommitID string) error {
 	if s == nil || s.Repository == nil || s.ObjectStore == nil || cs == nil {
 		return nil
@@ -340,68 +416,17 @@ func (s *ChangesetService) checkHotBaseChanges(ctx context.Context, cs *corev1.C
 		return nil
 	}
 
-	resolver := newMergeRuleResolver(s.Repository, s.ObjectStore)
-	seenFolders := map[string]*mergerules.File{}
-	for _, p := range patchset.GetChangedPaths() {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		_, mf, exists, err := resolver.Nearest(ctx, headRootTree, account, p)
-		if err != nil {
-			return err
-		}
-		if exists && mf != nil && mf.HasBaseChangeRecheck() {
-			seenFolders[mf.Dir] = mf
-		}
+	hotPath, err := findHotBaseChangeBetween(ctx, s.Repository, s.ObjectStore, account, patchset, oldRootTree, headRootTree)
+	if err != nil {
+		return err
 	}
-	if len(seenFolders) == 0 {
-		return nil
+	if hotPath != "" {
+		return storage.NewSubmitBlockedError(
+			storage.SubmitBlockCodeStalePathBase,
+			fmt.Sprintf("hot file %s changed on base since %s; rebase and re-check before submitting", hotPath, shortHotCommitID(oldBase)),
+		)
 	}
-
-	dirs := make([]string, 0, len(seenFolders))
-	for dir := range seenFolders {
-		dirs = append(dirs, dir)
-	}
-	sort.Strings(dirs)
-	for _, dir := range dirs {
-		mf := seenFolders[dir]
-		changedEntries, removedPaths, err := s.Repository.DiffTreeAtTree(ctx, oldRootTree, headRootTree, dir)
-		if err != nil {
-			return err
-		}
-		for _, e := range changedEntries {
-			_, nearest, exists, err := resolver.Nearest(ctx, headRootTree, account, e.Path)
-			if err != nil {
-				return err
-			}
-			if !exists || nearest == nil || nearest.Dir != mf.Dir {
-				continue
-			}
-			if _, ok := mf.MatchBaseChangeRecheck(e.Path); ok {
-				return storage.NewSubmitBlockedError(
-					storage.SubmitBlockCodeStalePathBase,
-					fmt.Sprintf("hot file %s changed on base since %s; rebase and re-check before submitting", e.Path, shortHotCommitID(oldBase)),
-				)
-			}
-		}
-		for _, rp := range removedPaths {
-			_, nearest, exists, err := resolver.Nearest(ctx, headRootTree, account, rp)
-			if err != nil {
-				return err
-			}
-			if !exists || nearest == nil || nearest.Dir != mf.Dir {
-				continue
-			}
-			if _, ok := mf.MatchBaseChangeRecheck(rp); ok {
-				return storage.NewSubmitBlockedError(
-					storage.SubmitBlockCodeStalePathBase,
-					fmt.Sprintf("hot file %s changed on base since %s; rebase and re-check before submitting", rp, shortHotCommitID(oldBase)),
-				)
-			}
-		}
-	}
-	return nil
+	return s.checkStaleLocalContainerDockerfileBase(ctx, cs, patchset, oldBase, oldRootTree, headCommitID, headRootTree)
 }
 
 func shortHotCommitID(commitID string) string {
