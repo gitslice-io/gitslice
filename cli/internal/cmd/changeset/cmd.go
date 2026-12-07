@@ -113,6 +113,16 @@ type Deps struct {
 	// WaitAllChecks keeps submit waiting for remaining in-flight required checks
 	// to settle before reporting failures (--wait-all).
 	WaitAllChecks bool
+	// OverrideChecks names required checks an account admin explicitly overrides
+	// on submit (--override-check).
+	OverrideChecks []string
+	// OverrideReason is an optional audit reason paired with OverrideChecks
+	// (--override-reason).
+	OverrideReason string
+	// CheckAdminOverride enables admin override for `gs cs check` (--override).
+	CheckAdminOverride bool
+	// CheckOverrideReason records an optional audit reason for `gs cs check --override`.
+	CheckOverrideReason string
 	// ChangesetWait overrides polling intervals and sleep for tests.
 	ChangesetWait *WaitConfig
 
@@ -564,10 +574,12 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	csSubmitNoWatch := false
 	csSubmitWaitAll := false
 	csSubmitWatchTimeout := "15m"
+	var csSubmitOverrideChecks []string
+	csSubmitOverrideReason := ""
 	csSubmitCmd := &cobra.Command{
 		Use:   "submit [changeset]",
 		Short: "Submit the current changeset",
-		Args:  clibase.MaxArgs(1, "gs cs submit [changeset] [--no-watch] [--wait-all] [--watch-timeout 15m]"),
+		Args:  clibase.MaxArgs(1, "gs cs submit [changeset] [--no-watch] [--wait-all] [--watch-timeout 15m] [--override-check <check>] [--override-reason <reason>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
@@ -579,12 +591,16 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 			}
 			d := deps
 			d.WaitAllChecks = csSubmitWaitAll
+			d.OverrideChecks = csSubmitOverrideChecks
+			d.OverrideReason = csSubmitOverrideReason
 			return RunChangesetSubmit(app, d, cmd.Context(), *opts, id, !csSubmitNoWatch, watchTimeout)
 		},
 	}
 	csSubmitCmd.Flags().BoolVar(&csSubmitNoWatch, "no-watch", csSubmitNoWatch, "return after submit is accepted without waiting for publish")
 	csSubmitCmd.Flags().BoolVar(&csSubmitWaitAll, "wait-all", csSubmitWaitAll, "wait for all in-flight required checks to finish before reporting failures")
 	csSubmitCmd.Flags().StringVar(&csSubmitWatchTimeout, "watch-timeout", csSubmitWatchTimeout, "maximum time to wait for required checks that have not reported, and for publish")
+	csSubmitCmd.Flags().StringArrayVar(&csSubmitOverrideChecks, "override-check", nil, "account-admin override for a specific required check on this submit (repeatable)")
+	csSubmitCmd.Flags().StringVar(&csSubmitOverrideReason, "override-reason", csSubmitOverrideReason, "optional audit reason recorded with --override-check")
 
 	csStatusWatch := false
 	csStatusWatchTimeout := "5m"
@@ -695,15 +711,22 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	}
 
 	csCheckStatus := ""
+	csCheckOverride := false
+	csCheckReason := ""
 	csCheckCmd := &cobra.Command{
 		Use:   "check <changeset> <check-name>",
 		Short: "Report a changeset check result",
-		Args:  clibase.ExactArgs(2, "gs cs check <changeset> <check-name> --status pass|fail"),
+		Args:  clibase.ExactArgs(2, "gs cs check <changeset> <check-name> --status pass|fail [--override] [--reason <text>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return RunChangesetCheck(app, deps, cmd.Context(), *opts, args[0], args[1], csCheckStatus)
+			d := deps
+			d.CheckAdminOverride = csCheckOverride
+			d.CheckOverrideReason = csCheckReason
+			return RunChangesetCheck(app, d, cmd.Context(), *opts, args[0], args[1], csCheckStatus)
 		},
 	}
 	csCheckCmd.Flags().StringVar(&csCheckStatus, "status", csCheckStatus, "check status: pass or fail")
+	csCheckCmd.Flags().BoolVar(&csCheckOverride, "override", csCheckOverride, "account-admin override for a CI- or automation-gated required check on the current patchset")
+	csCheckCmd.Flags().StringVar(&csCheckReason, "reason", csCheckReason, "optional audit reason recorded with --override")
 
 	csAbandonReason := ""
 	csAbandonCmd := &cobra.Command{
@@ -899,10 +922,12 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	submitNoWatch := false
 	submitWaitAll := false
 	submitWatchTimeout := "15m"
+	var submitOverrideChecks []string
+	submitOverrideReason := ""
 	submitCmd := &cobra.Command{
 		Use:   "submit [changeset]",
 		Short: "Submit the active changeset or dependent changesets",
-		Args:  clibase.MaxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--no-watch] [--wait-all]"),
+		Args:  clibase.MaxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--no-watch] [--wait-all] [--override-check <check>] [--override-reason <reason>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
@@ -914,6 +939,8 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 			}
 			d := deps
 			d.WaitAllChecks = submitWaitAll
+			d.OverrideChecks = submitOverrideChecks
+			d.OverrideReason = submitOverrideReason
 			return RunStackSubmit(app, d, cmd.Context(), *opts, id, submitStack || submitStackAlias, submitSubtree, !submitNoWatch, watchTimeout)
 		},
 	}
@@ -923,6 +950,8 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	submitCmd.Flags().BoolVar(&submitNoWatch, "no-watch", submitNoWatch, "return after submit is accepted without waiting for publish")
 	submitCmd.Flags().BoolVar(&submitWaitAll, "wait-all", submitWaitAll, "wait for all in-flight required checks to finish before reporting failures")
 	submitCmd.Flags().StringVar(&submitWatchTimeout, "watch-timeout", submitWatchTimeout, "maximum time to wait for required checks that have not reported, and for publish")
+	submitCmd.Flags().StringArrayVar(&submitOverrideChecks, "override-check", nil, "account-admin override for a specific required check on this submit (repeatable)")
+	submitCmd.Flags().StringVar(&submitOverrideReason, "override-reason", submitOverrideReason, "optional audit reason recorded with --override-check")
 
 	return []*cobra.Command{createCmd, modifyCmd, submitCmd}
 }

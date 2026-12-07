@@ -182,7 +182,12 @@ func SubmitActivePath(app clibase.App, deps Deps, ctx context.Context, conn *grp
 		}
 
 		priorPatchsetID := cs.CurrentPatchsetId
-		submitted, err := changesetClient.SubmitChangeset(callCtx, &corev1.SubmitChangesetRequest{ChangesetId: cs.Id, ExpectedCurrentPatchsetId: cs.CurrentPatchsetId})
+		submitted, err := changesetClient.SubmitChangeset(callCtx, &corev1.SubmitChangesetRequest{
+			ChangesetId:               cs.Id,
+			ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
+			OverrideChecks:            deps.OverrideChecks,
+			OverrideReason:            deps.OverrideReason,
+		})
 		if err != nil {
 			blocked = true
 			res.Results = append(res.Results, &corev1.SubmitStackEntryResult{ChangesetId: cs.Id, Status: "blocked", BlockedReason: CLISubmitBlockReason(err)})

@@ -119,9 +119,11 @@ func RunChangesetCheck(app clibase.App, deps Deps, ctx context.Context, opts cli
 	}
 	return deps.withChangesetSession(app, ctx, requestedID, func(s clibase.Session, target Target) error {
 		res, err := s.Changeset().ReportCheckResult(s.Ctx(), &corev1.ReportCheckResultRequest{
-			ChangesetId: target.ChangesetID,
-			CheckName:   checkName,
-			Status:      resultStatus,
+			ChangesetId:    target.ChangesetID,
+			CheckName:      checkName,
+			Status:         resultStatus,
+			AdminOverride:  deps.CheckAdminOverride,
+			OverrideReason: deps.CheckOverrideReason,
 		})
 		if err != nil {
 			return err

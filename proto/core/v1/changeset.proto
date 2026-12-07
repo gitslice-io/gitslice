@@ -377,6 +377,13 @@ message UpdateChangesetRequest {
 message SubmitChangesetRequest {
   string changeset_id = 1;
   string expected_current_patchset_id = 2;
+  // Optional list of required check names that an account owner/admin
+  // explicitly overrides for this submit (for example during an external CI
+  // outage). Only named checks are overridden; all other required checks,
+  // approvals, and path protections remain enforced.
+  repeated string override_checks = 3;
+  // Optional human-readable audit reason recorded when override_checks is set.
+  string override_reason = 4;
 }
 
 message ApproveChangesetRequest {
@@ -394,6 +401,12 @@ message ReportCheckResultRequest {
   string changeset_id = 1;
   string check_name = 2;
   string status = 3;
+  // When true, an account owner/admin explicitly overrides a CI- or
+  // automation-gated required check on the current patchset. Non-admins are
+  // rejected with PermissionDenied.
+  bool admin_override = 4;
+  // Optional human-readable audit reason recorded when admin_override is true.
+  string override_reason = 5;
 }
 
 message ReportCheckResultResponse {
@@ -536,6 +549,11 @@ message RestackResponse {
 message SubmitStackRequest {
   string stack_id = 1;
   string subtree_root_changeset_id = 2;
+  // Optional list of required check names that an account owner/admin
+  // explicitly overrides for this stack submit.
+  repeated string override_checks = 3;
+  // Optional human-readable audit reason recorded when override_checks is set.
+  string override_reason = 4;
 }
 
 message SubmitStackEntryResult {

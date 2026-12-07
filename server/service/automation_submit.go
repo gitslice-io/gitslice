@@ -6,8 +6,11 @@ import (
 
 	"gitslice.io/gitslice/contracts/gitslicecfg"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // submitExtraResult holds folder-level and automation-level check gates computed
@@ -15,6 +18,50 @@ import (
 type submitExtraResult struct {
 	CheckStatuses  map[string]string
 	RequiredChecks []string
+}
+
+// authorizeAndNormalizeOverrideChecks validates a list of check names passed to
+// SubmitChangeset / SubmitStack and verifies the caller is an account admin for
+// account. Non-admins are rejected with PermissionDenied.
+func authorizeAndNormalizeOverrideChecks(ctx context.Context, auth storage.RoleLookupStore, subjectID, account string, rawChecks []string) ([]string, error) {
+	if len(rawChecks) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(rawChecks))
+	out := make([]string, 0, len(rawChecks))
+	for _, raw := range rawChecks {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return nil, status.Error(codes.InvalidArgument, "override check name must not be empty")
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	if err := authorizeAccount(ctx, auth, subjectID, account, authz.ActionAdmin); err != nil {
+		if status.Code(err) == codes.PermissionDenied {
+			return nil, status.Error(codes.PermissionDenied, "only an account admin can override required checks")
+		}
+		return nil, err
+	}
+	return out, nil
+}
+
+// applyAdminCheckOverrides marks explicitly admin-overridden required checks as
+// passing in extra so SubmitChangeset / SubmitStack bypasses only those named
+// checks while continuing to enforce all other checks, approvals, and rules.
+func applyAdminCheckOverrides(extra *submitExtraResult, overrideChecks []string) {
+	if extra == nil || len(overrideChecks) == 0 {
+		return
+	}
+	if extra.CheckStatuses == nil {
+		extra.CheckStatuses = make(map[string]string, len(overrideChecks))
+	}
+	for _, name := range overrideChecks {
+		extra.CheckStatuses[name] = storage.CheckStatusPass
+	}
 }
 
 // submitExtras checks what submit needs beyond the slice's own rules, and

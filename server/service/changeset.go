@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -240,10 +241,24 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 			return nil, status.Error(codes.FailedPrecondition, "changeset has no changes to submit")
 		}
 	}
+	overrideChecks, err := authorizeAndNormalizeOverrideChecks(ctx, s.Auth, subjectID, cs.GetAuthoringSlice().GetAccount(), req.GetOverrideChecks())
+	if err != nil {
+		return nil, err
+	}
+	if len(overrideChecks) > 0 {
+		slog.WarnContext(ctx, "admin overrode required checks on submit",
+			"changeset_id", cs.GetId(),
+			"patchset_id", cs.GetCurrentPatchsetId(),
+			"checks", overrideChecks,
+			"actor", subjectID,
+			"reason", strings.TrimSpace(req.GetOverrideReason()),
+		)
+	}
 	extra, err := s.submitExtras(ctx, cs)
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	applyAdminCheckOverrides(&extra, overrideChecks)
 	ctx, _ = withCapturedAttribution(ctx, s.Auth, subjectID)
 	emitSubmitted := cs.Status != "pending_publish" && cs.Status != "submitted"
 	expectedPatchset := acceptedExpectedPatchset(cs, req.ExpectedCurrentPatchsetId)
@@ -257,7 +272,7 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 		res, err = s.submitPatchset(ctx, cs.Id, expectedPatchset, extra)
 	}
 	if isStaleBase(err) {
-		if mergedRes, mergedErr, applied := s.mergeAndSubmit(ctx, cs, expectedPatchset); applied {
+		if mergedRes, mergedErr, applied := s.mergeAndSubmit(ctx, cs, expectedPatchset, overrideChecks); applied {
 			if mergedErr != nil {
 				return nil, mergedErr
 			}
@@ -372,9 +387,50 @@ func (s *ChangesetService) ReportCheckResult(ctx context.Context, req *corev1.Re
 	}
 	checkName := strings.TrimSpace(req.GetCheckName())
 	patchset := currentPatchset(cs)
-	if normalized, ok := storage.NormalizeCheckStatus(req.GetStatus()); ok && normalized == storage.CheckStatusPass {
+	normalized, normalizedOK := storage.NormalizeCheckStatus(req.GetStatus())
+	if req.GetAdminOverride() {
+		if err := authorizeAccount(ctx, s.Auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
+			if status.Code(err) == codes.PermissionDenied {
+				return nil, status.Errorf(codes.PermissionDenied, "only an account admin can override check %q", checkName)
+			}
+			return nil, err
+		}
+		slog.WarnContext(ctx, "admin overrode changeset check result",
+			"changeset_id", cs.GetId(),
+			"patchset_id", patchset.GetId(),
+			"check", checkName,
+			"status", req.GetStatus(),
+			"actor", subjectID,
+			"reason", strings.TrimSpace(req.GetOverrideReason()),
+		)
+		// Cancel any open (queued/running) CheckRuns for this check on the
+		// current patchset before recording the override so submitExtras does
+		// not clear the recorded pass while a hung run is still in flight.
+		if normalizedOK && normalized == storage.CheckStatusPass && s.Checks != nil && patchset != nil {
+			if runs, rerr := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); rerr == nil {
+				summary := "overridden by account admin"
+				if reason := strings.TrimSpace(req.GetOverrideReason()); reason != "" {
+					summary += ": " + reason
+				}
+				for _, run := range runs {
+					if run == nil || strings.TrimSpace(run.GetCheckName()) != checkName {
+						continue
+					}
+					st := strings.ToLower(strings.TrimSpace(run.GetStatus()))
+					if st != "queued" && st != "running" {
+						continue
+					}
+					if _, cerr := s.Checks.UpdateCheckRunStatus(ctx, run.GetId(), "canceled", -1, summary); cerr != nil && !errors.Is(cerr, storage.ErrConflict) {
+						slog.WarnContext(ctx, "failed to cancel in-flight check run on admin override", "run_id", run.GetId(), "check", checkName, "error", cerr)
+					} else if s.dispatcher != nil {
+						s.dispatcher.cancelCheckRun(run)
+					}
+				}
+			}
+		}
+	} else if normalizedOK && normalized == storage.CheckStatusPass {
 		if s.isRequiredCheckOwnedByCIOrAutomation(ctx, cs, slice, patchset, checkName) {
-			return nil, status.Errorf(codes.PermissionDenied, "check %q is gated by CI or automations and cannot be marked passing manually", checkName)
+			return nil, status.Errorf(codes.PermissionDenied, "check %q is gated by CI or automations and cannot be marked passing manually (account admins can override with --override or gs submit --override-check %s)", checkName, checkName)
 		}
 		if s.isRequiredCheck(ctx, cs, slice, patchset, checkName) {
 			isController, _ := isControllerOfSubject(ctx, s.Auth, subjectID, cs.GetAuthor())
@@ -383,7 +439,7 @@ func (s *ChangesetService) ReportCheckResult(ctx context.Context, req *corev1.Re
 				hasCollaboratorSubject(cs, subjectID) ||
 				(patchset != nil && subjectID == strings.TrimSpace(patchset.GetAuthor()))
 			if isAuthor && s.hasCIDaemonForSlice(ctx, slice) {
-				return nil, status.Errorf(codes.PermissionDenied, "required check %q is gated by CI or automations and cannot be marked passing manually", checkName)
+				return nil, status.Errorf(codes.PermissionDenied, "required check %q is gated by CI or automations and cannot be marked passing manually (account admins can override with --override or gs submit --override-check %s)", checkName, checkName)
 			}
 		}
 	}

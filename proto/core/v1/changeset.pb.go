@@ -2609,8 +2609,15 @@ type SubmitChangesetRequest struct {
 	state                     protoimpl.MessageState `protogen:"open.v1"`
 	ChangesetId               string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
 	ExpectedCurrentPatchsetId string                 `protobuf:"bytes,2,opt,name=expected_current_patchset_id,json=expectedCurrentPatchsetId,proto3" json:"expected_current_patchset_id,omitempty"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	// Optional list of required check names that an account owner/admin
+	// explicitly overrides for this submit (for example during an external CI
+	// outage). Only named checks are overridden; all other required checks,
+	// approvals, and path protections remain enforced.
+	OverrideChecks []string `protobuf:"bytes,3,rep,name=override_checks,json=overrideChecks,proto3" json:"override_checks,omitempty"`
+	// Optional human-readable audit reason recorded when override_checks is set.
+	OverrideReason string `protobuf:"bytes,4,opt,name=override_reason,json=overrideReason,proto3" json:"override_reason,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SubmitChangesetRequest) Reset() {
@@ -2653,6 +2660,20 @@ func (x *SubmitChangesetRequest) GetChangesetId() string {
 func (x *SubmitChangesetRequest) GetExpectedCurrentPatchsetId() string {
 	if x != nil {
 		return x.ExpectedCurrentPatchsetId
+	}
+	return ""
+}
+
+func (x *SubmitChangesetRequest) GetOverrideChecks() []string {
+	if x != nil {
+		return x.OverrideChecks
+	}
+	return nil
+}
+
+func (x *SubmitChangesetRequest) GetOverrideReason() string {
+	if x != nil {
+		return x.OverrideReason
 	}
 	return ""
 }
@@ -2770,12 +2791,18 @@ func (x *ApproveChangesetResponse) GetAttribution() *ActorAttribution {
 }
 
 type ReportCheckResultRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ChangesetId   string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
-	CheckName     string                 `protobuf:"bytes,2,opt,name=check_name,json=checkName,proto3" json:"check_name,omitempty"`
-	Status        string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	CheckName   string                 `protobuf:"bytes,2,opt,name=check_name,json=checkName,proto3" json:"check_name,omitempty"`
+	Status      string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
+	// When true, an account owner/admin explicitly overrides a CI- or
+	// automation-gated required check on the current patchset. Non-admins are
+	// rejected with PermissionDenied.
+	AdminOverride bool `protobuf:"varint,4,opt,name=admin_override,json=adminOverride,proto3" json:"admin_override,omitempty"`
+	// Optional human-readable audit reason recorded when admin_override is true.
+	OverrideReason string `protobuf:"bytes,5,opt,name=override_reason,json=overrideReason,proto3" json:"override_reason,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ReportCheckResultRequest) Reset() {
@@ -2825,6 +2852,20 @@ func (x *ReportCheckResultRequest) GetCheckName() string {
 func (x *ReportCheckResultRequest) GetStatus() string {
 	if x != nil {
 		return x.Status
+	}
+	return ""
+}
+
+func (x *ReportCheckResultRequest) GetAdminOverride() bool {
+	if x != nil {
+		return x.AdminOverride
+	}
+	return false
+}
+
+func (x *ReportCheckResultRequest) GetOverrideReason() string {
+	if x != nil {
+		return x.OverrideReason
 	}
 	return ""
 }
@@ -4125,8 +4166,13 @@ type SubmitStackRequest struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	StackId                string                 `protobuf:"bytes,1,opt,name=stack_id,json=stackId,proto3" json:"stack_id,omitempty"`
 	SubtreeRootChangesetId string                 `protobuf:"bytes,2,opt,name=subtree_root_changeset_id,json=subtreeRootChangesetId,proto3" json:"subtree_root_changeset_id,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Optional list of required check names that an account owner/admin
+	// explicitly overrides for this stack submit.
+	OverrideChecks []string `protobuf:"bytes,3,rep,name=override_checks,json=overrideChecks,proto3" json:"override_checks,omitempty"`
+	// Optional human-readable audit reason recorded when override_checks is set.
+	OverrideReason string `protobuf:"bytes,4,opt,name=override_reason,json=overrideReason,proto3" json:"override_reason,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SubmitStackRequest) Reset() {
@@ -4169,6 +4215,20 @@ func (x *SubmitStackRequest) GetStackId() string {
 func (x *SubmitStackRequest) GetSubtreeRootChangesetId() string {
 	if x != nil {
 		return x.SubtreeRootChangesetId
+	}
+	return ""
+}
+
+func (x *SubmitStackRequest) GetOverrideChecks() []string {
+	if x != nil {
+		return x.OverrideChecks
+	}
+	return nil
+}
+
+func (x *SubmitStackRequest) GetOverrideReason() string {
+	if x != nil {
+		return x.OverrideReason
 	}
 	return ""
 }
@@ -4927,10 +4987,12 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x1bexpected_parent_patchset_id\x18\t \x01(\tR\x18expectedParentPatchsetId\x12'\n" +
 	"\x0fconversation_id\x18\n" +
 	" \x01(\tR\x0econversationId\x12O\n" +
-	"\x12bundled_check_runs\x18\v \x03(\v2!.gitslice.core.v1.BundledCheckRunR\x10bundledCheckRuns\"|\n" +
+	"\x12bundled_check_runs\x18\v \x03(\v2!.gitslice.core.v1.BundledCheckRunR\x10bundledCheckRuns\"\xce\x01\n" +
 	"\x16SubmitChangesetRequest\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12?\n" +
-	"\x1cexpected_current_patchset_id\x18\x02 \x01(\tR\x19expectedCurrentPatchsetId\"<\n" +
+	"\x1cexpected_current_patchset_id\x18\x02 \x01(\tR\x19expectedCurrentPatchsetId\x12'\n" +
+	"\x0foverride_checks\x18\x03 \x03(\tR\x0eoverrideChecks\x12'\n" +
+	"\x0foverride_reason\x18\x04 \x01(\tR\x0eoverrideReason\"<\n" +
 	"\x17ApproveChangesetRequest\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\"\xc3\x01\n" +
 	"\x18ApproveChangesetResponse\x12!\n" +
@@ -4939,12 +5001,14 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"patchsetId\x12\x1d\n" +
 	"\n" +
 	"subject_id\x18\x03 \x01(\tR\tsubjectId\x12D\n" +
-	"\vattribution\x18\x04 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution\"t\n" +
+	"\vattribution\x18\x04 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution\"\xc4\x01\n" +
 	"\x18ReportCheckResultRequest\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1d\n" +
 	"\n" +
 	"check_name\x18\x02 \x01(\tR\tcheckName\x12\x16\n" +
-	"\x06status\x18\x03 \x01(\tR\x06status\"\x96\x01\n" +
+	"\x06status\x18\x03 \x01(\tR\x06status\x12%\n" +
+	"\x0eadmin_override\x18\x04 \x01(\bR\radminOverride\x12'\n" +
+	"\x0foverride_reason\x18\x05 \x01(\tR\x0eoverrideReason\"\x96\x01\n" +
 	"\x19ReportCheckResultResponse\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
 	"\vpatchset_id\x18\x02 \x01(\tR\n" +
@@ -5039,10 +5103,12 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x0fRestackResponse\x12\x19\n" +
 	"\bstack_id\x18\x01 \x01(\tR\astackId\x125\n" +
 	"\aentries\x18\x02 \x03(\v2\x1b.gitslice.core.v1.ChangesetR\aentries\x12\x16\n" +
-	"\x06status\x18\x03 \x01(\tR\x06status\"j\n" +
+	"\x06status\x18\x03 \x01(\tR\x06status\"\xbc\x01\n" +
 	"\x12SubmitStackRequest\x12\x19\n" +
 	"\bstack_id\x18\x01 \x01(\tR\astackId\x129\n" +
-	"\x19subtree_root_changeset_id\x18\x02 \x01(\tR\x16subtreeRootChangesetId\"\xc5\x01\n" +
+	"\x19subtree_root_changeset_id\x18\x02 \x01(\tR\x16subtreeRootChangesetId\x12'\n" +
+	"\x0foverride_checks\x18\x03 \x03(\tR\x0eoverrideChecks\x12'\n" +
+	"\x0foverride_reason\x18\x04 \x01(\tR\x0eoverrideReason\"\xc5\x01\n" +
 	"\x16SubmitStackEntryResult\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1b\n" +

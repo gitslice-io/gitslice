@@ -105,6 +105,8 @@ func RunChangesetSubmit(app clibase.App, deps Deps, ctx context.Context, opts cl
 	submitReq := &corev1.SubmitChangesetRequest{
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: expectedPatchsetID,
+		OverrideChecks:            deps.OverrideChecks,
+		OverrideReason:            deps.OverrideReason,
 	}
 	var res *corev1.SubmitChangesetResponse
 	if watch {
@@ -450,6 +452,8 @@ func RunStackSubmit(app clibase.App, deps Deps, ctx context.Context, opts clibas
 			res, submitErr = stackClient.SubmitStack(deps.authContext(ctx, cfg), &corev1.SubmitStackRequest{
 				StackId:                stackID,
 				SubtreeRootChangesetId: subtreeRoot,
+				OverrideChecks:         deps.OverrideChecks,
+				OverrideReason:         deps.OverrideReason,
 			})
 			if submitErr != nil {
 				return "", "", submitErr
@@ -465,6 +469,8 @@ func RunStackSubmit(app clibase.App, deps Deps, ctx context.Context, opts clibas
 		res, err = stackClient.SubmitStack(deps.authContext(ctx, cfg), &corev1.SubmitStackRequest{
 			StackId:                stackID,
 			SubtreeRootChangesetId: subtreeRoot,
+			OverrideChecks:         deps.OverrideChecks,
+			OverrideReason:         deps.OverrideReason,
 		})
 	}
 	if err != nil {

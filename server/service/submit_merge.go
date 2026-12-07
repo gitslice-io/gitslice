@@ -133,7 +133,7 @@ const mergeOnSubmitAttempts = 8
 // does not apply (the slice has it off, or the changeset is not a plain one),
 // and the caller keeps the refusal. The error is a gRPC status error; a submit
 // that ends on a pending check says it merged first.
-func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Changeset, expectedPatchsetID string) (*corev1.SubmitChangesetResponse, error, bool) {
+func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Changeset, expectedPatchsetID string, overrideChecks []string) (*corev1.SubmitChangesetResponse, error, bool) {
 	// Merges onto one target are serialized locally and (when Leases is wired)
 	// across replicas, so agents landing together queue instead of each making
 	// the others' merge stale; the loop below handles remaining races (such as
@@ -164,6 +164,7 @@ func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Change
 			if err != nil {
 				return nil, grpcError(err), true
 			}
+			applyAdminCheckOverrides(&extra, overrideChecks)
 			res, err := s.submitPatchset(ctx, latest.GetId(), "", extra)
 			if err != nil {
 				return nil, grpcError(err), true
@@ -189,6 +190,7 @@ func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Change
 		if err != nil {
 			return nil, grpcError(err), true
 		}
+		applyAdminCheckOverrides(&extra, overrideChecks)
 		res, err := s.submitPatchset(ctx, cs.GetId(), merged.GetId(), extra)
 		if err == nil {
 			return res, nil, true

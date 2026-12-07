@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -340,6 +341,18 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 	if err := s.authorizeStackEntries(ctx, subjectID, entries, authz.ActionSubmit, true); err != nil {
 		return nil, err
 	}
+	overrideChecks, err := authorizeAndNormalizeOverrideChecks(ctx, s.Auth, subjectID, stack.GetAuthoringSlice().GetAccount(), req.GetOverrideChecks())
+	if err != nil {
+		return nil, err
+	}
+	if len(overrideChecks) > 0 {
+		slog.WarnContext(ctx, "admin overrode required checks on stack submit",
+			"stack_id", stack.GetId(),
+			"checks", overrideChecks,
+			"actor", subjectID,
+			"reason", strings.TrimSpace(req.GetOverrideReason()),
+		)
+	}
 	ctx, _ = withCapturedAttribution(ctx, s.Auth, subjectID)
 	response := &corev1.SubmitStackResponse{StackId: stack.Id, Status: "submitted"}
 	blocked := false
@@ -502,9 +515,17 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 				continue
 			}
 		}
+		var entryOverrides []string
+		if len(overrideChecks) > 0 {
+			entryOverrides, err = authorizeAndNormalizeOverrideChecks(ctx, s.Auth, subjectID, cs.GetAuthoringSlice().GetAccount(), overrideChecks)
+			if err != nil {
+				return nil, err
+			}
+		}
 		var res *corev1.SubmitChangesetResponse
 		extra, err := changesets.submitExtras(ctx, cs)
 		if err == nil {
+			applyAdminCheckOverrides(&extra, entryOverrides)
 			res, err = changesets.submitPatchset(ctx, entryID, cs.CurrentPatchsetId, extra)
 		}
 		merged := false
@@ -547,6 +568,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 							advancedAncestors[entryID] = true
 						}
 						if retryExtra, extraErr := changesets.submitExtras(ctx, cs); extraErr == nil {
+							applyAdminCheckOverrides(&retryExtra, entryOverrides)
 							res, err = changesets.submitPatchset(ctx, entryID, cs.CurrentPatchsetId, retryExtra)
 						} else {
 							err = extraErr
@@ -559,7 +581,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			// A root of the tree goes onto the latest base like a changeset
 			// submitted alone (merge on submit); its dependents follow it by
 			// restack, as they do when it moves any other way.
-			if mergedRes, mergedErr, applied := changesets.mergeAndSubmit(ctx, cs, cs.CurrentPatchsetId); applied {
+			if mergedRes, mergedErr, applied := changesets.mergeAndSubmit(ctx, cs, cs.CurrentPatchsetId, entryOverrides); applied {
 				merged = true
 				advancedAncestors[entryID] = true
 				if refreshedCS, getErr := s.Changesets.Get(ctx, entryID); getErr == nil && refreshedCS != nil {
