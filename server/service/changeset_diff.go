@@ -20,10 +20,62 @@ import (
 )
 
 const (
-	maxDiffFileBytes     = 4 << 20
-	diffBinarySniffBytes = 8 << 10
-	maxDiffOutputBytes   = 16 << 20
+	maxDiffFileBytes       = 4 << 20
+	diffBinarySniffBytes   = 8 << 10
+	maxDiffOutputBytes     = 16 << 20
+	diffBaseSelectorPrefix = "base:"
 )
+
+// diffEndpoint identifies one side of a changeset diff: either a patchset's
+// result tree (useBase=false) or its recorded base tree (useBase=true, chosen
+// via the "base:<selector>" prefix).
+type diffEndpoint struct {
+	patchset *corev1.Patchset
+	useBase  bool
+}
+
+func selectDiffEndpoint(cs *corev1.Changeset, selector string) (diffEndpoint, error) {
+	trimmed := strings.TrimSpace(selector)
+	if strings.HasPrefix(trimmed, diffBaseSelectorPrefix) {
+		inner := strings.TrimSpace(strings.TrimPrefix(trimmed, diffBaseSelectorPrefix))
+		if inner == "" {
+			return diffEndpoint{}, status.Error(codes.InvalidArgument, "base patchset selector is empty")
+		}
+		ps, err := selectChangesetPatchset(cs, inner)
+		if err != nil {
+			return diffEndpoint{}, err
+		}
+		return diffEndpoint{patchset: ps, useBase: true}, nil
+	}
+	ps, err := selectChangesetPatchset(cs, trimmed)
+	if err != nil {
+		return diffEndpoint{}, err
+	}
+	return diffEndpoint{patchset: ps, useBase: false}, nil
+}
+
+func firstChangesetPatchset(cs *corev1.Changeset) *corev1.Patchset {
+	if cs == nil || len(cs.Patchsets) == 0 {
+		return nil
+	}
+	first := cs.Patchsets[0]
+	for _, ps := range cs.Patchsets[1:] {
+		if ps != nil && (first == nil || ps.Number < first.Number) {
+			first = ps
+		}
+	}
+	return first
+}
+
+func diffEndpointID(ep diffEndpoint) string {
+	if ep.patchset == nil {
+		return ""
+	}
+	if ep.useBase {
+		return diffBaseSelectorPrefix + ep.patchset.Id
+	}
+	return ep.patchset.Id
+}
 
 func (s *ChangesetService) DiffChangeset(ctx context.Context, req *corev1.DiffChangesetRequest) (*corev1.DiffChangesetResponse, error) {
 	subjectID := optionalSubject(ctx)
@@ -50,18 +102,27 @@ func (s *ChangesetService) diffLoadedChangeset(
 	if maxOutputBytes <= 0 {
 		maxOutputBytes = maxDiffOutputBytes
 	}
-	toPatchset, err := selectChangesetPatchset(cs, toSelector)
+	toEndpoint, err := selectDiffEndpoint(cs, toSelector)
 	if err != nil {
 		return nil, err
 	}
-	var fromPatchset *corev1.Patchset
-	if fromSelector != "" {
-		fromPatchset, err = selectChangesetPatchset(cs, fromSelector)
+	explicitFrom := strings.TrimSpace(fromSelector) != ""
+	var fromEndpoint diffEndpoint
+	if explicitFrom {
+		fromEndpoint, err = selectDiffEndpoint(cs, fromSelector)
 		if err != nil {
 			return nil, err
 		}
+	} else if toEndpoint.useBase {
+		fromEndpoint = diffEndpoint{patchset: firstChangesetPatchset(cs), useBase: true}
+	} else {
+		fromEndpoint = diffEndpoint{patchset: toEndpoint.patchset, useBase: true}
 	}
-	paths := changedPathsForDiff(fromPatchset, toPatchset)
+	var pathFromPatchset *corev1.Patchset
+	if explicitFrom || toEndpoint.useBase {
+		pathFromPatchset = fromEndpoint.patchset
+	}
+	paths := changedPathsForDiff(pathFromPatchset, toEndpoint.patchset)
 	if accountRoot != "" {
 		prefix := strings.TrimRight(accountRoot, "/") + "/"
 		scoped := make([]string, 0, len(paths))
@@ -73,13 +134,14 @@ func (s *ChangesetService) diffLoadedChangeset(
 		paths = scoped
 	}
 	fromID := ""
-	if fromPatchset != nil {
-		fromID = fromPatchset.Id
+	if explicitFrom || toEndpoint.useBase {
+		fromID = diffEndpointID(fromEndpoint)
 	}
+	toID := diffEndpointID(toEndpoint)
 	response := &corev1.DiffChangesetResponse{
 		ChangesetId:    cs.Id,
 		FromPatchsetId: fromID,
-		ToPatchsetId:   toPatchset.Id,
+		ToPatchsetId:   toID,
 		ChangedPaths:   paths,
 	}
 
@@ -97,14 +159,20 @@ func (s *ChangesetService) diffLoadedChangeset(
 		}
 	}
 
-	fromEdits := indexPatchsetEdits(fromPatchset)
-	toEdits := indexPatchsetEdits(toPatchset)
+	var fromEdits map[string][]*corev1.FileEdit
+	if !fromEndpoint.useBase {
+		fromEdits = indexPatchsetEdits(fromEndpoint.patchset)
+	}
+	var toEdits map[string][]*corev1.FileEdit
+	if !toEndpoint.useBase {
+		toEdits = indexPatchsetEdits(toEndpoint.patchset)
+	}
 
 	if statsOnly {
 		fullStats := len(requestedPaths) == 0 && accountRoot == ""
 		statsKey := ""
 		if fullStats {
-			statsKey = diffStatsCacheKey(cs.Id, fromID, toPatchset.Id)
+			statsKey = diffStatsCacheKey(cs.Id, fromID, toID)
 			if stats, ok := s.readDiffStatsCache(ctx, statsKey); ok {
 				response.FileStats = stats
 				return response, nil
@@ -116,7 +184,7 @@ func (s *ChangesetService) diffLoadedChangeset(
 		for i, p := range diffPaths {
 			i, p := i, p
 			group.Go(func() error {
-				stat, err := s.diffSinglePathStat(groupCtx, fromPatchset, toPatchset, fromEdits, toEdits, p)
+				stat, err := s.diffSinglePathStat(groupCtx, fromEndpoint, toEndpoint, fromEdits, toEdits, p)
 				if err != nil {
 					return err
 				}
@@ -137,7 +205,7 @@ func (s *ChangesetService) diffLoadedChangeset(
 	fullDiff := len(requestedPaths) == 0 && accountRoot == "" && maxOutputBytes == maxDiffOutputBytes
 	cacheKey := ""
 	if fullDiff {
-		cacheKey = diffCacheKey(cs.Id, fromID, toPatchset.Id)
+		cacheKey = diffCacheKey(cs.Id, fromID, toID)
 		if diff, ok := s.readDiffCache(ctx, cacheKey); ok {
 			response.Diff = diff
 			return response, nil
@@ -155,7 +223,7 @@ func (s *ChangesetService) diffLoadedChangeset(
 		for i, p := range batchPaths {
 			i, p := i, p
 			group.Go(func() error {
-				chunk, err := s.diffSinglePath(groupCtx, fromPatchset, toPatchset, fromEdits, toEdits, p)
+				chunk, err := s.diffSinglePath(groupCtx, fromEndpoint, toEndpoint, fromEdits, toEdits, p)
 				if err != nil {
 					return err
 				}
@@ -258,7 +326,7 @@ func indexPatchsetEdits(patchset *corev1.Patchset) map[string][]*corev1.FileEdit
 
 func (s *ChangesetService) diffSinglePath(
 	ctx context.Context,
-	from, to *corev1.Patchset,
+	from, to diffEndpoint,
 	fromEdits, toEdits map[string][]*corev1.FileEdit,
 	p string,
 ) (string, error) {
@@ -299,7 +367,7 @@ func (s *ChangesetService) diffSinglePath(
 
 func (s *ChangesetService) diffSinglePathStat(
 	ctx context.Context,
-	from, to *corev1.Patchset,
+	from, to diffEndpoint,
 	fromEdits, toEdits map[string][]*corev1.FileEdit,
 	p string,
 ) (*corev1.DiffFileStat, error) {
@@ -345,7 +413,7 @@ func diffChangeKind(oldExists, newExists bool) string {
 
 func (s *ChangesetService) diffPathSides(
 	ctx context.Context,
-	from, to *corev1.Patchset,
+	from, to diffEndpoint,
 	fromEdits, toEdits map[string][]*corev1.FileEdit,
 	p string,
 ) (diffSide, diffSide, error) {
@@ -381,15 +449,20 @@ func (s *ChangesetService) diffPathSides(
 
 	var oldSide diffSide
 	var err error
-	if from == nil {
-		oldSide, err = readBase(ctx, to.BaseCommitId, to.BaseTreeId, p)
+	if from.useBase {
+		oldSide, err = readBase(ctx, from.patchset.BaseCommitId, from.patchset.BaseTreeId, p)
 	} else {
-		oldSide, err = s.patchsetFileWithReaders(ctx, from, fromEdits, p, readBase, readContent)
+		oldSide, err = s.patchsetFileWithReaders(ctx, from.patchset, fromEdits, p, readBase, readContent)
 	}
 	if err != nil {
 		return diffSide{}, diffSide{}, err
 	}
-	newSide, err := s.patchsetFileWithReaders(ctx, to, toEdits, p, readBase, readContent)
+	var newSide diffSide
+	if to.useBase {
+		newSide, err = readBase(ctx, to.patchset.BaseCommitId, to.patchset.BaseTreeId, p)
+	} else {
+		newSide, err = s.patchsetFileWithReaders(ctx, to.patchset, toEdits, p, readBase, readContent)
+	}
 	if err != nil {
 		return diffSide{}, diffSide{}, err
 	}

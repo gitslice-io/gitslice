@@ -240,9 +240,14 @@ and provides full review workflows for signed-in users:
   landed commit IDs (redirecting commit IDs to the canonical `/cs/<handle>`
   URL). Clear error states distinguish not-found, sign-in-required (private
   slice), and no-access (linking to `/claims` for unclaimed agents).
-- **Patchset timeline**: Compact horizontal timeline with patchset dots and
-  draggable `From` / `To` handles calling `DiffChangeset` to compare any two
-  patchsets (or `Recorded base` vs target patchset).
+- **Patchset timeline & rebase checkpoints**: Horizontal timeline with explicit
+  `From` / `To` selectors and click-target controls calling `DiffChangeset` in
+  place (keeping the previous diff visible without route reloads or scroll
+  resets) to compare any two patchsets or base checkpoints. When a rebase
+  (`restack`, `sync`, `submit_merge`, or base-commit/base-tree change) moves
+  the base, a distinct rebase base checkpoint (`base:<patchset_id>`) is
+  inserted on the timeline so reviewers can diff between bases as well as
+  between any base and any patchset.
 - **Review & Checks**: Inline and general comments, approvals (controller-aware
   with human-approval requirements), check runs and automation logs, submit
   requirements, base-changeset links for stacked changesets, and submit /
