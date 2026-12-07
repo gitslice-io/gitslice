@@ -295,6 +295,26 @@ func TestConfigAttachConversationKeys(t *testing.T) {
 	if strings.TrimSpace(stdout.String()) != "full" {
 		t.Fatalf("conversation_mode = %q, want full", stdout.String())
 	}
+
+	// Explicitly setting false persists attach_conversation: false (distinct from unset).
+	stdout.Reset()
+	if err := r.Run(context.Background(), []string{"config", "set", "attach_conversation", "false"}); err != nil {
+		t.Fatalf("config set attach_conversation false failed: %v\nstderr: %s", err, stderr.String())
+	}
+	stdout.Reset()
+	if err := r.Run(context.Background(), []string{"config", "list"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "attach_conversation: false\n") {
+		t.Fatalf("config list = %q, want explicit attach_conversation: false", stdout.String())
+	}
+	stdout.Reset()
+	if err := r.Run(context.Background(), []string{"config", "get", "attach_conversation"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(stdout.String()) != "false" {
+		t.Fatalf("attach_conversation = %q, want false", stdout.String())
+	}
 }
 
 func jsonQuote(s string) string {

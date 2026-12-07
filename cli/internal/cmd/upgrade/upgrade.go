@@ -26,6 +26,9 @@ type UpgradeDeps struct {
 	// RefreshSkills optionally refreshes already-installed user-level agent
 	// skills after an upgrade or up-to-date check.
 	RefreshSkills func(ctx context.Context) []string
+	// Interactive optionally overrides terminal interactivity detection for
+	// post-upgrade configuration prompts (used by tests).
+	Interactive func() bool
 }
 
 // Output is the structured JSON representation of `gs upgrade`.
@@ -134,7 +137,11 @@ func RunUpgrade(app clibase.App, ctx context.Context, opts clibase.Options, req 
 		if d.RefreshSkills != nil {
 			out.SkillsUpdated = d.RefreshSkills(ctx)
 		}
-		return writeUpgrade(app, opts, out, false)
+		if err := writeUpgrade(app, opts, out, false); err != nil {
+			return err
+		}
+		maybePromptAttachConversation(app, opts, d)
+		return nil
 	}
 	if strings.Contains(filepath.ToSlash(binary), "/Cellar/gitslice/") {
 		return clibase.UserError("installed_by_homebrew", "this gs was installed with Homebrew ("+binary+"), which gs no longer supports", HomebrewMoveHint)
@@ -152,7 +159,11 @@ func RunUpgrade(app clibase.App, ctx context.Context, opts clibase.Options, req 
 	if d.RefreshSkills != nil {
 		out.SkillsUpdated = d.RefreshSkills(ctx)
 	}
-	return writeUpgrade(app, opts, out, false)
+	if err := writeUpgrade(app, opts, out, false); err != nil {
+		return err
+	}
+	maybePromptAttachConversation(app, opts, d)
+	return nil
 }
 
 func writeUpgrade(app clibase.App, opts clibase.Options, out Output, check bool) error {

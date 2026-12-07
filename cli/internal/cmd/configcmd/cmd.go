@@ -17,7 +17,7 @@ type output struct {
 	ServerAddr         string `json:"server_addr,omitempty"`
 	SubjectID          string `json:"subject_id,omitempty"`
 	TokenPresent       bool   `json:"token_present"`
-	AttachConversation bool   `json:"attach_conversation,omitempty"`
+	AttachConversation *bool  `json:"attach_conversation,omitempty"`
 	ConversationMode   string `json:"conversation_mode,omitempty"`
 }
 
@@ -77,8 +77,8 @@ func runList(app clibase.App, opts clibase.Options) error {
 		fmt.Fprintf(app.Stdout(), "subject_id: %s\n", out.SubjectID)
 	}
 	fmt.Fprintf(app.Stdout(), "token_present: %t\n", out.TokenPresent)
-	if out.AttachConversation {
-		fmt.Fprintf(app.Stdout(), "attach_conversation: %t\n", out.AttachConversation)
+	if out.AttachConversation != nil {
+		fmt.Fprintf(app.Stdout(), "attach_conversation: %t\n", *out.AttachConversation)
 	}
 	if out.ConversationMode != "" {
 		fmt.Fprintf(app.Stdout(), "conversation_mode: %s\n", out.ConversationMode)
@@ -103,7 +103,7 @@ func runGet(app clibase.App, opts clibase.Options, key string) error {
 	case "token_present":
 		value = out.TokenPresent
 	case "attach_conversation":
-		value = out.AttachConversation
+		value = out.AttachConversation != nil && *out.AttachConversation
 	case "conversation_mode":
 		if out.ConversationMode != "" {
 			value = out.ConversationMode
@@ -141,9 +141,9 @@ func runSet(app clibase.App, opts clibase.Options, key, value string) error {
 	case "attach_conversation":
 		switch strings.ToLower(value) {
 		case "true", "1", "yes", "on":
-			cfg.AttachConversation = true
+			cfg.SetAttachConversation(true)
 		case "false", "0", "no", "off":
-			cfg.AttachConversation = false
+			cfg.SetAttachConversation(false)
 		default:
 			return clibase.UserError("invalid_config_value", "attach_conversation must be true or false", "Use gs config set attach_conversation true or false.")
 		}

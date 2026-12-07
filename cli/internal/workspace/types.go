@@ -59,10 +59,30 @@ type UserConfig struct {
 	// the user still belongs to it; otherwise their personal account.
 	ActiveAccount string `json:"active_account,omitempty"`
 	// AttachConversation enables automatic best-effort attachment of the scoped
-	// coding-agent conversation slice on gs create / gs modify.
-	AttachConversation bool `json:"attach_conversation,omitempty"`
+	// coding-agent conversation slice on gs create / gs modify. Nil means the
+	// user has not chosen a default yet (distinct from explicitly setting false).
+	AttachConversation *bool `json:"attach_conversation,omitempty"`
 	// ConversationMode selects the default capture verbosity ("messages" or "full").
 	ConversationMode string `json:"conversation_mode,omitempty"`
+}
+
+// AttachConversationEnabled reports whether automatic scoped conversation
+// attachment is enabled in user config.
+func (c UserConfig) AttachConversationEnabled() bool {
+	return c.AttachConversation != nil && *c.AttachConversation
+}
+
+// AttachConversationConfigured reports whether the user has explicitly chosen
+// a default (either true or false) for attach_conversation.
+func (c UserConfig) AttachConversationConfigured() bool {
+	return c.AttachConversation != nil
+}
+
+// SetAttachConversation records an explicit true or false default for
+// attach_conversation in user config.
+func (c *UserConfig) SetAttachConversation(enabled bool) {
+	v := enabled
+	c.AttachConversation = &v
 }
 
 // Config is the slice binding persisted at .gs/slice.json.

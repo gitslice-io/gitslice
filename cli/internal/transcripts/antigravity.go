@@ -14,40 +14,48 @@ func discoverAntigravityTranscript(wsRoot, cwd, homeDir string) (string, bool) {
 	if homeDir == "" {
 		return "", false
 	}
-	appData := strings.TrimSpace(os.Getenv("AGY_APP_DATA_DIR"))
-	if appData == "" {
-		appData = filepath.Join(homeDir, ".gemini", "antigravity")
-	}
-	brainRoot := filepath.Join(appData, "brain")
-	convID := strings.TrimSpace(firstNonEmpty(os.Getenv("AGY_CONVERSATION_ID"), os.Getenv("ANTIGRAVITY_CONVERSATION_ID")))
-	if convID != "" {
-		candidate := filepath.Join(brainRoot, convID, ".system_generated", "logs", "transcript.jsonl")
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate, true
+	var brainRoots []string
+	if appData := strings.TrimSpace(os.Getenv("AGY_APP_DATA_DIR")); appData != "" {
+		brainRoots = []string{filepath.Join(appData, "brain")}
+	} else {
+		brainRoots = []string{
+			filepath.Join(homeDir, ".gemini", "antigravity-cli", "brain"),
+			filepath.Join(homeDir, ".gemini", "antigravity", "brain"),
 		}
 	}
-	entries, err := os.ReadDir(brainRoot)
-	if err != nil {
-		return "", false
+	convID := strings.TrimSpace(firstNonEmpty(os.Getenv("AGY_CONVERSATION_ID"), os.Getenv("ANTIGRAVITY_CONVERSATION_ID")))
+	if convID != "" {
+		for _, brainRoot := range brainRoots {
+			candidate := filepath.Join(brainRoot, convID, ".system_generated", "logs", "transcript.jsonl")
+			if _, err := os.Stat(candidate); err == nil {
+				return candidate, true
+			}
+		}
 	}
 	var bestPath string
 	var bestMod int64
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	for _, brainRoot := range brainRoots {
+		entries, err := os.ReadDir(brainRoot)
+		if err != nil {
 			continue
 		}
-		candidate := filepath.Join(brainRoot, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
-		info, statErr := os.Stat(candidate)
-		if statErr != nil || info.IsDir() {
-			continue
-		}
-		mt := info.ModTime().UnixNano()
-		if bestPath != "" && mt <= bestMod {
-			continue
-		}
-		if agyTranscriptMentionsWorkspace(candidate, wsRoot, cwd) {
-			bestPath = candidate
-			bestMod = mt
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			candidate := filepath.Join(brainRoot, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
+			info, statErr := os.Stat(candidate)
+			if statErr != nil || info.IsDir() {
+				continue
+			}
+			mt := info.ModTime().UnixNano()
+			if bestPath != "" && mt <= bestMod {
+				continue
+			}
+			if agyTranscriptMentionsWorkspace(candidate, wsRoot, cwd) {
+				bestPath = candidate
+				bestMod = mt
+			}
 		}
 	}
 	return bestPath, false

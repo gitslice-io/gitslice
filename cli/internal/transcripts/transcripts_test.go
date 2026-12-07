@@ -195,3 +195,49 @@ func TestCursorOpenCodeAndAntigravityParsers(t *testing.T) {
 		t.Fatalf("agy slice = %+v, err=%v", agySlice, err)
 	}
 }
+
+func TestAntigravityCLIDiscoveryAndLineFromCursor(t *testing.T) {
+	t.Setenv("AGY_TRANSCRIPT_PATH", "")
+	t.Setenv("ANTIGRAVITY_TRANSCRIPT_PATH", "")
+	t.Setenv("AGY_APP_DATA_DIR", "")
+	t.Setenv("AGY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	home := t.TempDir()
+	ws := filepath.Join(home, "work-demo")
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-cli-1", ".system_generated", "logs")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyPath := filepath.Join(agyDir, "transcript.jsonl")
+	lines := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"Earlier unrelated task in ` + filepath.ToSlash(ws) + `","created_at":"2026-12-07T12:00:00Z"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","content":"Done earlier.","created_at":"2026-12-07T12:00:10Z"}`,
+		`{"step_index":2,"type":"USER_INPUT","content":"Prompt on upgrade","created_at":"2026-12-07T12:05:00Z"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","content":"Added upgrade prompt.","created_at":"2026-12-07T12:05:15Z"}`,
+		`{"step_index":4,"type":"USER_INPUT","content":"Follow up question","created_at":"2026-12-07T12:06:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(agyPath, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Auto-discovers ~/.gemini/antigravity-cli/brain/... and honors --from-cursor line:3.
+	scoped, err := ExtractScopedSlice(ExtractOptions{
+		WorkspaceRoot: ws,
+		HomeDir:       home,
+		Harness:       "agy",
+		FromCursor:    "line:3",
+	})
+	if err != nil {
+		t.Fatalf("ExtractScopedSlice: %v", err)
+	}
+	if scoped.ExternalSessionID != "conv-cli-1" {
+		t.Fatalf("ExternalSessionID = %q, want conv-cli-1", scoped.ExternalSessionID)
+	}
+	if scoped.StartCursor != "line:3" || len(scoped.Turns) != 3 {
+		t.Fatalf("scoped = start:%q turns:%d, want start:line:3 turns:3", scoped.StartCursor, len(scoped.Turns))
+	}
+	if !strings.Contains(scoped.Turns[0].Content, "Prompt on upgrade") {
+		t.Fatalf("first turn = %q, want Prompt on upgrade", scoped.Turns[0].Content)
+	}
+}

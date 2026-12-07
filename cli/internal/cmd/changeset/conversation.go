@@ -214,7 +214,7 @@ func maybeAttachOrAdvanceConversation(
 	convOpts := deps.Conversation
 
 	explicit := convOpts.ExplicitlyRequested()
-	shouldAttach := !convOpts.NoAttach && (explicit || cfg.AttachConversation)
+	shouldAttach := !convOpts.NoAttach && (explicit || cfg.AttachConversationEnabled())
 
 	if !shouldAttach {
 		if wsRoot != "" {

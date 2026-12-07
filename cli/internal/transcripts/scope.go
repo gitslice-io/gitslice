@@ -270,7 +270,8 @@ func sliceTurnsForChangeset(
 	startIdx := -1
 	if explicit := strings.TrimSpace(explicitFromCursor); explicit != "" {
 		for i, t := range afterFloor {
-			if t.EventID == explicit {
+			if (t.EventID != "" && t.EventID == explicit) ||
+				(t.LineOffset > 0 && fmt.Sprintf("line:%d", t.LineOffset) == explicit) {
 				startIdx = i
 				break
 			}
