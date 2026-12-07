@@ -44,13 +44,13 @@ Everything except mutable `refs` (and operational/workflow rows) is immutable.
   (including `root_tree_id`), `blobs` metadata, slices, changesets, patchsets,
   path heads, `pending_publish`, `outbox`, derived indexes, and all
   control-plane state. It never stores a full per-commit file listing.
-- **Object storage**: **Cloudflare R2** (`internal/objectstore/r2`, or
+- **Object storage**: **Cloudflare R2** (`server/internal/objectstore/r2`, or
   S3-compatible stores for self-hosting) stores immutable blob bytes, canonical
-  JSON tree nodes, packed object bundles (`core/objectstore/packed`), and
-  stateless code-search shards (`internal/searchshard`). Production enforces
-  `GITSLICE_REQUIRE_R2=1` so `gitslice-server` refuses to start with the local
-  filesystem object store (`core/objectstore/filesystem`), which is used only
-  in local development and tests.
+  JSON/binary tree nodes, packed object bundles (`core/objectstore/packed`), and
+  stateless code-search shards (`server/internal/searchshard`). Production
+  enforces `GITSLICE_REQUIRE_R2=1` so `gitslice-server` refuses to start with
+  the local filesystem object store (`core/objectstore/filesystem`), which is
+  used only in local development and tests.
 - **In-process & edge caches**:
   - **Object cache** (`core/objectstore/cache`): wraps the packed-aware
     `ObjectStore` with a 256 MiB default budget (`GITSLICE_OBJECT_CACHE_BYTES`,
@@ -62,16 +62,16 @@ Everything except mutable `refs` (and operational/workflow rows) is immutable.
     immutable decoded `treestore.Node` structs keyed by `tree_id`. Because tree
     nodes are content-addressed, cached nodes never go stale; writers copy on
     mutation.
-  - **Immutable edge object cache (`workers/edge-cache/`, `objects.gitslice.io`)**:
+  - **Immutable edge object cache (`/gitslice/workers/edge-cache/`, `objects.gitslice.io`)**:
     serves signed content-addressed reads directly from R2 at Cloudflare's edge
     for fast workspace hydration and lazy mounts.
 
 ---
 
-## 2. Content-Addressed Object Identity (`internal/objectid`)
+## 2. Content-Addressed Object Identity (`core/objectid`)
 
 All native object ids use SHA-256 formatted as `sha256:<64-hex>` with explicit
-domain separation (`<domain>\x00<payload>`) in `internal/objectid/objectid.go`:
+domain separation (`<domain>\x00<payload>`) in `core/objectid/objectid.go`:
 
 ### 2.1 Blobs
 
@@ -183,7 +183,7 @@ remaining 100% backward-compatible with existing `gitslice.tree.v1` nodes:
   move and rename identity remains tracked in PostgreSQL (`fs_entities`,
   `current_path_entities`, `commit_entity_changes`).
 
-### 2.2.1 Packed Object Store (`core/objectstore/packed`, `internal/postgres/packed_objects.go`)
+### 2.2.1 Packed Object Store (`core/objectstore/packed`, `server/postgres/packed_objects.go`)
 
 `packed.Store` wraps the backing R2/S3/filesystem object store to bundle small
 immutable blobs and tree nodes into zstd-compressed pack objects indexed in
@@ -232,7 +232,7 @@ the caller's visible commit set before reading objects.
 
 ---
 
-## 3. Canonical Path Rules (`internal/paths/paths.go`)
+## 3. Canonical Path Rules (`core/paths/paths.go`)
 
 All paths stored in trees, commits, patchsets, and indexes are canonical
 account-rooted POSIX paths:
@@ -268,7 +268,7 @@ updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
   - Each account ref's commit `root_tree_id` is a 1-entry root tree `/`
     containing only `<account> -> <account_subtree_id>` (or an empty root tree
     when new). Because canonical `/<account>/...` paths are preserved unchanged,
-    slices, workspaces, CLI clients (`gs v0.4.38`), MCP tools, Git projection,
+    slices, workspaces, CLI clients, MCP tools, Git projection,
     and derived/search indexes require zero path-format changes.
   - `accounts.default_target_ref` records each account's active main ref
     (`refs/global/main` by default). Single-account slices transparently resolve
@@ -288,7 +288,7 @@ updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
 
 ---
 
-## 5. 3-Stage Asynchronous Publish Pipeline (`internal/postgres/changeset_publish.go`)
+## 5. 3-Stage Asynchronous Publish Pipeline (`server/postgres/changeset_publish.go`)
 
 Submit admission and commit publication are decoupled so concurrent submits on
 disjoint paths do not serialize on R2 tree writes, and per-account refs
@@ -332,23 +332,24 @@ eliminate cross-tenant contention across `refs`, `path_heads`,
    rows published and changesets `submitted`, clears `path_intents`, refreshes
    stack statuses, inserts `outbox` and event rows, and updates `refs` with CAS
    (`WHERE name = $3 AND commit_id = $4`).
-5. **Per-Ref Outbox & Derived Indexing (`internal/postgres/outbox.go`,
-   `internal/indexworker`)**: `indexworker.Worker` discovers unprocessed refs via
-   `ListUnprocessedOutboxRefs` and drains up to 16 refs in parallel under
-   per-ref leases (`DrainLease("outbox:" + targetRef)`) and per-ref transaction
-   locks (`__tx_lock:outbox:<targetRef>`), filtering `WHERE target_ref = $1` so
-   one account's derived-index backlog never stalls another account.
+5. **Per-Ref Outbox & Derived Indexing (`server/postgres/outbox.go`,
+   `server/internal/indexworker`)**: `indexworker.Worker` discovers unprocessed
+   refs via `ListUnprocessedOutboxRefs` and drains up to 16 refs in parallel
+   under per-ref leases (`DrainLease("outbox:" + targetRef)`) and per-ref
+   transaction locks (`__tx_lock:outbox:<targetRef>`), filtering
+   `WHERE target_ref = $1` so one account's derived-index backlog never stalls
+   another account.
 
 ---
 
 ## 6. SQL Schema Overview (PostgreSQL + MySQL/TiDB)
 
 The schema is managed by mirrored sequential SQL migrations in
-`internal/postgres/migrations/` (PostgreSQL) and
-`internal/postgres/migrations_mysql/` (MySQL 8 / TiDB): legacy migrations
+`server/postgres/migrations/` (PostgreSQL) and
+`server/postgres/migrations_mysql/` (MySQL 8 / TiDB): legacy migrations
 `0001`–`0079` are squashed into `0001_baseline.sql`, and all subsequent changes
 land as paired `0080+` migration files (enforced offline by
-`TestPostgresAndMySQLMigrationsParity`; see `internal/postgres/AGENTS.md`).
+`TestPostgresAndMySQLMigrationsParity`; see `server/postgres/AGENTS.md`).
 
 ### 6.1 Identity, Accounts, Groups & Auth
 - `accounts`, `subjects`, `subject_emails`, `account_memberships`,
@@ -390,14 +391,14 @@ land as paired `0080+` migration files (enforced offline by
 
 ---
 
-## 7. Go Storage Interfaces (`internal/storage/`)
+## 7. Go Storage Interfaces (`server/storage/`)
 
-Runtime services depend on narrow Go interfaces in `internal/storage/` rather
-than concrete SQL structs. `internal/postgres` provides the production
-implementation and `internal/storage/memory` provides a parity-tested in-memory
+Runtime services depend on narrow Go interfaces in `server/storage/` rather
+than concrete SQL structs. `server/postgres` provides the production
+implementation and `server/storage/memory` provides a parity-tested in-memory
 implementation for fast service tests:
 
-- **Core interfaces (`internal/storage/interfaces.go`)**:
+- **Core interfaces (`server/storage/interfaces.go`)**:
   - `AuthStore` (embeds `RoleLookupStore`, `APIKeyStore`, `AccountGroupStore`):
     CLI login, external identities, emails, usernames, agent signup/claim,
     delegated agents, orgs/members/invitations, profiles/avatars, API keys, and
@@ -422,14 +423,14 @@ implementation for fast service tests:
   - `AgentStore`: BYO daemon registration/standby/exposure and conversation
     event streams.
 - **Additional store interfaces**:
-  - `AutomationStore` (`internal/storage/automations.go`): automation run and
+  - `AutomationStore` (`server/storage/automations.go`): automation run and
     log persistence, run state/output, and pipeline/callback coordination.
-  - `BlameStore` (`internal/storage/blame.go`): blame snapshot read/write.
-  - `EventStore` (`internal/storage/events.go`): durable domain event queue for
+  - `BlameStore` (`server/storage/blame.go`): blame snapshot read/write.
+  - `EventStore` (`server/storage/events.go`): durable domain event queue for
     automations and Git mirrors.
-  - `GitMirrorStore` (`internal/storage/git_mirrors.go`): outbound Git mirror
+  - `GitMirrorStore` (`server/storage/git_mirrors.go`): outbound Git mirror
     config and push queue.
-  - `FeedbackStore` (`internal/storage/feedback.go`): feedback submissions and
+  - `FeedbackStore` (`server/storage/feedback.go`): feedback submissions and
     resolution.
 
 ---
@@ -455,8 +456,8 @@ Metadata and object storage never participate in a distributed two-phase commit:
 Content-addressed blobs and tree nodes (`sha256:<64-lowercase-hex>`) support
 two high-throughput read paths alongside standard gRPC `ReadFiles`/`ListDirectory`:
 
-1. **HTTP Edge Read Data Plane** (`service/edge_tokens.go`, `server/edge_read.go`,
-   `edge-cache/`, `client/edgefetch/`):
+1. **HTTP Edge Read Data Plane** (`server/service/edge_tokens.go`, `server/edge_read.go`,
+   `/gitslice/workers/edge-cache/`, `client/edgefetch/`):
    - Clients exchange normal bearer credentials at `POST /v1/objects/token` for
      an HMAC-SHA256 slice-scoped capability token (`gse1.<payload>.<sig>`, TTL
      30s–15m, optional `allowed_objects` allowlist).
@@ -470,7 +471,7 @@ two high-throughput read paths alongside standard gRPC `ReadFiles`/`ListDirector
      slice-scoped cache keys `(slice_id, kind, object_id)` and optional direct
      R2 hits for origin-verified `objs` allowlists.
 2. **Batched Subtree Prefetching** (`core/treestore/subtree.go`,
-   `service/repository_trees.go`, `internal/mountd/treeloader.go`):
+   `server/service/repository_trees.go`, `cli/mountd/treeloader.go`):
    - `treestore.Store.ReadSubtree` performs level-by-level BFS bounded by
      `MaxDepth` (max 8), `MaxNodes` (max 1024), and `MaxEntries` (max 50000),
      skipping `exclude_tree_ids` without fetching their objects.
@@ -478,7 +479,7 @@ two high-throughput read paths alongside standard gRPC `ReadFiles`/`ListDirector
      visibility and recomputes projection-local ancestor `tree_id`s so hidden
      sibling changes never leak through visible parent hashes.
    - `mountd.RPCTreeLoader` prefetches subtrees via `ReadTrees` through a
-     read-only gRPC client interceptor (`internal/mountd/readonly_client.go`),
+     read-only gRPC client interceptor (`cli/mountd/readonly_client.go`),
      caches directories in a bounded LRU, and falls back to `ListDirectory` on
      `Unimplemented` or truncated root snapshots.
 

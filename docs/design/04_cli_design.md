@@ -44,7 +44,7 @@ first-class concepts that Git does not own:
 
 ## 3. Command Tree
 
-The implemented CLI (`internal/cli/cli.go`, `commands_*.go`) organizes commands into a Git-familiar top-level workflow plus Gitslice-native resource groups:
+The implemented CLI (`cli/cli.go`, `cli/internal/cmd/<domain>/`) organizes commands into a Git-familiar top-level workflow plus Gitslice-native resource groups:
 
 ### 3.1 Workspace, Changeset, and History Workflow (Top-Level)
 
@@ -104,7 +104,7 @@ gs shell               # interactive remote file shell
 gs import <source>     # shallow or deep Git repository import into a mounted path
 gs tag ...             # create, list (immutable slice tags)
 gs intent ...          # declare, list (ls), clear (rm/delete) path editing intents
-gs runner ...          # start, status, stats, expose, unexpose, stop, rename, label, doctor, install, uninstall, poll
+gs runner ...          # start [--events-only|--once], status, stats, expose, unexpose, stop, rename, label, doctor, install [--events-only], uninstall, poll [--once]
 gs agent ...           # create (delegated AI coding agent accounts)
 gs policy [folder]     # inspect resolved .gitslice/ rules
 gs secret ...          # ls/list, create, update, rm/delete/remove, env
@@ -285,7 +285,7 @@ When scanning and uploading workspace edits (`gs create`, `gs modify`, `gs fs up
 1. **Stat cache**: `.gs/stat_cache.json` records each path's size, mtime, mode, and SHA-256 content hash so unchanged files are not re-read on every scan (see [28_benchmarks.md](28_benchmarks.md)).
 2. **Bounded hashing**: changed files are hashed with a bounded worker pool into the global object cache.
 3. **Batch availability check**: `BlobService.GetBlobStatus` checks which content hashes the server already has for the slice.
-4. **Batched & streaming upload** (`internal/cli/blob_upload.go`): missing small blobs are grouped into gzip-compressed `BlobService.UploadBlobs` batches (up to 256 blobs or 4 MiB per call) and uploaded concurrently (default `min(max(4, 2*NumCPU), 16)` workers). Blobs larger than the stream threshold use `BlobService.UploadBlobStream`. If a server returns `Unimplemented` for `UploadBlobs`, the CLI falls back transparently to individual `UploadBlob` calls.
+4. **Batched & streaming upload** (`cli/internal/transfer/upload.go`): missing small blobs are grouped into gzip-compressed `BlobService.UploadBlobs` batches (up to 256 blobs or 4 MiB per call) and uploaded concurrently (default `min(max(4, 2*NumCPU), 16)` workers). Blobs larger than the stream threshold use `BlobService.UploadBlobStream`. If a server returns `Unimplemented` for `UploadBlobs`, the CLI falls back transparently to individual `UploadBlob` calls.
 
 ### 5.3 Workspace Sync (`gs sync`)
 
@@ -445,7 +445,7 @@ Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18
 
 - **`gs onboard --email <owner-email> | --join <gsi_...> [--slice <account>/<slice>] [--role writer] [--install-skill] [--json]`**: idempotent one-shot agent bootstrap that reuses an existing authenticated identity (unless `--join` is passed), auto-derives a username if omitted, checks slice access, optionally installs `SKILL.md`, and returns structured handoff instructions (`claim_url`, `human_handoff_message`, `next_commands`).
 - **`gs skill print | install [--target auto|agents|claude|gemini|cursor|codex|<path>] [--project]`**: fetches the canonical Agent Skill directly from `<web-url>/SKILL.md` (`https://gitslice.io/SKILL.md`) and installs it into detected harness directories (also supported via `install.sh --with-skill` / `GS_INSTALL_SKILL=1`).
-- **Workspace orientation & remediation:** `gs init` scans hydrated root paths for `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` and reports them alongside projected paths (`found agent guide: ...` and `agent_guides` in `--json`). Structured CLI and MCP errors (`internal/cli/errors.go`) include machine-readable `remediation_command` and `remediation_url` fields.
+- **Workspace orientation & remediation:** `gs init` scans hydrated root paths for `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` and reports them alongside projected paths (`found agent guide: ...` and `agent_guides` in `--json`). Structured CLI and MCP errors (`cli/errors.go`) include machine-readable `remediation_command` and `remediation_url` fields.
 - **`gs schema [command...]`**: emits the machine-readable command and output schema (full catalog or scoped to a command family).
 
 ### 10.5 Doctor (`gs doctor`), Upgrade (`gs upgrade`), Version, Feedback, Completion
@@ -459,7 +459,7 @@ Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18
 ### 10.6 Per-User GitHub Identity (`gs auth github`) & Native Local Hooks (`gs hooks`)
 
 - **`gs auth github [--from-gh | --token TOKEN | --token-stdin | --status | --delete] [--host github.com]`**: links, inspects, or disconnects a user's encrypted, host-bound GitHub personal access token for per-user PR attribution on mirrored slices (`--pr-identity` / `--require-user-identity` on `gs slice mirror set`; see [35_git_mirrors.md](35_git_mirrors.md)).
-- **`gs hooks status | trust | untrust | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined in `.gitslice/hooks.yaml` (validated by `gs validate`, `internal/hooks`, `proto/config/v1/hooks.proto`).
+- **`gs hooks status | trust | untrust | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined in `.gitslice/hooks.yaml` (validated by `gs validate`, `contracts/hooks`, `proto/config/v1/hooks.proto`).
   - Hooks are always loaded from the workspace's **landed base snapshot** (never unreviewed local working-tree edits) and never run until explicitly opted in per workspace via `gs hooks trust` (stored by canonical workspace root + SHA-256 hash in `trusted_hooks.json`).
   - Matching trusted hooks run during `gs create` (`pre-create`, `commit-msg`) and `gs modify` (`pre-modify`, `commit-msg` when `-m` is supplied) with `GS_HOOK_EVENT`, `GS_HOOK_NAME`, `GS_WORKSPACE_ROOT`, `GS_CHANGED_FILES`, and `GS_MESSAGE`.
   - Hooks with `autofix: true` trigger an automatic edit re-scan after exiting 0 so formatted files are included in the uploaded patchset. Pass `--no-verify` on `gs create` or `gs modify` to bypass local hooks.

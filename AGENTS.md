@@ -50,16 +50,16 @@ The canonical source is the public slice `gitslice/gitslice` on Gitslice (`desig
 - Keep workspaces bound to exactly one slice and never introduce cross-slice changesets.
 - Use PostgreSQL as metadata source of truth; store commit tree payloads in object storage (commit rows store the root tree hash, not per-commit file snapshots).
 - Treat filesystem object storage as prototype-only.
-- Keep `server/` wiring-only (config, listeners, dependency construction, interceptors, health, shutdown). Put service behavior in `service/` and shared primitives in `internal/...`.
-- Put SQL schema changes in `internal/postgres/migrations/` and `internal/postgres/migrations_mysql/`, never embedded Go string literals.
-- Keep path validation/canonicalization in `internal/paths` and object ID rules in `internal/objectid`.
+- Keep `server/` wiring-only (config, listeners, dependency construction, interceptors, health, shutdown). Put service behavior in `server/service/` and shared primitives in `core/`, `vfs/`, `contracts/`, `server/internal/`, or `cli/internal/`.
+- Put SQL schema changes in `server/postgres/migrations/` and `server/postgres/migrations_mysql/`, never embedded Go string literals.
+- Keep path validation/canonicalization in `core/paths` and object ID rules in `core/objectid`.
 - Never bypass changeset submit validation for user-visible writes.
 
 ## Idle When Unused
 
 The database (Neon) and server (Cloud Run) must be able to go idle and scale to zero when unused so an idle Gitslice costs nothing.
 
-- Nothing may query the database on a timer while idle. All background loops (publisher, index worker, event dispatch, check sweeps, blame warming, or anything new) must wait on `internal/activity` and run only while a request is in flight or within `activity.IdleAfter`.
+- Nothing may query the database on a timer while idle. All background loops (publisher, index worker, event dispatch, check sweeps, blame warming, or anything new) must wait on `server/internal/activity` and run only while a request is in flight or within `activity.IdleAfter`.
 - Record background work in the database so it resumes on the next request; never rely on a loop running while idle.
 - Clients, Workers, Durable Object alarms, daemons, and dashboards must not poll the API on fixed intervals; wait on zero-cost triggers (CI doorbell, automations) and keep any safety-net poll rare (hourly, not seconds).
 - Long-lived streams are not activity: runner Connect streams are exempt (`activity.RunnerConnectPath` and legacy `activity.DaemonConnectPath`), and idle heartbeats write to the DB once an hour, not every 20 seconds.
@@ -72,17 +72,17 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 - Run `gofmt` on edited Go files. Always use `pnpm` (never `npm`) inside `web/`.
 - Do not hand-edit or grep generated/vendored files (`proto/**/*.pb.go`, `web/src/gen/**`, `web/public/vendor/**`, `web/.output/**`); read `proto/**/*.proto` instead.
 - Prefer generated protobuf stubs from `proto/core/v1/*.proto`; never reintroduce hand-written gRPC bindings.
-- Prefer type-safe Go tools backed by compiled `proto/config/v1` schemas and `internal/` packages (such as `internal/configvalidate` and `internal/checks`) over ad-hoc Python/shell text parsers when reading `.gitslice/*.yaml` configs in CI or ops tooling.
+- Prefer type-safe Go tools backed by compiled `proto/config/v1` schemas and `contracts/` packages (such as `contracts/configvalidate` and `contracts/checks`) over ad-hoc Python/shell text parsers when reading `.gitslice/*.yaml` configs in CI or ops tooling.
 
 ## Feature Surface Checklist
 
-Update every affected surface in the same changeset (see `.agents/skills/doc-and-skill-sync/SKILL.md` for full checklists):
+Update every affected surface in the same changeset (see `.agents/skills/doc-and-skill-sync/SKILL.md` for full checklists; `web/` lives in the sibling `gitslice:web` slice under `/gitslice/web`):
 
-- **CLI command or flag (`internal/cli/`):** update `web/src/routes/doc/cliReferenceData.ts`, relevant `web/src/routes/doc/` + `docData.ts`, `docs/design/04_cli_design.md`, and `web/public/SKILL.md`.
-- **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `internal/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md`, and matching `docs/design/*.md`.
+- **CLI command or flag (`cli/`, `cli/internal/cmd/`):** update `web/src/routes/doc/cliReferenceData.ts`, relevant `web/src/routes/doc/` + `docData.ts`, `docs/design/04_cli_design.md`, and `web/public/SKILL.md`.
+- **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `contracts/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md`, and matching `docs/design/*.md`.
 - **Protobuf RPC or message (`proto/**/*.proto`):** follow `.agents/skills/proto-change/SKILL.md` (`make proto`, `go generate ./server`, `web/src/api/types.ts`, `docs/design/*.md`).
-- **SQL schema migration:** follow `.agents/skills/sql-migration/SKILL.md` (matching `0080+` files in both `migrations/` and `migrations_mysql/`).
-- **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts` and `.gitslice/hooks.yaml`).
+- **SQL schema migration:** follow `.agents/skills/sql-migration/SKILL.md` (matching `0080+` files in both `server/postgres/migrations/` and `server/postgres/migrations_mysql/`).
+- **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts`).
 
 ## Changeset Descriptions
 
@@ -117,10 +117,10 @@ gs validate --local
 Fast parity gates (also enforced locally by `.gitslice/hooks.yaml`):
 
 ```bash
-go test -count=1 ./internal/postgres -run TestPostgresAndMySQLMigrationsParity
-go test -count=1 ./internal/cli -run TestPublicCommandsAreDocumentedInCLIReference
-go test -count=1 ./internal/configvalidate -run TestSupportedConfigsAreDocumentedInWebDocs
-go test -count=1 ./server -run TestSelfHostedDeployRoutingConfigs
+(cd server && GOWORK=off go test -count=1 ./postgres -run TestPostgresAndMySQLMigrationsParity)
+(cd cli && GOWORK=off go test -count=1 . -run TestPublicCommandsAreDocumentedInCLIReference)
+(cd contracts && GOWORK=off go test -count=1 ./configvalidate -run TestSupportedConfigsAreDocumentedInWebDocs)
+(cd server && GOWORK=off go test -count=1 . -run TestSelfHostedDeployRoutingConfigs)
 ```
 
 Real PostgreSQL e2e gate (run when touching submit, conflict detection, concurrency, storage, or Git projection):

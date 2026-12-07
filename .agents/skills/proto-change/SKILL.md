@@ -15,7 +15,7 @@ Use this skill whenever editing `proto/core/v1/*.proto` or `proto/config/v1/*.pr
 
 ## 2. Format, Lint, and Regenerate All Stubs & Adapters
 
-Run from `gitslice/` (downloads the exact pinned `buf` CLI and Go protoc plugins from `ops/proto/versions.env` into `.tmp/proto-tools` automatically):
+Run from `gitslice/src/` (downloads the exact pinned `buf` CLI and Go protoc plugins from `ci/proto/versions.env` into `.tmp/proto-tools` automatically):
 
 ```bash
 # Format and lint .proto files (also enforced by .gitslice/hooks.yaml and CI):
@@ -23,8 +23,8 @@ make proto-fmt
 make proto-lint
 
 # Regenerates Go protobuf/gRPC/Connect stubs, proto/config/v1 Go stubs,
-# web/src/routes/doc/configReferenceData.generated.ts,
-# server/connect_adapters_gen.go, and web/src/gen/ TypeScript descriptors:
+# ../web/src/routes/doc/configReferenceData.generated.ts,
+# server/connect_adapters_gen.go, and ../web/src/gen/ TypeScript descriptors:
 make proto
 ```
 
@@ -34,15 +34,15 @@ If invoking `buf` directly (using pinned tools in `.tmp/proto-tools` or CI's `/u
 PATH="$PWD/.tmp/proto-tools:$PATH" buf lint
 PATH="$PWD/.tmp/proto-tools:$PATH" buf format -w
 PATH="$PWD/.tmp/proto-tools:$PATH" buf generate
-go generate ./internal/configvalidate
-go generate ./server
+(cd contracts && GOWORK=off go generate ./configvalidate)
+(cd server && GOWORK=off go generate .)
 PATH="$PWD/.tmp/proto-tools:$PATH" buf generate --template buf.gen.web.yaml --path proto/core/v1
 ```
 
 ## 3. Sync Downstream Surfaces
 
-- **Web types:** if new `proto/core/v1` types are used by the web UI, export aliases in `web/src/api/types.ts` / `web/src/api/types/*.ts`.
-- **Config validation:** if `proto/config/v1/*.proto` changed, update `internal/configvalidate/` (`convert.go`, `validate.go`, `validate_test.go`) and document the config in `web/src/routes/doc/` (`TestSupportedConfigsAreDocumentedInWebDocs`).
+- **Web types:** if new `proto/core/v1` types are used by the web UI (in sibling `/gitslice/web`), export aliases in `web/src/api/types.ts` / `web/src/api/types/*.ts`.
+- **Config validation:** if `proto/config/v1/*.proto` changed, update `contracts/configvalidate/` (`convert.go`, `validate.go`, `validate_test.go`) and document the config in `web/src/routes/doc/` (`TestSupportedConfigsAreDocumentedInWebDocs`).
 - **Design docs:** update the corresponding `docs/design/*.md` (e.g. `docs/design/03_core_api.md`).
 
 ## 4. Verify
@@ -50,6 +50,7 @@ PATH="$PWD/.tmp/proto-tools:$PATH" buf generate --template buf.gen.web.yaml --pa
 ```bash
 make proto-lint
 go build ./cmd/...
-go test -count=1 ./server ./service ./internal/configvalidate
-(cd web && pnpm run build && TZ=UTC pnpm test)
+(cd server && GOWORK=off go test -count=1 . ./service)
+(cd contracts && GOWORK=off go test -count=1 ./configvalidate)
+(cd ../web && pnpm run build && TZ=UTC pnpm test)
 ```
