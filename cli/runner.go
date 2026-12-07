@@ -365,6 +365,7 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 		}()
 	}
 	if !in.EventsOnly {
+		r.maybePromptInstallContainerRuntime(ctx, opts, in.ContainerRuntime, in.EventsOnly)
 		checks := r.runnerDoctorChecks(ctx)
 		if !opts.Quiet {
 			for _, check := range checks {
@@ -641,6 +642,15 @@ func (r Runner) runnerUninstallCommand(opts *commandOptions) *cobra.Command {
 }
 
 func (r Runner) runRunnerInstall(ctx context.Context, opts commandOptions, in runnerd.InstallOptions) error {
+	if _, err := runnerd.NormalizedServiceName(in.Name); err != nil {
+		return err
+	}
+	if _, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime); err != nil {
+		return userError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
+	}
+	if !in.Print && !in.EventsOnly {
+		r.maybePromptInstallContainerRuntime(ctx, opts, in.ContainerRuntime, in.EventsOnly)
+	}
 	workingDir, err := filepath.Abs(r.homeDir())
 	if err != nil {
 		return err

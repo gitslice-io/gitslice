@@ -33,12 +33,14 @@ type Runner struct {
 	// Dial overrides gRPC dialing for Session and command RPCs (primarily for
 	// unit tests); nil uses the default dialer.
 	Dial func(ctx context.Context, addr string) (*grpc.ClientConn, error)
-	// RunnerDoctorProbes and RunnerService are optional host-operation seams for
-	// the runner preflight and user-service commands. They are primarily useful
-	// to unit tests; nil uses the real machine.
-	RunnerDoctorProbes *runnerd.DoctorProbes
-	RunnerService      *runnerd.ServiceProbes
-	changesetWait      *changesetWaitConfig
+	// RunnerDoctorProbes, RunnerService, and RunnerContainerInstall are optional
+	// host-operation seams for the runner preflight, user-service, and container
+	// runtime install commands. They are primarily useful to unit tests; nil uses
+	// the real machine.
+	RunnerDoctorProbes     *runnerd.DoctorProbes
+	RunnerService          *runnerd.ServiceProbes
+	RunnerContainerInstall *runnerd.ContainerInstallProbes
+	changesetWait          *changesetWaitConfig
 	// excludePatterns filters workspace paths out of snapshotEditsFromSourceWithStats
 	// when --exclude is passed to create/modify commands.
 	excludePatterns []string
