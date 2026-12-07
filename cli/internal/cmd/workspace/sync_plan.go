@@ -230,7 +230,38 @@ func workspaceConflictHunks(ctx context.Context, repo corev1.RepositoryServiceCl
 	if len(rawHunks) == 0 {
 		return nil, nil
 	}
-	return merge.BuildWorkspaceConflictHunks(conflict.Path, baseData, localData, remoteData, rawHunks), nil
+	return buildWorkspaceConflictHunks(conflict.Path, baseData, localData, remoteData, rawHunks), nil
+}
+
+func buildWorkspaceConflictHunks(filePath string, base, ours, theirs []byte, raw []diffutil.ConflictHunk) []wsmeta.ConflictHunk {
+	enriched := merge.BuildEnrichedConflictHunks(filePath, base, ours, theirs, raw)
+	if len(enriched) == 0 {
+		return nil
+	}
+	out := make([]wsmeta.ConflictHunk, 0, len(enriched))
+	for _, h := range enriched {
+		out = append(out, wsmeta.ConflictHunk{
+			StartLine: h.StartLine,
+			EndLine:   h.EndLine,
+			Base:      h.Base,
+			Ours:      h.Ours,
+			Theirs:    h.Theirs,
+			Symbol:    h.Symbol,
+		})
+	}
+	return out
+}
+
+func buildSemanticWorkspaceConflictHunks(base, ours, theirs []byte, reason string) []wsmeta.ConflictHunk {
+	h := merge.BuildSemanticEnrichedHunk(base, ours, theirs, reason)
+	return []wsmeta.ConflictHunk{{
+		StartLine: h.StartLine,
+		EndLine:   h.EndLine,
+		Base:      h.Base,
+		Ours:      h.Ours,
+		Theirs:    h.Theirs,
+		Symbol:    h.Symbol,
+	}}
 }
 
 func tryLineMergeWorkspaceConflictWithOptions(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base wsmeta.BaseSnapshot, current map[string]worktree.WorkingFile, remote map[string]worktree.RemoteFile, conflict wsmeta.Conflict, allowStructuredMerge bool) (worktree.MergedFile, []wsmeta.ConflictHunk, bool, error) {
@@ -279,11 +310,11 @@ func tryLineMergeWorkspaceConflictWithOptions(ctx context.Context, repo corev1.R
 	}
 	if !ok {
 		if semanticReason != "" {
-			hunks := merge.BuildSemanticWorkspaceConflictHunks(baseData, localData, remoteData, semanticReason)
+			hunks := buildSemanticWorkspaceConflictHunks(baseData, localData, remoteData, semanticReason)
 			return worktree.MergedFile{}, hunks, false, nil
 		}
 		_, rawHunks := diffutil.Merge3WithHunks(baseData, localData, remoteData, "gitslice local", "gitslice remote")
-		hunks := merge.BuildWorkspaceConflictHunks(conflict.Path, baseData, localData, remoteData, rawHunks)
+		hunks := buildWorkspaceConflictHunks(conflict.Path, baseData, localData, remoteData, rawHunks)
 		return worktree.MergedFile{}, hunks, false, nil
 	}
 	return worktree.MergedFile{

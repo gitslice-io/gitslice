@@ -81,12 +81,13 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		t.Fatalf("walk proto/: %v", err)
 	}
 
+	const coreMod = "gitslice.io/gitslice/core"
 	concreteObjectStoreDrivers := []string{
-		srvMod + "/internal/objectstore/filesystem",
+		coreMod + "/objectstore/filesystem",
 		srvMod + "/internal/objectstore/r2",
-		srvMod + "/internal/objectstore/cache",
-		srvMod + "/internal/objectstore/packed",
-		srvMod + "/internal/objectstore/latency",
+		coreMod + "/objectstore/cache",
+		coreMod + "/objectstore/packed",
+		coreMod + "/objectstore/latency",
 	}
 
 	pkgs := listModulePackages(t, serverDir)
@@ -94,7 +95,7 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		rel := strings.TrimPrefix(pkg.ImportPath, srvMod)
 		rel = strings.TrimPrefix(rel, "/")
 
-		// 2. Zero grpc-gateway, cli, or client imports anywhere in the server module (including tests).
+		// 2. Zero grpc-gateway, cli, client, or contracts/workspace imports anywhere in the server module (including tests).
 		for _, imp := range allPackageImports(pkg) {
 			if strings.HasPrefix(imp, "github.com/grpc-ecosystem/grpc-gateway") {
 				t.Errorf("package %s imports deprecated grpc-gateway: %s", pkg.ImportPath, imp)
@@ -102,6 +103,7 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 			for _, forbiddenMod := range []string{
 				"gitslice.io/gitslice/cli",
 				"gitslice.io/gitslice/client",
+				"gitslice.io/gitslice/contracts/workspace",
 			} {
 				if imp == forbiddenMod || strings.HasPrefix(imp, forbiddenMod+"/") {
 					t.Errorf("module boundary violation: server package %s must not import %s", pkg.ImportPath, imp)
@@ -122,14 +124,14 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 				}
 			}
 			// Concrete objectstore drivers must not leak into other internal/* packages.
-			// Exception: server/postgres implements packed.Index (PackedObjectStore).
+			// Exception: server/postgres and server/storage reference core/objectstore/packed.Index.
 			if !strings.HasPrefix(rel, "internal/objectstore/") {
 				for _, imp := range pkg.Imports {
-					if rel == "postgres" && imp == srvMod+"/internal/objectstore/packed" {
+					if (rel == "postgres" || rel == "storage") && imp == coreMod+"/objectstore/packed" {
 						continue
 					}
 					if slices.Contains(concreteObjectStoreDrivers, imp) {
-						t.Errorf("driver leak: %s must use server/internal/objectstore instead of %s", pkg.ImportPath, imp)
+						t.Errorf("driver leak: %s must use core/objectstore interface instead of %s", pkg.ImportPath, imp)
 					}
 				}
 			}
@@ -194,7 +196,27 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		}
 	}
 
-	// 7. Contracts module must not import server, cli, client, or vfs (including tests).
+	// 6b. gitslice-server binary must not transitively link local CLI workspace logic.
+	{
+		cmd := exec.Command("go", "list", "-deps", "./cmd/gitslice-server")
+		cmd.Dir = serverDir
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("go list -deps ./cmd/gitslice-server: %v\n%s%s", err, out, stderr.String())
+		}
+		for _, dep := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			dep = strings.TrimSpace(dep)
+			if dep == "gitslice.io/gitslice/contracts/workspace" || strings.HasPrefix(dep, "gitslice.io/gitslice/contracts/workspace/") {
+				t.Errorf("module boundary violation: cmd/gitslice-server must not transitively depend on %s", dep)
+			}
+		}
+	}
+
+	// 7. Contracts module must not import server, cli, client, or vfs (including tests),
+	// and contracts/merge must stay decoupled from local CLI contracts/workspace.
 	contractsDir := filepath.Join(root, "contracts")
 	if _, err := os.Stat(filepath.Join(contractsDir, "go.mod")); err == nil {
 		for _, pkg := range listModulePackages(t, contractsDir) {
@@ -208,6 +230,10 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 					if imp == forbiddenMod || strings.HasPrefix(imp, forbiddenMod+"/") {
 						t.Errorf("module boundary violation: contracts package %s must not import %s", pkg.ImportPath, imp)
 					}
+				}
+				if pkg.ImportPath == "gitslice.io/gitslice/contracts/merge" &&
+					(imp == "gitslice.io/gitslice/contracts/workspace" || strings.HasPrefix(imp, "gitslice.io/gitslice/contracts/workspace/")) {
+					t.Errorf("package boundary violation: %s must not import %s", pkg.ImportPath, imp)
 				}
 			}
 		}

@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"gitslice.io/gitslice/contracts/codesearch"
-	"gitslice.io/gitslice/contracts/workspace"
 	"gitslice.io/gitslice/core/diffutil"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -42,7 +41,7 @@ type EnrichedConflictHunk struct {
 }
 
 // BuildEnrichedConflictHunks enriches diffutil conflict hunks with their
-// enclosing symbol (using internal/codesearch.ExtractSymbols when supported)
+// enclosing symbol (using contracts/codesearch.ExtractSymbols when supported)
 // and caps hunk count and payload bytes safely.
 func BuildEnrichedConflictHunks(filePath string, base, ours, theirs []byte, raw []diffutil.ConflictHunk) []EnrichedConflictHunk {
 	if len(raw) == 0 {
@@ -113,27 +112,6 @@ func BuildProtoConflictHunks(filePath string, base, ours, theirs []byte, raw []d
 	return out
 }
 
-// BuildWorkspaceConflictHunks converts diffutil conflict hunks into
-// symbol-enriched, size-capped workspace.ConflictHunk entries.
-func BuildWorkspaceConflictHunks(filePath string, base, ours, theirs []byte, raw []diffutil.ConflictHunk) []workspace.ConflictHunk {
-	enriched := BuildEnrichedConflictHunks(filePath, base, ours, theirs, raw)
-	if len(enriched) == 0 {
-		return nil
-	}
-	out := make([]workspace.ConflictHunk, 0, len(enriched))
-	for _, h := range enriched {
-		out = append(out, workspace.ConflictHunk{
-			StartLine: h.StartLine,
-			EndLine:   h.EndLine,
-			Base:      h.Base,
-			Ours:      h.Ours,
-			Theirs:    h.Theirs,
-			Symbol:    h.Symbol,
-		})
-	}
-	return out
-}
-
 // BuildSemanticConflictContent constructs a diff3-style conflict-marked file
 // preserving both sides and base when a textually clean line merge failed
 // post-merge semantic validation (ValidateMerged).
@@ -167,7 +145,9 @@ func BuildSemanticConflictContent(base, ours, theirs []byte, oursLabel, theirsLa
 	return []byte(b.String())
 }
 
-func buildSemanticEnrichedHunk(base, ours, theirs []byte, reason string) EnrichedConflictHunk {
+// BuildSemanticEnrichedHunk returns a single size-capped EnrichedConflictHunk
+// preserving base, ours, theirs, and the semantic hazard reason.
+func BuildSemanticEnrichedHunk(base, ours, theirs []byte, reason string) EnrichedConflictHunk {
 	remaining := MaxConflictHunksTotalBytes
 	baseText, usedB := capUTF8Payload(string(base), min(MaxConflictHunkSideBytes, remaining))
 	remaining -= usedB
@@ -214,24 +194,10 @@ func countTextLines(data []byte) int {
 // BuildSemanticProtoConflictHunks returns a single size-capped protobuf
 // ConflictHunk preserving base, ours, theirs, and the semantic hazard reason.
 func BuildSemanticProtoConflictHunks(base, ours, theirs []byte, reason string) []*corev1.ConflictHunk {
-	h := buildSemanticEnrichedHunk(base, ours, theirs, reason)
+	h := BuildSemanticEnrichedHunk(base, ours, theirs, reason)
 	return []*corev1.ConflictHunk{{
 		StartLine: int32(h.StartLine),
 		EndLine:   int32(h.EndLine),
-		Base:      h.Base,
-		Ours:      h.Ours,
-		Theirs:    h.Theirs,
-		Symbol:    h.Symbol,
-	}}
-}
-
-// BuildSemanticWorkspaceConflictHunks returns a single size-capped workspace
-// ConflictHunk preserving base, ours, theirs, and the semantic hazard reason.
-func BuildSemanticWorkspaceConflictHunks(base, ours, theirs []byte, reason string) []workspace.ConflictHunk {
-	h := buildSemanticEnrichedHunk(base, ours, theirs, reason)
-	return []workspace.ConflictHunk{{
-		StartLine: h.StartLine,
-		EndLine:   h.EndLine,
 		Base:      h.Base,
 		Ours:      h.Ours,
 		Theirs:    h.Theirs,

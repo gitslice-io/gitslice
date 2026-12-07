@@ -101,12 +101,12 @@ func TestBuildEnrichedConflictHunksTypeScriptSymbol(t *testing.T) {
 	if len(rawHunks) != 1 {
 		t.Fatalf("expected 1 hunk, got %d", len(rawHunks))
 	}
-	wsHunks := BuildWorkspaceConflictHunks("/acme/web/user.ts", []byte(base), []byte(ours), []byte(theirs), rawHunks)
-	if len(wsHunks) != 1 {
-		t.Fatalf("expected 1 workspace hunk, got %d", len(wsHunks))
+	hunks := BuildEnrichedConflictHunks("/acme/web/user.ts", []byte(base), []byte(ours), []byte(theirs), rawHunks)
+	if len(hunks) != 1 {
+		t.Fatalf("expected 1 enriched hunk, got %d", len(hunks))
 	}
-	if wsHunks[0].Symbol != "UserService.load" {
-		t.Fatalf("hunk[0].Symbol = %q, want UserService.load", wsHunks[0].Symbol)
+	if hunks[0].Symbol != "UserService.load" {
+		t.Fatalf("hunk[0].Symbol = %q, want UserService.load", hunks[0].Symbol)
 	}
 }
 
@@ -139,15 +139,15 @@ def format_currency(cents: int) -> str:
 	if len(rawHunks) != 2 {
 		t.Fatalf("expected 2 hunks, got %d", len(rawHunks))
 	}
-	wsHunks := BuildWorkspaceConflictHunks("/acme/py/billing.py", []byte(base), []byte(ours), []byte(theirs), rawHunks)
-	if len(wsHunks) != 2 {
-		t.Fatalf("expected 2 workspace hunks, got %d", len(wsHunks))
+	hunks := BuildEnrichedConflictHunks("/acme/py/billing.py", []byte(base), []byte(ours), []byte(theirs), rawHunks)
+	if len(hunks) != 2 {
+		t.Fatalf("expected 2 enriched hunks, got %d", len(hunks))
 	}
-	if wsHunks[0].Symbol != "BillingClient.charge" {
-		t.Fatalf("hunk[0].Symbol = %q, want BillingClient.charge", wsHunks[0].Symbol)
+	if hunks[0].Symbol != "BillingClient.charge" {
+		t.Fatalf("hunk[0].Symbol = %q, want BillingClient.charge", hunks[0].Symbol)
 	}
-	if wsHunks[1].Symbol != "format_currency" {
-		t.Fatalf("hunk[1].Symbol = %q, want format_currency", wsHunks[1].Symbol)
+	if hunks[1].Symbol != "format_currency" {
+		t.Fatalf("hunk[1].Symbol = %q, want format_currency", hunks[1].Symbol)
 	}
 }
 
