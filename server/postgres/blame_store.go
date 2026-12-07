@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -16,6 +18,7 @@ import (
 type BlameStore struct {
 	db       *sql.DB
 	readPool *sql.DB
+	objects  objectstore.Store
 }
 
 func (s *BlameStore) readDB() *sql.DB {
@@ -103,16 +106,32 @@ func (s *BlameStore) BlameSnapshots(ctx context.Context, commitIDs []string) (ma
 		return out, nil
 	}
 	inSQL, inArgs := inClauseStrings(1, commitIDs)
-	rows, err := s.readDB().QueryContext(ctx, `select commit_id, path, data from blame_snapshots where commit_id in (`+inSQL+`)`, inArgs...)
+	rows, err := s.readDB().QueryContext(ctx, `select commit_id, path, object_key, data from blame_snapshots where commit_id in (`+inSQL+`)`, inArgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var commitID, p string
+		var commitID, p, objectKey string
 		var data []byte
-		if err := rows.Scan(&commitID, &p, &data); err != nil {
+		if err := rows.Scan(&commitID, &p, &objectKey, &data); err != nil {
 			return nil, err
+		}
+		if objectKey != "" && s.objects != nil {
+			rc, err := s.objects.Get(ctx, objectKey, 0, 0)
+			if err != nil {
+				// A snapshot that cannot be read is recomputed, not an error.
+				continue
+			}
+			fetched, readErr := io.ReadAll(rc)
+			closeErr := rc.Close()
+			if readErr != nil || closeErr != nil || len(fetched) == 0 {
+				continue
+			}
+			data = fetched
+		}
+		if len(data) == 0 {
+			continue
 		}
 		snapshot, err := decodeBlameSnapshot(commitID, p, data)
 		if err != nil {
@@ -132,12 +151,24 @@ func (s *BlameStore) PutBlameSnapshot(ctx context.Context, snapshot storage.Blam
 	if err != nil {
 		return err
 	}
+	objectKey := ""
+	storedData := data
+	if s.objects != nil {
+		key := storage.BlameSnapshotObjectKey(snapshot.CommitID, snapshot.Path)
+		if err := s.objects.Put(ctx, key, bytes.NewReader(data)); err != nil {
+			slog.Warn("blame snapshot object-store write failed; falling back to SQL",
+				"commit_id", snapshot.CommitID, "path", snapshot.Path, "error", err)
+		} else {
+			objectKey = key
+			storedData = []byte{}
+		}
+	}
 	_, err = s.db.ExecContext(ctx, upsertDoNothingValuesSQL(
 		dialectForDB(s.db),
 		"blame_snapshots",
-		[]string{"commit_id", "path", "data"},
-		[]string{"$1", "$2", "$3"},
+		[]string{"commit_id", "path", "object_key", "data"},
+		[]string{"$1", "$2", "$3", "$4"},
 		[]string{"commit_id", "path"},
-	), snapshot.CommitID, snapshot.Path, data)
+	), snapshot.CommitID, snapshot.Path, objectKey, storedData)
 	return err
 }

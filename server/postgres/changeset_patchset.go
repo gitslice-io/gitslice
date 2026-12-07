@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/treestore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/sqldb"
@@ -70,7 +72,34 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 	}
 	patchset.ResultTreeId = resultTreeID
 
-	return inTx(ctx, s.db, func(tx *sql.Tx) (*corev1.Patchset, error) {
+	// Pre-generate the patchset ID and offload heavy JSONB fields to object
+	// storage BEFORE opening the SQL transaction so no remote object I/O runs
+	// while holding row locks.
+	patchsetID, err := objectid.RandomID("ps")
+	if err != nil {
+		return nil, err
+	}
+	payloadObjectKey := ""
+	if s.objects != nil {
+		key, _, _, werr := storage.WriteArchivedPatchsetPayload(ctx, s.objects, patchsetID, storage.ArchivedPatchsetPayload{
+			ChangedPaths: patchset.ChangedPaths,
+			FileEdits:    patchset.FileEdits,
+			Coverage:     patchset.Coverage,
+			PathBases:    patchset.PathBases,
+			ReadSet:      patchset.ReadSet,
+			WriteSet:     patchset.WriteSet,
+			Conflicts:    patchset.Conflicts,
+		})
+		if werr != nil {
+			slog.Warn("patchset payload object-store write failed; falling back to SQL",
+				"patchset_id", patchsetID, "error", werr)
+		} else {
+			payloadObjectKey = key
+		}
+	}
+
+	inserted := false
+	result, err := inTx(ctx, s.db, func(tx *sql.Tx) (*corev1.Patchset, error) {
 		var currentPatchsetID sql.NullString
 		var stackID sql.NullString
 		var parentChangesetID sql.NullString
@@ -128,10 +157,6 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 				}
 			}
 		}
-		patchsetID, err := objectid.RandomID("ps")
-		if err != nil {
-			return nil, err
-		}
 		patchset.Id = patchsetID
 		patchset.ChangesetId = changesetID
 		patchset.Number = currentNumber + 1
@@ -145,7 +170,7 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 			patchset.SubmitRequirements = req
 		}
 		if currentPatchsetID.Valid && len(patchset.Conflicts) == 0 {
-			current, err := getPatchsetTx(ctx, tx, currentPatchsetID.String)
+			current, err := s.getPatchsetTx(ctx, tx, currentPatchsetID.String)
 			if err != nil {
 				return nil, err
 			}
@@ -177,22 +202,41 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 			}
 		}
 		patchset.Attribution = psAttr.ToProto()
+		var (
+			fileEditsVal    any = jsonVal(patchset.FileEdits)
+			changedPathsVal any = jsonVal(patchset.ChangedPaths)
+			coverageVal     any = jsonVal(patchset.Coverage)
+			pathBasesVal    any = jsonVal(patchset.PathBases)
+			readSetVal      any = jsonVal(patchset.ReadSet)
+			writeSetVal     any = jsonVal(patchset.WriteSet)
+			conflictsVal    any = jsonVal(patchset.Conflicts)
+		)
+		if payloadObjectKey != "" {
+			fileEditsVal = "[]"
+			changedPathsVal = "[]"
+			coverageVal = "[]"
+			pathBasesVal = "[]"
+			readSetVal = "[]"
+			writeSetVal = "[]"
+			conflictsVal = "[]"
+		}
 		_, err = tx.ExecContext(ctx, `
 			insert into patchsets(
 				id, changeset_id, number, base_commit_id, author_subject_id, file_edits,
 				changed_paths, coverage, path_bases, read_set, write_set, conflicts, kind, submit_requirements,
 				base_kind, base_patchset_id, base_tree_id, result_tree_id, stack_parent_patchset_id, created_at,
-				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id, payload_object_key
 			)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 		`, patchset.Id, changesetID, patchset.Number, patchset.BaseCommitId, patchset.Author,
-			jsonVal(patchset.FileEdits), jsonVal(patchset.ChangedPaths), jsonVal(patchset.Coverage), jsonVal(patchset.PathBases),
-			jsonVal(patchset.ReadSet), jsonVal(patchset.WriteSet), jsonVal(patchset.Conflicts), patchset.Kind, jsonVal(patchset.SubmitRequirements),
+			fileEditsVal, changedPathsVal, coverageVal, pathBasesVal,
+			readSetVal, writeSetVal, conflictsVal, patchset.Kind, jsonVal(patchset.SubmitRequirements),
 			patchset.BaseKind, nullString(patchset.BasePatchsetId), nullString(patchset.BaseTreeId), nullString(patchset.ResultTreeId), nullString(patchset.StackParentPatchsetId), createdAt,
-			psAttr.ActingSubjectID, psAttr.ControllerSubjectID, psAttr.KeyID, psAttr.DaemonID, psAttr.ConversationID)
+			psAttr.ActingSubjectID, psAttr.ControllerSubjectID, psAttr.KeyID, psAttr.DaemonID, psAttr.ConversationID, payloadObjectKey)
 		if err != nil {
 			return nil, err
 		}
+		inserted = true
 		_, err = tx.ExecContext(ctx, `
 			update changesets
 			set current_patchset_id = $1,
@@ -218,22 +262,57 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 		}
 		return patchset, nil
 	})
+	if (!inserted || err != nil) && s.objects != nil && payloadObjectKey != "" && payloadObjectKey != storage.EmptyObjectKeySentinel {
+		_ = s.objects.Delete(ctx, payloadObjectKey)
+	}
+	return result, err
 }
 
 const patchsetSelectColumns = `id, changeset_id, number, base_commit_id, author_subject_id, created_at,
 		       changed_paths, file_edits, coverage, path_bases, read_set, write_set, conflicts, kind, submit_requirements,
 		       base_kind, base_patchset_id, base_tree_id, result_tree_id, stack_parent_patchset_id,
-		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id`
+		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id, payload_object_key`
+
+type scannedPatchset struct {
+	patchset   *corev1.Patchset
+	payloadKey string
+}
+
+func hydratePatchsetPayload(ctx context.Context, objects objectstore.Store, ps *corev1.Patchset, payloadKey string) error {
+	if ps == nil || payloadKey == "" || payloadKey == storage.EmptyObjectKeySentinel {
+		return nil
+	}
+	if objects == nil {
+		return fmt.Errorf("patchset %s payload is offloaded (%s) but object store is not configured", ps.Id, payloadKey)
+	}
+	payload, err := storage.ReadArchivedPatchsetPayload(ctx, objects, payloadKey)
+	if err != nil {
+		return err
+	}
+	if payload == nil {
+		return nil
+	}
+	ps.ChangedPaths = payload.ChangedPaths
+	ps.FileEdits = payload.FileEdits
+	ps.Coverage = payload.Coverage
+	ps.PathBases = payload.PathBases
+	ps.ReadSet = payload.ReadSet
+	ps.WriteSet = payload.WriteSet
+	ps.Conflicts = payload.Conflicts
+	return nil
+}
 
 func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changesetIDs []string) (map[string][]*corev1.Patchset, error) {
 	out := make(map[string][]*corev1.Patchset, len(changesetIDs))
 	if len(changesetIDs) == 0 {
 		return out, nil
 	}
+	var scanned []scannedPatchset
 	err := sqldb.ChunkSlice(changesetIDs, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		list, err := querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.Patchset, error) {
-			return scanPatchset(rows)
+		list, err := querySlice(ctx, s.db, func(rows *sql.Rows) (scannedPatchset, error) {
+			ps, key, err := scanPatchset(rows)
+			return scannedPatchset{patchset: ps, payloadKey: key}, err
 		}, `
 			select `+patchsetSelectColumns+`
 			from patchsets
@@ -243,12 +322,19 @@ func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changes
 		if err != nil {
 			return err
 		}
-		for _, patchset := range list {
-			out[patchset.ChangesetId] = append(out[patchset.ChangesetId], patchset)
-		}
+		scanned = append(scanned, list...)
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range scanned {
+		if err := hydratePatchsetPayload(ctx, s.objects, item.patchset, item.payloadKey); err != nil {
+			return nil, err
+		}
+		out[item.patchset.ChangesetId] = append(out[item.patchset.ChangesetId], item.patchset)
+	}
+	return out, nil
 }
 
 // AuthoringSlicesForTree returns the distinct authoring slices of changesets
@@ -285,24 +371,32 @@ func (s *ChangesetStore) AuthoringSlicesForTree(ctx context.Context, rootTreeID 
 	return out, rows.Err()
 }
 
-func getPatchsetTx(ctx context.Context, tx *sql.Tx, patchsetID string) (*corev1.Patchset, error) {
-	return getPatchset(ctx, tx, patchsetID)
+func (s *ChangesetStore) getPatchsetTx(ctx context.Context, tx *sql.Tx, patchsetID string) (*corev1.Patchset, error) {
+	return s.getPatchset(ctx, tx, patchsetID)
 }
 
-func getPatchset(ctx context.Context, queryer dbtx, patchsetID string) (*corev1.Patchset, error) {
+func (s *ChangesetStore) getPatchset(ctx context.Context, queryer dbtx, patchsetID string) (*corev1.Patchset, error) {
 	row := queryer.QueryRowContext(ctx, `
 		select `+patchsetSelectColumns+`
 		from patchsets
 		where id = $1
 	`, patchsetID)
-	return scanPatchset(row)
+	ps, payloadKey, err := scanPatchset(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := hydratePatchsetPayload(ctx, s.objects, ps, payloadKey); err != nil {
+		return nil, err
+	}
+	return ps, nil
 }
 
-func getPatchsets(ctx context.Context, queryer dbtx, patchsetIDs []string) (map[string]*corev1.Patchset, error) {
+func (s *ChangesetStore) getPatchsets(ctx context.Context, queryer dbtx, patchsetIDs []string) (map[string]*corev1.Patchset, error) {
 	out := make(map[string]*corev1.Patchset, len(patchsetIDs))
 	if len(patchsetIDs) == 0 {
 		return out, nil
 	}
+	var scanned []scannedPatchset
 	err := sqldb.ChunkSlice(uniqueSortedStrings(patchsetIDs), 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := queryer.QueryContext(ctx, `
@@ -315,20 +409,30 @@ func getPatchsets(ctx context.Context, queryer dbtx, patchsetIDs []string) (map[
 		}
 		defer rows.Close()
 		for rows.Next() {
-			ps, err := scanPatchset(rows)
+			ps, key, err := scanPatchset(rows)
 			if err != nil {
 				return err
 			}
-			out[ps.Id] = ps
+			scanned = append(scanned, scannedPatchset{patchset: ps, payloadKey: key})
 		}
 		return rows.Err()
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range scanned {
+		if err := hydratePatchsetPayload(ctx, s.objects, item.patchset, item.payloadKey); err != nil {
+			return nil, err
+		}
+		out[item.patchset.Id] = item.patchset
+	}
+	return out, nil
 }
 
-func scanPatchset(row scanner) (*corev1.Patchset, error) {
+func scanPatchset(row scanner) (*corev1.Patchset, string, error) {
 	var patchset corev1.Patchset
 	var basePatchsetID, baseTreeID, resultTreeID, stackParentPatchsetID sql.NullString
+	var payloadObjectKey string
 	var createdAt time.Time
 	var attr storage.ActorAttribution
 	err := row.Scan(&patchset.Id, &patchset.ChangesetId, &patchset.Number, &patchset.BaseCommitId,
@@ -337,12 +441,13 @@ func scanPatchset(row scanner) (*corev1.Patchset, error) {
 		jsonCol(&patchset.PathBases), jsonCol(&patchset.ReadSet), jsonCol(&patchset.WriteSet),
 		jsonCol(&patchset.Conflicts), &patchset.Kind, jsonCol(&patchset.SubmitRequirements),
 		&patchset.BaseKind, &basePatchsetID, &baseTreeID, &resultTreeID, &stackParentPatchsetID,
-		&attr.ActingSubjectID, &attr.ControllerSubjectID, &attr.KeyID, &attr.DaemonID, &attr.ConversationID)
+		&attr.ActingSubjectID, &attr.ControllerSubjectID, &attr.KeyID, &attr.DaemonID, &attr.ConversationID,
+		&payloadObjectKey)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	patchset.CreatedAt = formatTime(createdAt)
 	if patchset.SubmitRequirements == nil {
@@ -364,7 +469,7 @@ func scanPatchset(row scanner) (*corev1.Patchset, error) {
 		attr.ActingSubjectID = patchset.Author
 	}
 	patchset.Attribution = attr.ToProto()
-	return &patchset, nil
+	return &patchset, payloadObjectKey, nil
 }
 
 func treeEditsFromPatchsetTx(ctx context.Context, tx *sql.Tx, edits []*corev1.FileEdit) ([]treestore.FileEdit, error) {

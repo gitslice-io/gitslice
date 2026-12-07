@@ -18,7 +18,8 @@ import (
 const defaultLogCompactionBatchSize = 100
 
 // SetLogObjectStore configures object storage for offloading completed
-// check_run_logs and automation_run_logs out of SQL.
+// check_run_logs, automation_run_logs, blame_snapshots, patchset payloads, and
+// automation_runs spec/data blobs out of SQL.
 func (d *DB) SetLogObjectStore(store objectstore.Store) {
 	if d == nil {
 		return
@@ -29,6 +30,12 @@ func (d *DB) SetLogObjectStore(store objectstore.Store) {
 	}
 	if d.automations != nil {
 		d.automations.objects = store
+	}
+	if d.blames != nil {
+		d.blames.objects = store
+	}
+	if d.changesets != nil {
+		d.changesets.objects = store
 	}
 }
 

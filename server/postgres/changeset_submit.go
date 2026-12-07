@@ -118,7 +118,7 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 	if err := storage.ValidateSubmitDraftHeader(cs.Status, cs.CurrentPatchsetID, expectedCurrentPatchsetID); err != nil {
 		return nil, err
 	}
-	patchset, err := getPatchsetTx(ctx, tx, cs.CurrentPatchsetID)
+	patchset, err := s.getPatchsetTx(ctx, tx, cs.CurrentPatchsetID)
 	if err != nil {
 		return nil, err
 	}

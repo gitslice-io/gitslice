@@ -252,7 +252,7 @@ func (s *ChangesetStore) baseTreeForPatchset(ctx context.Context, queryer dbtx, 
 		}
 		return rootTreeID, err
 	case "patchset":
-		basePatchset, err := getPatchset(ctx, queryer, patchset.BasePatchsetId)
+		basePatchset, err := s.getPatchset(ctx, queryer, patchset.BasePatchsetId)
 		if err != nil {
 			return "", err
 		}

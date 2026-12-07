@@ -359,6 +359,7 @@ func (d *DB) initStores() {
 	d.changesets = &ChangesetStore{
 		db:         d.db,
 		publishDB:  d.publishDB,
+		objects:    d.logObjects,
 		repository: d.repository,
 		slices:     d.slices,
 		leases:     d.leases,
@@ -369,7 +370,7 @@ func (d *DB) initStores() {
 	d.automations = &AutomationStore{db: d.db, objects: d.logObjects}
 	d.feedback = &FeedbackStore{db: d.db}
 	d.notifications = &NotificationStore{db: d.db}
-	d.blames = &BlameStore{db: d.db, readPool: d.readPool}
+	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}
 }

@@ -161,6 +161,7 @@ func (ts *testRPCServer) waitForOutboxDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.SetTreeStore(treestore.New(objectStore))
+	db.SetLogObjectStore(objectStore)
 	if err := db.Changesets().WaitForOutboxDrain(ctx); err != nil {
 		t.Fatal(err)
 	}

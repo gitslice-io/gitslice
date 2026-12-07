@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/contracts/model"
@@ -126,14 +127,15 @@ func newRootCommand(stdout, stderr io.Writer, jsonMode *bool) *cobra.Command {
 
 	compactBatchSize := 100
 	compactLogsCmd := &cobra.Command{
-		Use:   "compact-logs",
-		Short: "Archive completed check_run_logs and automation_run_logs to object storage and delete SQL rows",
-		Args:  cobra.NoArgs,
+		Use:     "compact-logs",
+		Aliases: []string{"compact-storage"},
+		Short:   "Archive completed logs, blame snapshots, patchset payloads, and automation blobs to object storage and prune old SQL queue rows",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runAdminCompactLogs(cmd.Context(), stdout, *jsonMode, compactBatchSize)
 		},
 	}
-	compactLogsCmd.Flags().IntVar(&compactBatchSize, "batch-size", compactBatchSize, "number of runs to compact per batch")
+	compactLogsCmd.Flags().IntVar(&compactBatchSize, "batch-size", compactBatchSize, "number of runs/rows to compact per batch")
 
 	root.AddCommand(rebuildCmd, gcCmd, migrateManifestsCmd, compactLogsCmd)
 	return root
@@ -145,34 +147,58 @@ func runAdminCompactLogs(ctx context.Context, stdout io.Writer, jsonOutput bool,
 		return err
 	}
 	defer db.Close()
-	archiver, ok := db.(storage.LogArchiver)
-	if !ok {
+	archiver, hasArchiver := db.(storage.LogArchiver)
+	maintainer, hasMaintainer := db.(storage.SQLStorageMaintainer)
+	if !hasArchiver && !hasMaintainer {
 		return adminError{
 			Code:    "unsupported_backend",
-			Message: "database backend does not support log compaction",
+			Message: "database backend does not support storage compaction",
 		}
 	}
-	archiver.SetLogObjectStore(objectStore)
-	var total storage.LogCompactionStats
+	if hasArchiver {
+		archiver.SetLogObjectStore(objectStore)
+	}
+	now := time.Now().UTC()
+	outboxBefore := now.Add(-storage.DefaultProcessedOutboxRetention)
+	pendingBefore := now.Add(-storage.DefaultFinishedPendingPublishRetention)
+	var totalLogs storage.LogCompactionStats
+	var totalSQL storage.SQLCompactionStats
 	for {
-		stats, err := archiver.CompactRunLogs(ctx, batchSize)
-		total.Add(stats)
-		if err != nil {
-			return err
+		var work int64
+		if hasArchiver {
+			stats, err := archiver.CompactRunLogs(ctx, batchSize)
+			totalLogs.Add(stats)
+			work += int64(stats.TotalRunsCompacted())
+			if err != nil {
+				return err
+			}
 		}
-		if stats.TotalRunsCompacted() == 0 {
+		if hasMaintainer {
+			sqlStats, err := maintainer.CompactSQLStorage(ctx, batchSize, outboxBefore, pendingBefore)
+			totalSQL.Add(sqlStats)
+			work += sqlStats.TotalItemsProcessed()
+			if err != nil {
+				return err
+			}
+		}
+		if work == 0 {
 			break
 		}
 	}
 	if jsonOutput {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(total)
+		return enc.Encode(map[string]any{
+			"logs": totalLogs,
+			"sql":  totalSQL,
+		})
 	}
-	fmt.Fprintf(stdout, "compacted %d check run(s) (%d SQL rows deleted) and %d automation run(s) (%d SQL rows deleted): %d raw bytes -> %d compressed bytes\n",
-		total.CheckRunsCompacted, total.CheckLogRowsDeleted,
-		total.AutomationRunsCompacted, total.AutomationLogRowsDeleted,
-		total.RawBytesArchived, total.CompressedBytesWritten)
+	fmt.Fprintf(stdout, "compacted %d check run(s) (%d log rows deleted), %d automation run(s) (%d log rows deleted), %d blame snapshot(s), %d patchset(s), %d automation spec(s), %d automation data blob(s); pruned %d outbox row(s) and %d pending_publish row(s)\n",
+		totalLogs.CheckRunsCompacted, totalLogs.CheckLogRowsDeleted,
+		totalLogs.AutomationRunsCompacted, totalLogs.AutomationLogRowsDeleted,
+		totalSQL.BlameSnapshotsOffloaded, totalSQL.PatchsetsOffloaded,
+		totalSQL.AutomationSpecsOffloaded, totalSQL.AutomationDataOffloaded,
+		totalSQL.OutboxRowsDeleted, totalSQL.PendingPublishRowsDeleted)
 	return nil
 }
 
@@ -263,6 +289,9 @@ func openAdminStores(ctx context.Context) (storage.Backend, *filesystem.Store, e
 		return nil, nil, err
 	}
 	db.SetTreeStore(treestore.New(objectStore))
+	if archiver, ok := db.(storage.LogArchiver); ok {
+		archiver.SetLogObjectStore(objectStore)
+	}
 	return db, objectStore, nil
 }
 

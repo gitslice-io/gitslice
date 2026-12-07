@@ -696,15 +696,21 @@ const (
 )
 
 // runLogCompaction drains completed check_run_logs and automation_run_logs into
-// object storage on startup and periodically afterward so SQL retains only live
-// streaming chunks.
+// object storage, offloads historical blame_snapshots / patchsets / automation_runs
+// blobs, and prunes old processed outbox and pending_publish rows on startup and
+// periodically afterward so SQL stays compact.
 func (a *App) runLogCompaction(ctx context.Context) {
-	archiver, ok := a.infra.db.(storage.LogArchiver)
-	if !ok {
+	archiver, hasArchiver := a.infra.db.(storage.LogArchiver)
+	maintainer, hasMaintainer := a.infra.db.(storage.SQLStorageMaintainer)
+	if !hasArchiver && !hasMaintainer {
 		return
 	}
 	drain := func() {
-		var total storage.LogCompactionStats
+		var totalLogs storage.LogCompactionStats
+		var totalSQL storage.SQLCompactionStats
+		now := time.Now().UTC()
+		outboxBefore := now.Add(-storage.DefaultProcessedOutboxRetention)
+		pendingBefore := now.Add(-storage.DefaultFinishedPendingPublishRetention)
 		for {
 			if ctx.Err() != nil {
 				return
@@ -716,15 +722,30 @@ func (a *App) runLogCompaction(ctx context.Context) {
 					if leaseCtx.Err() != nil {
 						return
 					}
-					stats, err := archiver.CompactRunLogs(leaseCtx, logCompactionBatchSize)
-					total.Add(stats)
-					if err != nil {
-						if leaseCtx.Err() == nil {
-							slog.Warn("run log compaction batch failed", "error", err)
+					var batchWork int64
+					if hasArchiver {
+						stats, err := archiver.CompactRunLogs(leaseCtx, logCompactionBatchSize)
+						totalLogs.Add(stats)
+						batchWork += int64(stats.TotalRunsCompacted())
+						if err != nil {
+							if leaseCtx.Err() == nil {
+								slog.Warn("run log compaction batch failed", "error", err)
+							}
+							return
 						}
-						return
 					}
-					if stats.TotalRunsCompacted() == 0 {
+					if hasMaintainer {
+						sqlStats, err := maintainer.CompactSQLStorage(leaseCtx, logCompactionBatchSize, outboxBefore, pendingBefore)
+						totalSQL.Add(sqlStats)
+						batchWork += sqlStats.TotalItemsProcessed()
+						if err != nil {
+							if leaseCtx.Err() == nil {
+								slog.Warn("sql storage compaction batch failed", "error", err)
+							}
+							return
+						}
+					}
+					if batchWork == 0 {
 						return
 					}
 					if i == maxBatchesPerLease-1 {
@@ -742,14 +763,26 @@ func (a *App) runLogCompaction(ctx context.Context) {
 				break
 			}
 		}
-		if total.TotalRunsCompacted() > 0 {
+		if totalLogs.TotalRunsCompacted() > 0 {
 			slog.Info("compacted completed run logs to object store",
-				"check_runs", total.CheckRunsCompacted,
-				"check_log_rows_deleted", total.CheckLogRowsDeleted,
-				"automation_runs", total.AutomationRunsCompacted,
-				"automation_log_rows_deleted", total.AutomationLogRowsDeleted,
-				"raw_bytes", total.RawBytesArchived,
-				"compressed_bytes", total.CompressedBytesWritten,
+				"check_runs", totalLogs.CheckRunsCompacted,
+				"check_log_rows_deleted", totalLogs.CheckLogRowsDeleted,
+				"automation_runs", totalLogs.AutomationRunsCompacted,
+				"automation_log_rows_deleted", totalLogs.AutomationLogRowsDeleted,
+				"raw_bytes", totalLogs.RawBytesArchived,
+				"compressed_bytes", totalLogs.CompressedBytesWritten,
+			)
+		}
+		if totalSQL.TotalItemsProcessed() > 0 {
+			slog.Info("compacted and pruned SQL storage",
+				"outbox_deleted", totalSQL.OutboxRowsDeleted,
+				"pending_publish_deleted", totalSQL.PendingPublishRowsDeleted,
+				"blame_snapshots_offloaded", totalSQL.BlameSnapshotsOffloaded,
+				"patchsets_offloaded", totalSQL.PatchsetsOffloaded,
+				"automation_specs_offloaded", totalSQL.AutomationSpecsOffloaded,
+				"automation_data_offloaded", totalSQL.AutomationDataOffloaded,
+				"raw_bytes", totalSQL.RawBytesOffloaded,
+				"compressed_bytes", totalSQL.CompressedBytesWritten,
 			)
 		}
 	}

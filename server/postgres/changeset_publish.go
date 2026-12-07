@@ -489,7 +489,7 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 			patchsetIDs = append(patchsetIDs, row.PatchsetID)
 		}
 	}
-	patchsetsByID, err := getPatchsets(ctx, s.pubDB(), patchsetIDs)
+	patchsetsByID, err := s.getPatchsets(ctx, s.pubDB(), patchsetIDs)
 	if err != nil {
 		return nil, err
 	}

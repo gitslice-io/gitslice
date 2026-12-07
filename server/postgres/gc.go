@@ -24,6 +24,7 @@ type GCRoots = storage.GCRoots
 type GCOptions = storage.GCOptions
 
 type gcReachability struct {
+	objects            ObjectReader
 	blobIDs            map[string]bool
 	treeIDs            map[string]bool
 	commitIDs          map[string]bool
@@ -66,6 +67,10 @@ func (d *DB) ReportUnreachable(ctx context.Context, objects ObjectReader, opts G
 	}
 	report.BlobCount = len(blobs)
 	reachable := newGCReachability(blobs)
+	reachable.objects = objects
+	if reachable.objects == nil && d.logObjects != nil {
+		reachable.objects = d.logObjects
+	}
 
 	refCount, err := d.markGCRefRoots(ctx, reachable)
 	if err != nil {
@@ -193,7 +198,7 @@ func (d *DB) markGCLiveChangesetRoots(ctx context.Context, reachable *gcReachabi
 
 	return count, d.markGCPatchsetRoots(ctx, reachable, `
 		select p.id, p.changeset_id, p.base_commit_id, p.file_edits, p.path_bases,
-		       p.conflicts, p.base_tree_id, p.result_tree_id
+		       p.conflicts, p.base_tree_id, p.result_tree_id, p.payload_object_key
 		from patchsets p
 		join changesets c on c.id = p.changeset_id
 		where lower(c.status) not in ('abandoned', 'discarded', 'terminal_discarded', 'terminal-discarded')
@@ -236,7 +241,7 @@ func (d *DB) markGCPendingPublishRoots(ctx context.Context, reachable *gcReachab
 
 	if err := d.markGCPatchsetRoots(ctx, reachable, `
 		select distinct p.id, p.changeset_id, p.base_commit_id, p.file_edits, p.path_bases,
-		       p.conflicts, p.base_tree_id, p.result_tree_id
+		       p.conflicts, p.base_tree_id, p.result_tree_id, p.payload_object_key
 		from patchsets p
 		join pending_publish pending on pending.changeset_id = p.changeset_id
 		where pending.status <> 'failed'
@@ -252,27 +257,54 @@ func (d *DB) markGCPatchsetRoots(ctx context.Context, reachable *gcReachability,
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	type scannedRoot struct {
+		patchset   gcPatchsetRoot
+		payloadKey string
+	}
+	var scanned []scannedRoot
 	for rows.Next() {
-		patchset, err := scanGCPatchsetRoot(rows)
+		patchset, payloadKey, err := scanGCPatchsetRoot(rows)
 		if err != nil {
+			_ = rows.Close()
 			return err
+		}
+		scanned = append(scanned, scannedRoot{patchset: patchset, payloadKey: payloadKey})
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, item := range scanned {
+		patchset := item.patchset
+		if item.payloadKey != "" && item.payloadKey != storage.EmptyObjectKeySentinel && reachable.objects != nil {
+			payload, err := storage.ReadArchivedPatchsetPayload(ctx, reachable.objects, item.payloadKey)
+			if err != nil {
+				return fmt.Errorf("patchset %s archived payload %s: %w", patchset.ID, item.payloadKey, err)
+			}
+			if payload != nil {
+				patchset.FileEdits = payload.FileEdits
+				patchset.PathBases = payload.PathBases
+				patchset.Conflicts = payload.Conflicts
+			}
 		}
 		if err := d.markGCPatchsetRoot(ctx, reachable, patchset); err != nil {
 			return err
 		}
 	}
-	return rows.Err()
+	return nil
 }
 
-func scanGCPatchsetRoot(row scanner) (gcPatchsetRoot, error) {
+func scanGCPatchsetRoot(row scanner) (gcPatchsetRoot, string, error) {
 	var patchset gcPatchsetRoot
 	var fileEditsJSON, pathBasesJSON, conflictsJSON []byte
 	var baseTreeID, resultTreeID sql.NullString
+	var payloadObjectKey string
 	err := row.Scan(&patchset.ID, &patchset.ChangesetID, &patchset.BaseCommitID,
-		&fileEditsJSON, &pathBasesJSON, &conflictsJSON, &baseTreeID, &resultTreeID)
+		&fileEditsJSON, &pathBasesJSON, &conflictsJSON, &baseTreeID, &resultTreeID, &payloadObjectKey)
 	if err != nil {
-		return gcPatchsetRoot{}, err
+		return gcPatchsetRoot{}, "", err
 	}
 	for _, item := range []struct {
 		raw []byte
@@ -283,7 +315,7 @@ func scanGCPatchsetRoot(row scanner) (gcPatchsetRoot, error) {
 		{conflictsJSON, &patchset.Conflicts},
 	} {
 		if err := decodeJSON(item.raw, item.dst); err != nil {
-			return gcPatchsetRoot{}, err
+			return gcPatchsetRoot{}, "", err
 		}
 	}
 	if baseTreeID.Valid {
@@ -292,7 +324,7 @@ func scanGCPatchsetRoot(row scanner) (gcPatchsetRoot, error) {
 	if resultTreeID.Valid {
 		patchset.ResultTreeID = resultTreeID.String
 	}
-	return patchset, nil
+	return patchset, payloadObjectKey, nil
 }
 
 func (d *DB) markGCPatchsetRoot(ctx context.Context, reachable *gcReachability, patchset gcPatchsetRoot) error {

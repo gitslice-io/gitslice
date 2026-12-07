@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/treestore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/sqldb"
@@ -19,6 +20,7 @@ type ChangesetStore struct {
 	db               *sql.DB
 	publishDB        *sql.DB
 	trees            *treestore.Store
+	objects          objectstore.Store
 	repository       *RepositoryStore
 	slices           *SliceStore
 	leases           storage.LeaseCoordinator

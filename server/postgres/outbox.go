@@ -332,7 +332,7 @@ func (s *ChangesetStore) applyCommitPublishedOutboxTx(ctx context.Context, tx *s
 	}
 	edits := payload.FileEdits
 	if payload.PatchsetID != "" {
-		patchset, err := getPatchsetTx(ctx, tx, payload.PatchsetID)
+		patchset, err := s.getPatchsetTx(ctx, tx, payload.PatchsetID)
 		if err != nil {
 			return err
 		}
@@ -907,7 +907,7 @@ func rebuildEntityHistoryTx(ctx context.Context, tx *sql.Tx, s *ChangesetStore, 
 		return commits[i].committedAt.Before(commits[j].committedAt)
 	})
 	for _, commit := range commits {
-		patchset, err := getPatchsetTx(ctx, tx, commit.patchsetID)
+		patchset, err := s.getPatchsetTx(ctx, tx, commit.patchsetID)
 		if err != nil {
 			return err
 		}

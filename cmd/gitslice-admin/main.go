@@ -215,6 +215,9 @@ func openAdminStores(ctx context.Context) (storage.Backend, *filesystem.Store, e
 		return nil, nil, err
 	}
 	db.SetTreeStore(treestore.New(objectStore))
+	if archiver, ok := db.(storage.LogArchiver); ok {
+		archiver.SetLogObjectStore(objectStore)
+	}
 	return db, objectStore, nil
 }
 

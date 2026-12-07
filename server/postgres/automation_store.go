@@ -31,12 +31,19 @@ const automationRunColumns = `automation_runs.id, accounts.slug, automation_runs
 	automation_runs.concurrency_group, coalesce(automation_runs.details_url, ''),
 	automation_runs.template_id, automation_runs.template_commit_id,
 	automation_runs.parent_run_id, automation_runs.step_index, automation_runs.step_id, automation_runs.outputs,
-	automation_runs.runs_on`
+	automation_runs.runs_on, automation_runs.spec_object_key, automation_runs.data_object_key`
 
 const automationRunFrom = ` from automation_runs join accounts on accounts.id = automation_runs.account_id `
 
-func scanAutomationRun(row scanner) (*storage.AutomationRun, error) {
-	var run storage.AutomationRun
+type scannedAutomationRun struct {
+	run     storage.AutomationRun
+	specKey string
+	dataKey string
+}
+
+func scanAutomationRun(row scanner) (*scannedAutomationRun, error) {
+	var out scannedAutomationRun
+	run := &out.run
 	var state, outputsRaw []byte
 	var lease, started, finished, deadline sql.NullTime
 	if err := row.Scan(&run.ID, &run.Account, &run.AutomationID, &run.Folder, &run.Action,
@@ -49,7 +56,7 @@ func scanAutomationRun(row scanner) (*storage.AutomationRun, error) {
 		&run.ConcurrencyGroup, &run.DetailsURL,
 		&run.TemplateID, &run.TemplateCommitID,
 		&run.ParentRunID, &run.StepIndex, &run.StepID, &outputsRaw,
-		&run.RunsOn); err != nil {
+		&run.RunsOn, &out.specKey, &out.dataKey); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, storage.ErrNotFound
 		}
@@ -66,23 +73,147 @@ func scanAutomationRun(row scanner) (*storage.AutomationRun, error) {
 			run.Outputs = parsed
 		}
 	}
+	return &out, nil
+}
+
+func (s *AutomationStore) hydrateAutomationRun(ctx context.Context, scanned *scannedAutomationRun) (*storage.AutomationRun, error) {
+	if scanned == nil {
+		return nil, nil
+	}
+	run := scanned.run
+	needsSpec := scanned.specKey != "" && scanned.specKey != storage.EmptyObjectKeySentinel
+	needsData := scanned.dataKey != "" && scanned.dataKey != storage.EmptyObjectKeySentinel
+	if (needsSpec || needsData) && s.objects == nil {
+		return nil, fmt.Errorf("automation run %s has offloaded payload (spec=%q data=%q) but object store is not configured", run.ID, scanned.specKey, scanned.dataKey)
+	}
+	if needsSpec {
+		spec, err := storage.ReadArchivedAutomationSpec(ctx, s.objects, scanned.specKey)
+		if err != nil {
+			return nil, err
+		}
+		if len(spec) > 0 {
+			run.Spec = spec
+		}
+	}
+	if needsData {
+		data, err := storage.ReadArchivedAutomationData(ctx, s.objects, scanned.dataKey)
+		if err != nil {
+			return nil, err
+		}
+		if data != nil {
+			if len(data.Payload) > 0 {
+				run.Payload = data.Payload
+			}
+			if len(data.State) > 0 {
+				run.State = data.State
+			}
+			if len(data.Outputs) > 0 {
+				run.Outputs = data.Outputs
+			}
+		}
+	}
 	return &run, nil
 }
 
-func (s *AutomationStore) queryRuns(ctx context.Context, q dbtx, query string, args ...any) ([]storage.AutomationRun, error) {
-	return querySlice(ctx, q, func(rows *sql.Rows) (storage.AutomationRun, error) {
-		run, err := scanAutomationRun(rows)
+func (s *AutomationStore) scanRunsRaw(ctx context.Context, q dbtx, query string, args ...any) ([]scannedAutomationRun, error) {
+	return querySlice(ctx, q, func(rows *sql.Rows) (scannedAutomationRun, error) {
+		scanned, err := scanAutomationRun(rows)
 		if err != nil {
-			return storage.AutomationRun{}, err
+			return scannedAutomationRun{}, err
 		}
-		return *run, nil
+		return *scanned, nil
 	}, query, args...)
+}
+
+func (s *AutomationStore) hydrateRuns(ctx context.Context, scanned []scannedAutomationRun) ([]storage.AutomationRun, error) {
+	if len(scanned) == 0 {
+		return nil, nil
+	}
+	out := make([]storage.AutomationRun, 0, len(scanned))
+	for i := range scanned {
+		run, err := s.hydrateAutomationRun(ctx, &scanned[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *run)
+	}
+	return out, nil
+}
+
+func (s *AutomationStore) queryRuns(ctx context.Context, q dbtx, query string, args ...any) ([]storage.AutomationRun, error) {
+	scanned, err := s.scanRunsRaw(ctx, q, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return s.hydrateRuns(ctx, scanned)
 }
 
 func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []storage.AutomationRun) ([]storage.AutomationRun, error) {
 	if len(runs) == 0 {
 		return nil, nil
 	}
+
+	type preparedRun struct {
+		run     storage.AutomationRun
+		id      string
+		status  string
+		specKey string
+		dataKey string
+	}
+	prepared := make([]preparedRun, len(runs))
+	writtenSpecs := map[string]struct{}{}
+	for i, run := range runs {
+		id := run.ID
+		if id == "" {
+			var err error
+			if id, err = objectid.RandomID("arun"); err != nil {
+				return nil, err
+			}
+		}
+		status := run.Status
+		if status == "" {
+			status = storage.AutomationRunQueued
+		}
+		specKey := ""
+		dataKey := ""
+		if s.objects != nil {
+			if storage.IsEmptyJSONBytes(run.Spec) {
+				specKey = storage.EmptyObjectKeySentinel
+			} else {
+				candidateKey := storage.AutomationSpecObjectKey(run.Spec)
+				if _, already := writtenSpecs[candidateKey]; already {
+					specKey = candidateKey
+				} else if key, _, _, werr := storage.WriteArchivedAutomationSpec(ctx, s.objects, run.Spec); werr != nil {
+					slog.Warn("automation spec object-store write failed; falling back to SQL",
+						"run_id", id, "error", werr)
+				} else {
+					specKey = key
+					writtenSpecs[key] = struct{}{}
+				}
+			}
+			if storage.AutomationRunFinal(status) {
+				key, _, _, werr := storage.WriteArchivedAutomationData(ctx, s.objects, id, storage.ArchivedAutomationData{
+					Payload: run.Payload,
+					State:   run.State,
+					Outputs: run.Outputs,
+				})
+				if werr != nil {
+					slog.Warn("automation data object-store write failed; falling back to SQL",
+						"run_id", id, "error", werr)
+				} else {
+					dataKey = key
+				}
+			}
+		}
+		prepared[i] = preparedRun{
+			run:     run,
+			id:      id,
+			status:  status,
+			specKey: specKey,
+			dataKey: dataKey,
+		}
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -96,17 +227,21 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 			"id", "account_id", "automation_id", "folder", "action", "event_id", "event_kind", "triggered_by", "triggered_by_kind",
 			"changeset_id", "patchset_id", "commit_id", "target_ref", "definition_commit_id", "spec", "payload", "state", "status", "max_attempts", "error", "finished_at",
 			"concurrency_group", "details_url", "template_id", "template_commit_id", "parent_run_id", "step_index", "step_id", "outputs", "runs_on",
+			"spec_object_key", "data_object_key",
 		},
 		[]string{
 			"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9",
 			"$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17", "$18", "$19", "$20",
 			"case when $18 in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out') then now() end",
 			"$21", "$22", "$23", "$24", "$25", "$26", "$27", "$28", "$29",
+			"$30", "$31",
 		},
 		[]string{"account_id", "automation_id", "event_id"},
 	)
 	accountIDs := map[string]string{}
-	for _, run := range runs {
+	insertedIDs := map[string]bool{}
+	for _, item := range prepared {
+		run := item.run
 		accountID, cached := accountIDs[run.Account]
 		if !cached {
 			err := tx.QueryRowContext(ctx, `select id from accounts where slug = $1`, run.Account).Scan(&accountID)
@@ -122,41 +257,52 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 		if accountID == "" {
 			continue
 		}
-		id := run.ID
-		if id == "" {
-			if id, err = objectid.RandomID("arun"); err != nil {
-				return nil, err
-			}
-		}
-		status := run.Status
-		if status == "" {
-			status = storage.AutomationRunQueued
-		}
 		maxAttempts := run.MaxAttempts
 		if maxAttempts < 1 {
 			maxAttempts = 1
 		}
-		var state any
+		specVal := jsonOrEmpty(run.Spec)
+		if item.specKey != "" {
+			specVal = []byte("{}")
+		}
+		payloadVal := jsonOrEmpty(run.Payload)
+		var stateVal any
 		if len(run.State) > 0 {
-			state = run.State
+			stateVal = run.State
 		}
 		var outputsJSON []byte
 		if len(run.Outputs) > 0 {
 			outputsJSON, _ = json.Marshal(run.Outputs)
 		}
+		outputsVal := jsonOrEmpty(outputsJSON)
+		if item.dataKey != "" {
+			payloadVal = []byte("{}")
+			stateVal = nil
+			outputsVal = []byte("{}")
+		}
 		res, err := tx.ExecContext(ctx, insertSQL,
-			id, accountID, run.AutomationID, run.Folder, run.Action, run.EventID, run.EventKind, run.TriggeredBy, run.TriggeredByKind,
-			run.ChangesetID, run.PatchsetID, run.CommitID, run.TargetRef, run.DefinitionCommitID, jsonOrEmpty(run.Spec), jsonOrEmpty(run.Payload), state, status, maxAttempts, run.Error,
-			run.ConcurrencyGroup, run.DetailsURL, run.TemplateID, run.TemplateCommitID, run.ParentRunID, run.StepIndex, run.StepID, jsonOrEmpty(outputsJSON), run.RunsOn)
+			item.id, accountID, run.AutomationID, run.Folder, run.Action, run.EventID, run.EventKind, run.TriggeredBy, run.TriggeredByKind,
+			run.ChangesetID, run.PatchsetID, run.CommitID, run.TargetRef, run.DefinitionCommitID, specVal, payloadVal, stateVal, item.status, maxAttempts, run.Error,
+			run.ConcurrencyGroup, run.DetailsURL, run.TemplateID, run.TemplateCommitID, run.ParentRunID, run.StepIndex, run.StepID, outputsVal, run.RunsOn,
+			item.specKey, item.dataKey)
 		if err != nil {
 			return nil, err
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
-			ids = append(ids, id)
+			ids = append(ids, item.id)
+			insertedIDs[item.id] = true
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	// Clean up any per-run data objects for runs skipped by ON CONFLICT DO NOTHING.
+	if s.objects != nil {
+		for _, item := range prepared {
+			if !insertedIDs[item.id] && item.dataKey != "" && item.dataKey != storage.EmptyObjectKeySentinel {
+				_ = s.objects.Delete(ctx, item.dataKey)
+			}
+		}
 	}
 	if len(ids) == 0 {
 		return nil, nil
@@ -173,7 +319,11 @@ func jsonOrEmpty(data []byte) []byte {
 }
 
 func (s *AutomationStore) GetAutomationRun(ctx context.Context, id string) (*storage.AutomationRun, error) {
-	return scanAutomationRun(s.db.QueryRowContext(ctx, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id = $1`, strings.TrimSpace(id)))
+	scanned, err := scanAutomationRun(s.db.QueryRowContext(ctx, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id = $1`, strings.TrimSpace(id)))
+	if err != nil {
+		return nil, err
+	}
+	return s.hydrateAutomationRun(ctx, scanned)
 }
 
 func (s *AutomationStore) ListAutomationRuns(ctx context.Context, f storage.AutomationRunFilter) ([]storage.AutomationRun, error) {
@@ -200,7 +350,7 @@ func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lea
 	runID := strings.TrimSpace(id)
 	now := time.Now().UTC()
 	leaseUntil := now.Add(lease)
-	return inTx(ctx, s.db, func(tx *sql.Tx) (*storage.AutomationRun, error) {
+	scanned, err := inTx(ctx, s.db, func(tx *sql.Tx) (*scannedAutomationRun, error) {
 		var status string
 		err := tx.QueryRowContext(ctx, `select status from automation_runs where id = $1 for update`, runID).Scan(&status)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -222,6 +372,10 @@ func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lea
 		}
 		return scanAutomationRun(tx.QueryRowContext(ctx, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id = $1`, runID))
 	})
+	if err != nil {
+		return nil, err
+	}
+	return s.hydrateAutomationRun(ctx, scanned)
 }
 
 func (s *AutomationStore) ExtendAutomationRunLease(ctx context.Context, id string, lease time.Duration) error {
@@ -251,7 +405,7 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 	if !u.LeaseUntil.IsZero() {
 		leaseUntil = u.LeaseUntil
 	}
-	run, err := inTx(ctx, s.db, func(tx *sql.Tx) (*storage.AutomationRun, error) {
+	scanned, err := inTx(ctx, s.db, func(tx *sql.Tx) (*scannedAutomationRun, error) {
 		var currentStatus string
 		err := tx.QueryRowContext(ctx, `select status from automation_runs where id = $1 for update`, runID).Scan(&currentStatus)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -289,9 +443,17 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 	if err != nil {
 		return nil, err
 	}
+	run, err := s.hydrateAutomationRun(ctx, scanned)
+	if err != nil {
+		return nil, err
+	}
 	if s.objects != nil && storage.AutomationRunFinal(u.Status) {
 		if _, _, _, _, cerr := s.compactAutomationRunLogs(ctx, runID); cerr != nil {
 			slog.Warn("inline automation log compaction failed; will retry in background",
+				"run_id", runID, "error", cerr)
+		}
+		if _, _, _, cerr := s.compactAutomationRunData(ctx, runID); cerr != nil {
+			slog.Warn("inline automation data compaction failed; will retry in background",
 				"run_id", runID, "error", cerr)
 		}
 	}
@@ -301,7 +463,7 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 func (s *AutomationStore) ClaimDueAutomationRuns(ctx context.Context, limit int, hold time.Duration) ([]storage.AutomationRun, error) {
 	now := time.Now().UTC()
 	holdUntil := now.Add(hold)
-	return inTx(ctx, s.db, func(tx *sql.Tx) ([]storage.AutomationRun, error) {
+	scanned, err := inTx(ctx, s.db, func(tx *sql.Tx) ([]scannedAutomationRun, error) {
 		ids, err := querySlice(ctx, tx, scanString, `
 			select id from automation_runs
 			where status = 'queued' and runs_on = '' and next_attempt_at <= $2
@@ -321,8 +483,12 @@ func (s *AutomationStore) ClaimDueAutomationRuns(ctx context.Context, limit int,
 			return nil, err
 		}
 		selInSQL, selInArgs := inClauseStrings(1, ids)
-		return s.queryRuns(ctx, tx, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id in (`+selInSQL+`) order by automation_runs.created_at`, selInArgs...)
+		return s.scanRunsRaw(ctx, tx, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id in (`+selInSQL+`) order by automation_runs.created_at`, selInArgs...)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return s.hydrateRuns(ctx, scanned)
 }
 
 func (s *AutomationStore) ExpiredAutomationRuns(ctx context.Context, limit int) ([]storage.AutomationRun, error) {
@@ -531,15 +697,27 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 }
 
 func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.Time) error {
-	var expiredLogKeys []string
+	var expiredObjectKeys []string
 	if s.objects != nil {
-		if keys, err := querySlice(ctx, s.db, scanString, `
-			select log_object_key from automation_runs
+		rows, err := s.db.QueryContext(ctx, `
+			select log_object_key, data_object_key from automation_runs
 			where status in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out')
 			  and finished_at < $1
-			  and log_object_key <> ''
-		`, before); err == nil {
-			expiredLogKeys = keys
+			  and (log_object_key <> '' or data_object_key <> '')
+		`, before)
+		if err == nil {
+			for rows.Next() {
+				var logKey, dataKey string
+				if rows.Scan(&logKey, &dataKey) == nil {
+					if logKey != "" && logKey != storage.EmptyObjectKeySentinel {
+						expiredObjectKeys = append(expiredObjectKeys, logKey)
+					}
+					if dataKey != "" && dataKey != storage.EmptyObjectKeySentinel {
+						expiredObjectKeys = append(expiredObjectKeys, dataKey)
+					}
+				}
+			}
+			_ = rows.Close()
 		}
 	}
 	if _, err := s.db.ExecContext(ctx, `
@@ -548,7 +726,7 @@ func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.T
 	`, before); err != nil {
 		return err
 	}
-	for _, key := range expiredLogKeys {
+	for _, key := range expiredObjectKeys {
 		_ = s.objects.Delete(ctx, key)
 	}
 	if _, err := s.db.ExecContext(ctx, `delete from automation_artifacts where expires_at < now()`); err != nil {
