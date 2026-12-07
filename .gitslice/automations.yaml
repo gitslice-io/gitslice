@@ -299,3 +299,72 @@ automations:
         poll_interval_seconds: "15"
         startup_timeout_seconds: "180"
         timeout_seconds: "840"
+
+  # Fast V8 Worker dependency-boundary gate: enforces Go module and layer
+  # walls on changed files with inline line annotations before CI finishes.
+  dependency-boundaries:
+    description: Enforce Go module and layer dependency boundaries on changed files via /gitslice/automations/forbid-deps
+    on: [changeset.created, changeset.updated]
+    paths:
+      - "cli/**"
+      - "client/**"
+      - "vfs/**"
+      - "server/**"
+    required: true
+    checks: [dependency-boundaries]
+    timeout: 1m
+    action:
+      uses: /gitslice/automations/forbid-deps
+      with:
+        check_name: dependency-boundaries
+        rules_json: |
+          [
+            {
+              "name": "cli-and-client-no-server-or-vfs",
+              "from": ["cli/**", "client/**"],
+              "forbid": [
+                "gitslice.io/gitslice/server",
+                "gitslice.io/gitslice/vfs",
+                "/gitslice/src/server",
+                "/gitslice/src/vfs",
+                "github.com/jackc/pgx",
+                "github.com/aws/aws-sdk-go-v2"
+              ],
+              "reason": "CLI and client modules must not import server, vfs, database, or cloud storage packages"
+            },
+            {
+              "name": "server-no-cli",
+              "from": ["server/**"],
+              "forbid": ["gitslice.io/gitslice/cli", "/gitslice/src/cli"],
+              "reason": "Server packages must never import CLI packages"
+            },
+            {
+              "name": "service-no-postgres",
+              "from": ["server/service/**"],
+              "forbid": ["gitslice.io/gitslice/server/postgres", "/gitslice/src/server/postgres"],
+              "reason": "server/service must depend on server/storage interfaces, not concrete postgres drivers"
+            },
+            {
+              "name": "storage-layer-isolation",
+              "from": ["server/storage/**"],
+              "forbid": [
+                "gitslice.io/gitslice/server/postgres",
+                "gitslice.io/gitslice/server/service",
+                "gitslice.io/gitslice/server/internal/events",
+                "gitslice.io/gitslice/server/internal/automations"
+              ],
+              "reason": "server/storage must remain decoupled from postgres, service, events, and automations"
+            },
+            {
+              "name": "vfs-stays-standalone",
+              "from": ["vfs/**"],
+              "forbid": [
+                "gitslice.io/gitslice/server",
+                "gitslice.io/gitslice/cli",
+                "gitslice.io/gitslice/client",
+                "gitslice.io/gitslice/proto",
+                "gitslice.io/gitslice/contracts"
+              ],
+              "reason": "vfs must remain a standalone library depending only on core"
+            }
+          ]
