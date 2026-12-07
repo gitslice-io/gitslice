@@ -17,21 +17,11 @@ RUN mkdir -p /home/ci /cache/go-build && chmod 1777 /home/ci /cache /cache/go-bu
 WORKDIR /deps
 COPY go.work go.mod go.sum ./
 COPY proto/go.mod proto/go.sum ./proto/
-COPY core/go.mod core/go.sum ./core/
-COPY vfs/go.mod vfs/go.sum ./vfs/
-COPY client/go.mod client/go.sum ./client/
-COPY client/fusefs/go.mod client/fusefs/go.sum ./client/fusefs/
-COPY client/nfsfs/go.mod client/nfsfs/go.sum ./client/nfsfs/
 COPY contracts/go.mod contracts/go.sum ./contracts/
 COPY server/go.mod server/go.sum ./server/
 COPY cli/go.mod cli/go.sum ./cli/
 RUN go mod download all \
  && (cd proto && GOWORK=off go mod download) \
- && (cd core && GOWORK=off go mod download) \
- && (cd vfs && GOWORK=off go mod download) \
- && (cd client && GOWORK=off go mod download) \
- && (cd client/fusefs && GOWORK=off go mod download) \
- && (cd client/nfsfs && GOWORK=off go mod download) \
  && (cd contracts && GOWORK=off go mod download) \
  && (cd server && GOWORK=off go mod download) \
  && (cd cli && GOWORK=off go mod download) \

@@ -7,14 +7,12 @@ The standalone `gs` command-line client, local workspace engine, FUSE/NFS mount 
 
 ## Slice Composition
 
-The `gitslice:cli` slice includes only the 5 Go modules required to build and test `gs` standalone — no `server/`, `vfs/`, `web/`, `workers/`, `ops/`, or database drivers:
+The `gitslice:cli` slice includes only the 3 Go modules required to build and test `gs` standalone (consuming released `gitslice.io/gitslice/core` and `gitslice.io/gitslice/client` modules from their standalone slices) — no `server/`, `vfs/`, `web/`, `workers/`, `ops/`, or database drivers:
 
 | Path | Module | Responsibility |
 | --- | --- | --- |
 | `/gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v1`) |
 | `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared wire/config contracts (`configvalidate`, `automationspec`, `edgefetch`, `hooks`, `owners`, `mergerules`, `mcpserver`, `qoswire`, `servicetoken`, `workspace`) |
-| `/gitslice/src/core` | `gitslice.io/gitslice/core` | Content addressing, diff/3-way merge, object store, and Merkle trees |
-| `/gitslice/src/client` | `gitslice.io/gitslice/client` | Object cache, batched fetcher, materialized CoW workspaces, and lazyfs (FUSE/NFS) |
 | `/gitslice/src/cli` | `gitslice.io/gitslice/cli` | Cobra CLI, `mountd`, `clibase`, subcommands (`cmd/*`), and runner/check execution (`internal/*`) |
 
 ## Quick Start
@@ -61,5 +59,7 @@ curl -fsSL https://gitslice.io/install.sh | sh
 ## Related Public Slices
 
 - [`gitslice:gitslice`](https://gitslice.io/slices/gitslice/gitslice) — Full Go core repository (includes cross-boundary `tests/cli`, `tests/climem`, `tests/rpc`)
+- [`gitslice:core`](https://gitslice.io/slices/gitslice/core) — Standalone Go storage primitives (`gitslice.io/gitslice/core`)
+- [`gitslice:client`](https://gitslice.io/slices/gitslice/client) — Standalone Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client`)
 - [`gitslice:server`](https://gitslice.io/slices/gitslice/server) — Narrow standalone Go server slice
 - [`gitslice:plugins`](https://gitslice.io/slices/gitslice/plugins) — Coding-agent plugin bundle & `SKILL.md`

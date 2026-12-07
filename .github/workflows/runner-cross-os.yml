@@ -5,7 +5,6 @@ on:
     paths:
       - "cli/**"
       - "contracts/checks/**"
-      - "client/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/runner-cross-os.yml"
@@ -16,7 +15,6 @@ on:
     paths:
       - "cli/**"
       - "contracts/checks/**"
-      - "client/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/runner-cross-os.yml"
@@ -58,7 +56,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run runner, checkexec, and client unit tests
+      - name: Run runner and checkexec unit tests
         working-directory: cli
         shell: bash
         run: |
@@ -75,9 +73,7 @@ jobs:
               go test -json -count=1 . -run "TestRunner|TestMaybeHintRunnerInstall"
               rc2=$?
             fi
-            (cd ../client && go test -json -count=1 . ./cache ./fetcher ./workspace)
-            rc3=$?
-            exit $((rc1 || rc2 || rc3))
+            exit $((rc1 || rc2))
           ) | "$py" -c '
           import json, sys
           from collections import defaultdict

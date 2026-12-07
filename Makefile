@@ -27,9 +27,9 @@ LOAD_WORKERS ?= 8
 LOAD_STATUS_ITERATIONS ?= 4
 LOAD_TWO_SLICE_EDITS ?= 100
 
-GO_MODULES := proto core vfs client client/fusefs client/nfsfs contracts server cli .
+GO_MODULES := proto contracts server cli .
 GO_PACKAGES := ./...
-GO_FILES := $(shell find cmd ci core vfs client contracts server cli tests -name '*.go' -type f)
+GO_FILES := $(shell find cmd ci contracts server cli tests -name '*.go' -type f)
 
 .DEFAULT_GOAL := help
 

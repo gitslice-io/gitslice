@@ -131,7 +131,7 @@ jobs:
 
       - name: Vet Go packages
         run: |
-          for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do
+          for dir in proto contracts server cli .; do
             (cd "$dir" && GOWORK=off go vet ./...) || exit 1
           done
 
@@ -139,7 +139,7 @@ jobs:
         run: |
           set -o pipefail
           (
-            for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do
+            for dir in proto contracts server cli .; do
               (cd "$dir" && GOWORK=off go test -json ./...) || exit 1
             done
           ) | tee /tmp/go-unit.json | python3 -c '

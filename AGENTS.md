@@ -10,8 +10,7 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | --- | --- | --- |
 | `cmd/gitslice-server`, `cmd/gs`, `cmd/gitslice-admin` | Thin root binary shims preserving `go install gitslice.io/gitslice/cmd/gs@latest` | — |
 | `proto/` (`gitslice.io/gitslice/proto`) | Canonical protobuf API (`proto/core/v1`) & `.gitslice/*.yaml` config schemas (`proto/config/v1`) | `.agents/skills/proto-change/SKILL.md` |
-| `contracts/` (`gitslice.io/gitslice/contracts`) | Pure shared contracts, YAML config parsers (`configvalidate`, `checks`, `automationspec`, `owners`, `mergerules`, `hooks`, `agentconfig`, `slicemanifest`), `model`, `mcpserver`, `qoswire`, `servicetoken` | — |
-| `core/`, `vfs/`, `client/` | Reusable storage kernel, VFS, and client/FUSE/NFS Go modules | — |
+| `contracts/` (`gitslice.io/gitslice/contracts`) | Pure shared contracts, YAML config parsers (`configvalidate`, `checks`, `automationspec`, `owners`, `mergerules`, `hooks`, `agentconfig`, `slicemanifest`), `edgefetch`, `model`, `mcpserver`, `qoswire`, `servicetoken`, `workspace` | — |
 | `server/` (`gitslice.io/gitslice/server`) | Backend wiring (`server/`), RPC services (`server/service/`), storage/Postgres (`server/postgres/`, `server/storage/`), and 30 server-private packages under `server/internal/` | [server/postgres/AGENTS.md](server/postgres/AGENTS.md) |
 | `cli/` (`gitslice.io/gitslice/cli`) | Cobra CLI (`cli/`), `cli/mountd/`, standalone `cli/cmd/gs`, and CLI-private daemon packages under `cli/internal/` | [cli/AGENTS.md](cli/AGENTS.md) |
 | `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart (`gitslice:deploy`) | [deploy/AGENTS.md](deploy/AGENTS.md) |
@@ -19,12 +18,15 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | `tests/` | Real-Postgres CLI/RPC e2e (`tests/cli`, `tests/rpc`), in-memory CLI↔Server integration (`tests/climem`), self-hosted e2e (`tests/selfhost`), opt-in `-tags load` tests, and benchmarks | `.agents/skills/selfhost-e2e/SKILL.md` |
 | `docs/design/` | Holistic living technical design specs (one owning doc per major subsystem; never append-only) | [docs/design/AGENTS.md](docs/design/AGENTS.md) |
 
-Sibling domains live outside `/gitslice/src` under the `gitslice:home` umbrella slice (`/gitslice`) with their own disjoint slices declared in `/gitslice/.gitslice/slices/`:
+Sibling domains and independently released Go library slices live outside `/gitslice/src` under the `gitslice:home` umbrella slice (`/gitslice`) with their own disjoint slices declared in `/gitslice/.gitslice/slices/`:
+- `/gitslice/core` (`gitslice:core`) — Independently released Go storage kernel (`gitslice.io/gitslice/core`).
+- `/gitslice/vfs` (`gitslice:vfs`) — Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`).
+- `/gitslice/client` (`gitslice:client`) — Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client`, `client/fusefs`, `client/nfsfs`).
 - `/gitslice/web` (`gitslice:web`) — TanStack Start / React web app, docs, and blog (**uses `pnpm`**).
 - `/gitslice/workers` (`gitslice:workers`) — Hosted Cloudflare Workers (`agents`, `automation-dispatch` + standalone `gs-exec`, `doorbell`, `edge-cache`).
 - `/gitslice/ops` (`gitslice:ops`) — Production VM runbooks, Cloud Build pipelines, release scripts, and `ops/mirror`.
 - `/gitslice/plugins` (`gitslice:plugins`) — First-party Gitslice IDE/agent plugins.
-- Narrow Go slices inside `/gitslice/src`: `gitslice:server` (`proto`, `contracts`, `core`, `vfs`, `client`, `server`) and `gitslice:cli` (`proto`, `contracts`, `core`, `client`, `cli`). `server/` runs its SQL-backed tree reads, transactional direct commits, 3-way merge, and blame engine on `gitslice.io/gitslice/vfs`; `client/` and `cli/` stay independent of `vfs`.
+- Narrow Go slices inside `/gitslice/src`: `gitslice:server` (`proto`, `contracts`, `server`) and `gitslice:cli` (`proto`, `contracts`, `cli`). `server/` consumes released `gitslice.io/gitslice/core` and `gitslice.io/gitslice/vfs`; `cli/` consumes released `gitslice.io/gitslice/core` and `gitslice.io/gitslice/client*` and stays independent of `server/` and `vfs/`.
 
 Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` — follow [docs/design/AGENTS.md](docs/design/AGENTS.md) when updating or consolidating design specs (rewrite existing sections in place rather than appending dated phases or creating one-off numbered proposals).
 

@@ -12,16 +12,6 @@ defaults:
       - go.sum
       - proto/go.mod
       - proto/go.sum
-      - core/go.mod
-      - core/go.sum
-      - vfs/go.mod
-      - vfs/go.sum
-      - client/go.mod
-      - client/go.sum
-      - client/fusefs/go.mod
-      - client/fusefs/go.sum
-      - client/nfsfs/go.mod
-      - client/nfsfs/go.sum
       - contracts/go.mod
       - contracts/go.sum
       - server/go.mod
@@ -72,7 +62,7 @@ automations:
     paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work"]
     action:
       bash:
-        run: 'for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do (cd "$dir" && GOWORK=off go vet ./...) || exit 1; done'
+        run: 'for dir in proto contracts server cli .; do (cd "$dir" && GOWORK=off go vet ./...) || exit 1; done'
 
   test:
     description: "Go unit tests across all Go modules"
@@ -80,7 +70,7 @@ automations:
     paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**"]
     action:
       bash:
-        run: 'for dir in proto core vfs client client/fusefs client/nfsfs contracts server cli .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL GOWORK=off go test ./...) || exit 1; done'
+        run: 'for dir in proto contracts server cli .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL GOWORK=off go test ./...) || exit 1; done'
 
   build:
     description: "Build the gs CLI and server, and gs for macOS and Windows"
@@ -175,9 +165,6 @@ automations:
       - cmd/gs/**
       - cli/**
       - contracts/**
-      - client/**
-      - core/**
-      - vfs/**
       - proto/**
       - go.mod
       - go.sum
@@ -204,7 +191,7 @@ automations:
   deploy-server-vm:
     description: Build static gitslice-server and activate on the production VM via @gitslice/prod-vm-runners
     on: [push, manual]
-    paths: [cmd/**, core/**, vfs/**, client/**, contracts/**, proto/**, server/**, cli/**, "**/go.mod", "**/go.sum", go.work, "!**/*.md"]
+    paths: [cmd/**, contracts/**, proto/**, server/**, cli/**, "**/go.mod", "**/go.sum", go.work, "!**/*.md"]
     manual:
       roles: [admin, writer]
     concurrency_group: prod-vm-server
@@ -282,7 +269,6 @@ automations:
     paths:
       - "cli/**"
       - "contracts/checks/**"
-      - "client/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/runner-cross-os.yml"
@@ -307,9 +293,7 @@ automations:
     on: [changeset.created, changeset.updated]
     paths:
       - "cli/**"
-      - "client/**"
       - "contracts/**"
-      - "vfs/**"
       - "server/**"
     required: true
     checks: [dependency-boundaries]
@@ -321,15 +305,16 @@ automations:
         rules_json: |
           [
             {
-              "name": "cli-and-client-no-server-or-vfs",
-              "from": ["cli/**", "client/**"],
+              "name": "cli-no-server-or-vfs",
+              "from": ["cli/**"],
               "forbid": [
+                "gitslice.io/gitslice/server",
+                "gitslice.io/gitslice/vfs",
                 "/gitslice/src/server",
-                "/gitslice/src/vfs",
                 "github.com/jackc/pgx",
                 "github.com/aws/aws-sdk-go-v2"
               ],
-              "reason": "CLI and client modules must not import server, vfs, database, or cloud storage packages"
+              "reason": "CLI packages must not import server, vfs, database, or cloud storage packages"
             },
             {
               "name": "server-no-cli-or-client",
@@ -337,8 +322,7 @@ automations:
               "forbid": [
                 "gitslice.io/gitslice/cli",
                 "/gitslice/src/cli",
-                "gitslice.io/gitslice/client",
-                "/gitslice/src/client"
+                "gitslice.io/gitslice/client"
               ],
               "reason": "Server packages must never import CLI or client packages"
             },
@@ -351,9 +335,7 @@ automations:
                 "gitslice.io/gitslice/client",
                 "gitslice.io/gitslice/vfs",
                 "/gitslice/src/server",
-                "/gitslice/src/cli",
-                "/gitslice/src/client",
-                "/gitslice/src/vfs"
+                "/gitslice/src/cli"
               ],
               "reason": "Contracts must remain a clean wire/schema layer without server, CLI, client, or VFS dependencies"
             },
@@ -373,17 +355,5 @@ automations:
                 "/gitslice/src/server/internal/automations"
               ],
               "reason": "server/storage must remain decoupled from postgres, service, events, and automations"
-            },
-            {
-              "name": "vfs-stays-standalone",
-              "from": ["vfs/**"],
-              "forbid": [
-                "/gitslice/src/server",
-                "/gitslice/src/cli",
-                "/gitslice/src/client",
-                "/gitslice/src/proto",
-                "/gitslice/src/contracts"
-              ],
-              "reason": "vfs must remain a standalone library depending only on core"
             }
           ]
