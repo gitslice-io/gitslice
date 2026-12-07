@@ -76,7 +76,6 @@ func NewSessionBackend(s clibase.Session, cache *clientcache.ObjectCache, defaul
 	return mcpserver.NewBackend(mcpserver.BackendDeps{
 		Conn:            s.Conn(),
 		AuthCtx:         s.AuthCtx,
-		Cache:           cache,
 		DefaultSlice:    defaultSlice,
 		ResolveSliceRef: resolveSliceRef,
 		FetchSingle: func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error) {
@@ -92,8 +91,18 @@ func NewSessionBackend(s clibase.Session, cache *clientcache.ObjectCache, defaul
 			}
 			return transfer.PrefetchRemoteFilesToCache(ctx, repoClient, blobClient, slice, cache, commitID, conv)
 		},
+		HasCached: func(hash string) bool {
+			return cache != nil && cache.Exists(hash)
+		},
 		ReadCached: func(hash string) ([]byte, bool, error) {
 			return transfer.ReadVerifiedCachedBytes(cache, hash)
+		},
+		WriteCached: func(data []byte) error {
+			if cache == nil {
+				return nil
+			}
+			_, err := cache.PutBytes(data)
+			return err
 		},
 		UploadEdits: func(ctx context.Context, slice *corev1.SliceRef, edits []*corev1.FileEdit, byHash map[string][]byte) error {
 			tm := transfer.NewManager(nil, blobClient, slice, cache)

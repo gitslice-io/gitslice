@@ -12,7 +12,7 @@ The `gitslice:cli` slice includes only the 5 Go modules required to build and te
 | Path | Module | Responsibility |
 | --- | --- | --- |
 | `/gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v1`) |
-| `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared wire/config contracts (`configvalidate`, `automationspec`, `hooks`, `owners`, `mergerules`, `mcpserver`, `qoswire`, `servicetoken`, `workspace`) |
+| `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared wire/config contracts (`configvalidate`, `automationspec`, `edgefetch`, `hooks`, `owners`, `mergerules`, `mcpserver`, `qoswire`, `servicetoken`, `workspace`) |
 | `/gitslice/src/core` | `gitslice.io/gitslice/core` | Content addressing, diff/3-way merge, object store, and Merkle trees |
 | `/gitslice/src/client` | `gitslice.io/gitslice/client` | Object cache, batched fetcher, materialized CoW workspaces, and lazyfs (FUSE/NFS) |
 | `/gitslice/src/cli` | `gitslice.io/gitslice/cli` | Cobra CLI, `mountd`, `clibase`, subcommands (`cmd/*`), and runner/check execution (`internal/*`) |

@@ -8,11 +8,14 @@ import (
 	"testing"
 	"time"
 
-	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
+
+type testCacheRoot string
+
+func (r testCacheRoot) Root() string { return string(r) }
 
 func makeTestListingEntries(n int) []*corev1.TreeEntry {
 	entries := make([]*corev1.TreeEntry, n)
@@ -42,10 +45,7 @@ func makeTestListingEntries(n int) []*corev1.TreeEntry {
 
 func TestListingCacheBinaryRoundTripAndLegacyJSONFallback(t *testing.T) {
 	t.Setenv("GS_LISTING_CACHE", "")
-	cache, err := clientcache.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	cache := testCacheRoot(t.TempDir())
 	ref := &corev1.SliceRef{Account: "acme", Slice: "app"}
 	slice := &corev1.Slice{
 		Id:             "slice-123",

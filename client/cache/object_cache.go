@@ -90,6 +90,9 @@ func (c *ObjectCache) EnsureDir() error {
 }
 
 func (c *ObjectCache) Root() string {
+	if c == nil {
+		return ""
+	}
 	return c.root
 }
 

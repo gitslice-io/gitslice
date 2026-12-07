@@ -6,7 +6,6 @@ require (
 	github.com/bmatcuk/doublestar/v4 v4.10.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/klauspost/compress v1.17.11
-	gitslice.io/gitslice/client v0.1.0
 	gitslice.io/gitslice/core v0.1.0
 	gitslice.io/gitslice/proto v0.1.0
 	golang.org/x/sync v0.12.0
@@ -26,7 +25,6 @@ require (
 )
 
 replace (
-	gitslice.io/gitslice/client => ../client
 	gitslice.io/gitslice/core => ../core
 	gitslice.io/gitslice/proto => ../proto
 )

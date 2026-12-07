@@ -15,8 +15,18 @@ import (
 )
 
 type goListPackage struct {
-	ImportPath string   `json:"ImportPath"`
-	Imports    []string `json:"Imports"`
+	ImportPath   string   `json:"ImportPath"`
+	Imports      []string `json:"Imports"`
+	TestImports  []string `json:"TestImports"`
+	XTestImports []string `json:"XTestImports"`
+}
+
+func allPackageImports(pkg goListPackage) []string {
+	out := make([]string, 0, len(pkg.Imports)+len(pkg.TestImports)+len(pkg.XTestImports))
+	out = append(out, pkg.Imports...)
+	out = append(out, pkg.TestImports...)
+	out = append(out, pkg.XTestImports...)
+	return out
 }
 
 func repoRootFromServer(t *testing.T) string {
@@ -80,13 +90,18 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		rel := strings.TrimPrefix(pkg.ImportPath, srvMod)
 		rel = strings.TrimPrefix(rel, "/")
 
-		// 2. Zero grpc-gateway or cli imports anywhere in the server module.
-		for _, imp := range pkg.Imports {
+		// 2. Zero grpc-gateway, cli, or client imports anywhere in the server module (including tests).
+		for _, imp := range allPackageImports(pkg) {
 			if strings.HasPrefix(imp, "github.com/grpc-ecosystem/grpc-gateway") {
 				t.Errorf("package %s imports deprecated grpc-gateway: %s", pkg.ImportPath, imp)
 			}
-			if imp == "gitslice.io/gitslice/cli" || strings.HasPrefix(imp, "gitslice.io/gitslice/cli/") {
-				t.Errorf("module boundary violation: server package %s must not import cli package %s", pkg.ImportPath, imp)
+			for _, forbiddenMod := range []string{
+				"gitslice.io/gitslice/cli",
+				"gitslice.io/gitslice/client",
+			} {
+				if imp == forbiddenMod || strings.HasPrefix(imp, forbiddenMod+"/") {
+					t.Errorf("module boundary violation: server package %s must not import %s", pkg.ImportPath, imp)
+				}
 			}
 		}
 
@@ -169,6 +184,25 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 				for _, f := range forbidden {
 					if imp == f || strings.HasPrefix(imp, f+"/") {
 						t.Errorf("layer violation: %s must not import %s", pkg.ImportPath, imp)
+					}
+				}
+			}
+		}
+	}
+
+	// 7. Contracts module must not import server, cli, client, or vfs (including tests).
+	contractsDir := filepath.Join(root, "contracts")
+	if _, err := os.Stat(filepath.Join(contractsDir, "go.mod")); err == nil {
+		for _, pkg := range listModulePackages(t, contractsDir) {
+			for _, imp := range allPackageImports(pkg) {
+				for _, forbiddenMod := range []string{
+					"gitslice.io/gitslice/server",
+					"gitslice.io/gitslice/cli",
+					"gitslice.io/gitslice/client",
+					"gitslice.io/gitslice/vfs",
+				} {
+					if imp == forbiddenMod || strings.HasPrefix(imp, forbiddenMod+"/") {
+						t.Errorf("module boundary violation: contracts package %s must not import %s", pkg.ImportPath, imp)
 					}
 				}
 			}

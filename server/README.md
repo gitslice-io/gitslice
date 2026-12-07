@@ -7,15 +7,14 @@ The standalone Go backend for Gitslice — serving gRPC, ConnectRPC, Git smart-H
 
 ## Slice Composition
 
-The `gitslice:server` slice includes only the 6 Go modules needed to build and test the backend standalone:
+The `gitslice:server` slice includes only the 5 Go modules needed to build and test the backend standalone:
 
 | Path | Module | Responsibility |
 | --- | --- | --- |
 | `/gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v1`) |
-| `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared config validators, automation/merge/hook/owner parsers, `model`, `qoswire`, `servicetoken` |
+| `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared config validators, automation/merge/hook/owner parsers, `edgefetch`, `mcpserver`, `model`, `qoswire`, `servicetoken`, `workspace` |
 | `/gitslice/src/core` | `gitslice.io/gitslice/core` | Content addressing, diff/merge, object store (+ packed bundles), and Merkle trees |
 | `/gitslice/src/vfs` | `gitslice.io/gitslice/vfs` | Versioned File System engine (`io/fs.FS` snapshots, transactional `MetaStore`/`TxStore`, 3-way merge, and paged/indexed `vfs/blame`) |
-| `/gitslice/src/client` | `gitslice.io/gitslice/client` | Shared workspace/tree helpers |
 | `/gitslice/src/server` | `gitslice.io/gitslice/server` | Process wiring, RPC services, Postgres/MySQL/TiDB stores (implementing `vfs.MetaStore`/`TxStore`), Git compat/mirror, and server-private subsystems |
 
 ## Quick Start
@@ -61,7 +60,9 @@ GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@127.0.0.1:3306/gitslice_test" \
 
 ## Enforced Architecture Rules
 
-`architecture_test.go` enforces clean layering inside `server/`:
+`architecture_test.go` enforces clean layering inside `server/` and `contracts/`:
+- `server/` never imports `gitslice.io/gitslice/cli` or `gitslice.io/gitslice/client` (including tests).
+- `contracts/` never imports `gitslice.io/gitslice/server`, `gitslice.io/gitslice/cli`, `gitslice.io/gitslice/client`, or `gitslice.io/gitslice/vfs` (including tests).
 - `server/service` never imports `server` (process wiring) or `server/postgres` directly.
 - Pure leaf runtime primitives (`internal/pubsub`, `internal/runnerhub`) stay free of storage, database, and service dependencies.
 - Regenerate Connect adapters after adding RPCs with `GOWORK=off go generate .`.

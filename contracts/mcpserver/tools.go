@@ -9,7 +9,6 @@ import (
 
 	"google.golang.org/grpc"
 
-	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -47,13 +46,14 @@ type BackendDeps struct {
 	CodeSearchIndex   CodeSearchIndex     // optional; accelerates search_code via stateless range-read trigram shards
 	DirectoryStats    DirectoryStatsIndex // optional; accelerates codebase_map with O(1) recursive fsnodes totals
 	AuthCtx           func(ctx context.Context) context.Context
-	Cache             *clientcache.ObjectCache
 	DefaultSlice      string
 	ResolveSliceRef   func(ctx context.Context, value string) (*corev1.SliceRef, error)
 	FetchSingle       func(ctx context.Context, slice *corev1.SliceRef, commitID, path string) ([]byte, bool, error)
 	FetchSingleAtTree func(ctx context.Context, slice *corev1.SliceRef, commitID, rootTreeID, path string) ([]byte, bool, error)
 	PrefetchToCache   func(ctx context.Context, slice *corev1.SliceRef, commitID string, targets []ReadTarget) (map[string][]byte, error)
+	HasCached         func(hash string) bool
 	ReadCached        func(hash string) ([]byte, bool, error)
+	WriteCached       func(data []byte) error
 	UploadEdits       func(ctx context.Context, slice *corev1.SliceRef, edits []*corev1.FileEdit, byHash map[string][]byte) error
 	LatestCheckRuns   func(runs []*corev1.CheckRun, patchsetID string) []*corev1.CheckRun
 	WebResourceURL    func(path string) string

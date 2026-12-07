@@ -4,16 +4,34 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
+
+// CacheRoot provides the root directory of a client object cache.
+type CacheRoot interface {
+	Root() string
+}
+
+// cacheRootDir returns cache's root directory, treating both untyped nil and
+// typed-nil pointer implementations of CacheRoot as disabled.
+func cacheRootDir(cache CacheRoot) string {
+	if cache == nil {
+		return ""
+	}
+	v := reflect.ValueOf(cache)
+	if v.Kind() == reflect.Ptr && v.IsNil() {
+		return ""
+	}
+	return cache.Root()
+}
 
 // The listing cache keeps the listing a lazy workspace was made from, per
 // slice definition and commit, under the client cache. Each slice keeps its
@@ -38,8 +56,9 @@ func SetListingCacheUnmarshalHookForTest(fn func()) func() {
 	return func() { listingCacheUnmarshalHook.Store(prev) }
 }
 
-func listingCacheKeyPath(cache *clientcache.ObjectCache, slice *corev1.Slice, commitID string) (string, bool) {
-	if cache == nil || slice == nil || slice.GetId() == "" || commitID == "" {
+func listingCacheKeyPath(cache CacheRoot, slice *corev1.Slice, commitID string) (string, bool) {
+	root := cacheRootDir(cache)
+	if root == "" || slice == nil || slice.GetId() == "" || commitID == "" {
 		return "", false
 	}
 	key := slice.GetDefinitionHash() + "@" + strings.TrimPrefix(commitID, "sha256:")
@@ -48,10 +67,10 @@ func listingCacheKeyPath(cache *clientcache.ObjectCache, slice *corev1.Slice, co
 			return "", false
 		}
 	}
-	return filepath.Join(cache.Root(), "listings", slice.GetId(), key), true
+	return filepath.Join(root, "listings", slice.GetId(), key), true
 }
 
-func listingCachePath(cache *clientcache.ObjectCache, slice *corev1.Slice, commitID string) (string, bool) {
+func listingCachePath(cache CacheRoot, slice *corev1.Slice, commitID string) (string, bool) {
 	base, ok := listingCacheKeyPath(cache, slice, commitID)
 	if !ok {
 		return "", false
@@ -99,7 +118,7 @@ func unmarshalCachedListing(data []byte) ([]*corev1.TreeEntry, bool) {
 	return nil, false
 }
 
-func ReadCachedListing(cache *clientcache.ObjectCache, slice *corev1.Slice, commitID string) ([]*corev1.TreeEntry, bool) {
+func ReadCachedListing(cache CacheRoot, slice *corev1.Slice, commitID string) ([]*corev1.TreeEntry, bool) {
 	if os.Getenv("GS_LISTING_CACHE") == "off" {
 		return nil, false
 	}
@@ -124,7 +143,7 @@ func ReadCachedListing(cache *clientcache.ObjectCache, slice *corev1.Slice, comm
 }
 
 // WriteCachedListing keeps a listing; failing to keep it is not an error.
-func WriteCachedListing(cache *clientcache.ObjectCache, slice *corev1.Slice, commitID string, entries []*corev1.TreeEntry) {
+func WriteCachedListing(cache CacheRoot, slice *corev1.Slice, commitID string, entries []*corev1.TreeEntry) {
 	if os.Getenv("GS_LISTING_CACHE") == "off" {
 		return
 	}
@@ -242,19 +261,20 @@ func (b *ListingBase) Remove() {
 	_ = os.Remove(b.path)
 }
 
-func listingRefPath(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (string, bool) {
-	if cache == nil || ref == nil || ref.GetAccount() == "" || ref.GetSlice() == "" {
+func listingRefPath(cache CacheRoot, ref *corev1.SliceRef) (string, bool) {
+	root := cacheRootDir(cache)
+	if root == "" || ref == nil || ref.GetAccount() == "" || ref.GetSlice() == "" {
 		return "", false
 	}
 	name := ref.GetAccount() + "@" + ref.GetSlice()
 	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
 		return "", false
 	}
-	return filepath.Join(cache.Root(), "listings", "refs", name), true
+	return filepath.Join(root, "listings", "refs", name), true
 }
 
 // RememberListingRef records the slice id ref resolved to.
-func RememberListingRef(cache *clientcache.ObjectCache, ref *corev1.SliceRef, slice *corev1.Slice) {
+func RememberListingRef(cache CacheRoot, ref *corev1.SliceRef, slice *corev1.Slice) {
 	path, ok := listingRefPath(cache, ref)
 	if !ok || slice.GetId() == "" || os.Getenv("GS_LISTING_CACHE") == "off" {
 		return
@@ -278,7 +298,7 @@ func RememberListingRef(cache *clientcache.ObjectCache, ref *corev1.SliceRef, sl
 // NewestCachedListingMeta returns metadata for the most recently used cached
 // listing for ref without reading or unmarshaling its entries from disk. Call
 // LoadEntries on the returned ListingBase when its entries are needed.
-func NewestCachedListingMeta(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (*ListingBase, bool) {
+func NewestCachedListingMeta(cache CacheRoot, ref *corev1.SliceRef) (*ListingBase, bool) {
 	if os.Getenv("GS_LISTING_CACHE") == "off" {
 		return nil, false
 	}
@@ -291,7 +311,7 @@ func NewestCachedListingMeta(cache *clientcache.ObjectCache, ref *corev1.SliceRe
 	if err != nil || len(sliceID) == 0 || strings.ContainsAny(sliceID, `/\`) || strings.Contains(sliceID, "..") {
 		return nil, false
 	}
-	dir := filepath.Join(cache.Root(), "listings", sliceID)
+	dir := filepath.Join(cacheRootDir(cache), "listings", sliceID)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, false
@@ -333,7 +353,7 @@ func NewestCachedListingMeta(cache *clientcache.ObjectCache, ref *corev1.SliceRe
 
 // NewestCachedListing returns the most recently used listing the cache has
 // for the slice ref names.
-func NewestCachedListing(cache *clientcache.ObjectCache, ref *corev1.SliceRef) (*ListingBase, bool) {
+func NewestCachedListing(cache CacheRoot, ref *corev1.SliceRef) (*ListingBase, bool) {
 	base, ok := NewestCachedListingMeta(cache, ref)
 	if !ok {
 		return nil, false

@@ -18,7 +18,6 @@ require (
 	github.com/posthog/posthog-go v1.19.0
 	github.com/spf13/cobra v1.10.2
 	github.com/yuin/goldmark v1.8.6
-	gitslice.io/gitslice/client v0.1.0
 	gitslice.io/gitslice/contracts v0.1.0
 	gitslice.io/gitslice/core v0.1.0
 	gitslice.io/gitslice/proto v0.1.0
@@ -65,7 +64,6 @@ require (
 )
 
 replace (
-	gitslice.io/gitslice/client => ../client
 	gitslice.io/gitslice/contracts => ../contracts
 	gitslice.io/gitslice/core => ../core
 	gitslice.io/gitslice/proto => ../proto

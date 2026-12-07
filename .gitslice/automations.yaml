@@ -308,6 +308,7 @@ automations:
     paths:
       - "cli/**"
       - "client/**"
+      - "contracts/**"
       - "vfs/**"
       - "server/**"
     required: true
@@ -331,10 +332,30 @@ automations:
               "reason": "CLI and client modules must not import server, vfs, database, or cloud storage packages"
             },
             {
-              "name": "server-no-cli",
+              "name": "server-no-cli-or-client",
               "from": ["server/**"],
-              "forbid": ["/gitslice/src/cli"],
-              "reason": "Server packages must never import CLI packages"
+              "forbid": [
+                "gitslice.io/gitslice/cli",
+                "/gitslice/src/cli",
+                "gitslice.io/gitslice/client",
+                "/gitslice/src/client"
+              ],
+              "reason": "Server packages must never import CLI or client packages"
+            },
+            {
+              "name": "contracts-no-server-cli-client-vfs",
+              "from": ["contracts/**"],
+              "forbid": [
+                "gitslice.io/gitslice/server",
+                "gitslice.io/gitslice/cli",
+                "gitslice.io/gitslice/client",
+                "gitslice.io/gitslice/vfs",
+                "/gitslice/src/server",
+                "/gitslice/src/cli",
+                "/gitslice/src/client",
+                "/gitslice/src/vfs"
+              ],
+              "reason": "Contracts must remain a clean wire/schema layer without server, CLI, client, or VFS dependencies"
             },
             {
               "name": "service-no-postgres",
