@@ -593,7 +593,7 @@ func TestChangesetCaptureAndCreateActiveStackIDCompatibility(t *testing.T) {
 	if err := os.WriteFile(createFile, []byte("package payment\nconst S = 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := rCreate.runChangesetCreate(context.Background(), commandOptions{Format: "text"}, "standalone", emptyChangesetOptions{}, reviewOptions{yes: true}); err != nil {
+	if err := rCreate.runChangesetCreate(context.Background(), commandOptions{Format: "text"}, "standalone", emptyChangesetOptions{}, reviewOptions{Yes: true}); err != nil {
 		t.Fatalf("runChangesetCreate failed: %v", err)
 	}
 	st, err = rCreate.readWorkspaceState()
@@ -613,7 +613,7 @@ func TestChangesetCaptureAndCreateActiveStackIDCompatibility(t *testing.T) {
 	srv.mu.Lock()
 	srv.changesets[st.CurrentChangesetID].Status = "submitted"
 	srv.mu.Unlock()
-	if err := rCreate.runStackCreate(context.Background(), commandOptions{Format: "text"}, "follow-up", "", "", false, false, true, createSubmitOptions{}, emptyChangesetOptions{}, reviewOptions{yes: true}); err != nil {
+	if err := rCreate.runStackCreate(context.Background(), commandOptions{Format: "text"}, "follow-up", "", "", false, false, true, createSubmitOptions{}, emptyChangesetOptions{}, reviewOptions{Yes: true}); err != nil {
 		t.Fatalf("gs create after submitted gs cs create failed: %v", err)
 	}
 	st, err = rCreate.readWorkspaceState()

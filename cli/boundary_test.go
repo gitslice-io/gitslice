@@ -49,6 +49,7 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/blame":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/browse":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/cache":      false,
+		"gitslice.io/gitslice/cli/internal/cmd/changeset":  false,
 		"gitslice.io/gitslice/cli/internal/cmd/checkpoint": false,
 		"gitslice.io/gitslice/cli/internal/cmd/claims":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/configcmd":  false,
@@ -72,8 +73,10 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/shell":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/skill":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/slice":      false,
+		"gitslice.io/gitslice/cli/internal/cmd/stack":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/tag":        false,
 		"gitslice.io/gitslice/cli/internal/cmd/upgrade":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/workspace":  false,
 	}
 	for _, dep := range deps {
 		dep = strings.TrimSpace(dep)
@@ -142,14 +145,10 @@ func TestNoDirectWriteJSONInCLICommands(t *testing.T) {
 		t.Fatalf("readdir: %v", err)
 	}
 	fset := token.NewFileSet()
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || allowed[name] {
-			continue
-		}
-		f, err := parser.ParseFile(fset, filepath.Clean(name), nil, 0)
+	checkFile := func(path string) {
+		f, err := parser.ParseFile(fset, filepath.Clean(path), nil, 0)
 		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
+			t.Fatalf("parse %s: %v", path, err)
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
@@ -159,15 +158,34 @@ func TestNoDirectWriteJSONInCLICommands(t *testing.T) {
 			switch fn := call.Fun.(type) {
 			case *ast.Ident:
 				if fn.Name == "writeJSON" {
-					t.Errorf("internal/cli/%s calls raw writeJSON(); use r.writeJSONOutput(opts, ...) or writeSchemaOutput so --jq/--template/--fields work", name)
+					t.Errorf("cli/%s calls raw writeJSON(); use app.WriteJSONOutput(opts, ...) or clibase.WriteSchemaOutput so --jq/--template/--fields work", path)
 				}
 			case *ast.SelectorExpr:
 				if pkg, ok := fn.X.(*ast.Ident); ok && pkg.Name == "clibase" && fn.Sel.Name == "WriteJSON" {
-					t.Errorf("internal/cli/%s calls raw clibase.WriteJSON(); use r.writeJSONOutput(opts, ...) or writeSchemaOutput so --jq/--template/--fields work", name)
+					t.Errorf("cli/%s calls raw clibase.WriteJSON(); use app.WriteJSONOutput(opts, ...) or clibase.WriteSchemaOutput so --jq/--template/--fields work", path)
 				}
 			}
 			return true
 		})
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || allowed[name] {
+			continue
+		}
+		checkFile(name)
+	}
+	if err := filepath.WalkDir("internal/cmd", func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		checkFile(path)
+		return nil
+	}); err != nil {
+		t.Fatalf("walk internal/cmd: %v", err)
 	}
 }
 
@@ -248,12 +266,11 @@ func TestCLICommandSubpackagesAreIsolated(t *testing.T) {
 	}
 }
 
-// TestRootCLIPackageFileCountRatchet prevents new command implementations from
-// landing in the flat root cli package. Lower maxRootCLIFiles as each
-// remaining domain (runner, auto, mount, changeset, stack, workspace) moves
-// into cli/internal/cmd/<domain> or cli/internal/<engine>.
+// TestRootCLIPackageFileCountRatchet keeps the flat root cli package a thin
+// composition root; new commands belong under cli/internal/cmd/<domain>/ and
+// shared non-Cobra engines belong under cli/internal/<pkg>/.
 func TestRootCLIPackageFileCountRatchet(t *testing.T) {
-	const maxRootCLIFiles = 52
+	const maxRootCLIFiles = 22
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("readdir: %v", err)

@@ -329,9 +329,7 @@ func TestAuthErrorsSayWhatIsWrong(t *testing.T) {
 }
 
 func TestCreateSubmitWaitsForRequiredChecks(t *testing.T) {
-	old := submitRetryInterval
-	submitRetryInterval = 10 * time.Millisecond
-	t.Cleanup(func() { submitRetryInterval = old })
+	t.Cleanup(setSubmitRetryIntervalForTest(10 * time.Millisecond))
 	cfg := UserConfig{Token: fakeToken}
 	state := WorkspaceState{ActiveStackID: "stk_1", CurrentChangesetID: "cs_00112233445566778899aabbccddeeff"}
 

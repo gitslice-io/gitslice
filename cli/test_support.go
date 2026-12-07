@@ -7,12 +7,14 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
 	"gitslice.io/gitslice/cli/internal/cmd/auto"
+	"gitslice.io/gitslice/cli/internal/cmd/changeset"
 	"gitslice.io/gitslice/cli/internal/cmd/claims"
 	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
 	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
 	"gitslice.io/gitslice/cli/internal/cmd/group"
 	"gitslice.io/gitslice/cli/internal/cmd/intent"
 	"gitslice.io/gitslice/cli/internal/cmd/slice"
+	stackcmd "gitslice.io/gitslice/cli/internal/cmd/stack"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -24,7 +26,7 @@ type (
 	TestApprovePatchsetCIOutput      = auto.ApprovePatchsetCIOutput
 	TestAuthStatusOutput             = auth.StatusOutput
 	TestAuthWebLoginOutput           = auth.WebLoginOutput
-	TestChangesetOutput              = changesetOutput
+	TestChangesetOutput              = changeset.ChangesetOutput
 	TestContextOutput                = contextcmd.Output
 	TestCreateAgentInviteOutput      = auth.CreateAgentInviteOutput
 	TestFileMutationOutput           = fscmd.FileMutationOutput
@@ -35,7 +37,7 @@ type (
 	TestSliceDefinitionVersionOutput = slice.DefinitionVersionOutput
 	TestSliceMembersOutput           = slice.MembersOutput
 	TestSliceOutput                  = slice.Output
-	TestStackOutput                  = stackOutput
+	TestStackOutput                  = stackcmd.StackOutput
 	TestWatchChangesetSummary        = auto.WatchChangesetSummary
 	TestWatchNotificationOutput      = auto.WatchNotificationOutput
 )
@@ -55,8 +57,10 @@ func (r Runner) PendingAgentRegistrationPath() string {
 func IsUserErrorCode(err error, code string) bool { return isUserErrorCode(err, code) }
 
 func WriteJSONFile(path string, v any, mode os.FileMode) error { return writeJSONFile(path, v, mode) }
-func CurrentPatchset(cs *corev1.Changeset) *corev1.Patchset    { return currentPatchset(cs) }
-func ChangedPathsFromEdits(edits []*corev1.FileEdit) []string  { return changedPathsFromEdits(edits) }
+func CurrentPatchset(cs *corev1.Changeset) *corev1.Patchset    { return changeset.CurrentPatchset(cs) }
+func ChangedPathsFromEdits(edits []*corev1.FileEdit) []string {
+	return changeset.ChangedPathsFromEdits(edits)
+}
 
 func SetOpenWebLoginBrowserForTest(fn func(string) error) func() {
 	return auth.SetOpenWebLoginBrowserForTest(fn)

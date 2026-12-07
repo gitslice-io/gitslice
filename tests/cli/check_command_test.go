@@ -55,10 +55,11 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 	}
 
 	state := workspaceState(t, workspace)
-	runs := runCLI(t, home, workspace, "auto", "runs", "--changeset", state.CurrentChangesetID)
-	if !strings.Contains(runs, "failed") || !strings.Contains(runs, "payment/unit") || !strings.Contains(runs, "arun_") {
-		t.Fatalf("gs auto runs =\n%s", runs)
-	}
+	var runs string
+	waitUntil(t, "the automation run to settle as failed", 10*time.Second, func() bool {
+		runs = runCLI(t, home, workspace, "auto", "runs", "--changeset", state.CurrentChangesetID)
+		return strings.Contains(runs, "failed") && strings.Contains(runs, "payment/unit") && strings.Contains(runs, "arun_")
+	})
 	if logs := runCLI(t, home, workspace, "auto", "logs", "unit"); !strings.Contains(logs, "first-line") || !strings.Contains(logs, "check-log-marker") {
 		t.Fatalf("gs auto logs unit =\n%s", logs)
 	}

@@ -279,11 +279,11 @@ func TestCheckRerunFailedRetriesAllAndReportsSkipped(t *testing.T) {
 func TestCheckProgressWatchWaitAllMode(t *testing.T) {
 	var out bytes.Buffer
 	w := newCheckProgressWatch(&out)
-	w.waitAll = true
+	w.WaitAll = true
 	required := map[string]bool{"test": true, "web/build": true}
 
 	// Poll 1: test failed, web/build still running -> waitAll must NOT return an error yet.
-	err := w.observe("cs_abc12345670000", "test", required, []*corev1.CheckRun{
+	err := w.Observe("cs_abc12345670000", "test", required, []*corev1.CheckRun{
 		{Id: "run_1", CheckName: "test", Status: "failed"},
 		{Id: "run_2", CheckName: "web/build", Status: "running"},
 	})
@@ -292,7 +292,7 @@ func TestCheckProgressWatchWaitAllMode(t *testing.T) {
 	}
 
 	// Poll 2: web/build also fails -> waitAll now reports both failures with --failed hint.
-	err = w.observe("cs_abc12345670000", "test", required, []*corev1.CheckRun{
+	err = w.Observe("cs_abc12345670000", "test", required, []*corev1.CheckRun{
 		{Id: "run_1", CheckName: "test", Status: "failed"},
 		{Id: "run_2", CheckName: "web/build", Status: "failed"},
 	})
@@ -302,8 +302,8 @@ func TestCheckProgressWatchWaitAllMode(t *testing.T) {
 	if !strings.Contains(err.Error(), "2 required checks failed") || !strings.Contains(err.Error(), "gs auto rerun --changeset abc1234567 --failed") {
 		t.Fatalf("unexpected multi-failure error: %v", err)
 	}
-	if len(w.failedRuns) != 2 {
-		t.Fatalf("failedRuns = %d, want 2", len(w.failedRuns))
+	if len(w.FailedRuns) != 2 {
+		t.Fatalf("failedRuns = %d, want 2", len(w.FailedRuns))
 	}
 }
 

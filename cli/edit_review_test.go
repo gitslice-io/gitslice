@@ -87,7 +87,7 @@ func TestReviewEditsRefusesARepeatedSlicePathWithNoOneToAsk(t *testing.T) {
 	if !strings.Contains(stderr.String(), "/sunny/botparley/sunny: 3 file(s) added (repeats the slice path)") {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
-	if err := r.reviewEdits(commandOptions{}, ws, base, reviewOptions{yes: true})(edits); err != nil {
+	if err := r.reviewEdits(commandOptions{}, ws, base, reviewOptions{Yes: true})(edits); err != nil {
 		t.Fatalf("--yes should go ahead: %v", err)
 	}
 }

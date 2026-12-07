@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"gitslice.io/gitslice/cli/internal/cmd/changeset"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -314,7 +315,7 @@ func (r Runner) resolveChangesetTargetWithConfig(preloadedCfg UserConfig, hasPre
 			return ChangesetTarget{}, err
 		}
 		hasWorkspace = true
-		usingWorkspaceCurrent = requestedID == state.CurrentChangesetID || sameChangesetSelector(requestedID, state.CurrentChangesetID)
+		usingWorkspaceCurrent = requestedID == state.CurrentChangesetID || changeset.SameChangesetSelector(requestedID, state.CurrentChangesetID)
 	} else if !isUserErrorCode(err, "not_in_workspace") {
 		return ChangesetTarget{}, err
 	}

@@ -107,7 +107,7 @@ func TestPublishPollDelaySchedule(t *testing.T) {
 
 	var pendingGot []time.Duration
 	for step := 0; step < 8; step++ {
-		pendingGot = append(pendingGot, cfg.publishPollDelay(step, "pending_publish"))
+		pendingGot = append(pendingGot, cfg.PublishPollDelay(step, "pending_publish"))
 	}
 	pendingWant := []time.Duration{
 		50 * time.Millisecond,
@@ -125,7 +125,7 @@ func TestPublishPollDelaySchedule(t *testing.T) {
 
 	var draftGot []time.Duration
 	for step := 0; step < 9; step++ {
-		draftGot = append(draftGot, cfg.publishPollDelay(step, "draft"))
+		draftGot = append(draftGot, cfg.PublishPollDelay(step, "draft"))
 	}
 	draftWant := []time.Duration{
 		50 * time.Millisecond,
@@ -172,7 +172,7 @@ func TestWaitForChangesetPublishedBackoffAndDraftTransition(t *testing.T) {
 		Stdout: &bytes.Buffer{},
 		Stderr: &stderr,
 		changesetWait: &changesetWaitConfig{
-			sleep: func(_ context.Context, d time.Duration) error {
+			Sleep: func(_ context.Context, d time.Duration) error {
 				sleeps = append(sleeps, d)
 				return nil
 			},
@@ -241,7 +241,7 @@ func TestWaitForChangesetPublishedErrorsAndTimeout(t *testing.T) {
 			Stdout: &bytes.Buffer{},
 			Stderr: &bytes.Buffer{},
 			changesetWait: &changesetWaitConfig{
-				sleep: func(_ context.Context, _ time.Duration) error {
+				Sleep: func(_ context.Context, _ time.Duration) error {
 					return context.DeadlineExceeded
 				},
 			},
@@ -267,7 +267,7 @@ func TestWaitForChangesetPublishedErrorsAndTimeout(t *testing.T) {
 			Stdout: &bytes.Buffer{},
 			Stderr: &bytes.Buffer{},
 			changesetWait: &changesetWaitConfig{
-				sleep: func(_ context.Context, _ time.Duration) error {
+				Sleep: func(_ context.Context, _ time.Duration) error {
 					cancel()
 					return context.Canceled
 				},
@@ -302,7 +302,7 @@ func TestRunChangesetStatusWatchDraftAvoidsDuplicateGetsAndCapsAt5s(t *testing.T
 		Stdout: &stdout,
 		Stderr: &stderr,
 		changesetWait: &changesetWaitConfig{
-			sleep: func(_ context.Context, d time.Duration) error {
+			Sleep: func(_ context.Context, d time.Duration) error {
 				sleeps = append(sleeps, d)
 				return nil
 			},
@@ -343,8 +343,8 @@ func TestRunChangesetSubmitUsesSharedPendingCheckRetry(t *testing.T) {
 		Stdout: &stdout,
 		Stderr: &stderr,
 		changesetWait: &changesetWaitConfig{
-			checkRetryDelay: 250 * time.Millisecond,
-			sleep: func(_ context.Context, d time.Duration) error {
+			CheckRetryDelay: 250 * time.Millisecond,
+			Sleep: func(_ context.Context, d time.Duration) error {
 				sleeps = append(sleeps, d)
 				return nil
 			},

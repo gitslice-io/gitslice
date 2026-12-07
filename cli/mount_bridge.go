@@ -7,6 +7,7 @@ import (
 
 	"gitslice.io/gitslice/cli/internal/cmd/checkpoint"
 	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
+	workspacecmd "gitslice.io/gitslice/cli/internal/cmd/workspace"
 	"gitslice.io/gitslice/cli/mountd"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
@@ -68,7 +69,7 @@ func (r Runner) mountDeps() mountcmd.Deps {
 			}, nil
 		},
 		ResolveInitChangesetTarget: func(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, sliceArg, changesetArg string) (*mountcmd.InitChangesetTarget, *corev1.SliceRef, error) {
-			target, ref, err := r.resolveInitChangesetTarget(ctx, cfg, conn, sliceArg, changesetArg)
+			target, ref, err := workspacecmd.ResolveInitChangesetTarget(r.asApp(), r.workspaceDeps(), ctx, cfg, conn, sliceArg, changesetArg)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -76,9 +77,9 @@ func (r Runner) mountDeps() mountcmd.Deps {
 				return nil, ref, nil
 			}
 			return &mountcmd.InitChangesetTarget{
-				Changeset:    target.cs,
-				Stack:        target.stack,
-				BaseCommitID: target.baseCommitID,
+				Changeset:    target.Changeset,
+				Stack:        target.Stack,
+				BaseCommitID: target.BaseCommitID,
 			}, ref, nil
 		},
 		ResolveStackAncestorEdits: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, baseCommitID string, stack *corev1.ChangesetStack, targetChangesetID string) ([]*corev1.FileEdit, error) {
@@ -86,14 +87,14 @@ func (r Runner) mountDeps() mountcmd.Deps {
 		},
 		DiscoverAgentMetadata: func(mountPath, gsDir string, includedPaths []string) mountcmd.AgentMetadata {
 			var meta mountcmd.AgentMetadata
-			meta.AgentGuides = discoverWorkspaceAgentGuidesAt(mountPath, includedPaths)
-			for _, g := range listLocalAncestorAgentGuides(gsDir) {
+			meta.AgentGuides = workspacecmd.DiscoverWorkspaceAgentGuidesAt(mountPath, includedPaths)
+			for _, g := range workspacecmd.ListLocalAncestorAgentGuides(gsDir) {
 				meta.AncestorAgentGuides = append(meta.AncestorAgentGuides, mountcmd.AncestorAgentGuide{
 					LocalPath:  g.LocalPath,
 					SourcePath: g.SourcePath,
 				})
 			}
-			meta.AgentConfigs = discoverWorkspaceAgentConfigsAt(mountPath, includedPaths)
+			meta.AgentConfigs = workspacecmd.DiscoverWorkspaceAgentConfigsAt(mountPath, includedPaths)
 			return meta
 		},
 		ComputeReportedEdits: func(ctx context.Context, lw *mountcmd.LazyWorkspace, ws WorkspaceConfig, snap *mountcmd.LazyEditsSnapshot) (map[string]bool, any, error) {

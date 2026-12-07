@@ -45,7 +45,7 @@ func TestCheckProgressWatchStreamsTransitionsAndFailsFastOnRequiredCheck(t *test
 	}
 
 	// Poll 1: queued stays quiet; running and passed print once.
-	err := watch.observe("cs_1234567890", "gitslice/e2e", required, []*corev1.CheckRun{
+	err := watch.Observe("cs_1234567890", "gitslice/e2e", required, []*corev1.CheckRun{
 		{Id: "run_1", CheckName: "gitslice/e2e", Status: "queued"},
 		{Id: "run_2", CheckName: "gitslice/gofmt", Status: "passed"},
 		{Id: "run_3", CheckName: "gitslice/web/build", Status: "running"},
@@ -64,7 +64,7 @@ func TestCheckProgressWatchStreamsTransitionsAndFailsFastOnRequiredCheck(t *test
 
 	// Poll 2: required check web/build fails while e2e is still running -> fail fast!
 	stderr.Reset()
-	err = watch.observe("cs_1234567890", "gitslice/e2e", required, []*corev1.CheckRun{
+	err = watch.Observe("cs_1234567890", "gitslice/e2e", required, []*corev1.CheckRun{
 		{Id: "run_1", CheckName: "gitslice/e2e", Status: "running"},
 		{Id: "run_2", CheckName: "gitslice/gofmt", Status: "passed"},
 		{Id: "run_3", CheckName: "gitslice/web/build", Status: "failed", Summary: "exit 1"},

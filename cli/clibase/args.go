@@ -78,3 +78,15 @@ func ParsePositiveIntArg(name, value string) (int, error) {
 	}
 	return parsed, nil
 }
+
+func ReconcileTitleMessageFlags(cmd *cobra.Command, msgFlag, msgVal, titleFlag, titleVal string) (string, error) {
+	msgChanged := cmd.Flags().Changed(msgFlag)
+	titleChanged := cmd.Flags().Changed(titleFlag)
+	if msgChanged && titleChanged && msgVal != titleVal {
+		return "", UserError("invalid_args", "pass --"+msgFlag+" or --"+titleFlag+", not both with different values", "")
+	}
+	if titleChanged && !msgChanged {
+		return titleVal, nil
+	}
+	return msgVal, nil
+}
