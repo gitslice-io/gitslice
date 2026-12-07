@@ -298,4 +298,4 @@ automations:
         checks: "Runner tests (ubuntu-latest), Runner tests (macos-latest), Runner tests (windows-latest), Linux container runtime (docker), Linux container runtime (podman)"
         poll_interval_seconds: "15"
         startup_timeout_seconds: "180"
-        timeout_seconds: "1200"
+        timeout_seconds: "840"
