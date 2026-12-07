@@ -289,6 +289,10 @@ func (s *ChangesetStore) claimPendingPublishBatchForRef(ctx context.Context, req
 		}
 		pending = append(pending, row)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
@@ -466,6 +470,10 @@ func (s *ChangesetStore) buildPendingPublishBatch(ctx context.Context, claim *pe
 			return nil, err
 		}
 		changesetsByID[id] = cs
+	}
+	if err := csRows.Err(); err != nil {
+		_ = csRows.Close()
+		return nil, err
 	}
 	if err := csRows.Close(); err != nil {
 		return nil, err
@@ -679,6 +687,10 @@ func (s *ChangesetStore) buildFailedPathHeadReconciles(ctx context.Context, targ
 				return nil, err
 			}
 			paths = append(paths, p)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
 		}
 		if err := rows.Close(); err != nil {
 			return nil, err
