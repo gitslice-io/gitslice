@@ -17,8 +17,25 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/upgrade"
 	"gitslice.io/gitslice/cli/internal/selfupdate"
 )
+
+type upgradeRequest struct {
+	check   bool
+	force   bool
+	version string
+	path    string
+}
+
+func (r Runner) runUpgrade(ctx context.Context, opts commandOptions, req upgradeRequest) error {
+	return upgrade.RunUpgrade(r.asApp(), ctx, opts, upgrade.Request{
+		Check:   req.check,
+		Force:   req.force,
+		Version: req.version,
+		Path:    req.path,
+	}, r.upgradeDeps())
+}
 
 func tarGz(t *testing.T, name string, data []byte) []byte {
 	t.Helper()
@@ -112,7 +129,7 @@ func TestUpgradeReplacesTheBinary(t *testing.T) {
 	if err := r.runUpgrade(context.Background(), commandOptions{Format: "json"}, upgradeRequest{path: path}); err != nil {
 		t.Fatal(err)
 	}
-	var result upgradeOutput
+	var result upgrade.Output
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatalf("json output %q: %v", out.String(), err)
 	}

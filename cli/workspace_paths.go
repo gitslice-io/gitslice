@@ -13,6 +13,17 @@ func workspaceRef(ws WorkspaceConfig) *corev1.WorkspaceRef {
 	return &corev1.WorkspaceRef{Id: ws.Account + ":" + ws.Slice}
 }
 
+func canonicalIncludedRoot(value string) (string, error) {
+	cleaned, err := workspace.CleanGlobalPath(value)
+	if err != nil {
+		return "", err
+	}
+	if cleaned == "/" {
+		return "/", nil
+	}
+	return strings.TrimSuffix(cleaned, "/"), nil
+}
+
 func workspaceInputToGlobalPath(ws WorkspaceConfig, value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if len(ws.IncludedPaths) == 0 {

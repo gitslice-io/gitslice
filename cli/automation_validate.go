@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"fmt"
+
+	"gitslice.io/gitslice/cli/internal/cmd/doctor"
 )
 
 type automationValidateFileResult struct {
@@ -26,7 +28,7 @@ func (r Runner) runAutomationValidate(ctx context.Context, opts commandOptions, 
 	if offline {
 		target = "local"
 	}
-	cfgOut, err := r.evaluateConfigValidation(ctx, opts, configValidateParams{
+	cfgOut, err := doctor.EvaluateConfigValidation(r.asApp(), r.doctorDeps(), ctx, opts, doctor.ConfigValidateParams{
 		Targets:              targets,
 		Severity:             severity,
 		Target:               target,

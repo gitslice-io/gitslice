@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/doctor"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -246,11 +247,11 @@ func TestDoctorContributorRoleAccountAndSharedSlice(t *testing.T) {
 		if err := r.Run(context.Background(), []string{"doctor", "acme/project", "--json"}); err != nil {
 			t.Fatalf("gs doctor acme/project: %v", err)
 		}
-		var out doctorOutput
+		var out doctor.Output
 		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 			t.Fatalf("unmarshal doctor output: %v\n%s", err, stdout.String())
 		}
-		var sliceCheck *doctorCheck
+		var sliceCheck *doctor.Check
 		for i := range out.Checks {
 			if out.Checks[i].Name == "slice" {
 				sliceCheck = &out.Checks[i]
@@ -287,11 +288,11 @@ func TestDoctorContributorRoleAccountAndSharedSlice(t *testing.T) {
 		if err := r.Run(context.Background(), []string{"doctor", "acme/project", "--json"}); err != nil {
 			t.Fatalf("gs doctor acme/project: %v", err)
 		}
-		var out doctorOutput
+		var out doctor.Output
 		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 			t.Fatalf("unmarshal doctor output: %v\n%s", err, stdout.String())
 		}
-		var sliceCheck *doctorCheck
+		var sliceCheck *doctor.Check
 		for i := range out.Checks {
 			if out.Checks[i].Name == "slice" {
 				sliceCheck = &out.Checks[i]
@@ -322,11 +323,11 @@ func TestDoctorContributorRoleAccountAndSharedSlice(t *testing.T) {
 		if err := r.Run(context.Background(), []string{"doctor", "acme/project", "--json"}); err != nil {
 			t.Fatalf("gs doctor acme/project: %v", err)
 		}
-		var out doctorOutput
+		var out doctor.Output
 		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 			t.Fatalf("unmarshal doctor output: %v\n%s", err, stdout.String())
 		}
-		var sliceCheck *doctorCheck
+		var sliceCheck *doctor.Check
 		for i := range out.Checks {
 			if out.Checks[i].Name == "slice" {
 				sliceCheck = &out.Checks[i]

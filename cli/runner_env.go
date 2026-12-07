@@ -36,20 +36,6 @@ func (r Runner) colorEnabled(opts commandOptions) bool {
 	return isTerminal(r.stdout())
 }
 
-func (r Runner) stickyShellHeaderEnabled(opts commandOptions) bool {
-	if opts.NoColor || opts.Quiet || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
-		return false
-	}
-	return isTerminal(r.stdout()) && isTerminal(r.stdin())
-}
-
-func (r Runner) shellLineEditorEnabled(opts commandOptions) bool {
-	if opts.Quiet || opts.NonInteractive || os.Getenv("TERM") == "dumb" {
-		return false
-	}
-	return r.stdin() == os.Stdin && r.stdout() == os.Stdout && isTerminal(os.Stdin) && isTerminal(os.Stdout)
-}
-
 func (r Runner) objectCache() (*clientcache.ObjectCache, error) {
 	return clientcache.New(r.objectCacheRoot())
 }

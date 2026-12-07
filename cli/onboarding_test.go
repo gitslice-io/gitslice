@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/skill"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
@@ -91,7 +92,7 @@ func TestSkillInstallAndPrint(t *testing.T) {
 		if err := r.Run(context.Background(), []string{"skill", "install", "--json"}); err != nil {
 			t.Fatalf("skill install fallback: %v\n%s", err, stderr.String())
 		}
-		var res skillInstallResult
+		var res skill.InstallResult
 		if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +111,7 @@ func TestSkillInstallAndPrint(t *testing.T) {
 		if err := r.Run(context.Background(), []string{"skill", "install", "--json"}); err != nil {
 			t.Fatalf("skill install detected: %v", err)
 		}
-		res = skillInstallResult{}
+		res = skill.InstallResult{}
 		if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 			t.Fatal(err)
 		}
@@ -149,7 +150,7 @@ func TestSkillInstallAndPrint(t *testing.T) {
 			if err := r.Run(context.Background(), []string{"skill", alias, "--json"}); err != nil {
 				t.Fatalf("skill %s: %v\n%s", alias, err, stderr.String())
 			}
-			var res skillInstallResult
+			var res skill.InstallResult
 			if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 				t.Fatal(err)
 			}

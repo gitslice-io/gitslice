@@ -197,12 +197,6 @@ func receiveCheckoutStreamWithOptions(ctx context.Context, conn *grpc.ClientConn
 	return out, nil
 }
 
-const (
-	hydrateBatchFiles   = 256
-	hydrateBatchBytes   = 4 << 20
-	hydrateBatchWorkers = 4
-)
-
 var emptyBlobContentHash = objectid.RawContentHash(nil)
 
 type cachedHydrateJob struct {

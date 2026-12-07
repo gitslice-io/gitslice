@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/cli/internal/cmd/doctor"
 	"gitslice.io/gitslice/cli/internal/runnerd"
 	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -597,7 +598,7 @@ func (r Runner) runnerDoctorChecks(ctx context.Context) []runnerd.DoctorCheck {
 		SubjectID:     cfg.SubjectID,
 		ConfigPath:    r.userConfigPath(),
 		ConfigErr:     cfgErr,
-		DescribeToken: describeToken,
+		DescribeToken: doctor.DescribeToken,
 	}, runnerd.MergeDoctorProbes(r.RunnerDoctorProbes))
 }
 

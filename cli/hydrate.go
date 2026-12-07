@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"gitslice.io/gitslice/cli/clibase"
+	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
 	"gitslice.io/gitslice/contracts/workspace"
 	"os"
 	"path/filepath"
@@ -202,7 +203,7 @@ type workspaceHydrator struct {
 func (h *workspaceHydrator) hydratePath(ctx context.Context, globalPath string) error {
 	// One recursive listing says what is at the path (a file lists as
 	// itself) and everything under it (design/28_benchmarks.md).
-	entries, recursive, err := listDirectoryPages(ctx, h.repo, &corev1.ListDirectoryRequest{CommitId: h.commitID, Path: globalPath, PageSize: 10000, Recursive: true})
+	entries, recursive, err := fscmd.ListDirectoryPages(ctx, h.repo, &corev1.ListDirectoryRequest{CommitId: h.commitID, Path: globalPath, PageSize: 10000, Recursive: true})
 	if err != nil {
 		return err
 	}

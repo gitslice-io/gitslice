@@ -59,9 +59,6 @@ const (
 	workspaceSyncMergeManual          = "manual"
 	workspaceSyncMergeOurs            = "ours"
 	workspaceSyncMergeTheirs          = "theirs"
-
-	blobStreamThresholdBytes = int64(4 << 20)
-	blobStreamChunkBytes     = 1 << 20
 )
 
 func (r Runner) runWorkspaceSync(ctx context.Context, opts commandOptions, rawMergeStrategy string) error {

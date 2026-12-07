@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"gitslice.io/gitslice/cli/internal/cmd/alias"
 )
 
 func TestAliasCommandsAndExpansion(t *testing.T) {
@@ -16,7 +18,7 @@ func TestAliasCommandsAndExpansion(t *testing.T) {
 		t.Fatalf("alias list failed: %v\nstderr:\n%s", err, stderr.String())
 	}
 	var listed struct {
-		Aliases []aliasEntryOutput `json:"aliases"`
+		Aliases []alias.EntryOutput `json:"aliases"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &listed); err != nil {
 		t.Fatalf("alias list output is not JSON: %v\n%s", err, stdout.String())

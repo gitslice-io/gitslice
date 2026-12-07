@@ -3,17 +3,43 @@ package cli
 import (
 	"context"
 	"fmt"
-	"gitslice.io/gitslice/cli/clibase"
 	"io"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
-	"gitslice.io/gitslice/cli/cmd/account"
-	"gitslice.io/gitslice/cli/cmd/configcmd"
-	"gitslice.io/gitslice/cli/cmd/feedback"
-	"gitslice.io/gitslice/cli/cmd/secret"
+	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/cmd/account"
+	"gitslice.io/gitslice/cli/internal/cmd/agent"
+	"gitslice.io/gitslice/cli/internal/cmd/alias"
+	"gitslice.io/gitslice/cli/internal/cmd/auth"
+	"gitslice.io/gitslice/cli/internal/cmd/blame"
+	"gitslice.io/gitslice/cli/internal/cmd/browse"
+	"gitslice.io/gitslice/cli/internal/cmd/claims"
+	"gitslice.io/gitslice/cli/internal/cmd/configcmd"
+	"gitslice.io/gitslice/cli/internal/cmd/doctor"
+	"gitslice.io/gitslice/cli/internal/cmd/feedback"
+	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
+	"gitslice.io/gitslice/cli/internal/cmd/group"
+	"gitslice.io/gitslice/cli/internal/cmd/importcmd"
+	"gitslice.io/gitslice/cli/internal/cmd/mcp"
+	"gitslice.io/gitslice/cli/internal/cmd/policy"
+	"gitslice.io/gitslice/cli/internal/cmd/rpc"
+	"gitslice.io/gitslice/cli/internal/cmd/schema"
+	"gitslice.io/gitslice/cli/internal/cmd/search"
+	"gitslice.io/gitslice/cli/internal/cmd/secret"
+	"gitslice.io/gitslice/cli/internal/cmd/shell"
+	"gitslice.io/gitslice/cli/internal/cmd/skill"
+	"gitslice.io/gitslice/cli/internal/cmd/slice"
+	"gitslice.io/gitslice/cli/internal/cmd/tag"
+	"gitslice.io/gitslice/cli/internal/cmd/upgrade"
+	"gitslice.io/gitslice/cli/internal/remoteshell"
 	"gitslice.io/gitslice/cli/internal/runnerd"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 type Runner struct {
@@ -74,7 +100,7 @@ func (r Runner) Run(ctx context.Context, args []string) error {
 	if dir != "" {
 		r.Dir = dir
 	}
-	expanded, err := r.expandAliasArgs(args)
+	expanded, err := alias.ExpandArgs(r.asApp(), args)
 	if err != nil {
 		return r.enhanceCommandError(err)
 	}
@@ -167,51 +193,58 @@ func (r Runner) rootCommand() *cobra.Command {
 		}
 	}
 	app := r.asApp()
+	importDeps := r.importDeps()
 	addGroup(groupQuickFS,
-		r.fsCommand(opts),
-		r.shellCommand(opts),
-		r.browseCommand(opts),
-		r.importCommand(opts),
-		r.migrateCommand(opts),
+		fscmd.NewCommand(app, opts, r.fsDeps()),
+		shell.NewCommand(app, opts, r.shellDeps()),
+		browse.NewCommand(app, opts, browse.Deps{AuthContext: authContext}),
+		importcmd.NewImportCommand(app, opts, importDeps),
+		importcmd.NewMigrateCommand(app, opts, importDeps),
 	)
 	addGroup(groupWorkspace, r.workspaceCommands(opts)...)
 	addGroup(groupWorkspace, r.mountCommands(opts)...)
 	addGroup(groupWorkspace, r.statusCommands(opts)...)
 	addGroup(groupWorkspace, r.historyCommands(opts)...)
-	addGroup(groupWorkspace, r.blameCommand(opts))
-	addGroup(groupWorkspace, r.searchCommand(opts))
+	addGroup(groupWorkspace, blame.NewCommand(app, opts))
+	addGroup(groupWorkspace, search.NewCommand(app, opts))
 	addGroup(groupWorkspace, r.hooksCommand(opts))
 	addGroup(groupChangesets, r.stackCommands(opts)...)
 	addGroup(groupChangesets,
 		r.changesetCommand(opts),
 		r.intentCommand(opts),
-		r.tagCommand(opts),
+		tag.NewCommand(app, opts),
 	)
+	authDeps := r.authDeps()
+	doctorDeps := r.doctorDeps()
 	addGroup(groupAdmin,
-		r.authCommand(opts),
-		r.onboardCommand(opts),
+		auth.NewAuthCommand(app, opts, authDeps),
+		auth.NewOnboardCommand(app, opts, authDeps),
 		account.NewCommand(app, opts),
-		r.groupCommand(opts),
-		r.claimsCommand(opts),
-		r.sliceCommand(opts),
-		r.policyCommand(opts),
+		group.NewCommand(app, opts),
+		claims.NewCommand(app, opts),
+		slice.NewCommand(app, opts, r.sliceDeps(app, opts)),
+		policy.NewCommand(app, opts),
 		secret.NewCommand(app, opts),
 		r.automationCommand(opts),
 		r.runnerCommand(opts),
-		r.agentCommand(opts),
-		r.mcpCommand(opts),
+		agent.NewCommand(app, opts),
+		mcp.NewCommand(app, opts, r.mcpDeps()),
 	)
 	addGroup(groupUtility,
 		configcmd.NewCommand(app, opts),
-		r.aliasCommand(opts),
-		r.validateCommand(opts),
-		r.doctorCommand(opts),
-		r.schemaCommand(opts),
-		r.rpcCommand(opts),
-		r.skillCommand(opts),
+		alias.NewCommand(app, opts),
+		doctor.NewValidateCommand(app, opts, doctorDeps),
+		doctor.NewDoctorCommand(app, opts, doctorDeps),
+		schema.NewCommand(app, opts, r.schemaDeps()),
+		rpc.NewCommand(app, opts, rpc.Deps{DefaultServerAddr: defaultServerAddr, AuthContext: authContext}),
+		skill.NewCommand(app, opts),
 		feedback.NewCommand(app, opts),
-		r.upgradeCommand(opts),
-		r.versionCommand(opts),
+		upgrade.NewUpgradeCommand(app, opts, r.upgradeDeps()),
+		upgrade.NewVersionCommand(app, opts, upgrade.VersionDeps{
+			Info:               cliVersionInfo,
+			LatestKnownRelease: r.latestKnownRelease,
+			UpgradeHint:        upgrade.UpgradeHint,
+		}),
 	)
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
@@ -220,4 +253,169 @@ func (r Runner) rootCommand() *cobra.Command {
 	}
 	r.attachCompletions(root)
 	return root
+}
+
+func (r Runner) fsDeps() fscmd.Deps {
+	return fscmd.Deps{
+		WaitForChangesetPublished: r.waitForChangesetPublished,
+	}
+}
+
+func (r Runner) importDeps() importcmd.Deps {
+	return importcmd.Deps{
+		DialStream:           dialStream,
+		AuthContext:          authContext,
+		ResolveSliceRefInput: r.resolveSliceRefInput,
+	}
+}
+
+func (r Runner) sliceDeps(app clibase.App, opts *clibase.Options) slice.Deps {
+	return slice.Deps{
+		SliceSecretCmd: secret.NewSliceCommand(app, opts),
+		MkdirMissingSlicePaths: func(ctx context.Context, s clibase.Session, account string, includedPaths []string) error {
+			homeSlice, err := s.Slice().ResolveSlice(s.Ctx(), &corev1.ResolveSliceRequest{
+				Ref: &corev1.SliceRef{Account: account, Slice: "home"},
+			})
+			if err != nil {
+				return err
+			}
+			repoClient := s.Repository()
+			refResp, err := repoClient.GetRef(s.Ctx(), &corev1.GetRefRequest{RefName: "refs/global/main"})
+			if err != nil {
+				return err
+			}
+			var edits []*corev1.FileEdit
+			for _, p := range includedPaths {
+				_, resolveErr := repoClient.ResolvePath(s.Ctx(), &corev1.ResolvePathRequest{
+					CommitId: refResp.GetCommitId(),
+					Path:     p,
+				})
+				if resolveErr != nil && grpcstatus.Code(resolveErr) == codes.NotFound {
+					edits = append(edits, &corev1.FileEdit{Op: "mkdir", Path: p})
+				}
+			}
+			if len(edits) == 0 {
+				return nil
+			}
+			mut := fscmd.NewMutator(r.asApp(), r.fsDeps(), s, homeSlice)
+			return mut.Apply(ctx, clibase.Options{Quiet: true}, "mkdir", edits, false)
+		},
+	}
+}
+
+func (r Runner) doctorDeps() doctor.Deps {
+	return doctor.Deps{
+		DefaultServerAddr: defaultServerAddr,
+		ResolveDialTarget: resolveDialTarget,
+		AuthContext:       authContext,
+		ObjectCacheRoot:   r.objectCacheRoot,
+		ServerHTTPBaseURL: serverHTTPBaseURL,
+		Insecure:          r.Insecure,
+	}
+}
+
+func (r Runner) authDeps() auth.Deps {
+	return auth.Deps{
+		DefaultServerAddr: defaultServerAddr,
+		AuthContext:       authContext,
+		WithConfigSession: func(ctx context.Context, cfg UserConfig, fn func(s clibase.Session) error) error {
+			return r.withConfigSession(ctx, cfg, func(s *Session) error {
+				return fn(s)
+			})
+		},
+		ReadEnvUserConfig: r.readEnvUserConfig,
+		AuthRecoveryHint:  r.authRecoveryHint,
+		OpenBrowserURL:    browse.OpenBrowserURL,
+		InstallSkill: func(ctx context.Context, target string, project bool, webURL string) ([]string, error) {
+			res, err := skill.Install(r.asApp(), ctx, target, project, webURL)
+			if err != nil {
+				return nil, err
+			}
+			return res.Installed, nil
+		},
+		InitWorkspace: func(ctx context.Context, dir string, opts clibase.Options, sliceRef string) error {
+			sub := r
+			sub.Dir = dir
+			return sub.runWorkspaceInit(ctx, opts, sliceRef, "")
+		},
+	}
+}
+
+func (r Runner) schemaDeps() schema.Deps {
+	topics := make([]schema.HelpTopic, len(cliHelpTopics))
+	for i, topic := range cliHelpTopics {
+		topics[i] = schema.HelpTopic{Name: topic.Name, Summary: topic.Summary}
+	}
+	return schema.Deps{
+		BuildRoot:  r.rootCommand,
+		HelpTopics: topics,
+	}
+}
+
+func (r Runner) upgradeDeps() upgrade.UpgradeDeps {
+	return upgrade.UpgradeDeps{
+		ReleasePublicKey: ReleasePublicKey,
+		RefreshSkills: func(ctx context.Context) []string {
+			return skill.RefreshAndRecord(r.homeDir(), ctx, clibase.DefaultWebURL(), 10*time.Second)
+		},
+	}
+}
+
+func (r Runner) mcpDeps() mcp.Deps {
+	return mcp.Deps{
+		ObjectCache: r.objectCache,
+		Trace:       traceEvent,
+		FormatError: mcpToolError,
+		ResolveSliceRef: func(ctx context.Context, s clibase.Session, value string) (*corev1.SliceRef, error) {
+			return r.resolveSliceRefInput(ctx, s.Config(), s.Conn(), value)
+		},
+	}
+}
+
+func (r Runner) shellDeps() shell.Deps {
+	return shell.Deps{
+		PersonalHomeSlice: fscmd.PersonalHomeSlice,
+		NewMutator: func(s clibase.Session, target *corev1.Slice) remoteshell.Mutator {
+			return &shellMutatorAdapter{
+				runner:  r,
+				session: s,
+				slice:   target,
+			}
+		},
+	}
+}
+
+type shellMutatorAdapter struct {
+	runner  Runner
+	session clibase.Session
+	slice   *corev1.Slice
+}
+
+func (a *shellMutatorAdapter) WriteFile(ctx context.Context, globalPath string, data []byte) (remoteshell.MutationResult, error) {
+	cleaned, err := fscmd.NormalizeMutationPath(a.slice, globalPath)
+	if err != nil {
+		return remoteshell.MutationResult{}, err
+	}
+	edit, err := fscmd.UploadFileEdit(a.session.AuthCtx(ctx), a.session.Blob(), a.slice.Ref, cleaned, data)
+	if err != nil {
+		return remoteshell.MutationResult{}, err
+	}
+	return a.Apply(ctx, "write", []*corev1.FileEdit{edit})
+}
+
+func (a *shellMutatorAdapter) Apply(ctx context.Context, operation string, edits []*corev1.FileEdit) (remoteshell.MutationResult, error) {
+	var captured strings.Builder
+	sub := a.runner
+	sub.Stdout = &captured
+	sess := newSession(sub, a.session.Config(), a.session.Conn(), a.session.AuthCtx(ctx))
+	m := fscmd.NewMutator(sub.asApp(), sub.fsDeps(), sess, a.slice)
+	if err := m.Apply(ctx, clibase.Options{Quiet: true}, operation, edits, false); err != nil {
+		return remoteshell.MutationResult{}, err
+	}
+	last := m.Last()
+	return remoteshell.MutationResult{
+		Changeset:      last.Changeset,
+		ChangesetURL:   last.ChangesetURL,
+		NewRefCommitID: last.NewRefCommitID,
+	}, nil
 }

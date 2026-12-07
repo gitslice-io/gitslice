@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+
+	"gitslice.io/gitslice/cli/internal/cmd/rpc"
 )
 
 func TestRPCListIncludesGeneratedMethods(t *testing.T) {
@@ -14,7 +16,7 @@ func TestRPCListIncludesGeneratedMethods(t *testing.T) {
 		t.Fatalf("rpc list failed: %v\nstderr:\n%s", err, stderr.String())
 	}
 	var got struct {
-		Methods []rpcMethodOutput `json:"methods"`
+		Methods []rpc.MethodOutput `json:"methods"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("rpc list output is not JSON: %v\n%s", err, stdout.String())

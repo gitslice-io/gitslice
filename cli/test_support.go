@@ -4,6 +4,12 @@ import (
 	"os"
 	"time"
 
+	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/cmd/auth"
+	"gitslice.io/gitslice/cli/internal/cmd/claims"
+	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
+	"gitslice.io/gitslice/cli/internal/cmd/group"
+	"gitslice.io/gitslice/cli/internal/cmd/slice"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -11,27 +17,27 @@ import (
 // without requiring cli to depend on server or storage packages.
 type (
 	TestAllowPatchsetSecretsOutput   = allowPatchsetSecretsOutput
-	TestAPIKeyOutput                 = apiKeyOutput
+	TestAPIKeyOutput                 = clibase.APIKeyOutput
 	TestApprovePatchsetCIOutput      = approvePatchsetCIOutput
-	TestAuthStatusOutput             = authStatusOutput
-	TestAuthWebLoginOutput           = authWebLoginOutput
+	TestAuthStatusOutput             = auth.StatusOutput
+	TestAuthWebLoginOutput           = auth.WebLoginOutput
 	TestChangesetOutput              = changesetOutput
 	TestContextOutput                = contextOutput
-	TestCreateAgentInviteOutput      = createAgentInviteOutput
-	TestFileMutationOutput           = fileMutationOutput
-	TestGroupOutput                  = groupOutput
-	TestOnboardOutput                = onboardOutput
+	TestCreateAgentInviteOutput      = auth.CreateAgentInviteOutput
+	TestFileMutationOutput           = fscmd.FileMutationOutput
+	TestGroupOutput                  = group.Output
+	TestOnboardOutput                = auth.OnboardOutput
 	TestPathIntentOutput             = pathIntentOutput
-	TestPendingClaimOutput           = pendingClaimOutput
-	TestSliceDefinitionVersionOutput = sliceDefinitionVersionOutput
-	TestSliceMembersOutput           = sliceMembersOutput
-	TestSliceOutput                  = sliceOutput
+	TestPendingClaimOutput           = claims.PendingClaimOutput
+	TestSliceDefinitionVersionOutput = slice.DefinitionVersionOutput
+	TestSliceMembersOutput           = slice.MembersOutput
+	TestSliceOutput                  = slice.Output
 	TestStackOutput                  = stackOutput
 	TestWatchChangesetSummary        = watchChangesetSummary
 	TestWatchNotificationOutput      = watchNotificationOutput
 )
 
-const TestWebLoginKeyPurpose = webLoginKeyPurpose
+const TestWebLoginKeyPurpose = auth.WebLoginKeyPurpose
 
 func (r Runner) WriteUserConfig(cfg UserConfig) error           { return r.writeUserConfig(cfg) }
 func (r Runner) ReadUserConfig() (UserConfig, error)            { return r.readUserConfig() }
@@ -39,7 +45,9 @@ func (r Runner) ReadPartialUserConfig() (UserConfig, error)     { return r.readP
 func (r Runner) WriteWorkspaceConfig(cfg WorkspaceConfig) error { return r.writeWorkspaceConfig(cfg) }
 func (r Runner) ReadWorkspaceState() (WorkspaceState, error)    { return r.readWorkspaceState() }
 func (r Runner) WriteWorkspaceState(st WorkspaceState) error    { return r.writeWorkspaceState(st) }
-func (r Runner) PendingAgentRegistrationPath() string           { return r.pendingAgentRegistrationPath() }
+func (r Runner) PendingAgentRegistrationPath() string {
+	return auth.PendingAgentRegistrationPath(r.homeDir())
+}
 
 func IsUserErrorCode(err error, code string) bool { return isUserErrorCode(err, code) }
 
@@ -48,15 +56,11 @@ func CurrentPatchset(cs *corev1.Changeset) *corev1.Patchset    { return currentP
 func ChangedPathsFromEdits(edits []*corev1.FileEdit) []string  { return changedPathsFromEdits(edits) }
 
 func SetOpenWebLoginBrowserForTest(fn func(string) error) func() {
-	prev := openWebLoginBrowser
-	openWebLoginBrowser = fn
-	return func() { openWebLoginBrowser = prev }
+	return auth.SetOpenWebLoginBrowserForTest(fn)
 }
 
 func SetRegisterAgentRetryDelayForTest(d time.Duration) func() {
-	prev := registerAgentRetryDelay
-	registerAgentRetryDelay = d
-	return func() { registerAgentRetryDelay = prev }
+	return auth.SetRegisterAgentRetryDelayForTest(d)
 }
 
 func SetWatchAppearGraceForTest(d time.Duration) func() {

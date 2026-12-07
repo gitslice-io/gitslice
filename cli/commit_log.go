@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"gitslice.io/gitslice/cli/clibase"
+	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
 	"gitslice.io/gitslice/contracts/workspace"
 	"io"
 	"strings"
@@ -224,7 +225,7 @@ func (r Runner) resolveCommitLogScope(ctx context.Context, cfg UserConfig, conn 
 	} else if !isUserErrorCode(err, "not_in_workspace") {
 		return nil, false, err
 	}
-	slice, err := r.personalHomeSlice(ctx, cfg, conn)
+	slice, err := fscmd.PersonalHomeSlice(newSession(r, cfg, conn, ctx))
 	if err != nil {
 		return nil, false, err
 	}

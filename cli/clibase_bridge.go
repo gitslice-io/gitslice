@@ -106,6 +106,9 @@ func (a runnerApp) WriteUserConfig(cfg workspace.UserConfig) error {
 func (a runnerApp) ReadWorkspaceConfig() (workspace.Config, error) {
 	return a.r.readWorkspaceConfig()
 }
+func (a runnerApp) ResolveCommitLogPath(raw string) (string, error) {
+	return a.r.resolveCommitLogPath(raw)
+}
 func (a runnerApp) WithSession(ctx context.Context, fn func(s clibase.Session) error) error {
 	return a.r.withSession(ctx, func(s *Session) error {
 		return fn(s)
@@ -117,6 +120,9 @@ func (a runnerApp) DialServer(ctx context.Context, addr string) (*grpc.ClientCon
 func (a runnerApp) WriteJSONOutput(opts clibase.Options, v any) error {
 	return a.r.writeJSONOutput(opts, v)
 }
+
+func webResourceURL(route string) string                { return clibase.WebResourceURL(route) }
+func webRouteURL(baseURL, route string) (string, error) { return clibase.WebRouteURL(baseURL, route) }
 
 var _ clibase.Session = (*Session)(nil)
 var _ clibase.App = runnerApp{}

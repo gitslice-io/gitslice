@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
 	"gitslice.io/gitslice/contracts/workspace"
 	"path/filepath"
 
@@ -36,7 +37,7 @@ func (r Runner) remoteWorkspaceFiles(ctx context.Context, repo corev1.Repository
 // when the server listed one level only (or cannot list), or the listing came back empty
 // (an empty directory, or nothing there); the caller then walks the path.
 func (r Runner) listRemoteWorkspacePath(ctx context.Context, repo corev1.RepositoryServiceClient, ws WorkspaceConfig, commitID, globalPath string, out map[string]remoteWorkspaceFile) (bool, error) {
-	entries, recursive, err := listDirectoryPages(ctx, repo, &corev1.ListDirectoryRequest{
+	entries, recursive, err := fscmd.ListDirectoryPages(ctx, repo, &corev1.ListDirectoryRequest{
 		CommitId:  commitID,
 		Path:      globalPath,
 		PageSize:  10000,
@@ -105,7 +106,7 @@ func (r Runner) collectRemoteWorkspacePath(ctx context.Context, repo corev1.Repo
 			Entry: resolved.Entry,
 		}
 	case corev1.EntryKind_ENTRY_KIND_DIRECTORY:
-		entries, err := listDirectoryAll(ctx, repo, &corev1.ListDirectoryRequest{
+		entries, err := fscmd.ListDirectoryAll(ctx, repo, &corev1.ListDirectoryRequest{
 			CommitId: commitID,
 			Path:     resolved.Entry.Path,
 			PageSize: 1000,

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"gitslice.io/gitslice/cli/internal/cmd/importcmd"
 )
 
 func TestParseGitHubRepoSpec(t *testing.T) {
@@ -24,18 +26,18 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 		{in: "", wantErr: true},
 	}
 	for _, tc := range cases {
-		owner, repo, cloneURL, err := parseGitHubRepoSpec(tc.in)
+		owner, repo, cloneURL, err := importcmd.ParseGitHubRepoSpec(tc.in)
 		if tc.wantErr {
 			if err == nil {
-				t.Errorf("parseGitHubRepoSpec(%q) expected error, got %s/%s", tc.in, owner, repo)
+				t.Errorf("importcmd.ParseGitHubRepoSpec(%q) expected error, got %s/%s", tc.in, owner, repo)
 			}
 			continue
 		}
 		if err != nil {
-			t.Fatalf("parseGitHubRepoSpec(%q): %v", tc.in, err)
+			t.Fatalf("importcmd.ParseGitHubRepoSpec(%q): %v", tc.in, err)
 		}
 		if owner != tc.wantOwner || repo != tc.wantRepo || cloneURL != tc.wantURL {
-			t.Fatalf("parseGitHubRepoSpec(%q) = (%q, %q, %q), want (%q, %q, %q)", tc.in, owner, repo, cloneURL, tc.wantOwner, tc.wantRepo, tc.wantURL)
+			t.Fatalf("importcmd.ParseGitHubRepoSpec(%q) = (%q, %q, %q), want (%q, %q, %q)", tc.in, owner, repo, cloneURL, tc.wantOwner, tc.wantRepo, tc.wantURL)
 		}
 	}
 }
@@ -54,7 +56,7 @@ func TestMigrateGitHubDryRunTextAndJSON(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("migrate github --dry-run --json: %v\n%s", err, stderr.String())
 	}
-	var got migrateGitHubResult
+	var got importcmd.MigrateGitHubResult
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal json: %v\n%s", err, stdout.String())
 	}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/search"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -376,7 +377,7 @@ func TestSearchCommandDefaultsToWorkspaceSliceAndSupportsFlags(t *testing.T) {
 	if srv.lastSearchReq.GetSlice() != nil || srv.lastSearchReq.GetAccount() != "" || !srv.lastSearchReq.GetRegex() {
 		t.Fatalf("expected global regex request, got %+v", srv.lastSearchReq)
 	}
-	var parsed searchCodeOutput
+	var parsed search.Output
 	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid search JSON output: %v\n%s", err, stdout.String())
 	}

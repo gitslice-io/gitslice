@@ -7,8 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/cli/cmd/account"
-	"gitslice.io/gitslice/cli/cmd/secret"
+	"gitslice.io/gitslice/cli/internal/cmd/account"
+	"gitslice.io/gitslice/cli/internal/cmd/group"
+	"gitslice.io/gitslice/cli/internal/cmd/secret"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -154,7 +155,7 @@ func TestDomainErrorHintOverridesAndMCPSharing(t *testing.T) {
 		t.Fatalf("account ResourceExhausted = %+v", cmdErr)
 	}
 
-	grpExists := r.enhanceCommandError(groupError(status.Error(codes.AlreadyExists, "group exists")))
+	grpExists := r.enhanceCommandError(group.WrapError(status.Error(codes.AlreadyExists, "group exists")))
 	if !errors.As(grpExists, &cmdErr) || cmdErr.Code != "already_exists" || cmdErr.Hint != "Pick another group name." {
 		t.Fatalf("group AlreadyExists = %+v", cmdErr)
 	}

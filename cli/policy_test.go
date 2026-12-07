@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/policy"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -40,11 +41,10 @@ func TestPrintFolderPolicyAndAccountCIRunners(t *testing.T) {
 		},
 	}
 
-	out := folderPolicyFromProto(resp)
+	out := policy.FromProto(resp)
 	var stdout, stderr bytes.Buffer
-	r := Runner{Stdout: &stdout, Stderr: &stderr}
-	if err := r.printFolderPolicy(out); err != nil {
-		t.Fatalf("printFolderPolicy: %v", err)
+	if err := policy.Print(&stdout, &stderr, out); err != nil {
+		t.Fatalf("policy.Print: %v", err)
 	}
 	text := stdout.String()
 	for _, want := range []string{

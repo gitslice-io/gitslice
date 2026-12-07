@@ -55,6 +55,7 @@ type App interface {
 	ReadPartialUserConfig() (workspace.UserConfig, error)
 	WriteUserConfig(cfg workspace.UserConfig) error
 	ReadWorkspaceConfig() (workspace.Config, error)
+	ResolveCommitLogPath(raw string) (string, error)
 
 	WithSession(ctx context.Context, fn func(s Session) error) error
 	DialServer(ctx context.Context, addr string) (*grpc.ClientConn, error)

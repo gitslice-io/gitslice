@@ -158,7 +158,7 @@ func (r Runner) runDiffAgainst(ctx context.Context, opts commandOptions, sourceA
 			AgainstHandle:        againstHandle,
 			AgainstTitle:         otherCS.GetTitle(),
 			OverlappingPathCount: len(overlapping),
-			OverlappingPaths:     nonNilStrings(overlapping),
+			OverlappingPaths:     clibase.NonNilStrings(overlapping),
 			OurOnlyPaths:         ourOnly,
 			AgainstOnlyPaths:     againstOnly,
 			Diff:                 diffText,

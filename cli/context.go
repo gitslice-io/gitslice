@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gitslice.io/gitslice/cli/internal/cmd/auth"
 	"gitslice.io/gitslice/contracts/model"
 )
 
@@ -19,7 +20,7 @@ type contextOutput struct {
 	Workspace          *contextWorkspaceOutput `json:"workspace,omitempty"`
 	ActiveSlice        string                  `json:"active_slice,omitempty"`
 	ActiveSliceSource  string                  `json:"active_slice_source,omitempty"`
-	PendingInvitations []authInvitationOutput  `json:"pending_invitations,omitempty"`
+	PendingInvitations []auth.InvitationOutput `json:"pending_invitations,omitempty"`
 }
 
 type contextWorkspaceOutput struct {
@@ -34,7 +35,7 @@ type contextWorkspaceOutput struct {
 }
 
 func (r Runner) runContext(ctx context.Context, opts commandOptions) error {
-	authStatus, authErr := r.probeAuthStatus(ctx)
+	authStatus, authErr := auth.ProbeAuthStatus(ctx, r.asApp(), r.authDeps())
 	out := contextOutput{
 		CWD:                r.cwd(),
 		ConfigPath:         r.userConfigPath(),
@@ -123,7 +124,7 @@ func (r Runner) writeContextText(out contextOutput, ownAccounts []string) error 
 	if out.ActiveSlice != "" {
 		fmt.Fprintf(r.Stdout, "active_slice: %s (%s)\n", out.ActiveSlice, out.ActiveSliceSource)
 	}
-	if notice := formatPendingInvitationsNotice(out.PendingInvitations, ownAccounts); notice != "" {
+	if notice := auth.FormatPendingInvitationsNotice(out.PendingInvitations, ownAccounts); notice != "" {
 		fmt.Fprintf(r.Stdout, "pending_invitations: %s\n", notice)
 	}
 	return nil

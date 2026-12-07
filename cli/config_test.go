@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/cli/cmd/configcmd"
+	"gitslice.io/gitslice/cli/internal/cmd/configcmd"
 )
 
 func TestConfigCommandsListGetSetAndRedactToken(t *testing.T) {

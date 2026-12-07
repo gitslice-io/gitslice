@@ -12,6 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/cli/internal/cmd/alias"
+	"gitslice.io/gitslice/cli/internal/cmd/auth"
+	"gitslice.io/gitslice/cli/internal/cmd/browse"
+	mcpcmd "gitslice.io/gitslice/cli/internal/cmd/mcp"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/mcpserver"
 	"gitslice.io/gitslice/core/objectid"
@@ -201,7 +205,7 @@ func TestContentHashVerifiedInRemoteDiffAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mcp := r.newMCPBackend(UserConfig{}, conn, cache3, "")
+	mcp := mcpcmd.NewSessionBackend(newSession(r, UserConfig{}, conn, nil), cache3, "", r.mcpDeps())
 	if _, err := mcp.Contents(context.Background(), mcpserver.Slice{Ref: sliceRef, Included: []string{"/acme/app"}}, "c1", []*corev1.TreeEntry{
 		{Path: "/acme/app/a.txt", ContentHash: expectedHash, Size: 24},
 	}); err == nil || !strings.Contains(err.Error(), "hash mismatch") {
@@ -228,7 +232,7 @@ func TestAtomicJSONWritesTightenPermissionsAndCompactBaseSnapshot(t *testing.T) 
 	if err := os.WriteFile(keyPath, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeServicePrivateKey(keyPath, []byte("PRIVATE KEY")); err != nil {
+	if err := auth.WriteServicePrivateKey(keyPath, []byte("PRIVATE KEY")); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0o600 {
@@ -236,7 +240,7 @@ func TestAtomicJSONWritesTightenPermissionsAndCompactBaseSnapshot(t *testing.T) 
 	}
 
 	pendingPath := filepath.Join(dir, "sub", "pending-agent-registration.json")
-	if err := savePendingAgentRegistration(pendingPath, pendingAgentRegistration{Username: "bot1", Token: "reg_tok"}); err != nil {
+	if err := auth.SavePendingAgentRegistration(pendingPath, auth.PendingAgentRegistration{Username: "bot1", Token: "reg_tok"}); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(pendingPath); err != nil || info.Mode().Perm() != 0o600 {
@@ -297,10 +301,10 @@ func TestValidateBrowserURLAndDynamicReservedAliases(t *testing.T) {
 		"http:///no-host",
 		"https://gitslice.io/path\ninjected",
 	} {
-		if _, err := validateBrowserURL(badURL); err == nil {
+		if _, err := browse.ValidateBrowserURL(badURL); err == nil {
 			t.Fatalf("validateBrowserURL(%q) unexpectedly succeeded", badURL)
 		}
-		if err := openBrowserURL(badURL); err == nil {
+		if err := browse.OpenBrowserURL(badURL); err == nil {
 			t.Fatalf("openBrowserURL(%q) unexpectedly succeeded", badURL)
 		}
 	}
@@ -308,13 +312,13 @@ func TestValidateBrowserURLAndDynamicReservedAliases(t *testing.T) {
 		"https://gitslice.io/slices/acme/app",
 		"http://127.0.0.1:8082/cli-login?code=abc",
 	} {
-		if got, err := validateBrowserURL(goodURL); err != nil || got != goodURL {
+		if got, err := browse.ValidateBrowserURL(goodURL); err != nil || got != goodURL {
 			t.Fatalf("validateBrowserURL(%q) = %q, err=%v", goodURL, got, err)
 		}
 	}
 
 	// Dynamic reservedAliasNames blocks hidden commands (mountd) and core subcommands/aliases.
-	reserved := reservedAliasNames()
+	reserved := alias.ReservedNames((Runner{}).rootCommand())
 	for _, mustReserve := range []string{
 		"mountd", "mount", "unmount", "submit", "create", "modify", "sync", "mcp", "agent", "runner", "upgrade", "cfg", "st", "ws",
 	} {
@@ -341,11 +345,11 @@ func TestValidateBrowserURLAndDynamicReservedAliases(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	gotMountd, err := r.expandAliasArgs([]string{"--insecure", "mountd", "--arg"})
+	gotMountd, err := alias.ExpandArgs(r.asApp(), []string{"--insecure", "mountd", "--arg"})
 	if err != nil || strings.Join(gotMountd, " ") != "--insecure mountd --arg" {
 		t.Fatalf("expandAliasArgs expanded reserved mountd: %v (err=%v)", gotMountd, err)
 	}
-	gotCustom, err := r.expandAliasArgs([]string{"--insecure", "myver"})
+	gotCustom, err := alias.ExpandArgs(r.asApp(), []string{"--insecure", "myver"})
 	if err != nil || strings.Join(gotCustom, " ") != "--insecure version" {
 		t.Fatalf("expandAliasArgs failed after --insecure flag: %v (err=%v)", gotCustom, err)
 	}
@@ -445,7 +449,7 @@ func TestPerfStatCacheFallbackUploadAndBatchedRPCs(t *testing.T) {
 
 	// 3. mcpserver.Backend.FileEdits batches multiple small writes into 1 UploadBlobs RPC and streams large writes.
 	mcpCache, _ := clientcache.New(filepath.Join(t.TempDir(), "mcp"))
-	mcp := r.newMCPBackend(UserConfig{}, conn, mcpCache, "")
+	mcp := mcpcmd.NewSessionBackend(newSession(r, UserConfig{}, conn, nil), mcpCache, "", r.mcpDeps())
 	s1, s2, sLarge := "alpha", "beta", string(largeData)
 	svc.uploadBlobsCall = 0
 	svc.uploadBlobCall = 0

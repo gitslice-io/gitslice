@@ -11,6 +11,9 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/cli/internal/cmd/schema"
+	"gitslice.io/gitslice/cli/internal/cmd/slice"
+	"gitslice.io/gitslice/cli/internal/cmd/upgrade"
 )
 
 type parsedSchemaDoc struct {
@@ -225,8 +228,8 @@ func TestSchemaParityWithLiveCobraCommandTree(t *testing.T) {
 			return
 		}
 		chain := append(append([]*cobra.Command(nil), ancestors...), cmd)
-		canonical := schemaCommandCanonicalPath(root, chain)
-		use := schemaCommandUse(root, chain)
+		canonical := schema.CommandCanonicalPath(root, chain)
+		use := schema.CommandUse(root, chain)
 
 		if cmd.Hidden {
 			if _, ok := byUse[use]; ok {
@@ -256,7 +259,7 @@ func TestSchemaParityWithLiveCobraCommandTree(t *testing.T) {
 				t.Fatalf("command %q in gs schema has empty summary", use)
 			}
 			if !clibase.IsSchemaCollapsedCommand(cmd) {
-				wantFlags := collectSchemaCommandFlags(chain)
+				wantFlags := schema.CollectCommandFlags(chain)
 				if !slices.Equal(entry.Flags, wantFlags) {
 					t.Fatalf("command %q flags = %v, want %v", use, entry.Flags, wantFlags)
 				}
@@ -275,10 +278,10 @@ func TestSchemaParityWithLiveCobraCommandTree(t *testing.T) {
 }
 
 func TestStructJSONFieldsHandlesEmbeddedStructs(t *testing.T) {
-	got := clibase.StructJSONFields(reflect.TypeFor[sharedSliceOutput]())
+	got := clibase.StructJSONFields(reflect.TypeFor[slice.SharedOutput]())
 	for _, want := range []string{"id", "ref", "account", "slice", "required_human_approvals", "role"} {
 		if !slices.Contains(got, want) {
-			t.Fatalf("clibase.StructJSONFields(sharedSliceOutput) = %v, missing %q", got, want)
+			t.Fatalf("clibase.StructJSONFields(slice.SharedOutput) = %v, missing %q", got, want)
 		}
 	}
 }
@@ -310,8 +313,8 @@ func TestSchemaOutputAnnotatedCommandsBindMachineOutputAndJSONRendering(t *testi
 			return
 		}
 		chain := append(append([]*cobra.Command(nil), ancestors...), cmd)
-		canonical := schemaCommandCanonicalPath(root, chain)
-		use := schemaCommandUse(root, chain)
+		canonical := schema.CommandCanonicalPath(root, chain)
+		use := schema.CommandUse(root, chain)
 		if cmd.Annotations[schemaOutputSetAnnotation] == "true" {
 			if cmd.Annotations[schemaOutputAnnotation] == "" && cmd.Annotations[schemaOutputTypeAnnotation] == "" {
 				if got := machineOutputByUse[use]; len(got) != 0 {
@@ -333,7 +336,7 @@ func TestSchemaOutputAnnotatedCommandsBindMachineOutputAndJSONRendering(t *testi
 				if !slices.Equal(gotFields, wantFields) {
 					t.Fatalf("command %q (%s) machine_output = %v, want %v from %v", use, canonical, gotFields, wantFields, outType)
 				}
-				if _, dup := defaultSchemaCommandOutputs[canonical]; dup {
+				if schema.HasDefaultCommandOutput(canonical) {
 					t.Fatalf("command %q (%s) uses withSchemaOutput[%s] and should not duplicate defaultSchemaCommandOutputs", use, canonical, outType.Name())
 				}
 
@@ -401,7 +404,7 @@ func TestSchemaOutputAnnotatedCommandsBindMachineOutputAndJSONRendering(t *testi
 	var textBuf bytes.Buffer
 	textRunner := Runner{Stdout: &textBuf, Stderr: &bytes.Buffer{}}
 	called := false
-	if err := writeSchemaOutput(textRunner, commandOptions{Format: "text"}, versionOutput{Version: "1.2.3", GoVersion: "go1.26"}, func() error {
+	if err := writeSchemaOutput(textRunner, commandOptions{Format: "text"}, upgrade.VersionOutput{Version: "1.2.3", GoVersion: "go1.26"}, func() error {
 		called = true
 		textBuf.WriteString("human text\n")
 		return nil
@@ -413,7 +416,7 @@ func TestSchemaOutputAnnotatedCommandsBindMachineOutputAndJSONRendering(t *testi
 	}
 
 	textBuf.Reset()
-	if err := writeSchemaOutput(textRunner, commandOptions{Format: "text", Quiet: true}, versionOutput{Version: "1.2.3"}, func() error {
+	if err := writeSchemaOutput(textRunner, commandOptions{Format: "text", Quiet: true}, upgrade.VersionOutput{Version: "1.2.3"}, func() error {
 		t.Fatal("textFn should not be called when Quiet is true")
 		return nil
 	}); err != nil {

@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"gitslice.io/gitslice/cli/internal/cmd/auth"
 )
 
 func TestResolveDialTarget(t *testing.T) {
@@ -39,9 +41,9 @@ func TestResolveDialTargetGSTLSOverride(t *testing.T) {
 }
 
 func TestClerkLoginURL(t *testing.T) {
-	got, err := clerkLoginURL("https://gitslice.io", "http://127.0.0.1:5051/callback", "state123")
+	got, err := auth.ClerkLoginURL("https://gitslice.io", "http://127.0.0.1:5051/callback", "state123")
 	if err != nil {
-		t.Fatalf("clerkLoginURL error: %v", err)
+		t.Fatalf("auth.ClerkLoginURL error: %v", err)
 	}
 	parsed, err := url.Parse(got)
 	if err != nil {
@@ -60,15 +62,15 @@ func TestClerkLoginURL(t *testing.T) {
 }
 
 func TestClerkLoginURLRejectsBadScheme(t *testing.T) {
-	if _, err := clerkLoginURL("ftp://example.com", "http://127.0.0.1/cb", "s"); err == nil {
+	if _, err := auth.ClerkLoginURL("ftp://example.com", "http://127.0.0.1/cb", "s"); err == nil {
 		t.Fatal("expected error for non-http(s) web-url")
 	}
 }
 
 func TestClerkLoginCallbackHandler(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
-		ch := make(chan clerkLoginCallbackResult, 1)
-		srv := httptest.NewServer(clerkLoginCallbackHandler("st", ch))
+		ch := make(chan auth.ClerkLoginCallbackResult, 1)
+		srv := httptest.NewServer(auth.ClerkLoginCallbackHandler("st", ch))
 		defer srv.Close()
 		resp, err := http.Get(srv.URL + "/callback?state=st&token=jwt.abc.def")
 		if err != nil {
@@ -85,8 +87,8 @@ func TestClerkLoginCallbackHandler(t *testing.T) {
 	})
 
 	t.Run("state mismatch", func(t *testing.T) {
-		ch := make(chan clerkLoginCallbackResult, 1)
-		srv := httptest.NewServer(clerkLoginCallbackHandler("st", ch))
+		ch := make(chan auth.ClerkLoginCallbackResult, 1)
+		srv := httptest.NewServer(auth.ClerkLoginCallbackHandler("st", ch))
 		defer srv.Close()
 		resp, err := http.Get(srv.URL + "/callback?state=wrong&token=x")
 		if err != nil {
@@ -99,8 +101,8 @@ func TestClerkLoginCallbackHandler(t *testing.T) {
 	})
 
 	t.Run("missing token", func(t *testing.T) {
-		ch := make(chan clerkLoginCallbackResult, 1)
-		srv := httptest.NewServer(clerkLoginCallbackHandler("st", ch))
+		ch := make(chan auth.ClerkLoginCallbackResult, 1)
+		srv := httptest.NewServer(auth.ClerkLoginCallbackHandler("st", ch))
 		defer srv.Close()
 		resp, err := http.Get(srv.URL + "/callback?state=st")
 		if err != nil {
@@ -114,8 +116,8 @@ func TestClerkLoginCallbackHandler(t *testing.T) {
 	})
 
 	t.Run("error param propagated", func(t *testing.T) {
-		ch := make(chan clerkLoginCallbackResult, 1)
-		srv := httptest.NewServer(clerkLoginCallbackHandler("st", ch))
+		ch := make(chan auth.ClerkLoginCallbackResult, 1)
+		srv := httptest.NewServer(auth.ClerkLoginCallbackHandler("st", ch))
 		defer srv.Close()
 		resp, err := http.Get(srv.URL + "/callback?state=st&error=access_denied")
 		if err != nil {

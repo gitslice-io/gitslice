@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/doctor"
 	"gitslice.io/gitslice/contracts/configvalidate"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -119,7 +120,7 @@ rules:
 	if err := r.Run(context.Background(), []string{"validate", "--target=local", "--json"}); err != nil {
 		t.Fatalf("gs validate --target=local --json failed: %v\nstderr=%s", err, stderr.String())
 	}
-	var out configValidateOutput
+	var out doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("decode JSON: %v\nout=%s", err, stdout.String())
 	}
@@ -135,7 +136,7 @@ rules:
 	if err := r.Run(context.Background(), []string{"validate", "--offline", "--kind=merge", "--json"}); err != nil {
 		t.Fatalf("gs validate --kind=merge failed: %v\nstderr=%s", err, stderr.String())
 	}
-	var mergeOut configValidateOutput
+	var mergeOut doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &mergeOut); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -156,7 +157,7 @@ automations:
 	if err == nil {
 		t.Fatal("expected error for removed action.check with --severity=error")
 	}
-	var errOut configValidateOutput
+	var errOut doctor.ConfigValidateOutput
 	if uerr := json.Unmarshal(stdout.Bytes(), &errOut); uerr != nil {
 		t.Fatalf("decode error JSON: %v\nout=%s", uerr, stdout.String())
 	}
@@ -193,7 +194,7 @@ func TestValidateCommandSeverityWarnVsError(t *testing.T) {
 	if err := r.Run(context.Background(), []string{"validate", "--target=local", "--severity=warn", "--json"}); err != nil {
 		t.Fatalf("expected exit 0 with --severity=warn --json, got err=%v", err)
 	}
-	var out configValidateOutput
+	var out doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -227,7 +228,7 @@ rules:
 	if err := r.Run(context.Background(), []string{"validate", "--target=server", "--json"}); err != nil {
 		t.Fatalf("--target=server failed: %v\nstderr=%s", err, stderr.String())
 	}
-	var srvOnly configValidateOutput
+	var srvOnly doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &srvOnly); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -239,7 +240,7 @@ rules:
 	if err := r.Run(context.Background(), []string{"validate", "--target=both", "--json"}); err != nil {
 		t.Fatalf("--target=both failed: %v\nstderr=%s", err, stderr.String())
 	}
-	var bothOut configValidateOutput
+	var bothOut doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &bothOut); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -307,7 +308,7 @@ rules:
 	if err := r.Run(context.Background(), []string{"validate", "--target=both", "--json"}); err == nil {
 		t.Fatal("expected --target=both to fail when server rejects newer schema field")
 	}
-	var skewOut configValidateOutput
+	var skewOut doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &skewOut); err != nil {
 		t.Fatalf("decode skew JSON: %v\nout=%s", err, stdout.String())
 	}
@@ -320,7 +321,7 @@ rules:
 	if err := r.Run(context.Background(), []string{"validate", "--target=both", "--severity=warn", "--json"}); err != nil {
 		t.Fatalf("expected --severity=warn to exit 0 on skew, got: %v", err)
 	}
-	var skewWarn configValidateOutput
+	var skewWarn doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &skewWarn); err != nil {
 		t.Fatalf("decode skewWarn JSON: %v", err)
 	}
@@ -333,7 +334,7 @@ rules:
 	if err := r.Run(context.Background(), []string{"validate", "--target=both", "--json"}); err != nil {
 		t.Fatalf("expected --target=both without --strict-server to succeed with warning, got: %v", err)
 	}
-	var unreachOut configValidateOutput
+	var unreachOut doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &unreachOut); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -392,14 +393,14 @@ rules:
 	if legacyHits != 1 {
 		t.Fatalf("expected 1 hit to /automation-validate fallback, got %d", legacyHits)
 	}
-	var out configValidateOutput
+	var out doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
 	if !out.Valid || !out.ServerValidated || !strings.Contains(out.ServerWarning, "/automation-validate") {
 		t.Fatalf("unexpected fallback output: %+v", out)
 	}
-	byPath := map[string]configValidateFileOutput{}
+	byPath := map[string]doctor.ConfigValidateFileOutput{}
 	for _, f := range out.Files {
 		byPath[f.Path] = f
 	}
@@ -430,7 +431,7 @@ rules:
 	if err := r.Run(context.Background(), []string{"validate", "--target=both", "--kind=automations", "--json"}); err == nil {
 		t.Fatal("expected error when legacy /automation-validate rejects file")
 	}
-	var rejectOut configValidateOutput
+	var rejectOut doctor.ConfigValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &rejectOut); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}

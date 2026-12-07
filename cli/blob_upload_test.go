@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/cli/internal/transfer"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -82,7 +83,7 @@ func TestAttachBlobIDsUploadsSmallBlobsInBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := uploadBatchBlobs + 10
+	files := transfer.UploadBatchBlobs + 10
 	edits := make([]*corev1.FileEdit, 0, files)
 	for i := 0; i < files; i++ {
 		cached, err := cache.PutBytes([]byte(fmt.Sprintf("content-%d", i)))
@@ -108,8 +109,8 @@ func TestAttachBlobIDsUploadsSmallBlobsInBatches(t *testing.T) {
 // TestAttachBlobIDsUploadsMissingHashesConcurrently: batches go up a few at
 // a time (here one blob per batch, three at once).
 func TestAttachBlobIDsUploadsMissingHashesConcurrently(t *testing.T) {
-	defer func(size int) { uploadBatchBlobs = size }(uploadBatchBlobs)
-	uploadBatchBlobs = 1
+	defer func(size int) { transfer.UploadBatchBlobs = size }(transfer.UploadBatchBlobs)
+	transfer.UploadBatchBlobs = 1
 	cache, err := clientcache.New(filepath.Join(t.TempDir(), "cache"))
 	if err != nil {
 		t.Fatal(err)

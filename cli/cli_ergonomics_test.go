@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gitslice.io/gitslice/cli/internal/cmd/auth"
 )
 
 func TestCheckLogsGrepAndContext(t *testing.T) {
@@ -84,14 +86,14 @@ func TestAutoSubcommandAliases(t *testing.T) {
 }
 
 func TestFormatPendingInvitationsNotice(t *testing.T) {
-	single := formatPendingInvitationsNotice([]authInvitationOutput{
+	single := auth.FormatPendingInvitationsNotice([]auth.InvitationOutput{
 		{Account: "gitslice", Role: "admin", Username: "alice"},
 	}, []string{"alice"})
 	if single != "gitslice (admin) — run `gs account accept gitslice`" {
 		t.Fatalf("single notice = %q", single)
 	}
 
-	forAgent := formatPendingInvitationsNotice([]authInvitationOutput{
+	forAgent := auth.FormatPendingInvitationsNotice([]auth.InvitationOutput{
 		{Account: "gitslice", Role: "admin", Username: "antigravity-nic"},
 	}, []string{"nic"})
 	if forAgent != "gitslice (admin for antigravity-nic) — run `gs account invitations`" {

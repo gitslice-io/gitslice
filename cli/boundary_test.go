@@ -31,17 +31,40 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"github.com/aws/aws-sdk-go-v2",
 	}
 	required := map[string]bool{
-		"gitslice.io/gitslice/cli/internal/selfupdate":  false,
-		"gitslice.io/gitslice/contracts/mcpserver":      false,
-		"gitslice.io/gitslice/cli/mountd":               false,
-		"gitslice.io/gitslice/cli/internal/runnerd":     false,
-		"gitslice.io/gitslice/contracts/workspace":      false,
-		"gitslice.io/gitslice/cli/internal/remoteshell": false,
-		"gitslice.io/gitslice/cli/clibase":              false,
-		"gitslice.io/gitslice/cli/cmd/account":          false,
-		"gitslice.io/gitslice/cli/cmd/configcmd":        false,
-		"gitslice.io/gitslice/cli/cmd/feedback":         false,
-		"gitslice.io/gitslice/cli/cmd/secret":           false,
+		"gitslice.io/gitslice/cli/internal/selfupdate":    false,
+		"gitslice.io/gitslice/contracts/mcpserver":        false,
+		"gitslice.io/gitslice/cli/mountd":                 false,
+		"gitslice.io/gitslice/cli/internal/runnerd":       false,
+		"gitslice.io/gitslice/contracts/workspace":        false,
+		"gitslice.io/gitslice/cli/internal/remoteshell":   false,
+		"gitslice.io/gitslice/cli/clibase":                false,
+		"gitslice.io/gitslice/cli/internal/events":        false,
+		"gitslice.io/gitslice/cli/internal/transfer":      false,
+		"gitslice.io/gitslice/cli/internal/worktree":      false,
+		"gitslice.io/gitslice/cli/internal/cmd/account":   false,
+		"gitslice.io/gitslice/cli/internal/cmd/agent":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/alias":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/auth":      false,
+		"gitslice.io/gitslice/cli/internal/cmd/blame":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/browse":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/claims":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/configcmd": false,
+		"gitslice.io/gitslice/cli/internal/cmd/doctor":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/feedback":  false,
+		"gitslice.io/gitslice/cli/internal/cmd/fs":        false,
+		"gitslice.io/gitslice/cli/internal/cmd/group":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/importcmd": false,
+		"gitslice.io/gitslice/cli/internal/cmd/mcp":       false,
+		"gitslice.io/gitslice/cli/internal/cmd/policy":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/rpc":       false,
+		"gitslice.io/gitslice/cli/internal/cmd/schema":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/search":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/secret":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/shell":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/skill":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/slice":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/tag":       false,
+		"gitslice.io/gitslice/cli/internal/cmd/upgrade":   false,
 	}
 	for _, dep := range deps {
 		dep = strings.TrimSpace(dep)
@@ -77,6 +100,9 @@ func TestExtractedCLILibrariesHaveNoCLIDependencies(t *testing.T) {
 		"gitslice.io/gitslice/client/cache",
 		"gitslice.io/gitslice/cli/internal/selfupdate",
 		"gitslice.io/gitslice/cli/internal/checkexec",
+		"gitslice.io/gitslice/cli/internal/events",
+		"gitslice.io/gitslice/cli/internal/transfer",
+		"gitslice.io/gitslice/cli/internal/worktree",
 	} {
 		out, err := exec.Command("go", "list", "-deps", pkg).CombinedOutput()
 		if err != nil {
@@ -160,10 +186,21 @@ func TestCLICommandSubpackagesAreIsolated(t *testing.T) {
 	const (
 		cliRoot   = "gitslice.io/gitslice/cli"
 		clibasePk = "gitslice.io/gitslice/cli/clibase"
-		cmdPrefix = "gitslice.io/gitslice/cli/cmd/"
+		cmdPrefix = "gitslice.io/gitslice/cli/internal/cmd/"
 	)
 
-	// clibase must not depend on internal/cli root or any cmd/* subpackage.
+	// cli/cmd/... must hold only executable main packages (cmd/gs).
+	binPkgsOut, err := exec.Command("go", "list", "./cmd/...").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list ./cmd/...: %v\n%s", err, binPkgsOut)
+	}
+	for _, pkg := range strings.Fields(string(binPkgsOut)) {
+		if pkg != "gitslice.io/gitslice/cli/cmd/gs" {
+			t.Fatalf("cli/cmd/ must contain only executable main packages (put command libraries under cli/internal/cmd/), found %q", pkg)
+		}
+	}
+
+	// clibase must not depend on cli root or any internal/cmd/* subpackage.
 	baseDeps, err := exec.Command("go", "list", "-deps", clibasePk).CombinedOutput()
 	if err != nil {
 		t.Fatalf("go list -deps %s: %v\n%s", clibasePk, err, baseDeps)
@@ -175,20 +212,17 @@ func TestCLICommandSubpackagesAreIsolated(t *testing.T) {
 		}
 	}
 
-	// Discover every subpackage under internal/cli/cmd/... and verify each one
-	// depends neither on internal/cli root nor on any sibling cmd/* package.
-	pkgsOut, err := exec.Command("go", "list", "./cmd/...").CombinedOutput()
+	// Discover every subpackage under cli/internal/cmd/... and verify each one
+	// depends neither on cli root nor on any sibling internal/cmd/* package.
+	pkgsOut, err := exec.Command("go", "list", "./internal/cmd/...").CombinedOutput()
 	if err != nil {
-		t.Fatalf("go list ./cmd/...: %v\n%s", err, pkgsOut)
+		t.Fatalf("go list ./internal/cmd/...: %v\n%s", err, pkgsOut)
 	}
 	pkgs := strings.Fields(string(pkgsOut))
 	if len(pkgs) == 0 {
-		t.Fatal("expected at least one package under internal/cli/cmd/...")
+		t.Fatal("expected at least one package under cli/internal/cmd/...")
 	}
 	for _, pkg := range pkgs {
-		if pkg == cmdPrefix+"gs" {
-			continue
-		}
 		depsOut, err := exec.Command("go", "list", "-deps", pkg).CombinedOutput()
 		if err != nil {
 			t.Fatalf("go list -deps %s: %v\n%s", pkg, err, depsOut)
@@ -202,5 +236,28 @@ func TestCLICommandSubpackagesAreIsolated(t *testing.T) {
 				t.Fatalf("command subpackage %s unexpectedly depends on sibling %s", pkg, dep)
 			}
 		}
+	}
+}
+
+// TestRootCLIPackageFileCountRatchet prevents new command implementations from
+// landing in the flat root cli package. Lower maxRootCLIFiles as each
+// remaining domain (runner, auto, mount, changeset, stack, workspace) moves
+// into cli/internal/cmd/<domain> or cli/internal/<engine>.
+func TestRootCLIPackageFileCountRatchet(t *testing.T) {
+	const maxRootCLIFiles = 103
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	count := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		count++
+	}
+	if count > maxRootCLIFiles {
+		t.Fatalf("root cli package has %d non-test .go files, exceeding ratchet ceiling %d; put new commands under cli/internal/cmd/<domain>/ or engines under cli/internal/<pkg>/", count, maxRootCLIFiles)
 	}
 }

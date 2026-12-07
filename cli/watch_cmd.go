@@ -5,18 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/cli/internal/runnerd"
+	"gitslice.io/gitslice/cli/internal/events"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	grpcstatus "google.golang.org/grpc/status"
 )
 
 type automationWatchOptions struct {
@@ -53,19 +49,7 @@ func isFailedAutomationStatus(st string) bool {
 	}
 }
 
-func isNonRetryableWatchCode(code codes.Code) bool {
-	switch code {
-	case codes.InvalidArgument, codes.Unauthenticated, codes.PermissionDenied, codes.NotFound, codes.Unimplemented, codes.FailedPrecondition:
-		return true
-	default:
-		return false
-	}
-}
-
-// openPushEventStream opens a resilient push event stream for req. Unless
-// direct is true, it first tries multiplexing through a local running runner's
-// Unix domain socket (reusing its RunnerService.Connect stream) and falls back
-// transparently to NotificationService.WatchEvents with automatic reconnects.
+// openPushEventStream opens a resilient push event stream for req.
 func (r Runner) openPushEventStream(
 	ctx context.Context,
 	conn *grpc.ClientConn,
@@ -73,144 +57,30 @@ func (r Runner) openPushEventStream(
 	direct bool,
 	req *corev1.WatchEventsRequest,
 ) (<-chan *corev1.WatchEvent, <-chan error) {
-	events := make(chan *corev1.WatchEvent, 64)
-	errCh := make(chan error, 1)
-
-	go func() {
-		defer close(events)
-		defer close(errCh)
-
-		// 1. Try local runner socket reuse when permitted.
-		if !direct {
-			sockPath := runnerd.ResolveEventsSocketPath("", r.homeDir(), os.Getenv)
-			if sockPath != "" && strings.TrimSpace(cfg.Token) != "" {
-				localCh, closeLocal, derr := runnerd.DialEventsSocket(ctx, sockPath, cfg.ServerAddr, cfg.Token, runnerd.LocalEventSubscribeRequest{
-					ChangesetIDs:     append([]string(nil), req.GetChangesetIds()...),
-					AutomationRunIDs: append([]string(nil), req.GetAutomationRunIds()...),
-					IncludeInbox:     req.GetIncludeInbox(),
-					IncludeSnapshot:  req.GetIncludeSnapshot(),
-				})
-				if derr == nil {
-					for ev := range localCh {
-						if ev.GetKind() == "heartbeat" {
-							continue
-						}
-						select {
-						case events <- ev:
-						case <-ctx.Done():
-							closeLocal()
-							return
-						}
-					}
-					closeLocal()
-					if ctx.Err() != nil {
-						return
-					}
-					// Runner disconnected mid-watch; seamlessly fall through to direct WatchEvents.
-				}
-			}
-		}
-
-		// 2. Direct NotificationService.WatchEvents with reconnect + backoff.
-		client := corev1.NewNotificationServiceClient(conn)
-		backoff := time.Second
-		reconnectReq := &corev1.WatchEventsRequest{
-			ChangesetIds:     append([]string(nil), req.GetChangesetIds()...),
-			AutomationRunIds: append([]string(nil), req.GetAutomationRunIds()...),
-			IncludeInbox:     req.GetIncludeInbox(),
-			IncludeSnapshot:  req.GetIncludeSnapshot(),
-		}
-		for {
-			if ctx.Err() != nil {
-				return
-			}
-			streamCtx, cancel := context.WithCancel(authContext(ctx, cfg))
-			stream, err := client.WatchEvents(streamCtx, reconnectReq)
-			if err != nil {
-				cancel()
-				if ctx.Err() != nil {
-					return
-				}
-				if isNonRetryableWatchCode(grpcstatus.Code(err)) {
-					errCh <- err
-					return
-				}
-				if serr := sleepWithContext(ctx, backoff); serr != nil {
-					return
-				}
-				backoff = min(backoff*2, 5*time.Second)
-				continue
-			}
-
-			receivedAny := false
-			var recvErr error
-			for {
-				ev, rerr := stream.Recv()
-				if rerr != nil {
-					recvErr = rerr
-					break
-				}
-				receivedAny = true
-				backoff = time.Second
-				if ev.GetKind() == "heartbeat" {
-					continue
-				}
-				select {
-				case events <- ev:
-				case <-ctx.Done():
-					cancel()
-					return
-				}
-			}
-			cancel()
-
-			if ctx.Err() != nil {
-				return
-			}
-			if recvErr != nil && !errors.Is(recvErr, io.EOF) && isNonRetryableWatchCode(grpcstatus.Code(recvErr)) {
-				errCh <- recvErr
-				return
-			}
-			// On reconnect, request a snapshot for changeset/run watches so transitions
-			// during the drop are never missed.
-			if len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0 {
-				reconnectReq.IncludeSnapshot = true
-			}
-			wait := backoff
-			if !receivedAny {
-				backoff = min(backoff*2, 5*time.Second)
-			}
-			if serr := sleepWithContext(ctx, wait); serr != nil {
-				return
-			}
-		}
-	}()
-
-	return events, errCh
+	return events.OpenPushEventStream(
+		ctx,
+		conn,
+		func(c context.Context) context.Context { return authContext(c, cfg) },
+		cfg.ServerAddr,
+		cfg.Token,
+		r.homeDir(),
+		direct,
+		req,
+	)
 }
 
 // startChangesetPushWakeup opens a best-effort push listener for changesetID
 // and signals the returned channel whenever checks or changeset status update.
-// Used by `gs submit` to react immediately instead of waiting on a 5s poll timer.
 func (r Runner) startChangesetPushWakeup(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, changesetID string) (<-chan struct{}, func()) {
-	subCtx, cancel := context.WithCancel(ctx)
-	wake := make(chan struct{}, 1)
-	events, _ := r.openPushEventStream(subCtx, conn, cfg, false, &corev1.WatchEventsRequest{
-		ChangesetIds:    []string{changesetID},
-		IncludeSnapshot: false,
-	})
-	go func() {
-		for ev := range events {
-			switch ev.GetKind() {
-			case "check.updated", "changeset.updated", "automation.updated":
-				select {
-				case wake <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
-	return wake, cancel
+	return events.StartChangesetPushWakeup(
+		ctx,
+		conn,
+		func(c context.Context) context.Context { return authContext(c, cfg) },
+		cfg.ServerAddr,
+		cfg.Token,
+		r.homeDir(),
+		changesetID,
+	)
 }
 
 func (r Runner) runAutomationWatch(ctx context.Context, opts commandOptions, in automationWatchOptions) error {

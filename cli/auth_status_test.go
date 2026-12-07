@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/auth"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -23,7 +24,7 @@ func TestAuthStatusReportsSignedOut(t *testing.T) {
 		t.Fatalf("auth status failed: %v\nstderr:\n%s", err, stderr.String())
 	}
 
-	var got authStatusOutput
+	var got auth.StatusOutput
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("auth status output is not JSON: %v\n%s", err, stdout.String())
 	}
@@ -53,7 +54,7 @@ func TestAuthStatusReportsStoredLoginWithoutToken(t *testing.T) {
 		t.Fatalf("auth status leaked token data:\n%s", stdout.String())
 	}
 
-	var got authStatusOutput
+	var got auth.StatusOutput
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("auth status output is not JSON: %v\n%s", err, stdout.String())
 	}
@@ -80,7 +81,7 @@ func TestAuthStatusReportsInvalidStoredToken(t *testing.T) {
 		t.Fatalf("auth status failed: %v\nstderr:\n%s", err, stderr.String())
 	}
 
-	var got authStatusOutput
+	var got auth.StatusOutput
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("auth status output is not JSON: %v\n%s", err, stdout.String())
 	}
@@ -116,7 +117,11 @@ func TestAuthTokenPrintsValidatedToken(t *testing.T) {
 	if err := r.Run(context.Background(), []string{"auth", "token", "--json"}); err != nil {
 		t.Fatalf("auth token --json failed: %v\nstderr:\n%s", err, stderr.String())
 	}
-	var got authTokenOutput
+	var got struct {
+		Token      string `json:"token"`
+		ServerAddr string `json:"server_addr"`
+		SubjectID  string `json:"subject_id,omitempty"`
+	}
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("auth token JSON is invalid: %v\n%s", err, stdout.String())
 	}

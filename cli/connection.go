@@ -75,6 +75,22 @@ func (r Runner) activeAccount(ctx context.Context, cfg UserConfig, conn *grpc.Cl
 	return "", nil
 }
 
+// personalAccountSlug returns the signed-in subject's personal account slug (the
+// first account from auth status). The account is the user's chosen username and
+// is NOT derivable from the subject id.
+func (r Runner) personalAccountSlug(ctx context.Context, conn *grpc.ClientConn) (string, error) {
+	status, err := corev1.NewAuthServiceClient(conn).GetAuthStatus(ctx, &corev1.GetAuthStatusRequest{})
+	if err != nil {
+		return "", err
+	}
+	// needs_username means no personal account even when Accounts is non-empty:
+	// a claimed agent account is a membership, not the caller's own account.
+	if len(status.Accounts) == 0 || status.NeedsUsername {
+		return "", userError("no_account", "signed-in subject has no personal account yet", "Run gs account choose-username <username> (or choose one in the web app) to create your account.")
+	}
+	return status.Accounts[0], nil
+}
+
 type bearerTokenContextKey struct{}
 
 // insecureContextKey carries --insecure (or Runner.Insecure) down a command's

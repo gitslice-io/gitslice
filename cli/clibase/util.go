@@ -1,6 +1,7 @@
 package clibase
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 
@@ -9,6 +10,34 @@ import (
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
+
+// ShortID truncates a commit or content digest to 12 hex characters.
+func ShortID(id string) string {
+	id = strings.TrimPrefix(id, "sha256:")
+	if len(id) <= 12 {
+		return id
+	}
+	return id[:12]
+}
+
+// SliceRefLabel formats a SliceRef as "account:slice".
+func SliceRefLabel(ref *corev1.SliceRef) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Account + ":" + ref.Slice
+}
+
+// WithSliceSession opens an authenticated session and resolves sliceRef before invoking fn.
+func WithSliceSession(app App, ctx context.Context, slice string, fallbackToWorkspace bool, fn func(s Session, ref *corev1.SliceRef) error) error {
+	return app.WithSession(ctx, func(s Session) error {
+		ref, err := s.ResolveSliceRef(slice, fallbackToWorkspace)
+		if err != nil {
+			return err
+		}
+		return fn(s, ref)
+	})
+}
 
 func FirstNonEmpty(values ...string) string {
 	for _, v := range values {
@@ -26,6 +55,14 @@ func ContainsFold(items []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// NonNilStrings returns a non-nil slice so JSON output encodes `[]` instead of `null`.
+func NonNilStrings(items []string) []string {
+	if items == nil {
+		return []string{}
+	}
+	return items
 }
 
 func NormalizeSlug(value, name string) (string, error) {

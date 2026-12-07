@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"gitslice.io/gitslice/cli/internal/cmd/slice"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -120,7 +121,7 @@ func (r Runner) completeSlices(cmd *cobra.Command, args []string, toComplete str
 	client := corev1.NewSliceServiceClient(conn)
 	var out []string
 	for _, account := range accounts {
-		slices, err := listAllSlices(callCtx, client, account)
+		slices, err := slice.ListAll(callCtx, client, account)
 		if err != nil {
 			continue
 		}
