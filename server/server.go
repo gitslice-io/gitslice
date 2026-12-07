@@ -693,6 +693,10 @@ const (
 	logCompactionBatchSize     = 100
 	logCompactionBatchPause    = 100 * time.Millisecond
 	logCompactionLeaseDuration = 2 * time.Minute
+	// logCompactionLeaseBudget caps how long a replica runs batches inside a
+	// single lease before releasing and re-acquiring a fresh lease, leaving a
+	// safety margin so another replica cannot acquire an expired lease mid-run.
+	logCompactionLeaseBudget = logCompactionLeaseDuration / 2
 )
 
 // runLogCompaction drains completed check_run_logs and automation_run_logs into
@@ -718,28 +722,33 @@ func (a *App) runLogCompaction(ctx context.Context) {
 			more := false
 			storage.WithLease(ctx, a.infra.db.Coordinator(), "run_log_compaction", a.nodeID, logCompactionLeaseDuration, func(leaseCtx context.Context) {
 				const maxBatchesPerLease = 50
+				leaseStarted := time.Now()
+				// Hard ceiling slightly inside the lease TTL so even a slow
+				// batch cancels before another replica can take over.
+				runCtx, cancel := context.WithTimeout(leaseCtx, logCompactionLeaseDuration-10*time.Second)
+				defer cancel()
 				for i := 0; i < maxBatchesPerLease; i++ {
-					if leaseCtx.Err() != nil {
+					if runCtx.Err() != nil {
 						return
 					}
 					var batchWork int64
 					if hasArchiver {
-						stats, err := archiver.CompactRunLogs(leaseCtx, logCompactionBatchSize)
+						stats, err := archiver.CompactRunLogs(runCtx, logCompactionBatchSize)
 						totalLogs.Add(stats)
 						batchWork += int64(stats.TotalRunsCompacted())
 						if err != nil {
-							if leaseCtx.Err() == nil {
+							if runCtx.Err() == nil {
 								slog.Warn("run log compaction batch failed", "error", err)
 							}
 							return
 						}
 					}
 					if hasMaintainer {
-						sqlStats, err := maintainer.CompactSQLStorage(leaseCtx, logCompactionBatchSize, outboxBefore, pendingBefore)
+						sqlStats, err := maintainer.CompactSQLStorage(runCtx, logCompactionBatchSize, outboxBefore, pendingBefore)
 						totalSQL.Add(sqlStats)
 						batchWork += sqlStats.TotalItemsProcessed()
 						if err != nil {
-							if leaseCtx.Err() == nil {
+							if runCtx.Err() == nil {
 								slog.Warn("sql storage compaction batch failed", "error", err)
 							}
 							return
@@ -748,12 +757,12 @@ func (a *App) runLogCompaction(ctx context.Context) {
 					if batchWork == 0 {
 						return
 					}
-					if i == maxBatchesPerLease-1 {
+					if i == maxBatchesPerLease-1 || time.Since(leaseStarted) >= logCompactionLeaseBudget {
 						more = true
 						return
 					}
 					select {
-					case <-leaseCtx.Done():
+					case <-runCtx.Done():
 						return
 					case <-time.After(logCompactionBatchPause):
 					}
