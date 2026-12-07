@@ -254,3 +254,94 @@ exit 1
 		t.Fatalf("expected orphaned network to be removed after container removal: %v", err)
 	}
 }
+
+func TestPodmanCNISharedServiceNetNS(t *testing.T) {
+	// serviceRunArgsForRuntime omits --network-alias for none, "", and container:*.
+	anchorOffline, err := serviceRunArgsForRuntime("gitslice-svc-a", "none", checks.ServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
+	if err != nil {
+		t.Fatalf("anchorOffline error = %v", err)
+	}
+	if !containsArgPair(anchorOffline, "--network", "none") {
+		t.Fatalf("anchorOffline = %#v, want --network none", anchorOffline)
+	}
+	if containsArg(anchorOffline, "--network-alias") {
+		t.Fatalf("anchorOffline = %#v, must not pass --network-alias", anchorOffline)
+	}
+
+	anchorOnline, err := serviceRunArgsForRuntime("gitslice-svc-a", "", checks.ServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
+	if err != nil {
+		t.Fatalf("anchorOnline error = %v", err)
+	}
+	if containsArg(anchorOnline, "--network") || containsArg(anchorOnline, "--network-alias") {
+		t.Fatalf("anchorOnline = %#v, must omit --network and --network-alias", anchorOnline)
+	}
+
+	peerArgs, err := serviceRunArgsForRuntime("gitslice-svc-b", "container:gitslice-svc-a", checks.ServiceSpec{Name: "redis", Image: "redis:7"}, "", true)
+	if err != nil {
+		t.Fatalf("peerArgs error = %v", err)
+	}
+	if !containsArgPair(peerArgs, "--network", "container:gitslice-svc-a") {
+		t.Fatalf("peerArgs = %#v, want --network container:gitslice-svc-a", peerArgs)
+	}
+	if containsArg(peerArgs, "--network-alias") {
+		t.Fatalf("peerArgs = %#v, must not pass --network-alias", peerArgs)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// End-to-end startServices with fake Podman CNI verifies zero `network create`/`rm`
+	// calls, offline anchor (--network none), peer joining container:<anchor>,
+	// hosts mapping, and reverse-order cleanup.
+	dir := t.TempDir()
+	callsLog := filepath.Join(dir, "calls.log")
+	fakePodman := filepath.Join(dir, "podman")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %q
+if [ "$1" = "network" ]; then
+  echo "unexpected CNI network call: $*" >&2
+  exit 1
+fi
+exit 0
+`, callsLog)
+	if err := os.WriteFile(fakePodman, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := RuntimeInfo{Name: "podman", Path: fakePodman, Rootless: true, PodmanCNI: true}
+	svc, _, res, err := startServices(context.Background(), rt, checks.CheckSpec{
+		Services: []checks.ServiceSpec{
+			{Name: "postgres", Image: "postgres:16"},
+			{Name: "redis", Image: "redis:7"},
+		},
+	})
+	if err != nil || res != nil {
+		t.Fatalf("startServices() = (%v, %v), want nil error/result", res, err)
+	}
+	if !strings.HasPrefix(svc.network, "container:"+serviceNamePrefix) {
+		t.Fatalf("svc.network = %q, want container:%s...", svc.network, serviceNamePrefix)
+	}
+	if !reflect.DeepEqual(svc.hosts, []string{"postgres", "redis"}) {
+		t.Fatalf("svc.hosts = %#v, want [postgres redis]", svc.hosts)
+	}
+	svc.stop()
+
+	raw, err := os.ReadFile(callsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("calls = %#v, want 4 (2 runs + 2 rms, zero network calls)", lines)
+	}
+	if !strings.Contains(lines[0], "--network none") {
+		t.Fatalf("first service call = %q, want --network none", lines[0])
+	}
+	if !strings.Contains(lines[1], "--network "+svc.network) {
+		t.Fatalf("second service call = %q, want --network %s", lines[1], svc.network)
+	}
+	if !strings.Contains(lines[2], svc.containers[1]) || !strings.Contains(lines[3], svc.containers[0]) {
+		t.Fatalf("expected reverse-order cleanup, got %q then %q", lines[2], lines[3])
+	}
+}

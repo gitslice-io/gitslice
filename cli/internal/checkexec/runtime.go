@@ -21,6 +21,10 @@ type RuntimeInfo struct {
 	// Rootless is true when the runtime maps container root to the user who
 	// runs it, so a container already owns what that user owns.
 	Rootless bool
+	// PodmanCNI is true for rootless Podman using the legacy CNI network
+	// backend (Podman 3.x or explicit CNI), which rejects combining custom CNI
+	// networks with --userns=keep-id and cannot run dnsname on --internal.
+	PodmanCNI bool
 	// Err says why no runtime is usable: none installed, or its daemon does
 	// not answer (stopped, or this user may not talk to it).
 	Err error
@@ -175,10 +179,26 @@ func probeRuntime(ctx context.Context, name, path string) RuntimeInfo {
 	}
 	text := strings.TrimSpace(string(out))
 	rootless := strings.Contains(text, "rootless")
+	podmanCNI := false
 	if name == "podman" {
 		rootless = text == "true"
+		if rootless {
+			podmanCNI = probePodmanCNI(ctx, path)
+		}
 	}
-	return RuntimeInfo{Path: path, Name: name, Rootless: rootless}
+	return RuntimeInfo{Path: path, Name: name, Rootless: rootless, PodmanCNI: podmanCNI}
+}
+
+func probePodmanCNI(ctx context.Context, path string) bool {
+	cmd := exec.CommandContext(ctx, path, "info", "--format", "{{.Host.NetworkBackend}}")
+	cmd.Env = containerClientEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// Podman 3.x has no Host.NetworkBackend template field because CNI is
+		// its only network backend.
+		return strings.Contains(string(out), "NetworkBackend")
+	}
+	return strings.EqualFold(strings.TrimSpace(string(out)), "cni")
 }
 
 // userArgs make a container run as the daemon's user, so it can read and

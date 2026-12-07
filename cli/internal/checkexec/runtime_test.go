@@ -151,3 +151,51 @@ func TestPodmanClientEnvRegistriesFallback(t *testing.T) {
 		t.Fatalf("CONTAINERS_REGISTRIES_CONF count = %d, want 1", count)
 	}
 }
+
+func TestProbePodmanCNIDetection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+
+	// Podman 3.x: Host.NetworkBackend template field does not exist -> CNI.
+	dirV3 := t.TempDir()
+	binV3 := writeFakeRuntimeBin(t, dirV3, "podman", `#!/bin/sh
+if [ "$3" = "{{.Host.NetworkBackend}}" ]; then
+  echo "Error: template: info:1:7: executing \"info\" at <.Host.NetworkBackend>: can't evaluate field NetworkBackend in type *define.HostInfo" >&2
+  exit 125
+fi
+echo "true"
+`)
+	rt := probeRuntime(context.Background(), "podman", binV3)
+	if !rt.OK() || !rt.Rootless || !rt.PodmanCNI {
+		t.Fatalf("podman 3.x probeRuntime = %+v, want OK rootless PodmanCNI=true", rt)
+	}
+
+	// Podman 4.x with explicit CNI backend -> CNI.
+	dirCNI := t.TempDir()
+	binCNI := writeFakeRuntimeBin(t, dirCNI, "podman", `#!/bin/sh
+if [ "$3" = "{{.Host.NetworkBackend}}" ]; then
+  echo "cni"
+  exit 0
+fi
+echo "true"
+`)
+	rt = probeRuntime(context.Background(), "podman", binCNI)
+	if !rt.OK() || !rt.Rootless || !rt.PodmanCNI {
+		t.Fatalf("podman cni probeRuntime = %+v, want OK rootless PodmanCNI=true", rt)
+	}
+
+	// Podman 4.x/5.x with netavark -> PodmanCNI=false.
+	dirNetavark := t.TempDir()
+	binNetavark := writeFakeRuntimeBin(t, dirNetavark, "podman", `#!/bin/sh
+if [ "$3" = "{{.Host.NetworkBackend}}" ]; then
+  echo "netavark"
+  exit 0
+fi
+echo "true"
+`)
+	rt = probeRuntime(context.Background(), "podman", binNetavark)
+	if !rt.OK() || !rt.Rootless || rt.PodmanCNI {
+		t.Fatalf("podman netavark probeRuntime = %+v, want OK rootless PodmanCNI=false", rt)
+	}
+}

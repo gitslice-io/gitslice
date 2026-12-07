@@ -42,10 +42,12 @@ var validServiceHostPattern = regexp.MustCompile(`\A[a-z0-9]([a-z0-9-]{0,61}[a-z
 // runServices are the service containers of one check run and the network
 // they share with it.
 type runServices struct {
-	rt         RuntimeInfo
-	network    string
-	hosts      []string // service names the check resolves to 127.0.0.1, on the host network
-	containers []string
+	rt            RuntimeInfo
+	network       string
+	sharedNet     bool     // share the first service container's network namespace (Podman CNI)
+	sharedNetBase string   // network for the anchor service container ("none" when offline, "" for default)
+	hosts         []string // service names the check resolves to 127.0.0.1
+	containers    []string
 }
 
 // startServices creates a network for one run, starts every service on it
@@ -66,15 +68,29 @@ func startServices(ctx context.Context, rt RuntimeInfo, spec checks.CheckSpec) (
 	if err != nil {
 		return nil, "", nil, err
 	}
-	s := &runServices{rt: rt, network: networkNamePrefix + suffix}
-	if HostNetwork() {
+	s := &runServices{rt: rt}
+	switch {
+	case HostNetwork():
 		// No network of its own: the services listen on the host's, and the
 		// check finds them by name at 127.0.0.1.
 		s.network = hostNetwork
 		for _, service := range spec.Services {
 			s.hosts = append(s.hosts, service.Name)
 		}
-	} else {
+	case rt.Rootless && rt.PodmanCNI:
+		// Legacy Podman CNI cannot combine custom CNI networks with
+		// --userns=keep-id (nor dnsname with --internal). Share the first
+		// service container's network namespace (--network=container:<first>)
+		// and map every service name to 127.0.0.1 via --add-host.
+		s.sharedNet = true
+		if !spec.Network {
+			s.sharedNetBase = "none"
+		}
+		for _, service := range spec.Services {
+			s.hosts = append(s.hosts, service.Name)
+		}
+	default:
+		s.network = networkNamePrefix + suffix
 		if err := createRunNetwork(ctx, rt, s.network, !spec.Network); err != nil {
 			return nil, "", nil, err
 		}
@@ -136,12 +152,16 @@ func serviceRunArgsForRuntime(name, network string, service checks.ServiceSpec, 
 	args := []string{
 		"run", "-d",
 		"--name", name,
-		"--network", network,
+	}
+	if network != "" {
+		args = append(args, "--network", network)
+	}
+	args = append(args,
 		// No --cap-drop=ALL here, unlike the check's own container: service
 		// images such as postgres start as root and need CHOWN, SETUID and
 		// SETGID to set up their data folder and switch to their own user.
 		"--security-opt=no-new-privileges",
-	}
+	)
 	// As in containerRunArgs, each limit is only passed for a controller
 	// this host actually has (see cgroupControllerAvailableForRuntime).
 	if cgroupControllerAvailableForRuntime(rootless, "pids") {
@@ -154,7 +174,7 @@ func serviceRunArgsForRuntime(name, network string, service checks.ServiceSpec, 
 		args = append(args, "--cpus="+cpuLimit)
 	}
 	args = append(args, managedContainerLabelArgs()...)
-	if network != hostNetwork {
+	if network != "" && network != hostNetwork && network != "none" && !strings.HasPrefix(network, "container:") {
 		args = append(args, "--network-alias", service.Name)
 	}
 	if envFile != "" {
@@ -176,7 +196,11 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 	}
 	defer cleanupEnv()
 
-	args, err := serviceRunArgsForRuntime(name, s.network, service, envFile, s.rt.Rootless)
+	svcNetwork := s.network
+	if s.sharedNet && svcNetwork == "" {
+		svcNetwork = s.sharedNetBase
+	}
+	args, err := serviceRunArgsForRuntime(name, svcNetwork, service, envFile, s.rt.Rootless)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +216,9 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 			Summary:  fmt.Sprintf("service %s did not start", service.Name),
 			Log:      string(out),
 		}, nil
+	}
+	if s.sharedNet && s.network == "" {
+		s.network = "container:" + name
 	}
 	if strings.TrimSpace(service.Ready) == "" {
 		return nil, nil
@@ -247,10 +274,10 @@ func (s *runServices) stop() {
 	if s == nil {
 		return
 	}
-	for _, name := range s.containers {
-		removeContainer(s.rt.Path, name)
+	for i := len(s.containers) - 1; i >= 0; i-- {
+		removeContainer(s.rt.Path, s.containers[i])
 	}
-	if s.network == "" || s.network == hostNetwork {
+	if s.network == "" || s.network == hostNetwork || strings.HasPrefix(s.network, "container:") {
 		return
 	}
 	// Retry network removal briefly because container runtimes (especially
