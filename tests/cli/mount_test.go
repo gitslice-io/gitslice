@@ -69,6 +69,27 @@ func startMount(t *testing.T, home, cwd string, args ...string) <-chan error {
 	if !mounted(dir) {
 		t.Fatal("the mount did not come up")
 	}
+	// ServeMount binds the control socket after the FUSE mount appears in
+	// /proc/self/mountinfo, so wait briefly for the control daemon to come up.
+	for i := 0; i < 100; i++ {
+		if out, err := runCLIResult(home, cwd, "mount", "status", dir, "--json"); err == nil {
+			var st struct {
+				Mounted bool `json:"mounted"`
+				Daemon  *struct {
+					Opens int64 `json:"opens"`
+				} `json:"daemon"`
+			}
+			if json.Unmarshal([]byte(out), &st) == nil && st.Mounted && st.Daemon != nil {
+				return done
+			}
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("gs mount ended before control socket was ready: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	t.Fatal("mount control daemon did not become ready")
 	return done
 }
 

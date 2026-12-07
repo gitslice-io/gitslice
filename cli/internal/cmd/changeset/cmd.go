@@ -180,7 +180,7 @@ type Deps struct {
 	MaterializeWorkspaceSnapshot func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, ws workspace.Config, snapshot workspace.BaseSnapshot) error
 	MaterializeSnapshotDeltaAt   func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, ws workspace.Config, root string, currentBase, targetSnapshot workspace.BaseSnapshot, pathsToMaterialize map[string]bool) error
 	RunWorkspaceSync             func(ctx context.Context, opts clibase.Options, mergeStrategy string) error
-	PrepareModifySync            func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, ws workspace.Config, state workspace.State, oldBaseCommitID, newBaseCommitID string, excludePatterns []string) (ModifySyncPrepared, error)
+	PrepareModifySync            func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, ws workspace.Config, state workspace.State, oldBaseCommitID, newBaseCommitID string, excludePatterns []string, landedAncestorEdits []*corev1.FileEdit) (ModifySyncPrepared, error)
 }
 
 // ValidateExcludePatterns validates --exclude glob patterns and maps syntax

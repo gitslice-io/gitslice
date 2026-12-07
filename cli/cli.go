@@ -765,7 +765,7 @@ func (r Runner) changesetDeps() changeset.Deps {
 		RunWorkspaceSync: func(ctx context.Context, opts clibase.Options, mergeStrategy string) error {
 			return workspacecmd.RunSync(r.asApp(), r.workspaceDeps(), ctx, opts, mergeStrategy)
 		},
-		PrepareModifySync: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, state WorkspaceState, oldBaseCommitID, newBaseCommitID string, excludePatterns []string) (changeset.ModifySyncPrepared, error) {
+		PrepareModifySync: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, state WorkspaceState, oldBaseCommitID, newBaseCommitID string, excludePatterns []string, landedAncestorEdits []*corev1.FileEdit) (changeset.ModifySyncPrepared, error) {
 			root, err := r.workspaceRoot()
 			if err != nil {
 				return changeset.ModifySyncPrepared{}, err
@@ -809,6 +809,17 @@ func (r Runner) changesetDeps() changeset.Deps {
 			if err != nil {
 				return changeset.ModifySyncPrepared{}, err
 			}
+			planBase := base
+			if len(landedAncestorEdits) > 0 {
+				clonedFiles := make(map[string]BaseSnapshotFile, len(base.Files))
+				for k, v := range base.Files {
+					clonedFiles[k] = v
+				}
+				planBase = BaseSnapshot{CommitID: base.CommitID, Files: clonedFiles}
+				if err := worktree.ApplyFileEditsToSnapshot(ws, &planBase, landedAncestorEdits); err != nil {
+					return changeset.ModifySyncPrepared{}, err
+				}
+			}
 			cache, err := r.objectCache()
 			if err != nil {
 				return changeset.ModifySyncPrepared{}, err
@@ -817,13 +828,13 @@ func (r Runner) changesetDeps() changeset.Deps {
 			if err != nil {
 				return changeset.ModifySyncPrepared{}, err
 			}
-			plan := workspacecmd.BuildSyncPlan(oldBaseCommitID, newBaseCommitID, base, current, remoteFiles)
+			plan := workspacecmd.BuildSyncPlan(oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles)
 			blobClient := corev1.NewBlobServiceClient(conn)
 			sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
-			if err := workspacecmd.PrefetchSyncPlanBlobs(callCtx, repo, blobClient, sliceRef, cache, oldBaseCommitID, newBaseCommitID, base, remoteFiles, plan, driver.IsLazy()); err != nil {
+			if err := workspacecmd.PrefetchSyncPlanBlobs(callCtx, repo, blobClient, sliceRef, cache, oldBaseCommitID, newBaseCommitID, planBase, remoteFiles, plan, driver.IsLazy()); err != nil {
 				return changeset.ModifySyncPrepared{}, err
 			}
-			if err := workspacecmd.ApplySyncMergeStrategy(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, workspacecmd.DefaultSyncMergeStrategy, base, current, remoteFiles, &plan); err != nil {
+			if err := workspacecmd.ApplySyncMergeStrategy(callCtx, repo, cache, oldBaseCommitID, newBaseCommitID, workspacecmd.DefaultSyncMergeStrategy, planBase, current, remoteFiles, &plan); err != nil {
 				return changeset.ModifySyncPrepared{}, err
 			}
 			remoteSnapshot := BaseSnapshot{CommitID: newBaseCommitID, Files: remoteBaseSnapshotFiles(remoteFiles)}
@@ -831,7 +842,7 @@ func (r Runner) changesetDeps() changeset.Deps {
 			if !driver.IsLazy() {
 				conflictRoot = root
 			}
-			edits, err := workspacecmd.BuildSyncChangesetEdits(callCtx, repo, blobClient, sliceRef, cache, conflictRoot, oldBaseCommitID, newBaseCommitID, base, current, remoteFiles, remoteSnapshot, plan)
+			edits, err := workspacecmd.BuildSyncChangesetEdits(callCtx, repo, blobClient, sliceRef, cache, conflictRoot, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, remoteSnapshot, plan)
 			if err != nil {
 				return changeset.ModifySyncPrepared{}, err
 			}
@@ -843,7 +854,7 @@ func (r Runner) changesetDeps() changeset.Deps {
 				Conflicts: plan.Conflicts,
 				Commit: func(commitCtx context.Context, updatedWS WorkspaceConfig, updatedState WorkspaceState, patchsetID string, conflicts []WorkspaceConflict) error {
 					cCallCtx := authContext(commitCtx, cfg)
-					if err := driver.ApplySyncPlan(commitCtx, cCallCtx, repo, cache, updatedWS, oldBaseCommitID, newBaseCommitID, base, current, remoteFiles, plan, false, false); err != nil {
+					if err := driver.ApplySyncPlan(commitCtx, cCallCtx, repo, cache, updatedWS, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, false, false); err != nil {
 						return err
 					}
 					conflictUpdate := &WorkspaceConflictState{}

@@ -358,3 +358,83 @@ func TestSubmitReportsAlreadyFailedCheckLogAndFastFailsOnFolderRequiredCheck(t *
 		t.Fatalf("expected direct gs submit <cs> on already-failed check to inline log tail:\n%s", directStderr)
 	}
 }
+
+func TestStackedModifySyncAfterAncestorLandsWithoutDeadlock(t *testing.T) {
+	t.Parallel()
+	ts := startTestServer(t)
+	home := t.TempDir()
+	ws := t.TempDir()
+	other := t.TempDir()
+	loginTestCLI(t, ts, home, ws)
+	runCLI(t, home, ws, "workspace", "init", "acme/payment")
+	runCLI(t, home, other, "workspace", "init", "acme/payment")
+
+	// Case 1: 3-level stack c1 -> c2 -> c3; c1 lands while checked out on c3
+	// with uncommitted local edits. gs sync hints gs modify --sync, and
+	// gs modify --sync must capture local edits and restack without deadlocking
+	// on workspace_base_mismatch.
+	writeWorkspaceFile(t, ws, "acme/payment/s1.go", "package payment\nconst S1 = 1\n")
+	runCLI(t, home, ws, "create", "-m", "stack layer 1", "--all")
+	c1ID := workspaceState(t, ws).CurrentChangesetID
+
+	writeWorkspaceFile(t, ws, "acme/payment/s2.go", "package payment\nconst S2 = 2\n")
+	runCLI(t, home, ws, "create", "-m", "stack layer 2", "--all")
+	c2ID := workspaceState(t, ws).CurrentChangesetID
+
+	writeWorkspaceFile(t, ws, "acme/payment/s3.go", "package payment\nconst S3 = 3\n")
+	runCLI(t, home, ws, "create", "-m", "stack layer 3", "--all")
+	c3ID := workspaceState(t, ws).CurrentChangesetID
+
+	// Land c1 while ws stays checked out on c3 at the old base commit.
+	runCLI(t, home, other, "submit", c1ID)
+
+	// Make an uncommitted local edit on c3.
+	writeWorkspaceFile(t, ws, "acme/payment/s3.go", "package payment\nconst S3 = 33\n")
+
+	// gs sync detects uncommitted local edits and guides the user to gs modify --sync.
+	if _, stderr := runCLIFails(t, home, ws, "sync"); !strings.Contains(stderr, "gs modify --sync") {
+		t.Fatalf("expected gs sync to guide user to gs modify --sync, got stderr:\n%s", stderr)
+	}
+	// gs status must also succeed without workspace_base_mismatch.
+	runCLI(t, home, ws, "status")
+
+	// gs modify --sync must succeed cleanly without workspace_base_mismatch!
+	runCLI(t, home, ws, "modify", "--sync")
+	if got := workspaceState(t, ws).CurrentChangesetID; got != c3ID {
+		t.Fatalf("after modify --sync on c3 CurrentChangesetID = %q, want %q", got, c3ID)
+	}
+	assertWorkspaceFile(t, ws, "acme/payment/s1.go", "package payment\nconst S1 = 1\n")
+	assertWorkspaceFile(t, ws, "acme/payment/s2.go", "package payment\nconst S2 = 2\n")
+	assertWorkspaceFile(t, ws, "acme/payment/s3.go", "package payment\nconst S3 = 33\n")
+
+	// Case 2: 2-level stack (promoted root) c2 -> c3; land c2 while checked out
+	// on c3 (promoting c3 to root) AND advance main on c2's file s2.go from
+	// another workspace. Local edits on c3 must sync cleanly via gs modify --sync
+	// without false add/add conflicts on s2.go and without folding s2.go into c3.
+	runCLI(t, home, other, "submit", c2ID)
+	runCLI(t, home, other, "sync")
+	submitWorkspaceFile(t, home, other, "acme/payment/s2.go", "package payment\nconst S2 = 200\n", "upstream update to s2")
+
+	// Make a local edit on promoted root c3.
+	writeWorkspaceFile(t, ws, "acme/payment/s3.go", "package payment\nconst S3 = 333\n")
+
+	// Plain gs modify (without --sync) must refuse to fold landed c2 into c3
+	// and point the user to gs modify --sync.
+	if _, stderr := runCLIFails(t, home, ws, "modify"); !strings.Contains(stderr, "gs modify --sync") {
+		t.Fatalf("expected plain gs modify on promoted root to direct user to gs modify --sync, got stderr:\n%s", stderr)
+	}
+
+	// gs modify --sync must cleanly fast-forward s2.go to upstream's 200 and
+	// update c3 with only s3.go = 333.
+	runCLI(t, home, ws, "modify", "--sync")
+	assertWorkspaceFile(t, ws, "acme/payment/s2.go", "package payment\nconst S2 = 200\n")
+	assertWorkspaceFile(t, ws, "acme/payment/s3.go", "package payment\nconst S3 = 333\n")
+
+	// Submitting c3 now must land cleanly and preserve upstream's S2 = 200.
+	runCLI(t, home, ws, "submit")
+	verify := t.TempDir()
+	runCLI(t, home, verify, "workspace", "init", "acme/payment")
+	assertWorkspaceFile(t, verify, "acme/payment/s1.go", "package payment\nconst S1 = 1\n")
+	assertWorkspaceFile(t, verify, "acme/payment/s2.go", "package payment\nconst S2 = 200\n")
+	assertWorkspaceFile(t, verify, "acme/payment/s3.go", "package payment\nconst S3 = 333\n")
+}

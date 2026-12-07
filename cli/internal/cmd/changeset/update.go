@@ -189,6 +189,16 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		updateReq.BaseKind = "patchset"
 		updateReq.BasePatchsetId = parent.CurrentPatchsetId
 		updateReq.ExpectedParentPatchsetId = parent.CurrentPatchsetId
+	} else if stack != nil {
+		if _, hasLandedParent, landErr := worktree.ResolveLandedParentEdits(ctx, host, conn, cfg, state.BaseCommitID, stack, cs); landErr != nil {
+			return landErr
+		} else if hasLandedParent {
+			return clibase.UserError(
+				"parent_landed_needs_sync",
+				"parent changeset has already landed and this changeset must be rebased onto the new base",
+				"Run gs modify --sync to capture local changes and rebase onto the latest base in one patchset.",
+			)
+		}
 	}
 	var (
 		edits       []*corev1.FileEdit
@@ -442,10 +452,23 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 		return deps.RunWorkspaceSync(ctx, opts, defaultWorkspaceSyncMergeStrategy)
 	}
 
+	var landedAncestorEdits []*corev1.FileEdit
+	if cs.StackId != "" {
+		stack, stackErr := corev1.NewChangesetStackServiceClient(conn).GetStack(callCtx, &corev1.GetStackRequest{StackId: cs.StackId})
+		if stackErr != nil {
+			return stackErr
+		}
+		var landErr error
+		landedAncestorEdits, _, landErr = worktree.ResolveLandedParentEdits(ctx, host, conn, cfg, oldBaseCommitID, stack, cs)
+		if landErr != nil {
+			return landErr
+		}
+	}
+
 	if deps.PrepareModifySync == nil {
 		return requireHostCallback("modify sync")
 	}
-	prepared, err := deps.PrepareModifySync(ctx, conn, cfg, ws, state, oldBaseCommitID, newBaseCommitID, deps.ExcludePatterns)
+	prepared, err := deps.PrepareModifySync(ctx, conn, cfg, ws, state, oldBaseCommitID, newBaseCommitID, deps.ExcludePatterns, landedAncestorEdits)
 	if err != nil {
 		return err
 	}

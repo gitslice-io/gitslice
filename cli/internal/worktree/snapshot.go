@@ -11,6 +11,8 @@ import (
 	"gitslice.io/gitslice/cli/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 // SnapshotEditsStats reports scan, blob upload, and diff timing telemetry.
@@ -225,16 +227,174 @@ func StackSnapshotThroughChangesetFromBase(ctx context.Context, h Host, conn *gr
 		clonedFiles[k] = v
 	}
 	base.Files = clonedFiles
-	changesets, err := ResolveStackPathChangesets(ctx, h, conn, cfg, base.CommitID, stack, throughChangesetID)
+	patchsets, err := ResolveStackPathPatchsets(ctx, h, conn, cfg, base.CommitID, stack, throughChangesetID)
 	if err != nil {
 		return workspace.BaseSnapshot{}, err
 	}
-	for _, cs := range changesets {
-		if err := ApplyCurrentPatchsetToSnapshot(ws, &base, cs); err != nil {
+	for _, ps := range patchsets {
+		if ps == nil {
+			continue
+		}
+		if err := ApplyFileEditsToSnapshot(ws, &base, ps.FileEdits); err != nil {
 			return workspace.BaseSnapshot{}, err
 		}
 	}
 	return base, nil
+}
+
+// ResolveStackPathPatchsets resolves the ordered patchsets from the root of
+// stack through throughChangesetID's current patchset. When an ancestor has
+// already landed on the server (advancing stack.BaseCommitId ahead of the
+// workspace's baseCommitID) while throughChangesetID's current patchset still
+// chains via BasePatchsetId back to a commit-based root at baseCommitID, it
+// returns that full patchset chain (including landed ancestors) so commands
+// like gs modify, gs modify --sync, and gs status match the workspace tree
+// without deadlocking on workspace_base_mismatch.
+func ResolveStackPathPatchsets(ctx context.Context, h Host, conn *grpc.ClientConn, cfg workspace.UserConfig, baseCommitID string, stack *corev1.ChangesetStack, throughChangesetID string) ([]*corev1.Patchset, error) {
+	if stack == nil || strings.TrimSpace(throughChangesetID) == "" {
+		return nil, nil
+	}
+	if baseCommitID == "" || stack.BaseCommitId == "" || baseCommitID == stack.BaseCommitId {
+		changesets, err := ResolveStackPathChangesets(ctx, h, conn, cfg, baseCommitID, stack, throughChangesetID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*corev1.Patchset, 0, len(changesets))
+		for _, cs := range changesets {
+			if ps := CurrentPatchset(cs); ps != nil {
+				out = append(out, ps)
+			}
+		}
+		return out, nil
+	}
+	entries := map[string]*corev1.ChangesetStackEntry{}
+	for _, entry := range stack.Entries {
+		if entry != nil && entry.ChangesetId != "" {
+			entries[entry.ChangesetId] = entry
+		}
+	}
+	targetEntry := entries[strings.TrimSpace(throughChangesetID)]
+	if targetEntry == nil {
+		return nil, UserError("stack_entry_not_found", "changeset not found", "Run gs deps to inspect available changesets.")
+	}
+	targetCS, err := ensureStackEntryChangeset(ctx, h, conn, cfg, targetEntry)
+	if err != nil {
+		return nil, err
+	}
+	if ps := CurrentPatchset(targetCS); ps != nil && ps.Id != "" {
+		chain, ok, err := resolvePatchsetChainAnchoredAtBase(ctx, h, conn, cfg, baseCommitID, stack, ps.Id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return chain, nil
+		}
+	}
+	return nil, UserError(
+		"workspace_base_mismatch",
+		"workspace base does not match the active dependency tree base",
+		"Run gs sync before editing these dependencies, or initialize a fresh workspace.",
+	)
+}
+
+// ResolveLandedParentEdits reports whether cs (a promoted root with
+// ParentChangesetId == "") still has a current patchset based on a landed
+// ancestor patchset chain in stack rooted at baseCommitID. When true, it
+// returns the ordered FileEdits of those landed ancestors so callers can
+// reconstruct the materialized base of cs without folding landed ancestor
+// changes into cs.
+func ResolveLandedParentEdits(ctx context.Context, h Host, conn *grpc.ClientConn, cfg workspace.UserConfig, baseCommitID string, stack *corev1.ChangesetStack, cs *corev1.Changeset) ([]*corev1.FileEdit, bool, error) {
+	if cs == nil || strings.TrimSpace(cs.ParentChangesetId) != "" || stack == nil {
+		return nil, false, nil
+	}
+	if baseCommitID == "" || stack.BaseCommitId == "" || baseCommitID == stack.BaseCommitId {
+		return nil, false, nil
+	}
+	ps := CurrentPatchset(cs)
+	if ps == nil || strings.TrimSpace(ps.BasePatchsetId) == "" {
+		return nil, false, nil
+	}
+	if ps.BaseKind != "" && ps.BaseKind != "patchset" {
+		return nil, false, nil
+	}
+	chain, ok, err := resolvePatchsetChainAnchoredAtBase(ctx, h, conn, cfg, baseCommitID, stack, ps.BasePatchsetId)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	var edits []*corev1.FileEdit
+	for _, ancestorPS := range chain {
+		if ancestorPS != nil {
+			edits = append(edits, ancestorPS.FileEdits...)
+		}
+	}
+	return edits, true, nil
+}
+
+func ensureStackEntryChangeset(ctx context.Context, h Host, conn *grpc.ClientConn, cfg workspace.UserConfig, entry *corev1.ChangesetStackEntry) (*corev1.Changeset, error) {
+	if entry == nil {
+		return nil, nil
+	}
+	if entry.Changeset != nil && len(entry.Changeset.Patchsets) > 0 {
+		return entry.Changeset, nil
+	}
+	if conn == nil {
+		return entry.Changeset, nil
+	}
+	cs, err := corev1.NewChangesetServiceClient(conn).GetChangeset(h.authContext(ctx, cfg), &corev1.GetChangesetRequest{ChangesetId: entry.ChangesetId})
+	if err != nil {
+		if entry.Changeset != nil && (grpcstatus.Code(err) == codes.Unimplemented || grpcstatus.Code(err) == codes.NotFound) {
+			return entry.Changeset, nil
+		}
+		return nil, err
+	}
+	entry.Changeset = cs
+	return cs, nil
+}
+
+func resolvePatchsetChainAnchoredAtBase(ctx context.Context, h Host, conn *grpc.ClientConn, cfg workspace.UserConfig, baseCommitID string, stack *corev1.ChangesetStack, startPatchsetID string) ([]*corev1.Patchset, bool, error) {
+	startPatchsetID = strings.TrimSpace(startPatchsetID)
+	if stack == nil || baseCommitID == "" || startPatchsetID == "" {
+		return nil, false, nil
+	}
+	patchsetByID := map[string]*corev1.Patchset{}
+	for _, item := range stack.Entries {
+		if item == nil {
+			continue
+		}
+		cs, err := ensureStackEntryChangeset(ctx, h, conn, cfg, item)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, ps := range cs.GetPatchsets() {
+			if ps != nil && ps.Id != "" {
+				patchsetByID[ps.Id] = ps
+			}
+		}
+	}
+
+	var chain []*corev1.Patchset
+	seen := map[string]bool{}
+	curID := startPatchsetID
+	for curID != "" && !seen[curID] {
+		seen[curID] = true
+		ps := patchsetByID[curID]
+		if ps == nil {
+			return nil, false, nil
+		}
+		chain = append(chain, ps)
+		if (ps.BaseKind == "" || ps.BaseKind == "patchset") && strings.TrimSpace(ps.BasePatchsetId) != "" {
+			curID = strings.TrimSpace(ps.BasePatchsetId)
+			continue
+		}
+		if ps.BaseCommitId != baseCommitID {
+			return nil, false, nil
+		}
+		for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
+			chain[i], chain[j] = chain[j], chain[i]
+		}
+		return chain, true, nil
+	}
+	return nil, false, nil
 }
 
 // ResolveStackPathChangesets resolves the ordered ancestor changesets from the
@@ -296,13 +456,13 @@ func ResolveStackPathChangesets(ctx context.Context, h Host, conn *grpc.ClientCo
 // ResolveStackAncestorEdits returns the ordered FileEdits of all ancestor
 // changesets in stack through throughChangesetID.
 func ResolveStackAncestorEdits(ctx context.Context, h Host, conn *grpc.ClientConn, cfg workspace.UserConfig, baseCommitID string, stack *corev1.ChangesetStack, throughChangesetID string) ([]*corev1.FileEdit, error) {
-	changesets, err := ResolveStackPathChangesets(ctx, h, conn, cfg, baseCommitID, stack, throughChangesetID)
+	patchsets, err := ResolveStackPathPatchsets(ctx, h, conn, cfg, baseCommitID, stack, throughChangesetID)
 	if err != nil {
 		return nil, err
 	}
 	var edits []*corev1.FileEdit
-	for _, cs := range changesets {
-		if patchset := CurrentPatchset(cs); patchset != nil {
+	for _, patchset := range patchsets {
+		if patchset != nil {
 			edits = append(edits, patchset.FileEdits...)
 		}
 	}

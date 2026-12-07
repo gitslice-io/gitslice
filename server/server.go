@@ -941,6 +941,9 @@ func (a *App) Shutdown() {
 			a.workerCancel()
 		}
 		a.workers.Wait()
+		if a.derivedMgr != nil {
+			a.derivedMgr.Close()
+		}
 	})
 }
 

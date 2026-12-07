@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -323,7 +324,17 @@ func TestCLIFSUploadSyncDiffAndRecursiveList(t *testing.T) {
 	if !strings.Contains(upOut, "uploaded /sync-user/proj/README.md, /sync-user/proj/sub/app.js") {
 		t.Fatalf("unexpected upload output:\n%s", upOut)
 	}
-	logOut := runCLI(t, home, dir, "log", "-n", "1")
+	// Slice history is indexed asynchronously after fs upload publishes, so wait
+	// briefly for the newly landed commit to appear at the head of gs log.
+	var logOut string
+	waitUntil(t, "custom upload title in gs log", 10*time.Second, func() bool {
+		out, err := runCLIResult(home, dir, "log", "-n", "1")
+		if err != nil {
+			return false
+		}
+		logOut = out
+		return strings.Contains(out, "initial proj upload")
+	})
 	if !strings.Contains(logOut, "initial proj upload") {
 		t.Fatalf("expected custom upload title in gs log, got:\n%s", logOut)
 	}

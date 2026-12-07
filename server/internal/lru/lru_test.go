@@ -352,3 +352,61 @@ func TestCacheWithMaxBytesEviction(t *testing.T) {
 		t.Fatalf("Bytes() after expiry = %d, want 0", c.Bytes())
 	}
 }
+
+func TestCacheCloseCancelsAndDrainsInFlightLoads(t *testing.T) {
+	c := New[string, string](4)
+
+	started := make(chan struct{})
+	loadExited := atomic.Bool{}
+	callerCtx, cancelCaller := context.WithCancel(context.Background())
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.GetOrLoad(callerCtx, "k", "sf:k", func(loadCtx context.Context) (string, time.Time, bool, error) {
+			close(started)
+			<-loadCtx.Done()
+			// Simulate brief cleanup work before returning to verify Close waits.
+			time.Sleep(20 * time.Millisecond)
+			loadExited.Store(true)
+			return "", time.Time{}, false, loadCtx.Err()
+		})
+		errCh <- err
+	}()
+
+	<-started
+	// Cancelling the caller unblocks GetOrLoad while the shared singleflight
+	// load stays alive until Close() cancels and drains it.
+	cancelCaller()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("caller err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled caller did not unblock")
+	}
+	if loadExited.Load() {
+		t.Fatal("load exited prematurely before Cache.Close")
+	}
+
+	c.Close()
+	if !loadExited.Load() {
+		t.Fatal("Cache.Close returned before in-flight load exited")
+	}
+	// Idempotent second Close and nil Close must not panic or block.
+	c.Close()
+	var nilCache *Cache[string, string]
+	nilCache.Close()
+
+	// Subsequent GetOrLoad misses after Close fail immediately without invoking load.
+	var invoked atomic.Bool
+	if _, err := c.GetOrLoad(context.Background(), "after-close", "sf:after-close", func(context.Context) (string, time.Time, bool, error) {
+		invoked.Store(true)
+		return "v", time.Time{}, true, nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetOrLoad after Close err = %v, want context.Canceled", err)
+	}
+	if invoked.Load() {
+		t.Fatal("load was invoked after Cache.Close")
+	}
+}

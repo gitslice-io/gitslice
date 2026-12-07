@@ -455,3 +455,60 @@ func TestManagerDetectsCorruptTreeCycle(t *testing.T) {
 		t.Fatalf("invalid commit ID err = %v, want storage.ErrInvalid", err)
 	}
 }
+
+func TestManagerCloseCancelsAndDrainsDetachedDerivation(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo()
+	c1 := repo.commit(ctx, "", upsertFile("/acme/app/a.txt", "hello", 0o100644))
+
+	mgr, err := NewManager(Config{Objects: repo.objects, Commits: repo.commits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	gate := make(chan struct{})
+	d := &fakeCustomDeriver{name: "custom", version: 1, tag: "v1", started: started, gate: gate}
+	if err := mgr.Register(d); err != nil {
+		t.Fatal(err)
+	}
+
+	callerCtx, cancelCaller := context.WithCancel(ctx)
+	errCh := make(chan error, 1)
+	go func() {
+		_, deriveErr := mgr.DeriveOrGet(callerCtx, c1.Id, "custom")
+		errCh <- deriveErr
+	}()
+
+	<-started
+	cancelCaller()
+	select {
+	case deriveErr := <-errCh:
+		if !errors.Is(deriveErr, context.Canceled) {
+			t.Fatalf("caller err = %v, want context.Canceled", deriveErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled caller did not return promptly")
+	}
+
+	// Close must cancel the detached singleflight derivation (even though gate
+	// is still open) and return promptly after draining it.
+	done := make(chan struct{})
+	go func() {
+		mgr.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		close(gate)
+		t.Fatal("Manager.Close did not cancel and drain detached derivation")
+	}
+	// Nothing should have been persisted to object store after cancel.
+	key, err := CommitArtifactKey("custom", 1, c1.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.objects.hasKey(key) {
+		t.Fatalf("canceled derivation wrote object %q", key)
+	}
+}

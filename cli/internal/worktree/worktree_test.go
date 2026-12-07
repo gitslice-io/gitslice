@@ -409,3 +409,59 @@ func TestListDirectoryPages(t *testing.T) {
 		t.Fatalf("unexpected RemoteWorkspaceFiles: %+v", files)
 	}
 }
+
+func TestResolveStackPathPatchsetsFollowsLandedAncestorChain(t *testing.T) {
+	c1Edit := &corev1.FileEdit{Op: "upsert", Path: "/acme/app/step1.go", ContentHash: "sha256:111", Mode: 0o100644}
+	c2Edit := &corev1.FileEdit{Op: "upsert", Path: "/acme/app/step2.go", ContentHash: "sha256:222", Mode: 0o100644}
+	ps1 := &corev1.Patchset{Id: "ps_c1_1", BaseKind: "commit", BaseCommitId: "sha256:m0", FileEdits: []*corev1.FileEdit{c1Edit}}
+	ps2 := &corev1.Patchset{Id: "ps_c2_1", BaseKind: "patchset", BaseCommitId: "sha256:m0", BasePatchsetId: "ps_c1_1", FileEdits: []*corev1.FileEdit{c2Edit}}
+
+	c1 := &corev1.Changeset{Id: "c1", Status: "submitted", CurrentPatchsetId: "ps_c1_1", Patchsets: []*corev1.Patchset{ps1}}
+	c2 := &corev1.Changeset{Id: "c2", Status: "draft", ParentChangesetId: "", CurrentPatchsetId: "ps_c2_1", Patchsets: []*corev1.Patchset{ps2}}
+	stack := &corev1.ChangesetStack{
+		Id:           "stk_1",
+		BaseCommitId: "sha256:m1", // advanced ahead of workspace base m0 after c1 landed
+		Entries: []*corev1.ChangesetStackEntry{
+			{ChangesetId: "c1", Changeset: c1},
+			{ChangesetId: "c2", ParentChangesetId: "", Changeset: c2},
+		},
+	}
+
+	// Child c3 builds on c2: resolving path through c2 from workspace base m0
+	// must follow ps_c2_1 -> ps_c1_1 -> m0 and return both patchsets in order.
+	got, err := ResolveStackPathPatchsets(context.Background(), Host{}, nil, workspace.UserConfig{}, "sha256:m0", stack, "c2")
+	if err != nil {
+		t.Fatalf("ResolveStackPathPatchsets(m0 -> c2): %v", err)
+	}
+	if len(got) != 2 || got[0].Id != "ps_c1_1" || got[1].Id != "ps_c2_1" {
+		t.Fatalf("got patchsets = %+v, want [ps_c1_1 ps_c2_1]", got)
+	}
+
+	// Promoted root c2: ResolveLandedParentEdits must return c1's edits.
+	landedEdits, hasLanded, err := ResolveLandedParentEdits(context.Background(), Host{}, nil, workspace.UserConfig{}, "sha256:m0", stack, c2)
+	if err != nil || !hasLanded {
+		t.Fatalf("ResolveLandedParentEdits = (%v, %v, %v), want hasLanded=true", landedEdits, hasLanded, err)
+	}
+	if len(landedEdits) != 1 || landedEdits[0].Path != "/acme/app/step1.go" {
+		t.Fatalf("landedEdits = %+v, want [/acme/app/step1.go]", landedEdits)
+	}
+
+	// Genuine unrelated mismatch: once c2 is already restacked onto m2, m0 must
+	// still fail with workspace_base_mismatch instead of guessing.
+	ps2Restacked := &corev1.Patchset{Id: "ps_c2_2", BaseKind: "commit", BaseCommitId: "sha256:m2", FileEdits: []*corev1.FileEdit{c2Edit}}
+	c2Restacked := &corev1.Changeset{Id: "c2", Status: "draft", ParentChangesetId: "", CurrentPatchsetId: "ps_c2_2", Patchsets: []*corev1.Patchset{ps2, ps2Restacked}}
+	restackedStack := &corev1.ChangesetStack{
+		Id:           "stk_1",
+		BaseCommitId: "sha256:m2",
+		Entries: []*corev1.ChangesetStackEntry{
+			{ChangesetId: "c1", Changeset: c1},
+			{ChangesetId: "c2", ParentChangesetId: "", Changeset: c2Restacked},
+		},
+	}
+	if _, err := ResolveStackPathPatchsets(context.Background(), Host{}, nil, workspace.UserConfig{}, "sha256:m0", restackedStack, "c2"); !IsUserErrorCode(err, "workspace_base_mismatch") {
+		t.Fatalf("expected workspace_base_mismatch for already-restacked base, got %v", err)
+	}
+	if _, hasLanded, err := ResolveLandedParentEdits(context.Background(), Host{}, nil, workspace.UserConfig{}, "sha256:m0", restackedStack, c2Restacked); err != nil || hasLanded {
+		t.Fatalf("expected hasLanded=false for already-restacked root, got (%v, %v)", hasLanded, err)
+	}
+}

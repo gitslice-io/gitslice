@@ -69,6 +69,12 @@ type Cache[K comparable, V any] struct {
 	lru       *list.List
 	usedBytes int64
 	sf        singleflight.Group
+
+	closeMu    sync.Mutex
+	closed     bool
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+	inFlight   sync.WaitGroup
 }
 
 // New creates a Cache holding at most maxEntries items. A non-positive
@@ -87,6 +93,7 @@ func New[K comparable, V any](maxEntries int, opts ...Option[V]) *Cache[K, V] {
 	if maxEntries < 0 {
 		maxEntries = 0
 	}
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	return &Cache[K, V]{
 		maxEntries: maxEntries,
 		maxBytes:   cfg.maxBytes,
@@ -95,6 +102,8 @@ func New[K comparable, V any](maxEntries int, opts ...Option[V]) *Cache[K, V] {
 		sizeOf:     cfg.sizeOf,
 		entries:    make(map[K]*list.Element),
 		lru:        list.New(),
+		lifeCtx:    lifeCtx,
+		lifeCancel: lifeCancel,
 	}
 }
 
@@ -237,6 +246,24 @@ func (c *Cache[K, V]) Bytes() int64 {
 	return c.usedBytes
 }
 
+// Close cancels any in-flight GetOrLoad callbacks and waits for them to exit.
+// Subsequent GetOrLoad misses return context.Canceled without invoking load.
+// Close is safe to call multiple times and on a nil Cache.
+func (c *Cache[K, V]) Close() {
+	if c == nil {
+		return
+	}
+	c.closeMu.Lock()
+	if !c.closed {
+		c.closed = true
+		if c.lifeCancel != nil {
+			c.lifeCancel()
+		}
+	}
+	c.closeMu.Unlock()
+	c.inFlight.Wait()
+}
+
 // GetOrLoad returns the cached value for key or invokes load, coalescing
 // concurrent misses sharing sfKey via singleflight.
 //
@@ -246,8 +273,9 @@ func (c *Cache[K, V]) Bytes() int64 {
 // waiting callers without being stored.
 //
 // Waiters observe ctx.Done() while a coalesced load is in flight; load itself
-// receives context.WithoutCancel(ctx) so one cancelled caller does not abort
-// the shared load for coalesced peers.
+// receives a context detached from individual caller cancellation so one
+// cancelled caller does not abort the shared load for coalesced peers, while
+// Close cancels all in-flight loads and waits for them to finish.
 func (c *Cache[K, V]) GetOrLoad(
 	ctx context.Context,
 	key K,
@@ -265,31 +293,60 @@ func (c *Cache[K, V]) GetOrLoad(
 		return val, nil
 	}
 
-	loadCtx := context.WithoutCancel(ctx)
-	ch := c.sf.DoChan(sfKey, func() (any, error) {
-		if val, ok := c.Get(key); ok {
-			return val, nil
-		}
-		val, expiresAt, cacheable, err := load(loadCtx)
-		if err != nil {
-			return nil, err
-		}
-		if cacheable {
-			c.Put(key, val, expiresAt)
-		}
-		return c.cloneVal(val), nil
-	})
+	c.closeMu.Lock()
+	if c.closed {
+		c.closeMu.Unlock()
+		var zero V
+		return zero, context.Canceled
+	}
+	lifeCtx := c.lifeCtx
+	c.inFlight.Add(1)
+	c.closeMu.Unlock()
+
+	type loadResult struct {
+		val any
+		err error
+	}
+	ch := make(chan loadResult, 1)
+	go func() {
+		defer c.inFlight.Done()
+		val, err, _ := c.sf.Do(sfKey, func() (any, error) {
+			if val, ok := c.Get(key); ok {
+				return val, nil
+			}
+			if lifeCtx != nil {
+				if err := lifeCtx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			loadCtx, cancelLoad := context.WithCancel(context.WithoutCancel(ctx))
+			defer cancelLoad()
+			if lifeCtx != nil {
+				stop := context.AfterFunc(lifeCtx, cancelLoad)
+				defer stop()
+			}
+			val, expiresAt, cacheable, err := load(loadCtx)
+			if err != nil {
+				return nil, err
+			}
+			if cacheable {
+				c.Put(key, val, expiresAt)
+			}
+			return c.cloneVal(val), nil
+		})
+		ch <- loadResult{val: val, err: err}
+	}()
 
 	select {
 	case <-ctx.Done():
 		var zero V
 		return zero, ctx.Err()
 	case res := <-ch:
-		if res.Err != nil {
+		if res.err != nil {
 			var zero V
-			return zero, res.Err
+			return zero, res.err
 		}
-		val, _ := res.Val.(V)
+		val, _ := res.val.(V)
 		return c.cloneVal(val), nil
 	}
 }

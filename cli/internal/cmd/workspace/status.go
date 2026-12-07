@@ -115,8 +115,10 @@ func LoadWorkspaceEditsMode(app clibase.App, deps Deps, ctx context.Context, con
 		}
 	}
 	activeBaseID := ""
+	var activeEntry *corev1.ChangesetStackEntry
 	if out.Stack != nil && state.CurrentChangesetID != "" {
 		if entry := StackEntryByChangesetSelector(out.Stack, state.CurrentChangesetID); entry != nil {
+			activeEntry = entry
 			activeBaseID = entry.ParentChangesetId
 		}
 	}
@@ -125,6 +127,25 @@ func LoadWorkspaceEditsMode(app clibase.App, deps Deps, ctx context.Context, con
 			"Run gs status once while online; after that it works offline.")
 	}
 	host := deps.worktreeHost(app)
+	resolvePromotedLandedEdits := func(baseCtx context.Context, baseCommitID string) ([]*corev1.FileEdit, error) {
+		if activeBaseID != "" || activeEntry == nil || out.Stack == nil {
+			return nil, nil
+		}
+		cs := activeEntry.Changeset
+		if (cs == nil || len(cs.Patchsets) == 0) && conn != nil && !out.Offline && !out.Refused && !local {
+			fetched, err := corev1.NewChangesetServiceClient(conn).GetChangeset(deps.authContext(baseCtx, cfg), &corev1.GetChangesetRequest{ChangesetId: activeEntry.ChangesetId})
+			if err != nil {
+				return nil, err
+			}
+			activeEntry.Changeset = fetched
+			cs = fetched
+		}
+		if cs == nil {
+			return nil, nil
+		}
+		edits, _, err := worktree.ResolveLandedParentEdits(baseCtx, host, conn, cfg, baseCommitID, out.Stack, cs)
+		return edits, err
+	}
 	if view, source, isLazy, err := worktree.LazyLayerEditSourceFor(host, ws, nil); err != nil {
 		return out, err
 	} else if isLazy {
@@ -135,6 +156,9 @@ func LoadWorkspaceEditsMode(app clibase.App, deps Deps, ctx context.Context, con
 		baseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, viewBaseCommit, ws.BaseCommitID)
 		baseCtx, cancel := context.WithTimeout(ctx, StatusServerTimeout)
 		ancestorEdits, err := worktree.ResolveStackAncestorEdits(baseCtx, host, conn, cfg, baseCommitID, out.Stack, activeBaseID)
+		if err == nil && len(ancestorEdits) == 0 {
+			ancestorEdits, err = resolvePromotedLandedEdits(baseCtx, baseCommitID)
+		}
 		cancel()
 		if err != nil {
 			if IsOfflineError(err) {
@@ -167,6 +191,18 @@ func LoadWorkspaceEditsMode(app clibase.App, deps Deps, ctx context.Context, con
 	}
 	baseCtx, cancel := context.WithTimeout(ctx, StatusServerTimeout)
 	base, err := worktree.StackBaseSnapshotThroughChangeset(baseCtx, host, conn, cfg, ws, out.Stack, activeBaseID)
+	if err == nil && activeBaseID == "" {
+		if landedEdits, landErr := resolvePromotedLandedEdits(baseCtx, base.CommitID); landErr != nil {
+			err = landErr
+		} else if len(landedEdits) > 0 {
+			clonedFiles := make(map[string]wsmeta.BaseSnapshotFile, len(base.Files))
+			for k, v := range base.Files {
+				clonedFiles[k] = v
+			}
+			base.Files = clonedFiles
+			err = worktree.ApplyFileEditsToSnapshot(ws, &base, landedEdits)
+		}
+	}
 	cancel()
 	if err != nil {
 		if IsOfflineError(err) {

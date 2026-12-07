@@ -172,6 +172,29 @@ func NewManager(cfg Config) (*Manager, error) {
 	}, nil
 }
 
+// Close cancels any in-flight derived singleflight loads across all internal
+// caches and blocks until their goroutines have exited so shutdown does not
+// leave background derivations writing to the object store.
+func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, closeFn := range []func(){
+		m.commitCache.Close,
+		m.treeCache.Close,
+		m.nodeCache.Close,
+		m.symbolFileCache.Close,
+	} {
+		wg.Add(1)
+		go func(fn func()) {
+			defer wg.Done()
+			fn()
+		}(closeFn)
+	}
+	wg.Wait()
+}
+
 func partitionCacheBytes(total int64) (treeBytes, symFileBytes, nodeBytes, commitBytes int64) {
 	if total < 4 {
 		return 1, 1, 1, 1
