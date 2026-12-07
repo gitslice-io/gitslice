@@ -155,24 +155,24 @@ func (d *checkDispatcher) patchsetApprovedForGitsliceSecrets(ctx context.Context
 	if err != nil {
 		return false
 	}
-	touched, err := patchsetTouchedGitslicePathAt(ctx, repo, headCommitID, patchset)
+	touched, err := patchsetTouchedSensitiveCIPathAt(ctx, repo, headCommitID, patchset)
 	if err != nil {
 		return false
 	}
-	touchedGitslice := touched != ""
+	touchedSensitive := touched != ""
 	patchsetAuthor := strings.TrimSpace(patchset.GetAuthor())
 	if patchsetAuthor == "" && cs != nil {
 		patchsetAuthor = strings.TrimSpace(cs.GetAuthor())
 	}
 	allows := func(subjectID string) bool {
-		if !touchedGitslice {
+		if !touchedSensitive {
 			return authz.New(d.Auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionUseSecrets) == nil
 		}
 		ok, err := canAuthorizeAccount(ctx, d.Auth, subjectID, account, authz.ActionAdmin)
 		return err == nil && ok
 	}
 	if d == nil || d.Auth == nil {
-		return !touchedGitslice
+		return !touchedSensitive
 	}
 	if patchsetAuthor != "" && allows(patchsetAuthor) {
 		return true

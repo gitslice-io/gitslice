@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -274,5 +275,266 @@ automations:
 
 	if _, err := h.Check.ApprovePatchsetCI(alice, &corev1.ApprovePatchsetCIRequest{ChangesetId: outCS.GetId()}); err != nil {
 		t.Fatalf("account owner ApprovePatchsetCI on Dockerfile: %v", err)
+	}
+}
+
+func TestAllowPatchsetSecretsUnlocksPublicSliceMirrorAndAutomations(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddPersonalAccount("user_alice", "alice")
+	mem.AddAccountRole("user_alice", "acme", "owner")
+	mem.AddPersonalAccount("user_bob", "bob")
+	mem.AddPersonalAccount("user_outsider", "outsider")
+	if _, err := mem.Auth.UpsertGitHubIdentity(ctx, storage.UpsertGitHubIdentityInput{
+		SubjectID:    "user_outsider",
+		Host:         "127.0.0.1",
+		GitHubUserID: 303,
+		GitHubLogin:  "outsider-gh",
+		GitHubEmail:  "outsider@verified.example",
+		Token:        "ghp_outsider_personal",
+	}); err != nil {
+		t.Fatalf("UpsertGitHubIdentity: %v", err)
+	}
+
+	slice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "docs"}, []string{"/acme/docs"}, "public")
+	if _, err := mem.Slices.SetMember(ctx, slice.Id, "user_bob", "writer", "user_alice"); err != nil {
+		t.Fatalf("SetMember bob: %v", err)
+	}
+
+	dispatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer dispatchSrv.Close()
+
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+	}, automations.Options{
+		Tree:                TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+		DispatchURL:         dispatchSrv.URL,
+		DispatchSecret:      "test-dispatch-secret",
+		AllowPrivateTargets: true,
+		DispatchClient:      dispatchSrv.Client(),
+	})
+
+	var pushedTokens []string
+	mirrors := &gitmirror.Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Checks:              mem.Checks,
+		Events:              mem.Events,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC) },
+	}
+	mirrors.SetChangesetPusher(GitMirrorChangesetPusher(
+		func(_ context.Context, _ string, _ string, target gitcompat.MirrorTarget, spec gitcompat.ChangesetMirrorSpec) (*gitcompat.ChangesetMirrorResult, error) {
+			pushedTokens = append(pushedTokens, target.Token)
+			if target.Token == "ghp_outsider_personal" {
+				return nil, errors.New("push changeset mirror ref: remote: Permission to acme/docs.git denied to outsider-gh.\nfatal: unable to access 'https://github.com/acme/docs.git/': The requested URL returned error: 403")
+			}
+			return &gitcompat.ChangesetMirrorResult{GitSHA: "feedface1234", Ref: spec.Ref, Subdir: "acme/docs"}, nil
+		},
+		func(_ context.Context, _ string, _ string, _ gitcompat.MirrorTarget, _ string) error {
+			return nil
+		},
+	))
+
+	dispatcher := events.NewDispatcher(events.Stores{
+		Events:     mem.Events,
+		Slices:     mem.Slices,
+		Changesets: mem.Changesets,
+		Checks:     mem.Checks,
+		Auth:       mem.Auth,
+	}, events.Options{
+		Automations: engine,
+		Mirrors:     mirrors,
+	})
+
+	stores := Stores{
+		Auth:        mem.Auth,
+		Blobs:       mem.Blobs,
+		Changesets:  events.WrapChangesets(mem.Changesets, dispatcher),
+		Repository:  mem.Repository,
+		Slices:      events.WrapSlices(mem.Slices, dispatcher),
+		Agents:      mem.Agents,
+		Checks:      events.WrapChecks(mem.Checks, dispatcher),
+		Automations: mem.Automations,
+	}
+	h := New(stores, mem.Objects, nil, Options{AutomationEngine: engine})
+
+	alice := subjectCtx("user_alice")
+	bob := subjectCtx("user_bob")
+	outsider := subjectCtx("user_outsider")
+
+	for _, sec := range []struct{ name, val string }{
+		{name: "API_TOKEN", val: "super-secret-api"},
+		{name: "MIRROR_TOKEN", val: "ghp_mirror_bot"},
+	} {
+		if _, err := h.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
+			Account: "acme",
+			Name:    sec.name,
+			Value:   sec.val,
+			Scope:   &corev1.SecretScope{Paths: []string{"/acme"}},
+		}); err != nil {
+			t.Fatalf("CreateSecret(%s): %v", sec.name, err)
+		}
+	}
+
+	daemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "acme-ci",
+		Runtime:   "bash",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemon: %v", err)
+	}
+	if _, err := h.Slice.SetSliceCIDaemon(alice, &corev1.SetSliceCIDaemonRequest{
+		Slice:    docsRef,
+		DaemonId: daemon.Id,
+	}); err != nil {
+		t.Fatalf("SetSliceCIDaemon: %v", err)
+	}
+	conn := h.Agent.hub.RegisterDaemon(daemon.Id, "inst-pub-allow-1", 4)
+	t.Cleanup(func() { h.Agent.hub.UnregisterDaemon(conn) })
+
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:            slice.Id,
+		URL:                "https://127.0.0.1/acme/docs.git",
+		Branch:             "main",
+		TokenSecret:        "MIRROR_TOKEN",
+		MirrorChangesets:   true,
+		ChangesetRefPrefix: "gitslice/cs-",
+		PRIdentity:         storage.GitMirrorPRIdentityAuthor,
+		CreatedBy:          "user_alice",
+	}); err != nil {
+		t.Fatalf("PutGitMirror: %v", err)
+	}
+	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: time.Now().UTC()})
+
+	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/automations.yaml", `version: 1
+automations:
+  docs-lint:
+    on: [changeset.created, changeset.updated]
+    secrets: [API_TOKEN]
+    action:
+      bash:
+        image: alpine
+        run: echo ok
+  gh-ci:
+    on: [changeset.mirrored]
+    checks: [github-ci]
+    action:
+      worker: ci.js
+`)
+	if err := dispatcher.DrainOnce(ctx); err != nil {
+		t.Fatalf("DrainOnce seed: %v", err)
+	}
+	pushedTokens = nil
+
+	// Outsider proposes patchset 1 on the public slice.
+	outCS, outPS1 := createStandaloneChangesetWithPatchsetForSlice(t, outsider, h, docsRef, headCommit, "docs: external fix", "/acme/docs/guide.md", "hello\n")
+	if err := dispatcher.DrainOnce(ctx); err != nil {
+		t.Fatalf("DrainOnce outsider ps1: %v", err)
+	}
+	if len(pushedTokens) != 0 {
+		t.Fatalf("expected 0 mirror pushes before AllowPatchsetSecrets, got %v", pushedTokens)
+	}
+
+	// Writer (bob) calls AllowPatchsetSecrets directly WITHOUT calling ApprovePatchsetCI first.
+	allowResp, err := h.Check.AllowPatchsetSecrets(bob, &corev1.AllowPatchsetSecretsRequest{ChangesetId: outCS.GetId()})
+	if err != nil {
+		t.Fatalf("bob AllowPatchsetSecrets: %v", err)
+	}
+	if allowResp.GetPatchsetId() != outPS1.GetId() || allowResp.GetAllowedBySubjectId() != "user_bob" {
+		t.Fatalf("unexpected AllowPatchsetSecrets response: %+v", allowResp)
+	}
+
+	// Drain 1: fans out changeset.updated -> docs-lint (with secrets) and draft mirror push
+	// (tries outsider token -> 403 -> falls back to slice mirror token -> emits changeset.mirrored).
+	if err := dispatcher.DrainOnce(ctx); err != nil {
+		t.Fatalf("DrainOnce 1 after AllowPatchsetSecrets: %v", err)
+	}
+	// Drain 2: fans out changeset.mirrored -> gh-ci automation.
+	if err := dispatcher.DrainOnce(ctx); err != nil {
+		t.Fatalf("DrainOnce 2 after changeset.mirrored: %v", err)
+	}
+
+	if len(pushedTokens) != 2 || pushedTokens[0] != "ghp_outsider_personal" || pushedTokens[1] != "ghp_mirror_bot" {
+		t.Fatalf("pushedTokens = %v, want [ghp_outsider_personal ghp_mirror_bot]", pushedTokens)
+	}
+
+	msg := waitForRunChecksMessage(t, conn)
+	if len(msg.GetChecks()) != 1 || msg.GetChecks()[0].GetEnv()["API_TOKEN"] != "super-secret-api" {
+		t.Fatalf("expected docs-lint dispatched with API_TOKEN, got %+v", msg.GetChecks())
+	}
+
+	autoRuns, err := mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
+		Account:     "acme",
+		ChangesetID: outCS.GetId(),
+	})
+	if err != nil {
+		t.Fatalf("ListAutomationRuns: %v", err)
+	}
+	var sawLint, sawMirrored bool
+	for _, r := range autoRuns {
+		switch r.AutomationID {
+		case "docs/docs-lint":
+			sawLint = true
+			if r.Status == storage.AutomationRunSucceeded {
+				t.Fatalf("docs/docs-lint marked succeeded before check finished: %+v", r)
+			}
+		case "docs/gh-ci":
+			if r.EventKind == storage.EventChangesetMirrored {
+				sawMirrored = true
+			}
+		}
+	}
+	if !sawLint || !sawMirrored {
+		t.Fatalf("expected both docs/docs-lint and changeset.mirrored docs/gh-ci runs, got %+v", autoRuns)
+	}
+
+	// GetChangeset now reports CI approved by bob.
+	gotCS, err := h.Changeset.GetChangeset(alice, &corev1.GetChangesetRequest{ChangesetId: outCS.GetId()})
+	if err != nil {
+		t.Fatalf("GetChangeset: %v", err)
+	}
+	if st := gotCS.GetCiApprovalStatus(); st == nil || !st.GetRequired() || !st.GetApproved() || st.GetApprovedBy() != "bob" {
+		t.Fatalf("unexpected CiApprovalStatus after AllowPatchsetSecrets: %+v", st)
+	}
+
+	// Patchset 2 touches ops/ci/Dockerfile -> AllowPatchsetSecrets rejects non-admin writer bob, accepts account owner alice.
+	blob2, err := h.Blob.UploadBlob(outsider, &corev1.UploadBlobRequest{
+		Slice: docsRef,
+		Data:  []byte("FROM alpine\nRUN echo hi\n"),
+	})
+	if err != nil {
+		t.Fatalf("UploadBlob ps2: %v", err)
+	}
+	if _, err := h.Changeset.UpdateChangeset(outsider, &corev1.UpdateChangesetRequest{
+		ChangesetId:  outCS.GetId(),
+		BaseCommitId: headCommit,
+		FileEdits: []*corev1.FileEdit{{
+			Op:          "upsert",
+			Path:        "/acme/docs/ops/ci/Dockerfile",
+			BlobId:      blob2.GetBlobId(),
+			ContentHash: blob2.GetContentHash(),
+			Mode:        0o100644,
+		}},
+	}); err != nil {
+		t.Fatalf("UpdateChangeset ps2: %v", err)
+	}
+
+	_, err = h.Check.AllowPatchsetSecrets(bob, &corev1.AllowPatchsetSecretsRequest{ChangesetId: outCS.GetId()})
+	wantCode(t, err, codes.PermissionDenied, "non-admin writer AllowPatchsetSecrets on Dockerfile")
+
+	if _, err := h.Check.AllowPatchsetSecrets(alice, &corev1.AllowPatchsetSecretsRequest{ChangesetId: outCS.GetId()}); err != nil {
+		t.Fatalf("account owner AllowPatchsetSecrets on Dockerfile: %v", err)
 	}
 }

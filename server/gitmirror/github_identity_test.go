@@ -3,10 +3,12 @@ package gitmirror
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/outbound"
@@ -17,6 +19,7 @@ import (
 type recordingPRClient struct {
 	ensureTargets []Target
 	ensureReqs    []EnsurePRRequest
+	ensureErrFor  map[string]error
 	reviewCalls   []struct {
 		target    Target
 		number    int
@@ -27,6 +30,9 @@ type recordingPRClient struct {
 func (c *recordingPRClient) EnsurePullRequest(ctx context.Context, target Target, owner, repo string, req EnsurePRRequest) (*PullRequestInfo, error) {
 	c.ensureTargets = append(c.ensureTargets, target)
 	c.ensureReqs = append(c.ensureReqs, req)
+	if err := c.ensureErrFor[target.Token]; err != nil {
+		return nil, err
+	}
 	return &PullRequestInfo{
 		Number: 42,
 		URL:    "https://github.com/" + owner + "/" + repo + "/pull/42",
@@ -293,5 +299,205 @@ func TestSyncChangesetPRRequestsControllerReviewerOnce(t *testing.T) {
 	}
 	if len(prClient.reviewCalls) != 1 {
 		t.Fatalf("expected no duplicate reviewer request on patchset update, got %d", len(prClient.reviewCalls))
+	}
+}
+
+func TestChangesetPushFallsBackToMirrorTokenOnUserAuthError(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddPersonalAccount("user_owner", "owner")
+	mem.AddAccountRole("user_owner", "acme", "owner")
+
+	outsiderID, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_outsider", "outsider@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Auth.ChooseUsername(ctx, outsiderID, "outsider"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Auth.UpsertGitHubIdentity(ctx, storage.UpsertGitHubIdentityInput{
+		SubjectID:    outsiderID,
+		Host:         "127.0.0.1",
+		GitHubUserID: 202,
+		GitHubLogin:  "outsider-gh",
+		GitHubEmail:  "outsider@verified.example",
+		Token:        "ghp_outsider_personal",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	slice, err := mem.Slices.Create(ctx, "user_owner", &corev1.SliceRef{Account: "acme", Slice: "app"}, []string{"/acme/app"}, "public", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem.PutCommitWithFiles("sha256:base1", []storage.FileEntry{
+		{Path: "/acme/app/main.go", ContentHash: "sha256:h1", Mode: 0o100644, Size: 5},
+	}, []string{"/acme/app/main.go"})
+	if _, err := mem.Slices.CreateSecret(ctx, "acme", "MIRROR_TOKEN", "ghp_mirror_bot", []string{"/acme"}, "user_owner"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:            slice.Id,
+		URL:                "https://127.0.0.1/acme/app.git",
+		Branch:             "main",
+		TokenSecret:        "MIRROR_TOKEN",
+		MirrorChangesets:   true,
+		ChangesetRefPrefix: "gitslice/cs-",
+		OpenPullRequests:   true,
+		PRIdentity:         storage.GitMirrorPRIdentityAuthor,
+		CreatedBy:          "user_owner",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: now})
+
+	cs, err := mem.Changesets.Create(ctx, outsiderID, &corev1.CreateChangesetRequest{
+		Title:          "External fix",
+		AuthoringSlice: slice.Ref,
+		BaseCommitId:   "sha256:base1",
+		TargetRef:      storage.DefaultTargetRef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps1, err := mem.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		Author:       outsiderID,
+		BaseCommitId: "sha256:base1",
+		ChangedPaths: []string{"/acme/app/main.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/app/main.go", BlobId: "blob1", ContentHash: "sha256:h1v2", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mem.Checks.ApprovePatchsetCI(ctx, cs.Id, ps1.Id, "user_owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	var pushTokens []string
+	var pushEmails []string
+	prClient := &recordingPRClient{}
+	runner := &Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Checks:              mem.Checks,
+		Events:              mem.Events,
+		Auth:                mem.Auth,
+		PRClient:            prClient,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
+	}
+	runner.SetChangesetPusher(ChangesetPusherFuncs{
+		Push: func(_ context.Context, _, _ string, target Target, spec ChangesetSpec) (*ChangesetPushResult, error) {
+			pushTokens = append(pushTokens, target.Token)
+			pushEmails = append(pushEmails, spec.AuthorEmail)
+			if target.Token == "ghp_outsider_personal" {
+				return nil, errors.New("push changeset mirror ref: remote: Permission to acme/app.git denied to outsider-gh.\nfatal: unable to access 'https://github.com/acme/app.git/': The requested URL returned error: 403")
+			}
+			return &ChangesetPushResult{GitSHA: "cafebabe1234", Ref: spec.Ref}, nil
+		},
+		Delete: func(_ context.Context, _, _ string, _ Target, _ string) error { return nil },
+	})
+
+	// 1. User token gets 403 -> immediate fallback to slice mirror token, preserving author email,
+	//    opening PR with mirror token, and emitting changeset.mirrored.
+	runner.FanOut(ctx, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: cs.Id, PatchsetID: ps1.Id, ActorSubjectID: "user_owner"})
+	runner.Drain(ctx)
+	if len(pushTokens) != 2 || pushTokens[0] != "ghp_outsider_personal" || pushTokens[1] != "ghp_mirror_bot" {
+		t.Fatalf("pushTokens = %v, want [ghp_outsider_personal ghp_mirror_bot]", pushTokens)
+	}
+	if len(pushEmails) != 2 || pushEmails[1] != "outsider@verified.example" {
+		t.Fatalf("pushEmails = %v, want preserved outsider verified email", pushEmails)
+	}
+	if len(prClient.ensureTargets) != 1 || prClient.ensureTargets[0].Token != "ghp_mirror_bot" {
+		t.Fatalf("PR ensureTargets = %+v, want single call with mirror token", prClient.ensureTargets)
+	}
+	tasks, err := mem.GitMirrors.ListChangesetMirrors(ctx, slice.Id)
+	if err != nil || len(tasks) != 1 || tasks[0].Pending() || tasks[0].LastGitSHA != "cafebabe1234" {
+		t.Fatalf("tasks after fallback = %+v, err=%v", tasks, err)
+	}
+	evts, err := mem.Events.ClaimEvents(ctx, 10, time.Minute)
+	if err != nil || len(evts) != 1 || evts[0].Kind != storage.EventChangesetMirrored {
+		t.Fatalf("events after fallback = %+v, err=%v; want 1 changeset.mirrored", evts, err)
+	}
+
+	// 2. Dedup push path: PR update fails with GitHub API HTTP 403 on user token -> falls back to mirror token.
+	prClient.ensureTargets = nil
+	prClient.ensureErrFor = map[string]error{
+		"ghp_outsider_personal": errors.New("update GitHub pull request #42: GitHub API HTTP 403 (Resource not accessible by personal access token)"),
+	}
+	runner.FanOut(ctx, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: cs.Id, PatchsetID: ps1.Id, ActorSubjectID: "user_owner"})
+	runner.Drain(ctx)
+	if len(prClient.ensureTargets) != 2 || prClient.ensureTargets[0].Token != "ghp_outsider_personal" || prClient.ensureTargets[1].Token != "ghp_mirror_bot" {
+		t.Fatalf("PR dedup fallback ensureTargets = %+v, want [outsider mirror]", prClient.ensureTargets)
+	}
+
+	// 3. RequireUserIdentity=true MUST NOT fall back to the slice mirror token on 403.
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:             slice.Id,
+		URL:                 "https://127.0.0.1/acme/app.git",
+		Branch:              "main",
+		TokenSecret:         "MIRROR_TOKEN",
+		MirrorChangesets:    true,
+		ChangesetRefPrefix:  "gitslice/cs-",
+		OpenPullRequests:    true,
+		PRIdentity:          storage.GitMirrorPRIdentityAuthor,
+		RequireUserIdentity: true,
+		CreatedBy:           "user_owner",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 2, OK: true, At: now})
+	ps2, err := mem.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		Author:       outsiderID,
+		BaseCommitId: "sha256:base1",
+		ChangedPaths: []string{"/acme/app/main.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/app/main.go", BlobId: "blob2", ContentHash: "sha256:h1v3", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mem.Checks.ApprovePatchsetCI(ctx, cs.Id, ps2.Id, "user_owner"); err != nil {
+		t.Fatal(err)
+	}
+	pushTokens = nil
+	runner.FanOut(ctx, storage.Event{Kind: storage.EventChangesetUpdated, ChangesetID: cs.Id, PatchsetID: ps2.Id, ActorSubjectID: "user_owner"})
+	runner.Drain(ctx)
+	if len(pushTokens) != 1 || pushTokens[0] != "ghp_outsider_personal" {
+		t.Fatalf("RequireUserIdentity pushTokens = %v, want only [ghp_outsider_personal]", pushTokens)
+	}
+	tasks, _ = mem.GitMirrors.ListChangesetMirrors(ctx, slice.Id)
+	if len(tasks) != 1 || !tasks[0].Pending() || tasks[0].Failures != 1 {
+		t.Fatalf("RequireUserIdentity task = %+v, want pending with 1 failure", tasks)
+	}
+
+	// 4. Non-auth transient error (500) must NOT trigger fallback even when RequireUserIdentity=false.
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:            slice.Id,
+		URL:                "https://127.0.0.1/acme/app.git",
+		Branch:             "main",
+		TokenSecret:        "MIRROR_TOKEN",
+		MirrorChangesets:   true,
+		ChangesetRefPrefix: "gitslice/cs-",
+		PRIdentity:         storage.GitMirrorPRIdentityAuthor,
+		CreatedBy:          "user_owner",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 3, OK: true, At: now})
+	pushTokens = nil
+	runner.SetChangesetPusher(ChangesetPusherFuncs{
+		Push: func(_ context.Context, _, _ string, target Target, _ ChangesetSpec) (*ChangesetPushResult, error) {
+			pushTokens = append(pushTokens, target.Token)
+			return nil, errors.New("push changeset mirror ref: The requested URL returned error: 500")
+		},
+		Delete: func(_ context.Context, _, _ string, _ Target, _ string) error { return nil },
+	})
+	now = now.Add(5 * time.Minute)
+	runner.Drain(ctx)
+	if len(pushTokens) != 1 || pushTokens[0] != "ghp_outsider_personal" {
+		t.Fatalf("transient 500 pushTokens = %v, want no fallback retry", pushTokens)
 	}
 }

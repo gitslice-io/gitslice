@@ -296,13 +296,13 @@ func (s *CheckService) AllowPatchsetSecrets(ctx context.Context, req *corev1.All
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	touched, err := patchsetTouchedGitslicePathAt(ctx, repo, headCommitID, patchset)
+	touched, err := patchsetTouchedSensitiveCIPathAt(ctx, repo, headCommitID, patchset)
 	if err != nil {
 		return nil, grpcError(err)
 	}
 	if touched != "" {
 		if err := authorizeAccount(ctx, s.Auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
-			return nil, err
+			return nil, status.Errorf(codes.PermissionDenied, "patchset modifies %s; only an account admin can allow secrets for it", touched)
 		}
 	}
 
@@ -312,8 +312,29 @@ func (s *CheckService) AllowPatchsetSecrets(ctx context.Context, req *corev1.All
 		return nil, grpcError(err)
 	}
 
+	// Allowing secrets on an external public-slice patchset is strictly
+	// stronger than secretless CI approval, so also record CI approval when the
+	// patchset was still gated (unlocking automations, draft Git mirroring, and
+	// changeset.mirrored gates without requiring a separate approve-ci call).
+	ciCreated := false
+	if s.Auth != nil {
+		psAuthor := strings.TrimSpace(patchset.GetAuthor())
+		if psAuthor == "" {
+			psAuthor = strings.TrimSpace(cs.GetAuthor())
+		}
+		if autoAllowed, aerr := authz.New(s.Auth).AllowsPublicSliceAutoCompute(ctx, psAuthor, cs.GetAuthor(), slice); aerr == nil && !autoAllowed {
+			_, ciCreated, err = s.Checks.ApprovePatchsetCI(storeCtx, cs.GetId(), patchset.GetId(), subjectID)
+			if err != nil {
+				return nil, grpcError(err)
+			}
+			if ciCreated {
+				notifyPatchsetCIApproved(ctx, s.Auth, s.Notifications, cs, patchset, subjectID)
+			}
+		}
+	}
+
 	var rerunChecks []*corev1.CheckRun
-	if s.dispatcher != nil {
+	if s.dispatcher != nil && !(ciCreated && s.dispatcher.Engine != nil) {
 		rerunChecks, err = s.dispatcher.dispatchAllowedPatchsetChecks(ctx, cs, slice, patchset, created)
 		if err != nil {
 			return nil, err

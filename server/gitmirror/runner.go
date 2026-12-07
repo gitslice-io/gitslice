@@ -741,7 +741,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		// if OpenPullRequests is enabled (e.g. after title/description edits).
 		if task.LastPatchsetID != "" && task.LastPatchsetID == ps.GetId() && task.LastGitSHA != "" && task.Ref == ref {
 			if mirror.OpenPullRequests && task.PRState != storage.GitMirrorPRStateMerged {
-				if _, err := r.syncChangesetPR(pushCtx, mirror, identity, task, cs, ps, task.Ref); err != nil {
+				if _, err := r.syncChangesetPRWithFallback(pushCtx, mirror, &identity, target, task, cs, ps, task.Ref); err != nil {
 					return failTask(err, ps.GetId())
 				}
 			}
@@ -751,7 +751,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		if baseCommitID == "" {
 			baseCommitID = cs.GetBaseCommitId()
 		}
-		res, err := cp.PushChangeset(pushCtx, account, sliceSlug, identity.Target, ChangesetSpec{
+		pushSpec := ChangesetSpec{
 			ChangesetID:    cs.GetId(),
 			PatchsetID:     ps.GetId(),
 			PatchsetNumber: ps.GetNumber(),
@@ -762,7 +762,14 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 			AuthorName:     identity.AuthorName,
 			AuthorEmail:    identity.AuthorEmail,
 			CoAuthors:      identity.CoAuthors,
-		})
+		}
+		res, err := cp.PushChangeset(pushCtx, account, sliceSlug, identity.Target, pushSpec)
+		if err != nil && canFallbackToMirrorToken(mirror, identity, target) && isGitMirrorAuthError(err) {
+			slog.WarnContext(cleanupCtx, "draft changeset git push rejected user GitHub token; falling back to slice mirror token",
+				"slice", account+"/"+sliceSlug, "changeset", cs.GetId(), "patchset", ps.GetId(), "author", identity.AuthorName, "error", err)
+			identity.Target = target
+			res, err = cp.PushChangeset(pushCtx, account, sliceSlug, identity.Target, pushSpec)
+		}
 		if err != nil {
 			return failTask(err, ps.GetId())
 		}
@@ -776,7 +783,7 @@ func (r *Runner) runChangesetTask(ctx context.Context, task storage.GitMirrorCha
 		}
 		var prInfo *PullRequestInfo
 		if mirror.OpenPullRequests {
-			prInfo, err = r.syncChangesetPR(pushCtx, mirror, identity, task, cs, ps, pushedRef)
+			prInfo, err = r.syncChangesetPRWithFallback(pushCtx, mirror, &identity, target, task, cs, ps, pushedRef)
 			if err != nil {
 				return failTask(err, ps.GetId())
 			}
@@ -1277,6 +1284,77 @@ func (r *Runner) resolveChangesetPRIdentity(
 		}
 		return out, nil
 	}
+}
+
+// canFallbackToMirrorToken reports whether a draft push or PR operation that
+// selected a user's linked GitHub token may fall back to the slice mirror's
+// own token when the remote rejects the user's credentials (for example, an
+// external public-slice contributor whose personal token lacks push access on
+// the upstream repository). Mirrors with RequireUserIdentity enabled never
+// fall back.
+func canFallbackToMirrorToken(mirror *storage.GitMirror, identity resolvedChangesetIdentity, baseTarget Target) bool {
+	if mirror == nil || mirror.RequireUserIdentity {
+		return false
+	}
+	baseToken := strings.TrimSpace(baseTarget.Token)
+	if baseToken == "" {
+		return false
+	}
+	return strings.TrimSpace(identity.Target.Token) != baseToken
+}
+
+// isGitMirrorAuthError reports whether err indicates that the remote Git host
+// or GitHub REST API rejected the caller's credentials or repository
+// permissions (HTTP 401/403, or 404 when a user token cannot see a private
+// repository). Transient network or 5xx errors return false.
+func isGitMirrorAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"returned error: 401",
+		"returned error: 403",
+		"github api http 401",
+		"github api http 403",
+		"github api http 404",
+		"github api returned http 401",
+		"github api returned http 403",
+		"github api returned http 404",
+		"write access to repository not granted",
+		"authentication failed",
+		"invalid username or token",
+		"invalid username or password",
+		"could not read username",
+		"bad credentials",
+		"resource not accessible",
+		"repository not found",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return strings.Contains(msg, "permission to ") && strings.Contains(msg, " denied")
+}
+
+func (r *Runner) syncChangesetPRWithFallback(
+	ctx context.Context,
+	mirror *storage.GitMirror,
+	identity *resolvedChangesetIdentity,
+	baseTarget Target,
+	task storage.GitMirrorChangesetTask,
+	cs *corev1.Changeset,
+	ps *corev1.Patchset,
+	pushedRef string,
+) (*PullRequestInfo, error) {
+	info, err := r.syncChangesetPR(ctx, mirror, *identity, task, cs, ps, pushedRef)
+	if err != nil && canFallbackToMirrorToken(mirror, *identity, baseTarget) && isGitMirrorAuthError(err) {
+		slog.WarnContext(ctx, "draft changeset PR sync rejected user GitHub token; falling back to slice mirror token",
+			"slice", mirror.Account+"/"+mirror.Slice, "changeset", cs.GetId(), "patchset", ps.GetId(), "author", identity.AuthorName, "error", err)
+		identity.Target = baseTarget
+		info, err = r.syncChangesetPR(ctx, mirror, *identity, task, cs, ps, pushedRef)
+	}
+	return info, err
 }
 
 func (r *Runner) syncChangesetPR(
