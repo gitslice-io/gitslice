@@ -218,7 +218,7 @@ Building your own version control system, versioned storage engine, or coding-ag
 | Module | What It Provides |
 | :--- | :--- |
 | **`gitslice.io/gitslice/core`** | Content addressing (`objectid`), path algebra (`paths`), Myers diff & 3-way line merge (`diffutil`), `objectstore` (+ zstd `packed` bundles), and immutable Merkle `treestore` |
-| **`gitslice.io/gitslice/vfs`** | Versioned File System: refs, immutable commits, optimistic parallel landing (auto-rebase + 3-way merge), path-scoped `View` slices, move-aware `Log`, line-level `Blame`, and built-in `vfs/memory` |
+| **`gitslice.io/gitslice/vfs`** | Versioned File System (used by `gitslice-server` via SQL `MetaStore`/`TxStore` and embeddable with `vfs/memory`): `io/fs.FS` snapshots, bounded tree/subtree reads, transactional multi-file/multi-dir commits, pluggable 3-way merge (`MergeFile`), path-scoped `View` slices, move-aware `Log`, and indexed/prefetched `vfs/blame` |
 | **`gitslice.io/gitslice/client`** | Transport-agnostic 4-method `Remote` interface, shared local object `cache`, sibling-batched `fetcher`, materialized `workspace` (`Init`/`Status`/`Diff`/`Sync`/`Commit`), and FUSE-free copy-on-write `lazyfs` |
 | **`gitslice.io/gitslice/client/fusefs`** | Optional Linux/macOS FUSE mount adapter over `client/lazyfs` |
 
@@ -240,8 +240,8 @@ Gitslice itself is organized into disjoint public slices so contributors and cod
 | Slice | Paths | What It Contains |
 | --- | --- | --- |
 | **[`gitslice:gitslice`](https://gitslice.io/slices/gitslice/gitslice)** | `/gitslice/src` | Full Go core (10 Go modules), `ci/`, `deploy/`, `docs/`, and cross-boundary E2E `tests/` (mirrored to GitHub) |
-| **[`gitslice:cli`](https://gitslice.io/slices/gitslice/cli)** | `/gitslice/src/{proto,contracts,core,vfs,client,cli}` | Narrow standalone `gs` CLI, `mountd`, `gs mcp`, and local runner daemon (zero server/DB deps) |
-| **[`gitslice:server`](https://gitslice.io/slices/gitslice/server)** | `/gitslice/src/{proto,contracts,core,client,server}` | Narrow standalone Go server, RPC services, Postgres/MySQL/TiDB stores, and Git mirror |
+| **[`gitslice:cli`](https://gitslice.io/slices/gitslice/cli)** | `/gitslice/src/{proto,contracts,core,client,cli}` | Narrow standalone `gs` CLI, `mountd`, `gs mcp`, and local runner daemon (zero server/VFS/DB deps) |
+| **[`gitslice:server`](https://gitslice.io/slices/gitslice/server)** | `/gitslice/src/{proto,contracts,core,vfs,client,server}` | Narrow standalone Go server, VFS engine, RPC services, Postgres/MySQL/TiDB stores, and Git mirror |
 | **[`gitslice:web`](https://gitslice.io/slices/gitslice/web)** | `/gitslice/web` | TanStack Start / React / Vite web app, `/doc`, and `/blogs` |
 | **[`gitslice:workers`](https://gitslice.io/slices/gitslice/workers)** | `/gitslice/workers` | Hosted edge Workers (`agents`, `automation-dispatch` + pure-stdlib `gs-exec`, `doorbell`, `edge-cache`) |
 | **[`gitslice:plugins`](https://gitslice.io/slices/gitslice/plugins)** | `/gitslice/plugins` | Official coding-agent plugin bundle (Claude Code, Codex, Antigravity, OpenCode, Pi) |

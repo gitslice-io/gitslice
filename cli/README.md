@@ -7,14 +7,13 @@ The standalone `gs` command-line client, local workspace engine, FUSE/NFS mount 
 
 ## Slice Composition
 
-The `gitslice:cli` slice includes only the 6 Go modules required to build and test `gs` standalone — no `server/`, `web/`, `workers/`, `ops/`, or database drivers:
+The `gitslice:cli` slice includes only the 5 Go modules required to build and test `gs` standalone — no `server/`, `vfs/`, `web/`, `workers/`, `ops/`, or database drivers:
 
 | Path | Module | Responsibility |
 | --- | --- | --- |
 | `/gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v1`) |
 | `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared wire/config contracts (`configvalidate`, `automationspec`, `hooks`, `owners`, `mergerules`, `mcpserver`, `qoswire`, `servicetoken`, `workspace`) |
 | `/gitslice/src/core` | `gitslice.io/gitslice/core` | Content addressing, diff/3-way merge, object store, and Merkle trees |
-| `/gitslice/src/vfs` | `gitslice.io/gitslice/vfs` | Local versioned file system abstractions |
 | `/gitslice/src/client` | `gitslice.io/gitslice/client` | Object cache, batched fetcher, materialized CoW workspaces, and lazyfs (FUSE/NFS) |
 | `/gitslice/src/cli` | `gitslice.io/gitslice/cli` | Cobra CLI, `mountd`, `clibase`, subcommands (`cmd/*`), and runner/check execution (`internal/*`) |
 
@@ -57,7 +56,7 @@ curl -fsSL https://gitslice.io/install.sh | sh
 
 ## Enforced Boundary Invariants
 
-`boundary_test.go` verifies via `go list -deps gitslice.io/gitslice/cli/cmd/gs` that the `gs` binary never links `gitslice.io/gitslice/server`, `github.com/jackc/pgx`, `github.com/aws/aws-sdk-go-v2`, or server storage packages.
+`boundary_test.go` verifies via `go list -deps gitslice.io/gitslice/cli/cmd/gs` that the `gs` binary never links `gitslice.io/gitslice/server`, `gitslice.io/gitslice/vfs`, `github.com/jackc/pgx`, `github.com/aws/aws-sdk-go-v2`, or server storage packages.
 
 ## Related Public Slices
 

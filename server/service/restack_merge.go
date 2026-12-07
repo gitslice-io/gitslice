@@ -1,20 +1,18 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"io"
 
 	"gitslice.io/gitslice/contracts/merge"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/core/diffutil"
-	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/vfs"
 )
 
 // restackMergeMaxBytes bounds the files a restack merges line by line; larger
 // ones that changed on both sides are conflicts.
-const restackMergeMaxBytes = 4 << 20
+const restackMergeMaxBytes = vfs.DefaultMergeMaxBytes
 
 // rebaseEdits takes a patchset's edits onto a new base (design/07_conflict_resolution.md).
 // An edit's path that the new base has not changed since the patchset's own
@@ -218,70 +216,84 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 	if err != nil || !ok {
 		return edit, "restack_binary", nil, err
 	}
-	merged, rawHunks := diffutil.Merge3WithHunks(base, ours, theirs, "changeset", "upstream")
-	clean := len(rawHunks) == 0
+
 	allowStructuredMerge := !hasRule || matched.Rule.Strategy == mergerules.AST || matched.Rule.Strategy == mergerules.Recheck
 	var semanticReason string
-	if clean && allowStructuredMerge {
-		if reason, valid := merge.ValidateMerged(edit.GetPath(), base, ours, theirs, merged); !valid {
-			clean = false
-			semanticReason = reason
-			merged = merge.BuildSemanticConflictContent(base, ours, theirs, "changeset", "upstream", reason)
-		}
+	outcome, err := vfs.MergeFile(ctx, vfs.FileMergeInput{
+		Path:   edit.GetPath(),
+		Base:   base,
+		Ours:   ours,
+		Theirs: theirs,
+	}, vfs.MergeOptions{
+		OursLabel:   "changeset",
+		TheirsLabel: "upstream",
+		MaxBytes:    restackMergeMaxBytes,
+		Hooks: vfs.MergeHooks{
+			ValidateClean: func(p string, b, o, th, merged []byte) (string, []byte, bool) {
+				if !allowStructuredMerge {
+					return "", nil, true
+				}
+				if reason, valid := merge.ValidateMerged(p, b, o, th, merged); !valid {
+					semanticReason = reason
+					return reason, merge.BuildSemanticConflictContent(b, o, th, "changeset", "upstream", reason), false
+				}
+				return "", nil, true
+			},
+			ResolveConflict: func(p string, b, o, th []byte, _ []diffutil.ConflictHunk) (vfs.FileMergeOutcome, bool) {
+				if allowStructuredMerge {
+					if autoMerged, ok := merge.TryAutoMerge(p, b, o, th); ok {
+						return vfs.FileMergeOutcome{Merged: autoMerged, Clean: true}, true
+					}
+				}
+				if hasRule {
+					switch matched.Rule.Strategy {
+					case mergerules.Union:
+						return vfs.FileMergeOutcome{Merged: mergerules.MergeUnion(b, o, th), Clean: true}, true
+					case mergerules.Newest:
+						return vfs.FileMergeOutcome{Merged: th, Clean: true}, true
+					case mergerules.Ours:
+						return vfs.FileMergeOutcome{Clean: true, KeepOurs: true}, true
+					case mergerules.AST, mergerules.Line, mergerules.Recheck:
+						// Overlapping edits that line/AST merge could not resolve still conflict.
+					}
+				}
+				return vfs.FileMergeOutcome{}, false
+			},
+		},
+	})
+	if err != nil {
+		return nil, "", nil, err
 	}
-	if !clean && semanticReason == "" && allowStructuredMerge {
-		if autoMerged, ok := merge.TryAutoMerge(edit.GetPath(), base, ours, theirs); ok {
-			merged, clean, rawHunks = autoMerged, true, nil
-		}
+	if outcome.Clean && outcome.KeepOurs {
+		return edit, "", nil, nil
 	}
-	if !clean && hasRule {
-		// A merge rule for the path resolves what the line/structured merge could not.
-		switch matched.Rule.Strategy {
-		case mergerules.Union:
-			merged, clean, rawHunks = mergerules.MergeUnion(base, ours, theirs), true, nil
-		case mergerules.Newest:
-			merged, clean, rawHunks = theirs, true, nil
-		case mergerules.Ours:
-			return edit, "", nil, nil
-		case mergerules.AST, mergerules.Line, mergerules.Recheck:
-			// Overlapping edits that line/AST merge could not resolve still conflict.
-		}
+	if outcome.ConflictClass == "binary" {
+		return edit, "restack_binary", nil, nil
 	}
-	stored, err := s.blobs().uploadBlobs(ctx, cs.GetAuthoringSlice(), []*corev1.UploadBlobsEntry{{Data: merged}})
+	stored, err := s.blobs().uploadBlobs(ctx, cs.GetAuthoringSlice(), []*corev1.UploadBlobsEntry{{Data: outcome.Merged}})
 	if err != nil {
 		return nil, "", nil, err
 	}
 	out := cloneFileEdits([]*corev1.FileEdit{edit})[0]
 	out.BlobId, out.ContentHash = stored[0].GetBlobId(), stored[0].GetContentHash()
-	if !clean {
+	if !outcome.Clean {
 		var hunks []*corev1.ConflictHunk
 		if semanticReason != "" {
 			hunks = merge.BuildSemanticProtoConflictHunks(base, ours, theirs, semanticReason)
 		} else {
-			hunks = merge.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, rawHunks)
+			hunks = merge.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, outcome.Hunks)
 		}
 		return out, "restack_content", hunks, nil
 	}
 	return out, "", nil, nil
 }
 
-// restackContent reads a text file's content; ok is false for a binary file
-// or one too large to merge.
+// restackContent reads a text file's content via vfs.ReadMergeableText; ok is
+// false for a binary file or one too large to merge.
 func (s *ChangesetStackService) restackContent(ctx context.Context, contentHash string) ([]byte, bool, error) {
-	if contentHash == "" {
-		return nil, false, nil
-	}
-	rc, err := s.ObjectStore.Get(ctx, objectstore.BlobKey(contentHash), 0, 0)
+	data, ok, err := vfs.ReadMergeableText(ctx, s.ObjectStore, contentHash, restackMergeMaxBytes)
 	if err != nil {
 		return nil, false, grpcError(err)
 	}
-	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, restackMergeMaxBytes+1))
-	if err != nil {
-		return nil, false, grpcError(err)
-	}
-	if len(data) > restackMergeMaxBytes || bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
-		return nil, false, nil
-	}
-	return data, true, nil
+	return data, ok, nil
 }

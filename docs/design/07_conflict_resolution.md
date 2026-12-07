@@ -323,12 +323,14 @@ patchset. Because a patchset's edits are whole files, restack compares each
 edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
 
 - unchanged upstream: the edit is replayed;
-- a text file both sides changed: a three-way line merge
-  (`diffutil.Merge3WithHunks`, base, the patchset's version, the new base's). A
-  clean merge is first checked by post-line-merge semantic hazard validation
-  (`internal/merge.ValidateMerged`) unless overridden by a non-AST
-  `.gitslice/merge.yaml` rule (`line`, `union`, `newest`, `ours`, `regenerate`,
-  or `fail`): if distant non-overlapping edits introduce a syntax error or
+- a text file both sides changed: a three-way line merge executed through
+  `vfs.MergeFile` (`vfs/merge.go`, wrapping `diffutil.Merge3WithHunks` with
+  binary/size checks via `vfs.ReadMergeableText` and pluggable `vfs.MergeHooks`
+  for server rules). A clean merge is first checked by post-line-merge semantic
+  hazard validation (`contracts/merge.ValidateMerged`) unless overridden by a
+  non-AST `.gitslice/merge.yaml` rule (`line`, `union`, `newest`, `ours`,
+  `regenerate`, or `fail`): if distant non-overlapping edits introduce a syntax
+  error or
   semantic collision not present in base (such as duplicate Protobuf wire tags
   including across `oneof`s or reserved tag/range reuse, duplicate Go/TS/JS/
   Python/Rust/Java/C#/C++/Kotlin/Swift/Dart/Scala/PHP/Solidity/Gleam/QML/

@@ -4,7 +4,6 @@
 package blame
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -159,10 +158,10 @@ func (e *Engine) Blame(ctx context.Context, commitID, rawPath string) (*Result, 
 	if err != nil {
 		return nil, err
 	}
-	if isBinary(headBytes) {
+	if IsBinary(headBytes) {
 		return nil, ErrBinary
 	}
-	headLines := splitLines(headBytes)
+	headLines := SplitLines(headBytes)
 	if len(headLines) == 0 {
 		return &Result{
 			CommitID:  commitID,
@@ -210,14 +209,14 @@ func (e *Engine) Blame(ctx context.Context, commitID, rawPath string) (*Result, 
 				continue
 			}
 			blob, err := e.readBlob(ctx, steps[i].ContentHash, maxBytes)
-			if err != nil || isBinary(blob) {
+			if err != nil || IsBinary(blob) {
 				continue
 			}
-			lines := splitLines(blob)
+			lines := SplitLines(blob)
 			if len(lines) != snap.LineCount {
 				continue
 			}
-			owners = expandRanges(snap.Ranges, snap.LineCount)
+			owners = ExpandRanges(snap.Ranges, snap.LineCount)
 			prevLines = lines
 			startIdx = i - 1
 			truncated = truncated || snap.Truncated
@@ -238,10 +237,10 @@ func (e *Engine) Blame(ctx context.Context, commitID, rawPath string) (*Result, 
 			if err != nil {
 				return nil, err
 			}
-			if isBinary(blob) {
+			if IsBinary(blob) {
 				return nil, ErrBinary
 			}
-			curLines = splitLines(blob)
+			curLines = SplitLines(blob)
 		}
 
 		if owners == nil {
@@ -250,7 +249,7 @@ func (e *Engine) Blame(ctx context.Context, commitID, rawPath string) (*Result, 
 				owners[j] = step.Commit.ID
 			}
 		} else {
-			owners = carryOwnersForward(prevLines, owners, curLines, step.Commit.ID)
+			owners = CarryOwners(prevLines, owners, curLines, step.Commit.ID, maxMatchEdits)
 		}
 		prevLines = curLines
 	}
@@ -258,10 +257,10 @@ func (e *Engine) Blame(ctx context.Context, commitID, rawPath string) (*Result, 
 	// If head content differs from the latest recorded history step (for
 	// example when history was truncated), align against headLines.
 	if len(prevLines) != len(headLines) || !linesEqual(prevLines, headLines) {
-		owners = carryOwnersForward(prevLines, owners, headLines, commitID)
+		owners = CarryOwners(prevLines, owners, headLines, commitID, maxMatchEdits)
 	}
 
-	ranges := compressRanges(owners)
+	ranges := CompressRanges(owners)
 	needed := make([]string, 0, len(ranges))
 	seen := map[string]bool{}
 	for _, rg := range ranges {
@@ -339,8 +338,10 @@ func (e *Engine) readBlob(ctx context.Context, contentHash string, maxBytes int6
 	return data, nil
 }
 
-func carryOwnersForward(oldLines, oldOwners, newLines []string, commitID string) []string {
-	matched := diffutil.MatchLines(oldLines, newLines, maxMatchEdits)
+// CarryOwners propagates per-line commit attribution from oldLines to newLines
+// using diffutil.MatchLines; unmatched lines are attributed to commitID.
+func CarryOwners(oldLines, oldOwners, newLines []string, commitID string, maxEdits int) []string {
+	matched := diffutil.MatchLines(oldLines, newLines, maxEdits)
 	next := make([]string, len(newLines))
 	for i := range newLines {
 		if matched != nil && i < len(matched) && matched[i] >= 0 && matched[i] < len(oldOwners) {
@@ -352,7 +353,8 @@ func carryOwnersForward(oldLines, oldOwners, newLines []string, commitID string)
 	return next
 }
 
-func compressRanges(owners []string) []Range {
+// CompressRanges run-length encodes per-line commit owners into 1-based Ranges.
+func CompressRanges(owners []string) []Range {
 	if len(owners) == 0 {
 		return nil
 	}
@@ -371,7 +373,8 @@ func compressRanges(owners []string) []Range {
 	return out
 }
 
-func expandRanges(ranges []Range, lineCount int) []string {
+// ExpandRanges expands 1-based Ranges into a slice of lineCount commit owners.
+func ExpandRanges(ranges []Range, lineCount int) []string {
 	out := make([]string, lineCount)
 	for _, rg := range ranges {
 		for offset := 0; offset < rg.LineCount; offset++ {
@@ -393,15 +396,13 @@ func cloneRanges(in []Range) []Range {
 	return out
 }
 
-func isBinary(data []byte) bool {
-	sample := data
-	if len(sample) > 8192 {
-		sample = sample[:8192]
-	}
-	return bytes.IndexByte(sample, 0) >= 0
+// IsBinary reports whether data contains a NUL byte in its first 8 KiB.
+func IsBinary(data []byte) bool {
+	return isBinarySample(data, 8192)
 }
 
-func splitLines(data []byte) []string {
+// SplitLines splits file data into newline-terminated line strings.
+func SplitLines(data []byte) []string {
 	if len(data) == 0 {
 		return nil
 	}

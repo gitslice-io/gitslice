@@ -25,12 +25,22 @@ Ref -> Commit -> RootTree -> TreeEntries -> Blobs
 
 Everything except mutable `refs` (and operational/workflow rows) is immutable.
 
+- **Versioned File System layer (`vfs/`, `server/postgres/vfs_store.go`)**:
+  `gitslice.io/gitslice/vfs` defines the database-agnostic `MetaStore` and
+  transactional `TxStore`/`MetaTx` contracts plus `FS` (`io/fs.FS` snapshots,
+  tree/subtree/walk reads, `Mkdir`/file edits, and `MergeFile`).
+  `server/postgres.RepositoryStore` implements `vfs.MetaStore` and
+  `vfs.TxStore` over `*sql.Tx` (`FOR NO KEY UPDATE` ref locking + commit/ref
+  writes + caller `BeforeCommitTx`/`OnCommitTx` hooks for `path_heads`,
+  `commit_changed_paths`, entity updates, and `outbox` rows in the same SQL
+  transaction), routing tree reads (`tree_reads.go`, `repository_store.go`) and
+  direct atomic directory/file commits (`repository_dirs.go`) through `vfs.FS`.
 - **Metadata & operational indexes**: **PostgreSQL 16** (production) or
-  **MySQL 8 / TiDB** (self-hosted dual-dialect support via `internal/sqldb/`)
-  implemented in `internal/postgres/` with mirrored migrations in
-  `internal/postgres/migrations/` and `internal/postgres/migrations_mysql/`
+  **MySQL 8 / TiDB** (self-hosted dual-dialect support via `server/internal/sqldb/`)
+  implemented in `server/postgres/` with mirrored migrations in
+  `server/postgres/migrations/` and `server/postgres/migrations_mysql/`
   (`0001_baseline.sql` plus `0080+` incremental migrations; see
-  `internal/postgres/AGENTS.md`). The database stores `refs`, `commits`
+  `server/postgres/AGENTS.md`). The database stores `refs`, `commits`
   (including `root_tree_id`), `blobs` metadata, slices, changesets, patchsets,
   path heads, `pending_publish`, `outbox`, derived indexes, and all
   control-plane state. It never stores a full per-commit file listing.

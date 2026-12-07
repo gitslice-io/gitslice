@@ -194,6 +194,77 @@ func (s *MetaStore) PutBlameSnapshot(_ context.Context, snap blame.Snapshot) err
 	return nil
 }
 
+// WithTx executes fn inside an exclusive mutex transaction with atomic rollback
+// if fn returns a non-nil error.
+func (s *MetaStore) WithTx(ctx context.Context, fn func(ctx context.Context, tx vfs.MetaTx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx := &memoryMetaTx{
+		store:   s,
+		refs:    map[string]vfs.Ref{},
+		commits: map[string]vfs.Commit{},
+		changes: map[string][]vfs.FileChange{},
+	}
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	for id, c := range tx.commits {
+		s.commits[id] = c
+	}
+	for id, ch := range tx.changes {
+		s.changes[id] = ch
+	}
+	for name, r := range tx.refs {
+		s.refs[name] = r
+	}
+	return nil
+}
+
+type memoryMetaTx struct {
+	store   *MetaStore
+	refs    map[string]vfs.Ref
+	commits map[string]vfs.Commit
+	changes map[string][]vfs.FileChange
+}
+
+func (t *memoryMetaTx) GetRef(_ context.Context, name string) (vfs.Ref, error) {
+	if r, ok := t.refs[name]; ok {
+		return r, nil
+	}
+	r, ok := t.store.refs[name]
+	if !ok {
+		return vfs.Ref{}, vfs.ErrNotFound
+	}
+	return r, nil
+}
+
+func (t *memoryMetaTx) PutCommit(_ context.Context, commit vfs.Commit, changes []vfs.FileChange) error {
+	t.commits[commit.ID] = cloneCommit(commit)
+	cp := make([]vfs.FileChange, len(changes))
+	copy(cp, changes)
+	t.changes[commit.ID] = cp
+	return nil
+}
+
+func (t *memoryMetaTx) CompareAndSwapRef(_ context.Context, name, expectedCommitID string, next vfs.Ref) error {
+	cur, exists := t.refs[name]
+	if !exists {
+		cur, exists = t.store.refs[name]
+	}
+	if !exists {
+		if expectedCommitID != "" {
+			return vfs.ErrConflict
+		}
+		t.refs[name] = next
+		return nil
+	}
+	if cur.CommitID != expectedCommitID {
+		return vfs.ErrConflict
+	}
+	t.refs[name] = next
+	return nil
+}
+
 // Open creates a ready-to-use in-memory *vfs.FS with blame snapshot caching.
 func Open(opts ...vfs.Option) (*vfs.FS, error) {
 	return vfs.Open(NewObjectStore(), NewMetaStore(), opts...)
@@ -201,5 +272,6 @@ func Open(opts ...vfs.Option) (*vfs.FS, error) {
 
 var (
 	_ vfs.MetaStore       = (*MetaStore)(nil)
+	_ vfs.TxStore         = (*MetaStore)(nil)
 	_ blame.SnapshotStore = (*MetaStore)(nil)
 )

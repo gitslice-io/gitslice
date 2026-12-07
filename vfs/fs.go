@@ -51,6 +51,21 @@ func WithUncachedTrees() Option {
 	}
 }
 
+// WithTreeStore injects an existing shared *treestore.Store (for example,
+// gitslice-server's cached tree store) instead of creating a separate cache.
+func WithTreeStore(trees *treestore.Store) Option {
+	return func(fs *FS) {
+		fs.customTrees = trees
+	}
+}
+
+// WithMergeOptions configures default 3-way merge hooks and limits for Commit.
+func WithMergeOptions(opts MergeOptions) Option {
+	return func(fs *FS) {
+		fs.mergeOpts = opts
+	}
+}
+
 // FS is a Versioned File System supporting refs, immutable commits, Merkle
 // tree reads and structural diffs, optimistic parallel commits, path-scoped
 // views ("slices"), move-aware commit history, and line-level blame.
@@ -62,13 +77,14 @@ type FS struct {
 	now            func() time.Time
 	maxRetries     int
 	uncachedTrees  bool
+	customTrees    *treestore.Store
+	mergeOpts      MergeOptions
 }
 
 // Open constructs a Versioned File System backed by objects and meta.
+// When WithTreeStore is supplied, objects may be nil (and will be inferred from
+// the tree store's underlying object store when it satisfies objectstore.Store).
 func Open(objects objectstore.Store, meta MetaStore, opts ...Option) (*FS, error) {
-	if objects == nil {
-		return nil, fmt.Errorf("vfs: object store is required")
-	}
 	if meta == nil {
 		return nil, fmt.Errorf("vfs: metadata store is required")
 	}
@@ -83,15 +99,26 @@ func Open(objects objectstore.Store, meta MetaStore, opts ...Option) (*FS, error
 			opt(fs)
 		}
 	}
+	if fs.objects == nil && fs.customTrees != nil {
+		if obj, ok := fs.customTrees.Objects().(objectstore.Store); ok {
+			fs.objects = obj
+		}
+	}
+	if fs.objects == nil && fs.customTrees == nil {
+		return nil, fmt.Errorf("vfs: object store is required")
+	}
 	if fs.blameSnapshots == nil {
 		if snap, ok := meta.(BlameSnapshotStore); ok {
 			fs.blameSnapshots = snap
 		}
 	}
-	if fs.uncachedTrees {
-		fs.trees = treestore.NewUncached(objects)
-	} else {
-		fs.trees = treestore.New(objects)
+	switch {
+	case fs.customTrees != nil:
+		fs.trees = fs.customTrees
+	case fs.uncachedTrees:
+		fs.trees = treestore.NewUncached(fs.objects)
+	default:
+		fs.trees = treestore.New(fs.objects)
 	}
 	return fs, nil
 }
@@ -216,6 +243,131 @@ func (fs *FS) ListFiles(ctx context.Context, rev, prefix string) ([]treestore.Fi
 		return nil, ErrNotFound
 	}
 	return entries, err
+}
+
+// StatAtTree returns the tree entry metadata at rootTreeID and rawPath.
+func (fs *FS) StatAtTree(ctx context.Context, rootTreeID, rawPath string) (*treestore.TreeEntry, error) {
+	p, err := canonicalPathOrRoot(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := fs.trees.GetEntry(ctx, rootTreeID, p)
+	if errors.Is(err, treestore.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	return entry, err
+}
+
+// GetFileAtTree returns file metadata at rootTreeID and rawPath without reading blob bytes.
+func (fs *FS) GetFileAtTree(ctx context.Context, rootTreeID, rawPath string) (*treestore.FileEntry, error) {
+	p, err := canonicalPath(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := fs.trees.GetFile(ctx, rootTreeID, p)
+	if errors.Is(err, treestore.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	return entry, err
+}
+
+// ListDirAtTree lists immediate children of the directory at rootTreeID and rawPath.
+func (fs *FS) ListDirAtTree(ctx context.Context, rootTreeID, rawPath string) ([]treestore.TreeEntry, error) {
+	p, err := canonicalPathOrRoot(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := fs.trees.ListDirectory(ctx, rootTreeID, p)
+	if errors.Is(err, treestore.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	return entries, err
+}
+
+// ListFilesAtTree recursively lists all files under prefix at rootTreeID.
+func (fs *FS) ListFilesAtTree(ctx context.Context, rootTreeID, prefix string) ([]treestore.FileEntry, error) {
+	p, err := canonicalPathOrRoot(prefix)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := fs.trees.ListFiles(ctx, rootTreeID, p)
+	if errors.Is(err, treestore.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	return entries, err
+}
+
+// ListTreeAtTree recursively lists all tree entries under prefix at rootTreeID.
+func (fs *FS) ListTreeAtTree(ctx context.Context, rootTreeID, prefix string) ([]treestore.TreeEntry, error) {
+	p, err := canonicalPathOrRoot(prefix)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := fs.trees.ListTree(ctx, rootTreeID, p)
+	if errors.Is(err, treestore.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	return entries, err
+}
+
+// WalkTreeAtTree streams tree entries under prefix at rootTreeID in sorted
+// order, starting strictly after afterPath when non-empty.
+func (fs *FS) WalkTreeAtTree(ctx context.Context, rootTreeID, prefix, afterPath string, visit func(treestore.TreeEntry) (bool, error)) error {
+	p, err := canonicalPathOrRoot(prefix)
+	if err != nil {
+		return err
+	}
+	err = fs.trees.WalkTree(ctx, rootTreeID, p, afterPath, visit)
+	if errors.Is(err, treestore.ErrNotFound) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// WalkTree streams tree entries under prefix at rev in sorted order.
+func (fs *FS) WalkTree(ctx context.Context, rev, prefix, afterPath string, visit func(treestore.TreeEntry) (bool, error)) error {
+	_, rootID, err := fs.rootTreeForRev(ctx, rev)
+	if err != nil {
+		return err
+	}
+	return fs.WalkTreeAtTree(ctx, rootID, prefix, afterPath, visit)
+}
+
+// ReadSubtreeAtTree returns a depth/node-bounded directory snapshot rooted at
+// rawPath in rootTreeID, skipping any subtrees in opts.ExcludeTreeIDs and
+// applying opts.PathFilter when set.
+func (fs *FS) ReadSubtreeAtTree(ctx context.Context, rootTreeID, rawPath string, opts SubtreeOptions) (*SubtreeResult, error) {
+	p, err := canonicalPathOrRoot(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	res, err := fs.trees.ReadSubtree(ctx, rootTreeID, p, opts)
+	if errors.Is(err, treestore.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	return res, err
+}
+
+// ReadSubtree returns a depth/node-bounded directory snapshot rooted at rawPath in rev.
+func (fs *FS) ReadSubtree(ctx context.Context, rev, rawPath string, opts SubtreeOptions) (*SubtreeResult, error) {
+	_, rootID, err := fs.rootTreeForRev(ctx, rev)
+	if err != nil {
+		return nil, err
+	}
+	return fs.ReadSubtreeAtTree(ctx, rootID, rawPath, opts)
+}
+
+// DiffAtTree computes structural differences between oldRootTreeID and
+// newRootTreeID under prefix in O(changed subtrees).
+func (fs *FS) DiffAtTree(ctx context.Context, oldRootTreeID, newRootTreeID, prefix string) ([]treestore.TreeEntry, []string, bool, error) {
+	p, err := canonicalPathOrRoot(prefix)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if oldRootTreeID == newRootTreeID {
+		return nil, nil, true, nil
+	}
+	return fs.trees.DiffTree(ctx, oldRootTreeID, newRootTreeID, p)
 }
 
 // ListTree recursively lists all tree entries (files and directories) under prefix.

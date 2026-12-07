@@ -24,7 +24,7 @@ Sibling domains live outside `/gitslice/src` under the `gitslice:home` umbrella 
 - `/gitslice/workers` (`gitslice:workers`) — Hosted Cloudflare Workers (`agents`, `automation-dispatch` + standalone `gs-exec`, `doorbell`, `edge-cache`).
 - `/gitslice/ops` (`gitslice:ops`) — Production VM runbooks, Cloud Build pipelines, release scripts, and `ops/mirror`.
 - `/gitslice/plugins` (`gitslice:plugins`) — First-party Gitslice IDE/agent plugins.
-- Narrow Go slices inside `/gitslice/src`: `gitslice:server` (`proto`, `contracts`, `core`, `client`, `server`) and `gitslice:cli` (`proto`, `contracts`, `core`, `vfs`, `client`, `cli`).
+- Narrow Go slices inside `/gitslice/src`: `gitslice:server` (`proto`, `contracts`, `core`, `vfs`, `client`, `server`) and `gitslice:cli` (`proto`, `contracts`, `core`, `client`, `cli`). `server/` runs its SQL-backed tree reads, transactional direct commits, 3-way merge, and blame engine on `gitslice.io/gitslice/vfs`; `client/` and `cli/` stay independent of `vfs`.
 
 Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` — follow [docs/design/AGENTS.md](docs/design/AGENTS.md) when updating or consolidating design specs (rewrite existing sections in place rather than appending dated phases or creating one-off numbered proposals).
 

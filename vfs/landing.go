@@ -8,20 +8,24 @@ import (
 	"sort"
 	"strings"
 
-	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/core/treestore"
 )
 
+// errRefHeadMoved signals a retryable CAS miss inside TxStore.WithTx.
+var errRefHeadMoved = errors.New("vfs: ref head moved concurrently")
+
 type preparedEdit struct {
 	path        string
 	moveFrom    string
+	blobID      string
 	contentHash string
 	size        int64
 	mode        uint32
 	delete      bool
+	mkdir       bool
 	rawContent  []byte
 	hasRaw      bool
 }
@@ -92,6 +96,10 @@ func (fs *FS) Commit(ctx context.Context, req CommitRequest) (CommitResult, erro
 			baseRootTreeID = headRootTreeID
 		}
 
+		mergeOpts := fs.mergeOpts
+		if req.MergeOptions != nil {
+			mergeOpts = *req.MergeOptions
+		}
 		// Resolve effective edits against headRootTreeID (rebasing / 3-way merging
 		// whenever headCommitID != baseCommitID).
 		treeEdits, fileChanges, mergedPaths, err := fs.reconcileEdits(
@@ -103,6 +111,7 @@ func (fs *FS) Commit(ctx context.Context, req CommitRequest) (CommitResult, erro
 			headRootTreeID,
 			prepared,
 			req.AutoMerge,
+			mergeOpts,
 		)
 		if err != nil {
 			return CommitResult{}, err
@@ -113,6 +122,9 @@ func (fs *FS) Commit(ctx context.Context, req CommitRequest) (CommitResult, erro
 
 		newRootTreeID, err := fs.trees.ApplyEdits(ctx, headRootTreeID, treeEdits)
 		if err != nil {
+			if strings.Contains(err.Error(), "is not a directory") {
+				return CommitResult{}, fmt.Errorf("%w: %v", ErrNotDirectory, err)
+			}
 			return CommitResult{}, err
 		}
 		if newRootTreeID == headRootTreeID && headCommitID != "" {
@@ -156,16 +168,60 @@ func (fs *FS) Commit(ctx context.Context, req CommitRequest) (CommitResult, erro
 			CreatedAt:    now,
 			ChangedPaths: changedPaths,
 		}
-		if err := fs.meta.PutCommit(ctx, commit, fileChanges); err != nil {
-			return CommitResult{}, err
-		}
-
 		nextRef := Ref{
 			Name:      refName,
 			CommitID:  commit.ID,
 			Version:   headRef.Version + 1,
 			UpdatedAt: now,
 			UpdatedBy: req.Author,
+		}
+
+		if txStore, ok := fs.meta.(TxStore); ok {
+			err = txStore.WithTx(ctx, func(txCtx context.Context, tx MetaTx) error {
+				lockedRef, refErr := tx.GetRef(txCtx, refName)
+				if refErr != nil && !errors.Is(refErr, ErrNotFound) {
+					return refErr
+				}
+				if lockedRef.CommitID != headCommitID {
+					return errRefHeadMoved
+				}
+				if req.BeforeCommitTx != nil {
+					if hookErr := req.BeforeCommitTx(txCtx, tx, headCommitID, newRootTreeID, fileChanges); hookErr != nil {
+						return hookErr
+					}
+				}
+				if putErr := tx.PutCommit(txCtx, commit, fileChanges); putErr != nil {
+					return putErr
+				}
+				if casErr := tx.CompareAndSwapRef(txCtx, refName, headCommitID, nextRef); casErr != nil {
+					if errors.Is(casErr, ErrConflict) {
+						return errRefHeadMoved
+					}
+					return casErr
+				}
+				if req.OnCommitTx != nil {
+					return req.OnCommitTx(txCtx, tx, commit, fileChanges)
+				}
+				return nil
+			})
+			if err == nil {
+				sort.Strings(mergedPaths)
+				return CommitResult{
+					Commit:      commit,
+					Rebased:     rebased,
+					AutoMerged:  len(mergedPaths) > 0,
+					MergedPaths: mergedPaths,
+				}, nil
+			}
+			if !errors.Is(err, errRefHeadMoved) {
+				return CommitResult{}, err
+			}
+			rebased = true
+			continue
+		}
+
+		if err := fs.meta.PutCommit(ctx, commit, fileChanges); err != nil {
+			return CommitResult{}, err
 		}
 		err = fs.meta.CompareAndSwapRef(ctx, refName, headCommitID, nextRef)
 		if err == nil {
@@ -210,21 +266,29 @@ func (fs *FS) prepareEdits(ctx context.Context, edits []Edit, prefixes []string)
 		pe := preparedEdit{
 			path:     p,
 			moveFrom: moveFrom,
+			blobID:   e.BlobID,
 			mode:     e.Mode,
 			delete:   e.Delete,
+			mkdir:    e.Mkdir,
 		}
-		if !e.Delete {
+		if !e.Delete && !e.Mkdir {
 			if e.Content != nil || (e.ContentHash == "" && moveFrom == "") {
 				hash := objectid.RawContentHash(e.Content)
 				if err := fs.objects.Put(ctx, objectstore.BlobKey(hash), bytes.NewReader(e.Content)); err != nil {
 					return nil, err
 				}
 				pe.contentHash = hash
+				if pe.blobID == "" {
+					pe.blobID = hash
+				}
 				pe.size = int64(len(e.Content))
 				pe.rawContent = e.Content
 				pe.hasRaw = true
 			} else if e.ContentHash != "" {
 				pe.contentHash = e.ContentHash
+				if pe.blobID == "" {
+					pe.blobID = e.ContentHash
+				}
 				pe.size = e.Size
 			}
 		}
@@ -243,6 +307,7 @@ func (fs *FS) reconcileEdits(
 	refName, baseCommitID, baseRootTreeID, headCommitID, headRootTreeID string,
 	edits []preparedEdit,
 	autoMerge bool,
+	mergeOpts MergeOptions,
 ) ([]treestore.FileEdit, []FileChange, []string, error) {
 	concurrentChanged := map[string]bool{}
 	if headCommitID != baseCommitID && baseRootTreeID != headRootTreeID {
@@ -275,6 +340,26 @@ func (fs *FS) reconcileEdits(
 	)
 
 	for _, e := range edits {
+		// Directory creation (mkdir).
+		if e.mkdir && !e.delete {
+			existing, getErr := fs.trees.GetEntry(ctx, headRootTreeID, e.path)
+			if getErr == nil {
+				if existing.Kind != "directory" {
+					return nil, nil, nil, fmt.Errorf("%w: %s is not a directory", ErrNotDirectory, e.path)
+				}
+				continue
+			}
+			if !errors.Is(getErr, treestore.ErrNotFound) {
+				return nil, nil, nil, getErr
+			}
+			treeEdits = append(treeEdits, treestore.FileEdit{Op: "mkdir", Path: e.path})
+			fileChanges = append(fileChanges, FileChange{
+				Path: e.path,
+				Kind: ChangeMkdir,
+			})
+			continue
+		}
+
 		// Handle file moves (rename from e.moveFrom -> e.path).
 		if e.moveFrom != "" && !e.delete {
 			if concurrentChanged[e.moveFrom] || concurrentChanged[e.path] {
@@ -339,7 +424,7 @@ func (fs *FS) reconcileEdits(
 				})
 				continue
 			}
-			prev, err := fs.trees.GetFile(ctx, headRootTreeID, e.path)
+			prev, err := fs.trees.GetEntry(ctx, headRootTreeID, e.path)
 			if err != nil {
 				if errors.Is(err, treestore.ErrNotFound) {
 					continue
@@ -411,24 +496,36 @@ func (fs *FS) reconcileEdits(
 					return nil, nil, nil, err
 				}
 			}
-			merged, clean := diffutil.Merge3(baseBytes, oursBytes, theirsBytes, "ours", "theirs")
-			if !clean {
+			outcome, err := MergeFile(ctx, FileMergeInput{
+				Path:   e.path,
+				Base:   baseBytes,
+				Ours:   oursBytes,
+				Theirs: theirsBytes,
+			}, mergeOpts)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if !outcome.Clean {
 				conflicts = append(conflicts, Conflict{
 					Path:   e.path,
-					Reason: "overlapping line changes",
+					Class:  outcome.ConflictClass,
+					Reason: outcome.ConflictReason,
 					Base:   baseBytes,
 					Ours:   oursBytes,
 					Theirs: theirsBytes,
-					Merged: merged,
+					Merged: outcome.Merged,
+					Hunks:  outcome.Hunks,
 				})
 				continue
 			}
-			mergedHash := objectid.RawContentHash(merged)
-			if err := fs.objects.Put(ctx, objectstore.BlobKey(mergedHash), bytes.NewReader(merged)); err != nil {
-				return nil, nil, nil, err
+			if !outcome.KeepOurs {
+				mergedHash := objectid.RawContentHash(outcome.Merged)
+				if err := fs.objects.Put(ctx, objectstore.BlobKey(mergedHash), bytes.NewReader(outcome.Merged)); err != nil {
+					return nil, nil, nil, err
+				}
+				finalHash = mergedHash
+				finalSize = int64(len(outcome.Merged))
 			}
-			finalHash = mergedHash
-			finalSize = int64(len(merged))
 			mergedPaths = append(mergedPaths, e.path)
 		}
 
@@ -444,12 +541,16 @@ func (fs *FS) reconcileEdits(
 			oldMode = headPrev.Mode
 		}
 
+		blobID := e.blobID
+		if blobID == "" || finalHash != e.contentHash {
+			blobID = finalHash
+		}
 		treeEdits = append(treeEdits, treestore.FileEdit{
 			Op:   "upsert",
 			Path: e.path,
 			File: &treestore.FileEntry{
 				Path:        e.path,
-				BlobID:      finalHash,
+				BlobID:      blobID,
 				ContentHash: finalHash,
 				Mode:        finalMode,
 				Size:        finalSize,

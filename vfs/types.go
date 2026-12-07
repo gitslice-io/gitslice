@@ -1,11 +1,13 @@
 package vfs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/vfs/blame"
 )
@@ -30,6 +32,8 @@ var (
 	ErrScopeViolation = errors.New("path outside view scope")
 	// ErrEmptyCommit reports a commit with no effective tree changes.
 	ErrEmptyCommit = errors.New("commit produces no changes")
+	// ErrNotDirectory reports a directory operation targeting a non-directory entry.
+	ErrNotDirectory = treestore.ErrNotDirectory
 )
 
 // ChangeKind classifies a file change within a commit.
@@ -40,6 +44,7 @@ const (
 	ChangeModified ChangeKind = "modified"
 	ChangeDeleted  ChangeKind = "deleted"
 	ChangeMoved    ChangeKind = "moved"
+	ChangeMkdir    ChangeKind = "mkdir"
 )
 
 // Ref points a mutable name (such as "refs/main") to an immutable Commit ID.
@@ -71,10 +76,12 @@ type Commit struct {
 type Edit struct {
 	Path        string
 	Content     []byte
+	BlobID      string
 	ContentHash string
 	Size        int64
 	Mode        uint32
 	Delete      bool
+	Mkdir       bool
 	MoveFrom    string
 }
 
@@ -110,6 +117,19 @@ type CommitRequest struct {
 	// AllowedPrefixes, when non-empty, restricts every edit (including MoveFrom)
 	// to paths within at least one listed prefix.
 	AllowedPrefixes []string
+	// MergeOptions optionally overrides FS-level merge hooks/limits for this commit.
+	MergeOptions *MergeOptions
+	// OnCommitTx runs inside TxStore.WithTx (when MetaStore implements TxStore)
+	// after commit insertion and ref CAS, allowing database-backed servers to
+	// update secondary tables (path heads, outbox, history indexes) in the same
+	// SQL transaction. Returning an error rolls back the entire transaction;
+	// returning ErrConflict without wrapping aborts/retries cleanly.
+	OnCommitTx func(ctx context.Context, tx MetaTx, commit Commit, changes []FileChange) error
+	// BeforeCommitTx runs inside TxStore.WithTx after locking the ref head and
+	// verifying expectedCommitID, before inserting the commit or updating the
+	// ref. Returning a non-nil error aborts and rolls back the transaction
+	// without retrying (unless the error is ErrRetryableConflict).
+	BeforeCommitTx func(ctx context.Context, tx MetaTx, headCommitID string, newRootTreeID string, changes []FileChange) error
 }
 
 // CommitResult reports the landed commit and whether optimistic parallel
@@ -125,11 +145,13 @@ type CommitResult struct {
 // during parallel landing.
 type Conflict struct {
 	Path   string
+	Class  string
 	Reason string
 	Base   []byte
 	Ours   []byte
 	Theirs []byte
 	Merged []byte
+	Hunks  []diffutil.ConflictHunk
 }
 
 // ConflictError is returned when Commit encounters one or more unresolvable
@@ -186,8 +208,12 @@ type CommitPage struct {
 	NextCursor string
 }
 
-// Re-export blame types so callers can work with blame directly from package vfs.
+// Re-export treestore subtree types and blame types so callers can work with
+// them directly from package vfs.
 type (
+	SubtreeOptions     = treestore.SubtreeOptions
+	SubtreeNode        = treestore.SubtreeNode
+	SubtreeResult      = treestore.SubtreeResult
 	BlameCommit        = blame.CommitInfo
 	BlameRange         = blame.Range
 	BlameResult        = blame.Result

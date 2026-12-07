@@ -3,19 +3,26 @@ package blame
 import (
 	"context"
 	"sync"
-
-	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/storage"
 )
 
-// changes is a page's recorded file changes, by commit and path.
-type changes map[string]map[string][]storage.FileChange
+// FileChange records one file-level change in a commit from an optional
+// history index.
+type FileChange struct {
+	CommitID    string
+	Path        string
+	OldPath     string
+	ChangeKind  string
+	ContentHash string
+}
 
-func newChanges(list []storage.FileChange) changes {
+// changes is a page's recorded file changes, by commit and path.
+type changes map[string]map[string][]FileChange
+
+func newChanges(list []FileChange) changes {
 	out := changes{}
 	for _, change := range list {
 		if out[change.CommitID] == nil {
-			out[change.CommitID] = map[string][]storage.FileChange{}
+			out[change.CommitID] = map[string][]FileChange{}
 		}
 		out[change.CommitID][change.Path] = append(out[change.CommitID][change.Path], change)
 	}
@@ -31,20 +38,20 @@ type indexStep struct {
 	parentHash string
 }
 
-func (c changes) one(commitID, path string) (storage.FileChange, bool) {
-	rows := c[commitID][path]
+func (c changes) one(commitID, p string) (FileChange, bool) {
+	rows := c[commitID][p]
 	if len(rows) != 1 {
-		return storage.FileChange{}, false
+		return FileChange{}, false
 	}
 	return rows[0], true
 }
 
-func (c changes) step(commits []*corev1.Commit, index int, path, hash string, canReadPath func(string) bool) (indexStep, bool) {
-	change, ok := c.one(commits[index].Id, path)
+func (c changes) step(commits []Commit, index int, p, hash string, canReadPath func(string) bool) (indexStep, bool) {
+	change, ok := c.one(commits[index].ID, p)
 	if !ok || change.ContentHash != hash {
 		return indexStep{}, false
 	}
-	prevPath := path
+	prevPath := p
 	switch change.ChangeKind {
 	case "added":
 		if change.OldPath != "" {
@@ -67,10 +74,10 @@ func (c changes) step(commits []*corev1.Commit, index int, path, hash string, ca
 		return indexStep{}, false
 	}
 	for j := index + 1; j < len(commits); j++ {
-		if len(c[commits[j].Id][prevPath]) == 0 {
+		if len(c[commits[j].ID][prevPath]) == 0 {
 			return indexStep{}, false
 		}
-		prev, ok := c.one(commits[j].Id, prevPath)
+		prev, ok := c.one(commits[j].ID, prevPath)
 		if !ok || prev.ContentHash == "" || (prev.ChangeKind != "added" && prev.ChangeKind != "modified" && prev.ChangeKind != "moved") {
 			return indexStep{}, false
 		}
@@ -79,19 +86,19 @@ func (c changes) step(commits []*corev1.Commit, index int, path, hash string, ca
 	return indexStep{}, false
 }
 
-func (c changes) chain(commits []*corev1.Commit, index int, path, hash string, snapshots map[string]map[string]*storage.BlameSnapshot, limit int, canReadPath func(string) bool) []indexStep {
+func (c changes) chain(commits []Commit, index int, p, hash string, snapshots map[string]map[string]*OwnersSnapshot, limit int, canReadPath func(string) bool) []indexStep {
 	var out []indexStep
 	for i := index; i < len(commits) && len(out) < limit; i++ {
 		if canReadPath == nil {
-			if snapshot := snapshots[commits[i].Id][path]; snapshot != nil && snapshot.ContentHash == hash {
+			if snapshot := snapshots[commits[i].ID][p]; snapshot != nil && snapshot.ContentHash == hash {
 				break
 			}
 		}
-		if len(commits[i].ParentIds) == 0 {
+		if len(commits[i].ParentIDs) == 0 {
 			out = append(out, indexStep{created: true})
 			break
 		}
-		step, ok := c.step(commits, i, path, hash, canReadPath)
+		step, ok := c.step(commits, i, p, hash, canReadPath)
 		if !ok {
 			break
 		}
@@ -99,7 +106,7 @@ func (c changes) chain(commits []*corev1.Commit, index int, path, hash string, s
 		if step.created {
 			break
 		}
-		path, hash = step.parentPath, step.parentHash
+		p, hash = step.parentPath, step.parentHash
 	}
 	return out
 }
@@ -108,7 +115,7 @@ func (c changes) chain(commits []*corev1.Commit, index int, path, hash string, s
 type blobPrefetcher struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
-	engine  *Engine
+	walker  *Walker
 	mu      sync.Mutex
 	reads   map[string]*blobRead
 	sem     chan struct{}
@@ -127,12 +134,12 @@ const (
 	blobReadAheadBytes = 32 << 20
 )
 
-func newBlobPrefetcher(ctx context.Context, engine *Engine) *blobPrefetcher {
+func newBlobPrefetcher(ctx context.Context, walker *Walker) *blobPrefetcher {
 	ctx, cancel := context.WithCancel(ctx)
 	return &blobPrefetcher{
 		ctx:    ctx,
 		cancel: cancel,
-		engine: engine,
+		walker: walker,
 		reads:  map[string]*blobRead{},
 		sem:    make(chan struct{}, blobConcurrency),
 	}
@@ -169,7 +176,7 @@ func (b *blobPrefetcher) start(hash string) *blobRead {
 			read.err = b.ctx.Err()
 			return
 		}
-		read.lines, read.err = b.engine.LinesByHash(b.ctx, hash)
+		read.lines, read.err = b.walker.LinesByHash(b.ctx, hash)
 	}()
 	return read
 }

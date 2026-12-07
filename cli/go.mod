@@ -43,5 +43,4 @@ replace (
 	gitslice.io/gitslice/contracts => ../contracts
 	gitslice.io/gitslice/core => ../core
 	gitslice.io/gitslice/proto => ../proto
-	gitslice.io/gitslice/vfs => ../vfs
 )

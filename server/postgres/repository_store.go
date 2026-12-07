@@ -11,12 +11,14 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/vfs"
 )
 
 type RepositoryStore struct {
 	db       *sql.DB
 	readPool *sql.DB
 	trees    *treestore.Store
+	vfs      *vfs.FS
 	leases   storage.LeaseCoordinator
 }
 
@@ -217,12 +219,12 @@ func (s *RepositoryStore) ListDirectoryAtTree(ctx context.Context, rootTreeID, p
 }
 
 func (s *RepositoryStore) ListTreeAtTree(ctx context.Context, rootTreeID, p string) ([]TreeEntry, error) {
-	if s.trees == nil {
+	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	entries, err := s.trees.ListTree(ctx, rootTreeID, p)
+	entries, err := s.vfs.ListTreeAtTree(ctx, rootTreeID, p)
 	if err != nil {
-		return nil, err
+		return nil, mapVFSError(err, p)
 	}
 	out := make([]TreeEntry, 0, len(entries))
 	for _, entry := range entries {
@@ -232,33 +234,28 @@ func (s *RepositoryStore) ListTreeAtTree(ctx context.Context, rootTreeID, p stri
 }
 
 func (s *RepositoryStore) WalkTreeAtTree(ctx context.Context, rootTreeID, prefix, afterPath string, visit func(TreeEntry) (bool, error)) error {
-	if s.trees == nil {
+	if s.vfs == nil {
 		return fmt.Errorf("tree store is not configured")
 	}
-	return s.trees.WalkTree(ctx, rootTreeID, prefix, afterPath, func(entry treestore.TreeEntry) (bool, error) {
+	err := s.vfs.WalkTreeAtTree(ctx, rootTreeID, prefix, afterPath, func(entry treestore.TreeEntry) (bool, error) {
 		return visit(treeEntryFromTree(entry))
 	})
+	return mapVFSError(err, prefix)
 }
 
 func (s *RepositoryStore) ReadSubtreeAtTree(ctx context.Context, rootTreeID, p string, opts storage.SubtreeOptions) (*storage.SubtreeResult, error) {
-	if s.trees == nil {
+	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	res, err := s.trees.ReadSubtree(ctx, rootTreeID, p, treestore.SubtreeOptions{
+	res, err := s.vfs.ReadSubtreeAtTree(ctx, rootTreeID, p, vfs.SubtreeOptions{
 		MaxDepth:       opts.MaxDepth,
 		MaxNodes:       opts.MaxNodes,
 		MaxEntries:     opts.MaxEntries,
 		ExcludeTreeIDs: opts.ExcludeTreeIDs,
 		PathFilter:     opts.PathFilter,
 	})
-	if errors.Is(err, treestore.ErrNotFound) {
-		return nil, storage.ErrNotFound
-	}
-	if errors.Is(err, treestore.ErrNotDirectory) {
-		return nil, fmt.Errorf("%w: %s is not a directory", storage.ErrInvalid, p)
-	}
 	if err != nil {
-		return nil, err
+		return nil, mapVFSError(err, p)
 	}
 	out := &storage.SubtreeResult{
 		Nodes:     make([]storage.SubtreeNode, len(res.Nodes)),
@@ -280,15 +277,15 @@ func (s *RepositoryStore) ReadSubtreeAtTree(ctx context.Context, rootTreeID, p s
 }
 
 func (s *RepositoryStore) DiffTreeAtTree(ctx context.Context, oldRootTreeID, newRootTreeID, p string) ([]TreeEntry, []string, error) {
-	if s.trees == nil {
+	if s.vfs == nil {
 		return nil, nil, fmt.Errorf("tree store is not configured")
 	}
 	if oldRootTreeID == newRootTreeID {
 		return nil, nil, nil
 	}
-	changed, removed, ok, err := s.trees.DiffTree(ctx, oldRootTreeID, newRootTreeID, p)
+	changed, removed, ok, err := s.vfs.DiffAtTree(ctx, oldRootTreeID, newRootTreeID, p)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, mapVFSError(err, p)
 	}
 	if !ok {
 		prev, err := s.ListTreeAtTree(ctx, oldRootTreeID, p)

@@ -166,6 +166,14 @@ func (s *Store) config() treeConfig {
 	return s.cfg
 }
 
+// Objects returns the underlying object store backing this tree store.
+func (s *Store) Objects() ObjectStore {
+	if s == nil {
+		return nil
+	}
+	return s.objects
+}
+
 type FileEntry struct {
 	Path        string
 	BlobID      string

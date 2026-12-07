@@ -22,6 +22,16 @@ must be in it), else the path read rule (account members, or a signed-in
 reader of a slice that includes it). Binary files are refused, and files over
 4 MiB are too large.
 
+## Architecture
+
+The blame engine lives in `gitslice.io/gitslice/vfs/blame` (`vfs/blame/engine.go`,
+`vfs/blame/walk.go`, `vfs/blame/index.go`), providing both the simple embeddable
+`Engine` and the paged, history-indexed, concurrent-prefetched, move-aware
+`Walker` (`Carry`, `CarryOwners`, `PrioritizeMoveCandidates`, `Trace`).
+`server/internal/blame` (`engine.go`, `warmer.go`) is a thin server adapter
+bridging `storage.RepositoryStore` and `storage.BlameStore` to
+`vfs/blame.Walker`, plus the lease-coordinated background `Warmer`.
+
 ## How it is computed
 
 A file's blame at the commit that last changed it is its parent version's
@@ -110,7 +120,7 @@ has its own tree nodes: 1-2 s for an old commit whose nodes are not cached
 (measured: 80 ms warm, 0.3-2.1 s cold, on the same file). A walk does that for
 every version, and a file with 30 versions needs two rounds of 16 at 1-2 s each.
 
-**Planning from the history index** (`service/blame_index.go`). The index
+**Planning from the history index** (`vfs/blame/index.go`). The index
 already records, for each commit and file, the content hash the file had after
 it, and where it came from when it moved (`commit_entity_changes`). A step is
 now planned from it when it is certain: the commit has one recorded change at
@@ -131,7 +141,7 @@ indexed shortly after a landing, so a blame in that window stored a wrong
 answer that every later blame reused. It is no longer stored (the response
 still says `truncated`), and migration 0042 clears the snapshots that were.
 
-**Warming** (`service/blame_warm.go`). The server watches the default ref and,
+**Warming** (`server/internal/blame/warmer.go`). The server watches the default ref and,
 every few seconds after it moves, blames the files the new commits changed
 (at most 60 a round, files up to 1 MiB, four at a time) and stores the
 snapshots, so the first person to open one pays a diff, not a walk. A file

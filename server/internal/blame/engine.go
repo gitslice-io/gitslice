@@ -1,60 +1,94 @@
-// Package blame computes per-line commit attribution for files by walking path
-// history, consulting stored blame snapshots, and carrying ownership forward
-// across diffs (design/27_blame.md).
+// Package blame adapts gitslice.io/gitslice/vfs/blame to server storage types
+// (storage.RepositoryStore, storage.BlameStore, *corev1.Commit) and provides
+// the background blame snapshot warmer (design/27_blame.md).
 package blame
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"io"
-	"path"
-	"sort"
 	"strings"
-	"sync/atomic"
-	"time"
+	"sync"
 
-	"gitslice.io/gitslice/core/objectstore"
-	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
-	"golang.org/x/sync/errgroup"
+	vfsblame "gitslice.io/gitslice/vfs/blame"
 )
 
 var (
 	// ErrTooLarge reports that a file version exceeds MaxBytes and cannot be blamed.
-	ErrTooLarge = errors.New("file too large to blame")
+	ErrTooLarge = vfsblame.ErrTooLarge
 	// ErrBinary reports that a file version contains binary NUL bytes.
-	ErrBinary = errors.New("binary file")
+	ErrBinary = vfsblame.ErrBinary
 )
 
-var fromIndex atomic.Bool
-
-func init() { fromIndex.Store(true) }
+const (
+	MaxCommits        = vfsblame.DefaultMaxCommits
+	MaxBytes          = vfsblame.DefaultMaxBytes
+	PageSize          = vfsblame.DefaultPageSize
+	MoveConcurrency   = vfsblame.MoveConcurrency
+	MaxMoveCandidates = vfsblame.MaxMoveCandidates
+)
 
 // SetFromIndex turns planning blame steps from the history index on or off (on
 // by default); for tests.
-func SetFromIndex(on bool) { fromIndex.Store(on) }
+func SetFromIndex(on bool) { vfsblame.SetFromIndex(on) }
 
 // FromIndex reports whether history-index step planning is enabled.
-func FromIndex() bool { return fromIndex.Load() }
-
-const (
-	MaxCommits        = 500
-	MaxBytes          = 4 << 20
-	PageSize          = 100
-	MoveConcurrency   = 16
-	MaxMoveCandidates = 64
-)
+func FromIndex() bool { return vfsblame.FromIndex() }
 
 // ObjectGetter reads stored blob objects by key.
-type ObjectGetter interface {
-	Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error)
+type ObjectGetter = vfsblame.ObjectGetter
+
+// Version holds one file version's content hash and split lines.
+type Version = vfsblame.Version
+
+// SplitLines splits file data into newline-terminated line strings.
+func SplitLines(data []byte) []string { return vfsblame.SplitLines(data) }
+
+// Trace wraps vfs/blame.Trace so server callers can log *Result directly.
+type Trace struct {
+	*vfsblame.Trace
 }
 
-// Engine executes blame walks using repository history, optional blame
-// snapshots, and object storage.
+// NewTrace creates a new blame trace starting now.
+func NewTrace() *Trace {
+	return &Trace{Trace: vfsblame.NewTrace()}
+}
+
+// WithTrace attaches trace to ctx for vfs/blame instrumentation.
+func WithTrace(ctx context.Context, trace *Trace) context.Context {
+	if trace == nil {
+		return ctx
+	}
+	return vfsblame.WithTrace(ctx, trace.Trace)
+}
+
+// TraceFrom returns the Trace stored in ctx, or nil.
+func TraceFrom(ctx context.Context) *Trace {
+	t := vfsblame.TraceFrom(ctx)
+	if t == nil {
+		return nil
+	}
+	return &Trace{Trace: t}
+}
+
+// LogAttrs returns structured slog attributes summarizing the trace and result.
+func (t *Trace) LogAttrs(p string, walked *Result) []any {
+	var wr *vfsblame.WalkResult
+	if walked != nil {
+		wr = &vfsblame.WalkResult{
+			Owners:      walked.Owners,
+			Truncated:   walked.Truncated,
+			Walked:      walked.Walked,
+			Steps:       walked.Steps,
+			SnapshotHit: walked.SnapshotHit,
+			Guessed:     walked.Guessed,
+		}
+	}
+	return t.Trace.LogAttrs(p, wr)
+}
+
+// Engine executes blame walks using server storage backed by gitslice.io/gitslice/vfs/blame.
 type Engine struct {
 	Repository storage.RepositoryStore
 	Blames     storage.BlameStore
@@ -67,67 +101,6 @@ type CommitFilters struct {
 	EntityRefs                  []storage.HistoryEntityRef
 	IncludePrefixesWithEntities bool
 	Filtered                    bool
-}
-
-// Trace counts what one blame did and times its stages for structured logging.
-type Trace struct {
-	Start      time.Time
-	last       time.Time
-	stages     []any
-	Entries    atomic.Int64 // file lookups in a commit
-	Blobs      atomic.Int64 // file contents read
-	Candidates atomic.Int64 // paths a move search considered
-	IndexSteps atomic.Int64 // steps planned from the history index
-	TreeSteps  atomic.Int64 // steps that read the commit's tree
-}
-
-type traceKey struct{}
-
-// NewTrace creates a new blame trace starting now.
-func NewTrace() *Trace {
-	now := time.Now()
-	return &Trace{Start: now, last: now}
-}
-
-// WithTrace attaches trace to ctx.
-func WithTrace(ctx context.Context, trace *Trace) context.Context {
-	return context.WithValue(ctx, traceKey{}, trace)
-}
-
-// TraceFrom returns the Trace stored in ctx, or nil.
-func TraceFrom(ctx context.Context) *Trace {
-	t, _ := ctx.Value(traceKey{}).(*Trace)
-	return t
-}
-
-// Mark ends a stage; its duration is recorded as name_ms.
-func (t *Trace) Mark(name string) {
-	now := time.Now()
-	t.stages = append(t.stages, name+"_ms", now.Sub(t.last).Milliseconds())
-	t.last = now
-}
-
-// LogAttrs returns structured slog attributes summarizing the trace and result.
-func (t *Trace) LogAttrs(path string, walked *Result) []any {
-	attrs := []any{"path", path, "total_ms", time.Since(t.Start).Milliseconds()}
-	attrs = append(attrs, t.stages...)
-	attrs = append(attrs,
-		"entry_lookups", t.Entries.Load(),
-		"blob_reads", t.Blobs.Load(),
-		"move_candidates", t.Candidates.Load(),
-		"index_steps", t.IndexSteps.Load(),
-		"tree_steps", t.TreeSteps.Load(),
-	)
-	if walked != nil {
-		attrs = append(attrs,
-			"lines", len(walked.Owners),
-			"walked_commits", walked.Walked,
-			"steps", walked.Steps,
-			"snapshot_hit", walked.SnapshotHit,
-			"truncated", walked.Truncated,
-		)
-	}
-	return attrs
 }
 
 // Result holds the computed per-line owners and walk statistics.
@@ -153,15 +126,44 @@ type Step struct {
 	Parent  *Version
 }
 
-// Version holds one file version's content hash and split lines.
-type Version struct {
-	Hash  string
-	Lines []string
+// WalkState holds mutable state across commit pages of a blame walk.
+type WalkState struct {
+	RefName      string
+	Filters      CommitFilters
+	HeadCommitID string
+	HeadPath     string
+	HeadEntry    *storage.FileEntry
+	CanReadPath  func(string) bool
+	PageSize     int
+
+	// OnPageContexts is an optional test hook observing each page's read-ahead
+	// contexts so tests can assert per-page cancellation on return.
+	OnPageContexts func(blobsCtx, prefetchCtx context.Context)
+}
+
+func (e *Engine) newWalker(refName string, filters CommitFilters) (*vfsblame.Walker, *repoHistoryAdapter) {
+	adapter := &repoHistoryAdapter{
+		engine:  e,
+		refName: refName,
+		filters: filters,
+		commits: map[string]*corev1.Commit{},
+	}
+	var snaps vfsblame.BatchSnapshotStore
+	if e.Blames != nil {
+		snaps = blameStoreAdapter{store: e.Blames}
+	}
+	return &vfsblame.Walker{
+		History:    adapter,
+		Snapshots:  snaps,
+		Objects:    e.Objects,
+		MaxCommits: MaxCommits,
+		MaxBytes:   MaxBytes,
+	}, adapter
 }
 
 // Entry finds the file at p in commitID; found is false when there is none.
 func (e *Engine) Entry(ctx context.Context, commitID, p string) (*storage.FileEntry, bool, error) {
-	if t := TraceFrom(ctx); t != nil {
+	if t := vfsblame.TraceFrom(ctx); t != nil {
 		t.Entries.Add(1)
 	}
 	entry, err := e.Repository.GetFile(ctx, commitID, p)
@@ -172,275 +174,36 @@ func (e *Engine) Entry(ctx context.Context, commitID, p string) (*storage.FileEn
 		return nil, false, err
 	}
 	if entry.Size > MaxBytes {
-		return nil, false, fmt.Errorf("%w: %s is larger than %d bytes, too large to blame", ErrTooLarge, p, MaxBytes)
+		w, _ := e.newWalker("", CommitFilters{})
+		_, _, err = w.Entry(ctx, commitID, p)
+		return nil, false, err
 	}
 	return entry, true, nil
 }
 
 // Lines reads a file version's lines, refusing binary or oversized files.
 func (e *Engine) Lines(ctx context.Context, p, contentHash string, size int64) ([]string, error) {
-	if size > MaxBytes {
-		return nil, fmt.Errorf("%w: %s is larger than %d bytes, too large to blame", ErrTooLarge, p, MaxBytes)
-	}
-	if t := TraceFrom(ctx); t != nil {
-		t.Blobs.Add(1)
-	}
-	rc, err := e.Objects.Get(ctx, objectstore.BlobKey(contentHash), 0, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer rc.Close()
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(rc); err != nil {
-		return nil, err
-	}
-	data := buf.Bytes()
-	if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
-		return nil, fmt.Errorf("%w: %s is a binary file", ErrBinary, p)
-	}
-	return SplitLines(data), nil
+	w, _ := e.newWalker("", CommitFilters{})
+	return w.Lines(ctx, p, contentHash, size)
 }
 
 // LinesByHash reads a file version's lines by content hash alone, capping read
 // size at MaxBytes.
 func (e *Engine) LinesByHash(ctx context.Context, contentHash string) ([]string, error) {
-	if t := TraceFrom(ctx); t != nil {
-		t.Blobs.Add(1)
-	}
-	rc, err := e.Objects.Get(ctx, objectstore.BlobKey(contentHash), 0, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer rc.Close()
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(io.LimitReader(rc, MaxBytes+1)); err != nil {
-		return nil, err
-	}
-	data := buf.Bytes()
-	if len(data) > MaxBytes {
-		return nil, fmt.Errorf("%w: a version of the file is larger than %d bytes, too large to blame", ErrTooLarge, MaxBytes)
-	}
-	if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
-		return nil, fmt.Errorf("%w: a version of the file is binary", ErrBinary)
-	}
-	return SplitLines(data), nil
+	w, _ := e.newWalker("", CommitFilters{})
+	return w.LinesByHash(ctx, contentHash)
 }
 
 // VersionAt reads the file at p in commitID; found is false when absent.
 func (e *Engine) VersionAt(ctx context.Context, commitID, p string) (Version, bool, error) {
-	entry, found, err := e.Entry(ctx, commitID, p)
-	if err != nil || !found {
-		return Version{}, found, err
-	}
-	lines, err := e.Lines(ctx, p, entry.ContentHash, entry.Size)
-	if err != nil {
-		return Version{}, false, err
-	}
-	return Version{Hash: entry.ContentHash, Lines: lines}, true, nil
+	w, _ := e.newWalker("", CommitFilters{})
+	return w.VersionAt(ctx, commitID, p)
 }
 
-// MovedFrom finds where a file was before a commit that moved it: among the
-// paths the commit changed, one that had a file in the parent and none after,
-// choosing the one sharing the most lines with the file. At most
-// MaxMoveCandidates paths are inspected per commit, prioritized by matching
-// basename, parent directory, extension, exact content hash, and file size.
+// MovedFrom finds where a file was before a commit that moved it.
 func (e *Engine) MovedFrom(ctx context.Context, commit *corev1.Commit, movedTo string, moved Version, canReadPath func(string) bool) (string, bool, error) {
-	if len(commit.ParentIds) == 0 {
-		return "", false, nil
-	}
-	var candidates []string
-	seen := make(map[string]struct{}, min(len(commit.ChangedPaths), MaxMoveCandidates))
-	redacted := false
-	for _, changed := range commit.ChangedPaths {
-		if candidate, err := paths.Canonical(changed); err == nil && candidate != movedTo {
-			if _, dup := seen[candidate]; dup {
-				continue
-			}
-			seen[candidate] = struct{}{}
-			if canReadPath != nil && !canReadPath(candidate) {
-				redacted = true
-				continue
-			}
-			candidates = append(candidates, candidate)
-		}
-	}
-	if len(candidates) > MaxMoveCandidates {
-		prioritizeMoveCandidates(movedTo, candidates)
-		candidates = candidates[:MaxMoveCandidates]
-	}
-	if t := TraceFrom(ctx); t != nil {
-		t.Candidates.Add(int64(len(candidates)))
-	}
-	if len(candidates) == 0 {
-		return "", redacted, nil
-	}
-
-	type deletedCandidate struct {
-		idx   int
-		path  string
-		entry *storage.FileEntry
-	}
-	foundEntries := make([]*storage.FileEntry, len(candidates))
-	var entryGroup errgroup.Group
-	entryGroup.SetLimit(MoveConcurrency)
-	for i, candidate := range candidates {
-		i, candidate := i, candidate
-		entryGroup.Go(func() error {
-			parentEntry, found, err := e.Entry(ctx, commit.ParentIds[0], candidate)
-			if err != nil || !found {
-				return nil
-			}
-			if _, stillThere, err := e.Entry(ctx, commit.Id, candidate); err != nil || stillThere {
-				return nil
-			}
-			foundEntries[i] = parentEntry
-			return nil
-		})
-	}
-	_ = entryGroup.Wait()
-
-	var deleted []deletedCandidate
-	for i, entry := range foundEntries {
-		if entry == nil {
-			continue
-		}
-		if moved.Hash != "" && entry.ContentHash == moved.Hash {
-			// Exact content-hash match shares 100% of lines without blob reads.
-			return candidates[i], false, nil
-		}
-		deleted = append(deleted, deletedCandidate{idx: i, path: candidates[i], entry: entry})
-	}
-	if len(deleted) == 0 {
-		return "", redacted, nil
-	}
-
-	var movedBytes int64
-	have := make(map[string]int, len(moved.Lines))
-	for _, line := range moved.Lines {
-		have[line]++
-		movedBytes += int64(len(line))
-	}
-
-	// Prioritize deleted candidates closest in byte size to movedTo so likely
-	// matches are evaluated first and tie-broken by size/path priority.
-	sort.SliceStable(deleted, func(i, j int) bool {
-		di := absInt64(deleted[i].entry.Size - movedBytes)
-		dj := absInt64(deleted[j].entry.Size - movedBytes)
-		if di != dj {
-			return di < dj
-		}
-		return deleted[i].idx < deleted[j].idx
-	})
-
-	shared := make([]int, len(deleted))
-	for i := range shared {
-		shared[i] = -1
-	}
-	var blobGroup errgroup.Group
-	blobGroup.SetLimit(MoveConcurrency)
-	for i, cand := range deleted {
-		i, cand := i, cand
-		blobGroup.Go(func() error {
-			lines, err := e.Lines(ctx, cand.path, cand.entry.ContentHash, cand.entry.Size)
-			if err != nil {
-				return nil
-			}
-			n, counts := 0, make(map[string]int, len(have))
-			for _, line := range lines {
-				if counts[line] < have[line] {
-					counts[line]++
-					n++
-				}
-			}
-			shared[i] = n
-			return nil
-		})
-	}
-	_ = blobGroup.Wait()
-
-	best, bestShared := "", -1
-	for i, cand := range deleted {
-		if shared[i] > bestShared {
-			best, bestShared = cand.path, shared[i]
-		}
-	}
-	return best, redacted && best == "", nil
-}
-
-func prioritizeMoveCandidates(movedTo string, candidates []string) {
-	targetBase := path.Base(movedTo)
-	targetDir := path.Dir(movedTo)
-	targetExt := strings.ToLower(path.Ext(targetBase))
-
-	rankOf := func(p string) (tier int, commonPrefix int) {
-		base := path.Base(p)
-		dir := path.Dir(p)
-		ext := strings.ToLower(path.Ext(base))
-		switch {
-		case base == targetBase:
-			tier = 0
-		case dir == targetDir && ext == targetExt:
-			tier = 1
-		case targetExt != "" && ext == targetExt:
-			tier = 2
-		default:
-			tier = 3
-		}
-		return tier, commonDirPrefixLen(targetDir, dir)
-	}
-
-	type scored struct {
-		path   string
-		tier   int
-		common int
-	}
-	items := make([]scored, len(candidates))
-	for i, c := range candidates {
-		tier, common := rankOf(c)
-		items[i] = scored{path: c, tier: tier, common: common}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].tier != items[j].tier {
-			return items[i].tier < items[j].tier
-		}
-		if items[i].common != items[j].common {
-			return items[i].common > items[j].common
-		}
-		return items[i].path < items[j].path
-	})
-	for i, item := range items {
-		candidates[i] = item.path
-	}
-}
-
-func commonDirPrefixLen(a, b string) int {
-	n := min(len(a), len(b))
-	lastSlash := 0
-	for i := 0; i < n; i++ {
-		if a[i] != b[i] {
-			return lastSlash
-		}
-		if a[i] == '/' {
-			lastSlash = i + 1
-		}
-	}
-	if len(a) == len(b) {
-		return len(a)
-	}
-	if len(a) > n && a[n] == '/' {
-		return n + 1
-	}
-	if len(b) > n && b[n] == '/' {
-		return n + 1
-	}
-	return lastSlash
-}
-
-func absInt64(v int64) int64 {
-	if v < 0 {
-		return -v
-	}
-	return v
+	w, _ := e.newWalker("", CommitFilters{})
+	return w.MovedFrom(ctx, toVFSCommit(commit), movedTo, moved, canReadPath)
 }
 
 // SnapshotReadable reports whether every commit credited by snapshot touches
@@ -449,46 +212,74 @@ func (e *Engine) SnapshotReadable(ctx context.Context, snapshot *storage.BlameSn
 	if canReadPath == nil || snapshot == nil {
 		return true
 	}
-	seen := map[string]bool{}
-	var missing []string
-	for _, owner := range snapshot.Owners {
-		if seen[owner] {
-			continue
-		}
-		seen[owner] = true
-		if known[owner] == nil {
-			missing = append(missing, owner)
+	w, adapter := e.newWalker("", CommitFilters{})
+	vfsKnown := make(map[string]vfsblame.Commit, len(known))
+	for id, c := range known {
+		if c != nil {
+			vfsKnown[id] = toVFSCommit(c)
+			adapter.recordCommit(c)
 		}
 	}
-	if len(missing) > 0 {
-		read, err := e.Repository.GetCommits(ctx, missing)
-		if err != nil {
-			return false
-		}
-		for _, id := range missing {
-			if read[id] == nil {
-				return false
-			}
-			known[id] = read[id]
+	ok := w.SnapshotReadable(ctx, toVFSSnapshot(snapshot), vfsKnown, canReadPath)
+	adapter.copyCommitsInto(known)
+	return ok
+}
+
+// Walk computes per-line commit attribution for headPath at headCommitID.
+func (e *Engine) Walk(ctx context.Context, refName string, filters CommitFilters, headCommitID, p string, headEntry *storage.FileEntry, canReadPath func(string) bool) (Result, error) {
+	return e.WalkWithState(ctx, &WalkState{
+		RefName:      refName,
+		Filters:      filters,
+		HeadCommitID: headCommitID,
+		HeadPath:     p,
+		HeadEntry:    headEntry,
+		CanReadPath:  canReadPath,
+		PageSize:     PageSize,
+	})
+}
+
+// WalkWithState runs a blame walk using caller-provided state (e.g. custom page
+// size or test hooks).
+func (e *Engine) WalkWithState(ctx context.Context, st *WalkState) (Result, error) {
+	w, adapter := e.newWalker(st.RefName, st.Filters)
+	var headFile vfsblame.FileVersion
+	if st.HeadEntry != nil {
+		headFile = vfsblame.FileVersion{
+			Path:        st.HeadPath,
+			ContentHash: st.HeadEntry.ContentHash,
+			Size:        st.HeadEntry.Size,
 		}
 	}
-	for owner := range seen {
-		commit := known[owner]
-		if commit == nil {
-			return false
-		}
-		hasReadable := false
-		for _, changed := range commit.ChangedPaths {
-			if canReadPath(changed) {
-				hasReadable = true
-				break
-			}
-		}
-		if !hasReadable {
-			return false
-		}
-	}
-	return true
+	res, err := w.WalkWithState(ctx, &vfsblame.WalkState{
+		HeadCommitID:   st.HeadCommitID,
+		HeadPath:       st.HeadPath,
+		HeadFile:       headFile,
+		CanReadPath:    st.CanReadPath,
+		PageSize:       st.PageSize,
+		OnPageContexts: st.OnPageContexts,
+	})
+	commits := map[string]*corev1.Commit{}
+	adapter.copyCommitsInto(commits)
+	return Result{
+		Owners:      res.Owners,
+		Truncated:   res.Truncated,
+		Walked:      res.Walked,
+		Steps:       res.Steps,
+		SnapshotHit: res.SnapshotHit,
+		Guessed:     res.Guessed,
+		Commits:     commits,
+	}, err
+}
+
+// Carry takes the blame of a step's parent version (owners, one per line) to
+// the step's own version via gitslice.io/gitslice/vfs/blame.Carry.
+func Carry(owners []string, step Step) []string {
+	return vfsblame.Carry(owners, vfsblame.Step{
+		Commit:  toVFSCommit(step.Commit),
+		Path:    step.Path,
+		Version: step.Version,
+		Parent:  step.Parent,
+	})
 }
 
 // ListCommitPage reads one page of commits matching filters.
@@ -561,14 +352,159 @@ func ancestorPaths(p string) []string {
 	return out
 }
 
-// SplitLines splits file data into newline-terminated line strings.
-func SplitLines(data []byte) []string {
-	if len(data) == 0 {
+type repoHistoryAdapter struct {
+	engine  *Engine
+	refName string
+	filters CommitFilters
+
+	mu      sync.Mutex
+	commits map[string]*corev1.Commit
+}
+
+func (a *repoHistoryAdapter) recordCommit(c *corev1.Commit) {
+	if c == nil || c.Id == "" {
+		return
+	}
+	a.mu.Lock()
+	a.commits[c.Id] = c
+	a.mu.Unlock()
+}
+
+func (a *repoHistoryAdapter) copyCommitsInto(dst map[string]*corev1.Commit) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, c := range a.commits {
+		dst[id] = c
+	}
+}
+
+func (a *repoHistoryAdapter) GetFile(ctx context.Context, commitID, p string) (vfsblame.FileVersion, bool, error) {
+	entry, err := a.engine.Repository.GetFile(ctx, commitID, p)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return vfsblame.FileVersion{}, false, nil
+		}
+		return vfsblame.FileVersion{}, false, err
+	}
+	return vfsblame.FileVersion{
+		Path:        entry.Path,
+		ContentHash: entry.ContentHash,
+		Size:        entry.Size,
+	}, true, nil
+}
+
+func (a *repoHistoryAdapter) GetCommit(ctx context.Context, commitID string) (vfsblame.Commit, error) {
+	c, err := a.engine.Repository.GetCommit(ctx, commitID)
+	if err != nil {
+		return vfsblame.Commit{}, err
+	}
+	a.recordCommit(c)
+	return toVFSCommit(c), nil
+}
+
+func (a *repoHistoryAdapter) GetCommits(ctx context.Context, commitIDs []string) (map[string]vfsblame.Commit, error) {
+	loaded, err := a.engine.Repository.GetCommits(ctx, commitIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]vfsblame.Commit, len(loaded))
+	for id, c := range loaded {
+		if c != nil {
+			a.recordCommit(c)
+			out[id] = toVFSCommit(c)
+		}
+	}
+	return out, nil
+}
+
+func (a *repoHistoryAdapter) ListCommitPage(ctx context.Context, limit int, pageToken string) (vfsblame.CommitPage, error) {
+	page, err := a.engine.ListCommitPage(ctx, a.refName, a.filters, limit, pageToken)
+	if err != nil {
+		return vfsblame.CommitPage{}, err
+	}
+	out := make([]vfsblame.Commit, 0, len(page.Commits))
+	for _, c := range page.Commits {
+		if c != nil {
+			a.recordCommit(c)
+			out = append(out, toVFSCommit(c))
+		}
+	}
+	return vfsblame.CommitPage{
+		Commits:       out,
+		NextPageToken: page.NextPageToken,
+	}, nil
+}
+
+func (a *repoHistoryAdapter) FileChanges(ctx context.Context, commitIDs []string) ([]vfsblame.FileChange, error) {
+	list, err := a.engine.Repository.FileChanges(ctx, a.refName, commitIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]vfsblame.FileChange, len(list))
+	for i, ch := range list {
+		out[i] = vfsblame.FileChange{
+			CommitID:    ch.CommitID,
+			Path:        ch.Path,
+			OldPath:     ch.OldPath,
+			ChangeKind:  ch.ChangeKind,
+			ContentHash: ch.ContentHash,
+		}
+	}
+	return out, nil
+}
+
+type blameStoreAdapter struct {
+	store storage.BlameStore
+}
+
+func (b blameStoreAdapter) BlameSnapshots(ctx context.Context, commitIDs []string) (map[string]map[string]*vfsblame.OwnersSnapshot, error) {
+	raw, err := b.store.BlameSnapshots(ctx, commitIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]map[string]*vfsblame.OwnersSnapshot, len(raw))
+	for cid, byPath := range raw {
+		inner := make(map[string]*vfsblame.OwnersSnapshot, len(byPath))
+		for p, snap := range byPath {
+			if snap != nil {
+				inner[p] = toVFSSnapshot(snap)
+			}
+		}
+		out[cid] = inner
+	}
+	return out, nil
+}
+
+func (b blameStoreAdapter) PutBlameSnapshot(ctx context.Context, snapshot vfsblame.OwnersSnapshot) error {
+	return b.store.PutBlameSnapshot(ctx, storage.BlameSnapshot{
+		CommitID:    snapshot.CommitID,
+		Path:        snapshot.Path,
+		ContentHash: snapshot.ContentHash,
+		Truncated:   snapshot.Truncated,
+		Owners:      snapshot.Owners,
+	})
+}
+
+func toVFSCommit(c *corev1.Commit) vfsblame.Commit {
+	if c == nil {
+		return vfsblame.Commit{}
+	}
+	return vfsblame.Commit{
+		ID:           c.Id,
+		ParentIDs:    c.ParentIds,
+		ChangedPaths: c.ChangedPaths,
+	}
+}
+
+func toVFSSnapshot(s *storage.BlameSnapshot) *vfsblame.OwnersSnapshot {
+	if s == nil {
 		return nil
 	}
-	lines := strings.SplitAfter(string(data), "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+	return &vfsblame.OwnersSnapshot{
+		CommitID:    s.CommitID,
+		Path:        s.Path,
+		ContentHash: s.ContentHash,
+		Truncated:   s.Truncated,
+		Owners:      s.Owners,
 	}
-	return lines
 }

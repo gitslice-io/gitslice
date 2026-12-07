@@ -264,7 +264,7 @@ func (d *DB) PingContext(ctx context.Context) error {
 
 func (d *DB) SetTreeStore(trees *treestore.Store) {
 	d.auth.trees = trees
-	d.repository.trees = trees
+	d.repository.setTreeStore(trees)
 	d.changesets.trees = trees
 }
 

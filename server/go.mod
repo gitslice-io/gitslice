@@ -22,6 +22,7 @@ require (
 	gitslice.io/gitslice/contracts v0.1.0
 	gitslice.io/gitslice/core v0.1.0
 	gitslice.io/gitslice/proto v0.1.0
+	gitslice.io/gitslice/vfs v0.1.0
 	golang.org/x/image v0.25.0
 	golang.org/x/net v0.28.0
 	golang.org/x/sync v0.12.0
@@ -68,4 +69,5 @@ replace (
 	gitslice.io/gitslice/contracts => ../contracts
 	gitslice.io/gitslice/core => ../core
 	gitslice.io/gitslice/proto => ../proto
+	gitslice.io/gitslice/vfs => ../vfs
 )

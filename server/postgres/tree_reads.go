@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-
-	"gitslice.io/gitslice/core/treestore"
 )
 
 func (s *RepositoryStore) rootTreeIDForCommit(ctx context.Context, commitID string) (string, error) {
@@ -52,42 +50,36 @@ func (s *RepositoryStore) getEntryAtCommitTx(ctx context.Context, tx *sql.Tx, co
 }
 
 func (s *RepositoryStore) getFileFromTree(ctx context.Context, rootTreeID, p string) (*FileEntry, error) {
-	if s.trees == nil {
+	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	entry, err := s.trees.GetFile(ctx, rootTreeID, p)
-	if errors.Is(err, treestore.ErrNotFound) {
-		return nil, ErrNotFound
-	}
+	entry, err := s.vfs.GetFileAtTree(ctx, rootTreeID, p)
 	if err != nil {
-		return nil, err
+		return nil, mapVFSError(err, p)
 	}
 	file := fileEntryFromTree(*entry)
 	return &file, nil
 }
 
 func (s *RepositoryStore) getEntryFromTree(ctx context.Context, rootTreeID, p string) (*TreeEntry, error) {
-	if s.trees == nil {
+	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	entry, err := s.trees.GetEntry(ctx, rootTreeID, p)
-	if errors.Is(err, treestore.ErrNotFound) {
-		return nil, ErrNotFound
-	}
+	entry, err := s.vfs.StatAtTree(ctx, rootTreeID, p)
 	if err != nil {
-		return nil, err
+		return nil, mapVFSError(err, p)
 	}
 	out := treeEntryFromTree(*entry)
 	return &out, nil
 }
 
 func (s *RepositoryStore) listDirectoryFromTree(ctx context.Context, rootTreeID, p string) ([]TreeEntry, error) {
-	if s.trees == nil {
+	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	entries, err := s.trees.ListDirectory(ctx, rootTreeID, p)
+	entries, err := s.vfs.ListDirAtTree(ctx, rootTreeID, p)
 	if err != nil {
-		return nil, err
+		return nil, mapVFSError(err, p)
 	}
 	out := make([]TreeEntry, 0, len(entries))
 	for _, entry := range entries {
@@ -97,12 +89,12 @@ func (s *RepositoryStore) listDirectoryFromTree(ctx context.Context, rootTreeID,
 }
 
 func (s *RepositoryStore) listFilesFromTree(ctx context.Context, rootTreeID, prefix string) ([]FileEntry, error) {
-	if s.trees == nil {
+	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	files, err := s.trees.ListFiles(ctx, rootTreeID, prefix)
+	files, err := s.vfs.ListFilesAtTree(ctx, rootTreeID, prefix)
 	if err != nil {
-		return nil, err
+		return nil, mapVFSError(err, prefix)
 	}
 	out := make([]FileEntry, 0, len(files))
 	for _, file := range files {

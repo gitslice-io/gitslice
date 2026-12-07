@@ -21,6 +21,7 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 	deps := strings.Split(strings.TrimSpace(string(out)), "\n")
 	forbidden := []string{
 		"gitslice.io/gitslice/server",
+		"gitslice.io/gitslice/vfs",
 		"gitslice.io/gitslice/core/objectstore/filesystem",
 		"gitslice.io/gitslice/core/objectstore/packed",
 		"gitslice.io/gitslice/core/objectstore/cache",
@@ -64,6 +65,7 @@ func TestExtractedCLILibrariesHaveNoCLIDependencies(t *testing.T) {
 	forbiddenPrefix := []string{
 		"github.com/spf13/cobra",
 		"gitslice.io/gitslice/server",
+		"gitslice.io/gitslice/vfs",
 	}
 	for _, pkg := range []string{
 		"gitslice.io/gitslice/contracts/workspace",
