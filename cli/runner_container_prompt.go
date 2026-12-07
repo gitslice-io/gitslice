@@ -114,6 +114,11 @@ func (r Runner) maybePromptInstallContainerRuntime(ctx context.Context, opts com
 	info := p.DetectRuntime(ctx)
 	if info.OK() {
 		fmt.Fprintf(r.stderr(), "Installed %s; containerized CI checks are now enabled.\n", info.Name)
+		if p.MissingCgroupControllers != nil {
+			if missing := p.MissingCgroupControllers(info); len(missing) > 0 {
+				fmt.Fprintf(r.stderr(), "note: cgroup controllers (%s) are not delegated to your user session; those limits will be skipped until delegated in /etc/systemd/system/user@.service.d/delegate.conf.\n", strings.Join(missing, ", "))
+			}
+		}
 	} else if info.Err != nil {
 		fmt.Fprintf(r.stderr(), "Installed %s, though it is not ready yet (%v); start its daemon or restart your session if needed.\n", plan.Runtime, info.Err)
 	}

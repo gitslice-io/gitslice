@@ -136,3 +136,66 @@ func TestServiceRunArgsSkipsUnavailableControllers(t *testing.T) {
 		}
 	}
 }
+
+func TestRootlessCgroupControllersUseProcessCgroup(t *testing.T) {
+	cgroupRoot := t.TempDir()
+	userCgroup := filepath.Join(cgroupRoot, "user.slice", "user-1000.slice", "user@1000.service", "app.slice")
+	if err := os.MkdirAll(userCgroup, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Host root has cpu/memory/pids, while the user session only delegates memory/pids.
+	if err := os.WriteFile(filepath.Join(userCgroup, "cgroup.controllers"), []byte("memory pids\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	procCgroup := filepath.Join(t.TempDir(), "cgroup")
+	if err := os.WriteFile(procCgroup, []byte("0::/user.slice/user-1000.slice/user@1000.service/app.slice\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	oldPath, oldV2Root, oldProc := cgroupControllersPath, cgroupV2Root, procSelfCgroupPath
+	cgroupControllersPath = defaultCgroupControllersPath
+	cgroupV2Root = cgroupRoot
+	procSelfCgroupPath = procCgroup
+	t.Cleanup(func() {
+		cgroupControllersPath = oldPath
+		cgroupV2Root = oldV2Root
+		procSelfCgroupPath = oldProc
+	})
+
+	if cgroupControllerAvailableForRuntime(true, "cpu") {
+		t.Fatal("expected cpu controller unavailable for rootless runtime when not in user cgroup")
+	}
+	if !cgroupControllerAvailableForRuntime(true, "memory") || !cgroupControllerAvailableForRuntime(true, "pids") {
+		t.Fatal("expected memory and pids controllers available for rootless runtime")
+	}
+
+	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{Run: "true"}, containerRun{rootless: true})
+	if err != nil {
+		t.Fatalf("containerRunArgs() error = %v", err)
+	}
+	if containsArg(args, "--cpus="+DefaultContainerCPUs) {
+		t.Fatalf("rootless containerRunArgs() = %#v, want --cpus skipped when cpu controller is not delegated", args)
+	}
+	if !containsArg(args, "--memory="+DefaultContainerMemory) || !containsArg(args, "--pids-limit="+defaultContainerPIDsLimit) {
+		t.Fatalf("rootless containerRunArgs() = %#v, want --memory and --pids-limit kept", args)
+	}
+
+	svcArgs, err := serviceRunArgsForRuntime("gitslice-svc-test", "gitslice-net-test", checks.ServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
+	if err != nil {
+		t.Fatalf("serviceRunArgsForRuntime() error = %v", err)
+	}
+	if containsArg(svcArgs, "--cpus="+defaultServiceCPUs) {
+		t.Fatalf("rootless serviceRunArgsForRuntime() = %#v, want --cpus skipped", svcArgs)
+	}
+	if !containsArg(svcArgs, "--memory="+defaultServiceMemory) || !containsArg(svcArgs, "--pids-limit="+defaultContainerPIDsLimit) {
+		t.Fatalf("rootless serviceRunArgsForRuntime() = %#v, want --memory and --pids-limit kept", svcArgs)
+	}
+
+	missing := MissingRootlessCgroupControllers(RuntimeInfo{Name: "podman", Path: "/usr/bin/podman", Rootless: true})
+	if len(missing) != 1 || missing[0] != "cpu" {
+		t.Fatalf("MissingRootlessCgroupControllers() = %#v, want [cpu]", missing)
+	}
+	if got := MissingRootlessCgroupControllers(RuntimeInfo{Name: "docker", Path: "/usr/bin/docker", Rootless: false}); len(got) != 0 {
+		t.Fatalf("rootful MissingRootlessCgroupControllers() = %#v, want empty", got)
+	}
+}

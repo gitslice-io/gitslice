@@ -197,12 +197,17 @@ func cappedMemoryLimit(value, fallback string) (string, error) {
 	return checks.FormatMemoryBytes(bytes), nil
 }
 
-// cgroupControllersPath is the cgroup v2 controller list, and cgroupV1Root
-// is the cgroup v1 mount point; both are vars so tests can point them at
-// fixtures.
+const defaultCgroupControllersPath = "/sys/fs/cgroup/cgroup.controllers"
+
+// cgroupControllersPath is the host root cgroup v2 controller list,
+// cgroupV1Root/cgroupV2Root are the cgroup mount points, and procSelfCgroupPath
+// is the current process's cgroup membership file; all are vars so tests can
+// point them at fixtures.
 var (
-	cgroupControllersPath = "/sys/fs/cgroup/cgroup.controllers"
+	cgroupControllersPath = defaultCgroupControllersPath
 	cgroupV1Root          = "/sys/fs/cgroup"
+	cgroupV2Root          = "/sys/fs/cgroup"
+	procSelfCgroupPath    = "/proc/self/cgroup"
 )
 
 // cgroupControllerAvailable reports whether the named cgroup controller
@@ -220,13 +225,25 @@ var (
 // keeping today's behaviour rather than silently dropping isolation on an
 // unknown host.
 func cgroupControllerAvailable(name string) bool {
-	if data, err := os.ReadFile(cgroupControllersPath); err == nil {
-		for _, field := range strings.Fields(string(data)) {
-			if field == name {
-				return true
-			}
+	return cgroupControllerAvailableForRuntime(false, name)
+}
+
+// cgroupControllerAvailableForRuntime refines cgroupControllerAvailable for
+// rootless runtimes (such as rootless Podman on Linux), where containers run
+// inside the user's delegated systemd/cgroup v2 subtree rather than the host
+// root cgroup. When the host root has "cpu" but the user's delegated cgroup
+// only has "memory pids" (the default on Debian 11 / older systemd hosts),
+// passing --cpus fails container startup with exit 126 ("the requested cgroup
+// controller `cpu` is not available"). Reading this process's own cgroup v2
+// controllers file accurately reflects what rootless containers can enforce.
+func cgroupControllerAvailableForRuntime(rootless bool, name string) bool {
+	if rootless && cgroupControllersPath == defaultCgroupControllersPath {
+		if controllers, ok := readSelfCgroupV2Controllers(); ok {
+			return containsField(controllers, name)
 		}
-		return false
+	}
+	if data, err := os.ReadFile(cgroupControllersPath); err == nil {
+		return containsField(string(data), name)
 	}
 	v1ControlFile := map[string]string{
 		"memory": "memory/memory.limit_in_bytes",
@@ -246,6 +263,59 @@ func cgroupControllerAvailable(name string) bool {
 		return true
 	}
 	return false
+}
+
+// MissingRootlessCgroupControllers returns the container resource-limit
+// controllers ("cpu", "memory", "pids") that are not delegated to the current
+// process's cgroup for a rootless runtime. Returns nil for rootful runtimes or
+// when all controllers are available.
+func MissingRootlessCgroupControllers(rt RuntimeInfo) []string {
+	if !rt.OK() || !rt.Rootless {
+		return nil
+	}
+	var missing []string
+	for _, name := range []string{"cpu", "memory", "pids"} {
+		if !cgroupControllerAvailableForRuntime(true, name) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func containsField(list, target string) bool {
+	for _, field := range strings.Fields(list) {
+		if field == target {
+			return true
+		}
+	}
+	return false
+}
+
+func readSelfCgroupV2Controllers() (string, bool) {
+	raw, err := os.ReadFile(procSelfCgroupPath)
+	if err != nil {
+		return "", false
+	}
+	rel := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		if path, ok := strings.CutPrefix(strings.TrimSpace(line), "0::"); ok {
+			rel = strings.TrimSpace(path)
+			break
+		}
+	}
+	if rel == "" || rel == "/" {
+		return "", false
+	}
+	cleanRel := filepath.FromSlash(strings.TrimPrefix(rel, "/"))
+	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "..") {
+		return "", false
+	}
+	target := filepath.Join(cgroupV2Root, cleanRel, "cgroup.controllers")
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return "", false
+	}
+	return string(data), true
 }
 
 func cappedCPULimit(value, fallback string) (string, error) {

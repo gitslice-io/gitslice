@@ -107,6 +107,7 @@ func runHost(ctx context.Context, workspaceRoot string, spec checks.CheckSpec, t
 // containerRun is what a check's container needs beyond its spec.
 type containerRun struct {
 	user           []string          // --user / --userns arguments
+	rootless       bool              // true when running under a rootless container runtime
 	home           bool              // give the check a HOME it can write
 	envFile        string            // 0600 temporary --env-file path, if any
 	network        string            // the run's services network, if any
@@ -194,7 +195,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 		cached = preparedCached && (cached || spec.Build == nil)
 	}
 
-	run := containerRun{user: userArgs(rt)}
+	run := containerRun{user: userArgs(rt), rootless: rt.Rootless}
 	run.home = needsHome(ctx, rt, image)
 	cachePaths, err := normalizedContainerCachePaths(spec.Cache)
 	if err != nil {
@@ -416,14 +417,14 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 	// Each resource limit is only passed for a controller this host
 	// actually has: on a runner whose cgroup lacks one, the flag makes
 	// container creation fail before the check starts, so it is skipped
-	// (see cgroupControllerAvailable).
-	if cgroupControllerAvailable("pids") {
+	// (see cgroupControllerAvailableForRuntime).
+	if cgroupControllerAvailableForRuntime(run.rootless, "pids") {
 		args = append(args, "--pids-limit="+defaultContainerPIDsLimit)
 	}
-	if cgroupControllerAvailable("memory") {
+	if cgroupControllerAvailableForRuntime(run.rootless, "memory") {
 		args = append(args, "--memory="+memLimit)
 	}
-	if cgroupControllerAvailable("cpu") {
+	if cgroupControllerAvailableForRuntime(run.rootless, "cpu") {
 		args = append(args, "--cpus="+cpuLimit)
 	}
 	args = append(args, managedContainerLabelArgs()...)

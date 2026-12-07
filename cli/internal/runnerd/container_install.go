@@ -20,20 +20,22 @@ const (
 // ContainerInstallProbes keeps container runtime detection, package-manager
 // lookup, and interactive installation behind a narrow seam for unit tests.
 type ContainerInstallProbes struct {
-	OSName         string
-	UID            func() int
-	LookPath       func(string) (string, error)
-	DetectRuntime  func(context.Context) checkexec.RuntimeInfo
-	RunInteractive func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
-	Interactive    func() bool
+	OSName                   string
+	UID                      func() int
+	LookPath                 func(string) (string, error)
+	DetectRuntime            func(context.Context) checkexec.RuntimeInfo
+	MissingCgroupControllers func(checkexec.RuntimeInfo) []string
+	RunInteractive           func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
+	Interactive              func() bool
 }
 
 func DefaultContainerInstallProbes() ContainerInstallProbes {
 	return ContainerInstallProbes{
-		OSName:        runtime.GOOS,
-		UID:           os.Getuid,
-		LookPath:      exec.LookPath,
-		DetectRuntime: checkexec.DetectRuntime,
+		OSName:                   runtime.GOOS,
+		UID:                      os.Getuid,
+		LookPath:                 exec.LookPath,
+		DetectRuntime:            checkexec.DetectRuntime,
+		MissingCgroupControllers: checkexec.MissingRootlessCgroupControllers,
 		RunInteractive: func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
 			cmd := exec.CommandContext(ctx, name, args...)
 			cmd.Stdin = stdin
@@ -60,6 +62,10 @@ func MergeContainerInstallProbes(override *ContainerInstallProbes) ContainerInst
 	}
 	if override.DetectRuntime != nil {
 		p.DetectRuntime = override.DetectRuntime
+		p.MissingCgroupControllers = nil
+	}
+	if override.MissingCgroupControllers != nil {
+		p.MissingCgroupControllers = override.MissingCgroupControllers
 	}
 	if override.RunInteractive != nil {
 		p.RunInteractive = override.RunInteractive

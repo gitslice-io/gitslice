@@ -27,19 +27,21 @@ type DoctorOutput struct {
 
 // DoctorProbes keeps host inspection behind a narrow seam for deterministic tests.
 type DoctorProbes struct {
-	DetectRuntime func(context.Context) checkexec.RuntimeInfo
-	CacheRoot     func() (string, error)
-	FreeBytes     func(string) (uint64, error)
-	LookPath      func(string) (string, error)
-	CommandOutput func(context.Context, string, ...string) ([]byte, error)
+	DetectRuntime            func(context.Context) checkexec.RuntimeInfo
+	MissingCgroupControllers func(checkexec.RuntimeInfo) []string
+	CacheRoot                func() (string, error)
+	FreeBytes                func(string) (uint64, error)
+	LookPath                 func(string) (string, error)
+	CommandOutput            func(context.Context, string, ...string) ([]byte, error)
 }
 
 func DefaultDoctorProbes() DoctorProbes {
 	return DoctorProbes{
-		DetectRuntime: checkexec.DetectRuntime,
-		CacheRoot:     checkexec.CacheRoot,
-		FreeBytes:     DoctorFreeBytes,
-		LookPath:      exec.LookPath,
+		DetectRuntime:            checkexec.DetectRuntime,
+		MissingCgroupControllers: checkexec.MissingRootlessCgroupControllers,
+		CacheRoot:                checkexec.CacheRoot,
+		FreeBytes:                DoctorFreeBytes,
+		LookPath:                 exec.LookPath,
 		CommandOutput: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, name, args...).CombinedOutput()
 		},
@@ -53,6 +55,10 @@ func MergeDoctorProbes(override *DoctorProbes) DoctorProbes {
 	}
 	if override.DetectRuntime != nil {
 		p.DetectRuntime = override.DetectRuntime
+		p.MissingCgroupControllers = nil
+	}
+	if override.MissingCgroupControllers != nil {
+		p.MissingCgroupControllers = override.MissingCgroupControllers
 	}
 	if override.CacheRoot != nil {
 		p.CacheRoot = override.CacheRoot
@@ -133,6 +139,11 @@ func doctorRuntime(ctx context.Context, p DoctorProbes) DoctorCheck {
 		detail := info.Name + " (rootless)"
 		if info.Name == "podman" {
 			detail = "podman (rootless; keep-id)"
+		}
+		if p.MissingCgroupControllers != nil {
+			if missing := p.MissingCgroupControllers(info); len(missing) > 0 {
+				detail += fmt.Sprintf("; cgroup controllers not delegated: %s (limits skipped; delegate via /etc/systemd/system/user@.service.d/delegate.conf)", strings.Join(missing, ", "))
+			}
 		}
 		return DoctorCheck{Name: "container runtime", Status: "ok", Detail: detail}
 	}

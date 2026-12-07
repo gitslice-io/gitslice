@@ -409,3 +409,36 @@ func TestRunnerStartRejectsInvalidContainerRuntime(t *testing.T) {
 		t.Fatalf("err = %v, want invalid_args", err)
 	}
 }
+
+func TestRunnerDoctorReportsMissingRootlessCgroupDelegation(t *testing.T) {
+	home := t.TempDir()
+	var stdout bytes.Buffer
+	r := Runner{
+		Home:   home,
+		Stdout: &stdout,
+		RunnerDoctorProbes: &runnerd.DoctorProbes{
+			DetectRuntime: func(context.Context) checkexec.RuntimeInfo {
+				return checkexec.RuntimeInfo{Name: "podman", Path: "/bin/podman", Rootless: true}
+			},
+			MissingCgroupControllers: func(checkexec.RuntimeInfo) []string {
+				return []string{"cpu"}
+			},
+			CacheRoot: func() (string, error) { return home, nil },
+			FreeBytes: func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+			LookPath:  func(string) (string, error) { return "/tool", nil },
+			CommandOutput: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+				return []byte(filepath.Base(name) + " version\n"), nil
+			},
+		},
+	}
+	if err := r.writeUserConfig(UserConfig{Token: "gsk_test", SubjectID: "ci"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.runRunnerDoctor(context.Background(), commandOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want := "podman (rootless; keep-id); cgroup controllers not delegated: cpu (limits skipped; delegate via /etc/systemd/system/user@.service.d/delegate.conf)"
+	if !strings.Contains(stdout.String(), want) {
+		t.Fatalf("doctor output missing %q:\n%s", want, stdout.String())
+	}
+}

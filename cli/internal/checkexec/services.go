@@ -114,6 +114,10 @@ func validateServiceSpec(service checks.ServiceSpec) error {
 }
 
 func serviceRunArgs(name, network string, service checks.ServiceSpec, envFile string) ([]string, error) {
+	return serviceRunArgsForRuntime(name, network, service, envFile, false)
+}
+
+func serviceRunArgsForRuntime(name, network string, service checks.ServiceSpec, envFile string, rootless bool) ([]string, error) {
 	if err := validateServiceSpec(service); err != nil {
 		return nil, err
 	}
@@ -139,14 +143,14 @@ func serviceRunArgs(name, network string, service checks.ServiceSpec, envFile st
 		"--security-opt=no-new-privileges",
 	}
 	// As in containerRunArgs, each limit is only passed for a controller
-	// this host actually has (see cgroupControllerAvailable).
-	if cgroupControllerAvailable("pids") {
+	// this host actually has (see cgroupControllerAvailableForRuntime).
+	if cgroupControllerAvailableForRuntime(rootless, "pids") {
 		args = append(args, "--pids-limit="+defaultContainerPIDsLimit)
 	}
-	if cgroupControllerAvailable("memory") {
+	if cgroupControllerAvailableForRuntime(rootless, "memory") {
 		args = append(args, "--memory="+memLimit)
 	}
-	if cgroupControllerAvailable("cpu") {
+	if cgroupControllerAvailableForRuntime(rootless, "cpu") {
 		args = append(args, "--cpus="+cpuLimit)
 	}
 	args = append(args, managedContainerLabelArgs()...)
@@ -172,7 +176,7 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 	}
 	defer cleanupEnv()
 
-	args, err := serviceRunArgs(name, s.network, service, envFile)
+	args, err := serviceRunArgsForRuntime(name, s.network, service, envFile, s.rt.Rootless)
 	if err != nil {
 		return nil, err
 	}
