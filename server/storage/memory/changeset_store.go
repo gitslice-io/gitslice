@@ -10,6 +10,7 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
+	"google.golang.org/protobuf/proto"
 )
 
 func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error) {
@@ -74,6 +75,14 @@ func (s *ChangesetStore) Get(ctx context.Context, changesetID string) (*corev1.C
 		return nil, storage.ErrNotFound
 	}
 	out := cloneChangeset(cs)
+	for _, ps := range out.GetPatchsets() {
+		if ps == nil {
+			continue
+		}
+		if rec, ok := s.b.patchsetConversations[ps.GetId()]; ok && rec.Summary != nil {
+			ps.ConversationSummary = proto.Clone(rec.Summary).(*corev1.PatchsetConversationSummary)
+		}
+	}
 	storage.PopulateChangesetHandles(out)
 	return out, nil
 }
@@ -455,6 +464,14 @@ func (s *ChangesetStore) UpdateInfo(ctx context.Context, changesetID string, tit
 	}
 	cs.Title, cs.Description = nextTitle, nextDescription
 	out := cloneChangeset(cs)
+	for _, ps := range out.GetPatchsets() {
+		if ps == nil {
+			continue
+		}
+		if rec, ok := s.b.patchsetConversations[ps.GetId()]; ok && rec.Summary != nil {
+			ps.ConversationSummary = proto.Clone(rec.Summary).(*corev1.PatchsetConversationSummary)
+		}
+	}
 	storage.PopulateChangesetHandles(out)
 	return out, nil
 }
@@ -480,6 +497,14 @@ func (s *ChangesetStore) AddCollaborator(ctx context.Context, changesetID, subje
 	}
 	cs.Collaborators, _ = storage.ApplyCollaboratorAddition(cs.Author, cs.Collaborators, subjectID)
 	out := cloneChangeset(cs)
+	for _, ps := range out.GetPatchsets() {
+		if ps == nil {
+			continue
+		}
+		if rec, ok := s.b.patchsetConversations[ps.GetId()]; ok && rec.Summary != nil {
+			ps.ConversationSummary = proto.Clone(rec.Summary).(*corev1.PatchsetConversationSummary)
+		}
+	}
 	storage.PopulateChangesetHandles(out)
 	return out, nil
 }
@@ -505,6 +530,14 @@ func (s *ChangesetStore) RemoveCollaborator(ctx context.Context, changesetID, su
 	}
 	cs.Collaborators = storage.ApplyCollaboratorRemoval(cs.Collaborators, subjectID)
 	out := cloneChangeset(cs)
+	for _, ps := range out.GetPatchsets() {
+		if ps == nil {
+			continue
+		}
+		if rec, ok := s.b.patchsetConversations[ps.GetId()]; ok && rec.Summary != nil {
+			ps.ConversationSummary = proto.Clone(rec.Summary).(*corev1.PatchsetConversationSummary)
+		}
+	}
 	storage.PopulateChangesetHandles(out)
 	return out, nil
 }
@@ -530,6 +563,14 @@ func (s *ChangesetStore) Handoff(ctx context.Context, changesetID, newAuthorSubj
 	}
 	cs.Author, cs.OriginalAuthor, cs.Collaborators, _ = storage.ApplyHandoff(cs.Author, cs.OriginalAuthor, cs.Collaborators, newAuthorSubjectID)
 	out := cloneChangeset(cs)
+	for _, ps := range out.GetPatchsets() {
+		if ps == nil {
+			continue
+		}
+		if rec, ok := s.b.patchsetConversations[ps.GetId()]; ok && rec.Summary != nil {
+			ps.ConversationSummary = proto.Clone(rec.Summary).(*corev1.PatchsetConversationSummary)
+		}
+	}
 	storage.PopulateChangesetHandles(out)
 	return out, nil
 }

@@ -35,6 +35,13 @@ service ChangesetService {
   rpc CreatePathIntent(CreatePathIntentRequest) returns (PathIntent);
   rpc ListPathIntents(ListPathIntentsRequest) returns (ListPathIntentsResponse);
   rpc DeletePathIntent(DeletePathIntentRequest) returns (Empty);
+  // AttachPatchsetConversation attaches a strictly scoped agent conversation
+  // transcript slice (with harness version and per-reply model metadata) to a
+  // changeset patchset.
+  rpc AttachPatchsetConversation(AttachPatchsetConversationRequest) returns (PatchsetConversationSummary);
+  // GetPatchsetConversation fetches the scoped agent conversation slice
+  // attached to a changeset patchset.
+  rpc GetPatchsetConversation(GetPatchsetConversationRequest) returns (GetPatchsetConversationResponse);
 }
 
 // ChangesetStackService manages ordered stacks of dependent changesets.
@@ -141,6 +148,9 @@ message Patchset {
   string authoring_conversation_id = 22;
   int64 authoring_conversation_seq = 23;
   ActorAttribution attribution = 24;
+  // Lightweight summary of the scoped agent conversation slice attached to
+  // this patchset (populated when a harness/CLI attached a transcript slice).
+  PatchsetConversationSummary conversation_summary = 25;
 }
 
 message ChangesetApproval {
@@ -604,4 +614,90 @@ message ListPathIntentsResponse {
 
 message DeletePathIntentRequest {
   string intent_id = 1;
+}
+
+message PatchsetConversationSummary {
+  string changeset_id = 1;
+  string patchset_id = 2;
+  // Canonical harness identifier (e.g. "claude", "codex", "cursor", "opencode", "agy").
+  string harness = 3;
+  // Harness version that generated the conversation (e.g. "2.1.42").
+  string harness_version = 4;
+  // External session identifier within the harness (optional).
+  string external_session_id = 5;
+  // Distinct model identifiers used across assistant replies in this slice.
+  repeated string models = 6;
+  // Number of turns in the attached slice.
+  int32 turn_count = 7;
+  // Capture mode: "messages" (default, tool calls summarized) or "full".
+  string mode = 8;
+  // True when client- or server-side secret redaction was applied.
+  bool redacted = 9;
+  // Scope boundaries within the source session transcript (event IDs or offsets).
+  string start_cursor = 10;
+  string end_cursor = 11;
+  string created_at = 12;
+  // Aggregate token usage across assistant turns when reported by the harness.
+  int64 input_tokens = 13;
+  int64 output_tokens = 14;
+}
+
+message ConversationToolCall {
+  string name = 1;
+  // Workspace- or repo-relative path touched, when applicable.
+  string path = 2;
+  // Concise redacted argument summary.
+  string summary = 3;
+  // Optional bounded, redacted tool output excerpt (populated in "full" mode).
+  string output = 4;
+  bool is_error = 5;
+}
+
+message ConversationTurn {
+  int32 index = 1;
+  // "user", "assistant", or "system".
+  string role = 2;
+  string timestamp = 3;
+  // Exact model identifier used to generate this reply (assistant turns).
+  string model = 4;
+  // Model provider (e.g. "anthropic", "openai", "google"), when known.
+  string provider = 5;
+  // Primary message text (redacted).
+  string content = 6;
+  // Optional reasoning/thinking text (redacted, bounded).
+  string thinking = 7;
+  repeated ConversationToolCall tool_calls = 8;
+  int64 input_tokens = 9;
+  int64 output_tokens = 10;
+  // Source event identifier within the harness transcript (optional).
+  string source_event_id = 11;
+}
+
+message PatchsetConversation {
+  PatchsetConversationSummary summary = 1;
+  repeated ConversationTurn turns = 2;
+}
+
+message AttachPatchsetConversationRequest {
+  string changeset_id = 1;
+  // Target patchset selector (canonical id, number, or empty for current patchset).
+  string patchset_id = 2;
+  string harness = 3;
+  string harness_version = 4;
+  string external_session_id = 5;
+  string mode = 6;
+  bool redacted = 7;
+  string start_cursor = 8;
+  string end_cursor = 9;
+  repeated ConversationTurn turns = 10;
+}
+
+message GetPatchsetConversationRequest {
+  string changeset_id = 1;
+  // Target patchset selector (canonical id, number, or empty for current patchset).
+  string patchset_id = 2;
+}
+
+message GetPatchsetConversationResponse {
+  PatchsetConversation conversation = 1;
 }

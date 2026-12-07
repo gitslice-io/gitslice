@@ -92,12 +92,17 @@ func RunChangesetUpdate(app clibase.App, deps Deps, ctx context.Context, opts cl
 			return err
 		}
 	}
+	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, state.CurrentChangesetID, patchset)
+	if err != nil {
+		return err
+	}
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, ChangesetOutput{
 			ChangesetID:    state.CurrentChangesetID,
 			PatchsetID:     patchset.Id,
 			PatchsetNumber: patchset.Number,
 			WebURL:         webURL,
+			Conversation:   convOut,
 		})
 	}
 	if opts.Quiet {
@@ -106,6 +111,9 @@ func RunChangesetUpdate(app clibase.App, deps Deps, ctx context.Context, opts cl
 	fmt.Fprintf(app.Stdout(), "updated changeset %s patchset %d\n", label, patchset.Number)
 	if webURL != "" {
 		fmt.Fprintf(app.Stdout(), "view: %s\n", webURL)
+	}
+	if convOut != nil {
+		fmt.Fprintf(app.Stdout(), "conversation: %s\n", formatConversationBrief(*convOut))
 	}
 	return nil
 }
@@ -275,6 +283,10 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 			return err
 		}
 	}
+	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, cs.Id, patchset)
+	if err != nil {
+		return err
+	}
 	if title := strings.TrimSpace(message); title != "" {
 		// --message retitles the changeset, as gs cs edit --title does, once
 		// the new patchset is in.
@@ -327,6 +339,7 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 			PatchsetNumber: patchset.Number,
 			StackID:        cs.StackId,
 			WebURL:         clibase.WebResourceURL("/cs/" + clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)),
+			Conversation:   convOut,
 		})
 	}
 	if opts.Quiet {
@@ -335,6 +348,9 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	fmt.Fprintf(app.Stdout(), "updated %s patchset %d\n", clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id), patchset.Number)
 	if link := clibase.WebResourceURL("/cs/" + clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)); link != "" {
 		fmt.Fprintf(app.Stdout(), "view: %s\n", link)
+	}
+	if convOut != nil {
+		fmt.Fprintf(app.Stdout(), "conversation: %s\n", formatConversationBrief(*convOut))
 	}
 	if len(restacked) > 0 {
 		fmt.Fprintf(app.Stdout(), "updated dependents: %s\n", strings.Join(restacked, ", "))
@@ -448,6 +464,10 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 	if err := prepared.Commit(ctx, ws, state, patchset.Id, prepared.Conflicts); err != nil {
 		return err
 	}
+	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, cs.Id, patchset)
+	if err != nil {
+		return err
+	}
 	if title := strings.TrimSpace(message); title != "" {
 		if _, err := changesetClient.UpdateChangesetInfo(callCtx, &corev1.UpdateChangesetInfoRequest{ChangesetId: cs.Id, Title: &title}); err != nil {
 			return err
@@ -510,6 +530,7 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 			PatchsetNumber: patchset.Number,
 			StackID:        cs.StackId,
 			WebURL:         clibase.WebResourceURL("/cs/" + label),
+			Conversation:   convOut,
 		}); err != nil {
 			return err
 		}
@@ -518,6 +539,9 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 		fmt.Fprintf(app.Stdout(), "updated %s patchset %d\n", label, patchset.Number)
 		if link := clibase.WebResourceURL("/cs/" + label); link != "" {
 			fmt.Fprintf(app.Stdout(), "view: %s\n", link)
+		}
+		if convOut != nil {
+			fmt.Fprintf(app.Stdout(), "conversation: %s\n", formatConversationBrief(*convOut))
 		}
 		if len(prepared.Conflicts) > 0 {
 			fmt.Fprintf(app.Stdout(), "conflicts: %s\n", strings.Join(worktree.ConflictPaths(prepared.Conflicts), ", "))

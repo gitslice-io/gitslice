@@ -128,6 +128,10 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	if err := deps.writeWorkspaceState(app, state); err != nil {
 		return err
 	}
+	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, cs.Id, patchset)
+	if err != nil {
+		return err
+	}
 	if submit.Enabled {
 		return RunChangesetSubmit(app, deps, ctx, opts, cs.Id, true, submit.Timeout)
 	}
@@ -152,6 +156,7 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 			StackID:         cs.StackId,
 			WebURL:          webURL,
 			OverlapWarnings: warnings,
+			Conversation:    convOut,
 		})
 	}
 	if opts.Quiet {
@@ -160,6 +165,9 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	fmt.Fprintf(app.Stdout(), "created changeset %s patchset %d\n", label, patchset.Number)
 	if webURL != "" {
 		fmt.Fprintf(app.Stdout(), "view: %s\n", webURL)
+	}
+	if convOut != nil {
+		fmt.Fprintf(app.Stdout(), "conversation: %s\n", formatConversationBrief(*convOut))
 	}
 	PrintOverlapWarnings(app.Stdout(), warnings)
 	WriteCreateAutomationsHint(app, deps, ctx, conn, cfg, cs.Id, label)
@@ -629,6 +637,10 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	if err := deps.writeWorkspaceState(app, state); err != nil {
 		return err
 	}
+	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, cs.Id, patchset)
+	if err != nil {
+		return err
+	}
 	link := clibase.WebResourceURL("/cs/" + clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id))
 	var activeStack *corev1.ChangesetStack
 	if stackID != "" {
@@ -651,6 +663,9 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		if link != "" {
 			fmt.Fprintf(app.Stdout(), "view: %s\n", link)
 		}
+		if convOut != nil {
+			fmt.Fprintf(app.Stdout(), "conversation: %s\n", formatConversationBrief(*convOut))
+		}
 		fmt.Fprintf(app.Stdout(), "dependencies: %s\n", stackID)
 		PrintOverlapWarnings(app.Stdout(), warnings)
 		if !submit.Enabled {
@@ -664,6 +679,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		StackID:         stackID,
 		WebURL:          link,
 		OverlapWarnings: warnings,
+		Conversation:    convOut,
 	}
 	var submitErr error
 	if submit.Enabled {

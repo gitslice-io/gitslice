@@ -36,8 +36,9 @@ type ChangesetOutput struct {
 	Submit *SubmitDependenciesOutput `json:"submit,omitempty"`
 	// Checks are the current patchset's check runs (gs cs status), the
 	// latest attempt of each.
-	Checks          []CheckOutput          `json:"checks,omitempty"`
-	OverlapWarnings []OverlapWarningOutput `json:"overlap_warnings,omitempty"`
+	Checks          []CheckOutput             `json:"checks,omitempty"`
+	OverlapWarnings []OverlapWarningOutput    `json:"overlap_warnings,omitempty"`
+	Conversation    *AttachConversationOutput `json:"conversation,omitempty"`
 }
 
 // CheckOutput summarizes a single check run on a patchset.

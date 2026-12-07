@@ -133,6 +133,9 @@ func PrintPatchsetsColor(w io.Writer, cs *corev1.Changeset, color bool) {
 			psSuffix = fmt.Sprintf(" by %s", psActor)
 		}
 		fmt.Fprintf(w, "  %s%s changed=%d%s\n", number, current, len(changed), psSuffix)
+		if convLine := formatConversationSummaryLine(patchset.GetConversationSummary()); convLine != "" {
+			fmt.Fprintf(w, "    conversation: %s\n", convLine)
+		}
 		if len(changed) > 0 {
 			printIndentedPathsColor(w, changed, "    ", color)
 		}

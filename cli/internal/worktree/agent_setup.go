@@ -39,6 +39,13 @@ type SkillProjectionOutput struct {
 	Action  string `json:"action"`
 }
 
+// HookProjectionOutput records how conversation cursor hooks were projected to a harness.
+type HookProjectionOutput struct {
+	Harness string `json:"harness"`
+	Path    string `json:"path"`
+	Action  string `json:"action"`
+}
+
 // AgentSetupOutput is the structured result of running workspace agent setup.
 type AgentSetupOutput struct {
 	ConfigPath       string                  `json:"config_path"`
@@ -53,13 +60,15 @@ type AgentSetupOutput struct {
 	VerifyCommands   []AgentVerifyOutput     `json:"verify_commands,omitempty"`
 	MCP              *AgentMCPOutput         `json:"mcp,omitempty"`
 	SkillProjections []SkillProjectionOutput `json:"skill_projections,omitempty"`
+	HookProjections  []HookProjectionOutput  `json:"hook_projections,omitempty"`
 }
 
 // AgentSetupParams controls workspace agent harness setup.
 type AgentSetupParams struct {
-	ConfigPath string
-	Harnesses  []string
-	DryRun     bool
+	ConfigPath        string
+	Harnesses         []string
+	DryRun            bool
+	ConversationHooks bool
 }
 
 // RunAgentSetup resolves .gitslice/agent.yaml, projects harness settings and
@@ -139,6 +148,14 @@ func RunAgentSetup(h Host, params AgentSetupParams) (AgentSetupOutput, error) {
 		out.SkillProjections = projections
 	}
 
+	if params.ConversationHooks {
+		hookProjections, hookErr := ProjectConversationHooks(cwd, targetDir, harnesses, params.DryRun)
+		if hookErr != nil {
+			return AgentSetupOutput{}, hookErr
+		}
+		out.HookProjections = hookProjections
+	}
+
 	return out, nil
 }
 
@@ -157,6 +174,9 @@ func FormatAgentSetupText(w io.Writer, out AgentSetupOutput) {
 	}
 	for _, proj := range out.SkillProjections {
 		fmt.Fprintf(w, "  skill [%s] %s -> %s (%s)\n", proj.Harness, proj.Skill, proj.Target, proj.Action)
+	}
+	for _, proj := range out.HookProjections {
+		fmt.Fprintf(w, "  hooks [%s] %s (%s)\n", proj.Harness, proj.Path, proj.Action)
 	}
 	if len(out.Guides) > 0 {
 		fmt.Fprintf(w, "  guides: %s\n", strings.Join(out.Guides, ", "))

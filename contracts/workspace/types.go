@@ -58,6 +58,11 @@ type UserConfig struct {
 	// ActiveAccount is the account commands default to (gs account use), when
 	// the user still belongs to it; otherwise their personal account.
 	ActiveAccount string `json:"active_account,omitempty"`
+	// AttachConversation enables automatic best-effort attachment of the scoped
+	// coding-agent conversation slice on gs create / gs modify.
+	AttachConversation bool `json:"attach_conversation,omitempty"`
+	// ConversationMode selects the default capture verbosity ("messages" or "full").
+	ConversationMode string `json:"conversation_mode,omitempty"`
 }
 
 // Config is the slice binding persisted at .gs/slice.json.

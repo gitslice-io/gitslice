@@ -400,9 +400,14 @@ func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*cor
 		}
 	}
 	var patchsetsByCS map[string][]*corev1.Patchset
+	var convSummariesByPS map[string]*corev1.PatchsetConversationSummary
 	if len(patchsetCSIDs) > 0 {
 		var err error
 		patchsetsByCS, err = s.listPatchsetsForChangesets(ctx, patchsetCSIDs)
+		if err != nil {
+			return nil, err
+		}
+		convSummariesByPS, err = s.listPatchsetConversationSummaries(ctx, patchsetCSIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -422,6 +427,11 @@ func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*cor
 			continue
 		}
 		cs.Patchsets = patchsetsByCS[id]
+		for _, ps := range cs.Patchsets {
+			if ps != nil && convSummariesByPS[ps.Id] != nil {
+				ps.ConversationSummary = convSummariesByPS[ps.Id]
+			}
+		}
 		cs.Approvals = approvalsByCS[id]
 		storage.PopulateChangesetHandles(cs)
 		if current := currentPatchset(cs); current != nil {

@@ -355,3 +355,10 @@ type PathIntent struct {
 	ExpiresAt   time.Time
 	CreatedAt   time.Time
 }
+
+// PatchsetConversationRecord stores the metadata row and content-addressed
+// object-store payload hash for an attached per-patchset conversation slice.
+type PatchsetConversationRecord struct {
+	Summary     *corev1.PatchsetConversationSummary
+	PayloadHash string
+}

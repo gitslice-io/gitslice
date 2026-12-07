@@ -98,6 +98,8 @@ type ChangesetStore interface {
 	AddCollaborator(ctx context.Context, changesetID, subjectID, addedBy string) (*corev1.Changeset, error)
 	RemoveCollaborator(ctx context.Context, changesetID, subjectID string) (*corev1.Changeset, error)
 	Handoff(ctx context.Context, changesetID, newAuthorSubjectID string) (*corev1.Changeset, error)
+	UpsertPatchsetConversation(ctx context.Context, rec PatchsetConversationRecord) (*corev1.PatchsetConversationSummary, error)
+	GetPatchsetConversationRecord(ctx context.Context, changesetID, patchsetID string) (*PatchsetConversationRecord, error)
 }
 
 type DerivedIndexStore interface {

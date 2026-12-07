@@ -349,3 +349,20 @@ conversation on (re)connect (`replayDaemonConversations`).
 - Additional runtimes (Claude Code, etc.) behind the `Runtime` interface.
 - Daemon-initiated changeset submit surfaced directly in the conversation.
 - Back-pressure on slow web subscribers.
+
+## Scoped Patchset Conversation Attachments
+
+Even when the interactive web agent UI is deprecated, external coding-agent harnesses (**Claude Code**, **Codex CLI**, **Cursor**, **OpenCode**, and **Antigravity (`agy`)**) can attach **strictly the conversation slice** that generated a specific changeset patchset—never an entire multi-feature session.
+
+### Storage & RPCs (`ChangesetService`)
+
+- `rpc AttachPatchsetConversation(AttachPatchsetConversationRequest) returns (PatchsetConversationSummary)`
+- `rpc GetPatchsetConversation(GetPatchsetConversationRequest) returns (GetPatchsetConversationResponse)`
+- `Patchset.conversation_summary` carries lightweight metadata (`harness`, `harness_version`, `external_session_id`, distinct `models`, `turn_count`, `mode`, `redacted`, `start_cursor`, `end_cursor`, `input_tokens`, `output_tokens`) hydrated alongside `GetChangeset`.
+- Full redacted turns (each assistant reply recording its exact `model`, `provider`, optional `thinking`, `tool_calls`, and token counts) are persisted as a gzipped protobuf payload in `ObjectStore` under `conversations/v1/<sha256>.pb.gz`, referenced by `patchset_conversations` (dual Postgres + MySQL migration `0089_patchset_conversations.sql`).
+- Both CLI and server run `contracts/secretmask.RedactCommonSecrets` as defense-in-depth before persistence.
+
+### Multi-Feature Session Isolation
+
+- Workspace-local cursor watermarks in `.gs/transcript_cursor.json` record per-session `floor` (advanced automatically on `gs create`, `gs modify`, `gs cs update`, and `gs cs attach-conversation`), `latest_prompt`, and `changeset_start` (pinned by `gs workspace agent-hook <harness> <event>` on first edit inside the workspace).
+- Zero-hook fallback discovers the active session transcript matching the workspace and starts at the user prompt immediately preceding the earliest edit touching a file in the patchset's `changed_paths` after `floor`, dropping interleaved turns that only edit files outside the workspace.

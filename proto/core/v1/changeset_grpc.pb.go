@@ -37,6 +37,8 @@ const (
 	ChangesetService_CreatePathIntent_FullMethodName            = "/gitslice.core.v1.ChangesetService/CreatePathIntent"
 	ChangesetService_ListPathIntents_FullMethodName             = "/gitslice.core.v1.ChangesetService/ListPathIntents"
 	ChangesetService_DeletePathIntent_FullMethodName            = "/gitslice.core.v1.ChangesetService/DeletePathIntent"
+	ChangesetService_AttachPatchsetConversation_FullMethodName  = "/gitslice.core.v1.ChangesetService/AttachPatchsetConversation"
+	ChangesetService_GetPatchsetConversation_FullMethodName     = "/gitslice.core.v1.ChangesetService/GetPatchsetConversation"
 )
 
 // ChangesetServiceClient is the client API for ChangesetService service.
@@ -69,6 +71,13 @@ type ChangesetServiceClient interface {
 	CreatePathIntent(ctx context.Context, in *CreatePathIntentRequest, opts ...grpc.CallOption) (*PathIntent, error)
 	ListPathIntents(ctx context.Context, in *ListPathIntentsRequest, opts ...grpc.CallOption) (*ListPathIntentsResponse, error)
 	DeletePathIntent(ctx context.Context, in *DeletePathIntentRequest, opts ...grpc.CallOption) (*Empty, error)
+	// AttachPatchsetConversation attaches a strictly scoped agent conversation
+	// transcript slice (with harness version and per-reply model metadata) to a
+	// changeset patchset.
+	AttachPatchsetConversation(ctx context.Context, in *AttachPatchsetConversationRequest, opts ...grpc.CallOption) (*PatchsetConversationSummary, error)
+	// GetPatchsetConversation fetches the scoped agent conversation slice
+	// attached to a changeset patchset.
+	GetPatchsetConversation(ctx context.Context, in *GetPatchsetConversationRequest, opts ...grpc.CallOption) (*GetPatchsetConversationResponse, error)
 }
 
 type changesetServiceClient struct {
@@ -241,6 +250,24 @@ func (c *changesetServiceClient) DeletePathIntent(ctx context.Context, in *Delet
 	return out, nil
 }
 
+func (c *changesetServiceClient) AttachPatchsetConversation(ctx context.Context, in *AttachPatchsetConversationRequest, opts ...grpc.CallOption) (*PatchsetConversationSummary, error) {
+	out := new(PatchsetConversationSummary)
+	err := c.cc.Invoke(ctx, ChangesetService_AttachPatchsetConversation_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) GetPatchsetConversation(ctx context.Context, in *GetPatchsetConversationRequest, opts ...grpc.CallOption) (*GetPatchsetConversationResponse, error) {
+	out := new(GetPatchsetConversationResponse)
+	err := c.cc.Invoke(ctx, ChangesetService_GetPatchsetConversation_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ChangesetServiceServer is the server API for ChangesetService service.
 // All implementations should embed UnimplementedChangesetServiceServer
 // for forward compatibility
@@ -271,6 +298,13 @@ type ChangesetServiceServer interface {
 	CreatePathIntent(context.Context, *CreatePathIntentRequest) (*PathIntent, error)
 	ListPathIntents(context.Context, *ListPathIntentsRequest) (*ListPathIntentsResponse, error)
 	DeletePathIntent(context.Context, *DeletePathIntentRequest) (*Empty, error)
+	// AttachPatchsetConversation attaches a strictly scoped agent conversation
+	// transcript slice (with harness version and per-reply model metadata) to a
+	// changeset patchset.
+	AttachPatchsetConversation(context.Context, *AttachPatchsetConversationRequest) (*PatchsetConversationSummary, error)
+	// GetPatchsetConversation fetches the scoped agent conversation slice
+	// attached to a changeset patchset.
+	GetPatchsetConversation(context.Context, *GetPatchsetConversationRequest) (*GetPatchsetConversationResponse, error)
 }
 
 // UnimplementedChangesetServiceServer should be embedded to have forward compatible implementations.
@@ -330,6 +364,12 @@ func (UnimplementedChangesetServiceServer) ListPathIntents(context.Context, *Lis
 }
 func (UnimplementedChangesetServiceServer) DeletePathIntent(context.Context, *DeletePathIntentRequest) (*Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DeletePathIntent not implemented")
+}
+func (UnimplementedChangesetServiceServer) AttachPatchsetConversation(context.Context, *AttachPatchsetConversationRequest) (*PatchsetConversationSummary, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AttachPatchsetConversation not implemented")
+}
+func (UnimplementedChangesetServiceServer) GetPatchsetConversation(context.Context, *GetPatchsetConversationRequest) (*GetPatchsetConversationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetPatchsetConversation not implemented")
 }
 
 // UnsafeChangesetServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -667,6 +707,42 @@ func _ChangesetService_DeletePathIntent_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ChangesetService_AttachPatchsetConversation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AttachPatchsetConversationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).AttachPatchsetConversation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_AttachPatchsetConversation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).AttachPatchsetConversation(ctx, req.(*AttachPatchsetConversationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_GetPatchsetConversation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPatchsetConversationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).GetPatchsetConversation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_GetPatchsetConversation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).GetPatchsetConversation(ctx, req.(*GetPatchsetConversationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ChangesetService_ServiceDesc is the grpc.ServiceDesc for ChangesetService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -745,6 +821,14 @@ var ChangesetService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeletePathIntent",
 			Handler:    _ChangesetService_DeletePathIntent_Handler,
+		},
+		{
+			MethodName: "AttachPatchsetConversation",
+			Handler:    _ChangesetService_AttachPatchsetConversation_Handler,
+		},
+		{
+			MethodName: "GetPatchsetConversation",
+			Handler:    _ChangesetService_GetPatchsetConversation_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

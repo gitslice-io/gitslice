@@ -13,10 +13,12 @@ import (
 type Output = output
 
 type output struct {
-	ConfigPath   string `json:"config_path"`
-	ServerAddr   string `json:"server_addr,omitempty"`
-	SubjectID    string `json:"subject_id,omitempty"`
-	TokenPresent bool   `json:"token_present"`
+	ConfigPath         string `json:"config_path"`
+	ServerAddr         string `json:"server_addr,omitempty"`
+	SubjectID          string `json:"subject_id,omitempty"`
+	TokenPresent       bool   `json:"token_present"`
+	AttachConversation bool   `json:"attach_conversation,omitempty"`
+	ConversationMode   string `json:"conversation_mode,omitempty"`
 }
 
 // NewCommand builds the `gs config` command group.
@@ -75,6 +77,12 @@ func runList(app clibase.App, opts clibase.Options) error {
 		fmt.Fprintf(app.Stdout(), "subject_id: %s\n", out.SubjectID)
 	}
 	fmt.Fprintf(app.Stdout(), "token_present: %t\n", out.TokenPresent)
+	if out.AttachConversation {
+		fmt.Fprintf(app.Stdout(), "attach_conversation: %t\n", out.AttachConversation)
+	}
+	if out.ConversationMode != "" {
+		fmt.Fprintf(app.Stdout(), "conversation_mode: %s\n", out.ConversationMode)
+	}
 	return nil
 }
 
@@ -94,10 +102,18 @@ func runGet(app clibase.App, opts clibase.Options, key string) error {
 		value = out.SubjectID
 	case "token_present":
 		value = out.TokenPresent
+	case "attach_conversation":
+		value = out.AttachConversation
+	case "conversation_mode":
+		if out.ConversationMode != "" {
+			value = out.ConversationMode
+		} else {
+			value = "messages"
+		}
 	case "token":
 		return clibase.UserError("secret_config_key", "token is secret and cannot be printed by config", "Run gs auth token only when a script needs the bearer token, or gs auth status for non-secret auth state.")
 	default:
-		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported keys: config_path, server_addr, subject_id, token_present.")
+		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported keys: config_path, server_addr, subject_id, token_present, attach_conversation, conversation_mode.")
 	}
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, map[string]any{key: value})
@@ -122,10 +138,25 @@ func runSet(app clibase.App, opts clibase.Options, key, value string) error {
 	switch key {
 	case "server_addr":
 		cfg.ServerAddr = value
+	case "attach_conversation":
+		switch strings.ToLower(value) {
+		case "true", "1", "yes", "on":
+			cfg.AttachConversation = true
+		case "false", "0", "no", "off":
+			cfg.AttachConversation = false
+		default:
+			return clibase.UserError("invalid_config_value", "attach_conversation must be true or false", "Use gs config set attach_conversation true or false.")
+		}
+	case "conversation_mode":
+		mode := strings.ToLower(value)
+		if mode != "messages" && mode != "full" {
+			return clibase.UserError("invalid_config_value", "conversation_mode must be messages or full", "Use gs config set conversation_mode messages or full.")
+		}
+		cfg.ConversationMode = mode
 	case "subject_id", "token", "token_present", "config_path":
 		return clibase.UserError("readonly_config_key", "config key "+key+" is read-only", "Use gs auth login or gs auth signup to update authentication state.")
 	default:
-		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Only server_addr can be set directly.")
+		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported writable keys: server_addr, attach_conversation, conversation_mode.")
 	}
 	if err := app.WriteUserConfig(cfg); err != nil {
 		return err
@@ -151,9 +182,11 @@ func buildOutput(app clibase.App) (output, error) {
 
 func outputFromUserConfig(configPath string, cfg workspace.UserConfig) output {
 	return output{
-		ConfigPath:   configPath,
-		ServerAddr:   cfg.ServerAddr,
-		SubjectID:    cfg.SubjectID,
-		TokenPresent: cfg.Token != "",
+		ConfigPath:         configPath,
+		ServerAddr:         cfg.ServerAddr,
+		SubjectID:          cfg.SubjectID,
+		TokenPresent:       cfg.Token != "",
+		AttachConversation: cfg.AttachConversation,
+		ConversationMode:   cfg.ConversationMode,
 	}
 }

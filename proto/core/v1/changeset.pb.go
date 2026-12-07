@@ -534,8 +534,11 @@ type Patchset struct {
 	AuthoringConversationId  string            `protobuf:"bytes,22,opt,name=authoring_conversation_id,json=authoringConversationId,proto3" json:"authoring_conversation_id,omitempty"`
 	AuthoringConversationSeq int64             `protobuf:"varint,23,opt,name=authoring_conversation_seq,json=authoringConversationSeq,proto3" json:"authoring_conversation_seq,omitempty"`
 	Attribution              *ActorAttribution `protobuf:"bytes,24,opt,name=attribution,proto3" json:"attribution,omitempty"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	// Lightweight summary of the scoped agent conversation slice attached to
+	// this patchset (populated when a harness/CLI attached a transcript slice).
+	ConversationSummary *PatchsetConversationSummary `protobuf:"bytes,25,opt,name=conversation_summary,json=conversationSummary,proto3" json:"conversation_summary,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Patchset) Reset() {
@@ -732,6 +735,13 @@ func (x *Patchset) GetAuthoringConversationSeq() int64 {
 func (x *Patchset) GetAttribution() *ActorAttribution {
 	if x != nil {
 		return x.Attribution
+	}
+	return nil
+}
+
+func (x *Patchset) GetConversationSummary() *PatchsetConversationSummary {
+	if x != nil {
+		return x.ConversationSummary
 	}
 	return nil
 }
@@ -4717,6 +4727,638 @@ func (x *DeletePathIntentRequest) GetIntentId() string {
 	return ""
 }
 
+type PatchsetConversationSummary struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	PatchsetId  string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	// Canonical harness identifier (e.g. "claude", "codex", "cursor", "opencode", "agy").
+	Harness string `protobuf:"bytes,3,opt,name=harness,proto3" json:"harness,omitempty"`
+	// Harness version that generated the conversation (e.g. "2.1.42").
+	HarnessVersion string `protobuf:"bytes,4,opt,name=harness_version,json=harnessVersion,proto3" json:"harness_version,omitempty"`
+	// External session identifier within the harness (optional).
+	ExternalSessionId string `protobuf:"bytes,5,opt,name=external_session_id,json=externalSessionId,proto3" json:"external_session_id,omitempty"`
+	// Distinct model identifiers used across assistant replies in this slice.
+	Models []string `protobuf:"bytes,6,rep,name=models,proto3" json:"models,omitempty"`
+	// Number of turns in the attached slice.
+	TurnCount int32 `protobuf:"varint,7,opt,name=turn_count,json=turnCount,proto3" json:"turn_count,omitempty"`
+	// Capture mode: "messages" (default, tool calls summarized) or "full".
+	Mode string `protobuf:"bytes,8,opt,name=mode,proto3" json:"mode,omitempty"`
+	// True when client- or server-side secret redaction was applied.
+	Redacted bool `protobuf:"varint,9,opt,name=redacted,proto3" json:"redacted,omitempty"`
+	// Scope boundaries within the source session transcript (event IDs or offsets).
+	StartCursor string `protobuf:"bytes,10,opt,name=start_cursor,json=startCursor,proto3" json:"start_cursor,omitempty"`
+	EndCursor   string `protobuf:"bytes,11,opt,name=end_cursor,json=endCursor,proto3" json:"end_cursor,omitempty"`
+	CreatedAt   string `protobuf:"bytes,12,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	// Aggregate token usage across assistant turns when reported by the harness.
+	InputTokens   int64 `protobuf:"varint,13,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
+	OutputTokens  int64 `protobuf:"varint,14,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PatchsetConversationSummary) Reset() {
+	*x = PatchsetConversationSummary{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PatchsetConversationSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PatchsetConversationSummary) ProtoMessage() {}
+
+func (x *PatchsetConversationSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PatchsetConversationSummary.ProtoReflect.Descriptor instead.
+func (*PatchsetConversationSummary) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *PatchsetConversationSummary) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetHarness() string {
+	if x != nil {
+		return x.Harness
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetHarnessVersion() string {
+	if x != nil {
+		return x.HarnessVersion
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetExternalSessionId() string {
+	if x != nil {
+		return x.ExternalSessionId
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetModels() []string {
+	if x != nil {
+		return x.Models
+	}
+	return nil
+}
+
+func (x *PatchsetConversationSummary) GetTurnCount() int32 {
+	if x != nil {
+		return x.TurnCount
+	}
+	return 0
+}
+
+func (x *PatchsetConversationSummary) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetRedacted() bool {
+	if x != nil {
+		return x.Redacted
+	}
+	return false
+}
+
+func (x *PatchsetConversationSummary) GetStartCursor() string {
+	if x != nil {
+		return x.StartCursor
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetEndCursor() string {
+	if x != nil {
+		return x.EndCursor
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *PatchsetConversationSummary) GetInputTokens() int64 {
+	if x != nil {
+		return x.InputTokens
+	}
+	return 0
+}
+
+func (x *PatchsetConversationSummary) GetOutputTokens() int64 {
+	if x != nil {
+		return x.OutputTokens
+	}
+	return 0
+}
+
+type ConversationToolCall struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Workspace- or repo-relative path touched, when applicable.
+	Path string `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	// Concise redacted argument summary.
+	Summary string `protobuf:"bytes,3,opt,name=summary,proto3" json:"summary,omitempty"`
+	// Optional bounded, redacted tool output excerpt (populated in "full" mode).
+	Output        string `protobuf:"bytes,4,opt,name=output,proto3" json:"output,omitempty"`
+	IsError       bool   `protobuf:"varint,5,opt,name=is_error,json=isError,proto3" json:"is_error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConversationToolCall) Reset() {
+	*x = ConversationToolCall{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConversationToolCall) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConversationToolCall) ProtoMessage() {}
+
+func (x *ConversationToolCall) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConversationToolCall.ProtoReflect.Descriptor instead.
+func (*ConversationToolCall) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *ConversationToolCall) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ConversationToolCall) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *ConversationToolCall) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+func (x *ConversationToolCall) GetOutput() string {
+	if x != nil {
+		return x.Output
+	}
+	return ""
+}
+
+func (x *ConversationToolCall) GetIsError() bool {
+	if x != nil {
+		return x.IsError
+	}
+	return false
+}
+
+type ConversationTurn struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Index int32                  `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
+	// "user", "assistant", or "system".
+	Role      string `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
+	Timestamp string `protobuf:"bytes,3,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	// Exact model identifier used to generate this reply (assistant turns).
+	Model string `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	// Model provider (e.g. "anthropic", "openai", "google"), when known.
+	Provider string `protobuf:"bytes,5,opt,name=provider,proto3" json:"provider,omitempty"`
+	// Primary message text (redacted).
+	Content string `protobuf:"bytes,6,opt,name=content,proto3" json:"content,omitempty"`
+	// Optional reasoning/thinking text (redacted, bounded).
+	Thinking     string                  `protobuf:"bytes,7,opt,name=thinking,proto3" json:"thinking,omitempty"`
+	ToolCalls    []*ConversationToolCall `protobuf:"bytes,8,rep,name=tool_calls,json=toolCalls,proto3" json:"tool_calls,omitempty"`
+	InputTokens  int64                   `protobuf:"varint,9,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
+	OutputTokens int64                   `protobuf:"varint,10,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
+	// Source event identifier within the harness transcript (optional).
+	SourceEventId string `protobuf:"bytes,11,opt,name=source_event_id,json=sourceEventId,proto3" json:"source_event_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConversationTurn) Reset() {
+	*x = ConversationTurn{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConversationTurn) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConversationTurn) ProtoMessage() {}
+
+func (x *ConversationTurn) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConversationTurn.ProtoReflect.Descriptor instead.
+func (*ConversationTurn) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *ConversationTurn) GetIndex() int32 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
+func (x *ConversationTurn) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *ConversationTurn) GetTimestamp() string {
+	if x != nil {
+		return x.Timestamp
+	}
+	return ""
+}
+
+func (x *ConversationTurn) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *ConversationTurn) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *ConversationTurn) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *ConversationTurn) GetThinking() string {
+	if x != nil {
+		return x.Thinking
+	}
+	return ""
+}
+
+func (x *ConversationTurn) GetToolCalls() []*ConversationToolCall {
+	if x != nil {
+		return x.ToolCalls
+	}
+	return nil
+}
+
+func (x *ConversationTurn) GetInputTokens() int64 {
+	if x != nil {
+		return x.InputTokens
+	}
+	return 0
+}
+
+func (x *ConversationTurn) GetOutputTokens() int64 {
+	if x != nil {
+		return x.OutputTokens
+	}
+	return 0
+}
+
+func (x *ConversationTurn) GetSourceEventId() string {
+	if x != nil {
+		return x.SourceEventId
+	}
+	return ""
+}
+
+type PatchsetConversation struct {
+	state         protoimpl.MessageState       `protogen:"open.v1"`
+	Summary       *PatchsetConversationSummary `protobuf:"bytes,1,opt,name=summary,proto3" json:"summary,omitempty"`
+	Turns         []*ConversationTurn          `protobuf:"bytes,2,rep,name=turns,proto3" json:"turns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PatchsetConversation) Reset() {
+	*x = PatchsetConversation{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PatchsetConversation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PatchsetConversation) ProtoMessage() {}
+
+func (x *PatchsetConversation) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PatchsetConversation.ProtoReflect.Descriptor instead.
+func (*PatchsetConversation) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *PatchsetConversation) GetSummary() *PatchsetConversationSummary {
+	if x != nil {
+		return x.Summary
+	}
+	return nil
+}
+
+func (x *PatchsetConversation) GetTurns() []*ConversationTurn {
+	if x != nil {
+		return x.Turns
+	}
+	return nil
+}
+
+type AttachPatchsetConversationRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	// Target patchset selector (canonical id, number, or empty for current patchset).
+	PatchsetId        string              `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	Harness           string              `protobuf:"bytes,3,opt,name=harness,proto3" json:"harness,omitempty"`
+	HarnessVersion    string              `protobuf:"bytes,4,opt,name=harness_version,json=harnessVersion,proto3" json:"harness_version,omitempty"`
+	ExternalSessionId string              `protobuf:"bytes,5,opt,name=external_session_id,json=externalSessionId,proto3" json:"external_session_id,omitempty"`
+	Mode              string              `protobuf:"bytes,6,opt,name=mode,proto3" json:"mode,omitempty"`
+	Redacted          bool                `protobuf:"varint,7,opt,name=redacted,proto3" json:"redacted,omitempty"`
+	StartCursor       string              `protobuf:"bytes,8,opt,name=start_cursor,json=startCursor,proto3" json:"start_cursor,omitempty"`
+	EndCursor         string              `protobuf:"bytes,9,opt,name=end_cursor,json=endCursor,proto3" json:"end_cursor,omitempty"`
+	Turns             []*ConversationTurn `protobuf:"bytes,10,rep,name=turns,proto3" json:"turns,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *AttachPatchsetConversationRequest) Reset() {
+	*x = AttachPatchsetConversationRequest{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttachPatchsetConversationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttachPatchsetConversationRequest) ProtoMessage() {}
+
+func (x *AttachPatchsetConversationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttachPatchsetConversationRequest.ProtoReflect.Descriptor instead.
+func (*AttachPatchsetConversationRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *AttachPatchsetConversationRequest) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *AttachPatchsetConversationRequest) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+func (x *AttachPatchsetConversationRequest) GetHarness() string {
+	if x != nil {
+		return x.Harness
+	}
+	return ""
+}
+
+func (x *AttachPatchsetConversationRequest) GetHarnessVersion() string {
+	if x != nil {
+		return x.HarnessVersion
+	}
+	return ""
+}
+
+func (x *AttachPatchsetConversationRequest) GetExternalSessionId() string {
+	if x != nil {
+		return x.ExternalSessionId
+	}
+	return ""
+}
+
+func (x *AttachPatchsetConversationRequest) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *AttachPatchsetConversationRequest) GetRedacted() bool {
+	if x != nil {
+		return x.Redacted
+	}
+	return false
+}
+
+func (x *AttachPatchsetConversationRequest) GetStartCursor() string {
+	if x != nil {
+		return x.StartCursor
+	}
+	return ""
+}
+
+func (x *AttachPatchsetConversationRequest) GetEndCursor() string {
+	if x != nil {
+		return x.EndCursor
+	}
+	return ""
+}
+
+func (x *AttachPatchsetConversationRequest) GetTurns() []*ConversationTurn {
+	if x != nil {
+		return x.Turns
+	}
+	return nil
+}
+
+type GetPatchsetConversationRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	// Target patchset selector (canonical id, number, or empty for current patchset).
+	PatchsetId    string `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPatchsetConversationRequest) Reset() {
+	*x = GetPatchsetConversationRequest{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPatchsetConversationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPatchsetConversationRequest) ProtoMessage() {}
+
+func (x *GetPatchsetConversationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPatchsetConversationRequest.ProtoReflect.Descriptor instead.
+func (*GetPatchsetConversationRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *GetPatchsetConversationRequest) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *GetPatchsetConversationRequest) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+type GetPatchsetConversationResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Conversation  *PatchsetConversation  `protobuf:"bytes,1,opt,name=conversation,proto3" json:"conversation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPatchsetConversationResponse) Reset() {
+	*x = GetPatchsetConversationResponse{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPatchsetConversationResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPatchsetConversationResponse) ProtoMessage() {}
+
+func (x *GetPatchsetConversationResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPatchsetConversationResponse.ProtoReflect.Descriptor instead.
+func (*GetPatchsetConversationResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *GetPatchsetConversationResponse) GetConversation() *PatchsetConversation {
+	if x != nil {
+		return x.Conversation
+	}
+	return nil
+}
+
 var File_proto_core_v1_changeset_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_changeset_proto_rawDesc = "" +
@@ -4779,7 +5421,7 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\bhead_ref\x18\x04 \x01(\tR\aheadRef\x12\x1f\n" +
 	"\vbase_branch\x18\x05 \x01(\tR\n" +
 	"baseBranch\x12(\n" +
-	"\x10merge_commit_sha\x18\x06 \x01(\tR\x0emergeCommitSha\"\xce\b\n" +
+	"\x10merge_commit_sha\x18\x06 \x01(\tR\x0emergeCommitSha\"\xb0\t\n" +
 	"\bPatchset\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fchangeset_id\x18\x02 \x01(\tR\vchangesetId\x12\x16\n" +
@@ -4809,7 +5451,8 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x18stack_parent_patchset_id\x18\x15 \x01(\tR\x15stackParentPatchsetId\x12:\n" +
 	"\x19authoring_conversation_id\x18\x16 \x01(\tR\x17authoringConversationId\x12<\n" +
 	"\x1aauthoring_conversation_seq\x18\x17 \x01(\x03R\x18authoringConversationSeq\x12D\n" +
-	"\vattribution\x18\x18 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution\"\xd4\x01\n" +
+	"\vattribution\x18\x18 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution\x12`\n" +
+	"\x14conversation_summary\x18\x19 \x01(\v2-.gitslice.core.v1.PatchsetConversationSummaryR\x13conversationSummary\"\xd4\x01\n" +
 	"\x11ChangesetApproval\x12\x1f\n" +
 	"\vpatchset_id\x18\x01 \x01(\tR\n" +
 	"patchsetId\x12\x1d\n" +
@@ -5150,7 +5793,70 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x126\n" +
 	"\aintents\x18\x02 \x03(\v2\x1c.gitslice.core.v1.PathIntentR\aintents\"6\n" +
 	"\x17DeletePathIntentRequest\x12\x1b\n" +
-	"\tintent_id\x18\x01 \x01(\tR\bintentId2\xe2\r\n" +
+	"\tintent_id\x18\x01 \x01(\tR\bintentId\"\xe4\x03\n" +
+	"\x1bPatchsetConversationSummary\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\x12\x18\n" +
+	"\aharness\x18\x03 \x01(\tR\aharness\x12'\n" +
+	"\x0fharness_version\x18\x04 \x01(\tR\x0eharnessVersion\x12.\n" +
+	"\x13external_session_id\x18\x05 \x01(\tR\x11externalSessionId\x12\x16\n" +
+	"\x06models\x18\x06 \x03(\tR\x06models\x12\x1d\n" +
+	"\n" +
+	"turn_count\x18\a \x01(\x05R\tturnCount\x12\x12\n" +
+	"\x04mode\x18\b \x01(\tR\x04mode\x12\x1a\n" +
+	"\bredacted\x18\t \x01(\bR\bredacted\x12!\n" +
+	"\fstart_cursor\x18\n" +
+	" \x01(\tR\vstartCursor\x12\x1d\n" +
+	"\n" +
+	"end_cursor\x18\v \x01(\tR\tendCursor\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\f \x01(\tR\tcreatedAt\x12!\n" +
+	"\finput_tokens\x18\r \x01(\x03R\vinputTokens\x12#\n" +
+	"\routput_tokens\x18\x0e \x01(\x03R\foutputTokens\"\x8b\x01\n" +
+	"\x14ConversationToolCall\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12\x18\n" +
+	"\asummary\x18\x03 \x01(\tR\asummary\x12\x16\n" +
+	"\x06output\x18\x04 \x01(\tR\x06output\x12\x19\n" +
+	"\bis_error\x18\x05 \x01(\bR\aisError\"\xf9\x02\n" +
+	"\x10ConversationTurn\x12\x14\n" +
+	"\x05index\x18\x01 \x01(\x05R\x05index\x12\x12\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role\x12\x1c\n" +
+	"\ttimestamp\x18\x03 \x01(\tR\ttimestamp\x12\x14\n" +
+	"\x05model\x18\x04 \x01(\tR\x05model\x12\x1a\n" +
+	"\bprovider\x18\x05 \x01(\tR\bprovider\x12\x18\n" +
+	"\acontent\x18\x06 \x01(\tR\acontent\x12\x1a\n" +
+	"\bthinking\x18\a \x01(\tR\bthinking\x12E\n" +
+	"\n" +
+	"tool_calls\x18\b \x03(\v2&.gitslice.core.v1.ConversationToolCallR\ttoolCalls\x12!\n" +
+	"\finput_tokens\x18\t \x01(\x03R\vinputTokens\x12#\n" +
+	"\routput_tokens\x18\n" +
+	" \x01(\x03R\foutputTokens\x12&\n" +
+	"\x0fsource_event_id\x18\v \x01(\tR\rsourceEventId\"\x99\x01\n" +
+	"\x14PatchsetConversation\x12G\n" +
+	"\asummary\x18\x01 \x01(\v2-.gitslice.core.v1.PatchsetConversationSummaryR\asummary\x128\n" +
+	"\x05turns\x18\x02 \x03(\v2\".gitslice.core.v1.ConversationTurnR\x05turns\"\x86\x03\n" +
+	"!AttachPatchsetConversationRequest\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\x12\x18\n" +
+	"\aharness\x18\x03 \x01(\tR\aharness\x12'\n" +
+	"\x0fharness_version\x18\x04 \x01(\tR\x0eharnessVersion\x12.\n" +
+	"\x13external_session_id\x18\x05 \x01(\tR\x11externalSessionId\x12\x12\n" +
+	"\x04mode\x18\x06 \x01(\tR\x04mode\x12\x1a\n" +
+	"\bredacted\x18\a \x01(\bR\bredacted\x12!\n" +
+	"\fstart_cursor\x18\b \x01(\tR\vstartCursor\x12\x1d\n" +
+	"\n" +
+	"end_cursor\x18\t \x01(\tR\tendCursor\x128\n" +
+	"\x05turns\x18\n" +
+	" \x03(\v2\".gitslice.core.v1.ConversationTurnR\x05turns\"d\n" +
+	"\x1eGetPatchsetConversationRequest\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\"m\n" +
+	"\x1fGetPatchsetConversationResponse\x12J\n" +
+	"\fconversation\x18\x01 \x01(\v2&.gitslice.core.v1.PatchsetConversationR\fconversation2\xe5\x0f\n" +
 	"\x10ChangesetService\x12X\n" +
 	"\x0fCreateChangeset\x12(.gitslice.core.v1.CreateChangesetRequest\x1a\x1b.gitslice.core.v1.Changeset\x12R\n" +
 	"\fGetChangeset\x12%.gitslice.core.v1.GetChangesetRequest\x1a\x1b.gitslice.core.v1.Changeset\x12c\n" +
@@ -5169,7 +5875,9 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\bMovePath\x12!.gitslice.core.v1.MovePathRequest\x1a'.gitslice.core.v1.PathOperationResponse\x12[\n" +
 	"\x10CreatePathIntent\x12).gitslice.core.v1.CreatePathIntentRequest\x1a\x1c.gitslice.core.v1.PathIntent\x12f\n" +
 	"\x0fListPathIntents\x12(.gitslice.core.v1.ListPathIntentsRequest\x1a).gitslice.core.v1.ListPathIntentsResponse\x12V\n" +
-	"\x10DeletePathIntent\x12).gitslice.core.v1.DeletePathIntentRequest\x1a\x17.gitslice.core.v1.Empty2\xc7\x06\n" +
+	"\x10DeletePathIntent\x12).gitslice.core.v1.DeletePathIntentRequest\x1a\x17.gitslice.core.v1.Empty\x12\x80\x01\n" +
+	"\x1aAttachPatchsetConversation\x123.gitslice.core.v1.AttachPatchsetConversationRequest\x1a-.gitslice.core.v1.PatchsetConversationSummary\x12~\n" +
+	"\x17GetPatchsetConversation\x120.gitslice.core.v1.GetPatchsetConversationRequest\x1a1.gitslice.core.v1.GetPatchsetConversationResponse2\xc7\x06\n" +
 	"\x15ChangesetStackService\x12U\n" +
 	"\vCreateStack\x12$.gitslice.core.v1.CreateStackRequest\x1a .gitslice.core.v1.ChangesetStack\x12O\n" +
 	"\bGetStack\x12!.gitslice.core.v1.GetStackRequest\x1a .gitslice.core.v1.ChangesetStack\x12W\n" +
@@ -5194,7 +5902,7 @@ func file_proto_core_v1_changeset_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_changeset_proto_rawDescData
 }
 
-var file_proto_core_v1_changeset_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
+var file_proto_core_v1_changeset_proto_msgTypes = make([]protoimpl.MessageInfo, 65)
 var file_proto_core_v1_changeset_proto_goTypes = []any{
 	(*Changeset)(nil),                          // 0: gitslice.core.v1.Changeset
 	(*PatchsetCIApprovalStatus)(nil),           // 1: gitslice.core.v1.PatchsetCIApprovalStatus
@@ -5254,16 +5962,23 @@ var file_proto_core_v1_changeset_proto_goTypes = []any{
 	(*ListPathIntentsRequest)(nil),             // 55: gitslice.core.v1.ListPathIntentsRequest
 	(*ListPathIntentsResponse)(nil),            // 56: gitslice.core.v1.ListPathIntentsResponse
 	(*DeletePathIntentRequest)(nil),            // 57: gitslice.core.v1.DeletePathIntentRequest
-	(*SliceRef)(nil),                           // 58: gitslice.core.v1.SliceRef
-	(*ActorAttribution)(nil),                   // 59: gitslice.core.v1.ActorAttribution
-	(*Empty)(nil),                              // 60: gitslice.core.v1.Empty
+	(*PatchsetConversationSummary)(nil),        // 58: gitslice.core.v1.PatchsetConversationSummary
+	(*ConversationToolCall)(nil),               // 59: gitslice.core.v1.ConversationToolCall
+	(*ConversationTurn)(nil),                   // 60: gitslice.core.v1.ConversationTurn
+	(*PatchsetConversation)(nil),               // 61: gitslice.core.v1.PatchsetConversation
+	(*AttachPatchsetConversationRequest)(nil),  // 62: gitslice.core.v1.AttachPatchsetConversationRequest
+	(*GetPatchsetConversationRequest)(nil),     // 63: gitslice.core.v1.GetPatchsetConversationRequest
+	(*GetPatchsetConversationResponse)(nil),    // 64: gitslice.core.v1.GetPatchsetConversationResponse
+	(*SliceRef)(nil),                           // 65: gitslice.core.v1.SliceRef
+	(*ActorAttribution)(nil),                   // 66: gitslice.core.v1.ActorAttribution
+	(*Empty)(nil),                              // 67: gitslice.core.v1.Empty
 }
 var file_proto_core_v1_changeset_proto_depIdxs = []int32{
-	58, // 0: gitslice.core.v1.Changeset.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	65, // 0: gitslice.core.v1.Changeset.authoring_slice:type_name -> gitslice.core.v1.SliceRef
 	3,  // 1: gitslice.core.v1.Changeset.patchsets:type_name -> gitslice.core.v1.Patchset
 	15, // 2: gitslice.core.v1.Changeset.submit_requirements:type_name -> gitslice.core.v1.SubmitRequirements
-	59, // 3: gitslice.core.v1.Changeset.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	59, // 4: gitslice.core.v1.Changeset.submitted_attribution:type_name -> gitslice.core.v1.ActorAttribution
+	66, // 3: gitslice.core.v1.Changeset.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	66, // 4: gitslice.core.v1.Changeset.submitted_attribution:type_name -> gitslice.core.v1.ActorAttribution
 	4,  // 5: gitslice.core.v1.Changeset.approvals:type_name -> gitslice.core.v1.ChangesetApproval
 	6,  // 6: gitslice.core.v1.Changeset.approval_status:type_name -> gitslice.core.v1.ApprovalStatus
 	2,  // 7: gitslice.core.v1.Changeset.external_pr:type_name -> gitslice.core.v1.ExternalPullRequest
@@ -5275,97 +5990,107 @@ var file_proto_core_v1_changeset_proto_depIdxs = []int32{
 	14, // 13: gitslice.core.v1.Patchset.read_set:type_name -> gitslice.core.v1.PathSetEntry
 	14, // 14: gitslice.core.v1.Patchset.write_set:type_name -> gitslice.core.v1.PathSetEntry
 	13, // 15: gitslice.core.v1.Patchset.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
-	59, // 16: gitslice.core.v1.Patchset.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	59, // 17: gitslice.core.v1.ChangesetApproval.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	5,  // 18: gitslice.core.v1.ApprovalStatus.requirements:type_name -> gitslice.core.v1.ApprovalRequirement
-	58, // 19: gitslice.core.v1.ChangesetStack.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	8,  // 20: gitslice.core.v1.ChangesetStack.entries:type_name -> gitslice.core.v1.ChangesetStackEntry
-	0,  // 21: gitslice.core.v1.ChangesetStackEntry.changeset:type_name -> gitslice.core.v1.Changeset
-	12, // 22: gitslice.core.v1.PatchsetConflict.hunks:type_name -> gitslice.core.v1.ConflictHunk
-	58, // 23: gitslice.core.v1.CreateChangesetRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	58, // 24: gitslice.core.v1.ListChangesetsRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 25: gitslice.core.v1.ListChangesetsResponse.changesets:type_name -> gitslice.core.v1.Changeset
-	21, // 26: gitslice.core.v1.DiffChangesetResponse.file_stats:type_name -> gitslice.core.v1.DiffFileStat
-	9,  // 27: gitslice.core.v1.UpdateChangesetRequest.file_edits:type_name -> gitslice.core.v1.FileEdit
-	13, // 28: gitslice.core.v1.UpdateChangesetRequest.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
-	23, // 29: gitslice.core.v1.UpdateChangesetRequest.bundled_check_runs:type_name -> gitslice.core.v1.BundledCheckRun
-	59, // 30: gitslice.core.v1.ApproveChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	59, // 31: gitslice.core.v1.SubmitChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	58, // 32: gitslice.core.v1.CopyPathRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	58, // 33: gitslice.core.v1.CopyPathRequest.source_slice:type_name -> gitslice.core.v1.SliceRef
-	58, // 34: gitslice.core.v1.MovePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 35: gitslice.core.v1.PathOperationResponse.changeset:type_name -> gitslice.core.v1.Changeset
-	58, // 36: gitslice.core.v1.CreateStackRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	58, // 37: gitslice.core.v1.ListStacksRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	7,  // 38: gitslice.core.v1.ListStacksResponse.stacks:type_name -> gitslice.core.v1.ChangesetStack
-	7,  // 39: gitslice.core.v1.DetachStackEntryResponse.source_stack:type_name -> gitslice.core.v1.ChangesetStack
-	7,  // 40: gitslice.core.v1.DetachStackEntryResponse.detached_stack:type_name -> gitslice.core.v1.ChangesetStack
-	0,  // 41: gitslice.core.v1.RestackResponse.entries:type_name -> gitslice.core.v1.Changeset
-	51, // 42: gitslice.core.v1.SubmitStackResponse.results:type_name -> gitslice.core.v1.SubmitStackEntryResult
-	58, // 43: gitslice.core.v1.PathIntent.slice:type_name -> gitslice.core.v1.SliceRef
-	58, // 44: gitslice.core.v1.CreatePathIntentRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	58, // 45: gitslice.core.v1.ListPathIntentsRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	58, // 46: gitslice.core.v1.ListPathIntentsResponse.slice:type_name -> gitslice.core.v1.SliceRef
-	53, // 47: gitslice.core.v1.ListPathIntentsResponse.intents:type_name -> gitslice.core.v1.PathIntent
-	16, // 48: gitslice.core.v1.ChangesetService.CreateChangeset:input_type -> gitslice.core.v1.CreateChangesetRequest
-	17, // 49: gitslice.core.v1.ChangesetService.GetChangeset:input_type -> gitslice.core.v1.GetChangesetRequest
-	18, // 50: gitslice.core.v1.ChangesetService.ListChangesets:input_type -> gitslice.core.v1.ListChangesetsRequest
-	20, // 51: gitslice.core.v1.ChangesetService.DiffChangeset:input_type -> gitslice.core.v1.DiffChangesetRequest
-	24, // 52: gitslice.core.v1.ChangesetService.UpdateChangeset:input_type -> gitslice.core.v1.UpdateChangesetRequest
-	26, // 53: gitslice.core.v1.ChangesetService.ApproveChangeset:input_type -> gitslice.core.v1.ApproveChangesetRequest
-	28, // 54: gitslice.core.v1.ChangesetService.ReportCheckResult:input_type -> gitslice.core.v1.ReportCheckResultRequest
-	25, // 55: gitslice.core.v1.ChangesetService.SubmitChangeset:input_type -> gitslice.core.v1.SubmitChangesetRequest
-	38, // 56: gitslice.core.v1.ChangesetService.AbandonChangeset:input_type -> gitslice.core.v1.AbandonChangesetRequest
-	31, // 57: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:input_type -> gitslice.core.v1.UpdateChangesetInfoRequest
-	32, // 58: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:input_type -> gitslice.core.v1.AddChangesetCollaboratorRequest
-	33, // 59: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:input_type -> gitslice.core.v1.RemoveChangesetCollaboratorRequest
-	34, // 60: gitslice.core.v1.ChangesetService.HandoffChangeset:input_type -> gitslice.core.v1.HandoffChangesetRequest
-	35, // 61: gitslice.core.v1.ChangesetService.CopyPath:input_type -> gitslice.core.v1.CopyPathRequest
-	36, // 62: gitslice.core.v1.ChangesetService.MovePath:input_type -> gitslice.core.v1.MovePathRequest
-	54, // 63: gitslice.core.v1.ChangesetService.CreatePathIntent:input_type -> gitslice.core.v1.CreatePathIntentRequest
-	55, // 64: gitslice.core.v1.ChangesetService.ListPathIntents:input_type -> gitslice.core.v1.ListPathIntentsRequest
-	57, // 65: gitslice.core.v1.ChangesetService.DeletePathIntent:input_type -> gitslice.core.v1.DeletePathIntentRequest
-	39, // 66: gitslice.core.v1.ChangesetStackService.CreateStack:input_type -> gitslice.core.v1.CreateStackRequest
-	40, // 67: gitslice.core.v1.ChangesetStackService.GetStack:input_type -> gitslice.core.v1.GetStackRequest
-	41, // 68: gitslice.core.v1.ChangesetStackService.ListStacks:input_type -> gitslice.core.v1.ListStacksRequest
-	43, // 69: gitslice.core.v1.ChangesetStackService.AddStackEntry:input_type -> gitslice.core.v1.AddStackEntryRequest
-	44, // 70: gitslice.core.v1.ChangesetStackService.MoveStackEntry:input_type -> gitslice.core.v1.MoveStackEntryRequest
-	45, // 71: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:input_type -> gitslice.core.v1.ReparentStackEntryRequest
-	46, // 72: gitslice.core.v1.ChangesetStackService.DetachStackEntry:input_type -> gitslice.core.v1.DetachStackEntryRequest
-	48, // 73: gitslice.core.v1.ChangesetStackService.Restack:input_type -> gitslice.core.v1.RestackRequest
-	50, // 74: gitslice.core.v1.ChangesetStackService.SubmitStack:input_type -> gitslice.core.v1.SubmitStackRequest
-	0,  // 75: gitslice.core.v1.ChangesetService.CreateChangeset:output_type -> gitslice.core.v1.Changeset
-	0,  // 76: gitslice.core.v1.ChangesetService.GetChangeset:output_type -> gitslice.core.v1.Changeset
-	19, // 77: gitslice.core.v1.ChangesetService.ListChangesets:output_type -> gitslice.core.v1.ListChangesetsResponse
-	22, // 78: gitslice.core.v1.ChangesetService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
-	3,  // 79: gitslice.core.v1.ChangesetService.UpdateChangeset:output_type -> gitslice.core.v1.Patchset
-	27, // 80: gitslice.core.v1.ChangesetService.ApproveChangeset:output_type -> gitslice.core.v1.ApproveChangesetResponse
-	29, // 81: gitslice.core.v1.ChangesetService.ReportCheckResult:output_type -> gitslice.core.v1.ReportCheckResultResponse
-	30, // 82: gitslice.core.v1.ChangesetService.SubmitChangeset:output_type -> gitslice.core.v1.SubmitChangesetResponse
-	60, // 83: gitslice.core.v1.ChangesetService.AbandonChangeset:output_type -> gitslice.core.v1.Empty
-	0,  // 84: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:output_type -> gitslice.core.v1.Changeset
-	0,  // 85: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
-	0,  // 86: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
-	0,  // 87: gitslice.core.v1.ChangesetService.HandoffChangeset:output_type -> gitslice.core.v1.Changeset
-	37, // 88: gitslice.core.v1.ChangesetService.CopyPath:output_type -> gitslice.core.v1.PathOperationResponse
-	37, // 89: gitslice.core.v1.ChangesetService.MovePath:output_type -> gitslice.core.v1.PathOperationResponse
-	53, // 90: gitslice.core.v1.ChangesetService.CreatePathIntent:output_type -> gitslice.core.v1.PathIntent
-	56, // 91: gitslice.core.v1.ChangesetService.ListPathIntents:output_type -> gitslice.core.v1.ListPathIntentsResponse
-	60, // 92: gitslice.core.v1.ChangesetService.DeletePathIntent:output_type -> gitslice.core.v1.Empty
-	7,  // 93: gitslice.core.v1.ChangesetStackService.CreateStack:output_type -> gitslice.core.v1.ChangesetStack
-	7,  // 94: gitslice.core.v1.ChangesetStackService.GetStack:output_type -> gitslice.core.v1.ChangesetStack
-	42, // 95: gitslice.core.v1.ChangesetStackService.ListStacks:output_type -> gitslice.core.v1.ListStacksResponse
-	0,  // 96: gitslice.core.v1.ChangesetStackService.AddStackEntry:output_type -> gitslice.core.v1.Changeset
-	7,  // 97: gitslice.core.v1.ChangesetStackService.MoveStackEntry:output_type -> gitslice.core.v1.ChangesetStack
-	7,  // 98: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:output_type -> gitslice.core.v1.ChangesetStack
-	47, // 99: gitslice.core.v1.ChangesetStackService.DetachStackEntry:output_type -> gitslice.core.v1.DetachStackEntryResponse
-	49, // 100: gitslice.core.v1.ChangesetStackService.Restack:output_type -> gitslice.core.v1.RestackResponse
-	52, // 101: gitslice.core.v1.ChangesetStackService.SubmitStack:output_type -> gitslice.core.v1.SubmitStackResponse
-	75, // [75:102] is the sub-list for method output_type
-	48, // [48:75] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	66, // 16: gitslice.core.v1.Patchset.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	58, // 17: gitslice.core.v1.Patchset.conversation_summary:type_name -> gitslice.core.v1.PatchsetConversationSummary
+	66, // 18: gitslice.core.v1.ChangesetApproval.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	5,  // 19: gitslice.core.v1.ApprovalStatus.requirements:type_name -> gitslice.core.v1.ApprovalRequirement
+	65, // 20: gitslice.core.v1.ChangesetStack.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	8,  // 21: gitslice.core.v1.ChangesetStack.entries:type_name -> gitslice.core.v1.ChangesetStackEntry
+	0,  // 22: gitslice.core.v1.ChangesetStackEntry.changeset:type_name -> gitslice.core.v1.Changeset
+	12, // 23: gitslice.core.v1.PatchsetConflict.hunks:type_name -> gitslice.core.v1.ConflictHunk
+	65, // 24: gitslice.core.v1.CreateChangesetRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	65, // 25: gitslice.core.v1.ListChangesetsRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	0,  // 26: gitslice.core.v1.ListChangesetsResponse.changesets:type_name -> gitslice.core.v1.Changeset
+	21, // 27: gitslice.core.v1.DiffChangesetResponse.file_stats:type_name -> gitslice.core.v1.DiffFileStat
+	9,  // 28: gitslice.core.v1.UpdateChangesetRequest.file_edits:type_name -> gitslice.core.v1.FileEdit
+	13, // 29: gitslice.core.v1.UpdateChangesetRequest.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
+	23, // 30: gitslice.core.v1.UpdateChangesetRequest.bundled_check_runs:type_name -> gitslice.core.v1.BundledCheckRun
+	66, // 31: gitslice.core.v1.ApproveChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	66, // 32: gitslice.core.v1.SubmitChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	65, // 33: gitslice.core.v1.CopyPathRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	65, // 34: gitslice.core.v1.CopyPathRequest.source_slice:type_name -> gitslice.core.v1.SliceRef
+	65, // 35: gitslice.core.v1.MovePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	0,  // 36: gitslice.core.v1.PathOperationResponse.changeset:type_name -> gitslice.core.v1.Changeset
+	65, // 37: gitslice.core.v1.CreateStackRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	65, // 38: gitslice.core.v1.ListStacksRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	7,  // 39: gitslice.core.v1.ListStacksResponse.stacks:type_name -> gitslice.core.v1.ChangesetStack
+	7,  // 40: gitslice.core.v1.DetachStackEntryResponse.source_stack:type_name -> gitslice.core.v1.ChangesetStack
+	7,  // 41: gitslice.core.v1.DetachStackEntryResponse.detached_stack:type_name -> gitslice.core.v1.ChangesetStack
+	0,  // 42: gitslice.core.v1.RestackResponse.entries:type_name -> gitslice.core.v1.Changeset
+	51, // 43: gitslice.core.v1.SubmitStackResponse.results:type_name -> gitslice.core.v1.SubmitStackEntryResult
+	65, // 44: gitslice.core.v1.PathIntent.slice:type_name -> gitslice.core.v1.SliceRef
+	65, // 45: gitslice.core.v1.CreatePathIntentRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	65, // 46: gitslice.core.v1.ListPathIntentsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	65, // 47: gitslice.core.v1.ListPathIntentsResponse.slice:type_name -> gitslice.core.v1.SliceRef
+	53, // 48: gitslice.core.v1.ListPathIntentsResponse.intents:type_name -> gitslice.core.v1.PathIntent
+	59, // 49: gitslice.core.v1.ConversationTurn.tool_calls:type_name -> gitslice.core.v1.ConversationToolCall
+	58, // 50: gitslice.core.v1.PatchsetConversation.summary:type_name -> gitslice.core.v1.PatchsetConversationSummary
+	60, // 51: gitslice.core.v1.PatchsetConversation.turns:type_name -> gitslice.core.v1.ConversationTurn
+	60, // 52: gitslice.core.v1.AttachPatchsetConversationRequest.turns:type_name -> gitslice.core.v1.ConversationTurn
+	61, // 53: gitslice.core.v1.GetPatchsetConversationResponse.conversation:type_name -> gitslice.core.v1.PatchsetConversation
+	16, // 54: gitslice.core.v1.ChangesetService.CreateChangeset:input_type -> gitslice.core.v1.CreateChangesetRequest
+	17, // 55: gitslice.core.v1.ChangesetService.GetChangeset:input_type -> gitslice.core.v1.GetChangesetRequest
+	18, // 56: gitslice.core.v1.ChangesetService.ListChangesets:input_type -> gitslice.core.v1.ListChangesetsRequest
+	20, // 57: gitslice.core.v1.ChangesetService.DiffChangeset:input_type -> gitslice.core.v1.DiffChangesetRequest
+	24, // 58: gitslice.core.v1.ChangesetService.UpdateChangeset:input_type -> gitslice.core.v1.UpdateChangesetRequest
+	26, // 59: gitslice.core.v1.ChangesetService.ApproveChangeset:input_type -> gitslice.core.v1.ApproveChangesetRequest
+	28, // 60: gitslice.core.v1.ChangesetService.ReportCheckResult:input_type -> gitslice.core.v1.ReportCheckResultRequest
+	25, // 61: gitslice.core.v1.ChangesetService.SubmitChangeset:input_type -> gitslice.core.v1.SubmitChangesetRequest
+	38, // 62: gitslice.core.v1.ChangesetService.AbandonChangeset:input_type -> gitslice.core.v1.AbandonChangesetRequest
+	31, // 63: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:input_type -> gitslice.core.v1.UpdateChangesetInfoRequest
+	32, // 64: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:input_type -> gitslice.core.v1.AddChangesetCollaboratorRequest
+	33, // 65: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:input_type -> gitslice.core.v1.RemoveChangesetCollaboratorRequest
+	34, // 66: gitslice.core.v1.ChangesetService.HandoffChangeset:input_type -> gitslice.core.v1.HandoffChangesetRequest
+	35, // 67: gitslice.core.v1.ChangesetService.CopyPath:input_type -> gitslice.core.v1.CopyPathRequest
+	36, // 68: gitslice.core.v1.ChangesetService.MovePath:input_type -> gitslice.core.v1.MovePathRequest
+	54, // 69: gitslice.core.v1.ChangesetService.CreatePathIntent:input_type -> gitslice.core.v1.CreatePathIntentRequest
+	55, // 70: gitslice.core.v1.ChangesetService.ListPathIntents:input_type -> gitslice.core.v1.ListPathIntentsRequest
+	57, // 71: gitslice.core.v1.ChangesetService.DeletePathIntent:input_type -> gitslice.core.v1.DeletePathIntentRequest
+	62, // 72: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:input_type -> gitslice.core.v1.AttachPatchsetConversationRequest
+	63, // 73: gitslice.core.v1.ChangesetService.GetPatchsetConversation:input_type -> gitslice.core.v1.GetPatchsetConversationRequest
+	39, // 74: gitslice.core.v1.ChangesetStackService.CreateStack:input_type -> gitslice.core.v1.CreateStackRequest
+	40, // 75: gitslice.core.v1.ChangesetStackService.GetStack:input_type -> gitslice.core.v1.GetStackRequest
+	41, // 76: gitslice.core.v1.ChangesetStackService.ListStacks:input_type -> gitslice.core.v1.ListStacksRequest
+	43, // 77: gitslice.core.v1.ChangesetStackService.AddStackEntry:input_type -> gitslice.core.v1.AddStackEntryRequest
+	44, // 78: gitslice.core.v1.ChangesetStackService.MoveStackEntry:input_type -> gitslice.core.v1.MoveStackEntryRequest
+	45, // 79: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:input_type -> gitslice.core.v1.ReparentStackEntryRequest
+	46, // 80: gitslice.core.v1.ChangesetStackService.DetachStackEntry:input_type -> gitslice.core.v1.DetachStackEntryRequest
+	48, // 81: gitslice.core.v1.ChangesetStackService.Restack:input_type -> gitslice.core.v1.RestackRequest
+	50, // 82: gitslice.core.v1.ChangesetStackService.SubmitStack:input_type -> gitslice.core.v1.SubmitStackRequest
+	0,  // 83: gitslice.core.v1.ChangesetService.CreateChangeset:output_type -> gitslice.core.v1.Changeset
+	0,  // 84: gitslice.core.v1.ChangesetService.GetChangeset:output_type -> gitslice.core.v1.Changeset
+	19, // 85: gitslice.core.v1.ChangesetService.ListChangesets:output_type -> gitslice.core.v1.ListChangesetsResponse
+	22, // 86: gitslice.core.v1.ChangesetService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
+	3,  // 87: gitslice.core.v1.ChangesetService.UpdateChangeset:output_type -> gitslice.core.v1.Patchset
+	27, // 88: gitslice.core.v1.ChangesetService.ApproveChangeset:output_type -> gitslice.core.v1.ApproveChangesetResponse
+	29, // 89: gitslice.core.v1.ChangesetService.ReportCheckResult:output_type -> gitslice.core.v1.ReportCheckResultResponse
+	30, // 90: gitslice.core.v1.ChangesetService.SubmitChangeset:output_type -> gitslice.core.v1.SubmitChangesetResponse
+	67, // 91: gitslice.core.v1.ChangesetService.AbandonChangeset:output_type -> gitslice.core.v1.Empty
+	0,  // 92: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:output_type -> gitslice.core.v1.Changeset
+	0,  // 93: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
+	0,  // 94: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
+	0,  // 95: gitslice.core.v1.ChangesetService.HandoffChangeset:output_type -> gitslice.core.v1.Changeset
+	37, // 96: gitslice.core.v1.ChangesetService.CopyPath:output_type -> gitslice.core.v1.PathOperationResponse
+	37, // 97: gitslice.core.v1.ChangesetService.MovePath:output_type -> gitslice.core.v1.PathOperationResponse
+	53, // 98: gitslice.core.v1.ChangesetService.CreatePathIntent:output_type -> gitslice.core.v1.PathIntent
+	56, // 99: gitslice.core.v1.ChangesetService.ListPathIntents:output_type -> gitslice.core.v1.ListPathIntentsResponse
+	67, // 100: gitslice.core.v1.ChangesetService.DeletePathIntent:output_type -> gitslice.core.v1.Empty
+	58, // 101: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:output_type -> gitslice.core.v1.PatchsetConversationSummary
+	64, // 102: gitslice.core.v1.ChangesetService.GetPatchsetConversation:output_type -> gitslice.core.v1.GetPatchsetConversationResponse
+	7,  // 103: gitslice.core.v1.ChangesetStackService.CreateStack:output_type -> gitslice.core.v1.ChangesetStack
+	7,  // 104: gitslice.core.v1.ChangesetStackService.GetStack:output_type -> gitslice.core.v1.ChangesetStack
+	42, // 105: gitslice.core.v1.ChangesetStackService.ListStacks:output_type -> gitslice.core.v1.ListStacksResponse
+	0,  // 106: gitslice.core.v1.ChangesetStackService.AddStackEntry:output_type -> gitslice.core.v1.Changeset
+	7,  // 107: gitslice.core.v1.ChangesetStackService.MoveStackEntry:output_type -> gitslice.core.v1.ChangesetStack
+	7,  // 108: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:output_type -> gitslice.core.v1.ChangesetStack
+	47, // 109: gitslice.core.v1.ChangesetStackService.DetachStackEntry:output_type -> gitslice.core.v1.DetachStackEntryResponse
+	49, // 110: gitslice.core.v1.ChangesetStackService.Restack:output_type -> gitslice.core.v1.RestackResponse
+	52, // 111: gitslice.core.v1.ChangesetStackService.SubmitStack:output_type -> gitslice.core.v1.SubmitStackResponse
+	83, // [83:112] is the sub-list for method output_type
+	54, // [54:83] is the sub-list for method input_type
+	54, // [54:54] is the sub-list for extension type_name
+	54, // [54:54] is the sub-list for extension extendee
+	0,  // [0:54] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_changeset_proto_init() }
@@ -5381,7 +6106,7 @@ func file_proto_core_v1_changeset_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_changeset_proto_rawDesc), len(file_proto_core_v1_changeset_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   58,
+			NumMessages:   65,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

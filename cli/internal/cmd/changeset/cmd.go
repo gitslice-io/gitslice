@@ -125,6 +125,9 @@ type Deps struct {
 	CheckOverrideReason string
 	// ChangesetWait overrides polling intervals and sleep for tests.
 	ChangesetWait *WaitConfig
+	// Conversation configures optional scoped agent-conversation attachment
+	// during create/modify/update commands.
+	Conversation ConversationAttachOptions
 
 	// Workspace state & session helpers.
 	WorkspaceRoot               func() (string, error)
@@ -499,12 +502,16 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	createWatchTimeout := "15m"
 	csCreateEmpty := EmptyChangesetOptions{}
 	csCreateReview := ReviewOptions{}
+	csCreateConv := ConversationAttachOptions{}
 	csCreateCmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a changeset from workspace edits",
 		Args:  clibase.NoArgs("gs cs create [-m|--title title] [--description text] [--all] [--exclude glob]... [--submit] [--if-changed | --allow-empty] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = createAll
+			if err := csCreateConv.Validate(); err != nil {
+				return err
+			}
 			title, err := clibase.ReconcileTitleMessageFlags(cmd, "message", createMessage, "title", createTitle)
 			if err != nil {
 				return err
@@ -528,6 +535,7 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 			if err != nil {
 				return err
 			}
+			d.Conversation = csCreateConv
 			return RunChangesetCreateWithOptions(app, d, cmd.Context(), *opts, title, description, submit, csCreateEmpty, csCreateReview)
 		},
 	}
@@ -541,6 +549,7 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	csCreateCmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	csCreateEmpty.AddFlags(csCreateCmd)
 	csCreateReview.AddFlags(csCreateCmd)
+	csCreateConv.AddFlags(csCreateCmd)
 
 	captureTitle := "agent changeset"
 	captureNoChecks := false
@@ -557,19 +566,25 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	csCaptureCmd.Flags().BoolVar(&captureNoChecks, "no-checks", captureNoChecks, "skip capture-time checks")
 
 	csUpdateExclude := []string(nil)
+	csUpdateConv := ConversationAttachOptions{}
 	csUpdateCmd := &cobra.Command{
 		Use:   "update",
 		Short: "Create a new patchset for the current changeset",
 		Args:  clibase.NoArgs("gs cs update [--exclude glob]..."),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := csUpdateConv.Validate(); err != nil {
+				return err
+			}
 			d, err := deps.withExcludePatterns(csUpdateExclude)
 			if err != nil {
 				return err
 			}
+			d.Conversation = csUpdateConv
 			return RunChangesetUpdate(app, d, cmd.Context(), *opts)
 		},
 	}
 	csUpdateCmd.Flags().StringArrayVar(&csUpdateExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
+	csUpdateConv.AddFlags(csUpdateCmd)
 
 	csSubmitNoWatch := false
 	csSubmitWaitAll := false
@@ -789,8 +804,37 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	csEditCmd.Flags().StringVar(&editDescription, "description", "", "the new description; --description '' clears it")
 	csEditCmd.Flags().StringVar(&editDescriptionFile, "description-file", "", "read the new description from a file, or standard input with -")
 
+	attachConvPatchset := ""
+	attachConvHarness := ""
+	attachConvTranscript := ""
+	attachConvMode := ""
+	attachConvFromCursor := ""
+	attachConvDryRun := false
+	csAttachConvCmd := &cobra.Command{
+		Use:     "attach-conversation [changeset]",
+		Aliases: []string{"attach-conv"},
+		Short:   "Attach the scoped coding-agent conversation slice to a patchset",
+		Long: "Extract strictly the turns of your coding-agent session (Claude Code, Codex CLI, Cursor, OpenCode, or Antigravity) " +
+			"that generated the target changeset patchset, scrub common credentials, and attach them with harness/version and per-reply model metadata.",
+		Args: clibase.MaxArgs(1, "gs cs attach-conversation [changeset] [--patchset n|id] [--harness claude|codex|cursor|opencode|agy] [--transcript path] [--mode messages|full] [--from-cursor id] [--dry-run]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := ""
+			if len(args) > 0 {
+				id = args[0]
+			}
+			return RunAttachConversation(app, deps, cmd.Context(), *opts, id, attachConvPatchset, attachConvHarness, attachConvTranscript, attachConvMode, attachConvFromCursor, attachConvDryRun)
+		},
+	}
+	csAttachConvCmd.Flags().StringVar(&attachConvPatchset, "patchset", "", "target patchset number or id (defaults to current patchset)")
+	csAttachConvCmd.Flags().StringVar(&attachConvHarness, "harness", "", "coding-agent harness: claude, codex, cursor, opencode, or agy (auto-detected if omitted)")
+	csAttachConvCmd.Flags().StringVar(&attachConvTranscript, "transcript", "", "explicit path to session transcript file or OpenCode storage directory")
+	csAttachConvCmd.Flags().StringVar(&attachConvMode, "mode", "", "capture verbosity: messages (default) or full")
+	csAttachConvCmd.Flags().StringVar(&attachConvFromCursor, "from-cursor", "", "explicit starting event ID inside the session transcript")
+	csAttachConvCmd.Flags().BoolVar(&attachConvDryRun, "dry-run", false, "preview the extracted conversation slice without uploading or advancing the workspace cursor")
+	clibase.WithSchemaOutput[AttachConversationOutput](csAttachConvCmd)
+
 	clibase.MarkSchemaExcluded(csCreateCmd, csUpdateCmd, csSubmitCmd, csDiffCmd)
-	csCmd.AddCommand(csEditCmd, collaboratorsCommand(app, opts, deps), handoffCommand(app, opts, deps))
+	csCmd.AddCommand(csEditCmd, csAttachConvCmd, collaboratorsCommand(app, opts, deps), handoffCommand(app, opts, deps))
 	csCmd.AddCommand(csCreateCmd, csCaptureCmd, csUpdateCmd, csSubmitCmd, csStatusCmd, csShowCmd, csLinkCmd, csExplainCmd, csVersionsCmd, csDiffCmd, csApproveCmd, csCheckCmd, csAbandonCmd, csListCmd)
 
 	return csCmd
@@ -813,6 +857,7 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	createWatchTimeout := "15m"
 	createEmpty := EmptyChangesetOptions{}
 	createReview := ReviewOptions{}
+	createConv := ConversationAttachOptions{}
 	createCmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a changeset from workspace edits",
@@ -823,6 +868,9 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 			"100 or more files to one (--yes skips the question); it refuses when files would repeat the slice's own path.",
 		Args: clibase.NoArgs("gs create --message title [--description text] [--all] [--exclude glob]... [--submit] [--no-verify] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := createConv.Validate(); err != nil {
+				return err
+			}
 			msg, err := clibase.ReconcileTitleMessageFlags(cmd, "message", createMessage, "title", createTitle)
 			if err != nil {
 				return err
@@ -843,6 +891,7 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 			if err != nil {
 				return err
 			}
+			d.Conversation = createConv
 			return RunStackCreateWithVerify(app, d, cmd.Context(), *opts, msg, description, createParent, createRoot, createSibling, createAll, submit, createEmpty, createReview, createNoVerify)
 		},
 	}
@@ -860,6 +909,7 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	createCmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	createEmpty.AddFlags(createCmd)
 	createReview.AddFlags(createCmd)
+	createConv.AddFlags(createCmd)
 
 	modifyMessage := ""
 	modifyTitle := ""
@@ -870,6 +920,7 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	modifySubmit := false
 	modifyNoVerify := false
 	modifyWatchTimeout := "15m"
+	modifyConv := ConversationAttachOptions{}
 	modifyCmd := &cobra.Command{
 		Use:   "modify",
 		Short: "Create a new patchset for the active changeset",
@@ -877,6 +928,9 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 			"gs modify waits for required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land.",
 		Args: clibase.NoArgs("gs modify [--all] [--exclude glob]... [-m title] [--sync] [--no-update-dependents] [--no-verify] [--submit] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := modifyConv.Validate(); err != nil {
+				return err
+			}
 			msg, err := clibase.ReconcileTitleMessageFlags(cmd, "message", modifyMessage, "title", modifyTitle)
 			if err != nil {
 				return err
@@ -891,6 +945,7 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 			if err != nil {
 				return err
 			}
+			d.Conversation = modifyConv
 			if modifySync {
 				if err := RunStackModifyWithSync(app, d, cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
 					return err
@@ -915,6 +970,7 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	modifyCmd.Flags().BoolVar(&modifyNoRestack, "no-update-dependents", modifyNoRestack, "do not update dependent changesets after modifying")
 	modifyCmd.Flags().BoolVar(&modifyAll, "all", modifyAll, "snapshot all current workspace edits")
 	modifyCmd.Flags().StringArrayVar(&modifyExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
+	modifyConv.AddFlags(modifyCmd)
 
 	submitStack := false
 	submitStackAlias := false

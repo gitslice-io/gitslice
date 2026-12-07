@@ -444,6 +444,14 @@ func (a connectChangesetServiceAdapter) DeletePathIntent(ctx context.Context, re
 	return connectResponse(a.svc.DeletePathIntent(ctx, req.Msg))
 }
 
+func (a connectChangesetServiceAdapter) AttachPatchsetConversation(ctx context.Context, req *connect.Request[corev1.AttachPatchsetConversationRequest]) (*connect.Response[corev1.PatchsetConversationSummary], error) {
+	return connectResponse(a.svc.AttachPatchsetConversation(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) GetPatchsetConversation(ctx context.Context, req *connect.Request[corev1.GetPatchsetConversationRequest]) (*connect.Response[corev1.GetPatchsetConversationResponse], error) {
+	return connectResponse(a.svc.GetPatchsetConversation(ctx, req.Msg))
+}
+
 type connectChangesetStackServiceAdapter struct {
 	svc *service.ChangesetStackService
 }

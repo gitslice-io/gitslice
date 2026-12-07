@@ -89,6 +89,12 @@ const (
 	// ChangesetServiceDeletePathIntentProcedure is the fully-qualified name of the ChangesetService's
 	// DeletePathIntent RPC.
 	ChangesetServiceDeletePathIntentProcedure = "/gitslice.core.v1.ChangesetService/DeletePathIntent"
+	// ChangesetServiceAttachPatchsetConversationProcedure is the fully-qualified name of the
+	// ChangesetService's AttachPatchsetConversation RPC.
+	ChangesetServiceAttachPatchsetConversationProcedure = "/gitslice.core.v1.ChangesetService/AttachPatchsetConversation"
+	// ChangesetServiceGetPatchsetConversationProcedure is the fully-qualified name of the
+	// ChangesetService's GetPatchsetConversation RPC.
+	ChangesetServiceGetPatchsetConversationProcedure = "/gitslice.core.v1.ChangesetService/GetPatchsetConversation"
 	// ChangesetStackServiceCreateStackProcedure is the fully-qualified name of the
 	// ChangesetStackService's CreateStack RPC.
 	ChangesetStackServiceCreateStackProcedure = "/gitslice.core.v1.ChangesetStackService/CreateStack"
@@ -146,6 +152,13 @@ type ChangesetServiceClient interface {
 	CreatePathIntent(context.Context, *connect.Request[v1.CreatePathIntentRequest]) (*connect.Response[v1.PathIntent], error)
 	ListPathIntents(context.Context, *connect.Request[v1.ListPathIntentsRequest]) (*connect.Response[v1.ListPathIntentsResponse], error)
 	DeletePathIntent(context.Context, *connect.Request[v1.DeletePathIntentRequest]) (*connect.Response[v1.Empty], error)
+	// AttachPatchsetConversation attaches a strictly scoped agent conversation
+	// transcript slice (with harness version and per-reply model metadata) to a
+	// changeset patchset.
+	AttachPatchsetConversation(context.Context, *connect.Request[v1.AttachPatchsetConversationRequest]) (*connect.Response[v1.PatchsetConversationSummary], error)
+	// GetPatchsetConversation fetches the scoped agent conversation slice
+	// attached to a changeset patchset.
+	GetPatchsetConversation(context.Context, *connect.Request[v1.GetPatchsetConversationRequest]) (*connect.Response[v1.GetPatchsetConversationResponse], error)
 }
 
 // NewChangesetServiceClient constructs a client for the gitslice.core.v1.ChangesetService service.
@@ -267,6 +280,18 @@ func NewChangesetServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(changesetServiceMethods.ByName("DeletePathIntent")),
 			connect.WithClientOptions(opts...),
 		),
+		attachPatchsetConversation: connect.NewClient[v1.AttachPatchsetConversationRequest, v1.PatchsetConversationSummary](
+			httpClient,
+			baseURL+ChangesetServiceAttachPatchsetConversationProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("AttachPatchsetConversation")),
+			connect.WithClientOptions(opts...),
+		),
+		getPatchsetConversation: connect.NewClient[v1.GetPatchsetConversationRequest, v1.GetPatchsetConversationResponse](
+			httpClient,
+			baseURL+ChangesetServiceGetPatchsetConversationProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("GetPatchsetConversation")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -290,6 +315,8 @@ type changesetServiceClient struct {
 	createPathIntent            *connect.Client[v1.CreatePathIntentRequest, v1.PathIntent]
 	listPathIntents             *connect.Client[v1.ListPathIntentsRequest, v1.ListPathIntentsResponse]
 	deletePathIntent            *connect.Client[v1.DeletePathIntentRequest, v1.Empty]
+	attachPatchsetConversation  *connect.Client[v1.AttachPatchsetConversationRequest, v1.PatchsetConversationSummary]
+	getPatchsetConversation     *connect.Client[v1.GetPatchsetConversationRequest, v1.GetPatchsetConversationResponse]
 }
 
 // CreateChangeset calls gitslice.core.v1.ChangesetService.CreateChangeset.
@@ -382,6 +409,16 @@ func (c *changesetServiceClient) DeletePathIntent(ctx context.Context, req *conn
 	return c.deletePathIntent.CallUnary(ctx, req)
 }
 
+// AttachPatchsetConversation calls gitslice.core.v1.ChangesetService.AttachPatchsetConversation.
+func (c *changesetServiceClient) AttachPatchsetConversation(ctx context.Context, req *connect.Request[v1.AttachPatchsetConversationRequest]) (*connect.Response[v1.PatchsetConversationSummary], error) {
+	return c.attachPatchsetConversation.CallUnary(ctx, req)
+}
+
+// GetPatchsetConversation calls gitslice.core.v1.ChangesetService.GetPatchsetConversation.
+func (c *changesetServiceClient) GetPatchsetConversation(ctx context.Context, req *connect.Request[v1.GetPatchsetConversationRequest]) (*connect.Response[v1.GetPatchsetConversationResponse], error) {
+	return c.getPatchsetConversation.CallUnary(ctx, req)
+}
+
 // ChangesetServiceHandler is an implementation of the gitslice.core.v1.ChangesetService service.
 type ChangesetServiceHandler interface {
 	CreateChangeset(context.Context, *connect.Request[v1.CreateChangesetRequest]) (*connect.Response[v1.Changeset], error)
@@ -410,6 +447,13 @@ type ChangesetServiceHandler interface {
 	CreatePathIntent(context.Context, *connect.Request[v1.CreatePathIntentRequest]) (*connect.Response[v1.PathIntent], error)
 	ListPathIntents(context.Context, *connect.Request[v1.ListPathIntentsRequest]) (*connect.Response[v1.ListPathIntentsResponse], error)
 	DeletePathIntent(context.Context, *connect.Request[v1.DeletePathIntentRequest]) (*connect.Response[v1.Empty], error)
+	// AttachPatchsetConversation attaches a strictly scoped agent conversation
+	// transcript slice (with harness version and per-reply model metadata) to a
+	// changeset patchset.
+	AttachPatchsetConversation(context.Context, *connect.Request[v1.AttachPatchsetConversationRequest]) (*connect.Response[v1.PatchsetConversationSummary], error)
+	// GetPatchsetConversation fetches the scoped agent conversation slice
+	// attached to a changeset patchset.
+	GetPatchsetConversation(context.Context, *connect.Request[v1.GetPatchsetConversationRequest]) (*connect.Response[v1.GetPatchsetConversationResponse], error)
 }
 
 // NewChangesetServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -527,6 +571,18 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 		connect.WithSchema(changesetServiceMethods.ByName("DeletePathIntent")),
 		connect.WithHandlerOptions(opts...),
 	)
+	changesetServiceAttachPatchsetConversationHandler := connect.NewUnaryHandler(
+		ChangesetServiceAttachPatchsetConversationProcedure,
+		svc.AttachPatchsetConversation,
+		connect.WithSchema(changesetServiceMethods.ByName("AttachPatchsetConversation")),
+		connect.WithHandlerOptions(opts...),
+	)
+	changesetServiceGetPatchsetConversationHandler := connect.NewUnaryHandler(
+		ChangesetServiceGetPatchsetConversationProcedure,
+		svc.GetPatchsetConversation,
+		connect.WithSchema(changesetServiceMethods.ByName("GetPatchsetConversation")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.ChangesetService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ChangesetServiceCreateChangesetProcedure:
@@ -565,6 +621,10 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 			changesetServiceListPathIntentsHandler.ServeHTTP(w, r)
 		case ChangesetServiceDeletePathIntentProcedure:
 			changesetServiceDeletePathIntentHandler.ServeHTTP(w, r)
+		case ChangesetServiceAttachPatchsetConversationProcedure:
+			changesetServiceAttachPatchsetConversationHandler.ServeHTTP(w, r)
+		case ChangesetServiceGetPatchsetConversationProcedure:
+			changesetServiceGetPatchsetConversationHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -644,6 +704,14 @@ func (UnimplementedChangesetServiceHandler) ListPathIntents(context.Context, *co
 
 func (UnimplementedChangesetServiceHandler) DeletePathIntent(context.Context, *connect.Request[v1.DeletePathIntentRequest]) (*connect.Response[v1.Empty], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.DeletePathIntent is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) AttachPatchsetConversation(context.Context, *connect.Request[v1.AttachPatchsetConversationRequest]) (*connect.Response[v1.PatchsetConversationSummary], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.AttachPatchsetConversation is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) GetPatchsetConversation(context.Context, *connect.Request[v1.GetPatchsetConversationRequest]) (*connect.Response[v1.GetPatchsetConversationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.GetPatchsetConversation is not implemented"))
 }
 
 // ChangesetStackServiceClient is a client for the gitslice.core.v1.ChangesetStackService service.

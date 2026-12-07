@@ -161,6 +161,7 @@ Pass the workspace's own directory, not a folder inside it.`,
 	var agentSetupHarnesses []string
 	agentSetupConfig := ""
 	agentSetupDryRun := false
+	agentSetupConvHooks := false
 	workspaceAgentSetupCmd := &cobra.Command{
 		Use:   "agent-setup",
 		Short: "Project .gitslice/agent.yaml into local coding agent harness settings and skill links",
@@ -171,6 +172,10 @@ For Claude Code (--harness claude, the default unless harnesses is set in
 .gitslice/agent.yaml), merges ignore globs into .claude/settings.json
 permissions.deny and sets MCP hints without overwriting existing keys.
 
+With --conversation-hooks, also projects lightweight cursor-tracking hooks
+(gs workspace agent-hook) for Claude Code, Codex CLI, and Cursor so attached
+patchset conversations stay strictly scoped to the active changeset.
+
 For configured skills, creates relative symlinks into each selected harness's
 skill directory:
   claude   -> .claude/skills/<name>/SKILL.md
@@ -178,19 +183,32 @@ skill directory:
   agy      -> .agent/skills/<name>/SKILL.md
   opencode -> .opencode/skills/<name>/SKILL.md
   pi       -> .pi/skills/<name>/SKILL.md`,
-		Args: clibase.NoArgs("gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--dry-run] [--json]"),
+		Args: clibase.NoArgs("gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--conversation-hooks] [--dry-run] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runAgentSetup(app, deps, *opts, worktree.AgentSetupParams{
-				ConfigPath: agentSetupConfig,
-				Harnesses:  agentSetupHarnesses,
-				DryRun:     agentSetupDryRun,
+				ConfigPath:        agentSetupConfig,
+				Harnesses:         agentSetupHarnesses,
+				DryRun:            agentSetupDryRun,
+				ConversationHooks: agentSetupConvHooks,
 			})
 		},
 	}
 	workspaceAgentSetupCmd.Flags().StringArrayVar(&agentSetupHarnesses, "harness", nil, "target harness(es): claude, codex, agy, opencode, pi, or all (repeatable or comma-separated)")
 	workspaceAgentSetupCmd.Flags().StringVar(&agentSetupConfig, "config", "", "path to .gitslice/agent.yaml (defaults to current dir or workspace slice root)")
-	workspaceAgentSetupCmd.Flags().BoolVar(&agentSetupDryRun, "dry-run", false, "preview changes without writing settings or skill symlinks")
+	workspaceAgentSetupCmd.Flags().BoolVar(&agentSetupConvHooks, "conversation-hooks", false, "install lightweight local hooks to track changeset conversation boundaries (Claude Code, Codex CLI, Cursor)")
+	workspaceAgentSetupCmd.Flags().BoolVar(&agentSetupDryRun, "dry-run", false, "preview changes without writing settings, hooks, or skill symlinks")
 	clibase.WithSchemaOutput[worktree.AgentSetupOutput](workspaceAgentSetupCmd)
+
+	workspaceAgentHookCmd := &cobra.Command{
+		Use:   "agent-hook <harness> <event>",
+		Short: "Record a coding-agent lifecycle hook event for conversation scoping",
+		Long: "Invoked by coding-agent lifecycle hooks (Claude Code, Codex CLI, Cursor) with the hook JSON payload on stdin " +
+			"to record transcript cursor watermarks in .gs/transcript_cursor.json. Always exits 0 so hooks never block the agent.",
+		Args: clibase.ExactArgs(2, "gs workspace agent-hook <claude|codex|cursor|opencode|agy> <session-start|prompt|edit|stop>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return RunAgentHook(app, *opts, args[0], args[1])
+		},
+	}
 
 	workspaceInfoLocal := true
 	workspaceInfoCmd := &cobra.Command{
@@ -212,7 +230,7 @@ mount (mounted or unmounted) or an eager checkout workspace.`,
 	workspaceInfoCmd.Flags().BoolVar(&workspaceInfoLocal, "local", true, "inspect local metadata only without contacting the server (always local)")
 	clibase.WithSchemaOutput[InfoOutput](workspaceInfoCmd)
 
-	workspaceCmd.AddCommand(workspaceInitCmd, workspaceInfoCmd, workspaceHydrateCmd, workspaceSyncCmd, workspaceDeleteCmd, workspaceAgentSetupCmd)
+	workspaceCmd.AddCommand(workspaceInitCmd, workspaceInfoCmd, workspaceHydrateCmd, workspaceSyncCmd, workspaceDeleteCmd, workspaceAgentSetupCmd, workspaceAgentHookCmd)
 
 	syncMerge := DefaultSyncMergeStrategy
 	syncNoRegen := false
