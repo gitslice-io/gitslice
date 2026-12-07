@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
 	"gitslice.io/gitslice/cli/mountd"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
@@ -712,21 +713,21 @@ func TestRunMountRefusesRelocatingLiveMountAndUnrelatedMount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origIsMounted := isMounted
-	origForceUnmount := forceUnmount
+	origIsMounted := mountcmd.IsMounted
+	origForceUnmount := mountcmd.ForceUnmount
 	t.Cleanup(func() {
-		isMounted = origIsMounted
-		forceUnmount = origForceUnmount
+		mountcmd.IsMounted = origIsMounted
+		mountcmd.ForceUnmount = origForceUnmount
 	})
 
 	var forceUnmountCalls []string
-	forceUnmount = func(dir string) error {
+	mountcmd.ForceUnmount = func(dir string) error {
 		forceUnmountCalls = append(forceUnmountCalls, dir)
 		return nil
 	}
 
 	// 1. Live mount at oldDir: --workspace <id> newDir must refuse and leave mount.json untouched!
-	isMounted = func(dir string) bool { return dir == oldDir }
+	mountcmd.IsMounted = func(dir string) bool { return dir == oldDir }
 	err := r.runMount(context.Background(), commandOptions{}, "", newDir, id, false, false, nil, nil, "")
 	if !isUserErrorCode(err, "already_mounted") {
 		t.Fatalf("relocating live mount err = %v, want already_mounted", err)
@@ -741,7 +742,7 @@ func TestRunMountRefusesRelocatingLiveMountAndUnrelatedMount(t *testing.T) {
 
 	// 2. Unrelated mount at newDir (oldDir not mounted): must refuse with already_mounted,
 	// NOT call forceUnmount(newDir), and leave mount.json untouched!
-	isMounted = func(dir string) bool { return dir == newDir }
+	mountcmd.IsMounted = func(dir string) bool { return dir == newDir }
 	err = r.runMount(context.Background(), commandOptions{}, "", newDir, id, false, false, nil, nil, "")
 	if !isUserErrorCode(err, "already_mounted") {
 		t.Fatalf("mounting over unrelated mount err = %v, want already_mounted", err)

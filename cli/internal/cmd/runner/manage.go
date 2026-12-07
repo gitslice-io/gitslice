@@ -1,0 +1,656 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/cli/clibase"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
+)
+
+func newStatusCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
+	statusSlice := ""
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "List runners for the signed-in account",
+		Long: `List the runners you started and those of agents you own, with the slices that
+use each as their runner and the slices each is exposed to. With --slice, also
+list the runners their owners exposed to that slice: the ones you can choose from
+with gs slice set-runner.`,
+		Args: clibase.NoArgs("gs runner status [--slice <slice>] [--format text|json] [--json]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runStatus(cmd.Context(), app, *opts, statusSlice)
+		},
+	}
+	statusCmd.Flags().StringVar(&statusSlice, "slice", "", "also list the runners exposed to this slice, which you own or administer")
+	return statusCmd
+}
+
+func newExposeCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "expose <runner> <slice>",
+		Short: "Let a slice's owners choose a runner of yours for CI & automations",
+		Long: `A runner executes a slice's checks and receives its secrets, so you decide which
+slices yours is exposed to. Once you expose it, the owners and admins of that
+slice can choose it with gs slice set-runner. You must be able to read the
+slice. gs runner unexpose withdraws it: the slice's checks are then refused until
+it names another runner.`,
+		Args: clibase.ExactArgs(2, "gs runner expose <runner> <slice|account:slice>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runExpose(cmd.Context(), app, *opts, args[0], args[1], true)
+		},
+	}
+}
+
+func newUnexposeCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "unexpose <runner> <slice>",
+		Short: "Stop offering a runner of yours to a slice",
+		Args:  clibase.ExactArgs(2, "gs runner unexpose <runner> <slice|account:slice>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runExpose(cmd.Context(), app, *opts, args[0], args[1], false)
+		},
+	}
+}
+
+func newStopCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop",
+		Short: "Explain how to stop the local runner daemon",
+		Args:  clibase.NoArgs("gs runner stop"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runStop(app, *opts)
+		},
+	}
+}
+
+func newRenameCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
+	renameClear := false
+	renameCmd := &cobra.Command{
+		Use:   "rename <runner> [new-name]",
+		Short: "Name a runner, shown in the web app, slice settings, and check runs",
+		Long: `Give a runner a name to be shown by. The runner is found by its id or by the
+name it shows (gs runner status lists them). The name it registers with, gs
+runner start --name, is unchanged, so restarting the runner finds the same one
+and keeps the new name. Names are unique among an account's runners, up to 64
+characters. --clear shows the registered name again.
+
+You can rename the runners you started and those of agents you own.`,
+		Args: clibase.RangeArgs(1, 2, "gs runner rename <runner> <new-name>  |  gs runner rename <runner> --clear"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			newName := ""
+			if len(args) == 2 {
+				newName = args[1]
+			}
+			if (len(args) == 2) == renameClear {
+				return clibase.UserError("invalid_args", "give a new name, or --clear to drop the name", "Usage: gs runner rename <runner> <new-name> | gs runner rename <runner> --clear")
+			}
+			return runRename(cmd.Context(), app, *opts, args[0], newName)
+		},
+	}
+	renameCmd.Flags().BoolVar(&renameClear, "clear", false, "drop the name, showing the registered one again")
+	return renameCmd
+}
+
+func newLabelCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
+	labelClear := false
+	labelAdd := false
+	labelRemove := false
+	labelCmd := &cobra.Command{
+		Use:   "label <runner> [label...]",
+		Short: "Set, add, remove, or clear server-managed purpose labels on a runner",
+		Long: `Manage trusted purpose labels (such as ci, deploy, prod-vm, macos, gpu) on a
+runner without restarting it. Labels assigned here are honored by automation
+runs_on routing and label-filtered CI checks even for non-admin runner agents.`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			labels := args[1:]
+			if labelClear && (len(labels) > 0 || labelAdd || labelRemove) {
+				return clibase.UserError("invalid_args", "--clear cannot be combined with labels, --add, or --remove", "Usage: gs runner label <runner> <label>... | gs runner label <runner> --clear")
+			}
+			if labelAdd && labelRemove {
+				return clibase.UserError("invalid_args", "--add and --remove cannot both be set", "Pass either --add or --remove.")
+			}
+			if !labelClear && len(labels) == 0 {
+				return clibase.UserError("invalid_args", "give at least one label, or --clear to remove all labels", "Usage: gs runner label <runner> <label>... | gs runner label <runner> --clear")
+			}
+			return runLabel(cmd.Context(), app, *opts, args[0], labels, labelAdd, labelRemove, labelClear)
+		},
+	}
+	labelCmd.Flags().BoolVar(&labelAdd, "add", false, "add label(s) to the runner's existing labels")
+	labelCmd.Flags().BoolVar(&labelRemove, "remove", false, "remove label(s) from the runner's existing labels")
+	labelCmd.Flags().BoolVar(&labelClear, "clear", false, "clear all server-managed labels on the runner")
+	return labelCmd
+}
+
+func newStatsCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
+	statsWindow := "24h"
+	statsCmd := &cobra.Command{
+		Use:   "stats [runner]",
+		Short: "Show run throughput, queue/execution latencies, and per-check stats for a runner",
+		Long: `Inspect check run volume, pass/error rates, queue and execution latency
+percentiles (p50/p95/mean), per-check breakdown, and recent runs for a runner
+over a rolling window (24h, 7d, or 30d). If runner is omitted, selects your
+only manageable runner (or only online manageable runner).`,
+		Args: clibase.MaxArgs(1, "gs runner stats [runner] [--window 24h|7d|30d] [--json]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			selector := ""
+			if len(args) == 1 {
+				selector = args[0]
+			}
+			return runStats(cmd.Context(), app, *opts, selector, statsWindow)
+		},
+	}
+	statsCmd.Flags().StringVar(&statsWindow, "window", "24h", "rolling window: 24h, 7d, or 30d")
+	return statsCmd
+}
+
+func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, forSlice string) error {
+	var res *corev1.ListDaemonsResponse
+	if err := app.WithSession(ctx, func(s clibase.Session) error {
+		request := &corev1.ListDaemonsRequest{}
+		if strings.TrimSpace(forSlice) != "" {
+			var err error
+			if request.ForSlice, err = s.ResolveSliceRef(forSlice, false); err != nil {
+				return err
+			}
+		}
+		var err error
+		res, err = s.Runner().ListRunners(s.Ctx(), request)
+		return err
+	}); err != nil {
+		return err
+	}
+	out := StatusOutput{Daemons: make([]DaemonOutput, 0, len(res.GetDaemons()))}
+	for _, daemon := range res.GetDaemons() {
+		out.Daemons = append(out.Daemons, daemonToOutput(daemon))
+	}
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, out)
+	}
+	if opts.Quiet {
+		return nil
+	}
+	if len(out.Daemons) == 0 {
+		fmt.Fprintln(app.Stdout(), "no runners")
+		return nil
+	}
+	w := tabwriter.NewWriter(app.Stdout(), 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tNAME\tACCOUNT\tRUNTIME\tVERSION\tSTATUS\tSPEC\t24H\tLABELS\tLAST_SEEN\tCI_FOR\tEXPOSED_TO")
+	for _, daemon := range out.Daemons {
+		name := daemon.shownName()
+		if daemon.DisplayName != "" && daemon.DisplayName != daemon.Name {
+			name += " (" + daemon.Name + ")"
+		}
+		exposed := clibase.FirstNonEmpty(strings.Join(daemon.ExposedTo, ", "), "-")
+		if !daemon.Manageable {
+			exposed = "(exposed to you)"
+		}
+		tags := make([]string, 0, len(daemon.Labels)+len(daemon.Groups))
+		seenTag := map[string]struct{}{}
+		addTag := func(raw string) {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				return
+			}
+			if _, ok := seenTag[v]; ok {
+				return
+			}
+			seenTag[v] = struct{}{}
+			tags = append(tags, v)
+		}
+		for _, g := range daemon.Groups {
+			addTag(g)
+		}
+		for _, l := range daemon.Labels {
+			addTag(l)
+		}
+		if daemon.Metadata != nil {
+			for _, l := range daemon.Metadata.Labels {
+				if strings.EqualFold(l, daemon.Metadata.OS) || strings.EqualFold(l, daemon.Metadata.Arch) {
+					continue
+				}
+				addTag(l)
+			}
+		}
+		labels := clibase.FirstNonEmpty(strings.Join(tags, ","), "-")
+		statsCol := formatRunnerStatus24H(daemon.Stats24H)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			daemon.ID,
+			name,
+			daemon.Account,
+			daemon.Runtime,
+			clibase.FirstNonEmpty(daemon.Version, "-"),
+			daemon.Status,
+			clibase.FirstNonEmpty(daemon.specSummary, "-"),
+			statsCol,
+			labels,
+			daemon.LastSeenAt,
+			clibase.FirstNonEmpty(strings.Join(daemon.CISlices, ", "), "-"),
+			exposed,
+		)
+	}
+	return w.Flush()
+}
+
+func formatRunnerStatus24H(s *StatsSummaryOutput) string {
+	if s == nil || s.TotalRuns == 0 {
+		return "-"
+	}
+	part := fmt.Sprintf("%d runs", s.TotalRuns)
+	if s.RunningRuns > 0 {
+		part += fmt.Sprintf(" (%d active)", s.RunningRuns)
+	}
+	if s.QueueP50Ms > 0 || s.RunP50Ms > 0 {
+		part += fmt.Sprintf(" · q50 %s · r50 %s", formatCompactMS(s.QueueP50Ms), formatCompactMS(s.RunP50Ms))
+	}
+	return part
+}
+
+func formatCompactMS(ms int64) string {
+	if ms <= 0 {
+		return "0s"
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	secs := float64(ms) / 1000.0
+	if secs < 60 {
+		return fmt.Sprintf("%.1fs", secs)
+	}
+	mins := int(secs) / 60
+	rem := int(secs) % 60
+	if mins < 60 {
+		return fmt.Sprintf("%dm%ds", mins, rem)
+	}
+	hours := mins / 60
+	remMins := mins % 60
+	return fmt.Sprintf("%dh%dm", hours, remMins)
+}
+
+// CheckStatOutput is the structured JSON per-check statistics item in `gs runner stats`.
+type CheckStatOutput struct {
+	CheckName    string `json:"check_name"`
+	TotalRuns    int32  `json:"total_runs"`
+	PassedRuns   int32  `json:"passed_runs"`
+	FailedRuns   int32  `json:"failed_runs"`
+	ErroredRuns  int32  `json:"errored_runs"`
+	CanceledRuns int32  `json:"canceled_runs"`
+	QueueP50Ms   int64  `json:"queue_p50_ms"`
+	QueueP95Ms   int64  `json:"queue_p95_ms"`
+	RunP50Ms     int64  `json:"run_p50_ms"`
+	RunP95Ms     int64  `json:"run_p95_ms"`
+	TotalExecMs  int64  `json:"total_exec_ms"`
+}
+
+// StatsBucketOutput is a time-series bucket in `gs runner stats`.
+type StatsBucketOutput struct {
+	BucketStart string `json:"bucket_start"`
+	TotalRuns   int32  `json:"total_runs"`
+	PassedRuns  int32  `json:"passed_runs"`
+	FailedRuns  int32  `json:"failed_runs"`
+	ErroredRuns int32  `json:"errored_runs"`
+	QueueP50Ms  int64  `json:"queue_p50_ms"`
+	RunP50Ms    int64  `json:"run_p50_ms"`
+}
+
+// RecentRunOutput is a recent check run entry in `gs runner stats`.
+type RecentRunOutput struct {
+	ID          string `json:"id"`
+	ChangesetID string `json:"changeset_id"`
+	PatchsetID  string `json:"patchset_id"`
+	CheckName   string `json:"check_name"`
+	Status      string `json:"status"`
+	QueueMs     int64  `json:"queue_ms"`
+	DurationMs  int64  `json:"duration_ms"`
+	CreatedAt   string `json:"created_at"`
+	StartedAt   string `json:"started_at,omitempty"`
+	FinishedAt  string `json:"finished_at,omitempty"`
+}
+
+// StatsOutput is the structured JSON output of `gs runner stats`.
+type StatsOutput struct {
+	Daemon     DaemonOutput        `json:"daemon"`
+	Window     string              `json:"window"`
+	Since      string              `json:"since"`
+	Until      string              `json:"until"`
+	Summary    *StatsSummaryOutput `json:"summary"`
+	Checks     []CheckStatOutput   `json:"checks"`
+	Buckets    []StatsBucketOutput `json:"buckets"`
+	RecentRuns []RecentRunOutput   `json:"recent_runs"`
+}
+
+func runStats(ctx context.Context, app clibase.App, opts clibase.Options, selector, window string) error {
+	var resp *corev1.GetDaemonStatsResponse
+	if err := app.WithSession(ctx, func(s clibase.Session) error {
+		listed, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
+		if err != nil {
+			return err
+		}
+		var target *corev1.AgentDaemon
+		if strings.TrimSpace(selector) != "" {
+			target, err = pickRunner(listed.GetDaemons(), selector)
+			if err != nil {
+				return err
+			}
+		} else {
+			var manageable []*corev1.AgentDaemon
+			var onlineManageable []*corev1.AgentDaemon
+			for _, d := range listed.GetDaemons() {
+				if !d.GetManageable() {
+					continue
+				}
+				manageable = append(manageable, d)
+				if d.GetStatus() == "online" {
+					onlineManageable = append(onlineManageable, d)
+				}
+			}
+			switch {
+			case len(manageable) == 0:
+				return clibase.UserError("daemon_not_found", "no runners found", "Start one with gs runner start or gs runner install.")
+			case len(manageable) == 1:
+				target = manageable[0]
+			case len(onlineManageable) == 1:
+				target = onlineManageable[0]
+			default:
+				return clibase.UserError("ambiguous_daemon", "multiple runners available; specify a runner name or id", "Run gs runner status to list them, then gs runner stats <runner>.")
+			}
+		}
+		resp, err = s.Runner().GetRunnerStats(s.Ctx(), &corev1.GetDaemonStatsRequest{
+			DaemonId: target.GetId(),
+			Window:   window,
+		})
+		return err
+	}); err != nil {
+		return err
+	}
+
+	out := StatsOutput{
+		Daemon:     daemonToOutput(resp.GetDaemon()),
+		Window:     resp.GetWindow(),
+		Since:      resp.GetSince(),
+		Until:      resp.GetUntil(),
+		Summary:    statsSummaryToOutput(resp.GetSummary()),
+		Checks:     make([]CheckStatOutput, 0, len(resp.GetChecks())),
+		Buckets:    make([]StatsBucketOutput, 0, len(resp.GetBuckets())),
+		RecentRuns: make([]RecentRunOutput, 0, len(resp.GetRecentRuns())),
+	}
+	for _, c := range resp.GetChecks() {
+		out.Checks = append(out.Checks, CheckStatOutput{
+			CheckName:    c.GetCheckName(),
+			TotalRuns:    c.GetTotalRuns(),
+			PassedRuns:   c.GetPassedRuns(),
+			FailedRuns:   c.GetFailedRuns(),
+			ErroredRuns:  c.GetErroredRuns(),
+			CanceledRuns: c.GetCanceledRuns(),
+			QueueP50Ms:   c.GetQueueP50Ms(),
+			QueueP95Ms:   c.GetQueueP95Ms(),
+			RunP50Ms:     c.GetRunP50Ms(),
+			RunP95Ms:     c.GetRunP95Ms(),
+			TotalExecMs:  c.GetTotalExecMs(),
+		})
+	}
+	for _, b := range resp.GetBuckets() {
+		out.Buckets = append(out.Buckets, StatsBucketOutput{
+			BucketStart: b.GetBucketStart(),
+			TotalRuns:   b.GetTotalRuns(),
+			PassedRuns:  b.GetPassedRuns(),
+			FailedRuns:  b.GetFailedRuns(),
+			ErroredRuns: b.GetErroredRuns(),
+			QueueP50Ms:  b.GetQueueP50Ms(),
+			RunP50Ms:    b.GetRunP50Ms(),
+		})
+	}
+	for _, rr := range resp.GetRecentRuns() {
+		out.RecentRuns = append(out.RecentRuns, RecentRunOutput{
+			ID:          rr.GetId(),
+			ChangesetID: rr.GetChangesetId(),
+			PatchsetID:  rr.GetPatchsetId(),
+			CheckName:   rr.GetCheckName(),
+			Status:      rr.GetStatus(),
+			QueueMs:     rr.GetQueueMs(),
+			DurationMs:  rr.GetDurationMs(),
+			CreatedAt:   rr.GetCreatedAt(),
+			StartedAt:   rr.GetStartedAt(),
+			FinishedAt:  rr.GetFinishedAt(),
+		})
+	}
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, out)
+	}
+	if opts.Quiet {
+		return nil
+	}
+
+	d := out.Daemon
+	fmt.Fprintf(app.Stdout(), "runner: %s (%s)  status: %s  window: %s\n", d.shownName(), d.ID, d.Status, out.Window)
+	if d.specSummary != "" {
+		fmt.Fprintf(app.Stdout(), "spec:   %s\n", d.specSummary)
+	}
+	s := out.Summary
+	if s == nil || s.TotalRuns == 0 {
+		fmt.Fprintf(app.Stdout(), "no check runs recorded in the last %s\n", out.Window)
+		return nil
+	}
+	fmt.Fprintf(app.Stdout(), "runs:   %d total (%d passed, %d failed, %d errored, %d canceled, %d running, %d queued)  busy: %s\n",
+		s.TotalRuns, s.PassedRuns, s.FailedRuns, s.ErroredRuns, s.CanceledRuns, s.RunningRuns, s.QueuedRuns, formatCompactMS(s.TotalExecMs))
+	fmt.Fprintf(app.Stdout(), "queue:  p50=%s  mean=%s  p95=%s\n",
+		formatCompactMS(s.QueueP50Ms), formatCompactMS(s.QueueMeanMs), formatCompactMS(s.QueueP95Ms))
+	fmt.Fprintf(app.Stdout(), "run:    p50=%s  mean=%s  p95=%s\n",
+		formatCompactMS(s.RunP50Ms), formatCompactMS(s.RunMeanMs), formatCompactMS(s.RunP95Ms))
+	fmt.Fprintf(app.Stdout(), "e2e:    p50=%s  mean=%s  p95=%s\n",
+		formatCompactMS(s.TotalP50Ms), formatCompactMS(s.TotalMeanMs), formatCompactMS(s.TotalP95Ms))
+	if len(out.Checks) > 0 {
+		fmt.Fprintln(app.Stdout())
+		w := tabwriter.NewWriter(app.Stdout(), 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "CHECK\tRUNS\tPASS\tFAIL\tERR\tQUEUE_P50\tRUN_P50\tRUN_P95\tBUSY")
+		for _, c := range out.Checks {
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n",
+				c.CheckName,
+				c.TotalRuns,
+				c.PassedRuns,
+				c.FailedRuns,
+				c.ErroredRuns,
+				formatCompactMS(c.QueueP50Ms),
+				formatCompactMS(c.RunP50Ms),
+				formatCompactMS(c.RunP95Ms),
+				formatCompactMS(c.TotalExecMs),
+			)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runLabel(ctx context.Context, app clibase.App, opts clibase.Options, selector string, input []string, add, remove, clear bool) error {
+	var updated *corev1.AgentDaemon
+	if err := app.WithSession(ctx, func(s clibase.Session) error {
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
+		if err != nil {
+			return err
+		}
+		daemon, err := pickRunner(res.GetDaemons(), selector)
+		if err != nil {
+			return err
+		}
+		var next []string
+		switch {
+		case clear:
+			next = nil
+		case add:
+			next = append(append([]string(nil), daemon.GetLabels()...), input...)
+		case remove:
+			drop := map[string]bool{}
+			for _, raw := range input {
+				if l := strings.ToLower(strings.TrimSpace(raw)); l != "" {
+					drop[l] = true
+				}
+			}
+			for _, existing := range daemon.GetLabels() {
+				if !drop[strings.ToLower(strings.TrimSpace(existing))] {
+					next = append(next, existing)
+				}
+			}
+		default:
+			next = append([]string(nil), input...)
+		}
+		updated, err = s.Runner().SetRunnerLabels(s.Ctx(), &corev1.SetDaemonLabelsRequest{
+			DaemonId: daemon.GetId(),
+			Labels:   next,
+		})
+		return err
+	}); err != nil {
+		return err
+	}
+	out := daemonToOutput(updated)
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, out)
+	}
+	if opts.Quiet {
+		return nil
+	}
+	if len(updated.GetLabels()) == 0 {
+		fmt.Fprintf(app.Stdout(), "%s (%s) labels cleared\n", out.shownName(), updated.GetId())
+		return nil
+	}
+	fmt.Fprintf(app.Stdout(), "%s (%s) labels: %s\n", out.shownName(), updated.GetId(), strings.Join(updated.GetLabels(), ", "))
+	return nil
+}
+
+// runRename sets, or with an empty name clears, the name a runner is shown by.
+func runRename(ctx context.Context, app clibase.App, opts clibase.Options, selector, newName string) error {
+	var renamed *corev1.AgentDaemon
+	if err := app.WithSession(ctx, func(s clibase.Session) error {
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
+		if err != nil {
+			return err
+		}
+		daemon, err := pickRunner(res.GetDaemons(), selector)
+		if err != nil {
+			return err
+		}
+		renamed, err = s.Runner().RenameRunner(s.Ctx(), &corev1.RenameDaemonRequest{DaemonId: daemon.GetId(), DisplayName: newName})
+		if err != nil {
+			if grpcstatus.Code(err) == codes.AlreadyExists {
+				return clibase.UserError("name_taken", grpcstatus.Convert(err).Message(), "Pick another name; gs runner status lists the account's runners.")
+			}
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	out := daemonToOutput(renamed)
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, out)
+	}
+	if opts.Quiet {
+		return nil
+	}
+	if renamed.GetDisplayName() == "" {
+		fmt.Fprintf(app.Stdout(), "%s is shown as %s again\n", renamed.GetId(), renamed.GetName())
+		return nil
+	}
+	fmt.Fprintf(app.Stdout(), "%s is now shown as %s (it still registers as %s)\n", renamed.GetId(), renamed.GetDisplayName(), renamed.GetName())
+	return nil
+}
+
+// runExpose exposes a runner to a slice, or with expose false withdraws it.
+func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selector, sliceArg string, expose bool) error {
+	var updated *corev1.AgentDaemon
+	var ref *corev1.SliceRef
+	if err := app.WithSession(ctx, func(s clibase.Session) error {
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
+		if err != nil {
+			return err
+		}
+		daemon, err := pickRunner(res.GetDaemons(), selector)
+		if err != nil {
+			return err
+		}
+		ref, err = s.ResolveSliceRef(sliceArg, false)
+		if err != nil {
+			return err
+		}
+		if expose {
+			updated, err = s.Runner().ExposeRunner(s.Ctx(), &corev1.ExposeDaemonRequest{DaemonId: daemon.GetId(), Slice: ref})
+		} else {
+			updated, err = s.Runner().UnexposeRunner(s.Ctx(), &corev1.UnexposeDaemonRequest{DaemonId: daemon.GetId(), Slice: ref})
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, daemonToOutput(updated))
+	}
+	if opts.Quiet {
+		return nil
+	}
+	name := clibase.FirstNonEmpty(updated.GetDisplayName(), updated.GetName())
+	if expose {
+		fmt.Fprintf(app.Stdout(), "%s (%s) is exposed to %s: its owners and admins can choose it with gs slice set-runner\n", name, updated.GetId(), clibase.SliceRefLabel(ref))
+		return nil
+	}
+	fmt.Fprintf(app.Stdout(), "%s (%s) is no longer exposed to %s\n", name, updated.GetId(), clibase.SliceRefLabel(ref))
+	if sliceCI := updated.GetCiSlices(); len(sliceCI) > 0 {
+		for _, used := range sliceCI {
+			if used.GetAccount() == ref.GetAccount() && used.GetSlice() == ref.GetSlice() {
+				fmt.Fprintf(app.Stdout(), "that slice still names it, so its checks are refused until it names another runner\n")
+			}
+		}
+	}
+	return nil
+}
+
+// pickRunner finds the runner a user named: by id, else by the name it is
+// shown by or the one it registered with.
+func pickRunner(daemons []*corev1.AgentDaemon, selector string) (*corev1.AgentDaemon, error) {
+	selector = strings.TrimSpace(selector)
+	for _, d := range daemons {
+		if d.GetId() == selector {
+			return d, nil
+		}
+	}
+	var matches []*corev1.AgentDaemon
+	for _, d := range daemons {
+		if strings.EqualFold(d.GetDisplayName(), selector) || strings.EqualFold(d.GetName(), selector) {
+			matches = append(matches, d)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return nil, clibase.UserError("daemon_not_found", "no runner "+selector, "gs runner status lists the runners you can manage; use the id from its first column.")
+	}
+	ids := make([]string, len(matches))
+	for i, d := range matches {
+		ids[i] = d.GetId() + " (" + d.GetAccount() + ")"
+	}
+	return nil, clibase.UserError("ambiguous_daemon", selector+" names more than one runner: "+strings.Join(ids, ", "), "Use the runner's id.")
+}
+
+func runStop(app clibase.App, opts clibase.Options) error {
+	out := map[string]string{
+		"status": "manual",
+		"hint":   "runners stop when their gs runner start process receives Ctrl-C; installed runners stop with gs runner uninstall <name>",
+	}
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, out)
+	}
+	if opts.Quiet {
+		return nil
+	}
+	if _, err := fmt.Fprintln(app.Stdout(), "runners stop when their gs runner start process receives Ctrl-C; installed runners stop with gs runner uninstall <name>"); err != nil {
+		return err
+	}
+	return nil
+}

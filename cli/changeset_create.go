@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -396,7 +397,7 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		return err
 	} else if isLazy {
 		isLazyWorkspace = true
-		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.rec.BaseCommit, ws.BaseCommitID)
+		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.Record().BaseCommit, ws.BaseCommitID)
 		ancestorEdits, err := r.resolveStackAncestorEdits(ctx, conn, cfg, ancestorBaseCommit, baseStack, baseParentID)
 		if err != nil {
 			return err
@@ -591,12 +592,12 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 			}
 		} else if isLazyWorkspace && len(lazyAncestorEdits) > 0 {
 			if lazy, lazyErr := r.currentLazyWorkspace(); lazyErr == nil && lazy != nil {
-				if editsSnap, snapErr := lazy.fetchEditsSnapshotAllowOffline(); snapErr == nil && editsSnap.liveMount {
+				if editsSnap, snapErr := lazy.FetchEditsSnapshotAllowOffline(); snapErr == nil && editsSnap.LiveMount {
 					combinedEdits := make([]*corev1.FileEdit, 0, len(lazyAncestorEdits)+len(edits))
 					combinedEdits = append(combinedEdits, lazyAncestorEdits...)
 					combinedEdits = append(combinedEdits, edits...)
 					if diff, diffErr := r.lazyFileEditsDiff(ctx, conn, cfg, ws, lazy, nil, combinedEdits); diffErr == nil {
-						_ = r.switchLazyWorkspaceWithDiff(ctx, lazy, ws, nil, diff, lazySwitchOptions{editsSnap: editsSnap, skipAutoCheckpoint: true})
+						_ = r.switchLazyWorkspaceWithDiff(ctx, lazy, ws, nil, diff, lazySwitchOptions{EditsSnap: editsSnap, SkipAutoCheckpoint: true})
 					}
 				}
 			}
@@ -664,7 +665,7 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 				r.writePostSubmitAutomationsHint(label, postAutomations)
 			}
 		}
-		r.reportFailingChecks(ctx, conn, cfg, opts, res)
+		auto.ReportFailingChecks(r.asApp(), r.autoDeps(), ctx, conn, cfg, opts, res)
 	}
 	if opts.JSONOutput() {
 		if err := r.writeJSONOutput(opts, out); err != nil {

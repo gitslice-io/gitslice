@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
 	"gitslice.io/gitslice/cli/mountd"
 )
 
@@ -140,9 +141,9 @@ func TestWorkspaceInfoLazyLocalAndMountListEnriched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prevIsMounted := isMounted
-	isMounted = func(string) bool { return false }
-	t.Cleanup(func() { isMounted = prevIsMounted })
+	prevIsMounted := mountcmd.IsMounted
+	mountcmd.IsMounted = func(string) bool { return false }
+	t.Cleanup(func() { mountcmd.IsMounted = prevIsMounted })
 
 	var stdout, stderr bytes.Buffer
 	r.Stdout = &stdout
@@ -273,9 +274,9 @@ func TestMountEnsureAlreadyMountedSucceedsWithUnifiedJSON(t *testing.T) {
 		}
 	}()
 
-	prevIsMounted := isMounted
-	isMounted = func(path string) bool { return filepath.Clean(path) == filepath.Clean(mountDir) }
-	t.Cleanup(func() { isMounted = prevIsMounted })
+	prevIsMounted := mountcmd.IsMounted
+	mountcmd.IsMounted = func(path string) bool { return filepath.Clean(path) == filepath.Clean(mountDir) }
+	t.Cleanup(func() { mountcmd.IsMounted = prevIsMounted })
 
 	// 1. Without --ensure, gs mount still returns already_mounted error.
 	var stdout, stderr bytes.Buffer
@@ -402,9 +403,9 @@ func TestMountRedirectFlagValidationAndLiveEnsureApply(t *testing.T) {
 		}
 	}()
 
-	prevIsMounted := isMounted
-	isMounted = func(path string) bool { return filepath.Clean(path) == filepath.Clean(mountDir) }
-	t.Cleanup(func() { isMounted = prevIsMounted })
+	prevIsMounted := mountcmd.IsMounted
+	mountcmd.IsMounted = func(path string) bool { return filepath.Clean(path) == filepath.Clean(mountDir) }
+	t.Cleanup(func() { mountcmd.IsMounted = prevIsMounted })
 
 	stdout.Reset()
 	stderr.Reset()

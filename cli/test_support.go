@@ -6,6 +6,7 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/claims"
 	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
 	"gitslice.io/gitslice/cli/internal/cmd/group"
@@ -16,9 +17,9 @@ import (
 // Test-support exports used by cross-module integration tests in tests/climem
 // without requiring cli to depend on server or storage packages.
 type (
-	TestAllowPatchsetSecretsOutput   = allowPatchsetSecretsOutput
+	TestAllowPatchsetSecretsOutput   = auto.AllowPatchsetSecretsOutput
 	TestAPIKeyOutput                 = clibase.APIKeyOutput
-	TestApprovePatchsetCIOutput      = approvePatchsetCIOutput
+	TestApprovePatchsetCIOutput      = auto.ApprovePatchsetCIOutput
 	TestAuthStatusOutput             = auth.StatusOutput
 	TestAuthWebLoginOutput           = auth.WebLoginOutput
 	TestChangesetOutput              = changesetOutput
@@ -33,8 +34,8 @@ type (
 	TestSliceMembersOutput           = slice.MembersOutput
 	TestSliceOutput                  = slice.Output
 	TestStackOutput                  = stackOutput
-	TestWatchChangesetSummary        = watchChangesetSummary
-	TestWatchNotificationOutput      = watchNotificationOutput
+	TestWatchChangesetSummary        = auto.WatchChangesetSummary
+	TestWatchNotificationOutput      = auto.WatchNotificationOutput
 )
 
 const TestWebLoginKeyPurpose = auth.WebLoginKeyPurpose
@@ -64,7 +65,5 @@ func SetRegisterAgentRetryDelayForTest(d time.Duration) func() {
 }
 
 func SetWatchAppearGraceForTest(d time.Duration) func() {
-	prev := watchAppearGrace
-	watchAppearGrace = d
-	return func() { watchAppearGrace = prev }
+	return auto.SetWatchAppearGraceForTest(d)
 }

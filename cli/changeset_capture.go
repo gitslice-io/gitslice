@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -180,7 +181,7 @@ func (r Runner) captureChangeset(ctx context.Context, opts commandOptions, title
 	var bundledCheckRuns []*corev1.BundledCheckRun
 	if !noChecks {
 		checksStarted := time.Now()
-		bundledCheckRuns, err = r.captureBundledCheckRuns(ctx, opts, ws, changedPathsFromEdits(edits))
+		bundledCheckRuns, err = auto.CaptureBundledCheckRuns(r.asApp(), ctx, opts, ws, changedPathsFromEdits(edits))
 		diagnostics.ChecksDuration = time.Since(checksStarted)
 		if err != nil {
 			return result, err

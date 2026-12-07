@@ -444,8 +444,8 @@ func TestOverlayEditSourceExcludesRedirectSymlinksFromStatusAndCreate(t *testing
 	}
 
 	// 3. cachedLayerView (used by gs sync / gs switch / gs create) also excludes redirects.
-	snap := &lazyEditsSnapshot{raw: rawEdits, baseCommit: rec.BaseCommit, liveMount: false}
-	foundCached, err := overlayEditSource{fs: cachedLayerView{inner: view, snap: snap}, ws: ws, mountRoot: rec.MountPath, useLayerBase: true}.edits(ctx, BaseSnapshot{CommitID: rec.BaseCommit}, 1)
+	snap := &lazyEditsSnapshot{Raw: rawEdits, BaseCommit: rec.BaseCommit, LiveMount: false}
+	foundCached, err := overlayEditSource{fs: cachedLayerView{Inner: view, Snap: snap}, ws: ws, mountRoot: rec.MountPath, useLayerBase: true}.edits(ctx, BaseSnapshot{CommitID: rec.BaseCommit}, 1)
 	if err != nil {
 		t.Fatalf("cachedLayerView overlay edits failed: %v", err)
 	}

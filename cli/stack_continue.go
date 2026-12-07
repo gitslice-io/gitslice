@@ -126,7 +126,7 @@ func (r Runner) runStackRestackContinue(ctx context.Context, opts commandOptions
 	if view, source, isLazy, lazyErr := r.lazyLayerEditSourceFor(ws, nil); lazyErr != nil {
 		return lazyErr
 	} else if isLazy {
-		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.rec.BaseCommit, ws.BaseCommitID)
+		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.Record().BaseCommit, ws.BaseCommitID)
 		ancestorEdits, ancErr := r.resolveStackAncestorEdits(ctx, conn, cfg, ancestorBaseCommit, snapshotStack, cs.ParentChangesetId)
 		if ancErr != nil {
 			return ancErr

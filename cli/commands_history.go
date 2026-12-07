@@ -1,10 +1,11 @@
 package cli
 
 import (
-	"gitslice.io/gitslice/cli/clibase"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 )
 
 // historyCommands builds gs log, gs show, gs diff and gs ci.
@@ -135,14 +136,7 @@ func (r Runner) historyCommands(opts *commandOptions) []*cobra.Command {
 	diffCmd.Flags().BoolVar(&diffStat, "stat", diffStat, "show a compact changed-path summary")
 	clibase.AddDiffContextFlag(diffCmd, &diffContext)
 
-	ciCmd := &cobra.Command{
-		Use:   "ci",
-		Short: "Run workspace checks locally",
-		Args:  noArgs("gs ci"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runCI(cmd.Context(), *opts)
-		},
-	}
+	ciCmd := auto.NewCICommand(r.asApp(), opts, r.autoDeps())
 
 	return []*cobra.Command{logCmd, showCmd, diffCmd, ciCmd}
 }

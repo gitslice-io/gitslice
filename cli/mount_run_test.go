@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
 	"gitslice.io/gitslice/client/lazyfs"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -20,12 +21,12 @@ func TestCreateMountRecordBuildsManifestInMemoryAndWritesCompactSnapshot(t *test
 	// Stub writeManifest so that if createMountRecord tried to reload the
 	// manifest back from disk via loadMountManifest, it would fail immediately.
 	var writeCalled atomic.Int32
-	prevWriteManifest := writeManifest
-	writeManifest = func(path string, entries []lazyfs.BaseEntry) error {
+	prevWriteManifest := mountcmd.WriteManifest
+	mountcmd.WriteManifest = func(path string, entries []lazyfs.BaseEntry) error {
 		writeCalled.Add(1)
 		return os.WriteFile(path, []byte("SENTINEL_NOT_JSONL_MUST_NOT_BE_RELOADED\n"), 0o600)
 	}
-	t.Cleanup(func() { writeManifest = prevWriteManifest })
+	t.Cleanup(func() { mountcmd.WriteManifest = prevWriteManifest })
 
 	checkout := &receivedCheckout{
 		slice: &corev1.Slice{
@@ -132,14 +133,14 @@ func TestRunMountDoesNotCallIsMountedTwiceForSameDir(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	prevIsMounted := isMounted
-	isMounted = func(p string) bool {
+	prevIsMounted := mountcmd.IsMounted
+	mountcmd.IsMounted = func(p string) bool {
 		if p == dir {
 			calls.Add(1)
 		}
 		return true
 	}
-	t.Cleanup(func() { isMounted = prevIsMounted })
+	t.Cleanup(func() { mountcmd.IsMounted = prevIsMounted })
 
 	// foreground=true with mounted=true returns already_mounted right after the
 	// mounted check, exercising both the line-32 and line-51 checks in runMount.

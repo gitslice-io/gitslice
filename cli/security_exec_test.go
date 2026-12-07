@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/runnerd"
 )
 
@@ -45,19 +47,19 @@ func TestSanitizedAgentRuntimeEnvScrubsSecrets(t *testing.T) {
 
 func TestRequireContainerChecksDisablesHostExecAndHostWorkspaceChecks(t *testing.T) {
 	t.Setenv("GITSLICE_CHECKS_REQUIRE_CONTAINER", "")
-	if requireContainerChecks() {
-		t.Fatal("expected requireContainerChecks() == false by default")
+	if checkexec.RequireContainerChecks() {
+		t.Fatal("expected checkexec.RequireContainerChecks() == false by default")
 	}
-	msgDefault := runnerd.RegisterDaemonMessage("d1", "ci", "dev", "inst1", 2, !requireContainerChecks())
+	msgDefault := runnerd.RegisterDaemonMessage("d1", "ci", "dev", "inst1", 2, !checkexec.RequireContainerChecks())
 	if !msgDefault.GetRegister().GetAllowHostExec() {
 		t.Fatal("expected AllowHostExec == true when GITSLICE_CHECKS_REQUIRE_CONTAINER is unset")
 	}
 
 	t.Setenv("GITSLICE_CHECKS_REQUIRE_CONTAINER", "1")
-	if !requireContainerChecks() {
-		t.Fatal("expected requireContainerChecks() == true when GITSLICE_CHECKS_REQUIRE_CONTAINER=1")
+	if !checkexec.RequireContainerChecks() {
+		t.Fatal("expected checkexec.RequireContainerChecks() == true when GITSLICE_CHECKS_REQUIRE_CONTAINER=1")
 	}
-	msgContainerOnly := runnerd.RegisterDaemonMessage("d1", "ci", "dev", "inst1", 2, !requireContainerChecks())
+	msgContainerOnly := runnerd.RegisterDaemonMessage("d1", "ci", "dev", "inst1", 2, !checkexec.RequireContainerChecks())
 	if msgContainerOnly.GetRegister().GetAllowHostExec() {
 		t.Fatal("expected AllowHostExec == false when GITSLICE_CHECKS_REQUIRE_CONTAINER=1")
 	}
@@ -92,9 +94,9 @@ func TestWorkspaceDiskTreeReaderRejectsSymlinkEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reader := workspaceDiskTreeReader{
-		root:          workspace,
-		includedPaths: []string{"/acme/payment"},
+	reader := auto.WorkspaceDiskTreeReader{
+		Root:          workspace,
+		IncludedPaths: []string{"/acme/payment"},
 	}
 	if _, err := reader.ReadFile(context.Background(), "", "/acme/payment/.gitslice/automations.yaml"); err == nil {
 		t.Fatal("workspaceDiskTreeReader.ReadFile followed symlink outside workspace root")

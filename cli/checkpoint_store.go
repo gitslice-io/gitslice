@@ -94,12 +94,12 @@ func (r Runner) takeCheckpointWithState(
 	existingLoaded bool,
 	precomputed *workspaceEdits,
 ) (checkpointRecord, bool, []checkpointRecord, error) {
-	baseCommit := lw.baseCommit()
+	baseCommit := lw.BaseCommit()
 	var reported workspaceEdits
 	if precomputed != nil {
 		reported = *precomputed
 	} else {
-		source := overlayEditSource{fs: lw.layerView(), ws: ws, mountRoot: lw.root, useLayerBase: true}
+		source := overlayEditSource{fs: lw.LayerView(), ws: ws, mountRoot: lw.Root, useLayerBase: true}
 		var err error
 		reported, err = source.edits(ctx, BaseSnapshot{CommitID: baseCommit}, 0)
 		if err != nil {
@@ -134,7 +134,7 @@ func (r Runner) takeCheckpointWithState(
 					return checkpointRecord{}, false, existing, err
 				}
 				if cp.Mode == lazyfs.ModeSymlink {
-					target, err := os.Readlink(filepath.Join(lw.root, filepath.FromSlash(rel)))
+					target, err := os.Readlink(filepath.Join(lw.Root, filepath.FromSlash(rel)))
 					if err != nil {
 						return checkpointRecord{}, false, existing, err
 					}
@@ -143,7 +143,7 @@ func (r Runner) takeCheckpointWithState(
 					}
 				} else {
 					if mountRoot == nil {
-						if mountRoot, err = os.OpenRoot(lw.root); err != nil {
+						if mountRoot, err = os.OpenRoot(lw.Root); err != nil {
 							return checkpointRecord{}, false, existing, err
 						}
 					}
@@ -171,7 +171,7 @@ func (r Runner) takeCheckpointWithState(
 		edits = append(edits, cp)
 	}
 	if !existingLoaded {
-		existing, err = r.checkpoints(lw.id)
+		existing, err = r.checkpoints(lw.ID)
 		if err != nil {
 			return checkpointRecord{}, false, nil, err
 		}
@@ -193,13 +193,13 @@ func (r Runner) takeCheckpointWithState(
 		BaseCommit: baseCommit,
 		Edits:      edits,
 	}
-	if err := writeExclusiveCheckpointFile(r.checkpointDir(lw.id), number, &cp); err != nil {
+	if err := writeExclusiveCheckpointFile(r.checkpointDir(lw.ID), number, &cp); err != nil {
 		return cp, false, existing, err
 	}
 	var all []checkpointRecord
 	if cp.Number != number {
 		// Another command allocated concurrently; refresh before pruning.
-		if refreshed, rErr := r.checkpoints(lw.id); rErr == nil {
+		if refreshed, rErr := r.checkpoints(lw.ID); rErr == nil {
 			all = refreshed
 		} else {
 			all = append(append([]checkpointRecord(nil), existing...), cp)
@@ -207,7 +207,7 @@ func (r Runner) takeCheckpointWithState(
 	} else {
 		all = append(append([]checkpointRecord(nil), existing...), cp)
 	}
-	all = r.pruneCheckpoints(lw.id, all)
+	all = r.pruneCheckpoints(lw.ID, all)
 	return cp, true, all, nil
 }
 

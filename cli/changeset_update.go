@@ -176,7 +176,7 @@ func (r Runner) runStackModifyWithVerify(ctx context.Context, opts commandOption
 	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
 		return err
 	} else if isLazy {
-		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.rec.BaseCommit, ws.BaseCommitID)
+		ancestorBaseCommit := firstNonEmpty(state.BaseCommitID, view.Record().BaseCommit, ws.BaseCommitID)
 		ancestorEdits, err := r.resolveStackAncestorEdits(ctx, conn, cfg, ancestorBaseCommit, stack, cs.ParentChangesetId)
 		if err != nil {
 			return err
@@ -406,8 +406,8 @@ func (r Runner) runStackModifyWithSync(ctx context.Context, opts commandOptions,
 		driver    workspaceSyncDriver
 	)
 	if lazy != nil {
-		if oldBaseCommitID == lazy.baseCommit() {
-			oldManifest, err := lazy.baseManifest()
+		if oldBaseCommitID == lazy.BaseCommit() {
+			oldManifest, err := lazy.BaseManifest()
 			if err != nil {
 				return err
 			}

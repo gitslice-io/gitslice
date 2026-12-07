@@ -13,7 +13,12 @@ import (
 	"gitslice.io/gitslice/client/lazyfs"
 )
 
-var forkMountRunner = func(r Runner, ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string) error {
+var forkMountRunner func(r Runner, ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string) error
+
+func runForkMount(r Runner, ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string) error {
+	if forkMountRunner != nil {
+		return forkMountRunner(r, ctx, opts, sliceArg, dirArg, workspaceID)
+	}
 	return r.runMount(ctx, opts, sliceArg, dirArg, workspaceID, false, false, nil, nil, "")
 }
 
@@ -52,7 +57,7 @@ func (r Runner) runCheckpointList(opts commandOptions) error {
 	if err != nil {
 		return err
 	}
-	all, err := r.checkpoints(lw.id)
+	all, err := r.checkpoints(lw.ID)
 	if err != nil {
 		return err
 	}
@@ -74,7 +79,7 @@ func (r Runner) runCheckpointList(opts commandOptions) error {
 			label = "(no message)"
 		}
 		base := ""
-		if cp.BaseCommit != lw.baseCommit() {
+		if cp.BaseCommit != lw.BaseCommit() {
 			base = " (older base; gs fork it)"
 		}
 		fmt.Fprintf(r.Stdout, "%d\t%s\t%s\t%s%s\n", cp.Number, cp.CreatedAt, editCountText(len(cp.Edits)), label, base)
@@ -101,7 +106,7 @@ func (r Runner) runRewind(ctx context.Context, opts commandOptions, selector str
 	if err != nil {
 		return err
 	}
-	all, err := r.checkpoints(lw.id)
+	all, err := r.checkpoints(lw.ID)
 	if err != nil {
 		return err
 	}
@@ -115,30 +120,35 @@ func (r Runner) runRewind(ctx context.Context, opts commandOptions, selector str
 		if target, err = findCheckpointIn(all, selector); err != nil {
 			return err
 		}
-		if target.BaseCommit != lw.baseCommit() {
+		if target.BaseCommit != lw.BaseCommit() {
 			return userError("checkpoint_on_older_base", fmt.Sprintf("checkpoint %d was taken on an older base, before the workspace moved (gs sync)", target.Number), fmt.Sprintf("Open it in a new workspace: gs fork %d <dir>.", target.Number))
 		}
-		editsSnap, err = lw.fetchEditsSnapshot()
+		editsSnap, err = lw.FetchEditsSnapshot()
 		if err != nil {
 			return err
 		}
-		reported, err = editsSnap.reportedEdits(ctx, lw, ws)
+		reported, err = reportedEditsFromSnapshot(ctx, lw, ws, editsSnap)
 		if err != nil {
 			return err
+		}
+		reportedPaths := make(map[string]bool, len(reported.edits))
+		for _, edit := range reported.edits {
+			reportedPaths[edit.Path] = true
 		}
 		switchOpts = lazySwitchOptions{
-			editsSnap:                 editsSnap,
-			reported:                  reported,
-			existingCheckpoints:       all,
-			existingCheckpointsLoaded: true,
-			skipAutoCheckpoint:        false,
+			EditsSnap:                 editsSnap,
+			ReportedEditPaths:         reportedPaths,
+			ReportedPayload:           reported,
+			ExistingCheckpoints:       all,
+			ExistingCheckpointsLoaded: true,
+			SkipAutoCheckpoint:        false,
 		}
 	} else {
-		editsSnap, err = lw.fetchEditsSnapshot()
+		editsSnap, err = lw.FetchEditsSnapshot()
 		if err != nil {
 			return err
 		}
-		reported, err = editsSnap.reportedEdits(ctx, lw, ws)
+		reported, err = reportedEditsFromSnapshot(ctx, lw, ws, editsSnap)
 		if err != nil {
 			return err
 		}
@@ -149,7 +159,7 @@ func (r Runner) runRewind(ctx context.Context, opts commandOptions, selector str
 		found := false
 		for i := len(allAfter) - 1; i >= 0; i-- {
 			cp := allAfter[i]
-			if cp.BaseCommit == lw.baseCommit() && !sameCheckpointEdits(cp.Edits, current.Edits) {
+			if cp.BaseCommit == lw.BaseCommit() && !sameCheckpointEdits(cp.Edits, current.Edits) {
 				target, found = cp, true
 				break
 			}
@@ -157,16 +167,21 @@ func (r Runner) runRewind(ctx context.Context, opts commandOptions, selector str
 		if !found {
 			return userError("no_checkpoint_to_rewind_to", "no earlier checkpoint on this base differs from the workspace now", "gs checkpoint list shows them; gs fork <n> <dir> opens one taken on an older base.")
 		}
-		if target.BaseCommit != lw.baseCommit() {
+		if target.BaseCommit != lw.BaseCommit() {
 			return userError("checkpoint_on_older_base", fmt.Sprintf("checkpoint %d was taken on an older base, before the workspace moved (gs sync)", target.Number), fmt.Sprintf("Open it in a new workspace: gs fork %d <dir>.", target.Number))
 		}
 		// We already took the "before gs rewind" checkpoint above.
+		reportedPaths := make(map[string]bool, len(reported.edits))
+		for _, edit := range reported.edits {
+			reportedPaths[edit.Path] = true
+		}
 		switchOpts = lazySwitchOptions{
-			editsSnap:                 editsSnap,
-			reported:                  reported,
-			existingCheckpoints:       allAfter,
-			existingCheckpointsLoaded: true,
-			skipAutoCheckpoint:        true,
+			EditsSnap:                 editsSnap,
+			ReportedEditPaths:         reportedPaths,
+			ReportedPayload:           reported,
+			ExistingCheckpoints:       allAfter,
+			ExistingCheckpointsLoaded: true,
+			SkipAutoCheckpoint:        true,
 		}
 	}
 	cfg, conn, err := r.lazyRemote()
@@ -197,7 +212,7 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 	if err != nil {
 		return err
 	}
-	cp, err := r.findCheckpoint(lw.id, selector)
+	cp, err := r.findCheckpoint(lw.ID, selector)
 	if err != nil {
 		return err
 	}
@@ -232,7 +247,7 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 			}
 			_ = os.RemoveAll(r.mountStateDir(rec.ID))
 		}()
-		if err := forkMountRunner(r, ctx, quiet, "", abs, rec.ID); err != nil {
+		if err := runForkMount(r, ctx, quiet, "", abs, rec.ID); err != nil {
 			return err
 		}
 		forked := r
@@ -241,7 +256,7 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 		if err != nil || fw == nil {
 			return fmt.Errorf("the fork mounted at %s but gs cannot open it: %v", abs, err)
 		}
-		fw.manifest = base
+		fw.Manifest = base
 		if len(cp.Edits) > 0 {
 			ws, err := forked.readWorkspaceConfig()
 			if err != nil {
@@ -256,7 +271,7 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 			if err != nil {
 				return err
 			}
-			if err := forked.switchLazyWorkspaceWithDiff(ctx, fw, ws, nil, diff, lazySwitchOptions{skipAutoCheckpoint: true}); err != nil {
+			if err := forked.switchLazyWorkspaceWithDiff(ctx, fw, ws, nil, diff, lazySwitchOptions{SkipAutoCheckpoint: true}); err != nil {
 				return err
 			}
 		}
@@ -264,7 +279,7 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 		return r.writeForkOutput(opts, cp, abs)
 	}
 
-	if err := forkMountRunner(r, ctx, quiet, lw.rec.Account+":"+lw.rec.Slice, abs, ""); err != nil {
+	if err := runForkMount(r, ctx, quiet, lw.Rec.Account+":"+lw.Rec.Slice, abs, ""); err != nil {
 		return err
 	}
 	cleanup := true
@@ -293,11 +308,11 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 		base       *lazyfs.Manifest
 		switchBase *lazyfs.Manifest
 	)
-	if cp.BaseCommit == fw.baseCommit() {
-		if base, err = fw.baseManifest(); err != nil {
+	if cp.BaseCommit == fw.BaseCommit() {
+		if base, err = fw.BaseManifest(); err != nil {
 			return err
 		}
-	} else if copiedBase, ok := r.copyLocalManifestToWorkspace(lw, fw.id, cp.BaseCommit); ok {
+	} else if copiedBase, ok := r.copyLocalManifestToWorkspace(lw, fw.ID, cp.BaseCommit); ok {
 		base = copiedBase
 		switchBase = copiedBase
 	} else {
@@ -318,7 +333,7 @@ func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir 
 	if err := forked.switchLazyWorkspaceWithDiff(ctx, fw, ws, switchBase, diff, lazySwitchOptions{}); err != nil {
 		return err
 	}
-	if base.CommitID() != lw.baseCommit() || base.CommitID() != origBaseCommit {
+	if base.CommitID() != lw.BaseCommit() || base.CommitID() != origBaseCommit {
 		if err := forked.commitWorkspaceBase(ws, WorkspaceState{BaseCommitID: base.CommitID()}, manifestSnapshot(base)); err != nil {
 			return err
 		}
@@ -345,12 +360,12 @@ func (r Runner) localManifestPathForCommit(lw *lazyWorkspace, commitID string) (
 	if commitID == "" {
 		return "", false
 	}
-	p := r.mountManifestPath(lw.id, commitID)
+	p := r.mountManifestPath(lw.ID, commitID)
 	if _, err := os.Stat(p); err == nil {
 		return p, true
 	}
-	if commitID == lw.rec.BaseCommit {
-		legacy := filepath.Join(r.mountStateDir(lw.id), "manifest")
+	if commitID == lw.Rec.BaseCommit {
+		legacy := filepath.Join(r.mountStateDir(lw.ID), "manifest")
 		if _, err := os.Stat(legacy); err == nil {
 			return legacy, true
 		}
@@ -399,7 +414,7 @@ func (r Runner) prepareForkMountRecord(ctx context.Context, lw *lazyWorkspace, c
 	}()
 
 	if localBase, ok := r.copyLocalManifestToWorkspace(lw, id, cp.BaseCommit); ok {
-		serverAddr := lw.rec.ServerAddr
+		serverAddr := lw.Rec.ServerAddr
 		if serverAddr == "" {
 			if cfg, cfgErr := r.readUserConfig(); cfgErr == nil {
 				serverAddr = cfg.ServerAddr
@@ -407,17 +422,17 @@ func (r Runner) prepareForkMountRecord(ctx context.Context, lw *lazyWorkspace, c
 		}
 		rec = mountRecord{
 			ID:             id,
-			Account:        lw.rec.Account,
-			Slice:          lw.rec.Slice,
+			Account:        lw.Rec.Account,
+			Slice:          lw.Rec.Slice,
 			MountPath:      abs,
 			ServerAddr:     serverAddr,
 			BaseCommit:     localBase.CommitID(),
 			Files:          manifestFileCount(localBase),
 			CreatedAt:      time.Now().UTC().Format(time.RFC3339),
-			SliceID:        lw.rec.SliceID,
-			DefinitionHash: lw.rec.DefinitionHash,
-			IncludedPaths:  append([]string(nil), lw.rec.IncludedPaths...),
-			ConversationID: lw.rec.ConversationID,
+			SliceID:        lw.Rec.SliceID,
+			DefinitionHash: lw.Rec.DefinitionHash,
+			IncludedPaths:  append([]string(nil), lw.Rec.IncludedPaths...),
+			ConversationID: lw.Rec.ConversationID,
 		}
 		if err = r.writeMountRecord(rec); err != nil {
 			return rec, nil, err
@@ -439,7 +454,7 @@ func (r Runner) prepareForkMountRecord(ctx context.Context, lw *lazyWorkspace, c
 	}
 	var checkout *receivedCheckout
 	if err = retryUnavailable(callCtx, listingRetryBackoff, func() (err error) {
-		checkout, err = receiveCheckoutListingAt(callCtx, conn, lw.rec.Ref(), cp.BaseCommit, cache)
+		checkout, err = receiveCheckoutListingAt(callCtx, conn, lw.Rec.Ref(), cp.BaseCommit, cache)
 		return err
 	}); err != nil {
 		return rec, nil, err
@@ -470,7 +485,7 @@ func (r Runner) prepareForkMountRecord(ctx context.Context, lw *lazyWorkspace, c
 		SliceID:        checkout.slice.GetId(),
 		DefinitionHash: checkout.slice.GetDefinitionHash(),
 		IncludedPaths:  checkout.slice.GetDefinition().GetIncludedPaths(),
-		ConversationID: lw.rec.ConversationID,
+		ConversationID: lw.Rec.ConversationID,
 	}
 	if err = r.writeMountRecord(rec); err != nil {
 		return rec, nil, err

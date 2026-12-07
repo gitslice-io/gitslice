@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/doctor"
 	"gitslice.io/gitslice/contracts/configvalidate"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
@@ -462,7 +463,7 @@ automations:
 	if err := r.Run(context.Background(), []string{"automation", "validate", "--json"}); err != nil {
 		t.Fatalf("gs automation validate --json failed: %v\nstderr=%s", err, stderr.String())
 	}
-	var out automationValidateOutput
+	var out auto.ValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("decode JSON: %v\nout=%s", err, stdout.String())
 	}
@@ -475,7 +476,7 @@ automations:
 	if err := r.Run(context.Background(), []string{"automation", "validate", "--offline", "--json"}); err != nil {
 		t.Fatalf("gs automation validate --offline failed: %v", err)
 	}
-	var offlineOut automationValidateOutput
+	var offlineOut auto.ValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &offlineOut); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -491,7 +492,7 @@ automations:
 	if err := r.Run(context.Background(), []string{"automation", "validate", "--offline", "--json"}); err == nil {
 		t.Fatal("expected missing worker script to fail gs automation validate")
 	}
-	var missErr automationValidateOutput
+	var missErr auto.ValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &missErr); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -503,7 +504,7 @@ automations:
 	if err := r.Run(context.Background(), []string{"automation", "validate", "--offline", "--severity=warn", "--json"}); err != nil {
 		t.Fatalf("expected --severity=warn to exit 0, got: %v", err)
 	}
-	var missWarn automationValidateOutput
+	var missWarn auto.ValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &missWarn); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}

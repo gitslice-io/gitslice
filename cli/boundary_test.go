@@ -45,6 +45,7 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/agent":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/alias":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/auth":      false,
+		"gitslice.io/gitslice/cli/internal/cmd/auto":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/blame":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/browse":    false,
 		"gitslice.io/gitslice/cli/internal/cmd/claims":    false,
@@ -55,8 +56,10 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/group":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/importcmd": false,
 		"gitslice.io/gitslice/cli/internal/cmd/mcp":       false,
+		"gitslice.io/gitslice/cli/internal/cmd/mount":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/policy":    false,
 		"gitslice.io/gitslice/cli/internal/cmd/rpc":       false,
+		"gitslice.io/gitslice/cli/internal/cmd/runner":    false,
 		"gitslice.io/gitslice/cli/internal/cmd/schema":    false,
 		"gitslice.io/gitslice/cli/internal/cmd/search":    false,
 		"gitslice.io/gitslice/cli/internal/cmd/secret":    false,
@@ -244,7 +247,7 @@ func TestCLICommandSubpackagesAreIsolated(t *testing.T) {
 // remaining domain (runner, auto, mount, changeset, stack, workspace) moves
 // into cli/internal/cmd/<domain> or cli/internal/<engine>.
 func TestRootCLIPackageFileCountRatchet(t *testing.T) {
-	const maxRootCLIFiles = 103
+	const maxRootCLIFiles = 81
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("readdir: %v", err)

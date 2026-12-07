@@ -1,0 +1,415 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/cli/internal/runnerd"
+	"gitslice.io/gitslice/cli/internal/transfer"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/workspace"
+)
+
+// StartOptions configures `gs runner start`.
+type StartOptions struct {
+	Name                   string
+	Account                string
+	Labels                 []string
+	PollInterval           time.Duration
+	PollIntervalSet        bool
+	Concurrency            int
+	ContainerRuntime       string
+	IdleTimeout            time.Duration
+	DetachAfter            time.Duration
+	DetachSet              bool
+	EventsOnly             bool
+	EventsSocket           string
+	Once                   bool
+	NoAutoUpgrade          bool
+	AutoUpgradeInterval    time.Duration
+	AutoUpgradeIntervalSet bool
+}
+
+func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	start := StartOptions{}
+	startCmd := &cobra.Command{
+		Use:   "start",
+		Short: "Start a local CI & automation runner daemon (or --events-only push listener)",
+		Args:  clibase.NoArgs("gs runner start [--name NAME] [--events-only] [--once] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			start.DetachSet = cmd.Flags().Changed("detach-after")
+			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
+			start.AutoUpgradeIntervalSet = cmd.Flags().Changed("auto-upgrade-interval")
+			return runStart(cmd.Context(), app, deps, *opts, start)
+		},
+	}
+	startCmd.Flags().StringVar(&start.Name, "name", start.Name, "name the runner registers with; starting again with the same name finds the same runner, with the slices that use it and the name gs runner rename gave it")
+	startCmd.Flags().BoolVar(&start.EventsOnly, "events-only", false, "listen for push events over a persistent connection without executing CI checks (no Docker/Podman required; recommended default for coding agents)")
+	startCmd.Flags().BoolVar(&start.Once, "once", false, "run a single CI check batch or runs_on job and exit (ephemeral mode for disposable VMs or autoscaled containers)")
+	startCmd.Flags().StringVar(&start.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same runner process (env GITSLICE_RUNNER_ACCOUNT)")
+	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
+	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for action.bash runs_on jobs when --account is set")
+	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
+	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
+	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
+	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", runnerd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_RUNNER_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
+	startCmd.Flags().StringVar(&start.EventsSocket, "events-socket", "", "local Unix socket path for multiplexing gs auto watch push events over this runner's connection (default ~/.gitslice/runner-events.sock; \"none\" to disable; env GITSLICE_RUNNER_EVENTS_SOCK)")
+	startCmd.Flags().BoolVar(&start.NoAutoUpgrade, "no-auto-upgrade", false, "disable automatic self-upgrade to newer gs releases while idle (env GS_RUNNER_AUTO_UPGRADE=0)")
+	startCmd.Flags().DurationVar(&start.AutoUpgradeInterval, "auto-upgrade-interval", runnerd.DefaultAutoUpgradeInterval, "how often to check for a newer gs release while idle (env GS_RUNNER_AUTO_UPGRADE_INTERVAL)")
+	_ = startCmd.Flags().MarkHidden("idle-timeout")
+	return startCmd
+}
+
+func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Options, in StartOptions) error {
+	if in.EventsOnly && in.Once {
+		return clibase.UserError("invalid_args", "--once cannot be combined with --events-only", "Use --once for ephemeral CI/automation runners that execute one job and exit.")
+	}
+	if in.EventsOnly && strings.TrimSpace(in.Account) != "" {
+		return clibase.UserError("invalid_args", "--events-only cannot be combined with --account", "Omit --events-only if you want this runner to execute CI checks and runs_on jobs.")
+	}
+	if strings.TrimSpace(in.ContainerRuntime) != "" {
+		pref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
+		if err != nil {
+			return clibase.UserError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
+		}
+		prev, hadPrev := os.LookupEnv(checkexec.ContainerRuntimeEnv)
+		if pref == "" {
+			_ = os.Unsetenv(checkexec.ContainerRuntimeEnv)
+		} else {
+			_ = os.Setenv(checkexec.ContainerRuntimeEnv, pref)
+		}
+		defer func() {
+			if hadPrev {
+				_ = os.Setenv(checkexec.ContainerRuntimeEnv, prev)
+			} else {
+				_ = os.Unsetenv(checkexec.ContainerRuntimeEnv)
+			}
+		}()
+	}
+	if !in.EventsOnly {
+		maybePromptInstallContainerRuntime(ctx, app, deps, opts, in.ContainerRuntime, in.EventsOnly)
+		checks := doctorChecks(ctx, app, deps)
+		if !opts.Quiet {
+			for _, check := range checks {
+				if check.Status != "ok" {
+					fmt.Fprintf(app.Stderr(), "%s  %s  %s\n", check.Status, check.Name, check.Detail)
+				}
+			}
+		}
+	}
+	idleTimeout := in.IdleTimeout
+	if idleTimeout <= 0 {
+		if value, ok := os.LookupEnv("GITSLICE_RUNNER_IDLE_TIMEOUT"); ok {
+			if parsed, err := time.ParseDuration(value); err == nil {
+				idleTimeout = parsed
+			}
+		}
+	}
+
+	cfg, err := app.ReadUserConfig()
+	if err != nil {
+		return err
+	}
+
+	if !in.EventsOnly && !in.Once {
+		maybeHintRunnerInstall(app, deps, opts, in)
+	}
+
+	runtimeName := runnerd.AutomationRuntimeName
+	if in.EventsOnly {
+		runtimeName = runnerd.EventsRuntimeName
+	}
+
+	root := app.Cwd()
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
+
+	detachAfter := time.Duration(0)
+	if !in.EventsOnly && !in.Once {
+		detachAfter, err = runnerd.DetachAfterFor(in.DetachSet, in.DetachAfter)
+		if err != nil {
+			return err
+		}
+	}
+	var upgradeCfg runnerd.AutoUpgradeConfig
+	if !in.Once {
+		upgradeCfg, err = runnerd.ResolveAutoUpgradeConfig(
+			in.NoAutoUpgrade,
+			in.AutoUpgradeInterval,
+			in.AutoUpgradeIntervalSet,
+			app.Version(),
+			app.HomeDir(),
+			deps.ReleasePublicKey,
+			app.Stderr(),
+			opts.Quiet,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	signalCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	runCtx, cancelRun := context.WithCancel(signalCtx)
+	defer cancelRun()
+	pollCtx, cancelPoll := context.WithCancel(runCtx)
+	defer cancelPoll()
+
+	runnerAccount := ""
+	if !in.EventsOnly {
+		runnerAccount = strings.TrimSpace(in.Account)
+		if runnerAccount == "" {
+			runnerAccount = strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_ACCOUNT"))
+		}
+	}
+	runnerLabels := append([]string(nil), in.Labels...)
+	if len(runnerLabels) == 0 {
+		if raw := strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_LABELS")); raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					runnerLabels = append(runnerLabels, trimmed)
+				}
+			}
+		}
+	}
+
+	host := buildHostCallbacks(app, deps, cfg, opts)
+	var runnerOnce sync.Once
+	var runnerWG sync.WaitGroup
+	if runnerAccount != "" {
+		origReportOnline := host.ReportOnline
+		host.ReportOnline = func(daemonID string) error {
+			runnerOnce.Do(func() {
+				runnerWG.Add(1)
+				go func() {
+					defer runnerWG.Done()
+					var onJobDone func()
+					if in.Once {
+						onJobDone = func() {
+							if !opts.Quiet {
+								fmt.Fprintln(app.Stderr(), "runner completed single runs_on job (--once); exiting")
+							}
+							cancelRun()
+						}
+					}
+					_ = runPollLoop(pollCtx, app, deps, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone)
+				}()
+			})
+			if origReportOnline != nil {
+				return origReportOnline(daemonID)
+			}
+			return nil
+		}
+	}
+
+	daemon := runnerd.NewDaemon(runCtx, host)
+	daemon.WorkingDir = root
+	daemon.Name = in.Name
+	daemon.Runtime = runtimeName
+	daemon.EventsOnly = in.EventsOnly
+	daemon.Once = in.Once
+	daemon.Labels = runnerLabels
+	if !in.EventsOnly {
+		concurrency := in.Concurrency
+		if in.Once && concurrency == 0 {
+			concurrency = 1
+		}
+		daemon.CheckSlots = runnerd.CheckSlotsFor(concurrency)
+	}
+	daemon.DetachAfter = detachAfter
+	daemon.EventsSocket = runnerd.ResolveEventsSocketPath(in.EventsSocket, app.HomeDir(), os.Getenv)
+	if !in.Once {
+		daemon.AutoUpgrade = runnerd.NewAutoUpgrader(upgradeCfg)
+	}
+	daemon.Quiet = opts.Quiet
+	runErr := daemon.Run(runCtx, runtimeName, idleTimeout, true)
+	cancelPoll()
+	cancelRun()
+	stopSignals()
+	runnerWG.Wait()
+	if errors.Is(runErr, runnerd.ErrUpgradeRestart) {
+		return runnerd.RestartUpgradedRunner(daemon.UpgradedBinaryPath(), os.Args, os.Environ())
+	}
+	return runErr
+}
+
+func buildHostCallbacks(app clibase.App, deps Deps, cfg workspace.UserConfig, opts clibase.Options) runnerd.HostCallbacks {
+	return runnerd.HostCallbacks{
+		ServerAddr:          cfg.ServerAddr,
+		Token:               cfg.Token,
+		Home:                app.HomeDir(),
+		Insecure:            deps.Insecure || opts.Insecure,
+		Version:             app.Version(),
+		Stdout:              app.Stdout(),
+		Stderr:              app.Stderr(),
+		Dial:                deps.dial(app),
+		DialStream:          deps.dialStream(app),
+		DialLazy:            deps.DialLazy,
+		AuthContext:         deps.authContext(cfg),
+		UsesNonLoopbackTLS:  deps.UsesNonLoopbackTLS,
+		InsecureFromContext: deps.InsecureFromContext,
+		EnvServerAddr:       deps.envServerAddr(app),
+		ObjectCache:         deps.objectCache(app),
+		FetchCheckBatch: func(ctx context.Context, rf runnerd.BatchReadClient, cache *clientcache.ObjectCache, rootTreeID string, targets []runnerd.BatchReadTarget, workers int) error {
+			readTargets := make([]transfer.RemoteReadTarget, len(targets))
+			for i, t := range targets {
+				readTargets[i] = transfer.RemoteReadTarget{Path: t.Path, ContentHash: t.ContentHash, Size: t.Size}
+			}
+			_, err := transfer.NewManager(rf, nil, nil, cache).FetchFilesToCache(ctx, transfer.FetchRequest{
+				RootTreeID: rootTreeID,
+				Targets:    readTargets,
+				Workers:    workers,
+			})
+			return err
+		},
+		CheckTreeWriter: deps.checkTreeWriter(),
+		ReportOnline: func(daemonID string) error {
+			if opts.JSONOutput() {
+				return app.WriteJSONOutput(opts, map[string]string{
+					"daemon_id": daemonID,
+					"status":    "online",
+				})
+			}
+			if !opts.Quiet {
+				fmt.Fprintf(app.Stdout(), "runner %s online\n", daemonID)
+			}
+			return nil
+		},
+	}
+}
+
+func newDoctorCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check whether this machine can run a CI & automation runner",
+		Args:  clibase.NoArgs("gs runner doctor [--json]"),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runDoctor(cmd.Context(), app, deps, *opts)
+		},
+	}
+}
+
+func runDoctor(ctx context.Context, app clibase.App, deps Deps, opts clibase.Options) error {
+	checks := doctorChecks(ctx, app, deps)
+	if opts.JSONOutput() {
+		if err := app.WriteJSONOutput(opts, runnerd.DoctorOutput{Checks: checks}); err != nil {
+			return err
+		}
+	} else if !opts.Quiet {
+		for _, check := range checks {
+			fmt.Fprintf(app.Stdout(), "%s  %s  %s\n", check.Status, check.Name, check.Detail)
+		}
+	}
+	return runnerd.DoctorFailure(checks)
+}
+
+func doctorChecks(ctx context.Context, app clibase.App, deps Deps) []runnerd.DoctorCheck {
+	cfg, cfgErr := app.ReadPartialUserConfig()
+	return runnerd.RunDoctorChecks(ctx, runnerd.DoctorConfig{
+		Token:         cfg.Token,
+		SubjectID:     cfg.SubjectID,
+		ConfigPath:    app.UserConfigPath(),
+		ConfigErr:     cfgErr,
+		DescribeToken: deps.DescribeToken,
+	}, runnerd.MergeDoctorProbes(deps.DoctorProbes))
+}
+
+func maybeHintRunnerInstall(app clibase.App, deps Deps, opts clibase.Options, in StartOptions) {
+	if opts.Quiet || opts.JSONOutput() {
+		return
+	}
+	p := runnerd.MergeServiceProbes(deps.ServiceProbes)
+	if p.OSName != "linux" && p.OSName != "darwin" {
+		return
+	}
+	if runnerd.RunningUnderServiceManager(p.Environ()) {
+		return
+	}
+	if runnerd.IsServiceInstalled(p, app.HomeDir(), in.Name) {
+		return
+	}
+	installOpts := runnerd.InstallOptions{
+		Name:             in.Name,
+		Account:          in.Account,
+		Labels:           in.Labels,
+		Concurrency:      in.Concurrency,
+		ContainerRuntime: in.ContainerRuntime,
+		NoAutoUpgrade:    in.NoAutoUpgrade,
+	}
+	if in.PollIntervalSet {
+		installOpts.PollInterval = in.PollInterval
+	}
+	fmt.Fprintf(app.Stderr(), "hint: runner service is not installed on this machine; run %q to configure all container and host runtimes and keep the runner active in the background.\n", runnerd.FormatInstallCommand(installOpts))
+}
+
+func newInstallCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	in := runnerd.InstallOptions{}
+	cmd := &cobra.Command{
+		Use:   "install",
+		Short: "Install a CI & automation runner (or --events-only listener) as a background user service",
+		Args:  clibase.NoArgs("gs runner install [--name NAME] [--events-only] [--account ACCOUNT] [--label LABEL]... [--concurrency N] [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			in.DetachSet = cmd.Flags().Changed("detach-after")
+			return runInstall(cmd.Context(), app, deps, *opts, in)
+		},
+	}
+	cmd.Flags().StringVar(&in.Name, "name", "", "runner name (defaults to this machine name)")
+	cmd.Flags().BoolVar(&in.EventsOnly, "events-only", false, "install an event-listener-only daemon (no Docker/Podman required; never executes CI checks)")
+	cmd.Flags().StringVar(&in.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same runner service")
+	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
+	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
+	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
+	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
+	cmd.Flags().DurationVar(&in.DetachAfter, "detach-after", runnerd.DefaultDetachAfter, "detach from the server after this long idle (0 = stay connected)")
+	cmd.Flags().BoolVar(&in.NoAutoUpgrade, "no-auto-upgrade", false, "disable automatic self-upgrade to newer gs releases while idle")
+	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
+	return cmd
+}
+
+func newUninstallCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	return &cobra.Command{
+		Use:   "uninstall [NAME]",
+		Short: "Stop and remove an installed runner service",
+		Args:  clibase.MaxArgs(1, "gs runner uninstall [NAME]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			return runUninstall(cmd.Context(), app, deps, *opts, name)
+		},
+	}
+}
+
+func runInstall(ctx context.Context, app clibase.App, deps Deps, opts clibase.Options, in runnerd.InstallOptions) error {
+	if _, err := runnerd.NormalizedServiceName(in.Name); err != nil {
+		return err
+	}
+	if _, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime); err != nil {
+		return clibase.UserError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
+	}
+	if !in.Print && !in.EventsOnly {
+		maybePromptInstallContainerRuntime(ctx, app, deps, opts, in.ContainerRuntime, in.EventsOnly)
+	}
+	workingDir, err := filepath.Abs(app.HomeDir())
+	if err != nil {
+		return err
+	}
+	return runnerd.InstallService(ctx, runnerd.MergeServiceProbes(deps.ServiceProbes), app.HomeDir(), workingDir, in, opts.Quiet, app.Stdout())
+}
+
+func runUninstall(ctx context.Context, app clibase.App, deps Deps, opts clibase.Options, requestedName string) error {
+	return runnerd.UninstallService(ctx, runnerd.MergeServiceProbes(deps.ServiceProbes), app.HomeDir(), requestedName, opts.Quiet, app.Stdout())
+}

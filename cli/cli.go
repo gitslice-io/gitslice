@@ -14,6 +14,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/agent"
 	"gitslice.io/gitslice/cli/internal/cmd/alias"
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/blame"
 	"gitslice.io/gitslice/cli/internal/cmd/browse"
 	"gitslice.io/gitslice/cli/internal/cmd/claims"
@@ -24,8 +25,10 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/group"
 	"gitslice.io/gitslice/cli/internal/cmd/importcmd"
 	"gitslice.io/gitslice/cli/internal/cmd/mcp"
+	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
 	"gitslice.io/gitslice/cli/internal/cmd/policy"
 	"gitslice.io/gitslice/cli/internal/cmd/rpc"
+	"gitslice.io/gitslice/cli/internal/cmd/runner"
 	"gitslice.io/gitslice/cli/internal/cmd/schema"
 	"gitslice.io/gitslice/cli/internal/cmd/search"
 	"gitslice.io/gitslice/cli/internal/cmd/secret"
@@ -202,7 +205,7 @@ func (r Runner) rootCommand() *cobra.Command {
 		importcmd.NewMigrateCommand(app, opts, importDeps),
 	)
 	addGroup(groupWorkspace, r.workspaceCommands(opts)...)
-	addGroup(groupWorkspace, r.mountCommands(opts)...)
+	addGroup(groupWorkspace, mountcmd.NewCommands(app, opts, r.mountDeps())...)
 	addGroup(groupWorkspace, r.statusCommands(opts)...)
 	addGroup(groupWorkspace, r.historyCommands(opts)...)
 	addGroup(groupWorkspace, blame.NewCommand(app, opts))
@@ -225,8 +228,8 @@ func (r Runner) rootCommand() *cobra.Command {
 		slice.NewCommand(app, opts, r.sliceDeps(app, opts)),
 		policy.NewCommand(app, opts),
 		secret.NewCommand(app, opts),
-		r.automationCommand(opts),
-		r.runnerCommand(opts),
+		auto.NewCommand(app, opts, r.autoDeps()),
+		runner.NewCommand(app, opts, r.runnerDeps()),
 		agent.NewCommand(app, opts),
 		mcp.NewCommand(app, opts, r.mcpDeps()),
 	)
@@ -309,8 +312,96 @@ func (r Runner) doctorDeps() doctor.Deps {
 		ResolveDialTarget: resolveDialTarget,
 		AuthContext:       authContext,
 		ObjectCacheRoot:   r.objectCacheRoot,
-		ServerHTTPBaseURL: serverHTTPBaseURL,
+		ServerHTTPBaseURL: runner.ServerHTTPBaseURL,
 		Insecure:          r.Insecure,
+	}
+}
+
+func (r Runner) autoDeps() auto.Deps {
+	return auto.Deps{
+		AuthContext: authContext,
+		EvaluateConfigValidation: func(ctx context.Context, opts clibase.Options, params auto.ConfigValidateParams) (auto.ConfigValidateResult, error) {
+			cfgOut, err := doctor.EvaluateConfigValidation(r.asApp(), r.doctorDeps(), ctx, opts, doctor.ConfigValidateParams{
+				Targets:              params.Targets,
+				Severity:             params.Severity,
+				Target:               params.Target,
+				StrictServer:         params.StrictServer,
+				Kind:                 params.Kind,
+				LegacyAutomationMode: params.LegacyAutomationMode,
+			})
+			if err != nil {
+				return auto.ConfigValidateResult{}, err
+			}
+			files := make([]auto.ConfigValidateFile, 0, len(cfgOut.Files))
+			for _, f := range cfgOut.Files {
+				issues := make([]auto.ConfigValidateIssue, 0, len(f.Issues))
+				for _, iss := range f.Issues {
+					issues = append(issues, auto.ConfigValidateIssue{
+						Severity: iss.Severity,
+						Message:  iss.Message,
+						Source:   iss.Source,
+					})
+				}
+				files = append(files, auto.ConfigValidateFile{
+					Path:            f.Path,
+					Valid:           f.Valid,
+					EntryCount:      f.EntryCount,
+					Entries:         f.Entries,
+					ServerValidated: f.ServerValidated,
+					ServerWarning:   f.ServerWarning,
+					Issues:          issues,
+				})
+			}
+			return auto.ConfigValidateResult{
+				Valid:         cfgOut.Valid,
+				ServerWarning: cfgOut.ServerWarning,
+				Files:         files,
+			}, nil
+		},
+		WorkspaceSnapshotEdits: func(ctx context.Context, ws WorkspaceConfig) ([]*corev1.FileEdit, error) {
+			edits, _, err := r.snapshotEdits(ctx, nil, UserConfig{}, ws, false)
+			return edits, err
+		},
+		WithChangesetSession: func(ctx context.Context, requestedID string, fn func(s clibase.Session, changesetID string) error) error {
+			return r.withChangesetSession(ctx, requestedID, func(s *Session, target ChangesetTarget) error {
+				return fn(s, target.ChangesetID)
+			})
+		},
+		ResolveChangesetID: func(s clibase.Session, requestedID string) (string, error) {
+			sess, ok := s.(*Session)
+			if !ok {
+				target, err := r.resolveChangesetTarget(requestedID)
+				if err != nil {
+					return "", err
+				}
+				return target.ChangesetID, nil
+			}
+			target, err := sess.ResolveChangesetTarget(requestedID)
+			if err != nil {
+				return "", err
+			}
+			return target.ChangesetID, nil
+		},
+	}
+}
+
+func (r Runner) runnerDeps() runner.Deps {
+	return runner.Deps{
+		DescribeToken:          doctor.DescribeToken,
+		ReleasePublicKey:       ReleasePublicKey,
+		ObjectCache:            r.objectCache,
+		Dial:                   dial,
+		DialStream:             dialAgentStream,
+		DialLazy:               dialLazy,
+		AuthContext:            authContext,
+		UsesNonLoopbackTLS:     serverUsesNonLoopbackTLS,
+		InsecureFromContext:    insecureFromContext,
+		EnvServerAddr:          envServerAddrOverride,
+		CheckTreeWriter:        runnerd.CheckTreeWriter{EnsureDir: ensureConfinedDir, WriteFile: writeConfinedWorkspaceFile},
+		Insecure:               r.Insecure,
+		DoctorProbes:           r.RunnerDoctorProbes,
+		ServiceProbes:          r.RunnerService,
+		ContainerInstallProbes: r.RunnerContainerInstall,
 	}
 }
 

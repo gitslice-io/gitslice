@@ -856,13 +856,13 @@ func TestUserConfigCacheReloadsOnChange(t *testing.T) {
 	if err := r.writeUserConfig(UserConfig{ServerAddr: "127.0.0.1:9000", Token: "tok-1"}); err != nil {
 		t.Fatal(err)
 	}
-	cache := &userConfigCache{r: r}
-	cfg1, err := cache.get()
+	cache := r.newUserConfigCache()
+	cfg1, err := cache.Get()
 	if err != nil || cfg1.Token != "tok-1" {
 		t.Fatalf("first get = (%+v, %v), want tok-1", cfg1, err)
 	}
 	// Cached hit returns tok-1.
-	cfg2, err := cache.get()
+	cfg2, err := cache.Get()
 	if err != nil || cfg2.Token != "tok-1" {
 		t.Fatalf("cached get = (%+v, %v), want tok-1", cfg2, err)
 	}
@@ -870,13 +870,13 @@ func TestUserConfigCacheReloadsOnChange(t *testing.T) {
 	if err := r.writeUserConfig(UserConfig{ServerAddr: "127.0.0.1:9000", Token: "tok-2"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg3, err := cache.get()
+	cfg3, err := cache.Get()
 	if err != nil || cfg3.Token != "tok-2" {
 		t.Fatalf("reloaded get = (%+v, %v), want tok-2", cfg3, err)
 	}
 	// GS_TOKEN env override must also invalidate cached config.
 	r.Env["GS_TOKEN"] = "env-tok-3"
-	cfg4, err := cache.get()
+	cfg4, err := cache.Get()
 	if err != nil || cfg4.Token != "env-tok-3" {
 		t.Fatalf("env override get = (%+v, %v), want env-tok-3", cfg4, err)
 	}

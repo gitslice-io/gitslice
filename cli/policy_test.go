@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/cmd/policy"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -96,36 +97,11 @@ func TestSecretCreateDefaultsToWorkspaceFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	rIn := Runner{Dir: sub}
-	folder, err := rIn.workspaceFolder("")
+	folder, err := clibase.WorkspaceFolder(rIn.cwd(), "")
 	if err != nil {
 		t.Fatalf("workspaceFolder inside workspace: %v", err)
 	}
 	if folder != "/acme/web" {
 		t.Fatalf("folder = %q, want /acme/web", folder)
-	}
-}
-
-func TestAutomationPromptNonInteractiveChecks(t *testing.T) {
-	def := &corev1.AutomationDefinition{
-		Id: "infra/deploy",
-		Inputs: []*corev1.AutomationInputSpec{
-			{Name: "version", Type: "string", Required: true},
-		},
-		Manual: &corev1.AutomationManualPolicy{
-			Confirm: "Deploy to prod?",
-		},
-	}
-	r := Runner{Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
-	// Missing required input fails non-interactively with invalid_argument.
-	if err := r.promptMissingInputsAndConfirm(commandOptions{NonInteractive: true}, def, map[string]string{}, false); !isUserErrorCode(err, "invalid_argument") {
-		t.Fatalf("missing input err = %v, want invalid_argument", err)
-	}
-	// Missing --yes fails non-interactively with confirmation_required.
-	if err := r.promptMissingInputsAndConfirm(commandOptions{NonInteractive: true}, def, map[string]string{"version": "v1"}, false); !isUserErrorCode(err, "confirmation_required") {
-		t.Fatalf("confirm err = %v, want confirmation_required", err)
-	}
-	// Passing --yes succeeds.
-	if err := r.promptMissingInputsAndConfirm(commandOptions{NonInteractive: true}, def, map[string]string{"version": "v1"}, true); err != nil {
-		t.Fatalf("with --yes err = %v", err)
 	}
 }

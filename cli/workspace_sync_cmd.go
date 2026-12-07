@@ -135,7 +135,7 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 	if err != nil {
 		return err
 	}
-	oldBaseCommitID := firstNonEmpty(state.BaseCommitID, ws.BaseCommitID, lazy.baseCommit())
+	oldBaseCommitID := firstNonEmpty(state.BaseCommitID, ws.BaseCommitID, lazy.BaseCommit())
 	var loadedBase *BaseSnapshot
 	if oldBaseCommitID == "" {
 		snap, err := r.readBaseSnapshot()
@@ -169,19 +169,19 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 		state.ActiveStackID == "" &&
 		state.BaseCommitID == newBaseCommitID &&
 		ws.BaseCommitID == newBaseCommitID &&
-		lazy.baseCommit() == newBaseCommitID &&
-		ws.DefinitionHash == lazy.rec.DefinitionHash &&
-		sameStringSlice(ws.IncludedPaths, lazy.rec.IncludedPaths) {
+		lazy.BaseCommit() == newBaseCommitID &&
+		ws.DefinitionHash == lazy.Rec.DefinitionHash &&
+		sameStringSlice(ws.IncludedPaths, lazy.Rec.IncludedPaths) {
 		_, hasConflicts, err := r.readWorkspaceConflictState()
 		if err != nil {
 			return err
 		}
 		if !hasConflicts {
-			editsSnap, err := lazy.fetchEditsSnapshot()
+			editsSnap, err := lazy.FetchEditsSnapshot()
 			if err != nil {
 				return err
 			}
-			reported, err := editsSnap.reportedEdits(ctx, lazy, ws)
+			reported, err := reportedEditsFromSnapshot(ctx, lazy, ws, editsSnap)
 			if err != nil {
 				return err
 			}
@@ -214,7 +214,7 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 	// "edits" IPC, avoids reading .gs/base_snapshot.json, and diffs manifests
 	// directly without N-entry workingFiles/remoteFiles clones or O(N log N)
 	// full-tree path sorts.
-	if state.ActiveStackID == "" && oldBaseCommitID == lazy.baseCommit() {
+	if state.ActiveStackID == "" && oldBaseCommitID == lazy.BaseCommit() {
 		return r.runLazyMovingSync(ctx, callCtx, opts, conn, cfg, repo, ws, state, lazy, oldBaseCommitID, newBaseCommitID, mergeStrategy, noRegenerate)
 	}
 
@@ -223,12 +223,12 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 	var base BaseSnapshot
 	if loadedBase != nil {
 		base = *loadedBase
-	} else if oldBaseCommitID == lazy.baseCommit() {
+	} else if oldBaseCommitID == lazy.BaseCommit() {
 		var oldManifest *lazyfs.Manifest
-		if lazy.isLazyTree() {
+		if lazy.IsLazyTree() {
 			oldManifest, err = r.lazyListingAt(ctx, conn, cfg, lazy, oldBaseCommitID)
 		} else {
-			oldManifest, err = lazy.baseManifest()
+			oldManifest, err = lazy.BaseManifest()
 		}
 		if err != nil {
 			return err
@@ -242,7 +242,7 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 	}
 	metaStore := &WorkspaceMetadataStore{r: r, Config: ws, State: state, Snapshot: base}
 	driver := &lazyWorkspaceSyncDriver{r: r, lazy: lazy}
-	return r.runWorkspaceSyncWithDriver(ctx, callCtx, opts, conn, cfg, repo, metaStore, ws, state, base, oldBaseCommitID, newBaseCommitID, mergeStrategy, noRegenerate, lazy.root, driver)
+	return r.runWorkspaceSyncWithDriver(ctx, callCtx, opts, conn, cfg, repo, metaStore, ws, state, base, oldBaseCommitID, newBaseCommitID, mergeStrategy, noRegenerate, lazy.Root, driver)
 }
 
 func (r Runner) runLazyMovingSync(
@@ -257,24 +257,24 @@ func (r Runner) runLazyMovingSync(
 	oldBaseCommitID, newBaseCommitID, mergeStrategy string,
 	noRegenerate bool,
 ) error {
-	editsSnap, err := lazy.fetchEditsSnapshot()
+	editsSnap, err := lazy.FetchEditsSnapshot()
 	if err != nil {
 		return err
 	}
-	reported, err := editsSnap.reportedEdits(ctx, lazy, ws)
+	reported, err := reportedEditsFromSnapshot(ctx, lazy, ws, editsSnap)
 	if err != nil {
 		return err
 	}
 	// Cache the single "edits" IPC result on lazy so rebaseLazyWorkspace reuses
 	// it for both autoCheckpoint and NeedsMerge checks without extra IPCs.
-	lazy.editsCache = editsSnap
-	defer func() { lazy.editsCache = nil }()
+	lazy.EditsCache = editsSnap
+	defer func() { lazy.EditsCache = nil }()
 
 	var oldManifest *lazyfs.Manifest
-	if lazy.isLazyTree() {
+	if lazy.IsLazyTree() {
 		oldManifest, err = r.lazyListingAt(ctx, conn, cfg, lazy, oldBaseCommitID)
 	} else {
-		oldManifest, err = lazy.baseManifest()
+		oldManifest, err = lazy.BaseManifest()
 	}
 	if err != nil {
 		return err
@@ -296,8 +296,8 @@ func (r Runner) runLazyMovingSync(
 	if err != nil {
 		return err
 	}
-	if lazy.isLazyTree() {
-		if err := preloadLazyManifestEditDirs(callCtx, oldManifest, newManifest, editsSnap.raw, reported.edits); err != nil {
+	if lazy.IsLazyTree() {
+		if err := preloadLazyManifestEditDirs(callCtx, oldManifest, newManifest, editsSnap.Raw, reported.edits); err != nil {
 			return err
 		}
 	}
@@ -353,7 +353,7 @@ func (r Runner) runLazyMovingSync(
 		if err := r.syncLazyWorkspace(callCtx, repo, cache, lazy, newManifest, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, false); err != nil {
 			return err
 		}
-		regenerated, err := r.runSyncRegenerators(ctx, ws, lazy.root, plan.RegenerateTargets, &plan)
+		regenerated, err := r.runSyncRegenerators(ctx, ws, lazy.Root, plan.RegenerateTargets, &plan)
 		if err != nil {
 			return err
 		}
@@ -412,7 +412,7 @@ func (r Runner) runLazyMovingSync(
 	if err := metaStore.CommitBase(ws, state, remoteSnapshot, conflictUpdate); err != nil {
 		return err
 	}
-	output.AncestorAgentGuides = r.hydrateAncestorAgentGuides(callCtx, repo, lazy.root, newBaseCommitID, ws.IncludedPaths)
+	output.AncestorAgentGuides = r.hydrateAncestorAgentGuides(callCtx, repo, lazy.Root, newBaseCommitID, ws.IncludedPaths)
 	if len(advisoryDirtyPaths) > 0 {
 		output.OverlapWarnings = r.collectPathOverlapWarnings(
 			ctx,

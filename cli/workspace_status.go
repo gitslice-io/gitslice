@@ -121,7 +121,7 @@ func (r Runner) loadWorkspaceEditsMode(ctx context.Context, conn *grpc.ClientCon
 	if view, source, isLazy, err := r.lazyLayerEditSourceFor(ws, nil); err != nil {
 		return out, err
 	} else if isLazy {
-		baseCommitID := firstNonEmpty(state.BaseCommitID, view.rec.BaseCommit, ws.BaseCommitID)
+		baseCommitID := firstNonEmpty(state.BaseCommitID, view.Record().BaseCommit, ws.BaseCommitID)
 		baseCtx, cancel := context.WithTimeout(ctx, statusServerTimeout)
 		ancestorEdits, err := r.resolveStackAncestorEdits(baseCtx, conn, cfg, baseCommitID, out.stack, activeBaseID)
 		cancel()

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/contracts/mcpserver"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -132,11 +133,11 @@ func (r Runner) retrySubmitWhileChecksPending(
 	waitCfg := r.resolveChangesetWaitConfig()
 	deadline := time.Now().Add(timeout)
 	waitingFor := ""
-	var daemons *checkDaemonWatch
+	var daemons *auto.CheckDaemonWatch
 	var progressOut io.Writer
 	if !opts.Quiet {
 		progressOut = r.stderr()
-		daemons = newCheckDaemonWatch(progressOut)
+		daemons = auto.NewCheckDaemonWatch(progressOut, authContext)
 	}
 	progress := newCheckProgressWatch(progressOut)
 	progress.waitAll = r.waitAllChecks
@@ -165,7 +166,7 @@ func (r Runner) retrySubmitWhileChecksPending(
 				stopPushWake()
 			}
 			pushWakeChangeset = checkChangeset
-			pushWakeCh, stopPushWake = r.startChangesetPushWakeup(ctx, conn, cfg, checkChangeset)
+			pushWakeCh, stopPushWake = auto.StartChangesetPushWakeup(r.asApp(), r.autoDeps(), ctx, conn, cfg, checkChangeset)
 		}
 		if check != waitingFor && progressOut != nil {
 			fmt.Fprintf(progressOut, "waiting for required check %q to pass...\n", check)
@@ -173,12 +174,12 @@ func (r Runner) retrySubmitWhileChecksPending(
 		if err := progress.poll(ctx, conn, cfg, checkChangeset, check); err != nil {
 			if progressOut != nil {
 				for _, failedRun := range progress.failedRuns {
-					r.printCheckRunLogTail(ctx, conn, cfg, failedRun)
+					auto.PrintCheckRunLogTail(r.asApp(), r.autoDeps(), ctx, conn, cfg, failedRun)
 				}
 			}
 			return err
 		}
-		daemons.look(ctx, conn, cfg, checkChangeset, check, check != waitingFor)
+		daemons.Look(ctx, conn, cfg, checkChangeset, check, check != waitingFor)
 		waitingFor = check
 		if pushWakeCh != nil {
 			if err := sleepOrWakeWithContext(ctx, min(waitCfg.checkRetryDelay, remaining), pushWakeCh); err != nil {
@@ -224,7 +225,7 @@ func (r Runner) workspaceRequiredChecksForChangeset(ctx context.Context, cs *cor
 	if len(included) == 0 {
 		included = []string{"/"}
 	}
-	runnable, _ := resolveLocalBashAutomations(ctx, workspaceDiskTreeReader{root: root, includedPaths: included}, ps.GetChangedPaths())
+	runnable, _ := auto.ResolveLocalBashAutomations(ctx, auto.WorkspaceDiskTreeReader{Root: root, IncludedPaths: included}, ps.GetChangedPaths())
 	accountPrefix := strings.TrimSpace(ws.Account)
 	for _, spec := range runnable {
 		if !spec.Required {

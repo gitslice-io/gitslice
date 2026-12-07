@@ -185,16 +185,16 @@ func (r Runner) runStackSwitchWithStack(ctx context.Context, opts commandOptions
 		return err
 	}
 	if lazy != nil {
-		baseCommitID := firstNonEmpty(state.BaseCommitID, ws.BaseCommitID, lazy.baseCommit())
+		baseCommitID := firstNonEmpty(state.BaseCommitID, ws.BaseCommitID, lazy.BaseCommit())
 		currentAncestors, err := r.resolveStackAncestorEdits(ctx, conn, cfg, baseCommitID, stack, state.CurrentChangesetID)
 		if err != nil {
 			return err
 		}
-		editsSnap, err := lazy.fetchEditsSnapshotAllowOffline()
+		editsSnap, err := lazy.FetchEditsSnapshotAllowOffline()
 		if err != nil {
 			return err
 		}
-		found, err := editsSnap.reportedEditsAgainstAncestors(ctx, lazy, ws, currentAncestors)
+		found, err := reportedEditsAgainstAncestorsFromSnapshot(ctx, lazy, ws, editsSnap, currentAncestors)
 		if err != nil {
 			return err
 		}
@@ -204,8 +204,8 @@ func (r Runner) runStackSwitchWithStack(ctx context.Context, opts commandOptions
 			}
 			return userError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before switching entries.")
 		}
-		if !editsSnap.liveMount {
-			if editsSnap, err = lazy.fetchEditsSnapshot(); err != nil {
+		if !editsSnap.LiveMount {
+			if editsSnap, err = lazy.FetchEditsSnapshot(); err != nil {
 				return err
 			}
 		}
@@ -220,7 +220,7 @@ func (r Runner) runStackSwitchWithStack(ctx context.Context, opts commandOptions
 		if err != nil {
 			return err
 		}
-		if err := r.switchLazyWorkspaceWithDiff(ctx, lazy, ws, nil, diff, lazySwitchOptions{editsSnap: editsSnap}); err != nil {
+		if err := r.switchLazyWorkspaceWithDiff(ctx, lazy, ws, nil, diff, lazySwitchOptions{EditsSnap: editsSnap}); err != nil {
 			return err
 		}
 	} else {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/client/lazyfs"
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/contracts/workspace"
@@ -107,7 +108,7 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 			return "", "", nil
 		}); err != nil {
 			if !isUserErrorCode(err, "required_check_failed") {
-				r.reportSingleFailingCheck(ctx, conn, cfg, opts, changesetID, grpcstatus.Convert(err).Message())
+				auto.ReportSingleFailingCheck(r.asApp(), r.autoDeps(), ctx, conn, cfg, opts, changesetID, grpcstatus.Convert(err).Message())
 			}
 			return err
 		}
@@ -116,7 +117,7 @@ func (r Runner) runChangesetSubmit(ctx context.Context, opts commandOptions, req
 		res, err = changesetClient.SubmitChangeset(authContext(ctx, cfg), submitReq)
 	}
 	if err != nil {
-		r.reportSingleFailingCheck(ctx, conn, cfg, opts, changesetID, grpcstatus.Convert(err).Message())
+		auto.ReportSingleFailingCheck(r.asApp(), r.autoDeps(), ctx, conn, cfg, opts, changesetID, grpcstatus.Convert(err).Message())
 		return err
 	}
 	commitID := res.CommitId
@@ -475,7 +476,7 @@ func (r Runner) runStackSubmit(ctx context.Context, opts commandOptions, request
 	if err := r.writeSubmitDependencies(opts, res); err != nil {
 		return err
 	}
-	r.reportFailingChecks(ctx, conn, cfg, opts, res)
+	auto.ReportFailingChecks(r.asApp(), r.autoDeps(), ctx, conn, cfg, opts, res)
 	return nil
 }
 
@@ -536,7 +537,7 @@ func (r Runner) runStackSubmitActivePath(ctx context.Context, opts commandOption
 	if err := r.writeSubmitDependencies(opts, res); err != nil {
 		return err
 	}
-	r.reportFailingChecks(ctx, conn, cfg, opts, res)
+	auto.ReportFailingChecks(r.asApp(), r.autoDeps(), ctx, conn, cfg, opts, res)
 	// Something the server would not submit is a failed submit, as with
 	// gs create --submit: a script must not read it as landed.
 	if res.Status == "partial" {
@@ -727,7 +728,7 @@ func (r Runner) landLazyWorkspace(ctx context.Context, conn *grpc.ClientConn, cf
 // patchLazyManifestForCleanSubmit builds and persists manifest-<commitID>
 // locally by patching the workspace's current manifest with landed's FileEdits
 // when the landed commit is a clean, non-merge fast-forward directly on top of
-// lazy.baseCommit(). Returns (nil, false) to fall back to Checkout whenever
+// lazy.BaseCommit(). Returns (nil, false) to fall back to Checkout whenever
 // concurrent commits landed, the server merged/rewrote files, or local size or
 // symlink metadata is unavailable.
 func (r Runner) patchLazyManifestForCleanSubmit(
@@ -739,7 +740,7 @@ func (r Runner) patchLazyManifestForCleanSubmit(
 	landed *corev1.Patchset,
 	commitID string,
 ) (*lazyfs.Manifest, bool) {
-	oldCommitID := lazy.baseCommit()
+	oldCommitID := lazy.BaseCommit()
 	if commitID == "" || oldCommitID == "" || commitID == oldCommitID || landed == nil || conn == nil {
 		return nil, false
 	}
@@ -757,7 +758,7 @@ func (r Runner) patchLazyManifestForCleanSubmit(
 	if len(parents) != 1 || parents[0] != oldCommitID {
 		return nil, false
 	}
-	oldManifest, err := lazy.baseManifest()
+	oldManifest, err := lazy.BaseManifest()
 	if err != nil {
 		return nil, false
 	}
@@ -898,7 +899,7 @@ func (r Runner) patchLazyManifestForCleanSubmit(
 	if err != nil {
 		return nil, false
 	}
-	if err := writeManifest(r.mountManifestPath(lazy.id, commitID), newEntries); err != nil {
+	if err := writeManifest(r.mountManifestPath(lazy.ID, commitID), newEntries); err != nil {
 		return nil, false
 	}
 	return manifest, true

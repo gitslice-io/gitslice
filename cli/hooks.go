@@ -189,7 +189,7 @@ func (r Runner) loadWorkspaceBaseSnapshotForHooks(ws WorkspaceConfig) (BaseSnaps
 	if lazy, err := r.currentLazyWorkspace(); err != nil {
 		return BaseSnapshot{}, err
 	} else if lazy != nil {
-		manifest, err := lazy.baseManifest()
+		manifest, err := lazy.BaseManifest()
 		if err != nil {
 			return BaseSnapshot{}, err
 		}
