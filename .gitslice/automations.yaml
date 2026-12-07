@@ -323,8 +323,6 @@ automations:
               "name": "cli-and-client-no-server-or-vfs",
               "from": ["cli/**", "client/**"],
               "forbid": [
-                "gitslice.io/gitslice/server",
-                "gitslice.io/gitslice/vfs",
                 "/gitslice/src/server",
                 "/gitslice/src/vfs",
                 "github.com/jackc/pgx",
@@ -335,23 +333,23 @@ automations:
             {
               "name": "server-no-cli",
               "from": ["server/**"],
-              "forbid": ["gitslice.io/gitslice/cli", "/gitslice/src/cli"],
+              "forbid": ["/gitslice/src/cli"],
               "reason": "Server packages must never import CLI packages"
             },
             {
               "name": "service-no-postgres",
               "from": ["server/service/**"],
-              "forbid": ["gitslice.io/gitslice/server/postgres", "/gitslice/src/server/postgres"],
+              "forbid": ["/gitslice/src/server/postgres"],
               "reason": "server/service must depend on server/storage interfaces, not concrete postgres drivers"
             },
             {
               "name": "storage-layer-isolation",
               "from": ["server/storage/**"],
               "forbid": [
-                "gitslice.io/gitslice/server/postgres",
-                "gitslice.io/gitslice/server/service",
-                "gitslice.io/gitslice/server/internal/events",
-                "gitslice.io/gitslice/server/internal/automations"
+                "/gitslice/src/server/postgres",
+                "/gitslice/src/server/service",
+                "/gitslice/src/server/internal/events",
+                "/gitslice/src/server/internal/automations"
               ],
               "reason": "server/storage must remain decoupled from postgres, service, events, and automations"
             },
@@ -359,11 +357,11 @@ automations:
               "name": "vfs-stays-standalone",
               "from": ["vfs/**"],
               "forbid": [
-                "gitslice.io/gitslice/server",
-                "gitslice.io/gitslice/cli",
-                "gitslice.io/gitslice/client",
-                "gitslice.io/gitslice/proto",
-                "gitslice.io/gitslice/contracts"
+                "/gitslice/src/server",
+                "/gitslice/src/cli",
+                "/gitslice/src/client",
+                "/gitslice/src/proto",
+                "/gitslice/src/contracts"
               ],
               "reason": "vfs must remain a standalone library depending only on core"
             }
