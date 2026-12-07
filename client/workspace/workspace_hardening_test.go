@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -99,7 +100,11 @@ func TestWorkspaceCommitAddModifyDeleteAndExecutableMode(t *testing.T) {
 	for _, ch := range changes {
 		byPath[ch.Path] = ch
 	}
-	if byPath["/app/deploy.sh"].Kind != workspace.ChangeAdded || byPath["/app/deploy.sh"].Mode != 0o100755 {
+	wantMode := uint32(0o100755)
+	if runtime.GOOS == "windows" {
+		wantMode = 0o100644
+	}
+	if byPath["/app/deploy.sh"].Kind != workspace.ChangeAdded || byPath["/app/deploy.sh"].Mode != wantMode {
 		t.Fatalf("deploy.sh status = %+v", byPath["/app/deploy.sh"])
 	}
 	if byPath["/app/keep.txt"].Kind != workspace.ChangeModified {
@@ -124,9 +129,12 @@ func TestWorkspaceCommitAddModifyDeleteAndExecutableMode(t *testing.T) {
 		t.Fatalf("expected clean Status after Commit, got %+v, %v", after, err)
 	}
 
-	// Executable bit persisted on disk after hydrateManifest.
+	// Executable bit persisted on disk after hydrateManifest (POSIX only).
 	info, err := os.Stat(scriptPath)
-	if err != nil || info.Mode().Perm()&0o111 == 0 {
+	if err != nil {
+		t.Fatalf("stat deploy.sh after Commit: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("expected deploy.sh executable after Commit, mode=%v err=%v", info.Mode(), err)
 	}
 }

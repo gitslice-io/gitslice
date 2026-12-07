@@ -92,17 +92,18 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 	if spec.stdin != nil {
 		cmd.Stdin = spec.stdin
 	}
-	configureProcessGroup(cmd)
+	pg := newProcessGroup(cmd)
+	defer pg.Close()
 	var output cappedBuffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 
 	start := time.Now()
-	err = cmd.Run()
+	err = pg.Run(cmd)
 	setupMs = time.Since(start).Milliseconds()
 	log := output.String()
 	if errors.Is(buildCtx.Err(), context.DeadlineExceeded) {
-		_ = killProcessGroup(cmd)
+		_ = pg.Kill()
 		return setupMs, false, &Result{
 			Status:   "errored",
 			ExitCode: -1,
@@ -112,7 +113,7 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 		}, nil
 	}
 	if err != nil {
-		_ = killProcessGroup(cmd)
+		_ = pg.Kill()
 		var summary string
 		var exitErr *exec.ExitError
 		if buildCtx.Err() != nil {

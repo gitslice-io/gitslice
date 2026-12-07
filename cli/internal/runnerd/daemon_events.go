@@ -20,9 +20,17 @@ func (d *Daemon) HandleServerMessage(ctx context.Context, cancel context.CancelF
 			return
 		}
 		fmt.Fprintf(d.Host.stderr(), "runner received RunChecks: checks=%d run_ids=%v\n", len(payload.RunChecks.GetChecks()), RunCheckIDs(payload.RunChecks))
+		if d.Once && len(payload.RunChecks.GetChecks()) > 0 {
+			d.onceClaimed.Store(true)
+		}
 		d.beginWork()
 		go func() {
-			defer d.endWork()
+			defer func() {
+				d.endWork()
+				if d.Once {
+					d.scheduleOnceAckFallback()
+				}
+			}()
 			d.HandleRunChecks(payload.RunChecks)
 		}()
 	case *corev1.ServerMessage_CancelCheck:

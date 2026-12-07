@@ -112,8 +112,9 @@ func (c *ObjectCache) Prune(opts PruneOptions) (PruneResult, error) {
 			continue
 		}
 		if !opts.DryRun {
-			// Read-only objects are removed through their writable directory.
-			if err := os.Remove(object.path); err != nil && !os.IsNotExist(err) {
+			// Read-only objects are removed through their writable directory on
+			// POSIX; on Windows, clear the read-only attribute first.
+			if err := removeCacheFile(object.path); err != nil && !os.IsNotExist(err) {
 				continue
 			}
 			if dirtyDirs == nil {
@@ -200,7 +201,7 @@ func (c *ObjectCache) removeStaleTemp() {
 	for _, name := range names {
 		p := dir + pathSep + name
 		if info, err := os.Lstat(p); err == nil && info.ModTime().Before(cutoff) {
-			_ = os.Remove(p)
+			_ = removeCacheFile(p)
 		}
 	}
 }

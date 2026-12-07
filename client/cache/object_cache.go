@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -154,7 +155,7 @@ func (c *ObjectCache) PutBytes(data []byte) (Object, error) {
 	removeTmp := true
 	defer func() {
 		if removeTmp {
-			_ = os.Remove(tmpName)
+			_ = removeCacheFile(tmpName)
 		}
 	}()
 	if _, err := tmp.Write(data); err != nil {
@@ -189,7 +190,7 @@ func (c *ObjectCache) PutReader(r io.Reader) (Object, error) {
 	removeTmp := true
 	defer func() {
 		if removeTmp {
-			_ = os.Remove(tmpName)
+			_ = removeCacheFile(tmpName)
 		}
 	}()
 
@@ -226,15 +227,28 @@ func (c *ObjectCache) PutReader(r io.Reader) (Object, error) {
 
 // isShardDirRaceErr reports errors that can occur when a concurrent Prune
 // removes an empty shard directory while a writer is creating or renaming into
-// it (ENOENT on POSIX, or EINVAL on macOS APFS when a parent dir is unlinked
-// mid-syscall).
+// it (ENOENT on POSIX, EINVAL on macOS APFS when a parent dir is unlinked
+// mid-syscall, or ERROR_ACCESS_DENIED on Windows when a directory or read-only
+// object is deleted/renamed concurrently).
 func isShardDirRaceErr(err error) bool {
-	return os.IsNotExist(err) || errors.Is(err, syscall.EINVAL)
+	return os.IsNotExist(err) || errors.Is(err, syscall.EINVAL) || (runtime.GOOS == "windows" && os.IsPermission(err))
+}
+
+func removeCacheFile(path string) error {
+	err := os.Remove(path)
+	if err != nil && runtime.GOOS == "windows" && os.IsPermission(err) {
+		_ = os.Chmod(path, 0o600)
+		err = os.Remove(path)
+	}
+	return err
 }
 
 func (c *ObjectCache) commitTempObject(tmpName, target, contentHash string, size int64, removeTmp *bool) (Object, error) {
 	err := os.Rename(tmpName, target)
 	for attempt := 0; err != nil && isShardDirRaceErr(err) && attempt < 5; attempt++ {
+		if _, statErr := os.Stat(target); statErr == nil {
+			return Object{ContentHash: contentHash, Size: size}, nil
+		}
 		if mkErr := os.MkdirAll(filepath.Dir(target), 0o700); mkErr != nil {
 			if isShardDirRaceErr(mkErr) {
 				err = mkErr

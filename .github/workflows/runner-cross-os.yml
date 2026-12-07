@@ -58,7 +58,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run runner and checkexec unit tests
+      - name: Run runner, checkexec, and client unit tests
         working-directory: cli
         shell: bash
         run: |
@@ -68,12 +68,16 @@ jobs:
           (
             go test -json -count=1 ./internal/runnerd ./internal/checkexec
             rc1=$?
-            rc2=0
-            if [ "${RUNNER_OS}" != "Windows" ]; then
+            if [ "${RUNNER_OS}" = "Windows" ]; then
+              go test -json -count=1 . -run "TestRunnerStart|TestRunnerDoctor|TestRunnerGetenv|TestRunnerDial|TestRunnerContainerPrompt"
+              rc2=$?
+            else
               go test -json -count=1 . -run "TestRunner|TestMaybeHintRunnerInstall"
               rc2=$?
             fi
-            exit $((rc1 || rc2))
+            (cd ../client && go test -json -count=1 . ./cache ./fetcher ./workspace)
+            rc3=$?
+            exit $((rc1 || rc2 || rc3))
           ) | "$py" -c '
           import json, sys
           from collections import defaultdict
@@ -140,6 +144,12 @@ jobs:
           fi
 
           "$gs_bin" version
+          start_help="$("$gs_bin" runner start --help)"
+          grep -q -- '--once' <<<"$start_help"
+          grep -q -- '--events-only' <<<"$start_help"
+          once_err="$("$gs_bin" runner start --once --events-only --json 2>&1 || true)"
+          echo "$once_err"
+          grep -q "invalid_args" <<<"$once_err"
 
           # runner doctor exits non-zero when not signed in, so inspect its JSON output.
           doctor_json="$("$gs_bin" runner doctor --json || true)"

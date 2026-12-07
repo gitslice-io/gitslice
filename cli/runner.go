@@ -32,6 +32,7 @@ type runnerStartOptions struct {
 	DetachSet              bool
 	EventsOnly             bool
 	EventsSocket           string
+	Once                   bool
 	NoAutoUpgrade          bool
 	AutoUpgradeInterval    time.Duration
 	AutoUpgradeIntervalSet bool
@@ -184,7 +185,7 @@ func (r Runner) runnerCommand(opts *commandOptions) *cobra.Command {
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a local CI & automation runner daemon (or --events-only push listener)",
-		Args:  noArgs("gs runner start [--name NAME] [--events-only] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args:  noArgs("gs runner start [--name NAME] [--events-only] [--once] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
@@ -194,6 +195,7 @@ func (r Runner) runnerCommand(opts *commandOptions) *cobra.Command {
 	}
 	startCmd.Flags().StringVar(&start.Name, "name", start.Name, "name the runner registers with; starting again with the same name finds the same runner, with the slices that use it and the name gs runner rename gave it")
 	startCmd.Flags().BoolVar(&start.EventsOnly, "events-only", false, "listen for push events over a persistent connection without executing CI checks (no Docker/Podman required; recommended default for coding agents)")
+	startCmd.Flags().BoolVar(&start.Once, "once", false, "run a single CI check batch or runs_on job and exit (ephemeral mode for disposable VMs or autoscaled containers)")
 	startCmd.Flags().StringVar(&start.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same runner process (env GITSLICE_RUNNER_ACCOUNT)")
 	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for action.bash runs_on jobs when --account is set")
@@ -342,6 +344,9 @@ only manageable runner (or only online manageable runner).`,
 }
 
 func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runnerStartOptions) error {
+	if in.EventsOnly && in.Once {
+		return userError("invalid_args", "--once cannot be combined with --events-only", "Use --once for ephemeral CI/automation runners that execute one job and exit.")
+	}
 	if in.EventsOnly && strings.TrimSpace(in.Account) != "" {
 		return userError("invalid_args", "--events-only cannot be combined with --account", "Omit --events-only if you want this runner to execute CI checks and runs_on jobs.")
 	}
@@ -389,7 +394,7 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 		return err
 	}
 
-	if !in.EventsOnly {
+	if !in.EventsOnly && !in.Once {
 		r.maybeHintRunnerInstall(opts, in)
 	}
 
@@ -404,29 +409,34 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 	}
 
 	detachAfter := time.Duration(0)
-	if !in.EventsOnly {
+	if !in.EventsOnly && !in.Once {
 		detachAfter, err = runnerd.DetachAfterFor(in.DetachSet, in.DetachAfter)
 		if err != nil {
 			return err
 		}
 	}
-	upgradeCfg, err := runnerd.ResolveAutoUpgradeConfig(
-		in.NoAutoUpgrade,
-		in.AutoUpgradeInterval,
-		in.AutoUpgradeIntervalSet,
-		cliVersionInfo().Version,
-		r.homeDir(),
-		ReleasePublicKey,
-		r.stderr(),
-		opts.Quiet,
-	)
-	if err != nil {
-		return err
+	var upgradeCfg runnerd.AutoUpgradeConfig
+	if !in.Once {
+		upgradeCfg, err = runnerd.ResolveAutoUpgradeConfig(
+			in.NoAutoUpgrade,
+			in.AutoUpgradeInterval,
+			in.AutoUpgradeIntervalSet,
+			cliVersionInfo().Version,
+			r.homeDir(),
+			ReleasePublicKey,
+			r.stderr(),
+			opts.Quiet,
+		)
+		if err != nil {
+			return err
+		}
 	}
 
 	signalCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
-	pollCtx, cancelPoll := context.WithCancel(signalCtx)
+	runCtx, cancelRun := context.WithCancel(signalCtx)
+	defer cancelRun()
+	pollCtx, cancelPoll := context.WithCancel(runCtx)
 	defer cancelPoll()
 
 	runnerAccount := ""
@@ -457,7 +467,16 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 				runnerWG.Add(1)
 				go func() {
 					defer runnerWG.Done()
-					_ = r.runRunnerPollLoop(pollCtx, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil)
+					var onJobDone func()
+					if in.Once {
+						onJobDone = func() {
+							if !opts.Quiet {
+								fmt.Fprintln(r.stderr(), "runner completed single runs_on job (--once); exiting")
+							}
+							cancelRun()
+						}
+					}
+					_ = r.runRunnerPollLoop(pollCtx, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone)
 				}()
 			})
 			if origReportOnline != nil {
@@ -467,21 +486,29 @@ func (r Runner) runRunnerStart(ctx context.Context, opts commandOptions, in runn
 		}
 	}
 
-	daemon := runnerd.NewDaemon(signalCtx, host)
+	daemon := runnerd.NewDaemon(runCtx, host)
 	daemon.WorkingDir = root
 	daemon.Name = in.Name
 	daemon.Runtime = runtimeName
 	daemon.EventsOnly = in.EventsOnly
+	daemon.Once = in.Once
 	daemon.Labels = runnerLabels
 	if !in.EventsOnly {
-		daemon.CheckSlots = runnerd.CheckSlotsFor(in.Concurrency)
+		concurrency := in.Concurrency
+		if in.Once && concurrency == 0 {
+			concurrency = 1
+		}
+		daemon.CheckSlots = runnerd.CheckSlotsFor(concurrency)
 	}
 	daemon.DetachAfter = detachAfter
 	daemon.EventsSocket = runnerd.ResolveEventsSocketPath(in.EventsSocket, r.homeDir(), os.Getenv)
-	daemon.AutoUpgrade = runnerd.NewAutoUpgrader(upgradeCfg)
+	if !in.Once {
+		daemon.AutoUpgrade = runnerd.NewAutoUpgrader(upgradeCfg)
+	}
 	daemon.Quiet = opts.Quiet
-	runErr := daemon.Run(signalCtx, runtimeName, idleTimeout, true)
+	runErr := daemon.Run(runCtx, runtimeName, idleTimeout, true)
 	cancelPoll()
+	cancelRun()
 	stopSignals()
 	runnerWG.Wait()
 	if errors.Is(runErr, runnerd.ErrUpgradeRestart) {

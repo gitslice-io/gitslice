@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path"
 	"path/filepath"
@@ -133,10 +132,10 @@ func (r Runner) runRunnerPoll(ctx context.Context, opts commandOptions, account,
 	}
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return r.runRunnerPollLoop(runCtx, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL, upgrader)
+	return r.runRunnerPollLoop(runCtx, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL, upgrader, nil)
 }
 
-func (r Runner) runRunnerPollLoop(runCtx context.Context, opts commandOptions, cfg UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, upgrader *runnerd.AutoUpgrader) error {
+func (r Runner) runRunnerPollLoop(runCtx context.Context, opts commandOptions, cfg UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, upgrader *runnerd.AutoUpgrader, onJobDone func()) error {
 	if pollInterval < 250*time.Millisecond {
 		pollInterval = 250 * time.Millisecond
 	}
@@ -168,6 +167,10 @@ func (r Runner) runRunnerPollLoop(runCtx context.Context, opts commandOptions, c
 			}
 			if execErr := executeRunnerJob(runCtx, client, baseURL, job); execErr != nil && !opts.Quiet {
 				fmt.Fprintf(r.stderr(), "run %s error: %v\n", job.RunID, execErr)
+			}
+			if onJobDone != nil {
+				onJobDone()
+				return nil
 			}
 			if once {
 				return nil
@@ -293,8 +296,6 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 		eventJSON = "{}"
 	}
 	_ = os.WriteFile(eventPath, []byte(eventJSON), 0o600)
-	scriptPath := filepath.Join(tmpDir, "script.sh")
-	_ = os.WriteFile(scriptPath, []byte(job.Script), 0o700)
 
 	if job.Checkout != "" && job.Checkout != "none" {
 		if err := fetchAndExtractRunnerArchive(ctx, client, baseURL, job.RunToken, workRoot); err != nil {
@@ -329,7 +330,13 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 		return executeContainerRunnerJob(runCtx, client, baseURL, workRoot, folderRel, job, timeout, masker)
 	}
 
-	cmd := exec.CommandContext(runCtx, "bash", "-euo", "pipefail", scriptPath)
+	cmd, _, err := checkexec.HostScriptCommand(runCtx, tmpDir, job.Script)
+	if err != nil {
+		_ = callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
+			"runToken": job.RunToken, "outcome": "errored", "error": masker.Mask("prepare host shell: " + err.Error()), "finish": true,
+		})
+		return err
+	}
 	cmd.Dir = workDir
 	env := runnerd.SanitizedRuntimeEnv(os.Environ())
 	env = append(env,
@@ -367,7 +374,7 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 	var outBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &outBuf
-	runErr := cmd.Run()
+	runErr := checkexec.RunManagedCommand(cmd)
 
 	streamRunnerLogs(client, baseURL, job.RunToken, outBuf.String(), masker)
 

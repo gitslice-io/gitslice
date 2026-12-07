@@ -220,8 +220,10 @@ func (d *Daemon) HandleCheckRunAck(ack *corev1.CheckRunAck) {
 		return
 	}
 
+	ackedTerminal := false
 	outbox.OutMu.Lock()
 	if outbox.AckLocked(ack.GetAckedClientSeq()) {
+		ackedTerminal = true
 		d.mu.Lock()
 		if d.checkRunOutboxes[runID] == outbox {
 			delete(d.checkRunOutboxes, runID)
@@ -230,4 +232,7 @@ func (d *Daemon) HandleCheckRunAck(ack *corev1.CheckRunAck) {
 		d.mu.Unlock()
 	}
 	outbox.OutMu.Unlock()
+	if ackedTerminal {
+		d.maybeFinishOnce()
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -72,13 +73,15 @@ func TestObjectCacheTightensPermissionsAndSkipsTempOnPutBytesHit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{root, filepath.Join(root, "objects"), filepath.Join(root, "tmp")} {
-		info, err := os.Stat(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := info.Mode().Perm(); got != 0o700 {
-			t.Fatalf("%s perm = %#o, want 0700", dir, got)
+	if runtime.GOOS != "windows" {
+		for _, dir := range []string{root, filepath.Join(root, "objects"), filepath.Join(root, "tmp")} {
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o700 {
+				t.Fatalf("%s perm = %#o, want 0700", dir, got)
+			}
 		}
 	}
 
@@ -154,7 +157,11 @@ func TestObjectPermissionsAreReadOnlyAndCleanupWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o400 {
+	if runtime.GOOS == "windows" {
+		if got := info.Mode().Perm(); got&0o222 != 0 {
+			t.Fatalf("PutBytes object perm = %#o, want read-only", got)
+		}
+	} else if got := info.Mode().Perm(); got != 0o400 {
 		t.Fatalf("PutBytes object perm = %#o, want 0400", got)
 	}
 
@@ -171,7 +178,11 @@ func TestObjectPermissionsAreReadOnlyAndCleanupWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o400 {
+	if runtime.GOOS == "windows" {
+		if got := info.Mode().Perm(); got&0o222 != 0 {
+			t.Fatalf("PutReader object perm = %#o, want read-only", got)
+		}
+	} else if got := info.Mode().Perm(); got != 0o400 {
 		t.Fatalf("PutReader object perm = %#o, want 0400", got)
 	}
 
@@ -185,10 +196,10 @@ func TestObjectPermissionsAreReadOnlyAndCleanupWorks(t *testing.T) {
 	}
 	assertDirEmpty(t, filepath.Join(cache.Root(), "tmp"))
 
-	// Removing a 0400 object inside its 0700 shard dir must succeed, and
+	// Removing a read-only object inside its shard dir must succeed, and
 	// re-inserting into the existing shard dir must also succeed.
-	if err := os.Remove(p1); err != nil {
-		t.Fatalf("os.Remove(0400 object) failed: %v", err)
+	if err := removeCacheFile(p1); err != nil {
+		t.Fatalf("removeCacheFile(0400 object) failed: %v", err)
 	}
 	reObj1, err := cache.PutBytes(bytesPayload)
 	if err != nil {
@@ -201,7 +212,11 @@ func TestObjectPermissionsAreReadOnlyAndCleanupWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o400 {
+	if runtime.GOOS == "windows" {
+		if got := info.Mode().Perm(); got&0o222 != 0 {
+			t.Fatalf("re-inserted object perm = %#o, want read-only", got)
+		}
+	} else if got := info.Mode().Perm(); got != 0o400 {
 		t.Fatalf("re-inserted object perm = %#o, want 0400", got)
 	}
 	assertDirEmpty(t, filepath.Join(cache.Root(), "tmp"))
@@ -227,8 +242,10 @@ func TestMissingTmpDirRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tmp/ was not recreated: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o700 {
-		t.Fatalf("recreated tmp/ perm = %#o, want 0700", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Fatalf("recreated tmp/ perm = %#o, want 0700", got)
+		}
 	}
 	got1, err := cache.Read(obj1.ContentHash)
 	if err != nil || !bytes.Equal(got1, data1) {
@@ -248,8 +265,10 @@ func TestMissingTmpDirRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tmp/ was not recreated by PutReader: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o700 {
-		t.Fatalf("recreated tmp/ perm = %#o, want 0700", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Fatalf("recreated tmp/ perm = %#o, want 0700", got)
+		}
 	}
 	assertDirEmpty(t, tmpDir)
 	got2, err := cache.Read(obj2.ContentHash)

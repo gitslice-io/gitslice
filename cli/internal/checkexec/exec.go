@@ -98,7 +98,10 @@ func runHost(ctx context.Context, workspaceRoot string, spec checks.CheckSpec, t
 	if err != nil {
 		return Result{}, err
 	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", spec.Run)
+	cmd, err := HostShellCommand(ctx, spec.Run)
+	if err != nil {
+		return Result{}, err
+	}
 	cmd.Dir = dir
 	cmd.Env = env
 	return runCommand(ctx, cmd, timeout, nil)
@@ -285,7 +288,8 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, clean
 	cmdCtx := exec.CommandContext(runCtx, cmd.Path, cmd.Args[1:]...)
 	cmdCtx.Dir = cmd.Dir
 	cmdCtx.Env = cmd.Env
-	configureProcessGroup(cmdCtx)
+	pg := newProcessGroup(cmdCtx)
+	defer pg.Close()
 
 	var output cappedBuffer
 	cmdCtx.Stdout = &output
@@ -303,18 +307,18 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, clean
 	cmdCtx.WaitDelay = outputWaitDelay
 
 	start := time.Now()
-	err := cmdCtx.Run()
+	err := pg.Run(cmdCtx)
 	runMs := time.Since(start).Milliseconds()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		// The command passed, but something it started still held its
 		// output open; stop what is left of its process group.
-		_ = killProcessGroup(cmdCtx)
+		_ = pg.Kill()
 		output.Write([]byte(fmt.Sprintf("\ngitslice: the check exited but processes it started kept its output open for %s; stopped them\n", outputWaitDelay)))
 		err = nil
 	}
 	log := output.String()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		_ = killProcessGroup(cmdCtx)
+		_ = pg.Kill()
 		runCleanup()
 		return Result{
 			Status:   "errored",
@@ -364,6 +368,15 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, clean
 		Log:      log,
 		RunMs:    runMs,
 	}, nil
+}
+
+// RunManagedCommand runs cmd inside a platform process group (POSIX pgid on
+// Unix; Job Object with KILL_ON_JOB_CLOSE on Windows) so cancellation or
+// completion cleans up any child processes started by the command.
+func RunManagedCommand(cmd *exec.Cmd) error {
+	pg := newProcessGroup(cmd)
+	defer pg.Close()
+	return pg.Run(cmd)
 }
 
 var newContainerName = randomContainerName

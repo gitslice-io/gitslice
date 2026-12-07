@@ -169,6 +169,16 @@ type Daemon struct {
 	upgradeDrain   atomic.Bool
 	upgradedBinary atomic.Value // string
 
+	// Once enables ephemeral mode: handle a single dispatched check batch,
+	// wait for terminal check updates to be acknowledged by the server, and
+	// exit cleanly. Designed for disposable VMs and autoscaled containers.
+	Once           bool
+	OnceAckTimeout time.Duration
+	onceClaimed    atomic.Bool
+	onceDone       atomic.Bool
+	onceCancelMu   sync.Mutex
+	onceCancel     context.CancelFunc
+
 	mu                  sync.Mutex
 	checkRuns           map[string]context.CancelFunc
 	checkRunOutboxes    map[string]*CheckRunOutbox
@@ -212,6 +222,18 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 	if d.EventsOnly {
 		d.DetachAfter = 0
 	}
+	if d.Once {
+		d.DetachAfter = 0
+		d.AutoUpgrade = nil
+		d.onceCancelMu.Lock()
+		d.onceCancel = cancel
+		d.onceCancelMu.Unlock()
+		defer func() {
+			d.onceCancelMu.Lock()
+			d.onceCancel = nil
+			d.onceCancelMu.Unlock()
+		}()
+	}
 	defer d.ClosePollConnection()
 	stopEventsSocket := d.startEventsSocketServer(agentCtx)
 	defer stopEventsSocket()
@@ -232,6 +254,12 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 		cancel()
 	}()
 	reportIdleExit := func() {
+		if d.onceDone.Load() {
+			if !d.Quiet {
+				fmt.Fprintln(d.Host.stderr(), "runner completed single job (--once); exiting")
+			}
+			return
+		}
 		if d.IdleShutdownRequested() && !d.Quiet {
 			fmt.Fprintln(d.Host.stderr(), "runner exited after idle timeout")
 		}
@@ -484,4 +512,50 @@ func (d *Daemon) runAutoUpgradeWatch(ctx context.Context, cancelConn context.Can
 
 func streamEndedCleanly(ctx context.Context, _ error) bool {
 	return ctx.Err() != nil
+}
+
+const defaultOnceAckTimeout = 10 * time.Second
+
+func (d *Daemon) maybeFinishOnce() {
+	if !d.Once || !d.onceClaimed.Load() || !d.ChecksIdle() {
+		return
+	}
+	d.finishOnce()
+}
+
+func (d *Daemon) scheduleOnceAckFallback() {
+	if !d.Once || !d.onceClaimed.Load() {
+		return
+	}
+	if d.ChecksIdle() {
+		d.finishOnce()
+		return
+	}
+	timeout := d.OnceAckTimeout
+	if timeout <= 0 {
+		timeout = defaultOnceAckTimeout
+	}
+	baseCtx := d.checkBaseContext()
+	go func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-baseCtx.Done():
+			return
+		case <-timer.C:
+			d.finishOnce()
+		}
+	}()
+}
+
+func (d *Daemon) finishOnce() {
+	if !d.onceDone.CompareAndSwap(false, true) {
+		return
+	}
+	d.onceCancelMu.Lock()
+	cancel := d.onceCancel
+	d.onceCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }

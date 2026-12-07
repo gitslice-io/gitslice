@@ -374,6 +374,11 @@ func syncFile(p string) error {
 		return err
 	}
 	defer file.Close()
+	if runtime.GOOS == "windows" {
+		if info, statErr := file.Stat(); statErr == nil && info.IsDir() {
+			return nil
+		}
+	}
 	return file.Sync()
 }
 

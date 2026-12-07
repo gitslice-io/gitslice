@@ -410,6 +410,17 @@ func TestRunnerStartRejectsInvalidContainerRuntime(t *testing.T) {
 	}
 }
 
+func TestRunnerStartRejectsOnceWithEventsOnly(t *testing.T) {
+	r := Runner{Home: t.TempDir(), Dir: t.TempDir(), Stderr: &bytes.Buffer{}}
+	err := r.runRunnerStart(context.Background(), commandOptions{}, runnerStartOptions{
+		EventsOnly: true,
+		Once:       true,
+	})
+	if !isUserErrorCode(err, "invalid_args") {
+		t.Fatalf("err = %v, want invalid_args", err)
+	}
+}
+
 func TestRunnerDoctorReportsMissingRootlessCgroupDelegation(t *testing.T) {
 	home := t.TempDir()
 	var stdout bytes.Buffer
