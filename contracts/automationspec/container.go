@@ -26,6 +26,7 @@ type Defaults struct {
 	ContainerNetwork *bool             `json:"container_network,omitempty"`
 	Timeout          time.Duration     `json:"timeout,omitempty"`
 	Required         *bool             `json:"required,omitempty"`
+	LocalCI          string            `json:"local_ci,omitempty"`
 }
 
 type rawDefaults struct {
@@ -42,6 +43,53 @@ type rawDefaults struct {
 	Network  *bool              `yaml:"network"`
 	Timeout  string             `yaml:"timeout"`
 	Required *bool              `yaml:"required"`
+	LocalCI  string             `yaml:"local_ci"`
+}
+
+func parseLocalCIPolicy(raw string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "", LocalCIReview, LocalCITrusted, LocalCIOff:
+		return v, nil
+	default:
+		return "", fmt.Errorf("local_ci %q (use review, trusted or off)", raw)
+	}
+}
+
+// EffectiveLocalCI returns the resolved local_ci policy for an automation
+// ("review" by default when unset).
+func (a Automation) EffectiveLocalCI() string {
+	switch strings.ToLower(strings.TrimSpace(a.LocalCI)) {
+	case LocalCITrusted:
+		return LocalCITrusted
+	case LocalCIOff:
+		return LocalCIOff
+	default:
+		return LocalCIReview
+	}
+}
+
+// ApplyFolderDockerfileDefault wires .gitslice/Dockerfile as the default
+// container build Dockerfile for an action.bash automation when the folder
+// contains .gitslice/Dockerfile and the automation does not declare an
+// explicit image, build.dockerfile, or runs_on target.
+func ApplyFolderDockerfileDefault(a *Automation, hasFolderDockerfile bool) {
+	if a == nil || !hasFolderDockerfile || a.Action.Kind != ActionBash || a.Action.Bash == nil {
+		return
+	}
+	bash := a.Action.Bash
+	if bash.HasRunsOn() || strings.TrimSpace(bash.Image) != "" {
+		return
+	}
+	if bash.Build == nil {
+		bash.Build = &checks.Build{
+			Context:    ".",
+			Dockerfile: DockerfileName,
+		}
+		return
+	}
+	if strings.TrimSpace(bash.Build.Dockerfile) == "" {
+		bash.Build.Dockerfile = DockerfileName
+	}
 }
 
 func parseDefaultsSpec(raw *rawDefaults, services map[string]checks.Service) (*Defaults, error) {
@@ -144,6 +192,11 @@ func parseDefaultsSpec(raw *rawDefaults, services map[string]checks.Service) (*D
 			return nil, fmt.Errorf("defaults.timeout must be between 1s and 7d")
 		}
 		out.Timeout = d
+	}
+	if localCI, err := parseLocalCIPolicy(raw.LocalCI); err != nil {
+		return nil, fmt.Errorf("defaults.%w", err)
+	} else {
+		out.LocalCI = localCI
 	}
 	return out, nil
 }

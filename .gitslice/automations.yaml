@@ -5,7 +5,7 @@ defaults:
   required: true
   timeout: "20m"
   build:
-    dockerfile: ci/Dockerfile
+    dockerfile: .gitslice/Dockerfile
     inputs:
       - go.work
       - go.mod

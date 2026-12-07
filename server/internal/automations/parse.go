@@ -66,6 +66,14 @@ const (
 	ActionSteps  = automationspec.ActionSteps
 )
 
+// Folder-level Dockerfile and local CI policy constants.
+const (
+	DockerfileName = automationspec.DockerfileName
+	LocalCIReview  = automationspec.LocalCIReview
+	LocalCITrusted = automationspec.LocalCITrusted
+	LocalCIOff     = automationspec.LocalCIOff
+)
+
 // Step execution conditions (if:).
 const (
 	StepIfSuccess = automationspec.StepIfSuccess

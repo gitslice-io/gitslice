@@ -159,14 +159,14 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 		}
 	}
 
-	// 2. Go module parity across repo go.mod files, ci/Dockerfile, .gitslice/automations.yaml, and ci.yml.
+	// 2. Go module parity across repo go.mod files, .gitslice/Dockerfile, .gitslice/automations.yaml, and ci.yml.
 	goMods := discoverRepoGoModules(t, root)
 	if len(goMods) == 0 {
 		t.Fatal("discovered no go.mod files")
 	}
-	dockerfileBytes, err := os.ReadFile(filepath.Join(root, "ci", "Dockerfile"))
+	dockerfileBytes, err := os.ReadFile(filepath.Join(root, ".gitslice", "Dockerfile"))
 	if err != nil {
-		t.Fatalf("read ci/Dockerfile: %v", err)
+		t.Fatalf("read .gitslice/Dockerfile: %v", err)
 	}
 	dockerfile := string(dockerfileBytes)
 

@@ -115,6 +115,8 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 			problems = append(problems, Problem{Folder: folder, File: file, Message: err.Error()})
 			continue
 		}
+		_, dfErr := tree.ReadFile(ctx, rootTreeID, folder+"/"+DockerfileName)
+		hasFolderDockerfile := dfErr == nil
 		for _, p := range parseProblems {
 			if ev.Only != "" && ID(root, folder, p.Name) != ev.Only {
 				continue
@@ -123,6 +125,7 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 		}
 		for _, name := range sortedNames(parsed.Automations) {
 			t := parsed.Automations[name]
+			automationspec.ApplyFolderDockerfileDefault(&t, hasFolderDockerfile)
 			id := ID(root, folder, name)
 			if ev.Only != "" {
 				if id == ev.Only {
@@ -275,11 +278,15 @@ func List(ctx context.Context, tree TreeReader, rootTreeID, account, folder stri
 			problems = append(problems, Problem{Folder: f, File: file, Message: err.Error()})
 			continue
 		}
+		_, dfErr := tree.ReadFile(ctx, rootTreeID, f+"/"+DockerfileName)
+		hasFolderDockerfile := dfErr == nil
 		for _, p := range parseProblems {
 			problems = append(problems, Problem{Folder: f, File: file, Name: p.Name, Message: p.Message})
 		}
 		for _, name := range sortedNames(parsed.Automations) {
-			matches = append(matches, Match{ID: ID(root, f, name), Name: name, Folder: f, Automation: parsed.Automations[name]})
+			t := parsed.Automations[name]
+			automationspec.ApplyFolderDockerfileDefault(&t, hasFolderDockerfile)
+			matches = append(matches, Match{ID: ID(root, f, name), Name: name, Folder: f, Automation: t})
 		}
 	}
 	return matches, problems, nil

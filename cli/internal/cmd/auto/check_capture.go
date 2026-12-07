@@ -26,15 +26,17 @@ func isContainerizedCheckSpec(spec checks.CheckSpec) bool {
 
 // WorkspaceCheckResult records the outcome of running a single check locally in a workspace.
 type WorkspaceCheckResult struct {
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	ExitCode   int32  `json:"exit_code"`
-	Summary    string `json:"summary,omitempty"`
-	Log        string `json:"log,omitempty"`
-	SetupMs    int64  `json:"setup_ms,omitempty"`
-	RunMs      int64  `json:"run_ms,omitempty"`
-	Cached     bool   `json:"cached,omitempty"`
-	OutOfSlice bool   `json:"out_of_slice,omitempty"`
+	Name           string `json:"name"`
+	Status         string `json:"status"`
+	ExitCode       int32  `json:"exit_code"`
+	Summary        string `json:"summary,omitempty"`
+	Log            string `json:"log,omitempty"`
+	SetupMs        int64  `json:"setup_ms,omitempty"`
+	RunMs          int64  `json:"run_ms,omitempty"`
+	Cached         bool   `json:"cached,omitempty"`
+	Runtime        string `json:"runtime,omitempty"`
+	DockerfileHash string `json:"dockerfile_hash,omitempty"`
+	OutOfSlice     bool   `json:"out_of_slice,omitempty"`
 	// Unrunnable: this machine cannot run the check (no container runtime).
 	Unrunnable bool `json:"unrunnable,omitempty"`
 }
@@ -69,6 +71,8 @@ func RunCI(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options
 	if err != nil {
 		return err
 	}
+	baseCommit := readWorkspaceBaseCommit(root, ws.BaseCommitID)
+	_ = SaveLocalCICache(root, WorkspaceEditsFingerprint(baseCommit, edits), results)
 
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, CIOutput{
@@ -235,6 +239,8 @@ func runWorkspaceChecks(ctx context.Context, root string, includedPaths, changed
 			workspaceResult.Log = result.Log
 			workspaceResult.SetupMs = result.SetupMs
 			workspaceResult.Cached = result.Cached
+			workspaceResult.Runtime = result.Runtime
+			workspaceResult.DockerfileHash = result.DockerfileHash
 			workspaceResult.Unrunnable = result.Unrunnable
 			workspaceResult.RunMs = result.RunMs
 			if workspaceResult.RunMs == 0 && elapsedMs > workspaceResult.SetupMs {
@@ -247,8 +253,9 @@ func runWorkspaceChecks(ctx context.Context, root string, includedPaths, changed
 }
 
 // BundleWorkspaceResults picks the results a capture sends with its
-// patchset. A check this machine cannot run is left to the slice's CI
-// daemon: bundling its error would keep the daemon from running it.
+// patchset. Checks this machine cannot run are left to the slice's CI daemon;
+// every bundled result carries its runtime ("container" or "host") and
+// Dockerfile hash so the server can enforce container-only local CI rules.
 func BundleWorkspaceResults(results []WorkspaceCheckResult) (bundled []*corev1.BundledCheckRun, leftToCI []WorkspaceCheckResult) {
 	bundled = make([]*corev1.BundledCheckRun, 0, len(results))
 	for _, result := range results {
@@ -263,11 +270,13 @@ func BundleWorkspaceResults(results []WorkspaceCheckResult) (bundled []*corev1.B
 
 func bundledCheckRunFromWorkspaceResult(result WorkspaceCheckResult) *corev1.BundledCheckRun {
 	return &corev1.BundledCheckRun{
-		Name:     result.Name,
-		Status:   result.Status,
-		ExitCode: result.ExitCode,
-		Summary:  oneLineSummary(result.Summary),
-		Log:      result.Log,
+		Name:           result.Name,
+		Status:         result.Status,
+		ExitCode:       result.ExitCode,
+		Summary:        oneLineSummary(result.Summary),
+		Log:            result.Log,
+		Runtime:        result.Runtime,
+		DockerfileHash: result.DockerfileHash,
 	}
 }
 

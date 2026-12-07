@@ -160,7 +160,7 @@ func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Change
 			return nil, grpcError(err), merged != nil
 		}
 		if latest.GetStatus() == "pending_publish" || latest.GetStatus() == "submitted" {
-			extra, err := s.submitExtras(ctx, latest)
+			extra, err := s.submitExtras(ctx, latest, overrideChecks...)
 			if err != nil {
 				return nil, grpcError(err), true
 			}
@@ -186,7 +186,7 @@ func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Change
 		if err != nil {
 			return nil, grpcError(err), true
 		}
-		extra, err := s.submitExtras(ctx, refreshed)
+		extra, err := s.submitExtras(ctx, refreshed, overrideChecks...)
 		if err != nil {
 			return nil, grpcError(err), true
 		}

@@ -123,6 +123,11 @@ type Deps struct {
 	CheckAdminOverride bool
 	// CheckOverrideReason records an optional audit reason for `gs cs check --override`.
 	CheckOverrideReason string
+	// LocalCI runs containerized local checks before uploading a patchset
+	// (`gs create --local-ci` / `gs modify --local-ci`).
+	LocalCI bool
+	// NoLocalCI skips attaching cached local container check results (`--no-local-ci`).
+	NoLocalCI bool
 	// ChangesetWait overrides polling intervals and sleep for tests.
 	ChangesetWait *WaitConfig
 	// Conversation configures optional scoped agent-conversation attachment
@@ -154,8 +159,9 @@ type Deps struct {
 	// Advisory path overlap warnings (`gs create` / `gs cs create`).
 	CollectPathOverlapWarnings func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []OverlapWarningOutput
 
-	// Auto / CI checks integration (`capture`, `submit`, `wait`).
+	// Auto / CI checks integration (`capture`, `create`, `modify`, `submit`, `wait`).
 	CaptureBundledCheckRuns             func(ctx context.Context, opts clibase.Options, ws workspace.Config, changedPaths []string) ([]*corev1.BundledCheckRun, error)
+	ResolveBundledCheckRuns             func(ctx context.Context, opts clibase.Options, ws workspace.Config, baseCommitID string, edits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.BundledCheckRun, error)
 	ReportFailingChecks                 func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, opts clibase.Options, res *corev1.SubmitStackResponse)
 	ReportSingleFailingCheck            func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, opts clibase.Options, changesetID, blockedReason string)
 	NewCheckDaemonWatch                 func(out io.Writer) CheckDaemonWatcher
@@ -854,6 +860,8 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	createExclude := []string(nil)
 	createSubmit := false
 	createNoVerify := false
+	createLocalCI := false
+	createNoLocalCI := false
 	createWatchTimeout := "15m"
 	createEmpty := EmptyChangesetOptions{}
 	createReview := ReviewOptions{}
@@ -866,7 +874,7 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 			"A file's path in the changeset is its path in the workspace; no flag re-bases paths. When files would be " +
 			"added to a directory that is new, gs create lists those directories first, and asks before adding " +
 			"100 or more files to one (--yes skips the question); it refuses when files would repeat the slice's own path.",
-		Args: clibase.NoArgs("gs create --message title [--description text] [--all] [--exclude glob]... [--submit] [--no-verify] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
+		Args: clibase.NoArgs("gs create --message title [--description text] [--all] [--exclude glob]... [--local-ci | --no-local-ci] [--submit] [--no-verify] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := createConv.Validate(); err != nil {
 				return err
@@ -891,6 +899,8 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 			if err != nil {
 				return err
 			}
+			d.LocalCI = createLocalCI
+			d.NoLocalCI = createNoLocalCI
 			d.Conversation = createConv
 			return RunStackCreateWithVerify(app, d, cmd.Context(), *opts, msg, description, createParent, createRoot, createSibling, createAll, submit, createEmpty, createReview, createNoVerify)
 		},
@@ -904,6 +914,8 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	createCmd.Flags().BoolVar(&createSibling, "sibling", createSibling, "create a sibling of the active changeset")
 	createCmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
 	createCmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
+	createCmd.Flags().BoolVar(&createLocalCI, "local-ci", createLocalCI, "run containerized CI checks locally (.gitslice/Dockerfile) and upload results + logs with the patchset")
+	createCmd.Flags().BoolVar(&createNoLocalCI, "no-local-ci", createNoLocalCI, "do not attach cached local container check results from gs ci")
 	createCmd.Flags().BoolVar(&createSubmit, "submit", createSubmit, "submit the changeset once required checks pass, and wait for it to land")
 	createCmd.Flags().BoolVar(&createNoVerify, "no-verify", createNoVerify, "skip local .gitslice/hooks.yaml hooks")
 	createCmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
@@ -919,6 +931,8 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	modifySync := false
 	modifySubmit := false
 	modifyNoVerify := false
+	modifyLocalCI := false
+	modifyNoLocalCI := false
 	modifyWatchTimeout := "15m"
 	modifyConv := ConversationAttachOptions{}
 	modifyCmd := &cobra.Command{
@@ -926,7 +940,7 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 		Short: "Create a new patchset for the active changeset",
 		Long: "Create a new patchset for the active changeset from workspace edits. With --sync, sync onto the latest remote base and upload one patchset in a single step. With --submit, also submit it: " +
 			"gs modify waits for required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land.",
-		Args: clibase.NoArgs("gs modify [--all] [--exclude glob]... [-m title] [--sync] [--no-update-dependents] [--no-verify] [--submit] [--watch-timeout 15m]"),
+		Args: clibase.NoArgs("gs modify [--all] [--exclude glob]... [-m title] [--local-ci | --no-local-ci] [--sync] [--no-update-dependents] [--no-verify] [--submit] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := modifyConv.Validate(); err != nil {
 				return err
@@ -945,6 +959,8 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 			if err != nil {
 				return err
 			}
+			d.LocalCI = modifyLocalCI
+			d.NoLocalCI = modifyNoLocalCI || (modifySubmit && !modifyLocalCI)
 			d.Conversation = modifyConv
 			if modifySync {
 				if err := RunStackModifyWithSync(app, d, cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {
@@ -966,6 +982,8 @@ func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*c
 	modifyCmd.Flags().BoolVar(&modifySync, "sync", modifySync, "sync workspace onto the latest remote base and upload one patchset")
 	modifyCmd.Flags().BoolVar(&modifySubmit, "submit", modifySubmit, "submit the changeset once required checks pass, and wait for it to land")
 	modifyCmd.Flags().BoolVar(&modifyNoVerify, "no-verify", modifyNoVerify, "skip local .gitslice/hooks.yaml hooks")
+	modifyCmd.Flags().BoolVar(&modifyLocalCI, "local-ci", modifyLocalCI, "run containerized CI checks locally (.gitslice/Dockerfile) and upload results + logs with the patchset")
+	modifyCmd.Flags().BoolVar(&modifyNoLocalCI, "no-local-ci", modifyNoLocalCI, "do not attach cached local container check results from gs ci")
 	modifyCmd.Flags().StringVar(&modifyWatchTimeout, "watch-timeout", modifyWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	modifyCmd.Flags().BoolVar(&modifyNoRestack, "no-update-dependents", modifyNoRestack, "do not update dependent changesets after modifying")
 	modifyCmd.Flags().BoolVar(&modifyAll, "all", modifyAll, "snapshot all current workspace edits")

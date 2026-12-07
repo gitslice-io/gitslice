@@ -100,6 +100,26 @@ const (
 // FileName is where automations live in a folder.
 const FileName = ".gitslice/automations.yaml"
 
+// DockerfileName is the standard folder-local CI Dockerfile inside .gitslice/.
+// When present, action.bash automations in the same folder without an explicit
+// image, build.dockerfile, or runs_on automatically default to building it.
+const DockerfileName = ".gitslice/Dockerfile"
+
+// LocalCI policies control whether containerized local check runs uploaded
+// with a patchset (BundledCheckRuns) may skip hosted CI auto-dispatch and
+// satisfy required checks on submit.
+const (
+	// LocalCIReview (default) skips hosted CI auto-dispatch for verified
+	// containerized local runs from trusted authors and allows submit once a
+	// qualified reviewer approves the patchset (or a reviewer triggers hosted CI).
+	LocalCIReview = "review"
+	// LocalCITrusted allows verified containerized local runs from trusted
+	// authors to satisfy required checks directly on submit.
+	LocalCITrusted = "trusted"
+	// LocalCIOff disables local check acceptance and always runs hosted CI.
+	LocalCIOff = "off"
+)
+
 // LegacyFileName is FileName's old name. It is not read; listing a folder
 // that still has one reports it as a problem.
 const LegacyFileName = ".gitslice/triggers.yaml"
@@ -128,6 +148,7 @@ type Automation struct {
 	Egress         string               `json:"egress,omitempty"`
 	Checks         []string             `json:"checks,omitempty"`
 	Required       bool                 `json:"required,omitempty"`
+	LocalCI        string               `json:"local_ci,omitempty"`
 	Concurrency    string               `json:"concurrency"`
 	// ConcurrencyGroup: no two runs of the account's automations in this
 	// group run at once; the others wait their turn, oldest first.
@@ -249,6 +270,7 @@ type rawAutomation struct {
 	Egress      string                  `yaml:"egress"`
 	Checks      []string                `yaml:"checks"`
 	Required    *bool                   `yaml:"required"`
+	LocalCI     string                  `yaml:"local_ci"`
 	Concurrency string                  `yaml:"concurrency"`
 	// ConcurrencyGroup names a lock shared with the account's other
 	// automations in the same group.
@@ -549,6 +571,14 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		}
 		t.Checks = appendUnique(t.Checks, name)
 	}
+	localCI, err := parseLocalCIPolicy(raw.LocalCI)
+	if err != nil {
+		return t, err
+	}
+	if localCI == "" && defaults != nil {
+		localCI = defaults.LocalCI
+	}
+	t.LocalCI = localCI
 	switch raw.Concurrency {
 	case "":
 		t.Concurrency = ConcurrencyParallel

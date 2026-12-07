@@ -335,7 +335,9 @@ func (s *ChangesetService) recordBundledCheckRuns(ctx context.Context, cs *corev
 			checkName = strings.TrimPrefix(checkName, accountPrefix)
 		}
 		if s.isRequiredCheck(ctx, cs, slice, patchset, checkName) && (hasDaemon || s.isRequiredCheckOwnedByCIOrAutomation(ctx, cs, slice, patchset, checkName)) {
-			continue
+			if !s.canAcceptBundledContainerCheck(ctx, cs, slice, patchset, checkName, bundledRun) {
+				continue
+			}
 		}
 		accepted = append(accepted, bundledRun)
 		run, err := s.Checks.CreateCheckRun(ctx, storage.CheckRunInput{

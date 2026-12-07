@@ -113,11 +113,20 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	if err != nil {
 		return err
 	}
+	var bundledCheckRuns []*corev1.BundledCheckRun
+	if deps.ResolveBundledCheckRuns != nil {
+		skipLocal := deps.NoLocalCI || (submit.Enabled && !deps.LocalCI)
+		bundledCheckRuns, err = deps.ResolveBundledCheckRuns(ctx, opts, ws, state.BaseCommitID, edits, deps.LocalCI, skipLocal)
+		if err != nil {
+			return err
+		}
+	}
 	patchset, err := changesetClient.UpdateChangeset(callCtx, &corev1.UpdateChangesetRequest{
-		ChangesetId:    cs.Id,
-		BaseCommitId:   state.BaseCommitID,
-		FileEdits:      edits,
-		ConversationId: ws.ConversationID,
+		ChangesetId:      cs.Id,
+		BaseCommitId:     state.BaseCommitID,
+		FileEdits:        edits,
+		ConversationId:   ws.ConversationID,
+		BundledCheckRuns: bundledCheckRuns,
 	})
 	if err != nil {
 		return err
@@ -593,11 +602,20 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	if err != nil {
 		return err
 	}
+	var bundledCheckRuns []*corev1.BundledCheckRun
+	if deps.ResolveBundledCheckRuns != nil {
+		skipLocal := deps.NoLocalCI || (submit.Enabled && !deps.LocalCI)
+		bundledCheckRuns, err = deps.ResolveBundledCheckRuns(ctx, opts, ws, baseCommitID, edits, deps.LocalCI, skipLocal)
+		if err != nil {
+			return err
+		}
+	}
 	updateReq := &corev1.UpdateChangesetRequest{
-		ChangesetId:    cs.Id,
-		BaseCommitId:   baseCommitID,
-		FileEdits:      edits,
-		ConversationId: ws.ConversationID,
+		ChangesetId:      cs.Id,
+		BaseCommitId:     baseCommitID,
+		FileEdits:        edits,
+		ConversationId:   ws.ConversationID,
+		BundledCheckRuns: bundledCheckRuns,
 	}
 	if parentPatchsetID != "" {
 		updateReq.BaseKind = "patchset"

@@ -2414,14 +2414,21 @@ func (x *DiffChangesetResponse) GetFileStats() []*DiffFileStat {
 }
 
 type BundledCheckRun struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	ExitCode      int32                  `protobuf:"varint,3,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
-	Summary       string                 `protobuf:"bytes,4,opt,name=summary,proto3" json:"summary,omitempty"`
-	Log           string                 `protobuf:"bytes,5,opt,name=log,proto3" json:"log,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Name     string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Status   string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	ExitCode int32                  `protobuf:"varint,3,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	Summary  string                 `protobuf:"bytes,4,opt,name=summary,proto3" json:"summary,omitempty"`
+	Log      string                 `protobuf:"bytes,5,opt,name=log,proto3" json:"log,omitempty"`
+	// Execution runtime used locally: "container" or "host".
+	// Only containerized runs ("container") are eligible to defer hosted CI
+	// auto-dispatch and satisfy required checks on CI-daemon slices.
+	Runtime string `protobuf:"bytes,6,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	// SHA-256 content hash ("sha256:<hex>") of the Dockerfile used when the
+	// check built its container image, verified by the server against HEAD.
+	DockerfileHash string `protobuf:"bytes,7,opt,name=dockerfile_hash,json=dockerfileHash,proto3" json:"dockerfile_hash,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *BundledCheckRun) Reset() {
@@ -2485,6 +2492,20 @@ func (x *BundledCheckRun) GetSummary() string {
 func (x *BundledCheckRun) GetLog() string {
 	if x != nil {
 		return x.Log
+	}
+	return ""
+}
+
+func (x *BundledCheckRun) GetRuntime() string {
+	if x != nil {
+		return x.Runtime
+	}
+	return ""
+}
+
+func (x *BundledCheckRun) GetDockerfileHash() string {
+	if x != nil {
+		return x.DockerfileHash
 	}
 	return ""
 }
@@ -5610,13 +5631,15 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x14from_patchset_handle\x18\a \x01(\tR\x12fromPatchsetHandle\x12,\n" +
 	"\x12to_patchset_handle\x18\b \x01(\tR\x10toPatchsetHandle\x12=\n" +
 	"\n" +
-	"file_stats\x18\t \x03(\v2\x1e.gitslice.core.v1.DiffFileStatR\tfileStats\"\x86\x01\n" +
+	"file_stats\x18\t \x03(\v2\x1e.gitslice.core.v1.DiffFileStatR\tfileStats\"\xc9\x01\n" +
 	"\x0fBundledCheckRun\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1b\n" +
 	"\texit_code\x18\x03 \x01(\x05R\bexitCode\x12\x18\n" +
 	"\asummary\x18\x04 \x01(\tR\asummary\x12\x10\n" +
-	"\x03log\x18\x05 \x01(\tR\x03log\"\xc4\x04\n" +
+	"\x03log\x18\x05 \x01(\tR\x03log\x12\x18\n" +
+	"\aruntime\x18\x06 \x01(\tR\aruntime\x12'\n" +
+	"\x0fdockerfile_hash\x18\a \x01(\tR\x0edockerfileHash\"\xc4\x04\n" +
 	"\x16UpdateChangesetRequest\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12?\n" +
 	"\x1cexpected_current_patchset_id\x18\x02 \x01(\tR\x19expectedCurrentPatchsetId\x12$\n" +

@@ -266,6 +266,13 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 			}
 		}
 	}
+	if deps.ResolveBundledCheckRuns != nil {
+		bundledCheckRuns, berr := deps.ResolveBundledCheckRuns(ctx, opts, ws, updateReq.BaseCommitId, edits, deps.LocalCI, deps.NoLocalCI)
+		if berr != nil {
+			return berr
+		}
+		updateReq.BundledCheckRuns = bundledCheckRuns
+	}
 	updateReq.FileEdits = edits
 	patchset, err := changesetClient.UpdateChangeset(callCtx, updateReq)
 	if err != nil {

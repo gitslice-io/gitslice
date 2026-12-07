@@ -52,6 +52,12 @@ type Result struct {
 	SetupMs  int64
 	Cached   bool
 	RunMs    int64
+	// Runtime is "container" when executed inside a container image or "host"
+	// when executed directly on the host shell.
+	Runtime string
+	// DockerfileHash is "sha256:<hex>" of the Dockerfile used when the check
+	// built a container image from spec.Build.
+	DockerfileHash string
 	// Unrunnable is set when this machine cannot run the check at all (it
 	// needs a container runtime and has none), as opposed to the check
 	// failing. Such a result says nothing about the change.
@@ -104,7 +110,9 @@ func runHost(ctx context.Context, workspaceRoot string, spec checks.CheckSpec, t
 	}
 	cmd.Dir = dir
 	cmd.Env = env
-	return runCommand(ctx, cmd, timeout, nil)
+	res, err := runCommand(ctx, cmd, timeout, nil)
+	res.Runtime = "host"
+	return res, err
 }
 
 // containerRun is what a check's container needs beyond its spec.
@@ -156,6 +164,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 	var setupMs int64
 	cached := false
 	image := spec.Image
+	dockerfileHash := ""
 	if spec.Build != nil {
 		built, err := resolveBuiltImage(root, spec.Scope, spec.Build)
 		if err != nil {
@@ -174,6 +183,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 			return *result, nil
 		}
 		image, setupMs, cached = built.Tag, buildMs, buildCached
+		dockerfileHash = built.DockerfileHash
 		notes = append(notes, note)
 	}
 	if image == "" {
@@ -255,6 +265,8 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 	result, err := runCommand(ctx, cmd, timeout, cleanup)
 	result.SetupMs = setupMs
 	result.Cached = cached
+	result.Runtime = "container"
+	result.DockerfileHash = dockerfileHash
 	result.Log = withNotes(notes, result.Log)
 	return result, err
 }

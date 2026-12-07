@@ -79,7 +79,7 @@ func applyAdminCheckOverrides(extra *submitExtraResult, overrideChecks []string)
 //     the target ref's landed tree whose paths match the patchset is required to pass.
 //   - A required check that no automation would report for this patchset counts
 //     as passed.
-func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changeset) (submitExtraResult, error) {
+func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changeset, overrideChecks ...string) (submitExtraResult, error) {
 	if cs != nil && (cs.GetStatus() == "pending_publish" || cs.GetStatus() == "submitted") {
 		return submitExtraResult{}, nil
 	}
@@ -133,21 +133,22 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 	// patchset, clear any stale failed result from an earlier attempt so
 	// SubmitChangeset reports "has no result" and `gs submit` waits instead
 	// of aborting immediately.
+	var latestRuns map[string]*corev1.CheckRun
 	if s.Checks != nil && cs != nil && strings.TrimSpace(cs.GetCurrentPatchsetId()) != "" {
 		if runs, runErr := s.Checks.ListCheckRuns(ctx, cs.GetId(), cs.GetCurrentPatchsetId()); runErr == nil && len(runs) > 0 {
-			latest := map[string]*corev1.CheckRun{}
+			latestRuns = map[string]*corev1.CheckRun{}
 			for _, run := range runs {
 				name := strings.TrimSpace(run.GetCheckName())
 				if name == "" {
 					continue
 				}
-				prev := latest[name]
+				prev := latestRuns[name]
 				if prev == nil || run.GetAttempt() > prev.GetAttempt() ||
 					(run.GetAttempt() == prev.GetAttempt() && run.GetCreatedAt() > prev.GetCreatedAt()) {
-					latest[name] = run
+					latestRuns[name] = run
 				}
 			}
-			for name, run := range latest {
+			for name, run := range latestRuns {
 				st := strings.ToLower(strings.TrimSpace(run.GetStatus()))
 				if st == "queued" || st == "running" {
 					if extra == nil {
@@ -159,6 +160,14 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 				}
 			}
 		}
+	}
+	overrideSet := make(map[string]bool, len(overrideChecks))
+	for _, name := range overrideChecks {
+		overrideSet[name] = true
+	}
+	extra, err = s.enforceLocalCIPolicyOnSubmit(ctx, cs, headCommitID, folderRequired, latestRuns, extra, overrideSet)
+	if err != nil {
+		return submitExtraResult{}, err
 	}
 	return submitExtraResult{
 		CheckStatuses:  extra,

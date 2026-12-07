@@ -366,6 +366,13 @@ message BundledCheckRun {
   int32 exit_code = 3;
   string summary = 4;
   string log = 5;
+  // Execution runtime used locally: "container" or "host".
+  // Only containerized runs ("container") are eligible to defer hosted CI
+  // auto-dispatch and satisfy required checks on CI-daemon slices.
+  string runtime = 6;
+  // SHA-256 content hash ("sha256:<hex>") of the Dockerfile used when the
+  // check built its container image, verified by the server against HEAD.
+  string dockerfile_hash = 7;
 }
 
 message UpdateChangesetRequest {

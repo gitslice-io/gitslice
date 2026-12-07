@@ -72,6 +72,8 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 		if err != nil {
 			continue
 		}
+		_, dfErr := tree.ReadFile(ctx, rootTreeID, folder+"/"+DockerfileName)
+		hasFolderDockerfile := dfErr == nil
 		names := make([]string, 0, len(parsed.Automations))
 		for name := range parsed.Automations {
 			names = append(names, name)
@@ -79,6 +81,7 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 		sort.Strings(names)
 		for _, name := range names {
 			a := parsed.Automations[name]
+			ApplyFolderDockerfileDefault(&a, hasFolderDockerfile)
 			if a.Action.Kind != ActionBash || a.Action.Bash == nil {
 				continue
 			}

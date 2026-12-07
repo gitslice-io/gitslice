@@ -14,7 +14,7 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | `server/` (`gitslice.io/gitslice/server`) | Backend wiring (`server/`), RPC services (`server/service/`), storage/Postgres (`server/postgres/`, `server/storage/`), and 30 server-private packages under `server/internal/` | [server/postgres/AGENTS.md](server/postgres/AGENTS.md) |
 | `cli/` (`gitslice.io/gitslice/cli`) | Cobra CLI (`cli/`), `cli/mountd/`, standalone `cli/cmd/gs`, and CLI-private daemon packages under `cli/internal/` | [cli/AGENTS.md](cli/AGENTS.md) |
 | `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart (`gitslice:deploy`) | [deploy/AGENTS.md](deploy/AGENTS.md) |
-| `ci/` | Go CI container image (`ci/Dockerfile`), path filter (`ci/gh-path-filter`), and pinned `buf`/protoc installers (`ci/proto`) | — |
+| `ci/` | Path filter (`ci/gh-path-filter`) and pinned `buf`/protoc installers (`ci/proto`); Go CI container image lives at `.gitslice/Dockerfile` | — |
 | `tests/` | Real-Postgres CLI/RPC e2e (`tests/cli`, `tests/rpc`), in-memory CLI↔Server integration (`tests/climem`), self-hosted e2e (`tests/selfhost`), opt-in `-tags load` tests, and benchmarks | `.agents/skills/selfhost-e2e/SKILL.md` |
 | `docs/design/` | Holistic living technical design specs (one owning doc per major subsystem; never append-only) | [docs/design/AGENTS.md](docs/design/AGENTS.md) |
 

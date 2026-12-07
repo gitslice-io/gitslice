@@ -254,7 +254,7 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 			"reason", strings.TrimSpace(req.GetOverrideReason()),
 		)
 	}
-	extra, err := s.submitExtras(ctx, cs)
+	extra, err := s.submitExtras(ctx, cs, overrideChecks...)
 	if err != nil {
 		return nil, grpcError(err)
 	}

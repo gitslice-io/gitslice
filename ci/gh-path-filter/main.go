@@ -34,7 +34,7 @@ type rootCheckGroup struct {
 var rootCheckGroups = map[string]rootCheckGroup{
 	"go": {
 		checkNames: []string{"gofmt", "vet", "test", "build"},
-		extraGlobs: []string{"ci/Dockerfile"},
+		extraGlobs: []string{".gitslice/Dockerfile", "ci/Dockerfile"},
 	},
 	"proto": {
 		checkNames: []string{"proto"},

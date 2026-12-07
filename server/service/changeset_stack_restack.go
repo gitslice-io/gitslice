@@ -523,7 +523,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			}
 		}
 		var res *corev1.SubmitChangesetResponse
-		extra, err := changesets.submitExtras(ctx, cs)
+		extra, err := changesets.submitExtras(ctx, cs, entryOverrides...)
 		if err == nil {
 			applyAdminCheckOverrides(&extra, entryOverrides)
 			res, err = changesets.submitPatchset(ctx, entryID, cs.CurrentPatchsetId, extra)
@@ -567,7 +567,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 						if updated {
 							advancedAncestors[entryID] = true
 						}
-						if retryExtra, extraErr := changesets.submitExtras(ctx, cs); extraErr == nil {
+						if retryExtra, extraErr := changesets.submitExtras(ctx, cs, entryOverrides...); extraErr == nil {
 							applyAdminCheckOverrides(&retryExtra, entryOverrides)
 							res, err = changesets.submitPatchset(ctx, entryID, cs.CurrentPatchsetId, retryExtra)
 						} else {

@@ -41,11 +41,12 @@ const (
 
 // builtImage is the image a check's build resolves to.
 type builtImage struct {
-	Tag        string
-	Family     string
-	files      []string // context-relative files the build reads, sorted
-	dockerfile string   // context-relative
-	root       string   // canonical build context on disk
+	Tag            string
+	Family         string
+	DockerfileHash string   // "sha256:<hex>" of the Dockerfile contents
+	files          []string // context-relative files the build reads, sorted
+	dockerfile     string   // context-relative
+	root           string   // canonical build context on disk
 }
 
 // resolveBuiltImage hashes the Dockerfile and inputs of a build in the
@@ -161,21 +162,26 @@ func resolveBuiltImage(workspaceRoot, scope string, b *checks.ImageBuild) (built
 
 	h := sha256.New()
 	fmt.Fprintf(h, "gitslice-ci build v1\ndockerfile %s\n", dockerfileRel)
+	dockerfileHash := ""
 	for _, rel := range files {
 		sum, mode, err := hashContextEntry(srcRoot, contextRoot, rel)
 		if err != nil {
 			return builtImage{}, err
+		}
+		if rel == dockerfileRel {
+			dockerfileHash = "sha256:" + sum
 		}
 		fmt.Fprintf(h, "%s %s %s\n", mode, sum, rel)
 	}
 	key := hex.EncodeToString(h.Sum(nil))[:24]
 	family := builtImageFamily(scope, b.ContextDir, dockerfileRel)
 	return builtImage{
-		Tag:        builtImageRepoPrefix + family + ":" + key,
-		Family:     family,
-		files:      files,
-		dockerfile: dockerfileRel,
-		root:       contextRoot,
+		Tag:            builtImageRepoPrefix + family + ":" + key,
+		Family:         family,
+		DockerfileHash: dockerfileHash,
+		files:          files,
+		dockerfile:     dockerfileRel,
+		root:           contextRoot,
 	}, nil
 }
 
