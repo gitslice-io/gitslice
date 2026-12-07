@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/transfer"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/contracts/workspace"
 )
 
 // WorkingFile describes a local file in a workspace snapshot.

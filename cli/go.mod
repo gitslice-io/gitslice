@@ -5,6 +5,7 @@ go 1.24
 require (
 	github.com/bmatcuk/doublestar/v4 v4.10.0
 	github.com/itchyny/gojq v0.12.17
+	github.com/klauspost/compress v1.17.11
 	github.com/peterh/liner v1.2.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
@@ -28,7 +29,6 @@ require (
 	github.com/hanwen/go-fuse/v2 v2.12.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/itchyny/timefmt-go v0.1.6 // indirect
-	github.com/klauspost/compress v1.17.11 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/mattn/go-runewidth v0.0.15 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect

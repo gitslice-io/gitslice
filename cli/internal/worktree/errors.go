@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"sort"
 
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/mountd"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
-	"gitslice.io/gitslice/contracts/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -62,7 +62,7 @@ func IsUserErrorCode(err error, code string) bool {
 	return false
 }
 
-// TranslateWorkspaceError maps contracts/workspace sentinel and typed errors
+// TranslateWorkspaceError maps cli/internal/workspace sentinel and typed errors
 // into structured UserErrors preserving CLI error codes and hints.
 func TranslateWorkspaceError(err error) error {
 	if err == nil {

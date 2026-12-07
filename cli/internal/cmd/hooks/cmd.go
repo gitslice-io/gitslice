@@ -8,9 +8,9 @@ import (
 	"google.golang.org/grpc"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	hookcontract "gitslice.io/gitslice/contracts/hooks"
-	"gitslice.io/gitslice/contracts/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

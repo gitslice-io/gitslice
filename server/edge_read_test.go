@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
-	"gitslice.io/gitslice/contracts/edgefetch"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/treestore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/edgefetch"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"

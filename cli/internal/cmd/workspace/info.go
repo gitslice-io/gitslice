@@ -9,9 +9,9 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
 	"gitslice.io/gitslice/cli/mountd"
-	wsmeta "gitslice.io/gitslice/contracts/workspace"
 )
 
 // InfoOutput is the structured JSON output for `gs workspace info`.

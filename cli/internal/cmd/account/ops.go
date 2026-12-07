@@ -7,8 +7,8 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/runnerd"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/model"
-	"gitslice.io/gitslice/contracts/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

@@ -6,7 +6,7 @@ Scoped rules, wiring conventions, and test commands for the `gs` CLI (`gitslice.
 
 - `cli.go` — `Runner`, `Main`, `Run`, and `rootCommand` (registers top-level command groups only).
 - Domain command packages — `cli/internal/cmd/<domain>/` (`account`, `agent`, `alias`, `auth`, `auto`, `blame`, `browse`, `cache`, `changeset`, `checkpoint`, `claims`, `configcmd`, `contextcmd`, `doctor`, `feedback`, `fs`, `group`, `history`, `hooks`, `importcmd`, `intent`, `mcp`, `mount`, `policy`, `rpc`, `runner`, `schema`, `search`, `secret`, `shell`, `skill`, `slice`, `stack`, `tag`, `upgrade`, `workspace`).
-- Shared CLI-private engines — `cli/internal/worktree/` (workspace scanning, hydration, sync, conflicts), `cli/internal/transfer/` (batched & streaming blob/file transfers), `cli/internal/runnerd/` & `cli/internal/checkexec/` (runner daemon, auto-upgrade, container execution), `cli/internal/events/` (push event client), `cli/internal/selfupdate/`, `cli/internal/remoteshell/`.
+- Shared CLI-private engines — `cli/internal/workspace/` (local `.gs/` metadata, CoW cloning, stat cache, ignore, confinement), `cli/internal/worktree/` (workspace scanning, hydration, sync, conflicts), `cli/internal/transfer/` (batched & streaming blob/file transfers), `cli/internal/runnerd/` & `cli/internal/checkexec/` (runner daemon, auto-upgrade, container execution), `cli/internal/events/` (push event client), `cli/internal/selfupdate/`, `cli/internal/remoteshell/`.
 - Base helpers, mount daemon & entrypoint — `cli/clibase/` (output, structured errors, schema annotations), `cli/mountd/` (FUSE/NFSv3 daemon), `cli/cmd/gs/` (standalone binary).
 - Local state & transport — `local_state.go`, `runner_env.go`, `connection.go`, `tls_roots.go`, `errors.go`, `trace.go`.
 

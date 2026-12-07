@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
-	"gitslice.io/gitslice/contracts/workspace"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"google.golang.org/grpc"
 )
 

@@ -19,8 +19,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/configvalidate"
-	"gitslice.io/gitslice/contracts/workspace"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 )

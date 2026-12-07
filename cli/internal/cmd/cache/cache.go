@@ -15,10 +15,10 @@ import (
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/mountd"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
-	"gitslice.io/gitslice/contracts/workspace"
 )
 
 // The client object cache (~/.cache/gitslice) is shared by every workspace

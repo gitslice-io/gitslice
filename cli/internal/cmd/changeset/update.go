@@ -7,10 +7,10 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/transfer"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
 	"gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/contracts/model"
-	"gitslice.io/gitslice/contracts/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

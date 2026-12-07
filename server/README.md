@@ -12,7 +12,7 @@ The `gitslice:server` slice includes only the 3 Go modules needed to build and t
 | Path | Module | Responsibility |
 | --- | --- | --- |
 | `/gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v1`) |
-| `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared config validators, automation/merge/hook/owner parsers, `edgefetch`, `mcpserver`, `model`, `qoswire`, `servicetoken`, `workspace` |
+| `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared config validators, automation/merge/hook/owner parsers, `mcpserver`, `model`, `qoswire`, `servicetoken` |
 | `/gitslice/src/server` | `gitslice.io/gitslice/server` | Process wiring, RPC services, Postgres/MySQL/TiDB stores (implementing `vfs.MetaStore`/`TxStore`), Git compat/mirror, and server-private subsystems |
 
 ## Quick Start

@@ -11,9 +11,9 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/internal/transfer"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/model"
-	"gitslice.io/gitslice/contracts/workspace"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"

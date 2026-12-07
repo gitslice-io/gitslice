@@ -10,9 +10,9 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/contracts/workspace"
 	"gitslice.io/gitslice/core/diffutil"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )

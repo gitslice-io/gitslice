@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/client/lazyfs"
-	"gitslice.io/gitslice/contracts/workspace"
 )
 
 // Checkpoints (design/30_lazy_workspaces.md, "Checkpoints") are a lazy

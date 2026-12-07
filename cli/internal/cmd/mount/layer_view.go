@@ -11,9 +11,9 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/mountd"
 	"gitslice.io/gitslice/client/lazyfs"
-	"gitslice.io/gitslice/contracts/workspace"
 )
 
 // LazyMarker is written to .gs/lazy.json in lazy workspaces.

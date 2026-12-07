@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"gitslice.io/gitslice/contracts/workspace"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"os"
 	"path/filepath"
 	"sort"

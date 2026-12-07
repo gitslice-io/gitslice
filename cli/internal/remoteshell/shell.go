@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/peterh/liner"
-	"gitslice.io/gitslice/contracts/workspace"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 

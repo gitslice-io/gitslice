@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"gitslice.io/gitslice/contracts/edgefetch"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
@@ -32,6 +31,7 @@ import (
 	"gitslice.io/gitslice/server/internal/auth/oidc"
 	"gitslice.io/gitslice/server/internal/commitgraph"
 	"gitslice.io/gitslice/server/internal/derived"
+	"gitslice.io/gitslice/server/internal/edgefetch"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"

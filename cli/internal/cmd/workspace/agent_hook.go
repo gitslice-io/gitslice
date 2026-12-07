@@ -6,7 +6,7 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/transcripts"
-	"gitslice.io/gitslice/contracts/workspace"
+	"gitslice.io/gitslice/cli/internal/workspace"
 )
 
 const maxHookStdinBytes = 1 << 20 // 1 MiB cap so hooks stay fast and bounded.

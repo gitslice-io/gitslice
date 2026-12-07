@@ -12,8 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/servicetoken"
-	"gitslice.io/gitslice/contracts/workspace"
 )
 
 const defaultAuthRecoveryHint = "The token may have expired or been revoked, or be for another server. Run gs auth status to inspect the saved token; if it is invalid, run gs auth login (or gs auth register-agent for an agent). gs doctor checks the whole setup."

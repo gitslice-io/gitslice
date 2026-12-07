@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/mountd"
-	"gitslice.io/gitslice/contracts/workspace"
 )
 
 func shortTempDir(t *testing.T, prefix string) string {

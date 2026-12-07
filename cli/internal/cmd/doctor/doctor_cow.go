@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"runtime"
 
-	"gitslice.io/gitslice/contracts/workspace"
+	"gitslice.io/gitslice/cli/internal/workspace"
 )
 
 // checkCoW probes whether copy-on-write reflinks work between the local client

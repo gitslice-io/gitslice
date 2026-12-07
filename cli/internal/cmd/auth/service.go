@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/servicetoken"
-	"gitslice.io/gitslice/contracts/workspace"
 )
 
 func runGenServiceKey(app clibase.App, opts clibase.Options, outDir string) error {

@@ -22,10 +22,10 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/cli/internal/runnerd"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/automationspec"
 	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/secretmask"
-	"gitslice.io/gitslice/contracts/workspace"
 )
 
 type runnerClaimCache struct {

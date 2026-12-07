@@ -20,9 +20,9 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	hookcontract "gitslice.io/gitslice/contracts/hooks"
-	"gitslice.io/gitslice/contracts/workspace"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"

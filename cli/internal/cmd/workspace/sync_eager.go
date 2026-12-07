@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
-	wsmeta "gitslice.io/gitslice/contracts/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )

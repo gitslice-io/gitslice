@@ -37,7 +37,7 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/contracts/mcpserver":         false,
 		"gitslice.io/gitslice/cli/mountd":                  false,
 		"gitslice.io/gitslice/cli/internal/runnerd":        false,
-		"gitslice.io/gitslice/contracts/workspace":         false,
+		"gitslice.io/gitslice/cli/internal/workspace":      false,
 		"gitslice.io/gitslice/cli/internal/remoteshell":    false,
 		"gitslice.io/gitslice/cli/clibase":                 false,
 		"gitslice.io/gitslice/cli/internal/events":         false,
@@ -105,7 +105,7 @@ func TestExtractedCLILibrariesHaveNoCLIDependencies(t *testing.T) {
 		"gitslice.io/gitslice/vfs",
 	}
 	for _, pkg := range []string{
-		"gitslice.io/gitslice/contracts/workspace",
+		"gitslice.io/gitslice/cli/internal/workspace",
 		"gitslice.io/gitslice/cli/internal/remoteshell",
 		"gitslice.io/gitslice/cli/internal/runnerd",
 		"gitslice.io/gitslice/cli/mountd",
