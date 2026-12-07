@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	cachecmd "gitslice.io/gitslice/cli/internal/cmd/cache"
 	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
 	"gitslice.io/gitslice/cli/mountd"
 	clientcache "gitslice.io/gitslice/client/cache"
@@ -810,7 +811,7 @@ func TestCachePinsProtectsActiveEntryRefsInLocalIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pins := r.cachePins()
+	pins := cachecmd.CachePins(r.asApp(), r.cacheDeps())
 	if !pins[pinnedObj.ContentHash] {
 		t.Fatalf("cachePins missing active entryRef hash %s (pins=%v)", pinnedObj.ContentHash, pins)
 	}
@@ -818,7 +819,7 @@ func TestCachePinsProtectsActiveEntryRefsInLocalIndex(t *testing.T) {
 		t.Fatalf("cachePins unexpectedly pinned %s", evictObj.ContentHash)
 	}
 	// Prune down to 1 byte: pinnedObj must survive, evictObj must be removed.
-	if _, _, err := r.pruneObjectCache(1, false); err != nil {
+	if _, _, err := cachecmd.PruneObjectCache(r.asApp(), r.cacheDeps(), 1, false); err != nil {
 		t.Fatalf("pruneObjectCache: %v", err)
 	}
 	if !cache.Exists(pinnedObj.ContentHash) {

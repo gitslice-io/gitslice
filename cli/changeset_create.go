@@ -52,7 +52,7 @@ func (r Runner) runChangesetCreateWithOptions(ctx context.Context, opts commandO
 		if err != nil {
 			return err
 		}
-		edits = found.edits
+		edits = found.Edits
 	} else {
 		base, err := r.readBaseSnapshot()
 		if err != nil {
@@ -405,16 +405,16 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 		lazyAncestorEdits = ancestorEdits
 		var allowedTouchedPaths map[string]bool
 		if crossWorkspaceAttach {
-			source.ignoreUntouchedAncestors = true
+			source.IgnoreUntouchedAncestors = true
 			if prevStackID != "" && oldStack != nil && prevChangesetID != "" && prevStackID != stackID {
 				prevEdits, prevErr := r.resolveStackAncestorEdits(ctx, conn, cfg, ancestorBaseCommit, oldStack, prevChangesetID)
 				if prevErr == nil {
 					prevSource := source
-					prevSource.ancestorEdits = prevEdits
-					prevSource.ignoreUntouchedAncestors = false
-					if prevFound, prevScanErr := prevSource.edits(ctx, BaseSnapshot{}, defaultCaptureHashConcurrency()); prevScanErr == nil {
-						allowedTouchedPaths = make(map[string]bool, len(prevFound.edits))
-						for _, e := range prevFound.edits {
+					prevSource.AncestorEdits = prevEdits
+					prevSource.IgnoreUntouchedAncestors = false
+					if prevFound, prevScanErr := prevSource.Edits(ctx, BaseSnapshot{}, defaultCaptureHashConcurrency()); prevScanErr == nil {
+						allowedTouchedPaths = make(map[string]bool, len(prevFound.Edits))
+						for _, e := range prevFound.Edits {
 							if e != nil && e.Path != "" {
 								allowedTouchedPaths[e.Path] = true
 							}
@@ -423,7 +423,7 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 				}
 			}
 		}
-		source.ancestorEdits = ancestorEdits
+		source.AncestorEdits = ancestorEdits
 		scan := func() ([]*corev1.FileEdit, error) {
 			found, _, scanErr := r.snapshotEditsFromSourceWithStats(
 				ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
@@ -434,10 +434,10 @@ func (r Runner) runStackCreateWithVerify(ctx context.Context, opts commandOption
 				return nil, scanErr
 			}
 			if allowedTouchedPaths == nil {
-				return found.edits, nil
+				return found.Edits, nil
 			}
-			filtered := make([]*corev1.FileEdit, 0, len(found.edits))
-			for _, e := range found.edits {
+			filtered := make([]*corev1.FileEdit, 0, len(found.Edits))
+			for _, e := range found.Edits {
 				if e != nil && allowedTouchedPaths[e.Path] {
 					filtered = append(filtered, e)
 				}

@@ -17,13 +17,19 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/blame"
 	"gitslice.io/gitslice/cli/internal/cmd/browse"
+	"gitslice.io/gitslice/cli/internal/cmd/cache"
+	"gitslice.io/gitslice/cli/internal/cmd/checkpoint"
 	"gitslice.io/gitslice/cli/internal/cmd/claims"
 	"gitslice.io/gitslice/cli/internal/cmd/configcmd"
+	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
 	"gitslice.io/gitslice/cli/internal/cmd/doctor"
 	"gitslice.io/gitslice/cli/internal/cmd/feedback"
 	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
 	"gitslice.io/gitslice/cli/internal/cmd/group"
+	"gitslice.io/gitslice/cli/internal/cmd/history"
+	hookscmd "gitslice.io/gitslice/cli/internal/cmd/hooks"
 	"gitslice.io/gitslice/cli/internal/cmd/importcmd"
+	"gitslice.io/gitslice/cli/internal/cmd/intent"
 	"gitslice.io/gitslice/cli/internal/cmd/mcp"
 	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
 	"gitslice.io/gitslice/cli/internal/cmd/policy"
@@ -207,14 +213,15 @@ func (r Runner) rootCommand() *cobra.Command {
 	addGroup(groupWorkspace, r.workspaceCommands(opts)...)
 	addGroup(groupWorkspace, mountcmd.NewCommands(app, opts, r.mountDeps())...)
 	addGroup(groupWorkspace, r.statusCommands(opts)...)
-	addGroup(groupWorkspace, r.historyCommands(opts)...)
+	addGroup(groupWorkspace, history.NewCommands(app, opts, r.historyDeps())...)
+	addGroup(groupWorkspace, auto.NewCICommand(app, opts, r.autoDeps()))
 	addGroup(groupWorkspace, blame.NewCommand(app, opts))
 	addGroup(groupWorkspace, search.NewCommand(app, opts))
-	addGroup(groupWorkspace, r.hooksCommand(opts))
+	addGroup(groupWorkspace, hookscmd.NewCommand(app, opts, r.hooksDeps()))
 	addGroup(groupChangesets, r.stackCommands(opts)...)
 	addGroup(groupChangesets,
 		r.changesetCommand(opts),
-		r.intentCommand(opts),
+		intent.NewCommand(app, opts, intent.Deps{}),
 		tag.NewCommand(app, opts),
 	)
 	authDeps := r.authDeps()
@@ -460,6 +467,96 @@ func (r Runner) mcpDeps() mcp.Deps {
 		ResolveSliceRef: func(ctx context.Context, s clibase.Session, value string) (*corev1.SliceRef, error) {
 			return r.resolveSliceRefInput(ctx, s.Config(), s.Conn(), value)
 		},
+	}
+}
+
+func (r Runner) contextDeps() contextcmd.Deps {
+	return contextcmd.Deps{
+		ProbeAuthStatus: func(ctx context.Context) (contextcmd.AuthStatus, error) {
+			st, err := auth.ProbeAuthStatus(ctx, r.asApp(), r.authDeps())
+			invs := make([]contextcmd.InvitationOutput, len(st.PendingInvitations))
+			for i, inv := range st.PendingInvitations {
+				invs[i] = contextcmd.InvitationOutput{
+					Account:  inv.Account,
+					Role:     inv.Role,
+					Username: inv.Username,
+				}
+			}
+			return contextcmd.AuthStatus{
+				SignedIn:           st.SignedIn,
+				ServerAddr:         st.ServerAddr,
+				SubjectID:          st.SubjectID,
+				Accounts:           st.Accounts,
+				PendingInvitations: invs,
+				Reason:             st.Reason,
+			}, err
+		},
+		FormatPendingInvitationsNotice: func(invs []contextcmd.InvitationOutput, ownAccounts []string) string {
+			converted := make([]auth.InvitationOutput, len(invs))
+			for i, inv := range invs {
+				converted[i] = auth.InvitationOutput{
+					Account:  inv.Account,
+					Role:     inv.Role,
+					Username: inv.Username,
+				}
+			}
+			return auth.FormatPendingInvitationsNotice(converted, ownAccounts)
+		},
+	}
+}
+
+func (r Runner) cacheDeps() cache.Deps {
+	return cache.Deps{
+		Home:       r.Home,
+		MountsRoot: r.mountsRoot,
+	}
+}
+
+func (r Runner) hooksDeps() hookscmd.Deps {
+	return hookscmd.Deps{
+		ObjectCache: r.objectCache,
+		AuthContext: authContext,
+		LoadBaseSnapshot: func(ws WorkspaceConfig) (BaseSnapshot, error) {
+			if lazy, err := r.currentLazyWorkspace(); err == nil && lazy != nil {
+				if manifest, merr := lazy.BaseManifest(); merr == nil && manifest != nil {
+					return manifestSnapshot(manifest), nil
+				}
+			}
+			return r.readBaseSnapshot()
+		},
+		ChangedPaths: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, base BaseSnapshot) ([]string, error) {
+			edits, _, err := r.snapshotEdits(ctx, conn, cfg, ws, false)
+			if err != nil {
+				return nil, err
+			}
+			return hookscmd.EditSlicePaths(edits), nil
+		},
+	}
+}
+
+var _ = checkpoint.MaxAutoCheckpoints
+
+func (r Runner) historyDeps() history.Deps {
+	return history.Deps{
+		AuthContext:                authContext,
+		DialServerLazy:             r.dialServerLazy,
+		ObjectCache:                r.objectCache,
+		WorkspaceInputToGlobalPath: workspaceInputToGlobalPath,
+		LoadLocalState:             r.loadLocalState,
+		LoadWorkspaceEdits: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, state WorkspaceState) (history.LocalEdits, error) {
+			loaded, err := r.loadWorkspaceEdits(ctx, conn, cfg, ws, state)
+			if err != nil {
+				return history.LocalEdits{}, err
+			}
+			return history.LocalEdits{
+				Base:    loaded.base,
+				Edits:   loaded.edits,
+				Current: loaded.current,
+			}, nil
+		},
+		ReadWorkingFile: readWorkingFile,
+		ShowChangeset:   r.runShowChangeset,
+		DiffChangeset:   r.runChangesetDiff,
 	}
 }
 

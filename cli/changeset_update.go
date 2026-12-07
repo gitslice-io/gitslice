@@ -181,7 +181,7 @@ func (r Runner) runStackModifyWithVerify(ctx context.Context, opts commandOption
 		if err != nil {
 			return err
 		}
-		source.ancestorEdits = ancestorEdits
+		source.AncestorEdits = ancestorEdits
 		scan := func() ([]*corev1.FileEdit, error) {
 			found, _, scanErr := r.snapshotEditsFromSourceWithStats(
 				ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
@@ -191,7 +191,7 @@ func (r Runner) runStackModifyWithVerify(ctx context.Context, opts commandOption
 			if scanErr != nil {
 				return nil, scanErr
 			}
-			return found.edits, nil
+			return found.Edits, nil
 		}
 		edits, err = scan()
 		if err != nil {
@@ -460,7 +460,7 @@ func (r Runner) runStackModifyWithSync(ctx context.Context, opts commandOptions,
 		return err
 	}
 	if len(r.excludePatterns) > 0 {
-		edits = filterExcludedWorkspaceEdits(ws, workspaceEdits{edits: edits}, r.excludePatterns).edits
+		edits = filterExcludedWorkspaceEdits(ws, workspaceEdits{Edits: edits}, r.excludePatterns).Edits
 	}
 
 	patchset, err := changesetClient.UpdateChangeset(callCtx, &corev1.UpdateChangesetRequest{

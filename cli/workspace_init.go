@@ -147,7 +147,7 @@ func (r Runner) runWorkspaceInitWithChangeset(ctx context.Context, opts commandO
 	if err != nil {
 		return err
 	}
-	slice, commitID := checkout.slice, checkout.commitID
+	slice, commitID := checkout.Slice, checkout.CommitID
 	workspace := WorkspaceConfig{
 		Account:        ref.Account,
 		Slice:          ref.Slice,
@@ -219,9 +219,9 @@ func (r Runner) runWorkspaceInitWithChangeset(ctx context.Context, opts commandO
 	ancestorGuides := r.hydrateAncestorAgentGuides(callCtx, corev1.NewRepositoryServiceClient(conn), root, commitID, slice.Definition.IncludedPaths)
 	agentConfigs := r.discoverWorkspaceAgentConfigs(slice.Definition.IncludedPaths)
 	var caseCollisions [][]string
-	if len(checkout.entries) > 1 && wsmeta.IsCaseInsensitiveDir(gsDir) {
-		filePaths := make([]string, 0, len(checkout.entries))
-		for _, entry := range checkout.entries {
+	if len(checkout.Entries) > 1 && wsmeta.IsCaseInsensitiveDir(gsDir) {
+		filePaths := make([]string, 0, len(checkout.Entries))
+		for _, entry := range checkout.Entries {
 			if entry.GetKind() == corev1.EntryKind_ENTRY_KIND_FILE {
 				filePaths = append(filePaths, entry.GetPath())
 			}

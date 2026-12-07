@@ -496,7 +496,7 @@ func (r Runner) finishStackTopologyEdit(
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			newManifest, err := lazyfs.NewManifest(updated.BaseCommitId, manifestEntries(checkout.entries))
+			newManifest, err := lazyfs.NewManifest(updated.BaseCommitId, manifestEntries(checkout.Entries))
 			if err != nil {
 				return nil, nil, nil, err
 			}

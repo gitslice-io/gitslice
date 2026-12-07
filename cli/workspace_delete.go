@@ -188,7 +188,7 @@ func (r Runner) lazyWorkspaceEdits(ctx context.Context, rec mountRecord, mounted
 	if err != nil {
 		return nil, err
 	}
-	layer, err := lazyfs.Open(local, manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(local, manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		return nil, err
 	}

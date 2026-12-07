@@ -15,7 +15,7 @@ func TestFilterExcludedWorkspaceEdits(t *testing.T) {
 		IncludedPaths: []string{"/gitslice/gitslice"},
 	}
 	found := workspaceEdits{
-		edits: []*corev1.FileEdit{
+		Edits: []*corev1.FileEdit{
 			{Path: "/gitslice/gitslice/.gitslice/automations.yaml", Op: "upsert"},
 			{Path: "/gitslice/gitslice/design/42_free_tier_ci.md", Op: "upsert"},
 			{Path: "/gitslice/gitslice/scratch/tmp/a.txt", Op: "upsert"},
@@ -28,7 +28,7 @@ func TestFilterExcludedWorkspaceEdits(t *testing.T) {
 	}
 	filtered := filterExcludedWorkspaceEdits(ws, found, patterns)
 	var got []string
-	for _, e := range filtered.edits {
+	for _, e := range filtered.Edits {
 		got = append(got, e.Path)
 	}
 	want := []string{

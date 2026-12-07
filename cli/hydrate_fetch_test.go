@@ -111,11 +111,11 @@ func TestReceiveCheckoutListingCacheHitDecodesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receiveCheckoutListing cache hit: %v", err)
 	}
-	if !got.fromListingCache {
+	if !got.FromListingCache {
 		t.Fatal("expected fromListingCache=true on cache hit")
 	}
-	if len(got.entries) != 2 {
-		t.Fatalf("entries len = %d, want 2", len(got.entries))
+	if len(got.Entries) != 2 {
+		t.Fatalf("entries len = %d, want 2", len(got.Entries))
 	}
 	if n := decodes.Load(); n != 1 {
 		t.Fatalf("listing cache decoded %d times on cache hit, want exactly 1", n)
@@ -159,14 +159,14 @@ func TestReceiveCheckoutListingCacheHitDecodesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receiveCheckoutListing delta: %v", err)
 	}
-	if gotDelta.fromListingCache {
+	if gotDelta.FromListingCache {
 		t.Fatal("expected fromListingCache=false on delta")
 	}
 	if n := decodes.Load(); n != 1 {
 		t.Fatalf("listing cache decoded %d times on delta, want exactly 1", n)
 	}
-	if len(gotDelta.entries) != 2 || gotDelta.entries[0].GetPath() != "/acme/app/a.go" || gotDelta.entries[1].GetPath() != "/acme/app/c.go" {
-		t.Fatalf("unexpected delta entries: %v", gotDelta.entries)
+	if len(gotDelta.Entries) != 2 || gotDelta.Entries[0].GetPath() != "/acme/app/a.go" || gotDelta.Entries[1].GetPath() != "/acme/app/c.go" {
+		t.Fatalf("unexpected delta entries: %v", gotDelta.Entries)
 	}
 
 	// 3. Full listing miss (definition changed, server sends Delta=false):
@@ -202,8 +202,8 @@ func TestReceiveCheckoutListingCacheHitDecodesOnce(t *testing.T) {
 	if n := decodes.Load(); n != 0 {
 		t.Fatalf("listing cache decoded %d times on full fallback, want 0", n)
 	}
-	if len(gotFull.entries) != 1 {
-		t.Fatalf("full fallback entries len = %d, want 1", len(gotFull.entries))
+	if len(gotFull.Entries) != 1 {
+		t.Fatalf("full fallback entries len = %d, want 1", len(gotFull.Entries))
 	}
 
 	// 4. Corrupt cached listing with Delta=true: client drops the corrupt file
@@ -254,7 +254,7 @@ func TestReceiveCheckoutListingCacheHitDecodesOnce(t *testing.T) {
 	if attempts.Load() != 2 {
 		t.Fatalf("attempts = %d, want 2 (delta attempt + full retry)", attempts.Load())
 	}
-	if len(gotRecovered.entries) != 2 {
-		t.Fatalf("recovered entries len = %d, want 2", len(gotRecovered.entries))
+	if len(gotRecovered.Entries) != 2 {
+		t.Fatalf("recovered entries len = %d, want 2", len(gotRecovered.Entries))
 	}
 }

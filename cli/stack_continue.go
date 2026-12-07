@@ -131,7 +131,7 @@ func (r Runner) runStackRestackContinue(ctx context.Context, opts commandOptions
 		if ancErr != nil {
 			return ancErr
 		}
-		source.ancestorEdits = ancestorEdits
+		source.AncestorEdits = ancestorEdits
 		found, _, snapErr := r.snapshotEditsFromSourceWithStats(
 			ctx, conn, cfg, ws, source, BaseSnapshot{}, true,
 			defaultCaptureHashConcurrency(), defaultUploadConcurrency(),
@@ -140,7 +140,7 @@ func (r Runner) runStackRestackContinue(ctx context.Context, opts commandOptions
 		if snapErr != nil {
 			return snapErr
 		}
-		edits = found.edits
+		edits = found.Edits
 	} else {
 		base, snapErr := r.stackBaseSnapshotThroughChangeset(ctx, conn, cfg, ws, snapshotStack, cs.ParentChangesetId)
 		if snapErr != nil {

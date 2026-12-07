@@ -88,7 +88,7 @@ func TestOverlayAndWalkFindTheSameEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	layer, err := lazyfs.Open(t.TempDir(), manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(t.TempDir(), manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,20 +134,20 @@ func TestOverlayAndWalkFindTheSameEdits(t *testing.T) {
 
 	compare := func(name string, against BaseSnapshot) {
 		t.Helper()
-		walked, err := walkEditSource{r: r, ws: ws}.edits(ctx, against, 2)
+		walked, err := walkEditSource{Host: r.worktreeHost(), WS: ws}.Edits(ctx, against, 2)
 		must(err)
-		overlaid, err := overlayEditSource{fs: layer, ws: ws}.edits(ctx, against, 2)
+		overlaid, err := overlayEditSource{FS: layer, WS: ws}.Edits(ctx, against, 2)
 		must(err)
-		if want, got := describeEdits(walked.edits), describeEdits(overlaid.edits); want != got {
+		if want, got := describeEdits(walked.Edits), describeEdits(overlaid.Edits); want != got {
 			t.Fatalf("%s: edits differ\nwalk:\n%s\noverlay:\n%s", name, want, got)
 		}
-		for _, edit := range overlaid.edits {
+		for _, edit := range overlaid.Edits {
 			if edit.Op != "upsert" {
 				continue
 			}
-			got, err := readWorkingFile(overlaid.files[edit.Path], cache)
+			got, err := readWorkingFile(overlaid.Files[edit.Path], cache)
 			must(err)
-			want, err := readWorkingFile(walked.files[edit.Path], cache)
+			want, err := readWorkingFile(walked.Files[edit.Path], cache)
 			if workspace.IsSymlinkMode(edit.Mode) {
 				want, err = []byte(must2(os.Readlink(disk(edit.Path)))), nil
 			}
@@ -156,14 +156,14 @@ func TestOverlayAndWalkFindTheSameEdits(t *testing.T) {
 				t.Fatalf("%s: content of %s: walk %q, overlay %q", name, edit.Path, want, got)
 			}
 		}
-		if strings.Contains(describeEdits(overlaid.edits), "build/out.bin") || strings.Contains(describeEdits(overlaid.edits), "debug.log") {
-			t.Fatalf("%s: ignored files became edits:\n%s", name, describeEdits(overlaid.edits))
+		if strings.Contains(describeEdits(overlaid.Edits), "build/out.bin") || strings.Contains(describeEdits(overlaid.Edits), "debug.log") {
+			t.Fatalf("%s: ignored files became edits:\n%s", name, describeEdits(overlaid.Edits))
 		}
 	}
 	compare("against the base", base)
-	found, err := overlayEditSource{fs: layer, ws: ws}.edits(ctx, base, 2)
+	found, err := overlayEditSource{FS: layer, WS: ws}.Edits(ctx, base, 2)
 	must(err)
-	described := describeEdits(found.edits)
+	described := describeEdits(found.Edits)
 	for _, want := range []string{
 		"upsert /acme/app/main.go 100644",
 		"delete /acme/app/lib/b.go",
@@ -324,7 +324,7 @@ func TestLiveMountEditsAvoidManifestReloadAndFallbackOffline(t *testing.T) {
 	}
 
 	localDir := filepath.Join(r.mountStateDir(id), "local")
-	layer, err := lazyfs.Open(localDir, manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(localDir, manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,11 +386,11 @@ func TestLiveMountEditsAvoidManifestReloadAndFallbackOffline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("live editSourceFor without manifest on disk failed: %v", err)
 	}
-	liveFound, err := src.edits(ctx, base, 2)
+	liveFound, err := src.Edits(ctx, base, 2)
 	if err != nil {
 		t.Fatalf("live edits without manifest on disk failed: %v", err)
 	}
-	liveDesc := describeEdits(liveFound.edits)
+	liveDesc := describeEdits(liveFound.Edits)
 	for _, want := range []string{
 		"upsert /acme/app/added.txt 100644",
 		"delete /acme/app/lib/b.go",
@@ -432,18 +432,18 @@ func TestLiveMountEditsAvoidManifestReloadAndFallbackOffline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("offline editSourceFor failed: %v", err)
 	}
-	offlineFound, err := offlineSrc.edits(ctx, base, 2)
+	offlineFound, err := offlineSrc.Edits(ctx, base, 2)
 	if err != nil {
 		t.Fatalf("offline fallback edits failed: %v", err)
 	}
-	if got := describeEdits(offlineFound.edits); got != liveDesc {
+	if got := describeEdits(offlineFound.Edits); got != liveDesc {
 		t.Fatalf("offline fallback edits differ:\nlive:\n%s\noffline:\n%s", liveDesc, got)
 	}
-	for _, edit := range offlineFound.edits {
+	for _, edit := range offlineFound.Edits {
 		if edit.Op != "upsert" {
 			continue
 		}
-		if _, err := readWorkingFile(offlineFound.files[edit.Path], cache); err != nil {
+		if _, err := readWorkingFile(offlineFound.Files[edit.Path], cache); err != nil {
 			t.Fatalf("offline readWorkingFile(%s) failed: %v", edit.Path, err)
 		}
 	}

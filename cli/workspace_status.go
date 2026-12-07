@@ -137,21 +137,21 @@ func (r Runner) loadWorkspaceEditsMode(ctx context.Context, conn *grpc.ClientCon
 			// the kept tree serves offline runs on its own.
 			r.writeCachedDependencyTree(out.stack)
 		}
-		source.ancestorEdits = ancestorEdits
-		found, err := source.edits(ctx, BaseSnapshot{}, defaultCaptureHashConcurrency())
+		source.AncestorEdits = ancestorEdits
+		found, err := source.Edits(ctx, BaseSnapshot{}, defaultCaptureHashConcurrency())
 		if err != nil {
 			return out, err
 		}
-		files := found.baseFiles
+		files := found.BaseFiles
 		if files == nil {
 			files = map[string]BaseSnapshotFile{}
 		}
 		out.base = BaseSnapshot{
-			CommitID: firstNonEmpty(found.baseCommit, baseCommitID),
+			CommitID: firstNonEmpty(found.BaseCommit, baseCommitID),
 			Files:    files,
 		}
-		out.edits = found.edits
-		out.current = found.files
+		out.edits = found.Edits
+		out.current = found.Files
 		return out, nil
 	}
 	baseCtx, cancel := context.WithTimeout(ctx, statusServerTimeout)

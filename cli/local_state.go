@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gitslice.io/gitslice/cli/internal/cmd/cache"
 	"gitslice.io/gitslice/contracts/workspace"
 )
 
@@ -298,7 +299,7 @@ func (r Runner) writeWorkspaceConflictState(state WorkspaceConflictState) error 
 		return err
 	}
 	if len(state.Conflicts) > 0 {
-		r.pinConflictContent(path)
+		cache.PinConflictContent(r.asApp(), path)
 	}
 	return nil
 }

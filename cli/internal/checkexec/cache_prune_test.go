@@ -235,6 +235,52 @@ exit 1
 	}
 }
 
+func TestPruneImageListingProtectingKeepsFreshlyBuiltRef(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	dir := t.TempDir()
+	removedLog := filepath.Join(dir, "removed.txt")
+	fakeDocker := filepath.Join(dir, "docker")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "rm" ]; then
+  last=""
+  for arg in "$@"; do
+    last="$arg"
+  done
+  echo "$last" >> %q
+  exit 0
+fi
+exit 1
+`, removedLog)
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate BuildKit reusing a cached layer so the freshly built image
+	// has an older CreatedAt timestamp than unrelated images in the listing.
+	raw := strings.Join([]string{
+		"2026-12-06 11:00:00 -0800 PST\tgitslice-ci/build-aaaa111122223333:tag1",
+		"2026-12-06 10:00:00 -0800 PST\tgitslice-ci/build-bbbb111122223333:tag2",
+		"2026-12-05 12:00:00 -0800 PST\tgitslice-ci/build-cccc111122223333:tag3",
+		"2026-12-04 12:00:00 -0800 PST\tgitslice-ci/build-dddd111122223333:fresh",
+	}, "\n") + "\n"
+
+	removed := pruneImageListingProtecting(context.Background(), fakeDocker, raw, 2, "gitslice-ci/build-dddd111122223333:fresh")
+	if removed != 1 {
+		t.Fatalf("pruneImageListingProtecting() = %d, want 1", removed)
+	}
+	data, err := os.ReadFile(removedLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(string(data))
+	want := []string{"gitslice-ci/build-cccc111122223333:tag3"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("removed images = %v, want %v (freshly built ref must stay)", got, want)
+	}
+}
+
 func TestPruneBuilderCacheFallbackAndDisable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fake runtime test requires unix")

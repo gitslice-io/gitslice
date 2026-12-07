@@ -28,10 +28,6 @@ const (
 	reviewConfirmNewDirFiles = 100
 )
 
-// editReview looks at a workspace's edits before they are uploaded, and
-// returns an error to stop the upload.
-type editReview func(edits []*corev1.FileEdit) error
-
 type reviewOptions struct {
 	// yes skips the question about large or repeated path additions.
 	yes bool
@@ -260,10 +256,10 @@ func (r Runner) reviewEdits(opts commandOptions, ws WorkspaceConfig, base BaseSn
 func (r Runner) reviewLazyEdits(opts commandOptions, ws WorkspaceConfig, view *daemonLayerView, ancestorEdits []*corev1.FileEdit, review reviewOptions) func(workspaceEdits) error {
 	return func(found workspaceEdits) error {
 		fileExists := func(p string) bool {
-			_, ok := found.baseFiles[p]
+			_, ok := found.BaseFiles[p]
 			return ok
 		}
-		if !hasReviewableAdditions(found.edits, fileExists, ws.IncludedPaths) {
+		if !hasReviewableAdditions(found.Edits, fileExists, ws.IncludedPaths) {
 			return nil
 		}
 		var adds []newDirAddition
@@ -273,7 +269,7 @@ func (r Runner) reviewLazyEdits(opts commandOptions, ws WorkspaceConfig, view *d
 					if !manifestHasFiles(manifest) {
 						return nil
 					}
-					adds = newDirAdditionsWithLookup(found.edits, fileExists, func(dir string) bool {
+					adds = newDirAdditionsWithLookup(found.Edits, fileExists, func(dir string) bool {
 						entry, ok := manifest.Lookup(dir)
 						return ok && entry.Kind == lazyfs.KindDir
 					}, ws.IncludedPaths)
@@ -282,7 +278,7 @@ func (r Runner) reviewLazyEdits(opts commandOptions, ws WorkspaceConfig, view *d
 					if err := applyFileEditsToSnapshot(ws, &base, ancestorEdits); err != nil {
 						return err
 					}
-					adds = newDirAdditions(found.edits, base, ws.IncludedPaths)
+					adds = newDirAdditions(found.Edits, base, ws.IncludedPaths)
 				}
 				return r.reviewAdditions(opts, adds, review)
 			}
@@ -293,7 +289,7 @@ func (r Runner) reviewLazyEdits(opts commandOptions, ws WorkspaceConfig, view *d
 					return err
 				}
 			}
-			adds = newDirAdditions(found.edits, base, ws.IncludedPaths)
+			adds = newDirAdditions(found.Edits, base, ws.IncludedPaths)
 		}
 		return r.reviewAdditions(opts, adds, review)
 	}

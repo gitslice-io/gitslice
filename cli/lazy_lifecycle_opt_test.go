@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/cmd/checkpoint"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
 	"gitslice.io/gitslice/contracts/model"
@@ -277,7 +278,7 @@ func setupStatefulLazyFixture(t *testing.T, serverAddr, baseCommit string, files
 	copyGsDirToMountRoot(t, r.mountGsDir(id), mountRoot)
 
 	localDir := filepath.Join(r.mountStateDir(id), "local")
-	layer, err := lazyfs.Open(localDir, manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(localDir, manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -776,9 +777,8 @@ func TestLazyRewindOKEditsMinimalIPCsAndSingleCheckpointScan(t *testing.T) {
 	}
 
 	var dirScans atomic.Int32
-	prevHook := readCheckpointsDirHook
-	readCheckpointsDirHook = func() { dirScans.Add(1) }
-	t.Cleanup(func() { readCheckpointsDirHook = prevHook })
+	restoreHook := checkpoint.SetReadCheckpointsDirHookForTest(func() { dirScans.Add(1) })
+	t.Cleanup(restoreHook)
 
 	// 1. Explicit selector rewind: gs rewind 1
 	fx.resetCounts()
@@ -916,8 +916,8 @@ func TestLazyForkMountsDirectlyAtCheckpointBaseWithoutHeadCheckout(t *testing.T)
 		t.Helper()
 		layers = map[string]*lazyfs.FS{}
 		var ids, slices []string
-		prev := forkMountRunner
-		forkMountRunner = func(runner Runner, _ context.Context, _ commandOptions, sliceArg, dirArg, workspaceID string) error {
+		restoreFork := checkpoint.SetForkMountRunnerForTest(func(_ context.Context, _ commandOptions, sliceArg, dirArg, workspaceID string) error {
+			runner := r
 			ids = append(ids, workspaceID)
 			slices = append(slices, sliceArg)
 			rec, err := runner.readMountRecord(workspaceID)
@@ -937,7 +937,7 @@ func TestLazyForkMountsDirectlyAtCheckpointBaseWithoutHeadCheckout(t *testing.T)
 				return err
 			}
 			localDir := filepath.Join(runner.mountStateDir(rec.ID), "local")
-			layer, err := lazyfs.Open(localDir, manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+			layer, err := lazyfs.Open(localDir, manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 			if err != nil {
 				return err
 			}
@@ -970,8 +970,8 @@ func TestLazyForkMountsDirectlyAtCheckpointBaseWithoutHeadCheckout(t *testing.T)
 				_ = layer.Close()
 			})
 			return nil
-		}
-		t.Cleanup(func() { forkMountRunner = prev })
+		})
+		t.Cleanup(restoreFork)
 		return &ids, &slices, layers
 	}
 

@@ -185,7 +185,7 @@ func (r Runner) runLazyWorkspaceSync(ctx context.Context, opts commandOptions, c
 			if err != nil {
 				return err
 			}
-			localDirtyPaths := changedPathsFromEdits(reported.edits)
+			localDirtyPaths := changedPathsFromEdits(reported.Edits)
 			output := workspaceSyncOutput{
 				Workspace:            ws.Account + ":" + ws.Slice,
 				PreviousBaseCommitID: oldBaseCommitID,
@@ -279,7 +279,7 @@ func (r Runner) runLazyMovingSync(
 	if err != nil {
 		return err
 	}
-	localDirtyPaths := changedPathsFromEdits(reported.edits)
+	localDirtyPaths := changedPathsFromEdits(reported.Edits)
 	advisoryDirtyPaths := append([]string(nil), localDirtyPaths...)
 
 	changesetClient := corev1.NewChangesetServiceClient(conn)
@@ -297,7 +297,7 @@ func (r Runner) runLazyMovingSync(
 		return err
 	}
 	if lazy.IsLazyTree() {
-		if err := preloadLazyManifestEditDirs(callCtx, oldManifest, newManifest, editsSnap.Raw, reported.edits); err != nil {
+		if err := preloadLazyManifestEditDirs(callCtx, oldManifest, newManifest, editsSnap.Raw, reported.Edits); err != nil {
 			return err
 		}
 	}
@@ -436,8 +436,8 @@ func buildLazyWorkspaceSyncPlan(
 	oldManifest, newManifest *lazyfs.Manifest,
 	reported workspaceEdits,
 ) (workspaceSyncPlan, BaseSnapshot, map[string]workingFile, map[string]remoteWorkspaceFile, error) {
-	localEditByPath := make(map[string]*corev1.FileEdit, len(reported.edits))
-	for _, edit := range reported.edits {
+	localEditByPath := make(map[string]*corev1.FileEdit, len(reported.Edits))
+	for _, edit := range reported.Edits {
 		localEditByPath[edit.Path] = edit
 	}
 	affectedSet := map[string]struct{}{}
@@ -514,7 +514,7 @@ func buildLazyWorkspaceSyncPlan(
 		if edit, edited := localEditByPath[p]; edited {
 			if edit.Op != "delete" {
 				localOK = true
-				localFile = reported.files[p]
+				localFile = reported.Files[p]
 				sparseCurrent[p] = localFile
 			}
 		} else if baseOK {

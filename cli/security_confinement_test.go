@@ -31,8 +31,8 @@ func TestWorkspaceConfinementRejectsReservedGsPaths(t *testing.T) {
 		if _, err := workspaceRelPath(ws, badGlobal); err == nil {
 			t.Fatalf("workspaceRelPath(%q) unexpectedly succeeded", badGlobal)
 		}
-		h := &workspaceHydrator{root: root, ws: ws}
-		if _, _, _, err := h.fileTarget(&corev1.TreeEntry{Path: badGlobal, Mode: 0o100644}); err == nil {
+		h := &workspaceHydrator{Root: root, WS: ws}
+		if _, _, _, err := h.FileTarget(&corev1.TreeEntry{Path: badGlobal, Mode: 0o100644}); err == nil {
 			t.Fatalf("fileTarget(%q) unexpectedly succeeded", badGlobal)
 		}
 	}

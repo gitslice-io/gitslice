@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
 )
 
 func TestContextReportsAuthAndWorkspace(t *testing.T) {
@@ -51,7 +53,7 @@ func TestContextReportsAuthAndWorkspace(t *testing.T) {
 	if err := r.Run(context.Background(), []string{"ctx", "--json"}); err != nil {
 		t.Fatalf("context failed: %v\nstderr:\n%s", err, stderr.String())
 	}
-	var got contextOutput
+	var got contextcmd.Output
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("context output is not JSON: %v\n%s", err, stdout.String())
 	}

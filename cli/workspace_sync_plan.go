@@ -14,30 +14,6 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-type remoteWorkspaceFile struct {
-	BaseSnapshotFile
-	Entry *corev1.TreeEntry
-}
-
-type mergedWorkspaceFile struct {
-	Path string
-	Data []byte
-	Mode uint32
-}
-
-type workspaceSyncPlan struct {
-	RemoteUpserts     []remoteWorkspaceFile
-	RemoteDeletes     []string
-	MergedFiles       []mergedWorkspaceFile
-	UpdatedPaths      []string
-	LocalPaths        []string
-	MergedPaths       []string
-	RecheckPaths      []string
-	RecheckChecks     []string
-	RegenerateTargets []syncRegenerateTarget
-	Conflicts         []WorkspaceConflict
-}
-
 func buildWorkspaceSyncPlan(oldBaseCommitID, newBaseCommitID string, base BaseSnapshot, current map[string]workingFile, remote map[string]remoteWorkspaceFile) workspaceSyncPlan {
 	pathSet := map[string]struct{}{}
 	for p := range base.Files {

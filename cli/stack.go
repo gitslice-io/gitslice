@@ -198,7 +198,7 @@ func (r Runner) runStackSwitchWithStack(ctx context.Context, opts commandOptions
 		if err != nil {
 			return err
 		}
-		if changed := changedPathsFromEdits(found.edits); len(changed) > 0 {
+		if changed := changedPathsFromEdits(found.Edits); len(changed) > 0 {
 			if state.CurrentChangesetID == "" {
 				return userError("workspace_dirty", "workspace has uncommitted local changes", "Create a changeset or discard local edits before switching entries.")
 			}

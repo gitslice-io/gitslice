@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	cachecmd "gitslice.io/gitslice/cli/internal/cmd/cache"
 	"gitslice.io/gitslice/cli/mountd"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
@@ -260,7 +261,7 @@ func setupLiveLazyFixture(t *testing.T, serverAddr string, files map[string]stri
 	}
 
 	localDir := filepath.Join(r.mountStateDir(id), "local")
-	layer, err := lazyfs.Open(localDir, manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(localDir, manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,14 +500,14 @@ func TestOverlayEditSourceDirectLocalPathReads(t *testing.T) {
 	if err != nil || !isLazy {
 		t.Fatalf("lazyLayerEditSourceFor = (%v, %v)", isLazy, err)
 	}
-	found, err := src.edits(ctx, BaseSnapshot{}, 1)
+	found, err := src.Edits(ctx, BaseSnapshot{}, 1)
 	if err != nil {
 		t.Fatalf("src.edits: %v", err)
 	}
 
 	// 1. Locally modified file must point directly to local/files/... (outside mountRoot),
 	//    and readWorkingFile must read it directly without touching mountRoot.
-	mainWF, ok := found.files["/acme/app/main.go"]
+	mainWF, ok := found.Files["/acme/app/main.go"]
 	if !ok {
 		t.Fatal("missing workingFile for /acme/app/main.go")
 	}
@@ -522,7 +523,7 @@ func TestOverlayEditSourceDirectLocalPathReads(t *testing.T) {
 	}
 
 	// 2. Renamed base file with no local copy must still point through mountRoot so FUSE fetches on demand.
-	movedWF, ok := found.files["/acme/app/guide/readme.md"]
+	movedWF, ok := found.Files["/acme/app/guide/readme.md"]
 	if !ok {
 		t.Fatal("missing workingFile for /acme/app/guide/readme.md")
 	}
@@ -532,7 +533,7 @@ func TestOverlayEditSourceDirectLocalPathReads(t *testing.T) {
 	}
 
 	// 3. Symlink must have empty AbsPath and read from cache.
-	linkWF, ok := found.files["/acme/app/link"]
+	linkWF, ok := found.Files["/acme/app/link"]
 	if !ok {
 		t.Fatal("missing workingFile for /acme/app/link")
 	}
@@ -589,7 +590,7 @@ func TestOverlayEditSourceIgnoreAndTrackedInManifest(t *testing.T) {
 			eMain.Path:       bMain,
 		},
 	}
-	layer, err := lazyfs.Open(t.TempDir(), manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(t.TempDir(), manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,11 +616,11 @@ func TestOverlayEditSourceIgnoreAndTrackedInManifest(t *testing.T) {
 
 	// Compare against layer base (both useLayerBase=false and useLayerBase=true).
 	for _, useLayerBase := range []bool{false, true} {
-		found, err := overlayEditSource{fs: layer, ws: ws, useLayerBase: useLayerBase}.edits(ctx, base, 1)
+		found, err := overlayEditSource{FS: layer, WS: ws, UseLayerBase: useLayerBase}.Edits(ctx, base, 1)
 		if err != nil {
 			t.Fatalf("useLayerBase=%v edits: %v", useLayerBase, err)
 		}
-		got := changedPathsFromEdits(found.edits)
+		got := changedPathsFromEdits(found.Edits)
 		want := []string{"/acme/app/keep.txt", "/acme/app/tracked.log"}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("useLayerBase=%v paths = %v, want %v", useLayerBase, got, want)
@@ -635,24 +636,24 @@ func TestOverlayEditSourceIgnoreAndTrackedInManifest(t *testing.T) {
 			eMain.Path:      bMain,
 		},
 	}
-	explicitFound, err := overlayEditSource{fs: layer, ws: ws}.edits(ctx, parentBase, 1)
+	explicitFound, err := overlayEditSource{FS: layer, WS: ws}.Edits(ctx, parentBase, 1)
 	if err != nil {
 		t.Fatalf("explicit parentBase edits: %v", err)
 	}
 	sparseFound, err := overlayEditSource{
-		fs:            layer,
-		ws:            ws,
-		useLayerBase:  true,
-		ancestorEdits: []*corev1.FileEdit{{Op: "delete", Path: "/acme/app/tracked.log"}},
-	}.edits(ctx, BaseSnapshot{}, 1)
+		FS:            layer,
+		WS:            ws,
+		UseLayerBase:  true,
+		AncestorEdits: []*corev1.FileEdit{{Op: "delete", Path: "/acme/app/tracked.log"}},
+	}.Edits(ctx, BaseSnapshot{}, 1)
 	if err != nil {
 		t.Fatalf("sparse ancestorEdits edits: %v", err)
 	}
-	if describeEdits(explicitFound.edits) != describeEdits(sparseFound.edits) {
+	if describeEdits(explicitFound.Edits) != describeEdits(sparseFound.Edits) {
 		t.Fatalf("sparse vs explicit edits mismatch:\nexplicit:\n%s\nsparse:\n%s",
-			describeEdits(explicitFound.edits), describeEdits(sparseFound.edits))
+			describeEdits(explicitFound.Edits), describeEdits(sparseFound.Edits))
 	}
-	if got := changedPathsFromEdits(sparseFound.edits); !reflect.DeepEqual(got, []string{"/acme/app/keep.txt", "/acme/app/tracked.log"}) {
+	if got := changedPathsFromEdits(sparseFound.Edits); !reflect.DeepEqual(got, []string{"/acme/app/keep.txt", "/acme/app/tracked.log"}) {
 		t.Fatalf("parent-deleted tracked.log paths = %v", got)
 	}
 }
@@ -701,12 +702,11 @@ func TestPruneObjectCacheLazyCachePins(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	prevHook := cachePinsHook
-	cachePinsHook = func() { calls.Add(1) }
-	t.Cleanup(func() { cachePinsHook = prevHook })
+	restoreHook := cachecmd.SetCachePinsHookForTest(func() { calls.Add(1) })
+	t.Cleanup(restoreHook)
 
 	// 1. Under MaxBytes: cachePins() MUST NOT be called.
-	if _, _, err := r.pruneObjectCache(1<<20, false); err != nil {
+	if _, _, err := cachecmd.PruneObjectCache(r.asApp(), r.cacheDeps(), 1<<20, false); err != nil {
 		t.Fatalf("pruneObjectCache under limit: %v", err)
 	}
 	if got := calls.Load(); got != 0 {
@@ -714,7 +714,7 @@ func TestPruneObjectCacheLazyCachePins(t *testing.T) {
 	}
 
 	// 2. Over MaxBytes, but all objects are fresh (newer than cacheMinAge): cachePins() MUST NOT be called.
-	if _, _, err := r.pruneObjectCache(1, false); err != nil {
+	if _, _, err := cachecmd.PruneObjectCache(r.asApp(), r.cacheDeps(), 1, false); err != nil {
 		t.Fatalf("pruneObjectCache fresh objects: %v", err)
 	}
 	if got := calls.Load(); got != 0 {
@@ -733,7 +733,7 @@ func TestPruneObjectCacheLazyCachePins(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := r.pruneObjectCache(1, false); err != nil {
+	if _, _, err := cachecmd.PruneObjectCache(r.asApp(), r.cacheDeps(), 1, false); err != nil {
 		t.Fatalf("pruneObjectCache stale objects: %v", err)
 	}
 	if got := calls.Load(); got != 1 {
@@ -765,8 +765,8 @@ func TestReviewLazyEditsShortCircuitsAndChecksManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	smallFound := workspaceEdits{
-		edits:     upsertEdits(manyFiles("/acme/app/small", reviewMinNewDirFiles-1)...),
-		baseFiles: map[string]BaseSnapshotFile{},
+		Edits:     upsertEdits(manyFiles("/acme/app/small", reviewMinNewDirFiles-1)...),
+		BaseFiles: map[string]BaseSnapshotFile{},
 	}
 	if err := fx.r.reviewLazyEdits(commandOptions{}, fx.ws, view, nil, reviewOptions{})(smallFound); err != nil {
 		t.Fatalf("small lazy additions failed: %v", err)
@@ -778,8 +778,8 @@ func TestReviewLazyEditsShortCircuitsAndChecksManifest(t *testing.T) {
 	}
 	fx.stderr.Reset()
 	repeatedFound := workspaceEdits{
-		edits:     upsertEdits(manyFiles("/acme/app/acme/app/src", 3)...),
-		baseFiles: map[string]BaseSnapshotFile{},
+		Edits:     upsertEdits(manyFiles("/acme/app/acme/app/src", 3)...),
+		BaseFiles: map[string]BaseSnapshotFile{},
 	}
 	err = fx.r.reviewLazyEdits(commandOptions{}, fx.ws, view, nil, reviewOptions{})(repeatedFound)
 	if !isUserErrorCode(err, "repeated_slice_path") {
@@ -792,8 +792,8 @@ func TestReviewLazyEditsShortCircuitsAndChecksManifest(t *testing.T) {
 	// 3. Large new directory addition with base_snapshot.json still corrupt: reports the new directory.
 	fx.stderr.Reset()
 	largeFound := workspaceEdits{
-		edits:     upsertEdits(manyFiles("/acme/app/vendor", 150)...),
-		baseFiles: map[string]BaseSnapshotFile{},
+		Edits:     upsertEdits(manyFiles("/acme/app/vendor", 150)...),
+		BaseFiles: map[string]BaseSnapshotFile{},
 	}
 	if err := fx.r.reviewLazyEdits(commandOptions{}, fx.ws, view, nil, reviewOptions{})(largeFound); err != nil {
 		t.Fatalf("large non-interactive lazy additions failed: %v", err)

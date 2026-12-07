@@ -3,6 +3,7 @@ package cli
 import (
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
 )
 
 // workspaceCommands builds gs init, gs workspace and gs sync.
@@ -242,15 +243,7 @@ func (r Runner) statusCommands(opts *commandOptions) []*cobra.Command {
 	}
 	statusCmd.Flags().BoolVar(&statusLocal, "local", false, "list the workspace's own edits without asking the server to validate them")
 	statusCmd.Flags().BoolVar(&statusRelative, "relative", false, "print paths relative to the current directory instead of their slice paths (text output)")
-	contextCmd := &cobra.Command{
-		Use:     "context",
-		Aliases: []string{"ctx"},
-		Short:   "Show resolved CLI context",
-		Args:    noArgs("gs context [--format text|json] [--json]"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runContext(cmd.Context(), *opts)
-		},
-	}
+	contextCmd := contextcmd.NewCommand(r.asApp(), opts, r.contextDeps())
 
 	return []*cobra.Command{statusCmd, contextCmd}
 }

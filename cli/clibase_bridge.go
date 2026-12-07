@@ -7,7 +7,16 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/cmd/checkpoint"
+	"gitslice.io/gitslice/cli/internal/cmd/history"
+	hookscmd "gitslice.io/gitslice/cli/internal/cmd/hooks"
+	"gitslice.io/gitslice/cli/internal/cmd/intent"
+	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/client/lazyfs"
+	hookcontract "gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/contracts/workspace"
+	"gitslice.io/gitslice/core/diffutil"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
 
@@ -107,7 +116,7 @@ func (a runnerApp) ReadWorkspaceConfig() (workspace.Config, error) {
 	return a.r.readWorkspaceConfig()
 }
 func (a runnerApp) ResolveCommitLogPath(raw string) (string, error) {
-	return a.r.resolveCommitLogPath(raw)
+	return history.ResolveCommitLogPath(a, a.r.historyDeps(), raw)
 }
 func (a runnerApp) WithSession(ctx context.Context, fn func(s clibase.Session) error) error {
 	return a.r.withSession(ctx, func(s *Session) error {
@@ -123,6 +132,101 @@ func (a runnerApp) WriteJSONOutput(opts clibase.Options, v any) error {
 
 func webResourceURL(route string) string                { return clibase.WebResourceURL(route) }
 func webRouteURL(baseURL, route string) (string, error) { return clibase.WebRouteURL(baseURL, route) }
+
+type overlapWarningOutput = intent.OverlapWarningOutput
+
+func excludeChangesetIDsFromStack(currentChangesetID string, stack *corev1.ChangesetStack) []string {
+	return intent.ExcludeChangesetIDsFromStack(currentChangesetID, stack)
+}
+func printOverlapWarnings(w io.Writer, warnings []overlapWarningOutput) {
+	intent.PrintOverlapWarnings(w, warnings)
+}
+func (r Runner) collectPathOverlapWarnings(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []overlapWarningOutput {
+	return intent.CollectPathOverlapWarnings(ctx, authContext, conn, cfg, sliceRef, targetPaths, excludeChangesetIDs)
+}
+
+type (
+	commitShowOptions = history.CommitShowOptions
+	pathChange        = history.PathChange
+)
+
+func summarizeChanges(edits []*corev1.FileEdit, base BaseSnapshot, current map[string]workingFile, cache *clientcache.ObjectCache) []pathChange {
+	return history.SummarizeChanges(edits, base, current, cache, readWorkingFile)
+}
+func changeTotals(changes []pathChange) (int, int, int) { return history.ChangeTotals(changes) }
+func printChangeSummary(w io.Writer, changes []pathChange, indent string, color bool) {
+	history.PrintChangeSummary(w, changes, indent, color)
+}
+func printIndentedPaths(w io.Writer, paths []string, indent string) {
+	history.PrintIndentedPaths(w, paths, indent)
+}
+func printIndentedPathsColor(w io.Writer, paths []string, indent string, color bool) {
+	history.PrintIndentedPathsColor(w, paths, indent, color)
+}
+func printPathListColor(w io.Writer, paths []string, color bool) {
+	history.PrintPathListColor(w, paths, color)
+}
+func printUnifiedDiffStatColor(w io.Writer, paths []string, diffText string, color bool) {
+	history.PrintUnifiedDiffStatColor(w, paths, diffText, color)
+}
+func filterDiffPaths(ws WorkspaceConfig, hasWS bool, allPaths []string, pathArgs []string) []string {
+	return history.FilterDiffPaths(ws, hasWS, allPaths, pathArgs)
+}
+func filterUnifiedDiffByPaths(diffText string, keep map[string]bool) string {
+	return history.FilterUnifiedDiffByPaths(diffText, keep)
+}
+func compactUnifiedDiff(diff string, contextLines int) string {
+	return history.CompactUnifiedDiff(diff, contextLines)
+}
+func parseHunkHeader(line string) (int, int, int, int, bool) {
+	return history.ParseHunkHeader(line)
+}
+func splitDiffArgs(args []string, dash int) ([]string, []string, error) {
+	return history.SplitDiffArgs(args, dash)
+}
+func parentCommitForDiff(ctx context.Context, repo corev1.RepositoryServiceClient, parentID string) (*corev1.Commit, error) {
+	return history.ParentCommitForDiff(ctx, repo, parentID)
+}
+func (r Runner) workspaceBaseDiffFile(ctx context.Context, repo corev1.RepositoryServiceClient, blob corev1.BlobServiceClient, sliceRef *corev1.SliceRef, cache *clientcache.ObjectCache, base BaseSnapshot, baseCommitID, p string) (diffutil.File, error) {
+	return history.WorkspaceBaseDiffFile(ctx, repo, blob, sliceRef, cache, base, baseCommitID, p)
+}
+func (r Runner) runWorkspaceDiff(ctx context.Context, opts commandOptions, pathArgs []string, nameOnly, stat bool, diffCtx clibase.DiffContext) error {
+	return history.RunWorkspaceDiff(r.asApp(), r.historyDeps(), ctx, opts, pathArgs, nameOnly, stat, diffCtx)
+}
+func writeDiffOutput(w io.Writer, diffText string, diffCtx clibase.DiffContext, color bool) error {
+	return history.WriteDiffOutput(w, diffText, diffCtx, color)
+}
+
+func editSlicePaths(edits []*corev1.FileEdit) []string {
+	return hookscmd.EditSlicePaths(edits)
+}
+func (r Runner) runWorkspaceHooks(ctx context.Context, opts commandOptions, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, root string, base BaseSnapshot, events []hookcontract.Event, changedPaths []string, message string, noVerify bool) (int, bool, error) {
+	return hookscmd.RunLocalHooks(r.asApp(), r.hooksDeps(), ctx, opts, conn, cfg, ws, root, base, events, changedPaths, message, noVerify)
+}
+func (r Runner) runHooksTrust(ctx context.Context, opts commandOptions) error {
+	return hookscmd.RunTrust(r.asApp(), r.hooksDeps(), ctx, opts)
+}
+func (r Runner) runHooksUntrust(opts commandOptions) error {
+	return hookscmd.RunUntrust(r.asApp(), opts)
+}
+func (r Runner) loadWorkspaceBaseSnapshotForHooks(ws WorkspaceConfig) (BaseSnapshot, error) {
+	return r.hooksDeps().LoadBaseSnapshot(ws)
+}
+
+type (
+	checkpointRecord = checkpoint.Record
+	checkpointEdit   = checkpoint.Edit
+)
+
+func shortCommitLabel(commit string) string {
+	return checkpoint.ShortCommitLabel(commit)
+}
+func checkpointSnapshot(base *lazyfs.Manifest, cp checkpointRecord) (BaseSnapshot, error) {
+	return checkpoint.CheckpointSnapshot(base, cp)
+}
+func writeExclusiveCheckpointFile(dir string, startNumber int, cp *checkpointRecord) error {
+	return checkpoint.WriteExclusiveCheckpointFile(dir, startNumber, cp)
+}
 
 var _ clibase.Session = (*Session)(nil)
 var _ clibase.App = runnerApp{}

@@ -8,8 +8,10 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
 	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/claims"
+	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
 	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
 	"gitslice.io/gitslice/cli/internal/cmd/group"
+	"gitslice.io/gitslice/cli/internal/cmd/intent"
 	"gitslice.io/gitslice/cli/internal/cmd/slice"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -23,12 +25,12 @@ type (
 	TestAuthStatusOutput             = auth.StatusOutput
 	TestAuthWebLoginOutput           = auth.WebLoginOutput
 	TestChangesetOutput              = changesetOutput
-	TestContextOutput                = contextOutput
+	TestContextOutput                = contextcmd.Output
 	TestCreateAgentInviteOutput      = auth.CreateAgentInviteOutput
 	TestFileMutationOutput           = fscmd.FileMutationOutput
 	TestGroupOutput                  = group.Output
 	TestOnboardOutput                = auth.OnboardOutput
-	TestPathIntentOutput             = pathIntentOutput
+	TestPathIntentOutput             = intent.PathIntentOutput
 	TestPendingClaimOutput           = claims.PendingClaimOutput
 	TestSliceDefinitionVersionOutput = slice.DefinitionVersionOutput
 	TestSliceMembersOutput           = slice.MembersOutput

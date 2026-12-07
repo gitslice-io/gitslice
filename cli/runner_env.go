@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 
+	"gitslice.io/gitslice/cli/internal/cmd/cache"
 	"gitslice.io/gitslice/cli/internal/runnerd"
 	clientcache "gitslice.io/gitslice/client/cache"
 )
@@ -37,11 +38,27 @@ func (r Runner) colorEnabled(opts commandOptions) bool {
 }
 
 func (r Runner) objectCache() (*clientcache.ObjectCache, error) {
-	return clientcache.New(r.objectCacheRoot())
+	return cache.ObjectCache(r.asApp())
+}
+
+func (r Runner) objectCacheRoot() string {
+	return cache.ObjectCacheRoot(r.asApp())
 }
 
 func (r Runner) defaultObjectCacheRoot() string {
-	return clientcache.DefaultRoot(r.Home, r.Getenv)
+	return cache.DefaultObjectCacheRoot(r.asApp())
+}
+
+func (r Runner) maybePruneObjectCache() {
+	cache.MaybePruneObjectCache(r.asApp(), r.cacheDeps())
+}
+
+func (r Runner) runCacheStatus(opts commandOptions) error {
+	return cache.RunStatus(r.asApp(), r.cacheDeps(), opts)
+}
+
+func (r Runner) runCachePrune(opts commandOptions, maxSize string, dryRun bool) error {
+	return cache.RunPrune(r.asApp(), r.cacheDeps(), opts, maxSize, dryRun)
 }
 
 func (r Runner) homeDir() string {

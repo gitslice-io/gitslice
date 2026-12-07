@@ -378,7 +378,7 @@ func TestOverlayEditSourceExcludesRedirectSymlinksFromStatusAndCreate(t *testing
 		t.Fatal(err)
 	}
 	localDir := filepath.Join(r.mountStateDir(rec.ID), "local")
-	layer, err := lazyfs.Open(localDir, manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(localDir, manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,34 +423,34 @@ func TestOverlayEditSourceExcludesRedirectSymlinksFromStatusAndCreate(t *testing
 
 	// 1. overlayEditSource with explicit redirects excludes redirection symlinks.
 	base := manifestSnapshot(manifest)
-	found, err := overlayEditSource{fs: layer, ws: ws, redirects: redirects}.edits(ctx, base, 1)
+	found, err := overlayEditSource{FS: layer, WS: ws, Redirects: redirects}.Edits(ctx, base, 1)
 	if err != nil {
 		t.Fatalf("overlayEditSource.edits failed: %v", err)
 	}
-	if len(found.edits) != 1 || found.edits[0].Path != "/acme/app/main.go" {
-		t.Fatalf("overlay edits = %+v, want only /acme/app/main.go (redirects must be excluded)", found.edits)
+	if len(found.Edits) != 1 || found.Edits[0].Path != "/acme/app/main.go" {
+		t.Fatalf("overlay edits = %+v, want only /acme/app/main.go (redirects must be excluded)", found.Edits)
 	}
 
 	// 2. daemonLayerView (both live IPC and offline fallback) automatically
 	// supplies Redirects() to overlayEditSource.
 	layer.Close()
 	view := r.newDaemonLayerView(rec, rec.MountPath, manifest)
-	foundOffline, err := overlayEditSource{fs: view, ws: ws, mountRoot: rec.MountPath, useLayerBase: true}.edits(ctx, BaseSnapshot{CommitID: rec.BaseCommit}, 1)
+	foundOffline, err := overlayEditSource{FS: view, WS: ws, MountRoot: rec.MountPath, UseLayerBase: true}.Edits(ctx, BaseSnapshot{CommitID: rec.BaseCommit}, 1)
 	if err != nil {
 		t.Fatalf("offline daemonLayerView overlay edits failed: %v", err)
 	}
-	if len(foundOffline.edits) != 1 || foundOffline.edits[0].Path != "/acme/app/main.go" {
-		t.Fatalf("offline daemonLayerView edits = %+v, want only /acme/app/main.go", foundOffline.edits)
+	if len(foundOffline.Edits) != 1 || foundOffline.Edits[0].Path != "/acme/app/main.go" {
+		t.Fatalf("offline daemonLayerView edits = %+v, want only /acme/app/main.go", foundOffline.Edits)
 	}
 
 	// 3. cachedLayerView (used by gs sync / gs switch / gs create) also excludes redirects.
 	snap := &lazyEditsSnapshot{Raw: rawEdits, BaseCommit: rec.BaseCommit, LiveMount: false}
-	foundCached, err := overlayEditSource{fs: cachedLayerView{Inner: view, Snap: snap}, ws: ws, mountRoot: rec.MountPath, useLayerBase: true}.edits(ctx, BaseSnapshot{CommitID: rec.BaseCommit}, 1)
+	foundCached, err := overlayEditSource{FS: cachedLayerView{Inner: view, Snap: snap}, WS: ws, MountRoot: rec.MountPath, UseLayerBase: true}.Edits(ctx, BaseSnapshot{CommitID: rec.BaseCommit}, 1)
 	if err != nil {
 		t.Fatalf("cachedLayerView overlay edits failed: %v", err)
 	}
-	if len(foundCached.edits) != 1 || foundCached.edits[0].Path != "/acme/app/main.go" {
-		t.Fatalf("cachedLayerView edits = %+v, want only /acme/app/main.go", foundCached.edits)
+	if len(foundCached.Edits) != 1 || foundCached.Edits[0].Path != "/acme/app/main.go" {
+		t.Fatalf("cachedLayerView edits = %+v, want only /acme/app/main.go", foundCached.Edits)
 	}
 }
 
@@ -489,7 +489,7 @@ func TestLazyWorkspaceEditsForDeleteExcludesRedirectSymlinks(t *testing.T) {
 	}
 
 	localDir := filepath.Join(r.mountStateDir(rec.ID), "local")
-	layer, err := lazyfs.Open(localDir, manifest, cacheContent{cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(localDir, manifest, cacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}

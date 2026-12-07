@@ -29,14 +29,14 @@ func TestCreateMountRecordBuildsManifestInMemoryAndWritesCompactSnapshot(t *test
 	t.Cleanup(func() { mountcmd.WriteManifest = prevWriteManifest })
 
 	checkout := &receivedCheckout{
-		slice: &corev1.Slice{
+		Slice: &corev1.Slice{
 			Id:             "slice-lazy-1",
 			Ref:            &corev1.SliceRef{Account: "acme", Slice: "app"},
 			DefinitionHash: "def-1",
 			Definition:     &corev1.SliceDefinition{IncludedPaths: []string{"/acme/app"}},
 		},
-		commitID: "sha256:abcdef0123456789",
-		entries: []*corev1.TreeEntry{
+		CommitID: "sha256:abcdef0123456789",
+		Entries: []*corev1.TreeEntry{
 			{Path: "/acme/app", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY, Mode: 0o040000},
 			{Path: "/acme/app/main.go", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o100644, Size: 42, ContentHash: "sha256:111"},
 			{Path: "/acme/app/run.sh", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o100755, Size: 12, ContentHash: "sha256:222"},
@@ -96,8 +96,8 @@ func TestCreateMountRecordBuildsManifestInMemoryAndWritesCompactSnapshot(t *test
 	if err != nil {
 		t.Fatalf("readBaseSnapshot: %v", err)
 	}
-	if snap.CommitID != checkout.commitID {
-		t.Fatalf("snap.CommitID = %q, want %q", snap.CommitID, checkout.commitID)
+	if snap.CommitID != checkout.CommitID {
+		t.Fatalf("snap.CommitID = %q, want %q", snap.CommitID, checkout.CommitID)
 	}
 	if len(snap.Files) != 2 {
 		t.Fatalf("len(snap.Files) = %d, want 2", len(snap.Files))

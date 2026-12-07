@@ -217,8 +217,8 @@ func TestShouldSkipAgentMetadataOnlyAtWorkspaceRoot(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.rel, func(t *testing.T) {
-			if got := shouldSkip(tt.rel, nil); got != tt.want {
-				t.Fatalf("shouldSkip(%q) = %t, want %t", tt.rel, got, tt.want)
+			if got := shouldSkipWorkspacePath(tt.rel, nil); got != tt.want {
+				t.Fatalf("shouldSkipWorkspacePath(%q) = %t, want %t", tt.rel, got, tt.want)
 			}
 		})
 	}
@@ -233,8 +233,8 @@ func TestShouldSkipGsStateAtAnyDepth(t *testing.T) {
 		"acme/app/gs/main.go":        false,
 		"acme/app/.gitslice-example": false,
 	} {
-		if got := shouldSkip(rel, nil); got != want {
-			t.Errorf("shouldSkip(%q) = %t, want %t", rel, got, want)
+		if got := shouldSkipWorkspacePath(rel, nil); got != want {
+			t.Errorf("shouldSkipWorkspacePath(%q) = %t, want %t", rel, got, want)
 		}
 	}
 }

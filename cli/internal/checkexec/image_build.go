@@ -174,7 +174,7 @@ func ensureBuiltImage(ctx context.Context, rt RuntimeInfo, img builtImage, timeo
 			}
 			return filepath.Join(contextDir, filepath.FromSlash(img.dockerfile)), nil
 		},
-		onBuilt: func() { pruneBuiltImages(rt, img.Family) },
+		onBuilt: func() { pruneBuiltImages(rt, img.Family, img.Tag) },
 	})
 	if err != nil || result != nil {
 		return setupMs, false, "", result, err
