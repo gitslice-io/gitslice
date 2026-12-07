@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"gitslice.io/gitslice/contracts/merge"
+	"gitslice.io/gitslice/contracts/mergehunks"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/proto/core/v1"
@@ -198,7 +199,7 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 		if baseOK && oursOK && theirsOK {
 			_, rawHunks := diffutil.Merge3WithHunks(base, ours, theirs, "changeset", "upstream")
 			if len(rawHunks) > 0 {
-				hunks = merge.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, rawHunks)
+				hunks = mergehunks.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, rawHunks)
 			}
 		}
 		return edit, "restack_manual", hunks, nil
@@ -279,9 +280,9 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 	if !outcome.Clean {
 		var hunks []*corev1.ConflictHunk
 		if semanticReason != "" {
-			hunks = merge.BuildSemanticProtoConflictHunks(base, ours, theirs, semanticReason)
+			hunks = mergehunks.BuildSemanticProtoConflictHunks(base, ours, theirs, semanticReason)
 		} else {
-			hunks = merge.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, outcome.Hunks)
+			hunks = mergehunks.BuildProtoConflictHunks(edit.GetPath(), base, ours, theirs, outcome.Hunks)
 		}
 		return out, "restack_content", hunks, nil
 	}

@@ -215,9 +215,16 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		}
 	}
 
-	// 7. Contracts module must not import server, cli, client, or vfs (including tests),
-	// and contracts/merge must stay decoupled from local CLI contracts/workspace.
+	// 7. Contracts module must not import server, cli, client, or vfs (including tests);
+	// contracts/workspace and contracts/edgefetch stay outside contracts/; and
+	// contracts/merge stays pure (no proto/ or sibling contracts/* imports) so the
+	// AST merge engine can be extracted independently.
 	contractsDir := filepath.Join(root, "contracts")
+	for _, removed := range []string{"workspace", "edgefetch"} {
+		if _, err := os.Stat(filepath.Join(contractsDir, removed)); err == nil {
+			t.Errorf("module boundary violation: contracts/%s must not exist in contracts/ (belongs in cli/internal/workspace or server/internal/edgefetch)", removed)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(contractsDir, "go.mod")); err == nil {
 		for _, pkg := range listModulePackages(t, contractsDir) {
 			for _, imp := range allPackageImports(pkg) {
@@ -231,9 +238,11 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 						t.Errorf("module boundary violation: contracts package %s must not import %s", pkg.ImportPath, imp)
 					}
 				}
-				if pkg.ImportPath == "gitslice.io/gitslice/contracts/merge" &&
-					(imp == "gitslice.io/gitslice/contracts/workspace" || strings.HasPrefix(imp, "gitslice.io/gitslice/contracts/workspace/")) {
-					t.Errorf("package boundary violation: %s must not import %s", pkg.ImportPath, imp)
+				if pkg.ImportPath == "gitslice.io/gitslice/contracts/merge" {
+					if imp == "gitslice.io/gitslice/proto" || strings.HasPrefix(imp, "gitslice.io/gitslice/proto/") ||
+						(strings.HasPrefix(imp, "gitslice.io/gitslice/contracts/") && imp != "gitslice.io/gitslice/contracts/merge") {
+						t.Errorf("package boundary violation: %s must remain free of proto/ and sibling contracts/* imports, found %s", pkg.ImportPath, imp)
+					}
 				}
 			}
 		}

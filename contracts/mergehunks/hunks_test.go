@@ -1,4 +1,4 @@
-package merge
+package mergehunks
 
 import (
 	"fmt"

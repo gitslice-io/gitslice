@@ -12,6 +12,7 @@ import (
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
 	"gitslice.io/gitslice/contracts/merge"
+	"gitslice.io/gitslice/contracts/mergehunks"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/core/diffutil"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -234,7 +235,7 @@ func workspaceConflictHunks(ctx context.Context, repo corev1.RepositoryServiceCl
 }
 
 func buildWorkspaceConflictHunks(filePath string, base, ours, theirs []byte, raw []diffutil.ConflictHunk) []wsmeta.ConflictHunk {
-	enriched := merge.BuildEnrichedConflictHunks(filePath, base, ours, theirs, raw)
+	enriched := mergehunks.BuildEnrichedConflictHunks(filePath, base, ours, theirs, raw)
 	if len(enriched) == 0 {
 		return nil
 	}
@@ -253,7 +254,7 @@ func buildWorkspaceConflictHunks(filePath string, base, ours, theirs []byte, raw
 }
 
 func buildSemanticWorkspaceConflictHunks(base, ours, theirs []byte, reason string) []wsmeta.ConflictHunk {
-	h := merge.BuildSemanticEnrichedHunk(base, ours, theirs, reason)
+	h := mergehunks.BuildSemanticEnrichedHunk(base, ours, theirs, reason)
 	return []wsmeta.ConflictHunk{{
 		StartLine: h.StartLine,
 		EndLine:   h.EndLine,
