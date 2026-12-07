@@ -594,3 +594,41 @@ func TestMigration0088DaemonCreatedIndexAppliedAndUpgrade(t *testing.T) {
 		t.Fatalf("unexpected pre-0088 check_runs after upgrade: %+v", runs)
 	}
 }
+
+func TestMigration0089RunLogObjectKeyValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	pg := findMigration(loadMigrationsFor(defaultDialect), "0089_run_log_object_key.sql")
+	pgJoined := strings.Join(pg.statements, ";\n")
+	for _, want := range []string{"check_runs", "automation_runs", "log_object_key", "log_archived_seq"} {
+		if !strings.Contains(pgJoined, want) {
+			t.Fatalf("postgres 0089 missing %q:\n%s", want, pgJoined)
+		}
+	}
+
+	my := findMigration(loadMigrationsFor(mysqlDialect), "0089_run_log_object_key.sql")
+	if len(my.statements) != 4 {
+		t.Fatalf("mysql 0089 statement count = %d, want 4", len(my.statements))
+	}
+	for i, stmt := range my.statements {
+		upper := strings.ToUpper(stmt)
+		if strings.Contains(upper, "IF NOT EXISTS") {
+			t.Fatalf("mysql 0089 statement %d uses unsupported IF NOT EXISTS: %s", i, stmt)
+		}
+	}
+	myJoined := strings.Join(my.statements, ";\n")
+	for _, want := range []string{"check_runs", "automation_runs", "log_object_key", "log_archived_seq"} {
+		if !strings.Contains(myJoined, want) {
+			t.Fatalf("mysql 0089 missing %q:\n%s", want, myJoined)
+		}
+	}
+}

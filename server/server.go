@@ -110,6 +110,9 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		MaxFlatLeafEntries: cfg.Storage.TreeMaxFlatEntries,
 	})
 	db.SetTreeStore(treeStore)
+	if archiver, ok := db.(storage.LogArchiver); ok {
+		archiver.SetLogObjectStore(objectStore)
+	}
 	return &infra{
 		db:                  db,
 		rawObjectStore:      rawObjectStore,
@@ -614,6 +617,7 @@ func (a *App) StartWorkers(ctx context.Context) {
 	}
 	if a.infra != nil && a.infra.db != nil && a.infra.objectStore != nil {
 		a.workers.Go(func() { a.runSliceManifestMigration(ctx) })
+		a.workers.Go(func() { a.runLogCompaction(ctx) })
 	}
 	if a.indexWorker != nil {
 		a.workers.Go(func() { a.indexWorker.Run(ctx) })
@@ -682,6 +686,90 @@ func (a *App) runSliceManifestMigration(ctx context.Context) {
 			}
 		}
 	})
+}
+
+const (
+	logCompactionInterval      = 5 * time.Minute
+	logCompactionBatchSize     = 100
+	logCompactionBatchPause    = 100 * time.Millisecond
+	logCompactionLeaseDuration = 2 * time.Minute
+)
+
+// runLogCompaction drains completed check_run_logs and automation_run_logs into
+// object storage on startup and periodically afterward so SQL retains only live
+// streaming chunks.
+func (a *App) runLogCompaction(ctx context.Context) {
+	archiver, ok := a.infra.db.(storage.LogArchiver)
+	if !ok {
+		return
+	}
+	drain := func() {
+		var total storage.LogCompactionStats
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			more := false
+			storage.WithLease(ctx, a.infra.db.Coordinator(), "run_log_compaction", a.nodeID, logCompactionLeaseDuration, func(leaseCtx context.Context) {
+				const maxBatchesPerLease = 50
+				for i := 0; i < maxBatchesPerLease; i++ {
+					if leaseCtx.Err() != nil {
+						return
+					}
+					stats, err := archiver.CompactRunLogs(leaseCtx, logCompactionBatchSize)
+					total.Add(stats)
+					if err != nil {
+						if leaseCtx.Err() == nil {
+							slog.Warn("run log compaction batch failed", "error", err)
+						}
+						return
+					}
+					if stats.TotalRunsCompacted() == 0 {
+						return
+					}
+					if i == maxBatchesPerLease-1 {
+						more = true
+						return
+					}
+					select {
+					case <-leaseCtx.Done():
+						return
+					case <-time.After(logCompactionBatchPause):
+					}
+				}
+			})
+			if !more {
+				break
+			}
+		}
+		if total.TotalRunsCompacted() > 0 {
+			slog.Info("compacted completed run logs to object store",
+				"check_runs", total.CheckRunsCompacted,
+				"check_log_rows_deleted", total.CheckLogRowsDeleted,
+				"automation_runs", total.AutomationRunsCompacted,
+				"automation_log_rows_deleted", total.AutomationLogRowsDeleted,
+				"raw_bytes", total.RawBytesArchived,
+				"compressed_bytes", total.CompressedBytesWritten,
+			)
+		}
+	}
+
+	// Run an initial drain on startup to clean up any pre-existing SQL log rows.
+	drain()
+
+	ticker := time.NewTicker(logCompactionInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if a.gate != nil && a.gate.Wait(ctx) != nil {
+				return
+			}
+			drain()
+		}
+	}
 }
 
 func (a *App) runCommitPublishedBroadcaster(ctx context.Context) {

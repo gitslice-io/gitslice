@@ -6,16 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/server/storage"
 )
 
 // AutomationStore keeps automation runs (design/34_automations.md).
 type AutomationStore struct {
-	db *sql.DB
+	db      *sql.DB
+	objects objectstore.Store
 }
 
 const automationRunColumns = `automation_runs.id, accounts.slug, automation_runs.automation_id, automation_runs.folder, automation_runs.action,
@@ -248,7 +251,7 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 	if !u.LeaseUntil.IsZero() {
 		leaseUntil = u.LeaseUntil
 	}
-	return inTx(ctx, s.db, func(tx *sql.Tx) (*storage.AutomationRun, error) {
+	run, err := inTx(ctx, s.db, func(tx *sql.Tx) (*storage.AutomationRun, error) {
 		var currentStatus string
 		err := tx.QueryRowContext(ctx, `select status from automation_runs where id = $1 for update`, runID).Scan(&currentStatus)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -283,6 +286,16 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 		}
 		return scanAutomationRun(tx.QueryRowContext(ctx, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id = $1`, runID))
 	})
+	if err != nil {
+		return nil, err
+	}
+	if s.objects != nil && storage.AutomationRunFinal(u.Status) {
+		if _, _, _, _, cerr := s.compactAutomationRunLogs(ctx, runID); cerr != nil {
+			slog.Warn("inline automation log compaction failed; will retry in background",
+				"run_id", runID, "error", cerr)
+		}
+	}
+	return run, nil
 }
 
 func (s *AutomationStore) ClaimDueAutomationRuns(ctx context.Context, limit int, hold time.Duration) ([]storage.AutomationRun, error) {
@@ -447,21 +460,29 @@ func (s *AutomationStore) AppendAutomationRunLog(ctx context.Context, id, stream
 	}
 	defer tx.Rollback()
 
-	var lockedID string
+	var (
+		lockedID    string
+		archivedSeq int64
+	)
 	if err := tx.QueryRowContext(ctx, `
-		select id from automation_runs where id = $1 `+rowLockNoKeyUpdateDialect(dialectForDB(s.db)), id).Scan(&lockedID); err != nil {
+		select id, log_archived_seq from automation_runs where id = $1 `+rowLockNoKeyUpdateDialect(dialectForDB(s.db)), id).Scan(&lockedID, &archivedSeq); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, fmt.Errorf("append automation run log: %w", storage.ErrNotFound)
 		}
 		return 0, fmt.Errorf("append automation run log: %w", err)
 	}
 
-	var seq int64
+	var maxSQLSeq int64
 	if err := tx.QueryRowContext(ctx, `
-		select coalesce(max(seq), 0) + 1 from automation_run_logs where run_id = $1
-	`, id).Scan(&seq); err != nil {
+		select coalesce(max(seq), 0) from automation_run_logs where run_id = $1
+	`, id).Scan(&maxSQLSeq); err != nil {
 		return 0, fmt.Errorf("append automation run log: %w", err)
 	}
+	seq := maxSQLSeq
+	if archivedSeq > seq {
+		seq = archivedSeq
+	}
+	seq++
 	if _, err := tx.ExecContext(ctx, `
 		insert into automation_run_logs(run_id, seq, stream, chunk)
 		values ($1, $2, $3, $4)
@@ -478,10 +499,14 @@ func (s *AutomationStore) ListAutomationRunLogs(ctx context.Context, id string, 
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
+	id = strings.TrimSpace(id)
+	if logs, handled, err := s.listArchivedAndSQLAutomationRunLogs(ctx, id, afterSeq, limit); handled || err != nil {
+		return logs, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		select run_id, seq, stream, chunk, created_at from automation_run_logs
 		where run_id = $1 and seq > $2 order by seq limit $3
-	`, strings.TrimSpace(id), afterSeq, limit)
+	`, id, afterSeq, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -506,11 +531,25 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 }
 
 func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.Time) error {
+	var expiredLogKeys []string
+	if s.objects != nil {
+		if keys, err := querySlice(ctx, s.db, scanString, `
+			select log_object_key from automation_runs
+			where status in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out')
+			  and finished_at < $1
+			  and log_object_key <> ''
+		`, before); err == nil {
+			expiredLogKeys = keys
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, `
 		delete from automation_runs
 		where status in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out') and finished_at < $1
 	`, before); err != nil {
 		return err
+	}
+	for _, key := range expiredLogKeys {
+		_ = s.objects.Delete(ctx, key)
 	}
 	if _, err := s.db.ExecContext(ctx, `delete from automation_artifacts where expires_at < now()`); err != nil {
 		return err

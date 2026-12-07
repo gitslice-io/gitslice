@@ -124,8 +124,56 @@ func newRootCommand(stdout, stderr io.Writer, jsonMode *bool) *cobra.Command {
 		},
 	}
 
-	root.AddCommand(rebuildCmd, gcCmd, migrateManifestsCmd)
+	compactBatchSize := 100
+	compactLogsCmd := &cobra.Command{
+		Use:   "compact-logs",
+		Short: "Archive completed check_run_logs and automation_run_logs to object storage and delete SQL rows",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runAdminCompactLogs(cmd.Context(), stdout, *jsonMode, compactBatchSize)
+		},
+	}
+	compactLogsCmd.Flags().IntVar(&compactBatchSize, "batch-size", compactBatchSize, "number of runs to compact per batch")
+
+	root.AddCommand(rebuildCmd, gcCmd, migrateManifestsCmd, compactLogsCmd)
 	return root
+}
+
+func runAdminCompactLogs(ctx context.Context, stdout io.Writer, jsonOutput bool, batchSize int) error {
+	db, objectStore, err := openAdminStores(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	archiver, ok := db.(storage.LogArchiver)
+	if !ok {
+		return adminError{
+			Code:    "unsupported_backend",
+			Message: "database backend does not support log compaction",
+		}
+	}
+	archiver.SetLogObjectStore(objectStore)
+	var total storage.LogCompactionStats
+	for {
+		stats, err := archiver.CompactRunLogs(ctx, batchSize)
+		total.Add(stats)
+		if err != nil {
+			return err
+		}
+		if stats.TotalRunsCompacted() == 0 {
+			break
+		}
+	}
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(total)
+	}
+	fmt.Fprintf(stdout, "compacted %d check run(s) (%d SQL rows deleted) and %d automation run(s) (%d SQL rows deleted): %d raw bytes -> %d compressed bytes\n",
+		total.CheckRunsCompacted, total.CheckLogRowsDeleted,
+		total.AutomationRunsCompacted, total.AutomationLogRowsDeleted,
+		total.RawBytesArchived, total.CompressedBytesWritten)
+	return nil
 }
 
 func runAdminMigrateSliceManifests(ctx context.Context, stdout io.Writer, jsonOutput bool) error {

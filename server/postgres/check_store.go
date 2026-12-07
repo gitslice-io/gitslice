@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -18,6 +20,7 @@ import (
 type CheckStore struct {
 	db       *sql.DB
 	readPool *sql.DB
+	objects  objectstore.Store
 }
 
 func (s *CheckStore) readDB() *sql.DB {
@@ -462,6 +465,12 @@ func (s *CheckStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 	}); err != nil {
 		return nil, err
 	}
+	if s.objects != nil && model.IsTerminalCheckRunStatus(status) {
+		if _, _, _, _, cerr := s.compactCheckRunLogs(ctx, runID); cerr != nil {
+			slog.Warn("inline check log compaction failed; will retry in background",
+				"run_id", runID, "error", cerr)
+		}
+	}
 	return s.GetCheckRun(ctx, runID)
 }
 
@@ -476,6 +485,9 @@ func (s *CheckStore) AppendCheckRunLog(ctx context.Context, runID string, seq in
 	}
 	if stream != "stdout" && stream != "stderr" {
 		return false, fmt.Errorf("%w: stream must be stdout or stderr", storage.ErrInvalid)
+	}
+	if handled, inserted, err := s.tryStoreTerminalCheckLogDirectly(ctx, runID, seq, stream, chunk); handled || err != nil {
+		return inserted, err
 	}
 	id, err := objectid.RandomID("log")
 	if err != nil {
@@ -505,6 +517,10 @@ func (s *CheckStore) AppendCheckRunLog(ctx context.Context, runID string, seq in
 }
 
 func (s *CheckStore) ListCheckRunLogs(ctx context.Context, runID string, afterSeq int64) ([]*corev1.CheckRunLog, error) {
+	runID = strings.TrimSpace(runID)
+	if logs, handled, err := s.listArchivedAndSQLCheckRunLogs(ctx, runID, afterSeq); handled || err != nil {
+		return logs, err
+	}
 	return querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.CheckRunLog, error) {
 		return scanCheckRunLog(rows)
 	}, `
@@ -512,7 +528,7 @@ func (s *CheckStore) ListCheckRunLogs(ctx context.Context, runID string, afterSe
 		from check_run_logs
 		where run_id = $1 and seq > $2
 		order by seq asc
-	`, strings.TrimSpace(runID), afterSeq)
+	`, runID, afterSeq)
 }
 
 func requirePatchsetForChangeset(ctx context.Context, q dbtx, changesetID, patchsetID string) error {

@@ -8,6 +8,7 @@ import (
 
 var (
 	_ storage.Backend               = (*backendAdapter)(nil)
+	_ storage.LogArchiver           = (*backendAdapter)(nil)
 	_ storage.ClusterBusProvider    = (*postgresBackendAdapter)(nil)
 	_ storage.AuthStore             = (*AuthStore)(nil)
 	_ storage.BlobStore             = (*BlobStore)(nil)

@@ -11,6 +11,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/server/internal/sqldb"
 )
@@ -58,6 +59,7 @@ type DB struct {
 	mirrors        *GitMirrorStore
 	packedObjects  *PackedObjectStore
 	leases         *LeaseStore
+	logObjects     objectstore.Store
 }
 
 func Open(ctx context.Context, databaseURL string) (*DB, error) {
@@ -362,9 +364,9 @@ func (d *DB) initStores() {
 		leases:     d.leases,
 	}
 	d.agents = &AgentStore{db: d.db}
-	d.checks = &CheckStore{db: d.db, readPool: d.readPool}
+	d.checks = &CheckStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.events = &EventStore{db: d.db}
-	d.automations = &AutomationStore{db: d.db}
+	d.automations = &AutomationStore{db: d.db, objects: d.logObjects}
 	d.feedback = &FeedbackStore{db: d.db}
 	d.notifications = &NotificationStore{db: d.db}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool}
