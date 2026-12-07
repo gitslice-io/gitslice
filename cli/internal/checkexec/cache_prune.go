@@ -162,7 +162,10 @@ func PruneCheckCache(root string, maxBytes int64, minFileAge time.Duration, dryR
 			if minFileAge > 0 && now.Sub(dir.modTime) < minFileAge {
 				continue
 			}
-			_ = os.Remove(dir.path)
+			if err := os.Remove(dir.path); err != nil {
+				_ = os.Chmod(dir.path, 0o700)
+				_ = os.Remove(dir.path)
+			}
 		}
 	}
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -82,7 +83,9 @@ func TestRunContainerPass(t *testing.T) {
 	if image == "" {
 		image = "alpine:3.20"
 	}
-	if err := exec.Command(runtime, "image", "inspect", image).Run(); err != nil {
+	inspect := exec.Command(runtime, "image", "inspect", image)
+	inspect.Env = containerEnvForBinary(runtime)
+	if err := inspect.Run(); err != nil {
 		t.Skipf("container image %s unavailable locally: %v", image, err)
 	}
 
@@ -168,8 +171,10 @@ func TestContainerRunArgsEnvByNameOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat envFile: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("envFile perm = %o, want 0600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("envFile perm = %o, want 0600", got)
+		}
 	}
 	rawEnvFile, err := os.ReadFile(envFile)
 	if err != nil {
@@ -236,28 +241,32 @@ func TestContainerRunArgsResourceOverrides(t *testing.T) {
 }
 
 func TestRunContainerTimeoutRemovesContainer(t *testing.T) {
-	docker, ok := testDockerRuntime()
+	runtimeBin, ok := testContainerRuntime()
 	if !ok {
-		t.Skip("docker not on PATH")
+		t.Skip("docker/podman not on PATH")
 	}
 	image := os.Getenv("CHECKEXEC_TEST_IMAGE")
 	if image == "" {
 		image = "alpine:3.20"
 	}
-	if err := exec.Command(docker, "image", "inspect", image).Run(); err != nil {
+	inspect := exec.Command(runtimeBin, "image", "inspect", image)
+	inspect.Env = containerEnvForBinary(runtimeBin)
+	if err := inspect.Run(); err != nil {
 		if image != "alpine:3.20" {
 			t.Skipf("container image %s unavailable locally: %v", image, err)
 		}
 		image = "busybox"
-		if err := exec.Command(docker, "image", "inspect", image).Run(); err != nil {
+		inspectFallback := exec.Command(runtimeBin, "image", "inspect", image)
+		inspectFallback.Env = containerEnvForBinary(runtimeBin)
+		if err := inspectFallback.Run(); err != nil {
 			t.Skipf("container images alpine:3.20 and busybox unavailable locally: %v", err)
 		}
 	}
 
 	name := containerNamePrefix + "timeout-test"
-	removeTestContainer(t, docker, name)
+	removeTestContainer(t, runtimeBin, name)
 	t.Cleanup(func() {
-		removeTestContainer(t, docker, name)
+		removeTestContainer(t, runtimeBin, name)
 	})
 	originalNameGenerator := newContainerName
 	newContainerName = func() (string, error) {
@@ -282,12 +291,12 @@ func TestRunContainerTimeoutRemovesContainer(t *testing.T) {
 		t.Fatalf("summary = %q, want timeout", result.Summary)
 	}
 
-	running, err := runningDockerContainerNamesByPrefix(docker, containerNamePrefix)
+	running, err := runningDockerContainerNamesByPrefix(runtimeBin, containerNamePrefix)
 	if err != nil {
-		t.Fatalf("docker ps failed: %v", err)
+		t.Fatalf("%s ps failed: %v", runtimeBin, err)
 	}
 	if slices.Contains(running, name) {
-		t.Fatalf("container %s still running after timeout; docker ps names = %#v", name, running)
+		t.Fatalf("container %s still running after timeout; ps names = %#v", name, running)
 	}
 }
 
@@ -401,25 +410,20 @@ func requireLocalImage(t *testing.T, image string) string {
 	if !rt.OK() {
 		t.Skipf("no container runtime: %v", rt.Err)
 	}
-	if err := exec.Command(rt.Path, "image", "inspect", image).Run(); err != nil {
+	inspect := exec.Command(rt.Path, "image", "inspect", image)
+	inspect.Env = containerEnvForRuntime(rt)
+	if err := inspect.Run(); err != nil {
 		t.Skipf("container image %s unavailable locally: %v", image, err)
 	}
 	return image
 }
 
 func testContainerRuntime() (string, bool) {
-	if path, err := exec.LookPath("docker"); err == nil {
-		return path, true
+	rt := DetectRuntime(context.Background())
+	if !rt.OK() {
+		return "", false
 	}
-	if path, err := exec.LookPath("podman"); err == nil {
-		return path, true
-	}
-	return "", false
-}
-
-func testDockerRuntime() (string, bool) {
-	path, err := exec.LookPath("docker")
-	return path, err == nil
+	return rt.Path, true
 }
 
 func removeTestImage(t *testing.T, runtime, tag string) {

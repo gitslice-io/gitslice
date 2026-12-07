@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -52,6 +53,9 @@ func TestContainerAndServiceRunArgsIncludeManagedLabels(t *testing.T) {
 }
 
 func TestCleanupOrphanedContainers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
 	origPID := currentPIDFn
 	origAlive := pidAliveFunc
 	currentPIDFn = func() int { return 5000 }
@@ -126,6 +130,9 @@ exit 1
 }
 
 func TestCreateRunNetworkSelfHealsAfterCleaningOrphanedNetworks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
 	dir := t.TempDir()
 	stateFile := filepath.Join(dir, "cleaned")
 	fakeDocker := filepath.Join(dir, "docker")
@@ -176,6 +183,9 @@ exit 1
 }
 
 func TestCreateRunNetworkSelfHealsWhenOrphanedContainerPinsNetwork(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
 	origPID := currentPIDFn
 	origAlive := pidAliveFunc
 	currentPIDFn = func() int { return 5000 }

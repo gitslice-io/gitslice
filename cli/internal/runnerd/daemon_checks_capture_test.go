@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -40,7 +41,11 @@ func TestCaptureCheckOutputsAndSecurityGuards(t *testing.T) {
 	if got[0].Path != "app/package-lock.json" || string(got[0].Content) != "lock-v2\n" || got[0].Mode != 0o100644 || got[0].Deleted {
 		t.Fatalf("got[0] = %+v", got[0])
 	}
-	if got[1].Path != "app/run.sh" || got[1].Mode != 0o100755 {
+	wantExecMode := uint32(0o100755)
+	if runtime.GOOS == "windows" {
+		wantExecMode = 0o100644
+	}
+	if got[1].Path != "app/run.sh" || got[1].Mode != wantExecMode {
 		t.Fatalf("got[1] = %+v", got[1])
 	}
 	if got[2].Path != "app/deleted.lock" || !got[2].Deleted {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -179,6 +180,9 @@ func TestCleanupOrphanedTempDirs(t *testing.T) {
 }
 
 func TestPruneAllBuiltImagesAcrossFamilies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
 	dir := t.TempDir()
 	removedLog := filepath.Join(dir, "removed.txt")
 	fakeDocker := filepath.Join(dir, "docker")
@@ -232,6 +236,9 @@ exit 1
 }
 
 func TestPruneBuilderCacheFallbackAndDisable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
 	dir := t.TempDir()
 	callsLog := filepath.Join(dir, "calls.txt")
 	fakeDocker := filepath.Join(dir, "docker")
@@ -275,6 +282,9 @@ exit 0
 }
 
 func TestCleanupOrphanedAnonymousVolumes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
 	dir := t.TempDir()
 	removedLog := filepath.Join(dir, "vols.txt")
 	fakeDocker := filepath.Join(dir, "docker")

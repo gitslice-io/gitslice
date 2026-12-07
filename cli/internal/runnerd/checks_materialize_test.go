@@ -46,13 +46,7 @@ func TestMaterializeCheckTreeFetchesNestedPrefix(t *testing.T) {
 	if string(data) != "echo from tree\n" {
 		t.Fatalf("materialized content = %q", data)
 	}
-	info, err := os.Stat(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o755 {
-		t.Fatalf("materialized mode = %#o, want 0755", got)
-	}
+	assertFileMode(t, target, 0o755)
 }
 
 func TestMaterializeCheckTreeFetchesNestedFilesConcurrently(t *testing.T) {

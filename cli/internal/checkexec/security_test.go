@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -249,6 +250,9 @@ func TestSymlinkEscapeRejectedInWorkspaceAndBuildContext(t *testing.T) {
 }
 
 func TestFakeDockerHostEnvIsolationBuildNetworkAndSetupPruning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
 	binDir := t.TempDir()
 	logFile := filepath.Join(t.TempDir(), "docker-invocations.log")
 	envCaptureFile := filepath.Join(t.TempDir(), "captured-env-files.log")

@@ -10,40 +10,42 @@ import (
 )
 
 func TestServicePathWithStandardDirs(t *testing.T) {
+	sep := string(os.PathListSeparator)
 	home := "/Users/dev"
 	goBin := filepath.Join(home, "go", "bin")
 	orbBin := filepath.Join(home, ".orbstack", "bin")
+	usrLocalGo := filepath.Clean("/usr/local/go/bin")
 
 	existing := map[string]bool{
-		"/usr/local/go/bin": true,
-		goBin:               true,
+		usrLocalGo: true,
+		goBin:      true,
 	}
-	got := servicePathWithStandardDirs(home, "/opt/homebrew/bin:/usr/bin", func(dir string) bool {
+	got := servicePathWithStandardDirs(home, "/opt/homebrew/bin"+sep+"/usr/bin", func(dir string) bool {
 		return existing[dir]
 	})
 	parts := filepath.SplitList(got)
-	want := []string{"/opt/homebrew/bin", "/usr/bin", "/usr/local/go/bin", goBin}
+	want := []string{"/opt/homebrew/bin", "/usr/bin", usrLocalGo, goBin}
 	if strings.Join(parts, "|") != strings.Join(want, "|") {
 		t.Fatalf("path = %v, want %v", parts, want)
 	}
 
 	// Includes OrbStack bin when installed.
 	existingWithOrb := map[string]bool{
-		"/usr/local/go/bin": true,
-		goBin:               true,
-		orbBin:              true,
+		usrLocalGo: true,
+		goBin:      true,
+		orbBin:     true,
 	}
-	gotOrb := servicePathWithStandardDirs(home, "/opt/homebrew/bin:/usr/bin", func(dir string) bool {
+	gotOrb := servicePathWithStandardDirs(home, "/opt/homebrew/bin"+sep+"/usr/bin", func(dir string) bool {
 		return existingWithOrb[dir]
 	})
 	partsOrb := filepath.SplitList(gotOrb)
-	wantOrb := []string{"/opt/homebrew/bin", "/usr/bin", "/usr/local/go/bin", goBin, orbBin}
+	wantOrb := []string{"/opt/homebrew/bin", "/usr/bin", usrLocalGo, goBin, orbBin}
 	if strings.Join(partsOrb, "|") != strings.Join(wantOrb, "|") {
 		t.Fatalf("orb path = %v, want %v", partsOrb, wantOrb)
 	}
 
 	// Deduplicates directories already present in PATH and preserves caller order.
-	gotDedup := servicePathWithStandardDirs(home, "/usr/local/go/bin:/usr/bin", func(dir string) bool {
+	gotDedup := servicePathWithStandardDirs(home, "/usr/local/go/bin"+sep+"/usr/bin", func(dir string) bool {
 		return existing[dir]
 	})
 	partsDedup := filepath.SplitList(gotDedup)
@@ -200,10 +202,11 @@ func TestServiceEnvironmentPreservesPodmanVarsAndPath(t *testing.T) {
 		}
 	}
 
+	optPodman := filepath.Clean("/opt/podman/bin")
 	gotPath := servicePathWithStandardDirs(home, "/usr/bin", func(dir string) bool {
-		return dir == "/opt/podman/bin"
+		return dir == optPodman
 	})
-	if gotPath != "/usr/bin"+string(os.PathListSeparator)+"/opt/podman/bin" {
+	if gotPath != "/usr/bin"+string(os.PathListSeparator)+optPodman {
 		t.Fatalf("podman path = %q", gotPath)
 	}
 }

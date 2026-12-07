@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -211,6 +212,9 @@ func TestResolveBuiltImageKeysOnInputsOnly(t *testing.T) {
 }
 
 func TestEnsureBuiltImageClassifiesParentContextCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
 	binDir := t.TempDir()
 	readyPath := filepath.Join(binDir, "ready")
 	fakeRuntime := filepath.Join(binDir, "fake-docker")
@@ -275,7 +279,7 @@ func familyImages(t *testing.T, rt RuntimeInfo, scope, dockerfile string) []stri
 	}
 	family := builtImageFamily(scope, "/", dockerfile)
 	for _, ref := range strings.Fields(string(listed)) {
-		if strings.HasPrefix(ref, builtImageRepoPrefix+family+":") {
+		if strings.HasPrefix(strings.TrimPrefix(ref, "localhost/"), builtImageRepoPrefix+family+":") {
 			out = append(out, ref)
 		}
 	}

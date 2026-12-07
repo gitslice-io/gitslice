@@ -3,6 +3,7 @@ package runnerd
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -100,6 +101,9 @@ func assertFileContent(t *testing.T, target, want string) {
 
 func assertFileMode(t *testing.T, target string, want os.FileMode) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
 	info, err := os.Stat(target)
 	if err != nil {
 		t.Fatal(err)

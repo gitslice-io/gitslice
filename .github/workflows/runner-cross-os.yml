@@ -1,0 +1,274 @@
+name: GS Runner Cross-OS
+
+on:
+  pull_request:
+    paths:
+      - "cli/**"
+      - "contracts/checks/**"
+      - "client/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/runner-cross-os.yml"
+  push:
+    branches:
+      - main
+      - "gitslice/cs-*"
+    paths:
+      - "cli/**"
+      - "contracts/checks/**"
+      - "client/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/runner-cross-os.yml"
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-cross-os-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOFLAGS: -mod=readonly
+  GOWORK: off
+
+jobs:
+  runner-os-matrix:
+    name: Runner tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run runner and checkexec unit tests
+        working-directory: cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          py="$(command -v python3 || command -v python)"
+          set +e
+          (
+            go test -json -count=1 ./internal/runnerd ./internal/checkexec
+            rc1=$?
+            rc2=0
+            if [ "${RUNNER_OS}" != "Windows" ]; then
+              go test -json -count=1 . -run "TestRunner|TestMaybeHintRunnerInstall"
+              rc2=$?
+            fi
+            exit $((rc1 || rc2))
+          ) | "$py" -c '
+          import json, sys
+          from collections import defaultdict
+          out = defaultdict(list)
+          build_out = defaultdict(list)
+          failed = 0
+          for line in sys.stdin:
+              s = line.strip()
+              if not s.startswith("{"):
+                  print(line, end="")
+                  continue
+              ev = json.loads(s)
+              act, pkg, test = ev.get("Action"), ev.get("Package", ""), ev.get("Test", "")
+              key = (pkg, test)
+              if act == "build-output" and ev.get("Output"):
+                  imp = ev.get("ImportPath") or pkg
+                  build_out[imp].append(ev["Output"])
+              elif act == "build-fail":
+                  failed += 1
+                  imp = ev.get("ImportPath") or pkg or "build"
+                  chunks = build_out.pop(imp, [])
+                  msg = " | ".join(ln.strip() for ln in "".join(chunks).splitlines() if ln.strip())[-500:]
+                  print(f"::error title={imp} (build)::{msg}")
+                  for chunk in chunks:
+                      sys.stdout.write(chunk)
+              elif act == "output" and ev.get("Output"):
+                  out[key].append(ev["Output"])
+              elif act == "fail" and test:
+                  failed += 1
+                  msg = " | ".join(ln.strip() for ln in "".join(out[key]).splitlines() if ln.strip())[-500:]
+                  print(f"::error title={pkg}.{test}::{msg}")
+                  for chunk in out[key]:
+                      sys.stdout.write(chunk)
+              elif act == "fail" and not test and out[key]:
+                  failed += 1
+                  msg = " | ".join(ln.strip() for ln in "".join(out[key]).splitlines() if ln.strip())[-500:]
+                  print(f"::error title={pkg}::{msg}")
+                  for chunk in out[key]:
+                      sys.stdout.write(chunk)
+          sys.exit(1 if failed else 0)
+          '
+          rc=$?
+          set -e
+          exit "$rc"
+
+      - name: Build gs binary
+        working-directory: cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext=""
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            ext=".exe"
+          fi
+          go build -o "../gs${ext}" ./cmd/gs
+
+      - name: Smoke test gs runner commands on ${{ matrix.os }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gs_bin="./gs"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            gs_bin="./gs.exe"
+          fi
+
+          "$gs_bin" version
+
+          # runner doctor exits non-zero when not signed in, so inspect its JSON output.
+          doctor_json="$("$gs_bin" runner doctor --json || true)"
+          echo "$doctor_json"
+          for required in '"signed in"' '"container runtime"' '"disk"' '"host toolchains"'; do
+            echo "$doctor_json" | grep -q "$required" || {
+              echo "missing doctor check $required" >&2
+              exit 1
+            }
+          done
+
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            unit="$("$gs_bin" runner install --name ci-smoke --print)"
+            echo "$unit"
+            echo "$unit" | grep -q '\[Unit\]'
+            echo "$unit" | grep -q 'ExecStart='
+            echo "$unit" | grep -q 'Restart=always'
+          elif [ "${RUNNER_OS}" = "macOS" ]; then
+            plist="$(mktemp -t gs-runner).plist"
+            trap 'rm -f "$plist"' EXIT
+            "$gs_bin" runner install --name ci-smoke --print > "$plist"
+            cat "$plist"
+            plutil -lint "$plist"
+          elif [ "${RUNNER_OS}" = "Windows" ]; then
+            err_json="$("$gs_bin" runner install --name ci-smoke --print --json 2>&1 || true)"
+            echo "$err_json"
+            echo "$err_json" | grep -q "unsupported_platform"
+          fi
+
+  runner-containers-linux:
+    name: Linux container runtime (${{ matrix.runtime }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime:
+          - docker
+          - podman
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Ensure Podman is installed
+        if: matrix.runtime == 'podman'
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          fi
+          podman --version
+          podman info
+
+      - name: Pull test container images
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.runtime }}" = "docker" ]; then
+            docker info >/dev/null
+            docker pull alpine:3.20
+            docker pull busybox
+          else
+            podman pull docker.io/library/alpine:3.20
+            podman pull docker.io/library/busybox
+          fi
+
+      - name: Build gs and verify gs runner doctor detects ${{ matrix.runtime }}
+        working-directory: cli
+        env:
+          GITSLICE_CONTAINER_RUNTIME: ${{ matrix.runtime }}
+        run: |
+          set -euo pipefail
+          go build -o ../gs ./cmd/gs
+          doctor_json="$(../gs runner doctor --json || true)"
+          echo "$doctor_json"
+          python3 -c '
+          import json, os, sys
+          want = os.environ["GITSLICE_CONTAINER_RUNTIME"]
+          data = json.loads(sys.argv[1])
+          checks = {c["name"]: c for c in data.get("checks", [])}
+          rt = checks.get("container runtime", {})
+          assert rt.get("status") == "ok", f"expected ok container runtime, got {rt}"
+          assert want in rt.get("detail", ""), f"expected {want} in {rt}"
+          print("verified runtime:", rt["detail"])
+          ' "$doctor_json"
+
+      - name: Run real container checkexec integration tests (${{ matrix.runtime }})
+        working-directory: cli
+        env:
+          GITSLICE_CONTAINER_RUNTIME: ${{ matrix.runtime }}
+          CHECKEXEC_TEST_IMAGE: alpine:3.20
+        run: |
+          set -euo pipefail
+          set +e
+          go test -json -count=1 ./internal/checkexec -run "TestRunContainer" | python3 -c '
+          import json, sys
+          from collections import defaultdict
+          out = defaultdict(list)
+          failed = 0
+          for line in sys.stdin:
+              s = line.strip()
+              if not s.startswith("{"):
+                  print(line, end="")
+                  continue
+              ev = json.loads(s)
+              act, pkg, test = ev.get("Action"), ev.get("Package", ""), ev.get("Test", "")
+              key = (pkg, test)
+              if act == "output" and ev.get("Output"):
+                  out[key].append(ev["Output"])
+              elif act == "pass" and test:
+                  print(f"PASS {test}")
+              elif act == "skip" and test:
+                  msg = " | ".join(ln.strip() for ln in "".join(out[key]).splitlines() if ln.strip())[-200:]
+                  print(f"SKIP {test}: {msg}")
+              elif act == "fail" and test:
+                  failed += 1
+                  msg = " | ".join(ln.strip() for ln in "".join(out[key]).splitlines() if ln.strip())[-500:]
+                  print(f"::error title={test}::{msg}")
+                  for chunk in out[key]:
+                      sys.stdout.write(chunk)
+          sys.exit(1 if failed else 0)
+          '
+          rc=$?
+          set -e
+          exit "$rc"

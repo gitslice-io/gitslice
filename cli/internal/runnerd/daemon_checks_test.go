@@ -217,7 +217,7 @@ func TestHandleRunChecksHonorsCheckConcurrency(t *testing.T) {
 			Checks: []*corev1.CheckRunSpec{{
 				RunId:            "run-" + name,
 				Name:             name,
-				Command:          fmt.Sprintf("echo start >> %[1]s/log; sleep 0.3; echo end >> %[1]s/log", marks),
+				Command:          fmt.Sprintf("echo start >> %[1]s/log; sleep 0.3; echo end >> %[1]s/log", filepath.ToSlash(marks)),
 				MaterializePaths: []string{"/"},
 			}},
 		}
@@ -262,7 +262,7 @@ func TestHandleRunChecksRunsOneRequestsChecksSideBySide(t *testing.T) {
 		return &corev1.CheckRunSpec{
 			RunId:            "run-" + name,
 			Name:             name,
-			Command:          fmt.Sprintf("touch %[1]s/%[2]s; for i in $(seq 50); do [ -e %[1]s/%[3]s ] && echo met > %[1]s/%[2]s.ok && exit 0; sleep 0.1; done; exit 1", marks, name, other),
+			Command:          fmt.Sprintf("touch %[1]s/%[2]s; for i in $(seq 50); do [ -e %[1]s/%[3]s ] && echo met > %[1]s/%[2]s.ok && exit 0; sleep 0.1; done; exit 1", filepath.ToSlash(marks), name, other),
 			MaterializePaths: []string{"/"},
 		}
 	}

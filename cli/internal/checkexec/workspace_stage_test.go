@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -115,6 +116,9 @@ func TestRunContainerStagedWorkspacePreservesHostAndDotfiles(t *testing.T) {
 // dst and then running command in workdir (relative to dst).
 func runStageScript(t *testing.T, src, dst, workdir, command string) (string, int) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("stageScript runs inside Linux containers")
+	}
 	cmd := exec.Command("sh", "-c", stageScript(src, dst), "gitslice-stage", filepath.Join(dst, workdir), command)
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
