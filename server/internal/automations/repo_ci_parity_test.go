@@ -19,6 +19,7 @@ type ghWorkflow struct {
 	On struct {
 		Push struct {
 			Branches []string `yaml:"branches"`
+			Paths    []string `yaml:"paths"`
 		} `yaml:"push"`
 	} `yaml:"on"`
 	Jobs map[string]ghJob `yaml:"jobs"`
@@ -41,16 +42,22 @@ type ghJob struct {
 
 func loadRepoGitHubCIWorkflow(t *testing.T, root string) ghWorkflow {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	return loadRepoGitHubWorkflow(t, root, "ci.yml")
+}
+
+func loadRepoGitHubWorkflow(t *testing.T, root, name string) ghWorkflow {
+	t.Helper()
+	path := filepath.Join(root, ".github", "workflows", name)
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read .github/workflows/ci.yml: %v", err)
+		t.Fatalf("read .github/workflows/%s: %v", name, err)
 	}
 	var wf ghWorkflow
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
-		t.Fatalf("parse .github/workflows/ci.yml: %v", err)
+		t.Fatalf("parse .github/workflows/%s: %v", name, err)
 	}
 	if len(wf.Jobs) == 0 {
-		t.Fatalf(".github/workflows/ci.yml defines no jobs")
+		t.Fatalf(".github/workflows/%s defines no jobs", name)
 	}
 	return wf
 }
@@ -452,6 +459,79 @@ func TestRepositoryGitHubCIMergeGateParity(t *testing.T) {
 	}
 	if bound.Inputs["check_name"] != "github-ci" {
 		t.Errorf("bound check_name = %q, want github-ci", bound.Inputs["check_name"])
+	}
+}
+
+// TestRepositoryRunnerCrossOSMergeGateParity verifies that
+// .github/workflows/runner-cross-os.yml and the path-scoped required
+// runner-cross-os automation in .gitslice/automations.yaml stay in sync on
+// trigger paths, branch patterns, and matrix check names.
+func TestRepositoryRunnerCrossOSMergeGateParity(t *testing.T) {
+	root := filepath.Clean("../../..")
+	if _, err := os.Stat(filepath.Join(root, ".github", "workflows", "runner-cross-os.yml")); err != nil {
+		t.Skip("repo .github/workflows/runner-cross-os.yml not present in standalone server slice")
+	}
+	wf := loadRepoGitHubWorkflow(t, root, "runner-cross-os.yml")
+
+	if !slices.Contains(wf.On.Push.Branches, "gitslice/cs-*") {
+		t.Fatalf(".github/workflows/runner-cross-os.yml on.push.branches = %v, must include \"gitslice/cs-*\"", wf.On.Push.Branches)
+	}
+
+	var wantCheckNames []string
+	for jobID, job := range wf.Jobs {
+		if strings.Contains(job.If, "workflow_dispatch") {
+			continue
+		}
+		wantCheckNames = append(wantCheckNames, expandGitHubJobCheckNames(jobID, job)...)
+	}
+	sort.Strings(wantCheckNames)
+
+	autoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
+	if err != nil {
+		t.Fatalf("read .gitslice/automations.yaml: %v", err)
+	}
+	autoFile, err := Parse(autoRaw)
+	if err != nil {
+		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
+	}
+	gate, ok := autoFile.Automations["runner-cross-os"]
+	if !ok {
+		t.Fatal(".gitslice/automations.yaml missing required 'runner-cross-os' merge-gate automation")
+	}
+	if !slices.Contains(gate.On, EventChangesetMirrored) {
+		t.Errorf("runner-cross-os on = %v, want %q", gate.On, EventChangesetMirrored)
+	}
+	if !gate.Required {
+		t.Errorf("runner-cross-os must set required: true so it blocks gs submit on relevant paths")
+	}
+	if !slices.Contains(gate.Checks, "runner-cross-os") {
+		t.Errorf("runner-cross-os checks = %v, must declare [runner-cross-os]", gate.Checks)
+	}
+	if gate.Action.Kind != ActionUses || gate.Action.Uses == nil || gate.Action.Uses.Ref != "/gitslice/automations/github-actions-ci" {
+		t.Fatalf("runner-cross-os action = %+v, want uses /gitslice/automations/github-actions-ci", gate.Action)
+	}
+	if got := gate.Action.Uses.With["check_name"]; got != "runner-cross-os" {
+		t.Errorf("runner-cross-os with.check_name = %q, want \"runner-cross-os\"", got)
+	}
+
+	wantPaths := append([]string(nil), wf.On.Push.Paths...)
+	gotPaths := append([]string(nil), gate.Paths...)
+	sort.Strings(wantPaths)
+	sort.Strings(gotPaths)
+	if !slices.Equal(gotPaths, wantPaths) {
+		t.Errorf("runner-cross-os paths mismatch with .github/workflows/runner-cross-os.yml:\n  got:  %v\n  want: %v", gotPaths, wantPaths)
+	}
+
+	rawConfigured := strings.Split(gate.Action.Uses.With["checks"], ",")
+	var gotCheckNames []string
+	for _, s := range rawConfigured {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			gotCheckNames = append(gotCheckNames, trimmed)
+		}
+	}
+	sort.Strings(gotCheckNames)
+	if !slices.Equal(gotCheckNames, wantCheckNames) {
+		t.Errorf("runner-cross-os with.checks mismatch with .github/workflows/runner-cross-os.yml:\n  got:  %v\n  want: %v", gotCheckNames, wantCheckNames)
 	}
 }
 

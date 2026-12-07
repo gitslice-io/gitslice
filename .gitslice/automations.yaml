@@ -272,3 +272,30 @@ automations:
         poll_interval_seconds: "15"
         startup_timeout_seconds: "180"
         timeout_seconds: "840"
+
+  # Cross-OS GS runner GitHub Actions merge gate: waits for Linux (Docker &
+  # Podman), macOS, and Windows runner checks whenever runner/CLI files change,
+  # and blocks gs submit until all 5 legs pass.
+  runner-cross-os:
+    description: Block changeset submission until cross-OS GS runner GitHub Actions checks pass when runner/CLI files change
+    on: [changeset.mirrored]
+    paths:
+      - "cli/**"
+      - "contracts/checks/**"
+      - "client/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/runner-cross-os.yml"
+    required: true
+    checks: [runner-cross-os]
+    secrets:
+      GITHUB_TOKEN: GITSLICE_MIRROR
+    network: [api.github.com]
+    action:
+      uses: /gitslice/automations/github-actions-ci
+      with:
+        check_name: runner-cross-os
+        checks: "Runner tests (ubuntu-latest), Runner tests (macos-latest), Runner tests (windows-latest), Linux container runtime (docker), Linux container runtime (podman)"
+        poll_interval_seconds: "15"
+        startup_timeout_seconds: "180"
+        timeout_seconds: "1200"
