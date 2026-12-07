@@ -381,8 +381,7 @@ land as paired `0080+` migration files (enforced offline by
 - `changeset_collaborators`, `path_intents`
 
 ### 6.5 Agents, CI Checks, Secrets, Automations & Feedback
-- `agent_daemons`, `daemon_slice_exposures`, `agent_conversations`,
-  `agent_conversation_events`
+- `agent_daemons`, `daemon_slice_exposures` (legacy BYOA `agent_conversations` and `agent_conversation_events` were dropped in `0090_cleanup_legacy_byoa_conversations.sql`; scoped patchset conversations live in `patchset_conversations` + `ObjectStore` since `0089`)
 - `check_runs`, `check_run_logs`, `patchset_secret_allowances` (`0055`)
 - `secrets`, `secret_slices` (`0045`), `secret_paths` (`0047`)
 - `webhook_events` (internal event log), `trigger_runs`, `trigger_run_logs`

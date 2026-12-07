@@ -172,6 +172,7 @@ func isMySQLDDLAlreadyExists(err error) bool {
 		1060, // ER_DUP_FIELDNAME
 		1061, // ER_DUP_KEYNAME
 		1022, // ER_DUP_KEY
+		1091, // ER_CANT_DROP_FIELD_OR_KEY (already dropped on retry)
 		1826: // ER_FK_DUP_NAME
 		return true
 	default:

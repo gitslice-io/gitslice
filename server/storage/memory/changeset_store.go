@@ -250,9 +250,6 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 		next.SubmitRequirements = submitRequirementsForMemorySlice(slice)
 	}
 	psAttr := s.b.resolveAttributionLocked(ctx, next.Author)
-	if psAttr.ConversationID == "" && strings.TrimSpace(next.AuthoringConversationId) != "" {
-		psAttr.ConversationID = strings.TrimSpace(next.AuthoringConversationId)
-	}
 	if next.Attribution != nil {
 		explicit := storage.ActorAttributionFromProto(next.Attribution)
 		if explicit.ActingSubjectID != "" {

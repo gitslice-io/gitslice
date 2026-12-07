@@ -360,6 +360,7 @@ Even when the interactive web agent UI is deprecated, external coding-agent harn
 - `rpc GetPatchsetConversation(GetPatchsetConversationRequest) returns (GetPatchsetConversationResponse)`
 - `Patchset.conversation_summary` carries lightweight metadata (`harness`, `harness_version`, `external_session_id`, distinct `models`, `turn_count`, `mode`, `redacted`, `start_cursor`, `end_cursor`, `input_tokens`, `output_tokens`) hydrated alongside `GetChangeset`.
 - Full redacted turns (each assistant reply recording its exact `model`, `provider`, optional `thinking`, `tool_calls`, and token counts) are persisted as a gzipped protobuf payload in `ObjectStore` under `conversations/v1/<sha256>.pb.gz`, referenced by `patchset_conversations` (dual Postgres + MySQL migration `0089_patchset_conversations.sql`).
+- Legacy BYOA tables (`agent_conversations`, `agent_conversation_events`), `patchsets.authoring_conversation_*` columns/index, orphaned per-conversation `api_keys`, and dangling legacy `conversation_id` pointers were cleaned up in migration `0090_cleanup_legacy_byoa_conversations.sql`.
 - Both CLI and server run `contracts/secretmask.RedactCommonSecrets` as defense-in-depth before persistence.
 
 ### Multi-Feature Session Isolation

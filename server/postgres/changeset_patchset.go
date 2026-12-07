@@ -170,9 +170,6 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 			}
 		}
 		psAttr := resolveAttributionQuery(ctx, tx, patchset.Author)
-		if psAttr.ConversationID == "" && patchset.AuthoringConversationId != "" {
-			psAttr.ConversationID = patchset.AuthoringConversationId
-		}
 		if patchset.Attribution != nil {
 			explicit := storage.ActorAttributionFromProto(patchset.Attribution)
 			if explicit.ActingSubjectID != "" {
@@ -185,15 +182,13 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 				id, changeset_id, number, base_commit_id, author_subject_id, file_edits,
 				changed_paths, coverage, path_bases, read_set, write_set, conflicts, kind, submit_requirements,
 				base_kind, base_patchset_id, base_tree_id, result_tree_id, stack_parent_patchset_id, created_at,
-				authoring_conversation_id, authoring_conversation_seq,
 				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
 			)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		`, patchset.Id, changesetID, patchset.Number, patchset.BaseCommitId, patchset.Author,
 			jsonVal(patchset.FileEdits), jsonVal(patchset.ChangedPaths), jsonVal(patchset.Coverage), jsonVal(patchset.PathBases),
 			jsonVal(patchset.ReadSet), jsonVal(patchset.WriteSet), jsonVal(patchset.Conflicts), patchset.Kind, jsonVal(patchset.SubmitRequirements),
 			patchset.BaseKind, nullString(patchset.BasePatchsetId), nullString(patchset.BaseTreeId), nullString(patchset.ResultTreeId), nullString(patchset.StackParentPatchsetId), createdAt,
-			nullString(patchset.AuthoringConversationId), patchset.AuthoringConversationSeq,
 			psAttr.ActingSubjectID, psAttr.ControllerSubjectID, psAttr.KeyID, psAttr.DaemonID, psAttr.ConversationID)
 		if err != nil {
 			return nil, err
@@ -228,7 +223,6 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 const patchsetSelectColumns = `id, changeset_id, number, base_commit_id, author_subject_id, created_at,
 		       changed_paths, file_edits, coverage, path_bases, read_set, write_set, conflicts, kind, submit_requirements,
 		       base_kind, base_patchset_id, base_tree_id, result_tree_id, stack_parent_patchset_id,
-		       authoring_conversation_id, authoring_conversation_seq,
 		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id`
 
 func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changesetIDs []string) (map[string][]*corev1.Patchset, error) {
@@ -334,7 +328,7 @@ func getPatchsets(ctx context.Context, queryer dbtx, patchsetIDs []string) (map[
 
 func scanPatchset(row scanner) (*corev1.Patchset, error) {
 	var patchset corev1.Patchset
-	var basePatchsetID, baseTreeID, resultTreeID, stackParentPatchsetID, authoringConversationID sql.NullString
+	var basePatchsetID, baseTreeID, resultTreeID, stackParentPatchsetID sql.NullString
 	var createdAt time.Time
 	var attr storage.ActorAttribution
 	err := row.Scan(&patchset.Id, &patchset.ChangesetId, &patchset.Number, &patchset.BaseCommitId,
@@ -343,7 +337,6 @@ func scanPatchset(row scanner) (*corev1.Patchset, error) {
 		jsonCol(&patchset.PathBases), jsonCol(&patchset.ReadSet), jsonCol(&patchset.WriteSet),
 		jsonCol(&patchset.Conflicts), &patchset.Kind, jsonCol(&patchset.SubmitRequirements),
 		&patchset.BaseKind, &basePatchsetID, &baseTreeID, &resultTreeID, &stackParentPatchsetID,
-		&authoringConversationID, &patchset.AuthoringConversationSeq,
 		&attr.ActingSubjectID, &attr.ControllerSubjectID, &attr.KeyID, &attr.DaemonID, &attr.ConversationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -367,14 +360,8 @@ func scanPatchset(row scanner) (*corev1.Patchset, error) {
 	if stackParentPatchsetID.Valid {
 		patchset.StackParentPatchsetId = stackParentPatchsetID.String
 	}
-	if authoringConversationID.Valid {
-		patchset.AuthoringConversationId = authoringConversationID.String
-	}
 	if attr.ActingSubjectID == "" {
 		attr.ActingSubjectID = patchset.Author
-	}
-	if attr.ConversationID == "" && patchset.AuthoringConversationId != "" {
-		attr.ConversationID = patchset.AuthoringConversationId
 	}
 	patchset.Attribution = attr.ToProto()
 	return &patchset, nil

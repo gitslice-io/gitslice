@@ -390,7 +390,6 @@ func (s *ChangesetService) applyAuthoringConversation(ctx context.Context, patch
 	if conversationID == "" {
 		return nil
 	}
-	patchset.AuthoringConversationId = conversationID
 	if attr != nil {
 		attr.ConversationID = conversationID
 	}
