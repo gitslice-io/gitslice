@@ -106,12 +106,6 @@ func discoverRepoGoModules(t *testing.T, root string) []string {
 			if name == ".git" || name == ".gs" || name == "node_modules" || name == "web" {
 				return filepath.SkipDir
 			}
-			// Extracted standalone slices (/gitslice/{core,vfs,client}) being removed
-			// in the follow-up commit once main's .gitslice/automations.yaml drops
-			// them from defaults.build.inputs.
-			if filepath.Dir(p) == root && (name == "core" || name == "vfs" || name == "client") {
-				return filepath.SkipDir
-			}
 			return nil
 		}
 		if d.Name() == "go.mod" {
