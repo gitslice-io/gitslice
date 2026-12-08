@@ -2,6 +2,7 @@ package transcripts
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,18 +16,31 @@ func discoverAntigravityTranscript(wsRoot, cwd, homeDir string) (string, bool) {
 		return "", false
 	}
 	var brainRoots []string
-	if appData := strings.TrimSpace(os.Getenv("AGY_APP_DATA_DIR")); appData != "" {
-		brainRoots = []string{filepath.Join(appData, "brain")}
-	} else {
-		brainRoots = []string{
-			filepath.Join(homeDir, ".gemini", "antigravity-cli", "brain"),
-			filepath.Join(homeDir, ".gemini", "antigravity", "brain"),
+	seenRoots := map[string]bool{}
+	addBrainRoot := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		cleaned := filepath.Clean(dir)
+		if !seenRoots[cleaned] {
+			seenRoots[cleaned] = true
+			brainRoots = append(brainRoots, cleaned)
 		}
 	}
+	for _, envKey := range []string{"AGY_APP_DATA_DIR", "ANTIGRAVITY_APP_DATA_DIR", "JETSKI_APP_DATA_DIR"} {
+		if appData := strings.TrimSpace(os.Getenv(envKey)); appData != "" {
+			addBrainRoot(filepath.Join(appData, "brain"))
+		}
+	}
+	addBrainRoot(filepath.Join(homeDir, ".gemini", "antigravity-cli", "brain"))
+	addBrainRoot(filepath.Join(homeDir, ".gemini", "antigravity", "brain"))
+	addBrainRoot(filepath.Join(homeDir, ".gemini", "jetski", "brain"))
 	convID := strings.TrimSpace(firstNonEmpty(os.Getenv("AGY_CONVERSATION_ID"), os.Getenv("ANTIGRAVITY_CONVERSATION_ID")))
 	if convID != "" {
+		convRel := filepath.FromSlash(strings.Trim(convID, "/"))
 		for _, brainRoot := range brainRoots {
-			candidate := filepath.Join(brainRoot, convID, ".system_generated", "logs", "transcript.jsonl")
+			candidate := filepath.Join(brainRoot, convRel, ".system_generated", "logs", "transcript.jsonl")
 			if _, err := os.Stat(candidate); err == nil {
 				return candidate, true
 			}
@@ -35,28 +49,41 @@ func discoverAntigravityTranscript(wsRoot, cwd, homeDir string) (string, bool) {
 	var bestPath string
 	var bestMod int64
 	for _, brainRoot := range brainRoots {
-		entries, err := os.ReadDir(brainRoot)
-		if err != nil {
+		if _, err := os.Stat(brainRoot); err != nil {
 			continue
 		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
+		_ = filepath.WalkDir(brainRoot, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
 			}
-			candidate := filepath.Join(brainRoot, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
-			info, statErr := os.Stat(candidate)
+			if d.IsDir() {
+				switch d.Name() {
+				case ".git", "node_modules", "scratch", "browser_sandbox":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.Name() != "transcript.jsonl" {
+				return nil
+			}
+			slash := filepath.ToSlash(p)
+			if !strings.HasSuffix(slash, "/.system_generated/logs/transcript.jsonl") {
+				return nil
+			}
+			info, statErr := d.Info()
 			if statErr != nil || info.IsDir() {
-				continue
+				return nil
 			}
 			mt := info.ModTime().UnixNano()
 			if bestPath != "" && mt <= bestMod {
-				continue
+				return nil
 			}
-			if agyTranscriptMentionsWorkspace(candidate, wsRoot, cwd) {
-				bestPath = candidate
+			if agyTranscriptMentionsWorkspace(p, wsRoot, cwd) {
+				bestPath = p
 				bestMod = mt
 			}
-		}
+			return nil
+		})
 	}
 	return bestPath, false
 }
@@ -70,11 +97,15 @@ func agyTranscriptMentionsWorkspace(path, wsRoot, cwd string) bool {
 		return false
 	}
 	s := string(raw)
-	if wsRoot != "" && strings.Contains(s, filepath.ToSlash(filepath.Clean(wsRoot))) {
-		return true
-	}
-	if cwd != "" && strings.Contains(s, filepath.ToSlash(filepath.Clean(cwd))) {
-		return true
+	for _, target := range []string{wsRoot, cwd} {
+		target = strings.TrimSpace(target)
+		if target == "" {
+			continue
+		}
+		cleaned := filepath.Clean(target)
+		if strings.Contains(s, cleaned) || strings.Contains(s, filepath.ToSlash(cleaned)) {
+			return true
+		}
 	}
 	return false
 }

@@ -231,3 +231,21 @@ func pathUnderRoot(candidate, root string) bool {
 	rel, err := filepath.Rel(cleanRoot, cleanCand)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
+
+// sessionCWDMatchesWorkspace reports whether a harness session's recorded CWD
+// belongs to this workspace. It intentionally requires sessionCWD to be inside
+// wsRoot (never matching an ancestor directory like $HOME or / that merely
+// contains wsRoot).
+func sessionCWDMatchesWorkspace(sessionCWD, wsRoot, cwd string) bool {
+	sessionCWD = strings.TrimSpace(sessionCWD)
+	if sessionCWD == "" || !filepath.IsAbs(sessionCWD) {
+		return false
+	}
+	if strings.TrimSpace(wsRoot) != "" {
+		return pathUnderRoot(sessionCWD, wsRoot)
+	}
+	if strings.TrimSpace(cwd) != "" {
+		return pathUnderRoot(sessionCWD, cwd)
+	}
+	return false
+}

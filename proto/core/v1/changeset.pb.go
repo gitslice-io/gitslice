@@ -5541,6 +5541,59 @@ func (x *GetPatchsetConversationResponse) GetConversation() *PatchsetConversatio
 	return nil
 }
 
+type DeletePatchsetConversationRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	// Target patchset selector (canonical id, number, or empty for current patchset).
+	PatchsetId    string `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletePatchsetConversationRequest) Reset() {
+	*x = DeletePatchsetConversationRequest{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletePatchsetConversationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletePatchsetConversationRequest) ProtoMessage() {}
+
+func (x *DeletePatchsetConversationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletePatchsetConversationRequest.ProtoReflect.Descriptor instead.
+func (*DeletePatchsetConversationRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *DeletePatchsetConversationRequest) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *DeletePatchsetConversationRequest) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
 type ReviewComment struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -5560,7 +5613,7 @@ type ReviewComment struct {
 
 func (x *ReviewComment) Reset() {
 	*x = ReviewComment{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[66]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5572,7 +5625,7 @@ func (x *ReviewComment) String() string {
 func (*ReviewComment) ProtoMessage() {}
 
 func (x *ReviewComment) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[66]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5585,7 +5638,7 @@ func (x *ReviewComment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewComment.ProtoReflect.Descriptor instead.
 func (*ReviewComment) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{66}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *ReviewComment) GetId() string {
@@ -5686,7 +5739,7 @@ type ReviewThread struct {
 
 func (x *ReviewThread) Reset() {
 	*x = ReviewThread{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[67]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5698,7 +5751,7 @@ func (x *ReviewThread) String() string {
 func (*ReviewThread) ProtoMessage() {}
 
 func (x *ReviewThread) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[67]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5711,7 +5764,7 @@ func (x *ReviewThread) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewThread.ProtoReflect.Descriptor instead.
 func (*ReviewThread) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{67}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ReviewThread) GetId() string {
@@ -5844,7 +5897,7 @@ type ChangesetReview struct {
 
 func (x *ChangesetReview) Reset() {
 	*x = ChangesetReview{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[68]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5856,7 +5909,7 @@ func (x *ChangesetReview) String() string {
 func (*ChangesetReview) ProtoMessage() {}
 
 func (x *ChangesetReview) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[68]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5869,7 +5922,7 @@ func (x *ChangesetReview) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangesetReview.ProtoReflect.Descriptor instead.
 func (*ChangesetReview) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{68}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *ChangesetReview) GetId() string {
@@ -5946,7 +5999,7 @@ type ListReviewThreadsRequest struct {
 
 func (x *ListReviewThreadsRequest) Reset() {
 	*x = ListReviewThreadsRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[69]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5958,7 +6011,7 @@ func (x *ListReviewThreadsRequest) String() string {
 func (*ListReviewThreadsRequest) ProtoMessage() {}
 
 func (x *ListReviewThreadsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[69]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5971,7 +6024,7 @@ func (x *ListReviewThreadsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListReviewThreadsRequest.ProtoReflect.Descriptor instead.
 func (*ListReviewThreadsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{69}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *ListReviewThreadsRequest) GetChangesetId() string {
@@ -5997,7 +6050,7 @@ type ListReviewThreadsResponse struct {
 
 func (x *ListReviewThreadsResponse) Reset() {
 	*x = ListReviewThreadsResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[70]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6009,7 +6062,7 @@ func (x *ListReviewThreadsResponse) String() string {
 func (*ListReviewThreadsResponse) ProtoMessage() {}
 
 func (x *ListReviewThreadsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[70]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6022,7 +6075,7 @@ func (x *ListReviewThreadsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListReviewThreadsResponse.ProtoReflect.Descriptor instead.
 func (*ListReviewThreadsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{70}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *ListReviewThreadsResponse) GetThreads() []*ReviewThread {
@@ -6053,7 +6106,7 @@ type CreateReviewThreadRequest struct {
 
 func (x *CreateReviewThreadRequest) Reset() {
 	*x = CreateReviewThreadRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[71]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6065,7 +6118,7 @@ func (x *CreateReviewThreadRequest) String() string {
 func (*CreateReviewThreadRequest) ProtoMessage() {}
 
 func (x *CreateReviewThreadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[71]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6078,7 +6131,7 @@ func (x *CreateReviewThreadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateReviewThreadRequest.ProtoReflect.Descriptor instead.
 func (*CreateReviewThreadRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{71}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *CreateReviewThreadRequest) GetChangesetId() string {
@@ -6149,7 +6202,7 @@ type ReplyReviewThreadRequest struct {
 
 func (x *ReplyReviewThreadRequest) Reset() {
 	*x = ReplyReviewThreadRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[72]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6161,7 +6214,7 @@ func (x *ReplyReviewThreadRequest) String() string {
 func (*ReplyReviewThreadRequest) ProtoMessage() {}
 
 func (x *ReplyReviewThreadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[72]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6174,7 +6227,7 @@ func (x *ReplyReviewThreadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplyReviewThreadRequest.ProtoReflect.Descriptor instead.
 func (*ReplyReviewThreadRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{72}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ReplyReviewThreadRequest) GetChangesetId() string {
@@ -6217,7 +6270,7 @@ type SetReviewThreadStatusRequest struct {
 
 func (x *SetReviewThreadStatusRequest) Reset() {
 	*x = SetReviewThreadStatusRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[73]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6229,7 +6282,7 @@ func (x *SetReviewThreadStatusRequest) String() string {
 func (*SetReviewThreadStatusRequest) ProtoMessage() {}
 
 func (x *SetReviewThreadStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[73]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6242,7 +6295,7 @@ func (x *SetReviewThreadStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetReviewThreadStatusRequest.ProtoReflect.Descriptor instead.
 func (*SetReviewThreadStatusRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{73}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *SetReviewThreadStatusRequest) GetChangesetId() string {
@@ -6279,7 +6332,7 @@ type SubmitChangesetReviewRequest struct {
 
 func (x *SubmitChangesetReviewRequest) Reset() {
 	*x = SubmitChangesetReviewRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[74]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6291,7 +6344,7 @@ func (x *SubmitChangesetReviewRequest) String() string {
 func (*SubmitChangesetReviewRequest) ProtoMessage() {}
 
 func (x *SubmitChangesetReviewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[74]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6304,7 +6357,7 @@ func (x *SubmitChangesetReviewRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitChangesetReviewRequest.ProtoReflect.Descriptor instead.
 func (*SubmitChangesetReviewRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{74}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *SubmitChangesetReviewRequest) GetChangesetId() string {
@@ -6337,7 +6390,7 @@ type ListChangesetReviewsRequest struct {
 
 func (x *ListChangesetReviewsRequest) Reset() {
 	*x = ListChangesetReviewsRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[75]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6349,7 +6402,7 @@ func (x *ListChangesetReviewsRequest) String() string {
 func (*ListChangesetReviewsRequest) ProtoMessage() {}
 
 func (x *ListChangesetReviewsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[75]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6362,7 +6415,7 @@ func (x *ListChangesetReviewsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListChangesetReviewsRequest.ProtoReflect.Descriptor instead.
 func (*ListChangesetReviewsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{75}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *ListChangesetReviewsRequest) GetChangesetId() string {
@@ -6381,7 +6434,7 @@ type ListChangesetReviewsResponse struct {
 
 func (x *ListChangesetReviewsResponse) Reset() {
 	*x = ListChangesetReviewsResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[76]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6393,7 +6446,7 @@ func (x *ListChangesetReviewsResponse) String() string {
 func (*ListChangesetReviewsResponse) ProtoMessage() {}
 
 func (x *ListChangesetReviewsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[76]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6406,7 +6459,7 @@ func (x *ListChangesetReviewsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListChangesetReviewsResponse.ProtoReflect.Descriptor instead.
 func (*ListChangesetReviewsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{76}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *ListChangesetReviewsResponse) GetReviews() []*ChangesetReview {
@@ -6934,7 +6987,11 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\vpatchset_id\x18\x02 \x01(\tR\n" +
 	"patchsetId\"m\n" +
 	"\x1fGetPatchsetConversationResponse\x12J\n" +
-	"\fconversation\x18\x01 \x01(\v2&.gitslice.core.v1.PatchsetConversationR\fconversation\"\xec\x02\n" +
+	"\fconversation\x18\x01 \x01(\v2&.gitslice.core.v1.PatchsetConversationR\fconversation\"g\n" +
+	"!DeletePatchsetConversationRequest\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\"\xec\x02\n" +
 	"\rReviewComment\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\tthread_id\x18\x02 \x01(\tR\bthreadId\x12!\n" +
@@ -7023,7 +7080,7 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x1bListChangesetReviewsRequest\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\"[\n" +
 	"\x1cListChangesetReviewsResponse\x12;\n" +
-	"\areviews\x18\x01 \x03(\v2!.gitslice.core.v1.ChangesetReviewR\areviews2\xe4\x14\n" +
+	"\areviews\x18\x01 \x03(\v2!.gitslice.core.v1.ChangesetReviewR\areviews2\xd0\x15\n" +
 	"\x10ChangesetService\x12X\n" +
 	"\x0fCreateChangeset\x12(.gitslice.core.v1.CreateChangesetRequest\x1a\x1b.gitslice.core.v1.Changeset\x12R\n" +
 	"\fGetChangeset\x12%.gitslice.core.v1.GetChangesetRequest\x1a\x1b.gitslice.core.v1.Changeset\x12c\n" +
@@ -7044,7 +7101,8 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x0fListPathIntents\x12(.gitslice.core.v1.ListPathIntentsRequest\x1a).gitslice.core.v1.ListPathIntentsResponse\x12V\n" +
 	"\x10DeletePathIntent\x12).gitslice.core.v1.DeletePathIntentRequest\x1a\x17.gitslice.core.v1.Empty\x12\x80\x01\n" +
 	"\x1aAttachPatchsetConversation\x123.gitslice.core.v1.AttachPatchsetConversationRequest\x1a-.gitslice.core.v1.PatchsetConversationSummary\x12~\n" +
-	"\x17GetPatchsetConversation\x120.gitslice.core.v1.GetPatchsetConversationRequest\x1a1.gitslice.core.v1.GetPatchsetConversationResponse\x12l\n" +
+	"\x17GetPatchsetConversation\x120.gitslice.core.v1.GetPatchsetConversationRequest\x1a1.gitslice.core.v1.GetPatchsetConversationResponse\x12j\n" +
+	"\x1aDeletePatchsetConversation\x123.gitslice.core.v1.DeletePatchsetConversationRequest\x1a\x17.gitslice.core.v1.Empty\x12l\n" +
 	"\x11ListReviewThreads\x12*.gitslice.core.v1.ListReviewThreadsRequest\x1a+.gitslice.core.v1.ListReviewThreadsResponse\x12a\n" +
 	"\x12CreateReviewThread\x12+.gitslice.core.v1.CreateReviewThreadRequest\x1a\x1e.gitslice.core.v1.ReviewThread\x12`\n" +
 	"\x11ReplyReviewThread\x12*.gitslice.core.v1.ReplyReviewThreadRequest\x1a\x1f.gitslice.core.v1.ReviewComment\x12g\n" +
@@ -7075,7 +7133,7 @@ func file_proto_core_v1_changeset_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_changeset_proto_rawDescData
 }
 
-var file_proto_core_v1_changeset_proto_msgTypes = make([]protoimpl.MessageInfo, 77)
+var file_proto_core_v1_changeset_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
 var file_proto_core_v1_changeset_proto_goTypes = []any{
 	(*Changeset)(nil),                          // 0: gitslice.core.v1.Changeset
 	(*ChangesetCheckSummary)(nil),              // 1: gitslice.core.v1.ChangesetCheckSummary
@@ -7143,27 +7201,28 @@ var file_proto_core_v1_changeset_proto_goTypes = []any{
 	(*AttachPatchsetConversationRequest)(nil),  // 63: gitslice.core.v1.AttachPatchsetConversationRequest
 	(*GetPatchsetConversationRequest)(nil),     // 64: gitslice.core.v1.GetPatchsetConversationRequest
 	(*GetPatchsetConversationResponse)(nil),    // 65: gitslice.core.v1.GetPatchsetConversationResponse
-	(*ReviewComment)(nil),                      // 66: gitslice.core.v1.ReviewComment
-	(*ReviewThread)(nil),                       // 67: gitslice.core.v1.ReviewThread
-	(*ChangesetReview)(nil),                    // 68: gitslice.core.v1.ChangesetReview
-	(*ListReviewThreadsRequest)(nil),           // 69: gitslice.core.v1.ListReviewThreadsRequest
-	(*ListReviewThreadsResponse)(nil),          // 70: gitslice.core.v1.ListReviewThreadsResponse
-	(*CreateReviewThreadRequest)(nil),          // 71: gitslice.core.v1.CreateReviewThreadRequest
-	(*ReplyReviewThreadRequest)(nil),           // 72: gitslice.core.v1.ReplyReviewThreadRequest
-	(*SetReviewThreadStatusRequest)(nil),       // 73: gitslice.core.v1.SetReviewThreadStatusRequest
-	(*SubmitChangesetReviewRequest)(nil),       // 74: gitslice.core.v1.SubmitChangesetReviewRequest
-	(*ListChangesetReviewsRequest)(nil),        // 75: gitslice.core.v1.ListChangesetReviewsRequest
-	(*ListChangesetReviewsResponse)(nil),       // 76: gitslice.core.v1.ListChangesetReviewsResponse
-	(*SliceRef)(nil),                           // 77: gitslice.core.v1.SliceRef
-	(*ActorAttribution)(nil),                   // 78: gitslice.core.v1.ActorAttribution
-	(*Empty)(nil),                              // 79: gitslice.core.v1.Empty
+	(*DeletePatchsetConversationRequest)(nil),  // 66: gitslice.core.v1.DeletePatchsetConversationRequest
+	(*ReviewComment)(nil),                      // 67: gitslice.core.v1.ReviewComment
+	(*ReviewThread)(nil),                       // 68: gitslice.core.v1.ReviewThread
+	(*ChangesetReview)(nil),                    // 69: gitslice.core.v1.ChangesetReview
+	(*ListReviewThreadsRequest)(nil),           // 70: gitslice.core.v1.ListReviewThreadsRequest
+	(*ListReviewThreadsResponse)(nil),          // 71: gitslice.core.v1.ListReviewThreadsResponse
+	(*CreateReviewThreadRequest)(nil),          // 72: gitslice.core.v1.CreateReviewThreadRequest
+	(*ReplyReviewThreadRequest)(nil),           // 73: gitslice.core.v1.ReplyReviewThreadRequest
+	(*SetReviewThreadStatusRequest)(nil),       // 74: gitslice.core.v1.SetReviewThreadStatusRequest
+	(*SubmitChangesetReviewRequest)(nil),       // 75: gitslice.core.v1.SubmitChangesetReviewRequest
+	(*ListChangesetReviewsRequest)(nil),        // 76: gitslice.core.v1.ListChangesetReviewsRequest
+	(*ListChangesetReviewsResponse)(nil),       // 77: gitslice.core.v1.ListChangesetReviewsResponse
+	(*SliceRef)(nil),                           // 78: gitslice.core.v1.SliceRef
+	(*ActorAttribution)(nil),                   // 79: gitslice.core.v1.ActorAttribution
+	(*Empty)(nil),                              // 80: gitslice.core.v1.Empty
 }
 var file_proto_core_v1_changeset_proto_depIdxs = []int32{
-	77, // 0: gitslice.core.v1.Changeset.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 0: gitslice.core.v1.Changeset.authoring_slice:type_name -> gitslice.core.v1.SliceRef
 	4,  // 1: gitslice.core.v1.Changeset.patchsets:type_name -> gitslice.core.v1.Patchset
 	16, // 2: gitslice.core.v1.Changeset.submit_requirements:type_name -> gitslice.core.v1.SubmitRequirements
-	78, // 3: gitslice.core.v1.Changeset.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	78, // 4: gitslice.core.v1.Changeset.submitted_attribution:type_name -> gitslice.core.v1.ActorAttribution
+	79, // 3: gitslice.core.v1.Changeset.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	79, // 4: gitslice.core.v1.Changeset.submitted_attribution:type_name -> gitslice.core.v1.ActorAttribution
 	5,  // 5: gitslice.core.v1.Changeset.approvals:type_name -> gitslice.core.v1.ChangesetApproval
 	7,  // 6: gitslice.core.v1.Changeset.approval_status:type_name -> gitslice.core.v1.ApprovalStatus
 	3,  // 7: gitslice.core.v1.Changeset.external_pr:type_name -> gitslice.core.v1.ExternalPullRequest
@@ -7176,49 +7235,49 @@ var file_proto_core_v1_changeset_proto_depIdxs = []int32{
 	15, // 14: gitslice.core.v1.Patchset.read_set:type_name -> gitslice.core.v1.PathSetEntry
 	15, // 15: gitslice.core.v1.Patchset.write_set:type_name -> gitslice.core.v1.PathSetEntry
 	14, // 16: gitslice.core.v1.Patchset.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
-	78, // 17: gitslice.core.v1.Patchset.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	79, // 17: gitslice.core.v1.Patchset.attribution:type_name -> gitslice.core.v1.ActorAttribution
 	59, // 18: gitslice.core.v1.Patchset.conversation_summary:type_name -> gitslice.core.v1.PatchsetConversationSummary
-	78, // 19: gitslice.core.v1.ChangesetApproval.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	79, // 19: gitslice.core.v1.ChangesetApproval.attribution:type_name -> gitslice.core.v1.ActorAttribution
 	6,  // 20: gitslice.core.v1.ApprovalStatus.requirements:type_name -> gitslice.core.v1.ApprovalRequirement
-	77, // 21: gitslice.core.v1.ChangesetStack.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 21: gitslice.core.v1.ChangesetStack.authoring_slice:type_name -> gitslice.core.v1.SliceRef
 	9,  // 22: gitslice.core.v1.ChangesetStack.entries:type_name -> gitslice.core.v1.ChangesetStackEntry
 	0,  // 23: gitslice.core.v1.ChangesetStackEntry.changeset:type_name -> gitslice.core.v1.Changeset
 	13, // 24: gitslice.core.v1.PatchsetConflict.hunks:type_name -> gitslice.core.v1.ConflictHunk
-	77, // 25: gitslice.core.v1.CreateChangesetRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	77, // 26: gitslice.core.v1.ListChangesetsRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 25: gitslice.core.v1.CreateChangesetRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 26: gitslice.core.v1.ListChangesetsRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
 	0,  // 27: gitslice.core.v1.ListChangesetsResponse.changesets:type_name -> gitslice.core.v1.Changeset
 	22, // 28: gitslice.core.v1.DiffChangesetResponse.file_stats:type_name -> gitslice.core.v1.DiffFileStat
 	10, // 29: gitslice.core.v1.UpdateChangesetRequest.file_edits:type_name -> gitslice.core.v1.FileEdit
 	14, // 30: gitslice.core.v1.UpdateChangesetRequest.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
 	24, // 31: gitslice.core.v1.UpdateChangesetRequest.bundled_check_runs:type_name -> gitslice.core.v1.BundledCheckRun
-	78, // 32: gitslice.core.v1.ApproveChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	78, // 33: gitslice.core.v1.SubmitChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	77, // 34: gitslice.core.v1.CopyPathRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	77, // 35: gitslice.core.v1.CopyPathRequest.source_slice:type_name -> gitslice.core.v1.SliceRef
-	77, // 36: gitslice.core.v1.MovePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	79, // 32: gitslice.core.v1.ApproveChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	79, // 33: gitslice.core.v1.SubmitChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	78, // 34: gitslice.core.v1.CopyPathRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 35: gitslice.core.v1.CopyPathRequest.source_slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 36: gitslice.core.v1.MovePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	0,  // 37: gitslice.core.v1.PathOperationResponse.changeset:type_name -> gitslice.core.v1.Changeset
-	77, // 38: gitslice.core.v1.CreateStackRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	77, // 39: gitslice.core.v1.ListStacksRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 38: gitslice.core.v1.CreateStackRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 39: gitslice.core.v1.ListStacksRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
 	8,  // 40: gitslice.core.v1.ListStacksResponse.stacks:type_name -> gitslice.core.v1.ChangesetStack
 	8,  // 41: gitslice.core.v1.DetachStackEntryResponse.source_stack:type_name -> gitslice.core.v1.ChangesetStack
 	8,  // 42: gitslice.core.v1.DetachStackEntryResponse.detached_stack:type_name -> gitslice.core.v1.ChangesetStack
 	0,  // 43: gitslice.core.v1.RestackResponse.entries:type_name -> gitslice.core.v1.Changeset
 	52, // 44: gitslice.core.v1.SubmitStackResponse.results:type_name -> gitslice.core.v1.SubmitStackEntryResult
-	77, // 45: gitslice.core.v1.PathIntent.slice:type_name -> gitslice.core.v1.SliceRef
-	77, // 46: gitslice.core.v1.CreatePathIntentRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	77, // 47: gitslice.core.v1.ListPathIntentsRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	77, // 48: gitslice.core.v1.ListPathIntentsResponse.slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 45: gitslice.core.v1.PathIntent.slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 46: gitslice.core.v1.CreatePathIntentRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 47: gitslice.core.v1.ListPathIntentsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	78, // 48: gitslice.core.v1.ListPathIntentsResponse.slice:type_name -> gitslice.core.v1.SliceRef
 	54, // 49: gitslice.core.v1.ListPathIntentsResponse.intents:type_name -> gitslice.core.v1.PathIntent
 	60, // 50: gitslice.core.v1.ConversationTurn.tool_calls:type_name -> gitslice.core.v1.ConversationToolCall
 	59, // 51: gitslice.core.v1.PatchsetConversation.summary:type_name -> gitslice.core.v1.PatchsetConversationSummary
 	61, // 52: gitslice.core.v1.PatchsetConversation.turns:type_name -> gitslice.core.v1.ConversationTurn
 	61, // 53: gitslice.core.v1.AttachPatchsetConversationRequest.turns:type_name -> gitslice.core.v1.ConversationTurn
 	62, // 54: gitslice.core.v1.GetPatchsetConversationResponse.conversation:type_name -> gitslice.core.v1.PatchsetConversation
-	78, // 55: gitslice.core.v1.ReviewComment.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	66, // 56: gitslice.core.v1.ReviewThread.comments:type_name -> gitslice.core.v1.ReviewComment
-	78, // 57: gitslice.core.v1.ChangesetReview.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	67, // 58: gitslice.core.v1.ListReviewThreadsResponse.threads:type_name -> gitslice.core.v1.ReviewThread
-	68, // 59: gitslice.core.v1.ListChangesetReviewsResponse.reviews:type_name -> gitslice.core.v1.ChangesetReview
+	79, // 55: gitslice.core.v1.ReviewComment.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	67, // 56: gitslice.core.v1.ReviewThread.comments:type_name -> gitslice.core.v1.ReviewComment
+	79, // 57: gitslice.core.v1.ChangesetReview.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	68, // 58: gitslice.core.v1.ListReviewThreadsResponse.threads:type_name -> gitslice.core.v1.ReviewThread
+	69, // 59: gitslice.core.v1.ListChangesetReviewsResponse.reviews:type_name -> gitslice.core.v1.ChangesetReview
 	17, // 60: gitslice.core.v1.ChangesetService.CreateChangeset:input_type -> gitslice.core.v1.CreateChangesetRequest
 	18, // 61: gitslice.core.v1.ChangesetService.GetChangeset:input_type -> gitslice.core.v1.GetChangesetRequest
 	19, // 62: gitslice.core.v1.ChangesetService.ListChangesets:input_type -> gitslice.core.v1.ListChangesetsRequest
@@ -7239,58 +7298,60 @@ var file_proto_core_v1_changeset_proto_depIdxs = []int32{
 	58, // 77: gitslice.core.v1.ChangesetService.DeletePathIntent:input_type -> gitslice.core.v1.DeletePathIntentRequest
 	63, // 78: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:input_type -> gitslice.core.v1.AttachPatchsetConversationRequest
 	64, // 79: gitslice.core.v1.ChangesetService.GetPatchsetConversation:input_type -> gitslice.core.v1.GetPatchsetConversationRequest
-	69, // 80: gitslice.core.v1.ChangesetService.ListReviewThreads:input_type -> gitslice.core.v1.ListReviewThreadsRequest
-	71, // 81: gitslice.core.v1.ChangesetService.CreateReviewThread:input_type -> gitslice.core.v1.CreateReviewThreadRequest
-	72, // 82: gitslice.core.v1.ChangesetService.ReplyReviewThread:input_type -> gitslice.core.v1.ReplyReviewThreadRequest
-	73, // 83: gitslice.core.v1.ChangesetService.SetReviewThreadStatus:input_type -> gitslice.core.v1.SetReviewThreadStatusRequest
-	74, // 84: gitslice.core.v1.ChangesetService.SubmitChangesetReview:input_type -> gitslice.core.v1.SubmitChangesetReviewRequest
-	75, // 85: gitslice.core.v1.ChangesetService.ListChangesetReviews:input_type -> gitslice.core.v1.ListChangesetReviewsRequest
-	40, // 86: gitslice.core.v1.ChangesetStackService.CreateStack:input_type -> gitslice.core.v1.CreateStackRequest
-	41, // 87: gitslice.core.v1.ChangesetStackService.GetStack:input_type -> gitslice.core.v1.GetStackRequest
-	42, // 88: gitslice.core.v1.ChangesetStackService.ListStacks:input_type -> gitslice.core.v1.ListStacksRequest
-	44, // 89: gitslice.core.v1.ChangesetStackService.AddStackEntry:input_type -> gitslice.core.v1.AddStackEntryRequest
-	45, // 90: gitslice.core.v1.ChangesetStackService.MoveStackEntry:input_type -> gitslice.core.v1.MoveStackEntryRequest
-	46, // 91: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:input_type -> gitslice.core.v1.ReparentStackEntryRequest
-	47, // 92: gitslice.core.v1.ChangesetStackService.DetachStackEntry:input_type -> gitslice.core.v1.DetachStackEntryRequest
-	49, // 93: gitslice.core.v1.ChangesetStackService.Restack:input_type -> gitslice.core.v1.RestackRequest
-	51, // 94: gitslice.core.v1.ChangesetStackService.SubmitStack:input_type -> gitslice.core.v1.SubmitStackRequest
-	0,  // 95: gitslice.core.v1.ChangesetService.CreateChangeset:output_type -> gitslice.core.v1.Changeset
-	0,  // 96: gitslice.core.v1.ChangesetService.GetChangeset:output_type -> gitslice.core.v1.Changeset
-	20, // 97: gitslice.core.v1.ChangesetService.ListChangesets:output_type -> gitslice.core.v1.ListChangesetsResponse
-	23, // 98: gitslice.core.v1.ChangesetService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
-	4,  // 99: gitslice.core.v1.ChangesetService.UpdateChangeset:output_type -> gitslice.core.v1.Patchset
-	28, // 100: gitslice.core.v1.ChangesetService.ApproveChangeset:output_type -> gitslice.core.v1.ApproveChangesetResponse
-	30, // 101: gitslice.core.v1.ChangesetService.ReportCheckResult:output_type -> gitslice.core.v1.ReportCheckResultResponse
-	31, // 102: gitslice.core.v1.ChangesetService.SubmitChangeset:output_type -> gitslice.core.v1.SubmitChangesetResponse
-	79, // 103: gitslice.core.v1.ChangesetService.AbandonChangeset:output_type -> gitslice.core.v1.Empty
-	0,  // 104: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:output_type -> gitslice.core.v1.Changeset
-	0,  // 105: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
-	0,  // 106: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
-	0,  // 107: gitslice.core.v1.ChangesetService.HandoffChangeset:output_type -> gitslice.core.v1.Changeset
-	38, // 108: gitslice.core.v1.ChangesetService.CopyPath:output_type -> gitslice.core.v1.PathOperationResponse
-	38, // 109: gitslice.core.v1.ChangesetService.MovePath:output_type -> gitslice.core.v1.PathOperationResponse
-	54, // 110: gitslice.core.v1.ChangesetService.CreatePathIntent:output_type -> gitslice.core.v1.PathIntent
-	57, // 111: gitslice.core.v1.ChangesetService.ListPathIntents:output_type -> gitslice.core.v1.ListPathIntentsResponse
-	79, // 112: gitslice.core.v1.ChangesetService.DeletePathIntent:output_type -> gitslice.core.v1.Empty
-	59, // 113: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:output_type -> gitslice.core.v1.PatchsetConversationSummary
-	65, // 114: gitslice.core.v1.ChangesetService.GetPatchsetConversation:output_type -> gitslice.core.v1.GetPatchsetConversationResponse
-	70, // 115: gitslice.core.v1.ChangesetService.ListReviewThreads:output_type -> gitslice.core.v1.ListReviewThreadsResponse
-	67, // 116: gitslice.core.v1.ChangesetService.CreateReviewThread:output_type -> gitslice.core.v1.ReviewThread
-	66, // 117: gitslice.core.v1.ChangesetService.ReplyReviewThread:output_type -> gitslice.core.v1.ReviewComment
-	67, // 118: gitslice.core.v1.ChangesetService.SetReviewThreadStatus:output_type -> gitslice.core.v1.ReviewThread
-	68, // 119: gitslice.core.v1.ChangesetService.SubmitChangesetReview:output_type -> gitslice.core.v1.ChangesetReview
-	76, // 120: gitslice.core.v1.ChangesetService.ListChangesetReviews:output_type -> gitslice.core.v1.ListChangesetReviewsResponse
-	8,  // 121: gitslice.core.v1.ChangesetStackService.CreateStack:output_type -> gitslice.core.v1.ChangesetStack
-	8,  // 122: gitslice.core.v1.ChangesetStackService.GetStack:output_type -> gitslice.core.v1.ChangesetStack
-	43, // 123: gitslice.core.v1.ChangesetStackService.ListStacks:output_type -> gitslice.core.v1.ListStacksResponse
-	0,  // 124: gitslice.core.v1.ChangesetStackService.AddStackEntry:output_type -> gitslice.core.v1.Changeset
-	8,  // 125: gitslice.core.v1.ChangesetStackService.MoveStackEntry:output_type -> gitslice.core.v1.ChangesetStack
-	8,  // 126: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:output_type -> gitslice.core.v1.ChangesetStack
-	48, // 127: gitslice.core.v1.ChangesetStackService.DetachStackEntry:output_type -> gitslice.core.v1.DetachStackEntryResponse
-	50, // 128: gitslice.core.v1.ChangesetStackService.Restack:output_type -> gitslice.core.v1.RestackResponse
-	53, // 129: gitslice.core.v1.ChangesetStackService.SubmitStack:output_type -> gitslice.core.v1.SubmitStackResponse
-	95, // [95:130] is the sub-list for method output_type
-	60, // [60:95] is the sub-list for method input_type
+	66, // 80: gitslice.core.v1.ChangesetService.DeletePatchsetConversation:input_type -> gitslice.core.v1.DeletePatchsetConversationRequest
+	70, // 81: gitslice.core.v1.ChangesetService.ListReviewThreads:input_type -> gitslice.core.v1.ListReviewThreadsRequest
+	72, // 82: gitslice.core.v1.ChangesetService.CreateReviewThread:input_type -> gitslice.core.v1.CreateReviewThreadRequest
+	73, // 83: gitslice.core.v1.ChangesetService.ReplyReviewThread:input_type -> gitslice.core.v1.ReplyReviewThreadRequest
+	74, // 84: gitslice.core.v1.ChangesetService.SetReviewThreadStatus:input_type -> gitslice.core.v1.SetReviewThreadStatusRequest
+	75, // 85: gitslice.core.v1.ChangesetService.SubmitChangesetReview:input_type -> gitslice.core.v1.SubmitChangesetReviewRequest
+	76, // 86: gitslice.core.v1.ChangesetService.ListChangesetReviews:input_type -> gitslice.core.v1.ListChangesetReviewsRequest
+	40, // 87: gitslice.core.v1.ChangesetStackService.CreateStack:input_type -> gitslice.core.v1.CreateStackRequest
+	41, // 88: gitslice.core.v1.ChangesetStackService.GetStack:input_type -> gitslice.core.v1.GetStackRequest
+	42, // 89: gitslice.core.v1.ChangesetStackService.ListStacks:input_type -> gitslice.core.v1.ListStacksRequest
+	44, // 90: gitslice.core.v1.ChangesetStackService.AddStackEntry:input_type -> gitslice.core.v1.AddStackEntryRequest
+	45, // 91: gitslice.core.v1.ChangesetStackService.MoveStackEntry:input_type -> gitslice.core.v1.MoveStackEntryRequest
+	46, // 92: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:input_type -> gitslice.core.v1.ReparentStackEntryRequest
+	47, // 93: gitslice.core.v1.ChangesetStackService.DetachStackEntry:input_type -> gitslice.core.v1.DetachStackEntryRequest
+	49, // 94: gitslice.core.v1.ChangesetStackService.Restack:input_type -> gitslice.core.v1.RestackRequest
+	51, // 95: gitslice.core.v1.ChangesetStackService.SubmitStack:input_type -> gitslice.core.v1.SubmitStackRequest
+	0,  // 96: gitslice.core.v1.ChangesetService.CreateChangeset:output_type -> gitslice.core.v1.Changeset
+	0,  // 97: gitslice.core.v1.ChangesetService.GetChangeset:output_type -> gitslice.core.v1.Changeset
+	20, // 98: gitslice.core.v1.ChangesetService.ListChangesets:output_type -> gitslice.core.v1.ListChangesetsResponse
+	23, // 99: gitslice.core.v1.ChangesetService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
+	4,  // 100: gitslice.core.v1.ChangesetService.UpdateChangeset:output_type -> gitslice.core.v1.Patchset
+	28, // 101: gitslice.core.v1.ChangesetService.ApproveChangeset:output_type -> gitslice.core.v1.ApproveChangesetResponse
+	30, // 102: gitslice.core.v1.ChangesetService.ReportCheckResult:output_type -> gitslice.core.v1.ReportCheckResultResponse
+	31, // 103: gitslice.core.v1.ChangesetService.SubmitChangeset:output_type -> gitslice.core.v1.SubmitChangesetResponse
+	80, // 104: gitslice.core.v1.ChangesetService.AbandonChangeset:output_type -> gitslice.core.v1.Empty
+	0,  // 105: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:output_type -> gitslice.core.v1.Changeset
+	0,  // 106: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
+	0,  // 107: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
+	0,  // 108: gitslice.core.v1.ChangesetService.HandoffChangeset:output_type -> gitslice.core.v1.Changeset
+	38, // 109: gitslice.core.v1.ChangesetService.CopyPath:output_type -> gitslice.core.v1.PathOperationResponse
+	38, // 110: gitslice.core.v1.ChangesetService.MovePath:output_type -> gitslice.core.v1.PathOperationResponse
+	54, // 111: gitslice.core.v1.ChangesetService.CreatePathIntent:output_type -> gitslice.core.v1.PathIntent
+	57, // 112: gitslice.core.v1.ChangesetService.ListPathIntents:output_type -> gitslice.core.v1.ListPathIntentsResponse
+	80, // 113: gitslice.core.v1.ChangesetService.DeletePathIntent:output_type -> gitslice.core.v1.Empty
+	59, // 114: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:output_type -> gitslice.core.v1.PatchsetConversationSummary
+	65, // 115: gitslice.core.v1.ChangesetService.GetPatchsetConversation:output_type -> gitslice.core.v1.GetPatchsetConversationResponse
+	80, // 116: gitslice.core.v1.ChangesetService.DeletePatchsetConversation:output_type -> gitslice.core.v1.Empty
+	71, // 117: gitslice.core.v1.ChangesetService.ListReviewThreads:output_type -> gitslice.core.v1.ListReviewThreadsResponse
+	68, // 118: gitslice.core.v1.ChangesetService.CreateReviewThread:output_type -> gitslice.core.v1.ReviewThread
+	67, // 119: gitslice.core.v1.ChangesetService.ReplyReviewThread:output_type -> gitslice.core.v1.ReviewComment
+	68, // 120: gitslice.core.v1.ChangesetService.SetReviewThreadStatus:output_type -> gitslice.core.v1.ReviewThread
+	69, // 121: gitslice.core.v1.ChangesetService.SubmitChangesetReview:output_type -> gitslice.core.v1.ChangesetReview
+	77, // 122: gitslice.core.v1.ChangesetService.ListChangesetReviews:output_type -> gitslice.core.v1.ListChangesetReviewsResponse
+	8,  // 123: gitslice.core.v1.ChangesetStackService.CreateStack:output_type -> gitslice.core.v1.ChangesetStack
+	8,  // 124: gitslice.core.v1.ChangesetStackService.GetStack:output_type -> gitslice.core.v1.ChangesetStack
+	43, // 125: gitslice.core.v1.ChangesetStackService.ListStacks:output_type -> gitslice.core.v1.ListStacksResponse
+	0,  // 126: gitslice.core.v1.ChangesetStackService.AddStackEntry:output_type -> gitslice.core.v1.Changeset
+	8,  // 127: gitslice.core.v1.ChangesetStackService.MoveStackEntry:output_type -> gitslice.core.v1.ChangesetStack
+	8,  // 128: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:output_type -> gitslice.core.v1.ChangesetStack
+	48, // 129: gitslice.core.v1.ChangesetStackService.DetachStackEntry:output_type -> gitslice.core.v1.DetachStackEntryResponse
+	50, // 130: gitslice.core.v1.ChangesetStackService.Restack:output_type -> gitslice.core.v1.RestackResponse
+	53, // 131: gitslice.core.v1.ChangesetStackService.SubmitStack:output_type -> gitslice.core.v1.SubmitStackResponse
+	96, // [96:132] is the sub-list for method output_type
+	60, // [60:96] is the sub-list for method input_type
 	60, // [60:60] is the sub-list for extension type_name
 	60, // [60:60] is the sub-list for extension extendee
 	0,  // [0:60] is the sub-list for field type_name
@@ -7309,7 +7370,7 @@ func file_proto_core_v1_changeset_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_changeset_proto_rawDesc), len(file_proto_core_v1_changeset_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   77,
+			NumMessages:   78,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

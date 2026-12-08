@@ -101,6 +101,7 @@ type ChangesetStore interface {
 	Handoff(ctx context.Context, changesetID, newAuthorSubjectID string) (*corev1.Changeset, error)
 	UpsertPatchsetConversation(ctx context.Context, rec PatchsetConversationRecord) (*corev1.PatchsetConversationSummary, error)
 	GetPatchsetConversationRecord(ctx context.Context, changesetID, patchsetID string) (*PatchsetConversationRecord, error)
+	DeletePatchsetConversation(ctx context.Context, changesetID, patchsetID string) error
 }
 
 type CreateReviewThreadInput struct {

@@ -59,7 +59,7 @@ func discoverOpenCodeTranscript(wsRoot, cwd, homeDir string) (string, bool) {
 			if sessionID != "" && meta.ID == sessionID {
 				return full, true
 			}
-			if meta.Directory != "" && (pathUnderRoot(meta.Directory, wsRoot) || pathUnderRoot(cwd, meta.Directory)) {
+			if sessionCWDMatchesWorkspace(meta.Directory, wsRoot, cwd) {
 				info, infoErr := f.Info()
 				if infoErr == nil && info.ModTime().UnixNano() > bestMod {
 					bestPath = full

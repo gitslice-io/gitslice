@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gitslice.io/gitslice/contracts/secretmask"
 )
@@ -239,5 +240,141 @@ func TestAntigravityCLIDiscoveryAndLineFromCursor(t *testing.T) {
 	}
 	if !strings.Contains(scoped.Turns[0].Content, "Prompt on upgrade") {
 		t.Fatalf("first turn = %q, want Prompt on upgrade", scoped.Turns[0].Content)
+	}
+}
+
+func TestAutoDiscoveryRejectsAncestorCWDStaleAndUnrelatedSessionsAndFindsNestedJetskiAGY(t *testing.T) {
+	for _, k := range []string{
+		"CLAUDE_TRANSCRIPT_PATH", "CLAUDE_SESSION_ID",
+		"CODEX_TRANSCRIPT_PATH", "CODEX_HOME", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+		"CURSOR_TRANSCRIPT_PATH", "CURSOR_SESSION_ID",
+		"OPENCODE_TRANSCRIPT_PATH", "OPENCODE_SESSION_ID",
+		"AGY_TRANSCRIPT_PATH", "ANTIGRAVITY_TRANSCRIPT_PATH",
+		"AGY_APP_DATA_DIR", "ANTIGRAVITY_APP_DATA_DIR", "JETSKI_APP_DATA_DIR",
+		"AGY_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+	} {
+		t.Setenv(k, "")
+	}
+
+	home := t.TempDir()
+	ws := filepath.Join(home, "gitslice", "gitslice")
+	if err := os.MkdirAll(filepath.Join(ws, ".gs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	codexDir := filepath.Join(home, ".codex", "sessions", "2026", "04", "26")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Codex session in ancestor $HOME (like the cbcb5672c1 Tailscale session) must NOT match ws.
+	ancestorCodex := filepath.Join(codexDir, "rollout-ancestor.jsonl")
+	ancestorData := strings.Join([]string{
+		`{"type":"session_meta","timestamp":"2026-04-26T23:30:40Z","payload":{"id":"codex-ancestor","cli_version":"0.118.0","cwd":"` + filepath.ToSlash(home) + `"}}`,
+		`{"type":"event_msg","id":"u1","timestamp":"2026-04-26T23:30:45Z","payload":{"type":"user_message","message":"I have run the command, is tailscale running"}}`,
+		`{"type":"event_msg","id":"a1","timestamp":"2026-04-26T23:30:58Z","payload":{"type":"agent_message","message":"No, tailscaled is not running."}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(ancestorCodex, []byte(ancestorData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ExtractScopedSlice(ExtractOptions{
+		WorkspaceRoot: ws,
+		CWD:           ws,
+		HomeDir:       home,
+		AffectedPaths: []string{"/gitslice/src/server/service/issue.go"},
+	}); err == nil {
+		t.Fatalf("expected ancestor-dir Codex session not to match workspace")
+	}
+
+	// 2. Stale Codex session inside ws (>24h old) must be skipped by auto-discovery.
+	now := time.Date(2026, 12, 8, 5, 0, 0, 0, time.UTC)
+	staleCodex := filepath.Join(codexDir, "rollout-stale.jsonl")
+	staleData := strings.Join([]string{
+		`{"type":"session_meta","timestamp":"2026-04-26T23:30:40Z","payload":{"id":"codex-stale","cli_version":"0.118.0","cwd":"` + filepath.ToSlash(ws) + `"}}`,
+		`{"type":"event_msg","id":"u1","timestamp":"2026-04-26T23:30:45Z","payload":{"type":"user_message","message":"Update issue.go"}}`,
+		`{"type":"event_msg","id":"a1","timestamp":"2026-04-26T23:30:58Z","payload":{"type":"agent_message","message":"Updated issue.go."}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(staleCodex, []byte(staleData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := now.Add(-48 * time.Hour)
+	if err := os.Chtimes(staleCodex, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExtractScopedSlice(ExtractOptions{
+		WorkspaceRoot: ws,
+		CWD:           ws,
+		HomeDir:       home,
+		AffectedPaths: []string{"/gitslice/src/server/service/issue.go"},
+		Now:           func() time.Time { return now },
+	}); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("expected stale session error, got %v", err)
+	}
+
+	// 3. Recent UNRELATED Codex session inside ws (5m ago) must NOT be attached when
+	// zero turns reference affected paths.
+	recentUnrelatedCodex := filepath.Join(codexDir, "rollout-recent-unrelated.jsonl")
+	recentUnrelatedData := strings.Join([]string{
+		`{"type":"session_meta","timestamp":"2026-12-08T04:55:00Z","payload":{"id":"codex-unrelated","cli_version":"0.118.0","cwd":"` + filepath.ToSlash(ws) + `"}}`,
+		`{"type":"event_msg","id":"u1","timestamp":"2026-12-08T04:55:01Z","payload":{"type":"user_message","message":"is tailscale running?"}}`,
+		`{"type":"event_msg","id":"a1","timestamp":"2026-12-08T04:55:05Z","payload":{"type":"agent_message","message":"No."}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(recentUnrelatedCodex, []byte(recentUnrelatedData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fiveMinAgo := now.Add(-5 * time.Minute)
+	if err := os.Chtimes(recentUnrelatedCodex, fiveMinAgo, fiveMinAgo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExtractScopedSlice(ExtractOptions{
+		WorkspaceRoot: ws,
+		CWD:           ws,
+		HomeDir:       home,
+		AffectedPaths: []string{"/gitslice/src/server/service/issue.go"},
+		Now:           func() time.Time { return now },
+	}); err == nil || !strings.Contains(err.Error(), "matched files") {
+		t.Fatalf("expected unmatched-files error for unrelated Codex session, got %v", err)
+	}
+
+	// 4. Nested ~/.gemini/jetski/brain/v1/default/devbox/<uuid>/.system_generated/logs/transcript.jsonl
+	// (10m ago, older than the unrelated Codex Q&A) IS selected because it actually edited issue.go!
+	jetskiDir := filepath.Join(home, ".gemini", "jetski", "brain", "v1", "default", "devbox", "conv-jetski-42", ".system_generated", "logs")
+	if err := os.MkdirAll(jetskiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jetskiPath := filepath.Join(jetskiDir, "transcript.jsonl")
+	jetskiData := strings.Join([]string{
+		`{"id":"j1","role":"user","content":"Implement slice issues in ` + filepath.ToSlash(ws) + `","timestamp":"2026-12-08T04:49:00Z"}`,
+		`{"id":"j2","role":"model","model":"gemini-3-pro","content":"Added IssueService.","tool_calls":[{"name":"write_to_file","args":{"TargetFile":"` + filepath.ToSlash(filepath.Join(ws, "src", "server", "service", "issue.go")) + `"}}],"timestamp":"2026-12-08T04:50:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(jetskiPath, []byte(jetskiData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tenMinAgo := now.Add(-10 * time.Minute)
+	if err := os.Chtimes(jetskiPath, tenMinAgo, tenMinAgo); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also plant an exhausted Codex workspace cursor at EOF to verify Priority 2 falls through to Priority 3.
+	if err := AdvanceWorkspaceFloor(ws, HarnessCodex, "codex-unrelated", recentUnrelatedCodex, &CursorPoint{EventID: "a1", Line: 3}); err != nil {
+		t.Fatal(err)
+	}
+
+	scoped, err := ExtractScopedSlice(ExtractOptions{
+		WorkspaceRoot: ws,
+		CWD:           ws,
+		HomeDir:       home,
+		AffectedPaths: []string{"/gitslice/src/server/service/issue.go"},
+		Now:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("ExtractScopedSlice should fall through to nested jetski AGY session, got err: %v", err)
+	}
+	if scoped.Harness != HarnessAGY || scoped.ExternalSessionID != "conv-jetski-42" {
+		t.Fatalf("scoped = %s/%s, want agy/conv-jetski-42", scoped.Harness, scoped.ExternalSessionID)
+	}
+	if len(scoped.Turns) != 2 || scoped.Turns[1].Model != "gemini-3-pro" {
+		t.Fatalf("unexpected turns: %+v", scoped.Turns)
 	}
 }

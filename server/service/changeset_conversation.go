@@ -304,3 +304,25 @@ func (s *ChangesetService) GetPatchsetConversation(ctx context.Context, req *cor
 	conv.Summary = rec.Summary
 	return &corev1.GetPatchsetConversationResponse{Conversation: &conv}, nil
 }
+
+func (s *ChangesetService) DeletePatchsetConversation(ctx context.Context, req *corev1.DeletePatchsetConversationRequest) (*corev1.Empty, error) {
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := s.getChangesetForAction(ctx, subjectID, req.GetChangesetId(), authz.ActionPropose)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := selectChangesetPatchset(cs, req.GetPatchsetId())
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Changesets.DeletePatchsetConversation(ctx, cs.GetId(), ps.GetId()); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, status.Error(codes.NotFound, "no conversation attached to this patchset")
+		}
+		return nil, grpcError(err)
+	}
+	return &corev1.Empty{}, nil
+}

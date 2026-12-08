@@ -39,6 +39,7 @@ const (
 	ChangesetService_DeletePathIntent_FullMethodName            = "/gitslice.core.v1.ChangesetService/DeletePathIntent"
 	ChangesetService_AttachPatchsetConversation_FullMethodName  = "/gitslice.core.v1.ChangesetService/AttachPatchsetConversation"
 	ChangesetService_GetPatchsetConversation_FullMethodName     = "/gitslice.core.v1.ChangesetService/GetPatchsetConversation"
+	ChangesetService_DeletePatchsetConversation_FullMethodName  = "/gitslice.core.v1.ChangesetService/DeletePatchsetConversation"
 	ChangesetService_ListReviewThreads_FullMethodName           = "/gitslice.core.v1.ChangesetService/ListReviewThreads"
 	ChangesetService_CreateReviewThread_FullMethodName          = "/gitslice.core.v1.ChangesetService/CreateReviewThread"
 	ChangesetService_ReplyReviewThread_FullMethodName           = "/gitslice.core.v1.ChangesetService/ReplyReviewThread"
@@ -84,6 +85,9 @@ type ChangesetServiceClient interface {
 	// GetPatchsetConversation fetches the scoped agent conversation slice
 	// attached to a changeset patchset.
 	GetPatchsetConversation(ctx context.Context, in *GetPatchsetConversationRequest, opts ...grpc.CallOption) (*GetPatchsetConversationResponse, error)
+	// DeletePatchsetConversation removes an attached agent conversation slice
+	// from a changeset patchset.
+	DeletePatchsetConversation(ctx context.Context, in *DeletePatchsetConversationRequest, opts ...grpc.CallOption) (*Empty, error)
 	// Inline and general code review threads, replies, resolution, and formal
 	// review verdicts (approved, changes_requested, commented).
 	ListReviewThreads(ctx context.Context, in *ListReviewThreadsRequest, opts ...grpc.CallOption) (*ListReviewThreadsResponse, error)
@@ -282,6 +286,15 @@ func (c *changesetServiceClient) GetPatchsetConversation(ctx context.Context, in
 	return out, nil
 }
 
+func (c *changesetServiceClient) DeletePatchsetConversation(ctx context.Context, in *DeletePatchsetConversationRequest, opts ...grpc.CallOption) (*Empty, error) {
+	out := new(Empty)
+	err := c.cc.Invoke(ctx, ChangesetService_DeletePatchsetConversation_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *changesetServiceClient) ListReviewThreads(ctx context.Context, in *ListReviewThreadsRequest, opts ...grpc.CallOption) (*ListReviewThreadsResponse, error) {
 	out := new(ListReviewThreadsResponse)
 	err := c.cc.Invoke(ctx, ChangesetService_ListReviewThreads_FullMethodName, in, out, opts...)
@@ -373,6 +386,9 @@ type ChangesetServiceServer interface {
 	// GetPatchsetConversation fetches the scoped agent conversation slice
 	// attached to a changeset patchset.
 	GetPatchsetConversation(context.Context, *GetPatchsetConversationRequest) (*GetPatchsetConversationResponse, error)
+	// DeletePatchsetConversation removes an attached agent conversation slice
+	// from a changeset patchset.
+	DeletePatchsetConversation(context.Context, *DeletePatchsetConversationRequest) (*Empty, error)
 	// Inline and general code review threads, replies, resolution, and formal
 	// review verdicts (approved, changes_requested, commented).
 	ListReviewThreads(context.Context, *ListReviewThreadsRequest) (*ListReviewThreadsResponse, error)
@@ -446,6 +462,9 @@ func (UnimplementedChangesetServiceServer) AttachPatchsetConversation(context.Co
 }
 func (UnimplementedChangesetServiceServer) GetPatchsetConversation(context.Context, *GetPatchsetConversationRequest) (*GetPatchsetConversationResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetPatchsetConversation not implemented")
+}
+func (UnimplementedChangesetServiceServer) DeletePatchsetConversation(context.Context, *DeletePatchsetConversationRequest) (*Empty, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeletePatchsetConversation not implemented")
 }
 func (UnimplementedChangesetServiceServer) ListReviewThreads(context.Context, *ListReviewThreadsRequest) (*ListReviewThreadsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListReviewThreads not implemented")
@@ -837,6 +856,24 @@ func _ChangesetService_GetPatchsetConversation_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ChangesetService_DeletePatchsetConversation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeletePatchsetConversationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).DeletePatchsetConversation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_DeletePatchsetConversation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).DeletePatchsetConversation(ctx, req.(*DeletePatchsetConversationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ChangesetService_ListReviewThreads_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListReviewThreadsRequest)
 	if err := dec(in); err != nil {
@@ -1031,6 +1068,10 @@ var ChangesetService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetPatchsetConversation",
 			Handler:    _ChangesetService_GetPatchsetConversation_Handler,
+		},
+		{
+			MethodName: "DeletePatchsetConversation",
+			Handler:    _ChangesetService_DeletePatchsetConversation_Handler,
 		},
 		{
 			MethodName: "ListReviewThreads",

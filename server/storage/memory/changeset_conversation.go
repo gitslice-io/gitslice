@@ -59,3 +59,18 @@ func (s *ChangesetStore) GetPatchsetConversationRecord(_ context.Context, change
 		PayloadHash: rec.PayloadHash,
 	}, nil
 }
+
+func (s *ChangesetStore) DeletePatchsetConversation(_ context.Context, changesetID, patchsetID string) error {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+
+	rec, ok := s.b.patchsetConversations[patchsetID]
+	if !ok || rec.Summary == nil {
+		return storage.ErrNotFound
+	}
+	if changesetID != "" && rec.Summary.GetChangesetId() != changesetID {
+		return storage.ErrNotFound
+	}
+	delete(s.b.patchsetConversations, patchsetID)
+	return nil
+}

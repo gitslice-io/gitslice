@@ -4,8 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 )
+
+const defaultAutoDiscoveryMaxAge = 24 * time.Hour
 
 // ExtractOptions controls how a scoped conversation slice is discovered and
 // extracted for a changeset patchset.
@@ -19,6 +23,11 @@ type ExtractOptions struct {
 	AffectedPaths  []string
 	// HomeDir overrides os.UserHomeDir() for deterministic testing.
 	HomeDir string
+	// MaxAutoDiscoveryAge caps how old a non-exact auto-discovered transcript
+	// may be (defaults to 24h when <= 0).
+	MaxAutoDiscoveryAge time.Duration
+	// Now overrides time.Now for deterministic testing.
+	Now func() time.Time
 }
 
 // ExtractScopedSlice locates the active harness transcript, parses it, slices
@@ -40,107 +49,159 @@ func ExtractScopedSlice(opts ExtractOptions) (*ScopedSlice, error) {
 	if wsRoot == "" {
 		wsRoot = opts.CWD
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	maxAge := opts.MaxAutoDiscoveryAge
+	if maxAge <= 0 {
+		maxAge = defaultAutoDiscoveryMaxAge
+	}
 
 	cursors, _ := LoadWorkspaceCursors(wsRoot)
-	var sessionCursor *SessionCursor
-
 	harness := NormalizeHarness(opts.Harness)
 	transcriptPath := strings.TrimSpace(opts.TranscriptPath)
+
+	extractFrom := func(h, p string, sc *SessionCursor, requireRelevant bool) (*ScopedSlice, error) {
+		session, err := parseTranscript(h, p)
+		if err != nil {
+			return nil, err
+		}
+		if sc != nil && session.HarnessVersion == "" && sc.HarnessVersion != "" {
+			session.HarnessVersion = sc.HarnessVersion
+		}
+		if cursors != nil && sc == nil {
+			sc = cursors.FindSession(session.Harness, session.ExternalSessionID, session.TranscriptPath)
+		}
+		scopedTurns, startCursor, endCursor, endLine, endTS := sliceTurnsForChangeset(
+			session.Turns,
+			sc,
+			opts.FromCursor,
+			wsRoot,
+			opts.AffectedPaths,
+			requireRelevant,
+		)
+		if len(scopedTurns) == 0 {
+			return nil, fmt.Errorf("no conversation turns found for this changeset in %s session %s", session.Harness, session.ExternalSessionID)
+		}
+
+		// Normalize tool paths relative to workspace root and aggregate metadata.
+		var models []string
+		seenModels := map[string]bool{}
+		var totalIn, totalOut int64
+		for i := range scopedTurns {
+			t := &scopedTurns[i]
+			if t.Provider == "" && t.Model != "" {
+				t.Provider = inferProvider(t.Model)
+			}
+			if t.Model != "" && !seenModels[t.Model] {
+				seenModels[t.Model] = true
+				models = append(models, t.Model)
+			}
+			totalIn += max(t.InputTokens, int64(0))
+			totalOut += max(t.OutputTokens, int64(0))
+			for j := range t.ToolCalls {
+				if t.ToolCalls[j].Path != "" {
+					t.ToolCalls[j].Path = normalizeToolPath(t.ToolCalls[j].Path, wsRoot)
+				}
+			}
+		}
+
+		out := &ScopedSlice{
+			Harness:           session.Harness,
+			HarnessVersion:    session.HarnessVersion,
+			ExternalSessionID: session.ExternalSessionID,
+			TranscriptPath:    session.TranscriptPath,
+			Mode:              mode,
+			StartCursor:       startCursor,
+			EndCursor:         endCursor,
+			EndLine:           endLine,
+			EndTimestamp:      endTS,
+			Models:            models,
+			InputTokens:       totalIn,
+			OutputTokens:      totalOut,
+			Turns:             scopedTurns,
+		}
+		out.Redact()
+		return out, nil
+	}
 
 	// Priority 1: Explicit transcript path.
 	if transcriptPath != "" {
 		if harness == "" {
 			harness = detectHarnessFromPath(transcriptPath)
 		}
+		var sc *SessionCursor
 		if cursors != nil {
-			sessionCursor = cursors.FindSession(harness, "", transcriptPath)
+			sc = cursors.FindSession(harness, "", transcriptPath)
 		}
-	} else {
-		// Priority 2: Workspace cursor recorded by harness hooks.
-		if cursors != nil {
-			if sc := cursors.ActiveSession(); sc != nil {
-				if harness == "" || sc.Harness == harness {
-					sessionCursor = sc
-					harness = sc.Harness
-					transcriptPath = sc.TranscriptPath
+		return extractFrom(harness, transcriptPath, sc, false)
+	}
+
+	// Priority 2: Workspace cursor recorded by harness hooks.
+	// If the user did not pin a harness and the previously active cursor's
+	// transcript is missing or already exhausted (e.g. user switched harnesses),
+	// fall through to Priority 3 instead of staying wedged on the old harness.
+	var cursorErr error
+	if cursors != nil {
+		if sc := cursors.ActiveSession(); sc != nil && sc.TranscriptPath != "" {
+			if harness == "" || sc.Harness == harness {
+				out, err := extractFrom(sc.Harness, sc.TranscriptPath, sc, false)
+				if err == nil {
+					return out, nil
 				}
-			}
-		}
-		// Priority 3: Zero-hook auto-discovery via env vars + workspace/cwd match.
-		if transcriptPath == "" {
-			discoveredHarness, discoveredPath, err := discoverActiveTranscript(harness, wsRoot, opts.CWD, homeDir)
-			if err != nil {
-				return nil, err
-			}
-			harness = discoveredHarness
-			transcriptPath = discoveredPath
-			if cursors != nil {
-				sessionCursor = cursors.FindSession(harness, "", transcriptPath)
+				if harness != "" {
+					return nil, err
+				}
+				cursorErr = err
 			}
 		}
 	}
 
-	session, err := parseTranscript(harness, transcriptPath)
+	// Priority 3: Zero-hook auto-discovery via env vars + recent workspace match.
+	hits, staleSkipped, err := discoverActiveTranscriptCandidates(harness, wsRoot, opts.CWD, homeDir, nowFn(), maxAge)
 	if err != nil {
 		return nil, err
 	}
-	if sessionCursor != nil && session.HarnessVersion == "" && sessionCursor.HarnessVersion != "" {
-		session.HarnessVersion = sessionCursor.HarnessVersion
-	}
-	if cursors != nil && sessionCursor == nil {
-		sessionCursor = cursors.FindSession(session.Harness, session.ExternalSessionID, session.TranscriptPath)
-	}
-
-	scopedTurns, startCursor, endCursor, endLine, endTS := sliceTurnsForChangeset(
-		session.Turns,
-		sessionCursor,
-		opts.FromCursor,
-		wsRoot,
-		opts.AffectedPaths,
-	)
-	if len(scopedTurns) == 0 {
-		return nil, fmt.Errorf("no conversation turns found for this changeset in %s session %s", session.Harness, session.ExternalSessionID)
-	}
-
-	// Normalize tool paths relative to workspace root and aggregate metadata.
-	var models []string
-	seenModels := map[string]bool{}
-	var totalIn, totalOut int64
-	for i := range scopedTurns {
-		t := &scopedTurns[i]
-		if t.Provider == "" && t.Model != "" {
-			t.Provider = inferProvider(t.Model)
+	if len(hits) == 0 {
+		if cursorErr != nil && staleSkipped == 0 {
+			return nil, cursorErr
 		}
-		if t.Model != "" && !seenModels[t.Model] {
-			seenModels[t.Model] = true
-			models = append(models, t.Model)
-		}
-		totalIn += max(t.InputTokens, int64(0))
-		totalOut += max(t.OutputTokens, int64(0))
-		for j := range t.ToolCalls {
-			if t.ToolCalls[j].Path != "" {
-				t.ToolCalls[j].Path = normalizeToolPath(t.ToolCalls[j].Path, wsRoot)
+		if harness != "" {
+			if staleSkipped > 0 {
+				return nil, fmt.Errorf("no recent %s transcript found for workspace %s (skipped %d stale session(s) older than %s; pass --transcript <path> to attach explicitly)", harness, wsRoot, staleSkipped, maxAge)
 			}
+			return nil, fmt.Errorf("no active %s transcript found for workspace %s (pass --transcript <path> or install hooks via gs workspace agent-setup)", harness, wsRoot)
 		}
+		if staleSkipped > 0 {
+			return nil, fmt.Errorf("no recent active agent transcript found for workspace %s (skipped %d stale session(s) older than %s; pass --conversation-harness and --transcript to attach explicitly)", wsRoot, staleSkipped, maxAge)
+		}
+		return nil, fmt.Errorf("no active agent transcript found for workspace %s (pass --harness and --transcript, or install hooks via gs workspace agent-setup)", wsRoot)
 	}
 
-	out := &ScopedSlice{
-		Harness:           session.Harness,
-		HarnessVersion:    session.HarnessVersion,
-		ExternalSessionID: session.ExternalSessionID,
-		TranscriptPath:    session.TranscriptPath,
-		Mode:              mode,
-		StartCursor:       startCursor,
-		EndCursor:         endCursor,
-		EndLine:           endLine,
-		EndTimestamp:      endTS,
-		Models:            models,
-		InputTokens:       totalIn,
-		OutputTokens:      totalOut,
-		Turns:             scopedTurns,
+	explicitSelection := harness != "" || strings.TrimSpace(opts.FromCursor) != ""
+	var checkedHarnesses []string
+	var lastErr error
+	for _, h := range hits {
+		var sc *SessionCursor
+		if cursors != nil {
+			sc = cursors.FindSession(h.harness, "", h.path)
+		}
+		requireRelevant := !h.exact && !explicitSelection && len(opts.AffectedPaths) > 0
+		out, extractErr := extractFrom(h.harness, h.path, sc, requireRelevant)
+		if extractErr == nil {
+			return out, nil
+		}
+		checkedHarnesses = append(checkedHarnesses, h.harness)
+		lastErr = extractErr
 	}
-	out.Redact()
-	return out, nil
+	if !explicitSelection && len(opts.AffectedPaths) > 0 && len(checkedHarnesses) > 0 {
+		return nil, fmt.Errorf("no recent coding-agent transcript matched files in this changeset (checked: %s; pass --conversation-harness or --transcript to attach explicitly)", strings.Join(checkedHarnesses, ", "))
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("no active agent transcript found for workspace %s", wsRoot)
 }
 
 func parseTranscript(harness, transcriptPath string) (*SessionTranscript, error) {
@@ -171,26 +232,28 @@ func detectHarnessFromPath(path string) string {
 		return HarnessCursor
 	case strings.Contains(lower, "/opencode/"):
 		return HarnessOpenCode
-	case strings.Contains(lower, "/antigravity/"), strings.Contains(lower, "/brain/"):
+	case strings.Contains(lower, "/antigravity/"), strings.Contains(lower, "/antigravity-cli/"), strings.Contains(lower, "/jetski/"), strings.Contains(lower, "/brain/"):
 		return HarnessAGY
 	default:
 		return HarnessClaude
 	}
 }
 
-func discoverActiveTranscript(preferredHarness, wsRoot, cwd, homeDir string) (string, string, error) {
+type discoveredTranscriptHit struct {
+	harness string
+	path    string
+	mtime   int64
+	exact   bool
+}
+
+func discoverActiveTranscriptCandidates(preferredHarness, wsRoot, cwd, homeDir string, now time.Time, maxAge time.Duration) ([]discoveredTranscriptHit, int, error) {
 	candidates := SupportedHarnesses
 	if preferredHarness != "" {
 		candidates = []string{preferredHarness}
 	}
 
-	type hit struct {
-		harness string
-		path    string
-		mtime   int64
-		exact   bool
-	}
-	var best *hit
+	var hits []discoveredTranscriptHit
+	staleSkipped := 0
 
 	consider := func(harness, path string, exact bool) {
 		if path == "" {
@@ -200,10 +263,16 @@ func discoverActiveTranscript(preferredHarness, wsRoot, cwd, homeDir string) (st
 		if err != nil || info.IsDir() {
 			return
 		}
-		mt := info.ModTime().UnixNano()
-		if best == nil || (exact && !best.exact) || (exact == best.exact && mt > best.mtime) {
-			best = &hit{harness: harness, path: path, mtime: mt, exact: exact}
+		if !exact && maxAge > 0 && now.Sub(info.ModTime()) > maxAge {
+			staleSkipped++
+			return
 		}
+		hits = append(hits, discoveredTranscriptHit{
+			harness: harness,
+			path:    path,
+			mtime:   info.ModTime().UnixNano(),
+			exact:   exact,
+		})
 	}
 
 	for _, h := range candidates {
@@ -226,13 +295,13 @@ func discoverActiveTranscript(preferredHarness, wsRoot, cwd, homeDir string) (st
 		}
 	}
 
-	if best == nil {
-		if preferredHarness != "" {
-			return "", "", fmt.Errorf("no active %s transcript found for workspace %s (pass --transcript <path> or install hooks via gs workspace agent-setup)", preferredHarness, wsRoot)
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].exact != hits[j].exact {
+			return hits[i].exact
 		}
-		return "", "", fmt.Errorf("no active agent transcript found for workspace %s (pass --harness and --transcript, or install hooks via gs workspace agent-setup)", wsRoot)
-	}
-	return best.harness, best.path, nil
+		return hits[i].mtime > hits[j].mtime
+	})
+	return hits, staleSkipped, nil
 }
 
 // sliceTurnsForChangeset strictly bounds turns to ONLY the segment that
@@ -248,6 +317,7 @@ func sliceTurnsForChangeset(
 	explicitFromCursor string,
 	wsRoot string,
 	affectedPaths []string,
+	requireRelevant bool,
 ) ([]Turn, string, string, int, string) {
 	if len(turns) == 0 {
 		return nil, "", "", 0, ""
@@ -289,6 +359,17 @@ func sliceTurnsForChangeset(
 		// or writing inside wsRoot, then walk back to its initiating user prompt.
 		if editIdx := findEarliestRelevantEditTurn(afterFloor, wsRoot, affectedPaths); editIdx >= 0 {
 			startIdx = walkBackToUserTurn(afterFloor, editIdx)
+		}
+	}
+	if startIdx < 0 && requireRelevant {
+		// For heuristic cross-harness auto-discovery, also allow shell-only
+		// sessions that explicitly reference an affected file path/basename in
+		// their tool summaries or messages, but refuse completely unrelated
+		// conversations instead of blindly uploading the last user turn.
+		if mentionIdx := findEarliestAffectedMentionTurn(afterFloor, affectedPaths); mentionIdx >= 0 {
+			startIdx = walkBackToUserTurn(afterFloor, mentionIdx)
+		} else {
+			return nil, "", "", 0, ""
 		}
 	}
 	if startIdx < 0 {
@@ -459,4 +540,57 @@ func isPurelyExternalEditTurn(t Turn, wsRoot string, affectedPaths []string) boo
 		}
 	}
 	return hasWrite && strings.TrimSpace(t.Content) == ""
+}
+
+func findEarliestAffectedMentionTurn(turns []Turn, affectedPaths []string) int {
+	var needles []string
+	seen := map[string]bool{}
+	addNeedle := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		needles = append(needles, s)
+	}
+	for _, raw := range affectedPaths {
+		trimmed := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "/")
+		if trimmed == "" {
+			continue
+		}
+		addNeedle(trimmed)
+		// Strip slice prefix (e.g. "gitslice/src/foo.go" -> "src/foo.go").
+		if _, rest, ok := strings.Cut(trimmed, "/"); ok && rest != "" {
+			addNeedle(rest)
+		}
+		base := filepath.Base(trimmed)
+		if len(base) >= 5 && strings.Contains(base, ".") {
+			addNeedle(base)
+		}
+	}
+	if len(needles) == 0 {
+		return -1
+	}
+	containsNeedle := func(text string) bool {
+		if text == "" {
+			return false
+		}
+		for _, n := range needles {
+			if strings.Contains(text, n) {
+				return true
+			}
+		}
+		return false
+	}
+	for i, t := range turns {
+		for _, tc := range t.ToolCalls {
+			if containsNeedle(tc.Path) || containsNeedle(tc.Summary) {
+				return i
+			}
+		}
+		if containsNeedle(t.Content) {
+			return i
+		}
+	}
+	return -1
 }

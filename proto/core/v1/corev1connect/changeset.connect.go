@@ -95,6 +95,9 @@ const (
 	// ChangesetServiceGetPatchsetConversationProcedure is the fully-qualified name of the
 	// ChangesetService's GetPatchsetConversation RPC.
 	ChangesetServiceGetPatchsetConversationProcedure = "/gitslice.core.v1.ChangesetService/GetPatchsetConversation"
+	// ChangesetServiceDeletePatchsetConversationProcedure is the fully-qualified name of the
+	// ChangesetService's DeletePatchsetConversation RPC.
+	ChangesetServiceDeletePatchsetConversationProcedure = "/gitslice.core.v1.ChangesetService/DeletePatchsetConversation"
 	// ChangesetServiceListReviewThreadsProcedure is the fully-qualified name of the ChangesetService's
 	// ListReviewThreads RPC.
 	ChangesetServiceListReviewThreadsProcedure = "/gitslice.core.v1.ChangesetService/ListReviewThreads"
@@ -177,6 +180,9 @@ type ChangesetServiceClient interface {
 	// GetPatchsetConversation fetches the scoped agent conversation slice
 	// attached to a changeset patchset.
 	GetPatchsetConversation(context.Context, *connect.Request[v1.GetPatchsetConversationRequest]) (*connect.Response[v1.GetPatchsetConversationResponse], error)
+	// DeletePatchsetConversation removes an attached agent conversation slice
+	// from a changeset patchset.
+	DeletePatchsetConversation(context.Context, *connect.Request[v1.DeletePatchsetConversationRequest]) (*connect.Response[v1.Empty], error)
 	// Inline and general code review threads, replies, resolution, and formal
 	// review verdicts (approved, changes_requested, commented).
 	ListReviewThreads(context.Context, *connect.Request[v1.ListReviewThreadsRequest]) (*connect.Response[v1.ListReviewThreadsResponse], error)
@@ -318,6 +324,12 @@ func NewChangesetServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(changesetServiceMethods.ByName("GetPatchsetConversation")),
 			connect.WithClientOptions(opts...),
 		),
+		deletePatchsetConversation: connect.NewClient[v1.DeletePatchsetConversationRequest, v1.Empty](
+			httpClient,
+			baseURL+ChangesetServiceDeletePatchsetConversationProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("DeletePatchsetConversation")),
+			connect.WithClientOptions(opts...),
+		),
 		listReviewThreads: connect.NewClient[v1.ListReviewThreadsRequest, v1.ListReviewThreadsResponse](
 			httpClient,
 			baseURL+ChangesetServiceListReviewThreadsProcedure,
@@ -379,6 +391,7 @@ type changesetServiceClient struct {
 	deletePathIntent            *connect.Client[v1.DeletePathIntentRequest, v1.Empty]
 	attachPatchsetConversation  *connect.Client[v1.AttachPatchsetConversationRequest, v1.PatchsetConversationSummary]
 	getPatchsetConversation     *connect.Client[v1.GetPatchsetConversationRequest, v1.GetPatchsetConversationResponse]
+	deletePatchsetConversation  *connect.Client[v1.DeletePatchsetConversationRequest, v1.Empty]
 	listReviewThreads           *connect.Client[v1.ListReviewThreadsRequest, v1.ListReviewThreadsResponse]
 	createReviewThread          *connect.Client[v1.CreateReviewThreadRequest, v1.ReviewThread]
 	replyReviewThread           *connect.Client[v1.ReplyReviewThreadRequest, v1.ReviewComment]
@@ -487,6 +500,11 @@ func (c *changesetServiceClient) GetPatchsetConversation(ctx context.Context, re
 	return c.getPatchsetConversation.CallUnary(ctx, req)
 }
 
+// DeletePatchsetConversation calls gitslice.core.v1.ChangesetService.DeletePatchsetConversation.
+func (c *changesetServiceClient) DeletePatchsetConversation(ctx context.Context, req *connect.Request[v1.DeletePatchsetConversationRequest]) (*connect.Response[v1.Empty], error) {
+	return c.deletePatchsetConversation.CallUnary(ctx, req)
+}
+
 // ListReviewThreads calls gitslice.core.v1.ChangesetService.ListReviewThreads.
 func (c *changesetServiceClient) ListReviewThreads(ctx context.Context, req *connect.Request[v1.ListReviewThreadsRequest]) (*connect.Response[v1.ListReviewThreadsResponse], error) {
 	return c.listReviewThreads.CallUnary(ctx, req)
@@ -552,6 +570,9 @@ type ChangesetServiceHandler interface {
 	// GetPatchsetConversation fetches the scoped agent conversation slice
 	// attached to a changeset patchset.
 	GetPatchsetConversation(context.Context, *connect.Request[v1.GetPatchsetConversationRequest]) (*connect.Response[v1.GetPatchsetConversationResponse], error)
+	// DeletePatchsetConversation removes an attached agent conversation slice
+	// from a changeset patchset.
+	DeletePatchsetConversation(context.Context, *connect.Request[v1.DeletePatchsetConversationRequest]) (*connect.Response[v1.Empty], error)
 	// Inline and general code review threads, replies, resolution, and formal
 	// review verdicts (approved, changes_requested, commented).
 	ListReviewThreads(context.Context, *connect.Request[v1.ListReviewThreadsRequest]) (*connect.Response[v1.ListReviewThreadsResponse], error)
@@ -689,6 +710,12 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 		connect.WithSchema(changesetServiceMethods.ByName("GetPatchsetConversation")),
 		connect.WithHandlerOptions(opts...),
 	)
+	changesetServiceDeletePatchsetConversationHandler := connect.NewUnaryHandler(
+		ChangesetServiceDeletePatchsetConversationProcedure,
+		svc.DeletePatchsetConversation,
+		connect.WithSchema(changesetServiceMethods.ByName("DeletePatchsetConversation")),
+		connect.WithHandlerOptions(opts...),
+	)
 	changesetServiceListReviewThreadsHandler := connect.NewUnaryHandler(
 		ChangesetServiceListReviewThreadsProcedure,
 		svc.ListReviewThreads,
@@ -767,6 +794,8 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 			changesetServiceAttachPatchsetConversationHandler.ServeHTTP(w, r)
 		case ChangesetServiceGetPatchsetConversationProcedure:
 			changesetServiceGetPatchsetConversationHandler.ServeHTTP(w, r)
+		case ChangesetServiceDeletePatchsetConversationProcedure:
+			changesetServiceDeletePatchsetConversationHandler.ServeHTTP(w, r)
 		case ChangesetServiceListReviewThreadsProcedure:
 			changesetServiceListReviewThreadsHandler.ServeHTTP(w, r)
 		case ChangesetServiceCreateReviewThreadProcedure:
@@ -866,6 +895,10 @@ func (UnimplementedChangesetServiceHandler) AttachPatchsetConversation(context.C
 
 func (UnimplementedChangesetServiceHandler) GetPatchsetConversation(context.Context, *connect.Request[v1.GetPatchsetConversationRequest]) (*connect.Response[v1.GetPatchsetConversationResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.GetPatchsetConversation is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) DeletePatchsetConversation(context.Context, *connect.Request[v1.DeletePatchsetConversationRequest]) (*connect.Response[v1.Empty], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.DeletePatchsetConversation is not implemented"))
 }
 
 func (UnimplementedChangesetServiceHandler) ListReviewThreads(context.Context, *connect.Request[v1.ListReviewThreadsRequest]) (*connect.Response[v1.ListReviewThreadsResponse], error) {

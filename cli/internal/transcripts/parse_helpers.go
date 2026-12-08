@@ -66,7 +66,7 @@ func extractToolInputPath(input map[string]any) string {
 	if input == nil {
 		return ""
 	}
-	for _, key := range []string{"file_path", "path", "Path", "TargetFile", "target_file", "filename", "notebook_path"} {
+	for _, key := range []string{"file_path", "path", "Path", "TargetFile", "target_file", "AbsolutePath", "filename", "notebook_path"} {
 		if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
 		}

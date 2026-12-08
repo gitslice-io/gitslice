@@ -458,6 +458,10 @@ func (a connectChangesetServiceAdapter) GetPatchsetConversation(ctx context.Cont
 	return connectResponse(a.svc.GetPatchsetConversation(ctx, req.Msg))
 }
 
+func (a connectChangesetServiceAdapter) DeletePatchsetConversation(ctx context.Context, req *connect.Request[corev1.DeletePatchsetConversationRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.DeletePatchsetConversation(ctx, req.Msg))
+}
+
 func (a connectChangesetServiceAdapter) ListReviewThreads(ctx context.Context, req *connect.Request[corev1.ListReviewThreadsRequest]) (*connect.Response[corev1.ListReviewThreadsResponse], error) {
 	return connectResponse(a.svc.ListReviewThreads(ctx, req.Msg))
 }

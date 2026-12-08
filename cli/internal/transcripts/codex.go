@@ -72,7 +72,7 @@ func codexSessionMatchesWorkspace(path, wsRoot, cwd string) bool {
 			return nil
 		}
 		scwd := stringField(env.Payload, "cwd")
-		if scwd != "" && (pathUnderRoot(scwd, wsRoot) || pathUnderRoot(cwd, scwd)) {
+		if sessionCWDMatchesWorkspace(scwd, wsRoot, cwd) {
 			matched = true
 		}
 		return nil

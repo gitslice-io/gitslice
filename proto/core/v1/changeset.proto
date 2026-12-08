@@ -42,6 +42,9 @@ service ChangesetService {
   // GetPatchsetConversation fetches the scoped agent conversation slice
   // attached to a changeset patchset.
   rpc GetPatchsetConversation(GetPatchsetConversationRequest) returns (GetPatchsetConversationResponse);
+  // DeletePatchsetConversation removes an attached agent conversation slice
+  // from a changeset patchset.
+  rpc DeletePatchsetConversation(DeletePatchsetConversationRequest) returns (Empty);
   // Inline and general code review threads, replies, resolution, and formal
   // review verdicts (approved, changes_requested, commented).
   rpc ListReviewThreads(ListReviewThreadsRequest) returns (ListReviewThreadsResponse);
@@ -738,6 +741,12 @@ message GetPatchsetConversationRequest {
 
 message GetPatchsetConversationResponse {
   PatchsetConversation conversation = 1;
+}
+
+message DeletePatchsetConversationRequest {
+  string changeset_id = 1;
+  // Target patchset selector (canonical id, number, or empty for current patchset).
+  string patchset_id = 2;
 }
 
 message ReviewComment {

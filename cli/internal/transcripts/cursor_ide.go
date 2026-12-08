@@ -162,6 +162,10 @@ func parseGenericToolCalls(raw []any) []ToolCall {
 			input = args
 		} else if argStr, ok := m["arguments"].(string); ok {
 			_ = json.Unmarshal([]byte(argStr), &input)
+		} else if args, ok := m["args"].(map[string]any); ok {
+			input = args
+		} else if argStr, ok := m["args"].(string); ok {
+			_ = json.Unmarshal([]byte(argStr), &input)
 		} else if fn, ok := m["function"].(map[string]any); ok {
 			if argStr, ok := fn["arguments"].(string); ok {
 				_ = json.Unmarshal([]byte(argStr), &input)

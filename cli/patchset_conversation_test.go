@@ -19,6 +19,7 @@ type attachConversationFake struct {
 	corev1.UnimplementedChangesetServiceServer
 
 	attached []*corev1.AttachPatchsetConversationRequest
+	deleted  []*corev1.DeletePatchsetConversationRequest
 }
 
 func (f *attachConversationFake) GetChangeset(ctx context.Context, req *corev1.GetChangesetRequest) (*corev1.Changeset, error) {
@@ -71,6 +72,11 @@ func (f *attachConversationFake) AttachPatchsetConversation(ctx context.Context,
 		InputTokens:       inTok,
 		OutputTokens:      outTok,
 	}, nil
+}
+
+func (f *attachConversationFake) DeletePatchsetConversation(ctx context.Context, req *corev1.DeletePatchsetConversationRequest) (*corev1.Empty, error) {
+	f.deleted = append(f.deleted, req)
+	return &corev1.Empty{}, nil
 }
 
 func TestAttachConversationCLIAndMultiFeatureHookScoping(t *testing.T) {
@@ -215,6 +221,19 @@ func TestAttachConversationCLIAndMultiFeatureHookScoping(t *testing.T) {
 	}
 	if req2.GetTurns()[1].GetModel() != "claude-sonnet-4-6" {
 		t.Fatalf("expected claude-sonnet-4-6 on feature C reply, got %q", req2.GetTurns()[1].GetModel())
+	}
+
+	// Detach conversation from patchset 1 via CLI.
+	stdout.Reset()
+	if err := r.Run(context.Background(), []string{"cs", "detach-conversation", "--patchset", "1", "--json"}); err != nil {
+		t.Fatalf("detach-conversation failed: %v\nstderr: %s", err, stderr.String())
+	}
+	var detachOut changeset.DetachConversationOutput
+	if err := json.Unmarshal(stdout.Bytes(), &detachOut); err != nil {
+		t.Fatalf("decode detach output: %v\n%s", err, stdout.String())
+	}
+	if !detachOut.Detached || detachOut.PatchsetID != "ps_1" || len(fake.deleted) != 1 || fake.deleted[0].GetPatchsetId() != "ps_1" {
+		t.Fatalf("unexpected detach result: out=%+v deleted=%+v", detachOut, fake.deleted)
 	}
 }
 

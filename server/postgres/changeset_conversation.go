@@ -129,6 +129,21 @@ func (s *ChangesetStore) GetPatchsetConversationRecord(ctx context.Context, chan
 	return rec, err
 }
 
+func (s *ChangesetStore) DeletePatchsetConversation(ctx context.Context, changesetID, patchsetID string) error {
+	res, err := s.db.ExecContext(ctx, `
+		delete from patchset_conversations
+		where patchset_id = $1 and changeset_id = $2
+	`, patchsetID, changesetID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 func (s *ChangesetStore) listPatchsetConversationSummaries(ctx context.Context, changesetIDs []string) (map[string]*corev1.PatchsetConversationSummary, error) {
 	out := make(map[string]*corev1.PatchsetConversationSummary)
 	if len(changesetIDs) == 0 {

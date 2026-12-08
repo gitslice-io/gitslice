@@ -170,4 +170,30 @@ func TestAttachAndGetPatchsetConversation(t *testing.T) {
 	}); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("anonymous private read code = %v, want Unauthenticated", status.Code(err))
 	}
+
+	// Non-proposer cannot delete; author can delete and subsequent get/delete return NotFound.
+	if _, err := handlers.Changeset.DeletePatchsetConversation(bobCtx, &corev1.DeletePatchsetConversationRequest{
+		ChangesetId: privCS.Id,
+		PatchsetId:  privPS.Id,
+	}); status.Code(err) != codes.PermissionDenied && status.Code(err) != codes.NotFound {
+		t.Fatalf("unauthorized delete code = %v, want PermissionDenied/NotFound", status.Code(err))
+	}
+	if _, err := handlers.Changeset.DeletePatchsetConversation(aliceCtx, &corev1.DeletePatchsetConversationRequest{
+		ChangesetId: privCS.Id,
+		PatchsetId:  privPS.Id,
+	}); err != nil {
+		t.Fatalf("DeletePatchsetConversation: %v", err)
+	}
+	if _, err := handlers.Changeset.GetPatchsetConversation(aliceCtx, &corev1.GetPatchsetConversationRequest{
+		ChangesetId: privCS.Id,
+		PatchsetId:  privPS.Id,
+	}); status.Code(err) != codes.NotFound {
+		t.Fatalf("get after delete code = %v, want NotFound", status.Code(err))
+	}
+	if _, err := handlers.Changeset.DeletePatchsetConversation(aliceCtx, &corev1.DeletePatchsetConversationRequest{
+		ChangesetId: privCS.Id,
+		PatchsetId:  privPS.Id,
+	}); status.Code(err) != codes.NotFound {
+		t.Fatalf("second delete code = %v, want NotFound", status.Code(err))
+	}
 }

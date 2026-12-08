@@ -195,6 +195,56 @@ func RunAttachConversation(
 	})
 }
 
+// DetachConversationOutput is the structured output of `gs cs detach-conversation`.
+type DetachConversationOutput struct {
+	ChangesetID    string `json:"changeset_id"`
+	PatchsetID     string `json:"patchset_id"`
+	PatchsetNumber int64  `json:"patchset_number,omitempty"`
+	Detached       bool   `json:"detached"`
+}
+
+// RunDetachConversation removes an attached agent conversation from a changeset patchset.
+func RunDetachConversation(
+	app clibase.App,
+	deps Deps,
+	ctx context.Context,
+	opts clibase.Options,
+	requestedID string,
+	patchsetSelector string,
+) error {
+	return deps.withChangesetSession(app, ctx, requestedID, func(s clibase.Session, target Target) error {
+		cs, err := s.GetChangeset(target.ChangesetID)
+		if err != nil {
+			return err
+		}
+		ps, err := selectPatchsetForConversation(cs, patchsetSelector)
+		if err != nil {
+			return err
+		}
+		if _, err := corev1.NewChangesetServiceClient(s.Conn()).DeletePatchsetConversation(s.Ctx(), &corev1.DeletePatchsetConversationRequest{
+			ChangesetId: cs.Id,
+			PatchsetId:  ps.Id,
+		}); err != nil {
+			return err
+		}
+		out := DetachConversationOutput{
+			ChangesetID:    cs.Id,
+			PatchsetID:     ps.Id,
+			PatchsetNumber: ps.Number,
+			Detached:       true,
+		}
+		if opts.JSONOutput() {
+			return app.WriteJSONOutput(opts, out)
+		}
+		if opts.Quiet {
+			return nil
+		}
+		label := clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)
+		fmt.Fprintf(app.Stdout(), "detached conversation from %s patchset %d\n", label, ps.Number)
+		return nil
+	})
+}
+
 // maybeAttachOrAdvanceConversation runs after a patchset is created/updated.
 // When explicitly requested (or enabled in user config), it extracts and
 // attaches the scoped conversation slice. Even when attachment is skipped, it

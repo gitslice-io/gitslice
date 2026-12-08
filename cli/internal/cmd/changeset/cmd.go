@@ -839,8 +839,25 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	csAttachConvCmd.Flags().BoolVar(&attachConvDryRun, "dry-run", false, "preview the extracted conversation slice without uploading or advancing the workspace cursor")
 	clibase.WithSchemaOutput[AttachConversationOutput](csAttachConvCmd)
 
+	detachConvPatchset := ""
+	csDetachConvCmd := &cobra.Command{
+		Use:     "detach-conversation [changeset]",
+		Aliases: []string{"detach-conv"},
+		Short:   "Remove an attached coding-agent conversation from a patchset",
+		Args:    clibase.MaxArgs(1, "gs cs detach-conversation [changeset] [--patchset n|id]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := ""
+			if len(args) > 0 {
+				id = args[0]
+			}
+			return RunDetachConversation(app, deps, cmd.Context(), *opts, id, detachConvPatchset)
+		},
+	}
+	csDetachConvCmd.Flags().StringVar(&detachConvPatchset, "patchset", "", "target patchset number or id (defaults to current patchset)")
+	clibase.WithSchemaOutput[DetachConversationOutput](csDetachConvCmd)
+
 	clibase.MarkSchemaExcluded(csCreateCmd, csUpdateCmd, csSubmitCmd, csDiffCmd)
-	csCmd.AddCommand(csEditCmd, csAttachConvCmd, collaboratorsCommand(app, opts, deps), handoffCommand(app, opts, deps))
+	csCmd.AddCommand(csEditCmd, csAttachConvCmd, csDetachConvCmd, collaboratorsCommand(app, opts, deps), handoffCommand(app, opts, deps))
 	csCmd.AddCommand(csCreateCmd, csCaptureCmd, csUpdateCmd, csSubmitCmd, csStatusCmd, csShowCmd, csLinkCmd, csExplainCmd, csVersionsCmd, csDiffCmd, csApproveCmd, csCheckCmd, csAbandonCmd, csListCmd)
 
 	return csCmd
